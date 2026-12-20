@@ -9,6 +9,20 @@ import SwiftUI
 
 @Suite("Shared composer input height")
 struct ComposerShellMetricsTests {
+    @Test @MainActor func attachmentMenusKeepScreenshotIndependentFromPhotoSelection() {
+        var actions: [String] = []
+        let desktop = ComposerAttachmentMenuItems(chooseFiles: { actions.append("files") },
+            takeScreenshot: { actions.append("screenshot") })
+        let mobile = ComposerAttachmentMenuItems(choosePhotos: { actions.append("photos") },
+            chooseFiles: { actions.append("files") })
+        #expect(desktop.choosePhotos == nil)
+        #expect(mobile.takeScreenshot == nil)
+        desktop.takeScreenshot?()
+        mobile.choosePhotos?()
+        mobile.chooseFiles()
+        #expect(actions == ["screenshot", "photos", "files"])
+    }
+
     @Test func primaryActionAlwaysPrefersContentThenQueueThenInterrupt() {
         for paused in [false, true] {
             for interruptible in [false, true] {
@@ -195,7 +209,7 @@ struct ComposerShellMetricsTests {
                                  reasoningLevel: level ?? "xhigh", serviceTier: "fast"),
                 catalog: level == nil ? nil : catalog, permission: .init(sandbox: "workspace-write", approval: "on-request"),
                 selectPermission: { _ in }, load: { _, _ in throw CancellationError() }, select: { _, _ in },
-                addImages: {}, importing: false, canSend: true, busy: false, submit: {}) {
+                attachments: .init(choosePhotos: {}, chooseFiles: {}), canSend: true, busy: false, submit: {}) {
                     ConversationCreationEditor { EditorProbe(mounts: mounts) } attachments: { EmptyView() }
                 } usage: {
                     // Reserve the difference between the Mac and iOS add/send targets.

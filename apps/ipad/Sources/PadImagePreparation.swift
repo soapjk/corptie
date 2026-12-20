@@ -5,10 +5,11 @@ import CorptieClientCore
 
 enum PadImagePreparation {
     enum Failure: Error, Equatable { case invalid, tooLarge }
+    static let maximumBytes = 20 * 1024 * 1024
     /// Decode a bounded thumbnail off the main actor, applying EXIF orientation.
     /// Small PNG/JPEG files remain byte-identical; transparency is never JPEG'd.
     static func prepare(_ data: Data, fileName: String) throws -> ClientDraftImage {
-        guard !data.isEmpty, data.count <= 20 * 1024 * 1024,
+        guard !data.isEmpty, data.count <= maximumBytes,
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
@@ -35,7 +36,7 @@ enum PadImagePreparation {
         let outputType = transparent ? UTType.png : UTType.jpeg
         guard let destination = CGImageDestinationCreateWithData(output, outputType.identifier as CFString, 1, nil) else { throw Failure.invalid }
         CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.88] as CFDictionary)
-        guard CGImageDestinationFinalize(destination), output.length <= 20 * 1024 * 1024 else { throw Failure.tooLarge }
+        guard CGImageDestinationFinalize(destination), output.length <= maximumBytes else { throw Failure.tooLarge }
         let name = (fileName as NSString).deletingPathExtension + (transparent ? ".png" : ".jpg")
         return ClientDraftImage(fileName: name, data: output as Data)
     }

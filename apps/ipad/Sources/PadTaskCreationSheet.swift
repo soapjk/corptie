@@ -1,5 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
 import CorptieClientCore
 import CorptieConversation
 
@@ -249,8 +248,8 @@ struct PadConversationCreationPage: View {
     @State private var busy = false
     @State private var creationAlert: String?
     @State private var submitted = false
-    @State private var importing = false
-    @State private var pickingImages = false
+    @State private var importer = PadComposerAttachmentImporter()
+    @State private var attachmentIssue = ""
     @State private var addingProject = false
     @State private var recoveryTask: PadTaskStartupRecoveryRoute?
     @State private var chatRequestID: String?
@@ -294,7 +293,7 @@ struct PadConversationCreationPage: View {
     }
     private var canSubmit: Bool {
         guard !loading, loadedScope == scope, provider != nil, primary.includesDevice(connection.serverID),
-              !busy, !importing, !submitted, connection.connected, commands.matches(connection),
+              !busy, !importer.importing, !submitted, connection.connected, commands.matches(connection),
               !commands.isBusy, prompt.utf16.count <= 16000,
               !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty else { return false }
         if taskState != nil {
@@ -391,26 +390,14 @@ struct PadConversationCreationPage: View {
                 }, openParent: { parent in if let id = workspace.sessionIDByTaskID[parent] { open(id) } })
             }
         }
-        .fileImporter(isPresented: $pickingImages, allowedContentTypes: [.image], allowsMultipleSelection: true) { result in
-            guard case .success(let urls) = result else { return }
-            importing = true
-            Task {
-                defer { importing = false }
-                do {
-                    for url in urls {
-                        guard images.count < ComposerShellMetrics.maximumAttachments else { throw PadImagePreparation.Failure.tooLarge }
-                        let image = try await Task.detached {
-                            let scoped = url.startAccessingSecurityScopedResource()
-                            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                            guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-                                  size <= 20 * 1024 * 1024 else { throw PadImagePreparation.Failure.tooLarge }
-                            return try PadImagePreparation.prepare(Data(contentsOf: url), fileName: url.lastPathComponent)
-                        }.value
-                        try appendImage(image)
-                    }
-                } catch { issue = "无法添加图片，请检查格式、数量和大小。" }
-            }
-        }
+        .modifier(attachmentPicker)
+    }
+
+    private var attachmentPicker: PadComposerAttachmentPicker {
+        PadComposerAttachmentPicker(importer: importer, images: $images, target: {
+            guard !submitted, !busy else { return nil }
+            return .creation(scope: scope, project: projectID, revision: loadRevision)
+        }, busy: { if $0 { attachmentIssue = "" } }, report: { attachmentIssue = $0 })
     }
 
     private var creationComposer: some View {
@@ -436,12 +423,12 @@ struct PadConversationCreationPage: View {
                 selection = value
                 models = catalog
             }, logo: { id in ConversationProviderIcon(provider: id).map { Image($0.mobileAsset) } },
-            addImages: { pickingImages = true }, importing: importing, canSend: canSubmit, busy: busy, submit: submit) {
+            attachments: attachmentPicker.menu, canSend: canSubmit, busy: busy, submit: submit) {
                 ConversationCreationEditor {
                     PadComposerTextView(text: $prompt, placeholder: "输入一些文字", editor: editor,
                         onHeightChange: { _ in }, onFocusChange: { _ in }, onSelectionChange: { _, _ in },
                         onKey: { _, _, _ in false }, onSubmit: submit,
-                        allowsEmptyTextSubmission: !images.isEmpty, onPasteImages: pasteImage)
+                        allowsEmptyTextSubmission: !images.isEmpty, onPasteImages: attachmentPicker.paste)
                         .frame(minWidth: 0, maxWidth: .infinity)
                 } attachments: {
                     if !images.isEmpty {
@@ -470,6 +457,9 @@ struct PadConversationCreationPage: View {
     }
 
     @ViewBuilder private var notices: some View {
+        if !attachmentIssue.isEmpty, !submitted {
+            Text(attachmentIssue).font(.footnote).foregroundStyle(.secondary)
+        }
         let message = !issue.isEmpty ? issue : ((taskState?.notice.isEmpty == false ? taskState?.notice : nil) ?? commands.notice)
         if !message.isEmpty { Text(message).font(.footnote).foregroundStyle(.secondary) }
         if configurationFailed {
@@ -640,27 +630,6 @@ struct PadConversationCreationPage: View {
                 }
             }
         }
-    }
-
-    private func pasteImage() -> Bool {
-        guard !submitted, !importing, let paste = PadComposerEditor.pastedImage() else { return false }
-        importing = true
-        Task {
-            defer { importing = false }
-            do {
-                let image = try await Task.detached { try PadImagePreparation.prepare(paste.data, fileName: paste.name) }.value
-                try appendImage(image)
-            } catch { issue = "无法添加图片，请检查格式、数量和大小。" }
-        }
-        return true
-    }
-
-    private func appendImage(_ image: ClientDraftImage) throws {
-        guard images.count < ComposerShellMetrics.maximumAttachments,
-              images.reduce(image.data.count, { $0 + $1.data.count }) <= 20 * 1024 * 1024 else {
-            throw PadImagePreparation.Failure.tooLarge
-        }
-        images.append(image)
     }
 
     private func acceptChat(_ outcome: PadEntityCommandState.Outcome) {

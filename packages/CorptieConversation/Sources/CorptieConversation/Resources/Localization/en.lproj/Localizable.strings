@@ -427,6 +427,8 @@
 "完全访问" = "Full Access";
 "权限" = "Permission";
 "添加图片" = "Add images";
+"从照片选择" = "Choose from Photos";
+"正在导入图片…" = "Importing images…";
 "从文件选择" = "Choose from Files";
 "截图" = "Take Screenshot";
 "当前设备或执行引擎不支持更改权限。" = "This device or provider does not support permission changes.";

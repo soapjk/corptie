@@ -483,8 +483,8 @@ struct UnifiedConversationCreateView: View {
                 guard !submissionStarted, self.catalog === source, revision == draftState.optionsRevision else { return }
                 draftState.choose(choice, models: models)
             }, logo: { id in ProviderBrandIcon.image(for: id, providers: available).map { Image(nsImage: $0) } },
-            addImages: { choosingImages = true }, takeScreenshot: takeScreenshot,
-            screenshotDisabledReason: screenshotDisabledReason, importing: draftState.importingLocalImages,
+            attachments: .init(chooseFiles: { choosingImages = true }, takeScreenshot: takeScreenshot,
+                screenshotDisabledReason: screenshotDisabledReason, importing: draftState.importingLocalImages),
             canSend: !submissionStarted && !busy && !draftState.importingLocalImages && validation == nil
                 && (hasSendableText || !imageURLs.isEmpty),
             busy: busy, submit: submit, content: content) {

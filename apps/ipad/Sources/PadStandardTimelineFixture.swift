@@ -9,7 +9,9 @@ import CorptieConversation
 /// No account restore, relay, LAN requests, sends or attachment uploads occur.
 struct PadStandardTimelineFixture: View {
     var body: some View {
-        if ProcessInfo.processInfo.environment["CORPTIE_REASONING_FIXTURE"] == "1" {
+        if let scene = ProcessInfo.processInfo.environment["CORPTIE_CREATION_FIXTURE"] {
+            CreationComposerFixture(task: scene == "task")
+        } else if ProcessInfo.processInfo.environment["CORPTIE_REASONING_FIXTURE"] == "1" {
             ComposerReasoningFixture()
         } else {
             StandardTimelineContent()
@@ -84,7 +86,7 @@ private struct StandardTimelineContent: View {
         let access = locked ? #"{"available":false,"reason":"SESSION_CONFIGURATION_LOCKED"}"# : #"{"available":true}"#
         return Data("""
             {"schemaVersion":1,"sessionId":"effort-fixture","modelCatalogScope":"fixture-options",
-             "readMessages":true,"send":{"available":false},"stop":{"available":false},"composer":true,
+             "readMessages":true,"send":{"available":false},"stop":{"available":false},"composer":true,"sendImages":true,
              "currentModel":"local","currentReasoningLevel":"\(level)",
              "models":[{"id":"local","name":"Local model","reasoningLevels":["low","medium","high","xhigh","max","ultra"]}],
              "switchModel":{"available":true},"switchReasoning":\(access)}
@@ -163,6 +165,19 @@ private struct StandardTimelineContent: View {
         workspace.capabilities = try! JSONDecoder().decode(ClientSessionCapabilities.self, from: initial)
         workspace.composerConfiguration = try! JSONDecoder().decode(ClientComposerConfiguration.self, from: initial)
         workspace.applyUsage(try! JSONDecoder().decode(ClientSessionUsage.self, from: service.usage))
+    }
+}
+
+private struct CreationComposerFixture: View {
+    let task: Bool
+    @State private var model = ComposerFixtureModel()
+    @State private var avatars = PadProjectAvatarStore()
+
+    var body: some View {
+        PadConversationCreationPage(primary: model.connection, primaryWorkspace: model.workspace,
+            primaryCommands: model.connection.projectCommands(), primaryAvatars: avatars,
+            projectID: .constant(task ? "fixture-project" : nil), close: {}, open: { _ in })
+            .environment(\.compactCreationControls, UIDevice.current.userInterfaceIdiom == .phone)
     }
 }
 

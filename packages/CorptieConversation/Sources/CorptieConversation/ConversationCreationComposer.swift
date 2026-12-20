@@ -200,10 +200,7 @@ public struct ConversationCreationComposer<Content: View, Usage: View>: View {
     let load: @MainActor (String, Bool) async throws -> ClientProviderModels
     let select: (SessionModelSelection, ClientProviderModels?) -> Void
     let logo: (String) -> Image?
-    let addImages: () -> Void
-    let takeScreenshot: (() -> Void)?
-    let screenshotDisabledReason: String?
-    let importing: Bool
+    let attachments: ComposerAttachmentMenuItems
     let canSend: Bool
     let busy: Bool
     let submit: () -> Void
@@ -219,8 +216,7 @@ public struct ConversationCreationComposer<Content: View, Usage: View>: View {
                 load: @escaping @MainActor (String, Bool) async throws -> ClientProviderModels,
                 select: @escaping (SessionModelSelection, ClientProviderModels?) -> Void,
                 logo: @escaping (String) -> Image? = { _ in nil },
-                addImages: @escaping () -> Void, takeScreenshot: (() -> Void)? = nil, screenshotDisabledReason: String? = nil,
-                importing: Bool, canSend: Bool, busy: Bool, submit: @escaping () -> Void,
+                attachments: ComposerAttachmentMenuItems, canSend: Bool, busy: Bool, submit: @escaping () -> Void,
                 @ViewBuilder content: () -> Content, @ViewBuilder usage: () -> Usage) {
         self.destinationID = destinationID
         self.locked = locked
@@ -232,10 +228,7 @@ public struct ConversationCreationComposer<Content: View, Usage: View>: View {
         self.load = load
         self.select = select
         self.logo = logo
-        self.addImages = addImages
-        self.takeScreenshot = takeScreenshot
-        self.screenshotDisabledReason = screenshotDisabledReason
-        self.importing = importing
+        self.attachments = attachments
         self.canSend = canSend
         self.busy = busy
         self.submit = submit
@@ -251,19 +244,12 @@ public struct ConversationCreationComposer<Content: View, Usage: View>: View {
             .contentShape(Rectangle())
     }
 
-    @ViewBuilder private var attachmentButton: some View {
-        if let takeScreenshot {
-            Menu {
-                ComposerAttachmentMenuItems(chooseFiles: addImages, takeScreenshot: takeScreenshot,
-                                            screenshotDisabledReason: screenshotDisabledReason)
-            } label: { addIcon }
+    private var attachmentButton: some View {
+        Menu { attachments } label: { addIcon }
             .corptieIconMenuStyle()
             .menuIndicator(.hidden)
             .fixedSize()
             .accessibilityIdentifier("creation-composer.more-actions")
-        } else {
-            Button(action: addImages) { addIcon }.buttonStyle(.corptieInline)
-        }
     }
 
     public var body: some View {
@@ -274,7 +260,7 @@ public struct ConversationCreationComposer<Content: View, Usage: View>: View {
             ComposerEditorRowLayout(minimumEditorWidth: 0, preservesLeadingContentWidth: true, compact: compact) {
                 HStack(spacing: compact ? 2 : 8) {
                     attachmentButton
-                        .disabled(importing)
+                        .disabled(attachments.importing)
                         .accessibilityLabel(Text("添加图片", bundle: .module))
                         .help(Text("添加图片", bundle: .module))
                     usage.fixedSize(horizontal: compact, vertical: false)

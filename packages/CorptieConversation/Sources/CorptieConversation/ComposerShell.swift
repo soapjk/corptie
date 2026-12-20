@@ -532,32 +532,56 @@ public struct ComposerActionGlyph: View {
     }
 }
 
-/// File picking and region capture share the plus menu in new and existing drafts.
+/// Both composers use the same source order. Only the host presents a picker.
 public struct ComposerAttachmentMenuItems: View {
-    private let chooseFiles: () -> Void
-    private let filesEnabled: Bool
-    private let takeScreenshot: () -> Void
+    let choosePhotos: (() -> Void)?
+    let photosEnabled: Bool
+    let chooseFiles: () -> Void
+    let filesEnabled: Bool
+    private let disabledReason: String?
+    let takeScreenshot: (() -> Void)?
     private let screenshotDisabledReason: String?
+    let importing: Bool
 
-    public init(chooseFiles: @escaping () -> Void, filesEnabled: Bool = true,
-                takeScreenshot: @escaping () -> Void, screenshotDisabledReason: String?) {
+    public init(choosePhotos: (() -> Void)? = nil, photosEnabled: Bool = true,
+                chooseFiles: @escaping () -> Void, filesEnabled: Bool = true,
+                takeScreenshot: (() -> Void)? = nil, screenshotDisabledReason: String? = nil,
+                importing: Bool = false, disabledReason: String? = nil) {
+        self.choosePhotos = choosePhotos
+        self.photosEnabled = photosEnabled
         self.chooseFiles = chooseFiles
         self.filesEnabled = filesEnabled
         self.takeScreenshot = takeScreenshot
         self.screenshotDisabledReason = screenshotDisabledReason
+        self.importing = importing
+        self.disabledReason = disabledReason
     }
 
     public var body: some View {
+        if let choosePhotos {
+            Button(action: choosePhotos) {
+                Label {
+                    Text(importing ? "正在导入图片…" : "从照片选择", bundle: .module)
+                } icon: { Image(systemName: "photo.on.rectangle") }
+            }
+            .accessibilityIdentifier("composer.choose-photos")
+            .accessibilityHint(Text(verbatim: photosEnabled ? "" : disabledReason ?? ""))
+            .disabled(!photosEnabled || importing)
+        }
         Button(action: chooseFiles) {
             Label { Text("从文件选择", bundle: .module) } icon: { Image(systemName: "folder") }
         }
-        .disabled(!filesEnabled)
-        Button(action: takeScreenshot) {
-            Label { Text("截图", bundle: .module) } icon: { Image(systemName: "camera.viewfinder") }
+        .accessibilityIdentifier("composer.choose-files")
+        .accessibilityHint(Text(verbatim: filesEnabled ? "" : disabledReason ?? ""))
+        .disabled(!filesEnabled || importing)
+        if let takeScreenshot {
+            Button(action: takeScreenshot) {
+                Label { Text("截图", bundle: .module) } icon: { Image(systemName: "camera.viewfinder") }
+            }
+            .accessibilityIdentifier("composer.screenshot")
+            .disabled(screenshotDisabledReason != nil || importing)
+            .help(screenshotDisabledReason.map { Text(verbatim: $0) } ?? Text("截图", bundle: .module))
         }
-        .accessibilityIdentifier("composer.screenshot")
-        .disabled(screenshotDisabledReason != nil)
-        .help(screenshotDisabledReason.map { Text(verbatim: $0) } ?? Text("截图", bundle: .module))
     }
 }
 
