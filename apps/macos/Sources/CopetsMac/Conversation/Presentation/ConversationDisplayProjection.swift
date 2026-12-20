@@ -7,6 +7,26 @@ import UniformTypeIdentifiers
 
 typealias ChatDisplayEntry = ConversationEntry<CodexThreadItem>
 
+extension ConversationEntry where Item == CodexThreadItem {
+    /// The shortcut strip owns open checklists and deliveries. Neither takes
+    /// a message slot from the transcript. Process groups already weigh zero.
+    var transcriptWeight: Int {
+        if case .message(let item) = kind {
+            if let plan = item.executionPlan, plan.isExecutionChecklist, plan.closed != true { return 0 }
+            if let kind = item.coordinationEvent?.kind, kind == "delivery" || kind == "failure" { return 0 }
+        }
+        return displayWeight
+    }
+}
+
+/// Fold a complete turn before cutting the reading window. Cutting between
+/// segments first would lose its primary process identity and count archived
+/// commentary as if it were still visible.
+func projectedDetailEntries(_ entries: [ChatDisplayEntry], errors: ConversationErrorProjection) -> [ChatDisplayEntry] {
+    let rows = uniquedChatDisplayEntries(entries.filter { !errors.isErrorOnly($0) })
+    return ConversationReplyProgressProjection.entries(ConversationAutomationGroup.grouping(rows))
+}
+
 struct DetailDisplayCache: Sendable {
     let sessionId: String
     let displayItems: [CodexThreadItem]
@@ -119,8 +139,9 @@ func makeDetailDisplayCache(
         visibleMessageLimit: visibleMessageLimit,
         signature: preparedDisplay.signature,
         sourceSignature: preparedDisplay.sourceSignature,
-        restorationAnchorRowID: preparedDisplay.resolvedRestorationAnchorRowID
-    ).projectingReplyProgress()
+        restorationAnchorRowID: preparedDisplay.resolvedRestorationAnchorRowID,
+        isPresentationPrepared: true
+    )
 }
 
 private func makeVisibleDetailDisplay(
@@ -135,29 +156,32 @@ private func makeVisibleDetailDisplay(
         ConversationTimeline.makeEntries(from: displayItems, showsPendingInputAsProcessing: true,
                                          isCancelled: { Task.isCancelled })
     }
-    let uniqueDisplayEntries = ConversationAutomationGroup.grouping(
-        uniquedChatDisplayEntries(displayEntries.filter { !errors.isErrorOnly($0) }))
-    let anchoredWindow = restorationAnchorRowID.flatMap { anchorRowID in
+    let projected = projectedDetailEntries(displayEntries, errors: errors)
+    let total = projected.reduce(0) { $0 + $1.transcriptWeight }
+    let anchor = restorationAnchorRowID.map { rowID in
+        ConversationReplyProgressProjection.containingRow(forRowID: rowID, in: projected)?.id ?? rowID
+    }
+    let anchoredWindow = anchor.flatMap { anchorRowID in
         restorationDetailEntries(
-            from: uniqueDisplayEntries,
+            from: projected,
             anchorRowID: anchorRowID,
             historyLimit: visibleMessageLimit
         )
     }
     let visibleEntries = anchoredWindow
-        ?? visibleDetailEntries(from: uniqueDisplayEntries, limit: visibleMessageLimit)
+        ?? visibleDetailEntries(from: projected, limit: visibleMessageLimit, totalWeight: total)
     return (
         displayItems: displayItems,
         errors: errors,
         visibleEntries: visibleEntries,
-        totalCount: uniqueDisplayEntries.reduce(0) { $0 + $1.displayWeight },
+        totalCount: total,
         signature: preparedSourceSignature ?? detailDisplaySignature(for: visibleEntries, visibleMessageLimit: visibleMessageLimit),
         sourceSignature: preparedSourceSignature ?? makeDetailSourceSignature(
             for: detail,
             visibleMessageLimit: visibleMessageLimit,
             restorationAnchorRowID: restorationAnchorRowID
         ),
-        resolvedRestorationAnchorRowID: anchoredWindow == nil ? nil : restorationAnchorRowID
+        resolvedRestorationAnchorRowID: anchoredWindow == nil ? nil : anchor
     )
 }
 
@@ -258,15 +282,15 @@ func restorationDetailEntries(
     return Array(displayEntries[lowerBound...upperBound])
 }
 
-func visibleDetailEntries(from displayEntries: [ChatDisplayEntry], limit: Int) -> [ChatDisplayEntry] {
-    guard displayEntries.reduce(0, { $0 + $1.displayWeight }) > limit else {
+func visibleDetailEntries(from displayEntries: [ChatDisplayEntry], limit: Int, totalWeight: Int? = nil) -> [ChatDisplayEntry] {
+    guard (totalWeight ?? displayEntries.reduce(0) { $0 + $1.transcriptWeight }) > limit else {
         return displayEntries
     }
     var remainingWeight = limit
     var startIndex = displayEntries.endIndex
     while startIndex > displayEntries.startIndex {
         let candidateIndex = displayEntries.index(before: startIndex)
-        let candidateWeight = displayEntries[candidateIndex].displayWeight
+        let candidateWeight = displayEntries[candidateIndex].transcriptWeight
         remainingWeight -= candidateWeight
         startIndex = candidateIndex
         if remainingWeight <= 0 {

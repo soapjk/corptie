@@ -69,6 +69,10 @@ struct ConversationReplyProgressProjectionTests {
         let waiting = project([running])
         #expect(waiting.entries.map(\.id) == ["message:user", "process:input:user"])
         #expect(waiting.entries.last?.processReplyState == .running)
+        let checklist = try message("checklist", type: "executionChecklist", role: nil, status: "completed")
+        let withChecklist = project([running, checklist])
+        #expect(withChecklist.entries.map(\.id) == ["message:user", "process:input:user", "message:checklist"])
+        #expect(withChecklist.entries.first(where: { $0.isProcessGroup })?.processReplyState == .running)
         if case .process(_, let items) = waiting.entries.last?.kind { #expect(items.isEmpty) }
         else { Issue.record("Missing pending process card") }
         let commentary = try message("commentary")
@@ -97,6 +101,26 @@ struct ConversationReplyProgressProjectionTests {
             notificationData["presentationRole"] = role
             let notice = try JSONDecoder().decode(ClientMessage.self, from: JSONSerialization.data(withJSONObject: notificationData))
             #expect(project([notice]).entries.map(\.id) == ["message:collaboration", "process:turn"])
+        }
+    }
+
+    @Test(arguments: ["executionPlan", "executionChecklist", "plan"])
+    func keepsOnePlanBetweenTheProcessAndTheReply(type: String) throws {
+        let user = try message("user", type: "userMessage", role: nil)
+        let plan = try message("plan", type: type, role: nil, status: "completed")
+        let tool = try message("tool", type: "mcpToolCall", role: nil)
+        let more = try message("more", type: "mcpToolCall", role: nil)
+        let old = try message("old"), latest = try message("latest")
+        let final = try message("answer", role: "final_answer", status: "completed")
+        for items in [[user, plan, tool, old], [user, tool, old, plan, more],
+                      [user, tool, old, more, latest, plan], [user, tool, old, more, plan, latest, final]] {
+            let result = project(items)
+            let prefix = ["message:user", "process:turn", "message:plan"]
+            let tail = items.contains(where: { $0.id == "answer" }) ? "answer"
+                : (items.contains(where: { $0.id == "latest" }) ? "latest" : "old")
+            #expect(result.entries.map(\.id) == prefix + ["message:" + tail])
+            #expect(result.resolveRowID("message:plan") == "message:plan")
+            #expect(ConversationReplyProgressProjection.entries(result.entries).map(\.id) == result.entries.map(\.id))
         }
     }
 

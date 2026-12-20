@@ -148,6 +148,7 @@ struct SessionConversationSurface: View {
     @State private var historyAnchorRestoreTask: Task<Void, Never>?
     @State private var earlierHistoryLoadState: EarlierHistoryLoadState
     @State private var pendingHistoryPageSessionID: String?
+    @State private var lastUnderfillCursor: String?
     @State private var historyRequestEpoch = 0
     private let timelineState: SessionTimelineState
     @State private var displaysLoadingDetail: Bool
@@ -478,6 +479,7 @@ struct SessionConversationSurface: View {
             historyAnchorRestoreTask?.cancel()
             historyAnchorRestoreTask = nil
             earlierHistoryLoadState = backendClient.earlierHistoryLoadState(for: sessionId)
+            lastUnderfillCursor = nil
             historyRequestEpoch &+= 1
             timelineRestorationIntent.reset(initialPosition: restorationTimelinePosition)
             viewportState.reset()
@@ -983,6 +985,7 @@ struct SessionConversationSurface: View {
     }
 
     private func jumpToLatest() {
+        lastUnderfillCursor = nil
         timelineState.setProtectsHistoryWindow(false)
         timelineRestorationIntent.clearAnchor()
         viewportState.jumpToLatest()
@@ -1323,11 +1326,15 @@ struct SessionConversationSurface: View {
     private func loadEarlierMessages(preservingLatestFollow: Bool) {
         guard let detail = displayedTimelineSnapshot,
               let session = selectedSession else { return }
-        if preservingLatestFollow, detail.items.count >= ResidentTimelineWindow.itemBudget { return }
-        let visibleWeight = cachedDisplayEntries.reduce(0) { $0 + $1.displayWeight }
+        if preservingLatestFollow {
+            guard acceptsPresentationUpdates, viewportState.followsLatest,
+                  requestedRestorationAnchorRowID == nil, cachedSessionId == session.id,
+                  visibleMessageLimit == cachedVisibleMessageLimit else { return }
+        }
+        let visibleWeight = cachedDisplayEntries.reduce(0) { $0 + $1.transcriptWeight }
         let hiddenCount = max(0, cachedTotalDisplayEntryCount - visibleWeight)
-        viewportState.prepareForHistoryPrepend(preservingLatestFollow: preservingLatestFollow)
         if hiddenCount > 0 {
+            viewportState.prepareForHistoryPrepend(preservingLatestFollow: preservingLatestFollow)
             ChatPerformanceRecorder.shared.increment(.historyPrepends)
             ChatPerformanceTrace.event("timeline.history.prepend", value: min(100, hiddenCount))
             visibleMessageLimit += 100
@@ -1338,6 +1345,16 @@ struct SessionConversationSurface: View {
             // still active; the old bounded tail would otherwise keep the
             // prepended rows hidden until a Session switch rebuilt it.
             guard pendingHistoryPageSessionID != session.id else { return }
+            if preservingLatestFollow {
+                // Local compaction sets hasMoreHistory even after sync has
+                // delivered its first page. Only request a real, new cursor.
+                let cursor = timelineState.syncRevision == nil
+                    ? timelineState.detail.flatMap { SessionHistoryPageMerger.oldestHistoryItem(in: $0.items)?.id }
+                    : timelineState.syncBefore
+                guard let cursor, cursor != lastUnderfillCursor, earlierHistoryLoadState == .idle else { return }
+                lastUnderfillCursor = cursor
+            }
+            viewportState.prepareForHistoryPrepend(preservingLatestFollow: preservingLatestFollow)
             pendingHistoryPageSessionID = session.id
             let previousVisibleMessageLimit = visibleMessageLimit
             visibleMessageLimit += 100

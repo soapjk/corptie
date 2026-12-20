@@ -260,6 +260,28 @@ final class TaskExecutionChecklistTimelineTests: XCTestCase {
             else { compactHeight = host.fittingSize.height; XCTAssertLessThan(compactHeight, 80) }
         }
     }
+    func testDockDoesNotConsumeMessageSlotsAndRevisedHistoryCannotReuseStalePlan() throws {
+        let open = try item(count: 3)
+        let revised = try item(count: 3, revision: 2)
+        let closed = try item(count: 3, revision: 3, closed: true)
+        let answer = CodexThreadItem(id: "answer", turnId: "older", turnStatus: "completed", type: "agentMessage",
+            title: "", text: "Previous", options: nil, status: nil, createdAt: nil)
+        let tail = CodexThreadItem(id: "tail", turnId: "live", turnStatus: "running", type: "agentMessage",
+            title: "", text: "Live", options: nil, status: nil, createdAt: nil)
+        func snapshot(_ plan: CodexThreadItem) -> SessionTimelineSnapshot {
+            SessionTimelineSnapshot(id: "test", title: "", source: nil, cwd: nil, createdAt: "", updatedAt: "",
+                turnCount: 3, items: [answer, plan, tail])
+        }
+        let cache = makeDetailDisplayCache(for: snapshot(open), sessionId: "test", visibleMessageLimit: 2)
+        XCTAssertEqual(cache.totalDisplayEntryCount, 2)
+        XCTAssertEqual(cache.displayEntries.map(\.id), ["message:answer", "message:" + open.id, "message:tail"])
+        let delta = DetailIncrementalProjection(cache: cache)
+        XCTAssertNil(delta.project(for: snapshot(revised), sessionId: "test", visibleMessageLimit: 2))
+        let history = makeDetailDisplayCache(for: snapshot(closed), sessionId: "test", visibleMessageLimit: 2)
+        XCTAssertEqual(history.totalDisplayEntryCount, 3)
+        XCTAssertEqual(history.displayEntries.map(\.id), ["message:" + open.id, "message:tail"])
+    }
+
     func testDockKeepsLatestChecklistOutsideHistoryWithoutDuplicatingRows() throws {
         let first = builder.nativeAppKitRow(ChatDisplayEntry(kind: .message(try item(count: 2))), expandedTurnIds: [])
         let latest = builder.nativeAppKitRow(ChatDisplayEntry(kind: .message(try item(count: 8))), expandedTurnIds: [])

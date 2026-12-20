@@ -115,6 +115,52 @@ final class ResizeWorkBudgetTests: XCTestCase {
         XCTAssertEqual(ResidentTimelineWindow.compact(detail(items: source), protectingHistory: false).items.count, 1000)
     }
 
+    func testReturnToLatestKeepsPriorMessagesWithoutMovingTheHistoryCursor() throws {
+        let state = SessionTimelineState(sessionID: "return-to-latest")
+        var answer = item(1, turn: "prior", type: "agentMessage")
+        answer.presentationRole = "final_answer"
+        var items = [item(0, turn: "prior"), answer, item(2, turn: "live"),
+                     item(3, turn: "live", type: "executionPlan")]
+        items += (4..<630).map { item($0, turn: "live", type: "commandExecution") }
+        state.setProtectsHistoryWindow(true)
+        state.apply(detail(items: items))
+        state.setProtectsHistoryWindow(false)
+        let tail = try XCTUnwrap(state.detail?.items)
+        XCTAssertEqual(tail.count, ResidentTimelineWindow.itemBudget)
+        XCTAssertEqual(SessionHistoryPageMerger.oldestHistoryItem(in: tail)?.id, "item-230")
+        let prefix = Array(items.prefix(4))
+        XCTAssertEqual(state.presentationDetail?.items, prefix + tail)
+        let cache = makeDetailDisplayCache(for: try XCTUnwrap(state.presentationDetail),
+            sessionId: "return-to-latest", visibleMessageLimit: 20)
+        XCTAssertTrue(cache.displayEntries.contains { $0.id == "message:item-1" })
+        state.apply(detail(items: items))
+        XCTAssertEqual(state.presentationDetail?.items, prefix + tail)
+        state.setProtectsHistoryWindow(true)
+        state.apply(detail(items: Array(items.dropFirst(2))))
+        XCTAssertEqual(state.presentationDetail?.items, items)
+        state.apply(detail(items: items))
+        XCTAssertEqual(state.presentationDetail?.items, items)
+        state.setProtectsHistoryWindow(false)
+        state.discardRetainedContext(for: ["item-1"])
+        state.apply(detail(items: tail))
+        XCTAssertFalse(try XCTUnwrap(state.presentationDetail).items.contains { $0.id == "item-1" })
+    }
+
+    func testStreamingTextUsesResidentIndexWithDisplayOnlyHistory() throws {
+        let state = SessionTimelineState(sessionID: "long-stream")
+        let items = [item(0, turn: "live")] + (1...500).map {
+            item($0, turn: "live", type: $0 == 500 ? "agentMessage" : "commandExecution")
+        }
+        state.syncedItemIDs = Set(items.map(\.id))
+        state.apply(detail(items: items))
+        let change = try JSONDecoder().decode(ClientMessage.self, from: Data(
+            #"{"id":"item-500","turnId":"live","type":"agentMessage","text":"Updated reply"}"#.utf8))
+        XCTAssertTrue(state.applyTextChange(index: 500, message: change, revision: "2"))
+        XCTAssertEqual(state.presentationDetail?.items.first?.id, "item-0")
+        XCTAssertEqual(state.presentationDetail?.items.last?.text, "Updated reply")
+        XCTAssertEqual(state.detail?.items.last?.text, "Updated reply")
+    }
+
     func testLongTaskRetainsPromptOutsideTheContiguousHistoryCursor() throws {
         let state = SessionTimelineState(sessionID: "long-task")
         var items = (0..<5000).map { item($0, turn: "long", type: $0 == 0 ? "userMessage" : "commandExecution") }

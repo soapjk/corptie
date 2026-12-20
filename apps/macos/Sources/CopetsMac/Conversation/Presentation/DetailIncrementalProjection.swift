@@ -20,21 +20,6 @@ struct DetailIncrementalProjection {
         requestedRestorationAnchorRowID: String? = nil,
         preparedSourceSignature: String? = nil
     ) -> (displayItems: [CodexThreadItem], errors: ConversationErrorProjection, visibleEntries: [ChatDisplayEntry], totalCount: Int, signature: String, sourceSignature: String)? {
-        guard let source = projectSource(for: detail, sessionId: sessionId,
-            visibleMessageLimit: visibleMessageLimit, requestedRestorationAnchorRowID: requestedRestorationAnchorRowID,
-            preparedSourceSignature: preparedSourceSignature) else { return nil }
-        let entries = uniquedChatDisplayEntries(ConversationReplyProgressProjection.entries(source.visibleEntries))
-        let removedWeight = source.visibleEntries.reduce(0) { $0 + $1.displayWeight }
-            - entries.reduce(0) { $0 + $1.displayWeight }
-        return (source.displayItems, source.errors, entries, max(0, source.totalCount - removedWeight), source.signature, source.sourceSignature)
-    }
-
-    private func projectSource(
-        for detail: SessionTimelineSnapshot,
-        sessionId: String,
-        visibleMessageLimit: Int,
-        requestedRestorationAnchorRowID: String?, preparedSourceSignature: String?
-    ) -> (displayItems: [CodexThreadItem], errors: ConversationErrorProjection, visibleEntries: [ChatDisplayEntry], totalCount: Int, signature: String, sourceSignature: String)? {
         guard requestedRestorationAnchorRowID == nil,
               cachedSessionId == sessionId,
               DetailTimelineIncrementalEligibility.canReuseCachedWindow(
@@ -43,20 +28,37 @@ struct DetailIncrementalProjection {
               ),
               cachedSourceItemCount > 0 else { return nil }
         let tailTurnID = detail.items.last(where: { !isLowSignalDetailProcessItem($0) })?.turnId
-        var nextDisplayItems: [CodexThreadItem] = []
-        nextDisplayItems.reserveCapacity(detail.items.count)
+        // Most streaming snapshots have no suppressed markers. Share their
+        // array storage until the first real omission, including for history.
+        var nextDisplayItems = detail.items
+        var filtering = false
         var firstTailTurnIndex: Int?
         var confirmations: [String: CodexThreadItem] = [:]
-        var receiptIndices: [String: Int] = [:]
+        var revisableIndices: [String: Int] = [:]
         // Fold coverage detection into the existing source-filter pass. No
         // historical hash, retained index or additional observer is needed.
-        for item in detail.items where !isLowSignalDetailProcessItem(item) {
-            if item.type == "collaborationConfirmation" { confirmations[item.id] = item }
-            if item.type == "automationEvent" { receiptIndices[item.id] = nextDisplayItems.count }
-            if firstTailTurnIndex == nil, item.turnId == tailTurnID {
-                firstTailTurnIndex = nextDisplayItems.count
+        for index in detail.items.indices {
+            let item = detail.items[index]
+            if isLowSignalDetailProcessItem(item) {
+                if !filtering {
+                    filtering = true
+                    nextDisplayItems = Array(detail.items[..<index])
+                    nextDisplayItems.reserveCapacity(detail.items.count)
+                }
+                continue
             }
-            nextDisplayItems.append(item)
+            let position = filtering ? nextDisplayItems.count : index
+            switch item.type {
+            case "collaborationConfirmation": confirmations[item.id] = item
+            case "automationEvent": revisableIndices[item.id] = position
+            case "executionPlan", "executionChecklist", "plan":
+                if item.turnId != tailTurnID { revisableIndices[item.id] = position }
+            default: break
+            }
+            if firstTailTurnIndex == nil, item.turnId == tailTurnID {
+                firstTailTurnIndex = position
+            }
+            if filtering { nextDisplayItems.append(item) }
         }
         guard nextDisplayItems.count >= cachedSourceItemCount,
               let cachedLast = cachedSourceTailItem,
@@ -79,9 +81,10 @@ struct DetailIncrementalProjection {
         // Reproject changed runs off the main thread. Never splice through a group.
         if nextDisplayItems.last?.type == "automationEvent" { return nil }
         for entry in cachedDisplayEntries {
-            guard case .message(let item) = entry.kind, item.type == "automationEvent" else { continue }
+            guard case .message(let item) = entry.kind,
+                  item.type == "automationEvent" || (item.turnId != tailTurnID && item.executionPlan != nil) else { continue }
             for record in entry.messageItems {
-                guard let index = receiptIndices[record.id], nextDisplayItems[index] == record else { return nil }
+                guard let index = revisableIndices[record.id], nextDisplayItems[index] == record else { return nil }
             }
         }
         // Confirmation cards are independent product rows, often before the
@@ -92,7 +95,7 @@ struct DetailIncrementalProjection {
                   let current = confirmations[old.id], current != old else { return entry }
             return ChatDisplayEntry(kind: .message(current))
         }
-        let confirmationDelta = zip(cachedDisplayEntries, reboundEntries).compactMap { old, new -> String? in
+        let confirmationDelta = confirmations.isEmpty ? "" : zip(cachedDisplayEntries, reboundEntries).compactMap { old, new -> String? in
             guard case .message(let before) = old.kind, case .message(let after) = new.kind,
                   before.type == "collaborationConfirmation",
                   before != after else { return nil }
@@ -110,8 +113,7 @@ struct DetailIncrementalProjection {
                   firstTailTurnIndex == cachedSourceItemCount,
                   appendedItems.allSatisfy({ $0.turnId == firstAppended.turnId }),
                   nextDisplayItems[cachedSourceItemCount - 1] == cachedLast else { return nil }
-            let appendedEntries = ConversationAutomationGroup.grouping(
-                makeChatDisplayEntries(from: Array(appendedItems)).filter { !errors.isErrorOnly($0) })
+            let appendedEntries = projectedDetailEntries(makeChatDisplayEntries(from: Array(appendedItems)), errors: errors)
             guard canIncrementallyAppendChatDisplayEntries(
                 cached: cachedDisplayEntries,
                 appended: appendedEntries
@@ -121,7 +123,7 @@ struct DetailIncrementalProjection {
                 displayItems: nextDisplayItems, errors: errors,
                 visibleEntries: visibleDetailEntries(from: combined, limit: visibleMessageLimit),
                 totalCount: cachedTotalDisplayEntryCount
-                    + appendedEntries.reduce(0) { $0 + $1.displayWeight },
+                    + appendedEntries.reduce(0) { $0 + $1.transcriptWeight },
                 signature: preparedSourceSignature ?? incrementalDisplaySignature(
                     previousSignature: reboundSignature,
                     tailEntries: appendedEntries
@@ -144,9 +146,9 @@ struct DetailIncrementalProjection {
         guard tailItems.lazy.filter({ $0.type == "userMessage" }).prefix(2).count < 2 else {
             return nil
         }
-        let nextTailEntries = ConversationAutomationGroup.grouping(makeChatDisplayEntriesForTurn(
+        let nextTailEntries = projectedDetailEntries(makeChatDisplayEntriesForTurn(
             stableChronologicalChatItems(Array(tailItems))
-        ).filter { !errors.isErrorOnly($0) })
+        ), errors: errors)
         guard let oldTailStart = cachedDisplayEntries.firstIndex(where: {
             chatDisplayEntryTurnId($0) == nextLast.turnId
         }) else {
@@ -167,8 +169,12 @@ struct DetailIncrementalProjection {
             }
         }
 
-        let oldTailWeight = oldTailEntries.reduce(0) { $0 + $1.displayWeight }
-        let nextTailWeight = nextTailEntries.reduce(0) { $0 + $1.displayWeight }
+        let oldTailWeight = oldTailEntries.reduce(0) { $0 + $1.transcriptWeight }
+        let nextTailWeight = nextTailEntries.reduce(0) { $0 + $1.transcriptWeight }
+        // An already clipped turn has no reliable prefix count. A shrinking
+        // tail may also need to bring an older message back into the window.
+        if cachedTotalDisplayEntryCount > visibleMessageLimit,
+           oldTailStart == 0 || nextTailWeight < oldTailWeight { return nil }
         let combined = Array(reboundEntries[..<oldTailStart]) + nextTailEntries
         let visibleEntries = visibleDetailEntries(from: combined, limit: visibleMessageLimit)
         let totalCount = max(0, cachedTotalDisplayEntryCount - oldTailWeight + nextTailWeight)

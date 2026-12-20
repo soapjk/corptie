@@ -163,7 +163,7 @@ public static func makeEntries<Item: ConversationTimelineItem>(
             continue
         }
         let isUserMessage = item.type == "userMessage"
-        let isTerminalItem = isTerminalTurnStatus(item.timelineTurnStatus)
+        let isTerminalItem = (item.type != "executionChecklist" && isTerminalTurnStatus(item.timelineTurnStatus))
             || item.presentationRole?.lowercased() == "final_answer"
         // Completed history marks *all* turn items terminal, including steps
         // preceding a collaboration card. Only an actual reply closes its
@@ -417,7 +417,8 @@ public static func entriesForTurn<Item: ConversationTimelineItem>(
             .compactMap(\.createdAt).first
     let isTerminalTurn = items.contains(where: {
         let kind = ConversationPresentationKind.resolve(type: $0.type, presentationRole: $0.presentationRole)
-        return kind != .collaborationMessage && kind != .collaborationConfirmation
+        // A saved checklist has its own completed envelope even during a live reply.
+        return $0.type != "executionChecklist" && kind != .collaborationMessage && kind != .collaborationConfirmation
             && isTerminalTurnStatus($0.timelineTurnStatus)
     })
     let turnEndedAt = items.reversed().compactMap(\.createdAt).first
@@ -523,7 +524,7 @@ public static func entriesForTurn<Item: ConversationTimelineItem>(
         }
     }
     if !taskChecklists.isEmpty {
-        let insertion = entries.lastIndex(where: { $0.isProcessGroup }).map { $0 + 1 }
+        let insertion = entries.firstIndex(where: { $0.isProcessGroup }).map { $0 + 1 }
             ?? entries.firstIndex(where: { entry in
                 if case .message(let item) = entry.kind { return item.type == "agentMessage" }
                 return false

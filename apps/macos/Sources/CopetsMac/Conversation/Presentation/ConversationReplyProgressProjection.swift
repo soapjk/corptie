@@ -21,8 +21,8 @@ extension DetailDisplayCache {
     func projectingReplyProgress() -> Self {
         guard !isPresentationPrepared else { return self }
         let projected = uniquedChatDisplayEntries(ConversationReplyProgressProjection.entries(displayEntries))
-        let removedWeight = displayEntries.reduce(0) { $0 + $1.displayWeight }
-            - projected.reduce(0) { $0 + $1.displayWeight }
+        let removedWeight = displayEntries.reduce(0) { $0 + $1.transcriptWeight }
+            - projected.reduce(0) { $0 + $1.transcriptWeight }
         let anchor = restorationAnchorRowID.map { rowID in
             ConversationReplyProgressProjection.containingRow(forRowID: rowID, in: projected)?.id ?? rowID
         }
