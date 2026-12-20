@@ -186,7 +186,7 @@ public struct ConversationCreationEditor<Editor: View, Attachments: View>: View 
             editor.frame(maxHeight: .infinity)
             attachments
         }
-        .frame(height: 112)
+        .frame(height: ComposerShellMetrics.maximumInputHeight)
         .padding(.horizontal, 10)
     }
 }

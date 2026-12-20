@@ -118,7 +118,8 @@ final class ComposerRegionIsolationTests: XCTestCase {
         }
 
         let host = NSHostingView(rootView: content(0, width: 720))
-        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 720, height: 112),
+        let editorHeight: CGFloat = 96
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 720, height: editorHeight),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
@@ -126,12 +127,13 @@ final class ComposerRegionIsolationTests: XCTestCase {
         try await settle(host)
         let text = try XCTUnwrap(editor(in: host))
         let scroll = try XCTUnwrap(text.enclosingScrollView)
-        XCTAssertEqual(host.fittingSize.height, 112, accuracy: 0.5)
-        XCTAssertEqual(scroll.frame.height, 112, accuracy: 0.5)
+        XCTAssertEqual(host.fittingSize.height, editorHeight, accuracy: 0.5)
+        XCTAssertEqual(scroll.frame.height, editorHeight, accuracy: 0.5)
         host.rootView = content(1, width: 720)
         try await settle(host)
-        XCTAssertEqual(host.fittingSize.height, 112, accuracy: 0.5)
-        XCTAssertEqual(scroll.frame.height, 112 - ComposerShellMetrics.attachmentStripHeight, accuracy: 0.5)
+        XCTAssertEqual(host.fittingSize.height, editorHeight, accuracy: 0.5)
+        XCTAssertEqual(scroll.frame.height, editorHeight - ComposerShellMetrics.attachmentStripHeight, accuracy: 0.5)
+        XCTAssertGreaterThanOrEqual(scroll.frame.height, ComposerShellMetrics.minimumInputHeight)
         XCTAssertTrue(editor(in: host) === text)
         text.string = "保留文字和选区"
         text.didChangeText()
@@ -141,9 +143,9 @@ final class ComposerRegionIsolationTests: XCTestCase {
         for (count, width) in [(0, 720), (1, 720), (images.count, 320), (0, 320)] {
             host.rootView = content(count, width: CGFloat(width))
             try await settle(host)
-            XCTAssertEqual(host.fittingSize.height, 112, accuracy: 0.5)
+            XCTAssertEqual(host.fittingSize.height, editorHeight, accuracy: 0.5)
             let stripHeight = count == 0 ? 0 : ComposerShellMetrics.attachmentStripHeight
-            XCTAssertEqual(scroll.frame.height, 112 - stripHeight, accuracy: 0.5)
+            XCTAssertEqual(scroll.frame.height, editorHeight - stripHeight, accuracy: 0.5)
             XCTAssertTrue(editor(in: host) === text)
             XCTAssertEqual(text.selectedRange(), selection)
             XCTAssertEqual(text.string, "保留文字和选区")
@@ -153,7 +155,7 @@ final class ComposerRegionIsolationTests: XCTestCase {
         text.didChangeText()
         host.rootView = content(1, width: 320)
         try await settle(host)
-        XCTAssertEqual(host.fittingSize.height, 112, accuracy: 0.5)
+        XCTAssertEqual(host.fittingSize.height, editorHeight, accuracy: 0.5)
         XCTAssertTrue(editor(in: host) === text)
         XCTAssertGreaterThan(text.frame.height, scroll.contentSize.height)
         XCTAssertEqual(controller.draft.text, text.string)
