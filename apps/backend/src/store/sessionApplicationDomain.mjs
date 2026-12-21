@@ -1,8 +1,7 @@
 import { readTaskResource } from "./repositories/sessionOwnershipRepository.mjs";
 import { sessionForkDomainHandlers } from "./sessionForkDomain.mjs";
 import { migrationComplete } from "./historyReadSources.mjs";
-import { eraseSessionRowsPage, eventErasurePredicates, fenceErasedBindings } from "./sessionErasure.mjs";
-import { deleteOwnedWriteReceipts } from "./storeWriteReceipts.mjs";
+import { eraseSessionRowsPage, eventErasurePredicates, fenceErasedBindings, removeSessionReceipts } from "./sessionErasure.mjs";
 import { childCreationSource } from "./childCreationSource.mjs";
 import { assignedConflictTargets } from "../application/worktreeExecutionBarrier.mjs";
 import { isMainThread } from "node:worker_threads";
@@ -159,11 +158,14 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       discussion: readWorkspaceDiscussionHandoff(store, session, messageContext.source?.messageId),
       directUserIntentContext: messageContext.hasReservedEvidence ? null : buildDirectUserMessageEvidence(store, reference, messageContext) };
   }
-  function preparePermanentDeletion(reference, logical) {
+  function preparePermanentDeletion(reference, logical, providerDeleted = false) {
     const session = store.getSession(reference.sessionId);
     const threads = new Map();
     function add(target) {
       if (!target.providerId || !target.providerSessionId) return;
+      // Creation rollback may have already removed this exact native thread.
+      if (providerDeleted && target.providerId === reference.providerId
+          && target.providerSessionId === reference.providerSessionId) return;
       if (store.selectOne(`SELECT 1 FROM provider_thread_bindings WHERE provider_id=?
           AND provider_session_id=? AND logical_session_id IS NOT ? LIMIT 1`,
         [target.providerId,target.providerSessionId,logical?.logicalSessionId ?? null])) return;
@@ -333,8 +335,9 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
         if (logical.activeWorkspaceId !== worktreeId) fail("SESSION_BINDING_CHANGED");
         if (sessionHasActiveRun(session) || store.hasUnsettledSessionRuntimeWork(sessionId)) fail("SESSION_BUSY");
         core.detachSession(sessionId);
-        store.deleteLogicalSessionByLegacySessionId(sessionId);
-        store.deleteSession(sessionId);
+        const binding = logical.activeBinding;
+        preparePermanentDeletion({ sessionId, logicalSessionId, bindingId: binding?.bindingId,
+          providerId: binding?.providerId, providerSessionId: binding?.providerSessionId }, logical);
         productEvents.recordProductEvent({ type: "SessionDeleted", eventId: `session-deleted:${sessionId}:${logicalSessionId}`,
           createdAt: new Date().toISOString(), payload: {sessionId, logicalSessionId, provider: logical.activeBinding?.providerId ?? session.external?.provider, reason},
           options: {detachedSession:true} });
@@ -421,12 +424,8 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       if (target === "complete") {
         if (job.threads.length) fail("SESSION_PROVIDER_CLEANUP_PENDING");
         const ids = [sessionId, job.logicalSessionId ?? sessionId];
-        deleteOwnedWriteReceipts(store, ids);
+        removeSessionReceipts(store, ids);
         store.db.run("DELETE FROM session_erasure_observations WHERE session_id=?", [sessionId]);
-        // Preserve revision numbers, but make older cursors refresh from the
-        // current inventory without storing a deleted session's identity.
-        store.db.run("UPDATE session_sync_summary_changes SET session_id='' WHERE session_id IN (?,?)", ids);
-        store.db.run("UPDATE state_change_log SET entity_type='protocol',entity_id='' WHERE entity_type='session' AND entity_id IN (?,?)", ids);
         store.db.run("DELETE FROM erased_session_ids WHERE id IN (?,?)", ids);
         store.db.run("DELETE FROM session_erasure_jobs WHERE session_id=?", [sessionId]);
       } else {
@@ -448,8 +447,10 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
         if (!store.selectOne("SELECT 1 FROM task_start_sessions WHERE session_id=?", [sessionId])) fail("SESSION_BINDING_CHANGED");
         const logical = currentRoute(reference, {allowMissing:true});
         if (logical) {
-          store.deleteLogicalSessionByLegacySessionId(sessionId);
-          store.db.run("UPDATE logical_sessions SET legacy_session_id=NULL WHERE logical_session_id=? AND deleted_at IS NOT NULL", [logical.logicalSessionId]);
+          // Compensation released the startup's route. Only its unbound
+          // placeholder is reusable on the next attempt.
+          store.db.run("DELETE FROM logical_sessions WHERE logical_session_id=? AND legacy_session_id=?",
+            [logical.logicalSessionId, sessionId]);
         }
         core.detachSession(sessionId);
         store.db.run("UPDATE sessions SET status='failed',summary=?,cwd=NULL,raw_json=? WHERE id=? AND deleted_at IS NULL",
@@ -457,27 +458,19 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
         store.scheduleSave();
       });
     },
-    removeSessionApplicationBinding(reference, permanent = false) {
-      if (permanent) {
-        const existing = store.selectOne("SELECT targets_json FROM session_erasure_jobs WHERE session_id=?", [reference.sessionId]);
-        if (existing) return JSON.parse(existing.targets_json);
-        if (store.selectOne("SELECT 1 FROM erased_session_ids WHERE id=?", [reference.sessionId])) return {completed:true};
-      }
+    removeSessionApplicationBinding(reference, { providerDeleted = false } = {}) {
+      const existing = store.selectOne("SELECT targets_json FROM session_erasure_jobs WHERE session_id=?", [reference.sessionId]);
+      if (existing) return JSON.parse(existing.targets_json);
       const logical = currentRoute(reference, { allowMissing: true });
+      if (!logical && !store.getSession(reference.sessionId)) return { completed: true, sessionId: reference.sessionId };
       if (!reference.bindingId && store.hasUnsettledSessionRuntimeWork(reference.sessionId)) fail("SESSION_BINDING_CHANGED");
       core.detachSession(reference.sessionId);
       core.detachSession(reference.providerSessionId);
-      let job;
-      if (permanent) {
-        job = preparePermanentDeletion(reference, logical);
-      } else {
-        store.deleteLogicalSessionByLegacySessionId(reference.sessionId);
-        store.deleteSession(reference.sessionId);
-      }
+      const job = preparePermanentDeletion(reference, logical, providerDeleted);
       productEvents.recordProductEvent({ type: "SessionDeleted", eventId: `session-deleted:${reference.sessionId}:${logical?.logicalSessionId ?? "unbound"}`,
         createdAt: new Date().toISOString(), payload: { sessionId: reference.sessionId,
           logicalSessionId: logical?.logicalSessionId ?? null, provider: reference.providerId }, options: { detachedSession: true } });
-      return job ?? true;
+      return job;
     }
   };
 }

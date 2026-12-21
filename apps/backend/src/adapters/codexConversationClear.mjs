@@ -5,7 +5,7 @@ import { defaultWorkspacePath } from "../utils/workspacePaths.mjs";
 
 // Provider-specific conversation replacement behind the shared clear contract.
 export function createCodexConversationClear({
-  store, codexRuntime, collaborationCore, ensureCodexSessionPermissions,
+  deleteSession, codexRuntime, collaborationCore, ensureCodexSessionPermissions,
   reserveSessionTitle, collaborationThreadOptionsForSession, codexAppServerSessionCapabilities,
   ensureLogicalRouteForCodexSession, sessionWithLogicalWorkspace, upsertManagedCodexSession, emitEvent
 }) {
@@ -68,7 +68,7 @@ export function createCodexConversationClear({
         activeTurnId: null
       }
     }, permissions);
-    await store.deleteSession(sessionId);
+    await deleteSession(sessionId, { source: "conversation-clear" });
     const logicalRoute = await ensureLogicalRouteForCodexSession(replacement, started);
     replacement = await sessionWithLogicalWorkspace(replacement, logicalRoute);
     await upsertManagedCodexSession(replacement, previousAgent?.agentId ?? null);

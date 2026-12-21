@@ -1231,7 +1231,8 @@ const { sendCodexProviderMessage } = createCodexTurnDispatcher({
   ensureCodexSessionPermissions, sessionWithLogicalWorkspace, collaborationThreadOptionsForSession
 });
 const { clearCodexAppServerSession } = createCodexConversationClear({
-  store: domainStore, codexRuntime, collaborationCore, ensureCodexSessionPermissions,
+  deleteSession: (id, context) => sessionApplicationService.deleteSession(id, context),
+  codexRuntime, collaborationCore, ensureCodexSessionPermissions,
   reserveSessionTitle, collaborationThreadOptionsForSession, codexAppServerSessionCapabilities,
   ensureLogicalRouteForCodexSession, sessionWithLogicalWorkspace, upsertManagedCodexSession, emitEvent
 });
@@ -1935,6 +1936,7 @@ const { prepareGitHubPush, generateGitHubPushCommitMessage, confirmGitHubPush } 
 });
 const { completeRepositoryWorktree, operateRepositoryWorktree } = createRepositoryWorktreeOperations({
   store: domainStore, gitWorkspaces, projectToolsets,
+  deleteSession: (id, context) => sessionApplicationService.deleteSession(id, context),
   resolveRepositoryCommitProtection, commitMessageForRepositoryWorktree,
   rebuildAndRestartRepositoryService, emitEvent
 });

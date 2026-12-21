@@ -1,3 +1,18 @@
+import { deleteOwnedWriteReceipts } from "./storeWriteReceipts.mjs";
+
+export function releaseStartupReservation(db, sessionId) {
+  db.run("DELETE FROM task_start_sessions WHERE session_id=?", [sessionId]);
+  db.run("UPDATE project_session_startup_operations SET reserved_session_id=NULL WHERE reserved_session_id=?", [sessionId]);
+  db.run("UPDATE execution_spaces SET reserved_session_id=NULL WHERE reserved_session_id=?", [sessionId]);
+}
+
+export function removeSessionReceipts(store, ids) {
+  deleteOwnedWriteReceipts(store, ids);
+  // Preserve the revision sequence so an older cursor refreshes its inventory.
+  store.db.run("UPDATE session_sync_summary_changes SET session_id='' WHERE session_id IN (?,?)", ids);
+  store.db.run("UPDATE state_change_log SET entity_type='protocol',entity_id='' WHERE entity_type='session' AND entity_id IN (?,?)", ids);
+}
+
 // These IDs protect an unfinished deletion across worker restarts.
 // Completion removes them with the job.
 export function installSessionErasure({db, selectOne, runDataMigrationOnce}) {
@@ -158,6 +173,9 @@ function erasePage(store, job, page) {
     for (const table of ["artifacts", "artifact_versions"]) {
       store.db.run(`UPDATE ${table} SET source_session_id=NULL,source_event_id=NULL WHERE source_session_id IN (?,?)`, ids);
     }
+  }
+  if (page.table === "sessions") {
+    releaseStartupReservation(store.db, job.sessionId);
   }
   if (page.snapshot) {
     const ids = [job.sessionId, job.logicalSessionId ?? job.sessionId];

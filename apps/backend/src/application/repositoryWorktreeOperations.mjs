@@ -3,10 +3,17 @@ import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 // Coordinates explicitly requested repository worktree operations.
 // Dependencies are repository/session services, never concrete Provider adapters.
 export function createRepositoryWorktreeOperations({
-  store, gitWorkspaces, projectToolsets,
+  store, deleteSession, gitWorkspaces, projectToolsets,
   resolveRepositoryCommitProtection, commitMessageForRepositoryWorktree,
   rebuildAndRestartRepositoryService, emitEvent
 }) {
+  async function deleteWorktreeSessions(source, reason) {
+    // Freeze the whole selection with its workspace checks in one transaction.
+    const ids = await store.retireRepositoryWorktreeSessions(source.worktreeId, source.sessions, reason);
+    for (const id of ids) await deleteSession(id, { source: reason });
+    return ids;
+  }
+
   async function completeRepositoryWorktree(sessionId, sourceWorktreeId, input = {}) {
     const logical = await store.getLogicalSessionByLegacySessionId(sessionId);
     if (!logical) throw new Error("The Session no longer has an active workspace route.");
@@ -47,7 +54,7 @@ export function createRepositoryWorktreeOperations({
       ignoreLogicalSessionIds: logicalSessionIds,
       deleteBranch: input.deleteBranch !== false
     });
-    const deletedSessionIds = await store.retireRepositoryWorktreeSessions(source.worktreeId, source.sessions, "worktreeCompleted");
+    const deletedSessionIds = await deleteWorktreeSessions(source, "worktreeCompleted");
     let restart = null;
     if (input.restartService !== false) {
       restart = await rebuildAndRestartRepositoryService(before.mainPath, before.projectGitBinding ? before.mainPath : undefined);
@@ -144,7 +151,7 @@ export function createRepositoryWorktreeOperations({
     }
 
     const deletedSessionIds = operations.deleteSessions
-      ? await store.retireRepositoryWorktreeSessions(source.worktreeId, source.sessions, "worktreeOperation") : [];
+      ? await deleteWorktreeSessions(source, "worktreeOperation") : [];
     let restart = null;
     if (operations.restartService) {
       restart = await rebuildAndRestartRepositoryService(before.mainPath, before.projectGitBinding ? before.mainPath : undefined);

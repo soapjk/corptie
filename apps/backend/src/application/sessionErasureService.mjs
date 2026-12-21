@@ -5,6 +5,9 @@ import { AGENT_PROVIDER_CAPABILITIES } from "../agent-provider/contracts.mjs";
 
 export function createSessionErasure({store, registry, resources, observations, directory}) {
   const flights = new Map();
+  // A fork dependency cannot change on a timer. Try again after another
+  // native deletion, a manual retry or a restart. Keep the durable job intact.
+  const blockedForks = new Map();
   // One outstanding maintenance write across all erasures. Rejoin the tail
   // after each commit so already waiting jobs and interactive writes can run.
   let pageQueue = Promise.resolve();
@@ -38,7 +41,11 @@ export function createSessionErasure({store, registry, resources, observations, 
         const result = await registry.invoke(thread.providerId,AGENT_PROVIDER_CAPABILITIES.SESSION_DELETE,reference,context);
         if (result === false) throw Object.assign(new Error("Provider refused Session deletion"),{code:"PROVIDER_SESSION_DELETE_REJECTED"});
       } catch (error) {
+        if (error.code === "SESSION_FORK_DEPENDENCY") blockedForks.set(job.sessionId, thread.providerId);
         if (!["SESSION_NOT_FOUND","THREAD_NOT_FOUND"].includes(error.code)) throw error;
+      }
+      for (const [id, provider] of blockedForks) {
+        if (provider === thread.providerId) blockedForks.delete(id);
       }
       await store.advanceSessionErasure(job.sessionId,thread);
     }
@@ -51,8 +58,16 @@ export function createSessionErasure({store, registry, resources, observations, 
     await store.advanceSessionErasure(job.sessionId,"complete");
     return {ok:true,deleted:true,sessionId:job.sessionId,logicalSessionId:job.logicalSessionId,providerDeleted:true};
   }
+  async function drain(job, context) {
+    if (job.completed) return {ok:true,deleted:true,sessionId:job.sessionId,providerDeleted:true};
+    if (!flights.has(job.sessionId)) flights.set(job.sessionId, finish(job,context).finally(()=>flights.delete(job.sessionId)));
+    return flights.get(job.sessionId);
+  }
   async function erase(id,context,service) {
     let job = await store.readSessionErasure(id);
+    if (context?.source === "erasure-retry" && blockedForks.has(job?.sessionId)) {
+      return {ok:true, deleted:false, pending:true, sessionId:job.sessionId};
+    }
     if (job?.completed) return {ok:true,deleted:true,sessionId:id,providerDeleted:true};
     if (!job) {
       let ref;
@@ -63,11 +78,9 @@ export function createSessionErasure({store, registry, resources, observations, 
       }
       await service.coordinationRequests?.cancelForMain(ref.logicalSessionId);
       job = await store.removeSessionApplicationBinding(Object.fromEntries(
-        ["sessionId","logicalSessionId","bindingId","routingVersion","providerId","providerSessionId"].map(k=>[k,ref[k]??null])),true,context?.source === "task-deletion");
+        ["sessionId","logicalSessionId","bindingId","routingVersion","providerId","providerSessionId"].map(k=>[k,ref[k]??null])));
     }
-    if (job.completed) return {ok:true,deleted:true,sessionId:id,providerDeleted:true};
-    if (!flights.has(job.sessionId)) flights.set(job.sessionId, finish(job,context).finally(()=>flights.delete(job.sessionId)));
-    return flights.get(job.sessionId);
+    return drain(job, context);
   }
   async function replay() {
     if (!directory) return;
@@ -81,5 +94,5 @@ export function createSessionErasure({store, registry, resources, observations, 
       while (job?.historyPage != null) job = await nextPage(job.sessionId);
     }
   }
-  return {erase,replay};
+  return {erase,drain,replay};
 }

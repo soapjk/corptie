@@ -83,6 +83,9 @@ test("deleting a failed reservation retires only the empty task without touching
     const operation = f.store.selectOne("SELECT state,input_json FROM task_deletion_operations WHERE task_id=?", [f.task.id]);
     assert.equal(operation.state, "succeeded");
     assert.equal(JSON.parse(operation.input_json).deleteWorktree, false);
+    assert.equal(f.store.selectOne("SELECT 1 FROM sessions WHERE id=?", [session.id]), null);
+    assert.equal(f.store.selectOne("SELECT 1 FROM task_start_sessions WHERE session_id=?", [session.id]), null);
+    assert.equal(f.store.selectOne("SELECT 1 FROM project_session_startup_operations WHERE reserved_session_id=?", [session.id]), null);
   } finally { await cleanup(f); }
 });
 
@@ -107,6 +110,7 @@ test("an interrupted reservation deletion resumes the same operation after the e
     assert.equal(result.state, "succeeded");
     assert.equal(result.attempt, 2);
     assert.equal(result.input.reservation.sessionId, session.id);
+    assert.equal(f.store.selectOne("SELECT 1 FROM sessions WHERE id=?", [session.id]), null);
     assert.ok(await store.getSession("provider:source"));
   } finally { await cleanup(f); }
 });
@@ -349,6 +353,7 @@ async function fixture(overrides = {}) {
     store.createLogicalSessionRoute({
       logicalSessionId: `session:worker:${calls.create}`, legacySessionId: id,
       providerThreadId: `thread:${calls.create}`, providerSessionId: nativeID,
+      ...(overrides.attachWorktree ? { worktreeId: allocation.worktreeId, repositoryId: allocation.repositoryId } : {}),
       providerId, boundCwd: workspace.canonicalWorktreePath, sessionName: task.title,
       sessionKind: "worker", projectId: project.id
     });
@@ -1477,5 +1482,26 @@ for (const other of [true, false]) test("desktop discard preserves a remaining w
     const result = await operation(discard);
     assert.equal(result.status, 409);
     assert.equal(f.store.listSessionsByTask(f.task.id).length, 2);
+  } finally { await cleanup(f); }
+});
+
+test("worktree retirement queues native erasure and releases the startup reservation", async () => {
+  const f = await fixture({ attachWorktree: true });
+  try {
+    await f.service.start({ ...input(), dispatchInitialTurn: false });
+    const store = projectWorkspaceTestStore(f.store);
+    const logicalSessionId = "session:worker:1";
+    const sessionId = f.store.getLogicalSession(logicalSessionId).legacySessionId;
+    const targets = [{ sessionId, logicalSessionId }];
+    await assert.rejects(store.retireRepositoryWorktreeSessions("another", targets, "worktreeOperation"),
+      { code: "SESSION_BINDING_CHANGED" });
+    assert.deepEqual(await store.retireRepositoryWorktreeSessions("worktree:one", targets, "worktreeOperation"), [sessionId]);
+    let job = await store.readSessionErasure(sessionId);
+    assert.equal(job.threads[0].providerSessionId, "provider:worker:1");
+    while (job.historyPage != null) job = await store.drainSessionErasurePage(sessionId);
+    assert.equal(f.store.selectOne("SELECT 1 FROM sessions WHERE id=?", [sessionId]), null);
+    assert.equal(f.store.selectOne("SELECT 1 FROM logical_sessions WHERE logical_session_id=?", [logicalSessionId]), null);
+    assert.equal(f.store.selectOne("SELECT 1 FROM task_start_sessions WHERE session_id=?", [sessionId]), null);
+    assert.ok(f.store.getSession("provider:source"));
   } finally { await cleanup(f); }
 });

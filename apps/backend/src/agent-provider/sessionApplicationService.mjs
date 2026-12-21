@@ -166,12 +166,13 @@ export class SessionApplicationService {
         providerId,
         providerSessionId: session.external?.sessionId ?? session.external?.threadId ?? session.id
       };
+      let providerResult = false;
       try {
-        await this.registry.invoke(providerId, AGENT_PROVIDER_CAPABILITIES.SESSION_DELETE, failedReference, context);
+        providerResult = await this.registry.invoke(providerId, AGENT_PROVIDER_CAPABILITIES.SESSION_DELETE, failedReference, context);
       } catch (cleanupError) {
         this.observeLifecycle({ type: "SessionCreationCleanupFailed", providerId, sessionId: session.id, errorCode: cleanupError?.code ?? "PROVIDER_CLEANUP_FAILED" });
       }
-      if (this.removeSessionBinding) await this.removeSessionBinding({ reference: failedReference, context });
+      if (this.removeSessionBinding) await this.removeSessionBinding({ reference: failedReference, providerResult, context });
       throw error;
     }
     if (context.deferToolHostFinalization !== true && (!context.reservedBindingId
@@ -192,8 +193,9 @@ export class SessionApplicationService {
             ?? session.external?.threadId
             ?? session.id
         };
+        let providerResult = false;
         try {
-          await this.registry.invoke(
+          providerResult = await this.registry.invoke(
             providerId,
             AGENT_PROVIDER_CAPABILITIES.SESSION_DELETE,
             failedReference,
@@ -209,7 +211,7 @@ export class SessionApplicationService {
         }
         if (this.removeSessionBinding) {
           try {
-            await this.removeSessionBinding({ reference: failedReference, context });
+            await this.removeSessionBinding({ reference: failedReference, providerResult, context });
           } catch (cleanupError) {
             this.observeLifecycle({
               type: "SessionCreationCleanupFailed",

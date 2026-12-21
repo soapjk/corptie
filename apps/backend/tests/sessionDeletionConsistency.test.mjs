@@ -12,6 +12,7 @@ import {AgentProviderRegistry} from '../src/agent-provider/agentProviderRegistry
 import {CallbackAgentProvider} from '../src/agent-provider/callbackAgentProvider.mjs';
 import {AGENT_PROVIDER_CAPABILITIES as C} from '../src/agent-provider/contracts.mjs';
 import {createSessionApplicationComposition} from '../src/application/sessionApplicationComposition.mjs';
+import {createSessionErasure} from '../src/application/sessionErasureService.mjs';
 import {createControlPlaneProjection} from '../src/application/controlPlaneProjection.mjs';
 
 async function fixture(t,{lostAcknowledgement=false,providerFailures=0}={}){
@@ -126,7 +127,7 @@ test('task erasure resumes durable bounded history pages after restart',async t=
  const f=await fixture(t);
  for(let i=0;i<260;i++)f.seed.upsertTimelineItemProjection(f.input.id,{id:"large:"+i,type:"agentMessage",text:"history"});
  const ref=await f.resolve(f.input.id);
- const job=await f.store.removeSessionApplicationBinding(ref,true,true);
+ const job=await f.store.removeSessionApplicationBinding(ref);
  assert.equal(job.historyPage,0);
  await f.store.drainSessionErasurePage(job.sessionId);
  assert.equal(f.seed.selectOne("SELECT count(*) n FROM session_items WHERE session_id=?",[job.sessionId]).n,133);
@@ -147,7 +148,7 @@ test('old phase-four jobs drain all inbox ownership paths in bounded commits and
   insert('binding',null,null,ref.bindingId);
   insert('session',f.input.id,null,'other');
   insert('keep','session:unrelated',null,'other');
-  await f.store.removeSessionApplicationBinding(ref,true,true);
+  await f.store.removeSessionApplicationBinding(ref);
   f.seed.db.run("UPDATE session_erasure_jobs SET targets_json=json_set(targets_json,'$.historyPage',4)");
   const count = () => f.seed.selectOne('SELECT count(*) n FROM provider_event_inbox').n;
   const before = count();
@@ -177,7 +178,7 @@ test('legacy page four resumes indexed inbox cleanup through all three ownership
  insert('binding',null,null,'binding:delete');
  insert('physical',null,f.input.id,'other');
  insert('unrelated',null,'session:unrelated','other');
- const job=await f.store.removeSessionApplicationBinding(await f.resolve(f.input.id),true,true);
+ const job=await f.store.removeSessionApplicationBinding(await f.resolve(f.input.id));
  for(let n=0;n<4;n++)await f.store.drainSessionErasurePage(job.sessionId);
  assert.equal((await f.store.readSessionErasure(job.sessionId)).historyPage,4);
  await f.store.drainSessionErasurePage(job.sessionId);
@@ -359,4 +360,42 @@ test("offline history purge is scoped, requires the reviewed set and rolls back 
     assert.ok(seed.selectOne("SELECT sql FROM sqlite_master WHERE name='task_snapshots_immutable_delete'"));
     assert.deepEqual(seed.selectAll("PRAGMA foreign_key_check"),[]);
   } finally { db.close(); }
+});
+
+test("a fork dependency pauses automatic retries without acknowledging deletion", async () => {
+  let attempts=0, completed=false;
+  const job = {sessionId:"parent", threads:[{providerId:"codex-app-server", providerSessionId:"parent"}]};
+  const erasure = createSessionErasure({
+    store:{readSessionErasure:async()=>job, advanceSessionErasure:async(_,step)=>{completed=step==="complete";}},
+    registry:{invoke:async()=>{if(++attempts===1)throw Object.assign(new Error("fork"),{code:"SESSION_FORK_DEPENDENCY"});}}
+  });
+  await assert.rejects(erasure.erase("parent",{}),{code:"SESSION_FORK_DEPENDENCY"});
+  assert.equal((await erasure.erase("parent",{source:"erasure-retry"})).pending,true);
+  assert.equal(attempts,1);
+  assert.equal(completed,false);
+  await erasure.erase("parent",{source:"http"});
+  assert.equal(completed,true);
+});
+
+test("creation rollback removes the failed route and never deletes a native thread twice", async t => {
+  const f = await fixture(t);
+  const result = await f.application().deleteUnusableSession("logical:delete", {source:"project-initialization-rollback"});
+  assert.equal(result.deleted, true);
+  assert.deepEqual(f.calls, ["native:delete"]);
+  assert.equal(f.seed.selectOne("SELECT 1 FROM sessions WHERE id=?", [f.input.id]), null);
+  assert.equal(f.seed.selectOne("SELECT 1 FROM logical_sessions WHERE logical_session_id='logical:delete'"), null);
+  assert.equal(f.seed.selectOne("SELECT 1 FROM session_erasure_jobs"), null);
+  assert.equal(f.seed.selectOne("SELECT 1 FROM erased_session_ids"), null);
+  assert.ok(f.seed.getSession("session:unrelated"));
+});
+
+test("a failed reserved binding keeps only its retryable placeholder", async t => {
+  const f = await fixture(t);
+  const project = f.seed.createProject({name:"Project",contributorAgentIds:[f.agent.agentId]});
+  const task = f.seed.createTask({title:"Startup",projectId:project.id});
+  f.seed.db.run("INSERT INTO task_start_sessions VALUES(?,?)", [task.id, f.input.id]);
+  await f.application().compensateStartupSession("logical:delete", { reservedSessionId:f.input.id });
+  assert.equal(f.seed.selectOne("SELECT 1 FROM logical_sessions WHERE logical_session_id='logical:delete'"), null);
+  assert.equal(f.seed.selectOne("SELECT 1 FROM provider_thread_bindings WHERE binding_id='binding:delete'"), null);
+  assert.equal(f.seed.getSession(f.input.id).awaitingStartupBinding, true);
 });

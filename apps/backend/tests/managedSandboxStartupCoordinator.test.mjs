@@ -122,6 +122,8 @@ for (const { dispatchInitialTurn, refuse } of [
         { type: "user", id: "user:local-macos" }, status);
       assert.equal(result.deleted, true);
       assert.deepEqual(store.listSessionsByTask(task.id), []);
+      assert.equal(store.selectOne("SELECT 1 FROM sessions WHERE id=?", [status.reservedSessionId]), null);
+      assert.equal(store.selectOne("SELECT 1 FROM execution_spaces WHERE reserved_session_id=?", [status.reservedSessionId]), null);
       await assert.rejects(access(createdCwd), {code: "ENOENT"});
       assert.equal(await readFile(join(source, "brief.md"), "utf8"), "original");
       return;

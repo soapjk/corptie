@@ -355,9 +355,14 @@ export function createSessionApplicationComposition({
     resolveRenameReference: id => requireSessionReference(id, { storedRead: true }),
     persistRenamedSession: ({ reference, title }) => store.renameSession(reference.sessionId, title),
     persistModelSelection: input => store.persistSessionModelConfiguration({ ...input, reference: referenceIdentity(input.reference) }),
-    removeSessionBinding: ({ reference, context }) => context?.reservedSessionId === reference.sessionId
-      ? store.resetStartupSessionBinding(referenceIdentity(reference), context.reason ?? "Session 启动失败。")
-      : store.removeSessionApplicationBinding(referenceIdentity(reference))
+    removeSessionBinding: async ({ reference, context, providerResult, providerError }) => {
+      const identity = referenceIdentity(reference);
+      if (context?.reservedSessionId === reference.sessionId) {
+        return store.resetStartupSessionBinding(identity, context.reason ?? "Session 启动失败。");
+      }
+      const job = await store.removeSessionApplicationBinding(identity, { providerDeleted: !providerError && providerResult !== false });
+      return erasure.drain(job, context);
+    }
   });
   sessionApplicationService.replaySessionErasures = erasure.replay;
   return sessionApplicationService;

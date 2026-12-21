@@ -39,7 +39,7 @@ test("Codex notifications and commands cannot fall back to legacy lifecycle proj
   const source = await readFile(sourceURL, "utf8");
   const receiver = await readFile(new URL("../src/adapters/codexNotificationReceiver.mjs", import.meta.url), "utf8");
   assert.match(source, /createCodexNotificationReceiver\(/);
-  const notificationBegin = receiver.indexOf("async function handleCodexAppServerNotification(message, context, liveItems)");
+  const notificationBegin = receiver.indexOf("async function handleCodexAppServerNotification(");
   const notificationEnd = receiver.indexOf("function handleCommittedCodexProviderEvent", notificationBegin);
   const notificationBody = receiver.slice(notificationBegin, notificationEnd);
   assert.notEqual(notificationBegin, -1);

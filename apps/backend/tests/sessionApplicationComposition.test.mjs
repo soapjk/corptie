@@ -267,7 +267,7 @@ test("restart recovery does not reroute a message delivery", async () => {
 test("deletion delegates the exact binding to one durable command", async () => {
   const calls = [];
   const service = createProductionComposition({ store: {
-    removeSessionApplicationBinding: async reference => { calls.push(reference); return true; }
+    removeSessionApplicationBinding: async reference => { calls.push(reference); return { completed: true }; }
   }, agentProviderRegistry: {}, sessionBindingRepository: {} });
   await service.removeSessionBinding({ reference: { sessionId: 'one', bindingId: 'binding', providerSessionId: 'native' } });
   assert.deepEqual(calls, [{ sessionId: 'one', bindingId: 'binding', providerSessionId: 'native',

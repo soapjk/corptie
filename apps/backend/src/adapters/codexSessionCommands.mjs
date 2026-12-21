@@ -184,7 +184,16 @@ export function createCodexSessionCommands({
   }
 
   async function deleteCodexProviderSession(reference) {
-    await codexRuntime.deleteThread(reference.providerSessionId);
+    try {
+      await codexRuntime.deleteThread(reference.providerSessionId);
+    } catch (error) {
+      // ACP wraps this specific native dependency as a generic internal error.
+      if (error?.data?.details?.includes?.("forked history still references it")) {
+        throw Object.assign(new Error("其他分叉会话仍在引用这段 Codex 历史，暂时无法删除。", { cause: error }),
+          { code: "SESSION_FORK_DEPENDENCY", statusCode: 409 });
+      }
+      throw error;
+    }
     invalidateWorkspaceRoute(reference.logicalSessionId);
     // Product Session deletion belongs to SessionApplicationService's common
     // removeSessionBinding hook. Keeping it out of the concrete Adapter is also

@@ -11,6 +11,13 @@ export function readDesktopCreationOperation(store, operationId) {
     LEFT JOIN task_start_sessions r ON r.task_id=t.id
     WHERE t.id=? AND o.origin_type='direct_user' AND o.operation_id=t.id`, [operationId]);
   if (!row) return null;
+  // A lost discard response can be replayed from the completed task operation.
+  // Never retain a session or a startup link just for acknowledgement.
+  if (row.deletionStatus === "deleted" && !row.reservedSessionId) {
+    row.reservedSessionId = store.selectOne(`SELECT json_extract(input_json,'$.reservation.sessionId') AS id
+      FROM task_deletion_operations WHERE task_id=? AND state='succeeded'
+        AND idempotency_key='discard-startup:' || json_extract(input_json,'$.reservation.sessionId')`, [row.taskId])?.id ?? null;
+  }
   // Failure before startup admission leaves only the hidden audit record.
   // The editor can be reused without deleting any resource or replaying a turn.
   const unstarted = row.status === "failed" && !row.deletionStatus && !row.reservedSessionId

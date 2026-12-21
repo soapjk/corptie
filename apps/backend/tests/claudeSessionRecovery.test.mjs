@@ -156,3 +156,24 @@ test("Claude history keeps prompt UUIDs and traces replies through tool results"
   assert.deepEqual(first.items.map(item => [item.id, item.turnId, item.text, item.turnStatus]),
     [["u", "u", "hello", "inProgress"], ["f", "u", "done", "completed"]]);
 });
+
+test("Claude deletion handles a removed worktree but never guesses between transcripts", async t => {
+  const configDirectory = await realpath(await mkdtemp(join(tmpdir(), "claude-delete-")));
+  t.after(() => rm(configDirectory, {recursive:true,force:true}));
+  const cwd = join(configDirectory, "removed");
+  const project = join(configDirectory, "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-").slice(0,100));
+  const calls = [];
+  const manager = new ClaudeAgentManager({ environment: () => ({CLAUDE_CONFIG_DIR:configDirectory}),
+    connect: async options => ({ close(){}, agent:{ request: async (method, args) => calls.push([options.cwd, method, args.sessionId]) } }) });
+  const reference = {hadConversation:true, logicalSessionId:"logical:one", metadata:{session:{external:{cwd}}}};
+  await assert.rejects(manager.delete("one", reference), {code:"ENOENT"});
+  await mkdir(project,{recursive:true});
+  assert.equal(await manager.delete("one", reference), true);
+  const write = id => writeFile(join(project, id+".jsonl"), JSON.stringify({type:"user",sessionId:id,cwd,
+    message:{content:'<corptie_direct_user_message_evidence logical_session_id="logical:one" event_id="test">'}}));
+  await write("native-one");
+  await manager.delete("one", reference);
+  await write("native-two");
+  await assert.rejects(manager.delete("one", reference), {code:"CLAUDE_TRANSCRIPT_ID_MISSING"});
+  assert.deepEqual(calls, [[configDirectory,"session/delete","native-one"]]);
+});

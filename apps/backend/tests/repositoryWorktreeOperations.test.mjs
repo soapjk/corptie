@@ -11,6 +11,7 @@ function fixture() {
   };
   const record = (name) => async (input) => { calls.push([name, input]); return { ok: true }; };
   const operations = createRepositoryWorktreeOperations({
+    deleteSession: record("erase"),
     store: {
       getLogicalSessionByLegacySessionId: () => ({
         logicalSessionId: "logical:one", activeBinding: { boundCwd: "/worktree" }
@@ -61,12 +62,19 @@ test("completion preserves protection, merge, cleanup, session retirement and re
     deleteSessions: true
   });
   assert.deepEqual(f.calls.map((call) => call[0]), [
-    "protect", "merge", "remove", "retire", "restart", "event"
+    "protect", "merge", "remove", "retire", "erase", "restart", "event"
   ]);
   assert.deepEqual(result.deletedSessionIds, ["session:one"]);
   assert.deepEqual(f.calls[2][1].ignoreLogicalSessionIds, ["logical:one"]);
   assert.deepEqual(f.calls[3], ["retire", f.source.worktreeId, f.source.sessions, "worktreeCompleted"]);
-  assert.equal(f.calls[5][1], "RepositoryWorktreeCompleted");
+  assert.deepEqual(f.calls[4], ["erase", "session:one"]);
+  assert.equal(f.calls[6][1], "RepositoryWorktreeCompleted");
+});
+
+test("deleting associated sessions without a merge waits for permanent deletion", async () => {
+  const f = fixture();
+  await f.operations.operateRepositoryWorktree("session:one", "tree:one", { deleteSessions: true });
+  assert.deepEqual(f.calls.map(call => call[0]), ["retire", "erase", "event"]);
 });
 
 test("synchronizing alone does not merge, delete sessions, remove worktrees or restart", async () => {

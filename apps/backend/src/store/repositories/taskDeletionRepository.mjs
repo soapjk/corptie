@@ -1,4 +1,5 @@
 import { retireArtifactReferenceTarget } from "./artifactRetention.mjs";
+import { releaseStartupReservation, removeSessionReceipts } from "../sessionErasure.mjs";
 import { emptyFailedStartup } from "../startupSessionIdentity.mjs";
 import { randomUUID } from "node:crypto";
 import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
@@ -208,6 +209,15 @@ export class TaskDeletionRepository {
       throw error;
     }
     this.runInTransaction(() => {
+      // Keep an interrupted claim retryable until the task actually commits.
+      const placeholders = this.selectAll(`SELECT id FROM sessions WHERE task_id=? AND deleted_at IS NOT NULL
+        AND json_extract(raw_json,'$.awaitingStartupBinding')=1 AND NOT EXISTS
+        (SELECT 1 FROM logical_sessions l WHERE l.legacy_session_id=sessions.id)`, [id]);
+      for (const { id: sessionId } of placeholders) {
+        releaseStartupReservation(this.db, sessionId);
+        this.db.run("DELETE FROM sessions WHERE id=?", [sessionId]);
+        removeSessionReceipts(this, [sessionId, sessionId]);
+      }
       this.db.run(`UPDATE repository_integration_runs SET conflict_task_id=NULL WHERE conflict_task_id=?`, [id]);
       // A retained Worktree remains in the project inventory, but no longer
       // participates as a live Task delivery. Historical receipts stay intact.

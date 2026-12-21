@@ -8,7 +8,7 @@ function fixture() {
     startThread: async () => { calls.push("start"); throw new Error("unavailable"); }
   };
   const operation = createCodexConversationClear({
-    store: { deleteSession: () => calls.push("delete") },
+    deleteSession: async id => calls.push(["delete", id]),
     codexRuntime: runtime,
     collaborationCore: { getAgentForSession: () => ({ agentId: "agent" }) },
     ensureCodexSessionPermissions: async (session) => session,
@@ -34,6 +34,7 @@ test("clear keeps the session's Fast setting on the replacement thread", async (
     title: "Title", status: "idle", external: { cwd: "/workspace", currentServiceTier: "priority" }
   });
   assert.equal(result.session.external.currentServiceTier, "priority");
+  assert.deepEqual(f.calls, ["reserve", ["delete", "session"], "upsert", "event", "release"]);
 });
 
 test("clear rejects an active run before allocating or reserving anything", async () => {

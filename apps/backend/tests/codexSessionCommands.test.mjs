@@ -160,6 +160,14 @@ test("native deletion invalidates only workspace preparation, never the product 
   assert.deepEqual(calls, [["delete-native", "replacement"], ["invalidate", "logical:1"]]);
 });
 
+test("native fork dependencies are distinct from other ACP internal errors", async () => {
+  const error = Object.assign(new Error("Internal error"), {code:-32603, data:{ details:"forked history still references it" }});
+  const commands = createCodexSessionCommands({ codexRuntime:{ deleteThread:async () => {throw error;} } });
+  await assert.rejects(commands.deleteCodexProviderSession({providerSessionId:"parent"}), {code:"SESSION_FORK_DEPENDENCY"});
+  error.data.details = "unrelated failure";
+  await assert.rejects(commands.deleteCodexProviderSession({providerSessionId:"other"}), e => e === error);
+});
+
 function fixture() {
   const calls = [];
   const session = { id: "stored", status: "blocked", external: { activeTurnId: "turn", currentModel: "old" } };

@@ -1,6 +1,7 @@
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { sessionBusyBeforeDispatch } from "../utils/dispatchDecision.mjs";
 import { randomUUID } from "node:crypto";
+import { realpath } from "node:fs/promises";
 import { validateInteractionAnswers } from "../application/interactionInput.mjs";
 import { elicitationInput, elicitationResponse, interactionError } from "../application/structuredInteraction.mjs";
 import { acpMcpServers, acpPromptContent, openAcpConversation } from "./acpConversation.mjs";
@@ -576,15 +577,18 @@ export class ClaudeAgentManager {
     const cwd = session?.cwd ?? reference.metadata?.session?.external?.cwd;
     const configDirectory = this.environment()?.CLAUDE_CONFIG_DIR;
     const transcript = session?.agentSessionId ?? reference.metadata?.session?.external?.agentSessionId
-      ?? await recoverClaudeSessionIdentity({configDirectory,cwd,logicalSessionId:reference.logicalSessionId});
+      ?? await recoverClaudeSessionIdentity({configDirectory,cwd,logicalSessionId:reference.logicalSessionId,
+        forDeletion: Boolean(reference.hadConversation)});
     if (transcript) {
       if (!configDirectory) {
         throw Object.assign(new Error("Isolated Claude transcript directory is unavailable"),{code:"CLAUDE_TRANSCRIPT_DIRECTORY_UNAVAILABLE"});
       }
-      try { await this.withConnection(cwd, connection => connection.agent.request("session/delete", { sessionId: transcript })); }
+      const launchDir = await realpath(cwd ?? configDirectory).catch(error => {
+        if (error.code === "ENOENT") return configDirectory;
+        throw error;
+      });
+      try { await this.withConnection(launchDir, connection => connection.agent.request("session/delete", { sessionId: transcript })); }
       catch (error) { if (error.code !== -32002) throw error; }
-    } else if (reference.hadConversation || session?.agentSessionId) {
-      throw Object.assign(new Error("Claude transcript identity could not be recovered"),{code:"CLAUDE_TRANSCRIPT_ID_MISSING"});
     }
     this.sessions.delete(id);
     return true;

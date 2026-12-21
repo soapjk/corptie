@@ -2,23 +2,34 @@ import { readdir, realpath } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
 import { userMessageWithoutSessionContext } from "../utils/sessionContextMessage.mjs";
-import { join } from "node:path";
+import { isAbsolute, join, normalize } from "node:path";
 
 // Repair old missing identity metadata, never import Provider history into the
 // product timeline. Read only the authoritative isolated runtime directory.
-export async function recoverClaudeSessionIdentity({ configDirectory, cwd, logicalSessionId }) {
-  if (!configDirectory || !cwd || !logicalSessionId) return null;
+export async function recoverClaudeSessionIdentity({ configDirectory, cwd, logicalSessionId, forDeletion = false }) {
+  const missing = () => Object.assign(new Error("Claude transcript identity could not be recovered"),
+    {code:"CLAUDE_TRANSCRIPT_ID_MISSING"});
+  if (!configDirectory || !cwd || !logicalSessionId) {
+    if (forDeletion) throw missing();
+    return null;
+  }
   try {
-    const canonicalCwd = await realpath(cwd);
+    // Task cleanup removes its worktree before reclaiming the native history.
+    const canonicalCwd = await realpath(cwd).catch(error => {
+      if (forDeletion && error.code === "ENOENT" && isAbsolute(cwd)) return normalize(cwd);
+      throw error;
+    });
     const prefix = canonicalCwd.replace(/[^a-zA-Z0-9]/g, "-").slice(0, 100);
     const root = join(configDirectory, "projects");
     const directories = (await readdir(root, { withFileTypes: true }))
       .filter(entry => entry.isDirectory() && entry.name.startsWith(prefix));
     const matches = new Set();
+    let hasCandidates = false;
     for (const directory of directories) {
       const project = join(root, directory.name);
       for (const entry of await readdir(project, { withFileTypes: true })) {
         if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
+        hasCandidates = true;
         const path = join(project, entry.name);
         const sessionId = entry.name.slice(0, -6);
         // Long-lived Sessions routinely exceed 32 MiB. Stream their identity
@@ -43,8 +54,14 @@ export async function recoverClaudeSessionIdentity({ configDirectory, cwd, logic
         }
       }
     }
+    // An empty project has nothing left to reclaim. An unreadable or
+    // ambiguous project must never be treated as a successful deletion.
+    if (forDeletion && hasCandidates && matches.size !== 1) throw missing();
     return matches.size === 1 ? [...matches][0] : null;
-  } catch { return null; }
+  } catch (error) {
+    if (forDeletion) throw error;
+    return null;
+  }
 }
 
 // Claude ACP assigns the prompt UUID to the SDK user message before enqueue.
