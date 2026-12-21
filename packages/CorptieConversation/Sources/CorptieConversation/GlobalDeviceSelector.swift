@@ -6,12 +6,17 @@ public struct GlobalDeviceOption: Identifiable, Hashable, Sendable {
     public let name: String
     public let icon: DeviceIcon
     public let detail: String?
+    public let routes: [DeviceConnectionRoute]
+    public let state: DeviceConnectionState?
 
-    public init(id: String, name: String, icon: DeviceIcon = .computer, detail: String? = nil) {
+    public init(id: String, name: String, icon: DeviceIcon = .computer, detail: String? = nil,
+                routes: [DeviceConnectionRoute] = [], state: DeviceConnectionState? = nil) {
         self.id = id
         self.name = name
         self.icon = icon
         self.detail = detail
+        self.routes = routes
+        self.state = state
     }
 
     static func matching(_ query: String, in devices: [Self]) -> [Self] {
@@ -19,6 +24,7 @@ public struct GlobalDeviceOption: Identifiable, Hashable, Sendable {
         if term.isEmpty { return devices }
         return devices.filter {
             $0.name.localizedStandardContains(term) || $0.detail?.localizedStandardContains(term) == true
+                || $0.routes.contains { $0.name.localizedStandardContains(term) }
         }
     }
 }
@@ -31,20 +37,36 @@ public struct GlobalDeviceSelector: View {
     @Binding private var selection: Set<String>?
     private let diameter: CGFloat
     private let refresh: (() -> Void)?
+    private let manageDevices: () -> Void
     @State private var presented = false
+    @State private var pendingManagement = false
 
     public init(devices: [GlobalDeviceOption], selection: Binding<Set<String>?>,
-                diameter: CGFloat, refresh: (() -> Void)? = nil) {
+                diameter: CGFloat, refresh: (() -> Void)? = nil, manageDevices: @escaping () -> Void) {
         self.devices = devices
         _selection = selection
         self.diameter = diameter
         self.refresh = refresh
+        self.manageDevices = manageDevices
     }
 
     public var body: some View {
+        trigger
+        .conversationCard(isPresented: $presented, above: true, circularToggle: true, onMobileDismiss: {
+            guard pendingManagement else { return }
+            pendingManagement = false
+            manageDevices()
+        }) {
+            DeviceMenu(devices: devices, selection: $selection, refresh: refresh,
+                       manageDevices: { openManagement() }) { presented = false }
+                .deviceAccessCards()
+        }
+    }
+
+    private var trigger: some View {
         let (shown, remaining) = Self.preview(devices, selection: selection)
         let summary = selectionSummary(total: shown.count + remaining, hasDevices: !shown.isEmpty)
-        Button { presented.toggle() } label: {
+        return Button { presented.toggle() } label: {
             symbols(shown, remaining: remaining)
                 .frame(width: diameter, height: diameter)
                 .contentShape(Circle())
@@ -53,9 +75,15 @@ public struct GlobalDeviceSelector: View {
         .help(summary)
         .accessibilityLabel(Text("筛选设备", bundle: .module))
         .accessibilityValue(summary)
-        .conversationCard(isPresented: $presented, above: true) {
-            DeviceMenu(devices: devices, selection: $selection, refresh: refresh) { presented = false }
-        }
+    }
+
+    private func openManagement() {
+        presented = false
+        #if os(macOS)
+        manageDevices()
+        #else
+        pendingManagement = true
+        #endif
     }
 
     private func selectionSummary(total: Int, hasDevices: Bool) -> Text {
@@ -135,6 +163,7 @@ private struct DeviceMenu: View {
     let devices: [GlobalDeviceOption]
     @Binding var selection: Set<String>?
     let refresh: (() -> Void)?
+    let manageDevices: () -> Void
     let close: () -> Void
     @State private var query = ""
 
@@ -151,7 +180,16 @@ private struct DeviceMenu: View {
                     .buttonStyle(.corptieInline)
                     .accessibilityLabel(Text("刷新设备", bundle: .module))
                 }
+                #if os(macOS)
+                DeviceManagementButton(action: manageDevices)
+                #else
+                Button(action: manageDevices) {
+                    Image(systemName: "gearshape").frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.corptieInline)
+                .accessibilityLabel(Text("设备管理", bundle: .module))
                 Button(strings("完成"), action: close).buttonStyle(.corptieAction)
+                #endif
             }
             TextField(strings("搜索设备"), text: $query)
                 .autocorrectionDisabled()
@@ -200,9 +238,15 @@ private struct DeviceMenu: View {
                         .accessibilityHidden(true)
                     DeviceBadge(id: device.id, icon: device.icon, side: 22)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(device.name).lineLimit(1).truncationMode(.middle)
+                        HStack(spacing: 5) {
+                            Text(device.name).lineLimit(1).truncationMode(.middle)
+                            ForEach(device.routes, id: \.rawValue) { $0.indicator }
+                        }
                         if let detail = device.detail, !detail.isEmpty {
-                            Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                            HStack(spacing: 4) {
+                                device.state?.indicator
+                                Text(detail).foregroundStyle(.secondary).lineLimit(2)
+                            }.font(.caption)
                         }
                     }
                     Spacer(minLength: 0)

@@ -244,7 +244,7 @@ struct SSHWorkspaceSetupView: View {
             Text(hostSetup ? L10n("SSH 项目主机") : L10n("SSH 远程 Workspace")).font(.title3.bold())
             Form {
                 if let savedConnection {
-                    Label("\(L10n("已连接并保存")) · \(savedConnection.label)", systemImage: "checkmark.circle.fill")
+                    Label("\(L10n("已保存")) · \(savedConnection.label)", systemImage: "checkmark.circle.fill")
                         .accessibilityIdentifier("ssh.connection.success")
                 } else {
                     connectionForm
@@ -401,6 +401,11 @@ struct SSHWorkspaceSetupView: View {
         connections.removeAll { $0.connectionId == connection.connectionId }
         connections.append(connection)
         selectedConnection = connection.connectionId
+        if hostSetup {
+            let directory = AppStateStore.shared.deviceProjects
+            await directory.discover(loadProjects: false)
+            await directory.connect(connection)
+        }
     }
 
     @MainActor private func saveWorkspace() async throws {

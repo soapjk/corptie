@@ -3,6 +3,16 @@ import SwiftUI
 import CorptieConversation
 import CorptieClientCore
 
+extension DesktopProjectDirectory {
+    func sshStatus(_ host: SSHConnectionResource) -> (text: String, state: DeviceConnectionState?) {
+        if connection(to: .configured(host)) != nil { return (L10n("已连接"), .online) }
+        if pages[host.id]?.loading == true { return (L10n("正在连接"), .connecting) }
+        if intent(host) == .disconnected { return (L10n("已手动断开"), nil) }
+        if pages[host.id]?.error != nil { return (L10n("暂时无法连接"), nil) }
+        return (L10n("待连接"), nil)
+    }
+}
+
 /// Only the persistent bottom bar owns discovery. Other pages consume the
 /// shared directory without subscribing to individual session changes.
 struct ConsoleDeviceFilter: View {
@@ -14,15 +24,20 @@ struct ConsoleDeviceFilter: View {
         var options = [GlobalDeviceOption(id: DesktopProjectDirectory.localID, name: L10n("本机"), icon: .local,
             detail: directory.discoveryError ?? (directory.discovering ? L10n("正在加载设备…") : nil))]
         for host in directory.hosts {
-            let page = directory.pages[host.id]
-            let detail: String?
-            if page?.loading == true { detail = L10n("正在加载…") }
-            else if let error = page?.error ?? directory.pages[DesktopProjectDirectory.chatsKey(host.id)]?.error {
-                detail = error
-            } else if host.requiresExplicitConnection && directory.connection(to: host) == nil {
-                detail = L10n("需手动连接")
-            } else { detail = nil }
-            options.append(.init(id: host.id, name: host.label, icon: host.deviceIcon, detail: detail))
+            let route: DeviceConnectionRoute
+            let status: (text: String, state: DeviceConnectionState?)
+            switch host {
+            case .configured(let ssh):
+                route = .ssh
+                status = directory.sshStatus(ssh)
+            case .shared:
+                route = .relay
+                status = directory.connection(to: host) == nil ? (L10n("待连接"), nil) : (L10n("已连接"), .online)
+            }
+            let error = directory.pages[host.id]?.error ?? directory.pages[DesktopProjectDirectory.chatsKey(host.id)]?.error
+            let detail = error.map { status.text + " · " + $0 } ?? status.text
+            options.append(.init(id: host.id, name: host.label, icon: host.deviceIcon, detail: detail,
+                                 routes: [route], state: status.state))
         }
         return options
     }
@@ -33,6 +48,9 @@ struct ConsoleDeviceFilter: View {
             set: { directory.selectDevices($0, loadProjects: loadProjects) }
         ), diameter: MainWindowNavigationRail.height, refresh: {
             Task { await directory.discover(loadProjects: loadProjects) }
+        }, manageDevices: {
+            AppTabRouter.shared.pendingSettingsTab = .devices
+            AppTabRouter.shared.selectTab(.settings)
         })
         .accessibilityIdentifier("project-outline-devices")
         .onReceive(BackendClient.shared.$isOnline.removeDuplicates()) { online = $0 }

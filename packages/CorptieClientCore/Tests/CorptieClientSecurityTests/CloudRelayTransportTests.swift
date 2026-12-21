@@ -67,6 +67,11 @@ struct CloudRelayTransportTests {
         #expect(request.value(forHTTPHeaderField: "X-Corptie-Relay-Cloud-Device-Id") == peer.uuidString.lowercased())
         #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
         #expect(request.value(forHTTPHeaderField: "Content-Type") == "application/json")
+        let identity = CloudRelayApplicationMessage.request(id: UUID(), method: "GET",
+            path: "/client/v1/me", headers: ["X-Corptie-Route-Info": "1", "X-Corptie-Host-Principal": "other"])
+        let probe = try CloudRelayMacAgent.localRequest(identity, peerID: peer, endpoint: endpoint)
+        #expect(probe.value(forHTTPHeaderField: "X-Corptie-Route-Info") == "1")
+        #expect(probe.value(forHTTPHeaderField: "X-Corptie-Host-Principal") == nil)
     }
     @Test func unansweredRelayRequestHasDeadlineAndDoesNotReplayMutation() async throws {
         let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1")!)

@@ -1,3 +1,8 @@
+"双向访问" = "Two-way access";
+"单向访问" = "One-way access";
+"仅可从 %@ 访问 %@" = "Access only from %@ to %@";
+"%@ 和 %@ 可互相访问" = "%@ and %@ can access each other";
+"本机" = "This Device";
 "待合并" = "Pending merge";
 "已合并" = "Merged";
 "已同步" = "Synchronized";
@@ -830,6 +835,7 @@
 "程序由运行环境指定" = "Executable set by runtime";
 "等待条件" = "Waiting for conditions";
 "筛选引擎" = "Filter engines";
+"设备管理" = "Device Management";
 "筛选设备" = "Filter devices";
 "管理" = "Manage";
 "管理 Worktree" = "Manage Worktree";

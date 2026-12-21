@@ -128,6 +128,17 @@ export class ClientDeviceSetup extends ClientDeviceGateway {
         if (this.state !== "ready") throw deviceError("REMOTE_ACCESS_DISABLED", 409);
         return reply(response, 201, { ...this.authority.invite(), address: this.address, certificate: this.certificate });
       }
+      // A hint for an already authenticated LAN peer. It grants no access and
+      // survives neither a backend restart nor an explicit relay stop.
+      if (request.method === "POST" && request.url === "/internal/client-devices/cloud-host") {
+        const { registrationId } = await readBody(request);
+        if (registrationId !== null && (typeof registrationId !== "string" ||
+            !/^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(registrationId))) {
+          throw deviceError("INVALID_CLOUD_DEVICE", 400);
+        }
+        this.cloudMacID = registrationId?.toLowerCase() ?? null;
+        return reply(response, 200, { updated: true });
+      }
       if (request.method === "POST" && request.url === "/internal/client-devices/cloud-grant") {
         if (this.state !== "ready") await this.enable();
         const input = await readBody(request);

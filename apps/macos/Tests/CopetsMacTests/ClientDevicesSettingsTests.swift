@@ -41,6 +41,25 @@ struct ClientDevicesSettingsTests {
         #expect(invocations == 0)
     }
 
+    @Test func matchedRoutesGroupByVerifiedKeyAndNeverByDisplayName() throws {
+        let cloud = UUID()
+        let data = Data("""
+        {"devices":[
+          {"id":"lan","name":"Phone","authSource":"local_pairing","revoked":false,"deviceKey":"paired"},
+          {"id":"relay","name":"Phone","authSource":"cloud_account","revoked":false,
+           "deviceKey":"paired","cloudDeviceId":"\(cloud)","activeRoute":"cloud"},
+          {"id":"other","name":"Phone","authSource":"local_pairing","revoked":false},
+          {"id":"old","name":"Phone","authSource":"local_pairing","revoked":true,"deviceKey":"paired"}
+        ],"pending":[]}
+        """.utf8)
+        let groups = try JSONDecoder().decode(ClientDeviceInventory.self, from: data).pairedDevices
+        #expect(groups.map(\.id) == ["paired", "other"])
+        let linked = try #require(groups.first)
+        #expect(linked.routes.map(\.id) == ["lan", "relay"])
+        #expect(linked.routes.compactMap(\.cloudDeviceId) == [cloud])
+        #expect(linked.routes.compactMap(\.activeRoute) == ["cloud"])
+    }
+
     @Test func deviceInventoryDecodesPendingAndRevokedWithoutCredentials() throws {
         let data = Data(#"{"devices":[{"id":"d","name":"iPad","revoked":true,"authSource":"local_pairing"}],"pending":[{"pairingId":"p","name":"New iPad","expiresAt":1}]}"#.utf8)
         let result = try JSONDecoder().decode(ClientDeviceInventory.self, from: data)
@@ -63,8 +82,8 @@ struct ClientDevicesSettingsTests {
         #expect(!view.contains("UserDefaults"))
         #expect(view.contains("approved: false"))
         #expect(view.contains(".alert("))
-        #expect(view.contains("Button(\"删除记录…\", role: .destructive) { deletion = item }"))
-        #expect(view.contains("Button(\"删除\", role: .destructive) {"))
+        #expect(view.contains("Button(L10n(\"删除记录…\"), role: .destructive) { deletion = item }"))
+        #expect(view.contains("Button(L10n(\"删除\"), role: .destructive) {"))
         #expect(view.contains("await deleteRevokedDevice(device.id)"))
         #expect(view.contains("action: \"delete\", body: [\"deviceId\": id]"))
         #expect(view.contains("仅删除本机已撤销的配对记录"))

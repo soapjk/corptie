@@ -39,7 +39,7 @@ struct ProjectAccessNotice: View {
     var body: some View {
         HStack(spacing: 6) {
             Text(issue.message).lineLimit(1).help(issue.message)
-            Button(L10n("设备接入")) {
+            Button(L10n("设备管理")) {
                 openedSettings = true
                 AppTabRouter.shared.pendingSettingsTab = .devices
                 AppTabRouter.shared.selectTab(.settings)

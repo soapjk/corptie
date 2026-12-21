@@ -167,7 +167,9 @@ import CorptieClientSecurity
     }
 }
 
-private actor RecoveryChannel: CloudRelaySecureChannel {
+actor RecoveryChannel: CloudRelaySecureChannel {
+    private let replies: [String: String]
+    init(replies: [String: String] = [:]) { self.replies = replies }
     private(set) var methods: [String] = []
     private var responses: [Data] = []
     private var waiter: CheckedContinuation<Data, Error>?
@@ -182,7 +184,7 @@ private actor RecoveryChannel: CloudRelaySecureChannel {
             headers: streaming ? ["Content-Type": "text/event-stream"] : [:])))
         let body = streaming
             ? "event: stream-ready\ndata: {\"schemaVersion\":2,\"pushPayloads\":true,\"eventRecovery\":\"snapshot\"}\n\n"
-            : "{}"
+            : (replies[message.path ?? ""] ?? "{}")
         enqueue(try PropertyListEncoder().encode(CloudRelayApplicationMessage.chunk(id: message.id,
             body: Data(body.utf8), final: !streaming)))
     }

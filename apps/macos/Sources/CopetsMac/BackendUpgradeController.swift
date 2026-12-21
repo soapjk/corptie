@@ -67,7 +67,10 @@ private final class BackendUpgradeController {
     private(set) var checking = false
     private(set) var cancelling = false
     private(set) var message = ""
-    private(set) var version = ""
+    private(set) var version = "" {
+        didSet { if !version.isEmpty { checkedAt = Date() } }
+    }
+    private(set) var checkedAt: Date?
     var confirming = false
 
     static func active(for host: SSHConnectionResource) -> BackendUpgradeController? {
@@ -242,10 +245,13 @@ struct BackendUpgradeControls: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 7) {
-                Label(L10n("后端"), systemImage: "server.rack")
+                Label(L10n("上次检测版本"), systemImage: "server.rack")
                     .font(.caption).foregroundStyle(.secondary)
                 if !upgrade.version.isEmpty {
                     Text(upgrade.version).font(.caption.monospacedDigit()).textSelection(.enabled)
+                    if let checked = upgrade.checkedAt {
+                        Text(checked, format: .dateTime.month().day().hour().minute()).font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 Spacer(minLength: 0)
                 if upgrade.canCancel {

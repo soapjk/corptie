@@ -156,7 +156,7 @@ struct PadAppShell: View {
         .ignoresSafeArea(.container, edges: tab == .workspace || keyboardViewport.isVisible ? .vertical : .top)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if tab != .workspace {
-                PadPhoneBottomBar(navigation: navigation, preferences: tabPreferences, connection: connection,
+                PadPhoneBottomBar(navigation: navigation, preferences: tabPreferences, connection: connection, workspace: workspace,
                                   bottomSafeArea: bottomSafeArea)
             }
         }
@@ -191,7 +191,7 @@ struct PadAppShell: View {
                 if wasBackgrounded {
                     wasBackgrounded = false
                     workspace.prepareForegroundRealtime()
-                    connection.requestRealtimeRecovery()
+                    connection.recoverOnForeground()
                 }
                 controls.activate(navigation.secondaryTab ?? tab, connection: connection)
             }
@@ -420,6 +420,7 @@ private struct PadNavigationRail: View {
 @MainActor @Observable
 private final class PadMobileNavigation {
     var quotaDestination: ProviderQuotaDestination?
+    var openDevices = false
     var selection = PadTab.workspace
     var secondaryTab: PadTab?
     var resourceFocus: ClientResourceFocus?
@@ -479,7 +480,7 @@ private struct PadResidentTabPage: View {
             WorkspaceView(connection: connection, workspace: workspace,
                 compactOpenSessionRequest: navigation.compactOpenSessionRequest,
                 phoneBar: usesRail ? nil : { bottomSafeArea in
-                    PadPhoneBottomBar(navigation: navigation, preferences: preferences, connection: connection,
+                    PadPhoneBottomBar(navigation: navigation, preferences: preferences, connection: connection, workspace: workspace,
                                       bottomSafeArea: bottomSafeArea)
                 },
                 onOpenWorktrees: { open(.worktrees) },
@@ -527,22 +528,51 @@ struct PadPhoneDeviceEmptyState: View {
     }
 }
 
+private extension PadWorkspaceDevice {
+    @MainActor func routeIcons(using connection: PadConnection, hasCloud: Bool) -> [DeviceConnectionRoute] {
+        switch route {
+        case .current: return [connection.connectedCloudMacID == nil ? .lan : .cloud]
+        case .paired(_, let fallback):
+            var routes: [DeviceConnectionRoute] = [.lan]
+            if hasCloud { routes.append(.cloud) }
+            if fallback != nil { routes.append(.relay) }
+            return routes
+        case .relay: return [.relay]
+        }
+    }
+}
+
 struct PadPhoneDeviceButton: View {
+    @ObservedObject private var profile = AccountProfileStore.shared
     let connection: PadConnection
+    let workspace: PadWorkspace
+    let manageDevices: () -> Void
 
     var body: some View {
         if let scope = connection.phoneScope {
-            let options = connection.workspaceDevices.map { device in
-                let detail = switch device.route {
-                case .current: "当前主机"
-                case .paired(_, let fallback): fallback == nil ? "已配对" : "已配对 · 可转接"
-                case .relay(let host): host.canOperate ? "转接 · 工作区" : "转接 · 仅项目目录"
+            let rows = connection.managedDevices(includeCloud: !profile.requiresProfileLogin)
+            let options = rows.compactMap { row -> GlobalDeviceOption? in
+                guard let device = row.host else { return nil }
+                let status: (text: String, state: DeviceConnectionState?)
+                switch device.route {
+                case .current:
+                    status = workspace.deviceStatus(connection)
+                case .paired(let id, let fallback):
+                    if fallback == nil && PadPairedHosts.shared.isUnreachable(id: id, address: device.name) {
+                        status = (PadL10n("暂时无法连接"), nil)
+                    } else {
+                        status = (PadL10n(fallback == nil ? "已配对" : "已配对 · 可转接"), nil)
+                    }
+                case .relay(let host):
+                    status = (PadL10n(host.canOperate ? "转接 · 工作区" : "转接 · 仅项目目录"), nil)
                 }
-                return GlobalDeviceOption(id: device.id, name: device.name, icon: connection.icon(for: device), detail: detail)
+                return GlobalDeviceOption(id: device.id, name: row.name, icon: row.icon,
+                                          detail: status.text, routes: device.routeIcons(using: connection, hasCloud: row.registration != nil),
+                                          state: status.state)
             }
             GlobalDeviceSelector(devices: options, selection: Binding(
                 get: { scope.selection.ids }, set: { connection.selectWorkspaceDevices($0) }
-            ), diameter: PadPhoneBottomBar.height)
+            ), diameter: PadPhoneBottomBar.height, manageDevices: manageDevices)
             .padGlassSurface(in: Circle(), interactive: true)
             .accessibilityIdentifier("phone-device-selector")
         }
@@ -556,6 +586,7 @@ struct PadPhoneBottomBar: View {
     fileprivate let navigation: PadMobileNavigation
     let preferences: PadTabPreferences
     let connection: PadConnection
+    let workspace: PadWorkspace
     let bottomSafeArea: CGFloat
 
     var body: some View {
@@ -564,7 +595,10 @@ struct PadPhoneBottomBar: View {
         PlatformNavigationGlassContainer {
             HStack(spacing: 10) {
                 PadPhoneTabBar(navigation: navigation, tabs: tabs)
-                PadPhoneDeviceButton(connection: connection)
+                PadPhoneDeviceButton(connection: connection, workspace: workspace) {
+                    navigation.openDevices = true
+                    navigation.open(.settings, visibleTabs: tabs, usesRail: false)
+                }
             }
         }
         .padding(.horizontal, 16)
@@ -838,6 +872,12 @@ private struct PadSettingsView: View {
         }
         .onChange(of: compact) { _, isCompact in
             if isCompact { settingsPath = [selectedTab] }
+        }
+        .onChange(of: navigation.openDevices, initial: true) { _, requested in
+            guard requested else { return }
+            selectedTab = .devices
+            settingsPath = [.devices]
+            navigation.openDevices = false
         }
         .onChange(of: navigation.quotaDestination, initial: true) { _, destination in
             guard let destination else { return }
@@ -1179,7 +1219,7 @@ private struct PadTabConfigurationView: View {
     }
 }
 
-private struct PadDeviceSettingsView: View {
+struct PadDeviceSettingsView: View {
     let connection: PadConnection
     let workspace: PadWorkspace
     var fromAccount = false
@@ -1341,15 +1381,34 @@ private struct PadDeviceList: View {
         List {
             Section {
                 if profile.requiresProfileLogin || connection.accountDirectory == .registrationRequiresLogin {
-                    Button("重新登录", action: openCloudAccount).disabled(connection.busy)
+                    Button("重新登录", action: openCloudAccount).buttonStyle(.corptieRow).disabled(connection.busy)
                 } else if connection.cloudAccountNeedsRecovery && connection.cloudAccountState != .restoring {
-                    Button("重试验证") { Task { await connection.retryCloudRestore() } }.disabled(connection.busy)
+                    Button("重试验证") { Task { await connection.retryCloudRestore() } }.buttonStyle(.corptieRow).disabled(connection.busy)
                 }
                 ForEach(rows) { row in
-                    NavigationLink {
-                        PadDeviceDetails(device: row, connection: connection, workspace: workspace,
-                                         disconnected: disconnected, listFeedback: $feedback)
-                    } label: { label(row) }
+                    HStack(spacing: 8) {
+                        NavigationLink {
+                            PadDeviceDetails(device: row, connection: connection, workspace: workspace,
+                                             disconnected: disconnected, listFeedback: $feedback)
+                        } label: { label(row) }
+                        if row.host != nil {
+                            DeviceAccessIndicator(.outgoing, name: row.name, localName: UIDevice.current.name)
+                        }
+                        if row.isCurrent {
+                            Button("断开连接") {
+                                connection.disconnect()
+                                disconnected()
+                            }.buttonStyle(.corptieAction).disabled(connection.busy)
+                        } else if row.host == nil, let mac = row.registration, mac.kind == .mac, connection.canSelectCloudMac {
+                            Button("连接") {
+                                Task {
+                                    if !(await connection.connectCloud(to: mac)) {
+                                        feedback = connection.targetNotice ?? connection.cloudNotice
+                                    }
+                                }
+                            }.buttonStyle(.corptieAction).disabled(connection.busy)
+                        }
+                    }
                     .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
                     .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 49 }
                 }
@@ -1363,6 +1422,7 @@ private struct PadDeviceList: View {
             }
         }
         .listStyle(.insetGrouped)
+        .deviceAccessCards()
         .refreshable {
             guard connection.cloudSignedIn, !connection.busy else { return }
             feedback = ""
@@ -1378,11 +1438,16 @@ private struct PadDeviceList: View {
                 Text(row.name).font(.body.weight(.medium)).lineLimit(2)
                 HStack(spacing: 5) {
                     if row.isCurrent {
-                        PadCurrentDeviceStatus(connection: connection, workspace: workspace)
+                        let status = workspace.deviceStatus(connection)
+                        status.state?.indicator
+                        Text(status.text)
                         Text("·")
                     } else if let host = row.host, case .paired(let id, nil) = host.route,
                               PadPairedHosts.shared.isUnreachable(id: id, address: host.name) {
-                        Text("已离线 ·")
+                        Text("暂时无法连接 ·")
+                    }
+                    if let host = row.host {
+                        ForEach(host.routeIcons(using: connection, hasCloud: row.registration != nil), id: \.rawValue) { $0.indicator }
                     }
                     Text(row.subtitle)
                 }
@@ -1391,29 +1456,20 @@ private struct PadDeviceList: View {
         }
         .frame(maxWidth: .infinity, minHeight: 67, alignment: .leading)
         .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
     }
-
-
 }
 
-private struct PadCurrentDeviceStatus: View {
-    let connection: PadConnection
-    let workspace: PadWorkspace
-
-    var body: some View {
+private extension PadWorkspace {
+    func deviceStatus(_ connection: PadConnection) -> (text: String, state: DeviceConnectionState?) {
         let status = PadServerConnectionStatus.resolve(hasPairing: connection.connected,
-            realtimeConnected: workspace.realtimeConnected, hasInterrupted: workspace.realtimePausedAt != nil,
-            reconnectFailed: workspace.realtimeReconnectFailed)
+            realtimeConnected: realtimeConnected, hasInterrupted: realtimePausedAt != nil,
+            reconnectFailed: realtimeReconnectFailed)
         switch status {
-        case .connected:
-            HStack(spacing: 4) {
-                Circle().frame(width: 7, height: 7).accessibilityHidden(true)
-                Text("已连接").fontWeight(.medium)
-            }.foregroundStyle(.green)
-        case .connecting: Text("正在连接")
-        case .streamInterrupted: Text(connection.networkAvailable ? "正在重连" : "已离线")
-        case .disconnected: Text("已断开")
+        case .connected: return (PadL10n("已连接"), .online)
+        case .connecting: return (PadL10n("正在连接"), .connecting)
+        case .streamInterrupted:
+            return connection.networkAvailable ? (PadL10n("正在重连"), .connecting) : (PadL10n("已离线"), .offline)
+        case .disconnected: return (PadL10n("已断开"), nil)
         }
     }
 }
@@ -1440,7 +1496,31 @@ private struct PadDeviceDetails: View {
                     LabeledContent("系统", value: UIDevice.current.systemName + " " + UIDevice.current.systemVersion)
                 }
                 if device.isCurrent {
-                    LabeledContent("连接方式", value: connection.connectedThroughCloud ? "Cloud" : "局域网")
+                    LabeledContent("连接方式", value: connection.usesCloudRoute ? "Cloud" : PadL10n("局域网"))
+                    if let issue = connection.alternateRouteIssue {
+                        Text(issue).foregroundStyle(.secondary)
+                    }
+                    if connection.linkedCloudMacID != nil {
+                        LabeledContent(connection.usesCloudRoute ? "局域网" : "Cloud",
+                            value: connection.usesCloudRoute && connection.lanRouteUnreachable ? PadL10n("当前网络不可达") : PadL10n("已关联"))
+                    } else if connection.canSelectCloudMac && !connection.usesCloudRoute {
+                        LabeledContent("Cloud", value: PadL10n("尚未关联"))
+                        Text("请在 Mac 上开启 Cloud 共享。").font(.footnote).foregroundStyle(.secondary)
+                        if !connection.availableCloudMacs.isEmpty {
+                            DisclosureGroup("关联已有主机") {
+                                ForEach(connection.availableCloudMacs, id: \.id) { mac in
+                                    Button {
+                                        Task {
+                                            let linked = await connection.associateCloudMac(mac)
+                                            feedback = linked ? "" : connection.cloudNotice
+                                        }
+                                    } label: {
+                                        Text(mac.displayName + " · " + String(mac.id.uuidString.prefix(8)))
+                                    }.buttonStyle(.corptieRow).disabled(connection.busy)
+                                }
+                            }
+                        }
+                    }
                 }
             }
             if let host = device.host {
@@ -1528,7 +1608,7 @@ private struct PadDeviceDetails: View {
             }
         } message: { device in
             CloudDeviceRemovalMessage(device: device,
-                disconnectsCurrentMac: device.id == connection.connectedCloudMacID)
+                disconnectsCurrentMac: connection.usesAccountGrant && device.id == connection.linkedCloudMacID)
         }
     }
 
@@ -1580,11 +1660,12 @@ private struct PadPairedHostDetails: View {
                 ProjectDirectorySettingsSection {
                     try ClientSessionAPI(transport: await connection.transport())
                 }
+                Button("断开连接") { connection.disconnect() }.buttonStyle(.corptieRow)
             } else if connection.lanConnecting {
                 ProgressView("正在验证主机…")
-            } else if !connection.lanConnectionNotice.isEmpty {
-                Text(connection.lanConnectionNotice)
-                Button("重试") { Task { await connection.connectIfNeeded() } }
+            } else {
+                if !connection.lanConnectionNotice.isEmpty { Text(connection.lanConnectionNotice) }
+                Button("连接") { Task { await connection.reconnect() } }
                     .buttonStyle(.corptieRow)
             }
         }

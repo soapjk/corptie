@@ -431,6 +431,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
                     }
                     self.agent = next
                     self.connected = true
+                    self.publishHost(current.identity.id)
                     self.status = "远程连接在线 · 通信内容端到端加密"
                     self.refreshDirectoryIfNeeded(current, configuration: configuration)
                     delay = 1
@@ -463,7 +464,22 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
         }
     }
 
+    // Serialize updates so a slow announce cannot overtake sign-out.
+    private var hostAnnouncement: Task<Void, Never>?
+
+    private func publishHost(_ id: UUID?) {
+        guard let root = BackendClient.shared.settings?.dataRoot, !root.isEmpty else { return }
+        let previous = hostAnnouncement
+        hostAnnouncement = Task {
+            await previous?.value
+            let value: Any = id.map { $0.uuidString as Any } ?? NSNull()
+            _ = try? await LocalDeviceAdminClient.request(
+                dataRoot: root, action: "cloud-host", body: ["registrationId": value])
+        }
+    }
+
     private func stopAgent() {
+        publishHost(nil)
         directoryGeneration = UUID()
         directoryTask?.cancel(); directoryTask = nil
         agentTask?.cancel()

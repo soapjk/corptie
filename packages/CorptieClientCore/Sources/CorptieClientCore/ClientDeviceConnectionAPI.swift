@@ -15,6 +15,8 @@ public struct CloudOfflineLANGrant: Decodable, Sendable {
 public struct ClientDeviceIdentity: Decodable, Sendable {
     public let deviceId: String
     public let serverId: String
+    public let cloudMacID: UUID?
+    public let hostCertificate: String?
 }
 
 public struct ClientDeviceConnectionAPI: Sendable {
@@ -22,8 +24,9 @@ public struct ClientDeviceConnectionAPI: Sendable {
 
     public init(transport: BackendTransport) { self.transport = transport }
 
-    private func identityData(connectionID: UUID? = nil, timeout: TimeInterval? = nil) async throws -> Data {
+    private func identityData(connectionID: UUID? = nil, timeout: TimeInterval? = nil, routeInfo: Bool = false) async throws -> Data {
         var request = try transport.endpoint.request(path: ["client", "v1", "me"])
+        if routeInfo { request.setValue("1", forHTTPHeaderField: "X-Corptie-Route-Info") }
         if let connectionID { request.setValue(connectionID.uuidString, forHTTPHeaderField: "X-Corptie-Connection-ID") }
         if let timeout { request.timeoutInterval = timeout }
         return try await transport.data(for: request).0
@@ -31,6 +34,11 @@ public struct ClientDeviceConnectionAPI: Sendable {
 
     public func identity(connectionID: UUID? = nil) async throws -> ClientDeviceIdentity {
         let data = try await identityData(connectionID: connectionID)
+        return try JSONDecoder().decode(ClientDeviceIdentity.self, from: data)
+    }
+
+    public func routeIdentity(connectionID: UUID? = nil, timeout: TimeInterval = 4) async throws -> ClientDeviceIdentity {
+        let data = try await identityData(connectionID: connectionID, timeout: timeout, routeInfo: true)
         return try JSONDecoder().decode(ClientDeviceIdentity.self, from: data)
     }
 

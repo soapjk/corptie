@@ -39,7 +39,7 @@ enum SettingsTab: Hashable, CaseIterable {
         case .provider: "Provider"
         case .appearance: "外观"
         case .notifications: "Notifications"
-        case .devices: "设备接入"
+        case .devices: "设备管理"
         case .proxy: "Proxy"
         case .gateway: "Gateway"
         case .roles: "Roles"

@@ -181,6 +181,14 @@ export class ClientDeviceAuthority {
     });
   }
 
+  sameActiveDevice(deviceId, pairedDeviceId) {
+    const active = id => this.state.devices.find(device =>
+      device.id === id && !device.revoked && device.deviceKey);
+    const current = active(deviceId);
+    const previous = active(pairedDeviceId);
+    return Boolean(current && previous && current.deviceKey === previous.deviceKey);
+  }
+
   rememberDeviceIcon(deviceId, value) {
     const icon = deviceIcon(value);
     if (icon) this.deviceIcons.set(deviceId, icon);
@@ -377,8 +385,9 @@ export class ClientDeviceAuthority {
   }
 
   list() {
-    return { devices: this.state.devices.map(({ id, name, createdAt, revoked, deviceKey, authSource = "local_pairing" }) =>
+    return { devices: this.state.devices.map(({ id, name, createdAt, revoked, deviceKey, cloudDeviceId, authSource = "local_pairing" }) =>
       ({ id, name, createdAt, revoked, authSource, ...(deviceKey && { deviceKey }),
+        ...(cloudDeviceId && { cloudDeviceId }),
         ...(this.deviceIcons.has(id) && { deviceIcon: this.deviceIcons.get(id) }) })),
       pending: [...this.pending].filter(([, p]) => p.expiresAt > this.now() && p.status === "pending")
         .map(([pairingId, p]) => ({ pairingId, name: p.name, expiresAt: p.expiresAt })) };

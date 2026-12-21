@@ -169,6 +169,28 @@ private actor RemoteRequests {
 }
 
 final class RemoteProjectFlowTests: XCTestCase {
+    @MainActor func testManualDisconnectPersistsOnlyForTheConfiguredSSHIdentity() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let host = SSHConnectionResource(connectionId: "saved", label: "Studio", hostIdentity: "mac-a", hostAlias: "studio")
+        let changed = SSHConnectionResource(connectionId: "saved", label: "Studio", hostIdentity: "mac-b", hostAlias: "studio")
+        let directory = DesktopProjectDirectory(defaults: defaults)
+        await directory.discover(loadProjects: false, fetch: { [.configured(host)] })
+        XCTAssertEqual(directory.intent(host), .onDemand)
+        XCTAssertNil(directory.sshStatus(host).state)
+        let waiting = directory.sshStatus(host).text
+        directory.disconnect(host)
+        let reopened = DesktopProjectDirectory(defaults: defaults)
+        await reopened.discover(fetch: { [.configured(host)] })
+        XCTAssertEqual(reopened.intent(host), .disconnected)
+        XCTAssertNil(reopened.sshStatus(host).state)
+        XCTAssertNotEqual(reopened.sshStatus(host).text, waiting)
+        XCTAssertEqual(reopened.intent(changed), .onDemand)
+        XCTAssertNil(reopened.connection(to: .configured(host)))
+        XCTAssertEqual(reopened.hosts.map(\.id), [host.id])
+    }
+
     @MainActor func testDeviceFilterSupportsMultipleHostsAndNeverHidesEverything() {
         var filter = DeviceScopeSelection()
         let local = DesktopProjectDirectory.localID

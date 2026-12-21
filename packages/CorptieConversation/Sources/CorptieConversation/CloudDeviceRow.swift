@@ -31,6 +31,11 @@ public enum DeviceConnectionRoute: String, CaseIterable, Sendable {
         }
     }
 
+    @MainActor public var indicator: some View {
+        Image(systemName: icon).font(.callout).foregroundStyle(tint).fixedSize()
+            .accessibilityLabel(Text(label, bundle: .module)).help(Text(label, bundle: .module))
+    }
+
     var label: LocalizedStringKey {
         switch self {
         case .relay: "经主机转接"
@@ -60,6 +65,11 @@ public enum DeviceConnectionState: Sendable {
         }
     }
 
+    @MainActor public var indicator: some View {
+        Image(systemName: symbol).foregroundStyle(tint)
+            .accessibilityLabel(Text(label, bundle: .module)).help(Text(label, bundle: .module))
+    }
+
     var label: LocalizedStringKey {
         switch self {
         case .online: "已连接"
@@ -80,14 +90,16 @@ public struct ConnectedDeviceRow<Actions: View>: View {
     private let connect: (() -> Void)?
     private let hasActions: Bool
     private let statusBadge: String?
+    private let direction: DeviceAccessDirection?
 
     public init(_ name: String, status: String, badge: DeviceBadge? = nil, route: DeviceConnectionRoute? = nil,
-                state: DeviceConnectionState? = nil, hasActions: Bool = true, statusBadge: String? = nil, connect: (() -> Void)? = nil, @ViewBuilder actions: () -> Actions) {
-        self.init(name, status: status, badge: badge, routes: route.map { [$0] } ?? [], state: state, hasActions: hasActions, statusBadge: statusBadge, connect: connect, actions: actions)
+                state: DeviceConnectionState? = nil, hasActions: Bool = true, statusBadge: String? = nil, direction: DeviceAccessDirection? = nil, connect: (() -> Void)? = nil, @ViewBuilder actions: () -> Actions) {
+        self.init(name, status: status, badge: badge, routes: route.map { [$0] } ?? [], state: state, hasActions: hasActions, statusBadge: statusBadge, direction: direction, connect: connect, actions: actions)
     }
 
     public init(_ name: String, status: String, badge: DeviceBadge? = nil, routes: [DeviceConnectionRoute],
-                state: DeviceConnectionState? = nil, hasActions: Bool = true, statusBadge: String? = nil, connect: (() -> Void)? = nil, @ViewBuilder actions: () -> Actions) {
+                state: DeviceConnectionState? = nil, hasActions: Bool = true, statusBadge: String? = nil, direction: DeviceAccessDirection? = nil, connect: (() -> Void)? = nil, @ViewBuilder actions: () -> Actions) {
+        self.direction = direction
         self.badge = badge
         self.name = name
         self.status = status
@@ -109,14 +121,14 @@ public struct ConnectedDeviceRow<Actions: View>: View {
             } else {
                 Text(name).lineLimit(1).truncationMode(.middle)
             }
+            if let direction { DeviceAccessIndicator(direction, name: name) }
             if let badge = statusBadge {
                 Text(badge).font(.caption).foregroundStyle(.secondary).fixedSize()
                     .padding(.horizontal, 6).padding(.vertical, 2)
                     .background(.quaternary, in: RoundedRectangle(cornerRadius: 5))
             }
             ForEach(routes, id: \.rawValue) { route in
-                Image(systemName: route.icon).font(.callout).foregroundStyle(route.tint).fixedSize()
-                    .accessibilityLabel(Text(route.label, bundle: .module)).help(Text(route.label, bundle: .module))
+                route.indicator
             }
         }
     }
@@ -124,8 +136,7 @@ public struct ConnectedDeviceRow<Actions: View>: View {
     private var detail: some View {
         HStack(spacing: 4) {
             if let state {
-                Image(systemName: state.symbol).foregroundStyle(state.tint)
-                    .accessibilityLabel(Text(state.label, bundle: .module)).help(Text(state.label, bundle: .module))
+                state.indicator
             }
             Text(status)
         }.font(.caption).foregroundStyle(.secondary)

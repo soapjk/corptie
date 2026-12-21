@@ -324,11 +324,15 @@ export class ClientDeviceGateway {
       }
       const identity = this.authenticateRequest(request);
       if (path === "/client/v1/device-identity" && request.method === "POST") {
-        const proof = await body(request);
+        const { pairedDeviceId, ...proof } = await body(request);
         const deviceId = this.authenticateRequest(request).deviceId;
         const result = await this.authority.bindDeviceKey(deviceId, proof);
         this.authority.rememberDeviceIcon(deviceId, request.headers["x-corptie-device-icon"]);
-        return reply(response, 200, { ...result, deviceIcon: await localDeviceIcon });
+        // Report continuity only. Neither grant inherits the other one's permissions.
+        const sameDevice = pairedDeviceId === undefined ? {} : {
+          sameDevice: this.authority.sameActiveDevice(deviceId, pairedDeviceId)
+        };
+        return reply(response, 200, { ...result, ...sameDevice, deviceIcon: await localDeviceIcon });
       }
       if (path === "/client/v1/hosts" && request.method === "GET") {
         const hosts = this.hostRelay.list(identity.deviceId).map(({ hostId, name, scope, principalId, connectionId, deviceIcon }) => ({
@@ -1070,7 +1074,13 @@ export class ClientDeviceGateway {
         if (request.headers["if-none-match"] === avatar.etag) { response.writeHead(304, { etag: avatar.etag }); return response.end(); }
         return streamFile(response, avatar);
       }
-      if (request.method === "GET" && path === "/client/v1/me") return reply(response, 200, identity);
+      if (request.method === "GET" && path === "/client/v1/me") {
+        if (request.headers["x-corptie-route-info"] !== "1" || identity.sshWorkspace) {
+          return reply(response, 200, identity);
+        }
+        return reply(response, 200, { ...identity, cloudMacID: this.cloudMacID ?? null,
+          hostCertificate: this.certificate ?? null });
+      }
       // Pairing readiness is deliberately distinct from business API readiness.
       if (request.method === "GET" && path === "/client/v1/capabilities") {
         return reply(response, 200, { schemaVersion: 1, service: "corptie", deviceAuthentication: true,

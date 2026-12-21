@@ -1,3 +1,17 @@
+"请重新登录 Cloud 后重试。" = "Sign in to Cloud again and retry.";
+"尚未关联" = "Not linked";
+"请在 Mac 上开启 Cloud 共享。" = "Enable Cloud sharing on your Mac.";
+"关联已有主机" = "Link an existing host";
+"无法确认是同一台主机。请核对设备并确认 Mac 已开启 Cloud 共享。" = "Unable to verify the same host. Check the device and enable Cloud sharing on your Mac.";
+"暂时无法连接 ·" = "Temporarily unavailable ·";
+"停止自动连接" = "Stop Auto-Connecting";
+"已手动断开" = "Disconnected Manually";
+"当前网络不可达" = "Unreachable on This Network";
+"已关联" = "Linked";
+"局域网" = "Local Network";
+"主机身份不匹配，请在设备管理中核对连接。" = "Host identity mismatch. Check the connection in Devices.";
+"当前配对和 Cloud 登记不匹配，请在设备管理中核对。" = "Pairing and Cloud registration do not match. Check Devices.";
+"局域网和 Cloud 暂时都无法连接。" = "Local network and Cloud are both unavailable.";
 "%@ 的转接路径不提供%@，请直连该主机后查看。" = "The relay for %@ does not support %@. Connect directly to the host to view it.";
 "%@: %@%% remaining" = "%@: %@%% remaining";
 "%@（不可用）" = "%@ (unavailable)";
