@@ -66,6 +66,10 @@
 		E815B623E222841A470DB377 /* PadStandardTimelinePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1033DC7A5600D936A245B867 /* PadStandardTimelinePolicy.swift */; };
 		EABEB63424144C960C732B15 /* PadConversationInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 305A103EFAEEC2C0543EC95A /* PadConversationInspector.swift */; };
 		F1E827384CEA7D30F6E1B9C0 /* PairingScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8230A353B7ABADD90261A123 /* PairingScannerView.swift */; };
+		CAC1453A49524E0D56D16700 /* PadPairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBF0615282B44701B85AE100 /* PadPairing.swift */; };
+		CAC1453A49524E0D56D16701 /* PairingArtwork.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBF0615282B44701B85AE101 /* PairingArtwork.swift */; };
+		CAC1453A49524E0D56D16702 /* PairingPanels.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBF0615282B44701B85AE102 /* PairingPanels.swift */; };
+		CAC1453A49524E0D56D16703 /* PairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBF0615282B44701B85AE103 /* PairingView.swift */; };
 		FB16833C050FF8D4F9E14714 /* PadMessageImages.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7975CBE598087E4B97F86D1 /* PadMessageImages.swift */; };
 		FB2D8649A65AABEFACCF439A /* PadComposerExtras.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4726B953FA884F26404ED3A /* PadComposerExtras.swift */; };
 		FF71E51FA097FBF4E940A9E4 /* CorptieConversation in Frameworks */ = {isa = PBXBuildFile; productRef = 4C4D2A078991F6B478C11BC2 /* CorptieConversation */; };
@@ -126,6 +130,10 @@
 		78421E23A339C48A496AB52C /* PadInspectorStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadInspectorStore.swift; sourceTree = "<group>"; };
 		7D77A56C019E63DC489BB0CD /* PadMessageLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadMessageLayout.swift; sourceTree = "<group>"; };
 		8230A353B7ABADD90261A123 /* PairingScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingScannerView.swift; sourceTree = "<group>"; };
+		BBF0615282B44701B85AE100 /* PadPairing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadPairing.swift; sourceTree = "<group>"; };
+		BBF0615282B44701B85AE101 /* PairingArtwork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingArtwork.swift; sourceTree = "<group>"; };
+		BBF0615282B44701B85AE102 /* PairingPanels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingPanels.swift; sourceTree = "<group>"; };
+		BBF0615282B44701B85AE103 /* PairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingView.swift; sourceTree = "<group>"; };
 		82325E277D422CE3DBA73AB9 /* PadEntityMenus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadEntityMenus.swift; sourceTree = "<group>"; };
 		83E267E7E5B0F5304EB2B739 /* CorptieMobile.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = CorptieMobile.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		8F0FC3772B1F4C8EEB317B78 /* CorptieMobileUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = CorptieMobileUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -263,6 +271,10 @@
 		A0CD00000000000000000002 /* PadWorktreeMarkdownSheet.swift */,
 				FFED4C380E996064085541D0 /* PadWorktreeStore.swift */,
 				8230A353B7ABADD90261A123 /* PairingScannerView.swift */,
+				BBF0615282B44701B85AE100 /* PadPairing.swift */,
+				BBF0615282B44701B85AE101 /* PairingArtwork.swift */,
+				BBF0615282B44701B85AE102 /* PairingPanels.swift */,
+				BBF0615282B44701B85AE103 /* PairingView.swift */,
 			);
 			path = Sources;
 			sourceTree = "<group>";
@@ -491,6 +503,10 @@
 		A0CD00000000000000000001 /* PadWorktreeMarkdownSheet.swift in Sources */,
 				382FE16988F49BDDB749E55E /* PadWorktreeStore.swift in Sources */,
 				F1E827384CEA7D30F6E1B9C0 /* PairingScannerView.swift in Sources */,
+				CAC1453A49524E0D56D16700 /* PadPairing.swift in Sources */,
+				CAC1453A49524E0D56D16701 /* PairingArtwork.swift in Sources */,
+				CAC1453A49524E0D56D16702 /* PairingPanels.swift in Sources */,
+				CAC1453A49524E0D56D16703 /* PairingView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

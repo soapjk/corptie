@@ -38,6 +38,10 @@
 		E10101010101010101010001 /* PadEntityCommandState.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10101010101010101010001 /* PadEntityCommandState.swift */; };
 		E10101010101010101010002 /* PadEntityMenus.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10101010101010101010002 /* PadEntityMenus.swift */; };
 		F7B203311F769B293E665531 /* PairingScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEFC733B6DD2C64DB027A7FF /* PairingScannerView.swift */; };
+		CAC1453A49524E0D56D16700 /* PadPairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBF0615282B44701B85AE100 /* PadPairing.swift */; };
+		CAC1453A49524E0D56D16701 /* PairingArtwork.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBF0615282B44701B85AE101 /* PairingArtwork.swift */; };
+		CAC1453A49524E0D56D16702 /* PairingPanels.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBF0615282B44701B85AE102 /* PairingPanels.swift */; };
+		CAC1453A49524E0D56D16703 /* PairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBF0615282B44701B85AE103 /* PairingView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -76,6 +80,10 @@
 		CD053AFE519A5314915A92D2 /* PadProjectOutline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadProjectOutline.swift; sourceTree = "<group>"; };
 		EA09F1A57B1FE419D9113B8A /* CorptieClientCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = CorptieClientCore; path = ../../packages/CorptieClientCore; sourceTree = SOURCE_ROOT; };
 		EEFC733B6DD2C64DB027A7FF /* PairingScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingScannerView.swift; sourceTree = "<group>"; };
+		BBF0615282B44701B85AE100 /* PadPairing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadPairing.swift; sourceTree = "<group>"; };
+		BBF0615282B44701B85AE101 /* PairingArtwork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingArtwork.swift; sourceTree = "<group>"; };
+		BBF0615282B44701B85AE102 /* PairingPanels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingPanels.swift; sourceTree = "<group>"; };
+		BBF0615282B44701B85AE103 /* PairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingView.swift; sourceTree = "<group>"; };
 		F10101010101010101010001 /* PadEntityCommandState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadEntityCommandState.swift; sourceTree = "<group>"; };
 		F10101010101010101010002 /* PadEntityMenus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadEntityMenus.swift; sourceTree = "<group>"; };
 		F1B0A3D72E0CB389E0F6C280 /* ConversationNavigationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationNavigationTests.swift; sourceTree = "<group>"; };
@@ -154,6 +162,10 @@
 				CD053AFE519A5314915A92D2 /* PadProjectOutline.swift */,
 				7B3CEEC41CE2EF0B70FB07AB /* PadWorkspace.swift */,
 				EEFC733B6DD2C64DB027A7FF /* PairingScannerView.swift */,
+				BBF0615282B44701B85AE100 /* PadPairing.swift */,
+				BBF0615282B44701B85AE101 /* PairingArtwork.swift */,
+				BBF0615282B44701B85AE102 /* PairingPanels.swift */,
+				BBF0615282B44701B85AE103 /* PairingView.swift */,
 			);
 			path = Sources;
 			sourceTree = "<group>";
@@ -283,6 +295,10 @@
 				672EE24DF7490F7FE1249576 /* PadProjectOutline.swift in Sources */,
 				28D1EB31F6E99C9AFDE70C23 /* PadWorkspace.swift in Sources */,
 				F7B203311F769B293E665531 /* PairingScannerView.swift in Sources */,
+				CAC1453A49524E0D56D16700 /* PadPairing.swift in Sources */,
+				CAC1453A49524E0D56D16701 /* PairingArtwork.swift in Sources */,
+				CAC1453A49524E0D56D16702 /* PairingPanels.swift in Sources */,
+				CAC1453A49524E0D56D16703 /* PairingView.swift in Sources */,
 			);
 		};
 		C00368E053C2ED943A99C563 /* Sources */ = {

@@ -30,13 +30,14 @@ struct AccountAvatar: View {
 @MainActor
 public struct AccountIdentityLabel: View {
     public enum Style: Sendable {
-        case phoneWorkbench, desktopWorkbench, settings
+        case phoneWorkbench, desktopWorkbench, settings, avatar
 
         var avatarSize: CGFloat {
             switch self {
             case .phoneWorkbench: 44
             case .desktopWorkbench: 32
             case .settings: 34
+            case .avatar: 36
             }
         }
     }
@@ -78,6 +79,8 @@ public struct AccountIdentityLabel: View {
         let avatar = AccountAvatar(profile: profile, image: store.avatar, size: style.avatarSize)
             .fixedSize().layoutPriority(1)
         switch style {
+        case .avatar:
+            avatar
         case .phoneWorkbench, .settings:
             HStack(spacing: 10) {
                 avatar

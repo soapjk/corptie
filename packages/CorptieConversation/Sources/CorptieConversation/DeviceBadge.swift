@@ -72,7 +72,7 @@ public struct DeviceBadge: View {
         }
     }
 
-    static func image(for icon: DeviceIcon) -> Image {
+    public static func image(for icon: DeviceIcon) -> Image {
         #if os(macOS)
         // Command-line SwiftPM copies the catalog as source. Xcode compiles it.
         if let cached = images[icon] { return cached }

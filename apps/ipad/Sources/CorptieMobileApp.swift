@@ -32,11 +32,12 @@ struct CorptieMobileApp: App {
         false
         #endif
     }
+    // A new pairing may stage a different server ID before approval. Only a committed
+    // primary host should change the root view while its sheet is on screen.
+    @AppStorage("serverID") private var primaryServerID = ""
     private var otherPairedHostIDs: [String] {
-        connection.workspaceDevices.compactMap {
-            if case .paired(let id, _) = $0.route { return id }
-            return nil
-        }
+        let primary = PadWorkspaceDevice.key(primaryServerID)
+        return PadPairedHosts.shared.addresses.keys.filter { PadWorkspaceDevice.key($0) != primary }.sorted()
     }
     var body: some Scene {
         WindowGroup {
@@ -51,6 +52,8 @@ struct CorptieMobileApp: App {
                     #if DEBUG && targetEnvironment(simulator)
                     if ProcessInfo.processInfo.environment["CORPTIE_LOGIN_UI_TEST"] == "1" {
                         MobileCloudLogin(connection: connection)
+                    } else if let scenario = ProcessInfo.processInfo.environment["CORPTIE_PAIRING_UI_TEST"] {
+                        AccountLayoutFixture(pairing: scenario)
                     } else if ProcessInfo.processInfo.environment["CORPTIE_ACCOUNT_UI_TEST"] == "1" {
                         AccountLayoutFixture()
                     } else {
@@ -94,15 +97,25 @@ import CorptieClientSecurity
 
 // Exercise the real account and management pages without a paired device or a live account.
 private struct AccountLayoutFixture: View {
+    var pairing: String?
     @State private var workspace = PadWorkspace()
     @State private var connection: PadConnection?
+    @State private var hosts = PadPairedHosts(defaults: UserDefaults(suiteName: UUID().uuidString)!)
 
     var body: some View {
         NavigationStack {
             if let connection {
-                PadPhoneAccountPage(connection: connection, workspace: workspace)
+                if pairing != nil {
+                    PairingView(connection: connection, hosts: hosts)
+                } else {
+                    PadPhoneAccountPage(connection: connection, workspace: workspace)
+                }
             } else {
                 ProgressView().task {
+                    if pairing == "welcome" {
+                        connection = PadConnection(additionalHost: true)
+                        return
+                    }
                     let endpoint = try! BackendEndpoint(URL(string: "http://127.0.0.1")!)
                     let configuration = URLSessionConfiguration.ephemeral
                     configuration.protocolClasses = [AccountFixtureProtocol.self]
@@ -116,7 +129,9 @@ private struct AccountLayoutFixture: View {
                                                   refreshToken: "", accessExpiresAt: 0, refreshExpiresAt: 0)
                     let transport = BackendTransport(endpoint: endpoint, data: { _ in throw CancellationError() },
                                                      bytes: { _ in throw CancellationError() })
-                    let value = PadConnection(transportOverride: transport, relayFactory: { _ in throw URLError(.timedOut) },
+                    let value = PadConnection(transportOverride: transport,
+                        cloudTargetMacID: pairing == "reconnect" ? AccountFixtureProtocol.firstMac : nil,
+                        relayFactory: { _ in throw URLError(.timedOut) },
                         credentials: local, cloudAuthDependencies: .init(load: { _ in credential }, save: { _, _ in },
                         refresh: { tokens, _ in tokens }, deviceClient: client), phoneScope: PadPhoneDeviceScope())
                     value.address = "192.0.2.1"
@@ -124,6 +139,8 @@ private struct AccountLayoutFixture: View {
                     value.connected = true
                     workspace.realtimeConnected = true
                     await value.restoreCloudConnection()
+                    if pairing == "empty" { value.cloudDevices = [] }
+                    if pairing != nil { value.disconnect() }
                     connection = value
                 }
             }
@@ -133,6 +150,8 @@ private struct AccountLayoutFixture: View {
 
 private final class AccountFixtureProtocol: URLProtocol, @unchecked Sendable {
     static let localID = UUID()
+    static let firstMac = UUID(uuidString: "3F2A91C8-07E3-47D5-A410-59C3DFA462DA")!
+    static let secondMac = UUID(uuidString: "7D05BE46-AE76-49A9-8D76-FE86092AABCA")!
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
@@ -150,7 +169,10 @@ private final class AccountFixtureProtocol: URLProtocol, @unchecked Sendable {
         } else if request.httpMethod == "POST" {
             body = "{\"device\":\(phone)}"
         } else {
-            let macs = (1...999).map { record(UUID(), $0 < 3 ? "Mac mini" : "Studio \($0)") }
+            var macs = [record(Self.firstMac, "Mac mini"), record(Self.secondMac, "Mac mini")]
+            if ProcessInfo.processInfo.environment["CORPTIE_PAIRING_UI_TEST"] == nil {
+                macs += (3...999).map { record(UUID(), "Studio \($0)") }
+            }
             body = "{\"devices\":[\(phone),\(macs.joined(separator: ","))]}"
         }
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200,
@@ -168,9 +190,18 @@ private struct PadOfflineProjects: View {
     let primary: PadConnection
     let hostIDs: [String]
     @State private var pairing = false
+    @State private var browsingProjects = false
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
+        if primary.disconnectedHost != nil && !browsingProjects {
+            PairingView(connection: primary, showProjects: { browsingProjects = true })
+        } else {
+            projects
+        }
+    }
+
+    private var projects: some View {
         NavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
@@ -200,289 +231,7 @@ private struct PadOfflineProjects: View {
                     .navigationTitle("设备管理")
                     .navigationBarTitleDisplayMode(.inline)
             }
-            .sheet(isPresented: $pairing) { PairingView(connection: primary) }
-        }
-    }
-}
-
-struct PairingView: View {
-    @Bindable var connection: PadConnection
-    @ObservedObject private var profile = AccountProfileStore.shared
-    var addingLANHost = false
-    var cloudOnly = false
-    @Environment(\.dismiss) private var dismiss
-    @State private var scanner: Scanner?
-    @State private var scannedPayload: String?
-    @State private var initialScanFinished = false
-    @State private var manualExpanded = false
-    @State private var showLogin = false
-    @State private var offeredLogin = false
-    @State private var cloudRevocation: CloudDevice?
-    @Environment(\.scenePhase) private var scenePhase
-    private enum Scanner: String, Identifiable { case camera; var id: String { rawValue } }
-
-    var body: some View {
-        if addingLANHost && !initialScanFinished {
-            // The device page already presented a sheet. Swap its contents instead
-            // of stacking a camera sheet on top of a second choice of method.
-            PairingScannerView { payload in
-                initialScanFinished = true
-                consumeScan(payload)
-            } onManual: {
-                manualExpanded = true
-                initialScanFinished = true
-            }
-        } else {
-            pairingForm
-        }
-    }
-
-    private var pairingForm: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    HStack(spacing: 16) {
-                        CorptieBrandLogo()
-                            .frame(width: 64, height: 64)
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Corptie").font(.title2.weight(.semibold))
-                            Text("连接你的主机，随时与 Agent 协作。")
-                                .font(.footnote).foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.vertical, 8)
-                }
-                if !addingLANHost {
-                    Section("Corptie Cloud") {
-                        if connection.cloudSignedIn && !profile.requiresProfileLogin {
-                            let macs = connection.availableCloudMacs
-                            if connection.accountDirectory == .registrationRequiresLogin {
-                                Text("本机登记冲突，请重新登录。").foregroundStyle(.secondary)
-                                Button("重新登录") { showLogin = true }
-                                    .corptieFormRow().disabled(connection.cloudSignInPreparing || connection.busy)
-                            } else if connection.cloudAccountNeedsRecovery {
-                                Text(connection.cloudAccountStatus).foregroundStyle(.secondary)
-                            } else if connection.accountDirectory == .unavailable {
-                                Text("设备列表暂未刷新，请重试。").foregroundStyle(.secondary)
-                            } else if let message = connection.targetNotice {
-                                Text(message).foregroundStyle(.secondary)
-                            }
-                            if macs.isEmpty && connection.canSelectCloudMac {
-                                ContentUnavailableView {
-                                    Label("没有可连接的 Mac", systemImage: "desktopcomputer.trianglebadge.exclamationmark")
-                                } description: {
-                                    Text("请在 Mac 上登录同一账号并开启远程连接。")
-                                }
-                            } else {
-                                CloudDeviceRows(macs) { mac, duplicate in
-                                    CloudDeviceRow(device: mac, isCurrentDevice: false,
-                                        hasDuplicateName: duplicate, busy: connection.busy,
-                                        connect: connection.canSelectCloudMac ? { Task { await connection.connectCloud(to: mac) } } : nil,
-                                        remove: { cloudRevocation = mac })
-                                }
-                            }
-                            if connection.cloudAccountNeedsRecovery {
-                                if connection.cloudAccountState != .restoring {
-                                    Button("重试验证") { Task { await connection.retryCloudRestore() } }
-                                        .corptieFormRow().disabled(connection.busy)
-                                }
-                            } else {
-                                Button("刷新设备列表", systemImage: "arrow.clockwise") {
-                                    Task { await connection.refreshCloudDevices() }
-                                }.corptieFormRow().disabled(connection.busy)
-                            }
-                            let mobileDevices = connection.cloudDevices.filter { $0.kind == .mobile && $0.revokedAt == nil }
-                            if !mobileDevices.isEmpty {
-                                CloudDeviceRows(mobileDevices, current: connection.cloudCurrentDeviceID) { device, duplicate in
-                                    CloudDeviceRow(device: device,
-                                        isCurrentDevice: device.id == connection.cloudCurrentDeviceID,
-                                        hasDuplicateName: duplicate,
-                                        busy: connection.busy, remove: { cloudRevocation = device })
-                                }
-                            }
-                            Button("退出 Cloud 账号", role: .destructive) {
-                                Task { await connection.signOutCloud() }
-                            }
-                            .corptieFormRow()
-                        } else if connection.cloudAccountState == .storageUnavailable {
-                            Text(connection.cloudAccountStatus)
-                            Button("重试读取账号凭据", systemImage: "arrow.clockwise") {
-                                Task { await connection.retryCloudRestore() }
-                            }
-                            .corptieFormRow()
-                        } else {
-                            if profile.requiresProfileLogin {
-                                Text("登录已失效，请重新登录")
-                            } else if connection.cloudAccountState == .reauthenticationRequired {
-                                Text(connection.cloudAccountStatus)
-                            }
-                            Button("登录 Corptie Cloud", systemImage: "person.crop.circle") { showLogin = true }
-                                .corptieFormRow().fontWeight(.semibold)
-                                .disabled(connection.cloudSignInPreparing)
-                            Text("登录后可在外网连接同账号下的 Mac。账号凭据保存在系统钥匙串，通信内容端到端加密。")
-                                .font(.footnote).foregroundStyle(.secondary)
-                        }
-                        if connection.busy { ProgressView("正在处理 Cloud 登录或连接…") }
-                        if connection.cloudSignInPreparing { ProgressView("正在检查登录服务…") }
-                        if !connection.cloudNotice.isEmpty {
-                            Text(connection.cloudNotice)
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                                .accessibilityIdentifier("cloud-status")
-                        }
-                    }
-                }
-                if !cloudOnly {
-                    if connection.automaticallyRecovering {
-                        Button("停止自动连接") { connection.disconnect() }.corptieFormRow()
-                    } else if connection.manuallyDisconnected {
-                        Text("已手动断开").foregroundStyle(.secondary)
-                    }
-                    Section {
-                        Button("扫码配对主机", systemImage: "qrcode.viewfinder") { scanner = .camera }
-                            .corptieFormRow()
-                            .disabled(connection.claim != nil)
-                        Text("扫描目标主机提供的配对二维码，再在该主机上批准。")
-                            .font(.footnote).foregroundStyle(.secondary)
-                        if connection.claim == nil, !connection.pairingID.isEmpty, !connection.secret.isEmpty {
-                            Button("重试申请配对") { Task { await connection.requestPairing() } }
-                                .corptieFormRow()
-                                .accessibilityIdentifier("pairing-retry-request")
-                        }
-                        if connection.busy { ProgressView("正在连接主机…") }
-                        if !connection.notice.isEmpty {
-                            Text(connection.notice)
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                                .accessibilityIdentifier("pairing-status")
-                        }
-                    }
-                    if !addingLANHost, !PadPairedHosts.shared.addresses.isEmpty {
-                        Section("已配对主机") {
-                            ForEach(PadPairedHosts.shared.addresses.keys.sorted(), id: \.self) { id in
-                                if let address = PadPairedHosts.shared.addresses[id] {
-                                    let connect: () -> Void = {
-                                        connection.address = address
-                                        connection.serverID = id
-                                        Task { await connection.reconnect() }
-                                    }
-                                    let offline = connection.serverID == id && connection.lanRouteUnreachable
-                                    ConnectedDeviceRow(address, status: offline ? "已离线" : "已配对",
-                                                       badge: DeviceBadge(id: PadWorkspaceDevice.key(id), icon: PadPairedHosts.shared.icon(for: id) ?? .computer),
-                                                       route: .lan,
-                                                       state: offline ? .offline : nil, connect: connect) {
-                                        Button("连接", action: connect)
-                                    }
-                                }
-                            }
-                        }.disabled(connection.claim != nil || connection.busy)
-                    }
-                    if connection.lanConnecting || !connection.lanConnectionNotice.isEmpty {
-                        Section {
-                            if connection.lanConnecting { ProgressView("正在恢复局域网连接…") }
-                            if !connection.lanConnectionNotice.isEmpty {
-                                Text(connection.lanConnectionNotice).font(.footnote)
-                                    .foregroundStyle(.secondary)
-                                    .accessibilityIdentifier("lan-connection-status")
-                            }
-                        }
-                    }
-                    DisclosureGroup("手动连接（高级）", isExpanded: $manualExpanded) {
-                        TextField("HTTPS 地址（含端口）", text: $connection.address)
-                            .keyboardType(.URL)
-                            .disabled(connection.claim != nil)
-                        TextField("Server ID（来自目标主机）", text: $connection.serverID)
-                            .disabled(connection.claim != nil)
-                        TextField("Pairing ID", text: $connection.pairingID)
-                            .disabled(connection.claim != nil)
-                        SecureField("配对密钥", text: $connection.secret)
-                            .disabled(connection.claim != nil)
-                        if connection.claim != nil {
-                            Button("重试完成配对") { Task { await connection.finishPairing() } }
-                                .corptieFormRow()
-                            Button("重新填写配对信息") { connection.claim = nil }.corptieFormRow()
-                        } else {
-                            Button("请求配对") { Task { await connection.requestPairing() } }
-                                .corptieFormRow()
-                                .disabled(connection.pairingID.isEmpty || connection.secret.isEmpty)
-                        }
-                    }
-                    if connection.claim != nil {
-                        Section {
-                            Text("等待主机批准，批准后将自动连接。")
-                            Button("重试连接") { Task { await connection.finishPairing() } }
-                                .corptieFormRow()
-                            Button("取消配对") { connection.claim = nil }.corptieFormRow()
-                        }
-                    }
-                    Section {
-                        Text("扫码会验证主机证书。请允许 Corptie 访问局域网。")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .disabled(connection.busy)
-            .navigationTitle(addingLANHost ? PadL10n("添加局域网主机") : (cloudOnly ? PadL10n("登录 Corptie Cloud") : PadL10n("连接 Corptie")))
-            .toolbar {
-                if addingLANHost || cloudOnly { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() }.buttonStyle(.corptieInline) } }
-            }
-            .onChange(of: connection.connected) { _, connected in
-                if addingLANHost, connected { dismiss() }
-            }
-            .task(id: connection.claim?.pairingId) { await connection.waitForApproval() }
-            .task(id: "\(scenePhase)-\(connection.cloudAccountNeedsRecovery)") {
-                if !addingLANHost, scenePhase == .active { await connection.runCloudAccountRecovery() }
-            }
-            .onAppear {
-                guard !offeredLogin, !addingLANHost else { return }
-                offeredLogin = true
-                if connection.cloudAccountState == .signedOut && connection.claim == nil &&
-                    (cloudOnly || (connection.address.isEmpty && PadPairedHosts.shared.addresses.isEmpty)) {
-                    showLogin = true
-                }
-            }
-            .fullScreenCover(isPresented: $showLogin) {
-                MobileCloudLogin(connection: connection)
-            }
-            .sheet(item: $scanner, onDismiss: {
-                guard let payload = scannedPayload else { return }
-                scannedPayload = nil
-                consumeScan(payload)
-            }) { _ in
-                PairingScannerView { payload in
-                    scannedPayload = payload
-                    scanner = nil
-                } onManual: {
-                    manualExpanded = true
-                    scanner = nil
-                }
-            }
-            .alert("移除 Cloud 设备？", isPresented: Binding(
-                get: { cloudRevocation != nil }, set: { if !$0 { cloudRevocation = nil } }
-            ), presenting: cloudRevocation) { device in
-                Button("取消", role: .cancel) { cloudRevocation = nil }
-                Button("移除设备", role: .destructive) {
-                    cloudRevocation = nil
-                    Task { await connection.revokeCloudDevice(device) }
-                }
-            } message: { device in
-                CloudDeviceRemovalMessage(device: device,
-                    disconnectsCurrentMac: device.id == connection.connectedCloudMacID)
-            }
-        }
-    }
-
-    private func consumeScan(_ payload: String) {
-        do {
-            try connection.applyPairingCode(payload)
-            Task { await connection.requestPairing() }
-        } catch DevicePairingCode.CodeError.expired {
-            connection.notice = "配对二维码已过期，请在目标主机上重新生成。"
-        } catch {
-            connection.notice = "不是有效的 Corptie 配对二维码，请扫描目标主机的配对二维码。"
+            .sheet(isPresented: $pairing) { PairingView(connection: primary, close: { pairing = false }) }
         }
     }
 }
