@@ -214,6 +214,9 @@ extension PadWorkspace {
                         realtimePausedAt = nil
                         liveStatus = hasReceivedRealtimeState ? "实时连接正常" : "实时连接已建立，正在同步数据"
                         scheduleInitialStateRecovery(connection)
+                        for item in creations where item.connection === connection && item.phase == .checkNeeded {
+                            item.resume(in: self)
+                        }
                         // The visible conversation owns one capability-only
                         // refresh, independent of cached timeline readiness.
                         capabilityRefreshRevision &+= 1
@@ -249,6 +252,9 @@ extension PadWorkspace {
                         // The open page owns its subscription. Background sessions need only their summary.
                         break
                     case .receipt(let receipt):
+                        for creation in creations {
+                            creation.acceptPushed(receipt, on: connection, in: self)
+                        }
                         pushedReceipt = receipt
                         pushedReceiptRevision += 1
                         if pending?.requestID == receipt.requestId { settle(receipt) }

@@ -22,6 +22,7 @@ final class PadEntityCommandState {
         let target: Target
         /// Human label for notices, e.g. "归档会话".
         let label: String
+        var backgroundCreation: Bool? = nil
     }
     struct Outcome: Equatable {
         let pending: Pending
@@ -77,6 +78,7 @@ final class PadEntityCommandState {
     /// request was refused before dispatch or the outcome is still unknown.
     @discardableResult
     func run(_ connection: PadConnection, target: Target, kind: String, label: String,
+             backgroundCreation: Bool = false,
              canSubmit: () -> Bool = { true }, validate: ((ClientCommandReceipt) -> Bool)? = nil,
              send: (ClientSessionAPI, String) async throws -> ClientCommandReceipt) async -> ClientCommandReceipt? {
         guard matches(connection), !isBusy else { return nil }
@@ -87,7 +89,8 @@ final class PadEntityCommandState {
             let api = ClientSessionAPI(transport: try await connection.transport())
             guard matches(connection), !Task.isCancelled, pending == nil, canSubmit() else { return nil }
             validateCompletion = validate
-            pending = Pending(requestID: requestID, kind: kind, target: target, label: label)
+            pending = Pending(requestID: requestID, kind: kind, target: target, label: label,
+                              backgroundCreation: backgroundCreation ? true : nil)
             flush()
             let receipt = try await send(api, requestID)
             guard matches(connection) else { return nil }
@@ -160,6 +163,10 @@ final class PadEntityCommandState {
             outcome = Outcome(pending: pending, status: "completed", errorCode: nil, result: receipt.entityResult)
             self.pending = nil
             flush()
+            if pending.backgroundCreation == true {
+                notice = ""
+                return
+            }
             notice = pending.kind == "task_delete"
                 ? "会话删除请求已提交，后台清理状态会随列表更新。"
                 : "\(pending.label)已完成。"

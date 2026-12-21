@@ -267,7 +267,7 @@ struct PadStateTests {
             .components(separatedBy: "private func openCompactSession(")[0]
         #expect(compact.components(separatedBy: ".padWorkspaceNavigationBackground()").count - 1 == 3)
         let root = compact.components(separatedBy: ".navigationDestination(")[0]
-        #expect(root.contains(".safeAreaInset(edge: .bottom, spacing: 0) { phoneBar }"))
+        #expect(root.contains(".safeAreaInset(edge: .bottom, spacing: 0) { phoneBar?(bottomSafeArea) }"))
         #expect(compact.contains(".navigationTransition(conversationTransition)"))
         #expect(app.contains("AnyNavigationTransition(.crossFade)"))
         #expect(!app.contains("LocalWallpaperCanvas("))
@@ -674,6 +674,8 @@ struct PadStateTests {
         defer { defaults.removePersistentDomain(forName: name) }
         let workspace = PadWorkspace(defaults: defaults)
         try workspace.installCommandSession()
+        workspace.capabilities = try JSONDecoder().decode(ClientSessionCapabilities.self, from: Data(
+            #"{"schemaVersion":1,"sessionId":"session:a","readMessages":true,"send":{"available":true},"stop":{"available":false},"sendImages":true}"#.utf8))
         workspace.drafts["session:a"] = "/goal test"
         workspace.draftImages["session:a"] = [ClientDraftImage(fileName: "test.png", data: Data([1]))]
         await workspace.command(PadConnection())

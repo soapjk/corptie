@@ -485,9 +485,7 @@ private struct PadResidentTabPage: View {
                 onOpenWorktrees: { open(.worktrees) },
                 openAutomation: { id, preview in
                     if let destination = controls.selectAutomation(id: id, preview: preview) { open(destination) }
-                }, navigationGesturesEnabled: active,
-                unpinnedTabs: PadTab.optionalTabs.filter { !preferences.contains($0) },
-                openTab: open)
+                }, navigationGesturesEnabled: active)
                 .environment(controls)
         case .automations, .worktrees:
             PadControlView(tab: page, connection: connection, store: controls, openSession: openSession,
@@ -1164,7 +1162,7 @@ private struct PadTabConfigurationView: View {
             }
         } footer: {
             if phone {
-                Text("工作台和设置始终保留。未固定的页面仍可从工作台「更多」进入。")
+                Text("工作台和设置始终保留。可在这里重新打开隐藏的标签页。")
             } else {
                 Text("工作台固定最前，设置固定最后。关闭 Tab 不会禁用对应功能，仍可通过业务入口打开。")
             }

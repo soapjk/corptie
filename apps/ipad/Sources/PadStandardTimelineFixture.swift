@@ -9,13 +9,57 @@ import CorptieConversation
 /// No account restore, relay, LAN requests, sends or attachment uploads occur.
 struct PadStandardTimelineFixture: View {
     var body: some View {
-        if let scene = ProcessInfo.processInfo.environment["CORPTIE_CREATION_FIXTURE"] {
+        if ProcessInfo.processInfo.environment["CORPTIE_OUTLINE_FIXTURE"] == "1" {
+            OutlineFixture()
+        } else if let scene = ProcessInfo.processInfo.environment["CORPTIE_CREATION_FIXTURE"] {
             CreationComposerFixture(task: scene == "task")
         } else if ProcessInfo.processInfo.environment["CORPTIE_REASONING_FIXTURE"] == "1" {
             ComposerReasoningFixture()
         } else {
             StandardTimelineContent()
         }
+    }
+}
+
+private struct OutlineFixture: View {
+    @State private var connection = PadConnection(fixtureData: { request in
+        guard let url = request.url else { throw ClientConnectionError.invalidResponse }
+        let body: String
+        switch (request.httpMethod, url.path) {
+        case ("GET", "/client/v1/chats/create"):
+            body = """
+                {"schemaVersion":1,"agents":[{"id":"role","name":"Role"}],
+                 "providers":[{"id":"local","name":"Local","available":true}],"defaultProviderId":"local"}
+                """
+        case ("GET", "/client/v1/provider-settings/task-creation"):
+            body = #"{"schemaVersion":1,"selectedProviderId":"local","value":{},"providers":[],"models":[]}"#
+        case ("POST", "/client/v1/chats/create"):
+            // Leave time to open another conversation. Never use the real outbox in this fixture.
+            try await Task.sleep(for: .seconds(5))
+            throw ClientServiceFailure(statusCode: 409, code: "INVALID_CHAT_CREATION")
+        default:
+            throw ClientConnectionError.invalidResponse
+        }
+        return (Data(body.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+            headerFields: ["Content-Type": "application/json"])!)
+    }, fixtureBytes: { _ in throw ClientConnectionError.invalidResponse })
+    @State private var workspace: PadWorkspace = {
+        let workspace = PadWorkspace(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        workspace.sessions = [try! JSONDecoder().decode(ClientSession.self, from: Data("""
+            {"id":"existing","logicalSessionId":"logical:existing","sessionKind":"assistantChat",
+             "title":"原有聊天","executionStatus":"idle","updatedAt":"now","routingVersion":1}
+            """.utf8))]
+        workspace.rebuildGroups()
+        return workspace
+    }()
+    @State private var controls = PadControlStore()
+    @State private var defaults = UserDefaults(suiteName: UUID().uuidString)!
+
+    var body: some View {
+        WorkspaceView(connection: connection, workspace: workspace, compactOpenSessionRequest: 0,
+                      onOpenWorktrees: {}, openAutomation: { _, _ in })
+            .environment(controls)
+            .defaultAppStorage(defaults)
     }
 }
 

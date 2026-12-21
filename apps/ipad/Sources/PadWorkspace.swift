@@ -780,6 +780,7 @@ struct PadAutomationRows {
 
 @MainActor @Observable
 final class PadWorkspace {
+    var creations: [PadConversationCreation] = []
     var projects: [ClientProject] = []
     var tasks: [ClientTask] = [] {
         didSet {
@@ -2251,6 +2252,7 @@ final class PadWorkspace {
             }
         }
         logicalSessionAliases = ClientDetailNavigationPolicy.sessionAliases(sessions.map { (id: $0.id, logicalID: $0.logicalSessionId) })
+        retireSyncedCreations()
         if let selection, !messages.isEmpty {
             let selected = detailSession(selection)
             if projectedChecklistOwnerID != (selected?.logicalSessionId ?? selection) || projectedChecklistTaskID != selected?.taskId {

@@ -1,10 +1,206 @@
 import Foundation
+import CryptoKit
 import Testing
 import CorptieClientCore
+import CorptieClientSecurity
 @testable import CorptieMobileState
 
 @MainActor @Suite(.serialized)
 struct PadTaskCreationTests {
+    @MainActor private final class DraftFixture {
+        let name = "background-creation-\(UUID())"
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let defaults: UserDefaults
+        let device: PadConnection
+        let workspace: PadWorkspace
+        let commands: PadEntityCommandState
+        let task: PadTaskCreationState
+
+        init() async throws {
+            CreationProtocol.reset()
+            defaults = UserDefaults(suiteName: name)!
+            let session = URLSessionConfiguration.ephemeral
+            session.protocolClasses = [CreationProtocol.self]
+            let transport = try BackendTransport(endpoint: BackendEndpoint(URL(string: "https://creation.invalid")!),
+                bearerToken: "fixture", configuration: session)
+            device = PadConnection(transportOverride: transport, credentials: .init(serverId: "server:a",
+                deviceId: "mobile", accessToken: "fixture", refreshToken: "fixture",
+                accessExpiresAt: .greatestFiniteMagnitude, refreshExpiresAt: .greatestFiniteMagnitude))
+            device.serverID = "server:a"
+            device.address = "https://creation.invalid"
+            device.connected = true
+            commands = PadEntityCommandState(connection: device, defaults: defaults)
+            workspace = PadWorkspace(defaults: defaults,
+                messageOutbox: ReliableMessageOutbox(directory: directory, key: SymmetricKey(size: .bits256)))
+            workspace.realtimeConnected = true
+            // Inspect the durable queue before an independent delivery worker can consume it.
+            workspace.messageDeliveryLifetime.setActive(false)
+            task = PadTaskCreationState(projectID: "project:a", sourceSessionID: "", connection: device,
+                                        defaults: defaults, forConversation: true)
+            task.draft.title = "新任务"
+            await task.loadOptions(device)
+        }
+
+        func item(chat: Bool = false, primary: PadConnection? = nil) throws -> PadConversationCreation {
+            let provider = ClientCatalogProvider(task: try #require(task.options?.providers.first))
+            return PadConversationCreation(primary: primary ?? device, connection: device,
+                remoteWorkspace: primary == nil ? nil : workspace, commands: commands, task: chat ? nil : task,
+                projectName: chat ? nil : "Project", chatRole: "agent:a", model: nil,
+                configuration: .init(provider: provider, permission: nil, selection: .init(providerId: provider.id)),
+                prompt: "第一条消息", images: [.init(fileName: "draft.png", data: Data([1, 2, 3]))])
+        }
+
+        func cleanup() {
+            defaults.removePersistentDomain(forName: name)
+            try? FileManager.default.removeItem(at: directory)
+        }
+    }
+
+    @Test func creationImmediatelyAppearsAndDoesNotStealTheNewSelection() async throws {
+        let f = try await DraftFixture()
+        defer { f.cleanup() }
+        CreationProtocol.mode = "delayed"
+        let item = try f.item()
+        let other = try f.item()
+        let workspace = f.workspace
+        #expect(workspace.startCreation(item, delays: []))
+        #expect(workspace.creations.first === item)
+        #expect(item.phase == .creating && item.title == "第一条消息")
+        #expect(!workspace.startCreation(other))
+        #expect(!f.device.busy)
+        workspace.selection = "session:other"
+        workspace.drafts["session:other"] = "正在编辑"
+        workspace.status = "保留状态"
+        workspace.outboxSaving = true
+        workspace.drafts["session:new"] = "后续草稿"
+        await item.waitForCurrentAttempt()
+        #expect(item.phase == .ready)
+        #expect(workspace.selection == "session:other" && workspace.status == "保留状态")
+        #expect(workspace.outboxSaving)
+        #expect(workspace.drafts["session:other"] == "正在编辑" && workspace.drafts["session:new"] == "后续草稿")
+        #expect(CreationProtocol.posts == 1)
+        let messages = try await workspace.messageOutbox.all()
+        #expect(messages.count == 1)
+        #expect(messages.first?.sessionID == "logical:new" && messages.first?.displaySessionID == "session:new")
+        #expect(messages.first?.text == "第一条消息" && messages.first?.images.first?.data == Data([1, 2, 3]))
+        #expect(workspace.creations.count == 1)
+        workspace.sessions = [try padBoundSession("session:new", logicalID: "logical:new", taskID: "task:new", projectID: "project:a")]
+        workspace.rebuildGroups()
+        #expect(workspace.creations.isEmpty)
+        #expect(workspace.sessionsByID.count == 1 && workspace.selection == "session:other")
+    }
+
+    @Test func matchingPushResumesAnUnconfirmedCreationButNeverPostsAgain() async throws {
+        let f = try await DraftFixture()
+        defer { f.cleanup() }
+        CreationProtocol.mode = "unknown"
+        let item = try f.item()
+        #expect(f.workspace.startCreation(item, delays: []))
+        await item.waitForCurrentAttempt()
+        #expect(item.phase == .checkNeeded && !item.images.isEmpty)
+        let request = try #require(f.task.pending?.input.requestId)
+        func completion(_ id: String) throws -> ClientCommandReceipt {
+            try JSONDecoder().decode(ClientCommandReceipt.self, from: Data("""
+            {"schemaVersion":1,"requestId":"\(id)","kind":"create_task","status":"completed","sessionId":"",
+             "updatedAt":"now","taskResult":{"taskId":"task:new","sessionId":"session:new","projectId":"project:a","logicalSessionId":"logical:new"}}
+            """.utf8))
+        }
+        let valid = try completion(request)
+        item.acceptPushed(try completion("other"), on: f.device, in: f.workspace)
+        item.acceptPushed(valid, on: PadConnection(), in: f.workspace)
+        #expect(item.phase == .checkNeeded && item.receipt == nil)
+        item.acceptPushed(valid, on: f.device, in: f.workspace)
+        item.acceptPushed(valid, on: f.device, in: f.workspace)
+        await item.waitForCurrentAttempt()
+        #expect(item.phase == .ready && item.receipt?.requestID == request)
+        #expect(CreationProtocol.posts == 1)
+        #expect(try await f.workspace.messageOutbox.all().count == 1)
+    }
+
+    @Test func lostResponseRecoversByReadingTheOriginalReceipt() async throws {
+        let f = try await DraftFixture()
+        defer { f.cleanup() }
+        CreationProtocol.mode = "unknown"
+        let item = try f.item()
+        #expect(f.workspace.startCreation(item, delays: []))
+        await item.waitForCurrentAttempt()
+        let request = try #require(f.task.pending?.input.requestId)
+        #expect(item.phase == .checkNeeded && item.receipt == nil)
+        #expect(try await f.workspace.messageOutbox.all().isEmpty)
+        CreationProtocol.mode = "directReceipt"
+        item.resume(in: f.workspace, delays: [])
+        await item.waitForCurrentAttempt()
+        #expect(item.phase == .ready && item.receipt?.requestID == request)
+        #expect(CreationProtocol.posts == 1 && CreationProtocol.reads == 1)
+        #expect(try await f.workspace.messageOutbox.all().count == 1)
+    }
+
+    @Test func refusedCreationKeepsMessageUntilExplicitRetry() async throws {
+        let f = try await DraftFixture()
+        defer { f.cleanup() }
+        CreationProtocol.mode = "rejected"
+        let item = try f.item()
+        #expect(f.workspace.startCreation(item, delays: []))
+        await item.waitForCurrentAttempt()
+        #expect(item.phase == .rejected && item.retryTitle == "重新创建并发送")
+        #expect(item.prompt == "第一条消息" && item.images.count == 1)
+        #expect(CreationProtocol.posts == 1 && CreationProtocol.reads == 0)
+        #expect(try await f.workspace.messageOutbox.all().isEmpty)
+        CreationProtocol.mode = "completed"
+        item.resume(in: f.workspace, delays: [])
+        await item.waitForCurrentAttempt()
+        #expect(item.phase == .ready && CreationProtocol.posts == 2)
+        #expect(try await f.workspace.messageOutbox.all().count == 1)
+    }
+
+    @Test func retryAfterChatCreationOnlyHandsOffTheOriginalMessage() async throws {
+        let f = try await DraftFixture()
+        defer { f.cleanup() }
+        let item = try f.item(chat: true)
+        // Occupy the queue path with a file so the first persistence attempt fails.
+        try Data().write(to: f.directory)
+        #expect(f.workspace.startCreation(item, delays: []))
+        f.workspace.selection = "other"
+        await item.waitForCurrentAttempt()
+        #expect(f.commands.outcome?.pending.backgroundCreation == true)
+        #expect(item.phase == .sendFailed && item.receipt?.sessionID == "session:chat")
+        #expect(item.prompt == "第一条消息" && item.images.count == 1)
+        #expect(f.workspace.unsavedOutgoingMessages.isEmpty)
+        try FileManager.default.removeItem(at: f.directory)
+        item.resume(in: f.workspace)
+        item.resume(in: f.workspace)
+        await item.waitForCurrentAttempt()
+        #expect(item.phase == .ready && item.images.isEmpty)
+        #expect(CreationProtocol.posts == 1 && f.workspace.selection == "other")
+        let messages = try await f.workspace.messageOutbox.all()
+        #expect(messages.count == 1 && messages.first?.sessionID == "logical:chat")
+    }
+
+    @Test func changingGatewayWhileCreatingNeverSendsOnTheNewDevice() async throws {
+        let f = try await DraftFixture()
+        defer { f.cleanup() }
+        let primary = PadConnection()
+        primary.serverID = "gateway"
+        let workspace = PadWorkspace(defaults: f.defaults)
+        let item = try f.item(primary: primary)
+        CreationProtocol.mode = "delayed"
+        #expect(workspace.startCreation(item, delays: []))
+        for _ in 0..<500 where CreationProtocol.posts == 0 {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        try #require(CreationProtocol.posts == 1 && item.phase == .creating)
+        primary.serverID = "other-gateway"
+        await item.waitForCurrentAttempt()
+        #expect(!item.isVisible(on: primary))
+        #expect(try await f.workspace.messageOutbox.all().isEmpty)
+        #expect(item.prompt == "第一条消息" && item.phase == .checkNeeded)
+        primary.serverID = "gateway"
+        item.resume(in: workspace, delays: [])
+        await item.waitForCurrentAttempt()
+        #expect(item.phase == .ready && CreationProtocol.posts == 1)
+        #expect(try await f.workspace.messageOutbox.all().count == 1)
+    }
+
     @Test func conversationDeliveryOnlyAcceptsItsOwnCompletedChat() throws {
         let result = try JSONDecoder().decode(ClientEntityCommandResult.self, from: Data(#"{"sessionId":"session:chat"}"#.utf8))
         let pending = PadEntityCommandState.Pending(requestID: "own-request", kind: "chat_create", target: .chats, label: "Chat")
@@ -328,9 +524,15 @@ private final class CreationProtocol: URLProtocol, @unchecked Sendable {
         } else { Self.lock.withLock { Self.readCount += 1 } }
         let mode = Self.mode
         if mode == "rejected" { respond(401, ["code": "INVALID_CREDENTIAL"]); return }
+        if path.hasSuffix("/chats/create") {
+            respond(200, ["schemaVersion": 1, "requestId": Self.lock.withLock { Self.requestID }, "sessionId": "",
+                "kind": "chat_create", "status": "completed", "updatedAt": "now",
+                "entityResult": ["sessionId": "session:chat", "logicalSessionId": "logical:chat"]])
+            return
+        }
         let reply: @Sendable () -> Void = { [self] in
             let id = mode == "mismatch" ? "other-request" : Self.lock.withLock { Self.requestID }
-            respond(200, ["schemaVersion": 1, "requestId": id, "sessionId": direct ? "" : "session:a", "kind": "create_task",
+            respond(200, ["schemaVersion": 1, "requestId": id, "sessionId": direct || mode == "directReceipt" ? "" : "session:a", "kind": "create_task",
                 "status": mode == "unknown" ? "unknown" : "completed", "updatedAt": "now",
                 "taskResult": ["taskId": "task:new", "sessionId": "session:new", "projectId": "project:a", "logicalSessionId": "logical:new"]])
         }

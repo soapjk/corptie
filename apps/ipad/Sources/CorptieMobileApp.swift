@@ -484,10 +484,6 @@ struct WorkspaceView: View {
     private func openScheduledTask(_ item: ClientControlItem) { openAutomation(item.id, item) }
     var navigationGesturesEnabled = true
     var focusedProject: ClientProject?
-    var startInCreation = false
-    var unpinnedTabs: [PadTab] = []
-    var openTab: ((PadTab) -> Void)?
-    @State private var openedInitialCreation = false
     @State private var expandedProjectIDs = PadProjectExpansionStore().load()
     @State private var isChatExpanded = PadProjectExpansionStore().loadChat()
     @State private var creatingConversation = false
@@ -545,12 +541,6 @@ struct WorkspaceView: View {
             }
         }
         .environment(commands)
-        .onAppear {
-            if startInCreation && !openedInitialCreation {
-                openedInitialCreation = true
-                showCreation(focusedProject?.id)
-            }
-        }
         .toolbar(removing: .sidebarToggle)
         // Same trigger set as macOS `markOpenedSessionRead`: open, scene active, new agent output.
         .onChange(of: readAcknowledgementKey, initial: true) {
@@ -600,7 +590,8 @@ struct WorkspaceView: View {
             if focusedProject == nil { PadProjectExpansionStore().saveChat(expanded) }
         }
         .task(id: "\(commands.pending?.requestID ?? ""):active=\(scenePhase == .active)") {
-            guard scenePhase == .active, commands.pending != nil else { return }
+            guard scenePhase == .active, let request = commands.pending?.requestID,
+                  !workspace.creations.contains(where: { $0.ownsChatRequest(request) }) else { return }
             do { try await Task.sleep(for: .seconds(3)) } catch { return }
             guard !Task.isCancelled, commands.pending != nil else { return }
             await commands.reconcile(connection)
@@ -608,9 +599,18 @@ struct WorkspaceView: View {
         .onChange(of: workspace.pushedReceiptRevision) {
             if let receipt = workspace.pushedReceipt { commands.acceptPushed(receipt) }
         }
+        .onChange(of: workspace.creations.first?.id) { _, _ in
+            guard let item = workspace.creations.first, item.connection === connection, item.phase == .creating else { return }
+            if let project = item.task?.projectID {
+                expandedProjectIDs.insert(project)
+            } else {
+                isChatExpanded = true
+            }
+        }
         .onChange(of: commands.outcome) { _, outcome in
             if let outcome, commands.matches(connection) { workspace.acceptSuperMode(outcome, connection: connection) }
-            guard !creatingConversation, outcome?.pending.kind == "chat_create", outcome?.status == "completed",
+            guard !creatingConversation, outcome?.pending.backgroundCreation != true,
+                  outcome?.pending.kind == "chat_create", outcome?.status == "completed",
                   let id = outcome?.result?.sessionId else { return }
             isChatExpanded = true
             Task {
@@ -758,13 +758,15 @@ struct WorkspaceView: View {
                 if let project=workspace.projects.first(where:{$0.id == task.projectId}) {openTaskCreation(project,parent:task)}
             }, onEntityRoute: { route in
                 if case .createChat = route { showCreation(nil) } else { entityRoute = route }
-        }, focusedProject: focusedProject, unpinnedTabs: unpinnedTabs, openTab: openTab,
+            }, focusedProject: focusedProject,
             openAccount: { compactPath.append(.account) },
             otherDevices: focusedProject == nil && !connection.additionalHost
                 ? connection.visibleWorkspaceDevices.filter { $0.route != .current } : [])
         .disabled(connection.busy)
         .safeAreaInset(edge: .top, spacing: 0) {
-            if !commands.notice.isEmpty {
+            if !commands.notice.isEmpty, !workspace.creations.contains(where: {
+                $0.ownsChatRequest(commands.pending?.requestID ?? "")
+            }) {
                 HStack(spacing: 8) {
                     Text(commands.notice).font(.caption2).foregroundStyle(.secondary)
                     if commands.pending != nil {
