@@ -823,6 +823,9 @@
 "登录后可以编辑个人资料，查看已登记的设备。" = "Sign in to edit your profile and view registered devices.";
 "登录密码" = "Sign-in password";
 "登录已失效" = "Sign-in expired";
+"正在恢复登录…" = "Restoring sign-in…";
+"账号连接已中断" = "Account disconnected";
+"暂时无法连接账号服务，已保留登录信息。" = "The account service is temporarily unavailable. Your sign-in has been kept on this device.";
 "目录操作" = "Directory actions";
 "目标设备" = "Target device";
 "知道了" = "Got it";

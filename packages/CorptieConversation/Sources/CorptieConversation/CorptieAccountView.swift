@@ -29,6 +29,7 @@ struct AccountAvatar: View {
 /// The caller owns the hit target, navigation action and selection styling.
 @MainActor
 public struct AccountIdentityLabel: View {
+    @Environment(\.conversationStrings) private var strings
     public enum Style: Sendable {
         case phoneWorkbench, desktopWorkbench, settings, avatar
 
@@ -45,17 +46,20 @@ public struct AccountIdentityLabel: View {
     private let signedIn: Bool
     private let style: Style
     private let needsLogin: Bool
+    private let recovery: CorptieAccountView.Recovery?
     @ObservedObject private var store = AccountProfileStore.shared
 
-    public init(signedIn: Bool, style: Style, needsLogin: Bool = false) {
+    public init(signedIn: Bool, style: Style, needsLogin: Bool = false, recovery: CorptieAccountView.Recovery? = nil) {
         self.signedIn = signedIn
         self.style = style
         self.needsLogin = needsLogin
+        self.recovery = recovery
     }
 
     private var profile: CloudAccountProfile? { signedIn && !needsLogin ? store.profile : nil }
     private var name: String {
         if needsLogin || (signedIn && store.phase == .needsLogin) { return "请重新登录" }
+        if let recovery { return strings(recovery.title) }
         guard signedIn else { return "登录账号" }
         if let value = profile?.name, !value.isEmpty { return value }
         return "我的账号"
@@ -142,6 +146,17 @@ public enum AccountDirectoryState: Sendable {
 
 @MainActor
 public struct CorptieAccountView: View {
+    public enum Recovery: Equatable {
+        case restoring, interrupted
+
+        var title: String {
+            switch self {
+            case .restoring: "正在恢复登录…"
+            case .interrupted: "账号连接已中断"
+            }
+        }
+    }
+
     @Environment(\.conversationStrings) private var strings
     private let signedIn: Bool
     private let busy: Bool
@@ -158,6 +173,7 @@ public struct CorptieAccountView: View {
     private let refreshProfile: (() -> Void)?
     private let directoryState: AccountDirectoryState
     private let needsLogin: Bool
+    private let recovery: Recovery?
     private let resetPassword: (@MainActor (String) -> Void)?
     @State private var presentingScope = false
     @ObservedObject private var store: AccountProfileStore
@@ -170,11 +186,12 @@ public struct CorptieAccountView: View {
                 manageDevices: @escaping @MainActor () -> Void,
                 resetPassword: (@MainActor (String) -> Void)? = nil,
                 notice: String? = nil, retry: (() -> Void)? = nil,
-                needsLogin: Bool = false, directoryState: AccountDirectoryState = .ready,
+                needsLogin: Bool = false, recovery: Recovery? = nil, directoryState: AccountDirectoryState = .ready,
                 refreshDevices: (() -> Void)? = nil, refreshProfile: (() -> Void)? = nil,
                 store: AccountProfileStore = .shared) {
         self.store = store
         self.needsLogin = needsLogin
+        self.recovery = recovery
         self.directoryState = directoryState
         self.refreshDevices = refreshDevices
         self.refreshProfile = refreshProfile
@@ -192,27 +209,42 @@ public struct CorptieAccountView: View {
         self.retry = retry
     }
 
-    private var expired: Bool { needsLogin || (signedIn && store.requiresProfileLogin) }
+    var expired: Bool { needsLogin || (signedIn && store.requiresProfileLogin) }
+    var accountRecovery: Recovery? {
+        guard !expired else { return nil }
+        if let recovery { return recovery }
+        // A still-valid access token can reach both reads before a gateway
+        // outage is detected. Keep isolated failures local to their section.
+        if signedIn, host == nil, retry == nil, directoryState == .unavailable, store.isUnavailable,
+           store.profile == nil, directory.registrationCount == 0 {
+            return .interrupted
+        }
+        return nil
+    }
     private var requiresLogin: Bool { !signedIn || expired }
-    private var profile: CloudAccountProfile? { requiresLogin ? nil : store.profile }
+    private var profile: CloudAccountProfile? { requiresLogin || accountRecovery != nil ? nil : store.profile }
 
     public var body: some View {
         Form {
             Section {
-                if let profile {
-                    identity(profile)
-                } else if retry == nil || expired {
-                    loadState
-                }
-                if !expired, let notice, !notice.isEmpty {
-                    noticeRow(notice, actionTitle: "重试", action: retry)
-                } else if let message = profileNotice, profile != nil {
-                    noticeRow(message)
+                if let accountRecovery {
+                    recoveryRow(accountRecovery)
+                } else {
+                    if let profile {
+                        identity(profile)
+                    } else if retry == nil || expired {
+                        loadState
+                    }
+                    if !expired, let notice, !notice.isEmpty {
+                        noticeRow(notice, actionTitle: "重试", action: retry)
+                    } else if let message = profileNotice, profile != nil {
+                        noticeRow(message)
+                    }
                 }
             }.listRowBackground(Color.clear)
             if let profile { details(profile) }
-            deviceOverview
-            if signedIn {
+            if accountRecovery == nil { deviceOverview }
+            if !requiresLogin && accountRecovery == nil {
                 Section {
                     Button(strings("退出账号"), role: .destructive) { confirmingSignOut = true }
                         .buttonStyle(.corptieActionRow)
@@ -245,6 +277,28 @@ public struct CorptieAccountView: View {
             presentingScope = false
             editing = false
             confirmingSignOut = false
+        }
+    }
+
+    func retryAccountConnection() {
+        if let retry { retry(); return }
+        if let refreshProfile { refreshProfile() } else { store.refresh() }
+        refreshDevices?()
+    }
+
+    @ViewBuilder private func recoveryRow(_ state: Recovery) -> some View {
+        switch state {
+        case .restoring:
+            ProgressView(strings(state.title))
+        case .interrupted:
+            VStack(alignment: .leading, spacing: 8) {
+                Text(strings(state.title)).font(.title3.bold())
+                Text(strings("暂时无法连接账号服务，已保留登录信息。")).foregroundStyle(.secondary)
+                HStack(spacing: 12) {
+                    Button(strings("重试"), action: retryAccountConnection).buttonStyle(.corptiePrimary)
+                    Button(strings("重新登录"), action: signIn).buttonStyle(.corptieInline)
+                }.disabled(busy || store.busy)
+            }.padding(.vertical, 8)
         }
     }
 

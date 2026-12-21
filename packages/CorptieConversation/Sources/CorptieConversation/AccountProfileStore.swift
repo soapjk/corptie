@@ -78,6 +78,11 @@ public final class AccountProfileStore: ObservableObject {
     var accountEndpoint: BackendEndpoint? { client?.accountEndpoint }
     var busy: Bool { phase == .loading || phase == .saving }
     public var requiresProfileLogin: Bool { phase == .needsLogin }
+    var isUnavailable: Bool { phase == .offline || phase == .unavailable }
+
+    public func retryUnavailableProfile() {
+        if isUnavailable { refresh() }
+    }
 
     public func connect(client: CloudDeviceClient, deviceID: UUID, authorizationID: UUID? = nil,
                         prepareForWrite: (@MainActor () async throws -> Void)? = nil) {
@@ -87,7 +92,7 @@ public final class AccountProfileStore: ObservableObject {
             return
         }
         if self.deviceID == deviceID, self.client?.sharesAuthorization(with: client) == true {
-            if phase == .offline || phase == .unavailable { refresh() }
+            retryUnavailableProfile()
             return
         }
         // A device UUID alone isn't proof of account identity. Don't expose

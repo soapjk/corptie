@@ -55,6 +55,45 @@ struct AccountProfileStoreTests {
         return try CloudDeviceClient(endpoint: endpoint, accessToken: value)
     }
 
+    @Test func retryOfInterruptedLoginDoesNotAlsoStartProfileOrDeviceRequests() {
+        var retries = 0
+        let page = CorptieAccountView(signedIn: false, busy: false, directory: .empty,
+            signIn: { Issue.record("Retry must not open login") }, signOut: { Issue.record("Unexpected logout") },
+            manageDevices: {}, retry: { retries += 1 }, recovery: .interrupted, directoryState: .unavailable,
+            refreshDevices: { Issue.record("Unexpected device refresh") },
+            refreshProfile: { Issue.record("Unexpected profile refresh") }, store: AccountProfileStore())
+        #expect(page.accountRecovery == .interrupted && !page.expired)
+        page.retryAccountConnection()
+        #expect(retries == 1)
+    }
+
+    @Test func accountInterruptionReplacesOnlySimultaneousFailuresAndYieldsToExpiredLogin() async throws {
+        let user = try account("a")
+        let source = ProfileResponses([.failure(ClientConnectionError.httpStatus(502)), .success(user),
+                                       .failure(ClientConnectionError.httpStatus(401))])
+        let store = AccountProfileStore { _ in try await source.next() }
+        func page(_ directory: AccountDirectoryState, recovery: CorptieAccountView.Recovery? = nil) -> CorptieAccountView {
+            CorptieAccountView(signedIn: true, busy: false, directory: .empty,
+                               signIn: {}, signOut: {}, manageDevices: {}, recovery: recovery,
+                               directoryState: directory, store: store)
+        }
+        store.connect(client: try client("test"), deviceID: UUID())
+        await store.refresh()?.value
+        #expect(page(.unavailable).accountRecovery == .interrupted)
+        #expect(page(.ready).accountRecovery == nil)
+        #expect(page(.registrationRequiresLogin).accountRecovery == nil)
+        store.retryUnavailableProfile()
+        await store.refresh()?.value
+        #expect(store.profile == user && page(.unavailable).accountRecovery == nil)
+        store.retryUnavailableProfile()
+        #expect(store.phase == .ready)
+        #expect(await source.count == 2)
+        await store.refresh()?.value
+        let rejected = page(.unavailable, recovery: .interrupted)
+        #expect(rejected.expired && rejected.accountRecovery == nil)
+        #expect(store.profile == nil)
+    }
+
     #if os(macOS)
     @Test func accountLayoutUsesTheLoadedProfileAcrossWidthsAndAppearances() async throws {
         _ = NSApplication.shared

@@ -6,6 +6,19 @@ import CorptieClientSecurity
 import Foundation
 import OSLog
 
+enum MacCloudAccountState: Equatable {
+    case signedOut, restoring, signedIn, interrupted, expired
+
+    var hasSavedLogin: Bool { self == .signedIn || self == .interrupted }
+    var recovery: CorptieAccountView.Recovery? {
+        switch self {
+        case .restoring: .restoring
+        case .interrupted: .interrupted
+        case .signedOut, .signedIn, .expired: nil
+        }
+    }
+}
+
 struct CloudDirectoryRefreshPolicy {
     private(set) var deviceID: UUID?
     private(set) var syncedAt: Date?
@@ -36,14 +49,15 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
     private static let connectionLog = Logger(subsystem: "com.corptie.connection", category: "MacCloudRecovery")
     static let shared = CloudRemoteAccessController()
 
-    @Published private(set) var signedIn = false
-    @Published private(set) var needsLogin = false
+    @Published private(set) var accountState: MacCloudAccountState = .signedOut
+    var signedIn: Bool { accountState == .signedIn }
+    var needsLogin: Bool { accountState == .expired }
+    var restoring: Bool { accountState == .restoring }
     @Published private(set) var accountNotice: String?
-    var canRetryRestore: Bool { !restored && !restoring && accountNotice != nil }
+    var canRetryRestore: Bool { accountState == .interrupted || (!restored && !restoring && accountNotice != nil) }
     @Published private(set) var enabled = false
     @Published private(set) var connected = false
     @Published private(set) var busy = false
-    @Published private(set) var restoring = false
     @Published private(set) var devices: [CloudDevice] = [] {
         didSet { prepareAccountDirectory() }
     }
@@ -59,10 +73,12 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
     }
     @Published private(set) var status = "尚未登录 Corptie Cloud"
 
-    private let vault = MacCredentialServices.store
+    private let vault: MacAppCredentialStore
+    private let profileStore: AccountProfileStore
+    private let renew: @MainActor (CloudOAuthConfiguration, CloudOAuthTokens) async throws -> CloudOAuthTokens
     private var credentialGeneration: Int?
     private var operationGeneration = UUID()
-    private var refreshTask: Task<MacAppCredentialStore.CloudState, Error>?
+    private var refreshTask: Task<CloudCredential, Error>?
     private var credential: CloudCredential?
     private var agent: CloudRelayMacAgent?
     private var agentTask: Task<Void, Never>?
@@ -73,8 +89,16 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
     private var cloudAuthGeneration = UUID()
     private var removedCloudDeviceIDs: Set<UUID> = []
 
-    private override init() {
-        enabled = CorptieAppEnvironment.userDefaults.bool(forKey: "cloudRemoteAccessEnabled")
+    init(vault: MacAppCredentialStore = MacCredentialServices.store,
+         profileStore: AccountProfileStore = .shared,
+         enabled: Bool = CorptieAppEnvironment.userDefaults.bool(forKey: "cloudRemoteAccessEnabled"),
+         renew: @escaping @MainActor (CloudOAuthConfiguration, CloudOAuthTokens) async throws -> CloudOAuthTokens = {
+             try await CloudOAuthTokenClient(configuration: $0).refresh($1)
+         }) {
+        self.vault = vault
+        self.profileStore = profileStore
+        self.renew = renew
+        self.enabled = enabled
         super.init()
     }
 
@@ -83,7 +107,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
         let client = try CloudDeviceClient(endpoint: configuration.endpoint, accessToken: current.tokens.accessToken)
         if let previous = currentDeviceID, previous != current.identity.id {
             stopAgent()
-            AccountProfileStore.shared.disconnect()
+            profileStore.disconnect()
             accountDirectory = .pending
             devices = []
             directoryPolicy.invalidate()
@@ -93,11 +117,10 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
         credentialGeneration = generation
         credential = current
         currentDeviceID = current.identity.id
-        signedIn = true
-        needsLogin = false
+        accountState = .signedIn
         accountNotice = nil
-        AccountProfileStore.shared.connect(client: client, deviceID: current.identity.id,
-                                           authorizationID: cloudAuthGeneration) { [weak self] in
+        profileStore.connect(client: client, deviceID: current.identity.id,
+                             authorizationID: cloudAuthGeneration) { [weak self] in
             guard let self else { throw CancellationError() }
             _ = try await self.validCredential(configuration)
         }
@@ -113,7 +136,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
         refreshTask = nil
         cloudAuthGeneration = UUID()
         stopAgent()
-        AccountProfileStore.shared.disconnect()
+        profileStore.disconnect()
         directoryPolicy.invalidate()
         accountDirectory = .pending
         devices = []
@@ -121,32 +144,37 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
         credentialGeneration = nil
         currentDeviceID = nil
         removedCloudDeviceIDs.removeAll()
-        signedIn = false
-        needsLogin = true
+        accountState = .expired
         status = "Cloud 登录授权已失效，请重新登录；本机凭据未清除。"
         accountNotice = status
         return true
     }
 
-    func restore() async {
-        guard !restored, !restoring else { return }
+    func restore(retry: Bool = false) async {
+        let retryingConnection = retry && accountState == .interrupted
+        guard !restoring, !restored || (retryingConnection && !busy) else { return }
         let generation = operationGeneration
         restored = true
-        restoring = true
+        accountState = .restoring
         accountNotice = nil
-        defer { restoring = false }
+        if retryingConnection && enabled && !connected && accountDirectory != .registrationRequiresLogin {
+            // Interrupt the backoff, but let a renewal already in flight finish.
+            if refreshTask == nil {
+                agentTask?.cancel()
+                agentTask = nil
+            }
+            startAgent()
+            return
+        }
         do {
             let configuration = try Self.configuration()
             let stored = try await vault.state(configuration: configuration)
             guard generation == operationGeneration else { return }
-            guard let saved = stored.credential else { return }
+            guard let saved = stored.credential else { accountState = .signedOut; return }
             if saved.tokens.isNearExpiry {
-                // The relay already refreshes and retries on network loss.
-                // Do not start an independent refresh or connect an expired token.
-                if enabled {
-                    currentDeviceID = saved.identity.id
-                    credential = saved
-                    signedIn = true
+                // The relay owns automatic retries. A saved token is not a
+                // usable login until renewal completes and install runs.
+                if enabled && !retry {
                     startAgent()
                     return
                 }
@@ -158,9 +186,11 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
             if enabled { startAgent() }
             else { status = "已登录；远程连接已关闭" }
         } catch {
-            guard generation == operationGeneration, !requireLoginIfExpired(error) else { return }
+            guard generation == operationGeneration, !requireLoginIfExpired(error),
+                  accountState != .interrupted else { return }
+            accountState = .signedOut
             restored = false
-            status = "暂时无法恢复 Cloud 登录，请检查网络或本地凭据存储后重试。"
+            status = error is LocalCredentialError ? "暂时无法读取或保存本机登录信息，请重试。" : "暂时无法恢复 Cloud 登录，请重试。"
             accountNotice = status
         }
     }
@@ -169,12 +199,16 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
         guard !busy, !restoring else { throw CloudEmailError.busy }
         busy = true
         accountNotice = nil
-        let keepRemoteOff = signedIn && !enabled
+        let keepRemoteOff = accountState != .signedOut && !enabled
         var installedNewLogin = false
-        defer { busy = false }
+        defer {
+            busy = false
+            if !installedNewLogin && enabled && accountState.hasSavedLogin { startAgent() }
+        }
         do {
             let configuration = try Self.configuration()
             let generation = UUID(); operationGeneration = generation
+            if accountState == .interrupted && !connected { stopAgent() }
             refreshTask?.cancel(); refreshTask = nil
             let stored = try await vault.state(configuration: configuration)
             let tokens = try await CloudOAuthTokenClient(configuration: configuration)
@@ -185,7 +219,6 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
             // A successful session transfer closes the old relay immediately.
             // Stop it before renewal so its recovery cannot race the vault save.
             stopAgent()
-            defer { if !installedNewLogin && enabled && signedIn { startAgent() } }
             let identity = try await CloudDeviceIdentity.forSignIn(
                 kind: .mac, displayName: name, previous: stored.credential?.identity,
                 client: CloudDeviceClient(endpoint: configuration.endpoint, accessToken: tokens.accessToken)
@@ -249,10 +282,11 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
             _ = try await validCredential(Self.configuration())
             guard auth == cloudAuthGeneration else { return }
             accountNotice = nil
-            AccountProfileStore.shared.refresh()
+            profileStore.refresh()
+        } catch is CancellationError {
         } catch {
-            guard auth == cloudAuthGeneration, !requireLoginIfExpired(error) else { return }
-            accountNotice = "暂时无法刷新账号资料，请稍后重试。"
+            guard auth == cloudAuthGeneration, !requireLoginIfExpired(error), signedIn else { return }
+            accountNotice = error is LocalCredentialError ? "暂时无法读取或保存本机登录信息，请重试。" : "暂时无法恢复 Cloud 登录，请重试。"
         }
     }
 
@@ -359,7 +393,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
         cloudAuthGeneration = UUID()
         removedCloudDeviceIDs.removeAll()
         stopAgent()
-        AccountProfileStore.shared.disconnect()
+        profileStore.disconnect()
         var serverRevoked = false
         // /current refers to the session owner, which may be another device.
         let blocked = accountDirectory == .registrationRequiresLogin
@@ -379,8 +413,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
         credential = nil
         credentialGeneration = nil
         directoryPolicy.invalidate()
-        signedIn = false
-        needsLogin = false
+        accountState = .signedOut
         enabled = false
         connected = false
         accountDirectory = .pending
@@ -394,7 +427,8 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
     }
 
     private func startAgent() {
-        guard enabled, signedIn, agentTask == nil, accountDirectory != .registrationRequiresLogin else { return }
+        guard enabled, restoring || accountState.hasSavedLogin, agentTask == nil,
+              accountDirectory != .registrationRequiresLogin else { return }
         let auth = cloudAuthGeneration
         agentTask = Task { [weak self] in
             guard let self else { return }
@@ -445,13 +479,14 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
                     self.connected = false
                     self.agent = nil
                     if error is LocalCredentialError {
+                        if self.restoring || self.accountState == .interrupted { self.accountState = .signedOut }
                         self.status = "本地登录凭据无法保存或读取，请检查存储后重新登录"
                         self.accountNotice = self.status
                         self.restored = false
                         break
                     }
                     if stage != "local-admin", self.requireLoginIfExpired(error) { return }
-                    if self.accountDirectory == .pending { self.accountDirectory = .unavailable }
+                    if stage != "credential", self.accountDirectory == .pending { self.accountDirectory = .unavailable }
                     self.status = "Cloud 连接中断，正在自动重连…"
                     do { try await Task.sleep(for: .seconds(delay)) } catch { break }
                     delay = min(delay * 2, 30)
@@ -511,40 +546,50 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
     private func validCredential(_ configuration: CloudOAuthConfiguration,
                                  savedState: MacAppCredentialStore.CloudState? = nil) async throws -> CloudCredential {
         let generation = operationGeneration
-        if let refreshTask {
-            let value = try await refreshTask.value
-            guard generation == operationGeneration, let credential = value.credential else { throw CancellationError() }
-            return credential
-        }
+        if let refreshTask { return try await refreshedCredential(refreshTask, generation: generation) }
         let stored: MacAppCredentialStore.CloudState
         if let savedState { stored = savedState }
         else { stored = try await vault.state(configuration: configuration) }
+        try Task.checkCancellation()
         guard generation == operationGeneration else { throw CancellationError() }
         guard let current = stored.credential else { throw ClientConnectionError.invalidCredential }
         // Actor reentrancy while reading the file may have installed a refresh.
-        if let refreshTask {
-            let value = try await refreshTask.value
-            guard generation == operationGeneration, let next = value.credential else { throw CancellationError() }
-            return next
-        }
+        if let refreshTask { return try await refreshedCredential(refreshTask, generation: generation) }
         if !current.tokens.isNearExpiry {
             try install(current, generation: stored.generation, configuration: configuration)
             return current
         }
-        let vault = self.vault
-        let task = Task<MacAppCredentialStore.CloudState, Error> {
-            let tokens = try await CloudOAuthTokenClient(configuration: configuration).refresh(current.tokens)
+        // Publish one result for the relay, profile and directory even if they
+        // all needed the same renewal. A superseded login cannot change it.
+        let task = Task<CloudCredential, Error> {
+            defer { if generation == operationGeneration { refreshTask = nil } }
+            let tokens: CloudOAuthTokens
+            do {
+                tokens = try await renew(configuration, current.tokens)
+            } catch {
+                guard generation == operationGeneration, !Task.isCancelled else { throw CancellationError() }
+                if !requireLoginIfExpired(error), accountState != .interrupted {
+                    accountState = .interrupted
+                    accountNotice = nil
+                }
+                throw error
+            }
             try Task.checkCancellation()
             let next = CloudCredential(tokens: tokens, identity: current.identity)
             _ = try await vault.save(next, configuration: configuration, expectedGeneration: stored.generation)
-            return try await vault.state(configuration: configuration)
+            let result = try await vault.state(configuration: configuration)
+            guard generation == operationGeneration, let saved = result.credential else { throw CancellationError() }
+            try install(saved, generation: result.generation, configuration: configuration)
+            return saved
         }
         refreshTask = task
-        defer { if generation == operationGeneration { refreshTask = nil } }
+        return try await refreshedCredential(task, generation: generation)
+    }
+
+    private func refreshedCredential(_ task: Task<CloudCredential, Error>, generation: UUID) async throws -> CloudCredential {
         let result = try await task.value
-        guard generation == operationGeneration, let next = result.credential else { throw CancellationError() }
-        try install(next, generation: result.generation, configuration: configuration)
-        return next
+        guard generation == operationGeneration else { throw CancellationError() }
+        return result
     }
 
     func importLegacyCredentials() async {
@@ -591,6 +636,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
             return false
         case .registered(let list):
             devices = list.filter { !removedCloudDeviceIDs.contains($0.id) }
+            if accountDirectory == .unavailable { profileStore.retryUnavailableProfile() }
             accountDirectory = .ready
             accountNotice = nil
         }
