@@ -1,3 +1,4 @@
+import { sessionCleanupHandlers } from "./sessionCleanupDomain.mjs";
 import { sessionArchiveBlocked } from "./sessionArchiveGuard.mjs";
 import { projectGitHandlers } from "./projectGitDomain.mjs";
 import { canInspectInterruptedDeletion, isTaskDeletionUser } from "../domain/taskDeletionUser.mjs";
@@ -34,6 +35,7 @@ function mergeJobDetails(previous, proposed, current) {
 }
 export const projectWorkspaceDataHandlers={
  ...projectGitHandlers,
+ ...sessionCleanupHandlers,
  ...queries,
  claimWorkspacePathEffect(store,scope,phase){
   if(!['settings','resume'].includes(phase))fail('WORKSPACE_EFFECT_KIND_INVALID');
@@ -335,6 +337,18 @@ export const projectWorkspaceDataHandlers={
   const pending = store.selectAll(`SELECT outbox_id,payload_json FROM host_effect_outbox
     WHERE topic='task-deletion-effects' AND status='pending' AND json_extract(payload_json,'$.owner')=? LIMIT 2`, [operationId]);
   const old = pending[0];
+  if (old && pending.length === 1 && operation.input.quickCleanup && task?.deletion_status === "deleting"
+      && ["session_cleanup","artifact_cleanup","finalizing"].includes(operation.stage)
+      && (!operation.input.deleteWorktree || task.deletion_worktree_removed_at)) {
+    // Only resume a fenced session. Never replay a Git command or infer a
+    // completed erasure from a missing path/session after a host restart.
+    const [sessionId] = operation.input.target.sessionIds;
+    const claim = JSON.parse(old.payload_json);
+    if (claim.effectId === old.outbox_id && claim.claimId && claim.outcome === "executing"
+        && store.selectOne("SELECT 1 FROM erased_session_ids WHERE id=?", [sessionId])
+        && !store.selectOne("SELECT 1 FROM sessions WHERE task_id=? AND deleted_at IS NULL",[operation.taskId]))
+      return {...claim, resumeHistory:true};
+  }
   if (inspection && pending.length === 1 && task?.deletion_status === "deleting" && !task.deletion_worktree_removed_at
       && canInspectInterruptedDeletion(operation) && inspection.attempt === operation.attempt
       && inspection.updatedAt === operation.updatedAt && isDeepStrictEqual(inspection.target, operation.input.target)) {
@@ -343,10 +357,10 @@ export const projectWorkspaceDataHandlers={
         && matchesDeletionScope(store, operation)) {
       const message = "上次清理在删除工作树前中断。请重新检查后重试。";
       const settled = projectWorkspaceDataHandlers.settleTaskDeletionPass(store, claim, {
-        state: "failed", stage: "cleanup", errorCode: "TASK_DELETE_INTERRUPTED", errorMessage: message,
-        retryable: true, completedAt: new Date().toISOString()
+        state: "failed", stage: operation.input.quickCleanup ? "retained" : "cleanup", errorCode: "TASK_DELETE_INTERRUPTED", errorMessage: message,
+        retryable: !operation.input.quickCleanup, completedAt: new Date().toISOString()
       });
-      store.markTaskDeletion(operation.taskId, "delete_failed", message);
+      if (!operation.input.quickCleanup) store.markTaskDeletion(operation.taskId, "delete_failed", message);
       return { settled };
     }
   }
@@ -370,6 +384,7 @@ export const projectWorkspaceDataHandlers={
   if(!row||JSON.parse(row.payload_json).claimId!==claim.claimId||row.status!=='pending')fail('TASK_DELETE_STATE_CONFLICT');
   if(!['succeeded','failed'].includes(patch.state))fail('TASK_DELETE_STATE_CONFLICT');
   const result=store.updateTaskDeletionOperation(claim.owner,patch);
+  if (result.input.quickCleanup && result.stage === "retained") store.markTaskDeletion(result.taskId,null);
   store.db.run("UPDATE host_effect_outbox SET status='published',published_at=?,payload_json=? WHERE outbox_id=?",[new Date().toISOString(),JSON.stringify({...JSON.parse(row.payload_json),outcome:patch.state}),claim.effectId]);return result;
  },
  holdTaskDeletionOutcome(store,id,detail){

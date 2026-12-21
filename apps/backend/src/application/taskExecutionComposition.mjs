@@ -38,6 +38,7 @@ export function createTaskExecutionComposition({
       }
       await store.commitTaskDeletionSessionStop(scope);
     },
+    canEraseSession: (id, providers) => sessionApplicationService.canEraseSession(id, providers),
     inspectWorktree: inspectTaskWorktree,
     removeWorktree: (input) => removeTaskDeletionWorktree(input),
     deleteSession: (id, context) => sessionApplicationService.deleteSessionForTaskDeletion(id, context),

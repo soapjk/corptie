@@ -645,6 +645,12 @@ export class SessionApplicationService {
     }
   }
 
+  async canEraseSession(sessionId, providers = []) {
+    const reference = await this.referenceFor(sessionId);
+    return [...new Set([reference.providerId, ...providers])].every(providerId =>
+      providerId && this.registry.supports(providerId, AGENT_PROVIDER_CAPABILITIES.SESSION_DELETE));
+  }
+
   async worktreeProcesses(sessionId, options) {
     const reference = await this.referenceFor(sessionId);
     const capability = AGENT_PROVIDER_CAPABILITIES.SESSION_WORKTREE_PROCESSES;

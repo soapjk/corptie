@@ -154,6 +154,7 @@ struct PadProjectOutline: View {
         .onChange(of: searchText) { _, _ in activeSwipeID = nil; rebuildOrder() }
         .onChange(of: showingArchived) { _, _ in activeSwipeID = nil; rebuildOrder() }
         .onChange(of: workspace.sessions) { _, _ in rebuildOrder() }
+        .onChange(of: workspace.cleanup.revision) { _, _ in rebuildOrder() }
         .onChange(of: creatingSessionIDs) { previous, current in
             if previous.symmetricDifference(current).contains(where: { workspace.sessionsByID[$0] != nil }) {
                 rebuildOrder()
@@ -382,6 +383,8 @@ struct PadProjectOutline: View {
             showingArchived ? archivedSessions : workspace.sessions, showingArchived: showingArchived,
             focusedProjectID: focusedProject?.id, query: query, projectName: { projectsByID[$0]?.displayName })
         if !creating.isEmpty { matching.removeAll { creating.contains($0.id) } }
+        let hidden = workspace.cleanup.hiddenTaskIDs
+        if !hidden.isEmpty { matching.removeAll { $0.taskId.map(hidden.contains) == true } }
         let sorted = isPhone ? workspace.orderedPhoneSessions(matching, sort: sort)
             : sort.ordered(matching, id: { $0.id }, title: { $0.title },
                            updatedAt: { $0.updatedAt }, activityAt: { $0.lastMessageAt })
@@ -694,6 +697,19 @@ struct PadProjectOutline: View {
         deletingChat = true
     }
 
+    private func canClean(_ task: ClientTask, _ session: ClientSession) -> Bool {
+        canCreateHere && !task.archived && task.deletionStatus == nil && task.currentSessionId == session.id
+            && task.logicalSessionId != nil && task.logicalSessionId == session.logicalSessionId
+            && SessionExecutionState(executionStatus: session.executionStatus) == .complete
+    }
+
+    private func clean(_ task: ClientTask, _ session: ClientSession) {
+        guard canClean(task, session), let logicalID = task.logicalSessionId else { return }
+        workspace.beginCleanup(projectId: task.projectId, items: [
+            .init(taskId: task.id, logicalSessionId: logicalID, sessionId: session.id, title: session.title)
+        ], connection: connection)
+    }
+
     private func sessionSwipe(_ session: ClientSession, task: ClientTask? = nil) -> PadSessionSwipe {
         let kind: PadSessionSwipeOptions.Kind = task.map { $0.archived ? .archivedTask : .task } ?? .chat
         let options = PadSessionSwipeOptions(kind: kind, unread: workspace.unreadSessionIDs.contains(session.id))
@@ -710,7 +726,8 @@ struct PadProjectOutline: View {
             case .archive, .restore:
                 if let task, task.archived == (action == .restore) { toggleTaskArchive(task) }
             case .delete:
-                if let task { onEntityRoute(.deleteTask(task)) }
+                if let task, canClean(task, session) { clean(task, session) }
+                else if let task { onEntityRoute(.deleteTask(task)) }
                 else { confirmChatDeletion(session) }
             }
         }
@@ -1078,6 +1095,13 @@ struct PadProjectOutline: View {
             }
             .disabled(entityCommands.isBusy || (isPhone && !connection.connected))
             Divider()
+            Button("批量删除任务会话…", systemImage: "checklist") {
+                workspace.cleanupScope = .init(projectId: project.id, automatic: false)
+            }.disabled(!canCreateHere)
+            Button("清理已完成会话…", systemImage: "checkmark.circle") {
+                workspace.cleanupScope = .init(projectId: project.id, automatic: true)
+            }.disabled(!canCreateHere)
+            Divider()
             Button {
                 onEntityRoute(.editProject(project))
             } label: {
@@ -1341,10 +1365,15 @@ struct PadProjectOutline: View {
 
             Divider()
 
+            if !task.archived {
+                Button("删除任务会话和历史", systemImage: "trash", role: .destructive) {
+                    clean(task, session)
+                }.disabled(!canClean(task, session))
+            }
             Button(role: .destructive) {
                 onEntityRoute(.deleteTask(task))
             } label: {
-                Label("删除", systemImage: "trash")
+                Label("查看删除影响…", systemImage: "trash")
             }
             .disabled(isDeleting || entityCommands.isBusy)
         }

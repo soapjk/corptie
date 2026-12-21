@@ -366,18 +366,20 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       return taskId ? store.selectAll("SELECT session_id FROM session_erasure_jobs WHERE task_id=?", [taskId])
         : store.selectAll("SELECT session_id FROM session_erasure_jobs ORDER BY session_id");
     },
-    drainSessionErasurePage(sessionId) {
+    drainSessionErasurePage(sessionId, limit = 128) {
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 128) fail("INVALID_ERASURE_PAGE_SIZE");
       const row = store.selectOne("SELECT targets_json FROM session_erasure_jobs WHERE session_id=?", [sessionId]);
       if (!row) return null;
       const job = JSON.parse(row.targets_json);
       if (job.historyPage == null) return job;
       const tables = ["session_items","session_events","session_item_archive_v1","session_logs"];
+      const started = performance.now();
       const table = tables[job.historyPage];
       if (table) {
         const ids = [sessionId,job.logicalSessionId ?? sessionId];
         store.db.run(`DELETE FROM ${table} WHERE rowid IN
-          (SELECT rowid FROM ${table} WHERE session_id IN (?,?) LIMIT 128)`,ids);
-        if (store.db.getRowsModified() < 128) job.historyPage++;
+          (SELECT rowid FROM ${table} WHERE session_id IN (?,?) LIMIT ?)`,[...ids,limit]);
+        if (store.db.getRowsModified() < limit) job.historyPage++;
       } else if (job.historyPage < tables.length + eventErasurePredicates.length) {
         const stage = job.historyPage - tables.length;
         const ids = [job.sessionId, job.logicalSessionId ?? job.sessionId];
@@ -392,7 +394,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
           finished = first == null;
           rows = 0;
           if (!finished) {
-            const end = first + 127;
+            const end = first + limit - 1;
             const owner = stage === 0 ? "logical_session_id" : "session_id";
             store.db.run(`DELETE FROM provider_event_inbox WHERE rowid BETWEEN ? AND ? AND ${owner} IN (?,?)`,
               [first,end,...ids]);
@@ -401,10 +403,10 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
           }
         } else {
           store.db.run(`DELETE FROM provider_event_inbox WHERE rowid IN (
-            SELECT rowid FROM provider_event_inbox WHERE ${eventErasurePredicates[stage]} LIMIT 128)`,
-            stage === 1 ? ids : [...ids,...ids]);
+            SELECT rowid FROM provider_event_inbox WHERE ${eventErasurePredicates[stage]} LIMIT ?)`,
+            stage === 1 ? [...ids,limit] : [...ids,...ids,limit]);
           rows = store.db.getRowsModified();
-          finished = rows < 128;
+          finished = rows < limit;
         }
         const executionMs = Math.round(performance.now() - startedAt);
         if (executionMs >= 100) store.afterCommit(() => console.warn("[session-erasure.page]", JSON.stringify({
@@ -412,7 +414,12 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
         })));
         if (finished) { delete job.inboxScanAfter; job.historyPage++; }
       } else {
-        if (eraseSessionRowsPage(store,job)) delete job.historyPage;
+        if (eraseSessionRowsPage(store,job,limit)) delete job.historyPage;
+      }
+      const durationMs = Math.round(performance.now() - started);
+      if (durationMs >= 100 && table) {
+        const rows = store.db.getRowsModified();
+        store.afterCommit(() => console.warn("[session-erasure.page]", JSON.stringify({ stage: table, rows, limit, durationMs })));
       }
       store.db.run("UPDATE session_erasure_jobs SET targets_json=? WHERE session_id=?",[JSON.stringify(job),sessionId]);
       return job;

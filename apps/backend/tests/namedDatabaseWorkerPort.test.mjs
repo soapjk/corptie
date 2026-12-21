@@ -19,6 +19,17 @@ function answeringWorker(executed) {
   return worker;
 }
 
+for (const size of [1,2]) test("history yields to unrelated writes and preserves same-session order with "+size+" writer(s)",async t=>{
+  const executed=[];
+  const queue=new NamedDatabaseQueue({kind:"write",size,capacity:8,metadata:{},
+    schedulingClass:method=>method==="drainSessionErasurePage"?"maintenance":"normal",
+    createWorker:()=>answeringWorker(executed)});
+  t.after(()=>queue.close());
+  await Promise.all([queue.request("drainSessionErasurePage",["target",32]),
+    queue.request("advanceSessionErasure",["target","complete"]),queue.request("setRuntimeState",["unrelated",1])]);
+  assert.deepEqual(executed,["unrelated","target","target"]);
+});
+
 test("a synchronous Worker construction failure cannot leave a rejected write queued for later execution", async () => {
   const executed = [];
   let attempts = 0;

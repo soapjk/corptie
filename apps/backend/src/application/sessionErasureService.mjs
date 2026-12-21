@@ -13,11 +13,25 @@ export function createSessionErasure({store, registry, resources, observations, 
   let pageQueue = Promise.resolve();
   let consecutiveTimeouts = 0;
   let resumeAt = 0;
-  function nextPage(sessionId) {
+  let pageSize = 32;
+  let fastPages = 0;
+  function schedulePage(sessionId) {
     const page = pageQueue.then(async () => {
       await new Promise(resolve => setTimeout(resolve, Math.max(1, resumeAt - Date.now())));
+      await store.waitForSessionCleanupWindow?.();
       try {
-        const result = await store.drainSessionErasurePage(sessionId);
+        const started = performance.now();
+        const result = await store.drainSessionErasurePage(sessionId, pageSize);
+        const elapsed = performance.now() - started;
+        // Include writer contention and commit cost. Adapt only between commits.
+        if (elapsed > 20) {
+          fastPages = 0;
+          pageSize = Math.max(1, pageSize >> 1);
+          resumeAt = Date.now() + Math.min(2000, Math.ceil(elapsed * 2));
+        } else if (elapsed < 10 && ++fastPages >= 4) {
+          fastPages = 0;
+          pageSize = Math.min(128, pageSize * 2);
+        }
         consecutiveTimeouts = 0;
         return result;
       } catch (error) {
@@ -30,6 +44,16 @@ export function createSessionErasure({store, registry, resources, observations, 
     });
     pageQueue = page.catch(() => {});
     return page;
+  }
+  async function nextPage(sessionId) {
+    for (;;) {
+      try { return await schedulePage(sessionId); }
+      catch (error) {
+        // A full or occupied queue has not performed a write. Rejoin at the
+        // back after the shared backoff. A lost ACK must use durable recovery.
+        if (error.outcome !== "not_submitted" || !["STORE_QUEUE_TIMEOUT","STORE_QUEUE_FULL"].includes(error.code)) throw error;
+      }
+    }
   }
   async function finish(job,context) {
     while (job?.historyPage != null) job = await nextPage(job.sessionId);

@@ -42,6 +42,7 @@ export function createEntityHttpRoutes({
     skillRegistryService,
     inspectTaskWorktree,
     reclaimTaskWorktree,
+    sessionCleanup: taskDeletionService?.quick,
     inspectTaskDeletion: (taskId, actor) => taskDeletionService.inspect(taskId, actor),
     deleteTaskSafely: (taskId, input, actor) => taskDeletionService.request(taskId, input, actor),
     deleteFailedStartupSession: (...args) => taskDeletionService.deleteFailedStartupSession(...args),

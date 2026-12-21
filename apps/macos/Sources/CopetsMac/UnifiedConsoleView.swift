@@ -71,6 +71,7 @@ struct UnifiedConsoleView: View {
     @State var taskPendingRename: CorptieTask?
     @State var sessionPendingRename: TaskSession?
     @State var taskDeletionPresentation: CorptieTask?
+    @State var cleanupScope: TaskSessionCleanupScope?
     @State var taskDeletionError: String?
     @State var taskRestartError: String?
     @State var pendingTaskDeletionIds = Set<String>()
@@ -253,6 +254,15 @@ struct UnifiedConsoleView: View {
             if selectedCategory == .worker {
                 restoreConsoleContentIfNeeded()
             }
+        }
+        .sheet(item: $cleanupScope) { scope in
+            TaskSessionCleanupSheet(scope: scope, cleanup: taskSessionCleanup, open: openCleanupClient,
+                                    protected: ComposerDraftRepository.shared.protectedTaskIDs) { selected in
+                beginCleanup(projectId: scope.projectId, items: selected)
+            }
+        }
+        .onChange(of: backendClient.isOnline) { _, online in
+            if !online { taskSessionCleanup.cancelUnsent() }
         }
         .sheet(item: $router.processingTarget) { MacConflictProcessingPanel(target: $0) }
         .sheet(item: $projectPendingEdit) { project in

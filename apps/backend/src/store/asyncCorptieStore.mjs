@@ -69,7 +69,7 @@ export class AsyncCorptieStore {
     const options = this.#options;
     const maintenance = new Set([
       "readMemoryExtractionCandidates", "readLegacyMemoryClassificationPage",
-      "synchronizeMailboxQueuePage", "drainArtifactIndexJobs", "memorySchedulerFinishMemoryExtractionJob"
+      "synchronizeMailboxQueuePage", "drainSessionErasurePage", "drainArtifactIndexJobs", "memorySchedulerFinishMemoryExtractionJob"
     ]);
     const bulkReads = new Set(["artifactListForTask", "readClientControlPlaneSnapshot", "readSessionSync"]);
     const interactive = new Set([
@@ -117,6 +117,21 @@ export class AsyncCorptieStore {
   get writerIdle() {
     return Boolean(this.#writes && !this.#writes.queue.length && this.#writes.slots.every(slot => slot?.ready && !slot.current));
   }
+  // Between keystrokes/messages the writer can be empty for a few ms.
+  // Wait outside the queue and before opening a transaction, so these gaps
+  // do not turn into foreground waits behind another SQLite commit.
+  async waitForSessionCleanupWindow() {
+    const writer = this.#writes;
+    let backoff = 50;
+    while (writer && writer === this.#writes && !this.#paused && !this.#closed) {
+      if (Date.now() - writer.lastForegroundWriteAt >= 50 && !writer.queue.length
+          && !writer.slots.some(slot => slot?.current)
+          && !this.#reads?.slots.some(slot => slot?.current?.schedulingClass === "interactive")) return;
+      await new Promise(resolve => setTimeout(resolve, backoff));
+      backoff = Math.min(500, backoff * 2);
+    }
+  }
+
   get closed() { return this.#closed; }
 
   async initialize(paths = null) {

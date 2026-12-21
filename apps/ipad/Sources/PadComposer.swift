@@ -578,7 +578,7 @@ private struct PadModelMenu: View {
         }
         .accessibilityLabel(currentModelLabel)
         .accessibilityValue(isFast ? PadL10n("Fast") : "")
-        .accessibilityHint(Text("打开模型与推理设置", bundle: .module))
+        .accessibilityHint(Text(PadL10n("打开模型与推理设置")))
         .accessibilityIdentifier("conversation-composer-model")
         .conversationCard(isPresented: $isPresented, mobileAlignment: .bottom, surface: .modelPicker,
                           dismissOnDeactivate: { !applying }) {

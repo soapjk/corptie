@@ -52,7 +52,7 @@ extension UnifiedConsoleView {
 
     var projectOutlineList: some View {
         ConsoleNativeOutline(groups: { navigationOutlineGroups }, presentation: ConsoleOutlinePresentationStamp(
-            entityRevision: entityGroupingRevision &+ deviceProjects.revision,
+            entityRevision: entityGroupingRevision &+ deviceProjects.revision &+ taskSessionCleanup.revision,
             sessionRevision: sessionIndexStore.contentRevision &+ (searchText.isEmpty ? 0 : sessionIndexStore.filterRevision),
             archiveRevision: archivedSessionIndexStore.contentRevision &+ (searchText.isEmpty ? 0 : archivedSessionIndexStore.filterRevision),
             projectionCount: outlineProjectionStore.computationCount, projectionKey: outlineProjectionStore.preparedKey,
@@ -211,12 +211,14 @@ extension UnifiedConsoleView {
             header: AnyView(ConsolePrimarySectionHeading(title: L10n("Projects"))),
             isSection: true, showsDisclosureIndicator: false))
         let roots = prepared?.workspaceRoots ?? [:]
+        let hidden = taskSessionCleanup.hiddenTaskIDs
         let workersByProject = prepared?.projects ?? [:]
         func appendProject(_ project: Project) {
             let group = workersByProject[project.id] ?? .init()
             func worker(_ id: String) -> ConsoleNativeOutlineEntry? {
                 guard let row = index.row(id: id), row.session.resolvedSessionKind == .worker,
                       row.session.isVisibleInSessionList, !row.session.isCoordinationShadow,
+                      row.session.taskId.map(hidden.contains) != true,
                       (row.session.projectId ?? row.session.taskId.flatMap { entityClient.task($0)?.projectId }) == project.id
                 else { return nil }
                 return .session(row)
@@ -267,6 +269,7 @@ extension UnifiedConsoleView {
                 rowTrailingDisclosureIndicator: hasChildren,
                 expansionChanged: { outlineProjectExpandedBinding(project.id).wrappedValue = $0 },
                 structureRevision: group.structureRevision
+                    &+ Int(truncatingIfNeeded: taskSessionCleanup.revision)
                     &+ Int(truncatingIfNeeded: entityClient.childPresentationRevision)
                     &+ (ClientWorkspaceScope.isScoped(project.id) ? Int(truncatingIfNeeded: deviceProjects.revision) : 0),
                 dataRevision: outlineProjectionStore.computationCount &+ Int(truncatingIfNeeded: outlineProjectionStore.sidebarVersion),
@@ -518,6 +521,13 @@ extension UnifiedConsoleView {
         if ClientWorkspaceScope.isScoped(project.id) {
             Button(L10n("刷新会话"), systemImage: "arrow.clockwise") { Task { await deviceProjects.load(project.id) } }
         } else {
+            Button(L10n("批量删除任务会话…"), systemImage: "checklist") {
+                cleanupScope = .init(projectId: project.id, automatic: false)
+            }.disabled(!backendClient.isOnline)
+            Button(L10n("清理已完成会话…"), systemImage: "checkmark.circle") {
+                cleanupScope = .init(projectId: project.id, automatic: true)
+            }.disabled(!backendClient.isOnline)
+            Divider()
             Button(L10n("编辑"), systemImage: "square.and.pencil") { projectPendingEdit = project }
             Divider()
             Button(L10n("删除"), systemImage: "trash", role: .destructive) { projectPendingDeletion = project }
@@ -566,7 +576,8 @@ extension UnifiedConsoleView {
     var outlineWorkerRowsByProjectID: [String: [SessionRowModel]] {
         let taskProjectIDs = Dictionary(uniqueKeysWithValues: entityClient.tasks.map { ($0.id, $0.projectId) })
         return Dictionary(
-            grouping: searchFilteredRows.filter { $0.session.resolvedSessionKind == .worker && $0.session.isVisibleInSessionList },
+            grouping: searchFilteredRows.filter { $0.session.resolvedSessionKind == .worker && $0.session.isVisibleInSessionList
+                && $0.session.taskId.map(taskSessionCleanup.hiddenTaskIDs.contains) != true },
             by: { row in
                 row.session.projectId
                     ?? row.session.taskId.flatMap { taskProjectIDs[$0] }

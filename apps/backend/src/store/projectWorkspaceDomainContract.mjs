@@ -78,6 +78,7 @@ const reads=[
   "listProjectBranchChanges", "projectBranchImpact",
   "readTaskIntegrationGroupOrder",
   "assertTaskIntegrationGraphFresh",
+  "readSessionCleanupCandidates", "readSessionCleanupBatch", "listPendingSessionCleanups",
   "readTaskDeletionAuthorization"
 ];
 const writes=[
@@ -134,6 +135,7 @@ const writes=[
   "settleTaskDeletionPass",
   "holdTaskDeletionOutcome",
   "holdWorktreeIntegrationOutcome",
+  "enqueueSessionCleanup", "retainSessionCleanupItem", "claimSessionCleanupItem",
   "beginAuthorizedTaskDeletion",
   "prepareTaskDeletionSessionStop",
   "commitTaskDeletionSessionStop"

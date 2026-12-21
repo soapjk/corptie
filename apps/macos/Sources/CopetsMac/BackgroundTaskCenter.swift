@@ -1,4 +1,5 @@
 import SwiftUI
+import CorptieClientCore
 import CorptieConversation
 
 enum BackgroundTaskState: Equatable {
@@ -31,6 +32,7 @@ final class BackgroundTaskCenter: ObservableObject {
     typealias Operation = @MainActor () async -> BackgroundTaskOutcome
 
     static let shared = BackgroundTaskCenter()
+    let taskSessionCleanup = TaskSessionCleanup()
     static let backendConnectionTaskID = "backend.connection"
     static let defaultSuccessVisibilityDuration: Duration = .seconds(3)
 

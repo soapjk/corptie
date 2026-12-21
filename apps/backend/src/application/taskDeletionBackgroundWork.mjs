@@ -14,12 +14,13 @@ export function createTaskDeletionBackgroundWork({ store, managedProcesses = asy
     try { return await supervisor.identity(pid, { runToken }); }
     catch { return null; } // Keep details visible, but never authorize a signal.
   }
-  async function inspect(taskId, path, { details = true } = {}) {
-    let processes = await probe(path);
+  async function inspect(taskId, path, { details = true, preview } = {}) {
+    let processes = await (preview ?? probe)(path);
     if (!processes.length) return { processes: [], owners: [], canStop: false };
     const managed = new Set(await managedProcesses(taskId, path, false));
     processes = processes.filter(p => !managed.has(p.pid));
     if (!processes.length) return { processes, owners: [], canStop: false };
+    if (preview) return { processes, owners: [], canStop: false };
     const processGroups = await groups();
     const owners = [];
     for (const automation of await store.readTaskDeletionAutomations(taskId)) {

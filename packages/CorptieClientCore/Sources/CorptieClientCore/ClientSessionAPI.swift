@@ -1416,6 +1416,16 @@ public struct ClientSessionAPI: Sendable {
     private func command<Body: Encodable>(sessionId: String, route: String, body: Body) async throws -> ClientCommandReceipt {
         try await post(path: ["client", "v1", "sessions", sessionId, route], body: body)
     }
+    func cleanup(_ body: CleanupRequest?, id: String?, paired: Bool) async throws -> CleanupResponse {
+        let base = (paired ? ["client", "v1"] : []) + ["session-cleanups"]
+        if let body {
+            let path = body.requestId == nil ? base + ["preview"] : base
+            return try await read(postRequest(path: path, body: body))
+        }
+        guard let id else { throw ClientConnectionError.invalidResponse }
+        return try await read(transport.endpoint.request(path: base + [id]))
+    }
+
     private func post<Body: Encodable>(path: [String], body: Body) async throws -> ClientCommandReceipt {
         try await read(postRequest(path: path, body: body))
     }
