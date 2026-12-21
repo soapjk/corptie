@@ -555,10 +555,11 @@ private struct MacMessageAttachmentStrip: View {
         ZStack(alignment: .topLeading) {
             ForEach(Array(layout.frames.enumerated()), id: \.offset) { index, frame in
                 MacMessageImageThumbnail(displayURL: images[index].displayURL,
+                    pin: images[index].pin,
                     initialGeometry: images[index].geometry, index: index,
                     size: frame.size, fits: true,
                     extraCount: index == 3 ? max(0, images.count - 4) : 0,
-                    open: { ChatImageExternalOpener.shared.show(images, selected: index, sessionID: sessionID) },
+                    open: { ChatImageGalleryViewer.shared.show(images, selected: index, sessionID: sessionID) },
                     geometryChanged: geometryChanged)
                     .offset(x: frame.minX, y: frame.minY)
             }
@@ -794,11 +795,12 @@ private struct MacMessageProseRegion: View {
 
 private struct MessageImageLoadKey: Equatable {
     let url: URL?
-    let retry: Int
+    let pin: ClientMessageImageResource.Pin?
 }
 
 private struct MacMessageImageThumbnail: View {
     let displayURL: URL?
+    let pin: ClientMessageImageResource.Pin?
     let initialGeometry: MessageImageGeometry?
     let index: Int
     let size: CGSize
@@ -808,18 +810,17 @@ private struct MacMessageImageThumbnail: View {
     let geometryChanged: () -> Void
     @State private var loadedImage: NSImage?
     @State private var loadFailed = false
-    @State private var retry = 0
     @State private var requestID = UUID()
 
     var body: some View {
-        Button { if loadFailed { retry += 1 } else { open() } } label: {
+        Button(action: open) {
             MessageImageThumbnail(state: loadedImage.map { .loaded(Image(nsImage: $0)) } ?? (loadFailed ? .missing : .loading),
                 index: index, size: size, fits: fits, extraCount: extraCount)
         }
         .buttonStyle(.corptieContainer)
         .help("打开图片")
         .accessibilityLabel("附加图片 \(index + 1)")
-        .task(id: MessageImageLoadKey(url: displayURL, retry: retry)) {
+        .task(id: MessageImageLoadKey(url: displayURL, pin: pin)) {
             let request = UUID()
             requestID = request
             let oldGeometry = displayURL.flatMap { ChatTimelineImageLoader.shared.geometry(for: $0) } ?? initialGeometry
@@ -829,7 +830,7 @@ private struct MacMessageImageThumbnail: View {
                 loadFailed = true
                 return
             }
-            ChatTimelineImageLoader.shared.load(url) { image in
+            ChatTimelineImageLoader.shared.load(url, pin: pin) { image in
                 guard requestID == request else { return }
                 loadedImage = image
                 loadFailed = image == nil

@@ -223,84 +223,134 @@ final class ChatTimelineImageLoader {
     }
 }
 
-/// Originals share the authenticated in-memory resource pipeline with thumbnails.
-@MainActor final class ChatImageGalleryViewer: NSObject, NSWindowDelegate {
+/// Keep key handling in the preview window, including when a zoom button has focus.
+@MainActor final class ChatImageGalleryViewer: NSWindow {
     static let shared = ChatImageGalleryViewer()
-    private var window: NSWindow?
-    private var preview: ChatImagePreviewScrollView?
-    private var images: [ChatTimelineImage] = []
-    private var index = 0
-    private var counter: NSTextField?
-    private var loadTask: Task<Void, Never>?
+    private let loader: ChatTimelineImageLoader
+    private let pasteboard: NSPasteboard
+    private let preview = ChatImagePreviewScrollView()
+    private let counter = NSTextField(labelWithString: "")
+    private let status = NSTextField(labelWithString: "")
+    private lazy var previous = button("chevron.left", "上一张", #selector(previousImage))
+    private lazy var next = button("chevron.right", "下一张", #selector(nextImage))
+    private lazy var retry = button("arrow.clockwise", "重试", #selector(displayImage))
+    private lazy var more = button("ellipsis.circle", "图片操作", #selector(showMenu(_:)))
+    private let actions = NSMenu()
     private var zoomControls: [NSButton] = []
+    private var images: [ChatTimelineImage] = []
+    private var sessionID: String?
+    private var requestID = UUID()
+    private(set) var index = 0
+    private(set) var original: Data?
+    private(set) var loadTask: Task<Void, Never>?
 
-    func show(_ images: [ChatTimelineImage], selected: Int) {
+    init(loader: ChatTimelineImageLoader = .shared, pasteboard: NSPasteboard = .general) {
+        self.loader = loader
+        self.pasteboard = pasteboard
+        super.init(contentRect: CGRect(x: 0, y: 0, width: 950, height: 658),
+                   styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+        isReleasedWhenClosed = false
+        collectionBehavior.insert(.fullScreenPrimary)
+        contentMinSize = CGSize(width: 480, height: 280)
+        backgroundColor = .textBackgroundColor
+        let zoomOut = button("minus.magnifyingglass", "缩小", #selector(zoomOutImage))
+        let zoomIn = button("plus.magnifyingglass", "放大", #selector(zoomInImage))
+        let fit = button(nil, "适应窗口", #selector(fitImage))
+        let actual = button(nil, "100%", #selector(actualSizeImage))
+        for (button, key) in [(zoomOut, "-"), (zoomIn, "="), (fit, "0"), (actual, "1")] {
+            button.keyEquivalent = key
+            button.keyEquivalentModifierMask = .command
+        }
+        zoomControls = [zoomOut, zoomIn, fit, actual]
+        counter.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+        let controls = NSStackView(views: [counter as NSView] + zoomControls)
+        controls.spacing = 10
+        let row = NSStackView(views: [previous, preview, next])
+        row.alignment = .centerY
+        let notice = NSStackView(views: [status, retry])
+        status.textColor = .secondaryLabelColor
+        let content = NSView()
+        contentView = content
+        for view in [row, controls, notice] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            content.addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
+            row.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
+            row.topAnchor.constraint(equalTo: content.topAnchor, constant: 4),
+            row.bottomAnchor.constraint(equalTo: controls.topAnchor, constant: -6),
+            preview.heightAnchor.constraint(equalTo: row.heightAnchor),
+            controls.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            controls.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -12),
+            notice.centerXAnchor.constraint(equalTo: preview.centerXAnchor),
+            notice.centerYAnchor.constraint(equalTo: preview.centerYAnchor)
+        ])
+
+        actions.autoenablesItems = false
+        let copy = actions.addItem(withTitle: L10n("复制图片"), action: #selector(copyImage), keyEquivalent: "c")
+        copy.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil)
+        let open = actions.addItem(withTitle: L10n("使用默认应用打开"), action: #selector(openExternally), keyEquivalent: "")
+        open.image = NSImage(systemSymbolName: "arrow.up.right.square", accessibilityDescription: nil)
+        for item in actions.items { item.target = self }
+        preview.documentView?.menu = actions
+        preview.menu = actions
+        let accessory = NSTitlebarAccessoryViewController()
+        accessory.layoutAttribute = .right
+        more.frame = NSRect(x: 0, y: 0, width: 42, height: 28)
+        accessory.view = more
+        addTitlebarAccessoryViewController(accessory)
+        center()
+    }
+
+    func show(_ images: [ChatTimelineImage], selected: Int, sessionID: String? = nil) {
         guard images.indices.contains(selected) else { return }
+        loadGallery(images, selected: selected, sessionID: sessionID)
+        makeKeyAndOrderFront(nil)
+    }
+
+    func loadGallery(_ images: [ChatTimelineImage], selected: Int, sessionID: String?) {
+        self.sessionID = sessionID
         self.images = images
         index = selected
-        if window == nil {
-            let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 650),
-                styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            window.collectionBehavior.insert(.fullScreenPrimary)
-            window.delegate = self
-            window.contentMinSize = CGSize(width: 480, height: 280)
-            let scroll = ChatImagePreviewScrollView()
-            scroll.translatesAutoresizingMaskIntoConstraints = false
-            let previous = symbolButton("chevron.left", title: L10n("Previous"), action: #selector(previousImage))
-            let next = symbolButton("chevron.right", title: L10n("Next"), action: #selector(nextImage))
-            let retry = symbolButton("arrow.clockwise", title: L10n("Retry"), action: #selector(retryImage))
-            let zoomOut = symbolButton("minus.magnifyingglass", title: L10n("缩小"), action: #selector(zoomOutImage))
-            let zoomIn = symbolButton("plus.magnifyingglass", title: L10n("放大"), action: #selector(zoomInImage))
-            let fit = NSButton(title: L10n("适应窗口"), target: self, action: #selector(fitImage))
-            let actual = NSButton(title: "100%", target: self, action: #selector(actualSizeImage))
-            for (button, key) in [(zoomOut, "-"), (zoomIn, "="), (fit, "0"), (actual, "1")] {
-                button.keyEquivalent = key
-                button.keyEquivalentModifierMask = .command
-            }
-            zoomControls = [zoomOut, zoomIn, fit, actual]
-            let count = NSTextField(labelWithString: "")
-            let controls = NSStackView(views: [previous, count, next, retry, zoomOut, zoomIn, fit, actual])
-            controls.orientation = .horizontal
-            controls.spacing = 8
-            controls.translatesAutoresizingMaskIntoConstraints = false
-            let content = NSView()
-            content.addSubview(scroll)
-            content.addSubview(controls)
-            window.contentView = content
-            NSLayoutConstraint.activate([
-                scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 8),
-                scroll.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -8),
-                scroll.topAnchor.constraint(equalTo: content.topAnchor, constant: 8),
-                scroll.bottomAnchor.constraint(equalTo: controls.topAnchor, constant: -8),
-                controls.centerXAnchor.constraint(equalTo: content.centerXAnchor),
-                controls.leadingAnchor.constraint(greaterThanOrEqualTo: content.leadingAnchor, constant: 8),
-                controls.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -8),
-                controls.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -8)
-            ])
-            self.window = window; self.preview = scroll; self.counter = count
-            window.center()
-        }
-        display()
-        window?.makeKeyAndOrderFront(nil)
+        displayImage()
     }
-    private func display() {
-        guard images.indices.contains(index) else { return }
+
+    private func clearCurrent() {
+        requestID = UUID()
         loadTask?.cancel()
-        preview?.setImage(nil)
+        loadTask = nil
+        original = nil
+        preview.setImage(nil)
         zoomControls.forEach { $0.isEnabled = false }
-        counter?.stringValue = "\(index + 1) / \(images.count)"
-        guard let url = images[index].displayURL else {
-            counter?.stringValue += " · \(L10n("Image unavailable. Try again."))"
-            return
+        actions.items.forEach { $0.isEnabled = false }
+        more.isEnabled = false
+    }
+
+    @objc private func displayImage() {
+        guard images.indices.contains(index) else { return }
+        clearCurrent()
+        previous.isHidden = images.count == 1
+        next.isHidden = previous.isHidden
+        counter.isHidden = previous.isHidden
+        previous.isEnabled = index > 0
+        next.isEnabled = index + 1 < images.count
+        counter.stringValue = "\(index + 1) / \(images.count)"
+        let item = images[index]
+        if item.pin != nil || item.managedPath.hasPrefix("local-draft:") || item.managedPath.hasPrefix("markdown:") {
+            title = L10n("图片")
+        } else {
+            title = URL(fileURLWithPath: item.originalPath ?? item.managedPath).lastPathComponent
         }
-        window?.title = url.lastPathComponent
-        counter?.stringValue += " · \(L10n("Loading…"))"
-        let pin = images[index].pin
-        loadTask = Task { [weak self] in
+        guard let url = item.displayURL else { showFailure(); return }
+        retry.isHidden = true
+        status.stringValue = L10n("加载中…")
+        let token = requestID
+        loadTask = Task { [weak self, loader] in
             do {
-                let data = try await ChatTimelineImageLoader.shared.data(for: url, pin: pin) { [weak self] progress in
-                    if let fraction = progress.fraction { self?.counter?.stringValue = "\(Int(fraction * 100))%" }
+                let data = try await loader.data(for: url, pin: item.pin) { [weak self] progress in
+                    guard self?.requestID == token, let fraction = progress.fraction else { return }
+                    self?.status.stringValue = "\(Int(fraction * 100))%"
                 }
                 try Task.checkCancellation()
                 let image = try await Task.detached(priority: .userInitiated) {
@@ -324,25 +374,74 @@ final class ChatTimelineImageLoader {
                     return image
                 }.value
                 try Task.checkCancellation()
-                self?.preview?.setImage(image)
-                self?.zoomControls.forEach { $0.isEnabled = true }
-                if let self { self.counter?.stringValue = "\(self.index + 1) / \(self.images.count)" }
+                guard let self else { return }
+                self.original = data
+                self.preview.setImage(image)
+                self.zoomControls.forEach { $0.isEnabled = true }
+                self.actions.items.forEach { $0.isEnabled = true }
+                self.more.isEnabled = true
+                self.status.stringValue = ""
             } catch {
-                if !Task.isCancelled { self?.counter?.stringValue = L10n("Image unavailable. Try again.") }
+                if !Task.isCancelled { self?.showFailure() }
             }
         }
     }
-    @objc private func previousImage() { index = max(0, index - 1); display() }
-    @objc private func nextImage() { index = min(images.count - 1, index + 1); display() }
-    @objc private func retryImage() { display() }
-    @objc private func zoomOutImage() { preview?.zoom(by: 1 / 1.25) }
-    @objc private func zoomInImage() { preview?.zoom(by: 1.25) }
-    @objc private func fitImage() { preview?.fitImage() }
-    @objc private func actualSizeImage() { preview?.actualSize() }
 
-    private func symbolButton(_ symbol: String, title: String, action: Selector) -> NSButton {
-        let button = NSButton(title: title, target: self, action: action)
-        if let image = NSImage(systemSymbolName: symbol, accessibilityDescription: title) {
+    private func showFailure() {
+        status.stringValue = L10n("图片暂时无法打开")
+        retry.isHidden = false
+    }
+
+    @objc private func showMenu(_ sender: NSButton) {
+        actions.popUp(positioning: nil, at: .zero, in: sender)
+    }
+
+    @objc private func copyImage() {
+        guard let original else { return }
+        do { try MessageClipboard.copyImage(original, to: pasteboard) }
+        catch { NSApp.presentError(error) }
+    }
+
+    @objc private func openExternally() {
+        guard let original, let url = images[index].displayURL else { return }
+        ChatImageExternalOpener.shared.open(original, source: url, sessionID: sessionID)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.modifierFlags.intersection([.command, .option, .shift, .control]) == .command,
+           event.charactersIgnoringModifiers == "c" {
+            copyImage()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, event.modifierFlags.intersection([.command, .option, .shift, .control]).isEmpty {
+            switch event.specialKey {
+            case .leftArrow: previousImage(); return
+            case .rightArrow: nextImage(); return
+            default:
+                if event.charactersIgnoringModifiers == "\u{1b}" { performClose(nil); return }
+            }
+        }
+        super.sendEvent(event)
+    }
+
+    @objc private func previousImage() { if index > 0 { index -= 1; displayImage() } }
+    @objc private func nextImage() { if index + 1 < images.count { index += 1; displayImage() } }
+    @objc private func zoomOutImage() { preview.zoom(by: 1 / 1.25) }
+    @objc private func zoomInImage() { preview.zoom(by: 1.25) }
+    @objc private func fitImage() { preview.fitImage() }
+    @objc private func actualSizeImage() { preview.actualSize() }
+
+    private func button(_ symbol: String?, _ label: String, _ action: Selector) -> NSButton {
+        let title = L10n(label)
+        let button = GalleryButton(title: title, target: self, action: action)
+        button.focusRingType = .none
+        button.isBordered = false
+        button.arrow = symbol == "chevron.left" || symbol == "chevron.right"
+        if let symbol, let image = NSImage(systemSymbolName: symbol, accessibilityDescription: title) {
             button.image = image
             button.imagePosition = .imageOnly
         }
@@ -350,9 +449,30 @@ final class ChatTimelineImageLoader {
         button.setAccessibilityLabel(title)
         return button
     }
-    func windowWillClose(_ notification: Notification) {
-        loadTask?.cancel()
-        preview?.setImage(nil)
+
+    override func close() {
+        clearCurrent()
         images = []
+        sessionID = nil
+        super.close()
+    }
+}
+
+private final class GalleryButton: NSButton {
+    var arrow = false
+    override var intrinsicContentSize: NSSize {
+        let side: CGFloat = arrow ? 38 : 30
+        return NSSize(width: max(side, super.intrinsicContentSize.width + 14), height: side)
+    }
+    override func becomeFirstResponder() -> Bool { needsDisplay = true; return super.becomeFirstResponder() }
+    override func resignFirstResponder() -> Bool { needsDisplay = true; return super.resignFirstResponder() }
+    override func draw(_ dirtyRect: NSRect) {
+        let emphasized = window?.firstResponder === self || isHighlighted
+        if emphasized || arrow {
+            NSColor.labelColor.withAlphaComponent(emphasized ? 0.16 : 0.07).setFill()
+            let radius: CGFloat = arrow ? bounds.height / 2 : 6
+            NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+        }
+        super.draw(dirtyRect)
     }
 }

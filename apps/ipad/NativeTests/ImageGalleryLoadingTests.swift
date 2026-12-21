@@ -35,7 +35,7 @@ import CorptieClientCore
         let preview = UIImage(systemName: "photo")!
         let png = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).pngData { _ in UIColor.red.setFill(); UIRectFill(CGRect(x: 0,y: 0,width: 2,height: 2)) }
         var requests = 0
-        let model = PadImageGallerySession(resources: [resource], selected: 0, previews: [preview], download: { _, progress in
+        let model = PadImageGallerySession(resources: [resource], selected: 0, preview: { _ in preview }, download: { _, progress in
             requests += 1
             progress(.init(received: 1, total: 100))
             try await Task.sleep(for: .milliseconds(30))
@@ -55,10 +55,55 @@ import CorptieClientCore
         model.requestOriginal(connection: connection)
         XCTAssertEqual(requests, 1)
     }
+
+    func testNativePagerStartsAtTappedPhotoAndUpdatesAcrossThumbnailLimit() {
+        let preview = UIImage(systemName: "photo")!
+        var previews = [UIImage?](repeating: preview, count: 6)
+        previews[4] = nil
+        var requests = 0
+        let model = PadImageGallerySession(resources: Array(repeating: resource, count: 6),
+            selected: 3, preview: { previews[$0] }, download: { _, _ in requests += 1; return Data() })
+        let pager = PadImagePager.Pager(frame: CGRect(x: 0, y: 0, width: 390, height: 650))
+        let pull = GalleryPull()
+        pager.select = { model.selection = $0 }
+        pager.update(model, pull: pull)
+        XCTAssertEqual(pager.contentOffset.x, 3 * 390)
+        XCTAssertEqual(pager.subviews.compactMap { $0 as? PadImagePager.ImageScrollView }.count, 3)
+        pager.contentOffset.x = 4 * 390
+        pager.scrollViewDidEndDecelerating(pager)
+        XCTAssertEqual(model.selection, 4)
+        XCTAssertNil(model.image)
+        previews[4] = preview
+        pager.update(model, pull: pull)
+        XCTAssertTrue(model.image === preview)
+        pager.frame.size = CGSize(width: 820, height: 500)
+        pager.layoutIfNeeded()
+        XCTAssertEqual(pager.contentOffset.x, 4 * 820)
+        model.move(by: 1)
+        model.move(by: 1)
+        XCTAssertEqual(model.selection, 5)
+        pager.update(model, pull: pull)
+        XCTAssertEqual(pager.subviews.compactMap { $0 as? PadImagePager.ImageScrollView }.count, 2)
+        XCTAssertFalse(model.canSave)
+        XCTAssertEqual(requests, 0)
+    }
+
+    func testGallerySharesPinnedStripPreviewAndSeparatesMessageReferences() async throws {
+        let connection = PadConnection(), store = PadMessageImageStore()
+        let pinned = ClientMessageImageResource(sessionID: "s", sourceItemID: "m",
+            source: .managed(path: "owned"), pin: .init(referenceId: "ref", artifactId: nil, version: 2, contentHash: nil))
+        let linked = ClientMessageImageResource(sessionID: "s", sourceItemID: "m",
+            source: .messageReference(destination: "owned"))
+        let preview = UIImage(systemName: "photo")!
+        store.ensure(sessionID: "s", managedPath: "owned", connection: connection, pin: pinned.pin, localPreview: preview)
+        try await waitUntil { store.preview(for: pinned) === preview }
+        XCTAssertNil(store.preview(for: linked))
+        XCTAssertNil(store.preview(for: resource))
+    }
     func testSwitchAndCloseCancelWithoutLoadingAnotherOriginal() async throws {
         let preview = UIImage(systemName: "photo")!
         var requests = 0, cancellations = 0
-        let model = PadImageGallerySession(resources: [resource, resource], selected: 0, previews: [preview, preview], download: { _, _ in
+        let model = PadImageGallerySession(resources: [resource, resource], selected: 0, preview: { _ in preview }, download: { _, _ in
             requests += 1
             do { try await Task.sleep(for: .seconds(30)); return Data() }
             catch { cancellations += 1; throw error }
@@ -83,7 +128,7 @@ import CorptieClientCore
         var callbacks: [@MainActor (ClientImageProgress) -> Void] = []
         var returned = 0
         let model = PadImageGallerySession(resources: [resource, resource], selected: 0,
-            previews: [firstPreview, secondPreview], download: { _, progress in
+            preview: { $0 == 0 ? firstPreview : secondPreview }, download: { _, progress in
                 callbacks.append(progress)
                 defer { returned += 1 }
                 // Deliberately ignores cancellation to model a late transport callback.
@@ -130,7 +175,7 @@ import CorptieClientCore
     }
     func testFailureKeepsPreviewAndCannotSave() async throws {
         let preview = UIImage(systemName: "photo")!
-        let model = PadImageGallerySession(resources: [resource], selected: 0, previews: [preview], download: { _, _ in
+        let model = PadImageGallerySession(resources: [resource], selected: 0, preview: { _ in preview }, download: { _, _ in
             throw URLError(.timedOut)
         })
         model.requestOriginal(connection: PadConnection())

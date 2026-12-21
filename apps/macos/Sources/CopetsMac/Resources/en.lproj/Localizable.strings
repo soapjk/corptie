@@ -2705,6 +2705,16 @@
 "加载更多" = "Load More";
 "我" = "Me";
 "重试" = "Retry";
+"上一张" = "Previous Image";
+"下一张" = "Next Image";
+"图片" = "Image";
+"图片操作" = "Image Actions";
+"使用默认应用打开" = "Open in Default App";
+"复制图片" = "Copy Image";
+"适应窗口" = "Fit to Window";
+"放大" = "Zoom In";
+"缩小" = "Zoom Out";
+"图片暂时无法打开" = "Unable to open image";
 "设备接入" = "Device Access";
 "远端拒绝访问，请检查设备授权和后端版本。" = "Access denied. Check device permissions and the remote backend version.";
 "远端不支持此操作，请检查后端更新。" = "The remote device doesn’t support this operation. Check for a backend update.";
