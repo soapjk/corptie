@@ -207,7 +207,8 @@ private struct DesktopAccountButton: View {
 
     var body: some View {
         Button { AppTabRouter.shared.openAccount() } label: {
-            AccountIdentityLabel(signedIn: cloud.signedIn, style: .desktopWorkbench, needsLogin: cloud.needsLogin)
+            AccountIdentityLabel(signedIn: cloud.signedIn, style: .desktopWorkbench, needsLogin: cloud.needsLogin,
+                                 recovery: cloud.accountState.recovery)
                 .frame(minHeight: 32).contentShape(Rectangle())
         }
         .buttonStyle(.corptieContainer)

@@ -72,7 +72,8 @@ private struct DesktopSettingsAccountButton: View {
 
     var body: some View {
         Button(action: open) {
-            AccountIdentityLabel(signedIn: cloud.signedIn, style: .settings, needsLogin: cloud.needsLogin)
+            AccountIdentityLabel(signedIn: cloud.signedIn, style: .settings, needsLogin: cloud.needsLogin,
+                                 recovery: cloud.accountState.recovery)
                 .padding(.horizontal, 10)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .background(.primary.opacity(selected ? 0.08 : 0), in: RoundedRectangle(cornerRadius: 8))
@@ -139,7 +140,7 @@ private struct DesktopAccountPage: View {
 
     private var retryRestore: (() -> Void)? {
         guard cloud.canRetryRestore else { return nil }
-        return { Task { await cloud.restore() } }
+        return { Task { await cloud.restore(retry: true) } }
     }
 
     var body: some View {
@@ -150,7 +151,8 @@ private struct DesktopAccountPage: View {
             manageDevices: manageDevices,
             resetPassword: { CloudLoginWindow.shared.show(cloud, recoveryEmail: $0) },
             notice: cloud.accountNotice,
-            retry: retryRestore, needsLogin: cloud.needsLogin, directoryState: cloud.accountDirectory,
+            retry: retryRestore, needsLogin: cloud.needsLogin, recovery: cloud.accountState.recovery,
+            directoryState: cloud.accountDirectory,
             refreshDevices: { Task { await cloud.loadAccountDevicesIfNeeded(force: true) } },
             refreshProfile: { Task { await cloud.refreshAccountProfile() } })
             .accessibilityIdentifier("settings.account.page")
