@@ -144,11 +144,13 @@ public final class TaskSessionCleanup {
         let targets = items.map { CleanupRequest.Target(taskId: $0.id, logicalSessionId: $0.logicalSessionId, stamp: nil) }
         let result = try await client.request(.init(projectId: projectId, targets: targets, verify: verify), nil)
         guard items.count == result.items.count else { throw ClientConnectionError.invalidResponse }
-        return zip(items, result.items).map { old, new in
+        return zip(items, result.items).map { old, preview in
+            var new = preview
             guard old.id == new.id, old.logicalSessionId == new.logicalSessionId, old.sessionId == new.sessionId,
                   old.stamp == nil || old.stamp == new.stamp || new.state == .retained else {
                 return old.retained("CLEANUP_SCOPE_CHANGED")
             }
+            new.title = new.title ?? old.title
             if new.state == .retained { return new }
             guard new.state == .eligible, new.stamp?.isEmpty == false else { return old.retained("PREVIEW_FAILED") }
             return new

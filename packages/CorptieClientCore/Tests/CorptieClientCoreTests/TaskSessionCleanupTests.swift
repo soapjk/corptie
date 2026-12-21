@@ -106,4 +106,25 @@ struct TaskSessionCleanupTests {
         #expect(cleanup.hiddenTaskIDs.isEmpty)
         #expect(await host.submits.isEmpty)
     }
+
+    @Test func forkDependencyKeepsTheExactReasonAndIsNotCountedAsDeleted() async throws {
+        let cleanup = TaskSessionCleanup(grace: .milliseconds(5))
+        let host = CleanupHost()
+        let client = TaskSessionCleanupClient { body, id in
+            guard let requestID = body?.requestId else { return try await host.handle(body, id) }
+            let item = try JSONDecoder().decode(TaskSessionCleanupItem.self, from: Data("""
+                {"taskId":"one","logicalSessionId":"logical:one","state":"attention","reason":"SESSION_FORK_DEPENDENCY"}
+                """.utf8))
+            return .init(requestId: requestID, items: [item], next: nil, finished: true)
+        }
+        cleanup.begin(projectId: "p", selected: [item("one")], open: { client },
+                      protected: { _ in [] }, completed: { _ in })
+        for _ in 0..<100 where !cleanup.hiddenTaskIDs.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        let notice = try #require(cleanup.notices.first)
+        #expect(notice.deleted == 0)
+        #expect(notice.attention == 1)
+        #expect(notice.items.first?.reason == "SESSION_FORK_DEPENDENCY")
+        #expect(notice.items.first?.title == "one")
+        #expect(cleanup.hiddenTaskIDs.isEmpty)
+    }
 }

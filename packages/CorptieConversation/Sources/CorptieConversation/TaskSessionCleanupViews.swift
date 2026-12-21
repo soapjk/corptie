@@ -18,6 +18,7 @@ private func cleanupReason(_ code: String?) -> String {
     case "UNTRACKED_FILES": "工作区有未跟踪文件"
     case "WORKTREE_UNAVAILABLE": "无法核实专属工作区"
     case "PROVIDER_UNAVAILABLE": "当前执行引擎无法安全清理"
+    case "SESSION_FORK_DEPENDENCY": "其他分叉会话仍在引用这段 Codex 历史，暂时无法清理"
     case "PREVIEW_FAILED": "无法完成预览，请检查主机连接和版本"
     case "RECEIPT_UNAVAILABLE": "未取得最终回执，请刷新并核对结果"
     case "DEVICE_AUTH_CHANGED": "设备授权已变化"

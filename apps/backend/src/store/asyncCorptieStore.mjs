@@ -69,7 +69,7 @@ export class AsyncCorptieStore {
     const options = this.#options;
     const maintenance = new Set([
       "readMemoryExtractionCandidates", "readLegacyMemoryClassificationPage",
-      "synchronizeMailboxQueuePage", "drainSessionErasurePage", "drainArtifactIndexJobs", "memorySchedulerFinishMemoryExtractionJob"
+      "synchronizeMailboxQueuePage", "drainArtifactIndexJobs", "memorySchedulerFinishMemoryExtractionJob"
     ]);
     const bulkReads = new Set(["artifactListForTask", "readClientControlPlaneSnapshot", "readSessionSync"]);
     const interactive = new Set([
@@ -77,7 +77,8 @@ export class AsyncCorptieStore {
       "readStoreWriteReceipt", "stageActiveMessageAudits"
     ]);
     const common = {
-      schedulingClass: method => bulkReads.has(method) ? "bulkRead" : interactive.has(method) ? "interactive" : maintenance.has(method) ? "maintenance" : "normal",
+      schedulingClass: (method, args) => bulkReads.has(method) ? "bulkRead" : interactive.has(method) ? "interactive"
+        : maintenance.has(method) || (method === "drainSessionErasurePage" && args[2] === true) ? "maintenance" : "normal",
       ...options, metadata: this.metadata,
       createWorker: options.createWorker ?? (workerData => new Worker(new URL("./storeDomainWorker.mjs", import.meta.url), { workerData })),
       // A lost write response is settled from its durable receipt, and that

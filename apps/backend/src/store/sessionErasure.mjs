@@ -19,14 +19,7 @@ export function installSessionErasure({db, selectOne, runDataMigrationOnce}) {
   db.run(`CREATE TABLE IF NOT EXISTS erased_session_ids(id TEXT PRIMARY KEY) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS session_erasure_jobs(session_id TEXT PRIMARY KEY,logical_id TEXT UNIQUE,task_id TEXT,targets_json TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS session_erasure_observations(session_id TEXT NOT NULL,turn_execution_id TEXT NOT NULL,PRIMARY KEY(session_id,turn_execution_id)) WITHOUT ROWID;
-    CREATE INDEX IF NOT EXISTS idx_session_erasure_task ON session_erasure_jobs(task_id);
-    CREATE TABLE IF NOT EXISTS session_cleanup_items(
-      actor_id TEXT NOT NULL, request_id TEXT NOT NULL, project_id TEXT NOT NULL,
-      task_id TEXT NOT NULL, logical_id TEXT NOT NULL, stamp TEXT NOT NULL,
-      reason TEXT, operation_id TEXT, PRIMARY KEY(actor_id,request_id,task_id)
-    ) WITHOUT ROWID;
-    CREATE INDEX IF NOT EXISTS idx_session_cleanup_pending ON session_cleanup_items(actor_id,request_id)
-      WHERE operation_id IS NULL AND reason IS NULL;`);
+    CREATE INDEX IF NOT EXISTS idx_session_erasure_task ON session_erasure_jobs(task_id);`);
   runDataMigrationOnce("session-erasure-v1", () => {
     // A task snapshot is an independent delivered object. Its immutable author ID
     // remains provenance even after the author's session ceases to exist.
@@ -149,7 +142,7 @@ export function eraseSessionRowsPage(store, job, limit = 128) {
     if (performance.now() - started >= 100) {
       const durationMs = Math.round(performance.now() - started);
       const rows = store.db.getRowsModified();
-      store.afterCommit(() => console.warn("[session-erasure.page]", {
+      store.afterCommit?.(() => console.warn("[session-erasure.page]", {
         stage:page.table ?? "memory_dispatch_audits", index, rows, limit, durationMs
       }));
     }

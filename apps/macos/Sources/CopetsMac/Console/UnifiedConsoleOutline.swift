@@ -523,10 +523,10 @@ extension UnifiedConsoleView {
         } else {
             Button(L10n("批量删除任务会话…"), systemImage: "checklist") {
                 cleanupScope = .init(projectId: project.id, automatic: false)
-            }.disabled(!backendClient.isOnline)
+            }.disabled(!canStartSessionCleanup)
             Button(L10n("清理已完成会话…"), systemImage: "checkmark.circle") {
                 cleanupScope = .init(projectId: project.id, automatic: true)
-            }.disabled(!backendClient.isOnline)
+            }.disabled(!canStartSessionCleanup)
             Divider()
             Button(L10n("编辑"), systemImage: "square.and.pencil") { projectPendingEdit = project }
             Divider()

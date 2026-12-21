@@ -109,4 +109,27 @@ export async function pruneStoreWriteReceipts(target, now = Date.now()) {
   }
 }
 
+// A status lookup and a duplicate submission both require the entire batch.
+// Find candidates without taking the writer, then recheck atomically in case
+// an operation was retried. Each commit removes at most one batch (500 rows).
+export async function pruneSessionCleanupReceipts(store, now = Date.now()) {
+  const cutoff = new Date(now - RECEIPT_RETENTION_MS).toISOString();
+  if (!store.selectOne("SELECT 1 FROM session_cleanup_items WHERE completed_at<? LIMIT 1", [cutoff])) return;
+  let after = ["", ""];
+  for (;;) {
+    const batches = store.selectAll(`SELECT actor_id, request_id FROM session_cleanup_items
+      WHERE (actor_id,request_id)>(?,?) GROUP BY actor_id,request_id
+      HAVING COUNT(*)=COUNT(completed_at) AND MAX(completed_at)<?
+      ORDER BY actor_id,request_id LIMIT 32`, [...after,cutoff]);
+    for (const {actor_id,request_id} of batches) {
+      after = [actor_id,request_id];
+      store.db.run(`DELETE FROM session_cleanup_items WHERE actor_id=? AND request_id=?
+        AND NOT EXISTS (SELECT 1 FROM session_cleanup_items WHERE actor_id=? AND request_id=?
+          AND (completed_at IS NULL OR completed_at>=?))`, [...after,...after,cutoff]);
+      await delay(25);
+    }
+    if (batches.length < 32) return;
+  }
+}
+
 export { MAX_RECEIPT_RESULT_BYTES, RECEIPT_RETENTION_MS };

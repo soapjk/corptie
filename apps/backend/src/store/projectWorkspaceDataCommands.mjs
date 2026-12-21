@@ -337,17 +337,22 @@ export const projectWorkspaceDataHandlers={
   const pending = store.selectAll(`SELECT outbox_id,payload_json FROM host_effect_outbox
     WHERE topic='task-deletion-effects' AND status='pending' AND json_extract(payload_json,'$.owner')=? LIMIT 2`, [operationId]);
   const old = pending[0];
-  if (old && pending.length === 1 && operation.input.quickCleanup && task?.deletion_status === "deleting"
-      && ["session_cleanup","artifact_cleanup","finalizing"].includes(operation.stage)
+  if (old && pending.length === 1 && operation.state === "running" && operation.input.quickCleanup
+      && task?.deletion_status === "deleting" && operation.input.target.sessionIds.length === 1
       && (!operation.input.deleteWorktree || task.deletion_worktree_removed_at)) {
-    // Only resume a fenced session. Never replay a Git command or infer a
-    // completed erasure from a missing path/session after a host restart.
+    // Resume only this operation's exact job or its committed handoff. Neither
+    // an absent session nor a temporary erasure fence proves completion.
     const [sessionId] = operation.input.target.sessionIds;
     const claim = JSON.parse(old.payload_json);
-    if (claim.effectId === old.outbox_id && claim.claimId && claim.outcome === "executing"
-        && store.selectOne("SELECT 1 FROM erased_session_ids WHERE id=?", [sessionId])
-        && !store.selectOne("SELECT 1 FROM sessions WHERE task_id=? AND deleted_at IS NULL",[operation.taskId]))
-      return {...claim, resumeHistory:true};
+    if (claim.owner === operationId && claim.effectId === old.outbox_id && claim.claimId && claim.outcome === "executing"
+        && !store.selectOne("SELECT 1 FROM sessions WHERE task_id=? AND deleted_at IS NULL",[operation.taskId])) {
+      if (operation.stage === "finalizing" && operation.result?.sessionErased === true)
+        return {...claim, resumeStage:"finalizing"};
+      if (operation.stage === "session_cleanup" && store.selectOne(`SELECT 1 FROM session_erasure_jobs
+          WHERE session_id=? AND logical_id=? AND task_id=? AND json_extract(targets_json,'$.cleanupOperationId')=?`,
+        [sessionId,operation.input.expected.logicalSessionId,operation.taskId,operationId]))
+        return {...claim, resumeStage:"session_cleanup"};
+    }
   }
   if (inspection && pending.length === 1 && task?.deletion_status === "deleting" && !task.deletion_worktree_removed_at
       && canInspectInterruptedDeletion(operation) && inspection.attempt === operation.attempt

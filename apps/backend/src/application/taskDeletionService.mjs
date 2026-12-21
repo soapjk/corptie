@@ -349,13 +349,13 @@ export class TaskDeletionService {
     }
     operation = (await this.store.updateTaskDeletionOperation(operationId, {
       state: "running",
-      stage: effect.resumeHistory ? operation.stage : "cleanup",
+      stage: effect.resumeStage ?? "cleanup",
       startedAt: operation.startedAt ?? new Date().toISOString(),
       attempt: operation.state === "running" ? operation.attempt + 1 : operation.attempt
     }));
     try {
-      const result = effect.resumeHistory
-        ? await this.#cleanup(operation.taskId, operation.input, operation.input.actor, operation.operationId, {worktree:null})
+      const result = effect.resumeStage
+        ? await this.#cleanup(operation.taskId, operation.input, operation.input.actor, operation.operationId, null, effect.resumeStage)
         : await this.delete(operation.taskId, operation.input, operation.input.actor, operation.operationId);
       operation = (await this.store.settleTaskDeletionPass(effect, {
         state: "succeeded",
@@ -371,7 +371,7 @@ export class TaskDeletionService {
       console.warn("[task-deletion]", JSON.stringify({ operationId, taskId: operation.taskId,
         stage: error?.stage ?? (await this.getOperation(operationId)).stage, attempt: operation.attempt,
         code: error?.code ?? "TASK_DELETE_FAILED" }));
-      const retained = operation.input.quickCleanup && !effect.resumeHistory && (await this.getOperation(operationId)).stage === "cleanup";
+      const retained = operation.input.quickCleanup && !effect.resumeStage && (await this.getOperation(operationId)).stage === "cleanup";
       if (!retained && await this.store.getTask(operation.taskId)) {
         await this.store.markTaskDeletion(operation.taskId, "delete_failed", actionableFailure(error));
       }
@@ -625,14 +625,14 @@ export class TaskDeletionService {
     return this.#cleanup(taskId,input,actor,operationId,plan);
   }
 
-  async #cleanup(taskId,input,actor,operationId,plan) {
+  async #cleanup(taskId,input,actor,operationId,plan,resumeStage = null) {
     const deleteWorktree = input.deleteWorktree !== false;
     const artifactDisposition = input.artifactDisposition ?? "delete";
 
     let cleanup = null;
     const deletedSessionIds = [];
     try {
-      if (deleteWorktree && (plan.worktree || (operationId && input.target?.worktreeId
+      if (!resumeStage && deleteWorktree && (plan.worktree || (operationId && input.target?.worktreeId
         && !(await this.store.getTask(taskId)).deletion_worktree_removed_at))) {
         cleanup = await this.removeWorktree({ taskId, inspection: plan.inspection,
           force: !input.quickCleanup,
@@ -640,26 +640,29 @@ export class TaskDeletionService {
         (await this.store.markTaskWorktreeRemoved(taskId));
       }
       if (input.quickCleanup) this.quick.authorizations.get(operationId)?.release?.();
-      if (operationId) (await this.store.updateTaskDeletionOperation(operationId, { stage: "session_cleanup" }));
+      if (operationId && !resumeStage) await this.store.updateTaskDeletionOperation(operationId, { stage: "session_cleanup" });
       const ids = new Set(input.quickCleanup ? input.target.sessionIds : (await this.store.listSessionsByTask(taskId)).map(session => session.id));
       if (!input.quickCleanup) for (const row of await this.pendingSessionErasures?.(taskId) ?? []) ids.add(row.session_id);
       if (input.reservation && ids.size) throw coded("TASK_DELETE_SCOPE_INVALID", "发现关联会话，已停止清理。", 409);
       for (const id of ids) {
-        await this.deleteSession(id, {
+        if (resumeStage !== "finalizing") await this.deleteSession(id, {
           source: "task-deletion",
+          ...(input.quickCleanup && {cleanupOperationId:operationId, resumeHistory:resumeStage === "session_cleanup"}),
           taskId
         });
         deletedSessionIds.push(id);
       }
       if (!input.quickCleanup) await this.cleanupExecutionSpaces?.(taskId);
-      if (operationId) (await this.store.updateTaskDeletionOperation(operationId, { stage: "artifact_cleanup" }));
+      // Quick cleanup retains artifacts. Its erasure commit already recorded
+      // the finalizing stage, including when recovering after a restart.
+      if (operationId && !input.quickCleanup) await this.store.updateTaskDeletionOperation(operationId, { stage: "artifact_cleanup" });
       const artifactCleanup = input.quickCleanup ? {disposition:"retain",preserved:true} : await this.handleArtifacts({
         task: (await this.store.getTask(taskId)),
         artifacts: plan.artifacts,
         disposition: artifactDisposition,
         operationId, actor
       });
-      if (operationId) (await this.store.updateTaskDeletionOperation(operationId, { stage: "finalizing" }));
+      if (operationId && !input.quickCleanup) await this.store.updateTaskDeletionOperation(operationId, { stage: "finalizing" });
       const resources = {
         ...(await this.store.finalizeTaskDeletion(taskId)),
         deletedSessionIds,

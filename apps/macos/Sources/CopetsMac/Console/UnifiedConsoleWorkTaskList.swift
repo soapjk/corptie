@@ -338,7 +338,7 @@ extension UnifiedConsoleView {
                         .init(taskId: task.id, logicalSessionId: logicalID, sessionId: session.id, title: session.title)
                     ])
                 }
-                .disabled(!backendClient.isOnline || task.deletionStatus != nil || session.executionTaskStatus != .complete
+                .disabled(!canStartSessionCleanup || task.deletionStatus != nil || session.executionTaskStatus != .complete
                           || pendingTaskDeletionIds.contains(task.id))
             }
             Button(L10n("Delete Session and Associated Sessions…"), systemImage: "trash", role: .destructive) {

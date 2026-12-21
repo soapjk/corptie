@@ -68,34 +68,48 @@ test("restart resumes only local unclaimed requests and rechecks device permissi
   assert.deepEqual(retained,[[paired,requestId,"task:1","DEVICE_AUTH_CHANGED"]]);
 });
 
-test("a busy foreground pauses history outside the writer and resumes from its cursor",async()=>{
+test("idle waits for quick cleanup do not block conversation clear or creation rollback", {timeout:3000},async()=>{
   const idle=Promise.withResolvers(), waiting=Promise.withResolvers();
   const calls=[];
   const erasure=createSessionErasure({store:{
-    readSessionErasure:sessionId=>({sessionId,historyPage:1}),
+    readSessionErasure:sessionId=>({sessionId,historyPage:1,cleanupOperationId:sessionId==="test"?"quick:1":null}),
     waitForSessionCleanupWindow:()=>{waiting.resolve();return idle.promise;},
-    drainSessionErasurePage:id=>{calls.push(id);return {sessionId:id,threads:[]};},
+    drainSessionErasurePage:(id,limit,background)=>{
+      calls.push([id,limit,background]);
+      return {sessionId:id,threads:[],cleanupOperationId:background?"quick:1":null};
+    },
     advanceSessionErasure:()=>{}
   }});
   const job=erasure.erase("test");
   await waiting.promise;
   assert.deepEqual(calls,[]);
+  await erasure.erase("clear",{source:"conversation-clear"});
+  await erasure.drain({sessionId:"rollback",historyPage:0,threads:[]},{});
+  assert.deepEqual(calls,[["clear",128,false],["rollback",128,false]]);
   idle.resolve();
   await job;
-  assert.deepEqual(calls,["test"]);
+  assert.deepEqual(calls.at(-1),["test",32,true]);
+});
+
+test("a recovered cleanup never looks up a replacement when its exact job is absent or mismatched",async()=>{
+  for (const job of [null, {sessionId:"target",cleanupOperationId:"other",threads:[]}]) {
+    const erasure=createSessionErasure({store:{readSessionErasure:()=>job}});
+    await assert.rejects(erasure.erase("target",{cleanupOperationId:"expected",resumeHistory:true},
+      {referenceFor:()=>assert.fail("cannot retarget a previous operation")}),{code:"CLEANUP_SCOPE_CHANGED"});
+  }
 });
 
 test("erasure serializes pages across sessions and reduces the next page after a slow write",async()=>{
   const calls=[];
   let active=0;
   const erasure = createSessionErasure({store:{
-    readSessionErasure:sessionId=>({sessionId,historyPage:0}),
+    readSessionErasure:sessionId=>({sessionId,historyPage:0,cleanupOperationId:"quick:"+sessionId}),
     async drainSessionErasurePage(id,limit) {
       assert.equal(active++,0);
       calls.push([id,limit]);
       if(calls.length===1) await delay(28);
       active--;
-      return {sessionId:id,threads:[],historyPage:calls.length<=2 ? 1 : null};
+      return {sessionId:id,threads:[],cleanupOperationId:"quick:"+id,historyPage:calls.length<=2 ? 1 : null};
     },
     advanceSessionErasure:()=>{}
   }});

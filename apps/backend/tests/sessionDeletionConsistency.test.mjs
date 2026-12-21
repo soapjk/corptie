@@ -1,4 +1,5 @@
 import { TaskDeletionService } from "../src/application/taskDeletionService.mjs";
+import { pruneSessionCleanupReceipts, RECEIPT_RETENTION_MS } from "../src/store/storeWriteReceipts.mjs";
 import { setTimeout as waitForCleanup } from "node:timers/promises";
 import {testWorkerAt} from "./helpers/testWorkerAt.mjs";
 import assert from 'node:assert/strict';
@@ -67,13 +68,71 @@ async function cleanupFixture(t) {
       [id,"binding:"+name,"turn:"+name,new Date().toISOString()]);
     return task.id;
   };
+  return {f,api:cleanupService(f).quick,add,actor,projectId};
+}
+
+function cleanupService(f) {
   const app=f.application();
-  const deletion = new TaskDeletionService({store:f.store,authorize:()=>true,
+  return new TaskDeletionService({store:f.store,authorize:()=>true,
     inspectWorktree:async()=>({status:"none",worktree:null}),canEraseSession:(...args)=>app.canEraseSession(...args),
     deleteSession:(...args)=>app.deleteSessionForTaskDeletion(...args),
     removeWorktree:()=>assert.fail("no checkout"),handleArtifacts:()=>assert.fail("no document disposal")});
-  return {f,api:deletion.quick,add,actor,projectId};
 }
+
+for (const finished of [false,true]) test("restart after " + (finished ? "erasure commit" : "session freeze")
+  + " resumes only the owned cleanup stage", async t=>{
+  const {f,add,actor,projectId}=await cleanupFixture(t);
+  const taskId=add("recover"), requestId="recover-quick";
+  const [item]=await f.store.readSessionCleanupCandidates(projectId,[{taskId}]);
+  const {sessionId,logicalSessionId,stamp}=item;
+  await f.store.enqueueSessionCleanup(actor,requestId,projectId,[{taskId,logicalSessionId,stamp}]);
+  const {operationId}=await f.store.claimSessionCleanupItem(actor,requestId,item,{
+    version:1,taskId,worktreeId:null,sessionIds:[sessionId],artifactIds:[]
+  });
+  await f.store.claimTaskDeletionPass(operationId);
+  await f.store.updateTaskDeletionOperation(operationId,{state:"running",stage:"session_cleanup"});
+  const ref=await f.resolve(sessionId);
+  await assert.rejects(f.store.removeSessionApplicationBinding(ref,{cleanupOperationId:"other"}),
+    {code:"CLEANUP_SCOPE_CHANGED"});
+  assert.ok(f.seed.getSession(sessionId));
+  const job=await f.store.removeSessionApplicationBinding(ref,{cleanupOperationId:operationId});
+  assert.equal(job.cleanupOperationId,operationId);
+  assert.deepEqual(await f.store.listSessionErasures(null,{independentOnly:true}),[]);
+  if (finished) {
+    const app=f.application();
+    const erase=()=>app.deleteSessionForTaskDeletion(sessionId,{source:"task-deletion",cleanupOperationId:operationId});
+    f.seed.db.run(`CREATE TRIGGER reject_handoff BEFORE DELETE ON session_erasure_jobs
+      BEGIN SELECT RAISE(ABORT,'interrupted cleanup handoff'); END`);
+    await assert.rejects(erase(),/interrupted cleanup handoff/);
+    assert.equal((await f.store.getTaskDeletionOperation(operationId)).stage,"session_cleanup");
+    assert.deepEqual((await f.store.readSessionErasure(sessionId)).threads,[]);
+    assert.ok(f.seed.selectOne("SELECT 1 FROM erased_session_ids WHERE id=?", [sessionId]));
+    f.seed.db.run("DROP TRIGGER reject_handoff");
+    await erase();
+    assert.equal(await f.store.readSessionErasure(sessionId),null);
+    assert.equal(f.seed.selectOne("SELECT 1 FROM erased_session_ids WHERE id=?", [sessionId]),null);
+    const op=await f.store.getTaskDeletionOperation(operationId);
+    assert.equal(op.stage,"finalizing");
+    assert.equal(op.result.sessionErased,true);
+    assert.deepEqual(f.calls,["native:recover"]);
+  } else {
+    assert.deepEqual(f.calls,[]);
+  }
+  await f.restart();
+  const service=cleanupService(f);
+  const deleted=[];
+  const erase=service.deleteSession;
+  service.deleteSession=(id,context)=>{deleted.push(id);return erase(id,context);};
+  assert.equal(await service.recoverInterruptedDeletions(),1);
+  await Promise.all(service.inFlight.values());
+  const receipt=await service.quick.handle("status",requestId,actor);
+  assert.equal(receipt.items[0].state,"deleted",JSON.stringify(receipt));
+  assert.deepEqual(deleted,finished ? [] : [sessionId]);
+  assert.deepEqual(f.calls,["native:recover"]);
+  assert.equal(await service.recoverInterruptedDeletions(),0);
+  assert.equal(f.seed.getTask(taskId),null);
+  assert.ok(f.seed.getSession("session:unrelated"));
+});
 
 test("quick cleanup uses real worker transactions, freezes only the selected version and deduplicates receipts",async t=>{
   const {f,api,add,actor,projectId}=await cleanupFixture(t);
@@ -103,6 +162,21 @@ test("quick cleanup uses real worker transactions, freezes only the selected ver
   const stored=await f.store.readSessionCleanupBatch(actor.id,requestId);
   assert.equal(stored.find(i=>i.taskId===clean).operationState,"succeeded");
   assert.deepEqual(await f.store.listPendingSessionCleanups(),[]);
+  const dates=f.seed.selectAll("SELECT completed_at FROM session_cleanup_items WHERE request_id=?",[requestId]);
+  assert.equal(dates.length,2);
+  assert.ok(dates.every(row=>Number.isFinite(Date.parse(row.completed_at))));
+  const due=Math.max(...dates.map(row=>Date.parse(row.completed_at)))+RECEIPT_RETENTION_MS;
+  // Expire only complete batches, not the earlier members of a mixed batch.
+  const other={type:"user",id:"user:paired-device:other"};
+  await f.store.enqueueSessionCleanup(other,requestId,projectId,targets);
+  await f.store.retainSessionCleanupItem(other.id,requestId,clean,"CLEANUP_SCOPE_CHANGED");
+  await pruneSessionCleanupReceipts(f.seed,due);
+  assert.equal((await f.store.readSessionCleanupBatch(actor.id,requestId)).length,2);
+  await pruneSessionCleanupReceipts(f.seed,due+60000);
+  assert.equal(f.seed.selectOne("SELECT 1 FROM session_cleanup_items WHERE actor_id=?",[actor.id]),null);
+  assert.deepEqual(await f.store.readSessionCleanupBatch(actor.id,requestId),[]);
+  assert.equal((await f.store.readSessionCleanupBatch(other.id,requestId)).length,2);
+  assert.equal((await f.store.getTaskDeletionOperation(stored.find(i=>i.taskId===clean).operationId)).state,"succeeded");
 });
 
 test("cleanup load: 100 sessions and 100000 items alongside independent writes",

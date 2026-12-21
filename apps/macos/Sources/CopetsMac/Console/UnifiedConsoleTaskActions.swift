@@ -4,17 +4,20 @@ import CorptieClientCore
 
 extension UnifiedConsoleView {
     var taskSessionCleanup: TaskSessionCleanup { BackgroundTaskCenter.shared.taskSessionCleanup }
+    var canStartSessionCleanup: Bool { backendClient.isOnline && backendClient.storeReady }
 
     func openCleanupClient() async throws -> TaskSessionCleanupClient {
-        guard backendClient.isOnline else { throw URLError(.notConnectedToInternet) }
+        guard canStartSessionCleanup else { throw URLError(.notConnectedToInternet) }
         return TaskSessionCleanupClient(transport: CorptieAppEnvironment.backendTransport, paired: false)
     }
 
     func beginCleanup(projectId: String, items: [TaskSessionCleanupItem]) {
+        guard canStartSessionCleanup else { return }
         let cleanup = taskSessionCleanup
         guard cleanup.begin(projectId: projectId, selected: items, open: openCleanupClient, protected: { items in
-            guard backendClient.isOnline else { throw URLError(.notConnectedToInternet) }
-            return try await ComposerDraftRepository.shared.protectedTaskIDs(items)
+            let protected = try await ComposerDraftRepository.shared.protectedTaskIDs(items)
+            guard canStartSessionCleanup else { throw URLError(.notConnectedToInternet) }
+            return protected
         }, completed: { notice in
             if notice.deleted + notice.attention > 0 {
                 await AppStateSyncController.shared.refreshSnapshot()

@@ -119,7 +119,7 @@ export class NamedDatabaseQueue {
     if (options.signal?.aborted) return Promise.reject(notSubmitted("STORE_CANCELLED", "The database operation was cancelled."));
     // A receipt lookup is how the port recovers a lost write response, so it may
     // not be dropped just because user traffic filled the queue.
-    const schedulingClass = this.options.schedulingClass?.(method) ?? "normal";
+    const schedulingClass = this.options.schedulingClass?.(method, args) ?? "normal";
     const queueLimit = schedulingClass === "maintenance" ? Math.max(1, this.options.capacity - 1) : this.options.capacity;
     if (!options.waitForWriter && !options.internal && this.queue.length >= queueLimit) return Promise.reject(notSubmitted("STORE_QUEUE_FULL", "The database queue is full."));
     const operationKind = options.kind ?? this.options.operationKind?.(method) ?? this.kind;

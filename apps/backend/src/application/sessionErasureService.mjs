@@ -11,52 +11,63 @@ export function createSessionErasure({store, registry, resources, observations, 
   // One outstanding maintenance write across all erasures. Rejoin the tail
   // after each commit so already waiting jobs and interactive writes can run.
   let pageQueue = Promise.resolve();
-  let consecutiveTimeouts = 0;
-  let resumeAt = 0;
-  let pageSize = 32;
-  let fastPages = 0;
-  function schedulePage(sessionId) {
+  const cleanup = { ready: Promise.resolve(), timeouts: 0, resumeAt: 0, pageSize: 32, fastPages: 0 };
+  const regular = { ready: Promise.resolve(), timeouts: 0, resumeAt: 0, pageSize: 128 };
+  function schedulePage(sessionId, policy) {
     const page = pageQueue.then(async () => {
-      await new Promise(resolve => setTimeout(resolve, Math.max(1, resumeAt - Date.now())));
-      await store.waitForSessionCleanupWindow?.();
       try {
+        const background = policy === cleanup;
         const started = performance.now();
-        const result = await store.drainSessionErasurePage(sessionId, pageSize);
+        const result = await store.drainSessionErasurePage(sessionId, policy.pageSize, background);
         const elapsed = performance.now() - started;
         // Include writer contention and commit cost. Adapt only between commits.
-        if (elapsed > 20) {
-          fastPages = 0;
-          pageSize = Math.max(1, pageSize >> 1);
-          resumeAt = Date.now() + Math.min(2000, Math.ceil(elapsed * 2));
-        } else if (elapsed < 10 && ++fastPages >= 4) {
-          fastPages = 0;
-          pageSize = Math.min(128, pageSize * 2);
+        if (background && elapsed > 20) {
+          cleanup.fastPages = 0;
+          cleanup.pageSize = Math.max(1, cleanup.pageSize >> 1);
+          cleanup.resumeAt = Date.now() + Math.min(2000, Math.ceil(elapsed * 2));
+        } else if (background && elapsed < 10 && ++cleanup.fastPages >= 4) {
+          cleanup.fastPages = 0;
+          cleanup.pageSize = Math.min(128, cleanup.pageSize * 2);
         }
-        consecutiveTimeouts = 0;
+        policy.timeouts = 0;
         return result;
       } catch (error) {
         if (["STORE_WRITE_TIMEOUT", "STORE_QUEUE_TIMEOUT", "STORE_QUEUE_FULL"].includes(error.code)) {
-          consecutiveTimeouts = Math.min(7, consecutiveTimeouts + 1);
-          resumeAt = Date.now() + 250 * 2 ** consecutiveTimeouts;
+          policy.timeouts = Math.min(7, policy.timeouts + 1);
+          policy.resumeAt = Date.now() + 250 * 2 ** policy.timeouts;
         }
         throw error;
       }
     });
-    pageQueue = page.catch(() => {});
+    pageQueue = page.then(() => {}, () => {});
     return page;
   }
-  async function nextPage(sessionId) {
+  async function nextPage(job) {
+    const policy = job.cleanupOperationId ? cleanup : regular;
     for (;;) {
-      try { return await schedulePage(sessionId); }
-      catch (error) {
+      // Keep FIFO within each priority. Only actual writes share a queue:
+      // regular deletions must not wait behind a cleanup's idle timer.
+      const pending = policy.ready.then(async () => {
+        await new Promise(resolve => setTimeout(resolve, Math.max(1, policy.resumeAt - Date.now())));
+        if (policy === cleanup) await store.waitForSessionCleanupWindow?.();
+        return schedulePage(job.sessionId, policy);
+      });
+      policy.ready = pending.then(() => {}, () => {});
+      try {
+        const result = await pending;
+        if (job.cleanupOperationId && job.cleanupOperationId !== result?.cleanupOperationId)
+          throw Object.assign(new Error("清理作业已变化。"), {code:"CLEANUP_SCOPE_CHANGED"});
+        return result;
+      } catch (error) {
         // A full or occupied queue has not performed a write. Rejoin at the
         // back after the shared backoff. A lost ACK must use durable recovery.
-        if (error.outcome !== "not_submitted" || !["STORE_QUEUE_TIMEOUT","STORE_QUEUE_FULL"].includes(error.code)) throw error;
+        if (policy !== cleanup || error.outcome !== "not_submitted"
+            || !["STORE_QUEUE_TIMEOUT","STORE_QUEUE_FULL"].includes(error.code)) throw error;
       }
     }
   }
   async function finish(job,context) {
-    while (job?.historyPage != null) job = await nextPage(job.sessionId);
+    while (job?.historyPage != null) job = await nextPage(job);
     if (!job) return {ok:true,deleted:true};
     for (const thread of job.threads) {
       const reference = { sessionId:job.sessionId,logicalSessionId:job.logicalSessionId,...thread,
@@ -88,7 +99,11 @@ export function createSessionErasure({store, registry, resources, observations, 
     return flights.get(job.sessionId);
   }
   async function erase(id,context,service) {
+    const cleanupOperationId = context?.cleanupOperationId;
     let job = await store.readSessionErasure(id);
+    if (cleanupOperationId && (job || context.resumeHistory) && job?.cleanupOperationId !== cleanupOperationId) {
+      throw Object.assign(new Error("清理作业与会话不匹配。"), {code:"CLEANUP_SCOPE_CHANGED"});
+    }
     if (context?.source === "erasure-retry" && blockedForks.has(job?.sessionId)) {
       return {ok:true, deleted:false, pending:true, sessionId:job.sessionId};
     }
@@ -97,12 +112,13 @@ export function createSessionErasure({store, registry, resources, observations, 
       let ref;
       try { ref = await service.referenceFor(id); }
       catch (error) {
-        if (error.code === "SESSION_NOT_FOUND" && id?.trim()) return {ok:true,deleted:true,sessionId:id};
+        if (!cleanupOperationId && error.code === "SESSION_NOT_FOUND" && id?.trim()) return {ok:true,deleted:true,sessionId:id};
         throw error;
       }
       await service.coordinationRequests?.cancelForMain(ref.logicalSessionId);
       job = await store.removeSessionApplicationBinding(Object.fromEntries(
-        ["sessionId","logicalSessionId","bindingId","routingVersion","providerId","providerSessionId"].map(k=>[k,ref[k]??null])));
+        ["sessionId","logicalSessionId","bindingId","routingVersion","providerId","providerSessionId"].map(k=>[k,ref[k]??null])),
+        cleanupOperationId ? {cleanupOperationId} : {});
     }
     return drain(job, context);
   }
@@ -115,7 +131,7 @@ export function createSessionErasure({store, registry, resources, observations, 
       if (createHash("sha256").update(ref.sessionId).digest("hex")+".json" !== name) throw new Error("Invalid erasure receipt");
       if (!await store.readSessionErasure(ref.sessionId)) await store.replaySessionErasure(ref);
       let job = await store.readSessionErasure(ref.sessionId);
-      while (job?.historyPage != null) job = await nextPage(job.sessionId);
+      while (job?.historyPage != null) job = await nextPage(job);
     }
   }
   return {erase,drain,replay};

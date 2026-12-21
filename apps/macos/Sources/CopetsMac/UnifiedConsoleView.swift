@@ -261,8 +261,11 @@ struct UnifiedConsoleView: View {
                 beginCleanup(projectId: scope.projectId, items: selected)
             }
         }
-        .onChange(of: backendClient.isOnline) { _, online in
-            if !online { taskSessionCleanup.cancelUnsent() }
+        .onChange(of: canStartSessionCleanup) { _, ready in
+            if !ready {
+                taskSessionCleanup.cancelUnsent()
+                cleanupScope = nil
+            }
         }
         .sheet(item: $router.processingTarget) { MacConflictProcessingPanel(target: $0) }
         .sheet(item: $projectPendingEdit) { project in

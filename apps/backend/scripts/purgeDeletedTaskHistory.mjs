@@ -136,6 +136,9 @@ function purgeRows(db, scope) {
       (SELECT reference_id FROM artifact_references WHERE task_id ${tasks});
     INSERT OR IGNORE INTO erased_session_ids SELECT id FROM retired_sessions;
   `);
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='session_cleanup_items'").get()) {
+    remove("session_cleanup_items", "task_id " + tasks);
+  }
   for (const table of ["task_start_sessions", "task_delivery_worktrees", "task_deletion_operations",
     "task_completion_authorizations", "task_completion_intents", "task_completion_operations",
     "task_cancellation_operations", "task_integration_acceptances", "task_integration_snapshots",

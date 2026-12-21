@@ -111,8 +111,8 @@ export const sessionCleanupHandlers = {
     return batch(store,actor.id,requestId);
   },
   retainSessionCleanupItem(store, actorId, requestId, taskId, reason) {
-    store.db.run(`UPDATE session_cleanup_items SET reason=? WHERE actor_id=? AND request_id=? AND task_id=?
-      AND reason IS NULL AND operation_id IS NULL`,[reason,actorId,requestId,taskId]);
+    store.db.run(`UPDATE session_cleanup_items SET reason=?, completed_at=? WHERE actor_id=? AND request_id=? AND task_id=?
+      AND reason IS NULL AND operation_id IS NULL`,[reason,new Date().toISOString(),actorId,requestId,taskId]);
   },
   claimSessionCleanupItem(store, actor, requestId, item, target) {
     if (!isTaskDeletionUser(actor)) reject("TASK_DELETE_FORBIDDEN");

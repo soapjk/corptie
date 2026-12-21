@@ -158,8 +158,16 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       discussion: readWorkspaceDiscussionHandoff(store, session, messageContext.source?.messageId),
       directUserIntentContext: messageContext.hasReservedEvidence ? null : buildDirectUserMessageEvidence(store, reference, messageContext) };
   }
-  function preparePermanentDeletion(reference, logical, providerDeleted = false) {
+  function preparePermanentDeletion(reference, logical, providerDeleted = false, cleanupOperationId = null) {
     const session = store.getSession(reference.sessionId);
+    if (cleanupOperationId) {
+      const op = store.getTaskDeletionOperation(cleanupOperationId);
+      if (op?.state !== "running" || op.stage !== "session_cleanup" || !op.input.quickCleanup
+          || op.taskId !== session?.taskId || op.input.expected.projectId !== session.projectId
+          || op.input.expected.logicalSessionId !== logical?.logicalSessionId
+          || op.input.target.sessionIds.length !== 1 || op.input.target.sessionIds[0] !== reference.sessionId)
+        fail("CLEANUP_SCOPE_CHANGED");
+    }
     const threads = new Map();
     function add(target) {
       if (!target.providerId || !target.providerSessionId) return;
@@ -184,6 +192,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       cwd:session?.external?.cwd ?? null, agentSessionId:session?.external?.agentSessionId ?? null});
     const job = {sessionId:reference.sessionId,logicalSessionId:logical?.logicalSessionId ?? null,
       taskId:session?.taskId ?? null,projectId:session?.projectId ?? null,threads:[...threads.values()]};
+    if (cleanupOperationId) job.cleanupOperationId = cleanupOperationId;
     if (store.selectOne("SELECT 1 FROM sqlite_master WHERE name='observation_turn_executions'")) {
       store.db.run(`INSERT OR IGNORE INTO session_erasure_observations SELECT ?,turn_execution_id FROM observation_turn_executions
         WHERE logical_session_id IN (?,?) AND raw_manifest_json IS NOT NULL`,[job.sessionId,job.logicalSessionId,job.sessionId]);
@@ -352,10 +361,13 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
     },
     listSessionErasures(taskId = null, {independentOnly = false} = {}) {
       if (independentOnly) {
-        // The delivery runner resumes its own saved checkpoint. Running the
-        // generic sweeper first could erase the evidence needed on startup.
+        // Active task cleanup and delivery runners own their checkpoints.
+        // Failed operations can still use normal Provider retry handling.
         return store.selectAll(`SELECT j.session_id FROM session_erasure_jobs j
-          WHERE NOT EXISTS (SELECT 1 FROM child_task_delivery_operations d
+          WHERE NOT EXISTS (SELECT 1 FROM task_deletion_operations active
+            WHERE active.operation_id=json_extract(j.targets_json,'$.cleanupOperationId')
+              AND active.task_id=j.task_id AND active.state='running')
+          AND NOT EXISTS (SELECT 1 FROM child_task_delivery_operations d
             JOIN task_deletion_operations o ON o.operation_id=json_extract(d.progress_json,'$.deletionOperationId')
             WHERE d.child_task_id=j.task_id AND o.task_id=j.task_id AND d.phase='cleanup'
               AND (d.state IN ('running','waiting','queued') OR (d.state='blocked' AND d.error_code='CHILD_DELIVERY_RECEIPT_MISSING')) AND o.state IN ('running','queued','failed')
@@ -430,6 +442,15 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       const job = JSON.parse(row.targets_json);
       if (target === "complete") {
         if (job.threads.length) fail("SESSION_PROVIDER_CLEANUP_PENDING");
+        if (job.cleanupOperationId) {
+          if (job.historyPage != null) fail("SESSION_HISTORY_CLEANUP_PENDING");
+          // Commit the handoff in the very transaction that retires the job.
+          // A later sweep for a failed operation must not revive that operation.
+          store.db.run(`UPDATE task_deletion_operations SET stage='finalizing',
+              result_json=json_patch(COALESCE(result_json,'{}'),'{"sessionErased":true}'), updated_at=?
+            WHERE operation_id=? AND task_id=? AND state='running' AND stage='session_cleanup'`,
+            [new Date().toISOString(),job.cleanupOperationId,job.taskId]);
+        }
         const ids = [sessionId, job.logicalSessionId ?? sessionId];
         removeSessionReceipts(store, ids);
         store.db.run("DELETE FROM session_erasure_observations WHERE session_id=?", [sessionId]);
@@ -465,15 +486,20 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
         store.scheduleSave();
       });
     },
-    removeSessionApplicationBinding(reference, { providerDeleted = false } = {}) {
+    removeSessionApplicationBinding(reference, { providerDeleted = false, cleanupOperationId = null } = {}) {
       const existing = store.selectOne("SELECT targets_json FROM session_erasure_jobs WHERE session_id=?", [reference.sessionId]);
-      if (existing) return JSON.parse(existing.targets_json);
+      if (existing) {
+        const job = JSON.parse(existing.targets_json);
+        if (cleanupOperationId && job.cleanupOperationId !== cleanupOperationId) fail("CLEANUP_SCOPE_CHANGED");
+        return job;
+      }
       const logical = currentRoute(reference, { allowMissing: true });
+      if (cleanupOperationId && !logical) fail("CLEANUP_SCOPE_CHANGED");
       if (!logical && !store.getSession(reference.sessionId)) return { completed: true, sessionId: reference.sessionId };
       if (!reference.bindingId && store.hasUnsettledSessionRuntimeWork(reference.sessionId)) fail("SESSION_BINDING_CHANGED");
       core.detachSession(reference.sessionId);
       core.detachSession(reference.providerSessionId);
-      const job = preparePermanentDeletion(reference, logical, providerDeleted);
+      const job = preparePermanentDeletion(reference, logical, providerDeleted, cleanupOperationId);
       productEvents.recordProductEvent({ type: "SessionDeleted", eventId: `session-deleted:${reference.sessionId}:${logical?.logicalSessionId ?? "unbound"}`,
         createdAt: new Date().toISOString(), payload: { sessionId: reference.sessionId,
           logicalSessionId: logical?.logicalSessionId ?? null, provider: reference.providerId }, options: { detachedSession: true } });
