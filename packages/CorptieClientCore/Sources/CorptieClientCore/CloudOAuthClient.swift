@@ -165,6 +165,14 @@ public struct CloudOAuthTokenClient: Sendable {
     private let configuration: CloudOAuthConfiguration
     private let session: URLSession
     private let now: @Sendable () -> Date
+    private static let isolatedSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        return URLSession(configuration: config, delegate: CloudOAuthNoRedirects(), delegateQueue: nil)
+    }()
 
     public init(
         configuration: CloudOAuthConfiguration,
@@ -172,7 +180,7 @@ public struct CloudOAuthTokenClient: Sendable {
         now: @escaping @Sendable () -> Date = Date.init
     ) {
         self.configuration = configuration
-        self.session = session ?? URLSession(configuration: .ephemeral, delegate: CloudOAuthNoRedirects(), delegateQueue: nil)
+        self.session = session ?? Self.isolatedSession
         self.now = now
     }
 
@@ -222,6 +230,127 @@ public struct CloudOAuthTokenClient: Sendable {
             expiresAt: now().addingTimeInterval(TimeInterval(payload.expiresIn)),
             scope: payload.scope ?? configuration.scopes.joined(separator: " ")
         )
+    }
+}
+
+public enum CloudEmailError: LocalizedError, Sendable, Equatable {
+    case invalidCredentials, unverified, registrationClosed, invalidEmail, invalidPassword
+    case rateLimited, unavailable, busy
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidCredentials: "邮箱或密码不正确，请重试。"
+        case .unverified: "请先验证邮箱，再登录。"
+        case .registrationClosed: "暂未开放注册，请使用已有账号登录。"
+        case .invalidEmail: "请输入有效的邮箱地址。"
+        case .invalidPassword: "密码长度应为 8 到 128 个字符。"
+        case .rateLimited: "操作过于频繁，请稍后再试。"
+        case .unavailable: "账号服务暂时不可用，请稍后重试。"
+        case .busy: "账号操作正在进行，请稍后重试。"
+        }
+    }
+}
+
+extension CloudOAuthTokenClient {
+    // The provider signs the original authorization query. Forward it verbatim to
+    // the fixed email endpoint. Neither URL from the provider is ever navigated to.
+    public func signIn(email: String, password: String) async throws -> CloudOAuthTokens {
+        let authorization = try CloudOAuthAuthorization(configuration: configuration)
+        let start = try await emailRequest(URLRequest(url: authorization.url))
+        guard let location = start.url,
+              let page = URL(string: location, relativeTo: configuration.endpoint.baseURL)?.absoluteURL,
+              configuration.endpoint.contains(page), page.path == "/auth/sign-in",
+              let components = URLComponents(url: page, resolvingAgainstBaseURL: false),
+              let query = components.percentEncodedQuery,
+              let original = URLComponents(url: authorization.url, resolvingAgainstBaseURL: false)?.queryItems
+        else { throw CloudOAuthError.invalidCallback }
+        let params = Dictionary(grouping: components.queryItems ?? [], by: \.name)
+        // Better Auth repeats ba_param once per signed field. The signature
+        // and all authorization values must still be singletons.
+        guard params.allSatisfy({ $0.key == "ba_param" || $0.value.count == 1 }),
+              params["sig"]?.first?.value?.isEmpty == false,
+              original.allSatisfy({ item in
+                  let value = params[item.name]?.first?.value
+                  return item.name == "scope"
+                      ? value?.replacingOccurrences(of: "+", with: " ") == item.value
+                      : value == item.value
+              }) else { throw CloudOAuthError.invalidCallback }
+        try Task.checkCancellation()
+        let signedIn = try await postEmail(["sign-in", "email"], [
+            "email": email, "password": password, "oauth_query": query
+        ])
+        guard let destination = signedIn.redirect_uri ?? signedIn.url, let callback = URL(string: destination)
+        else { throw CloudOAuthError.invalidCallback }
+        let code = try authorization.code(from: callback, configuration: configuration)
+        try Task.checkCancellation()
+        return try await exchange(code: code, verifier: authorization.verifier)
+    }
+
+    public func createAccount(name: String, email: String, password: String) async throws {
+        let response = try await postEmail(["sign-up", "email"], [
+            "email": email, "name": name, "password": password, "callbackURL": origin + "/auth/verified"
+        ])
+        guard response.user?.id.isEmpty == false else { throw CloudEmailError.unavailable }
+    }
+
+    public func requestPasswordReset(email: String) async throws {
+        let response = try await postEmail(["request-password-reset"], [
+            "email": email, "redirectTo": origin + "/auth/reset-password"
+        ])
+        guard response.status == true else { throw CloudEmailError.unavailable }
+    }
+
+    public func resendVerification(email: String) async throws {
+        let response = try await postEmail(["send-verification-email"], [
+            "email": email, "callbackURL": origin + "/auth/verified"
+        ])
+        guard response.status == true else { throw CloudEmailError.unavailable }
+    }
+
+    private var origin: String {
+        let url = configuration.endpoint.baseURL.absoluteString
+        return url.hasSuffix("/") ? String(url.dropLast()) : url
+    }
+
+    private struct EmailReply: Decodable {
+        struct User: Decodable { let id: String }
+        let user: User?
+        let status: Bool?
+        let code: String?
+        let url: String?
+        let redirect_uri: String?
+    }
+
+    private func postEmail(_ path: [String], _ fields: [String: String]) async throws -> EmailReply {
+        var request = try configuration.endpoint.request(path: ["api", "auth"] + path)
+        request.httpMethod = "POST"
+        request.setValue(origin, forHTTPHeaderField: "Origin")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(fields)
+        return try await emailRequest(request)
+    }
+
+    private func emailRequest(_ input: URLRequest) async throws -> EmailReply {
+        var request = input
+        request.httpShouldHandleCookies = false
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.timeoutInterval = 15
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse, data.count <= 65_536 else { throw CloudEmailError.unavailable }
+        if http.statusCode == 429 { throw CloudEmailError.rateLimited }
+        guard let reply = try? JSONDecoder().decode(EmailReply.self, from: data) else { throw CloudEmailError.unavailable }
+        guard http.statusCode == 200 else {
+            switch reply.code {
+            case "EMAIL_NOT_VERIFIED": throw CloudEmailError.unverified
+            case "INVALID_EMAIL_OR_PASSWORD", "INVALID_PASSWORD": throw CloudEmailError.invalidCredentials
+            case "EMAIL_PASSWORD_SIGN_UP_DISABLED", "SIGN_UP_DISABLED": throw CloudEmailError.registrationClosed
+            case "INVALID_EMAIL": throw CloudEmailError.invalidEmail
+            case "PASSWORD_TOO_SHORT", "PASSWORD_TOO_LONG": throw CloudEmailError.invalidPassword
+            default: throw CloudEmailError.unavailable
+            }
+        }
+        return reply
     }
 }
 

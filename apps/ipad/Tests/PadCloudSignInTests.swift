@@ -5,37 +5,24 @@ import CorptieClientCore
 
 @MainActor
 struct PadCloudSignInTests {
-    @Test func authenticationCallbackFromBackgroundQueueReturnsToMainActorOnce() async throws {
-        let expected = URL(string: "corptie://oauth/callback?code=fixture")!
-        var deliveries: [URL?] = []
-        let bridge = CloudSignInCallbackBridge { callback, _ in
-            deliveries.append(callback)
+    @Test func overlappingLoginCannotReplaceExistingConnection() async {
+        let connection = PadConnection()
+        let state = connection.cloudAccountState
+        connection.busy = true
+        await #expect(throws: CloudEmailError.busy) {
+            try await connection.signInCloud(email: "fixture@example.test", password: "unused", deviceName: "iPhone")
         }
-        let callback = bridge.makeCompletionHandler()
-        await Task.detached {
-            callback(expected, nil)
-            callback(nil, CloudOAuthError.invalidCallback)
-        }.value
-        for _ in 0..<100 where deliveries.isEmpty {
-            try await Task.sleep(for: .milliseconds(1))
-        }
-        #expect(deliveries == [expected])
+        #expect(connection.busy)
+        #expect(connection.cloudAccountState == state)
+        #expect(!connection.cloudSignInPreparing)
     }
 
-    @Test func authenticationFailureFromBackgroundQueueReturnsOnce() async throws {
-        var errors: [CloudOAuthError?] = []
-        let bridge = CloudSignInCallbackBridge { _, error in
-            errors.append(error as? CloudOAuthError)
-        }
-        let callback = bridge.makeCompletionHandler()
-        await Task.detached {
-            callback(nil, CloudOAuthError.authorizationDenied("access_denied"))
-            callback(URL(string: "corptie://oauth/callback?code=late"), nil)
-        }.value
-        for _ in 0..<100 where errors.isEmpty {
-            try await Task.sleep(for: .milliseconds(1))
-        }
-        #expect(errors == [.authorizationDenied("access_denied")])
+    @Test func nativeLoginUsesTheMobileClientAndAppCallback() throws {
+        let configuration = try PadConnection.cloudConfiguration()
+        #expect(configuration.clientID == "corptie-ios")
+        #expect(configuration.redirectURI.absoluteString == "corptie://oauth/callback")
+        #expect(configuration.scopes.contains("offline_access"))
+        #expect(configuration.scopes.contains("devices:write"))
     }
 
     @Test func cloudLoginErrorsAreDistinguishableFromMacConnectionErrors() {

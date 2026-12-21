@@ -30,6 +30,7 @@ import {
 } from "./invitations.js";
 import { RelayHub } from "./relay.js";
 import {
+  CLOUD_NATIVE_SCOPES,
   NativeOAuthClientRegistry,
   OAuthClientConflictError,
   nativeOAuthClientInputSchema
@@ -144,7 +145,7 @@ async function dispatch(
     const query = url.searchParams;
     if (request.method === "GET" && url.pathname === "/api/auth/oauth2/authorize"
       && request.headers.has("cookie") && !request.headers.has("authorization")
-      && ["corptie-macos", "corptie-ios"].includes(query.get("client_id") ?? "")
+      && isFirstPartyClient(query.get("client_id"))
       && query.get("scope")?.split(" ").includes("devices:write") && !query.has("prompt")) {
       const principal = await dependencies.resolvePrincipal(request, []).catch((error: unknown) => {
         if (error instanceof AuthenticationError) return null;
@@ -223,16 +224,20 @@ async function dispatch(
     return json(200, readProfile(dependencies.database, principal, !bearer || principal.scopes.has("email")));
   }
   if (url.pathname === "/v1/account" && request.method === "POST") {
-    // Profile scope grants read access only. Writes require a fresh interactive login.
-    if (request.headers.has("authorization") || !request.headers.has("origin") ||
+    const bearer = request.headers.has("authorization");
+    if ((bearer ? request.headers.has("cookie") : !request.headers.get("origin")) ||
         request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
-      throw new AuthorizationError("Interactive login required");
+      throw new AuthorizationError("Invalid account request");
     }
     const principal = await dependencies.resolvePrincipal(request, []);
-    const now = dependencies.now?.() ?? new Date();
-    requireRecentAuthentication(principal.reauthenticatedAt, now);
+    // Only the full first-party app grant can edit. A delegated profile
+    // read or a third-party OAuth client must never acquire write access.
+    if (bearer && (!isFirstPartyClient(principal.oauthClientId) ||
+        !CLOUD_NATIVE_SCOPES.every(scope => principal.scopes.has(scope)))) {
+      throw new AuthorizationError("Profile editing not allowed");
+    }
     const body: unknown = await request.json().catch(() => null);
-    return json(200, await updateProfile(dependencies.database, principal, body, now));
+    return json(200, await updateProfile(dependencies.database, principal, body, dependencies.now?.() ?? new Date()));
   }
   if (url.pathname === "/v1/devices" && request.method === "GET") {
     const principal = await dependencies.resolvePrincipal(request, ["devices:read"]);
@@ -260,8 +265,10 @@ async function dispatch(
   if (deviceMatch && request.method === "DELETE") {
     const deviceId = deviceMatch[1];
     if (!deviceId) return json(404, { code: "NOT_FOUND" });
+    if (request.headers.has("cookie") && (!request.headers.get("origin") || request.headers.has("authorization"))) {
+      throw new AuthorizationError("Invalid device request");
+    }
     const principal = await dependencies.resolvePrincipal(request, ["devices:manage"]);
-    requireRecentAuthentication(principal.reauthenticatedAt, dependencies.now?.() ?? new Date());
     const device = devices.revokeDevice(principal.accountId, deviceId);
     relay.revokeDevice(principal.accountId, device.id);
     return json(200, { device });
@@ -270,20 +277,14 @@ async function dispatch(
   return json(404, { code: "NOT_FOUND" });
 }
 
+function isFirstPartyClient(id: string | null | undefined): boolean {
+  return id === "corptie-ios" || id === "corptie-macos";
+}
+
 function enforceOrigin(request: Request, trustedOrigins: readonly string[]): void {
   const origin = request.headers.get("origin");
   if (origin && !trustedOrigins.includes(origin)) {
     throw new AuthorizationError("Origin is not trusted");
-  }
-}
-
-function requireRecentAuthentication(reauthenticatedAt: Date | null, now: Date): void {
-  const maximumAgeMs = 5 * 60 * 1_000;
-  const age = reauthenticatedAt ? now.getTime() - reauthenticatedAt.getTime() : NaN;
-  if (!Number.isFinite(age) || age < 0 || age > maximumAgeMs) {
-    const error = new AuthorizationError("Recent authentication is required");
-    Object.defineProperty(error, "code", { value: "RECENT_AUTHENTICATION_REQUIRED" });
-    throw error;
   }
 }
 
@@ -336,6 +337,9 @@ function errorResponse(error: unknown): Response {
     const candidate = error as { statusCode: unknown; status: unknown };
     if (candidate.statusCode === 401 && candidate.status === "UNAUTHORIZED") {
       return json(401, { code: "AUTHENTICATION_REQUIRED", message: "Access token is invalid" });
+    }
+    if (candidate.statusCode === 403 && candidate.status === "FORBIDDEN") {
+      return json(403, { code: "AUTHORIZATION_DENIED", message: "Access denied" });
     }
   }
   // A valid token can still read the account but cannot authorize a second

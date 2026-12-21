@@ -665,7 +665,7 @@ private struct PadModelMenu: View {
             _ = try await adapter.reload()
             guard store.snapshot?.environment["provider"].text == provider,
                   workspace.capabilities?.providerId.map({ $0 == provider }) ?? true else {
-                throw ClientDetailConfigurationFailure.unconfirmed("Provider 切换尚未确认，已停止后续设置。请刷新核对。")
+                throw ClientDetailConfigurationFailure.unconfirmed(PadL10n("Provider 切换尚未确认，已停止后续设置。请刷新核对。"))
             }
         }
         guard generation == connection.deliveryTransportGeneration else { throw ClientDetailConfigurationFailure.unavailable }

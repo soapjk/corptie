@@ -736,8 +736,8 @@ struct PadPhoneAccountPage: View {
     var fromDevices = false
     @Environment(\.dismiss) private var dismiss
     @State private var showDevices = false
-    @State private var signIn = CloudSignInSession()
-    @State private var loginTask: Task<Void, Never>?
+    @State private var showLogin = false
+    @State private var recoveryEmail: String?
 
     private var retry: (() -> Void)? {
         guard connection.cloudAccountNeedsRecovery, connection.cloudAccountState != .restoring else { return nil }
@@ -758,19 +758,20 @@ struct PadPhoneAccountPage: View {
                                                      hasInterrupted: workspace.realtimePausedAt != nil),
             targetNotice: connection.targetNotice, retryTarget: retryTarget,
             signIn: {
-                guard loginTask == nil else { return }
                 if connection.cloudAccountState == .storageUnavailable {
                     Task { await connection.retryCloudRestore() }
                     return
                 }
-                loginTask = Task { @MainActor in
-                    defer { loginTask = nil }
-                    await signIn.signIn(connection)
-                }
+                recoveryEmail = nil
+                showLogin = true
             },
             signOut: { Task { await connection.signOutCloud() } },
             manageDevices: {
                 if fromDevices { dismiss() } else { showDevices = true }
+            },
+            resetPassword: { email in
+                recoveryEmail = email
+                showLogin = true
             },
             notice: connection.accountNotice,
             retry: retry, needsLogin: connection.cloudNeedsLogin, directoryState: connection.accountDirectory,
@@ -787,7 +788,9 @@ struct PadPhoneAccountPage: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar(.visible, for: .navigationBar)
         }
-        .onDisappear { loginTask?.cancel(); loginTask = nil }
+        .fullScreenCover(isPresented: $showLogin) {
+            MobileCloudLogin(connection: connection, recoveryEmail: recoveryEmail)
+        }
     }
 }
 
@@ -1246,10 +1249,13 @@ private struct PadCloudConnectionSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var selectedMac: CloudDevice?
     @ObservedObject private var profile = AccountProfileStore.shared
+    @State private var installingLogin = false
 
     var body: some View {
-        if !connection.cloudSignedIn && connection.phoneScope == nil {
+        if connection.phoneScope == nil && (!connection.cloudSignedIn || installingLogin) {
+            // Keep the login view mounted until the new credential's device registration finishes.
             PairingView(connection: connection, cloudOnly: true)
+                .onChange(of: connection.busy) { _, busy in installingLogin = busy }
         } else {
             NavigationStack {
                 Group {
@@ -1511,7 +1517,7 @@ private struct PadDeviceDetails: View {
                 Task {
                     feedback = ""
                     guard connection.cloudDevices.contains(where: { $0.id == target.id && $0.revokedAt == nil }) else { return }
-                    await connection.revokeCloudDevice(target, verifyAccount: CloudSignInSession.verifyDeviceManagement)
+                    await connection.revokeCloudDevice(target)
                     if connection.cloudDevices.contains(where: { $0.id == target.id }) {
                         feedback = connection.cloudNotice
                     } else {

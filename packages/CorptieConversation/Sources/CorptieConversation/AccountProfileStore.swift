@@ -31,14 +31,15 @@ struct AccountProfileEdit: Equatable {
 }
 
 enum AccountEditError: LocalizedError, Equatable {
-    case invalidName, invalidPicture, accountChanged, signInFailed, rejected, unconfirmed, upgrade
+    case invalidName, invalidPicture, accountChanged, offline, restricted, rejected, unconfirmed, upgrade
 
     var errorDescription: String? {
         switch self {
         case .invalidName: "请填写 1 到 100 个字符的单行显示名。"
         case .invalidPicture: "无法使用这张图片，请选择其他图片。"
-        case .accountChanged: "登录账号与当前资料不一致。请返回后使用同一账号验证。"
-        case .signInFailed: "无法验证账号。请检查网络后重试。"
+        case .accountChanged: "当前账号已切换，请重新打开账号资料。"
+        case .offline: "暂时无法连接 Cloud，请稍后再保存。"
+        case .restricted: "当前登录无权修改账号资料。"
         case .upgrade: "当前 Cloud 版本不支持修改资料，请升级服务后重试。"
         case .rejected: "Cloud 未接受修改，请检查资料后重试。"
         case .unconfirmed: "暂时无法确认修改结果。请先刷新账号资料，核对后再编辑。"
@@ -62,6 +63,8 @@ public final class AccountProfileStore: ObservableObject {
     private(set) var generation = UUID()
     private var client: CloudDeviceClient?
     private var deviceID: UUID?
+    private var authorizationID: UUID?
+    private var prepareForWrite: (@MainActor () async throws -> Void)?
     private var request: Task<Void, Never>?
     private var pictureRequest: Task<Void, Never>?
     private let fetch: @Sendable (CloudDeviceClient) async throws -> CloudAccountProfile
@@ -76,7 +79,13 @@ public final class AccountProfileStore: ObservableObject {
     var busy: Bool { phase == .loading || phase == .saving }
     public var requiresProfileLogin: Bool { phase == .needsLogin }
 
-    public func connect(client: CloudDeviceClient, deviceID: UUID) {
+    public func connect(client: CloudDeviceClient, deviceID: UUID, authorizationID: UUID? = nil,
+                        prepareForWrite: (@MainActor () async throws -> Void)? = nil) {
+        // Token rotation during a save must not close the editor or start a competing read.
+        if phase == .saving, let authorizationID, authorizationID == self.authorizationID, deviceID == self.deviceID {
+            self.client = client
+            return
+        }
         if self.deviceID == deviceID, self.client?.sharesAuthorization(with: client) == true {
             if phase == .offline || phase == .unavailable { refresh() }
             return
@@ -86,6 +95,8 @@ public final class AccountProfileStore: ObservableObject {
         reset()
         self.client = client
         self.deviceID = deviceID
+        self.authorizationID = authorizationID
+        self.prepareForWrite = prepareForWrite
         refresh()
     }
 
@@ -99,6 +110,8 @@ public final class AccountProfileStore: ObservableObject {
         request = nil
         client = nil
         deviceID = nil
+        authorizationID = nil
+        prepareForWrite = nil
         publish(nil)
         phase = .signedOut
     }
@@ -161,16 +174,17 @@ public final class AccountProfileStore: ObservableObject {
         return task
     }
 
-    private func handleReadFailure(_ error: Error) {
-        let status: Int?
-        if let service = error as? ClientServiceFailure { status = service.statusCode }
-        else if case .httpStatus(let code) = error as? ClientConnectionError { status = code }
-        else { status = nil }
+    private func statusCode(_ error: Error) -> Int? {
+        if let service = error as? ClientServiceFailure { return service.statusCode }
+        if case .httpStatus(let code) = error as? ClientConnectionError { return code }
+        return nil
+    }
 
-        if status == 401 || error as? ClientConnectionError == .invalidCredential {
+    private func handleReadFailure(_ error: Error) {
+        if CloudDeviceManagement.loginExpired(error) {
             reset()
             phase = .needsLogin
-        } else if status == 403 {
+        } else if statusCode(error) == 403 {
             publish(nil)
             phase = .restricted
         } else if error is URLError {
@@ -180,17 +194,32 @@ public final class AccountProfileStore: ObservableObject {
         }
     }
 
-    /// Only a freshly authenticated website session may submit changes.
-    /// Commit only a verified read-back from the app's own OAuth authorization.
+    /// Use the existing app session and publish only the authoritative read-back.
     func save(_ edit: AccountProfileEdit, generation owner: UUID,
-              write: @MainActor () async throws -> String?) async throws {
-        guard generation == owner, let client, profile?.id == edit.subject, phase == .ready else {
+              write: @MainActor (CloudDeviceClient, AccountProfileEdit) async throws -> String? = { client, edit in
+                  try await client.updateAccountProfile(subject: edit.subject, name: edit.name,
+                      picture: edit.picture, changesPicture: edit.changesPicture).picture
+              }) async throws {
+        guard generation == owner, profile?.id == edit.subject, phase == .ready else {
             throw AccountEditError.accountChanged
         }
         phase = .saving
+        do {
+            try await prepareForWrite?()
+        } catch {
+            guard generation == owner else { throw CancellationError() }
+            if CloudDeviceManagement.loginExpired(error) {
+                handleReadFailure(error)
+                throw CancellationError()
+            }
+            phase = .ready
+            throw AccountEditError.offline
+        }
+        guard generation == owner, let client else { throw CancellationError() }
         let expected: AccountProfileEdit
         do {
-            let savedPicture = try await write()
+            let savedPicture = try await write(client, edit)
+            guard generation == owner else { throw CancellationError() }
             if edit.changesPicture, edit.picture != nil {
                 guard let savedPicture, CloudAccountProfile.jpegData(savedPicture) != nil,
                       let profile else { throw AccountEditError.unconfirmed }
@@ -200,8 +229,19 @@ public final class AccountProfileStore: ObservableObject {
             }
         } catch {
             guard generation == owner else { throw CancellationError() }
-            phase = error as? AccountEditError == .unconfirmed ? .unconfirmed : .ready
-            throw error
+            if CloudDeviceManagement.loginExpired(error) {
+                handleReadFailure(error)
+                throw CancellationError()
+            }
+            phase = .ready
+            switch statusCode(error) {
+            case 403: throw AccountEditError.restricted
+            case 404: throw AccountEditError.upgrade
+            case let code? where (400..<500).contains(code): throw AccountEditError.rejected
+            default:
+                phase = .unconfirmed
+                throw AccountEditError.unconfirmed
+            }
         }
         guard generation == owner else { throw CancellationError() }
         let updated: CloudAccountProfile

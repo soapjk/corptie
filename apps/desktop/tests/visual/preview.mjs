@@ -1,6 +1,6 @@
 // Render the existing React entry in an isolated browser for layout inspection.
 // No Electron process, paired hosts, user data, account login or live network.
-import { build } from 'esbuild'
+import { build } from 'vite'
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { Preview } from '../../src/main/preview.ts'
@@ -11,24 +11,44 @@ const origin = 'http://localhost'
 export async function renderer() {
   const files = new Map([['/', '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><link rel="stylesheet" href="/ui.css"><div id="root"></div><script src="/ui.js"></script></html>'],
     ['/icon.png', await readFile('../macos/Sources/CopetsMac/Resources/AppIcon.png')]])
-  const result = await build({ entryPoints: ['src/renderer/index.tsx'], bundle: true, minify: true, write: false,
-    outfile: 'ui.js', platform: 'browser', target: 'chrome136', jsx: 'automatic',
-    define: { 'process.env.NODE_ENV': '"production"' } })
+  // Match the production renderer's import.meta.glob transform for device icons.
+  const result = await build({
+    configFile: false, publicDir: false, build: {
+      write: false, target: 'chrome136', cssCodeSplit: false,
+      rollupOptions: { input: 'src/renderer/index.tsx', output: { format: 'iife', inlineDynamicImports: true } }
+    }
+  })
   const hash = createHash('sha256')
-  for (const file of result.outputFiles) {
-    files.set(file.path.endsWith('.css') ? '/ui.css' : '/ui.js', Buffer.from(file.contents))
-    hash.update(file.contents)
+  for (const file of result.output) {
+    if (file.type === 'asset' && !file.fileName.endsWith('.css')) continue
+    const contents = Buffer.from(file.type === 'chunk' ? file.code : file.source)
+    files.set(file.type === 'chunk' ? '/ui.js' : '/ui.css', contents)
+    hash.update(contents)
   }
-  async function open(browser, { width = 1320, height = 820, dark = false, floating = false, profile = false, multi = false, archive = false, issue } = {}) {
+  async function open(browser, { width = 1320, height = 820, dark = false, floating = false, profile = false, multi = false, archive = false, issue, login = false } = {}) {
     const p = await browser.newPage({viewport:{width,height}, locale:'zh-CN', timezoneId:'Asia/Shanghai',
       colorScheme:dark ? 'dark' : 'light', reducedMotion:'reduce', serviceWorkers:'block'})
     p.setDefaultTimeout(3500)
     await p.route('**/*', route => {
       const url = new URL(route.request().url())
+      if (login && url.pathname === '/login') url.pathname = '/'
       if (url.origin !== origin || !files.has(url.pathname)) return route.abort()
       const contentType = {'/':'text/html','/ui.css':'text/css','/ui.js':'text/javascript','/icon.png':'image/png'}[url.pathname]
       return route.fulfill({body:files.get(url.pathname), contentType})
     })
+    if (login) {
+      const errors = []
+      p.on('pageerror', err => errors.push(err.message))
+      await p.addInitScript(() => {
+        window.cloudLogin = { submit: async ({ op, email }) => {
+          if (op === 'login') return email === 'verify@example.test' ? 'unverified' : 'invalidCredentials'
+          return op === 'recover' ? 'resetSent' : 'verificationSent'
+        } }
+      })
+      await p.goto(origin + '/login', { waitUntil: 'domcontentloaded', timeout: 15000 })
+      await p.locator('.cloud-login').waitFor()
+      return { p, errors }
+    }
     const source = new Preview(true)
     if (archive) await source.changeSession('corptie-3',{action:'archive',archived:true})
     const hub = new Hub(source, () => {})

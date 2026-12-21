@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { AccountStore, accountAction, publicPicture, sameSubject, type AccountTransport } from '../src/main/account'
+import { AccountStore, accountAction, publicPicture, type AccountTransport } from '../src/main/account'
 import { avatarAddress } from '../src/main/profileImage'
 import { avatarBackground, initials } from '../src/renderer/ui/avatar'
 
@@ -22,7 +22,7 @@ function fixture() {
     async clear() { state.present = false },
     async signOut() { state.present = false },
     async edit(subject, edit) {
-      sameSubject({ user: state.user }, subject)
+      assert.equal(subject, state.user.id)
       state.writes++
       state.user.name = edit.name
       state.user.image = edit.picture
@@ -59,6 +59,20 @@ test('Cloud projection has no auth session, raw principal or device keys and is 
   assert.equal(await transport.hasSession(), false)
 })
 
+test('active session edits and removes one of three matching names without a second sign-in', async () => {
+  const { store, state, transport } = fixture()
+  state.present = true
+  const others = [randomUUID(), randomUUID()].map(id => ({ ...state.device, id }))
+  transport.signIn = async () => { throw new Error('Unexpected login') }
+  transport.devices = async () => ({ devices: [others[0], state.device, others[1]] })
+  const live = await store.perform({ op: 'restore' })
+  const edited = await store.perform({ op: 'edit', revision: live.revision, edit: { name: 'New', picture: '' } })
+  const removed = await store.perform({ op: 'revoke', revision: edited.revision, id: state.device.id })
+  assert.equal(removed.profile?.name, 'New')
+  assert.deepEqual(removed.devices.map(row => row.id), others.map(row => row.id))
+  assert.equal(state.writes, 2)
+})
+
 test('another website subject, revoked list entry or stale profile cannot write', async () => {
   const { store, state } = fixture()
   const first = await store.perform({ op: 'login' })
@@ -90,8 +104,9 @@ test('account changes are serialized and only confirmed by a matching read-back'
   await assert.rejects(store.perform({ op: 'edit', revision: result.revision, edit }), /ACCOUNT_CHANGED/)
   assert.equal(state.writes, 1)
   const ready = await store.perform({ op: 'restore' })
-  transport.revoke = async () => { throw new Error('RECENT_AUTHENTICATION_REQUIRED') }
-  await assert.rejects(store.perform({ op: 'revoke', revision: ready.revision, id: state.device.id }), /RECENT_AUTHENTICATION_REQUIRED/)
+  transport.revoke = async () => { throw new Error('ACCOUNT_WRITE_DENIED') }
+  await assert.rejects(store.perform({ op: 'revoke', revision: ready.revision, id: state.device.id }), /ACCOUNT_WRITE_DENIED/)
+  assert.equal(state.present, true)
   transport.revoke = async () => ({ device: { ...state.device, id: randomUUID(), revokedAt: 'today' } })
   assert.equal((await store.perform({ op: 'revoke', revision: ready.revision, id: state.device.id })).issue, 'unconfirmed')
 })

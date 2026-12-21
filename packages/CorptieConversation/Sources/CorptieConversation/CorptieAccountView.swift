@@ -155,7 +155,7 @@ public struct CorptieAccountView: View {
     private let refreshProfile: (() -> Void)?
     private let directoryState: AccountDirectoryState
     private let needsLogin: Bool
-    @Environment(\.openURL) private var openURL
+    private let resetPassword: (@MainActor (String) -> Void)?
     @State private var presentingScope = false
     @ObservedObject private var store: AccountProfileStore
     @State private var editing = false
@@ -165,6 +165,7 @@ public struct CorptieAccountView: View {
                 host: AccountHostPresentation? = nil, targetNotice: String? = nil, retryTarget: (() -> Void)? = nil,
                 signIn: @escaping @MainActor () -> Void, signOut: @escaping @MainActor () -> Void,
                 manageDevices: @escaping @MainActor () -> Void,
+                resetPassword: (@MainActor (String) -> Void)? = nil,
                 notice: String? = nil, retry: (() -> Void)? = nil,
                 needsLogin: Bool = false, directoryState: AccountDirectoryState = .ready,
                 refreshDevices: (() -> Void)? = nil, refreshProfile: (() -> Void)? = nil,
@@ -183,6 +184,7 @@ public struct CorptieAccountView: View {
         self.signIn = signIn
         self.signOut = signOut
         self.manageDevices = manageDevices
+        self.resetPassword = resetPassword
         self.notice = notice
         self.retry = retry
     }
@@ -227,8 +229,8 @@ public struct CorptieAccountView: View {
         .frame(maxWidth: .infinity)
         .sheet(isPresented: $presentingScope) { AccountScopeSheet() }
         .sheet(isPresented: $editing) {
-            if let profile, let endpoint = store.accountEndpoint {
-                AccountProfileEditor(store: store, profile: profile, endpoint: endpoint)
+            if let profile {
+                AccountProfileEditor(store: store, profile: profile)
             }
         }
         .onChange(of: store.generation) { _, _ in
@@ -357,9 +359,9 @@ public struct CorptieAccountView: View {
             securityActionRow(title: strings("云端资料"), icon: "icloud", value: strings("查看保管范围"), accessory: "chevron.right") {
                 presentingScope = true
             }.accessibilityIdentifier("account.cloud.scope")
-            if let url = store.accountEndpoint?.baseURL.appending(path: "auth/recover") {
-                securityActionRow(title: strings("登录密码"), icon: "lock", value: strings("重置密码"), accessory: "arrow.up.right") {
-                    openURL(url)
+            if let resetPassword, store.accountEndpoint != nil {
+                securityActionRow(title: strings("登录密码"), icon: "lock", value: strings("重置密码"), accessory: "chevron.right") {
+                    resetPassword(profile.email ?? "")
                 }.disabled(busy || store.phase == .offline)
                     .accessibilityIdentifier("account.password.recover")
             }

@@ -926,3 +926,17 @@
 "默认" = "Default";
 "默认显示全部五项。配置只保存在本机。" = "All five tabs appear by default. These settings are saved on this device only.";
 "默认顺序" = "Default order";
+"设备管理" = "Device Management";
+"我的设备" = "My Devices";
+"通过 Cloud 连接" = "Connect via Cloud";
+"暂无预览，可点击底部按钮加载原图。" = "No preview. Use the button below to load the original.";
+"移除 Cloud 设备…" = "Remove Cloud Device…";
+"设备编号" = "Device ID";
+"注册时间" = "Registered";
+"已离线 ·" = "Offline ·";
+"连接方式" = "Connection";
+"本机" = "This Device";
+"还没有可连接的 Mac。" = "No Macs available yet.";
+"设备列表已更新，请选择要连接的 Mac。" = "Devices updated. Choose a Mac to connect to.";
+"已连接 %@。" = "Connected to %@.";
+"Provider 切换尚未确认，已停止后续设置。请刷新核对。" = "Provider switch unconfirmed. Further changes stopped. Refresh to check.";

@@ -128,6 +128,26 @@ public struct CloudDeviceClient: Sendable {
         return profile
     }
 
+    public func updateAccountProfile(subject: String, name: String, picture: String?,
+                                     changesPicture: Bool) async throws -> CloudAccountProfile {
+        var request = try transport.endpoint.request(path: ["v1", "account"])
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var body: [String: String?] = ["subject": subject, "name": name]
+        // Omission preserves the current avatar. Explicit null removes it.
+        if changesPicture { body.updateValue(picture, forKey: "picture") }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        request.httpBody = try encoder.encode(body)
+        let (data, _) = try await transport.data(for: request)
+        let receipt = try JSONDecoder().decode(CloudAccountProfile.self, from: data)
+        guard receipt.id == subject, receipt.name == name,
+              (changesPicture && picture != nil) || (receipt.picture ?? "") == (picture ?? "") else {
+            throw ClientConnectionError.invalidResponse
+        }
+        return receipt
+    }
+
     public func list() async throws -> [CloudDevice] {
         let request = try transport.endpoint.request(path: ["v1", "devices"])
         let (data, _) = try await transport.data(for: request)

@@ -85,6 +85,54 @@ private struct DesktopSettingsAccountButton: View {
     }
 }
 
+@MainActor
+final class CloudLoginWindow: NSObject, NSWindowDelegate {
+    static let shared = CloudLoginWindow()
+    static let size = NSSize(width: 454, height: 562)
+    private var window: NSWindow?
+    private var submitting = false
+
+    func show(_ cloud: CloudRemoteAccessController, recoveryEmail: String? = nil) {
+        if let window {
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
+        let sheet = NSWindow(contentRect: NSRect(origin: .zero, size: Self.size),
+                             styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
+                             backing: .buffered, defer: false)
+        sheet.title = recoveryEmail == nil ? "登录 Corptie" : "找回密码"
+        sheet.titleVisibility = .hidden
+        sheet.titlebarAppearsTransparent = true
+        sheet.isReleasedWhenClosed = false
+        sheet.isRestorable = false
+        sheet.delegate = self
+        let view = CloudLoginView(
+            icon: CorptieBrandAssets.appIcon.map { Image(nsImage: $0) },
+            recoveryEmail: recoveryEmail,
+            configuration: CloudRemoteAccessController.configuration,
+            signIn: { email, password in try await cloud.signIn(email: email, password: password) },
+            close: { [weak sheet] in sheet?.close() },
+            busyChanged: { [weak self, weak sheet] busy in
+                self?.submitting = busy
+                sheet?.standardWindowButton(.closeButton)?.isEnabled = !busy
+            })
+        let host = NSHostingView(rootView: view.ignoresSafeArea())
+        host.sizingOptions = []
+        sheet.contentView = host
+        sheet.setContentSize(Self.size)
+        sheet.center()
+        window = sheet
+        sheet.makeKeyAndOrderFront(nil)
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool { !submitting }
+
+    func windowWillClose(_ notification: Notification) {
+        window = nil
+        submitting = false
+    }
+}
+
 private struct DesktopAccountPage: View {
     let manageDevices: @MainActor () -> Void
     @ObservedObject private var cloud = CloudRemoteAccessController.shared
@@ -97,9 +145,10 @@ private struct DesktopAccountPage: View {
     var body: some View {
         CorptieAccountView(signedIn: cloud.signedIn, busy: cloud.busy || cloud.restoring,
             directory: cloud.accountDeviceDirectory,
-            signIn: { Task { await cloud.signIn() } },
+            signIn: { CloudLoginWindow.shared.show(cloud) },
             signOut: { Task { await cloud.signOut() } },
             manageDevices: manageDevices,
+            resetPassword: { CloudLoginWindow.shared.show(cloud, recoveryEmail: $0) },
             notice: cloud.accountNotice,
             retry: retryRestore, needsLogin: cloud.needsLogin, directoryState: cloud.accountDirectory,
             refreshDevices: { Task { await cloud.loadAccountDevicesIfNeeded(force: true) } },

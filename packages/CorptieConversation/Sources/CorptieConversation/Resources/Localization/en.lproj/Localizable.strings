@@ -1021,3 +1021,4 @@
 "列表" = "List";
 "返回资源库" = "Back to library";
 "关闭信息" = "Close info";
+"显示名限 1 到 100 个字符。保存时只上传裁剪后的头像。" = "Use 1–100 characters. Only the cropped avatar is uploaded when you save.";

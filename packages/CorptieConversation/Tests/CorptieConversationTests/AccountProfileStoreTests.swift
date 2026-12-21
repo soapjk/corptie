@@ -186,12 +186,12 @@ struct AccountProfileStoreTests {
         let generation = store.generation
         let invalid = try AccountProfileEdit(profile: b, name: "Different", picture: "")
         do {
-            try await store.save(invalid, generation: generation) { Issue.record("Wrong account reached write"); return nil }
+            try await store.save(invalid, generation: generation) { _, _ in Issue.record("Wrong account reached write"); return nil }
             Issue.record("Expected an account mismatch")
         } catch let error as AccountEditError { #expect(error == .accountChanged) }
 
         let change = try AccountProfileEdit(profile: a, name: " Grace ", picture: "")
-        try await store.save(change, generation: generation) {
+        try await store.save(change, generation: generation) { _, _ in
             #expect(store.phase == .saving)
             #expect(store.refresh() == nil)
             #expect(store.profile == a)
@@ -200,10 +200,72 @@ struct AccountProfileStoreTests {
         #expect(store.profile == updated && store.phase == .ready)
         let missing = try AccountProfileEdit(profile: updated, name: "Missing", picture: "")
         do {
-            try await store.save(missing, generation: generation) { nil }
+            try await store.save(missing, generation: generation) { _, _ in nil }
             Issue.record("An unconfirmed edit was reported as saved")
         } catch let error as AccountEditError { #expect(error == .unconfirmed) }
         #expect(store.profile == updated && store.phase == .unconfirmed)
+    }
+
+    @Test func silentRenewalUsesTheNewCredentialForTheWriteAndReadBack() async throws {
+        let original = try account("a")
+        let updated = try account("a", name: "Grace")
+        let device = UUID(), session = UUID()
+        let renewed = try client("renewed")
+        let store = AccountProfileStore { client in
+            client.sharesAuthorization(with: renewed) ? updated : original
+        }
+        store.connect(client: try client("old"), deviceID: device, authorizationID: session) { [weak store] in
+            store?.connect(client: renewed, deviceID: device, authorizationID: session)
+        }
+        await store.refresh()?.value
+        let generation = store.generation
+        let change = try AccountProfileEdit(profile: original, name: "Grace", picture: "")
+        try await store.save(change, generation: generation) { client, input in
+            #expect(client.sharesAuthorization(with: renewed))
+            #expect(input == change)
+            return nil
+        }
+        #expect(store.generation == generation && store.phase == .ready && store.profile == updated)
+    }
+
+    @Test func failedAuthorizationBeforeSavingCannotWriteAnotherAccount() async throws {
+        let a = try account("a")
+        let b = try account("b")
+        let device = UUID()
+        let next = try client("another")
+        let store = AccountProfileStore { client in client.sharesAuthorization(with: next) ? b : a }
+        store.connect(client: try client("initial"), deviceID: device, authorizationID: UUID()) { [weak store] in
+            store?.connect(client: next, deviceID: device, authorizationID: UUID())
+        }
+        await store.refresh()?.value
+        let edit = try AccountProfileEdit(profile: a, name: "Grace", picture: "")
+        do {
+            try await store.save(edit, generation: store.generation) { _, _ in
+                Issue.record("Account change reached the write")
+                return nil
+            }
+            Issue.record("Expected cancellation")
+        } catch is CancellationError {}
+        await store.refresh()?.value
+        #expect(store.profile == b && store.phase == .ready)
+    }
+
+    @Test func deniedEditKeepsTheProfileButAnExpiredLoginClearsIt() async throws {
+        let original = try account("a")
+        let store = AccountProfileStore { _ in original }
+        store.connect(client: try client("active"), deviceID: UUID())
+        await store.refresh()?.value
+        let change = try AccountProfileEdit(profile: original, name: "Grace", picture: "")
+        do {
+            try await store.save(change, generation: store.generation) { _, _ in throw ClientConnectionError.httpStatus(403) }
+            Issue.record("Expected permission denial")
+        } catch let error as AccountEditError { #expect(error == .restricted) }
+        #expect(store.profile == original && store.phase == .ready)
+        do {
+            try await store.save(change, generation: store.generation) { _, _ in throw ClientConnectionError.httpStatus(401) }
+            Issue.record("Expired login reported success")
+        } catch is CancellationError {}
+        #expect(store.requiresProfileLogin && store.profile == nil)
     }
 
     @Test func failedReadBackRequiresRefreshAndRevokedAccessClearsTheProfile() async throws {
@@ -215,7 +277,7 @@ struct AccountProfileStoreTests {
         await store.refresh()?.value
         let edit = try AccountProfileEdit(profile: profile, name: "New name", picture: "")
         do {
-            try await store.save(edit, generation: store.generation) { nil }
+            try await store.save(edit, generation: store.generation) { _, _ in nil }
             Issue.record("Expected an unconfirmed save")
         } catch let error as AccountEditError { #expect(error == .unconfirmed) }
         #expect(store.phase == .unconfirmed && store.profile == profile)
@@ -233,7 +295,7 @@ struct AccountProfileStoreTests {
         await store.refresh()?.value
         let edit = try AccountProfileEdit(profile: a, name: "New name", picture: "")
         do {
-            try await store.save(edit, generation: store.generation) {
+            try await store.save(edit, generation: store.generation) { _, _ in
                 store.connect(client: try client("two"), deviceID: device)
                 await store.refresh()?.value
                 return nil
@@ -255,7 +317,7 @@ struct AccountProfileStoreTests {
         store.connect(client: try client("active"), deviceID: UUID())
         await store.refresh()?.value
         do {
-            try await store.save(input, generation: store.generation) { image }
+            try await store.save(input, generation: store.generation) { _, _ in image }
             Issue.record("A missing avatar cannot be confirmed")
         } catch let failure as AccountEditError { #expect(failure == .unconfirmed) }
         #expect(store.profile == original)

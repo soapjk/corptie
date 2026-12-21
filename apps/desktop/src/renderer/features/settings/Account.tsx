@@ -120,11 +120,11 @@ function Edit({ initial, revision, close }: { initial: ProfileEdit; revision: st
           <button type="button" disabled={!picture} onClick={() => { setPicture(''); alert('') }}>使用默认头像</button>
         </div>
         <label>显示名<input required autoFocus value={name} onChange={e => edit(e.target.value)}/></label>
-        <p className="caption">请在 Cloud 登录页验证同一账号，核对后确认保存。</p>
+        <p className="caption">保存后，其他设备也会显示新资料。</p>
         {(invalid || error) && <p role="alert" className="warning">{invalid || error}</p>}
         <footer><button type="button" onClick={close}>取消</button>
           <button type="submit" className="primary" disabled={name.trim() === initial.name && picture.trim() === initial.picture}>
-            {busy ? '正在验证…' : '验证账号'}</button></footer>
+            {busy ? '正在保存…' : '保存'}</button></footer>
       </fieldset>
     </form>
   </Modal>
@@ -180,7 +180,7 @@ export function AccountPage({ manage }: { manage: () => void }) {
       <div className="group account-security">
         <section><Cloud size={18}/>云端资料<button onClick={() => select({ revision: state.revision, op: 'scope' })}>查看保管范围<span aria-hidden="true"> ›</span></button></section>
         <section><Lock size={18}/>登录密码<button disabled={busy || state.issue === 'offline'}
-          onClick={() => void run({op:'recover',revision:state.revision})}>重置密码<span aria-hidden="true"> ↗</span></button></section>
+          onClick={() => void run({op:'recover',revision:state.revision})}>重置密码</button></section>
         {profile.createdAt && Number.isFinite(Date.parse(profile.createdAt)) &&
           <section><CalendarDays size={18}/>注册时间<span>{new Date(profile.createdAt).toLocaleDateString('zh-CN',{dateStyle:'long'})}</span></section>}
       </div>

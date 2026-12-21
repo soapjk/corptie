@@ -48,11 +48,8 @@ export interface AccountTransport {
   devices(): Promise<unknown>
   recover?(): Promise<void>
   edit(subject: string, edit: ProfileEdit, changed: boolean): Promise<ProfileEdit | void>
-  revoke(id: string, subject: string, label: string): Promise<unknown>
+  revoke(id: string): Promise<unknown>
   signOut(): Promise<void>
-}
-export function sameSubject(result: unknown, id: string) {
-  if (session.parse(result)?.user.id !== id) throw new Error('ACCOUNT_CHANGED')
 }
 
 export class AccountStore {
@@ -126,7 +123,7 @@ export class AccountStore {
         } else {
           const item = this.state.devices.find(row => row.id === input.id)
           if (!item) throw new Error('DEVICE_CHANGED')
-          const result = z.object({ device }).safeParse(await this.transport.revoke(item.id, this.subject, item.displayName))
+          const result = z.object({ device }).safeParse(await this.transport.revoke(item.id))
           if (!result.success || result.data.device.id !== input.id || !result.data.device.revokedAt)
             throw new Error('ACCOUNT_UNCONFIRMED')
         }
@@ -136,7 +133,7 @@ export class AccountStore {
       const code = e instanceof Error ? e.message : ''
       if (code === 'ACCOUNT_EXPIRED') return this.reset('expired')
       if (code === 'ACCOUNT_RESTRICTED') return this.reset('restricted')
-      if (['ACCOUNT_CHANGED','ACCOUNT_CANCELLED','ACCOUNT_REJECTED','ACCOUNT_VERIFY','DEVICE_CHANGED','RECENT_AUTHENTICATION_REQUIRED'].includes(code)) throw e
+      if (['ACCOUNT_CHANGED','ACCOUNT_CANCELLED','ACCOUNT_REJECTED','ACCOUNT_VERIFY','DEVICE_CHANGED','ACCOUNT_WRITE_DENIED'].includes(code)) throw e
       if (input.op === 'edit' || input.op === 'revoke')
         return this.state = { ...this.state, issue: 'unconfirmed', devices: [] }
       if (this.subject && this.state.profile && input.op === 'restore' && !(e instanceof z.ZodError)) {

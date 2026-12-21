@@ -71,6 +71,8 @@ struct PadCloudAccountRecoveryTests {
         connection.address = "192.0.2.1"
         connection.connected = true
         AccountDirectoryProtocol.listStatus = 200
+        AccountDirectoryProtocol.revokeStatus = 200
+        AccountDirectoryProtocol.revokeCount = 0
         return connection
     }
 
@@ -127,6 +129,22 @@ struct PadCloudAccountRecoveryTests {
         #expect(connection.hasIndependentLANPairing)
     }
 
+    @Test func deniedRemovalNeverRetriesOrClearsAnActiveAccount() async throws {
+        let connection = try directoryConnection()
+        defer { AccountProfileStore.shared.disconnect() }
+        await connection.restoreCloudConnection()
+        let selected = try #require(connection.cloudDevices.last)
+        let before = connection.cloudDevices
+        AccountDirectoryProtocol.revokeStatus = 403
+        await connection.revokeCloudDevice(selected)
+        #expect(connection.cloudDevices == before && connection.cloudSignedIn && !connection.cloudNeedsLogin)
+        #expect(connection.cloudNotice.contains("权限") && AccountDirectoryProtocol.revokeCount == 1)
+        AccountDirectoryProtocol.revokeStatus = 401
+        await connection.revokeCloudDevice(selected)
+        #expect(connection.cloudNeedsLogin && connection.hasIndependentLANPairing)
+        #expect(AccountDirectoryProtocol.revokeCount == 2)
+    }
+
     @Test func revokedRegistrationCannotReturnAfterLateRefresh() async throws {
         let connection = try directoryConnection()
         defer { AccountProfileStore.shared.disconnect() }
@@ -136,6 +154,7 @@ struct PadCloudAccountRecoveryTests {
         #expect(first.displayName == second.displayName && first.id != second.id)
         AccountDirectoryProtocol.listStatus = 503
         await connection.revokeCloudDevice(second)
+        #expect(AccountDirectoryProtocol.revokeCount == 1)
         #expect(connection.accountDirectory == .unavailable)
         #expect(connection.cloudDevices == [first] && connection.hasIndependentLANPairing)
         AccountDirectoryProtocol.listStatus = 200
@@ -322,10 +341,10 @@ struct PadCloudAccountRecoveryTests {
         #expect(LoginProbeProtocol.request?.httpBody == nil)
         #expect(LoginProbeProtocol.request?.timeoutInterval == 5)
         LoginProbeProtocol.status = 200
-        let url = try await connection.prepareCloudSignIn(session: session)
-        #expect(url.path == "/api/auth/oauth2/authorize")
+        let config = try await connection.prepareCloudSignIn(session: session)
+        #expect(config.clientID == "corptie-ios")
+        #expect(try CloudOAuthAuthorization(configuration: config).url.path == "/api/auth/oauth2/authorize")
         #expect(!connection.cloudSignInPreparing)
-        connection.cancelCloudSignIn()
     }
 
     @Test func rotatedTokenSurvivesTransientKeychainSaveFailureWithoutAnotherRefresh() async throws {
@@ -351,6 +370,8 @@ struct PadCloudAccountRecoveryTests {
 
 private final class AccountDirectoryProtocol: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var listStatus = 200
+    nonisolated(unsafe) static var revokeStatus = 200
+    nonisolated(unsafe) static var revokeCount = 0
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
@@ -371,7 +392,9 @@ private final class AccountDirectoryProtocol: URLProtocol, @unchecked Sendable {
                 client?.urlProtocol(self, didFailWithError: URLError(.badURL))
                 return
             }
-            body = "{\"device\":\(device(2, revoked: true))}"
+            Self.revokeCount += 1
+            status = Self.revokeStatus
+            body = status == 200 ? "{\"device\":\(device(2, revoked: true))}" : #"{"code":"REMOVAL_DENIED"}"#
         default:
             if request.url?.path == "/v1/account" {
                 body = #"{"sub":"account","name":"Test"}"#

@@ -15,7 +15,7 @@ export interface CloudPrincipal {
   accountId: string;
   authorizationSessionId: string;
   scopes: ReadonlySet<string>;
-  reauthenticatedAt: Date | null;
+  oauthClientId?: string;
 }
 
 export type PrincipalResolver = (request: Request, requiredScopes: readonly string[]) => Promise<CloudPrincipal>;
@@ -148,19 +148,17 @@ export function createCloudAuth(
       if (typeof payload.sid !== "string" || payload.sid.length === 0) {
         throw new AuthenticationError("Access token is not bound to an authorization session");
       }
-      // Access tokens carry sid. The interactive login time belongs to its
-      // account-bound session; refreshing an access token must not reset it.
-      let authTime = typeof payload.auth_time === "number" ? new Date(payload.auth_time * 1_000) : null;
-      if (!authTime && requiredScopes.includes("devices:manage")) {
-        const row = database.prepare('SELECT createdAt, expiresAt FROM "session" WHERE id = ? AND userId = ?')
-          .get(payload.sid, payload.sub) as { createdAt: string; expiresAt: string } | undefined;
-        if (row && Date.parse(row.expiresAt) > Date.now()) authTime = new Date(row.createdAt);
+      // A signed access token can outlive the session that issued it.
+      if (requiredScopes.includes("devices:manage")) {
+        const row = database.prepare('SELECT expiresAt FROM "session" WHERE id = ? AND userId = ?')
+          .get(payload.sid, payload.sub) as { expiresAt: string } | undefined;
+        if (!row || !(Date.parse(row.expiresAt) > Date.now())) throw new AuthenticationError("Login expired");
       }
       return {
         accountId: payload.sub,
         authorizationSessionId: payload.sid,
         scopes: new Set(readScopeClaim(payload.scope)),
-        reauthenticatedAt: authTime
+        ...(typeof payload.client_id === "string" ? { oauthClientId: payload.client_id } : {})
       };
     }
 
@@ -171,8 +169,7 @@ export function createCloudAuth(
     return {
       accountId: session.user.id,
       authorizationSessionId: session.session.id,
-      scopes: new Set(CLOUD_RESOURCE_SCOPES),
-      reauthenticatedAt: new Date(session.session.createdAt)
+      scopes: new Set(CLOUD_RESOURCE_SCOPES)
     };
   };
 

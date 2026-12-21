@@ -38,7 +38,7 @@ const settle = () => new Promise<void>(resolve => setImmediate(resolve));
 function harness(fetcher: (path: string, options: RequestInit) => Promise<Response>) {
   const root = new Element();
   for (const name of ["account-status", "device-status", "profile", "retry", "device-retry", "sign-out", "devices", "name", "email", "verified", "created", "editor", "login", "file", "edit", "display-name", "scope", "scope-dialog",
-    "device-hint", "icon-mac", "icon-mobile", "icon-tablet", "icon-phone", "avatar", "initial", "preview", "placeholder", "manage", "count", "save", "edit-error", "choose", "verify", "default", "cancel", "refresh", "date-label"]) root.elements.set(`[data-${name}]`, new Element());
+    "device-hint", "icon-mac", "icon-mobile", "icon-tablet", "icon-phone", "avatar", "initial", "preview", "placeholder", "manage", "count", "save", "edit-error", "choose", "default", "cancel", "refresh", "date-label"]) root.elements.set(`[data-${name}]`, new Element());
   root.elements.get("[data-profile]")!.hidden = true;
   const events = new Map<string, (...args: any[]) => unknown>();
   const navigations: string[] = [];
@@ -50,7 +50,7 @@ function harness(fetcher: (path: string, options: RequestInit) => Promise<Respon
     fetch: async (url: string, options: RequestInit) => { const path = new URL(url).pathname; calls.push({ path, options }); return fetcher(path, options); }
   };
   runInNewContext(BROWSER_HTTP_JS + ACCOUNT_JS, context);
-  return { root, events, calls, navigations };
+  return { root, events, calls, navigations, window: context.window };
 }
 
 test("account loads only the current Cookie session, displays escaped text and fetches devices once", async () => {
@@ -79,6 +79,45 @@ test("account overview counts all active devices but previews only three", async
   el("manage").listeners.get("click")!();
   assert.equal(el("devices").children.length, 4);
   assert.doesNotMatch(el("device-hint").textContent, /前 3 台/);
+});
+
+test("cancel does nothing and confirming a duplicate name removes only the selected ID once", async () => {
+  const devices = ["11111111", "22222222", "33333333"].map(prefix => ({
+    id: prefix + "-0000-4000-8000-000000000000", accountId: "account:test", displayName: "Studio", kind: "mac"
+  }));
+  const h = harness(async (path, options) => {
+    if (options.method === "DELETE") return Response.json({ device: { ...devices[1], revokedAt: "today" } });
+    return Response.json(path === "/v1/account" ? session() : { devices });
+  });
+  await settle();
+  const el = (key: string) => h.root.elements.get("[data-" + key + "]")!;
+  el("manage").listeners.get("click")!();
+  const click = el("devices").children[1]!.children.at(-1)!.listeners.get("click")!;
+  h.window.confirm = () => false;
+  await click();
+  assert.equal(h.calls.length, 2);
+  h.window.confirm = () => true;
+  await click();
+  assert.deepEqual(h.calls.filter(c => c.options.method === "DELETE").map(c => c.path), ["/v1/devices/" + devices[1]!.id]);
+  assert.deepEqual(el("devices").children.map(row => row.children[1]!.textContent), ["Studio · 11111111", "Studio · 33333333"]);
+  assert.deepEqual(h.navigations, []);
+});
+
+test("denied profile write preserves the draft and does not open login", async () => {
+  const h = harness(async (path, options) => {
+    if (options.method === "POST") return Response.json({ code: "AUTHORIZATION_DENIED" }, { status: 403 });
+    return Response.json(path === "/v1/account" ? session() : { devices: [] });
+  });
+  await settle();
+  const el = (key: string) => h.root.elements.get("[data-" + key + "]")!;
+  el("edit").listeners.get("click")!();
+  el("display-name").value = "New";
+  el("display-name").listeners.get("input")!();
+  await el("save").listeners.get("click")!();
+  assert.ok(el("editor").open && el("login").hidden);
+  assert.equal(el("display-name").value, "New");
+  assert.match(el("edit-error").textContent, /无权/);
+  assert.deepEqual(h.navigations, []);
 });
 
 test("anonymous account redirects without requesting any device data", async () => {

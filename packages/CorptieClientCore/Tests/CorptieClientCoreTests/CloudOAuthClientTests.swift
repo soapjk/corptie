@@ -42,6 +42,65 @@ struct CloudOAuthClientTests {
         }
     }
 
+    @Test func nativeLoginUsesOnlyTheConfiguredOriginAndExchangesTheBoundCode() async throws {
+        let client = try emailClient(.success)
+        let tokens = try await client.signIn(email: "native@example.test", password: "test + secret")
+        #expect(tokens.refreshToken == "fixture-refresh")
+        #expect(EmailStub.requests == ["/api/auth/oauth2/authorize", "/api/auth/sign-in/email", "/api/auth/oauth2/token"])
+        #expect(EmailStub.fields["email"] == "native@example.test")
+        #expect(EmailStub.fields["password"] == "test + secret")
+        #expect(EmailStub.fields["oauth_query"] == EmailStub.query)
+        #expect(!EmailStub.verifier.isEmpty)
+        let expected = try CloudOAuthAuthorization(configuration: config(), verifier: EmailStub.verifier, state: EmailStub.state)
+        #expect(EmailStub.query.hasPrefix(expected.url.query!.replacingOccurrences(of: "%20", with: "+")))
+    }
+
+    @Test func nativeLoginRejectsSubstitutedOriginOrParametersBeforeSendingCredentials() async throws {
+        for scenario in [EmailStub.Scenario.wrongHost, .duplicateState, .replacedChallenge, .unsigned] {
+            let client = try emailClient(scenario)
+            await #expect(throws: CloudOAuthError.invalidCallback) {
+                try await client.signIn(email: "native@example.test", password: "fixture")
+            }
+            #expect(EmailStub.requests == ["/api/auth/oauth2/authorize"])
+        }
+    }
+
+    @Test func invalidCallbackAndEmailFailuresNeverReachTokenExchange() async throws {
+        let client = try emailClient(.wrongState)
+        await #expect(throws: CloudOAuthError.stateMismatch) {
+            try await client.signIn(email: "native@example.test", password: "fixture")
+        }
+        #expect(EmailStub.requests.count == 2)
+        for (scenario, expected) in [(EmailStub.Scenario.unverified, CloudEmailError.unverified),
+                                     (.incorrect, .invalidCredentials), (.limited, .rateLimited)] {
+            let rejected = try emailClient(scenario)
+            await #expect(throws: expected) {
+                try await rejected.signIn(email: "native@example.test", password: "fixture")
+            }
+            #expect(EmailStub.requests.count == 2)
+        }
+    }
+
+    @Test func registrationVerificationAndRecoveryUseSeparatePayloads() async throws {
+        let client = try emailClient(.success)
+        try await client.createAccount(name: "Test", email: "native@example.test", password: "fixture123")
+        #expect(EmailStub.fields["callbackURL"] == "https://cloud.example.test/auth/verified")
+        try await client.resendVerification(email: "native@example.test")
+        #expect(EmailStub.fields == ["email": "native@example.test", "callbackURL": "https://cloud.example.test/auth/verified"])
+        try await client.requestPasswordReset(email: "native@example.test")
+        #expect(EmailStub.fields == ["email": "native@example.test", "redirectTo": "https://cloud.example.test/auth/reset-password"])
+        #expect(EmailStub.requests == ["/api/auth/sign-up/email", "/api/auth/send-verification-email", "/api/auth/request-password-reset"])
+    }
+
+    private func emailClient(_ scenario: EmailStub.Scenario) throws -> CloudOAuthTokenClient {
+        EmailStub.scenario = scenario
+        EmailStub.requests = []
+        EmailStub.verifier = ""
+        let settings = URLSessionConfiguration.ephemeral
+        settings.protocolClasses = [EmailStub.self]
+        return CloudOAuthTokenClient(configuration: try config(), session: URLSession(configuration: settings))
+    }
+
     @Test func tokenExchangeIsFormEncodedAndRefreshPreservesRotatingToken() async throws {
         OAuthStubProtocol.status = 200
         let sessionConfiguration = URLSessionConfiguration.ephemeral
@@ -177,6 +236,39 @@ struct CloudOAuthClientTests {
         await #expect(throws: DecodingError.self) { try await client.accountProfile() }
     }
 
+    @Test func savingUsesAppAuthorizationAndDistinguishesUnchangedUpdatedAndRemovedAvatars() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [DeviceStubProtocol.self]
+        let client = try CloudDeviceClient(endpoint: endpoint, accessToken: "current", configuration: configuration)
+        DeviceStubProtocol.method = "POST"
+        DeviceStubProtocol.response = #"{"sub":"a","name":"Grace","picture":"https://example.test/old.jpg"}"#
+        _ = try await client.updateAccountProfile(subject: "a", name: "Grace",
+            picture: "https://example.test/old.jpg", changesPicture: false)
+        #expect(DeviceStubProtocol.path == "/v1/account" && DeviceStubProtocol.authorization == "Bearer current")
+        func posted() throws -> [String: String?] {
+            let body = try #require(DeviceStubProtocol.body)
+            return try JSONDecoder().decode([String: String?].self, from: Data(body.utf8))
+        }
+        #expect(try posted() == ["subject": "a", "name": "Grace"])
+        let jpeg = CloudAccountProfile.jpegPrefix + "/9j/2Q=="
+        DeviceStubProtocol.response = #"{"sub":"a","name":"Grace","picture":"data:image/jpeg;base64,/9j/2Q=="}"#
+        let receipt = try await client.updateAccountProfile(subject: "a", name: "Grace", picture: jpeg, changesPicture: true)
+        #expect(receipt.picture == jpeg)
+        #expect(try posted() == ["subject": "a", "name": "Grace", "picture": jpeg])
+        DeviceStubProtocol.response = #"{"sub":"a","name":"Grace","picture":null}"#
+        _ = try await client.updateAccountProfile(subject: "a", name: "Grace", picture: nil, changesPicture: true)
+        #expect(try posted() == ["subject": "a", "name": "Grace", "picture": nil])
+        await #expect(throws: ClientConnectionError.invalidResponse) {
+            try await client.updateAccountProfile(subject: "b", name: "Grace", picture: nil, changesPicture: false)
+        }
+        DeviceStubProtocol.profileStatus = 404
+        defer { DeviceStubProtocol.profileStatus = 200 }
+        await #expect(throws: ClientConnectionError.httpStatus(404)) {
+            try await client.updateAccountProfile(subject: "a", name: "Grace", picture: nil, changesPicture: false)
+        }
+        #expect(DeviceStubProtocol.path == "/v1/account")
+    }
+
     @Test func onlyAnAbsentProfileRouteMayUseLegacyUserInfo() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [DeviceStubProtocol.self]
@@ -205,6 +297,67 @@ struct CloudOAuthClientTests {
             scopes: ["openid", "offline_access", "devices:read"],
             resource: URL(string: "https://cloud.example.test/v1")!
         )
+    }
+}
+
+private final class EmailStub: URLProtocol, @unchecked Sendable {
+    enum Scenario { case success, wrongHost, duplicateState, replacedChallenge, unsigned, wrongState, unverified, incorrect, limited }
+    nonisolated(unsafe) static var scenario = Scenario.success
+    nonisolated(unsafe) static var requests: [String] = []
+    nonisolated(unsafe) static var fields: [String: String] = [:]
+    nonisolated(unsafe) static var query = ""
+    nonisolated(unsafe) static var state = ""
+    nonisolated(unsafe) static var verifier = ""
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        let url = request.url!
+        #expect(url.host == "cloud.example.test")
+        #expect(request.value(forHTTPHeaderField: "Cookie") == nil)
+        #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+        Self.requests.append(url.path)
+        var status = 200
+        var body = ""
+        if url.path == "/api/auth/oauth2/authorize" {
+            #expect(request.httpMethod == "GET")
+            #expect(request.value(forHTTPHeaderField: "Accept") == "application/json")
+            #expect(!request.httpShouldHandleCookies)
+            Self.state = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+                .first(where: { $0.name == "state" })?.value ?? ""
+            Self.query = url.query!.replacingOccurrences(of: "%20", with: "+")
+            Self.query += "&ba_param=client_id&ba_param=code_challenge&ba_param=state"
+            if Self.scenario != .unsigned { Self.query += "&sig=test%2Bsignature" }
+            if Self.scenario == .duplicateState { Self.query += "&state=duplicate" }
+            if Self.scenario == .replacedChallenge {
+                Self.query = Self.query.replacingOccurrences(of: "code_challenge=", with: "code_challenge=changed")
+            }
+            let prefix = Self.scenario == .wrongHost ? "https://foreign.example.test" : ""
+            body = #"{"url":"\#(prefix)/auth/sign-in?\#(Self.query)"}"#
+        } else if url.path == "/api/auth/oauth2/token" {
+            let form = URLComponents(string: "?" + String(decoding: requestBody(request) ?? Data(), as: UTF8.self))
+            Self.verifier = form?.queryItems?.first { $0.name == "code_verifier" }?.value ?? ""
+            #expect(form?.queryItems?.first { $0.name == "code" }?.value == "fixture-code")
+            body = #"{"access_token":"fixture","refresh_token":"fixture-refresh","token_type":"Bearer","expires_in":600}"#
+        } else {
+            #expect(request.httpMethod == "POST")
+            #expect(!request.httpShouldHandleCookies)
+            #expect(request.value(forHTTPHeaderField: "Origin") == "https://cloud.example.test")
+            Self.fields = (try? JSONDecoder().decode([String: String].self, from: requestBody(request) ?? Data())) ?? [:]
+            switch Self.scenario {
+            case .unverified: status = 403; body = #"{"code":"EMAIL_NOT_VERIFIED"}"#
+            case .incorrect: status = 401; body = #"{"code":"INVALID_EMAIL_OR_PASSWORD"}"#
+            case .limited: status = 429
+            default:
+                let state = Self.scenario == .wrongState ? "invalid" : Self.state
+                body = #"{"url":"corptie://oauth/callback?code=fixture-code&state=\#(state)","user":{"id":"test"},"status":true}"#
+            }
+        }
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
     }
 }
 

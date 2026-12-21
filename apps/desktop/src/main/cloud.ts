@@ -1,6 +1,9 @@
-import { BrowserWindow, dialog, session, shell, type Session } from 'electron'
+import { join } from 'node:path'
+import { BrowserWindow, ipcMain, nativeTheme, session, type Session } from 'electron'
+import type { LoginAction, LoginResult } from '../bridge/account'
+import { submitLogin } from './login'
 import { z } from 'zod'
-import { AccountStore, cloudOrigin, sameSubject, thumbnail } from './account'
+import { AccountStore, cloudOrigin, thumbnail } from './account'
 
 const profileResponse = z.object({
   sub: z.string().min(1), name: z.string().nullish(), email: z.string(),
@@ -27,30 +30,58 @@ function partition(name: string) {
   return isolated
 }
 
-function login(parent: BrowserWindow, isolated: Session) {
+type LoginUI = { home: string; partition: string; overlay: () => { height: number; color: string; symbolColor: string } }
+
+function login(parent: BrowserWindow, isolated: Session, ui: LoginUI, recoveryOnly = false) {
   return new Promise<void>((resolve, reject) => {
-    const win = new BrowserWindow({ parent, modal: true, width: 490, height: 690,
-      autoHideMenuBar: true, title: '登录 Corptie Cloud', webPreferences: {
-        session: isolated, sandbox: true, contextIsolation: true, nodeIntegration: false,
+    const url = ui.home + (recoveryOnly ? 'recover' : 'login')
+    const win = new BrowserWindow({
+      parent, modal: true, width: 454, height: 562, useContentSize: true, show: false,
+      resizable: false, maximizable: false, autoHideMenuBar: true,
+      backgroundColor: nativeTheme.shouldUseDarkColors ? '#1c1c1e' : '#ffffff',
+      ...(process.platform === 'win32' && { titleBarStyle: 'hidden' as const, titleBarOverlay: ui.overlay() }),
+      title: recoveryOnly ? '找回密码' : '登录 Corptie', icon: join(__dirname, 'ui', 'icon.png'),
+      webPreferences: {
+        partition: ui.partition, preload: join(__dirname, 'preload.cjs'), sandbox: true,
+        contextIsolation: true, nodeIntegration: false, webviewTag: false,
         webSecurity: true, devTools: false, spellcheck: false
-      } })
-    const web = win.webContents
-    web.setWindowOpenHandler(() => ({ action: 'deny' }))
-    web.on('will-attach-webview', e => e.preventDefault())
-    web.on('did-navigate', (_, url) => {
-      if (trusted(url) && new URL(url).pathname === '/account') {
-        resolve()
-        win.destroy()
       }
     })
+    const web = win.webContents
+    let submitting = false
+    let completed = false
     const failed = () => {
       reject(new Error('ACCOUNT_VERIFY'))
       if (!win.isDestroyed()) win.destroy()
     }
+    const updateOverlay = () => {
+      if (process.platform === 'win32' && !win.isDestroyed()) win.setTitleBarOverlay(ui.overlay())
+    }
+    nativeTheme.on('updated', updateOverlay)
+    web.setWindowOpenHandler(() => ({ action: 'deny' }))
+    web.on('will-attach-webview', e => e.preventDefault())
+    web.on('will-navigate', e => e.preventDefault())
     web.once('render-process-gone', failed)
-    web.on('did-fail-load', (_, code, _description, _url, main) => { if (main && code !== -3) failed() })
-    win.once('closed', () => reject(new Error('ACCOUNT_CANCELLED')))
-    void win.loadURL(cloudOrigin + '/auth/sign-in').catch(failed)
+    win.once('ready-to-show', () => win.show())
+    win.on('close', event => { if (submitting) event.preventDefault() })
+    win.once('closed', () => {
+      nativeTheme.removeListener('updated', updateOverlay)
+      ipcMain.removeHandler('desktop:cloud-login')
+      if (completed) resolve()
+      else reject(new Error('ACCOUNT_CANCELLED'))
+    })
+    ipcMain.handle('desktop:cloud-login', async (event, input: LoginAction): Promise<LoginResult> => {
+      if (event.sender !== web || event.senderFrame !== web.mainFrame || web.mainFrame.url !== url) throw new Error('DENIED')
+      if (submitting || completed) return 'busy'
+      submitting = true
+      try {
+        const result = await submitLogin(input, recoveryOnly, (address, init) => isolated.fetch(address, init))
+        if (result === 'signedIn' || (recoveryOnly && result === 'resetSent')) completed = true
+        if (result === 'signedIn' && !win.isDestroyed()) win.destroy()
+        return result
+      } finally { submitting = false }
+    })
+    void win.loadURL(url).catch(failed)
   })
 }
 
@@ -62,11 +93,7 @@ async function request(ses: Session, path: string, method = 'GET', data?: object
   })
   if (res.status === 404 && path === '/v1/account' && method === 'GET') throw new Error('ACCOUNT_LEGACY')
   if (res.status === 401) throw new Error('ACCOUNT_EXPIRED')
-  if (res.status === 403) {
-    const recent = z.object({ code: z.literal('RECENT_AUTHENTICATION_REQUIRED') })
-    throw new Error(recent.safeParse(await res.json().catch(() => null)).success
-      ? 'RECENT_AUTHENTICATION_REQUIRED' : 'ACCOUNT_RESTRICTED')
-  }
+  if (res.status === 403) throw new Error(method === 'GET' ? 'ACCOUNT_RESTRICTED' : 'ACCOUNT_WRITE_DENIED')
   if (!res.ok) throw new Error(res.status >= 400 && res.status < 500 ? 'ACCOUNT_REJECTED' : 'ACCOUNT_OFFLINE')
   return res.json()
 }
@@ -74,9 +101,8 @@ async function request(ses: Session, path: string, method = 'GET', data?: object
 // The website session is a first-party Cloud principal (services/cloud/src/auth.ts).
 // Only Windows keeps this isolated Chromium cookie jar between launches. Never
 // open a persistent partition or call safeStorage on the macOS test host.
-export function cloudAccount(parent: BrowserWindow, testing: boolean) {
+export function cloudAccount(parent: BrowserWindow, testing: boolean, ui: LoginUI) {
   const active = partition(process.platform === 'win32' && !testing ? 'persist:corptie-account-v1' : 'cloud-volatile')
-  const verify = partition('cloud-verify')
   const clear = async (target: Session) => {
     await target.clearStorageData()
     await target.cookies.flushStore()
@@ -95,56 +121,30 @@ export function cloudAccount(parent: BrowserWindow, testing: boolean) {
     const reply = await request(target, '/api/auth/sign-out', 'POST', {})
     if (!z.object({ success: z.literal(true) }).safeParse(reply).success) throw new Error('ACCOUNT_UNCONFIRMED')
   }
-  async function verified<T>(subject: string, message: string, detail: string, action: () => Promise<T>) {
-    if (testing) throw new Error('ACCOUNT_VERIFY')
-    await clear(verify)
-    try {
-      await login(parent, verify)
-      sameSubject(await read(verify), subject)
-      const answer = await dialog.showMessageBox(parent, { type: 'question', title: '我的账号',
-        message, detail, buttons: ['取消','确认'], cancelId: 0, defaultId: 0 })
-      if (answer.response !== 1) throw new Error('ACCOUNT_CANCELLED')
-      return await action()
-    } finally {
-      if ((await verify.cookies.get({ url: cloudOrigin })).length) await signOut(verify).catch(() => {})
-      await clear(verify)
-    }
-  }
   return new AccountStore({
     hasSession: async () => (await active.cookies.get({ url: cloudOrigin + '/api/auth/get-session' })).length > 0,
     signIn: async () => {
       if (testing) throw new Error('ACCOUNT_VERIFY')
-      try { await login(parent, active); await active.cookies.flushStore() }
+      try { await login(parent, active, ui); await active.cookies.flushStore() }
       catch (error) { await clear(active); throw error }
     },
     read: () => read(active),
     devices: () => request(active, '/v1/devices'),
-    revoke: async (id, subject, label) => {
-      const path = '/v1/devices/' + id
-      try { return await request(active, path, 'DELETE') }
-      catch (e) {
-        // Only a definitive recent-auth rejection can initiate a new, confirmed operation.
-        if (!(e instanceof Error) || e.message !== 'RECENT_AUTHENTICATION_REQUIRED') throw e
-        return verified(subject, '确认撤销设备授权？', label + ' · ' + id.slice(0,8),
-          () => request(verify, path, 'DELETE'))
-      }
-    },
+    revoke: id => request(active, '/v1/devices/' + id, 'DELETE'),
     signOut: () => signOut(active),
     clear: () => clear(active),
     recover: async () => {
       if (testing) throw new Error('ACCOUNT_VERIFY')
-      try { await shell.openExternal(cloudOrigin + '/auth/recover') }
-      catch { throw new Error('ACCOUNT_VERIFY') }
+      await login(parent, active, ui, true)
     },
-    edit: (subject, edit, changed) => verified(subject, '确认保存账号资料？',
-      edit.name + (changed ? (edit.picture ? '\n更换头像' : '\n使用默认头像') : ''), async () => {
-        const result = profileResponse.parse(await request(verify, '/v1/account', 'POST',
-          { subject, name: edit.name, ...(changed ? { picture: edit.picture || null } : {}) }))
-        if (result?.sub !== subject || result.name !== edit.name ||
-            (changed && edit.picture ? !thumbnail(result.picture ?? '') : (result.picture ?? '') !== edit.picture)) {
-          throw new Error('ACCOUNT_UNCONFIRMED')
-        }
-        return { name: edit.name, picture: result.picture ?? '' }
-      })
+    edit: async (subject, edit, changed) => {
+      const result = profileResponse.parse(await request(active, '/v1/account', 'POST',
+        { subject, name: edit.name, ...(changed ? { picture: edit.picture || null } : {}) }))
+      if (result.sub !== subject || result.name !== edit.name ||
+          (changed && edit.picture ? !thumbnail(result.picture ?? '') : (result.picture ?? '') !== edit.picture)) {
+        throw new Error('ACCOUNT_UNCONFIRMED')
+      }
+      return { name: edit.name, picture: result.picture ?? '' }
+    }
   })
 }
