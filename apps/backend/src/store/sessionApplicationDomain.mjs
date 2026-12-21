@@ -1,7 +1,7 @@
 import { readTaskResource } from "./repositories/sessionOwnershipRepository.mjs";
 import { sessionForkDomainHandlers } from "./sessionForkDomain.mjs";
 import { migrationComplete } from "./historyReadSources.mjs";
-import { eraseSessionRowsPage, eventErasurePredicates, fenceErasedBindings } from "./sessionErasure.mjs";
+import { eraseSessionRowsPage, eventErasurePredicates, fenceErasedBindings, sessionReceiptPage } from "./sessionErasure.mjs";
 import { childCreationSource } from "./childCreationSource.mjs";
 import { assignedConflictTargets } from "../application/worktreeExecutionBarrier.mjs";
 import { isMainThread } from "node:worker_threads";
@@ -413,12 +413,18 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       store.db.run("UPDATE session_erasure_jobs SET targets_json=? WHERE session_id=?",[JSON.stringify(job),sessionId]);
       return job;
     },
-    advanceSessionErasure(sessionId, target) {
+    advanceSessionErasure(sessionId, target, after = 0) {
       const row = store.selectOne("SELECT targets_json FROM session_erasure_jobs WHERE session_id=?", [sessionId]);
       if (!row) return;
       const job = JSON.parse(row.targets_json);
       if (target === "complete") {
         if (job.threads.length) fail("SESSION_PROVIDER_CLEANUP_PENDING");
+        const page = sessionReceiptPage(store, sessionId, job.logicalSessionId, after);
+        if (page.matches.length) {
+          store.db.run("DELETE FROM store_write_receipts WHERE rowid IN (SELECT value FROM json_each(?))",
+            [JSON.stringify(page.matches)]);
+        }
+        if (page.next != null) return page.next;
         const ids = [sessionId, job.logicalSessionId ?? sessionId];
         store.db.run("DELETE FROM session_erasure_observations WHERE session_id=?", [sessionId]);
         // Preserve revision numbers, but make older cursors refresh from the
@@ -427,9 +433,6 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
         store.db.run("UPDATE state_change_log SET entity_type='protocol',entity_id='' WHERE entity_type='session' AND entity_id IN (?,?)", ids);
         store.db.run("DELETE FROM erased_session_ids WHERE id IN (?,?)", ids);
         store.db.run("DELETE FROM session_erasure_jobs WHERE session_id=?", [sessionId]);
-        // Session creation, sends and page results can all contain the ID.
-        store.db.run(`DELETE FROM store_write_receipts WHERE instr(result_json,json_quote(?))>0
-          OR instr(result_json,json_quote(?))>0`, ids);
       } else {
         job.threads = job.threads.filter(t => t.providerId !== target.providerId || t.providerSessionId !== target.providerSessionId);
         store.db.run("UPDATE session_erasure_jobs SET targets_json=? WHERE session_id=?", [JSON.stringify(job),sessionId]);

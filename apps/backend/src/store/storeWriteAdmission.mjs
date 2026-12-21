@@ -9,6 +9,7 @@ import { knowledgeDomainBundleOperations } from "./knowledgeDomainBundleContract
 import { memoryUserDomainOperations } from "./memoryUserDomainContract.mjs";
 import { needsCleanupMaintenance } from "./coordinationEffects.mjs";
 import { planWorktreeAutoFollow } from "./worktreeAutoFollowDomain.mjs";
+import { sessionReceiptPage } from "./sessionErasure.mjs";
 
 // A probe may return a complete, read-only answer. Nothing computed here
 // authorizes a later mutation. A miss always goes through the original command
@@ -170,8 +171,14 @@ export const writeProbes = Object.freeze({
     const job = JSON.parse(row.targets_json);
     if (job.historyPage == null) return done(job);
   },
-  advanceSessionErasure(store, [id]) {
-    if (!store.selectOne("SELECT 1 FROM session_erasure_jobs WHERE session_id=?", [id])) return done(undefined);
+  advanceSessionErasure(store, [id, target, after = 0]) {
+    const row = store.selectOne("SELECT logical_id FROM session_erasure_jobs WHERE session_id=?", [id]);
+    if (!row) return done(undefined);
+    // Most pages have nothing to erase. Skip the write lock and its own receipt.
+    if (target === "complete") {
+      const page = sessionReceiptPage(store, id, row.logical_id, after);
+      if (page.next != null && !page.matches.length) return done(page.next);
+    }
   },
   drainArtifactIndexJobs(store) {
     if (!store.selectOne("SELECT 1 FROM artifact_index_jobs LIMIT 1")) return done({ processed: 0, hasMore: false });

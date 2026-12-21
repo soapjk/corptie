@@ -220,6 +220,32 @@ test('the background sweep resumes old RESTRICT jobs, removing publish receipts 
   assert.deepEqual(seed.selectAll("PRAGMA foreign_key_check"), []);
 });
 
+test("receipt cleanup commits bounded pages, skips empty writes and resumes before dropping the deletion marker", async t => {
+  const f = await fixture(t), {seed, input} = f;
+  const service = f.application();
+  seed.db.run(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<900)
+    INSERT INTO store_write_receipts(request_id,method,result_json,committed_at)
+    SELECT 'page:'||i,'test',json_object('value',CASE WHEN i=1 THEN 'session:delete'
+      WHEN i IN (800,900) THEN 'logical:delete' ELSE 'session:delete:other' END),
+      strftime('%Y-%m-%dT%H:%M:%fZ','now') FROM n`);
+  seed.db.run(`CREATE TRIGGER fail_receipt_page BEFORE DELETE ON store_write_receipts
+    WHEN OLD.request_id='page:800' BEGIN SELECT RAISE(ABORT,'later receipt page failed'); END`);
+  try {
+    await assert.rejects(service.deleteSession(input.id), /later receipt page failed/);
+  } finally { seed.db.run("DROP TRIGGER fail_receipt_page"); }
+  assert.equal(seed.selectOne("SELECT 1 FROM store_write_receipts WHERE request_id='page:1'"), null);
+  assert.ok(seed.selectOne("SELECT 1 FROM store_write_receipts WHERE request_id='page:800'"));
+  assert.ok(await f.store.readSessionErasure(input.id));
+  assert.ok(seed.selectOne("SELECT 1 FROM erased_session_ids WHERE id=?", [input.id]));
+  assert.equal(seed.selectOne(`SELECT count(*) AS n FROM store_write_receipts
+    WHERE method='advanceSessionErasure' AND json_type(result_json,'$.value')='integer'`).n, 1);
+  await service.deleteSession(input.id);
+  assert.equal(await f.store.readSessionErasure(input.id), null);
+  assert.equal(seed.selectOne("SELECT count(*) AS n FROM store_write_receipts WHERE request_id LIKE 'page:%'").n, 897);
+  assert.equal(seed.selectOne("SELECT 1 FROM store_write_receipts WHERE request_id IN ('page:800','page:900')"), null);
+  assert.deepEqual(f.calls, ["native:delete"]);
+});
+
 test("startup ignores retired owners and erasure removes every plan, wait, marker and deletion file", async t => {
   const {ExecutionChecklistRepository} = await import("../src/store/repositories/executionChecklistRepository.mjs");
   const f = await fixture(t), {seed, input, agent} = f;
