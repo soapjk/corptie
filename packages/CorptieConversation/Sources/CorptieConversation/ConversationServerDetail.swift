@@ -24,6 +24,7 @@ public final class ConversationDetailPresentationActivity {
 /// Default delivery is typed business data and native business views. The old
 /// node interpreter is reachable only on explicit unsupported-profile hosts.
 public struct ConversationServerDetail: View {
+    @Environment(\.conversationStrings) private var strings
     private let activity: ConversationDetailPresentationActivity?
     private var isPresentationActive: Bool { activity?.isActive ?? true }
     private func allows(_ generation: UInt64) -> Bool { activity?.allows(generation: generation) ?? true }
@@ -93,14 +94,14 @@ public struct ConversationServerDetail: View {
                             if let message = displayStore.error {
                                 Text(message).font(.caption).foregroundStyle(.secondary)
                                 if !displayRetired {
-                                    Button(refreshing ? "正在重试…" : "重试加载详情") { Task { await refresh() } }
+                                    Button(refreshing ? strings("正在重试…") : strings("重试加载详情")) { Task { await refresh() } }
                                         .buttonStyle(.corptieAction)
                                         .font(.caption).disabled(refreshing || !isPresentationActive)
                                 }
                             }
                             if let message = runtime.error { Text(message).font(.caption).foregroundStyle(.secondary) }
                             if runtime.needsRecovery {
-                                Button("核对回执，不重发") {
+                                Button(strings("核对回执，不重发")) {
                                     Task {
                                         guard allows(activity?.generation ?? 0) else { return }
                                         await runtime.recover(store: store, selected: selected, api: api)
@@ -144,10 +145,10 @@ public struct ConversationServerDetail: View {
                 await runtime.recover(store: store, selected: selected, api: api)
             } catch { if !Task.isCancelled && allows(generation) { runtime.error = "操作暂不可用，未发送" } }
         }
-        .confirmationDialog(runtime.confirmation?.label.fallback ?? "确认操作", isPresented: Binding(
+        .confirmationDialog(runtime.confirmation.map { strings($0.label.fallback) } ?? strings("确认操作"), isPresented: Binding(
             get: { runtime.confirmation != nil }, set: { if !$0 { runtime.confirm(false) } }), titleVisibility: .visible) {
-            Button("确认", role: runtime.confirmation?.confirmation == "destructive" ? .destructive : nil) { guard isPresentationActive, !handle.retired, store.isCurrent else { runtime.confirm(false); return }; runtime.confirm(true) }
-            Button("取消", role: .cancel) { runtime.confirm(false) }
+            Button(strings("确认"), role: runtime.confirmation?.confirmation == "destructive" ? .destructive : nil) { guard isPresentationActive, !handle.retired, store.isCurrent else { runtime.confirm(false); return }; runtime.confirm(true) }
+            Button(strings("取消"), role: .cancel) { runtime.confirm(false) }
         }
         .onChange(of: isPresentationActive) { _, active in if !active { deactivatePresentation() } }
         .onDisappear { deactivatePresentation() }

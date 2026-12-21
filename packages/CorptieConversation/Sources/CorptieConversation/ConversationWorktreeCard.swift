@@ -15,7 +15,7 @@ public struct WorktreeErrorDetailsView: View {
     @State private var pages: [String] = []
     @State private var expanded = false
 
-    public init(_ diagnosticText: String, summary: String? = nil, showSummary: Bool = true, localize: @escaping (String) -> String = { $0 }) {
+    public init(_ diagnosticText: String, summary: String? = nil, showSummary: Bool = true, localize: @escaping (String) -> String = { NSLocalizedString($0, comment: "") }) {
         self.diagnosticText = diagnosticText
         self.summary = showSummary ? (summary ?? String(diagnosticText.prefix(240))) : nil
         self.localize = localize
@@ -212,7 +212,7 @@ public struct ConversationWorktreeCard: View {
     public init(sessionID: String, refreshID: String,
                 api: @escaping @MainActor () async throws -> ClientSessionWorktreeAPI,
                 onJob: @escaping @MainActor (ClientWorktreeJob) -> Void = { _ in },
-                localize: @escaping (String) -> String = { $0 },
+                localize: @escaping (String) -> String = { NSLocalizedString($0, comment: "") },
                 initialDetail: ClientSessionWorktreeDetail? = nil,
                 state: ClientDetailWorktreeState? = nil, expectedWorktreeID: String? = nil,
                 presentationState: ClientDetailWorktreeState? = nil,

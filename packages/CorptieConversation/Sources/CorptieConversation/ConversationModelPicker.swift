@@ -9,6 +9,7 @@ private let modelControlHeight: CGFloat = 44
 
 /// The caller owns Fast mode submission and its busy state.
 public struct ConversationFastModeToggle: View {
+    @Environment(\.conversationStrings) private var strings
     @Environment(\.isEnabled) private var enabled
     let mode: ComposerServiceTier
     let hint: String
@@ -33,8 +34,8 @@ public struct ConversationFastModeToggle: View {
         .toggleStyle(.button)
         .buttonStyle(.corptieInline)
         .disabled(!mode.available)
-        .help("Fast · " + hint)
-        .accessibilityLabel("Fast")
+        .help(strings("Fast") + " · " + hint)
+        .accessibilityLabel(Text("Fast", bundle: .module))
         .accessibilityHint(hint)
         .accessibilityIdentifier("composer-fast-mode")
     }

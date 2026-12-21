@@ -102,11 +102,13 @@ struct ComposerShellMetricsTests {
                     throw CancellationError()
                 }, open: { _ in })
             })
-        for width: CGFloat in [240, 320, 820] {
-            let host = NSHostingView(rootView: bar.frame(width: width))
-            host.layoutSubtreeIfNeeded()
-            #expect(host.fittingSize.width == width)
-            #expect(host.fittingSize.height == 34)
+        for language in ["en", "zh-Hans"] {
+            for width: CGFloat in [240, 320, 820] {
+                let host = NSHostingView(rootView: bar.environment(\.locale, Locale(identifier: language)).frame(width: width))
+                host.layoutSubtreeIfNeeded()
+                #expect(host.fittingSize.width == width)
+                #expect(host.fittingSize.height == 34)
+            }
         }
     }
 

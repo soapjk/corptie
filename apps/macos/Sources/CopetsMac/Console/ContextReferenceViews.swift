@@ -55,11 +55,11 @@ struct ContextReferenceAddSheet: View {
             HStack {
                 Text(mode.title).font(.system(size: 16, weight: .semibold))
                 Spacer()
-                Button("取消") { dismiss() }.buttonStyle(.corptieInline)
+                Button(L10n("取消")) { dismiss() }.buttonStyle(.corptieInline)
             }
 
             if mode == .webURL {
-                Text("网页会在添加时保存正文快照；之后可以从引用菜单手动刷新。")
+                Text(L10n("网页会在添加时保存正文快照；之后可以从引用菜单手动刷新。"))
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                 TextField("https://example.com/document", text: $urlText)
@@ -68,15 +68,15 @@ struct ContextReferenceAddSheet: View {
                 Spacer()
                 HStack {
                     Spacer()
-                    Button("添加") { addWebURL() }
+                    Button(L10n("添加")) { addWebURL() }
                         .buttonStyle(.corptiePrimary)
                         .disabled(urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSubmitting || !canSubmit())
                 }
             } else {
-                TextField("搜索", text: $searchText)
+                TextField(L10n("搜索"), text: $searchText)
                     .corptieTextField()
                 if candidates.isEmpty {
-                    ContentUnavailableView("没有可引用的对象", systemImage: mode.referenceType.systemImage)
+                    ContentUnavailableView(L10n("没有可引用的对象"), systemImage: mode.referenceType.systemImage)
                 } else {
                     List(filteredCandidates) { candidate in
                         Button {

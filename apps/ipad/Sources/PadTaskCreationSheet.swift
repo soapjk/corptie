@@ -27,7 +27,7 @@ struct PadTaskCreationSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section(isPhone ? "会话名称" : route.projectName) {
+                Section(isPhone ? PadL10n("会话名称") : route.projectName) {
                     TextField("会话名称", text: $state.draft.title)
                         .accessibilityIdentifier("task-create-title")
                     Text(EntityTitlePolicy.guidance)
@@ -63,7 +63,7 @@ struct PadTaskCreationSheet: View {
                             ForEach(options.roles) { Text($0.name).tag($0.id) }
                         }
                         .corptiePickerStyle()
-                        Picker(isPhone ? "执行引擎" : "Provider", selection: provider) {
+                        Picker(isPhone ? PadL10n("执行引擎") : "Provider", selection: provider) {
                             ForEach(options.providers) { item in
                                 Text(item.available ? item.name : "\(item.name)（不可用）")
                                     .tag(item.id).disabled(!item.available)
@@ -145,7 +145,7 @@ struct PadTaskCreationSheet: View {
                     .background(Color(uiColor: .systemGroupedBackground))
                 }
             }
-            .navigationTitle(isPhone ? "新建任务会话" : "创建会话")
+            .navigationTitle(isPhone ? PadL10n("新建任务会话") : PadL10n("创建会话"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.visible, for: .navigationBar)
             .toolbar {
@@ -263,8 +263,8 @@ struct PadConversationCreationPage: View {
 
     private var creationTitle: some View {
         let selected = project
-        let title = projectID.map { _ in selected?.displayName ?? selectedName ?? taskState?.options?.project.name ?? "项目" }
-        return ConversationCreationTitle(projectTitle: title, chatTitle: "这次想聊什么？") { size in
+        let title = projectID.map { _ in selected?.displayName ?? selectedName ?? taskState?.options?.project.name ?? PadL10n("项目") }
+        return ConversationCreationTitle(projectTitle: title, chatTitle: PadL10n("这次想聊什么？")) { size in
             if let selected {
                 PadCreationProjectLogo(project: selected, size: size, connection: connection,
                                        avatars: remoteAvatars ?? primaryAvatars)
@@ -311,7 +311,7 @@ struct PadConversationCreationPage: View {
                     .accessibilityLabel("返回").disabled(busy || (sendingTo != nil && !configurationFailed))
                 if UIDevice.current.userInterfaceIdiom == .phone {
                     Spacer()
-                    Text(projectID == nil ? "新建聊天" : "新建任务会话").font(.headline)
+                    Text(projectID == nil ? PadL10n("新建聊天") : PadL10n("新建任务会话")).font(.headline)
                     Spacer()
                     Color.clear.frame(width: 44, height: 44).accessibilityHidden(true)
                 }
@@ -320,7 +320,7 @@ struct PadConversationCreationPage: View {
                 VStack {
                     if submitted {
                         Text(prompt).frame(maxWidth: .infinity, alignment: .trailing)
-                        if busy { ProgressView(sendingTo == nil ? "正在创建会话…" : "正在应用设置并发送首条消息…") }
+                        if busy { ProgressView(sendingTo == nil ? PadL10n("正在创建会话…") : PadL10n("正在应用设置并发送首条消息…")) }
                         notices
                     } else {
                         ConversationCreationSurface {
@@ -425,7 +425,7 @@ struct PadConversationCreationPage: View {
             }, logo: { id in ConversationProviderIcon(provider: id).map { Image($0.mobileAsset) } },
             attachments: attachmentPicker.menu, canSend: canSubmit, busy: busy, submit: submit) {
                 ConversationCreationEditor {
-                    PadComposerTextView(text: $prompt, placeholder: "输入一些文字", editor: editor,
+                    PadComposerTextView(text: $prompt, placeholder: PadL10n("输入一些文字"), editor: editor,
                         onHeightChange: { _ in }, onFocusChange: { _ in }, onSelectionChange: { _, _ in },
                         onKey: { _, _, _ in false }, onSubmit: submit,
                         allowsEmptyTextSubmission: !images.isEmpty, onPasteImages: attachmentPicker.paste)
@@ -463,7 +463,7 @@ struct PadConversationCreationPage: View {
         let message = !issue.isEmpty ? issue : ((taskState?.notice.isEmpty == false ? taskState?.notice : nil) ?? commands.notice)
         if !message.isEmpty { Text(message).font(.footnote).foregroundStyle(.secondary) }
         if configurationFailed {
-            Button(configuration == nil ? "重试发送" : "重试应用设置并发送") { sendFirstMessage() }.buttonStyle(.corptieActionRow)
+            Button(configuration == nil ? PadL10n("重试发送") : PadL10n("重试应用设置并发送")) { sendFirstMessage() }.buttonStyle(.corptieActionRow)
                 .disabled(busy || loadedScope != scope || !connection.connected)
         } else if loading {
             ProgressView()

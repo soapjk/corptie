@@ -112,7 +112,7 @@ struct SettingsComposerModelButton: View {
                                 reset: { selection = .init() }, onChoice: { chosen = ($0, $1) }))
         }
         .accessibilityLabel(description)
-        .accessibilityHint("选择 Provider、模型、推理强度和极速模式")
+        .accessibilityHint(L10n("选择 Provider、模型、推理强度和极速模式"))
         .help(description)
     }
 }

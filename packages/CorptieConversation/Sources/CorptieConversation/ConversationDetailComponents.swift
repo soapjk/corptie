@@ -46,6 +46,7 @@ struct ConversationDetailFormDraft: Equatable {
 }
 
 struct ConversationDetailComponentView: View {
+    @Environment(\.conversationStrings) private var strings
     let state: ClientDetailCardState
     let node: ClientDetailNode
     let component: ClientDetailComponent
@@ -116,8 +117,8 @@ struct ConversationDetailComponentView: View {
                 Image(systemName: actionSymbol(action)).frame(width: 24, height: 24)
             }
                 .disabled(!action.available || !actions.canPerform(action))
-                .accessibilityLabel(action.label.fallback)
-                .help(action.reason?.fallback ?? action.label.fallback)
+                .accessibilityLabel(strings(action.label.fallback))
+                .help(action.reason?.fallback ?? strings(action.label.fallback))
             switch component.presentationRole {
             case "primary": button.buttonStyle(.corptieEmbedded)
             default: button.buttonStyle(.corptieInline)
@@ -150,7 +151,7 @@ struct ConversationDetailComponentView: View {
                     }
                 }
                 if page.nextCursor != nil {
-                    Text("已显示当前有界列表，更多内容可在资源管理中查看").font(.caption).foregroundStyle(.secondary)
+                    Text("已显示当前有界列表，更多内容可在资源管理中查看", bundle: .module).font(.caption).foregroundStyle(.secondary)
                 }
             }
         }
@@ -230,6 +231,7 @@ enum ConversationDetailFormInputPolicy {
 }
 
 private struct ConversationDetailForm: View {
+    @Environment(\.conversationStrings) private var strings
     let state: ClientDetailCardState
     let component: ClientDetailComponent
     let actions: ConversationDetailActions
@@ -261,30 +263,30 @@ private struct ConversationDetailForm: View {
                 switch control.kind {
                 case "text":
                     if ConversationDetailFormInputPolicy.isMultiline(operation: action?.operation, field: control.field) {
-                        TextField(control.label.fallback, text: binding(control.field), axis: .vertical)
+                        TextField(strings(control.label.fallback), text: binding(control.field), axis: .vertical)
                             .lineLimit(3...8)
                     } else {
-                        TextField(control.label.fallback, text: binding(control.field))
+                        TextField(strings(control.label.fallback), text: binding(control.field))
                             .autocorrectionDisabled(action?.operation == "reference.add" && control.field == "locator")
                     }
                 case "toggle":
-                    Toggle(control.label.fallback, isOn: Binding(get: { draft.values[control.field] == .bool(true) },
+                    Toggle(strings(control.label.fallback), isOn: Binding(get: { draft.values[control.field] == .bool(true) },
                         set: { draft.edit(control.field, value: .bool($0)) }))
                 case "picker":
-                    CorptiePicker(control.label.fallback, selection: Binding(get: { draft.values[control.field]?.text ?? "" },
+                    CorptiePicker(strings(control.label.fallback), selection: Binding(get: { draft.values[control.field]?.text ?? "" },
                         set: { draft.edit(control.field, value: .string($0)) })) {
-                        ForEach(control.options ?? [], id: \.value) { Text($0.label.fallback).tag($0.value) }
+                        ForEach(control.options ?? [], id: \.value) { Text(strings($0.label.fallback)).tag($0.value) }
                     }
                 default: EmptyView()
                 }
             }
             if draft.conflict {
-                Label("Resource changed. Reload before submitting.", systemImage: "exclamationmark.triangle").font(.caption)
-                Button("Reload") { draft.reload(values: source, resourceRevision: action?.expectedResourceRevision) }
+                Label(strings("Resource changed. Reload before submitting."), systemImage: "exclamationmark.triangle").font(.caption)
+                Button(strings("Reload")) { draft.reload(values: source, resourceRevision: action?.expectedResourceRevision) }
                     .buttonStyle(.corptieActionRow)
             }
             if let action {
-                Button(action.label.fallback) { actions.perform(action, draft.values) }
+                Button(strings(action.label.fallback)) { actions.perform(action, draft.values) }
                     .buttonStyle(.corptieActionRow)
                     .disabled(draft.conflict || !valid || !action.available || !actions.canPerform(action))
             }

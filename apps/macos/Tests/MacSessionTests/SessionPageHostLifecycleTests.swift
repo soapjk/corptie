@@ -843,6 +843,35 @@ import class TGUIKit.TableView
         try TranscriptProbe(root, editor: XCTUnwrap(findEditor(root)))
     }
 
+    func testMountedControlLabelsFollowLanguageChanges() async {
+        struct ControlLabel: View {
+            var body: some View { Text(verbatim: L10n("打开会话信箱")).fixedSize() }
+        }
+        _ = NSApplication.shared
+        let language = AppLanguageController.shared
+        let original = language.selection
+        defer { language.selection = original }
+        language.selection = .english
+        let host = NSHostingView(rootView: ControlLabel())
+        let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 200, height: 34),
+            styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil; window.close() }
+        await settle()
+        let english = host.fittingSize.width
+        XCTAssertEqual(L10n("打开会话信箱"), "Open session inbox")
+        XCTAssertEqual(L10nFormat("展开全部引用（%lld）", 12), "Show all references (12)")
+        language.selection = .simplifiedChinese
+        await settle()
+        XCTAssertEqual(L10n("Always on Top"), "窗口置顶")
+        XCTAssertEqual(L10nFormat("展开全部引用（%lld）", 12), "展开全部引用（12）")
+        XCTAssertGreaterThan(english, host.fittingSize.width)
+        language.selection = .english
+        await settle()
+        XCTAssertEqual(english, host.fittingSize.width, accuracy: 0.5)
+    }
+
     func testMountedShortcutsFollowAppLanguageInsteadOfTheHostLocale() async throws {
         _ = NSApplication.shared
         let language = AppLanguageController.shared

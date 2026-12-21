@@ -18,6 +18,6 @@ public struct ConversationMessageReplySummary: View {
                 .font(.caption).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
         }
         .buttonStyle(.corptieInline).foregroundStyle(.secondary).disabled(locate == nil)
-        .accessibilityHint("定位原问题")
+        .accessibilityHint(Text("定位原问题", bundle: .module))
     }
 }

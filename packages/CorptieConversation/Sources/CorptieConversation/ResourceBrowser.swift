@@ -129,6 +129,7 @@ public struct ResourceBrowserColumnLayout {
 
 /// Shared catalog/reader. Platform shells own routing and credentials, not data semantics.
 public struct ResourceBrowser: View {
+    @Environment(\.conversationStrings) private var strings
     @Binding private var focus: ClientResourceFocus?
     let active: Bool
     let connected: Bool
@@ -203,7 +204,7 @@ public struct ResourceBrowser: View {
                 NavigationStack {
                     catalogColumn(trailingInset: columnLayout?.titlebarTrailingInset ?? 0)
                         .navigationDestination(isPresented: Binding(get: { !(focus?.id.isEmpty ?? true) }, set: { if !$0 { focus = nil } })) {
-                            readingColumn(desktopHeader: nil).navigationTitle("资源详情").navigationBarTitleDisplayModeCompat()
+                            readingColumn(desktopHeader: nil).navigationTitle(strings("资源详情")).navigationBarTitleDisplayModeCompat()
                         }
                 }
                 // Only the detail needs room for navigation. The catalog already
@@ -227,16 +228,16 @@ public struct ResourceBrowser: View {
         }
     }
     private var projectFilter: some View {
-        CorptiePicker("项目", selection: $project) {
-            Text("全部项目").tag("")
-            if let currentProjectId { Text("当前项目").tag(currentProjectId) }
+        CorptiePicker(strings("项目"), selection: $project) {
+            Text("全部项目", bundle: .module).tag("")
+            if let currentProjectId { Text("当前项目", bundle: .module).tag(currentProjectId) }
             ForEach(availableProjects.filter { $0.id != currentProjectId }, id: \.id) { value in Text(value.name).tag(value.id) }
         }
     }
 
     private var statusFilter: some View {
-        CorptiePicker("状态", selection: $status) {
-            Text("全部状态").tag("all"); Text("草稿").tag("draft"); Text("已批准").tag("approved")
+        CorptiePicker(strings("状态"), selection: $status) {
+            Text("全部状态", bundle: .module).tag("all"); Text("草稿", bundle: .module).tag("draft"); Text("已批准", bundle: .module).tag("approved")
             if store.canFilterRetention {
                 Text("交付物", bundle: .module).tag("delivered"); Text("已保留", bundle: .module).tag("kept")
             }
@@ -244,14 +245,14 @@ public struct ResourceBrowser: View {
     }
 
     @ViewBuilder private func catalogAction(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
-        let button = Button(title, action: action)
+        let button = Button(action: action) { Text(title, bundle: .module) }
         if isPhoneCatalog { button.corptieFormRow() }
         else { button.buttonStyle(.corptieAction) }
     }
 
     @ViewBuilder private var projectPagination: some View {
         if projectsCursor != nil {
-            if catalogProjects.count >= 1000 { Text("项目较多，可从工作台选中当前项目后筛选").font(.caption).foregroundStyle(.secondary) }
+            if catalogProjects.count >= 1000 { Text("项目较多，可从工作台选中当前项目后筛选", bundle: .module).font(.caption).foregroundStyle(.secondary) }
             else { catalogAction("加载更多项目") { Task { await loadProjects(more: true) } }.font(.caption).disabled(projectsLoading) }
         }
         if let projectsError {
@@ -261,7 +262,7 @@ public struct ResourceBrowser: View {
     }
 
     @ViewBuilder private var catalogMessages: some View {
-        if !connected { Text("请连接主机以查看资源").foregroundStyle(.secondary) }
+        if !connected { Text("请连接主机以查看资源", bundle: .module).foregroundStyle(.secondary) }
         if let error = store.error {
             Text(error).font(.caption).foregroundStyle(.red)
             catalogAction("重试") { refreshID &+= 1 }
@@ -272,7 +273,7 @@ public struct ResourceBrowser: View {
 
     @ViewBuilder private var emptyResults: some View {
         if store.items.isEmpty && !store.loading && store.error == nil && connected {
-            Text(query.isEmpty && project.isEmpty && status == "all" ? "尚无资源" : "没有匹配的资源").foregroundStyle(.secondary).padding(.vertical)
+            Text(query.isEmpty && project.isEmpty && status == "all" ? strings("尚无资源") : strings("没有匹配的资源")).foregroundStyle(.secondary).padding(.vertical)
             if !query.isEmpty || !project.isEmpty || status != "all" {
                 catalogAction("清除筛选") { query = ""; project = ""; status = "all" }
             }
@@ -281,7 +282,7 @@ public struct ResourceBrowser: View {
 
     @ViewBuilder private var pagination: some View {
         if store.cursor != nil {
-            if store.items.count >= 1000 { Text("已加载 1000 项，请缩小筛选范围").font(.caption) }
+            if store.items.count >= 1000 { Text("已加载 1000 项，请缩小筛选范围", bundle: .module).font(.caption) }
             else { catalogAction("加载更多") { Task { await load(more: true) } }.disabled(store.loading) }
         }
     }
@@ -292,12 +293,12 @@ public struct ResourceBrowser: View {
             Section {
                 HStack {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("搜索标题、摘要、标签", text: $query)
+                    TextField(strings("搜索标题、摘要、标签"), text: $query)
                         .submitLabel(.search)
                         .accessibilityIdentifier("resources.catalog.search")
                     if !query.isEmpty {
                         Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
-                            .buttonStyle(.corptieInline).accessibilityLabel("清除搜索")
+                            .buttonStyle(.corptieInline).accessibilityLabel(Text("清除搜索", bundle: .module))
                     }
                 }
                 .padding(.horizontal, 12).frame(minHeight: 44)
@@ -321,10 +322,10 @@ public struct ResourceBrowser: View {
                 } header: {
                     HStack {
                         if let day = group.id {
-                            if Calendar.current.isDateInToday(day) { Text("今天") }
-                            else if Calendar.current.isDateInYesterday(day) { Text("昨天") }
+                            if Calendar.current.isDateInToday(day) { Text("今天", bundle: .module) }
+                            else if Calendar.current.isDateInYesterday(day) { Text("昨天", bundle: .module) }
                             else { Text(day, format: .dateTime.year().month().day()) }
-                        } else { Text("时间不可用") }
+                        } else { Text("时间不可用", bundle: .module) }
                         Spacer()
                         Text("\(group.rows.count) 项")
                     }
@@ -334,19 +335,19 @@ public struct ResourceBrowser: View {
         }
         .listStyle(.insetGrouped)
         .scrollDismissesKeyboard(.interactively)
-        .navigationTitle("资源管理")
+        .navigationTitle(strings("资源管理"))
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Menu {
-                    Button("最近更新", systemImage: sort == "updated" ? "checkmark" : "clock") { sort = "updated" }
-                    Button("最近创建", systemImage: sort == "created" ? "checkmark" : "calendar") { sort = "created" }
+                    Button(strings("最近更新"), systemImage: sort == "updated" ? "checkmark" : "clock") { sort = "updated" }
+                    Button(strings("最近创建"), systemImage: sort == "created" ? "checkmark" : "calendar") { sort = "created" }
                     Divider()
-                    Button("刷新资源", systemImage: "arrow.clockwise") { refreshID &+= 1 }
+                    Button(strings("刷新资源"), systemImage: "arrow.clockwise") { refreshID &+= 1 }
                         .accessibilityIdentifier("resources.catalog.refresh")
                 } label: { Image(systemName: "slider.horizontal.3") }
                 .corptieIconMenuStyle()
-                .accessibilityLabel("排序与刷新")
+                .accessibilityLabel(Text("排序与刷新", bundle: .module))
                 if store.canCreate { createButton.buttonStyle(.corptieInline) }
             }
         }
@@ -367,7 +368,7 @@ public struct ResourceBrowser: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(item.title).font(.body.weight(.semibold)).lineLimit(2).multilineTextAlignment(.leading)
                     HStack(spacing: 5) {
-                        Text(item.projectName.isEmpty ? "会话资源" : item.projectName).lineLimit(1)
+                        Text(item.projectName.isEmpty ? strings("会话资源") : item.projectName).lineLimit(1)
                         Text("·")
                         if let version = item.matchedVersion { Text("v\(version)") }
                         else { Text(item.previewState == "draft" ? "草稿" : "v\(item.currentVersion)") }
@@ -410,7 +411,7 @@ public struct ResourceBrowser: View {
             .accessibilityIdentifier("resources.reader")
     }
     private var catalogTitle: some View {
-        Label("资源管理", systemImage: "folder")
+        Label(strings("资源管理"), systemImage: "folder")
             .font(columnLayout == nil ? .headline : WorkbenchTypography.font(for: .conversationTitle))
             .accessibilityIdentifier("resources.catalog.title")
     }
@@ -420,12 +421,12 @@ public struct ResourceBrowser: View {
     }
     private var createButton: some View {
         Button { showCreate = true } label: { Image(systemName: "plus") }
-            .help("创建 Artifact").accessibilityLabel("创建 Artifact")
+            .help(Text("创建 Artifact", bundle: .module)).accessibilityLabel(Text("创建 Artifact", bundle: .module))
             .accessibilityIdentifier("resources.catalog.create")
     }
     private var refreshButton: some View {
         Button { refreshID &+= 1 } label: { Image(systemName: "arrow.clockwise") }
-            .help("刷新资源").accessibilityLabel("刷新资源")
+            .help(Text("刷新资源", bundle: .module)).accessibilityLabel(Text("刷新资源", bundle: .module))
             .accessibilityIdentifier("resources.catalog.refresh")
     }
     @ViewBuilder private func catalogHeader(trailingInset: CGFloat) -> some View {
@@ -454,7 +455,7 @@ public struct ResourceBrowser: View {
                 catalogHeader(trailingInset: trailingInset)
                     .buttonStyle(.corptieInline)
                     .controlSize(.small)
-                TextField("搜索标题、摘要、标签", text: $query)
+                TextField(strings("搜索标题、摘要、标签"), text: $query)
                     .corptieTextField()
                     .accessibilityIdentifier("resources.catalog.search")
             }
@@ -462,7 +463,7 @@ public struct ResourceBrowser: View {
             projectPagination
             HStack {
                 statusFilter
-                CorptiePicker("排序", selection: $sort) { Text("最近更新").tag("updated"); Text("最近创建").tag("created") }
+                CorptiePicker(strings("排序"), selection: $sort) { Text("最近更新", bundle: .module).tag("updated"); Text("最近创建", bundle: .module).tag("created") }
             }.labelsHidden().controlSize(.small)
             catalogMessages
             ScrollView {
@@ -474,7 +475,7 @@ public struct ResourceBrowser: View {
                                 Text(item.title).font(.system(size: 13, weight: .medium)).lineLimit(2)
                                 if !item.summary.isEmpty { Text(item.summary).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
                                 HStack {
-                                    Text(item.projectName.isEmpty ? "会话资源" : item.projectName); Spacer()
+                                    Text(item.projectName.isEmpty ? strings("会话资源") : item.projectName); Spacer()
                                     if let version = item.matchedVersion { Text("v\(version)") }
                                     else { Text(item.previewState == "draft" ? "草稿" : "v\(item.currentVersion)") }
                                 }.font(.caption2).foregroundStyle(.secondary)
@@ -494,12 +495,12 @@ public struct ResourceBrowser: View {
                            changed: { refreshID &+= 1 }, removed: { self.focus = nil; refreshID &+= 1 }).id(focus)
         } else {
             ContentUnavailableView {
-                Label(connected ? "选择资源查看内容" : "资源服务未连接", systemImage: "doc.text.magnifyingglass")
+                Label(connected ? strings("选择资源查看内容") : strings("资源服务未连接"), systemImage: "doc.text.magnifyingglass")
             } description: {
-                Text(connected ? "从左侧选择文档，查看内容、版本和关联会话。" : "连接恢复后，资源列表将重新加载。")
+                Text(connected ? strings("从左侧选择文档，查看内容、版本和关联会话。") : strings("连接恢复后，资源列表将重新加载。"))
             } actions: {
                 if connected && store.canCreate {
-                    Button("创建资源") { showCreate = true }.buttonStyle(.corptiePrimary)
+                    Button(strings("创建资源")) { showCreate = true }.buttonStyle(.corptiePrimary)
                 }
             }
             .overlay(alignment: .topTrailing) { desktopHeader?.titlebarStatus?.padding(.trailing, 16) }
@@ -532,6 +533,7 @@ private extension View {
 }
 
 private struct ResourceDetail: View {
+    @Environment(\.conversationStrings) private var strings
     private enum Editor: String, Identifiable { case metadata, publish; var id: String { rawValue } }
     let focus: ClientResourceFocus
     let active: Bool
@@ -582,13 +584,13 @@ private struct ResourceDetail: View {
     private func documentActions(_ detail: ClientResourceDetail) -> some View {
         HStack(spacing: 8) {
             if openFile != nil {
-                Button("打开", systemImage: "arrow.up.forward.app") { Task { await openSelectedFile() } }
+                Button(strings("打开"), systemImage: "arrow.up.forward.app") { Task { await openSelectedFile() } }
                     .buttonStyle(.corptieAction)
-                    .help("使用系统 App 打开")
+                    .help(Text("使用系统 App 打开", bundle: .module))
                     .disabled(selectedVersion == nil || !detail.resource.capabilities.contains("read"))
             }
             if detail.resource.capabilities.contains("publish") {
-                Button("编辑…", systemImage: "square.and.pencil") {
+                Button(strings("编辑…"), systemImage: "square.and.pencil") {
                     editingResource = detail.resource; approvePublication = false
                     editingSelection = readSelection
                     editedContent = chunks.map(\.text).joined(); editor = .publish
@@ -597,13 +599,13 @@ private struct ResourceDetail: View {
                            || readSelection?.version != version)
             }
             Menu {
-                Button(offset == nil ? "复制正文" : "复制已载入正文", systemImage: "doc.on.doc") {
+                Button(offset == nil ? strings("复制正文") : strings("复制已载入正文"), systemImage: "doc.on.doc") {
                     copyResourceText(chunks.map(\.text).joined())
                 }.disabled(binary || chunks.isEmpty)
                 if detail.resource.capabilities.contains("export") {
-                    Button("导出此版本…", systemImage: "square.and.arrow.up") { Task { await exportVersion() } }
+                    Button(strings("导出此版本…"), systemImage: "square.and.arrow.up") { Task { await exportVersion() } }
                         .disabled((selectedVersion?.byteLength ?? 0) > 16 * 1024 * 1024)
-                        .help("导出当前所选版本，直接导出上限 16 MiB")
+                        .help(Text("导出当前所选版本，直接导出上限 16 MiB", bundle: .module))
                 }
                 Divider()
                 if detail.resource.capabilities.contains("keep"), let pin = selectedVersion {
@@ -629,20 +631,20 @@ private struct ResourceDetail: View {
                     }
                 }
                 if revealFile != nil {
-                    Button("打开所在文件夹", systemImage: "folder") { Task { await revealSelectedFile() } }
+                    Button(strings("打开所在文件夹"), systemImage: "folder") { Task { await revealSelectedFile() } }
                         .disabled(selectedVersion == nil || !detail.resource.capabilities.contains("read"))
                 }
                 if detail.resource.capabilities.contains("metadata") {
-                    Button("编辑信息") {
+                    Button(strings("编辑信息")) {
                         editingResource = detail.resource; editedTitle = detail.resource.title
                         editedSummary = detail.resource.summary; editor = .metadata
                     }
                 }
                 if detail.resource.capabilities.contains("revoke") {
                     Divider()
-                    Button("删除资源…", role: .destructive) { deleteConfirm = true }
+                    Button(strings("删除资源…"), role: .destructive) { deleteConfirm = true }
                 }
-            } label: { Label("更多", systemImage: "ellipsis") }
+            } label: { Label(strings("更多"), systemImage: "ellipsis") }
             .corptieIconMenuStyle()
             .menuIndicator(.hidden)
         }
@@ -653,9 +655,9 @@ private struct ResourceDetail: View {
 
     private func versionInfo(_ detail: ClientResourceDetail) -> some View {
         HStack(spacing: 8) {
-            Text(detail.resource.projectName.isEmpty ? "会话资源" : detail.resource.projectName)
+            Text(detail.resource.projectName.isEmpty ? strings("会话资源") : detail.resource.projectName)
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            CorptiePicker("版本", selection: $version) {
+            CorptiePicker(strings("版本"), selection: $version) {
                 ForEach(detail.versions) { value in
                     Text("v\(value.version)\(value.approvalStatus == "draft" ? " · 草稿" : "")").tag(value.version)
                 }
@@ -670,29 +672,29 @@ private struct ResourceDetail: View {
                     if isPhoneCatalog {
                         Text(detail.resource.title).font(.title2.bold()).textSelection(.enabled)
                     }
-                    if focus.version == version { Text("正在查看会话引用的固定版本，不会自动跟随更新").font(.caption).foregroundStyle(.secondary) }
-                    else if focus.version != nil { Text("正在预览其他版本，原会话引用未改变").font(.caption).foregroundStyle(.secondary) }
-                    if version > 0 && detail.resource.currentVersion > version { Text("有更新版本，可从版本菜单选择；当前阅读内容保持不变").font(.caption).foregroundStyle(.secondary) }
+                    if focus.version == version { Text("正在查看会话引用的固定版本，不会自动跟随更新", bundle: .module).font(.caption).foregroundStyle(.secondary) }
+                    else if focus.version != nil { Text("正在预览其他版本，原会话引用未改变", bundle: .module).font(.caption).foregroundStyle(.secondary) }
+                    if version > 0 && detail.resource.currentVersion > version { Text("有更新版本，可从版本菜单选择；当前阅读内容保持不变", bundle: .module).font(.caption).foregroundStyle(.secondary) }
                     if let previewImage, loadedVersion == version {
                         Image(decorative: previewImage, scale: 1)
                             .resizable().scaledToFit().frame(maxWidth: .infinity)
                             .accessibilityLabel(detail.resource.title)
                     } else if binary && loading {
-                        ProgressView("正在加载图片…")
-                    } else if binary && error == nil { Text("此版本无法直接预览，请在“更多”中选择“导出此版本”获取原文件。").foregroundStyle(.secondary) }
-                    if selectedVersion?.mimeType == "application/vnd.corptie.repository-reference" { Text("此资源引用仓库中的文件，不存储独立正文。").foregroundStyle(.secondary) }
+                        ProgressView(strings("正在加载图片…"))
+                    } else if binary && error == nil { Text("此版本无法直接预览，请在“更多”中选择“导出此版本”获取原文件。", bundle: .module).foregroundStyle(.secondary) }
+                    if selectedVersion?.mimeType == "application/vnd.corptie.repository-reference" { Text("此资源引用仓库中的文件，不存储独立正文。", bundle: .module).foregroundStyle(.secondary) }
                     ForEach(chunks) { chunk in ResourceDocumentView(chunk: chunk) }
-                    if let error { Text(error).font(.caption).foregroundStyle(.red); Button("重试") { beginRead() }.buttonStyle(.corptieAction) }
+                    if let error { Text(error).font(.caption).foregroundStyle(.red); Button(strings("重试")) { beginRead() }.buttonStyle(.corptieAction) }
                     if offset != nil && !binary && error == nil {
-                        if loadedPages >= 32 { Text("已达到预览上限，请在“更多”中选择“导出此版本”导出全文").font(.caption) }
-                        else { Button(loading ? "读取中…" : "继续读取") { beginRead() }.buttonStyle(.corptieAction).disabled(loading) }
+                        if loadedPages >= 32 { Text("已达到预览上限，请在“更多”中选择“导出此版本”导出全文", bundle: .module).font(.caption) }
+                        else { Button(loading ? strings("读取中…") : strings("继续读取")) { beginRead() }.buttonStyle(.corptieAction).disabled(loading) }
                     }
-                    DisclosureGroup("来源与关联") {
+                    DisclosureGroup(strings("来源与关联")) {
                         VStack(alignment: .leading, spacing: 10) {
                             if let id = detail.resource.sourceSessionId {
                                 Button { openSession(id) } label: {
                                     if isPhoneCatalog {
-                                        Label(detail.resource.sourceTitle.isEmpty ? "打开来源会话" : detail.resource.sourceTitle,
+                                        Label(detail.resource.sourceTitle.isEmpty ? strings("打开来源会话") : detail.resource.sourceTitle,
                                               systemImage: "bubble.left")
                                             .frame(maxWidth: .infinity, alignment: .leading)
                                     } else {
@@ -700,13 +702,13 @@ private struct ResourceDetail: View {
                                     }
                                 }.buttonStyle(.corptieAction)
                             }
-                            if detail.references.isEmpty { Text("没有显式引用；来源记录不代表已加入模型上下文").font(.caption).foregroundStyle(.secondary) }
+                            if detail.references.isEmpty { Text("没有显式引用；来源记录不代表已加入模型上下文", bundle: .module).font(.caption).foregroundStyle(.secondary) }
                             if detail.resource.capabilities.contains("reference"), !detail.targets.isEmpty {
-                                CorptiePicker("关联到会话（最近 100 个）", selection: $targetSession) {
-                                    Text("选择会话").tag("")
+                                CorptiePicker(strings("关联到会话（最近 100 个）"), selection: $targetSession) {
+                                    Text("选择会话", bundle: .module).tag("")
                                     ForEach(detail.targets) { Text($0.title).tag($0.id) }
                                 }
-                                Button("关联当前版本") {
+                                Button(strings("关联当前版本")) {
                                     guard let target = detail.targets.first(where: { $0.id == targetSession }) else { return }
                                     Task {
                                         let targetKey = target.logicalSessionId == nil ? "sessionId" : "logicalSessionId"
@@ -720,17 +722,17 @@ private struct ResourceDetail: View {
                             ForEach(detail.references.filter { $0.revokedAt == nil }) { ref in
                                 HStack {
                                     Text("v\(ref.version) · \(ref.policy)").font(.caption)
-                                    if let id = ref.logicalSessionId ?? ref.sessionId { Button("打开会话") { openSession(id) }.buttonStyle(.corptieAction) }
+                                    if let id = ref.logicalSessionId ?? ref.sessionId { Button(strings("打开会话")) { openSession(id) }.buttonStyle(.corptieAction) }
                                     if detail.resource.capabilities.contains("reference") {
-                                        Button("移除引用", role: .destructive) { removingReference = ref.id }.buttonStyle(.corptieAction).disabled(busy)
+                                        Button(strings("移除引用"), role: .destructive) { removingReference = ref.id }.buttonStyle(.corptieAction).disabled(busy)
                                     }
                                 }
                             }
-                            if detail.referencesTruncated { Text("仅展示最近 100 条引用").font(.caption).foregroundStyle(.secondary) }
-                            if detail.versionsTruncated { Text("版本选择展示最近 100 版；会话固定引用仍可打开对应历史版本").font(.caption).foregroundStyle(.secondary) }
+                            if detail.referencesTruncated { Text("仅展示最近 100 条引用", bundle: .module).font(.caption).foregroundStyle(.secondary) }
+                            if detail.versionsTruncated { Text("版本选择展示最近 100 版；会话固定引用仍可打开对应历史版本", bundle: .module).font(.caption).foregroundStyle(.secondary) }
                         }.padding(.top, 8)
                     }
-                } else if let error { Text(error).foregroundStyle(.red); Button("重试") { Task { await loadDetail() } }.buttonStyle(.corptieAction) }
+                } else if let error { Text(error).foregroundStyle(.red); Button(strings("重试")) { Task { await loadDetail() } }.buttonStyle(.corptieAction) }
                 else { ProgressView() }
             }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -809,11 +811,11 @@ private struct ResourceDetail: View {
             await loadNext()
         }
         .onDisappear { readTask?.cancel(); readTask = nil }
-        .confirmationDialog("删除资源将影响现有引用，移除会话引用不会删除资源。是否继续？", isPresented: $deleteConfirm, titleVisibility: .visible) {
-            Button("删除资源", role: .destructive) { Task { await command("revoke", fields: ["confirmed": .bool(true)]) } }
+        .confirmationDialog(strings("删除资源将影响现有引用，移除会话引用不会删除资源。是否继续？"), isPresented: $deleteConfirm, titleVisibility: .visible) {
+            Button(strings("删除资源"), role: .destructive) { Task { await command("revoke", fields: ["confirmed": .bool(true)]) } }
         }
-        .confirmationDialog("只移除此会话引用，不删除资源原文？", isPresented: Binding(get: { removingReference != nil }, set: { if !$0 { removingReference = nil } }), titleVisibility: .visible) {
-            Button("移除引用", role: .destructive) {
+        .confirmationDialog(strings("只移除此会话引用，不删除资源原文？"), isPresented: Binding(get: { removingReference != nil }, set: { if !$0 { removingReference = nil } }), titleVisibility: .visible) {
+            Button(strings("移除引用"), role: .destructive) {
                 if let id = removingReference { Task { await command("unreference", fields: ["referenceId": .string(id), "confirmed": .bool(true)]) } }
                 removingReference = nil
             }
@@ -824,17 +826,17 @@ private struct ResourceDetail: View {
         }
         .sheet(item: $editor, onDismiss: { editingResource = nil; editingSelection = nil }) { mode in
             VStack(alignment: .leading, spacing: 14) {
-                Text(mode == .metadata ? "编辑资源信息" : "发布新版本").font(.headline)
+                Text(mode == .metadata ? strings("编辑资源信息") : strings("发布新版本")).font(.headline)
                 if mode == .metadata {
-                    TextField("标题", text: $editedTitle)
-                    TextField("摘要", text: $editedSummary, axis: .vertical).lineLimit(3...6)
+                    TextField(strings("标题"), text: $editedTitle)
+                    TextField(strings("摘要"), text: $editedSummary, axis: .vertical).lineLimit(3...6)
                 } else {
-                    Text("不会改变已有固定版本引用").font(.caption).foregroundStyle(.secondary)
-                    Toggle("批准新版本（默认保存为草稿）", isOn: $approvePublication)
+                    Text("不会改变已有固定版本引用", bundle: .module).font(.caption).foregroundStyle(.secondary)
+                    Toggle(strings("批准新版本（默认保存为草稿）"), isOn: $approvePublication)
                     TextEditor(text: $editedContent).font(.system(.body, design: .monospaced)).frame(minHeight: 260)
                 }
                 if let error { Text(error).font(.caption).foregroundStyle(.red) }
-                HStack { Button("取消") { editor = nil }.buttonStyle(.corptieInline); Spacer(); Button("保存") {
+                HStack { Button(strings("取消")) { editor = nil }.buttonStyle(.corptieInline); Spacer(); Button(strings("保存")) {
                     Task {
                         if mode == .metadata {
                             await command("metadata", fields: ["title": .string(editedTitle), "summary": .string(editedSummary)])
@@ -1050,6 +1052,7 @@ private struct ResourceExportDocument: FileDocument {
 }
 
 private struct ResourceCreateForm: View {
+    @Environment(\.conversationStrings) private var strings
     let projects: [(id: String, name: String)]
     let initialProject: String
     let api: @MainActor () async throws -> ClientResourceAPI
@@ -1068,19 +1071,19 @@ private struct ResourceCreateForm: View {
     @State private var importedType = "text/markdown"
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("创建 Artifact").font(.headline)
-            CorptiePicker("所属项目", selection: $project) { ForEach(projects, id: \.id) { Text($0.name).tag($0.id) } }
-            TextField("标题", text: $title)
-            TextField("摘要", text: $summary)
+            Text("创建 Artifact", bundle: .module).font(.headline)
+            CorptiePicker(strings("所属项目"), selection: $project) { ForEach(projects, id: \.id) { Text($0.name).tag($0.id) } }
+            TextField(strings("标题"), text: $title)
+            TextField(strings("摘要"), text: $summary)
             if let importedBytes {
                 Text("\(importedName) · \(importedBytes.count) bytes").textSelection(.enabled)
-                Button("改为手动输入") { self.importedBytes = nil; importedType = "text/markdown" }
+                Button(strings("改为手动输入")) { self.importedBytes = nil; importedType = "text/markdown" }
                     .buttonStyle(.corptieAction)
             } else { TextEditor(text: $content).font(.system(.body, design: .monospaced)).frame(minHeight: 240) }
-            Button("从文件导入…") { fileImporter = true }.buttonStyle(.corptieAction).disabled(busy)
-            Text("保存为草稿，上限 128 KiB。导入会复制内容，原文件不变；普通文件引用不需要导入。").font(.caption).foregroundStyle(.secondary)
+            Button(strings("从文件导入…")) { fileImporter = true }.buttonStyle(.corptieAction).disabled(busy)
+            Text("保存为草稿，上限 128 KiB。导入会复制内容，原文件不变；普通文件引用不需要导入。", bundle: .module).font(.caption).foregroundStyle(.secondary)
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
-            HStack { Button("取消") { dismiss() }.buttonStyle(.corptieInline); Spacer(); Button(busy ? "保存中…" : "保存") { Task { await save() } }.buttonStyle(.corptieAction)
+            HStack { Button(strings("取消")) { dismiss() }.buttonStyle(.corptieInline); Spacer(); Button(busy ? strings("保存中…") : strings("保存")) { Task { await save() } }.buttonStyle(.corptieAction)
                     .disabled(busy || project.isEmpty || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || content.utf8.count > 128 * 1024) }
         }.padding(24).frame(minWidth: 280, idealWidth: 520)
         .fileImporter(isPresented: $fileImporter, allowedContentTypes: [.data]) { result in

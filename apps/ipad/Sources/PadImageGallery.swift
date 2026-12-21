@@ -204,7 +204,7 @@ struct PadZoomableImage: UIViewRepresentable {
             addSubview(picture)
             let doubleTap = UITapGestureRecognizer(target: self, action: #selector(toggleZoom))
             doubleTap.numberOfTapsRequired = 2; addGestureRecognizer(doubleTap)
-            accessibilityLabel = "图片预览，可双指缩放"
+            accessibilityLabel = PadL10n("图片预览，可双指缩放")
         }
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
         func setImage(_ image: UIImage) {

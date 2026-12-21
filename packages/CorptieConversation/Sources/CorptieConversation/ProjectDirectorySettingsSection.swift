@@ -2,6 +2,7 @@ import SwiftUI
 import CorptieClientCore
 
 public struct ProjectDirectorySettingsSection: View {
+    @Environment(\.conversationStrings) private var strings
     private let chooseLocalDirectories: (() -> [URL])?
     private let api: () async throws -> ClientSessionAPI
     @State private var draft: [String] = []
@@ -17,37 +18,37 @@ public struct ProjectDirectorySettingsSection: View {
     }
 
     public var body: some View {
-        Section("项目目录") {
+        Section(strings("项目目录")) {
             ForEach(draft, id: \.self) { path in
                 HStack {
                     DirectoryPathLabel(path)
                     Spacer()
-                    if path == draft.first { Text("默认").font(.caption).foregroundStyle(.secondary) }
+                    if path == draft.first { Text("默认", bundle: .module).font(.caption).foregroundStyle(.secondary) }
                     Menu {
                         if path != draft.first {
-                            Button("设为默认目录") {
+                            Button(strings("设为默认目录")) {
                                 draft.removeAll { $0 == path }
                                 draft.insert(path, at: 0)
                             }
                         }
-                        Button("移除目录", role: .destructive) { draft.removeAll { $0 == path } }
+                        Button(strings("移除目录"), role: .destructive) { draft.removeAll { $0 == path } }
                             .disabled(draft.count == 1)
                     } label: { Image(systemName: "ellipsis.circle") }
                     .corptieIconMenuStyle()
                     .fixedSize()
-                    .accessibilityLabel(Text("目录操作") + Text(verbatim: " " + path))
+                    .accessibilityLabel(Text("目录操作", bundle: .module) + Text(verbatim: " " + path))
                 }
             }
             let addDirectory = Menu {
                 if let chooseLocalDirectories {
-                    Button("选择本机文件夹…") {
+                    Button(strings("选择本机文件夹…")) {
                         for url in chooseLocalDirectories() { append(url.path) }
                     }
                 }
-                Button("输入主机路径…") { enteringPath = true }
+                Button(strings("输入主机路径…")) { enteringPath = true }
             } label: {
                 HStack {
-                    Text("添加目录")
+                    Text("添加目录", bundle: .module)
                     if draft == saved && busy {
                         Spacer()
                         ProgressView().controlSize(.small)
@@ -62,21 +63,21 @@ public struct ProjectDirectorySettingsSection: View {
                     addDirectory.corptieMenuStyle()
                     Spacer()
                     if busy { ProgressView().controlSize(.small) }
-                    Button("取消") { draft = saved }.buttonStyle(.corptieInline)
-                    Button("保存") { Task { await update(save: true) } }.buttonStyle(.corptiePrimary)
+                    Button(strings("取消")) { draft = saved }.buttonStyle(.corptieInline)
+                    Button(strings("保存")) { Task { await update(save: true) } }.buttonStyle(.corptiePrimary)
                 }
             }
             if enteringPath {
                 HStack {
-                    TextField("主机上的绝对路径", text: $input)
+                    TextField(strings("主机上的绝对路径"), text: $input)
                         .onSubmit { acceptInput() }
-                    Button("添加", action: acceptInput).buttonStyle(.corptieAction).disabled(!input.hasPrefix("/"))
-                    Button("取消") { input = ""; enteringPath = false }.buttonStyle(.corptieInline)
+                    Button(strings("添加"), action: acceptInput).buttonStyle(.corptieAction).disabled(!input.hasPrefix("/"))
+                    Button(strings("取消")) { input = ""; enteringPath = false }.buttonStyle(.corptieInline)
                 }
             }
             if let error {
                 Text(error).foregroundStyle(.red)
-                if saved.isEmpty { Button("重新加载") { Task { await update(save: false) } }.corptieFormRow() }
+                if saved.isEmpty { Button(strings("重新加载")) { Task { await update(save: false) } }.corptieFormRow() }
             }
         }
         .disabled(busy)

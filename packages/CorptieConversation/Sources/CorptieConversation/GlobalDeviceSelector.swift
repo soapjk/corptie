@@ -51,7 +51,7 @@ public struct GlobalDeviceSelector: View {
         }
         .buttonStyle(.corptieCircle)
         .help(summary)
-        .accessibilityLabel("筛选设备")
+        .accessibilityLabel(Text("筛选设备", bundle: .module))
         .accessibilityValue(summary)
         .conversationCard(isPresented: $presented, above: true) {
             DeviceMenu(devices: devices, selection: $selection, refresh: refresh) { presented = false }
@@ -59,7 +59,7 @@ public struct GlobalDeviceSelector: View {
     }
 
     private func selectionSummary(total: Int, hasDevices: Bool) -> Text {
-        if total == 0 { return Text("暂未发现设备") }
+        if total == 0 { return Text("暂未发现设备", bundle: .module) }
         if !hasDevices { return Text("已选择 \(total) 台设备，暂未列出") }
         return selection == nil ? Text("全部设备，共 \(total) 台") : Text("已选择 \(total) 台设备")
     }
@@ -131,6 +131,7 @@ public struct GlobalDeviceSelector: View {
 }
 
 private struct DeviceMenu: View {
+    @Environment(\.conversationStrings) private var strings
     let devices: [GlobalDeviceOption]
     @Binding var selection: Set<String>?
     let refresh: (() -> Void)?
@@ -141,24 +142,24 @@ private struct DeviceMenu: View {
         let rows = GlobalDeviceOption.matching(query, in: devices)
         VStack(spacing: 8) {
             HStack(spacing: 10) {
-                Text("筛选设备").font(.headline)
+                Text("筛选设备", bundle: .module).font(.headline)
                 Spacer()
                 if let refresh {
                     Button(action: refresh) {
                         Image(systemName: "arrow.clockwise").frame(width: 32, height: 32).contentShape(Rectangle())
                     }
                     .buttonStyle(.corptieInline)
-                    .accessibilityLabel("刷新设备")
+                    .accessibilityLabel(Text("刷新设备", bundle: .module))
                 }
-                Button("完成", action: close).buttonStyle(.corptieAction)
+                Button(strings("完成"), action: close).buttonStyle(.corptieAction)
             }
-            TextField("搜索设备", text: $query)
+            TextField(strings("搜索设备"), text: $query)
                 .autocorrectionDisabled()
                 .corptieTextField()
             Button { selection = nil } label: {
                 HStack {
                     Image(systemName: "square.stack.3d.up")
-                    Text("全部设备")
+                    Text("全部设备", bundle: .module)
                     Spacer()
                     if selection == nil { Image(systemName: "checkmark") }
                 }
@@ -169,7 +170,7 @@ private struct DeviceMenu: View {
             .accessibilityAddTraits(selection == nil ? .isSelected : [])
             Divider()
             if rows.isEmpty {
-                Text(devices.isEmpty ? "暂未发现设备" : "没有匹配的设备")
+                Text(devices.isEmpty ? strings("暂未发现设备") : strings("没有匹配的设备"))
                     .foregroundStyle(.secondary).padding(.vertical, 14)
             } else {
                 ScrollView {
@@ -212,10 +213,10 @@ private struct DeviceMenu: View {
             .accessibilityAddTraits(selected ? .isSelected : [])
             .help([device.name, device.detail].compactMap { $0 }.joined(separator: "\n"))
             Button { selection = [device.id] } label: {
-                Text("仅此").font(.callout).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                Text("仅此", bundle: .module).font(.callout).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(.corptieInline)
-            .accessibilityLabel(Text("仅选择\(device.name)"))
+            .accessibilityLabel(Text("仅选择\(device.name)", bundle: .module))
         }
     }
 }

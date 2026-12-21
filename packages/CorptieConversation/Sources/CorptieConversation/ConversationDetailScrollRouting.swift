@@ -210,7 +210,7 @@ struct DetailCardScrollActivation: ViewModifier {
         if let router {
             content
                 .overlay { DetailCardProbe(router: router, id: id, reordering: reordering, cardID: cardDrag?.cardID).accessibilityHidden(true) }
-                .accessibilityAction(named: Text("激活卡片滚动")) { router.activate(id) }
+                .accessibilityAction(named: Text("激活卡片滚动", bundle: .module)) { router.activate(id) }
         } else { content }
     }
 }

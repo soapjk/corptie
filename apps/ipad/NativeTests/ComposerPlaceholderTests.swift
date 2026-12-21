@@ -4,6 +4,12 @@ import CorptieConversation
 @testable import CorptieMobile
 
 @MainActor final class ComposerPlaceholderTests: XCTestCase {
+    func testMobileAppBundlesBothControlLanguages() {
+        XCTAssertTrue(Bundle.main.localizations.contains("en"))
+        XCTAssertTrue(Bundle.main.localizations.contains("zh-Hans"))
+        XCTAssertEqual(PadTab.settings.title, Bundle.main.localizedString(forKey: "设置", value: nil, table: nil))
+    }
+
     private func makeEditor() -> PadComposerTextView.SubmitTextView {
         let view = PadComposerTextView.SubmitTextView(frame: CGRect(x: 0, y: 0, width: 320, height: 40))
         view.placeholder = "Send instruction"

@@ -18,7 +18,7 @@ public struct ConversationIntegrationAcceptance<Actions: View>: View {
     @State private var requestToken = UUID()
 
     public init(taskID: String, api: @escaping @MainActor () async throws -> ClientTaskHierarchyAPI,
-                openParent: ((String) -> Void)? = nil, localize: @escaping (String) -> String = { $0 },
+                openParent: ((String) -> Void)? = nil, localize: @escaping (String) -> String = { NSLocalizedString($0, comment: "") },
                 worktreeTarget: String? = nil,
                 @ViewBuilder actions: @escaping (TaskIntegrationAcceptanceStatus?) -> Actions) {
         self.taskID = taskID; self.api = api; self.openParent = openParent

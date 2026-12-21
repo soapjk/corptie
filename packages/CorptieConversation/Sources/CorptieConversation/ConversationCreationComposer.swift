@@ -139,7 +139,7 @@ public struct ConversationModelButton<Picker: View>: View {
                     Image(systemName: "bolt.fill")
                         .imageScale(compactCreation ? .small : .medium)
                         .foregroundStyle(ComposerPalette.modelAccent)
-                        .accessibilityLabel("Fast")
+                        .accessibilityLabel(Text("Fast", bundle: .module))
                 }
                 if compact && hovered && step != nil && !reasoning.isEmpty {
                     ComposerReasoningIndicator(value: reasoning, labels: reasoningLabels, height: 14, fontSize: 10)
@@ -208,7 +208,7 @@ public struct ConversationCreationComposer<Content: View, Usage: View>: View {
     let usage: Usage
     let destinationID: Int
     let locked: Bool
-    @Environment(\.locale) private var locale
+    @Environment(\.conversationStrings) private var strings
     @Environment(\.compactCreationControls) private var compact
 
     public init(destinationID: Int, locked: Bool = false, providers: [ClientCatalogProvider], selection: SessionModelSelection, catalog: ClientProviderModels?,
@@ -267,7 +267,7 @@ public struct ConversationCreationComposer<Content: View, Usage: View>: View {
                     Spacer(minLength: 0)
                     let editable = provider?.supports("configuration.permissions.update") == true
                     ComposerPermissionMenu(selection: editable ? permission : nil, disabled: provider == nil,
-                        unavailableReason: editable ? nil : String(localized: "当前设备或执行引擎不支持更改权限。", bundle: .module, locale: locale),
+                        unavailableReason: editable ? nil : strings("当前设备或执行引擎不支持更改权限。"),
                         select: selectPermission)
                         .accessibilityIdentifier("creation-permission-menu")
                 }
@@ -301,8 +301,8 @@ public struct ConversationCreationComposer<Content: View, Usage: View>: View {
     }
 
     private var modelButton: some View {
-        let model = selection.modelName(in: catalog) ?? String(localized: "默认模型", bundle: .module, locale: locale)
-        let title = String(localized: "选择执行引擎和模型", bundle: .module, locale: locale)
+        let model = selection.modelName(in: catalog) ?? strings("默认模型")
+        let title = strings("选择执行引擎和模型")
         let (level, labels, step) = reasoningControl
         let reasoning = level.map(ComposerModelLabel.reasoningShort) ?? ""
         return ConversationModelButton(logo: logo(provider?.id ?? ""), model: model, reasoning: reasoning,
@@ -313,15 +313,16 @@ public struct ConversationCreationComposer<Content: View, Usage: View>: View {
         }
         .disabled(providers.isEmpty)
         .help(title)
-        .accessibilityLabel([title, provider?.displayName, model, level].compactMap { $0 }.joined(separator: " · "))
+        .accessibilityLabel([title, provider?.displayName, model, level.map { strings(ComposerModelLabel.reasoningTitle($0)) }].compactMap { $0 }.joined(separator: " · "))
         .accessibilityIdentifier("creation-provider-model-menu")
-        .accessibilityValue(ComposerServiceTier.isFast(selection.serviceTier) ? "Fast" : "")
+        .accessibilityValue(ComposerServiceTier.isFast(selection.serviceTier) ? strings("Fast") : "")
     }
 }
 
 /// Browsing another provider never changes the draft until a row is chosen.
 /// Settings can reset the provider, a new conversation always keeps one selected.
 struct DraftModelPicker: View {
+    @Environment(\.conversationStrings) private var strings
     let providers: [ClientCatalogProvider]
     let selection: SessionModelSelection
     let active: ClientProviderModels?
@@ -336,7 +337,6 @@ struct DraftModelPicker: View {
     @State private var selectionRevision = 0
     @State private var downloaded: (id: String, catalog: ClientProviderModels)?
     @State private var failure: String?
-    @Environment(\.locale) private var locale
 
     private var target: String { browsed ?? selection.providerId ?? fallbackProvider ?? "" }
     private var provider: ClientCatalogProvider? { providers.first { $0.id == target } }
@@ -348,8 +348,8 @@ struct DraftModelPicker: View {
 
     var body: some View {
         ConversationModelPicker(search: $search,
-            searchTitle: String(localized: "搜索模型", bundle: .module, locale: locale),
-            refreshTitle: String(localized: "刷新模型", bundle: .module, locale: locale),
+            searchTitle: strings("搜索模型"),
+            refreshTitle: strings("刷新模型"),
             refresh: { revision += 1 }) {
             if let resetTitle {
                 Button(resetTitle) { select(.init(), nil); browsed = nil; search = "" }
@@ -408,7 +408,7 @@ struct DraftModelPicker: View {
                 // A delayed refresh must not undo a choice made while it was in flight.
                 if current, resetTitle == nil, selectionRevision == previousSelection { select(selection, result) }
             } catch {
-                if !Task.isCancelled { failure = String(localized: "模型列表暂不可用，请刷新重试。", bundle: .module, locale: locale) }
+                if !Task.isCancelled { failure = strings("模型列表暂不可用，请刷新重试。") }
             }
         }
     }
@@ -429,7 +429,7 @@ struct DraftModelPicker: View {
             if provider.supports("configuration.serviceTier.switch"),
                let mode = ComposerServiceTier(tiers: model.serviceTiers, current: selection.serviceTier, available: true) {
                 ConversationFastModeToggle(mode: mode,
-                    hint: String(localized: "可能消耗更多额度或产生更高费用。", bundle: .module, locale: locale)) { value in
+                    hint: strings("可能消耗更多额度或产生更高费用。")) { value in
                     var updated = selection
                     updated.serviceTier = value
                     commit(updated, catalog)
@@ -437,11 +437,11 @@ struct DraftModelPicker: View {
             }
             if provider.supports("configuration.reasoning.switch"), let levels = model.reasoningLevels, !levels.isEmpty {
                 let preset = (model.id == catalog.currentModel ? catalog.currentReasoningLevel : nil) ?? model.defaultReasoningLevel
-                ConversationReasoningSlider(String(localized: "推理强度", bundle: .module, locale: locale),
+                ConversationReasoningSlider(strings("推理强度"),
                     levels: levels, current: selection.reasoningLevel, defaultLevel: preset,
                     label: { level in
-                        let title = ComposerModelLabel.reasoningTitle(level)
-                        return level == preset ? String(localized: "默认", bundle: .module, locale: locale) + " · " + title : title
+                        let title = strings(ComposerModelLabel.reasoningTitle(level))
+                        return level == preset ? strings("默认") + " · " + title : title
                     }, select: { level in
                         var updated = selection
                         updated.reasoningLevel = level == preset && resetTitle != nil ? nil : level

@@ -8,6 +8,11 @@
     <string>仅在您选择保存图片时，将消息原图添加到相册。</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>zh-Hans</string>
+	</array>
 	<key>CFBundleDisplayName</key>
 	<string>Corptie</string>
 	<key>CFBundleExecutable</key>

@@ -249,10 +249,10 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
         if isActive {
         VStack(spacing: 8) {
             if !reachable || syncError != nil {
-                Text("同步尚未就绪，状态和数量可能不是最新").font(.caption).foregroundStyle(.orange)
+                Text(L10n("同步尚未就绪，状态和数量可能不是最新")).font(.caption).foregroundStyle(.orange)
             }
             if browsing != nil {
-                    Button("返回", systemImage: "arrow.left") {
+                    Button(L10n("返回"), systemImage: "arrow.left") {
                         browseGeneration = UUID()
                         browsing = nil
                         isLoading = false
@@ -268,7 +268,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
                                 ForEach(pageTasks.filter { !isDeferred($0) }) { task in card(task) }
                                 if let loadError { Text(loadError).foregroundStyle(.red) }
                                 if hasMore || loadError != nil {
-                                    Button(isLoading ? "加载中…" : "加载更多") { loadPage(browsing, reset: false) }
+                                    Button(isLoading ? L10n("加载中…") : L10n("加载更多")) { loadPage(browsing, reset: false) }
                                         .buttonStyle(.corptieActionRow)
                                         .disabled(isLoading)
                                 }
@@ -425,7 +425,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
             }
         }
         .buttonStyle(SessionSelectionPressStyle()).consoleHoverFeedback().disabled(task.deletionStatus == "deleting").contextMenu {
-            Button("暂不处理") {
+            Button(L10n("暂不处理")) {
                 displayPreferences.setFixed(false, taskID: task.id)
                 deferred[task.id] = ConsoleAttentionPolicy.receipt(task, session: session)
                 if let data = try? JSONEncoder().encode(deferred) {
@@ -435,7 +435,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
                 deferralRevision &+= 1
             }
             .disabled(ConsoleAttentionPolicy.input(task, session: session, selected: false, deferred: false).running)
-            .help("立即从本机重点面板移出；若正在浏览，返回上次点击的可用卡片。新回复或新事项出现后重新显示。")
+            .help(L10n("立即从本机重点面板移出；若正在浏览，返回上次点击的可用卡片。新回复或新事项出现后重新显示。"))
             Divider()
             taskMenu(task)
         }
@@ -559,7 +559,7 @@ private struct CompactProjectCard<Content: View>: View {
                     }.buttonStyle(.corptieLink)
                 } else {
                     Button(action: discuss) {
-                        Text("讨论")
+                        Text(L10n("讨论"))
                             .font(.system(size: 10, weight: isChatSelected ? .semibold : .regular))
                             .foregroundStyle(isChatSelected ? Color.accentColor : Color.secondary)
                             .padding(.horizontal, 7)
@@ -575,7 +575,7 @@ private struct CompactProjectCard<Content: View>: View {
                         .fixedSize()
                         .overlay { ConsoleDiscussionActivityIndicator(isRunning: isChatRunning, isActive: isActive) }
                         .accessibilityValue(isChatSelected ? L10n("Selected") : "")
-                        .help("打开项目讨论")
+                        .help(L10n("打开项目讨论"))
                 }
                 Spacer(minLength: 8)
                 Button(action: createTask) {

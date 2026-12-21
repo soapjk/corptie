@@ -9,6 +9,7 @@ import UIKit
 #endif
 
 struct ConversationDetailWebCard: View {
+    @Environment(\.conversationStrings) private var strings
     let state: ClientDetailCardState
     let descriptor: ClientDetailRenderDescriptor
     let actions: ConversationDetailActions
@@ -27,10 +28,10 @@ struct ConversationDetailWebCard: View {
                     .onAppear { model.resume() }.onDisappear { model.suspend() }
                 if let error = model.error {
                     Label(error, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.secondary)
-                    Button("重新加载卡片") { model.reload() }.buttonStyle(.corptieInline).foregroundStyle(Color.accentColor)
+                    Button(strings("重新加载卡片")) { model.reload() }.buttonStyle(.corptieInline).foregroundStyle(Color.accentColor)
                 }
             } else {
-                Label("网页卡片版本不可用", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.secondary)
+                Label(strings("网页卡片版本不可用"), systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -68,6 +69,7 @@ private struct DetailWebWidthKey: PreferenceKey {
     @ObservationIgnored private var width: CGFloat = 0
     @ObservationIgnored private var textSize: CGFloat = 12
     @ObservationIgnored private var scheme = "light"
+    @ObservationIgnored private var locale = Locale.current
     @ObservationIgnored private var reloads = 0
 
     func make() -> WKWebView {
@@ -94,10 +96,11 @@ private struct DetailWebWidthKey: PreferenceKey {
         return view
     }
     func update(state: ClientDetailCardState, descriptor: ClientDetailRenderDescriptor, actions: ConversationDetailActions,
-                scheme: ColorScheme, textSize: CGFloat) {
+                scheme: ColorScheme, textSize: CGFloat, locale: Locale = .current) {
         self.state = state; self.descriptor = descriptor; self.actions = actions
         let newScheme = scheme == .dark ? "dark" : "light"
-        if self.scheme != newScheme || self.textSize != textSize { layout += 1 }
+        if self.scheme != newScheme || self.textSize != textSize || self.locale != locale { layout += 1 }
+        self.locale = locale
         self.scheme = newScheme; self.textSize = textSize
         send()
     }
@@ -124,7 +127,8 @@ private struct DetailWebWidthKey: PreferenceKey {
               let actions else { return }
         let sections = state.card.data[binding]?["sections"].items ?? []
         let offered = state.card.actions.filter { $0.kind == "navigation" }
-        let buttons: [[String: Any]] = offered.map { ["id": $0.id, "label": $0.label.fallback,
+        let strings = ConversationStrings(locale: locale)
+        let buttons: [[String: Any]] = offered.map { ["id": $0.id, "label": strings($0.label.fallback),
             "enabled": $0.available && actions.canPerform($0)] }
         let sectionData = sections.map { item -> [String: String] in
             ["id": item["id"].text ?? "", "title": item["title"].text ?? "", "preview": item["preview"].text ?? "", "body": item["body"].text ?? ""]
@@ -203,7 +207,7 @@ private struct ConversationDetailWebHost: NSViewRepresentable {
     let state: ClientDetailCardState; let descriptor: ClientDetailRenderDescriptor; let actions: ConversationDetailActions
     let scope: String; let scheme: ColorScheme; let textSize: CGFloat; let model: ConversationDetailWebModel
     func makeNSView(context: Context) -> WKWebView { let view = model.make(); updateNSView(view, context: context); return view }
-    func updateNSView(_ view: WKWebView, context: Context) { model.update(state: state, descriptor: descriptor, actions: actions, scheme: scheme, textSize: textSize) }
+    func updateNSView(_ view: WKWebView, context: Context) { model.update(state: state, descriptor: descriptor, actions: actions, scheme: scheme, textSize: textSize, locale: context.environment.locale) }
     static func dismantleNSView(_ view: WKWebView, coordinator: ()) {
         (view.navigationDelegate as? ConversationDetailWebModel)?.dismantle(view)
     }
@@ -213,7 +217,7 @@ private struct ConversationDetailWebHost: UIViewRepresentable {
     let state: ClientDetailCardState; let descriptor: ClientDetailRenderDescriptor; let actions: ConversationDetailActions
     let scope: String; let scheme: ColorScheme; let textSize: CGFloat; let model: ConversationDetailWebModel
     func makeUIView(context: Context) -> WKWebView { let view = model.make(); updateUIView(view, context: context); return view }
-    func updateUIView(_ view: WKWebView, context: Context) { model.update(state: state, descriptor: descriptor, actions: actions, scheme: scheme, textSize: textSize) }
+    func updateUIView(_ view: WKWebView, context: Context) { model.update(state: state, descriptor: descriptor, actions: actions, scheme: scheme, textSize: textSize, locale: context.environment.locale) }
     static func dismantleUIView(_ view: WKWebView, coordinator: ()) {
         (view.navigationDelegate as? ConversationDetailWebModel)?.dismantle(view)
     }

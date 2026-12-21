@@ -2,6 +2,7 @@ import SwiftUI
 import CorptieClientCore
 
 public struct ProviderSettingsPanel<Brand: View, Common: View>: View {
+    @Environment(\.conversationStrings) private var strings
     @Bindable private var model: ProviderSettingsState
     private let active: Bool
     private let brand: (String, String) -> Brand
@@ -33,7 +34,7 @@ public struct ProviderSettingsPanel<Brand: View, Common: View>: View {
                     devices.fixedSize()
                 }
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack { Text("执行引擎").font(.headline); Spacer(); devices }
+                    HStack { Text("执行引擎", bundle: .module).font(.headline); Spacer(); devices }
                     segments
                 }
             }
@@ -42,7 +43,7 @@ public struct ProviderSettingsPanel<Brand: View, Common: View>: View {
                     filter
                     Spacer()
                     if model.loading { ProgressView().controlSize(.small) }
-                    Button { model.reload(refresh: true) } label: { Label("刷新", systemImage: "arrow.clockwise") }
+                    Button { model.reload(refresh: true) } label: { Label(strings("刷新"), systemImage: "arrow.clockwise") }
                         .buttonStyle(.corptieAction).disabled(model.host == nil || model.loading || model.saving)
                 }
             }
@@ -50,7 +51,7 @@ public struct ProviderSettingsPanel<Brand: View, Common: View>: View {
                 HStack {
                     Text(message).font(.callout).foregroundStyle(.secondary)
                     if model.offline || model.needsReview || model.uncertainSave {
-                        Button("重新载入") { model.show(model.needsReview || model.uncertainSave ? .engines : model.section) }
+                        Button(strings("重新载入")) { model.show(model.needsReview || model.uncertainSave ? .engines : model.section) }
                             .buttonStyle(.corptieAction).disabled(model.loading)
                     }
                 }
@@ -94,15 +95,15 @@ public struct ProviderSettingsPanel<Brand: View, Common: View>: View {
     }
 
     private var segments: some View {
-        Picker("执行引擎", selection: Binding(get: { model.section }, set: { model.show($0) })) {
-            Text("引擎配置").tag(ProviderSettingsState.Section.engines)
-            Text("用量与额度").tag(ProviderSettingsState.Section.quotas)
+        Picker(strings("执行引擎"), selection: Binding(get: { model.section }, set: { model.show($0) })) {
+            Text("引擎配置", bundle: .module).tag(ProviderSettingsState.Section.engines)
+            Text("用量与额度", bundle: .module).tag(ProviderSettingsState.Section.quotas)
         }
         .labelsHidden().pickerStyle(.segmented).fixedSize().disabled(model.saving)
     }
 
     private var devices: some View {
-        ProviderSelectionDropdown(title: "目标设备", value: model.host?.name ?? "选择设备",
+        ProviderSelectionDropdown(title: strings("目标设备"), value: model.host?.name ?? strings("选择设备"),
                                   compact: true, isPresented: $deviceMenu, showTitle: false, icon: "desktopcomputer",
                                   longList: model.hosts.count > 6) {
             ForEach(model.hosts) { host in
@@ -116,10 +117,10 @@ public struct ProviderSettingsPanel<Brand: View, Common: View>: View {
     }
 
     private var filter: some View {
-        ProviderSelectionDropdown(title: "筛选引擎",
+        ProviderSelectionDropdown(title: strings("筛选引擎"),
             value: model.groups.first { $0.id == model.filter }?.source.name ?? "全部引擎",
             compact: true, isPresented: $filterMenu, showTitle: false, icon: "line.3.horizontal.decrease") {
-                ProviderMenuItem(label: "全部引擎", selected: model.filter == nil) {
+                ProviderMenuItem(label: strings("全部引擎"), selected: model.filter == nil) {
                     filterMenu = false
                     model.filter = nil
                 }
@@ -134,7 +135,7 @@ public struct ProviderSettingsPanel<Brand: View, Common: View>: View {
 
     @ViewBuilder private var engines: some View {
         if let catalog = model.catalog {
-            if catalog.engines.isEmpty { Text("这台设备还没有已接入的 Provider").foregroundStyle(.secondary) }
+            if catalog.engines.isEmpty { Text("这台设备还没有已接入的 Provider", bundle: .module).foregroundStyle(.secondary) }
             ForEach(catalog.engines) { engine in
                 ProviderEngineRow(model: model, engine: engine, brand: brand(engine.id, engine.name),
                     addPath: model.host?.isLocal == true ? addPath.map { action in { action(engine) } } : nil,
@@ -145,7 +146,7 @@ public struct ProviderSettingsPanel<Brand: View, Common: View>: View {
         } else if model.loading {
             HStack {
                 ProgressView().controlSize(.small)
-                Text("正在读取 " + (model.host?.name ?? "设备")).foregroundStyle(.secondary)
+                Text(strings.format("正在读取 %@", model.host?.name ?? strings("设备"))).foregroundStyle(.secondary)
             }.padding(.vertical, 12)
         }
     }
@@ -173,13 +174,13 @@ public struct ProviderSettingsPanel<Brand: View, Common: View>: View {
 
     private var pendingSwitch: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(target + " 有未保存的更改").font(.callout.weight(.medium))
+            Text(strings.format("%@ 有未保存的更改", target)).font(.callout.weight(.medium))
             Text(differences).font(.caption).foregroundStyle(.secondary)
-            Button("保存到 " + target + " 并切换") { Task { await model.save() } }
+            Button(strings.format("保存到 %@ 并切换", target)) { Task { await model.save() } }
                 .buttonStyle(.corptiePrimary).disabled(cannotSave)
             HStack {
-                Button("放弃更改并切换") { model.discard() }.buttonStyle(.corptieAction)
-                Button("继续编辑") { model.cancelSwitch() }.buttonStyle(.corptieInline)
+                Button(strings("放弃更改并切换")) { model.discard() }.buttonStyle(.corptieAction)
+                Button(strings("继续编辑")) { model.cancelSwitch() }.buttonStyle(.corptieInline)
             }.disabled(model.saving)
         }
     }
@@ -192,8 +193,8 @@ public struct ProviderSettingsPanel<Brand: View, Common: View>: View {
             Text(differences).font(.caption).foregroundStyle(.secondary)
             HStack {
                 Spacer()
-                Button("放弃更改") { model.discard() }.buttonStyle(.corptieAction).disabled(model.saving)
-                Button(model.saving ? "正在保存…" : "保存到 " + target) { Task { await model.save() } }
+                Button(strings("放弃更改")) { model.discard() }.buttonStyle(.corptieAction).disabled(model.saving)
+                Button(model.saving ? strings("正在保存…") : strings.format("保存到 %@", target)) { Task { await model.save() } }
                     .buttonStyle(.corptiePrimary).disabled(cannotSave)
             }
         }

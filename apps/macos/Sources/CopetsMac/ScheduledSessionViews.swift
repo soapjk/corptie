@@ -68,7 +68,7 @@ struct ScheduledSessionStrip: View {
                     }
                     .buttonStyle(.corptieInline)
                     .accessibilityIdentifier("scheduled-session.detail.expand")
-                    .accessibilityValue(isExpanded ? "已展开" : "已收起")
+                    .accessibilityValue(isExpanded ? L10n("已展开") : L10n("已收起"))
                 } else {
                     Label(L10n("定时任务"), systemImage: "clock.badge")
                         .font(.system(size: 10, weight: .semibold))

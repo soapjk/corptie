@@ -80,7 +80,7 @@ struct SessionModelMenuSurface: View {
             maxWidth: maxWidth, compact: compact, reasoningLabels: labels,
             step: wheelAction, picker: { modelPicker })
         .accessibilityLabel(currentModelHelp)
-        .accessibilityValue(ComposerServiceTier.isFast(session?.external?.currentServiceTier) ? "Fast" : "")
+        .accessibilityValue(ComposerServiceTier.isFast(session?.external?.currentServiceTier) ? L10n("Fast") : "")
         .accessibilityIdentifier("composer-provider-model-picker")
         .disabled(session?.canSwitchProviderNow != true && session?.actions?.switchServiceTier?.available != true && !SessionConfigurationMenuAvailability.isEnabled(
             canSwitchModel: supportsModelSwitch,

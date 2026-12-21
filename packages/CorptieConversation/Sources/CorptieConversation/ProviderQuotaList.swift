@@ -21,6 +21,7 @@ public enum ProviderQuotaColor {
 }
 
 private struct QuotaDial: View {
+    @Environment(\.conversationStrings) private var strings
     let window: ProviderQuotaWindow
     let now: Date
     let fresh: Bool
@@ -38,59 +39,69 @@ private struct QuotaDial: View {
     }
 
     private var reset: String {
-        guard let date = window.resetsAt else { return "重置时间未提供" }
+        guard let date = window.resetsAt else { return strings("重置时间未提供") }
         let minutes = max(1, Int(ceil(date.timeIntervalSince(now) / 60)))
-        if minutes >= 1440 { return "\(minutes / 1440) 天 \(minutes % 1440 / 60) 小时后重置" }
-        if minutes >= 60 { return "\(minutes / 60) 小时 \(minutes % 60) 分后重置" }
-        return "\(minutes) 分钟后重置"
+        if minutes >= 1440 { return strings.format("%lld 天 %lld 小时后重置", minutes / 1440, minutes % 1440 / 60) }
+        if minutes >= 60 { return strings.format("%lld 小时 %lld 分后重置", minutes / 60, minutes % 60) }
+        return strings.format("%lld 分钟后重置", minutes)
     }
 
     private var details: String {
         var lines: [String] = []
-        if let value = window.remaining { lines.append((expired ? "上次剩余 " : "剩余 ") + label(value)) }
+        if let value = window.remaining {
+            lines.append(strings.format(expired ? "上次剩余 %@" : "剩余 %@", label(value)))
+        }
         if let timeLeft {
-            lines.append("本周期剩余时间 " + label(timeLeft))
+            lines.append(strings.format("本周期剩余时间 %@", label(timeLeft)))
             if let value = window.remaining {
                 let diff = timeLeft - value
-                lines.append("用量" + (diff >= 0 ? "超前 " : "落后 ") + abs(diff).formatted(.number.precision(.fractionLength(1))) + " 个百分点")
+                let amount = abs(diff).formatted(.number.precision(.fractionLength(1)))
+                lines.append(strings.format(diff >= 0 ? "用量超前 %@ 个百分点" : "用量落后 %@ 个百分点", amount))
             }
         }
         if let end = window.resetsAt { lines.append(end.formatted(date: .abbreviated, time: .shortened)) }
         return lines.joined(separator: "\n")
     }
 
+    private func gauge(_ value: Double) -> some View {
+        let color = ProviderQuotaColor.color(value, scheme: scheme)
+        return ZStack {
+            Circle().stroke(Color.secondary.opacity(0.14), lineWidth: 4)
+            Circle().trim(from: 0, to: value / 100)
+                .stroke(color, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            if let timeLeft {
+                Circle().fill(.secondary).frame(width: 4, height: 4)
+                    .offset(y: -size / 2 - 5)
+                    .rotationEffect(.degrees(timeLeft * 3.6))
+            }
+            Text(label(value)).font(.caption.weight(.semibold)).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(0.72).padding(3)
+                .foregroundStyle(value == 0 ? color : Color.primary)
+        }
+        .frame(width: size, height: size)
+        .padding(5)
+    }
+
     var body: some View {
+        let title = window.localizedTitle(strings.callAsFunction)
+        let detail = details
+        let state = expired ? strings("待更新") : reset
         Button { showingTime.toggle() } label: {
             HStack(spacing: 9) {
-                if !expired, let value = window.remaining {
-                    let color = ProviderQuotaColor.color(value, scheme: scheme)
-                    ZStack {
-                        Circle().stroke(Color.secondary.opacity(0.14), lineWidth: 4)
-                        Circle().trim(from: 0, to: value / 100)
-                            .stroke(color, style: StrokeStyle(lineWidth: 4, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
-                        if let timeLeft {
-                            Circle().fill(.secondary).frame(width: 4, height: 4)
-                                .offset(y: -size / 2 - 5)
-                                .rotationEffect(.degrees(timeLeft * 3.6))
-                        }
-                        Text(label(value)).font(.caption.weight(.semibold)).monospacedDigit()
-                            .lineLimit(1).minimumScaleFactor(0.72).padding(3)
-                            .foregroundStyle(value == 0 ? color : Color.primary)
-                    }
-                    .frame(width: size, height: size)
-                    .padding(5)
-                }
+                if !expired, let value = window.remaining { gauge(value) }
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(window.title).font(.callout.weight(.medium))
-                    if expired { Text("待更新") }
-                    else {
-                        if window.remaining == nil { Text(window.points ?? "暂无读数") }
-                        else if window.remaining == 0 { Text("已用完").foregroundStyle(.red) }
-                        Text(reset)
-                        if !compact, let date = window.resetsAt {
-                            Text(date.formatted(date: .abbreviated, time: .shortened))
+                    Text(title).font(.callout.weight(.medium))
+                    if !expired {
+                        if window.remaining == nil {
+                            Text(window.localizedPoints(strings.callAsFunction) ?? strings("暂无读数"))
+                        } else if window.remaining == 0 {
+                            Text("已用完", bundle: .module).foregroundStyle(.red)
                         }
+                    }
+                    Text(state)
+                    if !expired, !compact, let date = window.resetsAt {
+                        Text(date.formatted(date: .abbreviated, time: .shortened))
                     }
                 }
                 .font(.caption).foregroundStyle(.secondary)
@@ -99,16 +110,17 @@ private struct QuotaDial: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.corptieInline)
-        .help(details)
-        .accessibilityLabel(window.title + " " + details + (expired ? " 待更新" : " " + reset))
+        .help(detail)
+        .accessibilityLabel([title, detail, state].joined(separator: " "))
         .popover(isPresented: $showingTime) {
-            Text(details.isEmpty ? "暂未提供额度明细" : details)
+            Text(detail.isEmpty ? strings("暂未提供额度明细") : detail)
                 .font(.callout).padding(12).presentationCompactAdaptation(.popover)
         }
     }
 }
 
 struct ProviderQuotaList<Brand: View>: View {
+    @Environment(\.conversationStrings) private var strings
     let model: ProviderSettingsState
     let brand: (String, String) -> Brand
     let now: Date
@@ -120,18 +132,18 @@ struct ProviderQuotaList<Brand: View>: View {
                 HStack(spacing: 7) {
                     brand(group.id, group.source.name)
                     if group.rows.count > 1 {
-                        Text("\(group.rows.count) 个账号").font(.caption).foregroundStyle(.secondary)
+                        Text(strings.format("%lld 个账号", group.rows.count)).font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("配置") { model.show(.engines, provider: group.id) }
+                    Button(strings("配置")) { model.show(.engines, provider: group.id) }
                         .buttonStyle(.corptieAction).disabled(model.saving)
-                        .accessibilityLabel("配置 " + group.source.name)
+                        .accessibilityLabel(strings.format("配置 %@", group.source.name))
                 }.padding(.top, 12)
                 if group.rows.isEmpty {
                     HStack {
                         Text(reason(group.source.state)).foregroundStyle(.secondary)
                         if group.source.state == "failed" {
-                            Button("重试") { model.reload(refresh: true) }.buttonStyle(.corptieInline)
+                            Button(strings("重试")) { model.reload(refresh: true) }.buttonStyle(.corptieInline)
                         }
                     }.padding(.vertical, 8)
                 }
@@ -156,8 +168,21 @@ struct ProviderQuotaList<Brand: View>: View {
             }
         }
         if model.groups.isEmpty && !model.loading && !model.offline {
-            Text("这台设备还没有已启用的 Provider").foregroundStyle(.secondary).padding(.vertical)
+            Text("这台设备还没有已启用的 Provider", bundle: .module).foregroundStyle(.secondary).padding(.vertical)
         }
+    }
+
+    private func usageNotice(_ windows: [ProviderQuotaWindow]) -> String? {
+        var low: String?
+        var ahead: String?
+        for window in windows {
+            guard let value = window.remaining,
+                  let notice = window.notice(at: now, localize: strings.callAsFunction) else { continue }
+            if value == 0 { return notice }
+            if value < 30 { low = low ?? notice }
+            else { ahead = ahead ?? notice }
+        }
+        return low ?? ahead
     }
 
     private func identity(_ row: ProviderQuotaRow, group: ProviderQuotaGroup, fresh: Bool) -> some View {
@@ -166,34 +191,32 @@ struct ProviderQuotaList<Brand: View>: View {
                 Text(verbatim: row.account.name).font(.callout.weight(.medium)).lineLimit(2)
                 if let plan = row.account.plan { Text(plan.capitalized).font(.caption).foregroundStyle(.secondary) }
                 if row.account.current && group.rows.count > 1 {
-                    Text("当前").font(.caption2.weight(.medium)).padding(.horizontal, 4).padding(.vertical, 2)
+                    Text("当前", bundle: .module).font(.caption2.weight(.medium)).padding(.horizontal, 4).padding(.vertical, 2)
                         .background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
                 }
             }
             if let start = row.account.period?.start, let end = row.account.period?.end {
-                Text("账期 " + Date(timeIntervalSince1970: start).formatted(date: .abbreviated, time: .omitted)
-                     + " – " + Date(timeIntervalSince1970: end).formatted(date: .abbreviated, time: .omitted))
+                Text(strings.format("账期 %@ – %@", Date(timeIntervalSince1970: start).formatted(date: .abbreviated, time: .omitted),
+                                    Date(timeIntervalSince1970: end).formatted(date: .abbreviated, time: .omitted)))
             }
             if !fresh {
                 HStack {
-                    Text(model.offline ? "上次记录" : reason(row.account.state))
+                    Text(model.offline ? strings("上次记录") : reason(row.account.state))
                     if row.account.state == "failed" {
-                        Button("重试") { model.reload(refresh: true, account: (group.id, row.id)) }
+                        Button(strings("重试")) { model.reload(refresh: true, account: (group.id, row.id)) }
                             .buttonStyle(.corptieInline).disabled(model.loading)
                     }
                 }
-            } else if let notice = row.windows.first(where: { $0.remaining == 0 && $0.notice(at: now) != nil })?.notice(at: now)
-                        ?? row.windows.first(where: { ($0.remaining ?? 100) < 30 && $0.notice(at: now) != nil })?.notice(at: now)
-                        ?? row.windows.compactMap({ $0.notice(at: now) }).first {
+            } else if let notice = usageNotice(row.windows) {
                 Text(notice).foregroundStyle(.primary)
             }
             if let date = row.account.observedDate {
-                Text("更新于 " + date.formatted(date: .abbreviated, time: .shortened))
+                Text(strings.format("更新于 %@", date.formatted(date: .abbreviated, time: .shortened)))
             }
             if let credits = row.account.usage?.rateLimitResetCredits {
-                Text("可重置 \(credits.availableCount) 次")
+                Text(strings.format("可重置 %lld 次", credits.availableCount))
                 if let expiry = credits.availableExpirationDates(now: now).first {
-                    Text("最早到期 " + expiry.formatted(date: .abbreviated, time: .shortened))
+                    Text(strings.format("最早到期 %@", expiry.formatted(date: .abbreviated, time: .shortened)))
                 }
             }
         }.font(.caption).foregroundStyle(.secondary)
@@ -201,7 +224,7 @@ struct ProviderQuotaList<Brand: View>: View {
 
     @ViewBuilder private func windows(_ row: ProviderQuotaRow, fresh: Bool, pair: Bool) -> some View {
         if row.windows.isEmpty {
-            if fresh { Text("暂无额度数据").foregroundStyle(.secondary) }
+            if fresh { Text("暂无额度数据", bundle: .module).foregroundStyle(.secondary) }
         } else {
             VStack(alignment: .leading, spacing: 6) {
                 if pair || row.windows.count == 1 {
@@ -213,7 +236,7 @@ struct ProviderQuotaList<Brand: View>: View {
                         }
                         if wide, row.windows.count == 1, row.windows.first?.isWeekly == true,
                            model.showsShortWindow {
-                            Text("5 小时 · 不适用").font(.caption).foregroundStyle(.secondary)
+                            Text("5 小时 · 不适用", bundle: .module).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 } else {
@@ -229,7 +252,7 @@ struct ProviderQuotaList<Brand: View>: View {
     }
 
     private func reason(_ state: String) -> String {
-        switch state {
+        let key = switch state {
         case "currentOnly": "仅当前账号可查询"
         case "unsupported": "暂不支持查询额度"
         case "loginRequired": "需要重新登录"
@@ -239,5 +262,6 @@ struct ProviderQuotaList<Brand: View>: View {
         case "pending": model.loading ? "正在获取" : "待更新"
         default: "暂无额度数据"
         }
+        return strings(key)
     }
 }

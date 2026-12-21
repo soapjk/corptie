@@ -387,7 +387,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         refreshStatusMenu()
         collaborationWindow?.title = "\(CorptieAppEnvironment.appName) \(L10n("Collaboration"))"
         warRoomWindow?.title = "\(CorptieAppEnvironment.appName) \(L10n("Workbench"))"
-        assistantWindow?.title = "\(CorptieAppEnvironment.appName) 助手"
+        assistantWindow?.title = "\(CorptieAppEnvironment.appName) \(L10n("助手"))"
     }
 
     @objc private func handleStatusItemClick() {
@@ -557,10 +557,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             backing: .buffered,
             defer: false
         )
-        window.title = "\(CorptieAppEnvironment.appName) 助手"
+        window.title = "\(CorptieAppEnvironment.appName) \(L10n("助手"))"
         window.center()
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: AssistantConversationView())
+        window.contentView = NSHostingView(rootView: AssistantConversationView().modifier(AppLanguageEnvironment()))
         window.makeKeyAndOrderFront(nil)
         assistantWindow = window
     }

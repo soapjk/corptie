@@ -132,7 +132,7 @@ struct PadInspectorDocumentView: View {
                                 Text(row.formatted).font(.caption.monospaced()).textSelection(.enabled)
                                 if document.resource == "memory-audit", ["update", "revoke", "supersede"].contains(row["action"].text ?? "") {
                                     Button("回滚此变更", role: .destructive) {
-                                        confirmation = .init(title: "将记忆恢复到此次变更前？", action: "memory.rollback",
+                                        confirmation = .init(title: PadL10n("将记忆恢复到此次变更前？"), action: "memory.rollback",
                                             fields: ["id": document.value["id"], "auditId": row["id"], "expectedVersion": document.value["version"],
                                                      "confirmed": .bool(true)], destructive: true)
                                     }.buttonStyle(.corptieActionRow).disabled(store.busy || store.pending != nil)
@@ -176,7 +176,7 @@ struct PadInspectorDocumentView: View {
                 defaultFilename: document.title) { result in
                     if case .failure(let failure) = result { error = failure.localizedDescription }
                 }
-            .confirmationDialog(confirmation?.title ?? "确认", isPresented: Binding(
+            .confirmationDialog(confirmation?.title ?? PadL10n("确认"), isPresented: Binding(
                 get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }), titleVisibility: .visible) {
                 if let command = confirmation {
                     Button(command.title, role: command.destructive ? .destructive : nil) {
@@ -282,32 +282,32 @@ struct PadInspectorDocumentView: View {
                     fields["expectedPinnedVersion"] = reference["pinnedVersion"]
                     fields["expectedPinnedHash"] = reference["pinnedHash"].text == nil ? page["contentHash"] : reference["pinnedHash"]
                 }
-                editor = .init(title: "发布新版本", action: "artifact.publish", fields: fields,
-                    inputs: [.init(key: "title", label: "标题"), .init(key: "summary", label: "摘要"), .init(key: "content", label: "正文", multiline: true)])
+                editor = .init(title: PadL10n("发布新版本"), action: "artifact.publish", fields: fields,
+                    inputs: [.init(key: "title", label: PadL10n("标题")), .init(key: "summary", label: PadL10n("摘要")), .init(key: "content", label: PadL10n("正文"), multiline: true)])
             }.buttonStyle(.corptieActionRow)
             .disabled(!page["complete"].flag || loading || page["encoding"].text == "base64" || version != document.parameters["version"]?.number)
             ForEach(currentReferences, id: \.inspectorID) { reference in
                 Text("\(reference["relation"].text ?? "引用") · v\(Int(reference["pinnedVersion"].number ?? 0))\(reference["required"].flag ? " · 必需" : "")").font(.caption)
                 if reference["pendingVersion"] != .null {
                     Button("确认并更新固定版本") {
-                        confirmation = .init(title: "确认已审查版本更新影响？", action: "artifact.acknowledge",
+                        confirmation = .init(title: PadL10n("确认已审查版本更新影响？"), action: "artifact.acknowledge",
                             fields: ["id": reference["referenceId"], "confirmed": .bool(true)])
                     }
                     .buttonStyle(.corptieActionRow)
                 }
                 Button("移除此会话的引用", role: .destructive) {
-                    confirmation = .init(title: "移除引用？", action: "artifact.unreference",
+                    confirmation = .init(title: PadL10n("移除引用？"), action: "artifact.unreference",
                         fields: ["id": reference["referenceId"], "confirmed": .bool(true)], destructive: true)
                 }
                 .buttonStyle(.corptieActionRow)
             }
             Button("标记为已取代", role: .destructive) {
-                confirmation = .init(title: "标记此 Artifact 已被取代？", action: "artifact.supersede",
+                confirmation = .init(title: PadL10n("标记此 Artifact 已被取代？"), action: "artifact.supersede",
                     fields: ["id": document.value["artifactId"], "confirmed": .bool(true)], destructive: true)
             }
             .buttonStyle(.corptieActionRow)
             Button("撤销 Artifact", role: .destructive) {
-                confirmation = .init(title: "撤销 Artifact？", action: "artifact.revoke",
+                confirmation = .init(title: PadL10n("撤销 Artifact？"), action: "artifact.revoke",
                     fields: ["id": document.value["artifactId"], "confirmed": .bool(true)], destructive: true)
             }
             .buttonStyle(.corptieActionRow)

@@ -47,6 +47,7 @@ public enum ConversationShortcut: String {
 }
 
 public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
+    @Environment(\.conversationStrings) private var strings
     let checklistBadge: String?
     let count: Int
     let running: Bool
@@ -220,7 +221,7 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
                     .imageScale(.small)
                     .accessibilityHidden(true)
             }
-            Text(LocalizedStringKey(paused ? pausedTitle : tool.rawValue), bundle: .module)
+            Text(verbatim: strings(paused ? pausedTitle : tool.rawValue))
             if !badge.isEmpty { Text(badge).monospacedDigit() }
         }
         .fixedSize().padding(.horizontal, 9).frame(height: 26)
@@ -242,7 +243,7 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
                 }
             } else {
                 HStack {
-                    Text(LocalizedStringKey(tool.rawValue), bundle: .module).font(.headline)
+                    Text(verbatim: strings(tool.rawValue)).font(.headline)
                     Spacer()
                     if tool == .errors, records.count > 1 {
                         Button { clear(records) } label: { Text("全部清除", bundle: .module) }
@@ -289,6 +290,7 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
     private var closeButton: some View {
         Button { selected = nil } label: { Image(systemName: "xmark") }
             .buttonStyle(.corptieInline).accessibilityLabel(Text("关闭", bundle: .module))
+            .help(Text("关闭", bundle: .module))
             .keyboardShortcut(.cancelAction)
     }
 

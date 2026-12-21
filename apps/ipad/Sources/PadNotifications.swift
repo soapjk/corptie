@@ -744,13 +744,5 @@ final class PadOperationNotifications {
 }
 
 func operationNotificationLabel(_ key: String) -> String {
-    ["Verification budgets": "验证预算", "Basic Operation Notifications": "基础操作通知", "Enable operation notifications": "启用基础操作通知",
-     "Operation completed": "操作完成", "Operation partially completed": "操作部分完成",
-     "Operation failed": "操作失败", "Operation result unconfirmed": "操作结果待确认", "Operation needs attention": "操作需要处理", "Operation cancelled": "操作已取消",
-     "Worktree operations": "Worktree 操作", "Development services": "开发服务",
-     "Data migration": "数据目录迁移", "Git push": "Git 推送", "Environment preparation": "执行环境准备",
-     "MCP installation and maintenance": "MCP 安装与维护", "Task cleanup": "任务清理", "Worktree synchronization": "Worktree 同步",
-     "Worktree convergence": "Worktree 分支收敛", "Worktree integration": "Worktree 整合",
-     "Worktree cleanup": "Worktree 清理", "Worktree operation": "Worktree 操作",
-     "Development service operation": "开发服务操作"][key] ?? key
+    PadL10n(key)
 }

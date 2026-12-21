@@ -2,6 +2,7 @@ import SwiftUI
 import CorptieClientCore
 
 public struct ConversationDetailTurnCard: View {
+    @Environment(\.conversationStrings) private var strings
     private let commandState: ClientDetailTurnState
     private let presentationState: ClientDetailTurnState?
     private let activity: ConversationDetailPresentationActivity?
@@ -44,13 +45,13 @@ public struct ConversationDetailTurnCard: View {
             set: { if let value = presentation?.section("\(prefix):trace") { value.expanded = $0 } else { localTraceExpanded = $0 } })
     }
     public var body: some View {
-        ConversationDetailModuleCard(title: "会话性能", systemImage: "point.3.connected.trianglepath.dotted", headerActions: {
+        ConversationDetailModuleCard(title: strings("会话性能"), systemImage: "point.3.connected.trianglepath.dotted", headerActions: {
             Button { Task { await load(force: true) } } label: { ConversationDetailHeaderIcon(systemName: "arrow.clockwise") }
-                .buttonStyle(.corptieInline).disabled(state.loading).help("刷新 Turn 摘要").accessibilityLabel("刷新 Turn 摘要")
+                .buttonStyle(.corptieInline).disabled(state.loading).help(Text("刷新 Turn 摘要", bundle: .module)).accessibilityLabel(Text("刷新 Turn 摘要", bundle: .module))
         }) {
             if !executionID.isEmpty { ConversationDetailDisclosure(isExpanded: expanded, header: {
                 HStack {
-                    Text("时间分析").foregroundStyle(Color.accentColor)
+                    Text("时间分析", bundle: .module).foregroundStyle(Color.accentColor)
                     Spacer(minLength: 4)
                     if state.loading { ProgressView().controlSize(.small) }
                     else { Text(duration(state.summary?.wall.wallClockMs ?? state.summary?.wall.observedWatermarkMs)).monospacedDigit().foregroundStyle(.secondary) }
@@ -77,19 +78,19 @@ public struct ConversationDetailTurnCard: View {
                 metric("已归因", summary.displayedAttributedMs)
                 metric("未归因", summary.displayedUnattributedMs)
             }
-            Text(summary.isBoundaryOnly ? "仅有 Provider 边界观测；内部耗时未细分" : summary.observabilityLevel == "complete" ? "观测完整" : "观测不完整")
+            Text(summary.isBoundaryOnly ? strings("仅有 Provider 边界观测；内部耗时未细分") : summary.observabilityLevel == "complete" ? strings("观测完整") : strings("观测不完整"))
                 .font(.caption).foregroundStyle(summary.isBoundaryOnly ? Color.orange : Color.secondary)
             if let breakdown = summary.timeBreakdown { ConversationTurnTimeBreakdownView(breakdown) }
-            else { Text("当前摘要未提供分类统计").font(.caption).foregroundStyle(.secondary) }
+            else { Text("当前摘要未提供分类统计", bundle: .module).font(.caption).foregroundStyle(.secondary) }
             ConversationDetailDisclosure(isExpanded: traceExpanded, header: {
-                Text("详细 Trace（按需加载）").font(.caption).foregroundStyle(Color.accentColor)
+                Text("详细 Trace（按需加载）", bundle: .module).font(.caption).foregroundStyle(Color.accentColor)
             }, content: { traceContent })
-        } else if state.loading { Text("正在读取 Turn 摘要…").font(.caption).foregroundStyle(.secondary) }
+        } else if state.loading { Text("正在读取 Turn 摘要…", bundle: .module).font(.caption).foregroundStyle(.secondary) }
     }
     @ViewBuilder private var traceContent: some View {
         if state.loadingTrace && state.trace == nil { ProgressView().controlSize(.small) }
         else if let trace = state.trace {
-            if trace.spans.isEmpty { Text("Trace 没有可展示的操作").font(.caption).foregroundStyle(.secondary) }
+            if trace.spans.isEmpty { Text("Trace 没有可展示的操作", bundle: .module).font(.caption).foregroundStyle(.secondary) }
             else {
                 let slowest = state.slowestSpans
                 ScrollView(.vertical) {
@@ -103,7 +104,7 @@ public struct ConversationDetailTurnCard: View {
                         }
                         if trace.spans.count <= 200 {
                             Divider()
-                            Text(trace.nextCursor == nil && !trace.windowClipped ? "完整时间线" : "已读取时间线").font(.caption).foregroundStyle(.secondary)
+                            Text(trace.nextCursor == nil && !trace.windowClipped ? strings("完整时间线") : strings("已读取时间线")).font(.caption).foregroundStyle(.secondary)
                             ForEach(trace.spans) { span in
                                 HStack(alignment: .top) {
                                     VStack(alignment: .leading, spacing: 2) {
@@ -117,7 +118,7 @@ public struct ConversationDetailTurnCard: View {
                         }
                         if let cursor = trace.nextCursor {
                             if state.error != nil {
-                                Button("重试读取更多") { Task { await loadTrace(more: true) } }.buttonStyle(.corptieActionRow).font(.caption)
+                                Button(strings("重试读取更多")) { Task { await loadTrace(more: true) } }.buttonStyle(.corptieActionRow).font(.caption)
                             } else {
                                 ProgressView().controlSize(.small).task(id: cursor) { await loadTrace(more: true) }
                             }
@@ -129,10 +130,10 @@ public struct ConversationDetailTurnCard: View {
                 }.frame(maxHeight: 240)
                     .fixedSize(horizontal: false, vertical: true)
                 Text("显示最慢 \(slowest.count) 项；本次读取 \(trace.spans.count) 个操作").font(.caption2).foregroundStyle(.secondary)
-                if trace.windowClipped { Text("已达本次诊断窗口上限，未继续读取").font(.caption2).foregroundStyle(.secondary) }
+                if trace.windowClipped { Text("已达本次诊断窗口上限，未继续读取", bundle: .module).font(.caption2).foregroundStyle(.secondary) }
             }
         } else {
-            Button("重试读取 Trace") { Task { await loadTrace() } }.buttonStyle(.corptieActionRow).font(.caption)
+            Button(strings("重试读取 Trace")) { Task { await loadTrace() } }.buttonStyle(.corptieActionRow).font(.caption)
         }
     }
     private func load(force: Bool = false) async {

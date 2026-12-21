@@ -395,7 +395,7 @@ private struct PadNavigationRail: View {
                 )
                 .accessibilityElement()
                 .accessibilityLabel("调整导航栏宽度")
-                .accessibilityValue(isExpanded ? "已展开" : "已折叠")
+                .accessibilityValue(isExpanded ? PadL10n("已展开") : PadL10n("已折叠"))
                 .accessibilityHint("向左拖动收起，向右拖动展开")
                 .accessibilityAction(named: isExpanded ? "收起导航" : "展开导航") {
                     isExpanded.toggle()
@@ -880,7 +880,7 @@ private struct PadSettingsView: View {
                 .accessibilityIdentifier("settings.account")
             }
             ForEach(PadSettingsGroup.allCases) { group in
-                Section(group.rawValue) {
+                Section(PadL10n(group.rawValue)) {
                     ForEach(group.phoneTabs) { tab in
                         NavigationLink(value: tab) {
                             HStack(spacing: 12) {
@@ -945,7 +945,7 @@ private struct PadSettingsView: View {
             VStack(alignment: .leading, spacing: 16) {
                 ForEach(PadSettingsGroup.allCases) { group in
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(group.rawValue)
+                        Text(PadL10n(group.rawValue))
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(.secondary).padding(.horizontal, 16)
                             .accessibilityAddTraits(.isHeader)
@@ -1080,7 +1080,7 @@ private struct PadAppearanceSettings: View {
         Form {
             Section("本机外观") {
                 Picker("外观", selection: $appearance) {
-                    ForEach(PadAppearance.allCases, id: \.rawValue) { Text($0.rawValue).tag($0.rawValue) }
+                    ForEach(PadAppearance.allCases, id: \.rawValue) { Text(PadL10n($0.rawValue)).tag($0.rawValue) }
                 }
                 .pickerStyle(.segmented)
             }
@@ -1115,7 +1115,7 @@ private struct PadGeneralSettingsView: View {
                     NavigationLink {
                         PadTabConfigurationView(preferences: tabPreferences)
                     } label: {
-                        LabeledContent("Tab 栏", value: "已启用 \(tabPreferences.visibleTabs.count) / 5 项")
+                        LabeledContent("Tab 栏", value: String(format: PadL10n("已启用 %lld / 5 项"), tabPreferences.visibleTabs.count))
                     }
                     .accessibilityIdentifier("settings.general.tabs")
                 }
@@ -1329,7 +1329,7 @@ private struct PadDeviceSettingsView: View {
                 }
             }
         } message: { host in
-            Text("移除后，如需再次经此网关访问 " + host.name + "，请在网关上重新共享。")
+            Text("移除后，如需再次经此网关访问 \(host.name)，请在网关上重新共享。")
         }
         .alert("移除 Cloud 设备？", isPresented: Binding(
             get: { cloudRevocation != nil }, set: { if !$0 { cloudRevocation = nil } }
@@ -1356,10 +1356,10 @@ private struct PadDeviceSettingsView: View {
     private var additionButtons: some View {
         let cloudBusy = connection.busy || connection.cloudSignInPreparing || connection.cloudAccountState == .restoring
         return DeviceAdditionButtons([
-            .init(.lan, title: "扫码配对", detail: phone ? "同一局域网" : "扫描局域网内主机的二维码") {
+            .init(.lan, title: PadL10n("扫码配对"), detail: phone ? PadL10n("同一局域网") : PadL10n("扫描局域网内主机的二维码")) {
                 pairing = PadConnection(additionalHost: true)
             },
-            .init(.cloud, title: "Cloud 连接", detail: cloudDetail, enabled: !cloudBusy) {
+            .init(.cloud, title: PadL10n("Cloud 连接"), detail: cloudDetail, enabled: !cloudBusy) {
                 openCloudAccount()
             }
         ])
@@ -1367,16 +1367,16 @@ private struct PadDeviceSettingsView: View {
 
     private var cloudDetail: String {
         if connection.accountDirectory == .registrationRequiresLogin || profile.requiresProfileLogin {
-            return "重新登录后选择 Mac"
+            return PadL10n("重新登录后选择 Mac")
         }
         return switch connection.cloudAccountState {
-        case .credentialAvailable: "刷新设备列表"
-        case .signedOut: "登录后选择 Mac"
-        case .reauthenticationRequired: "重新登录后选择 Mac"
-        case .restoring: "正在恢复账号…"
-        case .storageUnavailable: "重试读取账号凭据"
-        case .temporarilyUnavailable: "暂时无法验证登录状态"
-        case .authenticated: phone ? "同一账号下的 Mac" : "选择同一账号下的 Mac"
+        case .credentialAvailable: PadL10n("刷新设备列表")
+        case .signedOut: PadL10n("登录后选择 Mac")
+        case .reauthenticationRequired: PadL10n("重新登录后选择 Mac")
+        case .restoring: PadL10n("正在恢复账号…")
+        case .storageUnavailable: PadL10n("重试读取账号凭据")
+        case .temporarilyUnavailable: PadL10n("暂时无法验证登录状态")
+        case .authenticated: phone ? PadL10n("同一账号下的 Mac") : PadL10n("选择同一账号下的 Mac")
         }
     }
 
@@ -1610,7 +1610,7 @@ private struct PadNotificationSettingsView: View {
                         HStack {
                             Label(authorizationLabel, systemImage: authorizationSymbol)
                             Spacer()
-                            (authorizationStatus == .denied ? Text("打开系统设置") : Text("允许通知"))
+                            (authorizationStatus == .denied ? Text(PadL10n("打开系统设置")) : Text(PadL10n("允许通知")))
                                 .foregroundStyle(.secondary)
                         }
                     }

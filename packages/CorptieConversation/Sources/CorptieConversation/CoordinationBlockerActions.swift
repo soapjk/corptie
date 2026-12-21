@@ -4,6 +4,7 @@ import CorptieClientCore
 /// Loaded only for the selected assignment. Mutations are scoped to the
 /// operation the user inspected, even if the task starts another operation.
 struct CoordinationBlockerActions: View {
+    @Environment(\.conversationStrings) private var strings
     let item: ClientCoordinationProgressItem
     let progress: ClientCoordinationProgress
     let api: (() async throws -> ClientDetailAPI)?
@@ -33,7 +34,7 @@ struct CoordinationBlockerActions: View {
             }
             if let job = gitJob, let review = job.collisionReview {
                 if let fingerprint = review.fingerprint {
-                    Button("逐文件选择版本") { reviewingCollision = true }
+                    Button(strings("逐文件选择版本")) { reviewingCollision = true }
                         .sheet(isPresented: $reviewingCollision) {
                             CollisionChoices(initial: review) { choices, mode, offset, revision, path, merged in
                                 guard let api else { throw ClientConnectionError.invalidEndpoint }
@@ -72,7 +73,7 @@ struct CoordinationBlockerActions: View {
                 Button { Task { await retryStartup(startup.taskId, operation) } } label: { Text("重试这次启动", bundle: .module) }
             }
             if let delivery, let id = delivery.preservableStartupId {
-                Button("保留工作树和分支，仅清理失败子任务") {
+                Button(strings("保留工作树和分支，仅清理失败子任务")) {
                     Task { await preserveWorktrees(delivery, startupID: id) }
                 }
             }
@@ -176,6 +177,7 @@ struct CoordinationBlockerActions: View {
 }
 
 private struct CollisionChoices: View {
+    @Environment(\.conversationStrings) private var strings
     let initial: ClientWorktreeJob.CollisionReview
     let submit: ([String: String], String, Int, Int?, String?, String?) async throws -> ClientWorktreeJob
     @State private var editPath: String?
@@ -219,46 +221,46 @@ private struct CollisionChoices: View {
 
     var body: some View {
         VStack(alignment: .leading) {
-            Text("选择合入版本").font(.headline)
+            Text("选择合入版本", bundle: .module).font(.headline)
             Text(verbatim: review.targetPath).font(.caption).textSelection(.enabled)
             Text(verbatim: review.source).font(.caption.monospaced()).textSelection(.enabled)
             List(review.differentFiles, id: \.self) { path in
                 VStack(alignment: .leading) {
                     Text(verbatim: path).textSelection(.enabled)
-                    Button("查看并合并文本") { edit(path) }.buttonStyle(.corptieAction)
-                    CorptiePicker("版本", selection: Binding(get: { choices[path] ?? review.selections?[path] ?? "" }, set: { if $0 == "merged" { choices.removeValue(forKey:path) } else if !$0.isEmpty { choices[path] = $0 } })) {
-                        if review.selections?[path] == "merged" { Text("已合并文本").tag("merged") }
-                        Text("请选择").tag("")
-                        Text("保留父版本").tag("parent")
-                        Text("采用来源版本").tag("source")
+                    Button(strings("查看并合并文本")) { edit(path) }.buttonStyle(.corptieAction)
+                    CorptiePicker(strings("版本"), selection: Binding(get: { choices[path] ?? review.selections?[path] ?? "" }, set: { if $0 == "merged" { choices.removeValue(forKey:path) } else if !$0.isEmpty { choices[path] = $0 } })) {
+                        if review.selections?[path] == "merged" { Text("已合并文本", bundle: .module).tag("merged") }
+                        Text("请选择", bundle: .module).tag("")
+                        Text("保留父版本", bundle: .module).tag("parent")
+                        Text("采用来源版本", bundle: .module).tag("source")
                     }
                 }
             }
             if let failure { Text(verbatim: failure).textSelection(.enabled) }
             HStack {
-                Button("关闭") { dismiss() }.buttonStyle(.corptieInline)
-                Button("上一页") { change(choices.isEmpty ? "page" : "save", max(0,offset-100)) }.buttonStyle(.corptieAction)
+                Button(strings("关闭")) { dismiss() }.buttonStyle(.corptieInline)
+                Button(strings("上一页")) { change(choices.isEmpty ? "page" : "save", max(0,offset-100)) }.buttonStyle(.corptieAction)
                     .disabled(offset == 0)
                 Text("\(offset + 1)–\(offset + review.differentFiles.count) / \(total)")
-                Button("下一页") { change(choices.isEmpty ? "page" : "save",offset+100) }.buttonStyle(.corptieAction)
+                Button(strings("下一页")) { change(choices.isEmpty ? "page" : "save",offset+100) }.buttonStyle(.corptieAction)
                     .disabled(offset+100 >= total)
                 Spacer()
-                Button("保存本页") { change("save",offset) }.buttonStyle(.corptieAction).disabled(choices.isEmpty)
-                Button("应用选择并继续原作业") { change("apply",offset) }.buttonStyle(.corptiePrimary)
+                Button(strings("保存本页")) { change("save",offset) }.buttonStyle(.corptieAction).disabled(choices.isEmpty)
+                Button(strings("应用选择并继续原作业")) { change("apply",offset) }.buttonStyle(.corptiePrimary)
                     .disabled((review.selectedCount ?? 0) + choices.keys.filter { review.selections?[$0] == nil }.count != total)
             }
         }
         .sheet(isPresented: Binding(get:{ editPath != nil },set:{ if !$0 { editPath = nil } })) {
             VStack(alignment:.leading) {
                 Text(editPath ?? "").font(.headline)
-                DisclosureGroup("父版本") { ScrollView { Text(verbatim:parentText).textSelection(.enabled) }.frame(maxHeight:120) }
-                DisclosureGroup("来源版本") { ScrollView { Text(verbatim:sourceText).textSelection(.enabled) }.frame(maxHeight:120) }
-                Text("合并结果")
+                DisclosureGroup(strings("父版本")) { ScrollView { Text(verbatim:parentText).textSelection(.enabled) }.frame(maxHeight:120) }
+                DisclosureGroup(strings("来源版本")) { ScrollView { Text(verbatim:sourceText).textSelection(.enabled) }.frame(maxHeight:120) }
+                Text("合并结果", bundle: .module)
                 TextEditor(text:$mergedText).font(.system(.body,design:.monospaced))
                 if let failure { Text(failure).foregroundStyle(.red) }
                 HStack {
-                    Button("取消") { editPath = nil }.buttonStyle(.corptieInline)
-                    Button("保存合并结果") {
+                    Button(strings("取消")) { editPath = nil }.buttonStyle(.corptieInline)
+                    Button(strings("保存合并结果")) {
                         guard let path = editPath else { return }
                         busy = true
                         Task { @MainActor in

@@ -102,6 +102,7 @@ struct ProviderMenuItem: View {
 }
 
 struct ProviderEngineRow<Brand: View>: View {
+    @Environment(\.conversationStrings) private var strings
     let model: ProviderSettingsState
     let engine: ProviderEngine
     let brand: Brand
@@ -133,20 +134,20 @@ struct ProviderEngineRow<Brand: View>: View {
                 }
             }
             if enteringPath {
-                Text((model.host?.name ?? "目标设备") + " 上的程序绝对路径").font(.caption).foregroundStyle(.secondary)
+                Text(strings.format("%@ 上的程序绝对路径", model.host?.name ?? strings("目标设备"))).font(.caption).foregroundStyle(.secondary)
                 HStack {
                     TextField("/usr/local/bin/…", text: $targetPath).textFieldStyle(.plain)
                         .font(.callout.monospaced()).padding(6)
                         .background(.quaternary, in: RoundedRectangle(cornerRadius: 5))
-                    Button("添加") {
+                    Button(strings("添加")) {
                         let path = targetPath.trimmingCharacters(in: .whitespacesAndNewlines)
                         enteringPath = false
                         Task { await model.chooseProgram(engineID: engine.id, path: path) }
                     }.buttonStyle(.corptieAction).disabled(targetPath.isEmpty)
-                    Button("取消") { enteringPath = false }.buttonStyle(.corptieInline)
+                    Button(strings("取消")) { enteringPath = false }.buttonStyle(.corptieInline)
                 }
             }
-            if engine.controlled { Text("程序由运行环境指定").font(.caption).foregroundStyle(.secondary) }
+            if engine.controlled { Text("程序由运行环境指定", bundle: .module).font(.caption).foregroundStyle(.secondary) }
         }
         .padding(.vertical, 9)
         .disabled(model.saving || model.loading || model.offline || model.needsReview)
@@ -156,7 +157,7 @@ struct ProviderEngineRow<Brand: View>: View {
         HStack(spacing: 5) {
             brand
             if model.catalog?.defaultProviderId == engine.id {
-                Text("默认").font(.caption2).foregroundStyle(.secondary)
+                Text("默认", bundle: .module).font(.caption2).foregroundStyle(.secondary)
             }
         }
     }
@@ -166,15 +167,15 @@ struct ProviderEngineRow<Brand: View>: View {
     }
 
     private var onOff: some View {
-        Toggle("启用 " + engine.name, isOn: Binding(
+        Toggle(strings.format("启用 %@", engine.name), isOn: Binding(
             get: { selected.enabled ?? engine.enabled },
             set: { value in model.stage(engine) { $0.enabled = value } }))
             .toggleStyle(.switch).labelsHidden().controlSize(.small)
-            .accessibilityLabel("启用 " + engine.name)
+            .accessibilityLabel(strings.format("启用 %@", engine.name))
     }
 
     private var programButton: some View {
-        ProviderSelectionDropdown(title: "执行程序", value: program?.title ?? "未找到程序",
+        ProviderSelectionDropdown(title: strings("执行程序"), value: program?.title ?? strings("未找到程序"),
                                   compact: true, isPresented: $programs, showTitle: false,
                                   longList: engine.programs.count > 5) {
             ForEach(engine.programs) { item in
@@ -189,10 +190,10 @@ struct ProviderEngineRow<Brand: View>: View {
                             HStack(spacing: 6) {
                                 Text(item.title).font(.callout.weight(.medium))
                                 Text(source(item)).foregroundStyle(.secondary)
-                                if item.recommended && !engine.controlled { Text("最新") }
-                                if chosen && engine.programId != item.id { Text("待保存") }
-                                if item.effective { Text("当前生效") }
-                                else if item.id == engine.programId && item.state == "discovered" { Text("待生效") }
+                                if item.recommended && !engine.controlled { Text("最新", bundle: .module) }
+                                if chosen && engine.programId != item.id { Text("待保存", bundle: .module) }
+                                if item.effective { Text("当前生效", bundle: .module) }
+                                else if item.id == engine.programId && item.state == "discovered" { Text("待生效", bundle: .module) }
                             }
                             .font(.caption)
                             Text(verbatim: item.path).lineLimit(1).truncationMode(.middle)
@@ -216,7 +217,7 @@ struct ProviderEngineRow<Brand: View>: View {
                     if let addPath { addPath() }
                     else { enteringPath = true }
                 } label: {
-                    Label("添加指定路径", systemImage: "plus").padding(7)
+                    Label(strings("添加指定路径"), systemImage: "plus").padding(7)
                 }.buttonStyle(.corptieInline)
             }
         }
@@ -239,7 +240,7 @@ struct ProviderEngineRow<Brand: View>: View {
     }
 
     private var accountButton: some View {
-        ProviderSelectionDropdown(title: "账号与模型来源", value: accountTitle, compact: true,
+        ProviderSelectionDropdown(title: strings("账号与模型来源"), value: accountTitle, compact: true,
                                   isPresented: $accounts, showTitle: false, icon: "person.crop.circle",
                                   longList: engine.accounts.count + engine.sources.count > 6) {
             ForEach(engine.accounts) { item in
@@ -257,11 +258,11 @@ struct ProviderEngineRow<Brand: View>: View {
                 }.disabled(!item.available)
             }
             if engine.accounts.isEmpty && engine.sources.isEmpty {
-                Text("此设备没有可选择的账号或模型来源").foregroundStyle(.secondary).padding(6)
+                Text("此设备没有可选择的账号或模型来源", bundle: .module).foregroundStyle(.secondary).padding(6)
             }
             if let manage {
                 Divider()
-                Button("管理账号与来源") { accounts = false; manage() }
+                Button(strings("管理账号与来源")) { accounts = false; manage() }
                     .buttonStyle(.corptieAction).padding(5)
             }
         }

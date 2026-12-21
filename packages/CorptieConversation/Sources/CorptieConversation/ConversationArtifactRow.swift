@@ -34,11 +34,11 @@ public struct ConversationArtifactRow: View {
             }
             Spacer(minLength: 2)
             if required {
-                Text("必需").font(.system(size: 8, weight: .semibold)).foregroundStyle(.orange)
+                Text("必需", bundle: .module).font(.system(size: 8, weight: .semibold)).foregroundStyle(.orange)
             }
             if pendingVersion {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                    .accessibilityLabel("有待处理版本")
+                    .accessibilityLabel(Text("有待处理版本", bundle: .module))
             }
         }
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)

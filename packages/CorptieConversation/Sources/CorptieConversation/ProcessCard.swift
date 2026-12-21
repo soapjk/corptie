@@ -115,6 +115,7 @@ struct ConversationDisclosureButton<Label: View>: View {
 }
 
 public struct ProcessCard<Details: View>: View {
+    @Environment(\.conversationStrings) private var strings
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .caption) private var summarySize: CGFloat = 12
     @ScaledMetric(relativeTo: .caption) private var secondarySize: CGFloat = 12
@@ -190,7 +191,7 @@ public struct ProcessCard<Details: View>: View {
                     header
                 }
                 .accessibilityLabel([summary, progressLabel, secondary].compactMap { $0 }.joined(separator: "，"))
-                .accessibilityHint(expanded ? "收起执行详情" : "展开执行详情")
+                .accessibilityHint(expanded ? strings("收起执行详情") : strings("展开执行详情"))
                 .accessibilityIdentifier("chat.timeline.process-disclosure")
             } else {
                 header.accessibilityElement(children: .combine)

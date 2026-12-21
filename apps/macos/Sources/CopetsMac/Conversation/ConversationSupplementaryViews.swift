@@ -183,8 +183,8 @@ struct ChatUsageBar: View {
                 }
             }
             .buttonStyle(.corptieInline)
-            .help(isDraft ? L10n("最近记录的额度") : "\(L10n(SessionUsagePolicy.quotaLabel(provider: usage.account.provider))): \(SessionUsagePolicy.percent(remainingPercent, maximumFractionDigits: 2))% remaining")
-            .accessibilityLabel("\(L10n(SessionUsagePolicy.quotaLabel(provider: usage.account.provider))): \(SessionUsagePolicy.percent(remainingPercent, maximumFractionDigits: 2))% remaining")
+            .help(isDraft ? L10n("最近记录的额度") : L10nFormat("%@: %@%% remaining", L10n(SessionUsagePolicy.quotaLabel(provider: usage.account.provider)), SessionUsagePolicy.percent(remainingPercent, maximumFractionDigits: 2)))
+            .accessibilityLabel(L10nFormat("%@: %@%% remaining", L10n(SessionUsagePolicy.quotaLabel(provider: usage.account.provider)), SessionUsagePolicy.percent(remainingPercent, maximumFractionDigits: 2)))
             .accessibilityIdentifier("conversation-usage-quota")
             .conversationCard(isPresented: $isResetNoticePresented, above: true) {
                 resetNoticePopover(usage: usage, window: window)

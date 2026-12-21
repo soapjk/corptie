@@ -6,6 +6,7 @@ import PhotosUI
 
 /// The same device-local appearance control is used by both settings windows.
 public struct LocalWallpaperSettingsView: View {
+    @Environment(\.conversationStrings) private var strings
     @ObservedObject private var wallpaper = LocalWallpaperStore.shared
     @State private var presentsFileImporter = false
     @State private var isProcessing = false
@@ -21,7 +22,7 @@ public struct LocalWallpaperSettingsView: View {
             Section {
                 preview
                 HStack(spacing: 12) {
-                    Button("选择图片…", systemImage: "photo.on.rectangle") {
+                    Button(strings("选择图片…"), systemImage: "photo.on.rectangle") {
                         presentsFileImporter = true
                     }
                     .buttonStyle(.corptieAction)
@@ -30,13 +31,13 @@ public struct LocalWallpaperSettingsView: View {
 
                     #if os(iOS)
                     PhotosPicker(selection: $selectedPhoto, matching: .images) {
-                        Label("从照片选择", systemImage: "photo")
+                        Label(strings("从照片选择"), systemImage: "photo")
                     }
                     .disabled(isProcessing)
                     .accessibilityIdentifier("appearance.wallpaper.choosePhoto")
                     #endif
 
-                    Button("恢复默认") {
+                    Button(strings("恢复默认")) {
                         pickerError = nil
                         wallpaper.restoreDefault()
                     }
@@ -45,7 +46,7 @@ public struct LocalWallpaperSettingsView: View {
                         .accessibilityIdentifier("appearance.wallpaper.reset")
                 }
                 if isProcessing {
-                    ProgressView("正在处理图片…")
+                    ProgressView(strings("正在处理图片…"))
                         .accessibilityIdentifier("appearance.wallpaper.progress")
                 }
                 if let error = pickerError ?? wallpaper.errorMessage {
@@ -54,9 +55,9 @@ public struct LocalWallpaperSettingsView: View {
                         .accessibilityAddTraits(.updatesFrequently)
                 }
             } header: {
-                Text("全局背景")
+                Text("全局背景", bundle: .module)
             } footer: {
-                Text("图片只保存在当前设备，不会同步。导入时会自动缩小尺寸，以保持滚动流畅。")
+                Text("图片只保存在当前设备，不会同步。导入时会自动缩小尺寸，以保持滚动流畅。", bundle: .module)
             }
         }
         .fileImporter(
@@ -111,7 +112,7 @@ public struct LocalWallpaperSettingsView: View {
                 } else {
                     WorkbenchCanvasSurface.defaultColor
                         .overlay {
-                            Text("默认背景")
+                            Text("默认背景", bundle: .module)
                                 .foregroundStyle(.secondary)
                         }
                 }
@@ -122,6 +123,6 @@ public struct LocalWallpaperSettingsView: View {
         // A scaled image can have hit bounds beyond its visible clipped frame.
         // The preview is informational; only the controls below it are interactive.
         .allowsHitTesting(false)
-        .accessibilityLabel(wallpaper.hasWallpaper ? "当前自定义背景预览" : "当前使用默认背景")
+        .accessibilityLabel(wallpaper.hasWallpaper ? strings("当前自定义背景预览") : strings("当前使用默认背景"))
     }
 }

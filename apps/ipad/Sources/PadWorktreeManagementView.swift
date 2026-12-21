@@ -27,7 +27,7 @@ private struct PadWorktreeLocalStateSheet: View {
             Form {
                 Section {
                     Text(worktree.path).font(.caption).textSelection(.enabled)
-                    Text(state?.titleKey ?? (error == nil ? "正在检查本地目录…" : "本地目录需要检查"))
+                    Text(state?.titleKey ?? (error == nil ? PadL10n("正在检查本地目录…") : PadL10n("本地目录需要检查")))
                     if let error { Text(error).font(.caption).foregroundStyle(.secondary) }
                 }
                 Section {
@@ -253,7 +253,7 @@ struct PadWorktreeManagementView: View {
         .confirmationDialog("处理当前 Git 操作", isPresented: Binding(
             get: { pendingGitOperation != nil }, set: { if !$0 { pendingGitOperation = nil } }
         ), titleVisibility: .visible, presenting: pendingGitOperation) { request in
-            Button(request.action == "abort" ? "中止 Git 操作" : "继续 Git 操作",
+            Button(request.action == "abort" ? PadL10n("中止 Git 操作") : PadL10n("继续 Git 操作"),
                    role: request.action == "abort" ? .destructive : nil) {
                 pendingGitOperation = nil
                 Task { await manager.recoverGitOperation(request.worktree, action: request.action, connection: connection) }
@@ -297,11 +297,11 @@ struct PadWorktreeManagementView: View {
                     cancel: { await manager.jobAction("cancel", reviewedJob: job, connection: connection) })
             }
         }
-        .confirmationDialog(pendingDelete?.isStaleRegistration == true ? "清理失效登记？" : "删除 Worktree？", isPresented: Binding(
+        .confirmationDialog(pendingDelete?.isStaleRegistration == true ? PadL10n("清理失效登记？") : PadL10n("删除 Worktree？"), isPresented: Binding(
             get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }
         ), titleVisibility: .visible) {
             if let worktree = pendingDelete {
-                Button(worktree.isStaleRegistration ? "清理失效登记" : "删除 Worktree 与本地分支", role: .destructive) {
+                Button(worktree.isStaleRegistration ? PadL10n("清理失效登记") : PadL10n("删除 Worktree 与本地分支"), role: .destructive) {
                     pendingDelete = nil
                     Task { await manager.delete(worktree, connection: connection) }
                 }
@@ -312,7 +312,7 @@ struct PadWorktreeManagementView: View {
                 ? "目录已不存在，将仅清理 Git 登记，保留本地分支。\n" + (pendingDelete?.path ?? "")
                 : "不会执行远程 Git 推送，也不会删除 GitHub 上的分支。")
         }
-        .confirmationDialog(pendingCleanup.first?.isStaleRegistration == true ? "清理失效登记？" : "清理已合并 Worktree？", isPresented: Binding(
+        .confirmationDialog(pendingCleanup.first?.isStaleRegistration == true ? PadL10n("清理失效登记？") : PadL10n("清理已合并 Worktree？"), isPresented: Binding(
             get: { !pendingCleanup.isEmpty }, set: { if !$0 { pendingCleanup = [] } }
         ), titleVisibility: .visible) {
             Button("清理 \(pendingCleanup.count) 个 Worktree", role: .destructive) {
@@ -321,7 +321,7 @@ struct PadWorktreeManagementView: View {
             }
             Button("取消", role: .cancel) { pendingCleanup = [] }
         } message: {
-            Text("将删除：\n" + pendingCleanup.map { "\($0.branchName ?? $0.worktreeId) · \($0.path)" }.joined(separator: "\n")
+            Text(PadL10n("将删除：\n") + pendingCleanup.map { "\($0.branchName ?? $0.worktreeId) · \($0.path)" }.joined(separator: "\n")
                 + (pendingCleanup.first?.isStaleRegistration == true ? "\n仅清理 Git 登记，保留本地分支。" : "\n不会删除远程分支。"))
         }
         .confirmationDialog("与主分支同步？", isPresented: Binding(
@@ -406,7 +406,7 @@ struct PadWorktreeManagementView: View {
                 ObjectiveAvatarView(objectiveID: repository.id, name: repository.name, size: 38, style: .appIcon)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(repository.name).font(.headline).lineLimit(1)
-                    Text([connection.additionalHost ? connection.address : nil, path ?? "选择其他仓库"]
+                    Text([connection.additionalHost ? connection.address : nil, path ?? PadL10n("选择其他仓库")]
                         .compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
                         .lineLimit(1).truncationMode(.middle)
                 }
@@ -618,7 +618,7 @@ struct PadWorktreeManagementView: View {
                     } catch { manager.errorMessage = error.localizedDescription }
                 }
             } label: {
-                Label(scanningMainRepository ? "正在扫描工作树…" : "合并至目标分支", systemImage: "arrow.triangle.merge")
+                Label(scanningMainRepository ? PadL10n("正在扫描工作树…") : PadL10n("合并至目标分支"), systemImage: "arrow.triangle.merge")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.corptieActionRow)
@@ -648,7 +648,7 @@ struct PadWorktreeManagementView: View {
                     "领先 \(worktree.hierarchy?.comparison.ahead ?? worktree.aheadOfMain ?? 0) · 落后 \(worktree.hierarchy?.comparison.behind ?? worktree.behindMain ?? 0)")
             if let summary = worktree.statusSummary, !summary.isEmpty { Text(summary).font(.footnote).foregroundStyle(.secondary) }
             if let operation = worktree.operationState { Label("正在进行 Git 操作：\(operation)", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
-            if worktree.isLocked { Label(worktree.lockReason ?? "Worktree 已锁定", systemImage: "lock.fill").foregroundStyle(.orange) }
+            if worktree.isLocked { Label(worktree.lockReason ?? PadL10n("Worktree 已锁定"), systemImage: "lock.fill").foregroundStyle(.orange) }
         }
     }
 
@@ -748,7 +748,7 @@ struct PadWorktreeManagementView: View {
                 if let error = push.error { Text(error).font(.caption).foregroundStyle(.orange) }
             }
             Divider()
-            Button(worktree.isStaleRegistration ? "清理失效登记" : "删除 Worktree 与本地分支", systemImage: "trash", role: .destructive) {
+            Button(worktree.isStaleRegistration ? PadL10n("清理失效登记") : PadL10n("删除 Worktree 与本地分支"), systemImage: "trash", role: .destructive) {
                 if deletionBlocker(worktree) == nil { pendingDelete = worktree }
                 else { manager.errorMessage = deletionBlocker(worktree) }
             }.buttonStyle(.corptieActionRow).disabled(busy || worktree.isMaintenanceRoot)
@@ -787,7 +787,7 @@ struct PadWorktreeManagementView: View {
                     .buttonStyle(.corptieActionRow)
                 }
             }.disabled(manager.serviceBusy || !status.toolset.configured)
-            Button(status.toolset.requiresUpdate ? "更新 Corptie Scripts Toolset" : "初始化 Toolset",
+            Button(status.toolset.requiresUpdate ? PadL10n("更新 Corptie Scripts Toolset") : PadL10n("初始化 Toolset"),
                    systemImage: "shippingbox") {
                 Task { await manager.serviceAction(status.toolset.requiresUpdate ? "update" : "initialize",
                                                    profileID: status.toolset.selectedProfile, connection: connection) }
@@ -894,7 +894,7 @@ struct PadWorktreeManagementView: View {
                         .buttonStyle(.corptieAction)
                 }
                 if job.canCancel {
-                    Button(job.supports("rollback") ? "查看回滚范围" : "取消任务", role: .destructive) {
+                    Button(job.supports("rollback") ? PadL10n("查看回滚范围") : PadL10n("取消任务"), role: .destructive) {
                         if job.plan.operationType == "sync" || job.status == "awaiting_confirmation" {
                             Task { await manager.jobAction("cancel", connection: connection) }
                         } else {
@@ -908,7 +908,7 @@ struct PadWorktreeManagementView: View {
                 Button("查看合并处理", systemImage: "arrow.triangle.merge") {
                     let notice = job.conflictResolution?.decisionNotice
                     processingTarget = .init(sessionID: session, messageID: notice?.messageId,
-                                             title: "Worktree 合并处理", reason: notice?.body ?? job.error ?? job.phase, jobID: job.id)
+                                             title: PadL10n("Worktree 合并处理"), reason: notice?.body ?? job.error ?? job.phase, jobID: job.id)
                 }
                 .buttonStyle(.corptieActionRow)
             }
@@ -1068,7 +1068,7 @@ private struct PadWorktreeOperationSheet: View {
                 if draft.worktree.dirty == true && [.commit, .merge, .mergeAndSync].contains(draft.operation) {
                     Section("提交修改") {
                         TextField("提交信息", text: $draft.commitMessage, axis: .vertical).lineLimit(3...6)
-                        Button(generating ? "生成中…" : "自动填写") {
+                        Button(generating ? PadL10n("生成中…") : PadL10n("自动填写")) {
                             generating = true
                             messageError = nil
                             let original = draft.commitMessage
@@ -1100,7 +1100,7 @@ private struct PadWorktreeOperationSheet: View {
                     }
                 }
             }
-            .navigationTitle(draft.worktree.isMaintenanceRoot ? "提交修改" : "Worktree 操作")
+            .navigationTitle(draft.worktree.isMaintenanceRoot ? PadL10n("提交修改") : PadL10n("Worktree 操作"))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.buttonStyle(.corptieInline) }
                 ToolbarItem(placement: .confirmationAction) {
@@ -1188,7 +1188,7 @@ private struct PadWorktreePlanSheet: View {
                 }
                 Section("来源 Worktree") {
                     HStack {
-                        Button(scope == .main ? "全选" : "全选待合并") {
+                        Button(scope == .main ? PadL10n("全选") : PadL10n("全选待合并")) {
                             sources = candidates.filter { scope == .main || $0.pendingIntegration }.map(\.worktreeId)
                         }
                         .buttonStyle(.corptieAction)
@@ -1229,7 +1229,7 @@ private struct PadWorktreePlanSheet: View {
                     .corptiePickerStyle()
                 }
             }
-            .navigationTitle(scope == .main ? "选择合并至 main 的 Worktree" : "分支操作")
+            .navigationTitle(scope == .main ? PadL10n("选择合并至 main 的 Worktree") : PadL10n("分支操作"))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.buttonStyle(.corptieInline) }
                 ToolbarItem(placement: .confirmationAction) {
@@ -1450,7 +1450,7 @@ private struct PadBranchIntegrationFlow: View {
                     Form {
                         if let error { Text(error).foregroundStyle(.red) }
                         Group {
-                            WorktreeTargetPicker(title: "目标分支", choices: branches, id: \.self, name: \.self,
+                            WorktreeTargetPicker(title: PadL10n("目标分支"), choices: branches, id: \.self, name: \.self,
                                                  selection: $target) { _, _ in EmptyView() }
                             Section("来源分支") {
                                 if comparedTarget != target {
@@ -1562,7 +1562,7 @@ private struct PadCandidateReview: View {
     var body: some View {
         if invalidated || candidate.noWorkRequired {
             NavigationStack {
-                Text(invalidated ? "审查内容已失效，请关闭后重新选择。" : "所选分支已无待处理的改动。")
+                Text(invalidated ? PadL10n("审查内容已失效，请关闭后重新选择。") : PadL10n("所选分支已无待处理的改动。"))
                     .toolbar { Button("关闭") { dismiss() }.buttonStyle(.corptieInline) }
             }
         } else {

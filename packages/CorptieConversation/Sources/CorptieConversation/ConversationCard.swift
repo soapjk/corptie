@@ -58,7 +58,7 @@ public extension View {
                     .contentShape(Rectangle())
                     .shadow(color: .black.opacity(0.16), radius: 10, y: 3)
                     .padding(10)
-                Button("Close", systemImage: "xmark") { isPresented.wrappedValue = false }
+                Button("关闭", systemImage: "xmark") { isPresented.wrappedValue = false }
                     .keyboardShortcut(.cancelAction)
                     .frame(width: 0, height: 0).clipped().opacity(0).accessibilityHidden(true)
             }

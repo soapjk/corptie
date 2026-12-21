@@ -1,6 +1,7 @@
 import SwiftUI
 
 public struct ConversationDetailResourceMenu: View {
+    @Environment(\.conversationStrings) private var strings
     public enum Kind: String, Sendable {
         case addReference, manageMemory, resources
         var title: String {
@@ -31,9 +32,9 @@ public struct ConversationDetailResourceMenu: View {
     public var body: some View {
         Menu {
             ForEach(items) { item in
-                Button(item.kind.title, systemImage: item.kind.symbol, action: item.perform).disabled(!item.available)
+                Button(strings(item.kind.title), systemImage: item.kind.symbol, action: item.perform).disabled(!item.available)
             }
         } label: { ConversationDetailHeaderIcon(systemName: "slider.horizontal.3") }
-        .corptieIconMenuStyle().help("资源管理").accessibilityLabel("资源管理")
+        .corptieIconMenuStyle().help(Text("资源管理", bundle: .module)).accessibilityLabel(Text("资源管理", bundle: .module))
     }
 }

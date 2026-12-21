@@ -105,7 +105,7 @@ private struct ConversationChildList: View {
                 if !loaded { ProgressView().controlSize(.small) }
                 if let error = entities.childState.errors[parent.id] {
                     Text(error).foregroundStyle(.secondary)
-                    Button("重试加载子任务") {
+                    Button(L10n("重试加载子任务")) {
                         Task { await entities.loadTaskChildren(parent, more: entities.taskChildrenCursors[parent.id] != nil, force: true); refresh() }
                     }.buttonStyle(.corptieActionRow)
                 }
@@ -129,7 +129,7 @@ private struct ConversationChildList: View {
                     Divider()
                 }
                 if entities.childState.errors[parent.id] == nil, entities.taskChildrenCursors[parent.id] != nil {
-                    Button("更多") { Task { await entities.loadTaskChildren(parent, more: true); refresh() } }
+                    Button(L10n("更多")) { Task { await entities.loadTaskChildren(parent, more: true); refresh() } }
                         .buttonStyle(.corptieActionRow)
                 }
             }

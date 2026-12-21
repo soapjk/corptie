@@ -1043,7 +1043,7 @@ struct ProviderEnvironmentSettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Button { close() } label: { Label("返回执行引擎", systemImage: "chevron.left") }
+                Button { close() } label: { Label(L10n("返回执行引擎"), systemImage: "chevron.left") }
                     .buttonStyle(.corptieAction).disabled(draft.isDirty || draft.isSaving)
                 if let provider = draft.providers.first(where: { $0.id == providerID }) {
                     Text(provider.name + " · 账号与模型来源").font(.headline)
@@ -1062,7 +1062,7 @@ struct ProviderEnvironmentSettingsView: View {
                     }
                 } else if let error = draft.loadError {
                     Text(error).foregroundStyle(.red)
-                    Button("重试") { Task { await draft.load() } }.buttonStyle(.corptieAction)
+                    Button(L10n("重试")) { Task { await draft.load() } }.buttonStyle(.corptieAction)
                 } else { ProgressView().controlSize(.small) }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }.task { await draft.load() }

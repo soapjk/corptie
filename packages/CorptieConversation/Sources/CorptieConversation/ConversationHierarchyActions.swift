@@ -14,7 +14,7 @@ public struct ConversationHierarchyActions: View {
     public init(hierarchy: WorktreeHierarchy, api: @escaping @MainActor () async throws -> ClientTaskHierarchyAPI,
                 prepare: @escaping @MainActor (String,String?) async -> Void,
                 openParent: ((String) -> Void)? = nil,
-                localize: @escaping (String)->String = {$0}) {
+                localize: @escaping (String)->String = { NSLocalizedString($0, comment: "") }) {
         self.hierarchy=hierarchy; self.api=api; self.prepare=prepare; self.openParent=openParent; self.localize=localize
     }
     public var body: some View {

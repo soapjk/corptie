@@ -143,7 +143,7 @@ struct PadRoleSettings: View {
                         Divider().padding(.leading, 68)
                     }
                     if filtered.isEmpty && store.items[.roles] != nil && store.errors[.roles] == nil {
-                        ContentUnavailableView(query.isEmpty ? "暂无角色" : "没有匹配的角色", systemImage: "person.2")
+                        ContentUnavailableView(query.isEmpty ? PadL10n("暂无角色") : PadL10n("没有匹配的角色"), systemImage: "person.2")
                     }
                     PadCatalogFooter(kind: .roles, connection: connection, store: store)
                 }
@@ -233,7 +233,7 @@ private struct PadRoleDetail: View {
                         }
                         Divider()
                         Text("系统提示词").font(.subheadline.weight(.semibold))
-                        Text(role.systemPrompt.isEmpty ? "未设置" : role.systemPrompt)
+                        Text(role.systemPrompt.isEmpty ? PadL10n("未设置") : role.systemPrompt)
                             .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                             .fixedSize(horizontal: false, vertical: true)
                         VStack(spacing: 0) {
@@ -387,12 +387,12 @@ private struct PadRoleEditor: View {
             }
         }
         .disabled(saving)
-        .navigationTitle(skillsOnly ? "角色技能" : role == nil ? "新建角色" : "编辑角色")
+        .navigationTitle(skillsOnly ? PadL10n("角色技能") : role == nil ? PadL10n("新建角色") : PadL10n("编辑角色"))
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(saving)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button(saving ? "保存中" : "保存") { save() }
+                Button(saving ? PadL10n("保存中") : PadL10n("保存")) { save() }
                     .buttonStyle(.corptieInline)
                     .disabled(saving || !connection.connected || !EntityTitlePolicy.isValid(draft.name))
             }
@@ -423,7 +423,7 @@ private struct PadSkillCatalog: View {
     var body: some View {
         Group {
             if selection == nil {
-                List { rows }.navigationTitle("技能库").searchable(text: $query, prompt: "搜索技能")
+                List { rows }.navigationTitle("技能库").searchable(text: $query, prompt: PadL10n("搜索技能"))
             } else { rows }
         }
         .task(id: connection.connected) {

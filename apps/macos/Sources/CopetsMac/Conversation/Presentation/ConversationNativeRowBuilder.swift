@@ -232,7 +232,7 @@ struct ConversationNativeRowBuilder {
             if item.type == "userMessage", ["preparing", "unknown"].contains(item.userMessageStatus ?? ""),
                ["PROVIDER_RECEIPT_PENDING", "PROVIDER_RECEIPT_PENDING_AFTER_RESTART"].contains(item.executionBlock?.code),
                let taskID = item.taskId {
-                actions.append(.init(id: item.id + ":end-receipt-wait", label: "结束等待",
+                actions.append(.init(id: item.id + ":end-receipt-wait", label: L10n("结束等待"),
                     isDestructive: false, kind: .endReceiptWait(taskID: taskID)))
             }
             if let id = collaborationDisclosureID {

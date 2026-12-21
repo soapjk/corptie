@@ -177,6 +177,7 @@ public enum MessageImageGalleryLayout {
 /// Thumbnail slot of the strip. The host supplies the decoded image (or nil while
 /// loading / when missing) so no decoding or networking happens in the view.
 public struct MessageImageThumbnail: View {
+    @Environment(\.conversationStrings) private var strings
     public enum State { case loading, loaded(Image), missing }
     private let state: State
     private let index: Int
@@ -202,7 +203,7 @@ public struct MessageImageThumbnail: View {
             case .loaded(let image):
                 image.resizable().aspectRatio(contentMode: fits ? .fit : .fill)
             case .missing:
-                Label("点击重试", systemImage: "arrow.clockwise").font(.caption).foregroundStyle(.secondary)
+                Label(strings("点击重试"), systemImage: "arrow.clockwise").font(.caption).foregroundStyle(.secondary)
             }
             if extraCount > 0 {
                 Color.black.opacity(0.4)
@@ -211,6 +212,6 @@ public struct MessageImageThumbnail: View {
         }
         .frame(width: size.width, height: size.height)
         .clipShape(RoundedRectangle(cornerRadius: MessageImageStripMetrics.cornerRadius, style: .continuous))
-        .accessibilityLabel("Attached image \(index + 1)")
+        .accessibilityLabel(Text("Attached image \(index + 1)", bundle: .module))
     }
 }

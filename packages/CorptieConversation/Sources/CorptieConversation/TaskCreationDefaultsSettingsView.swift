@@ -27,6 +27,7 @@ extension TaskCreationSettings {
 /// One catalog read for the grid. Each platform supplies its composer control.
 /// The desktop host owns the draft until Save Settings, paired clients save here.
 public struct TaskCreationDefaultsSettingsView<Selector: View>: View {
+    @Environment(\.conversationStrings) private var strings
     private let load: @MainActor (String?) async throws -> TaskCreationSettings
     private let save: @MainActor (TaskCreationDefaults) async throws -> TaskCreationSettings
     private let externalDraft: Binding<TaskCreationDefaults>?
@@ -50,18 +51,18 @@ public struct TaskCreationDefaultsSettingsView<Selector: View>: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("新会话默认模型").font(WorkbenchTypography.font(for: .cardTitle))
+                Text("新会话默认模型", bundle: .module).font(WorkbenchTypography.font(for: .cardTitle))
                 Spacer(minLength: 4)
                 if busy { ProgressView().controlSize(.small) }
                 if externalDraft == nil, let catalog, catalog.readOnly != true {
-                    Button("保存") { Task { await persist() } }
+                    Button(strings("保存")) { Task { await persist() } }
                         .buttonStyle(.corptiePrimary)
                         .disabled(busy || localDraft == catalog.value)
                 }
             }
             if let catalog {
                 if catalog.readOnly == true {
-                    Text("Development 预览只读，无法更改模型。").font(.caption).foregroundStyle(.secondary)
+                    Text("Development 预览只读，无法更改模型。", bundle: .module).font(.caption).foregroundStyle(.secondary)
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: cardWidth), spacing: 8)], spacing: 8) {
                     ForEach(SessionCreationScene.allCases, id: \.self) { scene in
@@ -78,7 +79,7 @@ public struct TaskCreationDefaultsSettingsView<Selector: View>: View {
                 }
                 .disabled(busy || catalog.readOnly == true)
             } else if !busy && !notice.isEmpty {
-                Button("重新加载") { Task { await refresh() } }.buttonStyle(.corptieActionRow)
+                Button(strings("重新加载")) { Task { await refresh() } }.buttonStyle(.corptieActionRow)
             }
             if !notice.isEmpty {
                 Text(notice).font(WorkbenchTypography.font(for: .help)).foregroundStyle(.secondary)
@@ -153,7 +154,7 @@ public struct PairedDefaultsModelButton: View {
         .buttonStyle(CorptieInlineButtonStyle(selected: presented))
         .accessibilityLabel([scene.title, selection.providerId, label, selection.reasoningLevel, fast ? "Fast" : nil]
             .compactMap { $0 }.joined(separator: " · "))
-        .accessibilityHint("打开模型与推理设置")
+        .accessibilityHint(Text("打开模型与推理设置", bundle: .module))
         .conversationCard(isPresented: $presented, surface: .solidWhite) {
             let providers = settings.providers.map {
                 ClientCatalogProvider(workspaceProvider: $0.id, name: $0.name, available: $0.available,

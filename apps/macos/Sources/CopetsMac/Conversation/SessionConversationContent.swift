@@ -724,9 +724,9 @@ struct SessionConversationSurface: View {
 //                         } message: { Text(navigationError ?? "") }
 //                 }
 //             }
-            .alert("无法定位消息", isPresented: Binding(get: { navigationError != nil },
+            .alert(L10n("无法定位消息"), isPresented: Binding(get: { navigationError != nil },
                 set: { if !$0 { navigationError = nil } })) {
-                Button("好", role: .cancel) { navigationError = nil }
+                Button(L10n("好"), role: .cancel) { navigationError = nil }
             } message: { Text(navigationError ?? "") }
 
     }

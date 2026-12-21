@@ -3,24 +3,39 @@ import Foundation
 public struct ProviderQuotaWindow: Equatable, Identifiable, Sendable {
     public let id: String
     public let group: String?
-    public let title: String
+    private let windowMinutes: Int?
+    public var title: String { localizedTitle { $0 } }
     public let remaining: Double?
     public let duration: TimeInterval?
     public let resetsAt: Date?
     public let isWeekly: Bool
-    public let points: String?
+    private let remainingPoints: Double?
+    public var points: String? { localizedPoints { $0 } }
+
+    public func localizedTitle(_ localize: (String) -> String) -> String {
+        if remainingPoints != nil { return localize("本期套餐") }
+        if isWeekly { return localize("周限额") }
+        guard let minutes = windowMinutes else { return localize("额度") }
+        if minutes % 1440 == 0 { return String(format: localize("%lld 天"), minutes / 1440) }
+        if minutes % 60 == 0 { return String(format: localize("%lld 小时"), minutes / 60) }
+        return String(format: localize("%lld 分钟"), minutes)
+    }
+
+    public func localizedPoints(_ localize: (String) -> String) -> String? {
+        remainingPoints.map { String(format: localize("%@ 点"), $0.formatted()) }
+    }
 
     public func timeRemaining(at now: Date) -> Double? {
         guard let duration, duration > 0, let resetsAt, resetsAt > now else { return nil }
         return min(100, 100 * resetsAt.timeIntervalSince(now) / duration)
     }
 
-    public func notice(at now: Date) -> String? {
+    public func notice(at now: Date, localize: (String) -> String = { $0 }) -> String? {
         guard let remaining, resetsAt.map({ $0 > now }) ?? true else { return nil }
-        if remaining == 0 { return title + "已用完" }
-        if remaining < 30 { return title + "偏低" }
+        if remaining == 0 { return String(format: localize("%@已用完"), localizedTitle(localize)) }
+        if remaining < 30 { return String(format: localize("%@偏低"), localizedTitle(localize)) }
         guard let time = timeRemaining(at: now), time - remaining >= 10 else { return nil }
-        return "\(title)用量超前 \(Int((time - remaining).rounded())) 个百分点"
+        return String(format: localize("%@用量超前 %lld 个百分点"), localizedTitle(localize), Int((time - remaining).rounded()))
     }
 
     public static func windows(_ account: ProviderQuotaOverview.Account) -> [Self] {
@@ -44,17 +59,11 @@ public struct ProviderQuotaWindow: Equatable, Identifiable, Sendable {
                 guard let window else { continue }
                 let minutes = window.windowDurationMins.flatMap { $0 > 0 ? $0 : nil }
                 let weekly = minutes == 10_080
-                let title: String
-                if weekly { title = "周限额" }
-                else if let minutes, minutes % 1440 == 0 { title = "\(minutes / 1440) 天" }
-                else if let minutes, minutes % 60 == 0 { title = "\(minutes / 60) 小时" }
-                else if let minutes { title = "\(minutes) 分钟" }
-                else { title = "额度" }
                 let percent = window.usedPercent.flatMap { $0.isFinite && (0...100).contains($0) ? 100 - $0 : nil }
                 let end = window.resetsAt.flatMap { $0.isFinite && $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
                 let item = Self(id: "\(id)/\(index)", group: limits.count > 1 ? limit.limitName ?? id : limit.limitName,
-                                title: title, remaining: percent, duration: minutes.map { Double($0) * 60 },
-                                resetsAt: end, isWeekly: weekly, points: nil)
+                                windowMinutes: minutes, remaining: percent, duration: minutes.map { Double($0) * 60 },
+                                resetsAt: end, isWeekly: weekly, remainingPoints: nil)
                 if !group.contains(where: { $0.duration == item.duration && $0.resetsAt == item.resetsAt && $0.remaining == item.remaining }) {
                     group.append(item)
                 }
@@ -66,9 +75,9 @@ public struct ProviderQuotaWindow: Equatable, Identifiable, Sendable {
             let total = period.total
             let percent = total.flatMap { $0 > 0 && $0 >= remaining ? 100 * remaining / $0 : nil }
             let duration = period.start.flatMap { start in period.end.map { $0 - start } }
-            windows.append(.init(id: "subscription", group: nil, title: "本期套餐", remaining: percent,
+            windows.append(.init(id: "subscription", group: nil, windowMinutes: nil, remaining: percent,
                                  duration: duration, resetsAt: period.end.map(Date.init(timeIntervalSince1970:)),
-                                 isWeekly: false, points: "\(remaining.formatted()) 点"))
+                                 isWeekly: false, remainingPoints: remaining))
         }
         return windows
     }

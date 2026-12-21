@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		52C0D44E5E1B41D9921FA001 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = 52C0D44E5E1B41D9921FA002 /* Localizable.strings */; };
 		A67C244BF1D947DD8158BEF0 /* DeviceAdditionLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3186A39200CB4D55B8C30514 /* DeviceAdditionLayoutTests.swift */; };
 		B12500000000000000000001 /* ImageGalleryLoadingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B12500000000000000000002 /* ImageGalleryLoadingTests.swift */; };
 		B12400000000000000000001 /* PadImageGallery.swift in Sources */ = {isa = PBXBuildFile; fileRef = B12400000000000000000002 /* PadImageGallery.swift */; };
@@ -86,6 +87,8 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		52C0D44E5E1B41D9921FA003 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/Localizable.strings; sourceTree = "<group>"; };
+		52C0D44E5E1B41D9921FA004 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/Localizable.strings"; sourceTree = "<group>"; };
 		3186A39200CB4D55B8C30514 /* DeviceAdditionLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceAdditionLayoutTests.swift; sourceTree = "<group>"; };
 		B12500000000000000000002 /* ImageGalleryLoadingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageGalleryLoadingTests.swift; sourceTree = "<group>"; };
 		B12400000000000000000002 /* PadImageGallery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadImageGallery.swift; sourceTree = "<group>"; };
@@ -206,6 +209,7 @@
 			isa = PBXGroup;
 			children = (
 				2D9B809D725F65D6640C0388 /* Assets.xcassets */,
+				52C0D44E5E1B41D9921FA002 /* Localizable.strings */,
 				D421662B504412D58CA8C131 /* BuiltinRoleAvatars */,
 				632493EE476C34E4C1426464 /* CloudSignInSession.swift */,
 				0146C8406CC84803BF91ADAF /* CorptieMobileApp.swift */,
@@ -361,6 +365,7 @@
 			knownRegions = (
 				Base,
 				en,
+				"zh-Hans",
 			);
 			mainGroup = 6B8ADF16A3C6E5C57839AC48;
 			minimizedProjectReferenceProxies = 1;
@@ -387,11 +392,24 @@
 			buildActionMask = 2147483647;
 			files = (
 				208420A07DCE6B28368F3FE3 /* Assets.xcassets in Resources */,
+				52C0D44E5E1B41D9921FA001 /* Localizable.strings in Resources */,
 				DA76C0FF08BE4C05886A3BB1 /* BuiltinRoleAvatars in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXVariantGroup section */
+		52C0D44E5E1B41D9921FA002 /* Localizable.strings */ = {
+			isa = PBXVariantGroup;
+			children = (
+				52C0D44E5E1B41D9921FA003 /* en */,
+				52C0D44E5E1B41D9921FA004 /* zh-Hans */,
+			);
+			name = Localizable.strings;
+			sourceTree = "<group>";
+		};
+/* End PBXVariantGroup section */
 
 /* Begin PBXSourcesBuildPhase section */
 		027539BE2529BCCC4351FCC3 /* Sources */ = {

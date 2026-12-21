@@ -11,13 +11,12 @@ enum RiskLevel: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    // TODO(接 L10n)：等级文案后续接入 AppLanguage，第一版硬编码中文。
-    var title: String {
+    @MainActor var title: String {
         switch self {
-        case .safe: "安全"
-        case .moderate: "中等"
-        case .high: "高风险"
-        case .dangerous: "危险"
+        case .safe: L10n("安全")
+        case .moderate: L10n("中等")
+        case .high: L10n("高风险")
+        case .dangerous: L10n("危险")
         }
     }
 

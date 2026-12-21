@@ -74,7 +74,7 @@ struct ThreadItemView: View {
             .buttonStyle(.corptieContainer)
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
-            .help(isCollaborationConfirmationExpanded ? "收起发送详情" : "展开发送详情")
+            .help(isCollaborationConfirmationExpanded ? L10n("收起发送详情") : L10n("展开发送详情"))
 
             if isCollaborationConfirmationExpanded {
                 Divider()
@@ -89,7 +89,7 @@ struct ThreadItemView: View {
                         if let sourceSession = nonEmpty(item.collaborationInitiatorSessionId) {
                             collaborationConfirmationField(
                                 icon: "arrow.up.right",
-                                label: "来源 Session",
+                                label: L10n("来源 Session"),
                                 value: collaborationSessionIdentity(
                                     title: item.collaborationInitiatorSessionTitle,
                                     id: sourceSession,
@@ -101,7 +101,7 @@ struct ThreadItemView: View {
                         if let recipientSession = nonEmpty(item.collaborationRecipientSessionId) {
                             collaborationConfirmationField(
                                 icon: "arrow.down.left",
-                                label: "目标 Session",
+                                label: L10n("目标 Session"),
                                 value: collaborationSessionIdentity(
                                     title: item.collaborationRecipientSessionTitle,
                                     id: recipientSession,
@@ -112,7 +112,7 @@ struct ThreadItemView: View {
                         } else {
                             collaborationConfirmationField(
                                 icon: "person.badge.plus",
-                                label: "目标 Session",
+                                label: L10n("目标 Session"),
                                 value: L10n("确认后创建目标 CorptieTask 与 Session")
                             )
                         }
@@ -121,16 +121,16 @@ struct ThreadItemView: View {
                             id: item.collaborationSourceProjectId,
                             fallback: L10n("来源项目")
                         ) {
-                            collaborationConfirmationField(icon: "arrow.up.right.square", label: "来源项目", value: sourceProject)
+                            collaborationConfirmationField(icon: "arrow.up.right.square", label: L10n("来源项目"), value: sourceProject)
                         }
                         if let targetProject = collaborationProject(
                             name: item.collaborationTargetProjectName,
                             id: item.collaborationTargetProjectId,
                             fallback: L10n("目标项目")
                         ) {
-                            collaborationConfirmationField(icon: "arrow.down.left.square", label: "目标项目", value: targetProject)
+                            collaborationConfirmationField(icon: "arrow.down.left.square", label: L10n("目标项目"), value: targetProject)
                         }
-                        collaborationConfirmationField(icon: "text.alignleft", label: "消息", value: collaborationPresentationText)
+                        collaborationConfirmationField(icon: "text.alignleft", label: L10n("消息"), value: collaborationPresentationText)
                     }
 
                     if collaborationConfirmationStatus == "pending",
@@ -301,7 +301,7 @@ struct ThreadItemView: View {
             .buttonStyle(.corptieContainer)
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
-            .help(isCollaborationExpanded ? "收起协作消息" : "展开跨会话协作消息")
+            .help(isCollaborationExpanded ? L10n("收起协作消息") : L10n("展开跨会话协作消息"))
 
             if isCollaborationExpanded {
                 Divider()
@@ -311,22 +311,22 @@ struct ThreadItemView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         collaborationConfirmationField(
                             icon: "arrow.up.right",
-                            label: "来源 Session",
+                            label: L10n("来源 Session"),
                             value: collaborationSourceSessionName
                         )
                         collaborationConfirmationField(
                             icon: "arrow.down.left",
-                            label: "目标 Session",
+                            label: L10n("目标 Session"),
                             value: collaborationTargetSessionName
                         )
                         collaborationConfirmationField(
                             icon: "arrow.up.right.square",
-                            label: "来源项目",
+                            label: L10n("来源项目"),
                             value: collaborationSourceProjectName
                         )
                         collaborationConfirmationField(
                             icon: "arrow.down.left.square",
-                            label: "目标项目",
+                            label: L10n("目标项目"),
                             value: collaborationTargetProjectName
                         )
 

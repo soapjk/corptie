@@ -77,7 +77,7 @@ private struct ScopedMemoryPreferenceControls: View {
         MemoryMultiChoiceMenu(title: "适用场景", choices: MemoryTopicChoices.contexts,
             excluded: nil, limit: 4, selection: $contexts)
             .accessibilityIdentifier("memory.preference.contexts")
-        Toggle("在适用场景主动提供", isOn: $enabled)
+        Toggle(L10n("在适用场景主动提供"), isOn: $enabled)
             .disabled(contexts.isEmpty)
             .accessibilityIdentifier("memory.preference.delivery")
             .onChange(of: contexts) { _, next in
@@ -707,14 +707,14 @@ struct MemoryCreationSheet: View {
                     }
                 }
                 TextEditor(text: $content).frame(minHeight: 110)
-                CorptiePicker("主题", selection: $primaryTopic) {
+                CorptiePicker(L10n("主题"), selection: $primaryTopic) {
                     ForEach(MemoryTopicChoices.values) { topic in
                         Text(topic.title).tag(topic.id)
                     }
                 }
                 MemoryMultiChoiceMenu(title: "辅助主题", choices: MemoryTopicChoices.values,
                     excluded: primaryTopic, limit: 2, selection: $secondaryTopics)
-                TextField("项目或技术关键词，逗号分隔", text: $tags)
+                TextField(L10n("项目或技术关键词，逗号分隔"), text: $tags)
                 if ScopedMemoryPreference.isAvailable(ownerType: ownerType, kind: kind) {
                     ScopedMemoryPreferenceControls(contexts: $applicability, enabled: $activePreference)
                 }
@@ -955,12 +955,12 @@ struct MemoryTagEditor: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(L10n("Edit Memory")).font(.headline)
             TextEditor(text: $content).frame(minHeight: 100)
-            CorptiePicker("主题", selection: $primaryTopic) {
+            CorptiePicker(L10n("主题"), selection: $primaryTopic) {
                 ForEach(MemoryTopicChoices.values) { topic in Text(topic.title).tag(topic.id) }
             }
             MemoryMultiChoiceMenu(title: "辅助主题", choices: MemoryTopicChoices.values,
                 excluded: primaryTopic, limit: 2, selection: $secondaryTopics)
-            TextField("项目或技术关键词，逗号分隔", text: $text)
+            TextField(L10n("项目或技术关键词，逗号分隔"), text: $text)
             if ScopedMemoryPreference.isAvailable(ownerType: memory.ownerType, kind: memory.kind) {
                 ScopedMemoryPreferenceControls(contexts: $applicability, enabled: $activePreference)
             }

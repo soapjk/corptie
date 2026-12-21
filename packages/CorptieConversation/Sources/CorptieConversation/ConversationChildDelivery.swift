@@ -17,7 +17,7 @@ public struct OutlineDeliveryButton<Label: View>: View {
     }
     public var body: some View {
         Button { presented = true } label: { label }
-            .accessibilityHint("查看前置任务或当前任务的交付进度")
+            .accessibilityHint(Text("查看前置任务或当前任务的交付进度", bundle: .module))
             .popover(isPresented: $presented) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
@@ -33,6 +33,7 @@ public struct OutlineDeliveryButton<Label: View>: View {
 
 /// A bounded, event-refreshed view. No timer, Provider call or history copy.
 public struct ConversationChildDelivery: View {
+    @Environment(\.conversationStrings) private var strings
     let taskID: String
     let logicalSessionID: String?
     let refreshID: String
@@ -59,7 +60,7 @@ public struct ConversationChildDelivery: View {
         VStack(alignment:.leading,spacing:6) {
             if let status, status.parentTaskId != nil {
                 if let id = status.retryReviewId {
-                    Button("重试原任务的模型评审") {
+                    Button(strings("重试原任务的模型评审")) {
                         Task {
                             do { try await api().retryReview(logicalSessionID:logicalSessionID,dispatchID:id); await load() }
                             catch { self.error = error.localizedDescription }
@@ -73,13 +74,13 @@ public struct ConversationChildDelivery: View {
                 if let operation=status.operation {
                     record(operation)
                     if operation.state == "blocked" && operation.withdrawalVersion == nil {
-                        Text("请按原作业的阻塞原因处理，再继续交付。")
+                        Text("请按原作业的阻塞原因处理，再继续交付。", bundle: .module)
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 if status.operation == nil || status.operation?.state == "blocked" || status.operation?.errorCode == "CHILD_RECLAMATION_WITHDRAWN" {
                     if let parent = status.parentLogicalSessionId {
-                        Button("请求宿主回收") {
+                        Button(strings("请求宿主回收")) {
                             Task {
                                 do { try await api().reclaimFromHistory(logicalSessionID:logicalSessionID,parentLogicalSessionID:parent); await load() }
                                 catch { self.error = error.localizedDescription }
@@ -110,21 +111,21 @@ public struct ConversationChildDelivery: View {
                             }
                         }
                     }
-                    Button("验收并交付") { intent=nil; Task { await accept(status) } }
+                    Button(strings("验收并交付")) { intent=nil; Task { await accept(status) } }
                         .buttonStyle(.corptieAction)
                 }
             } else if !records.isEmpty {
-                Text("子任务交付记录").font(.caption.weight(.semibold))
+                Text("子任务交付记录", bundle: .module).font(.caption.weight(.semibold))
                 ForEach(records) { record($0) }
-                if cursor != nil { Button("加载更多") { Task { await load(more:true) } }.buttonStyle(.corptieAction) }
+                if cursor != nil { Button(strings("加载更多")) { Task { await load(more:true) } }.buttonStyle(.corptieAction) }
             }
             if status != nil {
-                DisclosureGroup("查看子任务回收记录", isExpanded: $historyOpen) {
+                DisclosureGroup(strings("查看子任务回收记录"), isExpanded: $historyOpen) {
                     if let history {
-                        if history.items.isEmpty { Text("没有直属子任务") }
+                        if history.items.isEmpty { Text("没有直属子任务", bundle: .module) }
                         let requests = history.items.filter { $0.disposition == "request_only" }.compactMap(\.requestId)
                         if !requests.isEmpty {
-                            Button("接管本页已登记的回收请求（\(requests.count)）") {
+                            Button(strings.format("接管本页已登记的回收请求（%lld）", requests.count)) {
                                 Task { await reconcile(requests) }
                             }
                             .buttonStyle(.corptieAction)
@@ -134,44 +135,44 @@ public struct ConversationChildDelivery: View {
                                 Text(item.title)
                                 Text(historyLabel(item.disposition)).foregroundStyle(.secondary)
                                 if let id = item.createId, let version = item.createUpdatedAt {
-                                    Button("重试创建") {
+                                    Button(strings("重试创建")) {
                                         Task { await resolve(.retryCreation, id, version) }
                                     }.buttonStyle(.corptieAction)
                                 } else if item.logicalSessionId != nil, ["request_only","no_reclamation_request","purge_pending"].contains(item.disposition) {
-                                    Button("请求回收") { Task { await loadHistory(reclaim:item) } }
+                                    Button(strings("请求回收")) { Task { await loadHistory(reclaim:item) } }
                                         .buttonStyle(.corptieAction)
                                 }
                             }
                             if item.amendmentId != nil, item.amendmentUpdatedAt != nil {
                                 Text(item.amendmentPreview ?? "").lineLimit(3).textSelection(.enabled)
-                                Button("取消未发送的追加指令") { cancelling = item }.buttonStyle(.corptieAction)
+                                Button(strings("取消未发送的追加指令")) { cancelling = item }.buttonStyle(.corptieAction)
                             }
                             if let id = item.gitJobId ?? item.operationId ?? item.mailboxId { Text(verbatim:id).textSelection(.enabled) }
                             if let reason = item.reason { Text(reason).textSelection(.enabled) }
                         }
-                        if let next = history.nextCursor { Button("下一页") { Task { await loadHistory(cursor:next) } }.buttonStyle(.corptieAction) }
-                        Button("返回首页并刷新") { Task { await loadHistory() } }.buttonStyle(.corptieAction)
+                        if let next = history.nextCursor { Button(strings("下一页")) { Task { await loadHistory(cursor:next) } }.buttonStyle(.corptieAction) }
+                        Button(strings("返回首页并刷新")) { Task { await loadHistory() } }.buttonStyle(.corptieAction)
                     }
                 }.font(.caption).task(id:"\(taskID):\(historyOpen)") {
                     if historyOpen { await loadHistory() }
                 }
             }
             if status?.parentTaskId != nil || !records.isEmpty {
-                Button("刷新交付状态") { Task { await load() } }.buttonStyle(.corptieAction).font(.caption)
+                Button(strings("刷新交付状态")) { Task { await load() } }.buttonStyle(.corptieAction).font(.caption)
             }
             if let error {
                 Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
                 if intent != nil {
-                    Button("重试本次验收") { if let status { Task { await accept(status) } } }.buttonStyle(.corptieAction).font(.caption)
+                    Button(strings("重试本次验收")) { if let status { Task { await accept(status) } } }.buttonStyle(.corptieAction).font(.caption)
                 }
             }
         }
-        .confirmationDialog("取消这条尚未发送的指令？", isPresented: Binding(
+        .confirmationDialog(strings("取消这条尚未发送的指令？"), isPresented: Binding(
             get: { cancelling != nil }, set: { if !$0 { cancelling = nil } }), presenting: cancelling) { item in
             if let id = item.amendmentId, let version = item.amendmentUpdatedAt {
-                Button("取消追加指令", role: .destructive) { Task { await resolve(.cancelAmendment, id, version) } }
+                Button(strings("取消追加指令"), role: .destructive) { Task { await resolve(.cancelAmendment, id, version) } }
             }
-            Button("保留指令", role: .cancel) { }
+            Button(strings("保留指令"), role: .cancel) { }
         } message: { item in Text(verbatim: item.title + " · " + (item.amendmentPreview ?? "")) }
         .disabled(busy)
         .task(id:"\(taskID):\(refreshID)") { await load() }
@@ -239,9 +240,9 @@ public struct ConversationChildDelivery: View {
                 DeliveryArtifactLinks(files: value.artifacts, openArtifact: openArtifact)
             }
             if value.withdrawalVersion != nil {
-                Button("撤销回收并恢复开发") { Task { await withdraw(value) } }.buttonStyle(.corptieActionRow).font(.caption)
+                Button(strings("撤销回收并恢复开发")) { Task { await withdraw(value) } }.buttonStyle(.corptieActionRow).font(.caption)
             }
-            if value.canRetry { Button("重试交付") { Task { await retry(value) } }.buttonStyle(.corptieActionRow).font(.caption) }
+            if value.canRetry { Button(strings("重试交付")) { Task { await retry(value) } }.buttonStyle(.corptieActionRow).font(.caption) }
         }
     }
     private func label(_ value: ClientChildDelivery) -> String {

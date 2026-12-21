@@ -1,8 +1,40 @@
+import CorptieClientCore
 import Foundation
 import Testing
 @testable import CorptieConversation
 
 struct QuickMessageInteractionTests {
+    @Test @MainActor func shortcutsFollowTheViewLanguageIncludingQueueStateAndAccessibility() {
+        let shortcuts: [ConversationShortcut] = [.queue, .checklist, .children, .schedules, .quick, .notices, .errors]
+        let english = ConversationStrings(locale: Locale(identifier: "en_US"))
+        let chinese = ConversationStrings(locale: Locale(identifier: "zh_Hans_CN"))
+        #expect(shortcuts.map { english($0.rawValue) } == [
+            "Message queue", "Checklist", "Subtasks", "Scheduled tasks", "Quick messages", "Notifications", "Errors"
+        ])
+        #expect(shortcuts.map { chinese($0.rawValue) } == [
+            "消息队列", "清单", "子任务", "计划任务", "快捷消息", "通知", "错误"
+        ])
+        #expect(english("队列已暂停") == "Queue paused")
+        #expect(english("队列恢复未确认") == "Resume unconfirmed")
+        #expect(chinese("队列恢复未确认") == "队列恢复未确认")
+        #expect(english.format("发送快捷消息：%@", "100% %@") == "Send quick message — 100% %@")
+        #expect(chinese.format("发送快捷消息：%@", "100% %@") == "发送快捷消息：100% %@")
+    }
+
+    @Test @MainActor func onlyBuiltInQuickMessagesUseTheDisplayedTranslation() {
+        let english = ConversationStrings(locale: Locale(identifier: "en"))
+        let chinese = ConversationStrings(locale: Locale(identifier: "zh-Hans"))
+        let messages = ClientQuickMessage.defaults
+        #expect(messages.map { ConversationQuickMessages.messageText($0, strings: english) } == [
+            "Continue", "Start development", "Give me a complete plan"
+        ])
+        #expect(messages.map { ConversationQuickMessages.messageText($0, strings: chinese) } == messages.map(\.text))
+        let history = ClientQuickMessage(id: "task:1", text: "继续", scope: "task", count: 1)
+        let unknown = ClientQuickMessage(id: "new:1", text: "关闭", scope: "default", count: 0)
+        #expect(ConversationQuickMessages.messageText(history, strings: english) == history.text)
+        #expect(ConversationQuickMessages.messageText(unknown, strings: english) == unknown.text)
+    }
+
     @Test func singleTapOnlyHintsAndDoubleTapSends() {
         #expect(ConversationQuickMessageDrag.tapAction(count: 1, enabled: true) == .hint)
         #expect(ConversationQuickMessageDrag.tapAction(count: 2, enabled: true) == .send)

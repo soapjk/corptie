@@ -160,7 +160,7 @@ struct CorptieTaskDeletionConfirmationView: View {
                 Text((plan.associatedTaskIds ?? []).joined(separator: "\n")).font(.caption).foregroundStyle(.secondary)
             }
             if visible.cancelIntegration {
-                Toggle("取消占用的集成作业后删除", isOn: $options.cancelIntegration)
+                Toggle(L10n("取消占用的集成作业后删除"), isOn: $options.cancelIntegration)
             }
             if visible.childCount > 0 {
                 Text(L10nFormat("将级联删除 %d 个子任务。", visible.childCount)).font(.callout).foregroundStyle(.secondary)
