@@ -109,6 +109,62 @@ struct PadStateTests {
         #expect(restored.visibleTabs == PadTab.allCases)
     }
 
+    @Test func managedDevicesKeepCurrentAndLocalFirstWithoutMergingSameNames() throws {
+        let current = UUID(), local = UUID(), mac = UUID(), other = UUID(), phone = UUID()
+        let devices = try JSONDecoder().decode([CloudDevice].self, from: Data("""
+        [
+          {"id":"\(other)","kind":"mac","displayName":"Studio","publicKeyAlgorithm":"X25519","publicKey":"a","authEpoch":1,"createdAt":0,"updatedAt":0,"lastSeenAt":0},
+          {"id":"\(phone)","kind":"mobile","displayName":"iPhone","publicKeyAlgorithm":"X25519","publicKey":"b","authEpoch":1,"createdAt":0,"updatedAt":0,"lastSeenAt":0},
+          {"id":"\(mac)","kind":"mac","displayName":"Studio","deviceIcon":"mac-studio","publicKeyAlgorithm":"X25519","publicKey":"c","authEpoch":1,"createdAt":0,"updatedAt":0,"lastSeenAt":0},
+          {"id":"\(local)","kind":"mobile","displayName":"iPhone","publicKeyAlgorithm":"X25519","publicKey":"d","authEpoch":1,"createdAt":0,"updatedAt":0,"lastSeenAt":0},
+          {"id":"\(UUID())","kind":"mac","displayName":"Retired","publicKeyAlgorithm":"X25519","publicKey":"e","authEpoch":1,"createdAt":0,"updatedAt":0,"lastSeenAt":0,"revokedAt":1}
+        ]
+        """.utf8))
+        let hosts = PadWorkspaceDevice.directory(serverID: current.uuidString, name: "Studio", paired: [:], shared: [])
+        let rows = PadManagedDevice.directory(hosts: hosts, registrations: devices, localID: local,
+            connectedMacID: mac, pairedMacIDs: [:], iconForHost: { _ in .computer })
+        try #require(rows.count == 4)
+        #expect(rows.compactMap { $0.registration?.id } == [mac, local, other, phone])
+        #expect(rows[0].isCurrent && rows[0].icon == .macStudio)
+        #expect(rows[0].subtitle == "Cloud")
+        #expect(rows[1].isLocal && rows[1].subtitle == "本机")
+        #expect(rows[2].subtitle == "Cloud · " + String(other.uuidString.prefix(8)))
+        #expect(rows[3].subtitle == "Cloud · " + String(phone.uuidString.prefix(8)))
+
+        let unlinked = PadManagedDevice.directory(hosts: hosts, registrations: devices, localID: local,
+            connectedMacID: nil, pairedMacIDs: [:], iconForHost: { _ in .macStudio })
+        try #require(unlinked.count == 5)
+        #expect(unlinked[0].registration == nil && unlinked[0].subtitle == "局域网")
+
+        let paired = PadWorkspaceDevice.directory(serverID: "", name: "", paired: [current.uuidString: "https://host.local"], shared: [])
+        let linked = PadManagedDevice.directory(hosts: paired, registrations: devices, localID: local,
+            connectedMacID: nil, pairedMacIDs: [current.uuidString.lowercased(): mac], iconForHost: { _ in .computer })
+        try #require(linked.count == 4)
+        #expect(linked[0].isLocal)
+        #expect(linked[1].registration?.id == mac && linked[1].subtitle.hasPrefix("局域网 · Cloud"))
+        #expect(linked[1].id == rows[0].id)
+    }
+
+    @Test func managedDevicesPreserveRelayAccessAndHideAddressesInTheList() {
+        let relay = ClientSharedHost(hostId: UUID(), name: "Ubuntu Server")
+        let paired = ClientSharedHost(hostId: UUID(), name: "Laptop")
+        let address = "https://host.invalid:1234"
+        let hosts = PadWorkspaceDevice.directory(serverID: "gateway", name: address,
+            paired: [paired.id.uuidString: "https://other.invalid"], shared: [relay, paired])
+        let rows = PadManagedDevice.directory(hosts: hosts, registrations: [], localID: nil,
+            connectedMacID: nil, pairedMacIDs: [:], iconForHost: { _ in .macMini })
+        #expect(rows.first?.name == "Mac mini")
+        #expect(rows.first?.host?.name == address)
+        #expect(rows.map(\.subtitle) == ["局域网", "本机", "经 Mac mini 转接", "局域网 · 转接"])
+        #expect(rows.compactMap(\.host) == hosts)
+        #expect(rows.last?.name == paired.name)
+
+        let onlyLocal = PadManagedDevice.directory(hosts: [], registrations: [], localID: nil,
+            connectedMacID: nil, pairedMacIDs: [:], iconForHost: { _ in .computer })
+        #expect(onlyLocal.count == 1)
+        #expect(onlyLocal.first?.isLocal == true)
+    }
+
     @Test func phoneDirectoryDeduplicatesByServerAndRetainsOnlyAuthorizedPaths() throws {
         let current = UUID(), paired = UUID(), relay = UUID(), readOnly = UUID()
         let fallback = ClientSharedHost(hostId: paired, name: "Same", scope: "workspace", principalId: UUID())

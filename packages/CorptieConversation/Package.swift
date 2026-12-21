@@ -19,7 +19,8 @@ let package = Package(
             .product(name: "Markdown", package: "swift-markdown"),
             .product(name: "SwiftMath", package: "SwiftMath")
         ], resources: [.copy("Resources/DetailWeb"), .process("Resources/Localization"), .copy("Resources/Monoton"),
-                       .process("Resources/DeviceIcons.xcassets")]),
+                       .process("Resources/DeviceIcons.xcassets"),
+                       .copy("Resources/AppleDeviceImages-LICENSE")]),
         .testTarget(name: "CorptieConversationTests", dependencies: ["CorptieConversation"])
     ]
 )

@@ -49,7 +49,6 @@ public struct DeviceBadge: View {
             .frame(width: side, height: side)
             .background(tint.opacity(0.16), in: Circle())
             .background(.white, in: Circle())
-            .overlay { Circle().strokeBorder(tint, lineWidth: side * 0.095) }
             .accessibilityHidden(true)
     }
 
@@ -57,13 +56,28 @@ public struct DeviceBadge: View {
     private static var images: [DeviceIcon: Image] = [:]
     #endif
 
+    // AppleDeviceImages 0.2.1, Sources/AppleDeviceImages/Fallback. Keep aliases
+    // local to presentation so the device identity and its color stay intact.
+    static func asset(for icon: DeviceIcon) -> (name: String, fileExtension: String) {
+        switch icon {
+        case .mac:
+            ("device-imac", "png")
+        case .macbook, .macBookNeo:
+            ("device-macbook-air", "png")
+        case .macMini, .macStudio, .macPro, .imac, .macBookAir, .macBookPro, .iphone, .ipad:
+            ("device-" + icon.rawValue, "png")
+        default:
+            ("device-" + icon.rawValue, "svg")
+        }
+    }
+
     static func image(for icon: DeviceIcon) -> Image {
-        let name = "device-" + icon.rawValue
         #if os(macOS)
         // Command-line SwiftPM copies the catalog as source. Xcode compiles it.
         if let cached = images[icon] { return cached }
+        let (name, fileExtension) = asset(for: icon)
         let image: Image
-        if let url = Bundle.module.url(forResource: name, withExtension: "svg",
+        if let url = Bundle.module.url(forResource: name, withExtension: fileExtension,
                                        subdirectory: "DeviceIcons.xcassets/\(name).imageset"),
            let source = NSImage(contentsOf: url) {
             image = Image(nsImage: source)
@@ -73,7 +87,7 @@ public struct DeviceBadge: View {
         images[icon] = image
         return image
         #else
-        return Image(name, bundle: .module)
+        return Image(asset(for: icon).name, bundle: .module)
         #endif
     }
 }

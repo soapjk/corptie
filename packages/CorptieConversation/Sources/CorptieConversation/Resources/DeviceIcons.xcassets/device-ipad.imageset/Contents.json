@@ -1,5 +1,5 @@
 {
-  "images": [{ "filename": "device-ipad.svg", "idiom": "universal" }],
+  "images": [{ "filename": "device-ipad.png", "idiom": "universal" }],
   "info": { "author": "xcode", "version": 1 },
-  "properties": { "preserves-vector-representation": true, "template-rendering-intent": "original" }
+  "properties": { "template-rendering-intent": "original" }
 }

@@ -14,7 +14,7 @@ struct PairingScannerView: View {
         NavigationStack {
             Group {
                 if ready, scenePhase == .active, error.isEmpty {
-                    NativePairingScanner(onScan: { payload in onScan(payload); dismiss() }, onError: { error = $0 })
+                    NativePairingScanner(onScan: onScan, onError: { error = $0 })
                         .overlay(alignment: .bottom) {
                             Text("扫描 Mac「设备接入」中的配对二维码")
                                 .font(.callout).padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12)).padding()

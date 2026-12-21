@@ -14,6 +14,14 @@ private extension View {
     }
 }
 
+struct PadAddIcon: View {
+    var body: some View {
+        Image(systemName: "plus").font(.title3)
+            .foregroundStyle(Color(uiColor: .systemBackground))
+            .frame(width: 44, height: 44).background(Color.primary, in: Circle())
+    }
+}
+
 struct PadProjectOutline: View {
     let connection: PadConnection
     @Bindable var workspace: PadWorkspace
@@ -471,25 +479,19 @@ struct PadProjectOutline: View {
                     Image(systemName: "xmark").frame(width: 44, height: 44)
                 }.accessibilityLabel("返回活动会话")
             } else if !hasCreationAlternatives {
-                Button { openCreation(focusedProject?.id ?? selectedProjectID) } label: { phoneAddIcon }
+                Button { openCreation(focusedProject?.id ?? selectedProjectID) } label: { PadAddIcon() }
                     .disabled(!canCreateHere)
                     .accessibilityLabel("新建会话").accessibilityIdentifier("project-outline-create")
             } else {
                 Menu {
                     Menu("新建会话") { hostChoices(createSession: true) }
                     Menu("新建项目") { hostChoices(createSession: false) }
-                } label: { phoneAddIcon }
+                } label: { PadAddIcon() }
                 .corptieIconMenuStyle()
                 .accessibilityLabel("新建").accessibilityIdentifier("project-outline-create")
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 8)
-    }
-
-    private var phoneAddIcon: some View {
-        Image(systemName: "plus").font(.title3)
-            .foregroundStyle(Color(uiColor: .systemBackground))
-            .frame(width: 44, height: 44).background(Color.primary, in: Circle())
     }
 
     @ViewBuilder private var phoneBottomBar: some View {

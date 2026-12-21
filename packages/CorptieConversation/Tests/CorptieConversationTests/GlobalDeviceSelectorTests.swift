@@ -56,10 +56,10 @@ struct GlobalDeviceSelectorTests {
     #if os(macOS)
     @Test func sharedCatalogHasEveryDeviceFamily() throws {
         for icon in DeviceIcon.allCases {
-            let name = "device-" + icon.rawValue
-            if let url = Bundle.module.url(forResource: name, withExtension: "svg",
+            let (name, fileExtension) = DeviceBadge.asset(for: icon)
+            if let url = Bundle.module.url(forResource: name, withExtension: fileExtension,
                                            subdirectory: "DeviceIcons.xcassets/\(name).imageset") {
-                #expect(NSImage(contentsOf: url) != nil, "Unreadable SVG for \(name)")
+                #expect(NSImage(contentsOf: url)?.isValid == true, "Unreadable image for \(icon.rawValue): \(name).\(fileExtension)")
             } else {
                 #expect(Bundle.module.image(forResource: name) != nil, "Missing asset for \(name)")
             }

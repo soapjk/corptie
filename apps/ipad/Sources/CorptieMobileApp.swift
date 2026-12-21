@@ -123,7 +123,21 @@ struct PairingView: View {
     @State private var cloudLoginTask: Task<Void, Never>?
     @Environment(\.scenePhase) private var scenePhase
     private enum Scanner: String, Identifiable { case camera; var id: String { rawValue } }
+    @State private var scannedInitialCode = false
+
     var body: some View {
+        if addingLANHost && !scannedInitialCode {
+            PairingScannerView { payload in
+                scannedInitialCode = true
+                scannedPayload = payload
+                consumeScan()
+            }
+        } else {
+            pairingForm
+        }
+    }
+
+    private var pairingForm: some View {
         NavigationStack {
             Form {
                 Section {
@@ -303,7 +317,10 @@ struct PairingView: View {
             }
             .onDisappear { cloudLoginTask?.cancel(); cloudLoginTask = nil }
             .sheet(item: $scanner, onDismiss: consumeScan) { _ in
-                PairingScannerView(onScan: { scannedPayload = $0 })
+                PairingScannerView { payload in
+                    scannedPayload = payload
+                    scanner = nil
+                }
             }
             .alert("移除 Cloud 设备？", isPresented: Binding(
                 get: { cloudRevocation != nil }, set: { if !$0 { cloudRevocation = nil } }

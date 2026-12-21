@@ -60,6 +60,11 @@ final class PadPairedHosts {
 
     @ObservationIgnored private var sessions: [String: PadConnection] = [:]
 
+    func isUnreachable(id: String, address: String) -> Bool {
+        guard let session = sessions[id], session.address == address else { return false }
+        return session.lanRouteUnreachable
+    }
+
     func session(id: String, address: String) -> PadConnection {
         if let existing = sessions[id], existing.address == address { return existing }
         let connection = PadConnection(additionalHost: true)
@@ -166,6 +171,15 @@ final class PadConnection {
         case .paired(_, let fallback): PadPairedHosts.shared.icon(for: device.id) ?? fallback?.deviceIcon ?? .computer
         case .relay(let host): host.deviceIcon ?? .computer
         }
+    }
+
+    // Only an authenticated offline grant relates a Cloud registration to a LAN server.
+    private var pairedMacIDs: [String: UUID] = [:]
+
+    var managedDevices: [PadManagedDevice] {
+        PadManagedDevice.directory(hosts: workspaceDevices, registrations: cloudSignedIn ? cloudDevices : [],
+            localID: cloudCurrentDeviceID, connectedMacID: connectedCloudMacID,
+            pairedMacIDs: pairedMacIDs, iconForHost: icon(for:))
     }
 
     var visibleWorkspaceDevices: [PadWorkspaceDevice] {
@@ -826,11 +840,15 @@ final class PadConnection {
         }
     }
 
-    func connectCloud(to mac: CloudDevice) async {
+    @discardableResult
+    func connectCloud(to mac: CloudDevice) async -> Bool {
+        var succeeded = false
         await performCloud {
             try await connectCloudImpl(to: mac)
             cloudNotice = "已连接 \(mac.displayName)。"
+            succeeded = true
         }
+        return succeeded
     }
 
     func reconnectCloudTransportIfNeeded() async {
@@ -847,12 +865,13 @@ final class PadConnection {
         }
     }
 
-    func refreshCloudDevices() async {
+    func refreshCloudDevices(reportSuccess: Bool = true) async {
         await performCloud {
             let configuration = try Self.cloudConfiguration()
             let credential = try await validCloudCredential(configuration)
             try await registerCloudDeviceAndRefresh(credential, configuration: configuration)
             cloudAccountState = .authenticated
+            guard reportSuccess else { return }
             cloudNotice = cloudDevices.contains { $0.kind == .mac && $0.revokedAt == nil }
                 ? "设备列表已更新，请选择要连接的 Mac。"
                 : "已登录 Corptie Cloud；还没有可连接的 Mac。"
@@ -939,6 +958,7 @@ final class PadConnection {
     }
 
     private func retireCloudMac(_ macID: UUID) {
+        pairedMacIDs = pairedMacIDs.filter { $0.value != macID }
         if UserDefaults.standard.string(forKey: "cloudMacID").flatMap(UUID.init(uuidString:)) == macID {
             UserDefaults.standard.removeObject(forKey: "cloudMacID")
         }
@@ -1015,6 +1035,11 @@ final class PadConnection {
             connected = true
             connectedCloudMacID = mac.id
             connectedCloudMacName = mac.displayName
+            let hostKey = PadWorkspaceDevice.key(grant.serverId)
+            if pairedMacIDs[hostKey] != mac.id {
+                pairedMacIDs = pairedMacIDs.filter { $0.value != mac.id }
+                pairedMacIDs[hostKey] = mac.id
+            }
             PadPairedHosts.shared.updateIcon(mac.deviceIcon, for: grant.serverId)
             notice = ""
             recoveryBlockedMessage = nil
@@ -1127,6 +1152,7 @@ final class PadConnection {
     private func resetCloudAuthGeneration() {
         cloudAuthGeneration = UUID()
         verifiedRemoval = nil
+        pairedMacIDs.removeAll()
         removedCloudDeviceIDs.removeAll()
         cloudTokenRefreshTask?.task.cancel()
         cloudTokenRefreshTask = nil
