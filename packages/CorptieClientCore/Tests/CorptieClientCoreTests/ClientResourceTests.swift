@@ -13,6 +13,20 @@ import Testing
         #expect(page.items.count == 1); #expect(page.invalidItemCount == 1)
         #expect(page.items[0].projectId == nil); #expect(page.items[0].owner.id == "session:one")
         #expect(page.items[0].approvedVersion == nil)
+        #expect(page.counts == nil)
+        #expect(page.items[0].previewMime == nil)
+    }
+    @Test func libraryCountsAndPreviewDescriptorAreAdditive() throws {
+        let row = Self.item.dropLast() + #","previewMime":"image/png","previewByteLength":132,"matchedVersion":1}"#
+        let data = Data("""
+        {"schemaVersion":1,"items":[\(row)],"hasMore":true,"nextCursor":"opaque",
+         "counts":{"all":409,"kept":5,"draft":-1}}
+        """.utf8)
+        let page = try JSONDecoder().decode(ClientResourcePage.self, from: data)
+        #expect(page.counts == ["all": 409, "kept": 5])
+        #expect(page.items.first?.previewMime == "image/png")
+        #expect(page.items.first?.previewByteLength == 132)
+        #expect(page.items.first?.matchedVersion == 1)
     }
     @Test func invalidSchemaAndCursorContractsFailInsteadOfBecomingEmpty() {
         for json in ["{\"schemaVersion\":2,\"items\":[],\"hasMore\":false}", "{\"schemaVersion\":1,\"items\":[],\"hasMore\":true,\"nextCursor\":null}"] {

@@ -53,7 +53,8 @@ struct MacResourcePage: View {
                 titlebarHeight: MainWindowLayoutMetrics.titlebarHeight,
                 titlebarLeadingInset: metrics.leading,
                 titlebarStatus: AnyView(MainWindowTaskSurfaceView()
-                    .environment(\.wideTaskStatus, proxy.size.width - metrics.leading >= 600))
+                    .environment(\.wideTaskStatus, proxy.size.width - metrics.leading >= 600)),
+                preferences: CorptieAppEnvironment.userDefaults
         ), desktopColumns: { catalog, reader, query, create, refresh in
             AnyView(reader.mainSidebar(.resources, configuration: MainSidebarConfiguration(
                 placeholder: "搜索标题、摘要、标签", identifier: "resources.catalog.search", text: query,

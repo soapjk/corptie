@@ -19,6 +19,10 @@ public struct ClientResourceSummary: Decodable, Sendable, Identifiable, Equatabl
     public let approvedVersion: Int?
     public let previewHash: String?
     public let previewState: String?
+    /// The matched pin for kept/delivered results, otherwise the current version.
+    public let previewMime: String?
+    public let previewByteLength: Int?
+    public let previewKept: Bool?
     public let capabilities: [String]
     public var matchedVersion: Int? = nil
     public var matchedHash: String? = nil
@@ -30,6 +34,7 @@ public struct ClientResourcePage: Decodable, Sendable {
     public let hasMore: Bool
     public let nextCursor: String?
     public let invalidItemCount: Int
+    public let counts: [String: Int]?
     public let capabilities: [String]
     private struct Item: Decodable {
         let value: ClientResourceSummary?
@@ -39,7 +44,7 @@ public struct ClientResourcePage: Decodable, Sendable {
                 && !($0.owner.id?.isEmpty ?? true) && $0.revision > 0 ? $0 : nil }
         }
     }
-    private enum CodingKeys: CodingKey { case schemaVersion, items, hasMore, nextCursor, capabilities }
+    private enum CodingKeys: CodingKey { case schemaVersion, items, hasMore, nextCursor, capabilities, counts }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
@@ -48,6 +53,7 @@ public struct ClientResourcePage: Decodable, Sendable {
         hasMore = try values.decode(Bool.self, forKey: .hasMore)
         nextCursor = try values.decodeIfPresent(String.self, forKey: .nextCursor)
         capabilities = try values.decodeIfPresent([String].self, forKey: .capabilities) ?? []
+        counts = try values.decodeIfPresent([String: Int].self, forKey: .counts)?.filter { $0.value >= 0 }
         guard schemaVersion == 1, rows.count <= 100, hasMore == (nextCursor != nil),
               nextCursor?.isEmpty != true else { throw ClientConnectionError.invalidResponse }
     }

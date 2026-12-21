@@ -70,9 +70,14 @@ test("resource catalog: scoped metadata, fixed versions, source discovery and au
       assert.equal(legacy.references.length, 0);
       const page = await api.list(new URLSearchParams({ projectId: "work:a", limit: "1" }));
       assert.equal(page.items.length, 1); assert.equal(page.hasMore, true);
+      assert.equal(page.counts.all, 2);
+      assert.equal(page.counts.draft + page.counts.approved, 2);
+      assert.equal(page.counts.kept, 0);
+      assert.equal(page.counts.delivered, 0);
       const next = await api.list(new URLSearchParams({ projectId: "work:a", limit: "1", cursor: page.nextCursor }));
       assert.equal(next.items.length, 1); assert.notEqual(page.items[0].id, next.items[0].id);
       assert.equal(next.hasMore, false);
+      assert.equal(next.counts, undefined);
       await assert.rejects(() => api.list(new URLSearchParams({ projectId: "work:b", cursor: page.nextCursor })), { code: "INVALID_CURSOR" });
       await assert.rejects(() => api.list(new URLSearchParams("limit=1&limit=2")), { code: "INVALID_QUERY" });
       await assert.rejects(() => api.list(new URLSearchParams({ limit: "101" })), { code: "INVALID_QUERY" });
@@ -80,8 +85,50 @@ test("resource catalog: scoped metadata, fixed versions, source discovery and au
       assert.ok(source.some(row => row.artifactId === legacy.artifactId));
       const draft = await api.list(new URLSearchParams({ projectId: "work:a", status: "draft", query: "SDK" }));
       assert.equal(draft.items.length, 1);
+      assert.equal(draft.counts, undefined);
+      assert.equal(draft.items[0].previewByteLength, Buffer.byteLength("new draft"));
+      assert.equal(draft.items[0].previewState, "draft");
+      const scoped = await api.list(new URLSearchParams({ sourceSessionId: "session:a" }));
+      assert.equal(scoped.counts, undefined);
       const json = JSON.stringify(draft);
       for (const key of ["storageKey", "repositoryLocator", "new draft", "legacy body", "audit"]) assert.ok(!json.includes(key));
+    });
+    await t.test("library counts are scoped and kept previews describe the matching version", async () => {
+      const resource = await artifacts.create(local("work:b"), {
+        title: "Library cover", content: "original", mimeType: "text/plain", approvalStatus: "approved"
+      });
+      const id = resource.artifactId;
+      const keep = async version => api.command(identity, id, {
+        action: "keep", version, expectedRevision: store.getArtifact(id).resourceVersion
+      });
+      await keep(1);
+      await artifacts.publishVersion(local("work:b"), id, {
+        content: "new version", mimeType: "text/markdown", approvalStatus: "draft",
+        expectedResourceVersion: store.getArtifact(id).resourceVersion
+      });
+      const kept = () => api.list(new URLSearchParams({ projectId: "work:b", status: "kept" }));
+      const first = await kept();
+      assert.equal(first.counts.all, 2);
+      assert.equal(first.counts.kept, 1);
+      assert.equal(first.items[0].matchedVersion, 1);
+      assert.equal(first.items[0].previewMime, "text/plain");
+      assert.equal(first.items[0].previewByteLength, 8);
+      assert.equal(first.items[0].previewState, "approved");
+      assert.equal(first.items[0].previewKept, true);
+      const latest = (await api.list(new URLSearchParams({ projectId: "work:b" }))).items.find(item => item.id === id);
+      assert.equal(latest.previewKept, false);
+      assert.equal((await api.list(new URLSearchParams({ projectId: "work:a" }))).counts.kept, 0);
+      await keep(2);
+      const second = await kept();
+      assert.equal(second.counts.kept, 1);
+      assert.equal(second.items[0].matchedVersion, 2);
+      assert.equal(second.items[0].previewMime, "text/markdown");
+      assert.equal(second.items[0].previewState, "draft");
+      await api.command(identity, id, { action: "revoke", confirmed: true, expectedRevision: store.getArtifact(id).resourceVersion });
+      const removed = await kept();
+      assert.equal(removed.counts.all, 1);
+      assert.equal(removed.counts.kept, 0);
+      assert.equal(removed.items.length, 0);
     });
     await t.test("legal Session-owned artifacts without Project are readable and absent from Project pages", async () => {
       store.upsertSession({ id: "session:chat", title: "Independent", provider: "codex-app-server", status: "running", sessionKind: "assistantChat", agentId: agent.agentId });
@@ -138,6 +185,8 @@ test("resource catalog: scoped metadata, fixed versions, source discovery and au
           const params = new URLSearchParams({ projectId: "work:bulk", limit: "50" });
           if (cursor) params.set("cursor", cursor);
           const page = await api.list(params);
+          if (cursor) assert.equal(page.counts, undefined);
+          else assert.equal(page.counts.all, 1000);
           assert.ok(Buffer.byteLength(JSON.stringify(page)) < 256 * 1024);
           count += page.items.length; cursor = page.nextCursor; requests += 1;
         } while (cursor);

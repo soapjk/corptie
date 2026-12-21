@@ -41,7 +41,22 @@ export class ClientResourceDatabase {
       status: row.status, currentVersion: row.currentVersion, approvedVersion: row.approvedVersion,
       ...(row.matchedVersion ? { matchedVersion: row.matchedVersion, matchedHash: row.matchedHash } : {}),
       previewHash: row.previewHash ?? null, previewState: row.previewState ?? null,
+      previewMime: row.previewMime ?? null, previewByteLength: row.previewByteLength ?? null,
+      previewKept: row.previewKept ?? null,
       capabilities: ["read", ...(this.writesAllowed ? ["metadata", "reference", "revoke", "keep", ...(row.visibility !== "repository_tracked" ? ["publish", "export"] : [])] : [])] };
+  }
+  // Project-wide counts independent of the selected status. Several pins
+  // for the same document still contribute only one entry to a category.
+  catalogCounts(projectId) {
+    return this.store.selectOne(`SELECT COUNT(*) AS "all",
+        COUNT(*) FILTER (WHERE v.approval_status='draft') AS draft,
+        COUNT(*) FILTER (WHERE v.approval_status='approved') AS approved,
+        COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM artifact_consumer_pins p
+          WHERE p.artifact_id=a.artifact_id AND p.kind='delivery')) AS delivered,
+        COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM artifact_consumer_pins p
+          WHERE p.artifact_id=a.artifact_id AND p.kind='keep')) AS kept
+      FROM artifacts a LEFT JOIN artifact_versions v ON v.artifact_id=a.artifact_id AND v.version=a.current_version
+      WHERE a.status<>'revoked'${projectId ? " AND a.project_id=?" : ""}`, projectId ? [projectId] : []);
   }
   list(params) {
     const allowed = ["projectId", "query", "status", "sort", "cursor", "limit", "sourceSessionId"];
@@ -67,7 +82,9 @@ export class ClientResourceDatabase {
     const rows = this.store.resourceArtifactPage({ projectId, query, status, sort, after, sourceSessionId: source?.historicalSessionId ?? sourceSessionId, taskId: source?.taskId, limit: limit + 1 });
     const items = rows.slice(0, limit).map(row => this.summary(row));
     const last = items.at(-1), hasMore = rows.length > limit;
-    return { schemaVersion: 1, items, capabilities: ["artifactRetention", ...(this.writesAllowed ? ["create"] : [])], hasMore, nextCursor: hasMore ? Buffer.from(JSON.stringify({ v: 1, filter, id: last.id, time: sort === "created" ? last.createdAt : last.updatedAt })).toString("base64url") : null };
+    return { schemaVersion: 1, items, capabilities: ["artifactRetention", ...(this.writesAllowed ? ["create"] : [])],
+      ...(!after && !sourceSessionId && !query ? { counts: this.catalogCounts(projectId) } : {}),
+      hasMore, nextCursor: hasMore ? Buffer.from(JSON.stringify({ v: 1, filter, id: last.id, time: sort === "created" ? last.createdAt : last.updatedAt })).toString("base64url") : null };
   }
   detail(id, requestedVersion = null, referenceId = null) {
     if (requestedVersion != null && (!Number.isSafeInteger(requestedVersion) || requestedVersion < 1)) throw deviceError("RESOURCE_VERSION_INVALID", 400);
@@ -99,7 +116,8 @@ export class ClientResourceDatabase {
     if (referenceId && !references.some(ref => ref.id === referenceId && ref.version === (requestedVersion ?? row.currentVersion))) {
       throw deviceError("REFERENCE_NOT_FOUND", 404);
     }
-    return { schemaVersion: 1, resource: this.summary({ ...row, previewHash: current?.contentHash, previewState: current?.approvalStatus }),
+    return { schemaVersion: 1, resource: this.summary({ ...row, previewHash: current?.contentHash, previewState: current?.approvalStatus,
+        previewMime: current?.mimeType, previewByteLength: current?.byteLength, previewKept: kept.has(row.currentVersion) }),
       versions: versions.map(({ version, contentHash, byteLength, mimeType, approvalStatus, createdAt }) => ({ version, contentHash, byteLength, mimeType, approvalStatus, createdAt, isKept: kept.has(version) })),
       versionsTruncated: row.currentVersion > 100, referencesTruncated: references.length > 100,
       references: references.slice(0, 100),

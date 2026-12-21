@@ -44,7 +44,12 @@ struct ResourceCatalogDay: Identifiable {
 @MainActor @Observable
 final class ResourceBrowserStore {
     var items: [ClientResourceSummary] = []
-    private(set) var phoneDays: [ResourceCatalogDay] = []
+    private(set) var days: [ResourceCatalogDay] = []
+    private(set) var counts: [String: Int] = [:]
+    #if os(macOS)
+    private(set) var rows: [ResourceCatalogDay.Row] = []
+    private(set) var thumbnails = ResourceThumbnailCache()
+    #endif
     var cursor: String?
     var loading = false
     var error: String?
@@ -52,8 +57,11 @@ final class ResourceBrowserStore {
     var canCreate = false
     var canFilterRetention = false
     private var generation = UUID()
+    private var loadedFilter: [String]?
+    var hasLoaded: Bool { loadedFilter != nil }
     func load(api: ClientResourceAPI, query: String, project: String, status: String, sort: String, more: Bool = false) async {
-        if more && (loading || cursor == nil || items.count >= 1000) { return }
+        let filter = [query, project, status, sort]
+        if more && (loading || cursor == nil || items.count >= 1000 || loadedFilter != filter) { return }
         let token = more ? generation : UUID()
         if !more { generation = token }
         loading = true; error = nil
@@ -66,20 +74,42 @@ final class ResourceBrowserStore {
                 var ids = Set(items.map(\.id))
                 items += page.items.filter { ids.insert($0.id).inserted }
                 invalidItems += page.invalidItemCount
-            } else { items = page.items; invalidItems = page.invalidItemCount }
-            if isPhoneCatalog { phoneDays = ResourceCatalogDay.grouped(items, sort: sort) }
+            } else {
+                items = page.items
+                invalidItems = page.invalidItemCount
+                counts = page.counts ?? [:]
+                loadedFilter = filter
+                #if os(macOS)
+                thumbnails = ResourceThumbnailCache()
+                #endif
+            }
+            #if os(macOS)
+            days = ResourceCatalogDay.grouped(items, sort: sort)
+            rows = days.flatMap(\.rows)
+            #else
+            if isPhoneCatalog { days = ResourceCatalogDay.grouped(items, sort: sort) }
+            #endif
             cursor = page.nextCursor
             canCreate = page.capabilities.contains("create")
             canFilterRetention = page.capabilities.contains("artifactRetention")
         } catch is CancellationError { }
         catch {
-            if generation == token {
-                if let failure = error as? ClientServiceFailure, [401, 403].contains(failure.statusCode) { items = []; phoneDays = []; cursor = nil; canCreate = false }
+            if generation == token && !Task.isCancelled {
+                if let failure = error as? ClientServiceFailure, [401, 403].contains(failure.statusCode) { reset() }
+                if case let .httpStatus(code)? = error as? ClientConnectionError, [401, 403].contains(code) { reset() }
+                if (error as? ClientConnectionError) == .invalidCredential { reset() }
                 self.error = Self.message(error)
             }
         }
     }
-    func reset() { generation = UUID(); items = []; phoneDays = []; cursor = nil; loading = false; error = nil; invalidItems = 0; canCreate = false; canFilterRetention = false }
+    func reset() {
+        generation = UUID()
+        items = []; days = []; counts = [:]; loadedFilter = nil
+        cursor = nil; loading = false; error = nil; invalidItems = 0; canCreate = false; canFilterRetention = false
+        #if os(macOS)
+        rows = []; thumbnails = ResourceThumbnailCache()
+        #endif
+    }
     static func message(_ error: Error) -> String {
         if let failure = error as? ClientServiceFailure {
             if failure.statusCode == 409 { return "资源已变化，请刷新后重试" }
@@ -108,9 +138,11 @@ public struct ResourceBrowserColumnLayout {
     let titlebarLeadingInset: CGFloat
     let titlebarTrailingInset: CGFloat
     let titlebarStatus: AnyView?
+    let preferences: UserDefaults?
     public init(sidebarBackground: Color, readingBackground: Color, contentTopInset: CGFloat = 0,
                 titlebarHeight: CGFloat = 0, titlebarTrailingInset: CGFloat = 0, titlebarLeadingInset: CGFloat = 0,
-                titlebarStatus: AnyView? = nil) {
+                titlebarStatus: AnyView? = nil, preferences: UserDefaults? = nil) {
+        self.preferences = preferences
         self.titlebarStatus = titlebarStatus
         self.titlebarLeadingInset = titlebarLeadingInset
         self.titlebarHeight = titlebarHeight
@@ -150,13 +182,21 @@ public struct ResourceBrowser: View {
     @State private var listWidth: CGFloat = 300
     @State private var dragStart: CGFloat?
     @State private var showCreate = false
+    @State private var showsInspector = false
+    #if os(macOS)
+    @State private var library = ResourceLibraryState()
+    #endif
     @State private var catalogProjects: [ClientResourceAPI.Project] = []
     @State private var projectsCursor: String?
     @State private var projectsLoading = false
     @State private var projectsError: String?
     private var availableProjects: [(id: String, name: String)] {
         var ids = Set<String>()
-        return (projects + catalogProjects.map { ($0.id, $0.displayName) }).filter { ids.insert($0.id).inserted }
+        var available = (projects + catalogProjects.map { ($0.id, $0.displayName) }).filter { ids.insert($0.id).inserted }
+        if desktopColumns != nil, let currentProjectId, !ids.contains(currentProjectId) {
+            available.insert((currentProjectId, String(localized: "当前项目", bundle: .module)), at: 0)
+        }
+        return available
     }
     public init(focus: Binding<ClientResourceFocus?>, active: Bool, connected: Bool = true,
                 projects: [(id: String, name: String)], currentProjectId: String? = nil,
@@ -179,9 +219,16 @@ public struct ResourceBrowser: View {
     public var body: some View {
         GeometryReader { geometry in
             if let desktopColumns {
+                #if os(macOS)
+                desktopColumns(AnyView(desktopSidebar), AnyView(desktopContent),
+                               desktopSearch, store.canCreate ? AnyView(createButton.buttonStyle(.corptieInline)) : nil,
+                               AnyView(refreshButton.buttonStyle(.corptieInline).frame(width: 28, height: 28)))
+                    .onAppear { library.restore(from: columnLayout?.preferences) }
+                #else
                 desktopColumns(AnyView(catalogColumn()), AnyView(readingColumn(desktopHeader: columnLayout)),
                                $query, store.canCreate ? AnyView(createButton.buttonStyle(.corptieInline)) : nil,
                                AnyView(refreshButton.buttonStyle(.corptieInline).frame(width: 28, height: 28)))
+                #endif
             } else if geometry.size.width >= 700 && !isPhoneCatalog {
                 let width = columnLayout == nil ? listWidth
                     : ResourceBrowserColumnLayout.sidebarWidth(preferred: listWidth, available: geometry.size.width)
@@ -218,7 +265,12 @@ public struct ResourceBrowser: View {
         }
         .task(id: active && connected) { if active && connected && catalogProjects.isEmpty { await loadProjects() } }
         .onChange(of: connected) { _, value in if !value { store.reset(); focus = nil; catalogProjects = []; projectsCursor = nil } }
-        .onChange(of: focus) { _, value in if let projectId = value?.projectId { project = projectId; query = ""; status = "all" } }
+        .onChange(of: focus) { _, value in
+            #if os(macOS)
+            library.readingVersion = nil
+            #endif
+            if let projectId = value?.projectId { project = projectId; query = ""; status = "all" }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .corptieResourceCatalogChanged)) { _ in if active { refreshID &+= 1 } }
         .sheet(isPresented: $showCreate) {
             ResourceCreateForm(projects: availableProjects, initialProject: project, api: api) { resource in
@@ -226,6 +278,92 @@ public struct ResourceBrowser: View {
             }
         }
     }
+    #if os(macOS)
+    private var desktopSearch: Binding<String> {
+        Binding(get: { query }, set: { text in
+            guard text != query else { return }
+            query = text
+            library.returnID = nil
+            focus = nil
+        })
+    }
+
+    private var libraryTitle: String {
+        if !query.isEmpty { return String(localized: "搜索结果", bundle: .module) }
+        if status == "all", !project.isEmpty {
+            return availableProjects.first { $0.id == project }?.name ?? String(localized: "当前项目", bundle: .module)
+        }
+        return (ResourceCategory(rawValue: status) ?? .all).title
+    }
+
+    private var previews: ResourcePreviewSource {
+        ResourcePreviewSource(active: active && connected, cache: store.thumbnails, api: api, file: previewImageFile)
+    }
+
+    @ViewBuilder private var desktopSidebar: some View {
+        Group {
+            if let focus, !focus.id.isEmpty, connected {
+                ResourceReadingList(store: store, title: libraryTitle, focus: focus, library: library, source: previews,
+                                    sort: $sort, back: { self.focus = nil }, select: { item in
+                                        if item.id != focus.id { self.focus = item.catalogFocus }
+                                    }) {
+                    catalogMessages
+                    emptyResults
+                    pagination
+                }
+            } else {
+                ResourceLibraryNavigation(store: store, library: library, projects: availableProjects,
+                                          project: $project, status: $status) { projectPagination }
+            }
+        }.accessibilityIdentifier("resources.catalog")
+    }
+
+    @ViewBuilder private var desktopContent: some View {
+        if let focus, !focus.id.isEmpty, connected {
+            readingColumn(desktopHeader: columnLayout)
+        } else {
+            ResourceLibrary(store: store, library: library, title: libraryTitle, project: project, status: status,
+                            searching: !query.isEmpty, sort: $sort, source: previews, layout: columnLayout, reveal: revealFile,
+                            select: { item, info in
+                                showsInspector = info
+                                self.focus = item.catalogFocus
+                            }, messages: {
+                                catalogMessages
+                                if !store.hasLoaded && !store.loading && store.error == nil && connected {
+                                    ProgressView().controlSize(.small)
+                                }
+                            }, footer: {
+                                if store.hasLoaded && store.items.isEmpty && !store.loading && store.error == nil && connected {
+                                    VStack(spacing: 10) {
+                                        Image(systemName: "doc.text.magnifyingglass").font(.largeTitle).foregroundStyle(.secondary)
+                                        emptyResults
+                                        if query.isEmpty && project.isEmpty && status == "all" && store.canCreate {
+                                            Button("创建资源") { showCreate = true }.buttonStyle(.corptiePrimary)
+                                        }
+                                    }.padding(.top, 70)
+                                }
+                                pagination
+                            })
+        }
+    }
+    #endif
+
+    private func didOpen(_ item: ClientResourceFocus, version: Int) {
+        #if os(macOS)
+        guard desktopColumns != nil, focus == item, version > 0 else { return }
+        library.readingVersion = version
+        library.opened(item.id)
+        #endif
+    }
+
+    private func didRemove(_ id: String) {
+        #if os(macOS)
+        library.forget(id)
+        #endif
+        if focus?.id == id { focus = nil }
+        refreshID &+= 1
+    }
+
     private var projectFilter: some View {
         CorptiePicker("项目", selection: $project) {
             Text("全部项目").tag("")
@@ -315,7 +453,7 @@ public struct ResourceBrowser: View {
             projectPagination
             catalogMessages
             emptyResults
-            ForEach(store.phoneDays) { group in
+            ForEach(store.days) { group in
                 Section {
                     ForEach(group.rows) { row in phoneResource(row) }
                 } header: {
@@ -491,7 +629,9 @@ public struct ResourceBrowser: View {
         if let focus, !focus.id.isEmpty, connected {
             ResourceDetail(focus: focus, active: active, desktopHeader: desktopHeader, api: api, openSession: openSession,
                            revealFile: revealFile, openFile: openFile, previewImageFile: previewImageFile,
-                           changed: { refreshID &+= 1 }, removed: { self.focus = nil; refreshID &+= 1 }).id(focus)
+                           inspectorPresented: $showsInspector, back: { self.focus = nil },
+                           opened: { didOpen(focus, version: $0) }, changed: { refreshID &+= 1 },
+                           removed: { didRemove(focus.id) }).id(focus)
         } else {
             ContentUnavailableView {
                 Label(connected ? "选择资源查看内容" : "资源服务未连接", systemImage: "doc.text.magnifyingglass")
@@ -541,6 +681,9 @@ private struct ResourceDetail: View {
     let revealFile: (@MainActor (ClientResourceFocus) async throws -> Void)?
     let openFile: (@MainActor (ClientResourceFocus) async throws -> Void)?
     let previewImageFile: (@MainActor (ClientResourceFocus) async throws -> URL)?
+    @Binding var inspectorPresented: Bool
+    let back: () -> Void
+    let opened: (Int) -> Void
     let changed: () -> Void
     let removed: () -> Void
     @State private var detail: ClientResourceDetail?
@@ -580,12 +723,16 @@ private struct ResourceDetail: View {
         return detail.versions.first { $0.version == version }
     }
     private func documentActions(_ detail: ClientResourceDetail) -> some View {
-        HStack(spacing: 8) {
+        let file = selectedVersion.map { detail.fileFocus(for: $0, original: focus) }
+        let canOpen = file != nil && detail.resource.capabilities.contains("read")
+            && (desktopHeader == nil || file?.referenceId?.isEmpty == false)
+        let restricted = String(localized: "此版本没有有效的本机文件访问引用", bundle: .module)
+        return HStack(spacing: 8) {
             if openFile != nil {
                 Button("打开", systemImage: "arrow.up.forward.app") { Task { await openSelectedFile() } }
                     .buttonStyle(.corptieAction)
-                    .help("使用系统 App 打开")
-                    .disabled(selectedVersion == nil || !detail.resource.capabilities.contains("read"))
+                    .help(canOpen ? String(localized: "使用系统 App 打开", bundle: .module) : restricted)
+                    .disabled(!canOpen)
             }
             if detail.resource.capabilities.contains("publish") {
                 Button("编辑…", systemImage: "square.and.pencil") {
@@ -596,6 +743,17 @@ private struct ResourceDetail: View {
                 .disabled(offset != nil || binary || chunks.isEmpty || version != detail.resource.currentVersion
                            || readSelection?.version != version)
             }
+            #if os(macOS)
+            if desktopHeader != nil, detail.resource.capabilities.contains("keep"), let pin = selectedVersion {
+                Button { toggleKept(pin) } label: {
+                    Image(systemName: pin.isKept == true ? "bookmark.fill" : "bookmark")
+                        .font(.system(size: 14)).frame(width: 24, height: 26)
+                }
+                .buttonStyle(.corptieInline)
+                .help(Text(pin.isKept == true ? "取消保留此版本" : "保留此版本", bundle: .module))
+                .accessibilityLabel(Text(pin.isKept == true ? "取消保留此版本" : "保留此版本", bundle: .module))
+            }
+            #endif
             Menu {
                 Button(offset == nil ? "复制正文" : "复制已载入正文", systemImage: "doc.on.doc") {
                     copyResourceText(chunks.map(\.text).joined())
@@ -617,20 +775,15 @@ private struct ResourceDetail: View {
                             }
                         }
                     } label: { Label { Text("保留并复制链接", bundle: .module) } icon: { Image(systemName: "link") } }
-                    Button {
-                        Task {
-                            var fields: [String: ClientInspectorValue] = ["version": .number(Double(pin.version))]
-                            if let hash = pin.contentHash { fields["hash"] = .string(hash) }
-                            await command(pin.isKept == true ? "unkeep" : "keep", fields: fields)
-                        }
-                    } label: {
+                    Button { toggleKept(pin) } label: {
                         if pin.isKept == true { Label { Text("取消保留此版本", bundle: .module) } icon: { Image(systemName: "bookmark.slash") } }
                         else { Label { Text("保留此版本", bundle: .module) } icon: { Image(systemName: "bookmark") } }
                     }
                 }
                 if revealFile != nil {
                     Button("打开所在文件夹", systemImage: "folder") { Task { await revealSelectedFile() } }
-                        .disabled(selectedVersion == nil || !detail.resource.capabilities.contains("read"))
+                        .disabled(!canOpen)
+                        .help(canOpen ? String(localized: "打开所在文件夹", bundle: .module) : restricted)
                 }
                 if detail.resource.capabilities.contains("metadata") {
                     Button("编辑信息") {
@@ -655,38 +808,225 @@ private struct ResourceDetail: View {
         HStack(spacing: 8) {
             Text(detail.resource.projectName.isEmpty ? "会话资源" : detail.resource.projectName)
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            CorptiePicker("版本", selection: $version) {
-                ForEach(detail.versions) { value in
-                    Text("v\(value.version)\(value.approvalStatus == "draft" ? " · 草稿" : "")").tag(value.version)
-                }
-            }.labelsHidden().fixedSize()
+            versionPicker(detail)
         }
     }
 
-    var body: some View {
+    private func versionPicker(_ detail: ClientResourceDetail) -> some View {
+        CorptiePicker("版本", selection: $version) {
+            ForEach(detail.versions) { value in
+                Text("v\(value.version)\(value.approvalStatus == "draft" ? " · 草稿" : "")").tag(value.version)
+            }
+        }.labelsHidden().fixedSize().disabled(busy)
+    }
+
+    private func toggleKept(_ pin: ClientResourceDetail.Version) {
+        Task {
+            var fields: [String: ClientInspectorValue] = ["version": .number(Double(pin.version))]
+            if let hash = pin.contentHash { fields["hash"] = .string(hash) }
+            await command(pin.isKept == true ? "unkeep" : "keep", fields: fields)
+        }
+    }
+
+    #if os(macOS)
+    private func desktopReader(_ layout: ResourceBrowserColumnLayout) -> some View {
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            let inline = ResourceLibraryLayout.inlineInspector(width: width)
+            VStack(spacing: 0) {
+                desktopToolbar(layout, width: width)
+                Divider()
+                HStack(spacing: 0) {
+                    document(width: width - (inline && inspectorPresented ? ResourceLibraryLayout.inspectorWidth : 0))
+                    if inline && inspectorPresented { inspector(layout) }
+                }
+                .overlay(alignment: .trailing) {
+                    if !inline && inspectorPresented { inspector(layout) }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func inspector(_ layout: ResourceBrowserColumnLayout) -> some View {
+        if let detail {
+            ResourceInspector(detail: detail, version: $version, busy: busy,
+                              close: { inspectorPresented = false }, openSession: openSession,
+                              remove: { removingReference = $0 }) {
+                associationControls(detail)
+            }.background(layout.sidebarBackground)
+        }
+    }
+
+    private func desktopToolbar(_ layout: ResourceBrowserColumnLayout, width: CGFloat) -> some View {
+        let separateStatus = layout.titlebarLeadingInset > 0 || width < 600
+        return VStack(spacing: 0) {
+            if separateStatus {
+                HStack {
+                    Spacer(minLength: 0)
+                    layout.titlebarStatus
+                }
+                .padding(.leading, layout.titlebarLeadingInset)
+                .frame(minHeight: layout.titlebarLeadingInset > 0 ? layout.titlebarHeight : 0)
+            }
+            HStack(spacing: width < 550 ? 3 : 8) {
+                if layout.titlebarLeadingInset > 0 || detail == nil {
+                    Button(action: back) {
+                        Image(systemName: "chevron.left").frame(width: 24, height: 26)
+                    }.buttonStyle(.corptieInline).accessibilityLabel("返回资源库")
+                }
+                if let detail {
+                    if width >= 600 {
+                        Image(systemName: previewImage == nil ? "doc.text" : "photo")
+                            .foregroundStyle(.secondary).accessibilityHidden(true)
+                    }
+                    Text(detail.resource.title).lineLimit(1).truncationMode(.middle)
+                        .font(WorkbenchTypography.font(for: .conversationTitle))
+                        .help(detail.resource.title).textSelection(.enabled)
+                    if width >= 440 { versionPicker(detail) }
+                    Spacer(minLength: 0)
+                    if !separateStatus { layout.titlebarStatus }
+                    if width >= 650 { documentActions(detail) }
+                    else { documentActions(detail).labelStyle(.iconOnly) }
+                    Button { inspectorPresented.toggle() } label: {
+                        Image(systemName: "sidebar.right").font(.system(size: 15))
+                            .frame(width: 28, height: 28).contentShape(Rectangle())
+                    }
+                    .buttonStyle(CorptieInlineButtonStyle(selected: inspectorPresented))
+                    .accessibilityLabel(Text("资源信息", bundle: .module))
+                    .accessibilityIdentifier("resources.inspector.toggle")
+                    .help("资源信息")
+                } else {
+                    Spacer()
+                    if !separateStatus { layout.titlebarStatus }
+                }
+            }
+            .controlSize(.small)
+            .frame(minHeight: 52)
+        }
+        .padding(.horizontal, width < 550 ? 10 : 18)
+    }
+
+    private func document(width: CGFloat) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 16) {
+                if let detail {
+                    if !binary && loadedVersion == version && !chunks.isEmpty {
+                        documentHeading(detail)
+                    }
+                    documentContents(detail)
+                } else if let error {
+                    Text(error).foregroundStyle(.red)
+                    Button("重试") { Task { await loadDetail() } }.buttonStyle(.corptieAction)
+                } else {
+                    ProgressView().frame(maxWidth: .infinity)
+                }
+            }
+            .frame(maxWidth: previewImage != nil ? .infinity : 760, alignment: .leading)
+            .padding(.horizontal, width < 560 ? 20 : min(64, width * 0.073))
+            .padding(.vertical, width < 560 ? 22 : 40)
+            .frame(maxWidth: .infinity, alignment: .top)
+        }
+        .id(version)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func documentHeading(_ detail: ClientResourceDetail) -> some View {
+        VStack(alignment: .leading, spacing: 11) {
+            if chunks.first?.text.prefix(128).trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("# ") != true {
+                Text(detail.resource.title).font(.system(size: 27, weight: .semibold))
+                    .textSelection(.enabled).accessibilityAddTraits(.isHeader)
+            }
+            HStack(spacing: 7) {
+                Image(systemName: "folder")
+                Text(detail.resource.catalogProjectName).lineLimit(1)
+                Text(verbatim: "·")
+                if let selectedVersion {
+                    Text(ConversationTimestampText.shortLabel(createdAt: selectedVersion.createdAt))
+                    if selectedVersion.approvalStatus == "draft" { Text("草稿", bundle: .module) }
+                    if selectedVersion.approvalStatus == "approved" {
+                        Circle().fill(.green).frame(width: 6, height: 6)
+                        Text("已批准", bundle: .module)
+                    }
+                }
+            }
+            .font(.system(size: 12)).foregroundStyle(.secondary)
+        }
+        .padding(.bottom, 8)
+    }
+    #endif
+
+    @ViewBuilder private func documentContents(_ detail: ClientResourceDetail) -> some View {
+        if focus.referenceId != nil, focus.version == version { Text("正在查看会话引用的固定版本，不会自动跟随更新").font(.caption).foregroundStyle(.secondary) }
+        else if focus.referenceId != nil, focus.version != nil { Text("正在预览其他版本，原会话引用未改变").font(.caption).foregroundStyle(.secondary) }
+        if version > 0 && detail.resource.currentVersion > version { Text("有更新版本，可从版本菜单选择；当前阅读内容保持不变").font(.caption).foregroundStyle(.secondary) }
+        if let previewImage, loadedVersion == version {
+            Image(decorative: previewImage, scale: 1)
+                .resizable().scaledToFit().frame(maxWidth: .infinity)
+                .accessibilityLabel(detail.resource.title)
+            if selectedVersion?.mimeType == "application/pdf" {
+                Text("仅预览首页，可用系统 App 打开全文。", bundle: .module).font(.caption).foregroundStyle(.secondary)
+            }
+        } else if binary && loading {
+            ProgressView("正在加载图片…")
+        } else if binary && error == nil {
+            if detail.resource.capabilities.contains("export") {
+                Text("此版本无法直接预览，请在“更多”中选择“导出此版本”获取原文件。").foregroundStyle(.secondary)
+            } else { Text("此版本无法直接预览。").foregroundStyle(.secondary) }
+        }
+        if selectedVersion?.mimeType == "application/vnd.corptie.repository-reference" { Text("此资源引用仓库中的文件，不存储独立正文。").foregroundStyle(.secondary) }
+        if loadedVersion == version { ForEach(chunks) { chunk in ResourceDocumentView(chunk: chunk) } }
+        if let error { Text(error).font(.caption).foregroundStyle(.red); Button("重试") { beginRead() }.buttonStyle(.corptieAction) }
+        if loading && !binary { ProgressView().controlSize(.small) }
+        if offset != nil && !loading && !binary && error == nil {
+            if loadedPages >= 32 { Text("已达到预览上限，请在“更多”中选择“导出此版本”导出全文").font(.caption) }
+            else { Button(loading ? "读取中…" : "继续读取") { beginRead() }.buttonStyle(.corptieAction).disabled(loading) }
+        }
+    }
+
+    @ViewBuilder private func associationControls(_ detail: ClientResourceDetail) -> some View {
+        if detail.resource.capabilities.contains("reference"), !detail.targets.isEmpty {
+            CorptiePicker("关联到会话（最近 100 个）", selection: $targetSession) {
+                Text("选择会话").tag("")
+                ForEach(detail.targets) { Text($0.title).lineLimit(1).truncationMode(.middle).tag($0.id) }
+            }
+            Button("关联当前版本") {
+                guard let target = detail.targets.first(where: { $0.id == targetSession }),
+                      let pinnedVersion = selectedVersion?.version else { return }
+                Task {
+                    let targetKey = target.logicalSessionId == nil ? "sessionId" : "logicalSessionId"
+                    await command("reference", fields: [
+                        targetKey: .string(target.logicalSessionId ?? target.id),
+                        "version": .number(Double(pinnedVersion))
+                    ])
+                }
+            }.buttonStyle(.corptieAction).disabled(busy || targetSession.isEmpty)
+        }
+    }
+
+    @ViewBuilder private var reader: some View {
+        #if os(macOS)
+        if let desktopHeader {
+            desktopReader(desktopHeader)
+                .onChange(of: version) { _, value in if active { opened(value) } }
+                .onExitCommand {
+                    if inspectorPresented { inspectorPresented = false }
+                    else { back() }
+                }
+        }
+        else { standardReader }
+        #else
+        standardReader
+        #endif
+    }
+
+    private var standardReader: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
                 if let detail {
                     if isPhoneCatalog {
                         Text(detail.resource.title).font(.title2.bold()).textSelection(.enabled)
                     }
-                    if focus.version == version { Text("正在查看会话引用的固定版本，不会自动跟随更新").font(.caption).foregroundStyle(.secondary) }
-                    else if focus.version != nil { Text("正在预览其他版本，原会话引用未改变").font(.caption).foregroundStyle(.secondary) }
-                    if version > 0 && detail.resource.currentVersion > version { Text("有更新版本，可从版本菜单选择；当前阅读内容保持不变").font(.caption).foregroundStyle(.secondary) }
-                    if let previewImage, loadedVersion == version {
-                        Image(decorative: previewImage, scale: 1)
-                            .resizable().scaledToFit().frame(maxWidth: .infinity)
-                            .accessibilityLabel(detail.resource.title)
-                    } else if binary && loading {
-                        ProgressView("正在加载图片…")
-                    } else if binary && error == nil { Text("此版本无法直接预览，请在“更多”中选择“导出此版本”获取原文件。").foregroundStyle(.secondary) }
-                    if selectedVersion?.mimeType == "application/vnd.corptie.repository-reference" { Text("此资源引用仓库中的文件，不存储独立正文。").foregroundStyle(.secondary) }
-                    ForEach(chunks) { chunk in ResourceDocumentView(chunk: chunk) }
-                    if let error { Text(error).font(.caption).foregroundStyle(.red); Button("重试") { beginRead() }.buttonStyle(.corptieAction) }
-                    if offset != nil && !binary && error == nil {
-                        if loadedPages >= 32 { Text("已达到预览上限，请在“更多”中选择“导出此版本”导出全文").font(.caption) }
-                        else { Button(loading ? "读取中…" : "继续读取") { beginRead() }.buttonStyle(.corptieAction).disabled(loading) }
-                    }
+                    documentContents(detail)
                     DisclosureGroup("来源与关联") {
                         VStack(alignment: .leading, spacing: 10) {
                             if let id = detail.resource.sourceSessionId {
@@ -701,22 +1041,7 @@ private struct ResourceDetail: View {
                                 }.buttonStyle(.corptieAction)
                             }
                             if detail.references.isEmpty { Text("没有显式引用；来源记录不代表已加入模型上下文").font(.caption).foregroundStyle(.secondary) }
-                            if detail.resource.capabilities.contains("reference"), !detail.targets.isEmpty {
-                                CorptiePicker("关联到会话（最近 100 个）", selection: $targetSession) {
-                                    Text("选择会话").tag("")
-                                    ForEach(detail.targets) { Text($0.title).tag($0.id) }
-                                }
-                                Button("关联当前版本") {
-                                    guard let target = detail.targets.first(where: { $0.id == targetSession }) else { return }
-                                    Task {
-                                        let targetKey = target.logicalSessionId == nil ? "sessionId" : "logicalSessionId"
-                                        await command("reference", fields: [
-                                            targetKey: .string(target.logicalSessionId ?? target.id),
-                                            "version": .number(Double(version))
-                                        ])
-                                    }
-                                }.buttonStyle(.corptieAction).disabled(busy || targetSession.isEmpty)
-                            }
+                            associationControls(detail)
                             ForEach(detail.references.filter { $0.revokedAt == nil }) { ref in
                                 HStack {
                                     Text("v\(ref.version) · \(ref.policy)").font(.caption)
@@ -795,6 +1120,10 @@ private struct ResourceDetail: View {
                 status.frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 16)
             }
         }
+    }
+
+    var body: some View {
+        reader
         .task(id: "\(active):\(metadataRefresh)") {
             guard active else { return }
             do { try await Task.sleep(for: .milliseconds(80)); try Task.checkCancellation(); await loadDetail(preserveVersion: detail != nil) } catch { }
@@ -887,6 +1216,23 @@ private struct ResourceDetail: View {
         loading = true
         defer { if readID == expectedRead { loading = false } }
         do {
+            #if os(macOS)
+            if desktopHeader != nil, let detail, detail.resource.capabilities.contains("read"),
+               selectedVersion.mimeType == "application/pdf", selectedVersion.byteLength <= 16 * 1024 * 1024,
+               let previewImageFile, detail.fileFocus(for: selectedVersion, original: focus).referenceId != nil {
+                binary = true
+                let target = detail.fileFocus(for: selectedVersion, original: focus)
+                let url = try await previewImageFile(target)
+                try Task.checkCancellation()
+                let cover = await ResourceImagePreview.pdfCover(url, limit: 2048)
+                try Task.checkCancellation()
+                guard active, version == expectedVersion, readID == expectedRead else { return }
+                previewImage = cover
+                offset = nil
+                error = nil
+                return
+            }
+            #endif
             if let detail, detail.resource.capabilities.contains("read"),
                ResourceImagePreview.matches(mimeType: selectedVersion.mimeType, title: detail.resource.title) {
                 let resource = detail.resource
@@ -1014,7 +1360,7 @@ enum ResourceImagePreview {
 
     enum Source: Sendable { case file(URL), bytes(Data) }
 
-    static func load(_ input: Source, hash: String? = nil) async -> CGImage? {
+    static func load(_ input: Source, hash: String? = nil, limit: Int = 4096) async -> CGImage? {
         await Task.detached(priority: .utility) { () -> CGImage? in
             let options = [kCGImageSourceShouldCache: false] as CFDictionary
             let source: CGImageSource?
@@ -1035,13 +1381,13 @@ enum ResourceImagePreview {
             return CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 4096
+                kCGImageSourceThumbnailMaxPixelSize: limit
             ] as CFDictionary)
         }.value
     }
 }
 
-private struct ResourceExportDocument: FileDocument {
+struct ResourceExportDocument: FileDocument {
     static let readableContentTypes: [UTType] = [.data]
     let data: Data
     init(data: Data) { self.data = data }

@@ -95,7 +95,11 @@ export class ArtifactRepository {
     if (after) { clauses.push(`(a.${column} < ? OR (a.${column} = ? AND a.artifact_id > ?))`); params.push(after.time, after.time, after.id); }
     return this.selectAll(`SELECT a.*, w.name AS project_name, s.title AS source_title, s.deleted_at AS source_deleted, l.logical_session_id AS source_logical_id,
         ${match ? "selected.version AS matched_version," : ""}
-        v.mime_type AS preview_mime, v.approval_status AS preview_state
+        ${match ? "selected" : "v"}.mime_type AS preview_mime,
+        ${match ? "selected" : "v"}.byte_length AS preview_byte_length,
+        EXISTS (SELECT 1 FROM artifact_consumer_pins p WHERE p.artifact_id=a.artifact_id
+          AND p.kind='keep' AND p.version=${match ? "selected" : "v"}.version) AS preview_kept,
+        ${match ? "selected" : "v"}.approval_status AS preview_state
       FROM artifacts a ${matchJoin} LEFT JOIN projects w ON w.id = a.project_id
       LEFT JOIN sessions s ON s.id = a.source_session_id
       LEFT JOIN logical_sessions l ON l.legacy_session_id=s.id AND l.project_id IS a.project_id AND l.deleted_at IS NULL
@@ -103,7 +107,8 @@ export class ArtifactRepository {
       WHERE ${clauses.join(" AND ")} ORDER BY a.${column} DESC, a.artifact_id LIMIT ? OFFSET ?`, [...params, limit, offset])
       .map(row => ({ ...artifactFromRow(row), projectName: row.project_name, sourceTitle: row.source_title, sourceDeleted: row.source_deleted, sourceLogicalSessionId: row.source_logical_id,
         ...(match ? { matchedVersion: row.matched_version } : {}),
-        previewMime: row.preview_mime, previewState: row.preview_state }));
+        previewMime: row.preview_mime, previewByteLength: row.preview_byte_length,
+        previewKept: Boolean(row.preview_kept), previewState: row.preview_state }));
   }
 
   listArtifactContextCandidates(projectId, taskId, sessionId, projectChat, referencedIds) {
