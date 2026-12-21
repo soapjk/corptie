@@ -115,11 +115,11 @@ struct PadMCPSettings: View {
             }
             .disabled(updating)
         } fallback: { EmptyView() }
-        .navigationTitle(role == nil ? "管理 MCP" : "关联的 MCP")
+        .navigationTitle(role == nil ? PadL10n("管理 MCP") : PadL10n("关联的 MCP"))
         .confirmationDialog("确认更改 MCP 设置？", isPresented: Binding(get: { target != nil }, set: {
             if !$0 { target = nil }
         }), titleVisibility: .visible, presenting: target) { item in
-            Button("\(enabled(item) ? (role == nil ? "停用" : "解除关联") : (role == nil ? "启用" : "关联")) \(item.name)") {
+            Button("\(enabled(item) ? (role == nil ? PadL10n("停用") : PadL10n("解除关联")) : (role == nil ? PadL10n("启用") : PadL10n("关联"))) \(item.name)") {
                 update(item)
             }
             Button("取消", role: .cancel) {}
@@ -198,7 +198,7 @@ struct PadConnectionSettings: View {
                 .confirmationDialog("更改主机上的网关状态？", isPresented: Binding(
                     get: { pendingBot != nil }, set: { if !$0 { pendingBot = nil } }),
                     titleVisibility: .visible, presenting: pendingBot) { bot in
-                    Button("\(bot.enabled ? "停用" : "启用") \(bot.name)") { update(bot) }
+                    Button("\(bot.enabled ? PadL10n("停用") : PadL10n("启用")) \(bot.name)") { update(bot) }
                     Button("取消", role: .cancel) {}
                 }
             } fallback: { EmptyView() }
@@ -252,7 +252,7 @@ private struct PadProxyEditor: View {
             HStack {
                 Button("还原") { draft = saved; failure = nil }.buttonStyle(.corptieInline)
                 Spacer()
-                Button(saving ? "保存中" : "保存代理设置") { save() }.buttonStyle(.corptieAction)
+                Button(saving ? PadL10n("保存中") : PadL10n("保存代理设置")) { save() }.buttonStyle(.corptieAction)
             }
             .disabled(saved == draft)
         } header: {
@@ -462,15 +462,15 @@ private struct PadMemoryEditor: View {
                     Button("保存") { submit(.edit) }.corptieFormRow()
                         .disabled(draft == item.content || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
-                Button(item.reviewable ? "拒绝" : "撤销记忆", role: .destructive) { removing = true }
+                Button(item.reviewable ? PadL10n("拒绝") : PadL10n("撤销记忆"), role: .destructive) { removing = true }
                     .corptieFormRow()
             }.disabled(!connection.connected)
         }
         .onAppear { draft = item.content }
-        .navigationTitle(item.reviewable ? "审核记忆" : "记忆详情")
+        .navigationTitle(item.reviewable ? PadL10n("审核记忆") : PadL10n("记忆详情"))
         .disabled(saving)
         .navigationBarBackButtonHidden(saving)
-        .confirmationDialog(item.reviewable ? "拒绝这条记忆？" : "撤销这条记忆？",
+        .confirmationDialog(item.reviewable ? PadL10n("拒绝这条记忆？") : PadL10n("撤销这条记忆？"),
                             isPresented: $removing, titleVisibility: .visible) {
             Button("确认", role: .destructive) { submit(item.reviewable ? .reject : .revoke) }
             Button("取消", role: .cancel) {}

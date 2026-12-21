@@ -176,7 +176,7 @@ private struct PadComposerSuperMode: View {
             }
             ComposerSuperModeControl(ownerID: mode?.ownerID, enabled: mode?.enabled ?? false,
                 compact: compact, available: mode?.available == true, isActive: scenePhase == .active) { enabled, owner in
-                    guard let mode else { return "会话模式尚未同步" }
+                    guard let mode else { return PadL10n("会话模式尚未同步") }
                     return await mode.setMode(enabled, owner)
                 }
                 .id(mode?.ownerID)
@@ -338,7 +338,7 @@ struct PadComposer: View {
             ComposerVoiceEditor(draft: voiceDraft) {
                 PadComposerTextView(
                     text: draft,
-                    placeholder: "Send a instruction",
+                    placeholder: PadL10n("Send an instruction"),
                     editor: editor,
                     onHeightChange: { next in if abs(inputHeight - next) > 0.5 { inputHeight = next } },
                     onFocusChange: { _ in },
@@ -531,7 +531,7 @@ private struct PadModelMenu: View {
         configuration?.models.first { $0.id == currentModelID }
     }
     private var currentModelLabel: String {
-        currentModelID.isEmpty ? "Model" : (currentModel?.name ?? currentModelID)
+        currentModelID.isEmpty ? PadL10n("Model") : (currentModel?.name ?? currentModelID)
     }
     private var reasoningTarget: ComposerReasoningChanges.Target {
         let environment = store.snapshot?.environment
@@ -580,14 +580,14 @@ private struct PadModelMenu: View {
             if let next = steps.stepped(by: direction) { selectReasoning(next, for: reasoningTarget) }
         }
         .accessibilityLabel(currentModelLabel)
-        .accessibilityValue(isFast ? "Fast" : "")
+        .accessibilityValue(isFast ? PadL10n("Fast") : "")
         .accessibilityHint("打开模型与推理设置")
         .accessibilityIdentifier("conversation-composer-model")
         .conversationCard(isPresented: $isPresented, mobileAlignment: .bottom, surface: .solidWhite) {
             let provider = adapter.configuration.provider
             let target = browsed ?? provider.id
             let current = target == provider.id
-            ConversationModelPicker(search: $search, searchTitle: "搜索模型", refreshTitle: "刷新模型", reasoningPending: reasoningPending,
+            ConversationModelPicker(search: $search, searchTitle: PadL10n("搜索模型"), refreshTitle: PadL10n("刷新模型"), reasoningPending: reasoningPending,
                 refresh: { failure = nil; refreshRevision += 1 }) {
                 ForEach(provider.choices) { choice in
                     Button {
@@ -627,8 +627,8 @@ private struct PadModelMenu: View {
                     HStack(alignment: .bottom, spacing: 8) {
                         if let mode = configuration?.fastMode {
                             ConversationFastModeToggle(mode: mode,
-                                hint: mode.available ? "可能消耗更多额度或产生更高费用。"
-                                    : (mode.reason == "SESSION_BUSY" ? "本轮结束后可切换 Fast 模式。" : "会话尚未就绪，请稍后重试。")) { tier in
+                                hint: mode.available ? PadL10n("可能消耗更多额度或产生更高费用。")
+                                    : (mode.reason == "SESSION_BUSY" ? PadL10n("本轮结束后可切换 Fast 模式。") : PadL10n("会话尚未就绪，请稍后重试。"))) { tier in
                                 configure { try await adapter.selectServiceTier(tier) }
                             }
                             .disabled(!canConfigure || reasoningPending)
@@ -682,7 +682,7 @@ private struct PadModelMenu: View {
                     try await adapter.select(.provider, provider)
                     await adapter.reload()
                     guard adapter.configuration.provider.id == provider else {
-                        failure = "Provider 切换尚未确认，请在切换完成后选择模型。"
+                        failure = PadL10n("Provider 切换尚未确认，请在切换完成后选择模型。")
                         return
                     }
                 }
@@ -699,8 +699,8 @@ private struct PadModelMenu: View {
     @ViewBuilder private var reasoning: some View {
         if !reasoningLevels.isEmpty {
             let target = reasoningTarget
-            ConversationReasoningSlider("推理强度", levels: reasoningLevels, current: currentReasoningLevel,
-                defaultLevel: currentModel?.defaultReasoningLevel, label: ComposerModelLabel.reasoningTitle) { level in
+            ConversationReasoningSlider(PadL10n("推理强度"), levels: reasoningLevels, current: currentReasoningLevel,
+                defaultLevel: currentModel?.defaultReasoningLevel, label: { PadL10n(ComposerModelLabel.reasoningTitle($0)) }) { level in
                 selectReasoning(level, for: target)
             }
             .id(target)
@@ -715,7 +715,7 @@ private struct PadModelMenu: View {
             default: Text("此会话不支持切换推理强度。").font(.caption)
             }
         } else {
-            Button(configuration == nil ? "模型目录不可用 · 重试" : "没有可用的推理选项 · 刷新模型") {
+            Button(configuration == nil ? PadL10n("模型目录不可用 · 重试") : PadL10n("没有可用的推理选项 · 刷新模型")) {
                 failure = nil
                 refreshRevision += 1
             }.buttonStyle(.corptieAction).font(.caption)

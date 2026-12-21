@@ -132,7 +132,8 @@ private struct PadUsageBar: View {
     }
 
     private func quotaAccessibilityLabel(remaining: Double) -> String {
-        "\(SessionUsagePolicy.quotaLabel(provider: usage.account?.provider)): \(SessionUsagePolicy.percent(remaining, maximumFractionDigits: 2))% remaining"
+        String(format: PadL10n("%@: %@%% remaining"), PadL10n(SessionUsagePolicy.quotaLabel(provider: usage.account?.provider)),
+               SessionUsagePolicy.percent(remaining, maximumFractionDigits: 2))
     }
 
     private func resetNoticePopover(window: SessionUsagePolicy.Window) -> some View {
@@ -144,19 +145,19 @@ private struct PadUsageBar: View {
             .map(Date.init(timeIntervalSince1970:))
             .sorted()
         let formattedDate: (Date) -> String = { $0.formatted(date: .abbreviated, time: .shortened) }
-        let resetDate = window.resetsAt.map { formattedDate(Date(timeIntervalSince1970: $0)) } ?? "未提供"
+        let resetDate = window.resetsAt.map { formattedDate(Date(timeIntervalSince1970: $0)) } ?? PadL10n("未提供")
         return SessionQuotaResetDetails(
             verification: verification,
-            loadingText: "正在刷新",
-            failureText: "刷新失败",
-            resetText: "套餐重置：\(resetDate)",
-            bankedText: credits?.availableCount.map { "已存额度重置：剩余 \(max(0, $0)) 次" }
-                ?? "已存额度重置：暂不可用",
+            loadingText: PadL10n("正在刷新"),
+            failureText: PadL10n("刷新失败"),
+            resetText: String(format: PadL10n("套餐重置：%@"), resetDate),
+            bankedText: credits?.availableCount.map { String(format: PadL10n("已存额度重置：剩余 %lld 次"), max(0, $0)) }
+                ?? PadL10n("已存额度重置：暂不可用"),
             expiryText: (credits?.availableCount ?? 0) > 0
-                ? expirationDates.first.map { "最早过期：\(formattedDate($0))" } ?? "已存额度重置的过期时间暂不可用"
-                : "过期时间：暂无可用额度重置",
+                ? expirationDates.first.map { String(format: PadL10n("最早过期：%@"), formattedDate($0)) } ?? PadL10n("已存额度重置的过期时间暂不可用")
+                : PadL10n("过期时间：暂无可用额度重置"),
             expiryHelp: expirationDates.map(formattedDate).joined(separator: "\n"),
-            refreshedText: "已刷新", fixedWidth: 280, rowHeight: 16, onOpenOverview: {
+            refreshedText: PadL10n("已刷新"), fixedWidth: 280, rowHeight: 16, onOpenOverview: {
                 isResetNoticePresented = false
                 openQuota(.init(hostID: hostID, providerID: usage.account?.provider))
             }

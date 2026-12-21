@@ -25,7 +25,7 @@ struct PadScheduleMessageView: View {
                         Text("每周").tag(604800)
                     }
                     .corptiePickerStyle()
-                    ScheduleExpirationPicker("设置过期时间", expiresAt: $expiresAt,
+                    ScheduleExpirationPicker(PadL10n("设置过期时间"), expiresAt: $expiresAt,
                                              firstRunAt: runAt, pickerID: "scheduled-session.editor.expires-at")
                     if interval > 0 && expiresAt == nil {
                         Text("永久循环").font(.footnote).foregroundStyle(.secondary)

@@ -42,7 +42,7 @@ public struct ComposerSuperModeControl: View {
     @State private var change = ComposerSuperModeChange()
 
     public init(ownerID: String?, enabled: Bool, compact: Bool, available: Bool, isActive: Bool,
-                localize: @escaping @MainActor (String) -> String = { $0 },
+                localize: @escaping @MainActor (String) -> String = { NSLocalizedString($0, comment: "") },
                 setMode: @escaping @MainActor (Bool, String) async -> String?) {
         self.ownerID = ownerID
         self.enabled = enabled
@@ -71,7 +71,7 @@ public struct ComposerSuperModeControl: View {
                     .overlay(alignment: .bottom) {
                         if active { Capsule().frame(width: 8, height: 1.5) }
                     }
-                if !compact { Text(verbatim: "Super Mode").font(.system(size: 12)) }
+                if !compact { Text("Super Mode", bundle: .module).font(.system(size: 12)) }
             }
             .foregroundStyle(waiting ? Color.primary : (active ? Color.accentColor : Color.secondary))
             .fixedSize()
@@ -98,7 +98,7 @@ public struct ComposerSuperModeControl: View {
         }
         #endif
         .accessibilityIdentifier("composer.superMode")
-        .accessibilityLabel("Super Agent Mode")
+        .accessibilityLabel(Text("Super Agent Mode", bundle: .module))
         .accessibilityHint(hint)
         .help(hint)
         // Either side can arrive first. Release the override as soon as they agree.

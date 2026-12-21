@@ -246,7 +246,7 @@ struct DetailCardReorderHandle: ViewModifier {
             .onChange(of: engaged) { _, value in
                 if !value { attempted = false; controller.cancelGesture(for: id) }
             }
-            .accessibilityHint("拖动标题调整卡片顺序，按 Escape 取消")
+            .accessibilityHint(Text("拖动标题调整卡片顺序，按 Escape 取消", bundle: .module))
     }
 }
 

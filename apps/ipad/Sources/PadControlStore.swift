@@ -2,16 +2,35 @@ import Foundation
 import Observation
 import CorptieClientCore
 
+// SwiftUI resolves literal labels from the app bundle. Native controls and
+// String-valued menu options need the same lookup before presentation.
+func PadL10n(_ key: String) -> String {
+    #if SWIFT_PACKAGE
+    Bundle.module.localizedString(forKey: key, value: key, table: nil)
+    #else
+    Bundle.main.localizedString(forKey: key, value: key, table: nil)
+    #endif
+}
+
 enum PadControlPresentation {
+    // Use the language supported and selected for this app, even when the
+    // device's regional locale uses a different language.
+    static func appLocale(preferred: String?, current: Locale) -> Locale {
+        guard let preferred else { return current }
+        let selected = Locale(identifier: preferred)
+        return selected.language.languageCode == current.language.languageCode ? current : selected
+    }
+
     static func status(_ value: String) -> String {
-        ["active": "等待触发", "paused": "已暂停", "cancelled": "已取消", "expired": "已过期",
+        let labels = ["active": "等待触发", "paused": "已暂停", "cancelled": "已取消", "expired": "已过期",
          "completed": "已完成", "failed": "失败", "error": "错误", "running": "执行中", "queued": "已触发",
          "claimed": "正在启动", "succeeded": "成功", "available": "可用", "missing": "不可用",
-         "once": "单次", "interval": "周期", "condition": "条件", "processExit": "进程退出"][value] ?? value
+         "once": "单次", "interval": "周期", "condition": "条件", "processExit": "进程退出"]
+        return labels[value].map(PadL10n) ?? value
     }
     static func date(_ value: String, timeZone: TimeZone = .autoupdatingCurrent,
                      locale: Locale = .autoupdatingCurrent) -> String {
-        guard let date = ConversationTimestampText.date(from: value) else { return "时间不可用" }
+        guard let date = ConversationTimestampText.date(from: value) else { return PadL10n("时间不可用") }
         return date.formatted(Date.FormatStyle(date: .abbreviated, time: .standard,
             locale: locale, timeZone: timeZone))
     }
@@ -122,7 +141,8 @@ struct PadPhoneControlScope {
 enum PadTab: Int, CaseIterable, Identifiable {
     case workspace, automations, worktrees, resources = 4, settings
     var id: Int { rawValue }
-    var title: String {
+    var title: String { PadL10n(titleKey) }
+    var titleKey: String {
         switch self { case .workspace: "工作台"; case .automations: "自动化任务"; case .worktrees: "Worktree"; case .resources: "资源管理"; case .settings: "设置" }
     }
     var symbol: String {
@@ -169,7 +189,8 @@ enum PadSettingsGroup: String, CaseIterable, Identifiable {
 enum PadSettingsTab: String, CaseIterable, Hashable, Identifiable {
     case general, provider, appearance, notifications, devices, proxy, gateway, roles, memory, archivedSessions
     var id: String { rawValue }
-    var title: String {
+    var title: String { PadL10n(titleKey) }
+    var titleKey: String {
         switch self {
         case .general: "通用"
         case .provider: "执行引擎"

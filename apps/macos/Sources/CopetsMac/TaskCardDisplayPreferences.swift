@@ -28,10 +28,10 @@ struct TaskFixedDisplayMenuItem: View {
 
     var body: some View {
         let fixed = preferences.taskIDs.contains(task.id)
-        Button(fixed ? "取消固定展示" : "固定展示", systemImage: fixed ? "bookmark.slash" : "bookmark") {
+        Button(fixed ? L10n("取消固定展示") : L10n("固定展示"), systemImage: fixed ? "bookmark.slash" : "bookmark") {
             preferences.setFixed(!fixed, taskID: task.id)
         }
         .disabled(task.deletionStatus != nil || (task.archived == true && !fixed))
-        .help("在本机实验卡片面板中持续展示，不受是否需要介入影响。")
+        .help(L10n("在本机实验卡片面板中持续展示，不受是否需要介入影响。"))
     }
 }

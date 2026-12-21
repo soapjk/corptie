@@ -124,7 +124,7 @@ struct ResourceDocumentView: View {
     var body: some View {
         LazyVStack(alignment: .leading, spacing: 8) {
             if chunk.rawFallback {
-                Text("为保持流畅，超大文档或超长段落按原文显示；复制与导出仍保留正文。")
+                Text("为保持流畅，超大文档或超长段落按原文显示；复制与导出仍保留正文。", bundle: .module)
                     .font(.caption).foregroundStyle(.secondary)
             }
             ForEach(chunk.blocks) { block in

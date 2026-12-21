@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Platform-owned selectors retain the existing authorization and command flow.
 public struct ConversationProviderConfigurationCard<Provider: View, Model: View, Reasoning: View, Status: View>: View {
+    @Environment(\.conversationStrings) private var strings
     private let provider: Provider
     private let model: Model
     private let reasoning: Reasoning
@@ -13,14 +14,15 @@ public struct ConversationProviderConfigurationCard<Provider: View, Model: View,
     public var body: some View {
         ConversationDetailModuleCard(title: "Provider", systemImage: "cpu") {
             LabeledContent("Provider") { provider }
-            LabeledContent("模型") { model }
-            LabeledContent("处理强度") { reasoning }
+            LabeledContent(strings("模型")) { model }
+            LabeledContent(strings("处理强度")) { reasoning }
             status
         }.font(.caption)
     }
 }
 
 public struct ConversationEnvironmentCard<ProviderContent: View, Actions: View, StatusContent: View>: View {
+    @Environment(\.conversationStrings) private var strings
     public let agent: String?
     public let model: String?
     public let reasoning: String?
@@ -42,13 +44,13 @@ public struct ConversationEnvironmentCard<ProviderContent: View, Actions: View, 
     }
 
     public var body: some View {
-        ConversationDetailModuleCard(title: "工作空间与 Provider", systemImage: "cpu", headerActions: { actions }) {
+        ConversationDetailModuleCard(title: strings("工作空间与 Provider"), systemImage: "cpu", headerActions: { actions }) {
             LabeledContent("Provider") { providerContent }
             if let agent, !agent.isEmpty { LabeledContent("Role", value: agent) }
-            if let model, !model.isEmpty { LabeledContent("模型", value: model) }
-            if let reasoning, !reasoning.isEmpty { LabeledContent("推理强度", value: reasoning) }
+            if let model, !model.isEmpty { LabeledContent(strings("模型"), value: model) }
+            if let reasoning, !reasoning.isEmpty { LabeledContent(strings("推理强度"), value: reasoning) }
             if let workspacePath, !workspacePath.isEmpty {
-                LabeledContent("工作空间") {
+                LabeledContent(strings("工作空间")) {
                     Text(workspacePath).font(.caption.monospaced()).textSelection(.enabled)
                         .lineLimit(2).truncationMode(.middle)
                 }

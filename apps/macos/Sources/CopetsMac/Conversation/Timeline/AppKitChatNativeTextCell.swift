@@ -661,7 +661,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
             processButton.contentTintColor = row.processState.color
             processButton.isEnabled = row.expandableTurnId != nil
             processButton.setAccessibilityRole(processButton.isEnabled ? .button : .staticText)
-            processButton.toolTip = processButton.isEnabled ? (row.isExpanded ? "Collapse execution details" : "Expand execution details") : nil
+            processButton.toolTip = processButton.isEnabled ? (L10n(row.isExpanded ? "Collapse execution details" : "Expand execution details")) : nil
             setProcessSummary(row.processSummary, expanded: row.isExpanded)
         }
         if row.isPendingInteraction {
@@ -913,8 +913,8 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
             button.tag = index
             button.target = self
             button.action = #selector(openImage(_:))
-            button.toolTip = "Open image gallery"
-            button.setAccessibilityLabel("Attached image \(index + 1)")
+            button.toolTip = L10n("Open image gallery")
+            button.setAccessibilityLabel(L10nFormat("附加图片 %lld", index + 1))
             button.image = NSImage(systemSymbolName: "photo", accessibilityDescription: nil)
             gallery.addSubview(button)
             if index == 3, images.count > 4 {
@@ -1029,7 +1029,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
 
     @objc private func deleteUnreceivedMessage() {
         guard let id = deletableMessageID else { return }
-        onAction?(.init(id: "delete:\(id)", label: "删除", isDestructive: true,
+        onAction?(.init(id: "delete:\(id)", label: L10n("删除"), isDestructive: true,
             kind: .deleteUnreceivedMessage(messageID: id)))
     }
 

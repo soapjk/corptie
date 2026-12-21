@@ -316,7 +316,7 @@ struct MacSharedMessageTextCard: View {
                     MacCoordinationSummaryCard(event: event, text: row.nativeText,
                         expanded: row.isExpanded, occurredAt: row.messageDate, toggle: toggle,
                         dismiss: {
-                            performAction(.init(id: "dismiss-delivery-notice", label: "关闭交付通知",
+                            performAction(.init(id: "dismiss-delivery-notice", label: L10n("关闭交付通知"),
                                 isDestructive: false, kind: .dismissDeliveryNotice(rowID: row.id)))
                         })
                         .frame(width: layout.cardWidth, alignment: .leading)
@@ -818,8 +818,8 @@ private struct MacMessageImageThumbnail: View {
                 index: index, size: size, fits: fits, extraCount: extraCount)
         }
         .buttonStyle(.corptieContainer)
-        .help("打开图片")
-        .accessibilityLabel("附加图片 \(index + 1)")
+        .help(L10n("打开图片"))
+        .accessibilityLabel(L10nFormat("附加图片 %lld", index + 1))
         .task(id: MessageImageLoadKey(url: displayURL, pin: pin)) {
             let request = UUID()
             requestID = request
@@ -1476,7 +1476,7 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
     }
     @objc private func deleteRepresentedMessage() {
         guard let id = row?.deletableMessageID else { return }
-        onAction(.init(id: "delete:\(id)", label: "删除", isDestructive: true,
+        onAction(.init(id: "delete:\(id)", label: L10n("删除"), isDestructive: true,
             kind: .deleteUnreceivedMessage(messageID: id)))
     }
 

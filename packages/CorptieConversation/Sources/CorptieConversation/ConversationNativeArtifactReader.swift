@@ -4,6 +4,7 @@ import CorptieClientCore
 /// Fixed immutable version/hash, authorized on every byte-range read. The
 /// document renderer never follows a URL supplied by the card or a locator.
 struct ConversationNativeArtifactReader: View {
+    @Environment(\.conversationStrings) private var strings
     let title: String
     let artifactID: String
     let version: Int
@@ -31,31 +32,31 @@ struct ConversationNativeArtifactReader: View {
                 HStack(spacing: 12) {
                     Text(title).font(.headline).lineLimit(2)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    Button("在资源管理器中打开", systemImage: "arrow.up.right.square") {
+                    Button(strings("在资源管理器中打开"), systemImage: "arrow.up.right.square") {
                         guard let openInResources else { return }
                         visible = false; dismiss()
                         openInResources(.init(id: artifactID, version: version, hash: contentHash,
                                               projectId: projectID, referenceId: referenceID))
                     }
                     .disabled(version <= 0 || openInResources == nil)
-                    .help(openInResources == nil ? "当前界面尚未提供资源管理入口" : "在资源管理器中打开此固定版本")
-                    Button("复制已载入正文", systemImage: "doc.on.doc") {
+                    .help(openInResources == nil ? strings("当前界面尚未提供资源管理入口") : strings("在资源管理器中打开此固定版本"))
+                    Button(strings("复制已载入正文"), systemImage: "doc.on.doc") {
                         if let document { copyResourceText(document.text) }
-                    }.disabled(document == nil || binary).help("复制已载入正文")
-                    Button("关闭", systemImage: "xmark") { visible = false; dismiss() }.help("关闭")
+                    }.disabled(document == nil || binary).help(Text("复制已载入正文", bundle: .module))
+                    Button(strings("关闭"), systemImage: "xmark") { visible = false; dismiss() }.help(Text("关闭", bundle: .module))
                 }.padding(.horizontal, 16).padding(.vertical, 10)
                     .labelStyle(.iconOnly).buttonStyle(.corptieInline)
                 Divider()
                 ScrollView(.vertical) {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        if binary { Text("此版本是二进制文件，请在完整 Artifact 管理中导出查看").foregroundStyle(.secondary) }
+                        if binary { Text("此版本是二进制文件，请在完整 Artifact 管理中导出查看", bundle: .module).foregroundStyle(.secondary) }
                         if let document { ResourceDocumentView(chunk: document) }
                         if let error {
                             Text(error).font(.caption).foregroundStyle(.secondary)
-                            Button("重试读取") { self.error = nil; readAttempt += 1 }.buttonStyle(.corptieActionRow).disabled(loading)
+                            Button(strings("重试读取")) { self.error = nil; readAttempt += 1 }.buttonStyle(.corptieActionRow).disabled(loading)
                         } else if offset != nil && !binary {
                             if loadedPages >= 4 {
-                                Text("已达到小窗预览上限，可在资源管理中查看或导出全文").font(.caption).foregroundStyle(.secondary)
+                                Text("已达到小窗预览上限，可在资源管理中查看或导出全文", bundle: .module).font(.caption).foregroundStyle(.secondary)
                             } else {
                                 ProgressView().frame(maxWidth: .infinity)
                             }

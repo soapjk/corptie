@@ -4,6 +4,7 @@ import CorptieClientCore
 /// The exact same content in Detail and Timeline; containers supply width and
 /// commands, never independent fonts, markers or row styling.
 public struct TaskExecutionChecklist: View {
+    @Environment(\.conversationStrings) private var strings
     public let plan: ConversationExecutionPlan
     private let columns: Int
     public var canEdit: Bool
@@ -82,11 +83,11 @@ public struct TaskExecutionChecklist: View {
                     .frame(maxWidth: isCompact ? .infinity : nil, alignment: .leading)
                 Spacer(minLength: 0)
                 headerAccessory
-                Text(isCompact ? "\(completed)/\(plan.steps.count)" : "已完成 \(completed)/\(plan.steps.count)")
+                Text(isCompact ? "\(completed)/\(plan.steps.count)" : strings.format("已完成 %lld/%lld", completed, plan.steps.count))
                     .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize()
                 if !isClosed && canEdit && (!isCompact || expanded) {
                     Button { editor = Editor(itemID: nil, text: "", condition: "") } label: { Image(systemName: "plus") }
-                        .help("添加事项").accessibilityLabel("添加事项")
+                        .help(Text("添加事项", bundle: .module)).accessibilityLabel(Text("添加事项", bundle: .module))
                 }
                 if isCompact {
                     Button {
@@ -98,10 +99,10 @@ public struct TaskExecutionChecklist: View {
                             .frame(width: 18, height: 20).contentShape(Rectangle())
                     }
                     .accessibilityIdentifier("task-execution-checklist.disclosure")
-                    .accessibilityLabel(expanded ? "收起清单" : "展开清单")
-                    .help(expanded ? "收起清单" : "展开清单")
+                    .accessibilityLabel(expanded ? strings("收起清单") : strings("展开清单"))
+                    .help(expanded ? strings("收起清单") : strings("展开清单"))
                 } else if isClosed {
-                    Button(expanded ? "收起" : "查看") {
+                    Button(expanded ? strings("收起") : strings("查看")) {
                         if let onToggleExpansion { onToggleExpansion() } else { showsAll.toggle() }
                     }.font(.system(size: 11))
                 }
@@ -126,7 +127,7 @@ public struct TaskExecutionChecklist: View {
                     Button { send(.init(action: "close", revision: plan.revision)) } label: {
                         Image(systemName: "xmark").frame(width: 18, height: 20).contentShape(Rectangle())
                     }
-                    .help("关闭本批清单，继续执行").accessibilityLabel("关闭本批清单")
+                    .help(Text("关闭本批清单，继续执行", bundle: .module)).accessibilityLabel(Text("关闭本批清单", bundle: .module))
                     .accessibilityIdentifier("task-execution-checklist.close")
                 }
             }
@@ -140,7 +141,7 @@ public struct TaskExecutionChecklist: View {
             }
             if (!isClosed && !isCompact) || expanded {
                 if plan.steps.isEmpty {
-                    Text("暂无事项").font(.system(size: 12)).foregroundStyle(.secondary).frame(height: 20)
+                    Text("暂无事项", bundle: .module).font(.system(size: 12)).foregroundStyle(.secondary).frame(height: 20)
                 } else {
                     LazyVGrid(columns: grid, alignment: .leading, spacing: 4) {
                         // Collapsed cards instantiate only their visible prefix;
@@ -149,18 +150,18 @@ public struct TaskExecutionChecklist: View {
                     }
                 }
                 if !isCompact && !isClosed && plan.steps.count > columns * 2 {
-                    Button(expanded ? "收起" : "展开全部 \(plan.steps.count) 项") {
+                    Button(expanded ? strings("收起") : strings.format("展开全部 %lld 项", plan.steps.count)) {
                         if let onToggleExpansion { onToggleExpansion() } else { showsAll.toggle() }
                     }
                     .font(.system(size: 11)).frame(height: 18)
                     .accessibilityIdentifier("task-execution-checklist.disclosure")
-                    .accessibilityValue(expanded ? "已展开" : "已收起")
+                    .accessibilityValue(expanded ? strings("已展开") : strings("已收起"))
                 }
                 HStack(spacing: 6) {
                     if let error {
-                        Text("保存失败：\(error)").foregroundStyle(.red).help(error)
+                        Text(strings.format("保存失败：%@", error)).foregroundStyle(.red).help(error)
                     } else { Text(stateLabel).foregroundStyle(.secondary) }
-                    if busy { Text("正在保存…").foregroundStyle(.secondary) }
+                    if busy { Text("正在保存…", bundle: .module).foregroundStyle(.secondary) }
                 }.font(.system(size: 10)).lineLimit(1).frame(height: 16)
             }
         }
@@ -174,31 +175,31 @@ public struct TaskExecutionChecklist: View {
                 editor = nil
             }
         }
-        .confirmationDialog("删除此事项？进行中的操作可能仍在执行。", isPresented: Binding(
+        .confirmationDialog(strings("删除此事项？进行中的操作可能仍在执行。"), isPresented: Binding(
             get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } })) {
             if let item = pendingRemoval {
                 if item.assignment != nil {
-                    Button("解除子会话关联") { send(.init(action: "unassign", revision: plan.revision, itemID: item.stepId)) }
+                    Button(strings("解除子会话关联")) { send(.init(action: "unassign", revision: plan.revision, itemID: item.stepId)) }
                 }
-                Button("删除事项", role: .destructive) { send(.init(action: "remove", revision: plan.revision, itemID: item.stepId)); pendingRemoval = nil }
+                Button(strings("删除事项"), role: .destructive) { send(.init(action: "remove", revision: plan.revision, itemID: item.stepId)); pendingRemoval = nil }
             }
-            Button("取消", role: .cancel) { pendingRemoval = nil }
+            Button(strings("取消"), role: .cancel) { pendingRemoval = nil }
         }
         .accessibilityIdentifier("task-execution-checklist")
     }
     private var heading: String {
         if isCompact && !expanded {
-            if let error { return "保存失败：\(error)" }
-            return compactSummary ?? "执行清单"
+            if let error { return strings.format("保存失败：%@", error) }
+            return compactSummary ?? strings("执行清单")
         }
-        return isClosed ? "执行清单 · 已关闭" : "执行清单"
+        return isClosed ? strings("执行清单 · 已关闭") : strings("执行清单")
     }
     private var stateLabel: String {
-        if isClosed { return "本批清单已关闭" }
+        if isClosed { return strings("本批清单已关闭") }
         if !plan.steps.isEmpty && completed == plan.steps.count {
-            return "本批清单已完成"
+            return strings("本批清单已完成")
         }
-        return "事项进度"
+        return strings("事项进度")
     }
     private func itemRow(_ item: ConversationExecutionPlan.Step) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -212,7 +213,7 @@ public struct TaskExecutionChecklist: View {
             }
             .disabled(!canEdit || isClosed || item.verification != nil)
             .accessibilityHidden(item.verification != nil)
-            .accessibilityLabel(item.status == "completed" ? "撤销完成：\(item.text)" : "标记完成：\(item.text)")
+            .accessibilityLabel(strings.format(item.status == "completed" ? "撤销完成：%@" : "标记完成：%@", item.text))
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(item.ordinal + 1). \(item.text)")
                     .font(.system(size: 12)).lineLimit(1)
@@ -221,11 +222,11 @@ public struct TaskExecutionChecklist: View {
                     Button {
                         openAssignment?(assignment)
                     } label: {
-                        Text("↳ \(assignment.title ?? "子会话") · \(assignmentLabel(assignment.status))")
+                        Text("↳ \(assignment.title ?? strings("子会话")) · \(assignmentLabel(assignment.status))")
                             .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
                     }
                     .disabled(assignment.destinationSessionID == nil || openAssignment == nil)
-                    .help(assignment.reason ?? assignment.title ?? "子会话")
+                    .help(assignment.reason ?? assignment.title ?? strings("子会话"))
                 }
                 if let verification = item.verification {
                     Button {
@@ -265,13 +266,13 @@ public struct TaskExecutionChecklist: View {
         .help([item.text, item.condition, item.reason].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"))
         .contextMenu {
             if canEdit && !isClosed {
-                Button("编辑事项（已完成项将撤销完成）") { editor = Editor(itemID: item.stepId, text: item.text, condition: item.condition ?? "") }
-                if item.ordinal > 0 { Button("上移") { send(.init(action: "move", revision: plan.revision, itemID: item.stepId, position: item.ordinal - 1)) } }
-                if item.ordinal + 1 < plan.steps.count { Button("下移") { send(.init(action: "move", revision: plan.revision, itemID: item.stepId, position: item.ordinal + 1)) } }
+                Button(strings("编辑事项（已完成项将撤销完成）")) { editor = Editor(itemID: item.stepId, text: item.text, condition: item.condition ?? "") }
+                if item.ordinal > 0 { Button(strings("上移")) { send(.init(action: "move", revision: plan.revision, itemID: item.stepId, position: item.ordinal - 1)) } }
+                if item.ordinal + 1 < plan.steps.count { Button(strings("下移")) { send(.init(action: "move", revision: plan.revision, itemID: item.stepId, position: item.ordinal + 1)) } }
                 if item.assignment != nil {
-                    Button("解除子会话关联") { send(.init(action: "unassign", revision: plan.revision, itemID: item.stepId)) }
+                    Button(strings("解除子会话关联")) { send(.init(action: "unassign", revision: plan.revision, itemID: item.stepId)) }
                 }
-                Button("删除事项", role: .destructive) { pendingRemoval = item }
+                Button(strings("删除事项"), role: .destructive) { pendingRemoval = item }
             }
         }
         .accessibilityElement(children: .contain)
@@ -279,23 +280,23 @@ public struct TaskExecutionChecklist: View {
     }
     private func assignmentLabel(_ status: String?) -> String {
         switch status {
-        case "running", "processing", "in_progress": "执行中"
-        case "completed", "complete": "本轮已结束"
-        case "done": "已交付"
-        case "failed": "执行失败"
-        case "blocked": "等待条件"
-        case "cancelled": "已取消"
-        case "unknown": "状态待确认"
-        case "unavailable": "不可用"
-        case "preparing", "accepted", "waiting_workspace": "准备中"
-        default: "待执行"
+        case "running", "processing", "in_progress": strings("执行中")
+        case "completed", "complete": strings("本轮已结束")
+        case "done": strings("已交付")
+        case "failed": strings("执行失败")
+        case "blocked": strings("等待条件")
+        case "cancelled": strings("已取消")
+        case "unknown": strings("状态待确认")
+        case "unavailable": strings("不可用")
+        case "preparing", "accepted", "waiting_workspace": strings("准备中")
+        default: strings("待执行")
         }
     }
     private func symbol(_ status: String) -> String {
         switch status { case "completed": "checkmark.circle.fill"; case "inProgress": "record.circle"; case "blocked": "exclamationmark.circle"; default: "circle" }
     }
     private func statusLabel(_ status: String) -> String {
-        switch status { case "completed": "已完成"; case "inProgress": "进行中"; case "blocked": "阻塞"; default: "待开始" }
+        switch status { case "completed": strings("已完成"); case "inProgress": strings("进行中"); case "blocked": strings("阻塞"); default: strings("待开始") }
     }
     private func send(_ command: ExecutionChecklistCommand) {
         guard canEdit, !isClosed, !busy else { return }
@@ -310,22 +311,24 @@ public struct TaskExecutionChecklist: View {
 }
 
 private struct ChecklistEditor: View {
+    @Environment(\.conversationStrings) private var strings
     @Environment(\.dismiss) private var dismiss
     @State var entryText: String
     @State var entryCondition: String
     var save: (String, String) -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("清单事项").font(.headline)
-            TextField("要做的事情", text: $entryText, axis: .vertical).lineLimit(2...4)
-            TextField("完成条件（可选）", text: $entryCondition, axis: .vertical).lineLimit(2...4)
-            HStack { Spacer(); Button("取消") { dismiss() }.buttonStyle(.corptieInline); Button("保存") { save(entryText, entryCondition) }.buttonStyle(.corptiePrimary)
+            Text("清单事项", bundle: .module).font(.headline)
+            TextField(strings("要做的事情"), text: $entryText, axis: .vertical).lineLimit(2...4)
+            TextField(strings("完成条件（可选）"), text: $entryCondition, axis: .vertical).lineLimit(2...4)
+            HStack { Spacer(); Button(strings("取消")) { dismiss() }.buttonStyle(.corptieInline); Button(strings("保存")) { save(entryText, entryCondition) }.buttonStyle(.corptiePrimary)
                 .keyboardShortcut(.defaultAction).disabled(entryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || entryText.count > 2000 || entryCondition.count > 2000) }
         }.padding(20).frame(width: 360)
     }
 }
 
 public struct ConversationDetailChecklist<Content: View>: View {
+    @Environment(\.conversationStrings) private var strings
     let plan: ConversationExecutionPlan?
     let failed: Bool
     let retry: (() -> Void)?
@@ -346,10 +349,10 @@ public struct ConversationDetailChecklist<Content: View>: View {
                     content(plan)
                 } else {
                     VStack(alignment: .leading, spacing: 8) {
-                        Label("执行清单", systemImage: "list.bullet.clipboard").font(.system(size: 12, weight: .semibold))
-                        Text(failed ? "清单暂时无法加载" : "模型开始执行时将在这里建立清单")
+                        Label(strings("执行清单"), systemImage: "list.bullet.clipboard").font(.system(size: 12, weight: .semibold))
+                        Text(failed ? strings("清单暂时无法加载") : strings("模型开始执行时将在这里建立清单"))
                             .font(.system(size: 12)).foregroundStyle(.secondary)
-                        if failed, let retry { Button("重试", action: retry).buttonStyle(.corptieActionRow).font(.system(size: 11)) }
+                        if failed, let retry { Button(strings("重试"), action: retry).buttonStyle(.corptieActionRow).font(.system(size: 11)) }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }

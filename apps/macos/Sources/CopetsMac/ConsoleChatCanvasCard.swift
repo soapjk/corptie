@@ -27,7 +27,7 @@ struct ConsoleChatCanvasCard: View {
                 .help(L10n("New Chat"))
             }
             if sessions.isEmpty {
-                Text("暂无匹配的 Chat").font(.caption).foregroundStyle(.secondary)
+                Text(L10n("暂无匹配的 Chat")).font(.caption).foregroundStyle(.secondary)
             }
             ForEach(sessions) { session in
                 ConsoleChatCanvasRow(session: session, isSelected: selectedSessionID == session.id,

@@ -331,7 +331,7 @@ struct PadProjectOutline: View {
         }
         if isPhone, otherDevices.isEmpty, !showingArchived, !connection.busy, workspace.sessionCursor == nil,
            workerSessions.isEmpty, visibleChats.isEmpty, creationRows.isEmpty, isFlat || orderedProjects.isEmpty {
-            ContentUnavailableView(hasSearch ? "没有匹配的会话" : "暂无任务会话",
+            ContentUnavailableView(hasSearch ? PadL10n("没有匹配的会话") : PadL10n("暂无任务会话"),
                                    systemImage: hasSearch ? "magnifyingglass" : "bubble.left")
         }
         if isFlat {
@@ -449,7 +449,7 @@ struct PadProjectOutline: View {
                 .accessibilityHint("打开我的账号")
                 .accessibilityIdentifier("workbench-account")
             } else {
-                Text(focusedProject?.displayName ?? hostName)
+                Text(showingArchived ? PadL10n("归档会话") : focusedProject?.displayName ?? hostName)
                     .font(PadPhoneTypography.navigationTitle).lineLimit(1).accessibilityAddTraits(.isHeader)
             }
             Spacer(minLength: 0)
@@ -521,16 +521,16 @@ struct PadProjectOutline: View {
     }
 
     private var viewTitle: String {
-        if usesCards { return "平铺卡片" }
-        if viewMode == "tasks" { return isPhone ? "紧凑列表" : "任务列表" }
-        return "项目分组"
+        if usesCards { return PadL10n("平铺卡片") }
+        if viewMode == "tasks" { return isPhone ? PadL10n("紧凑列表") : PadL10n("任务列表") }
+        return PadL10n("项目分组")
     }
 
     @ViewBuilder private var viewOptions: some View {
         Picker("视图", selection: $viewMode) {
             Text("项目分组").tag("groups")
             if isPhone { Text("平铺卡片").tag("cards") }
-            Text(isPhone ? "紧凑列表" : "任务列表").tag("tasks")
+            Text(isPhone ? PadL10n("紧凑列表") : PadL10n("任务列表")).tag("tasks")
         }
         .pickerStyle(.inline)
         if !isFlat, !otherDevices.isEmpty {
@@ -539,7 +539,7 @@ struct PadProjectOutline: View {
     }
 
     private func sortTitle(_ mode: PadOutlineSort) -> String {
-        isPhone && mode == .updated ? "消息时间" : mode.title
+        isPhone && mode == .updated ? PadL10n("消息时间") : PadL10n(mode.title)
     }
 
     private var sortOptions: some View {
@@ -612,7 +612,7 @@ struct PadProjectOutline: View {
                 )
             }
             .platformProjectOutlineToolbarControl()
-            .accessibilityLabel(showingArchived ? "返回活动会话" : "查看归档会话")
+            .accessibilityLabel(showingArchived ? PadL10n("返回活动会话") : PadL10n("查看归档会话"))
             .accessibilityIdentifier("project-outline-archive")
         } trailing: {
             creationButton.platformProjectOutlineToolbarControl()
@@ -646,7 +646,7 @@ struct PadProjectOutline: View {
             .buttonStyle(ProjectOutlineRowButtonStyle())
             .projectOutlineRowFeedback(selected: false)
             .accessibilityLabel("聊天")
-            .accessibilityValue(isChatExpanded || hasSearch ? "已展开" : "已折叠")
+            .accessibilityValue(isChatExpanded || hasSearch ? PadL10n("已展开") : PadL10n("已折叠"))
             .accessibilityIdentifier("outline-chat-header")
             .contextMenu {
                 Button {
@@ -1026,7 +1026,7 @@ struct PadProjectOutline: View {
             }
             .buttonStyle(ProjectOutlineTitleButtonStyle())
             .accessibilityLabel(project.displayName)
-            .accessibilityValue(isExpanded ? "已展开" : "已折叠")
+            .accessibilityValue(isExpanded ? PadL10n("已展开") : PadL10n("已折叠"))
             .accessibilityIdentifier("project-header-\(project.id)")
 
         } discussion: {
@@ -1181,7 +1181,7 @@ struct PadProjectOutline: View {
                     }
                     .buttonStyle(.corptieInline)
                     .disabled(hasSearch)
-                    .accessibilityLabel("\(expanded ? "收起" : "展开")\(task.title)的子会话")
+                    .accessibilityLabel(String(format: expanded ? PadL10n("收起%@的子会话") : PadL10n("展开%@的子会话"), task.title))
                     .accessibilityValue(layout.phoneGroup
                         ? "\(expansion)，\(task.hierarchy?.disclosureSummary() ?? "0/\(count)")" : expansion)
                     .accessibilityIdentifier("task-children-disclosure-\(task.id)")
@@ -1241,7 +1241,7 @@ struct PadProjectOutline: View {
                 .accessibilityIdentifier("task-children-more-\(parent.id)")
         } else if pending.isEmpty, workspace.loadedTaskChildrenVersions[parent.id] != nil,
                   (hierarchyProjection.childCountByParent[parent.id] ?? 0) == 0 {
-            Text(showingArchived ? "没有归档子会话" : "没有可显示的子会话")
+            Text(showingArchived ? PadL10n("没有归档子会话") : PadL10n("没有可显示的子会话"))
                 .font(.caption).foregroundStyle(.secondary).frame(minHeight: 44)
         }
     }
@@ -1335,7 +1335,7 @@ struct PadProjectOutline: View {
             Button {
                 toggleTaskArchive(task)
             } label: {
-                Label(task.archived ? "恢复会话" : "归档会话", systemImage: "archivebox")
+                Label(task.archived ? PadL10n("恢复会话") : PadL10n("归档会话"), systemImage: "archivebox")
             }
             .disabled(isDeleting || entityCommands.isBusy)
 
@@ -1572,7 +1572,7 @@ struct PadPhoneHostSessions: View {
     @ViewBuilder private func rows(_ source: PadConnection) -> some View {
         let visible = visibleSessions(on: source)
         if visible.isEmpty && !loading && error == nil && next == nil {
-            Text(query.isEmpty ? (archived ? "没有归档会话" : "暂无任务会话") : "没有匹配的会话")
+            Text(query.isEmpty ? (archived ? PadL10n("没有归档会话") : PadL10n("暂无任务会话")) : PadL10n("没有匹配的会话"))
                 .font(.footnote).foregroundStyle(.secondary)
         }
         ForEach(visible) { session in
@@ -1735,7 +1735,7 @@ struct PadPairedHostProjects: View {
                     }
                 }
             } else if loading {
-                ProgressView(grouped ? "正在读取项目…" : address).font(.caption)
+                ProgressView(grouped ? PadL10n("正在读取项目…") : address).font(.caption)
             } else if projects.isEmpty, query.isEmpty {
                 Text(grouped ? "暂无项目" : "\(address) · 暂无项目").font(.caption).foregroundStyle(.secondary)
             }
@@ -1919,7 +1919,7 @@ private struct PadSharedHostProjects: View {
                     Button("浏览项目目录") { browsing = true }
                 } label: { Image(systemName: "ellipsis.circle").frame(minHeight: 44) }
                 .corptieIconMenuStyle()
-                .accessibilityLabel("管理 " + host.name)
+                .accessibilityLabel("管理 \(host.name)")
             }
             if let error {
                 Text(error).font(.caption).foregroundStyle(.secondary)
@@ -2036,7 +2036,7 @@ struct PadHostProjectWorkspace: View {
         VStack(spacing: 0) {
             HStack {
                 VStack(alignment: .leading) {
-                    Text(project?.displayName ?? "任务会话").font(.headline).lineLimit(1)
+                    Text(project?.displayName ?? PadL10n("任务会话")).font(.headline).lineLimit(1)
                     Text(hostName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()

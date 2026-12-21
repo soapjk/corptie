@@ -124,6 +124,7 @@ private struct AccountSignInBrowser: UIViewRepresentable {
 #endif
 
 struct AccountProfileEditor: View {
+    @Environment(\.conversationStrings) private var strings
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var store: AccountProfileStore
     @StateObject private var authorization: AccountEditAuthorization
@@ -153,22 +154,22 @@ struct AccountProfileEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                Text("编辑资料").font(.headline)
+                Text("编辑资料", bundle: .module).font(.headline)
                 Spacer()
-                Button("取消") { dismiss() }.buttonStyle(.corptieInline)
+                Button(strings("取消")) { dismiss() }.buttonStyle(.corptieInline)
                     .keyboardShortcut(.cancelAction).disabled(store.busy)
             }
             if let change {
                 switch authorization.stage {
                 case .signingIn:
-                    Text("请在 Cloud 登录页验证当前账号。验证后仍需确认保存。")
+                    Text("请在 Cloud 登录页验证当前账号。验证后仍需确认保存。", bundle: .module)
                         .font(.callout).foregroundStyle(.secondary)
                 case .failed:
-                    Text("无法打开 Cloud 验证页，请检查网络后重试。")
+                    Text("无法打开 Cloud 验证页，请检查网络后重试。", bundle: .module)
                 case .ready:
                     avatar
                     Text("将显示名设为「\(change.name)」").font(.headline).lineLimit(3)
-                    Text("确认后将更新同一账号下各设备的资料。").font(.callout).foregroundStyle(.secondary)
+                    Text("确认后将更新同一账号下各设备的资料。", bundle: .module).font(.callout).foregroundStyle(.secondary)
                 }
                 // Keep the verified page mounted until the confirmed write finishes.
                 AccountSignInBrowser(authorization: authorization)
@@ -182,24 +183,24 @@ struct AccountProfileEditor: View {
                         HStack(spacing: 12) {
                             avatar
                             #if os(iOS)
-                            PhotosPicker(selection: $photo, matching: .images) { Text("更换头像") }
+                            PhotosPicker(selection: $photo, matching: .images) { Text("更换头像", bundle: .module) }
                                 .buttonStyle(.corptieAction)
                             #else
-                            Button("更换头像…") { choosing = true }.buttonStyle(.corptieAction)
+                            Button(strings("更换头像…")) { choosing = true }.buttonStyle(.corptieAction)
                             #endif
-                            Button("使用默认头像") {
+                            Button(strings("使用默认头像")) {
                                 preview = nil
                                 picture = ""
                                 feedback = nil
                             }.buttonStyle(.corptieInline).disabled(picture.isEmpty)
                         }
                         .disabled(processing)
-                        if processing { ProgressView("正在处理图片…") }
-                        Text("显示名").font(.subheadline)
-                        TextField("显示名", text: $name).corptieTextField()
-                        Text("显示名限 1 到 100 个字符。确认保存时只上传裁剪后的头像。")
+                        if processing { ProgressView(strings("正在处理图片…")) }
+                        Text("显示名", bundle: .module).font(.subheadline)
+                        TextField(strings("显示名"), text: $name).corptieTextField()
+                        Text("显示名限 1 到 100 个字符。确认保存时只上传裁剪后的头像。", bundle: .module)
                             .font(.caption).foregroundStyle(.secondary)
-                        Text("请在 Cloud 验证同一账号，然后确认保存。")
+                        Text("请在 Cloud 验证同一账号，然后确认保存。", bundle: .module)
                             .font(.callout).foregroundStyle(.secondary)
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -208,18 +209,18 @@ struct AccountProfileEditor: View {
             Spacer(minLength: 0)
             HStack {
                 if let change {
-                    Button("返回编辑") {
+                    Button(strings("返回编辑")) {
                         authorization.close()
                         self.change = nil
                         feedback = nil
                     }.buttonStyle(.corptieAction).disabled(store.busy)
                     Spacer()
                     if store.busy { ProgressView().controlSize(.small) }
-                    Button("保存") { save(change) }.buttonStyle(.corptiePrimary)
+                    Button(strings("保存")) { save(change) }.buttonStyle(.corptiePrimary)
                         .disabled(authorization.stage != .ready || store.phase != .ready)
                 } else {
                     Spacer()
-                    Button("验证账号") {
+                    Button(strings("验证账号")) {
                         do {
                             change = try AccountProfileEdit(profile: profile, name: name, picture: picture)
                             feedback = nil

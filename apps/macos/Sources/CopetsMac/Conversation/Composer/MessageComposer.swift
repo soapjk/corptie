@@ -173,7 +173,7 @@ struct SessionMessageComposerSurface: View {
                     Text(activity).font(.callout)
                     if session.executionTurn?.turnId != nil, allowsModelSwitch && session.canInterruptNow &&
                         (session.capabilities?.canSwitchModel == true || session.canSwitchModelNow) {
-                        Button("停止等待并切换模型") {
+                        Button(L10n("停止等待并切换模型")) {
                             guard allowsActions, !stoppingCapacityWait,
                                   let request = DesktopSessionSync.beginStop(session, surface: .sessionDetailComposerControl)
                             else { return }
@@ -251,7 +251,7 @@ struct SessionMessageComposerSurface: View {
                     .disabled(session.executionTaskStatus == .running)
             }
         }
-        .alert("停止等待失败", isPresented: Binding(get: { capacityStopError != nil }, set: { if !$0 { capacityStopError = nil } })) {
+        .alert(L10n("停止等待失败"), isPresented: Binding(get: { capacityStopError != nil }, set: { if !$0 { capacityStopError = nil } })) {
             Button(L10n("OK")) { capacityStopError = nil }
         } message: { Text(capacityStopError ?? "") }
         .onAppear { synchronizePresentation() }

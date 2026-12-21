@@ -325,9 +325,9 @@ struct ConsoleSessionListItem: View {
         }
         if (session?.mailboxPendingCount ?? 0) > 0 {
             Image(systemName: "envelope.badge").font(.caption2).foregroundStyle(.secondary)
-                .accessibilityLabel("信箱有待处理消息")
+                .accessibilityLabel(L10n("信箱有待处理消息"))
         }
-        if session?.verificationPause != nil { Label("验证预算耗尽", systemImage: "pause.circle").font(.caption2).foregroundStyle(.orange) }
+        if session?.verificationPause != nil { Label(L10n("验证预算耗尽"), systemImage: "pause.circle").font(.caption2).foregroundStyle(.orange) }
         if task?.deletionStatus == "deleting" {
             TaskReclaimingLabel()
         } else if let outlineActivity {

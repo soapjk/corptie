@@ -121,7 +121,7 @@ public struct ConversationTaskSummaryView: View {
                             .font(.system(size: 10)).foregroundStyle(.secondary)
                     }
                     Text("更新：\(summary.generatedAt)").font(.system(size: 9)).foregroundStyle(.tertiary).lineLimit(1)
-                        .help("来源：\(summary.sourceRefs.joined(separator: "\n"))")
+                        .help(Text("来源：\(summary.sourceRefs.joined(separator: "\n"))", bundle: .module))
                 }
                 if !summary.stateLabel.isEmpty {
                     Text(summary.stateLabel).font(.system(size: 9)).foregroundStyle(.secondary)

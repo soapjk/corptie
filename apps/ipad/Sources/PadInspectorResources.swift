@@ -83,7 +83,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                 } management: {
                     if richPresentation {
                         ConversationDetailResourceMenu(canAddReference: !locked && store.connected, canOpenResources: store.connected,
-                            addReference: { editor = referenceEditor(type: "webURL", title: "网页链接") },
+                            addReference: { editor = referenceEditor(type: "webURL", title: PadL10n("网页链接")) },
                             manageMemory: store.snapshot?.projectId != nil || store.snapshot?.taskId != nil
                                 ? { resourceManagementPresented = true } : nil,
                             openResources: { resourceManagementPresented = true })
@@ -128,7 +128,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
         .sheet(item: $document) { item in
             PadInspectorDocumentView(document: item, connection: connection, sessionID: sessionID, store: store)
         }
-        .confirmationDialog(confirmation?.title ?? "确认操作", isPresented: Binding(
+        .confirmationDialog(confirmation?.title ?? PadL10n("确认操作"), isPresented: Binding(
             get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }), titleVisibility: .visible) {
             if let value = confirmation {
                 Button(value.title, role: value.destructive ? .destructive : nil) {
@@ -233,8 +233,8 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
         case .remove: confirm("移除引用？", action: "reference.delete", id: .string(id))
         case .copyPath: UIPasteboard.general.string = reference["locator"].text
         case .replace:
-            editor = PadInspectorEdit(title: "更换 Mac 文件路径", action: "reference.update",
-                fields: ["id": .string(id)], inputs: [.init(key: "locator", label: "Mac 上的绝对路径")])
+            editor = PadInspectorEdit(title: PadL10n("更换 Mac 文件路径"), action: "reference.update",
+                fields: ["id": .string(id)], inputs: [.init(key: "locator", label: PadL10n("Mac 上的绝对路径"))])
         case .open:
             if let raw = reference["locator"].text, let url = URL(string: raw),
                ["http", "https"].contains(url.scheme) { openURL(url) }
@@ -244,12 +244,12 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
 
     private var references: some View {
         let items = section("references").items
-        return ConversationDetailModuleCard(title: "引用内容", systemImage: "link", headerActions: {
+        return ConversationDetailModuleCard(title: PadL10n("引用内容"), systemImage: "link", headerActions: {
             Menu {
                 Button("导入本机文件…") { importAsArtifact = false; importing = true }
                 ForEach([("localFile", "Mac 本地文件"), ("webURL", "网页链接"), ("project", "项目"),
                          ("task", "当前会话"), ("agent", "角色"), ("session", "其他会话")], id: \.0) { type, title in
-                    Button(title) { editor = referenceEditor(type: type, title: title) }
+                    Button(PadL10n(title)) { editor = referenceEditor(type: type, title: title) }
                 }
             } label: { ConversationDetailHeaderIcon(systemName: "plus") }
                 .corptieIconMenuStyle()
@@ -260,7 +260,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                     ConversationDetailHeaderIcon(systemName: allReferences ? "chevron.up" : "chevron.down")
                 }
                 .buttonStyle(.corptieInline)
-                .accessibilityLabel(allReferences ? "收起引用" : "展开全部引用（\(items.count)）")
+                .accessibilityLabel(allReferences ? PadL10n("收起引用") : String(format: PadL10n("展开全部引用（%lld）"), items.count))
             }
         }) {
             ForEach(allReferences ? items : Array(items.prefix(2)), id: \.inspectorID) { reference in
@@ -293,9 +293,9 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                     Button("复制文件路径") { UIPasteboard.general.string = path }
                     Button("重新检查文件") { perform("reference.refresh", id: reference["referenceId"]) }
                     Button("更换 Mac 文件路径") {
-                        editor = PadInspectorEdit(title: "更换文件路径", action: "reference.update",
+                        editor = PadInspectorEdit(title: PadL10n("更换文件路径"), action: "reference.update",
                             fields: ["id": reference["referenceId"]], inputs: [
-                                .init(key: "locator", label: "Mac 上的绝对路径")])
+                                .init(key: "locator", label: PadL10n("Mac 上的绝对路径"))])
                     }
                     ShareLink("分享 Mac 文件路径", item: path)
                 }
@@ -317,10 +317,10 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
         case "agent": choices = (workspace.controlPages[.roles]?.items ?? workspace.directControlSnapshot?.roles)?.map { ($0.id, $0.name) } ?? []
         default: choices = []
         }
-        return PadInspectorEdit(title: "添加\(title)", action: "reference.create",
+        return PadInspectorEdit(title: String(format: PadL10n("添加%@"), PadL10n(title)), action: "reference.create",
             fields: ["targetType": .string(type)], inputs: [
-                .init(key: local ? "locator" : "targetId", label: local ? (type == "localFile" ? "Mac 上的绝对路径" : "网页 URL") : title,
-                      choices: choices), .init(key: "displayName", label: "显示名称（可选）")])
+                .init(key: local ? "locator" : "targetId", label: local ? (type == "localFile" ? PadL10n("Mac 上的绝对路径") : PadL10n("网页 URL")) : PadL10n(title),
+                      choices: choices), .init(key: "displayName", label: PadL10n("显示名称（可选）"))])
     }
 
     private var artifacts: some View {
@@ -339,7 +339,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                     ConversationDetailHeaderIcon(systemName: allArtifacts ? "chevron.up" : "chevron.down")
                 }
                 .buttonStyle(.corptieInline)
-                .accessibilityLabel(allArtifacts ? "收起 Artifact" : "展开全部 Artifact")
+                .accessibilityLabel(allArtifacts ? PadL10n("收起 Artifact") : PadL10n("展开全部 Artifact"))
             }
         }) {
             ForEach(allArtifacts ? values : Array(values.prefix(2)), id: \.inspectorID) { artifact in
@@ -364,16 +364,16 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
         }
     }
     private func createArtifact() {
-        editor = .init(title: "创建 Artifact", action: "artifact.create", fields: ["mimeType": .string("text/markdown")],
-            inputs: [.init(key: "title", label: "标题"), .init(key: "summary", label: "摘要"), .init(key: "content", label: "正文", multiline: true)])
+        editor = .init(title: PadL10n("创建 Artifact"), action: "artifact.create", fields: ["mimeType": .string("text/markdown")],
+            inputs: [.init(key: "title", label: PadL10n("标题")), .init(key: "summary", label: PadL10n("摘要")), .init(key: "content", label: PadL10n("正文"), multiline: true)])
         if kind == .task {
             editor?.fields["relation"] = .string("implementation_spec")
             editor?.fields["required"] = .bool(false)
             editor?.fields["versionPolicy"] = .string("fixed")
             editor?.inputs += [
-                .init(key: "relation", label: "引用关系", choices: ["implementation_spec", "security_requirement", "test_plan", "research_evidence", "handoff", "acceptance_evidence"].map { ($0, $0) }),
-                .init(key: "required", label: "必需文档", choices: [("false", "否"), ("true", "是")]),
-                .init(key: "versionPolicy", label: "版本策略", choices: [("fixed", "固定版本"), ("latest_approved", "最新已批准版本")])]
+                .init(key: "relation", label: PadL10n("引用关系"), choices: ["implementation_spec", "security_requirement", "test_plan", "research_evidence", "handoff", "acceptance_evidence"].map { ($0, $0) }),
+                .init(key: "required", label: PadL10n("必需文档"), choices: [("false", PadL10n("否")), ("true", PadL10n("是"))]),
+                .init(key: "versionPolicy", label: PadL10n("版本策略"), choices: [("fixed", PadL10n("固定版本")), ("latest_approved", PadL10n("最新已批准版本"))])]
         }
     }
     private func resetArtifactPages() {
@@ -417,9 +417,9 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
         ConversationDetailModuleCard(title: store.snapshot?.taskId == nil ? "项目记忆" : "会话记忆",
             systemImage: "brain", headerActions: {
             Button {
-                editor = .init(title: "记录记忆", action: "memory.create", inputs: [
-                    .init(key: "kind", label: "类型", choices: ["fact", "lesson", "preference", "procedure", "dev_experience", "feedback", "episodic", "skill"].map { ($0, $0) }),
-                    .init(key: "content", label: "内容", multiline: true), .init(key: "tags", label: "标签（逗号分隔）")])
+                editor = .init(title: PadL10n("记录记忆"), action: "memory.create", inputs: [
+                    .init(key: "kind", label: PadL10n("类型"), choices: ["fact", "lesson", "preference", "procedure", "dev_experience", "feedback", "episodic", "skill"].map { ($0, $0) }),
+                    .init(key: "content", label: PadL10n("内容"), multiline: true), .init(key: "tags", label: PadL10n("标签（逗号分隔）"))])
             } label: { ConversationDetailHeaderIcon(systemName: "plus") }
                 .buttonStyle(.corptieInline)
                 .accessibilityLabel("记录记忆")
@@ -430,14 +430,14 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                     content: memory["content"].text ?? "",
                     sourceType: memory["sourceType"].text ?? "",
                     trustLevel: memory["trustLevel"].text ?? "") {
-                    Button("查看审计") { document = .init(title: "记忆审计", resource: "memory-audit", value: memory, parameters: ["id": memory["id"]]) }
+                    Button("查看审计") { document = .init(title: PadL10n("记忆审计"), resource: "memory-audit", value: memory, parameters: ["id": memory["id"]]) }
                         .buttonStyle(.corptieAction)
                     Button("编辑记忆") {
-                        editor = .init(title: "编辑记忆", action: "memory.update", fields: ["id": memory["id"], "expectedVersion": memory["version"],
+                        editor = .init(title: PadL10n("编辑记忆"), action: "memory.update", fields: ["id": memory["id"], "expectedVersion": memory["version"],
                             "content": memory["content"], "tags": .string(memory["tags"].items.compactMap(\.text).joined(separator: ","))],
-                            inputs: [.init(key: "content", label: "内容", multiline: true), .init(key: "tags", label: "标签（逗号分隔）")])
+                            inputs: [.init(key: "content", label: PadL10n("内容"), multiline: true), .init(key: "tags", label: PadL10n("标签（逗号分隔）"))])
                     }.buttonStyle(.corptieAction).disabled(locked || memory["revokedAt"] != .null)
-                    Button(memory["revokedAt"] == .null ? "撤销记忆" : "恢复记忆") {
+                    Button(memory["revokedAt"] == .null ? PadL10n("撤销记忆") : PadL10n("恢复记忆")) {
                         confirmation = .init(title: memory["revokedAt"] == .null ? "撤销这条记忆？" : "恢复这条记忆？",
                             action: memory["revokedAt"] == .null ? "memory.revoke" : "memory.restore",
                             fields: ["id": memory["id"], "expectedVersion": memory["version"], "confirmed": .bool(true)], destructive: memory["revokedAt"] == .null)
@@ -492,10 +492,10 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                 }
                 if let definition {
                     Button {
-                        editor = .init(title: "编辑会话", action: "task.update", fields: definition.fields,
-                            inputs: [.init(key: "title", label: "标题"),
-                                     .init(key: "priority", label: "优先级", choices: ["low", "medium", "high", "urgent"].map { ($0, $0) }),
-                                     .init(key: "mainAgentId", label: "角色", choices: definition["agents"].items.compactMap {
+                        editor = .init(title: PadL10n("编辑会话"), action: "task.update", fields: definition.fields,
+                            inputs: [.init(key: "title", label: PadL10n("标题")),
+                                     .init(key: "priority", label: PadL10n("优先级"), choices: ["low", "medium", "high", "urgent"].map { ($0, PadL10n($0.capitalized)) }),
+                                     .init(key: "mainAgentId", label: PadL10n("角色"), choices: definition["agents"].items.compactMap {
                                          guard let id = $0["id"].text else { return nil }; return (id, $0["name"].text ?? id)
                                      })])
                         editor?.fields.removeValue(forKey: "summary"); editor?.fields.removeValue(forKey: "agents")
@@ -518,13 +518,13 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
         return try? JSONDecoder().decode(TaskHierarchySummary.self, from:data)
     }
     private var schedules: some View {
-        ConversationDetailModuleCard(title: "计划任务", systemImage: "clock.badge") {
+        ConversationDetailModuleCard(title: PadL10n("计划任务"), systemImage: "clock.badge") {
             ForEach(section("schedules").items, id: \.inspectorID) { task in
                 let id = PadControlPresentation.automationID(task)
                 Button {
                     if let id { onOpenAutomation(id) }
                 } label: {
-                    ConversationScheduleLabel(name: task["name"].text ?? "计划任务") {
+                    ConversationScheduleLabel(name: task["name"].text ?? PadL10n("计划任务")) {
                         Text("\(PadControlPresentation.status(task["scheduleType"].text ?? "")) · \(PadControlPresentation.status(task["status"].text ?? ""))")
                         if let time = task["nextRunAt"].text ?? task["runAt"].text {
                             Text(PadControlPresentation.date(time))
@@ -533,21 +533,21 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                 }
                 .buttonStyle(.corptieInline)
                 .disabled(id == nil)
-                .accessibilityLabel("打开计划任务：\(task["name"].text ?? "计划任务")")
+                .accessibilityLabel("打开计划任务：\(task["name"].text ?? PadL10n("计划任务"))")
                 .accessibilityIdentifier("inspector-automation-\(id ?? "unavailable")")
             }
         }
     }
     private func scheduleFailure(_ code: String) -> some View {
-        ConversationDetailModuleCard(title: "定时任务", systemImage: "clock.badge") {
-            Label(code == "AUTHORIZATION_REVOKED" ? "计划任务权限已失效" : "计划任务暂不可用",
+        ConversationDetailModuleCard(title: PadL10n("定时任务"), systemImage: "clock.badge") {
+            Label(code == "AUTHORIZATION_REVOKED" ? PadL10n("计划任务权限已失效") : PadL10n("计划任务暂不可用"),
                   systemImage: "exclamationmark.triangle")
                 .font(.caption)
                 .foregroundStyle(.orange)
         }
     }
     private var taskWorktree: some View {
-        ConversationDetailModuleCard(title: "Worktree 回收", systemImage: "arrow.triangle.branch", headerActions: {
+        ConversationDetailModuleCard(title: PadL10n("Worktree 回收"), systemImage: "arrow.triangle.branch", headerActions: {
             if inspectingWorktree {
                 ProgressView().frame(width: 44, height: 44).accessibilityLabel("检查 Worktree 中")
             } else {
@@ -567,7 +567,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                 if worktree["worktree"]["dirty"].flag { Text("存在未提交修改").font(.caption).foregroundStyle(.orange) }
                 if worktree["canReclaim"].flag {
                     Button("回收 Worktree", role: .destructive) {
-                        confirmation = .init(title: "回收已合并的 Worktree 和本地分支？会话历史会保留。", action: "task.reclaimWorktree",
+                        confirmation = .init(title: PadL10n("回收已合并的 Worktree 和本地分支？会话历史会保留。"), action: "task.reclaimWorktree",
                             fields: ["confirmed": .bool(true)], destructive: true)
                     }.buttonStyle(.corptieActionRow).disabled(locked)
                 }
@@ -615,7 +615,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                 expectedSessionIDs: adapter.expectedSessionIDs,
                 readSummary: { try await adapter.summary(summary.turnExecutionId) }, readTrace: adapter.trace, liveSnapshot: summary)
         } else if store.snapshot?.errors["turn"] != nil {
-            ConversationDetailModuleCard(title: "Turn 分析", systemImage: "point.3.connected.trianglepath.dotted") {
+            ConversationDetailModuleCard(title: PadL10n("Turn 分析"), systemImage: "point.3.connected.trianglepath.dotted") {
                 Text("Turn 摘要暂不可用，请刷新详情重试").font(.caption).foregroundStyle(.secondary)
             }
         }

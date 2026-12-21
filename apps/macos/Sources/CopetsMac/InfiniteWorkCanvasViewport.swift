@@ -174,7 +174,7 @@ struct InfiniteProjectCanvasViewport<Content: View>: View {
                         .onEnded { value in
                             viewportState.pan(by: value.translation)
                         })
-                    .accessibilityLabel("项目画布，滚轮缩放，拖动空白处平移")
+                    .accessibilityLabel(L10n("项目画布，滚轮缩放，拖动空白处平移"))
                 content
                     .environment(\.projectCanvasInteractionTransform, viewportState.interactionTransform)
                     // Keep wheel updates compositor-only, then redraw leaf
@@ -199,7 +199,7 @@ struct InfiniteProjectCanvasViewport<Content: View>: View {
                     } else { viewportState.reset() }
                 }
                     .font(.caption2.monospacedDigit()).buttonStyle(.corptieAction).controlSize(.mini)
-                    .help("重置画布位置与缩放").padding(8)
+                    .help(L10n("重置画布位置与缩放")).padding(8)
             }
         }
     }

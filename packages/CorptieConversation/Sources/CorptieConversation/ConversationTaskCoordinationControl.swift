@@ -12,6 +12,7 @@ struct ConversationRequestWindow {
 
 /// One shared native control; no timer, global observation or optimistic state.
 public struct ConversationTaskCoordinationControl: View {
+    @Environment(\.conversationStrings) private var strings
     @Environment(\.conversationSuperMode) private var superMode
     public let enabled: Bool
     public let updating: Bool
@@ -58,10 +59,10 @@ public struct ConversationTaskCoordinationControl: View {
                         Spacer(minLength: 0)
                         Text(request.statusLabel).foregroundStyle(.secondary)
                         if let onRequestControl, let operation = request.controlAction {
-                            Button(request.status == "failed" ? "重试" : "停止") {
+                            Button(request.status == "failed" ? strings("重试") : strings("停止")) {
                                 onRequestControl(request.requestId, operation)
                             }.buttonStyle(.corptieInline)
-                            .accessibilityLabel("\(request.status == "failed" ? "重试" : "停止")此请求")
+                            .accessibilityLabel(strings(request.status == "failed" ? "重试此请求" : "停止此请求"))
                         }
                     }.font(.caption)
                 }
@@ -70,10 +71,10 @@ public struct ConversationTaskCoordinationControl: View {
                         Text("已显示 \(min(requestWindow.limit, requests.count))/\(requests.count) 条")
                             .foregroundStyle(.secondary)
                         if requestWindow.limit < min(requests.count, ConversationRequestWindow.maximumCount) {
-                            Button("显示更多") { requestWindow.showMore() }.buttonStyle(.corptieInline)
+                            Button(strings("显示更多")) { requestWindow.showMore() }.buttonStyle(.corptieInline)
                         }
                         if requestWindow.limit > ConversationRequestWindow.pageSize {
-                            Button("收起") { requestWindow.collapse() }.buttonStyle(.corptieInline)
+                            Button(strings("收起")) { requestWindow.collapse() }.buttonStyle(.corptieInline)
                         }
                     }.font(.caption)
                 }
@@ -91,7 +92,7 @@ public struct ConversationTaskCoordinationControl: View {
                         .font(.caption2).foregroundStyle(.secondary)
                 }
                 if !shadow.reports.isEmpty {
-                    DisclosureGroup("后台汇总", isExpanded: $reportsExpanded) {
+                    DisclosureGroup(strings("后台汇总"), isExpanded: $reportsExpanded) {
                         if reportsExpanded {
                             ForEach(shadow.reports) { report in
                                 Text(report.text)
@@ -178,6 +179,7 @@ struct TaskCoordinationToggle: View {
 
 /// Small shared status surface; no independent observation, polling or animation.
 struct ShadowCoordinationStatus: View {
+    @Environment(\.conversationStrings) private var strings
     let shadow: ClientShadowCoordination
     let canRecover: Bool
     let recover: () -> Void
@@ -186,7 +188,7 @@ struct ShadowCoordinationStatus: View {
             HStack(spacing: 8) {
                 Text(shadow.statusLabel).foregroundStyle(.secondary)
                 if shadow.canRecover == true {
-                    Button("恢复汇总", action: recover)
+                    Button(strings("恢复汇总"), action: recover)
                         .buttonStyle(.corptieInline).disabled(!canRecover)
                         .accessibilityIdentifier("task.shadow.recover")
                 }

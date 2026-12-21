@@ -8,6 +8,7 @@ import UIKit
 /// Native text owns wrapping and truncation. Expansion never measures a second
 /// copy of the paragraph or changes a text container during a size proposal.
 struct ConversationStampedParagraph: View {
+    @Environment(\.conversationStrings) private var strings
     let title: String
     let text: String
     var expansion: Binding<Bool>?
@@ -44,7 +45,7 @@ struct ConversationStampedParagraph: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .contextMenu { Button("复制正文") { copyBody() } }
+        .contextMenu { Button(strings("复制正文")) { copyBody() } }
         .accessibilityAction(named: Text(expanded.wrappedValue ? collapseLabel : expandLabel)) { expanded.wrappedValue.toggle() }
     }
     private func copyBody() {

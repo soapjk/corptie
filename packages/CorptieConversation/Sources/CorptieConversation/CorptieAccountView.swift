@@ -139,6 +139,7 @@ public enum AccountDirectoryState: Sendable {
 
 @MainActor
 public struct CorptieAccountView: View {
+    @Environment(\.conversationStrings) private var strings
     private let signedIn: Bool
     private let busy: Bool
     private let directory: AccountDeviceDirectory
@@ -208,15 +209,15 @@ public struct CorptieAccountView: View {
             deviceOverview
             if signedIn {
                 Section {
-                    Button("退出账号", role: .destructive) { confirmingSignOut = true }
+                    Button(strings("退出账号"), role: .destructive) { confirmingSignOut = true }
                         .buttonStyle(.corptieActionRow)
                         .disabled(busy || store.phase == .saving)
-                        .confirmationDialog("退出当前 Corptie 账号？", isPresented: $confirmingSignOut,
+                        .confirmationDialog(strings("退出当前 Corptie 账号？"), isPresented: $confirmingSignOut,
                                             titleVisibility: .visible) {
-                            Button("退出账号", role: .destructive, action: signOut)
-                            Button("取消", role: .cancel) {}
+                            Button(strings("退出账号"), role: .destructive, action: signOut)
+                            Button(strings("取消"), role: .cancel) {}
                         } message: {
-                            Text("此设备将退出 Cloud 登录，使用该账号的远程连接会中断。云端资料和独立的局域网配对会保留。")
+                            Text("此设备将退出 Cloud 登录，使用该账号的远程连接会中断。云端资料和独立的局域网配对会保留。", bundle: .module)
                         }
                 }
             }
@@ -246,7 +247,7 @@ public struct CorptieAccountView: View {
     private func noticeRow(_ message: String, actionTitle: LocalizedStringKey = "重试", action: (() -> Void)? = nil) -> some View {
         let label = Text(message).font(.callout).foregroundStyle(.secondary)
         if let action {
-            let button = Button(actionTitle, action: action).buttonStyle(.corptieInline)
+            let button = Button(action: action) { Text(actionTitle, bundle: .module) }.buttonStyle(.corptieInline)
                 .disabled(busy || store.phase == .saving)
             ViewThatFits(in: .horizontal) {
                 HStack { label.fixedSize(); Spacer(minLength: 8); button.fixedSize() }
@@ -261,7 +262,7 @@ public struct CorptieAccountView: View {
         HStack(spacing: 14) {
             AccountAvatar(profile: profile, image: store.avatar, size: 68)
             VStack(alignment: .leading, spacing: 4) {
-                Text(profile.name?.isEmpty == false ? profile.name ?? "" : "我的账号")
+                Text(profile.name?.isEmpty == false ? profile.name ?? "" : strings("我的账号"))
                     .font(.title2.weight(.semibold)).lineLimit(2).textSelection(.enabled)
                 if let email = profile.email, !email.isEmpty {
                     ViewThatFits(in: .horizontal) {
@@ -277,7 +278,7 @@ public struct CorptieAccountView: View {
             #if os(macOS)
             editButton
             #endif
-            if store.busy { ProgressView().controlSize(.small).accessibilityLabel("正在更新账号") }
+            if store.busy { ProgressView().controlSize(.small).accessibilityLabel(Text("正在更新账号", bundle: .module)) }
             else { refreshButton.labelStyle(.iconOnly) }
         }.padding(.vertical, 8)
     }
@@ -285,41 +286,41 @@ public struct CorptieAccountView: View {
     @ViewBuilder private func emailLabel(_ email: String, _ profile: CloudAccountProfile) -> some View {
         Text(email).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
         if let verified = profile.emailVerified {
-            Label(verified ? "已验证" : "尚未验证", systemImage: verified ? "checkmark.circle.fill" : "exclamationmark.circle")
+            Label(verified ? strings("已验证") : strings("尚未验证"), systemImage: verified ? "checkmark.circle.fill" : "exclamationmark.circle")
                 .font(.caption).foregroundStyle(verified ? Color.green : .orange)
         }
     }
 
     private var editButton: some View {
-        Button("编辑资料", systemImage: "pencil") { editing = true }
+        Button(strings("编辑资料"), systemImage: "pencil") { editing = true }
             .buttonStyle(.corptiePrimary)
             .disabled(busy || store.phase != .ready)
     }
 
     private var refreshButton: some View {
-        Button("刷新资料", systemImage: "arrow.clockwise") {
+        Button(strings("刷新资料"), systemImage: "arrow.clockwise") {
             if let refreshProfile { refreshProfile() } else { store.refresh() }
         }.buttonStyle(.corptieInline)
             .disabled(busy || store.busy)
-            .help("刷新资料")
+            .help(Text("刷新资料", bundle: .module))
     }
 
     @ViewBuilder private var loadState: some View {
         if requiresLogin {
             VStack(alignment: .leading, spacing: 8) {
-                Text(expired ? "登录已失效" : "Corptie Cloud").font(.title3.bold())
+                Text(expired ? strings("登录已失效") : "Corptie Cloud").font(.title3.bold())
                 if !expired && notice == nil {
-                    Text("登录后可以编辑个人资料，查看已登记的设备。").foregroundStyle(.secondary)
+                    Text("登录后可以编辑个人资料，查看已登记的设备。", bundle: .module).foregroundStyle(.secondary)
                 }
-                Button(expired ? "重新登录" : "登录 Corptie Cloud", action: signIn)
+                Button(expired ? strings("重新登录") : strings("登录 Corptie Cloud"), action: signIn)
                     .buttonStyle(.corptiePrimary).disabled(busy)
             }.padding(.vertical, 8)
         } else if store.busy || (store.phase == .signedOut && busy) {
-            ProgressView("正在加载账号资料…")
+            ProgressView(strings("正在加载账号资料…"))
         } else if store.phase == .restricted {
-            noticeRow("没有读取资料的权限", actionTitle: "检查授权", action: signIn)
+            noticeRow(strings("没有读取资料的权限"), actionTitle: "检查授权", action: signIn)
         } else {
-            noticeRow("暂时无法加载资料。") {
+            noticeRow(strings("暂时无法加载资料。")) {
                 if let refreshProfile { refreshProfile() } else { store.refresh() }
             }
         }
@@ -328,15 +329,15 @@ public struct CorptieAccountView: View {
     private var profileNotice: String? {
         switch store.phase {
         case .offline, .unavailable:
-            if profile != nil { return "刷新失败，当前显示上次读取的资料。请刷新后再编辑。" }
-            return store.phase == .offline ? "请检查网络后重试。" : "请稍后重试。"
-        case .restricted: return "请重新登录并允许读取个人资料。"
+            if profile != nil { return strings("刷新失败，当前显示上次读取的资料。请刷新后再编辑。") }
+            return strings(store.phase == .offline ? "请检查网络后重试。" : "请稍后重试。")
+        case .restricted: return strings("请重新登录并允许读取个人资料。")
         case .unconfirmed: return AccountEditError.unconfirmed.errorDescription
         default: return nil
         }
     }
 
-    private func securityActionRow(title: LocalizedStringKey, icon: String, value: LocalizedStringKey,
+    private func securityActionRow(title: String, icon: String, value: String,
                                    accessory: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             let label = Label(title, systemImage: icon).foregroundStyle(.primary)
@@ -352,12 +353,12 @@ public struct CorptieAccountView: View {
     }
 
     private func details(_ profile: CloudAccountProfile) -> some View {
-        Section("账号与安全") {
-            securityActionRow(title: "云端资料", icon: "icloud", value: "查看保管范围", accessory: "chevron.right") {
+        Section(strings("账号与安全")) {
+            securityActionRow(title: strings("云端资料"), icon: "icloud", value: strings("查看保管范围"), accessory: "chevron.right") {
                 presentingScope = true
             }.accessibilityIdentifier("account.cloud.scope")
             if let url = store.accountEndpoint?.baseURL.appending(path: "auth/recover") {
-                securityActionRow(title: "登录密码", icon: "lock", value: "重置密码", accessory: "arrow.up.right") {
+                securityActionRow(title: strings("登录密码"), icon: "lock", value: strings("重置密码"), accessory: "arrow.up.right") {
                     openURL(url)
                 }.disabled(busy || store.phase == .offline)
                     .accessibilityIdentifier("account.password.recover")
@@ -367,7 +368,7 @@ public struct CorptieAccountView: View {
                 ?? (try? Date(value, strategy: .iso8601)) {
                 LabeledContent {
                     Text(date, format: accountDateStyle).foregroundStyle(.secondary)
-                } label: { Label("注册时间", systemImage: "calendar").foregroundStyle(.primary) }
+                } label: { Label(strings("注册时间"), systemImage: "calendar").foregroundStyle(.primary) }
             }
         }
     }
@@ -380,7 +381,7 @@ public struct CorptieAccountView: View {
                 ConnectedDeviceRow(host.name, status: host.status, state: host.state, hasActions: false) { EmptyView() }
             }
             if requiresLogin {
-                Text("无需登录也可管理独立的局域网配对。").foregroundStyle(.secondary)
+                Text("无需登录也可管理独立的局域网配对。", bundle: .module).foregroundStyle(.secondary)
             } else {
                 if retry == nil, let message = directoryState.message(hasRecords: hasRecords) {
                     switch directoryState {
@@ -412,28 +413,29 @@ public struct CorptieAccountView: View {
             }
         } header: {
             HStack {
-                Text(requiresLogin ? "设备接入" : "账号设备").font(.headline)
+                Text(requiresLogin ? strings("设备接入") : strings("账号设备")).font(.headline)
                 if !requiresLogin && (directoryState == .ready || hasRecords) {
                     Text("\(visible.registrationCount) 条登记").foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("管理设备", action: manageDevices).buttonStyle(.corptieLink)
+                Button(strings("管理设备"), action: manageDevices).buttonStyle(.corptieLink)
                     .accessibilityIdentifier("account.devices.manage")
             }
         } footer: {
             if hasRecords {
-                Text(visible.groups.count > visible.preview.count ? "仅显示前 3 组。可在“管理设备”中查看全部设备或撤销授权。" : "如果设备丢失，可在“管理设备”中撤销授权。")
+                Text(visible.groups.count > visible.preview.count ? strings("仅显示前 3 组。可在“管理设备”中查看全部设备或撤销授权。") : strings("如果设备丢失，可在“管理设备”中撤销授权。"))
             }
         }
     }
 }
 
 private struct AccountScopeSheet: View {
+    @Environment(\.conversationStrings) private var strings
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text("云端保管范围").font(.title2.bold())
+            Text("云端保管范围", bundle: .module).font(.title2.bold())
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     entry("person", "个人资料", "显示名和头像。在其他设备登录同一账号时，也会看到这份资料。")
@@ -441,14 +443,14 @@ private struct AccountScopeSheet: View {
                     entry("lock", "账号与安全", "账号标识、邮箱、验证状态和注册时间。密码由登录服务单独管理。")
                     Divider()
                     entry("ipad.and.iphone", "设备登记", "设备名称、类型、登记时间及授权记录。你可以在“管理设备”中撤销授权。")
-                    Text("项目文件、会话、记忆、模型服务密钥和局域网配对不随账号资料同步。")
+                    Text("项目文件、会话、记忆、模型服务密钥和局域网配对不随账号资料同步。", bundle: .module)
                         .font(.callout).foregroundStyle(.secondary).padding(14)
                         .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
                 }
             }
             HStack {
                 Spacer()
-                Button("知道了") { dismiss() }.buttonStyle(.corptiePrimary).keyboardShortcut(.defaultAction)
+                Button(strings("知道了")) { dismiss() }.buttonStyle(.corptiePrimary).keyboardShortcut(.defaultAction)
             }
         }.padding(24)
         #if os(macOS)

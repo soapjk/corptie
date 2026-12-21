@@ -295,10 +295,10 @@ struct CorptieTaskCreateView: View {
                     .foregroundStyle(.tertiary)
             }
             if modelLoading {
-                ProgressView("加载模型…").controlSize(.small)
+                ProgressView(L10n("加载模型…")).controlSize(.small)
             } else if modelProviderId == selectedProviderId, !models.isEmpty {
-                CorptiePicker("模型", selection: $selectedModelId) {
-                    Text("Provider 默认").tag("")
+                CorptiePicker(L10n("模型"), selection: $selectedModelId) {
+                    Text(L10n("Provider 默认")).tag("")
                     ForEach(models) { Text($0.name).tag($0.id) }
                     if !selectedModelId.isEmpty, !models.contains(where: { $0.id == selectedModelId }) {
                         Text("\(selectedModelId)（不可用）").tag(selectedModelId)
@@ -306,8 +306,8 @@ struct CorptieTaskCreateView: View {
                 }
                 if selectedProvider?.supports("configuration.reasoning.switch") == true,
                    let levels = models.first(where: { $0.id == selectedModelId })?.reasoningLevels, !levels.isEmpty {
-                    CorptiePicker("推理强度", selection: $selectedReasoningLevel) {
-                        Text("模型默认").tag("")
+                    CorptiePicker(L10n("推理强度"), selection: $selectedReasoningLevel) {
+                        Text(L10n("模型默认")).tag("")
                         ForEach(levels, id: \.self) { Text($0).tag($0) }
                         if !selectedReasoningLevel.isEmpty, !levels.contains(selectedReasoningLevel) {
                             Text("\(selectedReasoningLevel)（不可用）").tag(selectedReasoningLevel)
@@ -317,7 +317,7 @@ struct CorptieTaskCreateView: View {
             }
             if let modelError {
                 Text(modelError).font(.caption).foregroundStyle(.secondary)
-                Button("重试加载模型") { Task { await loadModelChoices() } }.buttonStyle(.corptieAction)
+                Button(L10n("重试加载模型")) { Task { await loadModelChoices() } }.buttonStyle(.corptieAction)
             }
         }
     }

@@ -10,6 +10,42 @@ import SwiftUI
 
 @Suite(.serialized) @MainActor
 struct PadControlTests {
+    @Test func appLanguageOverridesRegionAndKeepsMatchingLocale() {
+        let british = Locale(identifier: "en_GB")
+        let chinese = Locale(identifier: "zh-Hans")
+        #expect(PadControlPresentation.appLocale(preferred: "zh-Hans", current: british) == chinese)
+        #expect(PadControlPresentation.appLocale(preferred: "en", current: chinese) == Locale(identifier: "en"))
+        #expect(PadControlPresentation.appLocale(preferred: "en", current: british) == british)
+        #expect(PadControlPresentation.appLocale(preferred: nil, current: british) == british)
+    }
+
+    @Test func mobileControlsHaveBothLocalizations() throws {
+        func labels(_ language: String) throws -> [String: String] {
+            let url = try #require(Bundle.module.url(forResource: "Localizable", withExtension: "strings",
+                                                     subdirectory: nil, localization: language))
+            let table = try PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil)
+            return try #require(table as? [String: String])
+        }
+        let english = try labels("en")
+        let chinese = try labels("zh-Hans")
+        #expect(Set(english.keys) == Set(chinese.keys))
+        #expect(PadTab.allCases.compactMap { english[$0.titleKey] } == [
+            "Workbench", "Automations", "Worktree", "Resources", "Settings"
+        ])
+        #expect(PadTab.allCases.compactMap { chinese[$0.titleKey] } == [
+            "工作台", "自动化任务", "Worktree", "资源管理", "设置"
+        ])
+        for key in PadSettingsTab.allCases.map(\.titleKey) + ["归档", "取消", "删除"] {
+            #expect(english[key]?.isEmpty == false)
+            #expect(chinese[key] == key)
+            #expect(english[key] != chinese[key])
+        }
+        #expect(PadControlPresentation.status("paused") == PadL10n("已暂停"))
+        #expect(PadControlPresentation.status("custom") == "custom")
+        #expect(english["Send an instruction"] == "Type some text")
+        #expect(chinese["Send an instruction"] == "输入一些文字")
+    }
+
     @Test func phoneAgendaGroupsOnlyConfirmedRunTimesInLocalTime() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try #require(TimeZone(identifier: "Asia/Shanghai"))
@@ -106,7 +142,7 @@ struct PadControlTests {
             != PadControlPresentation.date(utc, timeZone: shanghai, locale: locale))
         #expect(PadControlPresentation.date("2026-10-10T00:30:00Z", timeZone: shanghai, locale: locale)
             == expected)
-        #expect(PadControlPresentation.date("bad timestamp") == "时间不可用")
+        #expect(PadControlPresentation.date("bad timestamp") == PadL10n("时间不可用"))
         #expect(PadControlPresentation.date(utc) == instant.formatted(
             Date.FormatStyle(date: .abbreviated, time: .standard,
                 locale: .autoupdatingCurrent, timeZone: .autoupdatingCurrent)))
@@ -530,7 +566,7 @@ struct PadControlTests {
             [.devices, .proxy, .gateway], [.roles, .memory, .archivedSessions]
         ])
         #expect(PadSettingsGroup.allCases.flatMap(\.tabs) == PadSettingsTab.allCases)
-        #expect(PadSettingsTab.allCases.map(\.title) == ["通用", "执行引擎", "外观", "通知", "设备管理",
+        #expect(PadSettingsTab.allCases.map(\.titleKey) == ["通用", "执行引擎", "外观", "通知", "设备管理",
             "代理", "网关", "角色", "记忆", "已归档会话"])
     }
 

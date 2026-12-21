@@ -4,6 +4,7 @@ import CorptieClientCore
 /// Incrementally migrated modules share this exact renderer on all three clients.
 /// Existing resource/editor modules remain outside until their action contracts migrate.
 struct ConversationLegacyServerDetail: View {
+    @Environment(\.conversationStrings) private var strings
     private let scope: String
     private let sessionID: String
     private let api: @Sendable () async throws -> ClientDetailAPI
@@ -70,7 +71,7 @@ struct ConversationLegacyServerDetail: View {
                     if let error = store.error { Text(error).font(.caption).foregroundStyle(.secondary) }
                     if let error = actionRuntime.error { Text(error).font(.caption).foregroundStyle(.secondary) }
                     if actionRuntime.needsRecovery, let selected = presentationAPI {
-                        Button("核对回执（不重发）") { Task { await actionRuntime.recover(store: store, selected: selected, api: api) } }
+                        Button(strings("核对回执（不重发）")) { Task { await actionRuntime.recover(store: store, selected: selected, api: api) } }
                             .buttonStyle(.corptieAction)
                     }
                 }
@@ -104,10 +105,10 @@ struct ConversationLegacyServerDetail: View {
                 await actionRuntime.recover(store: store, selected: selected, api: api)
             } catch { if !Task.isCancelled { actionRuntime.error = "Detail 操作暂不可用，未发送" } }
         }
-        .confirmationDialog(actionRuntime.confirmation?.label.fallback ?? "确认操作", isPresented: Binding(
+        .confirmationDialog(actionRuntime.confirmation.map { strings($0.label.fallback) } ?? strings("确认操作"), isPresented: Binding(
             get: { actionRuntime.confirmation != nil }, set: { if !$0 { actionRuntime.confirm(false) } }), titleVisibility: .visible) {
-            Button("确认", role: actionRuntime.confirmation?.confirmation == "destructive" ? .destructive : nil) { actionRuntime.confirm(true) }
-            Button("取消", role: .cancel) { actionRuntime.confirm(false) }
+            Button(strings("确认"), role: actionRuntime.confirmation?.confirmation == "destructive" ? .destructive : nil) { actionRuntime.confirm(true) }
+            Button(strings("取消"), role: .cancel) { actionRuntime.confirm(false) }
         }
         .onChange(of: presentsRichDocument, initial: true) { _, value in onPresentationChanged(value) }
         .onDisappear { actionRuntime.retire(); onPresentationChanged(nil) }
@@ -142,6 +143,7 @@ public struct ConversationDetailRenderer: View {
 }
 
 private struct ConversationDetailRenderedCard: View {
+    @Environment(\.conversationStrings) private var strings
     let state: ClientDetailCardState
     let refreshing: Bool
     let perform: (ClientDetailAction) -> Void
@@ -153,7 +155,7 @@ private struct ConversationDetailRenderedCard: View {
             ForEach(state.card.actions.filter { $0.kind == "read" && $0.operation == "detail.refresh" }) { action in
                 Button { scoped.perform(action, [:]) } label: { Image(systemName: "arrow.clockwise") }
                     .buttonStyle(.corptieInline).disabled(!action.available || refreshing)
-                    .accessibilityLabel(action.label.fallback)
+                    .accessibilityLabel(strings(action.label.fallback))
             }
         } content: {
             if let descriptor = state.card.v2Presentation?.render, descriptor.kind == .web {

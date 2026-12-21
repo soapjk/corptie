@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 /// Recommendations are always displayed inside the wrapping shortcut panel.
 public struct ConversationQuickMessages: View {
+    @Environment(\.conversationStrings) private var strings
     public enum Interaction {
         case click
         case touch(scope: String, hint: () -> Void)
@@ -37,24 +38,30 @@ public struct ConversationQuickMessages: View {
 
     private var buttons: some View {
         ForEach(items) { item in
-            chip(item)
+            let text = Self.messageText(item, strings: strings)
+            chip(text)
                 .disabled(!enabled)
-                .accessibilityLabel("发送快捷消息：\(item.text)")
+                .accessibilityLabel(Text("发送快捷消息：\(text)", bundle: .module))
                 .accessibilityIdentifier("quick-message-\(item.id)")
         }
     }
 
-    private func label(_ item: ClientQuickMessage) -> some View {
-        Text(item.text)
+    static func messageText(_ item: ClientQuickMessage, strings: ConversationStrings) -> String {
+        guard item.scope == "default", ClientQuickMessage.defaults.contains(item) else { return item.text }
+        return item.text == "继续" ? strings("Continue") : strings(item.text)
+    }
+
+    private func label(_ text: String) -> some View {
+        Text(verbatim: text)
             .font(.system(size: 11, weight: .medium))
             .lineLimit(1).fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 9).frame(height: 24)
     }
 
-    @ViewBuilder private func chip(_ item: ClientQuickMessage) -> some View {
+    @ViewBuilder private func chip(_ text: String) -> some View {
         switch interaction {
         case let .touch(dragScope, singleTap):
-            let content = label(item)
+            let content = label(text)
                 .platformGlassSurface(in: Capsule(), interactive: true, variant: .regular)
                 .frame(minHeight: 44).contentShape(Rectangle())
                 .opacity(enabled ? 1 : 0.45)
@@ -62,19 +69,19 @@ public struct ConversationQuickMessages: View {
                     let count: Int
                     switch value { case .first: count = 2; case .second: count = 1 }
                     switch ConversationQuickMessageDrag.tapAction(count: count, enabled: enabled) {
-                    case .send: send(item.text)
+                    case .send: send(text)
                     case .hint: singleTap()
                     case .none: break
                     }
                 })
                 .accessibilityAddTraits(.isButton)
-                .accessibilityAction { if enabled { send(item.text) } }
-                .accessibilityHint("双击发送快捷消息，或长按拖到消息列表发送")
+                .accessibilityAction { if enabled { send(text) } }
+                .accessibilityHint(Text("双击发送快捷消息，或长按拖到消息列表发送", bundle: .module))
             if enabled {
-                content.draggable(ConversationQuickMessageDrag(scope: dragScope, text: item.text))
+                content.draggable(ConversationQuickMessageDrag(scope: dragScope, text: text))
             } else { content }
         case .click:
-            Button { send(item.text) } label: { label(item).contentShape(Capsule()) }
+            Button { send(text) } label: { label(text).contentShape(Capsule()) }
                 .buttonStyle(.corptieContainer)
                 .shortcutCardBackground(Capsule())
         }

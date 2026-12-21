@@ -17,7 +17,7 @@ public struct ConversationTaskStartupRecovery: View {
     @Environment(\.dismiss) private var dismiss
     public init(taskId: String, api: @escaping @MainActor () async throws -> ClientTaskStartupAPI,
                 openSession: @escaping (String) -> Void, openParent: ((String) -> Void)? = nil,
-                localize: @escaping (String) -> String = { $0 }) {
+                localize: @escaping (String) -> String = { NSLocalizedString($0, comment: "") }) {
         self.taskId = taskId; self.api = api; self.openSession = openSession
         self.openParent = openParent; self.localize = localize
     }

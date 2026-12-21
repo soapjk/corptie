@@ -105,7 +105,7 @@ public struct ConnectedDeviceRow<Actions: View>: View {
             if let connect {
                 Button(action: connect) { Text(name).lineLimit(1).truncationMode(.middle) }
                     .buttonStyle(.corptieInline)
-                    .accessibilityLabel("连接 \(name)")
+                    .accessibilityLabel(Text("连接 \(name)", bundle: .module))
             } else {
                 Text(name).lineLimit(1).truncationMode(.middle)
             }
@@ -116,7 +116,7 @@ public struct ConnectedDeviceRow<Actions: View>: View {
             }
             ForEach(routes, id: \.rawValue) { route in
                 Image(systemName: route.icon).font(.callout).foregroundStyle(route.tint).fixedSize()
-                    .accessibilityLabel(Text(route.label)).help(Text(route.label))
+                    .accessibilityLabel(Text(route.label, bundle: .module)).help(Text(route.label, bundle: .module))
             }
         }
     }
@@ -125,7 +125,7 @@ public struct ConnectedDeviceRow<Actions: View>: View {
         HStack(spacing: 4) {
             if let state {
                 Image(systemName: state.symbol).foregroundStyle(state.tint)
-                    .accessibilityLabel(Text(state.label)).help(Text(state.label))
+                    .accessibilityLabel(Text(state.label, bundle: .module)).help(Text(state.label, bundle: .module))
             }
             Text(status)
         }.font(.caption).foregroundStyle(.secondary)
@@ -148,7 +148,7 @@ public struct ConnectedDeviceRow<Actions: View>: View {
             if hasActions {
                 Menu { actions } label: { Image(systemName: "ellipsis.circle") }.corptieIconMenuStyle()
                     .menuIndicator(.hidden)
-                    .accessibilityLabel("管理设备 \(name)")
+                    .accessibilityLabel(Text("管理设备 \(name)", bundle: .module))
             }
         }
     }
@@ -294,6 +294,7 @@ public struct CloudDeviceRows<Row: View>: View {
 }
 
 public struct CloudDeviceRow: View {
+    @Environment(\.conversationStrings) private var strings
     private let device: CloudDevice
     private let isCurrentDevice: Bool
     private let isConnected: Bool
@@ -327,10 +328,10 @@ public struct CloudDeviceRow: View {
         ConnectedDeviceRow(name, status: status, badge: DeviceBadge(device: device, current: isCurrentDevice),
                            state: host?.state ?? (isConnected ? .online : nil),
                            hasActions: !isCurrentDevice, connect: isCurrentDevice || isConnected ? nil : connect) {
-            if let showDetails, host != nil { Button("设备详情", action: showDetails) }
-            if let disconnect, host != nil { Button("断开连接", action: disconnect) }
-            if let connect, !isConnected { Button("连接", action: connect) }
-            Button("移除账号设备…", role: .destructive, action: remove)
+            if let showDetails, host != nil { Button(strings("设备详情"), action: showDetails) }
+            if let disconnect, host != nil { Button(strings("断开连接"), action: disconnect) }
+            if let connect, !isConnected { Button(strings("连接"), action: connect) }
+            Button(strings("移除账号设备…"), role: .destructive, action: remove)
         }.disabled(busy)
     }
 }

@@ -172,7 +172,7 @@ public struct ConversationDetailModuleCard<Content: View, HeaderActions: View>: 
                     .accessibilityHidden(arranging)
                 if arranging {
                     Image(systemName: "line.3.horizontal").foregroundStyle(.secondary)
-                        .accessibilityLabel("拖动卡片调整顺序")
+                        .accessibilityLabel(Text("拖动卡片调整顺序", bundle: .module))
                 }
             }) { content }
             .modifier(ConversationDetailModuleSurface())
@@ -249,11 +249,11 @@ public struct ConversationInspectorSection<Content: View, HeaderActions: View>: 
                     #if os(macOS)
                     if let cardReorder {
                         titleLabel.modifier(DetailCardReorderHandle(controller: cardReorder, id: cardDrag.cardID))
-                            .help("拖动标题调整卡片顺序，按 Escape 取消")
+                            .help(Text("拖动标题调整卡片顺序，按 Escape 取消", bundle: .module))
                     } else { titleLabel }
                     #else
                     titleLabel.contentShape(Rectangle()).draggable(cardDrag)
-                        .accessibilityHint("长按或拖动标题调整卡片顺序")
+                        .accessibilityHint(Text("长按或拖动标题调整卡片顺序", bundle: .module))
                     #endif
                 } else { titleLabel }
                 HStack(spacing: 2) { headerActions }
@@ -285,6 +285,7 @@ public extension ConversationInspectorSection where HeaderActions == EmptyView {
 
 /// A single native button makes the disclosure arrow and the entire title row one hit target.
 public struct ConversationDetailDisclosure<Header: View, Content: View>: View {
+    @Environment(\.conversationStrings) private var strings
     @Binding private var isExpanded: Bool
     private let header: Header
     private let content: Content
@@ -310,7 +311,7 @@ public struct ConversationDetailDisclosure<Header: View, Content: View>: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.corptieInline)
-            .accessibilityValue(isExpanded ? "已展开" : "已收起")
+            .accessibilityValue(isExpanded ? strings("已展开") : strings("已收起"))
             if isExpanded { content }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -93,7 +93,7 @@ struct PadCreateChatSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.buttonStyle(.corptieInline) }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(commands.submitting ? "创建中…" : "创建") { Task { await create() } }
+                    Button(commands.submitting ? PadL10n("创建中…") : PadL10n("创建")) { Task { await create() } }
                         .buttonStyle(.corptieInline)
                         .disabled(!canCreate)
                         .accessibilityIdentifier("create-chat-submit")
@@ -226,7 +226,7 @@ struct PadCreateProjectSheet: View {
                     .disabled(journal.isBusy || submitted)
                 }
                 Section("项目") {
-                    TextField("名称（可选）", text: $name.value, prompt: name.suggestion.isEmpty ? Text("名称（可选）") : Text(verbatim: name.suggestion))
+                    TextField(PadL10n("名称（可选）"), text: $name.value, prompt: name.suggestion.isEmpty ? Text(PadL10n("名称（可选）")) : Text(verbatim: name.suggestion))
                     Text(EntityTitlePolicy.guidance).font(.caption).foregroundStyle(.secondary)
                     TextField("描述（可选）", text: $description, axis: .vertical)
                 }
@@ -925,7 +925,7 @@ struct PadDeleteTaskSheet: View {
             Button(role: .destructive) {
                 executeDeletion(plan: plan, force: true)
             } label: {
-                (plan.recoveryAvailable == true ? Text("继续清理") : Text("删除会话"))
+                (plan.recoveryAvailable == true ? Text(PadL10n("继续清理")) : Text(PadL10n("删除会话")))
                     .fontWeight(.semibold).frame(maxWidth: .infinity)
             }
             .corptieFormRow()

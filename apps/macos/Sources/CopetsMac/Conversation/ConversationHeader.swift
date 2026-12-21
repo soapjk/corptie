@@ -197,7 +197,7 @@ struct SessionConversationHeaderSurface: View {
                                     Image(systemName: "envelope")
                                     if let count = session?.mailboxPendingCount, count > 0 { Text(count > 99 ? "99+" : "\(count)").font(.caption2) }
                                 }.frame(minWidth: 28, minHeight: 28)
-                            }.buttonStyle(.corptieInline).disabled(mailboxVisibility == nil).help("打开会话信箱").accessibilityLabel("打开会话信箱")
+                            }.buttonStyle(.corptieInline).disabled(mailboxVisibility == nil).help(L10n("打开会话信箱")).accessibilityLabel(L10n("打开会话信箱"))
                             Button {
                                 visibility.wrappedValue.toggle()
                             } label: {
@@ -230,7 +230,7 @@ struct SessionConversationHeaderSurface: View {
                         if compactMainHeader {
                             if let action = primaryHeaderAction { headerActionButton(action) }
                             if let visibility = detailColumnVisibility {
-                                Button("打开会话信箱") {
+                                Button(L10n("打开会话信箱")) {
                                     mailboxVisibility?.wrappedValue = true
                                     visibility.wrappedValue = true
                                 }.disabled(mailboxVisibility == nil || !canAct)

@@ -384,6 +384,7 @@ public final class ConversationChartBlockCache {
 /// Both clients render the same validated specification; this view has no
 /// network, script, or file access. It is hosted only for visible message rows.
 public struct ConversationChartView: View {
+    @Environment(\.conversationStrings) private var strings
     public static let contentHeight: CGFloat = ConversationChartPlot.height
     public let spec: ConversationChartSpec
     private var plot: ConversationChartPlot?
@@ -479,25 +480,25 @@ public struct ConversationChartView: View {
                       !(spec.kind == .bar && spec.data.count > 7) {
                 ConversationInlinePlot(plot: plot)
                     .frame(height: Self.contentHeight)
-                    .accessibilityLabel("\(spec.title)，\(spec.data.count) 个数据点")
+                    .accessibilityLabel(Text("\(spec.title)，\(spec.data.count) 个数据点", bundle: .module))
             } else {
                 chartPlot
                     .frame(height: expandedHeight ?? Self.contentHeight)
-                    .accessibilityLabel("\(spec.title)，\(spec.data.count) 个数据点")
+                    .accessibilityLabel(Text("\(spec.title)，\(spec.data.count) 个数据点", bundle: .module))
             }
 
             if let note = spec.sourceNote {
                 Text("模型注明：\(note)").font(.caption2).foregroundStyle(.secondary)
             }
             HStack(spacing: 12) {
-                Button(showsData ? "查看图表" : "查看数据") {
+                Button(showsData ? strings("查看图表") : strings("查看数据")) {
                     showsData.toggle()
                 }
                 .lineLimit(1)
-                .accessibilityValue(showsData ? "数据已展开" : "数据已收起")
-                Button("复制数据", systemImage: "doc.on.doc") { copyData() }
+                .accessibilityValue(showsData ? strings("数据已展开") : strings("数据已收起"))
+                Button(strings("复制数据"), systemImage: "doc.on.doc") { copyData() }
                 if expandedHeight == nil {
-                    Button("放大", systemImage: "arrow.up.left.and.arrow.down.right") { showsExpanded = true }
+                    Button(strings("放大"), systemImage: "arrow.up.left.and.arrow.down.right") { showsExpanded = true }
                         .accessibilityIdentifier("conversation-chart-expand")
                 }
             }
@@ -589,6 +590,7 @@ public struct ConversationChartView: View {
 }
 
 private struct ConversationChartExpandedView: View {
+    @Environment(\.conversationStrings) private var strings
     let spec: ConversationChartSpec
     @Environment(\.dismiss) private var dismiss
 
@@ -603,7 +605,7 @@ private struct ConversationChartExpandedView: View {
             .navigationTitle(spec.title)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }.buttonStyle(.corptieInline)
+                    Button(strings("完成")) { dismiss() }.buttonStyle(.corptieInline)
                 }
             }
         }

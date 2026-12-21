@@ -202,7 +202,7 @@ struct ClientDevicesSettingsView: View {
                 additionButtons
             }
             if let inventory, !inventory.pending.isEmpty {
-                Section("待批准") {
+                Section(L10n("待批准")) {
                     ForEach(inventory.pending) { item in
                         HStack {
                             VStack(alignment: .leading) {
@@ -210,9 +210,9 @@ struct ClientDevicesSettingsView: View {
                                 Text(item.pairingId).font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Button("拒绝") { Task { await decide(item.pairingId, approved: false) } }
+                            Button(L10n("拒绝")) { Task { await decide(item.pairingId, approved: false) } }
                                 .buttonStyle(.corptieAction)
-                            Button("批准") { confirmation = Action(id: item.pairingId, name: item.name, revoke: false) }
+                            Button(L10n("批准")) { confirmation = Action(id: item.pairingId, name: item.name, revoke: false) }
                                 .buttonStyle(.corptieAction)
                         }
                         .id(Destination.pending(item.pairingId))
@@ -232,7 +232,7 @@ struct ClientDevicesSettingsView: View {
                             deviceActions(group.routes[0])
                         } else {
                             ForEach(group.routes, id: \.id) { device in
-                                Menu((device.authSource == "cloud_account" ? "Cloud" : "局域网配对") + " · " + String(device.id.prefix(8))) {
+                                Menu((device.authSource == "cloud_account" ? "Cloud" : L10n("局域网配对")) + " · " + String(device.id.prefix(8))) {
                                     deviceActions(device)
                                 }
                             }
@@ -247,27 +247,27 @@ struct ClientDevicesSettingsView: View {
                     .id(host.hostIdentity)
                 }
                 if let inventory, hosts.isEmpty, inventory.devices.allSatisfy(\.revoked) {
-                    Text("暂无已配对设备").foregroundStyle(.secondary)
+                    Text(L10n("暂无已配对设备")).foregroundStyle(.secondary)
                 }
                 if let hostError { Text(hostError).foregroundStyle(.secondary) }
                 if inventory == nil, let message { Text(message).foregroundStyle(.secondary) }
-            } header: { Text("设备") }
+            } header: { Text(L10n("设备")) }
             .sheet(item: $shareTarget) { target in
                 VStack(alignment: .leading, spacing: 12) {
                     Text("将 " + target.host.label + " 共享给 " + target.device.name)
-                    CorptiePicker("访问权限", selection: $workspaceAccess) {
-                        Text("项目与会话").tag(true)
-                        Text("只读").tag(false)
+                    CorptiePicker(L10n("访问权限"), selection: $workspaceAccess) {
+                        Text(L10n("项目与会话")).tag(true)
+                        Text(L10n("只读")).tag(false)
                     }
                     if workspaceAccess {
-                        Text("允许此设备在目标主机浏览目录、创建项目、操作会话及发送消息。使用已保存的 SSH 身份授权。")
+                        Text(L10n("允许此设备在目标主机浏览目录、创建项目、操作会话及发送消息。使用已保存的 SSH 身份授权。"))
                             .font(.caption).foregroundStyle(.secondary)
                     } else {
-                        SecureField("目标主机签发的只读授权码", text: $hostCode)
+                        SecureField(L10n("目标主机签发的只读授权码"), text: $hostCode)
                     }
                     HStack {
-                        Button("取消") { shareTarget = nil; hostCode = "" }.buttonStyle(.corptieInline)
-                        Button("授权") {
+                        Button(L10n("取消")) { shareTarget = nil; hostCode = "" }.buttonStyle(.corptieInline)
+                        Button(L10n("授权")) {
                             let code = workspaceAccess ? nil : hostCode.trimmingCharacters(in: .whitespacesAndNewlines)
                             shareTarget = nil
                             hostCode = ""
@@ -277,8 +277,8 @@ struct ClientDevicesSettingsView: View {
                 }.padding().frame(minWidth: 340)
             }
             .task { await loadHosts() }
-            DisclosureGroup("本机共享", isExpanded: $showSharing) {
-                Button("生成本机只读转接授权码") {
+            DisclosureGroup(L10n("本机共享"), isExpanded: $showSharing) {
+                Button(L10n("生成本机只读转接授权码")) {
                     Task {
                         await perform { root in
                             struct Invite: Decodable { let code: String }
@@ -289,11 +289,11 @@ struct ClientDevicesSettingsView: View {
                 }
                 .corptieFormRow()
                 ForEach(inventory?.incomingHostGrants ?? [], id: \.id) { grant in
-                    LabeledContent("已授权的转接设备") {
+                    LabeledContent(L10n("已授权的转接设备")) {
                         VStack(alignment: .trailing) {
                             Text(grant.deviceName ?? grant.deviceId).font(.caption).textSelection(.enabled)
                             Text((grant.scope == "workspace" ? "项目与会话" : "只读") + " · 经由 " + (grant.gatewayName ?? grant.gatewayId)).font(.caption).foregroundStyle(.secondary)
-                            Button("撤销访问", role: .destructive) {
+                            Button(L10n("撤销访问"), role: .destructive) {
                                 Task {
                                     await perform { root in
                                         _ = try await LocalDeviceAdminClient.request(dataRoot: root, action: "revoke-incoming-host",
@@ -309,17 +309,17 @@ struct ClientDevicesSettingsView: View {
                 }
                 if let localReadInvite {
                     Text(localReadInvite).textSelection(.enabled)
-                    Button("隐藏授权码") { self.localReadInvite = nil }.corptieFormRow()
+                    Button(L10n("隐藏授权码")) { self.localReadInvite = nil }.corptieFormRow()
                 }
-                Section("通过互联网访问这台 Mac") {
+                Section(L10n("通过互联网访问这台 Mac")) {
                     if cloud.signedIn {
-                        Toggle("通过 Corptie Cloud 共享", isOn: Binding(
+                        Toggle(L10n("通过 Corptie Cloud 共享"), isOn: Binding(
                             get: { cloud.enabled }, set: { cloud.setEnabled($0) }
                         )).disabled(cloud.busy || cloud.restoring)
                             .id(Destination.cloud)
                         Text(cloud.status).font(.caption).foregroundStyle(.secondary)
                     } else {
-                        Button("前往我的账号") { AppTabRouter.shared.openAccount() }
+                        Button(L10n("前往我的账号")) { AppTabRouter.shared.openAccount() }
                             .corptieFormRow()
                             .disabled(cloud.busy || cloud.restoring)
                     }
@@ -361,17 +361,17 @@ struct ClientDevicesSettingsView: View {
             }
         }
         .onDisappear { invite = nil }
-        .alert("重新配置设备连接？", isPresented: $confirmReset) {
-            Button("取消", role: .cancel) { }
-            Button("重新配置", role: .destructive) { Task { await configure("reset") } }
+        .alert(L10n("重新配置设备连接？"), isPresented: $confirmReset) {
+            Button(L10n("取消"), role: .cancel) { }
+            Button(L10n("重新配置"), role: .destructive) { Task { await configure("reset") } }
         } message: {
-            Text("将更新本机证书并撤销已配对设备。手机和 iPad 需要重新扫码配对；不会删除工作或会话。")
+            Text(L10n("将更新本机证书并撤销已配对设备。手机和 iPad 需要重新扫码配对；不会删除工作或会话。"))
         }
-        .alert(confirmation?.revoke == true ? "撤销设备访问？" : "批准设备访问？",
+        .alert(confirmation?.revoke == true ? L10n("撤销设备访问？") : L10n("批准设备访问？"),
                isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } })) {
             if let action = confirmation {
-                Button("取消", role: .cancel) { confirmation = nil }
-                Button(action.revoke ? "撤销" : "批准") {
+                Button(L10n("取消"), role: .cancel) { confirmation = nil }
+                Button(action.revoke ? L10n("撤销") : L10n("批准")) {
                     confirmation = nil
                     Task {
                         if action.revoke { await revoke(action.id) }
@@ -383,22 +383,22 @@ struct ClientDevicesSettingsView: View {
             Text("\(confirmation?.name ?? "")\n\(confirmation?.id ?? "")\n" +
                  (confirmation?.revoke == true ? "设备将失去访问权限，现有连接也会关闭。" : "仅批准你正在配对的设备。批准后，该设备可以使用客户端提供的全部功能。"))
         }
-        .alert("移除 Cloud 设备？", isPresented: Binding(
+        .alert(L10n("移除 Cloud 设备？"), isPresented: Binding(
             get: { cloudRevocation != nil }, set: { if !$0 { cloudRevocation = nil } }
         ), presenting: cloudRevocation) { device in
-            Button("取消", role: .cancel) { cloudRevocation = nil }
-            Button("移除设备", role: .destructive) {
+            Button(L10n("取消"), role: .cancel) { cloudRevocation = nil }
+            Button(L10n("移除设备"), role: .destructive) {
                 cloudRevocation = nil
                 Task { await cloud.revoke(device) }
             }
         } message: { device in
             CloudDeviceRemovalMessage(device: device)
         }
-        .alert("删除已撤销的设备？", isPresented: Binding(
+        .alert(L10n("删除已撤销的设备？"), isPresented: Binding(
             get: { deletion != nil }, set: { if !$0 { deletion = nil } }
         )) {
-            Button("取消", role: .cancel) { deletion = nil }
-            Button("删除", role: .destructive) {
+            Button(L10n("取消"), role: .cancel) { deletion = nil }
+            Button(L10n("删除"), role: .destructive) {
                 guard let device = deletion else { return }
                 deletion = nil
                 Task { await deleteRevokedDevice(device.id) }
@@ -457,7 +457,7 @@ struct ClientDevicesSettingsView: View {
             Text("首次配对 " + Date(timeIntervalSince1970: createdAt / 1000).formatted(date: .abbreviated, time: .shortened))
         }
         if !hosts.isEmpty {
-            Menu("共享主机…") {
+            Menu(L10n("共享主机…")) {
                 ForEach(hosts) { host in
                     Button(host.label) {
                         hostCode = ""
@@ -468,11 +468,11 @@ struct ClientDevicesSettingsView: View {
             }
         }
         ForEach((inventory?.hostShares ?? []).filter { $0.deviceId == item.id }, id: \.hostId) { share in
-            Button("停止共享 " + share.name) {
+            Button(L10nFormat("停止共享 %@", share.name)) {
                 Task { await stopSharing(share) }
             }
         }
-        Button("撤销本机访问…", role: .destructive) {
+        Button(L10n("撤销本机访问…"), role: .destructive) {
             confirmation = Action(id: item.id, name: item.name, revoke: true)
         }
     }
@@ -508,18 +508,18 @@ struct ClientDevicesSettingsView: View {
         let directory = cloud.accountDeviceDirectory
         return Section {
             if accountProfile.requiresProfileLogin || cloud.needsLogin {
-                Button("登录已失效，前往我的账号") { AppTabRouter.shared.openAccount() }.corptieFormRow()
+                Button(L10n("登录已失效，前往我的账号")) { AppTabRouter.shared.openAccount() }.corptieFormRow()
             } else {
                 HStack {
                     if let message = cloud.accountDirectory.message(hasRecords: directory.registrationCount > 0) {
                         Text(message).font(.callout).foregroundStyle(.secondary)
                     }
                     if cloud.accountDirectory == .registrationRequiresLogin {
-                        Button("重新登录") { AppTabRouter.shared.openAccount() }.buttonStyle(.corptieAction)
+                        Button(L10n("重新登录")) { AppTabRouter.shared.openAccount() }.buttonStyle(.corptieAction)
                     }
                     Spacer()
                     if cloud.busy || cloud.restoring { ProgressView().controlSize(.small) }
-                    Button("刷新设备") { Task { await cloud.refreshDeviceDirectory() } }
+                    Button(L10n("刷新设备")) { Task { await cloud.refreshDeviceDirectory() } }
                         .buttonStyle(.corptieAction)
                         .disabled(cloud.busy || cloud.restoring)
                 }
@@ -531,7 +531,7 @@ struct ClientDevicesSettingsView: View {
             }
         } header: {
             HStack {
-                Text("账号设备")
+                Text(L10n("账号设备"))
                 if !accountProfile.requiresProfileLogin && !cloud.needsLogin &&
                     (directory.registrationCount > 0 || cloud.accountDirectory == .ready) {
                     Text("\(directory.registrationCount) 条登记").foregroundStyle(.secondary)
@@ -541,38 +541,38 @@ struct ClientDevicesSettingsView: View {
     }
 
     @ViewBuilder private var localSharing: some View {
-        Section("局域网配对") {
-            Text("让同一局域网内的设备访问这台 Mac。扫码申请并经你批准后，设备即可使用客户端提供的全部功能。")
+        Section(L10n("局域网配对")) {
+            Text(L10n("让同一局域网内的设备访问这台 Mac。扫码申请并经你批准后，设备即可使用客户端提供的全部功能。"))
                 .font(.callout).foregroundStyle(.secondary)
             Text(statusText).font(.callout).id(Destination.lan)
             HStack {
                 if inventory?.state == "disabled" || inventory?.state == "error" {
-                    Button(inventory?.state == "error" ? "重试开启" : "开启设备接入") { Task { await configure("enable") } }
+                    Button(inventory?.state == "error" ? L10n("重试开启") : L10n("开启设备接入")) { Task { await configure("enable") } }
                         .buttonStyle(.corptiePrimary)
                 } else if inventory?.state == "ready" || (inventory != nil && inventory?.state == nil) {
-                    Button("配对新设备") { Task { await generateInvite() } }.buttonStyle(.corptieAction)
+                    Button(L10n("配对新设备")) { Task { await generateInvite() } }.buttonStyle(.corptieAction)
                     if inventory?.state == "ready" {
-                        Button("关闭接入") { Task { await configure("disable") } }
+                        Button(L10n("关闭接入")) { Task { await configure("disable") } }
                             .buttonStyle(.corptieAction)
                     }
                 }
-                Button("刷新") { Task { await refresh() } }.buttonStyle(.corptieAction)
+                Button(L10n("刷新")) { Task { await refresh() } }.buttonStyle(.corptieAction)
                 if busy { ProgressView().controlSize(.small) }
             }
             if let message { Text(message).font(.callout).foregroundStyle(.secondary) }
             if inventory?.state == "error", ["NETWORK_CHANGED", "CERTIFICATE_EXPIRED"].contains(inventory?.errorCode ?? "") {
-                Button("重新配置连接…") { confirmReset = true }.corptieFormRow()
+                Button(L10n("重新配置连接…")) { confirmReset = true }.corptieFormRow()
             }
         }
         if let inventory {
             let revoked = inventory.devices.filter(\.revoked)
             if !revoked.isEmpty {
-                DisclosureGroup("已撤销的设备") {
+                DisclosureGroup(L10n("已撤销的设备")) {
                     ForEach(revoked) { item in
                     ConnectedDeviceRow(item.name, status: "已撤销",
                                        badge: DeviceBadge(id: item.deviceKey ?? item.id, icon: item.deviceIcon ?? .computer),
                                        routes: item.connectionRoutes) {
-                            Button("删除记录…", role: .destructive) { deletion = item }
+                            Button(L10n("删除记录…"), role: .destructive) { deletion = item }
                         }
                     }
                 }
@@ -585,12 +585,12 @@ struct ClientDevicesSettingsView: View {
             Text(L10n("局域网配对")).font(.title3.bold())
             ScrollView {
                 DevicePairingQRCodeView(invite: invite).id(invite.pairingId)
-                DisclosureGroup("一次性配对信息（请勿公开分享）") {
+                DisclosureGroup(L10n("一次性配对信息（请勿公开分享）")) {
                     Text("服务器标识：\(invite.serverId)").textSelection(.enabled)
                     Text("申请 ID：\(invite.pairingId)").textSelection(.enabled)
                     Text("配对密钥：\(invite.pairingSecret)").textSelection(.enabled)
                     Text("有效期至 \(Date(timeIntervalSince1970: invite.expiresAt / 1000).formatted(date: .omitted, time: .standard))")
-                    Text("请只扫描你自己的 Mac 显示的二维码，并核对待批准设备。")
+                    Text(L10n("请只扫描你自己的 Mac 显示的二维码，并核对待批准设备。"))
                         .foregroundStyle(.secondary)
                 }.font(.caption)
             }
@@ -700,9 +700,9 @@ private struct SavedSSHDeviceRow: View {
                 ConnectedDeviceRow(host.label, status: status,
                                    badge: DeviceBadge(id: host.id, icon: SSHDeviceIcons.shared.icon(for: host.id)),
                                    route: .ssh, state: state) {
-                    Button("管理 SSH 连接…", action: manage)
+                    Button(L10n("管理 SSH 连接…"), action: manage)
                 }
-                Button("测试连接") {
+                Button(L10n("测试连接")) {
                     guard operation == nil else { return }
                     state = .connecting
                     status = L10n("正在连接")
@@ -722,7 +722,7 @@ private struct SavedSSHDeviceRow: View {
                 }
                 .buttonStyle(.corptieAction)
                 .disabled(operation != nil)
-                .accessibilityLabel("测试与 \(host.label) 的连接")
+                .accessibilityLabel(L10nFormat("测试与 %@ 的连接", host.label))
             }
             BackendUpgradeControls(host: host)
         }

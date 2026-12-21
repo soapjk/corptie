@@ -260,6 +260,7 @@ private struct CoordinationProgressList: View {
     }
 }
 private struct CoordinationProgressRows: View {
+    @Environment(\.conversationStrings) private var strings
     let progress: ClientCoordinationProgress
     let api: (() async throws -> ClientDetailAPI)?
     let openSession: (String) -> Void
@@ -284,7 +285,7 @@ private struct CoordinationProgressRows: View {
                 }
             }
             if let error { Text(error).foregroundStyle(.red) }
-            if progress.hasMore, api != nil, nextOffset != nil { Button(loading ? "正在加载…" : "加载更多") { request = Task { await load() } }.corptieFormRow().disabled(loading) }
+            if progress.hasMore, api != nil, nextOffset != nil { Button(loading ? strings("正在加载…") : strings("加载更多")) { request = Task { await load() } }.corptieFormRow().disabled(loading) }
         }
         .task { if progress.hasMore, items.isEmpty { await load() } }
         .onDisappear { request?.cancel(); request = nil }
@@ -907,6 +908,7 @@ extension MessageHandler {
 }
 
 public struct MessageHandlerControl: View {
+    @Environment(\.conversationStrings) private var strings
     public let handlers: [MessageHandler]
     public let open: (MessageHandler) -> Void
 
@@ -921,14 +923,14 @@ public struct MessageHandlerControl: View {
                 if handlers.count == 1, first.canOpenSession {
                     Button { open(first) } label: { actionLabel(first) }
                         .buttonStyle(.corptieInline)
-                        .accessibilityHint(first.decisionJobId == nil ? "打开子会话" : "查看待处理决策")
+                        .accessibilityHint(first.decisionJobId == nil ? strings("打开子会话") : strings("查看待处理决策"))
                 } else if handlers.count > 1 || first.detailReason != nil {
                     ConversationCardButton {
                         actionLabel(first)
                     } detail: { dismiss in
                         handlerList(dismiss: dismiss)
                     }
-                    .accessibilityHint("查看这条消息的处理方")
+                    .accessibilityHint(Text("查看这条消息的处理方", bundle: .module))
                 } else {
                     summary(first, interactive: false)
                         .foregroundStyle(.secondary)

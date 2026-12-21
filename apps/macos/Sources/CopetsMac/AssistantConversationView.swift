@@ -82,14 +82,14 @@ struct AssistantConversationView: View {
 
     private var inputBar: some View {
         HStack(spacing: 8) {
-            TextField("告诉 Corptie 要做什么…", text: $draft)
+            TextField(L10n("告诉 Corptie 要做什么…"), text: $draft)
                 .corptieTextField()
                 .onSubmit(send)
             Button(action: send) {
                 if isSending {
                     ProgressView().controlSize(.small)
                 } else {
-                    Text("发送")
+                    Text(L10n("发送"))
                 }
             }
             .buttonStyle(.corptiePrimary)
@@ -133,11 +133,11 @@ struct AssistantMessageBubble: View {
                     .textSelection(.enabled)
 
                 if message.kind == "receipt" {
-                    Label("已执行", systemImage: "checkmark.circle.fill")
+                    Label(L10n("已执行"), systemImage: "checkmark.circle.fill")
                         .font(.caption)
                         .foregroundStyle(.green)
                 } else if message.kind == "memory" {
-                    Label("记忆", systemImage: "brain")
+                    Label(L10n("记忆"), systemImage: "brain")
                         .font(.caption)
                         .foregroundStyle(.blue)
                 }

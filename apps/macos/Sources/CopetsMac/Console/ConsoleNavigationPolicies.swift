@@ -133,7 +133,7 @@ enum ConsoleNavigationMode: String, CaseIterable {
         switch self {
         case .projectOutline: L10n("Expanded Project list")
         case .sessionList: L10n("列表")
-        case .taskCards: "卡片 · 实验"
+        case .taskCards: L10n("卡片 · 实验")
         }
     }
 }

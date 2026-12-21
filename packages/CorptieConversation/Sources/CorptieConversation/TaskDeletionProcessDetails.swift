@@ -33,12 +33,13 @@ public struct TaskDeletionOptionVisibility {
 
 /// No polling or view-owned inspection: renders the deletion plan's snapshot.
 public struct TaskDeletionProcessDetails: View {
+    @Environment(\.conversationStrings) private var strings
     private let processes: [ClientDeletionProcess]
     public init(processes: [ClientDeletionProcess]) { self.processes = processes }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("进程正在使用工作区；停止可能中断任务并丢失未保存的数据。")
+            Text("进程正在使用工作区；停止可能中断任务并丢失未保存的数据。", bundle: .module)
                 .font(.callout).foregroundStyle(.orange)
             ForEach(processes) { process in
                 VStack(alignment: .leading, spacing: 4) {
@@ -47,7 +48,7 @@ public struct TaskDeletionProcessDetails: View {
                     Text(status(process)).font(.caption)
                     Text(process.purpose ?? "用途未知：系统信息不能确认它正在执行什么任务。")
                         .font(.caption).foregroundStyle(.secondary)
-                    DisclosureGroup("查看进程路径与详情") {
+                    DisclosureGroup(strings("查看进程路径与详情")) {
                         VStack(alignment: .leading, spacing: 4) {
                             field("应用程序路径", process.applicationPath ?? "未识别到应用程序包")
                             field("可执行文件", process.executablePath ?? "无法读取")
@@ -55,10 +56,10 @@ public struct TaskDeletionProcessDetails: View {
                             field("父进程 PID", process.parentPid.map(String.init) ?? "未知")
                             field("已运行时间", process.elapsed ?? "未知")
                             if process.detailError != nil {
-                                Text("部分详情无法读取，进程可能已退出或权限不足；请重新检查。")
+                                Text("部分详情无法读取，进程可能已退出或权限不足；请重新检查。", bundle: .module)
                             }
                             if process.canStop == false {
-                                Text("当前无法安全核验此进程的停止权限或身份。")
+                                Text("当前无法安全核验此进程的停止权限或身份。", bundle: .module)
                             }
                         }
                         .font(.caption).textSelection(.enabled)
@@ -67,7 +68,7 @@ public struct TaskDeletionProcessDetails: View {
                     .font(.caption)
                 }
             }
-            Text("选择停止后，将先请求退出；未退出时强制终止。确认进程停止后才继续删除。")
+            Text("选择停止后，将先请求退出；未退出时强制终止。确认进程停止后才继续删除。", bundle: .module)
                 .font(.caption).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)

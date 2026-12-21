@@ -11,6 +11,7 @@ public enum ConversationInputAnswerPresentation {
 
 /// The same declarative form on macOS and iPadOS. No Provider-specific UI.
 public struct ConversationInputFields: View {
+    @Environment(\.conversationStrings) private var strings
     let request: ConversationUserInput
     @Binding var selected: [String: Set<String>]
     @Binding var typed: [String: String]
@@ -38,7 +39,7 @@ public struct ConversationInputFields: View {
         VStack(alignment: .leading, spacing: 16) {
             if let value = request.url, let url = URL(string: value),
                ["https", "http"].contains(url.scheme?.lowercased() ?? "") {
-                Link("打开网页 · \(url.host ?? "外部网站")", destination: url)
+                Link(strings.format("打开网页 · %@", url.host ?? strings("外部网站")), destination: url)
             }
             ForEach(request.questions) { question in
                 VStack(alignment: .leading, spacing: 8) {
@@ -49,7 +50,7 @@ public struct ConversationInputFields: View {
                     Text(question.question).font(.body).fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                     if question.required == false {
-                        Text("可选").font(.caption).foregroundStyle(.secondary)
+                        Text("可选", bundle: .module).font(.caption).foregroundStyle(.secondary)
                             .textSelection(.enabled)
                     }
                     if let options = question.options {
@@ -57,7 +58,7 @@ public struct ConversationInputFields: View {
                             if readOnly {
                                 optionContent(option, question: question)
                                     .accessibilityElement(children: .combine)
-                                    .accessibilityValue(isSelected(option.label, question: question) ? "已选择" : "未选择")
+                                    .accessibilityValue(isSelected(option.label, question: question) ? strings("已选择") : strings("未选择"))
                             } else {
                                 Button {
                                     var values = selected[question.id, default: []]
@@ -72,7 +73,7 @@ public struct ConversationInputFields: View {
                                 }
                                 .buttonStyle(.corptieContainer)
                                 .accessibilityAddTraits(isSelected(option.label, question: question) ? .isSelected : [])
-                                .accessibilityValue(isSelected(option.label, question: question) ? "已选择" : "未选择")
+                                .accessibilityValue(isSelected(option.label, question: question) ? strings("已选择") : strings("未选择"))
                                 .accessibilityIdentifier("user-input-option-\(question.id)-\(option.label)")
                             }
                         }
@@ -83,7 +84,7 @@ public struct ConversationInputFields: View {
                                 let entered = ConversationInputAnswerPresentation.textAnswers(
                                     for: question, submittedAnswers: submittedAnswers)
                                 if entered.isEmpty {
-                                    Text(submittedAnswers == nil ? "旧记录未保留文本答案" : "未填写其他答案")
+                                    Text(submittedAnswers == nil ? strings("旧记录未保留文本答案") : strings("未填写其他答案"))
                                         .font(.caption).foregroundStyle(.secondary)
                                         .textSelection(.enabled)
                                 } else {
@@ -95,7 +96,7 @@ public struct ConversationInputFields: View {
                                 }
                             }
                         } else {
-                            TextField(question.options == nil ? "输入答案" : "其他答案", text: binding(question), axis: .vertical)
+                            TextField(question.options == nil ? strings("输入答案") : strings("其他答案"), text: binding(question), axis: .vertical)
                                 .lineLimit(1...4)
                                 .focused($focusedQuestionID, equals: question.id)
                                 .textFieldStyle(.plain)

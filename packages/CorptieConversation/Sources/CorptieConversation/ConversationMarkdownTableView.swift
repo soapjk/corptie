@@ -262,6 +262,7 @@ public final class ConversationMarkdownTableLayout: @unchecked Sendable {
 }
 
 public struct ConversationMarkdownTableView: View {
+    @Environment(\.conversationStrings) private var strings
     public let table: ConversationMarkdownTable
     public let layout: ConversationMarkdownTableLayout
     // The scroll viewport can follow the message without changing its document.
@@ -317,7 +318,7 @@ public struct ConversationMarkdownTableView: View {
     public var body: some View {
         Group {
             if table.exceedsDisplayBudget {
-                Text("表格过大，暂不展开；可复制完整 Markdown 表格。")
+                Text("表格过大，暂不展开；可复制完整 Markdown 表格。", bundle: .module)
                     .font(.caption).foregroundStyle(.secondary)
                     .frame(width: viewportWidth, height: layout.height, alignment: .leading)
             } else {
@@ -334,7 +335,7 @@ public struct ConversationMarkdownTableView: View {
             }
         }
         .contextMenu {
-            Button(table.exceedsDisplayBudget ? "复制完整 Markdown 表格" : "复制表格") {
+            Button(table.exceedsDisplayBudget ? strings("复制完整 Markdown 表格") : strings("复制表格")) {
                 let value = table.exceedsDisplayBudget ? table.originalText : table.tabSeparatedText
                 #if os(macOS)
                 NSPasteboard.general.clearContents()
@@ -343,7 +344,7 @@ public struct ConversationMarkdownTableView: View {
                 UIPasteboard.general.string = value
                 #endif
             }
-            if let selectText { Button("选择文本", action: selectText) }
+            if let selectText { Button(strings("选择文本"), action: selectText) }
         }
         .accessibilityIdentifier("message-markdown-table")
     }

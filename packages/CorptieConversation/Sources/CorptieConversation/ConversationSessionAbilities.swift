@@ -3,6 +3,7 @@ import CorptieClientCore
 
 /// Session-local state; no global observation or list-wide entity refresh.
 public struct ConversationSessionAbilities: View {
+    @Environment(\.conversationStrings) private var strings
     private struct Row: Identifiable {
         let id: String
         let kind: String
@@ -29,11 +30,11 @@ public struct ConversationSessionAbilities: View {
     }
 
     public var body: some View {
-        DisclosureGroup("技能与工具", isExpanded: $expanded) {
+        DisclosureGroup(strings("技能与工具"), isExpanded: $expanded) {
             VStack(alignment: .leading, spacing: 10) {
-                Text("安装后默认关闭；通过 @ 或此卡片开启，仅影响当前会话。")
+                Text("安装后默认关闭；通过 @ 或此卡片开启，仅影响当前会话。", bundle: .module)
                     .font(.caption).foregroundStyle(.secondary)
-                if !loaded { ProgressView("正在读取配置…") }
+                if !loaded { ProgressView(strings("正在读取配置…")) }
                 LazyVStack(alignment: .leading, spacing: 10) {
                     ForEach(showAll ? rows : preview) { row in
                         Toggle(isOn: Binding(get: { !row.disabled }, set: { enabled in
@@ -50,17 +51,17 @@ public struct ConversationSessionAbilities: View {
                     }
                 }
                 if rows.count > preview.count && !showAll {
-                    Button("显示全部 \(rows.count) 项") { showAll = true }.buttonStyle(.corptieActionRow)
+                    Button(strings.format("显示全部 %lld 项", rows.count)) { showAll = true }.buttonStyle(.corptieActionRow)
                 }
-                if loaded && rows.isEmpty { Text("尚未安装 Skill 或 MCP").font(.caption) }
-                if pending { ProgressView("正在保存并核对…") }
+                if loaded && rows.isEmpty { Text("尚未安装 Skill 或 MCP", bundle: .module).font(.caption) }
+                if pending { ProgressView(strings("正在保存并核对…")) }
                 if let error { Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled) }
                 HStack {
-                    Button("刷新") { Task { await reload() } }.buttonStyle(.corptieAction)
-                    Button("全部关闭") { Task { await submit(["reset": .bool(true)]) } }
+                    Button(strings("刷新")) { Task { await reload() } }.buttonStyle(.corptieAction)
+                    Button(strings("全部关闭")) { Task { await submit(["reset": .bool(true)]) } }
                         .buttonStyle(.corptieAction)
                 }.disabled(pending)
-                Text("关闭后停止后续提供、加载和调用；已进入历史的内容无法撤回，正在执行的调用不会强制取消。")
+                Text("关闭后停止后续提供、加载和调用；已进入历史的内容无法撤回，正在执行的调用不会强制取消。", bundle: .module)
                     .font(.caption).foregroundStyle(.secondary)
             }.padding(.top, 8)
         }

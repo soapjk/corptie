@@ -77,6 +77,8 @@ struct CorptieMobileApp: App {
                     PairingView(connection: connection)
                 }
             }
+            .environment(\.locale, PadControlPresentation.appLocale(
+                preferred: Bundle.main.preferredLocalizations.first, current: .autoupdatingCurrent))
             .task {
                 guard !runsIsolatedNativeTests,
                       !runsStandardTimelineFixture else { return }
@@ -407,7 +409,7 @@ struct PairingView: View {
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .disabled(connection.busy)
-            .navigationTitle(addingLANHost ? "添加局域网主机" : (cloudOnly ? "登录 Corptie Cloud" : "连接 Corptie"))
+            .navigationTitle(addingLANHost ? PadL10n("添加局域网主机") : (cloudOnly ? PadL10n("登录 Corptie Cloud") : PadL10n("连接 Corptie")))
             .toolbar {
                 if addingLANHost || cloudOnly { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() }.buttonStyle(.corptieInline) } }
             }
@@ -728,7 +730,7 @@ struct WorkspaceView: View {
             .accessibilityLabel("返回聊天")
             .accessibilityIdentifier("conversation-detail-back")
             Spacer(minLength: 0)
-            Text(UIDevice.current.userInterfaceIdiom == .phone ? "会话信息" : "Detail")
+            Text(UIDevice.current.userInterfaceIdiom == .phone ? PadL10n("会话信息") : PadL10n("Detail"))
                 .font(.title3.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
@@ -1612,7 +1614,7 @@ struct ConversationView: View {
 
     @ViewBuilder private var jumpToLatestControl: some View {
         if nativeTimeline.showsJump || workspace.isNavigatingHistory {
-            ConversationJumpToLatestButton(diameter: 36, label: "跳到最新消息", unread: nativeTimeline.hasNewMessagesBelow) {
+            ConversationJumpToLatestButton(diameter: 36, label: PadL10n("跳到最新消息"), unread: nativeTimeline.hasNewMessagesBelow) {
                 takeTimelineControl()
                 cancelNativeHistory()
                 workspace.returnToLatestMessages()
@@ -2105,7 +2107,7 @@ private struct TimelineDragOnlyScrollbar: UIViewRepresentable {
             pan.delegate = self
             addGestureRecognizer(pan)
             isAccessibilityElement = true
-            accessibilityLabel = "消息滚动条"
+            accessibilityLabel = PadL10n("消息滚动条")
             accessibilityTraits = .adjustable
         }
         required init?(coder: NSCoder) { fatalError() }
@@ -2765,7 +2767,7 @@ struct MobileMessageBubble: View {
                             role: message.presentationRole, turnStatus: message.turnStatus) ? {
                                 forkSelection = SessionForkSelection(sessionID: sessionID, itemID: message.id)
                             } : nil),
-                    source: message.messageOrigin == "scheduled_task" ? ConversationEventText(languageCode: Locale.preferredLanguages.first ?? "en").messageSource(name: message.automationName) : nil,
+                    source: message.messageOrigin == "scheduled_task" ? ConversationEventText(languageCode: Bundle.main.preferredLocalizations.first ?? "en").messageSource(name: message.automationName) : nil,
                     copy: { UIPasteboard.general.string = copyText }) {
                     if message.presentationKind == .agentMessage, let reply = message.replyAssociation {
                         ConversationMessageReplySummary(reply: reply, question: replyQuestion, locate: locateReply)
@@ -2904,7 +2906,7 @@ struct MobileMessageBubble: View {
             await messageBody.publish(result, in: rendering)
         }
         .sheet(item: $forkSelection) { selection in
-            ConversationForkSheet(selection: selection, localize: { NSLocalizedString($0, comment: "") }, load: {
+            ConversationForkSheet(selection: selection, localize: PadL10n, load: {
                 let api = ClientSessionForkAPI(transport: try await connection.transport(), route: .pairedDevice)
                 return try await api.preview($0)
             }) { source, requestID, binding, title, priority in
@@ -3103,7 +3105,7 @@ private struct MobileImageGalleryViewer: View {
                         .accessibilityLabel("上一张")
                         Spacer()
                     }
-                    Button(gallery.canSave ? "原图已加载" : (gallery.failure == nil ? "加载原图" : "重试原图")) {
+                    Button(gallery.canSave ? PadL10n("原图已加载") : (gallery.failure == nil ? PadL10n("加载原图") : PadL10n("重试原图"))) {
                         gallery.requestOriginal(connection: connection)
                     }
                     .frame(minHeight: 44)
@@ -3152,7 +3154,7 @@ private struct GalleryDownloadStatus: View {
             ProgressView(value: fraction)
             Text(fraction, format: .percent.precision(.fractionLength(0))).monospacedDigit()
         } else {
-            ProgressView(gallery.decoding ? "正在打开原图…" : "正在加载原图…")
+            ProgressView(gallery.decoding ? PadL10n("正在打开原图…") : PadL10n("正在加载原图…"))
         }
     }
 }

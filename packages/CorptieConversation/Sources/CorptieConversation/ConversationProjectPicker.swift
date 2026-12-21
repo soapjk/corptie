@@ -116,7 +116,7 @@ public struct ConversationProjectPicker<Route>: View {
     @State private var inventory = ProjectPickerInventory<Route>()
 
     public init(devices: [DeviceProjectGroup<Route>], selectedDevice: String, selectedProject: String?,
-                localize: @escaping (String) -> String = { $0 },
+                localize: @escaping (String) -> String = { NSLocalizedString($0, comment: "") },
                 localFailure: String? = nil, retryLocal: @escaping () -> Void = {},
                 discoveryFailure: String? = nil, retryDiscovery: @escaping () -> Void = {},
                 create: @escaping () -> Void, chat: @escaping () -> Void) {

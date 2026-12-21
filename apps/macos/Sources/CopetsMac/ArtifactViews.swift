@@ -49,8 +49,8 @@ struct ArtifactSectionView: View {
                         ConversationDetailHeaderIcon(systemName: showsAllReferences ? "chevron.up" : "chevron.down")
                     }
                     .buttonStyle(.corptieInline)
-                    .help(showsAllReferences ? "收起 Artifact" : "展开全部 Artifact")
-                    .accessibilityLabel(showsAllReferences ? "收起 Artifact" : "展开全部 Artifact")
+                    .help(showsAllReferences ? L10n("收起 Artifact") : L10n("展开全部 Artifact"))
+                    .accessibilityLabel(showsAllReferences ? L10n("收起 Artifact") : L10n("展开全部 Artifact"))
                 }
         }) {
 
@@ -65,7 +65,7 @@ struct ArtifactSectionView: View {
             }
 
             if let receipt = importReceipt {
-                Label("SHA-256 \(receipt.contentHash.prefix(12))… · \(receipt.byteLength) bytes · source preserved", systemImage: "checkmark.shield")
+                Label(L10nFormat("SHA-256 %@… · %lld bytes · source preserved", String(receipt.contentHash.prefix(12)), receipt.byteLength), systemImage: "checkmark.shield")
                     .font(.system(size: 9)).foregroundStyle(.green)
             }
         }
@@ -424,7 +424,7 @@ private struct ArtifactDetailView: View {
                     Text("\(reference.relation) · \(reference.logicalSessionId ?? reference.sessionId ?? reference.taskId ?? "-") · v\(reference.pinnedVersion)")
                     if reference.required { Text(L10n("Required")).foregroundStyle(.orange) }
                     if let pending = reference.pendingVersion, can("acknowledge_reference") {
-                        Button("v\(pending) pending — acknowledge") { Task { if await client.acknowledge(referenceId: reference.referenceId) { onChanged(); dismiss() } } }
+                        Button(L10nFormat("v%lld pending — acknowledge", pending)) { Task { if await client.acknowledge(referenceId: reference.referenceId) { onChanged(); dismiss() } } }
                             .buttonStyle(.corptieAction)
                             .foregroundStyle(.orange)
                     }

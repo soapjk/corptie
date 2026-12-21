@@ -87,7 +87,7 @@ struct ApprovalCard: View {
     private var affectedScope: some View {
         if !request.affectedScope.isEmpty {
             VStack(alignment: .leading, spacing: 3) {
-                Text("影响范围")
+                Text(L10n("影响范围"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 ForEach(request.affectedScope, id: \.self) { scope in
@@ -118,7 +118,7 @@ struct ApprovalCard: View {
     @ViewBuilder
     private var editField: some View {
         if isEditing {
-            TextField("补充约束或修改参数", text: $editFeedback)
+            TextField(L10n("补充约束或修改参数"), text: $editFeedback)
                 .corptieTextField()
         }
     }
@@ -128,14 +128,14 @@ struct ApprovalCard: View {
             Button(role: .cancel) {
                 onReject()
             } label: {
-                Text("驳回重规划")
+                Text(L10n("驳回重规划"))
             }
             .buttonStyle(.corptieAction)
 
             Button {
                 isEditing.toggle()
             } label: {
-                Text("编辑改参")
+                Text(L10n("编辑改参"))
             }
             .buttonStyle(.corptieAction)
 
@@ -149,13 +149,13 @@ struct ApprovalCard: View {
     private var approveControl: some View {
         if request.requiresSecondaryConfirm {
             VStack(alignment: .trailing, spacing: 6) {
-                TextField("输入「\(request.confirmPhrase ?? "")」以确认", text: $typedPhrase)
+                TextField(L10nFormat("输入「%@」以确认", request.confirmPhrase ?? ""), text: $typedPhrase)
                     .corptieTextField()
                     .frame(width: 220)
                 Button {
                     onApprove()
                 } label: {
-                    Text("我已知风险，仍要执行")
+                    Text(L10n("我已知风险，仍要执行"))
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.corptieDestructive)
@@ -165,7 +165,7 @@ struct ApprovalCard: View {
             Button {
                 onApprove()
             } label: {
-                Text("确认继续")
+                Text(L10n("确认继续"))
             }
             .buttonStyle(.corptiePrimary)
         }

@@ -2,6 +2,7 @@ import SwiftUI
 import CorptieClientCore
 
 public struct ExecutionStepCard<TextContent: View>: View {
+    @Environment(\.conversationStrings) private var strings
     let step: ConversationExecutionStep
     let isCommentary: Bool
     let structuredPresentation: ExecutionStructuredStepPresentation?
@@ -53,7 +54,7 @@ public struct ExecutionStepCard<TextContent: View>: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             if !isCommentary, hasOverflow {
-                Button("查看完整内容") { showsFull = true }.buttonStyle(.corptieActionRow)
+                Button(strings("查看完整内容")) { showsFull = true }.buttonStyle(.corptieActionRow)
                     .font(.caption2)
                     .accessibilityIdentifier("execution-step-full-details")
             }
@@ -68,6 +69,7 @@ public struct ExecutionStepCard<TextContent: View>: View {
 }
 
 private struct ExecutionFullDetails: View {
+    @Environment(\.conversationStrings) private var strings
     let step: ConversationExecutionStep
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
@@ -82,10 +84,10 @@ private struct ExecutionFullDetails: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding()
             }
-            .navigationTitle("执行详情")
+            .navigationTitle(strings("执行详情"))
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("关闭") { dismiss() }.buttonStyle(.corptieInline)
+                    Button(strings("关闭")) { dismiss() }.buttonStyle(.corptieInline)
                 }
             }
         }

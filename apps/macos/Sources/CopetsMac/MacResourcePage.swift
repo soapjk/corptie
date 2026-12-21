@@ -56,7 +56,7 @@ struct MacResourcePage: View {
                     .environment(\.wideTaskStatus, proxy.size.width - metrics.leading >= 600))
         ), desktopColumns: { catalog, reader, query, create, refresh in
             AnyView(reader.mainSidebar(.resources, configuration: MainSidebarConfiguration(
-                placeholder: "搜索标题、摘要、标签", identifier: "resources.catalog.search", text: query,
+                placeholder: L10n("搜索标题、摘要、标签"), identifier: "resources.catalog.search", text: query,
                 primary: create, tools: refresh
             )) { catalog })
         })

@@ -6,6 +6,7 @@ import CorptieClientCore
 public typealias ConversationTurnTimeBreakdown = ClientTurnTimeBreakdown
 
 public struct ConversationTurnTimeBreakdownView: View {
+    @Environment(\.conversationStrings) private var strings
     public let breakdown: ConversationTurnTimeBreakdown
     @State private var toolsExpanded = false
 
@@ -32,14 +33,14 @@ public struct ConversationTurnTimeBreakdownView: View {
                 row(entry, total: breakdown.totalMs)
             }
             if !breakdown.toolOperations.isEmpty {
-                DisclosureGroup("工具细分", isExpanded: $toolsExpanded) {
+                DisclosureGroup(strings("工具细分"), isExpanded: $toolsExpanded) {
                     ForEach(breakdown.toolOperations.filter { $0.durationMs > 0 }.sorted { $0.durationMs > $1.durationMs }) { entry in
                         row(entry, total: breakdown.categories.first(where: { $0.id == "tool" })?.durationMs ?? 0, isTool: true)
                     }
                 }
                 .font(.caption)
             }
-            Text("并行跨类单列；未知时间不归入模型或网络")
+            Text("并行跨类单列；未知时间不归入模型或网络", bundle: .module)
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
         }

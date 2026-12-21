@@ -1,4 +1,6 @@
+import Combine
 import Foundation
+import Observation
 import SwiftUI
 
 enum AppLanguage: String, CaseIterable, Identifiable {
@@ -11,11 +13,14 @@ enum AppLanguage: String, CaseIterable, Identifiable {
     var locale: Locale {
         switch self {
         case .system:
-            .autoupdatingCurrent
+            let preferred = Locale.preferredLanguages.first ?? "en"
+            let current = Locale.autoupdatingCurrent
+            return current.language.languageCode == Locale(identifier: preferred).language.languageCode
+                ? current : Locale(identifier: preferred)
         case .english:
-            Locale(identifier: "en")
+            return Locale(identifier: "en")
         case .simplifiedChinese:
-            Locale(identifier: "zh-Hans")
+            return Locale(identifier: "zh-Hans")
         }
     }
 
@@ -32,15 +37,22 @@ enum AppLanguage: String, CaseIterable, Identifiable {
 }
 
 @MainActor
+@Observable
 final class AppLanguageController: ObservableObject {
     static let shared = AppLanguageController()
 
-    @Published var selection: AppLanguage {
+    // Keep the existing publisher for menus and language pickers. Views that
+    // call L10n directly observe the resolved bundle, without subscribing to
+    // unrelated settings or doing file lookups on each layout pass.
+    @ObservationIgnored @Published var selection: AppLanguage {
         didSet {
+            guard selection != oldValue else { return }
+            localizationBundle = Self.bundle(for: selection)
             CorptieAppEnvironment.userDefaults.set(selection.rawValue, forKey: storageKey)
         }
     }
 
+    private(set) var localizationBundle: Bundle
     var locale: Locale { selection.locale }
 
     var languageCode: String {
@@ -51,49 +63,35 @@ final class AppLanguageController: ObservableObject {
         }
     }
 
-    private var cachedLocalizationBundle: Bundle?
-    private var cachedLocalizationIdentifier: String?
+    private static let english = loadBundle("en")
+    private static let chinese = loadBundle("zh-Hans")
 
-    var localizationBundle: Bundle {
-        let localization: String
-        switch selection {
-        case .system:
-            localization = Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true
-                ? "zh-Hans"
-                : "en"
-        case .english:
-            localization = "en"
-        case .simplifiedChinese:
-            localization = "zh-Hans"
-        }
-        // SwiftUI re-evaluates body on every resize/layout pass. Resolving the
-        // .lproj path and constructing a Bundle each time is main-thread disk
-        // I/O; the identifier only changes when the language selection does.
-        if let cachedLocalizationBundle, cachedLocalizationIdentifier == localization {
-            return cachedLocalizationBundle
-        }
-        let resolved: Bundle
-        if let stringsPath = AppResourceBundle.bundle.path(
-            forResource: "Localizable",
-            ofType: "strings",
-            inDirectory: nil,
-            forLocalization: localization
-        ),
-              let bundle = Bundle(path: URL(fileURLWithPath: stringsPath).deletingLastPathComponent().path) {
-            resolved = bundle
-        } else {
-            resolved = AppResourceBundle.bundle
-        }
-        cachedLocalizationIdentifier = localization
-        cachedLocalizationBundle = resolved
-        return resolved
+    private static func bundle(for language: AppLanguage) -> Bundle {
+        language.locale.language.languageCode == "zh" ? chinese : english
+    }
+
+    private static func loadBundle(_ localization: String) -> Bundle {
+        guard let url = AppResourceBundle.bundle.url(forResource: "Localizable", withExtension: "strings",
+                                                       subdirectory: nil, localization: localization),
+              let bundle = Bundle(url: url.deletingLastPathComponent()) else { return AppResourceBundle.bundle }
+        return bundle
     }
 
     private let storageKey = "corptie.appLanguage"
 
     private init() {
         let stored = CorptieAppEnvironment.userDefaults.string(forKey: storageKey)
-        selection = stored.flatMap(AppLanguage.init(rawValue:)) ?? .system
+        let initial = stored.flatMap(AppLanguage.init(rawValue:)) ?? .system
+        selection = initial
+        localizationBundle = Self.bundle(for: initial)
+    }
+}
+
+struct AppLanguageEnvironment: ViewModifier {
+    @ObservedObject private var language = AppLanguageController.shared
+
+    func body(content: Content) -> some View {
+        content.environment(\.locale, language.locale)
     }
 }
 

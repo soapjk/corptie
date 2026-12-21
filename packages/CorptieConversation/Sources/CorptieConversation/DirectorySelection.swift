@@ -41,7 +41,7 @@ public struct ProjectDirectoryRestrictionView: View {
     private let browse: (String) -> Void
 
     public init(_ restriction: ClientProjectDirectory.GitRestriction,
-                localize: @escaping @MainActor (String) -> String = { $0 },
+                localize: @escaping @MainActor (String) -> String = { NSLocalizedString($0, comment: "") },
                 browse: @escaping (String) -> Void) {
         self.restriction = restriction
         self.localize = localize

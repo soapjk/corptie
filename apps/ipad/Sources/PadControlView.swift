@@ -234,9 +234,9 @@ struct PadControlView: View {
             }
         }
         if filtered == nil {
-            scheduleSection("等待触发", entries: agenda.waiting, symbol: "scope", hostID: source.hostID)
-            scheduleSection("已暂停", entries: agenda.paused, symbol: "pause.circle", hostID: source.hostID)
-            scheduleSection("其他计划", entries: agenda.other, symbol: "calendar", hostID: source.hostID)
+            scheduleSection(PadL10n("等待触发"), entries: agenda.waiting, symbol: "scope", hostID: source.hostID)
+            scheduleSection(PadL10n("已暂停"), entries: agenda.paused, symbol: "pause.circle", hostID: source.hostID)
+            scheduleSection(PadL10n("其他计划"), entries: agenda.other, symbol: "calendar", hostID: source.hostID)
         }
         if store.loading.contains(.automations) {
             ProgressView().accessibilityLabel("正在同步")
@@ -269,7 +269,7 @@ struct PadControlView: View {
                 }
                 .buttonStyle(.corptieInline).disabled(!available)
                 .accessibilityLabel(day.formatted(date: .abbreviated, time: .omitted))
-                .accessibilityHint(selected ? "再次轻点显示全部计划" : "筛选当天的计划")
+                .accessibilityHint(selected ? PadL10n("再次轻点显示全部计划") : PadL10n("筛选当天的计划"))
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
@@ -339,12 +339,12 @@ struct PadControlView: View {
                             }
                         }
                     }
-                    Section(isPhone ? "执行安排" : "计划任务") {
+                    Section(isPhone ? PadL10n("执行安排") : PadL10n("计划任务")) {
                         if let status = item.status { LabeledContent("状态", value: PadControlPresentation.status(status)) }
                         if let type = item.scheduleType { LabeledContent("触发方式", value: PadControlPresentation.status(type)) }
                         if let time = item.nextRunAt { LabeledContent("下次触发", value: PadControlPresentation.date(time)) }
                         LabeledContent("到期", value: item.expiresAt.map { PadControlPresentation.date($0) }
-                            ?? (item.scheduleType == "interval" ? "永久循环" : "不过期"))
+                            ?? PadL10n(item.scheduleType == "interval" ? "永久循环" : "不过期"))
                         if let status = item.lastRunStatus {
                             LabeledContent("最近执行", value: PadControlPresentation.status(status))
                                 .foregroundStyle(isPhone && ["failed", "error"].contains(status) ? Color.red : Color.primary)
@@ -365,7 +365,7 @@ struct PadControlView: View {
                 Section("信息") {
                     if let type = item.sourceType { LabeledContent("类型", value: type) }
                     if kind == .skills {
-                        LabeledContent("安装方式", value: item.installationMode == "managed" ? "Corptie 托管安装" : "旧版来源引用")
+                        LabeledContent("安装方式", value: PadL10n(item.installationMode == "managed" ? "Corptie 托管安装" : "旧版来源引用"))
                     }
                     LabeledContent("ID", value: item.id).textSelection(.enabled)
                     if let date = item.updatedAt { LabeledContent("更新时间", value: PadControlPresentation.date(date)) }
@@ -373,7 +373,7 @@ struct PadControlView: View {
                 Section { Text("此页当前支持浏览；编辑与管理操作暂需在 Mac 上完成。")
                     .font(.footnote).foregroundStyle(.secondary) }
             }
-            .navigationTitle(isPhone && kind == .automations ? "计划详情" : item.name)
+            .navigationTitle(isPhone && kind == .automations ? PadL10n("计划详情") : item.name)
             .navigationBarTitleDisplayMode(.inline)
         }
     }

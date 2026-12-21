@@ -364,7 +364,7 @@ extension UnifiedConsoleView {
         } else {
             HStack(spacing: 5) {
                 ProjectDeviceBadge(name: host.label)
-                Text(key == host.id ? "项目" : "聊天").font(.caption).foregroundStyle(.secondary)
+                Text(key == host.id ? L10n("项目") : L10n("聊天")).font(.caption).foregroundStyle(.secondary)
                 if deviceProjects.pages[key] == nil {
                     Button(L10n("加载项目")) { Task { await deviceProjects.load(key) } }.buttonStyle(.corptieLink)
                 } else {
@@ -415,7 +415,7 @@ extension UnifiedConsoleView {
             }
         } label: {
             HStack(spacing: 8) {
-                Text("早前任务")
+                Text(L10n("早前任务"))
                 Spacer(minLength: 4)
                 Text(String(hiddenCount)).monospacedDigit()
                 ConsoleDisclosureChevron(isExpanded: outlineFullyExpandedProjectIDs.contains(projectID))
@@ -426,7 +426,7 @@ extension UnifiedConsoleView {
             .frame(height: 28).contentShape(Rectangle())
         }
         .buttonStyle(.corptieInline)
-        .accessibilityValue(outlineFullyExpandedProjectIDs.contains(projectID) ? "已展开" : "已收起")
+        .accessibilityValue(outlineFullyExpandedProjectIDs.contains(projectID) ? L10n("已展开") : L10n("已收起"))
     }
 
     func outlineProjectIsExpanded(_ projectID: String) -> Bool {

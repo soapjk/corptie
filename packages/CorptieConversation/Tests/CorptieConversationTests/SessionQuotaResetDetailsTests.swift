@@ -1,3 +1,4 @@
+import CorptieClientCore
 import Foundation
 import SwiftUI
 import Testing
@@ -7,6 +8,27 @@ import AppKit
 #endif
 
 @Suite struct SessionQuotaResetDetailsTests {
+    @Test func quotaButtonTitleAndUsageHintFollowTheSameLanguage() throws {
+        let data = Data("""
+        {"id":"account","name":"Team","current":true,"state":"ready","usage":{"rateLimits":{
+          "primary":{"usedPercent":55,"windowDurationMins":300,"resetsAt":11800},
+          "secondary":{"usedPercent":100,"windowDurationMins":10080,"resetsAt":302800}
+        }}}
+        """.utf8)
+        let account = try JSONDecoder().decode(ProviderQuotaOverview.Account.self, from: data)
+        let windows = ProviderQuotaWindow.windows(account)
+        try #require(windows.count == 2)
+        let english = ConversationStrings(locale: Locale(identifier: "en"))
+        let chinese = ConversationStrings(locale: Locale(identifier: "zh-Hans"))
+        let now = Date(timeIntervalSince1970: 1000)
+        #expect(windows[0].notice(at: now, localize: english.callAsFunction) == "Weekly limit exhausted")
+        #expect(windows[0].notice(at: now, localize: chinese.callAsFunction) == "周限额已用完")
+        #expect(windows[1].localizedTitle(english.callAsFunction) == "5 h")
+        #expect(windows[1].localizedTitle(chinese.callAsFunction) == "5 小时")
+        #expect(windows[1].notice(at: now, localize: english.callAsFunction) == "5 h usage is ahead by 15 percentage points")
+    }
+
+
     #if os(macOS)
     @MainActor @Test func quotaColorsTrackRemainingIndependentlyOfTime() {
         for scheme in [ColorScheme.light, .dark] {

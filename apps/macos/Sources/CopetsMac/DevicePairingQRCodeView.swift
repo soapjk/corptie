@@ -24,16 +24,16 @@ struct DevicePairingQRCodeView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if invite.address == nil {
-                TextField("iPad 可访问的 HTTPS 地址（含端口）", text: $address)
+                TextField(L10n("iPad 可访问的 HTTPS 地址（含端口）"), text: $address)
                     .corptieTextField()
-                Button("显示配对二维码") { generate() }.buttonStyle(.corptieAction)
+                Button(L10n("显示配对二维码")) { generate() }.buttonStyle(.corptieAction)
             }
             if let image {
                 Image(decorative: image, scale: 1)
                     .interpolation(.none).resizable().scaledToFit()
                     .frame(width: 280, height: 280).padding(20).background(.white)
-                    .accessibilityLabel("一次性配对二维码，请使用手机或 iPad 上的 Corptie 扫描")
-                Text("在同一局域网内，用手机或 iPad 打开「设备接入」，点击「扫码配对」。请在这台 Mac 上核对并批准申请。")
+                    .accessibilityLabel(L10n("一次性配对二维码，请使用手机或 iPad 上的 Corptie 扫描"))
+                Text(L10n("在同一局域网内，用手机或 iPad 打开「设备接入」，点击「扫码配对」。请在这台 Mac 上核对并批准申请。"))
                     .font(.caption).foregroundStyle(.secondary)
             }
             Text(notice).font(.caption).foregroundStyle(.secondary)

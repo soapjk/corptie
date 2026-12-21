@@ -36,7 +36,7 @@ struct ChecklistDeliveryButton: View {
         Button { open = true } label: {
             HStack(spacing: 4) {
                 if records.contains(where: { !seen.contains($0.id) }) {
-                    Circle().fill(.green).frame(width: 6, height: 6).accessibilityLabel("新交付")
+                    Circle().fill(.green).frame(width: 6, height: 6).accessibilityLabel(L10n("新交付"))
                 }
                 Text("查看交付 · \(records.count)").fixedSize()
             }
@@ -67,7 +67,7 @@ struct ChecklistDeliveryButton: View {
                             }
                             HStack(spacing: 4) {
                                 if steps.isEmpty && record.summary == nil {
-                                    Image(systemName: "checkmark").accessibilityLabel("已完成")
+                                    Image(systemName: "checkmark").accessibilityLabel(L10n("已完成"))
                                 }
                                 if let date = record.date {
                                     Text(date, style: .date) + Text(" ") + Text(date, style: .time)

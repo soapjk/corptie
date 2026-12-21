@@ -712,7 +712,7 @@ public struct ComposerAttachmentChip: View {
             }
             .buttonStyle(.corptieShaped)
             .offset(x: 5, y: -5)
-            .accessibilityLabel("Remove image")
+            .accessibilityLabel(Text("Remove image", bundle: .module))
         }
         .padding(.trailing, 3)
     }
@@ -733,7 +733,7 @@ public struct ComposerMentionMenu: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Mention a Project or Session")
+            Text("Mention a Project or Session", bundle: .module)
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(ComposerPalette.secondaryText)
                 .padding(.horizontal, 10)
@@ -785,6 +785,6 @@ public struct ComposerMentionMenu: View {
             }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Mention suggestions")
+        .accessibilityLabel(Text("Mention suggestions", bundle: .module))
     }
 }

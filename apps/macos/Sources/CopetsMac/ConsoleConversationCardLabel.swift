@@ -34,7 +34,7 @@ struct ConsoleConversationCardLabel<Summary: View>: View {
                 if isFixed {
                     Image(systemName: "bookmark.fill")
                         .font(.system(size: 10, weight: .semibold)).foregroundStyle(Color.accentColor)
-                        .help("已固定展示").accessibilityLabel("已固定展示")
+                        .help(L10n("已固定展示")).accessibilityLabel(L10n("已固定展示"))
                 }
                 if hasScheduledWake { ConsoleScheduledWakeIcon(isActive: isActive) }
                 if isUnread { Circle().fill(.green).frame(width: 6, height: 6) }

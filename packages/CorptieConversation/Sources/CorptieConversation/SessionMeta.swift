@@ -336,6 +336,7 @@ public struct ConversationComposerUsageSlot<Content: View>: View {
 /// The quota popover body shared by desktop and paired mobile clients. Hosts
 /// supply localized values and decide how to refresh the account snapshot.
 public struct SessionQuotaResetDetails: View {
+    @Environment(\.conversationStrings) private var strings
     public enum Verification: Equatable { case idle, loading, failed }
 
     private let verification: Verification
@@ -396,7 +397,7 @@ public struct SessionQuotaResetDetails: View {
                     .frame(height: rowHeight, alignment: .leading)
             }
             if let onOpenOverview {
-                Button("查看全部额度", action: onOpenOverview).buttonStyle(.corptieAction)
+                Button(strings("查看全部额度"), action: onOpenOverview).buttonStyle(.corptieAction)
                     .accessibilityIdentifier("provider.quota.open")
             }
         }
@@ -505,7 +506,7 @@ public struct ConversationHeaderStatusRow: View {
             }
             .accessibilityLabel(title)
             .accessibilityValue(reason)
-            .accessibilityHint("查看执行详情")
+            .accessibilityHint(Text("查看执行详情", bundle: .module))
         } else {
             executionLabel
                 .accessibilityElement(children: .ignore)

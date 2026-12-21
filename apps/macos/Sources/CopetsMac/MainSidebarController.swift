@@ -161,6 +161,7 @@ extension View {
                                     @ViewBuilder content: () -> Content) -> some View {
         background {
             SidebarSource(tab: tab, configuration: configuration, content: AnyView(content()
+                .modifier(AppLanguageEnvironment())
                 .scrollContentBackground(.hidden)
                 .contentMargins(.bottom, MainWindowNavigationRail.clearance, for: .scrollContent)
                 .environment(\.sidebarScrollInset, MainWindowNavigationRail.clearance)
@@ -255,7 +256,7 @@ struct MainSidebarHeader: View {
                     .buttonStyle(.corptieInline)
                     .keyboardShortcut("f", modifiers: .command)
                     .accessibilityIdentifier("project-outline-search-toggle")
-                    .accessibilityLabel(showsSearch ? "关闭搜索" : "搜索项目和会话记录")
+                    .accessibilityLabel(showsSearch ? L10n("关闭搜索") : L10n("搜索项目和会话记录"))
                     configuration?.tools?.fixedSize().frame(width: 32)
                 } else {
                     Text(tab.title).font(WorkbenchTypography.font(for: .conversationTitle))

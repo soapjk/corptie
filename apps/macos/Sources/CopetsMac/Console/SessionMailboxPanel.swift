@@ -161,26 +161,26 @@ struct SessionMailboxPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                if showsTitle { Label("会话信箱", systemImage: "tray").font(.headline) }
+                if showsTitle { Label(L10n("会话信箱"), systemImage: "tray").font(.headline) }
                 Spacer()
                 Text("待处理 \(model.pendingCount)").monospacedDigit().font(.caption).foregroundStyle(.secondary)
                 Button { Task { await model.load(sessionID: sessionID, filter: filter, source: source) } }
                     label: { Image(systemName: "arrow.clockwise") }
-                    .buttonStyle(.corptieInline).help("刷新信箱").accessibilityLabel("刷新信箱")
+                    .buttonStyle(.corptieInline).help(L10n("刷新信箱")).accessibilityLabel(L10n("刷新信箱"))
                     .disabled(model.loading)
                 if let onClose {
                     Button(action: onClose) { Image(systemName: "xmark") }
-                        .buttonStyle(.corptieInline).help("关闭信箱").accessibilityLabel("关闭信箱")
+                        .buttonStyle(.corptieInline).help(L10n("关闭信箱")).accessibilityLabel(L10n("关闭信箱"))
                 }
             }
             HStack(spacing: 8) {
-                Label(model.paused ? "自动处理已暂停" : "自动处理", systemImage: model.paused ? "pause.circle" : "tray.and.arrow.down")
+                Label(model.paused ? L10n("自动处理已暂停") : L10n("自动处理"), systemImage: model.paused ? "pause.circle" : "tray.and.arrow.down")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer(minLength: 0)
-                Toggle("暂停自动处理", isOn: Binding(get: { model.paused }, set: { value in Task { await model.setPaused(value) } }))
+                Toggle(L10n("暂停自动处理"), isOn: Binding(get: { model.paused }, set: { value in Task { await model.setPaused(value) } }))
                     .labelsHidden().toggleStyle(.switch).controlSize(.mini)
                     .disabled(model.loading || !model.canWrite)
-                    .accessibilityLabel("暂停自动处理")
+                    .accessibilityLabel(L10n("暂停自动处理"))
             }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) { scopePicker; sourcePicker }
@@ -194,11 +194,11 @@ struct SessionMailboxPanel: View {
             if model.messages.isEmpty && !model.loading {
                 VStack(spacing: 8) {
                     Image(systemName: "tray").font(.title2)
-                    Text("暂无消息").font(.callout.weight(.medium))
-                    Text(filter == "pending" ? "新的待处理消息会显示在这里" : "当前筛选下没有消息")
+                    Text(L10n("暂无消息")).font(.callout.weight(.medium))
+                    Text(filter == "pending" ? L10n("新的待处理消息会显示在这里") : L10n("当前筛选下没有消息"))
                         .font(.caption).multilineTextAlignment(.center)
                     if filter != "all" || !source.isEmpty {
-                        Button("查看全部消息") { filter = "all"; source = "" }.buttonStyle(.corptieAction).font(.caption)
+                        Button(L10n("查看全部消息")) { filter = "all"; source = "" }.buttonStyle(.corptieAction).font(.caption)
                     }
                 }.foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.vertical, 24)
             }
@@ -233,16 +233,16 @@ struct SessionMailboxPanel: View {
                     }
                     if message.canHandle && model.canWrite {
                         HStack {
-                            Button("立即处理") { Task { await model.perform("process", messageID: message.id) } }
+                            Button(L10n("立即处理")) { Task { await model.perform("process", messageID: message.id) } }
                                 .buttonStyle(.corptieAction)
                             Spacer()
-                            Button("忽略", role: .destructive) { ignoreMessage = message }
+                            Button(L10n("忽略"), role: .destructive) { ignoreMessage = message }
                                 .buttonStyle(.corptieAction)
                         }.font(.caption).disabled(model.loading)
                     }
                 }.padding(10).background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
             }
-            if model.hasMore { Button("加载更早消息") { Task { await model.load(sessionID: sessionID, filter: filter, source: source, older: true) } }.buttonStyle(.corptieAction).disabled(model.loading) }
+            if model.hasMore { Button(L10n("加载更早消息")) { Task { await model.load(sessionID: sessionID, filter: filter, source: source, older: true) } }.buttonStyle(.corptieAction).disabled(model.loading) }
                 }.padding(.bottom, 8)
             }
         }
@@ -255,21 +255,21 @@ struct SessionMailboxPanel: View {
         }
         .onChange(of: isActive) { _, active in if !active { model.retire() } }
         .onDisappear { model.retire() }
-        .confirmationDialog("忽略这封尚未注入的消息？", isPresented: Binding(get: { ignoreMessage != nil }, set: { if !$0 { ignoreMessage = nil } })) {
-            if let message = ignoreMessage { Button("忽略消息", role: .destructive) { ignoreMessage = nil; Task { await model.perform("ignore", messageID: message.id) } } }
-            Button("取消", role: .cancel) { ignoreMessage = nil }
+        .confirmationDialog(L10n("忽略这封尚未注入的消息？"), isPresented: Binding(get: { ignoreMessage != nil }, set: { if !$0 { ignoreMessage = nil } })) {
+            if let message = ignoreMessage { Button(L10n("忽略消息"), role: .destructive) { ignoreMessage = nil; Task { await model.perform("ignore", messageID: message.id) } } }
+            Button(L10n("取消"), role: .cancel) { ignoreMessage = nil }
         }
     }
 
     private var scopePicker: some View {
-        Picker("消息范围", selection: $filter) {
-            Text("待处理").tag("pending"); Text("全部").tag("all"); Text("异常").tag("abnormal")
+        Picker(L10n("消息范围"), selection: $filter) {
+            Text(L10n("待处理")).tag("pending"); Text(L10n("全部")).tag("all"); Text(L10n("异常")).tag("abnormal")
         }.pickerStyle(.segmented).labelsHidden().controlSize(.small)
     }
     private var sourcePicker: some View {
-        CorptiePicker("来源", selection: $source) {
-            Text("全部来源").tag(""); Text("会话协作").tag("channel"); Text("自动化").tag("automation")
-            Text("后台作业").tag("background"); Text("系统").tag("system")
+        CorptiePicker(L10n("来源"), selection: $source) {
+            Text(L10n("全部来源")).tag(""); Text(L10n("会话协作")).tag("channel"); Text(L10n("自动化")).tag("automation")
+            Text(L10n("后台作业")).tag("background"); Text(L10n("系统")).tag("system")
         }.labelsHidden().controlSize(.small).fixedSize()
     }
 

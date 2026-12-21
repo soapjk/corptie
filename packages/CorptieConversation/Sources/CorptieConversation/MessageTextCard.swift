@@ -149,6 +149,7 @@ struct UserMessageContentLayout: Layout {
 /// measurement, link handling and clipboard access are injected platform leaves.
 /// No workspace observation, network calls, timers or implicit animations.
 public struct MessageTextCard<Content: View>: View {
+    @Environment(\.conversationStrings) private var strings
     @Environment(\.colorScheme) private var colorScheme
     public enum Role: Sendable { case user, agent, commentary }
     private var contentTopInset: CGFloat = MessageCardMetrics.contentInset
@@ -253,11 +254,11 @@ public struct MessageTextCard<Content: View>: View {
             selectingText = false
             confirmingDeletion = false
         }
-        .confirmationDialog("删除这条消息？", isPresented: $confirmingDeletion, titleVisibility: .visible) {
-            if let delete = contextMenu?.delete { Button("删除", role: .destructive, action: delete) }
-            Button("取消", role: .cancel) {}
+        .confirmationDialog(strings("删除这条消息？"), isPresented: $confirmingDeletion, titleVisibility: .visible) {
+            if let delete = contextMenu?.delete { Button(strings("删除"), role: .destructive, action: delete) }
+            Button(strings("取消"), role: .cancel) {}
         } message: {
-            Text("服务端确认未交给模型的消息将从所有设备移除，无法恢复。尚未发出的消息只需清理本机记录。")
+            Text("服务端确认未交给模型的消息将从所有设备移除，无法恢复。尚未发出的消息只需清理本机记录。", bundle: .module)
         }
     }
 
@@ -323,8 +324,8 @@ public struct MessageTextCard<Content: View>: View {
                             Image(systemName: "doc.on.doc").frame(width: 22, height: 22)
                         }
                         .buttonStyle(.corptieInline)
-                        .help("复制消息")
-                        .accessibilityLabel("复制消息")
+                        .help(Text("复制消息", bundle: .module))
+                        .accessibilityLabel(Text("复制消息", bundle: .module))
                         .accessibilityIdentifier("chat.timeline.copy")
                         .opacity(actionsAlwaysVisible || hovering ? 1 : 0)
                         .accessibilityHidden(!actionsAlwaysVisible && !hovering)
@@ -372,13 +373,13 @@ public struct MessageTextCard<Content: View>: View {
         .accessibilityIdentifier("chat.timeline.context.select-text")
         #endif
         if let fork = configuration.fork {
-            Button(action: fork) { Label("创建分支会话", systemImage: "arrow.triangle.branch") }
+            Button(action: fork) { Label(strings("创建分支会话"), systemImage: "arrow.triangle.branch") }
                 .accessibilityIdentifier("chat.timeline.context.fork")
         }
         if let delete = configuration.delete {
             Divider()
             Button(role: .destructive, action: { confirmingDeletion = true }) {
-                Label("删除", systemImage: "trash")
+                Label(strings("删除"), systemImage: "trash")
             }
             .accessibilityIdentifier("chat.timeline.context.delete")
         }
@@ -557,6 +558,7 @@ public struct ConversationMessageActions<Items: RandomAccessCollection>: View wh
 
 
 private struct FailedMessageResendButton: View {
+    @Environment(\.conversationStrings) private var strings
     let resend: () -> Void
     let reason: String?
     private static let failureStatus = UserMessageStatusPresentation(authoritativeStatus: "failed", legacyStatus: nil)!
@@ -568,23 +570,23 @@ private struct FailedMessageResendButton: View {
                 .contentShape(Rectangle().inset(by: -3))
         }
         .buttonStyle(.corptieInline)
-        .accessibilityLabel(Text("发送失败，重发消息"))
+        .accessibilityLabel(Text("发送失败，重发消息", bundle: .module))
         #if os(macOS)
         .conversationCard(isPresented: $confirming) {
             VStack(alignment: .leading, spacing: 10) {
-                Text("确认重发这条消息？").font(.headline)
+                Text("确认重发这条消息？", bundle: .module).font(.headline)
                 if let reason { Text(reason).font(.caption).textSelection(.enabled) }
                 HStack {
-                    Button("取消") { confirming = false }.buttonStyle(.corptieInline)
-                    Button("重发") { confirming = false; resend() }.buttonStyle(.corptieAction)
+                    Button(strings("取消")) { confirming = false }.buttonStyle(.corptieInline)
+                    Button(strings("重发")) { confirming = false; resend() }.buttonStyle(.corptieAction)
                 }
             }
             .padding(12)
         }
         #else
-        .alert("确认重发这条消息？", isPresented: $confirming) {
-            Button("取消", role: .cancel) {}
-            Button("重发", action: resend)
+        .alert(strings("确认重发这条消息？"), isPresented: $confirming) {
+            Button(strings("取消"), role: .cancel) {}
+            Button(strings("重发"), action: resend)
         } message: {
             if let reason { Text(reason) }
         }

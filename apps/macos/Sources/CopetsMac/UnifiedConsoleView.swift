@@ -446,13 +446,13 @@ struct UnifiedConsoleView: View {
 
     var outlineOptionsMenu: some View {
         Menu {
-            navigationModeOption(.projectOutline, title: "分组")
-            navigationModeOption(.sessionList, title: "列表")
-            navigationModeOption(.taskCards, title: "卡片 · 实验")
+            navigationModeOption(.projectOutline, title: L10n("分组"))
+            navigationModeOption(.sessionList, title: L10n("列表"))
+            navigationModeOption(.taskCards, title: L10n("卡片 · 实验"))
             Divider()
-            Picker("排序方式", selection: Binding(get: { outlineSortRaw }, set: { outlineSortRaw = $0 })) {
+            Picker(L10n("排序方式"), selection: Binding(get: { outlineSortRaw }, set: { outlineSortRaw = $0 })) {
                 ForEach(ProjectOutlineSort.allCases, id: \.rawValue) { mode in
-                    Text(mode.title).tag(mode.rawValue)
+                    Text(L10n(mode.title)).tag(mode.rawValue)
                 }
             }
             .pickerStyle(.inline)
@@ -469,10 +469,10 @@ struct UnifiedConsoleView: View {
         .platformProjectOutlineToolbarControl()
         .platformProjectOutlineToolbarDensity(.titlebar)
         .menuIndicator(.hidden)
-        .accessibilityLabel("侧栏选项")
-        .accessibilityValue(navigationMode.accessibilityValue + " · " + outlineSort.title)
+        .accessibilityLabel(L10n("侧栏选项"))
+        .accessibilityValue(navigationMode.accessibilityValue + " · " + L10n(outlineSort.title))
         .accessibilityIdentifier("project-outline-view")
-        .help("视图、排序和归档")
+        .help(L10n("视图、排序和归档"))
     }
 
     private func navigationModeOption(_ mode: ConsoleNavigationMode, title: String) -> some View {
@@ -1204,7 +1204,7 @@ private struct ConflictDecisionInboxView: View {
             Button { showing.toggle() } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "tray").accessibilityHidden(true)
-                    Text("合并冲突待处理")
+                    Text(L10n("合并冲突待处理"))
                     Spacer(minLength: 4)
                     Text(inbox.pending.count, format: .number).monospacedDigit()
                     Image(systemName: "chevron.up").font(.caption2).accessibilityHidden(true)
@@ -1215,7 +1215,7 @@ private struct ConflictDecisionInboxView: View {
             }
             .buttonStyle(.corptieInline)
             .padding(.bottom, MainWindowNavigationRail.clearance)
-            .accessibilityLabel(Text("合并冲突待处理（\(inbox.pending.count)）"))
+            .accessibilityLabel(Text(L10nFormat("合并冲突待处理（%lld）", inbox.pending.count)))
             .conversationCard(isPresented: $showing) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
@@ -1223,7 +1223,7 @@ private struct ConflictDecisionInboxView: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(L10n(notice.title)).font(.headline)
                                 Text(notice.body).fixedSize(horizontal: false, vertical: true)
-                                Button("查看待处理消息") {
+                                Button(L10n("查看待处理消息")) {
                                     showing = false
                                     AppDelegate.shared?.openProcessing(session: notice.sessionId, message: notice.messageId, title: notice.title, reason: notice.body, jobID: notice.jobId)
                                 }

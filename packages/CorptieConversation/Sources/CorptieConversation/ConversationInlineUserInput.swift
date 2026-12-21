@@ -12,6 +12,7 @@ public enum ConversationUserInputInteractionPolicy {
 
 /// One inline form for both timelines. Accepted answers remain visible in the card.
 public struct ConversationInlineUserInput: View {
+    @Environment(\.conversationStrings) private var strings
     public let request: ConversationUserInput
     public let status: String?
     public let respond: ([String: [String]], String) async throws -> Void
@@ -42,7 +43,7 @@ public struct ConversationInlineUserInput: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label("需要你的输入", systemImage: "questionmark.bubble")
+            Label(strings("需要你的输入"), systemImage: "questionmark.bubble")
                 .font(.headline)
                 .textSelection(.enabled)
                 .accessibilityAddTraits(.isHeader)
@@ -51,14 +52,14 @@ public struct ConversationInlineUserInput: View {
                                         onOptionSelected: selectOption)
                     .disabled(submitting)
                 if directSelectionQuestionID == nil {
-                    Button("提交答案") { Task { await submit() } }
+                    Button(strings("提交答案")) { Task { await submit() } }
                         .fontWeight(.semibold)
                         .buttonStyle(.corptieActionRow)
                         .disabled(submitting || request.answers(selected: selected, typed: typed) == nil)
                         .accessibilityIdentifier("user-input-submit")
                 }
                 if request.canCancel == true {
-                    Button("取消请求", role: .cancel) { Task { await submit(cancelling: true) } }
+                    Button(strings("取消请求"), role: .cancel) { Task { await submit(cancelling: true) } }
                         .buttonStyle(.corptieActionRow)
                         .disabled(submitting)
                 }
@@ -71,7 +72,7 @@ public struct ConversationInlineUserInput: View {
                 Text(statusText).font(.caption).foregroundStyle(.secondary)
                     .textSelection(.enabled)
             }
-            if submitting { ProgressView("正在提交…").controlSize(.small) }
+            if submitting { ProgressView(strings("正在提交…")).controlSize(.small) }
             if let errorText, status != "submitted", status != "cancelled" {
                 Text(errorText).font(.caption).foregroundStyle(.red)
                     .textSelection(.enabled)
@@ -154,6 +155,7 @@ public struct ConflictProcessingTarget: Identifiable, Sendable {
 }
 
 public struct ConflictProcessingPanel: View {
+    @Environment(\.conversationStrings) private var strings
     public typealias Question = (request: ConversationUserInput?, status: String?)
     let target: ConflictProcessingTarget
     let recovery: (String, Bool) async throws -> Bool
@@ -180,7 +182,7 @@ public struct ConflictProcessingPanel: View {
             HStack {
                 Text(target.title).font(.headline)
                 Spacer()
-                Button("关闭") { dismiss() }.buttonStyle(.corptieInline)
+                Button(strings("关闭")) { dismiss() }.buttonStyle(.corptieInline)
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -192,13 +194,13 @@ public struct ConflictProcessingPanel: View {
                         Text(target.reason).textSelection(.enabled)
                         if let failure {
                             Text(failure).foregroundStyle(.secondary)
-                            Button("重新加载") { attempt += 1 }.buttonStyle(.corptieActionRow)
+                            Button(strings("重新加载")) { attempt += 1 }.buttonStyle(.corptieActionRow)
                         } else if target.messageID != nil && question == nil {
                             ProgressView()
                         }
                     }
                     if let id = target.jobID, canRetry, question?.request == nil {
-                        Button("重试此合并作业") {
+                        Button(strings("重试此合并作业")) {
                             retrying = true
                             Task {
                                 defer { retrying = false }

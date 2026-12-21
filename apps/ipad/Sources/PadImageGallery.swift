@@ -359,9 +359,9 @@ struct PadImagePager: UIViewRepresentable {
             showsVerticalScrollIndicator = false
             picture.contentMode = .scaleAspectFit
             picture.isAccessibilityElement = true
-            picture.accessibilityLabel = "图片预览，可双指缩放"
+            picture.accessibilityLabel = PadL10n("图片预览，可双指缩放")
             addSubview(picture)
-            placeholder.text = "暂无预览，可点击底部按钮加载原图。"
+            placeholder.text = PadL10n("暂无预览，可点击底部按钮加载原图。")
             placeholder.font = .preferredFont(forTextStyle: .body)
             placeholder.adjustsFontForContentSizeCategory = true
             placeholder.textColor = .secondaryLabel

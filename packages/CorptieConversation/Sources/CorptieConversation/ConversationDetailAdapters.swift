@@ -100,8 +100,8 @@ struct ConversationDetailResidentPreview: View {
             if isSyncing {
                 ProgressView()
                     .controlSize(.mini)
-                    .accessibilityLabel("正在同步其余详情")
-                    .help("正在同步其余详情")
+                    .accessibilityLabel(Text("正在同步其余详情", bundle: .module))
+                    .help(Text("正在同步其余详情", bundle: .module))
             }
         }) {
             if !value.taskTitle.isEmpty { Text(value.taskTitle).font(.system(size: 12, weight: .medium)).textSelection(.enabled) }

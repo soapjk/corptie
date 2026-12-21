@@ -232,7 +232,7 @@ struct PadConversationInspector: View {
             case "reference": if let url = detailReferenceURL(target.id) { openURL(url) }
             case "memory":
                 if let memory = detailMemory(target.id) {
-                    detailDocument = .init(title: "记忆审计", resource: "memory-audit", value: memory, parameters: ["id": memory["id"]])
+                    detailDocument = .init(title: PadL10n("记忆审计"), resource: "memory-audit", value: memory, parameters: ["id": memory["id"]])
                 }
             case "task":
                 detailOpeningGeneration = UUID()

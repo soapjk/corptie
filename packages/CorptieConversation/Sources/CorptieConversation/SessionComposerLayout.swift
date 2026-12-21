@@ -212,6 +212,7 @@ public struct ComposerStopControl: View {
         }
         .buttonStyle(.corptieShaped)
         .disabled(disabled || stopping)
+        .help(Text("停止当前运行并暂停消息队列", bundle: .module))
         .accessibilityLabel(Text("停止当前运行并暂停消息队列", bundle: .module))
         .accessibilityIdentifier("conversation-stop")
     }

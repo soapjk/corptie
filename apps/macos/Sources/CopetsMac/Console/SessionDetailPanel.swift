@@ -415,7 +415,7 @@ struct SessionDetailPanel: View {
                 Button {
                     AppTabRouter.shared.openMemory(ownerType: "project", ownerId: project.id)
                 } label: {
-                    Label("项目记忆", systemImage: "brain")
+                    Label(L10n("项目记忆"), systemImage: "brain")
                         .font(.system(size: 11))
                 }
                 .buttonStyle(.corptieInline)
@@ -621,25 +621,25 @@ struct SessionDetailPanel: View {
     private var contextReferencesSection: some View {
         ConversationDetailModuleCard(title: L10n("引用内容"), systemImage: "link", headerActions: {
             Menu {
-                    Button("本地文件…", systemImage: "doc") { chooseLocalFile() }
-                    Button("网页链接…", systemImage: "globe") { contextReferenceAddMode = .webURL }
+                    Button(L10n("本地文件…"), systemImage: "doc") { chooseLocalFile() }
+                    Button(L10n("网页链接…"), systemImage: "globe") { contextReferenceAddMode = .webURL }
                     Divider()
-                    Button("Project…", systemImage: "scope") { contextReferenceAddMode = .project }
-                    Button("CorptieTask…", systemImage: "checklist") { contextReferenceAddMode = .task }
-                    Button("Role…", systemImage: "person.2") { contextReferenceAddMode = .agent }
-                    Button("其他会话…", systemImage: "bubble.left.and.bubble.right") { contextReferenceAddMode = .session }
+                    Button(L10n("Project…"), systemImage: "scope") { contextReferenceAddMode = .project }
+                    Button(L10n("CorptieTask…"), systemImage: "checklist") { contextReferenceAddMode = .task }
+                    Button(L10n("Role…"), systemImage: "person.2") { contextReferenceAddMode = .agent }
+                    Button(L10n("其他会话…"), systemImage: "bubble.left.and.bubble.right") { contextReferenceAddMode = .session }
             } label: { ConversationDetailHeaderIcon(systemName: "plus") }
             .corptieIconMenuStyle()
             .menuIndicator(.hidden)
-            .help("添加上下文引用")
-            .accessibilityLabel("添加上下文引用")
+            .help(L10n("添加上下文引用"))
+            .accessibilityLabel(L10n("添加上下文引用"))
             if contextReferences.count > 2 {
                 Button { showsAllContextReferences.toggle() } label: {
                     ConversationDetailHeaderIcon(systemName: showsAllContextReferences ? "chevron.up" : "chevron.down")
                 }
                 .buttonStyle(.corptieInline)
-                .help(showsAllContextReferences ? "收起引用" : "展开全部引用")
-                .accessibilityLabel(showsAllContextReferences ? "收起引用" : "展开全部引用（\(contextReferences.count)）")
+                .help(showsAllContextReferences ? L10n("收起引用") : L10n("展开全部引用"))
+                .accessibilityLabel(showsAllContextReferences ? L10n("收起引用") : L10nFormat("展开全部引用（%lld）", contextReferences.count))
             }
         }) {
             if isLoadingContextReferences && contextReferences.isEmpty {
@@ -662,7 +662,7 @@ struct SessionDetailPanel: View {
             enabled: reference.enabled, statusAvailable: reference.status == "available",
             localPath: reference.targetType == .localFile ? reference.locator : nil,
             checkError: reference.targetType == .localFile ? reference.metadata?.lastError : nil) {
-            Toggle("启用引用", isOn: Binding(
+            Toggle(L10n("启用引用"), isOn: Binding(
                 get: { reference.enabled },
                 set: { enabled in Task { await backendClient.setContextReferenceEnabled(reference, enabled: enabled) } }
             ))
@@ -671,27 +671,27 @@ struct SessionDetailPanel: View {
             .controlSize(.mini)
             Menu {
                 if reference.targetType == .webURL {
-                    Button("刷新快照", systemImage: "arrow.clockwise") {
+                    Button(L10n("刷新快照"), systemImage: "arrow.clockwise") {
                         Task { await backendClient.refreshContextReference(reference) }
                     }
                 }
                 if reference.targetType == .localFile, let path = reference.locator {
-                    Button("复制文件路径", systemImage: "doc.on.doc") {
+                    Button(L10n("复制文件路径"), systemImage: "doc.on.doc") {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(path, forType: .string)
                     }
-                    Button("重新检查文件", systemImage: "arrow.clockwise") {
+                    Button(L10n("重新检查文件"), systemImage: "arrow.clockwise") {
                         Task { await backendClient.refreshContextReference(reference) }
                     }
-                    Button("重新选择文件", systemImage: "doc") { chooseLocalFile(replacing: reference) }
-                    Button("在 Finder 中显示", systemImage: "folder") {
+                    Button(L10n("重新选择文件"), systemImage: "doc") { chooseLocalFile(replacing: reference) }
+                    Button(L10n("在 Finder 中显示"), systemImage: "folder") {
                         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
                     }
                 } else if reference.targetType == .webURL, let locator = reference.locator, let url = URL(string: locator) {
-                    Button("打开网页", systemImage: "safari") { NSWorkspace.shared.open(url) }
+                    Button(L10n("打开网页"), systemImage: "safari") { NSWorkspace.shared.open(url) }
                 }
                 Divider()
-                Button("移除引用", systemImage: "trash", role: .destructive) {
+                Button(L10n("移除引用"), systemImage: "trash", role: .destructive) {
                     Task { await backendClient.deleteContextReference(reference) }
                 }
             } label: {
@@ -701,7 +701,7 @@ struct SessionDetailPanel: View {
             }
             .corptieIconMenuStyle()
             .menuIndicator(.hidden)
-            .accessibilityLabel("引用操作")
+            .accessibilityLabel(L10n("引用操作"))
         }
         .detailRailReferenceRowStyle()
     }

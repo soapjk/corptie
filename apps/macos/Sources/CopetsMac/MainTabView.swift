@@ -353,6 +353,7 @@ private struct MainTabPageHost: NSViewRepresentable {
             }
             let hostingView = MainTabHostingView(
                 rootView: root
+                    .modifier(AppLanguageEnvironment())
                     .ignoresSafeArea(.container, edges: .top)
                     .environmentObject(router)
                     .environmentObject(resizeState)
