@@ -54,8 +54,7 @@ test("Relay isolates late frames after revocation while rejecting nonparticipant
     resolvePrincipal: async (request, scopes): Promise<CloudPrincipal> => ({
       accountId: request.headers.get("x-test-account") ?? "",
       authorizationSessionId: request.headers.get("x-test-session") ?? "",
-      scopes: new Set(scopes),
-      reauthenticatedAt: new Date()
+      scopes: new Set(scopes)
     }),
     provisionInvitedUser: async () => { throw new Error("unused"); }
   });

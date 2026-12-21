@@ -22,7 +22,7 @@ const application = createCloudApplication({
     if (!bearer?.startsWith("Bearer test-")) throw new Error("Test session required");
     return {
       accountId: bearer.endsWith("-other") ? "other" : "owner",
-      authorizationSessionId: bearer.slice(7), scopes: new Set(scopes), reauthenticatedAt: new Date()
+      authorizationSessionId: bearer.slice(7), scopes: new Set(scopes)
     };
   }
 });

@@ -1,5 +1,4 @@
 import AppKit
-import AuthenticationServices
 import Combine
 import CorptieClientCore
 import CorptieConversation
@@ -32,46 +31,8 @@ struct CloudDirectoryRefreshPolicy {
     }
 }
 
-final class WebAuthenticationCallbackBridge: @unchecked Sendable {
-    typealias Delivery = @MainActor @Sendable (URL?, (any Error)?) -> Void
-
-    private struct Payload: @unchecked Sendable {
-        let callbackURL: URL?
-        let error: (any Error)?
-    }
-
-    private let lock = NSLock()
-    private let delivery: Delivery
-    private var completed = false
-
-    init(delivery: @escaping Delivery) {
-        self.delivery = delivery
-    }
-
-    func makeCompletionHandler() -> ASWebAuthenticationSession.CompletionHandler {
-        { [self] callbackURL, error in
-            complete(callbackURL: callbackURL, error: error)
-        }
-    }
-
-    func complete(callbackURL: URL?, error: (any Error)?) {
-        lock.lock()
-        guard !completed else {
-            lock.unlock()
-            return
-        }
-        completed = true
-        lock.unlock()
-
-        let payload = Payload(callbackURL: callbackURL, error: error)
-        Task { @MainActor [delivery] in
-            delivery(payload.callbackURL, payload.error)
-        }
-    }
-}
-
 @MainActor
-final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthenticationPresentationContextProviding {
+final class CloudRemoteAccessController: NSObject, ObservableObject {
     private static let connectionLog = Logger(subsystem: "com.corptie.connection", category: "MacCloudRecovery")
     static let shared = CloudRemoteAccessController()
 
@@ -103,7 +64,6 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
     private var operationGeneration = UUID()
     private var refreshTask: Task<MacAppCredentialStore.CloudState, Error>?
     private var credential: CloudCredential?
-    private var webSession: ASWebAuthenticationSession?
     private var agent: CloudRelayMacAgent?
     private var agentTask: Task<Void, Never>?
     private var restored = false
@@ -136,7 +96,11 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
         signedIn = true
         needsLogin = false
         accountNotice = nil
-        AccountProfileStore.shared.connect(client: client, deviceID: current.identity.id)
+        AccountProfileStore.shared.connect(client: client, deviceID: current.identity.id,
+                                           authorizationID: cloudAuthGeneration) { [weak self] in
+            guard let self else { throw CancellationError() }
+            _ = try await self.validCredential(configuration)
+        }
     }
 
     /// Transient network errors keep the current profile and saved login.
@@ -201,8 +165,8 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
         }
     }
 
-    func signIn() async {
-        guard !busy, !restoring else { return }
+    func signIn(email: String, password: String) async throws {
+        guard !busy, !restoring else { throw CloudEmailError.busy }
         busy = true
         accountNotice = nil
         let keepRemoteOff = signedIn && !enabled
@@ -213,14 +177,11 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
             let generation = UUID(); operationGeneration = generation
             refreshTask?.cancel(); refreshTask = nil
             let stored = try await vault.state(configuration: configuration)
-            let authorization = try CloudOAuthAuthorization(configuration: configuration)
-            let callback = try await authenticate(at: authorization.url)
-            let code = try authorization.code(from: callback, configuration: configuration)
-            let tokens = try await CloudOAuthTokenClient(configuration: configuration).exchange(
-                code: code, verifier: authorization.verifier
-            )
+            let tokens = try await CloudOAuthTokenClient(configuration: configuration)
+                .signIn(email: email, password: password)
+            try Task.checkCancellation()
             let name = Host.current().localizedName ?? "Corptie Mac"
-            guard generation == operationGeneration else { return }
+            guard generation == operationGeneration else { throw CancellationError() }
             // A successful session transfer closes the old relay immediately.
             // Stop it before renewal so its recovery cannot race the vault save.
             stopAgent()
@@ -230,9 +191,9 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
                 client: CloudDeviceClient(endpoint: configuration.endpoint, accessToken: tokens.accessToken)
             )
             let next = CloudCredential(tokens: tokens, identity: identity)
-            guard generation == operationGeneration else { return }
+            guard generation == operationGeneration else { throw CancellationError() }
             let savedGeneration = try await vault.save(next, configuration: configuration, expectedGeneration: stored.generation)
-            guard generation == operationGeneration else { return }
+            guard generation == operationGeneration else { throw CancellationError() }
             cloudAuthGeneration = UUID()
             directoryPolicy.invalidate()
             restored = true
@@ -249,17 +210,13 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
             guard try await registerAndLoad(next, configuration: configuration) else { return }
             status = "正在连接 Corptie Cloud…"
             startAgent()
-        } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
-            status = "Cloud 登录已取消"
-            accountNotice = status
         } catch {
             if installedNewLogin && enabled {
                 if requireLoginIfExpired(error) { return }
                 status = "账号已登录，设备注册未完成，正在自动重试…"
                 startAgent()
             } else {
-                status = "Cloud 登录未完成，请重试"
-                accountNotice = status
+                throw error
             }
         }
     }
@@ -378,12 +335,17 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
                 // Also reconcile the local mobile-device allowlist through the existing path.
                 try await registerAndLoad(current, configuration: configuration)
             } catch {
-                guard generation == cloudAuthGeneration, !requireLoginIfExpired(error) else { return }
+                guard generation == cloudAuthGeneration else { return }
+                if CloudDeviceManagement.loginExpired(error) { requireLoginIfExpired(error); return }
                 status = "设备已移除；设备列表暂未刷新，请稍后刷新核对。"
             }
         } catch is CancellationError {
         } catch {
-            guard generation == cloudAuthGeneration, !requireLoginIfExpired(error) else { return }
+            guard generation == cloudAuthGeneration else { return }
+            if CloudDeviceManagement.loginExpired(error) {
+                requireLoginIfExpired(error)
+                return
+            }
             status = CloudDeviceManagement.failureMessage(error)
         }
     }
@@ -633,32 +595,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
         return true
     }
 
-    private func authenticate(at url: URL) async throws -> URL {
-        try await withCheckedThrowingContinuation { continuation in
-            let bridge = WebAuthenticationCallbackBridge { [weak self] callback, error in
-                self?.webSession = nil
-                if let callback { continuation.resume(returning: callback) }
-                else { continuation.resume(throwing: error ?? CloudOAuthError.invalidCallback) }
-            }
-            let session = ASWebAuthenticationSession(
-                url: url,
-                callbackURLScheme: "corptie",
-                completionHandler: bridge.makeCompletionHandler()
-            )
-            session.presentationContextProvider = self
-            session.prefersEphemeralWebBrowserSession = true
-            webSession = session
-            if !session.start() {
-                bridge.complete(callbackURL: nil, error: CloudOAuthError.invalidCallback)
-            }
-        }
-    }
-
-    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        NSApp.keyWindow ?? NSApp.windows.first ?? ASPresentationAnchor()
-    }
-
-    private static func configuration() throws -> CloudOAuthConfiguration {
+    static func configuration() throws -> CloudOAuthConfiguration {
         #if DEBUG
         let override = ProcessInfo.processInfo.environment["CORPTIE_CLOUD_BASE_URL"]
         #else

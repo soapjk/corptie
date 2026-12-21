@@ -19,3 +19,15 @@ export type Account = {
   devices: AccountDevice[]
   issue?: 'offline' | 'expired' | 'restricted' | 'directory' | 'unconfirmed' | 'logout' | 'clear'
 }
+
+export type LoginAction =
+  | { op: 'login'; email: string; password: string }
+  | { op: 'register'; name: string; email: string; password: string }
+  | { op: 'recover' | 'resend'; email: string }
+
+export type LoginResult = 'signedIn' | 'verificationSent' | 'resetSent' | 'invalidCredentials'
+  | 'unverified' | 'registrationClosed' | 'invalidFields' | 'rateLimited' | 'offline' | 'unavailable' | 'busy'
+
+export interface LoginBridge {
+  submit(action: LoginAction): Promise<LoginResult>
+}

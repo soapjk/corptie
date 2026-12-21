@@ -8,11 +8,15 @@ public enum CloudDeviceManagement {
         }
     }
 
+    public static func loginExpired(_ error: any Error) -> Bool {
+        if let service = error as? ClientServiceFailure { return service.statusCode == 401 }
+        return error as? ClientConnectionError == .httpStatus(401)
+            || error as? ClientConnectionError == .invalidCredential
+            || error as? CloudOAuthRefreshError == .invalidGrant
+    }
+
     public static func failureMessage(_ error: any Error) -> String {
         if let failure = error as? ClientServiceFailure {
-            if failure.code == "RECENT_AUTHENTICATION_REQUIRED" {
-                return "为保护账号，移除设备需要最近 5 分钟内重新验证账号。验证后请重新确认要移除的设备。"
-            }
             return statusMessage(failure.statusCode)
         }
         if let failure = error as? ClientConnectionError, case .httpStatus(let status) = failure {

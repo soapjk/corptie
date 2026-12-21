@@ -10,6 +10,7 @@ import { createCloudAuth } from "../src/auth.js";
 import type { CloudConfig } from "../src/config.js";
 import { openCloudDatabase } from "../src/database.js";
 import { CloudMailer } from "../src/mail.js";
+import { CLOUD_NATIVE_SCOPES, NativeOAuthClientRegistry } from "../src/oauthClients.js";
 
 const config: CloudConfig = {
   downloads: loadDownloadCatalog({}),
@@ -179,13 +180,14 @@ test("native OAuth preserves profile scopes and separates account edits from dev
       client_id: "corptie-ios", redirect_uri: "corptie://oauth/callback", response_type: "code",
       resource: `${baseUrl}/v1`, code_challenge: challenge, code_challenge_method: "S256", state: "b".repeat(43)
     });
-    async function authorize(scope: string) {
+    async function authorize(scope: string, clientId = "corptie-ios") {
+      query.set("client_id", clientId);
       query.set("scope", scope);
       const authorization = await fetch(`${baseUrl}/api/auth/oauth2/authorize?${query}`, {
         headers: { cookie }, redirect: "manual"
       });
       assert.equal(authorization.status, 200);
-      return exchange(new URL((await authorization.json() as { url: string }).url), "corptie-ios");
+      return exchange(new URL((await authorization.json() as { url: string }).url), clientId);
     }
     async function exchange(callback: URL, clientId: string) {
       assert.equal(callback.protocol, "corptie:");
@@ -200,11 +202,42 @@ test("native OAuth preserves profile scopes and separates account edits from dev
         })
       });
       assert.equal(token.status, 200);
-      const accessToken = (await token.json() as { access_token: string }).access_token;
-      assert.ok(accessToken);
-      return accessToken;
+      const pair = await token.json() as { access_token: string; refresh_token?: string };
+      assert.ok(pair.access_token);
+      return pair;
     }
-    const accessToken = await authorize("openid profile email offline_access devices:read devices:write devices:manage");
+    const fullGrant = CLOUD_NATIVE_SCOPES.join(" ");
+    // The app starts without a browser cookie. Use the provider's JSON reply
+    // and signed query directly, never loading the login page or following a redirect.
+    for (const client of ["corptie-ios", "corptie-macos"]) {
+      const native = new URLSearchParams(query);
+      native.set("client_id", client);
+      native.set("scope", [...CLOUD_NATIVE_SCOPES].sort().join(" "));
+      const start = await fetch(baseUrl + "/api/auth/oauth2/authorize?" + native, {
+        headers: { accept: "application/json" }, redirect: "error"
+      });
+      assert.equal(start.status, 200);
+      const page = new URL((await start.json() as { url: string }).url, baseUrl);
+      assert.equal(page.origin, baseUrl);
+      assert.equal(page.pathname, "/auth/sign-in");
+      assert.ok(page.searchParams.get("sig"));
+      for (const [key, value] of native) assert.deepEqual(page.searchParams.getAll(key), [value]);
+      const reply = await fetch(baseUrl + "/api/auth/sign-in/email", {
+        method: "POST", headers: { ...headers, accept: "application/json" }, redirect: "error",
+        body: JSON.stringify({ email, password, oauth_query: page.search.slice(1) })
+      });
+      assert.equal(reply.status, 200);
+      const callback = new URL((await reply.json() as { url: string }).url);
+      assert.equal(callback.hostname, "oauth");
+      assert.equal(callback.pathname, "/callback");
+      const issued = await exchange(callback, client);
+      assert.ok(issued.refresh_token);
+      assert.equal((await fetch(baseUrl + "/v1/account", {
+        headers: { authorization: "Bearer " + issued.access_token }
+      })).status, 200);
+    }
+    const { access_token: accessToken, refresh_token: refreshToken } = await authorize(fullGrant);
+    assert.ok(refreshToken);
     const claims = JSON.parse(Buffer.from(accessToken.split(".")[1]!, "base64url").toString("utf8")) as {
       aud: string[]; iss: string; sid: string; scope: string;
     };
@@ -231,7 +264,7 @@ test("native OAuth preserves profile scopes and separates account edits from dev
     assert.equal(legacy.status, 200);
     assert.equal((await legacy.json() as { sub: string }).sub, info.sub);
     const scopedRead = async (scope: string) => fetch(accountUrl, {
-      headers: { authorization: "Bearer " + await authorize(scope) }
+      headers: { authorization: "Bearer " + (await authorize(scope)).access_token }
     });
     assert.equal((await scopedRead("devices:read")).status, 403);
     const limited = await scopedRead("openid profile devices:read");
@@ -244,6 +277,18 @@ test("native OAuth preserves profile scopes and separates account edits from dev
       method: "POST", headers: { ...headers, cookie, ...extras },
       body: JSON.stringify({ subject: info.sub, name: "新名字", ...data })
     });
+    const editAsApp = (token: string, data: object) => fetch(accountUrl, {
+      method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + token },
+      body: JSON.stringify({ subject: info.sub, name: "App", ...data })
+    });
+    new NativeOAuthClientRegistry(database, baseUrl + "/v1").register({
+      clientId: "other-app", name: "Other", redirectUris: ["corptie://oauth/callback"]
+    });
+    const otherApp = await authorize(fullGrant, "other-app");
+    const readOnly = await authorize("openid profile email devices:read");
+    assert.equal((await editAsApp(otherApp.access_token, {})).status, 403);
+    assert.equal((await editAsApp(readOnly.access_token, {})).status, 403);
+    assert.equal((await editAsApp(accessToken, { subject: "other" })).status, 403);
     assert.equal((await change({}, authHeaders)).status, 403);
     assert.equal((await change({ subject: "other" })).status, 403);
     assert.equal((await change({}, { origin: "https://other.example.test" })).status, 403);
@@ -300,11 +345,11 @@ test("native OAuth preserves profile scopes and separates account edits from dev
       return (await result.json() as { devices: { id: string; publicKey: string; revokedAt: string | null }[] }).devices;
     };
     assert.deepEqual((await readDevices()).map(d => d.id), [device.id]);
-    query.set("scope", "openid profile email offline_access devices:read devices:write devices:manage");
+    query.set("scope", fullGrant);
     for (const client of ["corptie-ios", "corptie-macos"]) {
       query.set("client_id", client);
       // fetch adds Sec-Fetch-Mode: cors, which asks the provider for JSON.
-      // Exercise the same top-level redirect as ASWebAuthenticationSession.
+      // Keep the legacy browser redirect working for already released clients.
       const login = await new Promise<IncomingMessage>((resolve, reject) => {
         get(baseUrl + "/api/auth/oauth2/authorize?" + query, {
           headers: { cookie, accept: "text/html", "sec-fetch-mode": "navigate" }
@@ -323,7 +368,8 @@ test("native OAuth preserves profile scopes and separates account edits from dev
         body: JSON.stringify({ email, password, oauth_query: page.searchParams.toString() })
       });
       assert.equal(fresh.status, 200);
-      const freshToken = await exchange(new URL((await fresh.json() as { url: string }).url), client);
+      const { access_token: freshToken } = await exchange(new URL((await fresh.json() as { url: string }).url), client);
+      assert.equal((await editAsApp(freshToken, { name: "Mac" })).status, 200);
       assert.equal((await registerMac(freshToken)).status, 201);
       assert.equal((await registerMac(freshToken)).status, 201);
     }
@@ -332,22 +378,37 @@ test("native OAuth preserves profile scopes and separates account edits from dev
     assert.ok(after.every(d => d.revokedAt === null));
     assert.equal(after.find(d => d.id === device.id)?.publicKey, device.publicKey);
     assert.equal(after.find(d => d.id === mac.id)?.publicKey, mac.publicKey);
-    const remove = () => fetch(`${baseUrl}/v1/devices/${device.id}`, {
-      method: "DELETE", headers: { authorization: `Bearer ${accessToken}` }
-    });
-    const signInAt = database.prepare('SELECT createdAt FROM "session" WHERE id = ?').get(claims.sid) as { createdAt: string };
     database.prepare('UPDATE "session" SET createdAt = ? WHERE id = ?')
-      .run(new Date(Date.now() - 6 * 60_000).toISOString(), claims.sid);
-    const staleEdit = await change({});
-    assert.equal(staleEdit.status, 403);
-    assert.equal((await staleEdit.json() as { code: string }).code, "RECENT_AUTHENTICATION_REQUIRED");
-    const stale = await remove();
-    assert.equal(stale.status, 403);
-    assert.equal((await stale.json() as { code: string }).code, "RECENT_AUTHENTICATION_REQUIRED");
-    database.prepare('UPDATE "session" SET createdAt = ? WHERE id = ?').run(signInAt.createdAt, claims.sid);
-    const removed = await remove();
+      .run(new Date(Date.now() - 24 * 60 * 60_000).toISOString(), claims.sid);
+    assert.equal((await change({ name: "Website" })).status, 200);
+    assert.equal((await editAsApp(accessToken, { picture: "data:image/jpeg;base64," + input.toString("base64") })).status, 200);
+    const refresh = await fetch(baseUrl + "/api/auth/oauth2/token", {
+      method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "refresh_token", client_id: "corptie-ios", refresh_token: refreshToken, resource: baseUrl + "/v1"
+      })
+    });
+    assert.equal(refresh.status, 200);
+    const renewed = (await refresh.json() as { access_token: string }).access_token;
+    const rename = await editAsApp(renewed, { name: "Updated" });
+    assert.equal(rename.status, 200);
+    assert.equal((await rename.json() as typeof updated).picture, updated.picture);
+    const reset = await editAsApp(renewed, { picture: null });
+    assert.equal(reset.status, 200);
+    assert.equal((await reset.json() as typeof updated).picture, null);
+
+    const remove = (id: string, headers: Record<string, string>) => fetch(devicesURL + "/" + id, {
+      method: "DELETE", headers
+    });
+    assert.equal((await remove(device.id, { cookie })).status, 403);
+    assert.equal((await remove(device.id, { cookie, origin: baseUrl, ...authHeaders })).status, 403);
+    assert.equal((await remove(device.id, { authorization: "Bearer " + readOnly.access_token })).status, 403);
+    const removed = await remove(device.id, { authorization: "Bearer " + renewed });
     assert.equal(removed.status, 200);
     assert.ok((await removed.json() as { device: { revokedAt: string } }).device.revokedAt);
+    assert.equal((await remove(mac.id, authHeaders)).status, 401);
+    assert.equal((await editAsApp(renewed, { name: "Revoked" })).status, 401);
+    assert.equal(database.prepare('SELECT name FROM "user" WHERE id = ?').get(info.sub)!.name, "App");
     const tampered = await fetch(`${baseUrl}/v1/devices`, {
       headers: { authorization: `Bearer ${accessToken.slice(0, -2)}aa` }
     });

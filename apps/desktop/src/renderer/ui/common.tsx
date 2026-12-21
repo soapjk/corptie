@@ -55,9 +55,9 @@ export function useLoad<T>(load: () => Promise<T>, key: string) {
 export function explain(error: unknown) {
   const messages: Record<string, string> = {
     ACCOUNT_VERIFY: '无法打开 Cloud 验证页，请检查网络后重试。', ACCOUNT_BUSY: '正在处理账号操作，请稍后重试。',
-    ACCOUNT_CANCELLED: '已取消账号验证。', ACCOUNT_CHANGED: '账号已变化，请刷新并使用同一账号验证。',
+    ACCOUNT_CANCELLED: '已取消账号验证。', ACCOUNT_CHANGED: '账号已变化，请刷新后核对。',
     ACCOUNT_REJECTED: 'Cloud 未接受修改，请检查输入后重试。', DEVICE_CHANGED: '设备已变化，请刷新后重试。',
-    RECENT_AUTHENTICATION_REQUIRED: '撤销设备需要最近 5 分钟内登录。请退出后重新登录并核对设备。',
+    ACCOUNT_WRITE_DENIED: '当前账号无权执行此操作，请刷新后核对。',
     HOST_ACCESS_DENIED: '设备授权已变化，请刷新设备。', HOST_UNREACHABLE: '共享设备离线，请检查连接并重试。',
     HOST_OPERATION_UNAVAILABLE: '该共享设备不支持此操作。',
     DEVICE_REVOKED: '授权已撤销，请重新配对。', AUTH_REQUIRED: '授权已失效，请重新配对。', PAIRING_NOT_APPROVED: '请在 Mac 上批准设备后再连接。',

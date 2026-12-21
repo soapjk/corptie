@@ -3,6 +3,33 @@ import UIKit
 
 final class ConversationNavigationTests: XCTestCase {
     @MainActor
+    func testNativeLoginAndRecoveryNavigation() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["CORPTIE_NATIVE_LAYOUT_TESTS"] = "1"
+        app.launchEnvironment["CORPTIE_LOGIN_UI_TEST"] = "1"
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+        let submit = app.buttons["login.submit"]
+        XCTAssertTrue(submit.waitForExistence(timeout: 30))
+        XCTAssertGreaterThanOrEqual(submit.frame.height, 44)
+        XCTAssertTrue(app.buttons["login.pair"].exists)
+        XCTAssertTrue(app.secureTextFields["密码"].exists)
+        app.buttons["显示密码"].tap()
+        XCTAssertTrue(app.textFields["密码"].waitForExistence(timeout: 3))
+        app.buttons["隐藏密码"].tap()
+        app.buttons["忘记密码？"].tap()
+        XCTAssertTrue(app.staticTexts["找回密码"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.secureTextFields["密码"].exists)
+        submit.tap()
+        XCTAssertTrue(app.staticTexts["login.error"].waitForExistence(timeout: 3))
+        app.buttons["返回登录"].tap()
+        app.buttons["创建账号"].tap()
+        XCTAssertTrue(app.textFields["显示名"].waitForExistence(timeout: 3))
+        app.buttons["返回"].tap()
+        XCTAssertTrue(app.staticTexts["登录 Corptie"].exists)
+    }
+
+    @MainActor
     func testAccountDirectoryAndSecurityRows() throws {
         let app = XCUIApplication()
         app.launchEnvironment["CORPTIE_NATIVE_LAYOUT_TESTS"] = "1"

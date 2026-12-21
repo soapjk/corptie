@@ -251,9 +251,7 @@ export const ACCOUNT_JS = String.raw`
       renderDevices();
     } catch (error) {
       if (signal.aborted || (error.status === 401 && expire(error))) return;
-      const verify = error.code === "RECENT_AUTHENTICATION_REQUIRED";
-      el("login").hidden = !verify;
-      message(directory, verify ? "请重新登录后再确认撤销。" : "未能确认撤销结果，请刷新设备核对。", true);
+      message(directory, error.status === 403 ? "当前账号无权移除此设备。" : "未能确认撤销结果，请刷新设备核对。", true);
       el("device-retry").hidden = false;
     } finally { busy = false; }
   }
@@ -315,10 +313,9 @@ export const ACCOUNT_JS = String.raw`
       message(status, "资料已保存。");
     } catch (error) {
       if (signal.aborted || (error.status === 401 && expire(error))) return;
-      if (!submitted && error.code === "RECENT_AUTHENTICATION_REQUIRED") {
-        message(el("edit-error"), "请重新登录同一账号后再编辑。草稿不会保存。", true);
-        el("verify").hidden = false;
-      } else if (error.status === 403) {
+      if (!submitted && error.status === 403) {
+        message(el("edit-error"), "账号已变化或无权修改资料，请刷新后核对。", true);
+      } else if (submitted && error.status === 403) {
         expire(error);
       } else if (!submitted && error.status >= 400 && error.status < 500) {
         message(el("edit-error"), "未能保存，请检查显示名和图片。", true);
@@ -350,7 +347,6 @@ export const ACCOUNT_JS = String.raw`
     if (!current || busy) return;
     field.value = current.name || "";
     message(el("edit-error"), "");
-    el("verify").hidden = true;
     updateDraft(); editor.showModal(); field.focus();
   });
   el("choose").addEventListener("click", () => file.click());

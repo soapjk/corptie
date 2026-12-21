@@ -346,7 +346,7 @@ public struct CloudDeviceRemovalMessage: View {
 
     public var body: some View {
         if let device {
-            Text("\(device.displayName)\n注册于 \(device.createdAt.formatted(date: .abbreviated, time: .shortened))\n设备编号 \(device.id.uuidString)\n\n这台设备将失去 Cloud 访问权限，现有远程连接会关闭。不会删除业务数据，也不会移除独立的局域网配对。\(disconnectsCurrentMac ? "\n\n你正在连接这台 Mac；移除后当前连接将断开，需要在 Mac 上重新登录才能再次接入。" : "")\n\n此操作需要最近重新验证账号。")
+            Text("\(device.displayName)\n注册于 \(device.createdAt.formatted(date: .abbreviated, time: .shortened))\n设备编号 \(device.id.uuidString)\n\n这台设备将失去 Cloud 访问权限，现有远程连接会关闭。不会删除业务数据，也不会移除独立的局域网配对。\(disconnectsCurrentMac ? "\n\n你正在连接这台 Mac；移除后当前连接将断开，需要在 Mac 上重新登录才能再次接入。" : "")")
         }
     }
 }

@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { Desktop, Event } from '../bridge/api'
+import type { LoginBridge } from '../bridge/account'
 
 if (!process.contextIsolated || !process.sandboxed) throw new Error('DESKTOP_ISOLATION_REQUIRED')
 
@@ -58,4 +59,9 @@ const api: Desktop = {
     return () => { ipcRenderer.removeListener('desktop:event', listener) }
   }
 }
-contextBridge.exposeInMainWorld('desktop', api)
+if (location.pathname === '/login' || location.pathname === '/recover') {
+  const login: LoginBridge = { submit: action => ipcRenderer.invoke('desktop:cloud-login', action) }
+  contextBridge.exposeInMainWorld('cloudLogin', login)
+} else {
+  contextBridge.exposeInMainWorld('desktop', api)
+}

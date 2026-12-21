@@ -200,7 +200,7 @@ register('copy', z.tuple([z.string().min(1).max(1000000)]), (_, text) => clipboa
 register('boot', z.tuple([]), ({ key, label, hub }) => ({ host: key ? directory.resolve(scopeOf(key), true).source.host : hub.source.host,
   floating: key, label, platform: process.platform }))
 register('account', z.tuple([accountAction]), ({ win }, action) => {
-  account ??= cloudAccount(win, testing)
+  account ??= cloudAccount(win, testing, { home, partition: uiPartition, overlay: windowOverlay })
   return account.perform(action)
 })
 register('accountPicture', z.tuple([z.uuid()]), async (_, owner) => {
@@ -416,7 +416,7 @@ app.whenReady().then(() => {
   })
   profile.on('will-download', e => e.preventDefault())
   profile.protocol.handle('corptie-ui', async req => {
-    if (req.url === home) return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': policy } })
+    if (req.url === home || req.url === home + 'login' || req.url === home + 'recover') return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': policy } })
     const file = req.url.slice(home.length)
     const avatar = /^avatar\/([0-9a-f-]{36})\/([^/]+)$/.exec(file)
     if (avatar && req.method === 'GET') {

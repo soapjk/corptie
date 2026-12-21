@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import AuthenticationServices
 import CorptieClientCore
 import CorptieConversation
 import Observation
@@ -50,7 +49,9 @@ struct CorptieMobileApp: App {
                     #endif
                 } else if runsIsolatedNativeTests {
                     #if DEBUG && targetEnvironment(simulator)
-                    if ProcessInfo.processInfo.environment["CORPTIE_ACCOUNT_UI_TEST"] == "1" {
+                    if ProcessInfo.processInfo.environment["CORPTIE_LOGIN_UI_TEST"] == "1" {
+                        MobileCloudLogin(connection: connection)
+                    } else if ProcessInfo.processInfo.environment["CORPTIE_ACCOUNT_UI_TEST"] == "1" {
                         AccountLayoutFixture()
                     } else {
                         Color.clear
@@ -202,9 +203,9 @@ struct PairingView: View {
     @State private var scannedPayload: String?
     @State private var initialScanFinished = false
     @State private var manualExpanded = false
-    @State private var cloudSignIn = CloudSignInSession()
+    @State private var showLogin = false
+    @State private var offeredLogin = false
     @State private var cloudRevocation: CloudDevice?
-    @State private var cloudLoginTask: Task<Void, Never>?
     @Environment(\.scenePhase) private var scenePhase
     private enum Scanner: String, Identifiable { case camera; var id: String { rawValue } }
     var body: some View {
@@ -245,7 +246,7 @@ struct PairingView: View {
                             let macs = connection.availableCloudMacs
                             if connection.accountDirectory == .registrationRequiresLogin {
                                 Text("本机登记冲突，请重新登录。").foregroundStyle(.secondary)
-                                Button("重新登录") { startCloudSignIn() }
+                                Button("重新登录") { showLogin = true }
                                     .corptieFormRow().disabled(connection.cloudSignInPreparing || connection.busy)
                             } else if connection.cloudAccountNeedsRecovery {
                                 Text(connection.cloudAccountStatus).foregroundStyle(.secondary)
@@ -303,7 +304,7 @@ struct PairingView: View {
                             } else if connection.cloudAccountState == .reauthenticationRequired {
                                 Text(connection.cloudAccountStatus)
                             }
-                            Button("登录 Corptie Cloud", systemImage: "person.crop.circle") { startCloudSignIn() }
+                            Button("登录 Corptie Cloud", systemImage: "person.crop.circle") { showLogin = true }
                                 .corptieFormRow().fontWeight(.semibold)
                                 .disabled(connection.cloudSignInPreparing)
                             Text("登录后可在外网连接同账号下的 Mac。账号凭据保存在系统钥匙串，通信内容端到端加密。")
@@ -417,7 +418,17 @@ struct PairingView: View {
             .task(id: "\(scenePhase)-\(connection.cloudAccountNeedsRecovery)") {
                 if !addingLANHost, scenePhase == .active { await connection.runCloudAccountRecovery() }
             }
-            .onDisappear { cloudLoginTask?.cancel(); cloudLoginTask = nil }
+            .onAppear {
+                guard !offeredLogin, !addingLANHost else { return }
+                offeredLogin = true
+                if connection.cloudAccountState == .signedOut && connection.claim == nil &&
+                    (cloudOnly || (connection.address.isEmpty && PadPairedHosts.shared.addresses.isEmpty)) {
+                    showLogin = true
+                }
+            }
+            .fullScreenCover(isPresented: $showLogin) {
+                MobileCloudLogin(connection: connection)
+            }
             .sheet(item: $scanner, onDismiss: {
                 guard let payload = scannedPayload else { return }
                 scannedPayload = nil
@@ -437,20 +448,12 @@ struct PairingView: View {
                 Button("取消", role: .cancel) { cloudRevocation = nil }
                 Button("移除设备", role: .destructive) {
                     cloudRevocation = nil
-                    Task { await connection.revokeCloudDevice(device, verifyAccount: CloudSignInSession.verifyDeviceManagement) }
+                    Task { await connection.revokeCloudDevice(device) }
                 }
             } message: { device in
                 CloudDeviceRemovalMessage(device: device,
                     disconnectsCurrentMac: device.id == connection.connectedCloudMacID)
             }
-        }
-    }
-
-    private func startCloudSignIn() {
-        guard cloudLoginTask == nil else { return }
-        cloudLoginTask = Task { @MainActor in
-            defer { cloudLoginTask = nil }
-            await cloudSignIn.signIn(connection)
         }
     }
 

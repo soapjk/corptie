@@ -111,8 +111,8 @@ export function renderAccountPage(): string {
         <button data-choose>更换头像</button><button data-default>使用默认头像</button>
       </div>
       <label>显示名<input type="text" data-display-name required autocomplete="off"></label>
-      <p class="muted">限 1 到 100 个字符。确认保存时只上传裁剪后的头像。更改需要最近 5 分钟内验证的同一账号。</p>
-      <p data-edit-error role="alert"></p><a data-verify href="/auth/sign-in" hidden>重新登录以验证账号</a>
+      <p class="muted">显示名限 1 到 100 个字符。保存时只上传裁剪后的头像。</p>
+      <p data-edit-error role="alert"></p>
       <div class="actions"><button data-cancel>取消</button><button data-save class="primary">确认保存</button></div>
     </dialog>
   </main>`, "account");

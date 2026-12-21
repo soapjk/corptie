@@ -53,6 +53,50 @@ async function group(key,options,actions) {
   } finally { await p.close() }
 }
 try {
+  for (const dark of [false, true]) {
+    await group('login', { login: true, dark, width: 454, height: 562 }, async (p, shot) => {
+      const appearance = dark ? 'dark' : 'light'
+      const email = p.getByLabel('邮箱', { exact: true })
+      const password = p.getByLabel('密码', { exact: true })
+      const checkFit = async () => {
+        const fits = await p.locator('.cloud-login').evaluate(el =>
+          el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight + 1)
+        if (!fits) throw Error('登录窗口内容超出范围')
+      }
+      await checkFit()
+      await shot(appearance)
+      await click(p, '登录')
+      await wait(p, '[role=alert]')
+      await email.fill('user@example.test')
+      await password.fill('fixture-test')
+      await click(p, '显示密码')
+      if (await password.getAttribute('type') !== 'text') throw Error('未显示密码')
+      await click(p, '隐藏密码')
+      if (await password.getAttribute('type') !== 'password') throw Error('未隐藏密码')
+      await password.press('Enter')
+      await p.getByText('邮箱或密码不正确，请重试。').waitFor()
+      if (await password.inputValue() !== '') throw Error('错误密码未清空')
+      await email.fill('verify@example.test')
+      await password.fill('fixture-test')
+      await click(p, '登录')
+      await click(p, '重新发送验证邮件')
+      await p.getByText('请查收邮件').waitFor()
+      await click(p, '返回登录')
+      await click(p, '忘记密码？')
+      if (await password.count()) throw Error('找回密码仍有密码框')
+      await click(p, '发送重置邮件')
+      await p.getByText('请查收邮件').waitFor()
+      await click(p, '返回登录')
+      await click(p, '创建账号')
+      await checkFit()
+      await shot('register-' + appearance)
+      await p.getByLabel('显示名').fill('Sample')
+      await password.fill('fixture-pass')
+      await click(p, '创建账号')
+      await p.getByText('请查收邮件').waitFor()
+      if (!p.url().endsWith('/login')) throw Error('意外跳转到外部页面')
+    })
+  }
   await group('work', {}, async (p,shot) => {
     await shot('grouped','[data-message=summary]')
     await p.locator('.project-name').first().hover()
@@ -228,7 +272,7 @@ try {
     await click(p,'编辑资料')
     await shot('edit','.modal')
     await p.locator('.modal input').last().fill('   ')
-    await click(p,'验证账号')
+    await click(p,'保存')
     await shot('invalid','.modal [role=alert]')
     await click(p,'取消')
     await click(p,'退出登录')

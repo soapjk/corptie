@@ -86,10 +86,7 @@ test("HTTP control plane keeps device inventory isolated by authenticated accoun
       return {
         accountId,
         authorizationSessionId: request.headers.get("x-test-session") ?? `session:${accountId}`,
-        scopes: new Set(scopes),
-        reauthenticatedAt: request.headers.get("x-test-reauth") === "fresh"
-          ? new Date(now.getTime() - 60_000)
-          : new Date(now.getTime() - 10 * 60_000)
+        scopes: new Set(scopes)
       };
     },
     now: () => now
@@ -114,16 +111,13 @@ test("HTTP control plane keeps device inventory isolated by authenticated accoun
     });
     assert.deepEqual(await otherAccount.json(), { devices: [] });
 
-    const staleRevoke = await fetch(`${baseUrl}/v1/devices/${input.id}`, {
-      method: "DELETE",
-      headers: { "x-test-account": "account:a" }
+    const foreign = await fetch(`${baseUrl}/v1/devices/${input.id}`, {
+      method: "DELETE", headers: { "x-test-account": "account:b" }
     });
-    assert.equal(staleRevoke.status, 403);
-    assert.equal((await staleRevoke.json() as { code: string }).code, "RECENT_AUTHENTICATION_REQUIRED");
+    assert.equal(foreign.status, 404);
 
     const revoked = await fetch(`${baseUrl}/v1/devices/${input.id}`, {
-      method: "DELETE",
-      headers: { "x-test-account": "account:a", "x-test-reauth": "fresh" }
+      method: "DELETE", headers: { "x-test-account": "account:a" }
     });
     assert.equal(revoked.status, 200);
     assert.deepEqual(observedScopes, [

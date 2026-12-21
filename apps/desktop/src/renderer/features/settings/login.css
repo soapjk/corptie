@@ -1,0 +1,39 @@
+.cloud-login {
+  height:100%; overflow:auto; position:relative; isolation:isolate; text-align:center;
+  background:linear-gradient(light-dark(#f8f8fa,#1f1f22),light-dark(white,#19191b) 28%);
+  color:light-dark(#161618,#f6f6f7); font-size:14px; line-height:21px; padding:51px 24px 20px;
+}
+.login-drag {position:fixed;top:0;left:0;right:0;height:32px;-webkit-app-region:drag}
+.cloud-login .login-weave {
+  position:absolute;top:11px;left:0;width:100%;height:166px;z-index:-1;pointer-events:none;
+  fill:none;stroke:light-dark(#88879238,#bab9c52b);stroke-width:.64;
+}
+.cloud-login img {display:block;margin:auto}
+.cloud-login h1 {font-size:26px;line-height:1.25;letter-spacing:-.65px;margin-top:13px}
+.cloud-login>p {color:var(--soft);margin-top:8px}
+.cloud-login form {margin:33px auto 0;max-width:340px}
+.cloud-login fieldset {padding:0;margin:0;border:0;min-width:0;text-align:left}
+.cloud-login fieldset>div+div {margin-top:21px}
+.cloud-login label {font-weight:500}
+.login-label {display:flex;align-items:center;justify-content:space-between}
+.login-label button {padding:0 5px;font-size:13px;color:var(--soft);margin-right:-5px}
+.login-field {
+  display:flex;align-items:center;padding:0 12px;gap:10px;height:44px;margin-top:8px;
+  background:light-dark(#f7f7f8,#242426);border:1px solid light-dark(#e0e0e3,#3d3d41);
+  border-radius:8px;color:var(--quiet);
+}
+.login-field:focus-within {background:var(--selection);border-color:var(--quiet)}
+.login-field input {flex:1;color:var(--ink);height:100%;padding:0}
+.login-field input::placeholder {color:var(--quiet)}
+.login-field .icon {width:32px;height:32px;margin-right:-7px}
+.cloud-login .warning {margin-top:10px;font-size:13px}
+.cloud-login button.primary {margin-top:27px;height:44px;width:100%;font-size:15px;font-weight:600;background:light-dark(#1b1b1d,#f2f2f3)}
+.cloud-login .warning+button {margin-top:10px}
+.login-alt {margin-top:21px;color:var(--soft)}
+.login-alt button {color:var(--ink);padding:2px 4px;font-weight:500}
+.login-address {overflow-wrap:anywhere;user-select:text}
+.cloud-login.registering {padding-top:33px}
+.registering .login-weave {top:-16px}
+.registering img {width:56px;height:56px}
+.registering h1 {margin-top:4px}
+.registering form,.registering fieldset>div+div,.registering button.primary,.registering .login-alt {margin-top:12px}

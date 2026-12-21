@@ -64,19 +64,21 @@ public final class CorptieBrandLogoView: UIView {
     }
 }
 
-/// Mounted only during the initial restore at the mobile app root.
+/// Startup animation and the static mark on the login page.
 public struct CorptieStartupTie: UIViewRepresentable {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
-    public init() {}
+    private let animated: Bool
+
+    public init(animated: Bool = true) { self.animated = animated }
 
     public func makeUIView(context: Context) -> CorptieStartupTieView {
         CorptieStartupTieView()
     }
 
     public func updateUIView(_ view: CorptieStartupTieView, context: Context) {
-        view.playing = !reduceMotion && scenePhase == .active
+        view.playing = animated && !reduceMotion && scenePhase == .active
     }
 
     public static func dismantleUIView(_ view: CorptieStartupTieView, coordinator: ()) {
