@@ -3329,3 +3329,6 @@
 "包内 MCP Server" = "MCP server in package";
 "目标版本" = "Target version";
 "OpenAI-compatible Base URL（例如 https://example.com/v1）" = "OpenAI-compatible base URL (e.g. https://example.com/v1)";
+"当前生效" = "Active now";
+"待保存" = "Unsaved";
+"底层能力模型" = "Background model";

@@ -29,6 +29,36 @@ private func engineTransport(_ host: String, delay: Duration? = nil) throws -> B
 }
 
 struct ProviderSettingsTests {
+    @MainActor @Test func localAccountChangesPreserveUnrelatedDraftsAndOnlyStageNewAccounts() async throws {
+        let host = ProviderSettingsHost(id: "mac", name: "Mac", isLocal: true) {
+            let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1:4000")!)
+            return BackendTransport(endpoint: endpoint, data: { request in
+                let url = try #require(request.url)
+                #expect(request.httpMethod == "GET")
+                let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+                let json = #"""
+                {"serverId":"mac","engines":[{"id":"p","name":"P","enabled":true,"controlled":false,
+                  "programs":[],"sources":[],"supportsAccountManagement":true,"accountId":"a","accounts":[
+                    {"id":"a","name":"A","current":true,"selectable":true},
+                    {"id":"b","name":"B","current":false,"selectable":true}]}]}
+                """#
+                return (Data(json.utf8), response)
+            }, bytes: { _ in throw ClientConnectionError.invalidResponse })
+        }
+        let model = ProviderSettingsState()
+        model.install([host])
+        await model.load()
+        let engine = try #require(model.catalog?.engines.first)
+        model.stage(engine) { $0.enabled = false }
+        model.localAccountsChanged(for: "p", addedAccountID: "b")
+        await model.load()
+        #expect(model.selection(engine).accountId == "a")
+        #expect(model.selection(engine).enabled == false)
+        model.localAccountsChanged(for: "p", addedAccountID: "new")
+        #expect(model.selection(engine).accountId == "new")
+        #expect(model.selection(engine).enabled == false)
+    }
+
     @Test func singleWeeklyWindowDoesNotCreateAShortQuotaOrDoubleCountDefault() throws {
         let json = #"""
         {"id":"pro","name":"Work","current":true,"state":"ready","plan":"pro","usage":{

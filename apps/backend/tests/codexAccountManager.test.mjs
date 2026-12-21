@@ -28,6 +28,31 @@ async function fixture(t, extra = {}) {
   return { manager, registry, root, original, options };
 }
 
+test("only explicit quota expiration requests login and stale probes cannot invalidate new credentials", async t => {
+  const { manager, registry, root } = await fixture(t);
+  const profile = registry.current;
+  const loginRequired = async () => (await manager.list()).accounts.find(row => row.id === profile.profileId).loginRequired;
+  const expired = Object.assign(new Error("quota"), { stderr: '401 Unauthorized {"error":{"code":"token_expired"}}' });
+  const fail = error => manager.observeQuota(profile, async () => { throw error; });
+  await assert.rejects(fail(new Error("timeout")), /timeout/);
+  await assert.rejects(fail(Object.assign(new Error("other"), { stderr: "401 Unauthorized" })), /other/);
+  assert.equal(await loginRequired(), false);
+  await assert.rejects(fail(expired), expired);
+  assert.equal(await loginRequired(), true);
+  await manager.observeQuota(profile, async () => ({ available: true }));
+  assert.equal(await loginRequired(), false);
+  await assert.rejects(fail(expired), expired);
+  const source = { kind: "file", path: join(root, "renewed.json") };
+  await writeFile(source.path, credential("old", "renewed"));
+  const late = manager.observeQuota(profile, async () => {
+    await manager.operation({ action: "import", accountId: profile.profileId, source });
+    throw expired;
+  });
+  await assert.rejects(late, expired);
+  assert.equal(await loginRequired(), false);
+  assert.equal(registry.current.profileId, profile.profileId);
+});
+
 test("migration and default switching preserve the original account and its session binding", async t => {
   const { manager, registry, root, original, options } = await fixture(t);
   const old = registry.current;

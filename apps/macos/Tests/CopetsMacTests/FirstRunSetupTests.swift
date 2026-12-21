@@ -6,6 +6,22 @@ import Testing
 @testable import CorptieMac
 
 struct FirstRunSetupTests {
+    @Test func accountRequiresLoginOnlyForCredentialProblems() throws {
+        func account(_ state: String) throws -> ProviderAccount {
+            let json = #"""
+            {"id":"a","name":"A","accountLabel":"A","state":"\#(state)","runtimeDirectory":"","credentialPath":"",
+             "sessionCount":0,"canSelect":true,"canDelete":false,"canReauthorize":true}
+            """#
+            return try JSONDecoder().decode(ProviderAccount.self, from: Data(json.utf8))
+        }
+        var ready = try account("ready")
+        #expect(!ready.requiresLogin)
+        ready.loginRequired = true
+        #expect(ready.requiresLogin)
+        #expect(try account("needs_auth").requiresLogin)
+        #expect(try !account("signing_in").requiresLogin)
+    }
+
     @Test func providerAccountShowsIdentifyingLabelAcrossLegacyAndRenamedAccounts() {
         func label(_ name: String, _ identity: String) -> String {
             ProviderAccount(id: "profile-42", name: name, accountLabel: identity, state: "ready",
@@ -114,7 +130,9 @@ struct FirstRunSetupTests {
         // local login, no separate "管理账号" sheet, and one trailing plus.
         #expect(!accounts.contains("管理账号…"))
         #expect(!accounts.contains("ProviderAccountManagerSheet"))
-        #expect(!accounts.contains(".sheet(isPresented:"))
+        #expect(accounts.contains("if settings == nil && addPage != .hidden { addFlow }"))
+        #expect(accounts.contains("settings != nil && addPage != .hidden"))
+        #expect(accounts.contains("accountID: target?.id"))
         #expect(!accounts.contains("Picker(L10n(\"当前使用账号\")"))
         #expect(accounts.contains("Label(L10n(\"添加账号\"), systemImage: \"plus\")"))
         #expect(accounts.contains("ForEach(availableLocalSources)"))

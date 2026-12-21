@@ -43,6 +43,7 @@ public struct ProviderEngine: Decodable, Sendable, Identifiable {
     public let sourceId: String?
     public let programs: [Program]
     public let accounts: [Account]
+    public let supportsAccountManagement: Bool?
     public let sources: [Source]
 
     public var selection: ProviderEngineSelection {

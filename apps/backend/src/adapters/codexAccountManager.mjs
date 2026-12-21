@@ -68,6 +68,7 @@ export class CodexAccountManager {
     this.pending = Promise.resolve();
     this.logins = new Map();
     this.refreshes = new Map();
+    this.quotaChecks = new Map();
   }
 
   serial(operation) {
@@ -153,6 +154,27 @@ export class CodexAccountManager {
     return visible;
   }
 
+  // A structurally valid file can still be rejected by the quota endpoint.
+  // Keep this hint local to the picker; never persist provider errors or gate execution on it.
+  async observeQuota(profile, read) {
+    const id = profile.profileId;
+    const record = this.state.accounts[id];
+    if (record?.kind !== "chatgpt" || record.deletedAt || record.removedFromListAt) return read();
+    // Replacing the entry invalidates older probes, including after a credential update.
+    const check = { loginRequired: this.quotaChecks.get(id)?.loginRequired ?? false };
+    this.quotaChecks.set(id, check);
+    try {
+      const value = await read();
+      if (value?.available) check.loginRequired = false;
+      return value;
+    } catch (error) {
+      if (/\b401 Unauthorized\b/.test(error?.stderr ?? "") && /"code"\s*:\s*"token_expired"/.test(error.stderr)) {
+        check.loginRequired = true;
+      }
+      throw error;
+    }
+  }
+
   async list() {
     const current = this.registry.current.profileId;
     const accounts = [];
@@ -169,7 +191,8 @@ export class CodexAccountManager {
           : record.legacy ? "原有环境保留，不自动删除其凭证或数据。"
             : count ? "仍有会话绑定此账号，不能删除。" : busy ? "账号正在使用，请等待请求结束。" : null;
       accounts.push({ id: record.id, name: record.name, accountLabel: status.label ?? "未验证账号",
-        state: status.state, kind: record.kind, runtimeDirectory: profile.home,
+        state: status.state, loginRequired: this.quotaChecks.get(record.profileId)?.loginRequired ?? false,
+        kind: record.kind, runtimeDirectory: profile.home,
         credentialPath: join(profile.home, "auth.json"), importedFrom: record.importedFrom ?? null,
         origin: record.legacy ? (profile.mode === "native" ? "native" : "legacy") : record.importedFrom ? "imported" : "login",
         isDefault: current === profile.profileId, isLegacy: Boolean(record.legacy), sessionCount: count,
@@ -260,6 +283,7 @@ export class CodexAccountManager {
       const pending = this.serial(async () => {
         await this.refreshCredential(this.command(), this.environment(profile));
         const next = await read();
+        this.quotaChecks.delete(id);
         if (next.chatgptAccountId !== previous.chatgptAccountId) throw fail("CODEX_ACCOUNT_MISMATCH", "刷新后的 Codex 账号已变化。");
         return next;
       }).finally(() => this.refreshes.delete(id));
@@ -287,6 +311,7 @@ export class CodexAccountManager {
     record.kind = credential.kind;
     record.identity = credential.identity;
     record.state = "ready";
+    this.quotaChecks.delete(record.profileId);
     record.updatedAt = now();
     await this.persist();
   }
@@ -422,6 +447,7 @@ export class CodexAccountManager {
     await this.recycle(profile);
     await rm(join(canonical, "auth.json"), { force: true });
     await rm(join(canonical, ".account-credential-backups"), { recursive: true, force: true });
+    this.quotaChecks.delete(record.profileId);
     record.deletedAt = now();
     await this.persist();
   }

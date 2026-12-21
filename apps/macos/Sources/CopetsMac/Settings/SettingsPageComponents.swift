@@ -16,23 +16,6 @@ struct SettingsColumnSurface: ViewModifier {
     }
 }
 
-/// Keep both editors mounted when resizing so their drafts and loads survive.
-struct ProviderSettingsPair<Content: View>: View {
-    @ViewBuilder let content: () -> Content
-    @State private var sideBySide = false
-    @ScaledMetric(relativeTo: .body) private var minimumColumnWidth: CGFloat = 360
-
-    var body: some View {
-        let threshold = minimumColumnWidth * 2 + 16
-        let layout = sideBySide
-            ? AnyLayout(HStackLayout(alignment: .top, spacing: 16))
-            : AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
-        layout { content() }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .onGeometryChange(for: Bool.self) { $0.size.width >= threshold } action: { sideBySide = $0 }
-    }
-}
-
 struct SettingsSectionHeading: View {
     let title: String
     let mode: String

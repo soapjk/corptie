@@ -29,6 +29,15 @@ public enum ClientProviderAccountAction: Sendable {
 }
 
 public enum ClientHostProviderAccounts {
+    public static func list<Response: Decodable & Sendable>(
+        transport: BackendTransport, provider: String
+    ) async throws -> Response {
+        guard transport.endpoint.isLoopback else { throw ClientConnectionError.outsideEndpoint }
+        let request = try transport.endpoint.request(path: ["providers", provider, "accounts"])
+        let (data, _) = try await transport.data(for: request)
+        return try JSONDecoder().decode(Response.self, from: data)
+    }
+
     public static func perform<Response: Decodable & Sendable>(
         transport: BackendTransport, provider: String, action: ClientProviderAccountAction
     ) async throws -> Response {

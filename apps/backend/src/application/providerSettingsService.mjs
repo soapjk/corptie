@@ -95,7 +95,7 @@ export class ProviderSettingsService {
     }
     this.references.set(id, current);
     return { id, name: provider.name, controlled: program?.mode === "controlled",
-      enabled: this.setup.isEnabled(id), programs, sources, accounts,
+      enabled: this.setup.isEnabled(id), programs, sources, accounts, supportsAccountManagement: Boolean(provider.accounts),
       programId: programs.find(item => item.selected)?.id ?? null,
       accountId: accounts.find(item => item.current)?.id ?? null,
       sourceId: sources.find(item => item.selected)?.id ?? null };

@@ -37,6 +37,7 @@ public struct TaskCreationDefaultsSettingsView<Selector: View>: View {
     @State private var busy = false
     @State private var notice = ""
     @ScaledMetric(relativeTo: .caption) private var cardWidth: CGFloat = 140
+    @ScaledMetric(relativeTo: .body) private var fieldWidth: CGFloat = 246
 
     public init(load: @escaping @MainActor (String?) async throws -> TaskCreationSettings,
                 save: @escaping @MainActor (TaskCreationDefaults) async throws -> TaskCreationSettings,
@@ -49,35 +50,53 @@ public struct TaskCreationDefaultsSettingsView<Selector: View>: View {
     }
 
     public var body: some View {
+        Group {
+            if externalDraft != nil {
+                ProviderSettingsRow(strings("新会话默认模型")) { fields }
+            } else {
+                fields
+            }
+        }
+        .task { if catalog == nil { await refresh() } }
+    }
+
+    private var fields: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("新会话默认模型", bundle: .module).font(WorkbenchTypography.font(for: .cardTitle))
-                Spacer(minLength: 4)
-                if busy { ProgressView().controlSize(.small) }
-                if externalDraft == nil, let catalog, catalog.readOnly != true {
-                    Button(strings("保存")) { Task { await persist() } }
-                        .buttonStyle(.corptiePrimary)
-                        .disabled(busy || localDraft == catalog.value)
-                }
+            if externalDraft == nil {
+                header
+            } else if busy {
+                ProgressView().controlSize(.small)
             }
             if let catalog {
                 if catalog.readOnly == true {
                     Text("Development 预览只读，无法更改模型。", bundle: .module).font(.caption).foregroundStyle(.secondary)
                 }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: cardWidth), spacing: 8)], spacing: 8) {
+                let inline = externalDraft != nil
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: inline ? fieldWidth : cardWidth),
+                                             spacing: inline ? 16 : 8, alignment: .leading)], spacing: 8) {
                     ForEach(SessionCreationScene.allCases, id: \.self) { scene in
-                        VStack(spacing: 2) {
-                            Text(scene.title).font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                            selector(scene, selection(scene), catalog)
-                                .accessibilityIdentifier("settings.taskDefaults.\(scene.rawValue)")
+                        let control = selector(scene, selection(scene), catalog)
+                            .accessibilityIdentifier("settings.taskDefaults.\(scene.rawValue)")
+                        if inline {
+                            LabeledContent { control } label: { Text(scene.title) }
+                                .frame(minHeight: 28)
+                        } else {
+                            VStack(spacing: 2) {
+                                Text(scene.title).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                                control
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                            .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .accessibilityElement(children: .contain)
                         }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                        .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .accessibilityElement(children: .contain)
                     }
                 }
                 .disabled(busy || catalog.readOnly == true)
+                if inline && catalog.readOnly != true {
+                    Text("更改后，点击页面底部的“保存设置”。", bundle: .module)
+                        .font(WorkbenchTypography.font(for: .help)).foregroundStyle(.secondary)
+                }
             } else if !busy && !notice.isEmpty {
                 Button(strings("重新加载")) { Task { await refresh() } }.buttonStyle(.corptieActionRow)
             }
@@ -85,7 +104,19 @@ public struct TaskCreationDefaultsSettingsView<Selector: View>: View {
                 Text(notice).font(WorkbenchTypography.font(for: .help)).foregroundStyle(.secondary)
             }
         }
-        .task { if catalog == nil { await refresh() } }
+    }
+
+    private var header: some View {
+        HStack {
+            Text("新会话默认模型", bundle: .module).font(WorkbenchTypography.font(for: .cardTitle))
+            Spacer(minLength: 4)
+            if busy { ProgressView().controlSize(.small) }
+            if let catalog, catalog.readOnly != true {
+                Button(strings("保存")) { Task { await persist() } }
+                    .buttonStyle(.corptiePrimary)
+                    .disabled(busy || localDraft == catalog.value)
+            }
+        }
     }
 
     private func selection(_ scene: SessionCreationScene) -> Binding<SessionModelSelection> {

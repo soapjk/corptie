@@ -3,6 +3,25 @@ import Testing
 @testable import CorptieClientCore
 
 struct ClientHostProviderAccountsTests {
+    @Test func managementProjectionIsReadOnlyAndLoopbackOnly() async throws {
+        func list(_ base: String) async throws -> [String: String] {
+            let endpoint = try BackendEndpoint(URL(string: base)!)
+            let transport = BackendTransport(endpoint: endpoint, data: { request in
+                let url = try #require(request.url)
+                #expect(url.host == "127.0.0.1")
+                #expect(url.path == "/providers/example/accounts")
+                #expect(request.httpMethod == "GET")
+                #expect(request.httpBody == nil)
+                let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+                return (Data(#"{"selectedAccountId":"a"}"#.utf8), response)
+            }, bytes: { _ in throw URLError(.unsupportedURL) })
+            return try await ClientHostProviderAccounts.list(transport: transport, provider: "example")
+        }
+        let local = try await list("http://127.0.0.1:4000")
+        #expect(local["selectedAccountId"] == "a")
+        await #expect(throws: ClientConnectionError.self) { try await list("https://host.example") }
+    }
+
     @Test func importAndLoginPollingPreserveWireFields() async throws {
         let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1:4000")!)
         let cases: [(ClientProviderAccountAction, String)] = [
