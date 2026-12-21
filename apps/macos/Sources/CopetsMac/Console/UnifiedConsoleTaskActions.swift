@@ -3,6 +3,41 @@ import SwiftUI
 import CorptieClientCore
 
 extension UnifiedConsoleView {
+    var taskSessionCleanup: TaskSessionCleanup { BackgroundTaskCenter.shared.taskSessionCleanup }
+    var canStartSessionCleanup: Bool { backendClient.isOnline && backendClient.storeReady }
+
+    func openCleanupClient() async throws -> TaskSessionCleanupClient {
+        guard canStartSessionCleanup else { throw URLError(.notConnectedToInternet) }
+        return TaskSessionCleanupClient(transport: CorptieAppEnvironment.backendTransport, paired: false)
+    }
+
+    func beginCleanup(projectId: String, items: [TaskSessionCleanupItem]) {
+        guard canStartSessionCleanup else { return }
+        let cleanup = taskSessionCleanup
+        guard cleanup.begin(projectId: projectId, selected: items, open: openCleanupClient, protected: { items in
+            let protected = try await ComposerDraftRepository.shared.protectedTaskIDs(items)
+            guard canStartSessionCleanup else { throw URLError(.notConnectedToInternet) }
+            return protected
+        }, completed: { notice in
+            if notice.deleted + notice.attention > 0 {
+                await AppStateSyncController.shared.refreshSnapshot()
+            }
+            OperationNotificationManager.shared.complete(.init(id: notice.id, category: .worktree,
+                outcome: notice.attention > 0 ? .attention : (notice.retained > 0 ? .partial : .succeeded),
+                name: L10n("清理任务会话"),
+                summary: "已删除 \(notice.deleted) 个，保留 \(notice.retained) 个，需核对 \(notice.attention) 个"))
+        }) else { return }
+
+        guard let active = backendClient.selectedSession, let id = active.taskId, cleanup.hiddenTaskIDs.contains(id) else { return }
+        let sessions = backendClient.sessions.filter { $0.projectId == projectId && $0.resolvedSessionKind == .worker
+            && $0.archived != true && $0.isVisibleInSessionList && !$0.isCoordinationShadow }
+        let index = sessions.firstIndex(where: { $0.id == active.id }) ?? 0
+        let next = sessions.dropFirst(index).first { $0.taskId.map(cleanup.hiddenTaskIDs.contains) != true }
+            ?? sessions.prefix(index).last { $0.taskId.map(cleanup.hiddenTaskIDs.contains) != true }
+        if let next { openSessionFromUserSelection(next) }
+        else { selectedTaskId = nil; backendClient.closeDetail() }
+    }
+
     func setTaskArchived(_ archived: Bool, task: CorptieTask) async {
         guard await entityClient.setTaskArchived(archived, taskId: task.id) != nil else {
             taskArchiveError = entityClient.errorMessage ?? L10n("归档失败")

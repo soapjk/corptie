@@ -879,6 +879,50 @@ struct PadAutomationRows {
 
 @MainActor @Observable
 final class PadWorkspace {
+    let cleanup = TaskSessionCleanup()
+    var cleanupScope: TaskSessionCleanupScope?
+
+    func cleanupClient(_ connection: PadConnection) async throws -> TaskSessionCleanupClient {
+        guard connection.connected, connection.showsCurrentDevice, connection.recoveryBlockedMessage == nil
+        else { throw ClientConnectionError.invalidCredential }
+        return TaskSessionCleanupClient(transport: try await connection.transport(), paired: true)
+    }
+
+    func protectedCleanupTasks(_ items: [TaskSessionCleanupItem], connection: PadConnection) throws -> Set<String> {
+        guard connection.connected, connection.showsCurrentDevice, connection.recoveryBlockedMessage == nil
+        else { throw ClientConnectionError.invalidCredential }
+        var protected = Set<String>()
+        for item in items {
+            guard let id = item.sessionId else { protected.insert(item.id); continue }
+            let voice = voiceDrafts[connection.automationNotificationScope + "|" + id]
+            if drafts[id]?.isEmpty == false || draftImages[id]?.isEmpty == false || draftMentions[id]?.isEmpty == false
+                || voice?.busy == true || voice?.isEmpty == false || pending?.sessionID == id
+                || pending?.draftSessionID == id || pending?.receiptSessionID == id
+                || submissions.values.contains(where: { $0.sessionID == id }) {
+                protected.insert(item.id)
+            }
+        }
+        return protected
+    }
+
+    func beginCleanup(projectId: String, items: [TaskSessionCleanupItem], connection: PadConnection) {
+        let scope = connection.automationNotificationScope
+        guard cleanup.begin(projectId: projectId, selected: items, open: { [weak self] in
+            guard let self, scope == connection.automationNotificationScope else { throw CancellationError() }
+            return try await self.cleanupClient(connection)
+        }, protected: { [weak self] items in
+            guard let self, scope == connection.automationNotificationScope else { throw CancellationError() }
+            return try self.protectedCleanupTasks(items, connection: connection)
+        }, completed: { [weak self] notice in
+            if notice.deleted + notice.attention > 0, scope == connection.automationNotificationScope {
+                await self?.inventory(connection)
+            }
+        }) else { return }
+        if let id = selection, let taskID = sessionsByID[id]?.taskId, cleanup.hiddenTaskIDs.contains(taskID) {
+            selection = nil
+        }
+    }
+
     var creations: [PadConversationCreation] = []
     var projects: [ClientProject] = []
     var tasks: [ClientTask] = [] {

@@ -20,7 +20,7 @@ const DEFAULT_SLOW_OPERATION_MS = 2000;
 function writeOrderingKey(method, args) {
   if (method === "setRuntimeState") return JSON.stringify(["runtime", args[0]]);
   if (method === "upsertProviderModelUsage") return JSON.stringify(["usage", args[0]?.providerId, args[0]?.model ?? ""]);
-  const sessionId = method === "withdrawUnreceivedUserMessage" ? args[0]
+  const sessionId = ["withdrawUnreceivedUserMessage", "drainSessionErasurePage", "advanceSessionErasure"].includes(method) ? args[0]
     : timelineWriteSession(method, args) ?? args[0]?.sessionId;
   return typeof sessionId === "string" && sessionId ? JSON.stringify(["session", sessionId]) : null;
 }
@@ -30,6 +30,7 @@ export class NamedDatabaseQueue {
     this.options = { committed: () => {}, invalidated: () => {}, ...options };
     this.kind = options.kind;
     this.queue = [];
+    this.lastForegroundWriteAt = 0;
     this.slots = Array.from({ length: options.size }, () => null);
     this.failures = this.slots.map(() => 0);
     this.retryAt = this.slots.map(() => 0);
@@ -118,7 +119,7 @@ export class NamedDatabaseQueue {
     if (options.signal?.aborted) return Promise.reject(notSubmitted("STORE_CANCELLED", "The database operation was cancelled."));
     // A receipt lookup is how the port recovers a lost write response, so it may
     // not be dropped just because user traffic filled the queue.
-    const schedulingClass = this.options.schedulingClass?.(method) ?? "normal";
+    const schedulingClass = this.options.schedulingClass?.(method, args) ?? "normal";
     const queueLimit = schedulingClass === "maintenance" ? Math.max(1, this.options.capacity - 1) : this.options.capacity;
     if (!options.waitForWriter && !options.internal && this.queue.length >= queueLimit) return Promise.reject(notSubmitted("STORE_QUEUE_FULL", "The database queue is full."));
     const operationKind = options.kind ?? this.options.operationKind?.(method) ?? this.kind;
@@ -194,6 +195,10 @@ export class NamedDatabaseQueue {
           if (item.orderingKey) blocked.add(item.orderingKey);
           return false;
         });
+        // SQLite still has one writer. Don't dispatch a cleanup page alongside
+        // an interactive write on another connection.
+        if (next < 0 && maintenance >= 0 && this.queue[maintenance].method === "drainSessionErasurePage"
+            && this.slots.some(other => other?.current)) continue;
         if (next < 0) next = maintenance;
         if (next < 0) continue;
       } else if (this.queue[0].schedulingClass === "maintenance") {
@@ -201,7 +206,12 @@ export class NamedDatabaseQueue {
         // only overtake deferrable maintenance; ordinary writes retain FIFO.
         const busy = this.slots.filter(worker => worker?.current).length;
         const reserveReader = this.kind === "read" && this.slots.length > 1 && busy >= this.slots.length - 1;
-        const foreground = this.queue.findIndex(request => request.schedulingClass !== "maintenance");
+        const deferred = new Set();
+        const foreground = this.queue.findIndex(request => {
+          if (request.schedulingClass !== "maintenance") return !deferred.has(request.orderingKey);
+          if (request.orderingKey) deferred.add(request.orderingKey);
+          return false;
+        });
         if (foreground >= 0) next = foreground;
         else if (reserveReader) continue;
       }
@@ -382,7 +392,9 @@ export class NamedDatabaseQueue {
     if (!request.internal) this.failures[slot.index] = 0;
     clearTimeout(request.executionTimer);
     if (request.startedAt) {
-      const executionMs = Date.now() - request.startedAt;
+      const finishedAt = Date.now();
+      if (this.kind === "write" && request.schedulingClass !== "maintenance") this.lastForegroundWriteAt = finishedAt;
+      const executionMs = finishedAt - request.startedAt;
       if (executionMs >= this.slowOperationMs) {
         this.reportSlow(request, { outcome: "slow_execution", queueWaitMs: request.queueWaitMs ?? 0, executionMs, ...message.timings });
       }

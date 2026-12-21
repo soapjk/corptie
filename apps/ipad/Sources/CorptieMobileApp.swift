@@ -552,6 +552,24 @@ struct WorkspaceView: View {
         .onChange(of: readAcknowledgementKey, initial: true) {
             workspace.acknowledgeOpenedSession(connection, isActive: scenePhase == .active)
         }
+        .overlay(alignment: .topTrailing) { TaskSessionCleanupNotices(cleanup: workspace.cleanup) }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { workspace.cleanup.cancelUnsent() }
+        }
+        .onChange(of: connection.connected) { _, online in
+            if !online { workspace.cleanup.cancelUnsent() }
+        }
+        .onChange(of: connection.automationNotificationScope) { _, _ in
+            workspace.cleanup.cancelUnsent()
+            workspace.cleanupScope = nil
+        }
+        .sheet(item: $workspace.cleanupScope) { scope in
+            TaskSessionCleanupSheet(scope: scope, cleanup: workspace.cleanup,
+                open: { try await workspace.cleanupClient(connection) },
+                protected: { try workspace.protectedCleanupTasks($0, connection: connection) }) { selected in
+                    workspace.beginCleanup(projectId: scope.projectId, items: selected, connection: connection)
+                }
+        }
         .sheet(item: $taskCreationRoute) { route in
             PadTaskCreationSheet(route: route, connection: connection, workspace: workspace, state: route.state)
         }

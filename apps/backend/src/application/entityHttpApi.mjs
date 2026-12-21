@@ -127,7 +127,7 @@ export function handleEntityHttpRequest({
   skillRegistryService,
   inspectTaskWorktree,
   reclaimTaskWorktree,
-  inspectTaskDeletion,
+  sessionCleanup, inspectTaskDeletion,
   deleteTaskSafely,
   deleteFailedStartupSession,
   getTaskDeletionOperation,
@@ -204,7 +204,8 @@ export function handleEntityHttpRequest({
   const desktopCreate = path === "/desktop/tasks/create";
   const desktopOperation = path.match(/^\/desktop\/creation-operations\/([^/]+)$/);
   const desktopRecovery = path.match(/^\/desktop\/tasks\/([^/]+)\/startup-recovery$/);
-  const isEntityApi = ownerRoute || historyRoute || desktopCreate || desktopRecovery || desktopOperation ||
+  const cleanupRoute = /^\/session-cleanups(?:\/([A-Za-z0-9_-]+))?$/.exec(path);
+  const isEntityApi = cleanupRoute || ownerRoute || historyRoute || desktopCreate || desktopRecovery || desktopOperation ||
     path === "/projects" || path.startsWith("/projects/") ||
     path === "/tasks" || path.startsWith("/tasks/") ||
     path === "/child-progress/notices" || path.startsWith("/child-deliveries/") ||
@@ -277,6 +278,16 @@ export function handleEntityHttpRequest({
 
   Promise.resolve()
     .then(async () => {
+      if (cleanupRoute) {
+        desktopUserIdentity(request);
+        if (!sessionCleanup) throw apiError("CAPABILITY_UNAVAILABLE", "Session cleanup is unavailable.", 503);
+        const id = cleanupRoute[1];
+        const action = id === "preview" ? "preview" : id ? "status" : "submit";
+        if (url.search || request.method !== (action === "status" ? "GET" : "POST"))
+          throw apiError("REQUEST_NOT_ALLOWED", "Invalid session cleanup request.", 400);
+        const result = await sessionCleanup.handle(action, action === "status" ? id : await readJson(request), localMacUserActor());
+        return sendJson(response, action === "submit" ? 202 : 200, result);
+      }
       if (ownerRoute) {
         desktopUserIdentity(request);
         const selectedId = decodeURIComponent(ownerRoute[1]);

@@ -330,6 +330,17 @@ extension UnifiedConsoleView {
                 .disabled(task.deletionStatus == "deleting" || pendingTaskDeletionIds.contains(task.id))
                 Divider()
             }
+            if let session, session.id == currentSession?.id, task.currentSessionId == session.id,
+               task.archived != true, let logicalID = task.logicalSessionId,
+               (session.logicalSessionId ?? session.external?.logicalSessionId) == logicalID {
+                Button(L10n("删除任务会话和历史"), systemImage: "trash", role: .destructive) {
+                    beginCleanup(projectId: task.projectId, items: [
+                        .init(taskId: task.id, logicalSessionId: logicalID, sessionId: session.id, title: session.title)
+                    ])
+                }
+                .disabled(!canStartSessionCleanup || task.deletionStatus != nil || session.executionTaskStatus != .complete
+                          || pendingTaskDeletionIds.contains(task.id))
+            }
             Button(L10n("Delete Session and Associated Sessions…"), systemImage: "trash", role: .destructive) {
                 taskDeletionPresentation = task.deletionTarget(for: session)
             }

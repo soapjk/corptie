@@ -46,8 +46,19 @@ struct SessionRestartInteractionTests {
         #expect(row.contains("taskDeletionPresentation = task"))
         #expect(row.contains("Menu(L10n(\"This Session\"))"))
         #expect(row.contains("SessionContextMenuContent(session: session"))
-        #expect(row.contains("Delete Task and Associated Sessions…"))
-        #expect(row.components(separatedBy: "systemImage: \"trash\"").count - 1 == 1)
+        let fast = try #require(row.range(of: "删除任务会话和历史"))
+        let detailed = try #require(row.range(of: "Delete Session and Associated Sessions…"))
+        try #require(fast.lowerBound < detailed.lowerBound)
+        let quickAction = row[fast.lowerBound..<detailed.lowerBound]
+        #expect(quickAction.contains("beginCleanup(projectId: task.projectId"))
+        #expect(quickAction.contains("logicalSessionId: logicalID, sessionId: session.id"))
+        #expect(quickAction.contains("!canStartSessionCleanup"))
+        #expect(quickAction.contains("session.executionTaskStatus != .complete"))
+        #expect(row[detailed.lowerBound...].contains("taskDeletionPresentation = task.deletionTarget(for: session)"))
+        #expect(row.components(separatedBy: "systemImage: \"trash\"").count - 1 == 2)
+        let actions = try contents(of: "Console/UnifiedConsoleTaskActions.swift")
+        #expect(actions.contains("backendClient.isOnline && backendClient.storeReady"))
+        #expect(try contents(of: "UnifiedConsoleView.swift").contains("taskSessionCleanup.cancelUnsent()"))
         #expect(try contents(of: "Console/UnifiedConsoleTaskActions.swift").contains("restartCorptieTask(taskId: task.id)"))
     }
 

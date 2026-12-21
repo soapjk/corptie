@@ -7,7 +7,7 @@ import test from "node:test";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { migrateStoreOffMainThread } from "../src/store/storeMigrationRunner.mjs";
 import { LEGACY_BASE_VERSION, EXPECTED_SCHEMA_VERSION, validateManifest, readSchemaVersion } from "../src/store/schemaVersion.mjs";
-import { runVersionedMigrations } from "../src/store/migrations/runVersionedMigrations.mjs";
+import { loadMigrationSteps, runVersionedMigrations } from "../src/store/migrations/runVersionedMigrations.mjs";
 import { checkUpgradeSpace } from "../src/store/migrations/schemaBackup.mjs";
 import { configureStoreDatabase } from "../src/store/storeDatabaseConnection.mjs";
 import { baselines, restoreBaseline } from "../../../scripts/database-upgrades/baselines.mjs";
@@ -39,6 +39,34 @@ const second = {
   apply: db => db.run("INSERT INTO upgrade_example VALUES(1)"),
   verify: db => Boolean(db.get("SELECT 1 FROM upgrade_example WHERE id=1"))
 };
+
+for (const preview of [false, true]) test("v48 installs cleanup receipts on v47 " +
+  (preview ? "without losing pending development requests" : "without running legacy initialization"),async t=>{
+  const store = await memory(t);
+  const steps = loadMigrationSteps();
+  upgrade(store, steps.filter(step => step.version <= 47));
+  const db = store.db;
+  assert.equal(readSchemaVersion(db),47);
+  assert.equal(db.get("SELECT 1 FROM sqlite_schema WHERE name='session_cleanup_items'"),null);
+  if (preview) {
+    db.run(`CREATE TABLE session_cleanup_items(
+      actor_id TEXT NOT NULL, request_id TEXT NOT NULL, project_id TEXT NOT NULL,
+      task_id TEXT NOT NULL, logical_id TEXT NOT NULL, stamp TEXT NOT NULL,
+      reason TEXT, operation_id TEXT, PRIMARY KEY(actor_id,request_id,task_id)
+    ) WITHOUT ROWID;
+    INSERT INTO session_cleanup_items VALUES ('local','batch','project','a','logical:a','a',NULL,NULL),
+      ('local','batch','project','b','logical:b','b','SESSION_BUSY',NULL)`);
+  }
+  const target = steps.filter(step => step.version <= 48);
+  assert.ok(upgrade(store,target));
+  assert.equal(readSchemaVersion(db),48);
+  assert.ok(db.get("SELECT 1 FROM pragma_table_info('session_cleanup_items') WHERE name='completed_at'"));
+  if (preview) {
+    assert.equal(db.get("SELECT completed_at FROM session_cleanup_items WHERE task_id='a'").completed_at,null);
+    assert.ok(db.get("SELECT completed_at FROM session_cleanup_items WHERE task_id='b'").completed_at);
+  }
+  assert.equal(upgrade(store,target),false);
+});
 
 test("WAL contention is bounded before schema inspection and rejection leaves journal mode untouched", () => {
   const statements = [];

@@ -281,6 +281,7 @@ export function startClientDeviceGateway({
           return task;
         },
         restartTask: (taskId, context) => restartTaskForEntityRoutes(taskId, context),
+        sessionCleanup: taskDeletionService?.quick,
         inspectTaskDeletion: (taskId, actor) => taskDeletionService.inspect(taskId, actor),
         deleteTask: (taskId, input, actor) => taskDeletionService.request(taskId, input, actor),
         updateProject: (projectId, patch) => projectService.updateProject(projectId, patch),

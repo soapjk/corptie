@@ -18,7 +18,7 @@ import https from "node:https";
 import { clientSafeJSONStringify } from "../utils/unicodeText.mjs";
 import { readFile } from "node:fs/promises";
 import { createReadStream } from "node:fs";
-import { ClientDeviceAuthority, deviceError } from "./clientDeviceAuthority.mjs";
+import { ClientDeviceAuthority, deviceError, pairedDeviceActor } from "./clientDeviceAuthority.mjs";
 import { ClientEventStream, parseRealtimeResumeQuery } from "./clientEventStream.mjs";
 import { ClientInspectorStream } from "./clientInspectorStream.mjs";
 import { detailServiceFor, acceptsNativeDetail, sendNegotiatedDetailSnapshot, detailCapabilitiesVersion, requestsNativeBusiness, sendNativeBusinessSnapshot } from "./detailDocumentService.mjs";
@@ -385,6 +385,23 @@ export class ClientDeviceGateway {
         writesAllowed: this.resourceWritesAllowed, readJson: body, sendJson: reply,
         revalidate: () => { if (this.authenticateRequest(request).deviceId !== identity.deviceId) throw deviceError('DEVICE_AUTH_CHANGED', 403); }
       })) return;
+      const cleanupRoute = /^\/client\/v1\/session-cleanups(?:\/([A-Za-z0-9_-]+))?$/.exec(path);
+      if (cleanupRoute) {
+        const cleanup = this.sessionAPI?.entityCommands?.sessionCleanup;
+        if (!this.resourceWritesAllowed || !cleanup || identity.sshWorkspace || identity.deviceId === "cloud-relay-connector")
+          throw deviceError("CAPABILITY_UNAVAILABLE",403);
+        const id = cleanupRoute[1];
+        const action = id === "preview" ? "preview" : id ? "status" : "submit";
+        if (request.method !== (action === "status" ? "GET" : "POST")) throw deviceError("REQUEST_NOT_ALLOWED",405);
+        const authenticate = () => {
+          if (!this.resourceWritesAllowed || this.authenticateRequest(request).deviceId !== identity.deviceId)
+            throw deviceError("DEVICE_AUTH_CHANGED",403);
+        };
+        const result = await cleanup.handle(action,action === "status" ? id : await body(request,256*1024),
+          pairedDeviceActor(identity),authenticate);
+        authenticate();
+        return reply(response,action === "submit" ? 202 : 200,result);
+      }
       const ownerCommand = /^\/client\/v1\/sessions\/([^/]+)\/(management|deletion|update|archive|delete|startup-recovery)$/.exec(path);
       if (ownerCommand && this.sessionAPI) {
         const id = decode(ownerCommand[1], 'INVALID_SESSION_ID');

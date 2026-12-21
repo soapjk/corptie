@@ -27,6 +27,8 @@ register("tombstoneOwnedSession", id("logical"), () => unavailable);
 register("archiveSession", session, ([, archived = true]) => archived ? unavailable : "SESSION_BUSY");
 register("deleteSession", session, () => unavailable);
 register("bindSessionToTask bindSessionToProject projectTaskBindSession setSessionKind coordinationCoreDetachSession bindExistingManagedSessionAgent grantSessionCapability", session);
+register("claimSessionCleanupItem", ([,,item]) => [resource("task",item.taskId), ...identity(item)]);
+register("enqueueSessionCleanup retainSessionCleanupItem", false);
 register("setTaskArchived", task, ([, archived]) => archived ? unavailable : "SESSION_BUSY");
 register("projectTaskUpdateTask projectTaskReviseTask projectTaskDeleteTask beginAuthorizedTaskDeletion beginTaskDeletionOperation markTaskDeletion finalizeTaskDeletion coordinationTurnPolicyChanged", task);
 register("updateRoleWithRegistrySkills updateRole deleteRole deleteAgent setAgentRegistrySkills coordinationCoreUnbindSession", agent);

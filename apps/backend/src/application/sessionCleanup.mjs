@@ -1,0 +1,182 @@
+import { worktreeProcessPreview } from "../utils/worktreeProcesses.mjs";
+import { isTaskDeletionUser } from "../domain/taskDeletionUser.mjs";
+
+const fail = (code,status = 400) => { throw Object.assign(new Error(code), {code,status,statusCode:status}); };
+const validId = value => typeof value === "string" && value.length > 0 && value.length <= 512;
+const validRequest = id => typeof id === "string" && /^[A-Za-z0-9_-]{8,128}$/.test(id);
+const fields = (value, names) => value && typeof value === "object" && !Array.isArray(value)
+  && Object.keys(value).every(key => names.includes(key));
+
+export function safePlanReason(plan) {
+  if (plan.blockers.length || plan.risks.length) return plan.blockers[0]?.code ?? plan.risks[0]?.code ?? "INSPECTION_FAILED";
+  if (plan.associatedSessionCount !== 1 || plan.childTaskIds?.length || plan.associatedTaskIds?.length) return "RELATED_SESSIONS";
+  if (plan.artifacts.length) return "ARTIFACT_ATTACHED";
+  if (plan.recoveryAvailable || plan.status !== "safe") return "RESOURCE_BUSY";
+  const tree = plan.inspection?.worktree;
+  if (!tree) return ["none","retired","removed"].includes(plan.inspection?.status) ? null : "WORKTREE_UNAVAILABLE";
+  if (plan.parentTaskId && tree.deliveryComparison?.delivered !== true) return "NOT_DELIVERED_TO_PARENT";
+  if (plan.inspection.status !== "available" || tree.isMain || tree.isDetached || tree.isLocked || tree.isPrunable
+      || !tree.headOid || !tree.branchName || !tree.worktreeId || !tree.path || tree.dirty
+      || !(tree.deliveryComparison?.delivered ?? tree.mergedIntoMain)) return "WORKSPACE_CHANGED";
+  return null;
+}
+
+function receipt(requestId, rows) {
+  if (!rows.length) fail("CLEANUP_NOT_FOUND",404);
+  const items = rows.map(({logicalSessionId,taskId,reason,operationState,operationId,errorCode,stage}) => {
+    const state = reason || stage === "retained" ? "retained" : operationState === "succeeded" ? "deleted"
+      : operationState === "failed" || errorCode || (operationId && !operationState) ? "attention" : "pending";
+    return {logicalSessionId,taskId,state,reason:reason || errorCode || null};
+  });
+  return { schemaVersion:1, requestId, items, finished: items.every(item => item.state !== "pending") };
+}
+
+// A batch is an immutable set of selected logical Sessions. One queue is shared
+// across callers. The writer arbitrates overlapping submissions and restarts.
+export class SessionCleanup {
+  constructor(deletion) {
+    this.deletion = deletion;
+    this.store = deletion.store;
+    this.pending = new Map();
+    this.running = 0;
+    this.repositories = new Map();
+    this.authorizations = new Map();
+  }
+
+  async handle(action, input, actor, authenticate = () => {}) {
+    if (!isTaskDeletionUser(actor)) fail("TASK_DELETE_FORBIDDEN",403);
+    authenticate();
+    if (action === "status") {
+      if (!validRequest(input)) fail("INVALID_REQUEST_ID");
+      return receipt(input, await this.store.readSessionCleanupBatch(actor.id,input));
+    }
+    const preview = action === "preview";
+    if ((!preview && action !== "submit") || !fields(input,preview ? ["projectId","targets","verify","cursor"] : ["projectId","targets","requestId"])
+      || !validId(input.projectId)) fail("CLEANUP_INVALID_SCOPE");
+    const {projectId,targets,requestId,verify,cursor} = input;
+    if ((verify !== undefined && typeof verify !== "boolean") || (cursor !== undefined && (!validId(cursor) || targets)))
+      fail("CLEANUP_INVALID_SCOPE");
+    if (!(preview && targets === undefined)) {
+      if (!Array.isArray(targets) || !targets.length || targets.length > 500
+        || targets.some(t => !fields(t, preview ? ["taskId","logicalSessionId"] : ["taskId","logicalSessionId","stamp"])
+          || !validId(t.taskId) || !validId(t.logicalSessionId) || !/^(logical|session):\S+$/.test(t.logicalSessionId)
+          || (!preview && (typeof t.stamp !== "string" || !/^[a-f0-9]{64}$/.test(t.stamp))))
+        || new Set(targets.map(t=>t.taskId)).size !== targets.length
+        || new Set(targets.map(t=>t.logicalSessionId)).size !== targets.length) fail("CLEANUP_INVALID_SCOPE");
+    }
+    if (preview) {
+      const rows = await this.store.readSessionCleanupCandidates(projectId,targets ?? null,cursor ?? "");
+      const next = !targets && rows.length > 100 ? rows[99].taskId : null;
+      if (next) rows.length = 100;
+      const byId = new Map(rows.map(row => [row.taskId,row]));
+      const items = [];
+      const selectedRows = targets ?? rows;
+      const processPreview = verify ? worktreeProcessPreview() : null;
+      let position = 0;
+      const inspectNext = async () => {
+        while (position < selectedRows.length) {
+          const index = position++;
+          const target = selectedRows[index];
+          const {taskId,logicalSessionId} = target;
+          const row = byId.get(taskId);
+          if (!row || row.logicalSessionId !== logicalSessionId) {
+            items[index] = {taskId,logicalSessionId,state:"retained",reason:"CLEANUP_SCOPE_CHANGED"};
+            continue;
+          }
+          let reason = row.reason;
+          // Manual selection does not have to wait for Git. The Work-wide
+          // suggestion list does, since it preselects only verified candidates.
+          if (verify && !reason) {
+            authenticate();
+            try {
+              const plan = await this.deletion.inspect(taskId,selected(actor,row,projectId),null,true,processPreview);
+              reason = safePlanReason(plan);
+              if (!reason && !await this.deletion.canEraseSession?.(row.sessionId,row.providers)) reason = "PROVIDER_UNAVAILABLE";
+            }
+            catch (error) { reason = error.code === "IGNORED_FILES_PRESENT" ? error.code : "INSPECTION_FAILED"; }
+          }
+          items[index] = {taskId,logicalSessionId,sessionId:row.sessionId,title:row.title,pinned:!!row.pinned,
+            reason,stamp:reason ? null : row.stamp,state:reason ? "retained" : "eligible"};
+        }
+      };
+      await Promise.all([inspectNext(),inspectNext()]);
+      authenticate();
+      return {schemaVersion:1,items,next};
+    }
+    if (!validRequest(requestId)) fail("INVALID_REQUEST_ID");
+    const rows = await this.store.enqueueSessionCleanup(actor,requestId,projectId,targets);
+    this.enqueue(actor,requestId,rows,authenticate);
+    return receipt(requestId,rows);
+  }
+
+  async resume() {
+    for (const {actorId,requestId} of await this.store.listPendingSessionCleanups()) {
+      const actor = {type:"user",id:actorId};
+      const authenticate = () => {
+        if (actorId !== "user:local-macos") fail("DEVICE_AUTH_CHANGED",403);
+      };
+      this.enqueue(actor,requestId,await this.store.readSessionCleanupBatch(actorId,requestId),authenticate);
+    }
+  }
+
+  enqueue(actor, requestId, rows, authenticate) {
+    for (const row of rows) {
+      if (row.operationId || row.reason) continue;
+      const key = JSON.stringify([actor.id, requestId, row.taskId]);
+      if (!this.pending.has(key)) this.pending.set(key,{actor,requestId,row,authenticate,started:false});
+    }
+    this.pump();
+  }
+
+  pump() {
+    for (const [key, job] of this.pending) {
+      if (this.running >= 2) break;
+      if (job.started) continue;
+      this.running++;
+      job.started = true;
+      this.run(job).catch(error => console.warn("[session-cleanup]", error.code ?? "CLEANUP_WRITE_FAILED"))
+        .finally(() => { this.running--; this.pending.delete(key); this.pump(); });
+    }
+  }
+
+  // Serialize the brief claim and Git phase per repository. Do not make
+  // unrelated operations wait for history cleanup, Provider I/O or backoff.
+  async start(actor, requestId, item, plan, authenticate) {
+    const repository = plan.inspection?.repositoryId;
+    if (!repository) return this.deletion.startCleanSession(actor,requestId,item,plan,authenticate);
+    const previous = this.repositories.get(repository);
+    let release;
+    const barrier = new Promise(resolve => { release = resolve; });
+    this.repositories.set(repository,barrier);
+    const unlock = () => {
+      if (this.repositories.get(repository) === barrier) this.repositories.delete(repository);
+      release();
+    };
+    try {
+      await previous;
+      return await this.deletion.startCleanSession(actor,requestId,item,plan,authenticate,unlock);
+    } finally { unlock(); }
+  }
+
+  async run({actor,requestId,row,authenticate}) {
+    try {
+      await this.store.waitForSessionCleanupWindow?.();
+      authenticate();
+      const [item] = await this.store.readSessionCleanupCandidates(row.projectId,[row]);
+      if (!item || item.logicalSessionId !== row.logicalSessionId || item.stamp !== row.stamp || item.reason)
+        fail(item?.reason ?? "CLEANUP_SCOPE_CHANGED",409);
+      const plan = await this.deletion.inspect(item.taskId,selected(actor,item,row.projectId));
+      const reason = safePlanReason(plan);
+      if (reason) fail(reason,409);
+      await this.start(actor,requestId,item,plan,authenticate);
+    } catch (error) {
+      // Once claimed, only the persisted deletion operation can report its
+      // outcome. This conditional write cannot turn a lost ACK into a retry.
+      await this.store.retainSessionCleanupItem(actor.id,requestId,row.taskId,error.code ?? "INSPECTION_FAILED");
+    }
+  }
+}
+
+function selected(actor,row,projectId) {
+  return {...actor,selectedSessionId:row.sessionId,selectedLogicalSessionId:row.logicalSessionId,selectedProjectId:projectId};
+}

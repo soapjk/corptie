@@ -415,6 +415,12 @@ struct MainWindowContentView: View {
                 .ignoresSafeArea(.container, edges: .top)
         }
         .overlay(alignment: .topLeading) { MainSidebarHeading(selection: selection) }
+        .overlay(alignment: .topTrailing) {
+            TaskSessionCleanupNotices(cleanup: BackgroundTaskCenter.shared.taskSessionCleanup).padding(.top, 42)
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
+            BackgroundTaskCenter.shared.taskSessionCleanup.cancelUnsent()
+        }
         .ignoresSafeArea(.container, edges: .top)
         .background {
             if selectionState.selectedTab == .console || selectionState.selectedTab == .worktrees {

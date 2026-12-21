@@ -1,0 +1,216 @@
+import CorptieClientCore
+import SwiftUI
+
+private func cleanupReason(_ code: String?) -> String {
+    switch code {
+    case "LOCAL_DRAFT": "有草稿或待发送的内容"
+    case "TASK_NOT_FINISHED", "CHECKLIST_PENDING": "任务或清单尚未完成"
+    case "SESSION_BUSY", "WAITING_INPUT", "START_IN_PROGRESS": "会话正在执行或等待处理"
+    case "AUTOMATION_PENDING": "仍有关联的定时工作"
+    case "ARTIFACT_ATTACHED": "有关联文档，请查看删除影响"
+    case "RELATED_SESSIONS", "SHARED_WITH_ACTIVE_TASK": "有关联会话或子任务"
+    case "TASK_BACKGROUND_WORK_RUNNING", "RESOURCE_BUSY": "资源正在使用"
+    case "CLEANUP_SCOPE_CHANGED", "WORKSPACE_CHANGED": "会话或工作区已变化，请重新检查"
+    case "IGNORED_FILES_PRESENT": "工作区有被 Git 忽略的文件"
+    case "MANAGED_SANDBOX": "包含托管沙箱，请查看删除影响"
+    case "NOT_MERGED_INTO_MAIN": "提交尚未合入维护分支"
+    case "NOT_DELIVERED_TO_PARENT": "提交尚未交付到父分支"
+    case "UNTRACKED_FILES": "工作区有未跟踪文件"
+    case "WORKTREE_UNAVAILABLE": "无法核实专属工作区"
+    case "PROVIDER_UNAVAILABLE": "当前执行引擎无法安全清理"
+    case "SESSION_FORK_DEPENDENCY": "其他分叉会话仍在引用这段 Codex 历史，暂时无法清理"
+    case "PREVIEW_FAILED": "无法完成预览，请检查主机连接和版本"
+    case "RECEIPT_UNAVAILABLE": "未取得最终回执，请刷新并核对结果"
+    case "DEVICE_AUTH_CHANGED": "设备授权已变化"
+    case let code? where code.contains("UNMERGED"): "有尚未合并的提交"
+    case let code? where code.contains("DIRTY") || code.contains("UNCOMMITTED"): "有尚未提交的文件"
+    case let code?: "需要核对删除影响（\(code)）"
+    case nil: "请查看删除影响"
+    }
+}
+
+public struct TaskSessionCleanupSheet: View {
+    private let scope: TaskSessionCleanupScope
+    private let cleanup: TaskSessionCleanup
+    private let open: TaskSessionCleanup.OpenClient
+    private let protected: TaskSessionCleanup.Protected
+    private let submit: @MainActor ([TaskSessionCleanupItem]) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var items: [TaskSessionCleanupItem] = []
+    @State private var selected = Set<String>()
+    @State private var verified = Set<String>()
+    @State private var edited = false
+    @State private var query = ""
+    @State private var loading = true
+    @State private var failed = false
+
+    public init(scope: TaskSessionCleanupScope, cleanup: TaskSessionCleanup, open: @escaping TaskSessionCleanup.OpenClient,
+                protected: @escaping TaskSessionCleanup.Protected, submit: @escaping @MainActor ([TaskSessionCleanupItem]) -> Void) {
+        self.scope = scope
+        self.cleanup = cleanup
+        self.open = open
+        self.protected = protected
+        self.submit = submit
+    }
+
+    public var body: some View {
+        let visible = items.filter { query.isEmpty || ($0.title ?? $0.id).localizedCaseInsensitiveContains(query) }
+        let available = visible.filter { $0.state == .eligible && (!scope.automatic || verified.contains($0.id)) }
+        let chosen = available.filter { selected.contains($0.id) }
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(scope.automatic ? "清理已完成会话" : "批量删除任务会话").font(.headline)
+                Spacer()
+                if loading { ProgressView().controlSize(.small) }
+            }
+            TextField("按名称筛选", text: $query)
+                .onChange(of: query) { _, _ in edited = true; selected.removeAll() }
+            HStack {
+                Text("已选 \(chosen.count) / \(available.count)").font(.callout)
+                Spacer()
+                Button("全选当前结果") { edited = true; selected = Set(available.prefix(500).map(\.id)) }
+                    .buttonStyle(.corptieAction).disabled(available.isEmpty || available.count > 500)
+                Button("清空") { edited = true; selected.removeAll() }
+                    .buttonStyle(.corptieAction).disabled(selected.isEmpty && !loading)
+            }
+            List(selection: Binding(get: { selected }, set: { edited = true; selected = $0 })) {
+                ForEach(visible) { item in
+                    let waiting = scope.automatic && item.state == .eligible && !verified.contains(item.id)
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.title ?? item.id).lineLimit(2)
+                            if item.state == .retained {
+                                Text(cleanupReason(item.reason)).font(.caption).foregroundStyle(.secondary)
+                            } else if waiting {
+                                Text("正在核对工作区…").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                        if item.pinned == true { Image(systemName: "pin").accessibilityLabel("已固定") }
+                    }
+                    .tag(item.id)
+                    .selectionDisabled(waiting || item.state != .eligible)
+                }
+            }
+            #if os(iOS)
+            .environment(\.editMode, .constant(.active))
+            #endif
+            .listStyle(.plain)
+            .overlay {
+                if !loading && visible.isEmpty && !failed { Text("没有匹配的任务会话").foregroundStyle(.secondary) }
+            }
+            if failed { Text("未能完成检查，请确认主机版本、连接和权限。可从会话菜单查看删除影响。").font(.callout) }
+            if available.count > 500 {
+                Text("每次最多选择 500 个，请缩小选择范围。").font(.callout)
+            }
+            Text("将永久删除所选会话的历史及已合并的专属工作区和本地分支。有风险的会话会保留。提交后 5 秒内可撤销。")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("取消") { dismiss() }.buttonStyle(.corptieAction).keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("仅删除符合条件的会话", role: .destructive) {
+                    dismiss()
+                    submit(chosen)
+                }
+                .buttonStyle(.corptieAction)
+                .disabled(chosen.isEmpty || chosen.count > 500)
+            }
+        }
+        .padding(18)
+        #if os(macOS)
+        .frame(minWidth: 480, idealWidth: 540, minHeight: 410, idealHeight: 540)
+        #endif
+        .task { await load() }
+    }
+
+    private func load() async {
+        defer { loading = false }
+        do {
+            let client = try await open()
+            var cursor: String?
+            repeat {
+                try Task.checkCancellation()
+                let page = try await cleanup.page(scope, cursor: cursor, client: client, protected: protected)
+                let offset = items.count
+                items += page.items
+                cursor = page.next
+                guard scope.automatic else { continue }
+                let eligible = page.items.indices.filter { page.items[$0].state == .eligible }
+                for start in stride(from: 0, to: eligible.count, by: 6) {
+                    try Task.checkCancellation()
+                    let indices = eligible[start..<min(start + 6, eligible.count)]
+                    let results = try await cleanup.preview(scope.projectId, items: indices.map { page.items[$0] },
+                                                            client: client, verify: true)
+                    for (index, item) in zip(indices, results) {
+                        items[offset + index] = item
+                        verified.insert(item.id)
+                        if !edited && item.state == .eligible && item.pinned == false && selected.count < 500 {
+                            selected.insert(item.id)
+                        }
+                    }
+                }
+            } while cursor != nil
+        } catch { failed = !Task.isCancelled }
+    }
+}
+
+public struct TaskSessionCleanupNotices: View {
+    let cleanup: TaskSessionCleanup
+    @State private var expandedID: String?
+    public init(cleanup: TaskSessionCleanup) { self.cleanup = cleanup }
+
+    public var body: some View {
+        if !cleanup.notices.isEmpty {
+            ScrollView {
+                LazyVStack(spacing: 6) {
+                    ForEach(cleanup.notices) { notice in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 8) {
+                                Text(message(notice)).font(.callout).lineLimit(3)
+                                Spacer(minLength: 0)
+                                if notice.phase == .reversible {
+                                    Button(notice.items.count == 1 ? "撤销" : "撤销本批") { cleanup.undo(notice.id) }
+                                        .buttonStyle(.corptieAction)
+                                } else if notice.phase == .finished {
+                                    if notice.retained + notice.attention > 0 {
+                                        Button(expandedID == notice.id ? "收起" : "查看原因") {
+                                            expandedID = expandedID == notice.id ? nil : notice.id
+                                        }.buttonStyle(.corptieAction)
+                                    }
+                                    Button { cleanup.dismiss(notice.id) } label: {
+                                        Image(systemName: "xmark").accessibilityLabel("关闭")
+                                    }.buttonStyle(.corptieAction)
+                                }
+                            }
+                            if expandedID == notice.id {
+                                ForEach(notice.items.filter { $0.state != .deleted }) { item in
+                                    Text("\(item.title ?? item.id) · \(cleanupReason(item.reason))")
+                                        .font(.caption).fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
+                        .padding(10).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
+                    }
+                }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxWidth: 380, maxHeight: expandedID != nil ? 310 : CGFloat(min(cleanup.notices.count, 3)) * 88)
+            .padding(8)
+        }
+    }
+
+    private func message(_ notice: TaskSessionCleanup.Notice) -> String {
+        let count = notice.items.count
+        switch notice.phase {
+        case .reversible:
+            let name = count == 1 ? "「\(String((notice.items.first?.title ?? "任务会话").prefix(18)))」" : "\(count) 个会话"
+            return "已移出\(name)，将删除历史和已合并的专属工作区"
+        case .processing: return "正在后台清理 · 已处理 \(notice.deleted + notice.retained + notice.attention) / \(count)"
+        case .reconciling: return "提交结果待确认，正在查询回执"
+        case .finished:
+            return "已删除 \(notice.deleted) 个，保留 \(notice.retained) 个" +
+                (notice.attention == 0 ? "" : "，需核对 \(notice.attention) 个")
+        }
+    }
+}

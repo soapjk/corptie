@@ -30,7 +30,8 @@ const writes = {
   drainArtifactIndex: ["artifacts"], drainArtifactIndexJobs: ["artifacts"]
 };
 const freshReads = new Set([
-  "listSessionErasures", "pollAutomationNotifications", "channelMailboxShouldWake",
+  // The background repair Worker can expire a batch outside the domain queues.
+  "readSessionCleanupBatch", "listSessionErasures", "pollAutomationNotifications", "channelMailboxShouldWake",
   "coordinationShadowCaptureAutomationOwner", "prepareStartupSessionInventory", "taskCoordinationValidateMailbox",
   // A shutdown decision must never be based on a cached idle snapshot.
   "readDataRootMigrationBlockers",

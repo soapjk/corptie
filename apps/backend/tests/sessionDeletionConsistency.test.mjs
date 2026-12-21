@@ -1,3 +1,6 @@
+import { TaskDeletionService } from "../src/application/taskDeletionService.mjs";
+import { pruneSessionCleanupReceipts, RECEIPT_RETENTION_MS } from "../src/store/storeWriteReceipts.mjs";
+import { setTimeout as waitForCleanup } from "node:timers/promises";
 import {testWorkerAt} from "./helpers/testWorkerAt.mjs";
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -48,6 +51,180 @@ async function fixture(t,{lostAcknowledgement=false,providerFailures=0}={}){
  return {directory,seed,input,agent,calls,events,timeline,resolve,application,get store(){return store;},get core(){return core;},get notifications(){return notifications;},
   restart:async()=>{await store.close();store=new AsyncCorptieStore({...paths,readConcurrency:1,startupTimeoutMs:10000});await store.initialize();core=new AsyncCollaborationCore({store});}};
 }
+
+async function cleanupFixture(t) {
+  const f=await fixture(t);
+  const actor={type:"user",id:"user:local-macos"};
+  const projectId=f.seed.createProject({name:"Clean",contributorAgentIds:[f.agent.agentId]}).id;
+  const add = name => {
+    const id="session:"+name;
+    const task=f.seed.createTask({title:name,projectId,mainAgentId:f.agent.agentId});
+    f.seed.upsertSession({id,title:name,provider:"test",agentId:f.agent.agentId,status:"complete",
+      sessionKind:"worker",projectId,taskId:task.id});
+    f.seed.bindSessionToTask(id,task.id,projectId);
+    f.seed.createLogicalSessionRoute({logicalSessionId:"logical:"+name,legacySessionId:id,providerThreadId:"native:"+name,
+      providerSessionId:"native:"+name,providerId:"test",bindingId:"binding:"+name,boundCwd:f.directory,sessionName:name});
+    f.seed.db.run("INSERT INTO session_turns(session_id,binding_id,routing_version,turn_id,execution_status,updated_at) VALUES (?,?,1,?,'completed',?)",
+      [id,"binding:"+name,"turn:"+name,new Date().toISOString()]);
+    return task.id;
+  };
+  return {f,api:cleanupService(f).quick,add,actor,projectId};
+}
+
+function cleanupService(f) {
+  const app=f.application();
+  return new TaskDeletionService({store:f.store,authorize:()=>true,
+    inspectWorktree:async()=>({status:"none",worktree:null}),canEraseSession:(...args)=>app.canEraseSession(...args),
+    deleteSession:(...args)=>app.deleteSessionForTaskDeletion(...args),
+    removeWorktree:()=>assert.fail("no checkout"),handleArtifacts:()=>assert.fail("no document disposal")});
+}
+
+for (const finished of [false,true]) test("restart after " + (finished ? "erasure commit" : "session freeze")
+  + " resumes only the owned cleanup stage", async t=>{
+  const {f,add,actor,projectId}=await cleanupFixture(t);
+  const taskId=add("recover"), requestId="recover-quick";
+  const [item]=await f.store.readSessionCleanupCandidates(projectId,[{taskId}]);
+  const {sessionId,logicalSessionId,stamp}=item;
+  await f.store.enqueueSessionCleanup(actor,requestId,projectId,[{taskId,logicalSessionId,stamp}]);
+  const {operationId}=await f.store.claimSessionCleanupItem(actor,requestId,item,{
+    version:1,taskId,worktreeId:null,sessionIds:[sessionId],artifactIds:[]
+  });
+  await f.store.claimTaskDeletionPass(operationId);
+  await f.store.updateTaskDeletionOperation(operationId,{state:"running",stage:"session_cleanup"});
+  const ref=await f.resolve(sessionId);
+  await assert.rejects(f.store.removeSessionApplicationBinding(ref,{cleanupOperationId:"other"}),
+    {code:"CLEANUP_SCOPE_CHANGED"});
+  assert.ok(f.seed.getSession(sessionId));
+  const job=await f.store.removeSessionApplicationBinding(ref,{cleanupOperationId:operationId});
+  assert.equal(job.cleanupOperationId,operationId);
+  assert.deepEqual(await f.store.listSessionErasures(null,{independentOnly:true}),[]);
+  if (finished) {
+    const app=f.application();
+    const erase=()=>app.deleteSessionForTaskDeletion(sessionId,{source:"task-deletion",cleanupOperationId:operationId});
+    f.seed.db.run(`CREATE TRIGGER reject_handoff BEFORE DELETE ON session_erasure_jobs
+      BEGIN SELECT RAISE(ABORT,'interrupted cleanup handoff'); END`);
+    await assert.rejects(erase(),/interrupted cleanup handoff/);
+    assert.equal((await f.store.getTaskDeletionOperation(operationId)).stage,"session_cleanup");
+    assert.deepEqual((await f.store.readSessionErasure(sessionId)).threads,[]);
+    assert.ok(f.seed.selectOne("SELECT 1 FROM erased_session_ids WHERE id=?", [sessionId]));
+    f.seed.db.run("DROP TRIGGER reject_handoff");
+    await erase();
+    assert.equal(await f.store.readSessionErasure(sessionId),null);
+    assert.equal(f.seed.selectOne("SELECT 1 FROM erased_session_ids WHERE id=?", [sessionId]),null);
+    const op=await f.store.getTaskDeletionOperation(operationId);
+    assert.equal(op.stage,"finalizing");
+    assert.equal(op.result.sessionErased,true);
+    assert.deepEqual(f.calls,["native:recover"]);
+  } else {
+    assert.deepEqual(f.calls,[]);
+  }
+  await f.restart();
+  const service=cleanupService(f);
+  const deleted=[];
+  const erase=service.deleteSession;
+  service.deleteSession=(id,context)=>{deleted.push(id);return erase(id,context);};
+  assert.equal(await service.recoverInterruptedDeletions(),1);
+  await Promise.all(service.inFlight.values());
+  const receipt=await service.quick.handle("status",requestId,actor);
+  assert.equal(receipt.items[0].state,"deleted",JSON.stringify(receipt));
+  assert.deepEqual(deleted,finished ? [] : [sessionId]);
+  assert.deepEqual(f.calls,["native:recover"]);
+  assert.equal(await service.recoverInterruptedDeletions(),0);
+  assert.equal(f.seed.getTask(taskId),null);
+  assert.ok(f.seed.getSession("session:unrelated"));
+});
+
+test("quick cleanup uses real worker transactions, freezes only the selected version and deduplicates receipts",async t=>{
+  const {f,api,add,actor,projectId}=await cleanupFixture(t);
+  const clean=add("ready"), changed=add("changed"), busy=add("busy");
+  f.seed.db.run("UPDATE session_turns SET execution_status='running' WHERE session_id='session:busy'");
+  const {items}=await api.handle("preview",{projectId},actor);
+  assert.deepEqual(items.filter(i=>i.state==="eligible").map(i=>i.taskId).sort(),[clean,changed].sort(),JSON.stringify(items));
+  assert.equal(items.find(i=>i.taskId===busy).state,"retained");
+  const requestId="test-cleanup-001";
+  const targets=items.filter(i=>i.stamp).map(({taskId,logicalSessionId,stamp})=>({taskId,logicalSessionId,stamp}));
+  f.seed.db.run("UPDATE tasks SET resource_version=resource_version+1 WHERE id=?",[changed]);
+  assert.equal((await api.handle("submit",{projectId,targets,requestId},actor)).finished,false);
+  await api.handle("submit",{projectId,targets,requestId},actor);
+  await assert.rejects(api.handle("submit",{projectId,targets:targets.slice(1),requestId},actor),{code:"CLEANUP_REQUEST_CONFLICT"});
+  await assert.rejects(api.handle("status",requestId,{type:"user",id:"user:paired-device:other"}),{code:"CLEANUP_NOT_FOUND"});
+  for(let n=0;n<500 && api.pending.size;n++) await waitForCleanup(10);
+  const result=await api.handle("status",requestId,actor);
+  assert.equal(result.finished,true,JSON.stringify(result));
+  assert.equal(result.items.find(i=>i.taskId===clean).state,"deleted",JSON.stringify(result));
+  assert.equal(result.items.find(i=>i.taskId===changed).state,"retained");
+  assert.deepEqual(f.calls,["native:ready"]);
+  assert.equal(f.seed.getSession("session:ready"),null);
+  assert.ok(f.seed.getSession("session:changed"));
+  assert.ok(f.seed.getSession("session:busy"));
+  assert.ok(f.seed.getSession("session:unrelated"));
+  await f.restart();
+  const stored=await f.store.readSessionCleanupBatch(actor.id,requestId);
+  assert.equal(stored.find(i=>i.taskId===clean).operationState,"succeeded");
+  assert.deepEqual(await f.store.listPendingSessionCleanups(),[]);
+  const dates=f.seed.selectAll("SELECT completed_at FROM session_cleanup_items WHERE request_id=?",[requestId]);
+  assert.equal(dates.length,2);
+  assert.ok(dates.every(row=>Number.isFinite(Date.parse(row.completed_at))));
+  const due=Math.max(...dates.map(row=>Date.parse(row.completed_at)))+RECEIPT_RETENTION_MS;
+  // Expire only complete batches, not the earlier members of a mixed batch.
+  const other={type:"user",id:"user:paired-device:other"};
+  await f.store.enqueueSessionCleanup(other,requestId,projectId,targets);
+  await f.store.retainSessionCleanupItem(other.id,requestId,clean,"CLEANUP_SCOPE_CHANGED");
+  await pruneSessionCleanupReceipts(f.seed,due);
+  assert.equal((await f.store.readSessionCleanupBatch(actor.id,requestId)).length,2);
+  await pruneSessionCleanupReceipts(f.seed,due+60000);
+  assert.equal(f.seed.selectOne("SELECT 1 FROM session_cleanup_items WHERE actor_id=?",[actor.id]),null);
+  assert.deepEqual(await f.store.readSessionCleanupBatch(actor.id,requestId),[]);
+  assert.equal((await f.store.readSessionCleanupBatch(other.id,requestId)).length,2);
+  assert.equal((await f.store.getTaskDeletionOperation(stored.find(i=>i.taskId===clean).operationId)).state,"succeeded");
+});
+
+test("cleanup load: 100 sessions and 100000 items alongside independent writes",
+  {skip:process.env.CORPTIE_CLEANUP_LOAD!=="1",timeout:180000},async t=>{
+  const {f,api,add,actor,projectId}=await cleanupFixture(t);
+  for (let i=0;i<100;i++) add("load"+i);
+  const {items}=await api.handle("preview",{projectId},actor);
+  assert.equal(items.length,100);
+  const large=items[0];
+  f.seed.db.run(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100000)
+    INSERT INTO session_items(id,session_id,turn_id,turn_status,type,text,title,created_at)
+    SELECT 'sample-'||i,?,'load','completed','agentMessage','test','load','2026-01-01T00:00:00Z' FROM n`,[large.sessionId]);
+  let revision=0;
+  const writes=async()=>{
+    const ms=[];
+    for(let i=0;i<200;i++) {
+      const started=performance.now();
+      await f.store.setRuntimeState("worktree:auto-follow:v1",{w:{revision:++revision,enabled:true}});
+      ms.push(performance.now()-started);
+      await waitForCleanup(5);
+    }
+    ms.sort((a,b)=>a-b);
+    return {p95:ms[189],p99:ms[197],max:ms[199]};
+  };
+  const baseline=await writes();
+  const current=await api.handle("preview",{projectId},actor);
+  const targets=current.items.map(({taskId,logicalSessionId,stamp})=>({taskId,logicalSessionId,stamp}));
+  const requestId="cleanup-load";
+  await api.handle("submit",{projectId,targets,requestId},actor);
+  const cleaning=await writes();
+  // Now let erasure make real progress, then resume foreground traffic
+  // mid-history. This measures both initial admission and preemption.
+  let remaining=100000;
+  for(let i=0;i<300 && remaining===100000;i++) {
+    await waitForCleanup(50);
+    if (f.seed.selectOne("SELECT 1 FROM session_erasure_jobs WHERE session_id=?",[large.sessionId])) {
+      remaining=f.seed.selectOne("SELECT count(*) AS n FROM session_items WHERE session_id=?",[large.sessionId]).n;
+    }
+  }
+  assert.ok(remaining>0 && remaining<100000,"large session must be draining");
+  const duringHistory=await writes();
+  t.diagnostic(JSON.stringify({baseline,cleaning,duringHistory,foreground:"setRuntimeState",unit:"ms"}));
+  while(api.pending.size && !t.signal.aborted) await waitForCleanup(100);
+  const result=await api.handle("status",requestId,actor);
+  assert.equal(result.items.filter(item=>item.state==="deleted").length,100,JSON.stringify(result.items.find(i=>i.state!=="deleted")));
+  assert.ok(f.seed.getSession("session:unrelated"));
+  assert.equal(f.seed.selectOne("SELECT count(*) AS n FROM session_items WHERE session_id=?",[large.sessionId]).n,0);
+});
 
 test('failed final erasure page leaves a fenced, resumable job; retry retires exactly one Session',async t=>{
  const f=await fixture(t),{seed,input,agent}=f,service=f.application();

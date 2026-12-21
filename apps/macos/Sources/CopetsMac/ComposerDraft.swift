@@ -37,6 +37,29 @@ final class ComposerDraftRepository {
 
     var hasPendingWrites: Bool { !unsaved.isEmpty }
 
+    func protectedTaskIDs(_ items: [TaskSessionCleanupItem]) async throws -> Set<String> {
+        var protected = Set<String>()
+        for item in items where item.state == .eligible {
+            try Task.checkCancellation()
+            guard let id = item.sessionId else { protected.insert(item.id); continue }
+            do {
+                if let saved = try await imageStore.load(sessionID: id),
+                   !saved.text.isEmpty || !saved.images.isEmpty || saved.mentions?.isEmpty == false {
+                    protected.insert(item.id)
+                }
+            } catch { protected.insert(item.id) }
+        }
+        // Check live buffers after the asynchronous reads, including writes
+        // made in a detached window during the undo period.
+        for item in items {
+            guard let id = item.sessionId, let draft = unsaved[id] ?? drafts.object(forKey: id as NSString) else { continue }
+            if !draft.text.isEmpty || !draft.images.isEmpty || draft.snapshot.mentions?.isEmpty == false {
+                protected.insert(item.id)
+            }
+        }
+        return protected
+    }
+
     private func scheduleSave(_ draft: ComposerDraftBuffer, sessionID: String) {
         unsaved[sessionID] = draft
         let cleared = draft.text.isEmpty && draft.images.isEmpty

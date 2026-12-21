@@ -6,7 +6,7 @@ import { CorptieStore } from "./corptieStore.mjs";
 import { NativeDatabase } from "./nativeDatabase.mjs";
 import { configureStoreDatabase } from "./storeDatabaseConnection.mjs";
 import { verifyProjectIdentityReferences } from "./migrations/projectIdentityMigration.mjs";
-import { pruneStoreWriteReceipts } from "./storeWriteReceipts.mjs";
+import { pruneSessionCleanupReceipts, pruneStoreWriteReceipts } from "./storeWriteReceipts.mjs";
 import { withSchemaBackup } from "./migrations/schemaBackup.mjs";
 import { EXPECTED_SCHEMA_VERSION, readSchemaVersion } from "./schemaVersion.mjs";
 
@@ -59,6 +59,8 @@ try {
     await store.initialize({ performMigrations: false, initializeRuntimeIndexes: false });
     try { await pruneStoreWriteReceipts(store); }
     catch (error) { console.warn(`[store-receipts] pruning skipped: ${error?.message ?? error}`); }
+    try { await pruneSessionCleanupReceipts(store); }
+    catch (error) { console.warn(`[session-cleanup] receipt pruning skipped: ${error?.message ?? error}`); }
     await repairDuplicateCoordinationSummaries(store);
     await store.close({ checkpoint: false });
   } else {

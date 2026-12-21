@@ -158,8 +158,16 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       discussion: readWorkspaceDiscussionHandoff(store, session, messageContext.source?.messageId),
       directUserIntentContext: messageContext.hasReservedEvidence ? null : buildDirectUserMessageEvidence(store, reference, messageContext) };
   }
-  function preparePermanentDeletion(reference, logical, providerDeleted = false) {
+  function preparePermanentDeletion(reference, logical, providerDeleted = false, cleanupOperationId = null) {
     const session = store.getSession(reference.sessionId);
+    if (cleanupOperationId) {
+      const op = store.getTaskDeletionOperation(cleanupOperationId);
+      if (op?.state !== "running" || op.stage !== "session_cleanup" || !op.input.quickCleanup
+          || op.taskId !== session?.taskId || op.input.expected.projectId !== session.projectId
+          || op.input.expected.logicalSessionId !== logical?.logicalSessionId
+          || op.input.target.sessionIds.length !== 1 || op.input.target.sessionIds[0] !== reference.sessionId)
+        fail("CLEANUP_SCOPE_CHANGED");
+    }
     const threads = new Map();
     function add(target) {
       if (!target.providerId || !target.providerSessionId) return;
@@ -184,6 +192,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       cwd:session?.external?.cwd ?? null, agentSessionId:session?.external?.agentSessionId ?? null});
     const job = {sessionId:reference.sessionId,logicalSessionId:logical?.logicalSessionId ?? null,
       taskId:session?.taskId ?? null,projectId:session?.projectId ?? null,threads:[...threads.values()]};
+    if (cleanupOperationId) job.cleanupOperationId = cleanupOperationId;
     if (store.selectOne("SELECT 1 FROM sqlite_master WHERE name='observation_turn_executions'")) {
       store.db.run(`INSERT OR IGNORE INTO session_erasure_observations SELECT ?,turn_execution_id FROM observation_turn_executions
         WHERE logical_session_id IN (?,?) AND raw_manifest_json IS NOT NULL`,[job.sessionId,job.logicalSessionId,job.sessionId]);
@@ -352,10 +361,13 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
     },
     listSessionErasures(taskId = null, {independentOnly = false} = {}) {
       if (independentOnly) {
-        // The delivery runner resumes its own saved checkpoint. Running the
-        // generic sweeper first could erase the evidence needed on startup.
+        // Active task cleanup and delivery runners own their checkpoints.
+        // Failed operations can still use normal Provider retry handling.
         return store.selectAll(`SELECT j.session_id FROM session_erasure_jobs j
-          WHERE NOT EXISTS (SELECT 1 FROM child_task_delivery_operations d
+          WHERE NOT EXISTS (SELECT 1 FROM task_deletion_operations active
+            WHERE active.operation_id=json_extract(j.targets_json,'$.cleanupOperationId')
+              AND active.task_id=j.task_id AND active.state='running')
+          AND NOT EXISTS (SELECT 1 FROM child_task_delivery_operations d
             JOIN task_deletion_operations o ON o.operation_id=json_extract(d.progress_json,'$.deletionOperationId')
             WHERE d.child_task_id=j.task_id AND o.task_id=j.task_id AND d.phase='cleanup'
               AND (d.state IN ('running','waiting','queued') OR (d.state='blocked' AND d.error_code='CHILD_DELIVERY_RECEIPT_MISSING')) AND o.state IN ('running','queued','failed')
@@ -366,18 +378,20 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       return taskId ? store.selectAll("SELECT session_id FROM session_erasure_jobs WHERE task_id=?", [taskId])
         : store.selectAll("SELECT session_id FROM session_erasure_jobs ORDER BY session_id");
     },
-    drainSessionErasurePage(sessionId) {
+    drainSessionErasurePage(sessionId, limit = 128) {
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 128) fail("INVALID_ERASURE_PAGE_SIZE");
       const row = store.selectOne("SELECT targets_json FROM session_erasure_jobs WHERE session_id=?", [sessionId]);
       if (!row) return null;
       const job = JSON.parse(row.targets_json);
       if (job.historyPage == null) return job;
       const tables = ["session_items","session_events","session_item_archive_v1","session_logs"];
+      const started = performance.now();
       const table = tables[job.historyPage];
       if (table) {
         const ids = [sessionId,job.logicalSessionId ?? sessionId];
         store.db.run(`DELETE FROM ${table} WHERE rowid IN
-          (SELECT rowid FROM ${table} WHERE session_id IN (?,?) LIMIT 128)`,ids);
-        if (store.db.getRowsModified() < 128) job.historyPage++;
+          (SELECT rowid FROM ${table} WHERE session_id IN (?,?) LIMIT ?)`,[...ids,limit]);
+        if (store.db.getRowsModified() < limit) job.historyPage++;
       } else if (job.historyPage < tables.length + eventErasurePredicates.length) {
         const stage = job.historyPage - tables.length;
         const ids = [job.sessionId, job.logicalSessionId ?? job.sessionId];
@@ -392,7 +406,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
           finished = first == null;
           rows = 0;
           if (!finished) {
-            const end = first + 127;
+            const end = first + limit - 1;
             const owner = stage === 0 ? "logical_session_id" : "session_id";
             store.db.run(`DELETE FROM provider_event_inbox WHERE rowid BETWEEN ? AND ? AND ${owner} IN (?,?)`,
               [first,end,...ids]);
@@ -401,10 +415,10 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
           }
         } else {
           store.db.run(`DELETE FROM provider_event_inbox WHERE rowid IN (
-            SELECT rowid FROM provider_event_inbox WHERE ${eventErasurePredicates[stage]} LIMIT 128)`,
-            stage === 1 ? ids : [...ids,...ids]);
+            SELECT rowid FROM provider_event_inbox WHERE ${eventErasurePredicates[stage]} LIMIT ?)`,
+            stage === 1 ? [...ids,limit] : [...ids,...ids,limit]);
           rows = store.db.getRowsModified();
-          finished = rows < 128;
+          finished = rows < limit;
         }
         const executionMs = Math.round(performance.now() - startedAt);
         if (executionMs >= 100) store.afterCommit(() => console.warn("[session-erasure.page]", JSON.stringify({
@@ -412,7 +426,12 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
         })));
         if (finished) { delete job.inboxScanAfter; job.historyPage++; }
       } else {
-        if (eraseSessionRowsPage(store,job)) delete job.historyPage;
+        if (eraseSessionRowsPage(store,job,limit)) delete job.historyPage;
+      }
+      const durationMs = Math.round(performance.now() - started);
+      if (durationMs >= 100 && table) {
+        const rows = store.db.getRowsModified();
+        store.afterCommit(() => console.warn("[session-erasure.page]", JSON.stringify({ stage: table, rows, limit, durationMs })));
       }
       store.db.run("UPDATE session_erasure_jobs SET targets_json=? WHERE session_id=?",[JSON.stringify(job),sessionId]);
       return job;
@@ -423,6 +442,15 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       const job = JSON.parse(row.targets_json);
       if (target === "complete") {
         if (job.threads.length) fail("SESSION_PROVIDER_CLEANUP_PENDING");
+        if (job.cleanupOperationId) {
+          if (job.historyPage != null) fail("SESSION_HISTORY_CLEANUP_PENDING");
+          // Commit the handoff in the very transaction that retires the job.
+          // A later sweep for a failed operation must not revive that operation.
+          store.db.run(`UPDATE task_deletion_operations SET stage='finalizing',
+              result_json=json_patch(COALESCE(result_json,'{}'),'{"sessionErased":true}'), updated_at=?
+            WHERE operation_id=? AND task_id=? AND state='running' AND stage='session_cleanup'`,
+            [new Date().toISOString(),job.cleanupOperationId,job.taskId]);
+        }
         const ids = [sessionId, job.logicalSessionId ?? sessionId];
         removeSessionReceipts(store, ids);
         store.db.run("DELETE FROM session_erasure_observations WHERE session_id=?", [sessionId]);
@@ -458,15 +486,20 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
         store.scheduleSave();
       });
     },
-    removeSessionApplicationBinding(reference, { providerDeleted = false } = {}) {
+    removeSessionApplicationBinding(reference, { providerDeleted = false, cleanupOperationId = null } = {}) {
       const existing = store.selectOne("SELECT targets_json FROM session_erasure_jobs WHERE session_id=?", [reference.sessionId]);
-      if (existing) return JSON.parse(existing.targets_json);
+      if (existing) {
+        const job = JSON.parse(existing.targets_json);
+        if (cleanupOperationId && job.cleanupOperationId !== cleanupOperationId) fail("CLEANUP_SCOPE_CHANGED");
+        return job;
+      }
       const logical = currentRoute(reference, { allowMissing: true });
+      if (cleanupOperationId && !logical) fail("CLEANUP_SCOPE_CHANGED");
       if (!logical && !store.getSession(reference.sessionId)) return { completed: true, sessionId: reference.sessionId };
       if (!reference.bindingId && store.hasUnsettledSessionRuntimeWork(reference.sessionId)) fail("SESSION_BINDING_CHANGED");
       core.detachSession(reference.sessionId);
       core.detachSession(reference.providerSessionId);
-      const job = preparePermanentDeletion(reference, logical, providerDeleted);
+      const job = preparePermanentDeletion(reference, logical, providerDeleted, cleanupOperationId);
       productEvents.recordProductEvent({ type: "SessionDeleted", eventId: `session-deleted:${reference.sessionId}:${logical?.logicalSessionId ?? "unbound"}`,
         createdAt: new Date().toISOString(), payload: { sessionId: reference.sessionId,
           logicalSessionId: logical?.logicalSessionId ?? null, provider: reference.providerId }, options: { detachedSession: true } });

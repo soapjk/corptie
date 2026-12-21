@@ -8,6 +8,7 @@ import { basename, join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 import { reconcileIntegrationMergeEffect } from "../src/runtime/integrationMergeRecovery.mjs";
+import { deletionDirectoryIdentity } from "../src/runtime/taskDeletionRecovery.mjs";
 import { GitWorkspaceManager } from "../src/runtime/gitWorkspaceManager.mjs";
 import {
   conflictResolutionWritableRoots,
@@ -475,6 +476,45 @@ test("uncommitted changes in the main worktree can be committed explicitly", asy
   } finally {
     await fixture.close();
   }
+});
+
+test("quick cleanup rejects hidden data, unmerged commits and changed HEAD and uses non-forced Git removal", async t=>{
+  const f=await createFixture("quick-cleanup",{activeFeatureWorktree:true});
+  t.after(()=>f.close());
+  const {worktrees}=await createGitWorkspaceSnapshot(f.repository);
+  const source=worktrees.find(tree=>!tree.isMain), main=worktrees.find(tree=>tree.isMain);
+  const path=await realpath(f.activeWorktree);
+  const task={id:"task:safe",deletion_status:"deleting"};
+  const target={taskId:task.id,repositoryId:f.repositoryId,worktreeId:source.worktreeId,
+    path,branchName:source.branchName,headOid:source.headOid,directoryIdentity:await deletionDirectoryIdentity(path)};
+  const operation={operationId:"delete",taskId:task.id,state:"running",input:{quickCleanup:true,mode:"safe",target,actor:{type:"user",id:"user:local-macos"}}};
+  const manager=new GitWorkspaceManager({store:{
+    getTask:()=>task,getTaskDeletionOperation:()=>operation,updateTaskDeletionOperation:()=>{},
+    listLogicalSessionsByWorkspaceId:()=>[],getGitWorktree:id=>worktrees.find(tree=>tree.worktreeId===id),
+    listGitWorktrees:()=>worktrees,getTaskDeliveryBinding:()=>({worktree_id:source.worktreeId,repository_id:f.repositoryId}),
+    readTaskDeletionRecoveryScope:()=>({source,main,sessions:[]})
+  }});
+  manager.taskDeletionProcessProbe=async()=>[];
+  const remove=()=>manager.removeWorktreeForRepository({repositoryId:f.repositoryId,workingDirectory:f.repository,
+    sourceWorktreeId:source.worktreeId,taskDeletionOperationId:operation.operationId});
+  await mkdir(join(path,".corptie"));
+  await writeFile(join(path,".corptie",".gitignore"),"*\n");
+  const privateFile=join(path,".corptie","draft");
+  await writeFile(privateFile,"preserve");
+  await assert.rejects(remove(),{code:"IGNORED_FILES_PRESENT"});
+  assert.equal(await readFile(privateFile,"utf8"),"preserve");
+  await rm(privateFile);
+  await git(["commit","--allow-empty","-m","late change"],path);
+  await assert.rejects(remove(),{code:"NOT_MERGED_INTO_MAIN"});
+  await git(["merge","--ff-only",source.branchName],f.repository);
+  await assert.rejects(remove(),{code:"CLEANUP_SCOPE_CHANGED"});
+  target.headOid=(await gitOutput(["rev-parse","HEAD"],path)).trim();
+  const calls=[],run=manager.runGit.bind(manager);
+  manager.runGit=async (cwd,args,...rest)=>{calls.push(args);return run(cwd,args,...rest);};
+  assert.equal((await remove()).forced,false);
+  assert.ok(calls.some(args=>args.join(" ")==="worktree remove "+path));
+  assert.ok(calls.some(args=>args[0]==="update-ref" && args.at(-1)===target.headOid));
+  assert.ok(calls.every(args=>!args.includes("--force") && !args.includes("-D")));
 });
 
 test("conflict cleanup follows the actual task branch as it advances, independently of main", async () => {

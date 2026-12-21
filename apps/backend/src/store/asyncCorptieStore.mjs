@@ -77,7 +77,8 @@ export class AsyncCorptieStore {
       "readStoreWriteReceipt", "stageActiveMessageAudits"
     ]);
     const common = {
-      schedulingClass: method => bulkReads.has(method) ? "bulkRead" : interactive.has(method) ? "interactive" : maintenance.has(method) ? "maintenance" : "normal",
+      schedulingClass: (method, args) => bulkReads.has(method) ? "bulkRead" : interactive.has(method) ? "interactive"
+        : maintenance.has(method) || (method === "drainSessionErasurePage" && args[2] === true) ? "maintenance" : "normal",
       ...options, metadata: this.metadata,
       createWorker: options.createWorker ?? (workerData => new Worker(new URL("./storeDomainWorker.mjs", import.meta.url), { workerData })),
       // A lost write response is settled from its durable receipt, and that
@@ -117,6 +118,21 @@ export class AsyncCorptieStore {
   get writerIdle() {
     return Boolean(this.#writes && !this.#writes.queue.length && this.#writes.slots.every(slot => slot?.ready && !slot.current));
   }
+  // Between keystrokes/messages the writer can be empty for a few ms.
+  // Wait outside the queue and before opening a transaction, so these gaps
+  // do not turn into foreground waits behind another SQLite commit.
+  async waitForSessionCleanupWindow() {
+    const writer = this.#writes;
+    let backoff = 50;
+    while (writer && writer === this.#writes && !this.#paused && !this.#closed) {
+      if (Date.now() - writer.lastForegroundWriteAt >= 50 && !writer.queue.length
+          && !writer.slots.some(slot => slot?.current)
+          && !this.#reads?.slots.some(slot => slot?.current?.schedulingClass === "interactive")) return;
+      await new Promise(resolve => setTimeout(resolve, backoff));
+      backoff = Math.min(500, backoff * 2);
+    }
+  }
+
   get closed() { return this.#closed; }
 
   async initialize(paths = null) {
