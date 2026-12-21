@@ -16,15 +16,24 @@ test("cloud registration is local-admin-only and independent of LAN availability
   const directory = await mkdtemp(join(tmpdir(), "corptie-setup-test-"));
   const setup = await createDeviceSetup({ directory, addresses: () => [] });
   const cloudDeviceId = "11111111-1111-4111-8111-111111111111";
-  const call = async (headers, address = "127.0.0.1") => {
+  const call = async (headers, address = "127.0.0.1", action = "cloud-register", input = { cloudDeviceId, name: "iPhone" }) => {
     const response = { writeHead(status) { this.status = status; }, end(value) { this.value = JSON.parse(value); } };
-    const request = { method: "POST", url: "/internal/client-devices/cloud-register",
+    const request = { method: "POST", url: "/internal/client-devices/" + action,
       headers: { "content-type": "application/json", ...headers }, socket: { remoteAddress: address },
-      async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify({ cloudDeviceId, name: "iPhone" })); } };
+      async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(input)); } };
     await setup.handleAdmin(request, response); return response;
   };
   try {
     const headers = { authorization: `Bearer ${setup.authority.adminToken}` };
+    const hint = { registrationId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" };
+    assert.equal((await call({}, undefined, "cloud-host", hint)).status, 403);
+    assert.equal((await call(headers, "192.168.1.1", "cloud-host", hint)).status, 403);
+    assert.equal((await call(headers, undefined, "cloud-host", { registrationId: "Mac mini" })).status, 400);
+    assert.equal((await call(headers, undefined, "cloud-host", hint)).status, 200);
+    assert.equal(setup.cloudMacID, hint.registrationId);
+    assert.equal(setup.authority.list().devices.length, 0);
+    assert.equal((await call(headers, undefined, "cloud-host", { registrationId: null })).status, 200);
+    assert.equal(setup.cloudMacID, null);
     assert.equal((await call({})).status, 403);
     assert.equal((await call(headers, "192.168.1.1")).status, 403);
     assert.equal((await call({ ...headers, origin: "https://evil.invalid" })).status, 403);

@@ -90,10 +90,7 @@ extension PadWorkspace {
 
     private static let realtimeLog = Logger(subsystem: "com.corptie.connection", category: "MobileRealtime")
     static func realtimeFailureSuggestsStalledChannel(_ error: any Error) -> Bool {
-        if let error = error as? URLError {
-            return [.timedOut, .networkConnectionLost, .cannotConnectToHost, .notConnectedToInternet].contains(error.code)
-        }
-        return (error as? CloudRelayTransportError) == .disconnected
+        PadConnection.isRouteUnavailable(error) || (error as? CloudRelayTransportError) == .disconnected
     }
     /// Capabilities can arrive before the timeline snapshot. They describe
     /// permission, not whether the selected conversation has any message data.
@@ -282,6 +279,7 @@ extension PadWorkspace {
                     realtimeReconnectFailed = true
                     return
                 }
+                if suspectedStalledChannel, await connection.tryAlternateRoute() { return }
                 if !receivedV2Ready && Self.needsLegacyRealtime(error) {
                     // The initial stream is preferred, but a transport-level
                     // failure must never leave a newly opened client empty.
@@ -340,6 +338,7 @@ extension PadWorkspace {
                 }
                 ClientFailureDiagnostics.log(error, operation: "PadRealtime.legacyStream")
                 suspectedStalledChannel = Self.realtimeFailureSuggestsStalledChannel(error)
+                if suspectedStalledChannel, await connection.tryAlternateRoute() { return }
             }
             failures = min(failures + 1, 5)
             consecutiveTransportFailures = suspectedStalledChannel ? min(consecutiveTransportFailures + 1, 2) : 0

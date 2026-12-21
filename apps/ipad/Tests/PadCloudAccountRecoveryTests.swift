@@ -50,7 +50,10 @@ struct PadCloudAccountRecoveryTests {
         }
     }
 
-    private func directoryConnection() throws -> PadConnection {
+    private func directoryConnection(transport localTransport: BackendTransport? = nil,
+                                     factory: PadConnection.RelayFactory? = nil,
+                                     lan: PadConnection.LANAuthDependencies? = nil,
+                                     defaults: UserDefaults = .standard) throws -> PadConnection {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [AccountDirectoryProtocol.self]
         let endpoint = try BackendEndpoint(URL(string: "https://cloud.example.test")!)
@@ -60,13 +63,13 @@ struct PadCloudAccountRecoveryTests {
             identity: saved().identity)
         let local = DeviceCredentials(certificate: "A", serverId: "work", deviceId: "phone",
             accessToken: "", refreshToken: "", accessExpiresAt: 0, refreshExpiresAt: 0)
-        let transport = BackendTransport(endpoint: endpoint, data: { _ in throw CancellationError() },
+        let transport = localTransport ?? BackendTransport(endpoint: endpoint, data: { _ in throw CancellationError() },
                                          bytes: { _ in throw CancellationError() })
-        let connection = PadConnection(transportOverride: transport, relayFactory: { _ in
+        let connection = PadConnection(transportOverride: transport, relayFactory: factory ?? { _ in
             throw URLError(.cannotConnectToHost)
         }, credentials: local, cloudAuthDependencies: .init(load: { _ in credential },
             save: { _, _ in Issue.record("Unexpected save") }, refresh: { _, _ in throw CancellationError() },
-            deviceClient: client))
+            deviceClient: client), lanAuthDependencies: lan, defaults: defaults)
         connection.serverID = "work"
         connection.address = "192.0.2.1"
         connection.connected = true
@@ -74,6 +77,120 @@ struct PadCloudAccountRecoveryTests {
         AccountDirectoryProtocol.revokeStatus = 200
         AccountDirectoryProtocol.revokeCount = 0
         return connection
+    }
+
+    @MainActor private final class RouteProbe {
+        var attempts = [UUID]()
+        var grants = 0
+        var remoteIdentity = ""
+        var onConnect: (() -> Void)?
+    }
+
+    @Test func verifiedLANRegistrationSelectsOnlyThatMacAndReturnsToLAN() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            AccountProfileStore.shared.disconnect()
+        }
+        let target = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000002"))
+        let identity = """
+        {"serverId":"work","deviceId":"phone","hostCertificate":"A","cloudMacID":"\(target.uuidString)"}
+        """
+        let now = Date().timeIntervalSince1970 * 1000
+        let grant = """
+        {"address":"https://studio.local","certificate":"A","serverId":"work","deviceId":"phone",
+         "accessToken":"online","refreshToken":"refresh","accessExpiresAt":\(now + 600_000),
+         "refreshExpiresAt":\(now + 3_600_000),"cloudValidatedAt":\(now)}
+        """
+        let probe = RouteProbe()
+        probe.remoteIdentity = identity
+        let endpoint = try BackendEndpoint(URL(string: "https://studio.local")!)
+        let transport = BackendTransport(endpoint: endpoint, data: { request in
+            guard let url = request.url, url.path == "/client/v1/me",
+                  request.value(forHTTPHeaderField: "X-Corptie-Route-Info") == "1" else { throw URLError(.badURL) }
+            return (Data(identity.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }, bytes: { _ in throw CancellationError() })
+        let connection = try directoryConnection(transport: transport, factory: { id in
+            probe.attempts.append(id)
+            probe.onConnect?()
+            return CloudRelayHTTPClient(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
+                channel: RecoveryChannel(replies: ["/client/v1/me": probe.remoteIdentity,
+                                                   "/client/v1/cloud/offline-lan-grant": grant]))
+        }, lan: .init(load: { _, _ in nil }, save: { saved, _, _ in
+            #expect(saved.cloudValidatedAt != nil)
+            probe.grants += 1
+        }, refresh: { _, _ in throw CancellationError() }, transport: { _, _ in transport }), defaults: defaults)
+        await connection.restoreCloudConnection()
+        #expect(connection.availableCloudMacs.count == 2)
+        #expect(connection.linkedCloudMacID == target)
+        #expect(probe.attempts.isEmpty)
+
+        connection.applyNetworkPath(.init(available: true, interfaces: "wifi"))
+        connection.applyNetworkPath(.init(available: true, interfaces: "cellular"))
+        for _ in 0..<150 where !connection.usesCloudRoute {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(connection.connectedCloudMacID == target)
+        #expect(probe.attempts == [target] && probe.grants == 1)
+        let scope = connection.automationNotificationScope
+        connection.applyNetworkPath(.init(available: true, interfaces: "wifi"))
+        for _ in 0..<150 where connection.usesCloudRoute {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(connection.connected && !connection.usesCloudRoute)
+        #expect(connection.automationNotificationScope == scope)
+        #expect(connection.deviceID == "phone" && connection.serverID == "work")
+
+        let secondRelay = await connection.tryAlternateRoute()
+        #expect(secondRelay && probe.grants == 1)
+        let secondLocal = await connection.tryAlternateRoute()
+        #expect(secondLocal && connection.automationNotificationScope == scope)
+
+        probe.remoteIdentity = identity.replacingOccurrences(of: #""A""#, with: #""other""#)
+        let mismatch = await connection.tryAlternateRoute()
+        #expect(!mismatch && !connection.usesCloudRoute && probe.grants == 1)
+        #expect(connection.alternateRouteIssue != nil && connection.recoveryBlockedMessage == nil)
+        #expect(connection.connectionStatusNotice(reconnectFailed: false) == nil)
+        #expect(connection.connectionStatusNotice(reconnectFailed: true) == connection.alternateRouteIssue)
+        let blocked = await connection.tryAlternateRoute()
+        #expect(!blocked && probe.attempts == [target, target, target])
+        connection.retryRealtimeRecovery()
+        probe.remoteIdentity = identity
+        probe.onConnect = { [weak connection] in connection?.disconnect() }
+        let cancelled = await connection.tryAlternateRoute()
+        #expect(!cancelled && !connection.connected && connection.manuallyDisconnected)
+        #expect(probe.attempts == [target, target, target, target] && probe.grants == 1)
+        #expect(defaults.string(forKey: "connectionMode") == "lan")
+    }
+
+    @Test func manualAssociationChecksOnlyChosenRegistrationAndDoesNotReplaceLocalTransport() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            AccountProfileStore.shared.disconnect()
+        }
+        let probe = RouteProbe()
+        let connection = try directoryConnection(factory: { id in
+            probe.attempts.append(id)
+            let identity = """
+            {"serverId":"work","deviceId":"phone","hostCertificate":"A","cloudMacID":"\(id.uuidString)"}
+            """
+            return CloudRelayHTTPClient(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
+                                        channel: RecoveryChannel(replies: ["/client/v1/me": identity]))
+        }, defaults: defaults)
+        let generation = connection.deliveryTransportGeneration
+        await connection.restoreCloudConnection()
+        let mac = try #require(connection.availableCloudMacs.last)
+        #expect(connection.linkedCloudMacID == nil)
+        let linked = await connection.associateCloudMac(mac)
+        #expect(linked && connection.linkedCloudMacID == mac.id && probe.attempts == [mac.id])
+        #expect(connection.deliveryTransportGeneration == generation && connection.hasIndependentLANPairing)
+        await connection.revokeCloudDevice(mac)
+        #expect(connection.linkedCloudMacID == nil && connection.hasIndependentLANPairing)
+        let restored = await connection.tryAlternateRoute()
+        #expect(!restored && probe.attempts.count == 1)
     }
 
     @Test func targetFailurePreservesAuthenticatedAccountAndDirectory() async throws {

@@ -5,6 +5,32 @@ import CorptieClientCore
 
 @MainActor
 struct PadLANConnectionTests {
+    @Test func savedLinksAreIsolatedByOwnerAndManualDisconnectSurvivesRestart() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = DeviceRoutePreferences(defaults: defaults)
+        let owner = UUID(), target = UUID()
+        preferences.remember(server: "old", registration: target, certificate: "first", owner: owner)
+        preferences.remember(server: "studio", registration: target, certificate: "pin", owner: owner)
+        #expect(preferences.links(for: UUID()).isEmpty)
+        #expect(preferences.links(for: owner)["old"] == nil)
+        #expect(preferences.links(for: owner)["studio"]?.certificate == "pin")
+        defaults.set("studio", forKey: "serverID")
+        defaults.set("https://studio.local", forKey: "serverAddress")
+        let first = PadConnection(defaults: defaults)
+        first.connected = true
+        first.disconnect()
+        let reopened = PadConnection(cloudAuthDependencies: .init(load: { _ in nil },
+            save: { _, _ in }, refresh: { value, _ in value }), defaults: defaults)
+        await reopened.restoreLastConnection()
+        await reopened.connectIfNeeded()
+        #expect(reopened.manuallyDisconnected && !reopened.connected && !reopened.automaticallyRecovering)
+        #expect(reopened.lanConnectionNotice.isEmpty)
+        preferences.forget(registration: target, owner: owner)
+        #expect(preferences.links(for: owner).isEmpty)
+    }
+
     @Test func savedHostsRetainLegacyPairingAndUpdateByServerID() throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))

@@ -24,6 +24,7 @@ final class DesktopProjectDirectory: ObservableObject {
         var cursor: String?
         var error: String?
         var accessIssue: ProjectAccessIssue?
+        var retryable = false
     }
 
     @Published private(set) var revision: UInt64 = 0
@@ -49,6 +50,57 @@ final class DesktopProjectDirectory: ObservableObject {
     private var hasDirectory = false
     private var loadAfterDiscovery = false
     private var hostRevision: UInt64 = 0
+    private var reconnectTasks: [String: Task<Void, Never>] = [:]
+    private var preferences: DeviceRoutePreferences? { defaults.map { DeviceRoutePreferences(defaults: $0) } }
+
+    // The saved connection ID alone is not evidence of unchanged host identity.
+    static func intentKey(_ host: SSHConnectionResource) -> String {
+        "ssh." + host.id + "." + host.hostIdentity
+    }
+
+    func intent(_ host: SSHConnectionResource) -> DeviceRoutePreferences.Intent {
+        preferences?.intent(for: Self.intentKey(host)) ?? .onDemand
+    }
+
+    func connect(_ host: SSHConnectionResource) async {
+        let target = ProjectDevice.configured(host)
+        guard hosts.contains(where: { $0.hasSameAccess(as: target) }) else { return }
+        reconnectTasks.removeValue(forKey: host.id)?.cancel()
+        await load(host.id, connect: true)
+    }
+
+    func disconnect(_ host: SSHConnectionResource) {
+        guard hosts.contains(where: { $0.hasSameAccess(as: .configured(host)) }) else { return }
+        preferences?.set(.disconnected, for: Self.intentKey(host))
+        remove(host.id)
+        revision &+= 1
+    }
+
+    private func restoreConfiguredHosts() {
+        guard defaults != nil else { return }
+        for case .configured(let host) in hosts where routes[host.id] == nil && intent(host) == .automatic {
+            scheduleConnection(host, immediate: true)
+        }
+    }
+
+    private func scheduleConnection(_ host: SSHConnectionResource, immediate: Bool) {
+        guard reconnectTasks[host.id] == nil, intent(host) == .automatic else { return }
+        reconnectTasks[host.id] = Task { [weak self] in
+            defer { if !Task.isCancelled { self?.reconnectTasks[host.id] = nil } }
+            var delay = immediate ? 0 : 2
+            while !Task.isCancelled {
+                if delay > 0 {
+                    do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                }
+                guard let self, self.intent(host) == .automatic,
+                      self.hosts.contains(where: { $0.hasSameAccess(as: .configured(host)) }),
+                      self.routes[host.id] == nil, self.pages[host.id]?.accessIssue == nil else { return }
+                await self.load(host.id)
+                guard self.pages[host.id]?.retryable == true else { return }
+                delay = min(60, max(2, delay * 2))
+            }
+        }
+    }
 
     var availableIDs: Set<String> { Set(hosts.map(\.id)).union([Self.localID]) }
     var includesLocal: Bool { selection.includes(Self.localID) }
@@ -67,7 +119,10 @@ final class DesktopProjectDirectory: ObservableObject {
         $revision.map { [unowned self] _ in coverage }.removeDuplicates().eraseToAnyPublisher()
     }
 
-    func connection(to host: ProjectDevice) -> BackendTransport? { routes[host.id] }
+    func connection(to host: ProjectDevice) -> BackendTransport? {
+        guard let route = routes[host.id], hosts.contains(where: { $0.hasSameAccess(as: host) }) else { return nil }
+        return route
+    }
 
     func hostID(for id: String) -> String? {
         chatHosts[id] ?? hostIDs[sessions[id]?.projectId ?? tasks[id]?.projectId ?? id]
@@ -193,6 +248,7 @@ final class DesktopProjectDirectory: ObservableObject {
                 hasDirectory = false
             }
             discoveryError = nil
+            restoreConfiguredHosts()
             if loadAfterDiscovery { loadVisibleProjects(refresh: refresh) }
         } catch is CancellationError { return }
         catch { discoveryError = error.localizedDescription }
@@ -261,6 +317,7 @@ final class DesktopProjectDirectory: ObservableObject {
     }
 
     private func remove(_ host: String) {
+        reconnectTasks.removeValue(forKey: host)?.cancel()
         routes[host] = nil
         pages[Self.chatsKey(host)] = nil
         pages[Self.archiveKey(host)] = nil
@@ -307,8 +364,10 @@ final class DesktopProjectDirectory: ObservableObject {
     func load(_ key: String, next: Bool = false, connect: Bool = false) async {
         guard pages[key]?.loading != true else { return }
         let root = hosts.first { $0.id == key }
-        if !connect, routes[key] == nil, root?.requiresExplicitConnection == true {
-            return
+        if case .configured(let saved) = root {
+            if connect {
+                preferences?.set(.automatic, for: Self.intentKey(saved))
+            } else if routes[key] == nil && intent(saved) != .automatic { return }
         }
         let cursor = next ? pages[key]?.cursor : nil
         if next && cursor == nil { return }
@@ -318,6 +377,7 @@ final class DesktopProjectDirectory: ObservableObject {
         pages[key, default: Page()].loadingRequest = request
         pages[key]?.error = nil
         pages[key]?.accessIssue = nil
+        pages[key]?.retryable = false
         revision &+= 1
         defer {
             if pages[key]?.loadingRequest == request { pages[key]?.loadingRequest = nil }
@@ -334,6 +394,7 @@ final class DesktopProjectDirectory: ObservableObject {
                 let route: BackendTransport
                 if let cached = routes[key], next || (host.requiresExplicitConnection && !connect) { route = cached }
                 else { route = try await host.connect() }
+                guard pages[key]?.loadingRequest == request, !Task.isCancelled else { return }
                 guard let scope = route.workspaceScope else { throw ClientConnectionError.invalidCredential }
                 let page = try await ClientInventory(transport: route).projects(cursor: cursor)
                 guard pages[key]?.loadingRequest == request, !Task.isCancelled else { return }
@@ -403,6 +464,17 @@ final class DesktopProjectDirectory: ObservableObject {
             }
             pages[key]?.accessIssue = issue
             pages[key]?.error = issue?.message ?? error.localizedDescription
+            if case .configured(let saved) = root, !next {
+                routes[key] = nil
+                let network = (error as? URLError).map {
+                    [.timedOut, .networkConnectionLost, .cannotFindHost, .cannotConnectToHost,
+                     .dnsLookupFailed, .notConnectedToInternet].contains($0.code)
+                } ?? false
+                if issue == nil, network || (error as? ClientServiceFailure)?.statusCode == 503 {
+                    pages[key]?.retryable = true
+                    scheduleConnection(saved, immediate: false)
+                }
+            }
         }
     }
 

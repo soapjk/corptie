@@ -13,6 +13,29 @@ struct GlobalDeviceSelectorTests {
         GlobalDeviceOption(id: "c", name: String(repeating: "Remote", count: 40), icon: .ubuntu)
     ]
 
+    @Test func multipleRoutesRemainOneSelectableDeviceRegardlessOfConnection() {
+        let mac = GlobalDeviceOption(id: "mac", name: "Studio", detail: "已配对", routes: [.lan, .cloud])
+        let server = GlobalDeviceOption(id: "server", name: "Build", detail: "已连接", routes: [.ssh], state: .online)
+        let options = [mac, server]
+        #expect(GlobalDeviceOption.matching("cloud", in: options) == [mac])
+        #expect(GlobalDeviceOption.matching("局域网", in: options) == [mac])
+        #expect(GlobalDeviceOption.matching("ssh", in: options) == [server])
+        #expect(GlobalDeviceSelector.toggling("server", in: nil, devices: options) == ["mac"])
+        #expect(mac.state == nil)
+        #expect(server.state == .online)
+    }
+
+    #if os(macOS)
+    @Test func circularTriggerExcludesOutsideClicksAndSquareCorners() {
+        let bounds = CGRect(x: 10, y: 20, width: 46, height: 46)
+        #expect(CardPlacement.hitsToggle(CGPoint(x: 33, y: 43), in: bounds))
+        #expect(CardPlacement.hitsToggle(CGPoint(x: 55, y: 43), in: bounds))
+        #expect(!CardPlacement.hitsToggle(CGPoint(x: 11, y: 21), in: bounds))
+        #expect(!CardPlacement.hitsToggle(CGPoint(x: 33, y: 67), in: bounds))
+        #expect(!CardPlacement.hitsToggle(.zero, in: .zero))
+    }
+    #endif
+
     @Test func searchOnlyFiltersDisplayedRowsAndNamesNeedNotBeUnique() {
         #expect(GlobalDeviceOption.matching(" build ", in: devices).map(\.id) == ["a", "b"])
         #expect(GlobalDeviceOption.matching("连接", in: devices).map(\.id) == ["b"])
@@ -90,7 +113,7 @@ struct GlobalDeviceSelectorTests {
             for scheme in [ColorScheme.light, .dark] {
                 for diameter: CGFloat in [46, 60] {
                     let ids: Set<String>? = options.count == 1 ? ["local"] : nil
-                    let button = GlobalDeviceSelector(devices: options, selection: .constant(ids), diameter: diameter)
+                    let button = GlobalDeviceSelector(devices: options, selection: .constant(ids), diameter: diameter, manageDevices: {})
                         .environment(\.colorScheme, scheme)
                     let renderer = ImageRenderer(content: button)
                     renderer.scale = 1
@@ -179,7 +202,7 @@ struct GlobalDeviceSelectorTests {
         _ = AccountIdentityLabel(signedIn: false, style: .phoneWorkbench)
         _ = AccountIdentityLabel(signedIn: true, style: .desktopWorkbench, needsLogin: true)
         _ = AccountIdentityLabel(signedIn: false, style: .settings)
-        _ = GlobalDeviceSelector(devices: devices, selection: .constant(["local"]), diameter: 46, refresh: {})
+        _ = GlobalDeviceSelector(devices: devices, selection: .constant(["local"]), diameter: 46, refresh: {}, manageDevices: {})
         _ = CorptieAccountView(signedIn: true, busy: false, directory: .empty,
             signIn: {}, signOut: {}, manageDevices: {})
         _ = CorptieAccountView(signedIn: false, busy: true, directory: .empty,

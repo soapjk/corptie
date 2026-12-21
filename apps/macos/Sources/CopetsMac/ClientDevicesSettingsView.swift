@@ -22,6 +22,7 @@ struct ClientDeviceInventory: Decodable {
         let revoked: Bool
         let activeRoute: String?
         let deviceKey: String?
+        var cloudDeviceId: UUID? = nil
         let createdAt: Double?
         let authSource: String
         var connectionRoutes: [DeviceConnectionRoute] {
@@ -173,6 +174,8 @@ struct ClientDevicesSettingsView: View {
     @State private var hostCode = ""
     @State private var localReadInvite: String?
     @State private var hostError: String?
+    @State private var showRegistrations = false
+    @State private var showAdd = false
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -183,6 +186,7 @@ struct ClientDevicesSettingsView: View {
                     destination = nil
                 }
         }
+        .deviceAccessCards()
         .sheet(item: $invite) { current in
             pairingSheet(current)
         }
@@ -198,9 +202,8 @@ struct ClientDevicesSettingsView: View {
 
     private var deviceForm: some View {
         Form {
-            Section(L10n("添加设备")) {
-                additionButtons
-            }
+            let groups = inventory?.pairedDevices ?? []
+            let names = Dictionary(grouping: groups, by: \.name)
             if let inventory, !inventory.pending.isEmpty {
                 Section(L10n("待批准")) {
                     ForEach(inventory.pending) { item in
@@ -220,14 +223,21 @@ struct ClientDevicesSettingsView: View {
                 }
             }
             Section {
-                ForEach(inventory?.pairedDevices ?? []) { group in
+                HStack {
+                    ConnectedDeviceRow(Host.current().localizedName ?? "Mac", status: L10n("本机"),
+                        badge: DeviceBadge(id: "local", icon: .local), hasActions: false) { EmptyView() }
+                    Button(L10n("本机共享")) { showSharing = true; destination = .lan }
+                        .buttonStyle(.corptieAction)
+                }
+                ForEach(groups) { group in
                     let route = group.routes.compactMap { $0.activeRoute.flatMap(DeviceConnectionRoute.init(rawValue:)) }.first
-                    let status = route == nil ? "已离线" : "已连接"
-                    let sameName = inventory?.pairedDevices.contains { $0.id != group.id && $0.name == group.name } == true
+                    let status = route == nil ? L10n("已授权") : L10n("正在访问本机")
+                    let sameName = (names[group.name]?.count ?? 0) > 1
                     let detail = sameName ? status + " · " + String(group.id.prefix(8)) : status
                     ConnectedDeviceRow(group.name, status: detail,
                                        badge: DeviceBadge(id: group.id, icon: group.routes.lazy.compactMap(\.deviceIcon).first ?? .computer),
-                                       routes: group.routes.flatMap(\.connectionRoutes), state: route == nil ? .offline : .online) {
+                                       routes: route.map { [$0] } ?? group.routes.flatMap(\.connectionRoutes),
+                                       state: route == nil ? nil : .online, direction: .incoming) {
                         if group.routes.count == 1 {
                             deviceActions(group.routes[0])
                         } else {
@@ -240,21 +250,35 @@ struct ClientDevicesSettingsView: View {
                     }
                 }
                 ForEach(hosts) { host in
-                    SavedSSHDeviceRow(host: host) {
+                    SavedSSHDeviceRow(host: host, mutual: hasReverseGrant(host)) {
                         selectedSSHConnection = host.connectionId
                         showHostSetup = true
                     }
                     .id(host.hostIdentity)
                 }
-                if let inventory, hosts.isEmpty, inventory.devices.allSatisfy(\.revoked) {
-                    Text(L10n("暂无已配对设备")).foregroundStyle(.secondary)
+                if cloud.signedIn && !accountProfile.requiresProfileLogin && !cloud.needsLogin {
+                    let paired = Set(groups.flatMap { $0.routes.compactMap(\.cloudDeviceId) })
+                    let others = cloud.devices.filter { $0.id != cloud.currentDeviceID && $0.revokedAt == nil && !paired.contains($0.id) }
+                    CloudDeviceRows(others) { device, duplicate in
+                        CloudDeviceRow(device: device, isCurrentDevice: false, hasDuplicateName: duplicate,
+                                       busy: cloud.busy || cloud.restoring, remove: { cloudRevocation = device })
+                    }
                 }
                 if let hostError { Text(hostError).foregroundStyle(.secondary) }
                 if inventory == nil, let message { Text(message).foregroundStyle(.secondary) }
-            } header: { Text(L10n("设备")) }
+                if showAdd { additionButtons }
+            } header: {
+                HStack {
+                    Text(L10n("我的设备"))
+                    Spacer()
+                    Button { showAdd.toggle() } label: {
+                        Label(showAdd ? L10n("收起") : L10n("添加设备"), systemImage: showAdd ? "chevron.up" : "plus")
+                    }.buttonStyle(.corptieAction)
+                }
+            }
             .sheet(item: $shareTarget) { target in
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("将 " + target.host.label + " 共享给 " + target.device.name)
+                    Text(L10nFormat("允许 %@ 通过本机访问 %@", target.device.name, target.host.label))
                     CorptiePicker(L10n("访问权限"), selection: $workspaceAccess) {
                         Text(L10n("项目与会话")).tag(true)
                         Text(L10n("只读")).tag(false)
@@ -329,7 +353,11 @@ struct ClientDevicesSettingsView: View {
                     try await ClientSessionAPI(transport: DesktopSessionSync.authenticatedTransport())
                 }
             }
-            if cloud.signedIn { cloudDevices }
+            if cloud.signedIn {
+                DisclosureGroup(L10n("账号登记与管理"), isExpanded: $showRegistrations) {
+                    cloudDevices
+                }
+            }
             MacCredentialMigrationSection()
         }
         .formStyle(.grouped)
@@ -408,6 +436,13 @@ struct ClientDevicesSettingsView: View {
         }
     }
 
+    private func hasReverseGrant(_ host: SSHConnectionResource) -> Bool {
+        guard let target = inventory?.hostShares?.first(where: { $0.connectionId == host.id }) else { return false }
+        return inventory?.incomingHostGrants?.contains {
+            $0.gatewayId == target.hostId && $0.expires > Date().timeIntervalSince1970 * 1000
+        } == true
+    }
+
     private var additionButtons: some View {
         let action = inventory?.pairingAction ?? .unavailable
         let detail: String = switch action {
@@ -457,7 +492,7 @@ struct ClientDevicesSettingsView: View {
             Text("首次配对 " + Date(timeIntervalSince1970: createdAt / 1000).formatted(date: .abbreviated, time: .shortened))
         }
         if !hosts.isEmpty {
-            Menu(L10n("共享主机…")) {
+            Menu(L10n("管理访问")) {
                 ForEach(hosts) { host in
                     Button(host.label) {
                         hostCode = ""
@@ -689,50 +724,71 @@ struct ClientDevicesSettingsView: View {
 
 private struct SavedSSHDeviceRow: View {
     let host: SSHConnectionResource
+    let mutual: Bool
     let manage: () -> Void
-    @State private var operation: Task<Void, Never>?
-    @State private var status = L10n("已保存 · 未测试")
-    @State private var state: DeviceConnectionState?
+    @ObservedObject private var directory = AppStateStore.shared.deviceProjects
+    @State private var details = false
+    @State private var testing: Task<Void, Never>?
+    @State private var lastTest: String?
+
+    private var page: DesktopProjectDirectory.Page? { directory.pages[host.id] }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let status = directory.sshStatus(host)
+        let connected = status.state == .online
+        let connecting = status.state == .connecting
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
-                ConnectedDeviceRow(host.label, status: status,
-                                   badge: DeviceBadge(id: host.id, icon: SSHDeviceIcons.shared.icon(for: host.id)),
-                                   route: .ssh, state: state) {
+                ConnectedDeviceRow(host.label, status: status.text,
+                    badge: DeviceBadge(id: host.id, icon: SSHDeviceIcons.shared.icon(for: host.id)),
+                    route: .ssh, state: status.state,
+                    direction: mutual ? .mutual : .outgoing) {
+                    Button(L10n("设备详情")) { details.toggle() }
                     Button(L10n("管理 SSH 连接…"), action: manage)
-                }
-                Button(L10n("测试连接")) {
-                    guard operation == nil else { return }
-                    state = .connecting
-                    status = L10n("正在连接")
-                    operation = Task { @MainActor in
-                        do {
-                            let result = try await SSHWorkspaceHTTPClient().checkHost(host.id)
-                            guard !Task.isCancelled else { return }
-                            status = L10n("上次测试") + " · " + result
-                            state = .online
-                        } catch {
-                            guard !Task.isCancelled else { return }
-                            status = error.localizedDescription
-                            state = .offline
-                        }
-                        operation = nil
+                    if !connected && !connecting && directory.intent(host) == .automatic {
+                        Button(L10n("停止自动连接")) { directory.disconnect(host) }
                     }
                 }
-                .buttonStyle(.corptieAction)
-                .disabled(operation != nil)
-                .accessibilityLabel(L10nFormat("测试与 %@ 的连接", host.label))
+                if connected || connecting {
+                    Button(connected ? L10n("断开连接") : L10n("取消连接")) { directory.disconnect(host) }
+                        .buttonStyle(.corptieAction)
+                } else {
+                    Button(page?.error == nil ? L10n("连接") : L10n("重试")) {
+                        Task {
+                            if !directory.hosts.contains(where: { $0.hasSameAccess(as: .configured(host)) }) {
+                                await directory.discover(loadProjects: false)
+                            }
+                            await directory.connect(host)
+                        }
+                    }.buttonStyle(.corptiePrimary)
+                }
             }
-            BackendUpgradeControls(host: host)
+            if details {
+                if let reason = page?.error ?? directory.discoveryError {
+                    Text(reason).font(.caption).foregroundStyle(.secondary)
+                }
+                HStack {
+                    Text(lastTest ?? L10n("尚未测试")).font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button(L10n("测试连接")) { test() }
+                        .buttonStyle(.corptieAction).disabled(testing != nil)
+                        .accessibilityLabel(L10nFormat("测试与 %@ 的连接", host.label))
+                }
+                BackendUpgradeControls(host: host)
+            }
         }
-        .onDisappear {
-            if operation != nil {
-                operation?.cancel()
-                operation = nil
-                state = nil
-                status = L10n("已保存 · 未测试")
-            }
+        .onDisappear { testing?.cancel(); testing = nil }
+    }
+
+    private func test() {
+        guard testing == nil else { return }
+        testing = Task { @MainActor in
+            let result: String
+            do { result = try await SSHWorkspaceHTTPClient().checkHost(host.id) }
+            catch { result = error.localizedDescription }
+            guard !Task.isCancelled else { return }
+            lastTest = L10n("上次测试") + " · " + Date.now.formatted(date: .abbreviated, time: .shortened) + " · " + result
+            testing = nil
         }
     }
 }

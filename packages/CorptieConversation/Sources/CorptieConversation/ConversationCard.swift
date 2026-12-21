@@ -53,20 +53,22 @@ public extension View {
                                          mobileAlignment: Alignment = .center,
                                          surface: ConversationCardSurface = .message,
                                          dismissOnDeactivate: (@MainActor () -> Bool)? = nil,
+                                         circularToggle: Bool = false,
+                                         onMobileDismiss: (() -> Void)? = nil,
                                          @ViewBuilder content: @escaping () -> Content) -> some View {
         #if os(macOS)
         background {
             if isPresented.wrappedValue {
                 CardAnchor(presented: isPresented, point: anchor, above: above,
                            alignLeading: alignLeading, surface: surface,
-                           dismissOnDeactivate: dismissOnDeactivate, content: content())
+                           dismissOnDeactivate: dismissOnDeactivate, circularToggle: circularToggle, content: content())
             }
         }
         #else
         let close = {
             if dismissOnDeactivate?() != false { isPresented.wrappedValue = false }
         }
-        return fullScreenCover(isPresented: isPresented) {
+        return fullScreenCover(isPresented: isPresented, onDismiss: onMobileDismiss) {
             ZStack(alignment: mobileAlignment) {
                 Color.black.opacity(0.15).ignoresSafeArea()
                     .onTapGesture(perform: close)
@@ -91,6 +93,14 @@ public extension View {
 import AppKit
 
 enum CardPlacement {
+    // Let the trigger's Button handle the entire click, including mouse-up.
+    static func hitsToggle(_ location: CGPoint, in bounds: CGRect) -> Bool {
+        let radius = min(bounds.width, bounds.height) / 2
+        let dx = location.x - bounds.midX
+        let dy = location.y - bounds.midY
+        return radius > 0 && dx * dx + dy * dy <= radius * radius
+    }
+
     static func frame(size: CGSize, anchor: CGRect, area: CGRect, above: Bool, alignLeading: Bool = false) -> CGRect {
         let bounds = area.insetBy(dx: 6, dy: 6)
         let width = min(size.width, bounds.width)
@@ -131,7 +141,7 @@ public final class ConversationCardPanel: NSPanel {
 
     public func show<Content: View>(_ content: Content, at view: NSView, point: UnitPoint? = nil,
                                     above: Bool = false, alignLeading: Bool = false,
-                                    surface: ConversationCardSurface = .message, dismiss: (() -> Void)? = nil) {
+                                    surface: ConversationCardSurface = .message, circularToggle: Bool = false, dismiss: (() -> Void)? = nil) {
         guard let owner = view.window, let screen = owner.screen else { return }
         onClose = dismiss
         let root = CardBody(content: content, surface: surface)
@@ -157,7 +167,7 @@ public final class ConversationCardPanel: NSPanel {
             name: NSApplication.didResignActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(deactivated),
             name: NSWindow.willCloseNotification, object: owner)
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown]) { [weak self, weak owner] event in
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown]) { [weak self, weak owner, weak view] event in
             // A project settings sheet owns Escape and pointer events until it closes.
             guard let self, self.attachedSheet == nil else { return event }
             if event.type == .keyDown {
@@ -168,6 +178,11 @@ public final class ConversationCardPanel: NSPanel {
                     return nil
                 }
             } else if event.window !== self && event.window?.parent !== self {
+                if circularToggle, event.type == .leftMouseDown, let owner, event.window === owner,
+                   let view, view.window === owner,
+                   CardPlacement.hitsToggle(view.convert(event.locationInWindow, from: nil), in: view.bounds) {
+                    return event
+                }
                 self.close()
             }
             return event
@@ -214,6 +229,7 @@ private struct CardAnchor<Content: View>: NSViewRepresentable {
     let alignLeading: Bool
     let surface: ConversationCardSurface
     let dismissOnDeactivate: (@MainActor () -> Bool)?
+    let circularToggle: Bool
     let content: Content
 
     func makeCoordinator() -> ConversationCardPanel { ConversationCardPanel() }
@@ -226,7 +242,7 @@ private struct CardAnchor<Content: View>: NSViewRepresentable {
             guard let view, presented else { return }
             panel?.dismissOnDeactivate = dismissOnDeactivate
             panel?.show(content.environment(\.self, environment), at: view, point: point, above: above,
-                        alignLeading: alignLeading, surface: surface) {
+                        alignLeading: alignLeading, surface: surface, circularToggle: circularToggle) {
                 presented = false
             }
         }

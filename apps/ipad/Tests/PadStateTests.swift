@@ -72,10 +72,10 @@ struct PadStateTests {
         #expect(composer.contains("isPresented: $isPresented, mobileAlignment: .bottom"))
         #expect(!source.contains("focusComposer()"))
         #expect(!source.contains("isResetNoticePresented.toggle()"))
-        #expect(source.contains("loadingText: \"正在刷新\""))
-        #expect(source.contains("refreshedText: \"已刷新\", fixedWidth: 280, rowHeight: 16"))
-        #expect(source.contains("?? \"已存额度重置：暂不可用\""))
-        #expect(source.contains(": \"过期时间：暂无可用额度重置\""))
+        #expect(source.contains("loadingText: PadL10n(\"正在刷新\")"))
+        #expect(source.contains("refreshedText: PadL10n(\"已刷新\"), fixedWidth: 280, rowHeight: 16"))
+        #expect(source.contains("?? PadL10n(\"已存额度重置：暂不可用\")"))
+        #expect(source.contains(": PadL10n(\"过期时间：暂无可用额度重置\")"))
     }
 
     @Test func inactiveComposerChromeUsesBackgroundFocusWithoutCompetingParentTap() throws {

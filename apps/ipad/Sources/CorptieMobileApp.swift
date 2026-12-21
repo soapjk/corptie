@@ -163,6 +163,8 @@ private final class AccountFixtureProtocol: URLProtocol, @unchecked Sendable {
 #endif
 
 private struct PadOfflineProjects: View {
+    @State private var workspace = PadWorkspace()
+    @State private var showDevices = false
     let primary: PadConnection
     let hostIDs: [String]
     @State private var pairing = false
@@ -188,7 +190,15 @@ private struct PadOfflineProjects: View {
             }
             .navigationTitle("项目")
             .safeAreaInset(edge: .bottom, alignment: .trailing) {
-                if primary.phoneScope != nil { PadPhoneDeviceButton(connection: primary).padding(.horizontal) }
+                if primary.phoneScope != nil {
+                    PadPhoneDeviceButton(connection: primary, workspace: workspace) { showDevices = true }
+                        .padding(.horizontal)
+                }
+            }
+            .navigationDestination(isPresented: $showDevices) {
+                PadDeviceSettingsView(connection: primary, workspace: workspace) { showDevices = false }
+                    .navigationTitle("设备管理")
+                    .navigationBarTitleDisplayMode(.inline)
             }
             .sheet(isPresented: $pairing) { PairingView(connection: primary) }
         }
@@ -324,6 +334,11 @@ struct PairingView: View {
                     }
                 }
                 if !cloudOnly {
+                    if connection.automaticallyRecovering {
+                        Button("停止自动连接") { connection.disconnect() }.corptieFormRow()
+                    } else if connection.manuallyDisconnected {
+                        Text("已手动断开").foregroundStyle(.secondary)
+                    }
                     Section {
                         Button("扫码配对主机", systemImage: "qrcode.viewfinder") { scanner = .camera }
                             .corptieFormRow()

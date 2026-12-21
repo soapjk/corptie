@@ -36,12 +36,16 @@ test("verified mobile identity groups Cloud with LAN while repeated pairing pres
   const first = await pair();
   assert.equal((await pair()).deviceId, first.deviceId);
   const peer = await a.registerCloudRelayPeer({ cloudDeviceId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", name: "iPhone" });
+  assert.equal(a.sameActiveDevice(peer.deviceId, first.deviceId), false);
   await a.bindDeviceKey(peer.deviceId, proof("bind", peer.deviceId));
   assert.notEqual(peer.deviceId, first.deviceId);
+  assert.equal(a.sameActiveDevice(peer.deviceId, first.deviceId), true);
+  assert.equal(a.list().devices.find(d => d.id === peer.deviceId).cloudDeviceId, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
   assert.equal(new Set(a.list().devices.map(d => d.deviceKey)).size, 1);
   const invite = a.invite();
   assert.throws(() => a.claim({ ...invite, name: "iPhone", deviceProof: proof("pair", "another-invite") }), { code: "INVALID_DEVICE_PROOF" });
   await a.revoke(first.deviceId);
+  assert.equal(a.sameActiveDevice(peer.deviceId, first.deviceId), false);
   assert.notEqual((await pair()).deviceId, first.deviceId);
 });
 
@@ -489,7 +493,17 @@ test("real TLS route boundary and authenticated local approval", async () => {
     assert.equal((await call("/internal/client-devices/delete", { ...deleteOptions, token: undefined })).status, 403);
     assert.equal((await call("/internal/client-devices/delete", { ...deleteOptions, headers: { origin: "https://evil.test" } })).status, 403);
     assert.equal((await call("/internal/client-devices/delete", deleteOptions)).status, 409);
-    assert.equal((await call("/client/v1/me", { token: creds.accessToken })).body.deviceId, creds.deviceId);
+    gateway.cloudMacID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const plain = await call("/client/v1/me", { token: creds.accessToken });
+    assert.equal(plain.body.deviceId, creds.deviceId);
+    assert.equal(plain.body.cloudMacID, undefined);
+    assert.equal(plain.body.hostCertificate, undefined);
+    const routeHeaders = { "x-corptie-route-info": "1" };
+    assert.equal((await call("/client/v1/me", { headers: routeHeaders })).status, 401);
+    const route = await call("/client/v1/me", { token: creds.accessToken, headers: routeHeaders });
+    assert.equal(route.body.serverId, f.authority.state.serverId);
+    assert.equal(route.body.cloudMacID, gateway.cloudMacID);
+    assert.equal(route.body.hostCertificate, gateway.certificate ?? null);
     const reliableRoute = "/client/v1/sessions/session%3Aone/message-deliveries";
     assert.equal((await call(reliableRoute, { method: "POST", value: {} })).status, 401);
     const reliable = await call(reliableRoute, { token: creds.accessToken, method: "POST",

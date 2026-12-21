@@ -2100,7 +2100,7 @@ struct PadHostProjectWorkspace: View {
         }
         .onChange(of: scenePhase) {
             workspace.messageDeliverySceneChanged(active: scenePhase == .active, connection: connection)
-            if scenePhase == .active { connection.requestRealtimeRecovery() }
+            if scenePhase == .active { connection.recoverOnForeground() }
             else { controls.pause() }
         }
         .task { await connection.monitorNetwork() }

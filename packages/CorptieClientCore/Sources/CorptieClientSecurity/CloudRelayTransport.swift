@@ -409,7 +409,7 @@ public actor CloudRelayHTTPClient {
         var components = URLComponents(url: url, resolvingAgainstBaseURL: false)!
         components.scheme = nil; components.host = nil; components.port = nil; components.user = nil; components.password = nil; components.fragment = nil
         guard let path = components.string, path.hasPrefix("/"), path.utf8.count <= 8_192 else { throw CloudRelayTransportError.unsupportedRequest }
-        let allowed = Set(["accept", "content-type", "if-none-match", "if-match", "last-event-id", "x-corptie-request-id", "range", "if-range"])
+        let allowed = Set(["accept", "content-type", "if-none-match", "if-match", "last-event-id", "x-corptie-request-id", "x-corptie-route-info", "range", "if-range"])
         let headers = (request.allHTTPHeaderFields ?? [:]).reduce(into: [String: String]()) { result, entry in
             let name = entry.key.lowercased()
             if allowed.contains(name) { result[name] = entry.value }
@@ -1049,7 +1049,7 @@ public actor CloudRelayMacAgent {
         var request = URLRequest(url: relative.absoluteURL)
         request.httpMethod = method
         request.httpBody = message.body
-        let allowed = Set(["accept", "content-type", "if-none-match", "if-match", "last-event-id", "x-corptie-request-id", "range", "if-range"])
+        let allowed = Set(["accept", "content-type", "if-none-match", "if-match", "last-event-id", "x-corptie-request-id", "x-corptie-route-info", "range", "if-range"])
         for (name, value) in message.headers ?? [:] where allowed.contains(name.lowercased()) {
             request.setValue(value, forHTTPHeaderField: name)
         }
