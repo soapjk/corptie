@@ -2797,17 +2797,18 @@ final class PadWorkspace {
         }
     }
 
-    func configureComposer(_ connection: PadConnection, update: [String: String]? = nil, useSharedCatalog: Bool = false) async {
-        guard let id = selection, capabilities?.composer == true else { return }
+    @discardableResult
+    func configureComposer(_ connection: PadConnection, update: [String: String]? = nil, useSharedCatalog: Bool = false) async -> Bool {
+        guard let id = selection, capabilities?.composer == true else { return false }
         let scope = presentationScope(connection)
         // Keep explicit mutation submissions single-flight. Only presentation
         // reads wait; they never retry a POST or acquire the global connection busy.
-        if update != nil, configuringComposer { return }
+        if update != nil, configuringComposer { return false }
         while configuringComposer {
             await waitForComposerReader()
-            guard !Task.isCancelled, selection == id, presentationScope(connection) == scope else { return }
+            guard !Task.isCancelled, selection == id, presentationScope(connection) == scope else { return false }
         }
-        guard !Task.isCancelled, selection == id, presentationScope(connection) == scope else { return }
+        guard !Task.isCancelled, selection == id, presentationScope(connection) == scope else { return false }
         let routedID = detailSession(id)?.logicalSessionId ?? capabilities?.sessionId ?? id
         composerGeneration += 1
         let generation = composerGeneration
@@ -2826,7 +2827,7 @@ final class PadWorkspace {
             } else {
                 result = try await api.composer(sessionId: routedID, update: update)
             }
-            guard presentationScope(connection) == scope, selection == id, generation == composerGeneration, !Task.isCancelled else { return }
+            guard presentationScope(connection) == scope, selection == id, generation == composerGeneration, !Task.isCancelled else { return false }
             if let update {
                 guard capabilities?.sessionId == result.sessionId,
                       update["serviceTier"].map({ $0 == result.currentServiceTier && capabilities?.modelCatalogScope == result.modelCatalogScope }) ?? true,
@@ -2838,9 +2839,11 @@ final class PadWorkspace {
             }
             composerConfiguration = result
             clearConversationReadNotice(update == nil ? .composer : .updateComposer)
+            return true
         } catch {
-            guard presentationScope(connection) == scope, selection == id, generation == composerGeneration, !Task.isCancelled else { return }
+            guard presentationScope(connection) == scope, selection == id, generation == composerGeneration, !Task.isCancelled else { return false }
             reportConversationReadFailure(error, operation: update == nil ? .composer : .updateComposer)
+            return false
         }
     }
 

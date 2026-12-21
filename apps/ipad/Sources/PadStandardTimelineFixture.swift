@@ -243,24 +243,27 @@ private struct ComposerReasoningFixture: View {
 private struct PickerTouchFixture: View {
     @State private var shown = false
     @State private var search = ""
-    @State private var selected = 0
+    @State private var selection = SessionModelSelection(providerId: "codex", model: "Model 0")
+    private static let providers = [
+        ("codex", "Codex"), ("claude-code", "Claude Code"), ("openclacky", "OpenClacky"), ("antigravity", "Google Antigravity")
+    ].map { ClientCatalogProvider(workspaceProvider: $0.0, name: $0.1, available: true, models: true, serviceTier: true) }
+    private static let catalog = ClientProviderModels(currentModel: "Model 0", currentReasoningLevel: "low",
+        catalog: (0..<500).map { index in
+            let name = "Model \(index)"
+            return ClientCatalogModel(id: name, name: name, description: nil, defaultReasoningLevel: "low",
+                reasoningLevels: ["off", "low", "medium", "high", "xhigh", "max"],
+                serviceTiers: [.init(id: "priority", name: "Fast")])
+        })
 
     var body: some View {
-        Button("Model \(selected)") { search = ""; shown = true }
+        Button(selection.model ?? "Default") { search = ""; shown = true }
+            .buttonStyle(.corptieInline)
             .accessibilityIdentifier("fixture-model")
-            .conversationCard(isPresented: $shown, mobileAlignment: .bottom, surface: .solidWhite) {
-                ConversationModelPicker(search: $search, searchTitle: "Search", refreshTitle: "Refresh",
-                                        refresh: { search = "" }) {
-                    Text("Provider")
-                } models: {
-                    ForEach((0..<500).filter { search.isEmpty || String($0).contains(search) }, id: \.self) { index in
-                        ConversationModelRow("Model \(index)", selected: selected == index) {
-                            selected = index
-                            shown = false
-                        }
-                    }
-                } options: { Text("Reasoning") }
-                .frame(idealWidth: 363, maxWidth: 363, idealHeight: 285, maxHeight: 285)
+            .accessibilityValue([selection.providerId, selection.reasoningLevel, selection.serviceTier].compactMap { $0 }.joined(separator: "/"))
+            .conversationCard(isPresented: $shown, mobileAlignment: .bottom, surface: .modelPicker) {
+                MobileConversationModelPicker(search: $search, providers: Self.providers, selection: selection,
+                    catalog: Self.catalog, load: { _, _ in (Self.catalog, nil) },
+                    confirm: { value, _ in selection = value })
             }
     }
 }

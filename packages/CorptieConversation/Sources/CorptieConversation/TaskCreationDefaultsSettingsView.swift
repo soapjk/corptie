@@ -155,7 +155,7 @@ public struct PairedDefaultsModelButton: View {
         .accessibilityLabel([scene.title, selection.providerId, label, selection.reasoningLevel, fast ? "Fast" : nil]
             .compactMap { $0 }.joined(separator: " · "))
         .accessibilityHint(Text("打开模型与推理设置", bundle: .module))
-        .conversationCard(isPresented: $presented, surface: .solidWhite) {
+        .conversationCard(isPresented: $presented, mobileAlignment: .bottom, surface: .modelPicker) {
             let providers = settings.providers.map {
                 ClientCatalogProvider(workspaceProvider: $0.id, name: $0.name, available: $0.available,
                     models: $0.supportsModels, reasoning: $0.supportsReasoning, serviceTier: $0.supportsServiceTier == true)

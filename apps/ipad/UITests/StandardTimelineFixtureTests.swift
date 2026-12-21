@@ -321,11 +321,16 @@ extension StandardTimelineFixtureTests {
 
         app.buttons["conversation-composer-model"].tap()
         let slider = app.sliders["composer-reasoning-slider"]
-        assertBottomControl(slider, above: app.frame.maxY)
+        let confirm = app.buttons["model-picker-confirm"]
+        XCTAssertTrue(slider.waitForExistence(timeout: 5))
+        slider.adjust(toNormalizedSliderPosition: 0.4)
+        assertBottomControl(confirm, above: app.frame.maxY)
+        XCTAssertLessThan(slider.frame.maxY, confirm.frame.minY)
         app.textFields.firstMatch.tap()
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
-        assertBottomControl(slider, above: keyboard.frame.minY)
+        assertBottomControl(confirm, above: keyboard.frame.minY)
+        XCTAssertTrue(slider.isHittable)
     }
 
     @MainActor func testComposerReasoningFailureRetryAndReopen() throws {
@@ -333,34 +338,38 @@ extension StandardTimelineFixtureTests {
         let open = app.buttons["conversation-composer-model"]
         let state = app.staticTexts["fixture-effort-state"]
         let provider = app.buttons["Fixture Provider"]
-        let refresh = app.buttons["刷新模型"]
+        let refresh = app.buttons["model-picker-refresh"]
+        let confirm = app.buttons["model-picker-confirm"]
         let slider = app.sliders["composer-reasoning-slider"]
         let failure = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "配置更新尚未确认")).firstMatch
 
-        func openCard(_ level: String) {
+        func openCard(_ level: String, _ localized: String) {
             XCTAssertTrue(open.waitForExistence(timeout: 10))
             XCTAssertEqual(open.label, "Local model")
             open.tap()
             XCTAssertTrue(provider.waitForExistence(timeout: 5))
             XCTAssertTrue(provider.isSelected)
             XCTAssertTrue(slider.waitForExistence(timeout: 3))
-            XCTAssertEqual(slider.value as? String, level)
+            XCTAssertTrue([level, localized].contains(slider.value as? String ?? ""))
+            XCTAssertFalse(confirm.isEnabled)
             let bounds = app.frame
             let controls = provider.frame.union(refresh.frame).union(slider.frame)
-            XCTAssertLessThanOrEqual(controls.width, min(363, bounds.width - 20) + 1)
-            XCTAssertLessThanOrEqual(controls.height, 286)
+            XCTAssertLessThanOrEqual(controls.width, min(460, bounds.width - 24) + 1)
+            XCTAssertLessThanOrEqual(controls.height, 494)
             XCTAssertTrue(bounds.contains(controls), "\(controls) in \(bounds)")
             for control in [provider, refresh, slider] {
                 XCTAssertTrue(control.isHittable, control.label)
             }
-            XCTAssertLessThanOrEqual(provider.frame.maxX, slider.frame.minX)
+            XCTAssertLessThanOrEqual(provider.frame.maxY, refresh.frame.minY)
+            XCTAssertLessThanOrEqual(slider.frame.maxY, confirm.frame.minY)
         }
         func chooseHigh() {
             XCTAssertTrue(slider.isEnabled)
             // High is step two of the five intervals in the fixture.
             slider.adjust(toNormalizedSliderPosition: 0.4)
-            XCTAssertFalse(refresh.isEnabled, "The receipt must still be outstanding")
-            XCTAssertEqual(slider.value as? String, "High")
+            XCTAssertTrue(refresh.isEnabled)
+            XCTAssertTrue(["High", "高"].contains(slider.value as? String ?? ""))
+            XCTAssertTrue(confirm.isEnabled)
             XCTAssertTrue(slider.isEnabled)
         }
         func dismissAndCheck(_ expected: String) {
@@ -371,21 +380,29 @@ extension StandardTimelineFixtureTests {
             XCTAssertEqual(state.label, expected)
         }
 
-        openCard("Low")
+        openCard("Low", "低")
         chooseHigh()
+        dismissAndCheck("0/low/low/low")
+
+        openCard("Low", "低")
+        chooseHigh()
+        confirm.tap()
+        XCTAssertFalse(refresh.isEnabled, "The receipt must still be outstanding")
+        XCTAssertFalse(confirm.isEnabled)
         XCTAssertTrue(failure.waitForExistence(timeout: 5))
-        XCTAssertEqual(slider.value as? String, "Low")
+        XCTAssertTrue(["High", "高"].contains(slider.value as? String ?? ""))
         XCTAssertTrue(slider.isHittable)
         dismissAndCheck("1/low/low/low")
 
-        openCard("Low")
+        openCard("Low", "低")
         chooseHigh()
-        XCTAssertTrue(refresh.wait(for: \.isEnabled, toEqual: true, timeout: 5))
-        XCTAssertEqual(slider.value as? String, "High")
+        confirm.tap()
+        XCTAssertTrue(provider.waitForNonExistence(timeout: 5))
         XCTAssertFalse(failure.exists)
-        dismissAndCheck("2/high/high/high")
+        XCTAssertTrue(state.waitForExistence(timeout: 3))
+        XCTAssertEqual(state.label, "2/high/high/high")
 
-        openCard("High")
+        openCard("High", "高")
         // Collect semantic audit issues without suppressing the locked-session checks.
         continueAfterFailure = true
         XCTAssertNoThrow(try app.performAccessibilityAudit(for: [.sufficientElementDescription, .trait]))
@@ -408,7 +425,7 @@ extension StandardTimelineFixtureTests {
         let first = app.buttons["Model 0"]
         XCTAssertTrue(first.waitForExistence(timeout: 3))
         XCTAssertTrue(first.isSelected)
-        XCTAssertTrue(app.buttons["Refresh"].isHittable)
+        XCTAssertTrue(app.buttons["model-picker-refresh"].isHittable)
         XCTAssertTrue(app.frame.contains(first.frame))
         let list = app.scrollViews.containing(.button, identifier: "Model 0").firstMatch
         XCTAssertTrue(list.isHittable)
@@ -420,12 +437,50 @@ extension StandardTimelineFixtureTests {
         print("500 models, swipe and accessible row lookup (includes XCTest overhead): \(start.duration(to: .now))")
         let selected = row.label
         row.tap()
+        XCTAssertTrue(row.isSelected)
+        app.buttons["model-picker-confirm"].tap()
         XCTAssertTrue(open.waitForExistence(timeout: 3))
         XCTAssertEqual(open.label, selected)
         open.tap()
-        XCTAssertTrue(app.buttons["Refresh"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["model-picker-refresh"].waitForExistence(timeout: 3))
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
         XCTAssertTrue(open.waitForExistence(timeout: 3))
         XCTAssertEqual(open.label, selected)
+    }
+
+    @MainActor func testProviderPreviewSearchCancelAndConfirm() {
+        let app = XCUIApplication()
+        app.launchEnvironment["CORPTIE_STANDARD_TIMELINE_FIXTURE"] = "1"
+        app.launch()
+        let open = app.buttons["fixture-model"]
+        XCTAssertTrue(open.waitForExistence(timeout: 10))
+        open.tap()
+        let provider = app.buttons["OpenClacky"]
+        XCTAssertTrue(provider.waitForExistence(timeout: 3))
+        for name in ["Codex", "Claude Code", "OpenClacky", "Google Antigravity"] {
+            XCTAssertTrue(app.buttons[name].isHittable)
+        }
+        provider.tap()
+        let search = app.textFields.firstMatch
+        search.tap()
+        search.typeText("499")
+        let row = app.buttons["Model 499"]
+        XCTAssertTrue(row.waitForExistence(timeout: 3))
+        row.tap()
+        app.buttons["model-picker-close"].tap()
+        XCTAssertTrue(open.waitForExistence(timeout: 3))
+        XCTAssertEqual(open.value as? String, "codex")
+        XCTAssertEqual(open.label, "Model 0")
+        open.tap()
+        provider.tap()
+        let model = app.buttons["Model 1"]
+        XCTAssertTrue(model.waitForExistence(timeout: 3))
+        model.tap()
+        app.sliders["composer-reasoning-slider"].adjust(toNormalizedSliderPosition: 1)
+        app.switches["composer-fast-mode"].tap()
+        app.buttons["model-picker-confirm"].tap()
+        XCTAssertTrue(open.waitForExistence(timeout: 3))
+        XCTAssertEqual(open.value as? String, "openclacky/max/priority")
+        XCTAssertEqual(open.label, "Model 1")
     }
 }
