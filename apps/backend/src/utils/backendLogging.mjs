@@ -1,4 +1,5 @@
-import { createWriteStream, mkdirSync, openSync, renameSync, statSync, unlinkSync } from "node:fs";
+import { Worker as NodeWorker } from "node:worker_threads";
+import { createWriteStream, mkdirSync, openSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { format } from "node:util";
 import { redactInlineSecrets } from "./providerRawMetadata.mjs";
@@ -95,7 +96,7 @@ function openOutput(path) {
   const size = fileSize(path);
   let fd;
   try {
-    fd = openSync(path, "a");
+    fd = openSync(path, "a", 0o600);
   } catch (error) {
     originalConsole.error("[backend-logging]", error.code, "Cannot open log file; using standard output or error.");
     return null;
@@ -171,4 +172,36 @@ function removeFile(path) {
 
 function positiveInteger(value, fallback) {
   return Number.isInteger(value) && value > 0 ? value : fallback;
+}
+
+// A failed inherited descriptor must not turn a diagnostic into a fatal
+// EventEmitter error. Do not report the error to the same broken descriptor.
+export function guardStandardStreams(streams = [process.stdout, process.stderr]) {
+  for (const stream of streams) stream.on("error", () => {});
+}
+
+// An uncaught exception still terminates the process. Preserve one bounded
+// diagnostic even if the asynchronous log streams have no time to drain.
+export function recordFatalError(error, origin) {
+  if (!activeDirectory) return;
+  try {
+    const stack = redactInlineSecrets(String(error?.stack ?? error)).slice(0, 16384);
+    writeFileSync(join(activeDirectory, "last-backend-crash.log"),
+      JSON.stringify({ time: new Date().toISOString(), origin, code: error?.code, stack }) + "\n",
+      { mode: 0o600 });
+  } catch { /* No recursion if storage itself is unavailable. */ }
+}
+
+// Node otherwise pipes Worker diagnostics directly to launchd, bypassing
+// the selected root, size limit and write error handling of the main logger.
+export class Worker extends NodeWorker {
+  constructor(filename, options = {}) {
+    if (!activeDirectory) {
+      super(filename, options);
+      return;
+    }
+    super(filename, { ...options, stdout: true, stderr: true });
+    if (!options.stdout) this.stdout.setEncoding("utf8").on("data", line => console.log(line.trimEnd()));
+    if (!options.stderr) this.stderr.setEncoding("utf8").on("data", line => console.warn(line.trimEnd()));
+  }
 }

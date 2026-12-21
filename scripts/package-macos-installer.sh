@@ -367,9 +367,9 @@ cat > "${APP_DIR}/Contents/Resources/com.corptie.backend.plist" <<PLIST
       <string>${BACKEND_BUILD_ID}</string>
     </dict>
     <key>StandardOutPath</key>
-    <string>__CORPTIE_USER_HOME__/Library/Logs/Corptie/backend.out.log</string>
+    <string>/dev/null</string>
     <key>StandardErrorPath</key>
-    <string>__CORPTIE_USER_HOME__/Library/Logs/Corptie/backend.err.log</string>
+    <string>/dev/null</string>
   </dict>
 </plist>
 PLIST

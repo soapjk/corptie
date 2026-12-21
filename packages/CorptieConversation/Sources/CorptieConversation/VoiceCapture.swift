@@ -108,7 +108,7 @@ actor VoiceCapture: VoiceClipDevice {
             #if os(iOS)
             try activate(.record)
             #endif
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent("voice-\(id.uuidString).caf")
+            let url = ClientStoragePaths.temporaryDirectory.appendingPathComponent("voice-\(id.uuidString).caf")
             temporaryFile = url
             let device = try AVAudioRecorder(url: url, settings: [
                 AVFormatIDKey: kAudioFormatLinearPCM,

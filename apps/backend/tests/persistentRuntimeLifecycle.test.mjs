@@ -41,3 +41,11 @@ test("resume reads the current monitor and restarts services in the original ord
     "database", "logging", "timeline", "scheduled", "monitor", "provider", "queue", "gateway", "maintenance"
   ]);
 });
+
+test("migration before first snapshot can flush an unopened observation queue", async () => {
+  const { ObservationWorkerPort } = await import("../src/observability/observationWorkerPort.mjs");
+  const port = new ObservationWorkerPort(() => assert.fail("flush must not create a worker"));
+  await port.flush();
+  await assert.rejects(port.summary(), {code:"OBSERVATION_STORE_UNAVAILABLE"});
+  await port.close();
+});

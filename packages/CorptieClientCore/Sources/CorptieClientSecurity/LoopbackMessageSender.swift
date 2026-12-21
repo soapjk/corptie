@@ -225,6 +225,22 @@ public actor LoopbackMessageSender {
             errorCode: record.errorCode, failureReason: record.deliveryFailureReason, outcomeUnknown: record.needsReceiptCheck)
     }
 
+    public func removeDeletedSession(baseURL: URL, sessionID: String) async throws {
+        let ids = liveFailures.compactMap { id, entry in
+            entry.record.serverID == baseURL.absoluteString && entry.record.displaySessionID == sessionID ? id : nil
+        }
+        for id in ids {
+            await failureWrites[id]?.value
+            liveFailures[id] = nil
+        }
+        let outbox = try await resolveOutbox()
+        for record in try await outbox.pendingRecords(serverID: baseURL.absoluteString, deviceID: identity)
+            where record.displaySessionID == sessionID {
+            removeStagedImages(record)
+        }
+        try await outbox.removeDeletedSession(serverID: baseURL.absoluteString, deviceID: identity, displaySessionID: sessionID)
+    }
+
     public func failedSubmission(baseURL: URL, sessionID: String, messageID: String) async throws -> FailedSubmission? {
         if let id = messageID.split(separator: ":").last, let record = liveFailures[String(id)]?.record,
            record.serverID == baseURL.absoluteString, record.displaySessionID == sessionID {
@@ -494,7 +510,7 @@ public actor LoopbackMessageSender {
         return outgoing
     }
     private func stagingDirectory(_ record: ReliableOutgoingMessage) -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("CorptieMessageImages", isDirectory: true)
+        ClientStoragePaths.temporaryDirectory.appendingPathComponent("CorptieMessageImages", isDirectory: true)
             .appendingPathComponent(record.id, isDirectory: true)
     }
     private func removeStagedImages(_ record: ReliableOutgoingMessage) {

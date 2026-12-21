@@ -49,16 +49,9 @@ enum CorptieBackendSupervisor {
             let launchAgentsDir = fileManager.homeDirectoryForCurrentUser
                 .appendingPathComponent("Library", isDirectory: true)
                 .appendingPathComponent("LaunchAgents", isDirectory: true)
-            let backendLogDir = fileManager.homeDirectoryForCurrentUser
-                .appendingPathComponent("Library", isDirectory: true)
-                .appendingPathComponent("Logs", isDirectory: true)
-                .appendingPathComponent("Corptie", isDirectory: true)
             let installedPlist = launchAgentsDir.appendingPathComponent("\(label).plist")
 
             try fileManager.createDirectory(at: launchAgentsDir, withIntermediateDirectories: true)
-            // launchd opens StandardOutPath/StandardErrorPath before executing
-            // the bundled launcher, so the parent directory must already exist.
-            try fileManager.createDirectory(at: backendLogDir, withIntermediateDirectories: true)
             let launchAgentData = try BackendLaunchAgentConfiguration.data(
                 template: Data(contentsOf: bundledPlist),
                 home: fileManager.homeDirectoryForCurrentUser,
@@ -261,6 +254,7 @@ extension CorptieBackendSupervisor {
             do {
                 try await Task.sleep(for: .seconds(15))
                 let health: BackendHealthSnapshot = try await FirstRunSetupAPI.request(.health)
+                BackendClient.shared.updateStoreReadiness(health)
                 recovery.recordHealth(health)
                 misses = 0
             } catch {
@@ -285,6 +279,7 @@ extension CorptieBackendSupervisor {
 
     static func captureDiagnostics() async -> String {
         guard CorptieAppEnvironment.canManageProductionBackend else { return "service=development" }
+        let directory = CorptieAppEnvironment.logDirectory
         return await Task.detached(priority: .utility) {
             let service = "gui/\(getuid())/\(label)"
             var report = "time=\(Date().ISO8601Format())\nservice=\(label)\n"
@@ -306,8 +301,6 @@ extension CorptieBackendSupervisor {
             } else {
                 report += job == nil ? "launchAgent=unavailable" : "launchAgent=inactive"
             }
-            let directory = FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent("Library/Logs/Corptie")
             let log = directory.appendingPathComponent("backend.err.log")
             if let handle = try? FileHandle(forReadingFrom: log) {
                 defer { try? handle.close() }

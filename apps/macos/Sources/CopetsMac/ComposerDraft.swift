@@ -61,6 +61,21 @@ final class ComposerDraftRepository {
         }
     }
 
+    func removeDeletedSession(_ sessionID: String) async throws {
+        let draft = drafts.object(forKey: sessionID as NSString)
+        draft?.onChange = nil
+        if focusedDraft === draft { focusedDraft = nil }
+        drafts.removeObject(forKey: sessionID as NSString)
+        Self.consumeFocus(for: sessionID)
+        deadlines[sessionID] = nil
+        unsaved[sessionID] = nil
+        if let writer = writers[sessionID] {
+            writer.cancel()
+            await writer.value
+        }
+        try await imageStore.removeDraft(sessionID: sessionID, currentImages: draft?.images ?? [])
+    }
+
     func flushPendingWrites() async {
         // Cancel only the debounce wait. The writer drains edits received during I/O.
         for (id, draft) in unsaved where writers[id] == nil { scheduleSave(draft, sessionID: id) }

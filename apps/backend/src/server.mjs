@@ -248,7 +248,7 @@ import {
   normalizeCodexSandbox
 } from "./utils/codexPermissions.mjs";
 import { creationSelection, normalizeNewSessionDefaults } from "./utils/newSessionDefaults.mjs";
-import { configureBackendLogging } from "./utils/backendLogging.mjs";
+import { configureBackendLogging, guardStandardStreams, recordFatalError } from "./utils/backendLogging.mjs";
 import { createPersistentRuntimeLifecycle } from "./application/persistentRuntimeLifecycle.mjs";
 import { createCollaborationProviderOptions } from "./adapters/collaborationProviderOptions.mjs";
 import {
@@ -337,6 +337,8 @@ import { createStateSyncPublisher, routeLiveProviderTerminal } from "./applicati
 // makes an unhandled rejection fatal, so that cosmetic failure used to take the
 // whole local backend down (the settings page then showed a broken connection).
 // Install the guard before any top-level await: log and keep serving instead.
+guardStandardStreams();
+process.on("uncaughtExceptionMonitor", recordFatalError);
 process.on("unhandledRejection", reason => {
   logError("backend.unhandledRejection", reason);
 });
@@ -456,6 +458,12 @@ const sessionCollaborationV2Enabled = process.env.CORPTIE_SESSION_COLLABORATION_
 const dataLocation = new StoreDataLocation();
 startupStage("resolveDataPath");
 await dataLocation.resolveDataPath();
+activateStoredBackendLogging();
+if (!dataLocation.explicitPaths) {
+  for (const key of ["TMPDIR", "TMP", "TEMP", "SQLITE_TMPDIR"]) {
+    process.env[key] = dataLocation.layout.temporaryDirectory;
+  }
+}
 startupStage("dataPathReady");
 const storeSettings = new StoreSettings({
   getConfiguration: () => dataLocation.config,
@@ -3088,6 +3096,7 @@ startupStage("reliableMessageSchema");
 if (!developmentPreview) await dataRootMigrationCoordinator.initialize();
 if (!developmentPreview) await sessionApplicationService.replaySessionErasures();
 domainStore.conversationPersistence = new ConversationPersistence(domainStore, {
+  directory: dataLocation.explicitPaths ? undefined : dataLocation.layout.stateDirectory + "/PendingMessages",
   activeReference: id => sessionBindingReadinessProbe.activeReference(id)
 });
 await domainStore.conversationPersistence.restore();
@@ -3392,7 +3401,10 @@ if (startupExecutionRecovered) {
   trackStartupMaintenance(backfillHistoryOffMainThread(dataLocation).then(() => console.info("[backend-startup]",
     JSON.stringify({stage: "historyBackfillComplete", elapsedMs: Math.round(performance.now() - startupBegin)})))
     .catch(error => logError("store.history-backfill", error, { stage: "post-ready" })));
-  firstScreenMaintenance.run(() => turnObservability.initialize().catch(error => logError("turn-observability.initialize", error)));
+  firstScreenMaintenance.run(() => {
+    if (!dataRootMigrationCoordinator.isMaintaining())
+      return turnObservability.initialize().catch(error => logError("turn-observability.initialize", error));
+  });
   emitEvent("BackendStoreReady", { ready: true, time: now() }, { recordSessionEvent: false });
   startBackendRuntime();
 

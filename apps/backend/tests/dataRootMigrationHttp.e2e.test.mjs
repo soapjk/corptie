@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, stat, readFile, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import { join } from "node:path";
@@ -12,6 +12,7 @@ test("HTTP migration enters maintenance, requests host restart, and reconnects o
   const targetRoot = join(directory, "target");
   const selectionPath = join(directory, "data-root.json");
   const port = await availablePort();
+  await mkdir(sourceRoot);
   await writeFile(selectionPath, JSON.stringify({ dataRoot: sourceRoot }));
   let backend = startBackend({ port, selectionPath });
   try {
@@ -61,6 +62,8 @@ test("HTTP migration enters maintenance, requests host restart, and reconnects o
     await waitForHealth(port, backend);
     const settings = await (await fetch(`http://127.0.0.1:${port}/settings`)).json();
     assert.equal(settings.dataRoot, targetRoot);
+    assert.ok((await stat(join(targetRoot, "development", "logs", "backend.err.log"))).isFile());
+    assert.ok((await stat(join(targetRoot, "development", "tmp"))).isDirectory());
     assert.equal(settings.dataRootMigration.operationId, migrated.dataRootMigration.operationId);
     assert.equal(settings.dataRootMigration.phase, "completed");
     assert.equal(JSON.parse(await readFile(selectionPath, "utf8")).dataRoot, targetRoot);

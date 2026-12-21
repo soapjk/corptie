@@ -1,3 +1,4 @@
+import CorptieClientCore
 import AppKit
 import CryptoKit
 import ImageIO
@@ -14,7 +15,7 @@ import UniformTypeIdentifiers
             defer { pending.remove(source) }
             do {
                 let file = try await Task.detached(priority: .userInitiated) {
-                    try Self.materialize(data, directory: FileManager.default.temporaryDirectory
+                    try Self.materialize(data, directory: ClientStoragePaths.temporaryDirectory
                         .appendingPathComponent("Corptie-Message-Images", isDirectory: true))
                 }.value
                 guard NSWorkspace.shared.open(file) else { throw CocoaError(.fileReadUnknown) }

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { access, copyFile, cp, readFile, readdir } from "node:fs/promises";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import os from "node:os";
 import { atomicWriteJson, defaultCorptieDataRoot, ensureDataRootLayout, resolveDataRootLayout } from "../runtime/dataRootLayout.mjs";
 import { DEPRECATED_PATH_FIELDS } from "./storeSettings.mjs";
@@ -35,7 +35,7 @@ export class StoreDataLocation {
     this.configPath = options.configPath || isolatedPaths?.configPath || null;
     this.dataRoot = options.dataRoot
       || process.env.CORPTIE_DATA_ROOT
-      || readConfiguredDataRootSync(this.rootSelectionPath)
+      || (!this.explicitPaths && readConfiguredDataRootSync(this.rootSelectionPath))
       || defaultCorptieDataRoot();
     if (!this.explicitPaths && this.manageProcessEnvironment) process.env.CORPTIE_HOME = resolve(this.dataRoot);
     this.layout = null;
@@ -69,6 +69,9 @@ export class StoreDataLocation {
     this.dbPath = this.layout.databasePath;
     this.configPath = this.layout.configPath;
     if (this.manageProcessEnvironment) process.env.CORPTIE_HOME = this.dataRoot;
+    // Never recreate a selected volume as a new, empty database.
+    if (legacy.selection?.dataRoot === this.dataRoot) await access(this.dataRoot);
+    else if (this.dataRoot.startsWith("/Volumes/")) await access(this.dataRoot.split("/").slice(0, 3).join("/"));
     await ensureDataRootLayout(this.layout);
     await this.migrateLegacyPaths(legacy.config ?? {});
     try {
@@ -79,7 +82,7 @@ export class StoreDataLocation {
     for (const field of DEPRECATED_PATH_FIELDS) delete this.config[field];
     this.config.dataRoot = this.dataRoot;
     await this.writeConfig();
-    await this.writeRootSelection();
+    if (legacy.selection?.dataRoot !== this.dataRoot) await this.writeRootSelection();
   }
 
   async readRootSelectionAndLegacyConfig() {
@@ -186,8 +189,12 @@ async function readJsonFile(path) {
 function readConfiguredDataRootSync(path) {
   try {
     const value = JSON.parse(readFileSync(path, "utf8"));
-    return typeof value?.dataRoot === "string" && value.dataRoot.trim() ? value.dataRoot.trim() : null;
-  } catch {
+    if (typeof value?.dataRoot !== "string" || !isAbsolute(value.dataRoot.trim())) {
+      throw new Error("Invalid data root selection");
+    }
+    return value.dataRoot.trim();
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
     for (const configPath of [legacyCurrentConfigPath, legacyConfigPath]) {
       try {
         const legacy = JSON.parse(readFileSync(configPath, "utf8"));

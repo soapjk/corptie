@@ -8,7 +8,7 @@ enum MacCredentialServices {
     static let store = MacAppCredentialStore(directory: CorptieAppEnvironment.credentialDirectory,
                                             environmentId: CorptieAppEnvironment.credentialEnvironmentID)
     static let loopbackMessageSender = LoopbackMessageSender(
-        directory: CorptieAppEnvironment.credentialDirectory.deletingLastPathComponent()
+        directory: CorptieAppEnvironment.clientDirectory
             .appendingPathComponent("LoopbackMessageOutbox", isDirectory: true),
         credentialStore: store, synchronizedSend: { record, messageID, beforeSubmission in
             struct Body: Decodable { let text: String; let mentions: [ClientDraftMention]?; let images: [ClientImportedImage]? }
@@ -58,7 +58,7 @@ enum MacCredentialServices {
     )
     static var legacyRecoveryDirectories: [URL] {
         // Development must never inspect or import production recovery data.
-        let root = CorptieAppEnvironment.credentialDirectory.deletingLastPathComponent()
+        let root = CorptieAppEnvironment.clientDirectory
         return ["DetailActionRecovery", "MessageOutbox", "TimelineCache"].map {
             root.appendingPathComponent($0, isDirectory: true)
         }

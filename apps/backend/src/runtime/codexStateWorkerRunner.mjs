@@ -1,4 +1,4 @@
-import { Worker } from "node:worker_threads";
+import { Worker } from "../utils/backendLogging.mjs";
 import { resolve } from "node:path";
 
 const OPERATIONS = new Set(["readRolloutPath", "readCapacityRetry", "repairRelocatedRollouts", "repairMigratedRollouts"]);

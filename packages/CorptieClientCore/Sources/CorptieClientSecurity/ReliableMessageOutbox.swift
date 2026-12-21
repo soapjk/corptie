@@ -276,6 +276,18 @@ public actor ReliableMessageOutbox {
         statusSizes.removeValue(forKey: id)
     }
 
+    public func removeDeletedSession(serverID: String, deviceID: String, displaySessionID: String) throws {
+        for message in try pendingRecords(serverID: serverID, deviceID: deviceID)
+            where message.displaySessionID == displaySessionID {
+            try remove(message.id)
+        }
+        for ack in try acceptedIdentities()
+            where ack.serverID == serverID && ack.deviceID == deviceID && ack.sessionID == displaySessionID {
+            try FileManager.default.removeItem(at: directory.appendingPathComponent(ack.requestID + ".ack"))
+            acknowledgements[ack.requestID] = nil
+        }
+    }
+
     /// Called only after an authoritative deletion response or timeline delta.
     public func removeDeletedMessages(serverID: String, deviceID: String, sessionID: String,
                                       messageIDs: Set<String>) throws {

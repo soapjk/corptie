@@ -199,7 +199,7 @@ final class SessionOrganizationController {
                         }
                         guard FailedCreationCleanup.confirm(receipt, title: session.title, restoringDraft: false) else { return }
                         try await FailedCreationCleanup.delete(receipt, baseURL: baseURL)
-                        if selectedSession?.id == session.id { closeDetail() }
+                        await removeLocalSession(session.id)
                         return
                     }
                 }
@@ -234,15 +234,31 @@ final class SessionOrganizationController {
                 guard let httpResponse = response as? HTTPURLResponse, (200..<300).contains(httpResponse.statusCode) else {
                     throw BackendError.message(errorMessage(data) ?? L10n("Could not delete the session."))
                 }
-                SessionTimelineRepository.shared.remove(session.id)
+                await removeLocalSession(session.id)
                 if session.awaitingStartupBinding { await AppStateSyncController.shared.refreshSnapshot() }
-                if selectedSession?.id == session.id {
-                    closeDetail()
-                }
                 await refreshArchivedSessions(archivedSessionsKind)
             } catch {
                 ClientFailureDiagnostics.log(error, operation: "SessionOrganizationController." + #function)
                 lastError = error.localizedDescription
+            }
+        }
+    }
+
+    func removeLocalSession(_ id: String) async {
+        if selectedSession?.id == id { closeDetail() }
+        SessionTimelineRepository.shared.remove(id)
+        // Only after the server has confirmed deletion. Attempt every store
+        // even when one local file is unavailable.
+        let removals: [@MainActor () async throws -> Void] = [
+            { try await ComposerDraftRepository.shared.removeDeletedSession(id) },
+            { try await SessionViewportController.shared.removeDeletedSession(id) },
+            { [baseURL] in try await MacCredentialServices.loopbackMessageSender.removeDeletedSession(baseURL: baseURL, sessionID: id) }
+        ]
+        for remove in removals {
+            do { try await remove() }
+            catch {
+                ClientFailureDiagnostics.log(error, operation: "session.localCleanup")
+                lastError = L10n("会话已删除，部分本机文件清理失败。")
             }
         }
     }

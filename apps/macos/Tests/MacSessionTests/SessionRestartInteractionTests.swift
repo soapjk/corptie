@@ -5,21 +5,21 @@ import Testing
 struct SessionRestartInteractionTests {
     @Test
     func flatAndGroupedWorkerEntriesShareTaskActionsWithoutChangingSessionDeletionTarget() throws {
-        let flat = try contents(of: "Console/ConsoleFlatSessionList.swift")
+        let outline = try contents(of: "Console/UnifiedConsoleOutline.swift")
         let host = try contents(of: "UnifiedConsoleView.swift")
         let menus = try contents(of: "Console/UnifiedConsoleWorkTaskList.swift")
         let row = try contents(of: "Console/ConsoleSessionRows.swift")
         let session = try contents(of: "Console/SessionContextMenuContent.swift")
-        #expect(flat.contains("sessionContextMenuContent(for: session, isRenaming: isRenaming)"))
+        #expect(outline.contains("sessionContextMenuContent(for: session, isRenaming: isRenaming)"))
         #expect(host.contains("sessionContextMenuContent(for: session, isRenaming: isRenaming)"))
         #expect(row.contains("menuContent(session, $isRenaming)"))
         #expect(menus.contains("let task = entityClient.task(taskID)"))
         #expect(menus.contains("taskContextMenuContent(for: task, session: session)"))
-        #expect(menus.contains("let parent = entityClient.task(id)"))
+        #expect(outline.contains("let parent = entityClient.task(id)"))
         #expect(session.contains("backendClient.delete(session: session)"))
         #expect(session.contains("Delete This Session…"))
-        #expect(menus.contains("taskDeletionPresentation = task"))
-        #expect(menus.contains("Delete Task and Associated Sessions…"))
+        #expect(menus.contains("taskDeletionPresentation = task.deletionTarget(for: session)"))
+        #expect(menus.contains("Delete Session and Associated Sessions…"))
         let start = try #require(menus.range(of: "func sessionContextMenuContent("))
         #expect(!menus[start.lowerBound...].contains("entityClient.tasks.first(where:"))
     }

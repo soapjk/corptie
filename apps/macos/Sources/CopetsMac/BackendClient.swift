@@ -66,7 +66,7 @@ final class BackendClient: ObservableObject {
         return SessionTimelineRepository.shared.detail(for: sessionID)
     }
     var selectedCanSendNow: Bool {
-        if !isOnline { return false }
+        if !isOnline || !storeReady { return false }
         if workspaceRecoveryStatus?.blocksSessionInput == true { return false }
         if let id = selectedSession?.id, bindingVerificationSessionIDs.contains(id) { return false }
         if viewingHistoricalThreadId != nil { return false }
@@ -118,6 +118,7 @@ final class BackendClient: ObservableObject {
         set { sessionCommandController.sendStatusMessage = newValue }
     }
     @Published private(set) var isOnline = false
+    @Published private(set) var storeReady = false
     @Published var lastError: String?
     var isCreatingTask: Bool { sessionCreationController.isCreatingTask }
     var settings: BackendSettings? { settingsController.settings }
@@ -567,6 +568,9 @@ final class BackendClient: ObservableObject {
             connected: { [weak self] in
                 guard let self else { return }
                 self.markBackendConnectedFromSessionStream()
+                if let health: BackendHealthSnapshot = try? await FirstRunSetupAPI.request(.health) {
+                    self.updateStoreReadiness(health)
+                }
                 if self.hasConnectedSessionEventStream {
                     NotificationCenter.default.post(name: .messageMemorySourcesNeedRefresh, object: nil)
                 }
@@ -587,6 +591,8 @@ final class BackendClient: ObservableObject {
                 self?.markBackendSessionStreamDisconnected()
             },
             receive: { [weak self] name, data in
+                if name == "BackendStoreReady" { self?.storeReady = true }
+                if name == "BackendStartupRecoveryFailed" { self?.storeReady = false }
                 await self?.handleGlobalEvent(name, data: data)
             }
         )
@@ -623,8 +629,14 @@ final class BackendClient: ObservableObject {
         if lastError != nil { lastError = nil }
     }
 
+    func updateStoreReadiness(_ health: BackendHealthSnapshot) {
+        let ready = health.storeReady ?? health.stateReadable
+        if storeReady != ready { storeReady = ready }
+    }
+
     private func markBackendSessionStreamDisconnected() {
         sessionEventStreamConnected = false
+        storeReady = false
         applyConnectionState(reachable: appState.isReachable)
     }
 
@@ -659,6 +671,14 @@ final class BackendClient: ObservableObject {
     }
 
     private func handleGlobalEvent(_ eventName: String, data: String) async {
+        // Task deletion and deletion from another device bypass this Mac's
+        // DELETE request. Only the explicit server event retires local drafts.
+        if eventName == "SessionDeleted",
+           let event = try? JSONDecoder().decode(SessionTransitionEventEnvelope.self, from: Data(data.utf8)),
+           let id = event.payload.sessionId, !id.isEmpty {
+            await sessionOrganizationController.removeLocalSession(id)
+            return
+        }
         if eventName == "SessionQuickMessagesChanged", let bytes = data.data(using: .utf8),
            let change = try? ClientQuickMessageInvalidation.decodeEnvelope(bytes) {
             if change.commonChanged == true { Self.quickMessageCache.commonChanged(host: baseURL.absoluteString) }

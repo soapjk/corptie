@@ -1,3 +1,4 @@
+import CorptieClientCore
 import Foundation
 import ImageIO
 import SwiftUI
@@ -16,7 +17,7 @@ public final class LocalWallpaperStore: ObservableObject {
     private let fileURL: URL
 
     public init(directory: URL? = nil) {
-        let support = directory ?? FileManager.default.urls(
+        let support = directory ?? ClientStoragePaths.directory ?? FileManager.default.urls(
             for: .applicationSupportDirectory, in: .userDomainMask
         )[0].appendingPathComponent(Bundle.main.bundleIdentifier ?? "Corptie", isDirectory: true)
         fileURL = support.appendingPathComponent("appearance/wallpaper.jpg")

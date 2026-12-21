@@ -1,4 +1,4 @@
-import { Worker } from "node:worker_threads";
+import { Worker } from "../utils/backendLogging.mjs";
 import { DatabaseWorkerPool } from './databaseWorkerPool.mjs';
 // Single writer for atomic message admission. Never apply read deadlines to a
 // write: loss of the response means unknown commit outcome, not safe retry.

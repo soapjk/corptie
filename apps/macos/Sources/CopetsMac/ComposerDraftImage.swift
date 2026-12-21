@@ -48,7 +48,7 @@ struct PersistedComposerDraft: Codable, Sendable {
 /// original clipboard/source files can disappear immediately after import.
 actor ComposerDraftImageStore {
     @MainActor static let shared = ComposerDraftImageStore(directory:
-        CorptieAppEnvironment.credentialDirectory.deletingLastPathComponent()
+        CorptieAppEnvironment.clientDirectory
             .appendingPathComponent("ComposerDrafts", isDirectory: true))
     let directory: URL
     private var pendingRemovals: [String: ComposerDraftImage] = [:]
@@ -146,10 +146,31 @@ actor ComposerDraftImageStore {
     func load(sessionID: String) throws -> PersistedComposerDraft? {
         let url = manifest(sessionID)
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        let draft = try JSONDecoder().decode(PersistedComposerDraft.self, from: Data(contentsOf: url))
-        for image in draft.images { if let local = image.local { try assertOwned(local.fileURL); try assertOwned(local.thumbnailURL) } }
+        var draft = try JSONDecoder().decode(PersistedComposerDraft.self, from: Data(contentsOf: url))
+        // Older manifests used absolute URLs. Only reopen the matching UUID
+        // inside this store, including after a data-root move.
+        draft.images = try draft.images.map { image in
+            guard let local = image.local else { return image }
+            let id = local.id.uuidString
+            guard local.fileURL.deletingPathExtension().lastPathComponent == id,
+                  local.thumbnailURL.lastPathComponent == id + ".thumbnail.png" else {
+                throw CocoaError(.fileReadNoPermission)
+            }
+            let file = directory.appendingPathComponent(local.fileURL.lastPathComponent)
+            let preview = directory.appendingPathComponent(local.thumbnailURL.lastPathComponent)
+            try assertOwned(file)
+            try assertOwned(preview)
+            return ComposerDraftImage(local: .init(id: local.id, fileURL: file, thumbnailURL: preview,
+                                                    byteLength: local.byteLength))
+        }
         return draft
     }
+    func removeDraft(sessionID: String, currentImages: [ComposerDraftImage] = []) throws {
+        let persisted = try load(sessionID: sessionID)
+        if persisted != nil { try FileManager.default.removeItem(at: manifest(sessionID)) }
+        for image in Set(currentImages + (persisted?.images ?? [])) { try remove(image) }
+    }
+
     private func manifest(_ id: String) -> URL { directory.appendingPathComponent(Self.digest(Data(id.utf8)) + ".draft") }
     private func assertOwned(_ url: URL) throws {
         guard url.isFileURL, url.deletingLastPathComponent().resolvingSymlinksInPath() == directory.resolvingSymlinksInPath() else {

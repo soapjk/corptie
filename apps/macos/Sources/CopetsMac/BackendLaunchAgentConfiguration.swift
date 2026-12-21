@@ -9,9 +9,9 @@ enum BackendLaunchAgentConfiguration {
         environment["CORPTIE_DEFAULT_WORKSPACE"] = home.appendingPathComponent("corptie").path
         plist["EnvironmentVariables"] = environment
         plist["ProgramArguments"] = [bundle.appendingPathComponent("Contents/Resources/corptie-backend-launch.sh").path]
-        let logs = home.appendingPathComponent("Library/Logs/Corptie")
-        plist["StandardOutPath"] = logs.appendingPathComponent("backend.out.log").path
-        plist["StandardErrorPath"] = logs.appendingPathComponent("backend.err.log").path
+        // The backend opens rotating logs after resolving the selected volume.
+        plist["StandardOutPath"] = "/dev/null"
+        plist["StandardErrorPath"] = "/dev/null"
         return try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
     }
 }

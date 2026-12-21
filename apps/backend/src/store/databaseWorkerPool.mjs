@@ -3,7 +3,7 @@ import { AsyncQueryCache, invalidateDatabaseQueries } from "./queryCache.mjs";
 import { logError } from "../utils/errorDiagnostics.mjs";
 import os from "node:os";
 import { randomUUID } from "node:crypto";
-import { Worker } from "node:worker_threads";
+import { Worker } from "../utils/backendLogging.mjs";
 
 const WRITE_OPERATIONS = new Set(["drainArtifactIndex", "claimSessionWork", "admitUserMessage", "coordinationCleanupPage"]);
 

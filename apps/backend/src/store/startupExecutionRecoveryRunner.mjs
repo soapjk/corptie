@@ -1,4 +1,4 @@
-import { Worker } from "node:worker_threads";
+import { Worker } from "../utils/backendLogging.mjs";
 
 const pending = new Map();
 

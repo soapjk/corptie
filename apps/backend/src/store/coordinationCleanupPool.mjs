@@ -1,4 +1,4 @@
-import { Worker } from "node:worker_threads";
+import { Worker } from "../utils/backendLogging.mjs";
 import { setTimeout as delay } from 'node:timers/promises';
 import { DatabaseWorkerPool } from './databaseWorkerPool.mjs';
 

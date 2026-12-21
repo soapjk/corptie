@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import CorptieClientCore
 
@@ -136,6 +137,16 @@ final class BackendSettingsController: ObservableObject {
             }
         }
         if migrationRequested {
+            if CorptieAppEnvironment.canManageProductionBackend {
+                await ComposerDraftRepository.shared.flushPendingWrites()
+                guard !ComposerDraftRepository.shared.hasPendingWrites else {
+                    lastError = L10n("请先保存未写入的草稿，再迁移存储目录。")
+                    return false
+                }
+                await SessionViewportController.shared.flush()
+                do { try await SessionTimelinePositionRepository.shared.flush() }
+                catch { lastError = error.localizedDescription; return false }
+            }
             dataRootMigrationPresentationPhase = "preflight"
             persistPendingDataRootMigration(targetDataRoot: trimmed)
         }
@@ -273,6 +284,18 @@ final class BackendSettingsController: ObservableObject {
                         dataRootMigration = current.dataRootMigration
                         dataRootMigrationPresentationPhase = current.dataRootMigration?.phase
                         clearPendingDataRootMigration()
+                        if CorptieAppEnvironment.canManageProductionBackend,
+                           let directory = ClientStoragePaths.directory,
+                           !DataRootMigrationPresentation.pathsEqual(directory.deletingLastPathComponent().deletingLastPathComponent().path, targetDataRoot) {
+                            // The running desktop still has open files on the original volume.
+                            let alert = NSAlert()
+                            alert.messageText = L10n("存储目录已切换")
+                            alert.informativeText = L10n("请退出并重新打开 Corptie，让草稿、发件箱和界面缓存使用新目录。")
+                            alert.addButton(withTitle: L10n("退出 Corptie"))
+                            alert.runModal()
+                            NSApp.terminate(nil)
+                            return
+                        }
                         AppStateSyncController.shared.start()
                         onBackendReconnected()
                         return

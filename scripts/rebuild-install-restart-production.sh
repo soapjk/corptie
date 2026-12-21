@@ -11,10 +11,6 @@ SESSION_POLL_SECONDS="${CORPTIE_PRODUCTION_SESSION_POLL_SECONDS:-2}"
 LAUNCH_AGENT_LABEL="com.corptie.backend"
 LAUNCH_AGENT_PLIST="${HOME}/Library/LaunchAgents/${LAUNCH_AGENT_LABEL}.plist"
 LAUNCH_AGENT_STAGED_PLIST=""
-BACKEND_LOG_DIR="${HOME}/Library/Logs/Corptie"
-BACKEND_STDOUT_LOG="${BACKEND_LOG_DIR}/backend.out.log"
-BACKEND_STDERR_LOG="${BACKEND_LOG_DIR}/backend.err.log"
-PRODUCTION_BUILD_LOG_DIR="${CORPTIE_PRODUCTION_BUILD_LOG_DIR:-${BACKEND_LOG_DIR}/production-builds}"
 CHECK_ONLY=false
 RESET_PRODUCTION_DATABASE=false
 MOUNT_POINT=""
@@ -217,8 +213,12 @@ production_data_root() {
         if (typeof value.dataRoot === "string" && value.dataRoot.trim()) {
           process.stdout.write(value.dataRoot.trim());
         }
-      } catch {}
+      } catch { process.exit(1); }
     ' "${pointer_file}")"
+    if [[ "${configured_root}" != /* || ! -d "${configured_root}" ]]; then
+      echo "Selected Corptie data root is unavailable." >&2
+      return 1
+    fi
   fi
   printf '%s\n' "${configured_root:-${HOME}/.corptie}"
 }
@@ -345,8 +345,8 @@ install_and_start_production_backend() {
   plutil -replace ProgramArguments -json "[\"${launcher}\"]" "${LAUNCH_AGENT_STAGED_PLIST}"
   plutil -replace EnvironmentVariables.CORPTIE_DEFAULT_WORKSPACE \
     -string "${default_workspace}" "${LAUNCH_AGENT_STAGED_PLIST}"
-  plutil -replace StandardOutPath -string "${BACKEND_STDOUT_LOG}" "${LAUNCH_AGENT_STAGED_PLIST}"
-  plutil -replace StandardErrorPath -string "${BACKEND_STDERR_LOG}" "${LAUNCH_AGENT_STAGED_PLIST}"
+  plutil -replace StandardOutPath -string "/dev/null" "${LAUNCH_AGENT_STAGED_PLIST}"
+  plutil -replace StandardErrorPath -string "/dev/null" "${LAUNCH_AGENT_STAGED_PLIST}"
   plutil -convert xml1 "${LAUNCH_AGENT_STAGED_PLIST}"
 
   launchctl bootout "gui/$(id -u)/${LAUNCH_AGENT_LABEL}" >/dev/null 2>&1 \
@@ -442,6 +442,11 @@ else
   fi
 fi
 
+selected_root="$(production_data_root)"
+BACKEND_LOG_DIR="${selected_root}/logs"
+BACKEND_STDOUT_LOG="${BACKEND_LOG_DIR}/backend.out.log"
+BACKEND_STDERR_LOG="${BACKEND_LOG_DIR}/backend.err.log"
+PRODUCTION_BUILD_LOG_DIR="${CORPTIE_PRODUCTION_BUILD_LOG_DIR:-${BACKEND_LOG_DIR}/production-builds}"
 echo "Building production installers from the current checkout..."
 mkdir -p "${PRODUCTION_BUILD_LOG_DIR}"
 BUILD_LOG="${PRODUCTION_BUILD_LOG_DIR}/production-build-$(date '+%Y%m%d-%H%M%S')-$$.log"

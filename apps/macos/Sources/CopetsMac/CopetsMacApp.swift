@@ -14,9 +14,11 @@ package enum CorptieMacLauncher {
             do {
                 guard try ProductionInstanceLock.acquire(in: support.appendingPathComponent("Corptie", isDirectory: true))
                 else { return }
+                let data = try MacStorageMigration.prepare(support: support, home: FileManager.default.homeDirectoryForCurrentUser)
+                setenv("CORPTIE_MAC_DATA_DIR", data.path, 1)
             } catch {
                 ClientFailureDiagnostics.log(error, operation: "CopetsMacApp." + #function)
-                NSLog("Corptie could not acquire its production application lock: %@", error.localizedDescription)
+                NSLog("Corptie could not prepare production storage: %@", error.localizedDescription)
                 let alert = NSAlert(error: error)
                 alert.messageText = L10n("Could not start Corptie.")
                 alert.runModal()

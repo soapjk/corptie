@@ -3,7 +3,7 @@ import { migrateArtifactMetadataIndex } from "./migrations/artifactTaxonomyMigra
 import { BenchmarkControlStore } from "./repositories/benchmarkControlStore.mjs";
 import { createBusinessRecords } from "./repositories/businessRecords.mjs";
 import { backfillStoreHistory } from "./migrations/historyBackfill.mjs";
-import { Worker } from "node:worker_threads";
+import { Worker } from "../utils/backendLogging.mjs";
 import { ChildArtifactReadPool } from "./childArtifactReadPool.mjs";
 import { DatabaseWorkerPool } from "./databaseWorkerPool.mjs";
 import { AgentClaimPool } from "./agentClaimPool.mjs";

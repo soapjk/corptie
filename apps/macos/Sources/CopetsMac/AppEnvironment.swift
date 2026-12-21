@@ -35,8 +35,19 @@ enum CorptieAppEnvironment {
     static let credentialDirectory = storage.credentialDirectory(
         applicationSupportURL: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
     )
+    // Device credentials stay in their private security directory. Conversation
+    // files and logs follow the same production selector as the backend.
+    static var clientDirectory: URL {
+        if let selected = ClientStoragePaths.directory { return selected }
+        return credentialDirectory.deletingLastPathComponent()
+    }
+    static var logDirectory: URL {
+        if let path = environment["CORPTIE_LOG_DIR"] { return URL(fileURLWithPath: path) }
+        return (ClientStoragePaths.directory?.deletingLastPathComponent().deletingLastPathComponent()
+            ?? clientDirectory).appendingPathComponent("logs", isDirectory: true)
+    }
     static var detailActionRecoveryDirectory: URL {
-        credentialDirectory.deletingLastPathComponent().appendingPathComponent("DetailActionRecovery", isDirectory: true)
+        clientDirectory.appendingPathComponent("DetailActionRecovery", isDirectory: true)
     }
     static var cloudCredentialService: String { storage.cloudCredentialService }
     static let usesDataProtectionCloudKeychain = canManageProductionBackend &&
@@ -65,7 +76,7 @@ enum CorptieAppEnvironment {
     static var userDefaults: UserDefaults { storage.defaults }
 
     static let presentationDatabaseURL: URL = {
-        if let dataDirectory = storage.dataDirectory {
+        if let dataDirectory = ClientStoragePaths.directory ?? storage.dataDirectory {
             return dataDirectory.appendingPathComponent("presentation.sqlite3")
         }
         let support = FileManager.default.urls(
@@ -157,5 +168,48 @@ struct RunIsolationAppPaths {
     private struct ConfigurationError: LocalizedError {
         let errorDescription: String?
         init(_ message: String) { errorDescription = message }
+    }
+}
+
+// Called once under the production instance lock, before opening any client DB.
+enum MacStorageMigration {
+    static func prepare(support: URL, home: URL, files: FileManager = .default) throws -> URL {
+        struct Selection: Decodable { let dataRoot: String }
+        let legacy = support.appendingPathComponent("Corptie", isDirectory: true)
+        let selector = legacy.appendingPathComponent("data-root.json")
+        let root: URL
+        do {
+            let path = try JSONDecoder().decode(Selection.self, from: Data(contentsOf: selector)).dataRoot
+            guard path.hasPrefix("/") else { throw CocoaError(.fileReadCorruptFile) }
+            let selected = URL(fileURLWithPath: path, isDirectory: true)
+            guard try selected.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
+            else { throw CocoaError(.fileReadNoSuchFile) }
+            root = selected
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile &&
+            !files.fileExists(atPath: selector.path) {
+            root = home.appendingPathComponent(".corptie", isDirectory: true)
+        }
+        let parent = root.appendingPathComponent("clients", isDirectory: true)
+        let destination = parent.appendingPathComponent("macos", isDirectory: true)
+        let permissions: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
+        if !files.fileExists(atPath: destination.path) {
+            let stage = parent.appendingPathComponent(".macos-" + UUID().uuidString, isDirectory: true)
+            try files.createDirectory(at: stage, withIntermediateDirectories: true, attributes: permissions)
+            defer { try? files.removeItem(at: stage) }
+            // Copy the WAL together with the database. SQLite rebuilds the shared memory file.
+            for name in ["presentation.sqlite3", "presentation.sqlite3-wal", "presentation.sqlite3-journal",
+                         "ComposerDrafts", "LoopbackMessageOutbox", "MessageOutbox", "TimelineCache",
+                         "DetailActionRecovery", "appearance"] {
+                let source = (name == "appearance" ? support.appendingPathComponent("com.corptie.mac") : legacy)
+                    .appendingPathComponent(name)
+                if files.fileExists(atPath: source.path) {
+                    try files.copyItem(at: source, to: stage.appendingPathComponent(name))
+                }
+            }
+            try files.moveItem(at: stage, to: destination)
+        }
+        try files.createDirectory(at: destination.appendingPathComponent("tmp"), withIntermediateDirectories: true,
+                                  attributes: permissions)
+        return destination
     }
 }

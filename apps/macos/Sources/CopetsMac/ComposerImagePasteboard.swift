@@ -1,3 +1,4 @@
+import CorptieClientCore
 import AppKit
 import ImageIO
 import UniformTypeIdentifiers
@@ -223,7 +224,7 @@ enum ComposerImagePasteboard {
         guard !directTypes.contains(identifier) || sourceByteCount <= maximumBytes else { throw PasteError.unreadable }
         if directTypes.contains(identifier), let originalURL { return Image(url: originalURL, temporary: false) }
         let ext = directTypes.contains(identifier) ? UTType(identifier)?.preferredFilenameExtension ?? "image" : "png"
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("corptie-paste-\(UUID().uuidString).\(ext)")
+        let url = ClientStoragePaths.temporaryDirectory.appendingPathComponent("corptie-paste-\(UUID().uuidString).\(ext)")
         do {
             if directTypes.contains(identifier), let originalData {
                 try originalData.write(to: url, options: .atomic)

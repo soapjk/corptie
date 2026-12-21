@@ -1,4 +1,4 @@
-import { Worker } from "node:worker_threads";
+import { Worker } from "../utils/backendLogging.mjs";
 import { DatabaseWorkerPool } from './databaseWorkerPool.mjs';
 
 // Separate capacity from interactive timeline reads. Background discovery must

@@ -12,7 +12,8 @@ public struct SessionSyncCache: Sendable {
         guard !scope.isEmpty, key.bitCount == 256 else { throw ClientConnectionError.invalidCredential }
         self.key = key
         self.prefix = SHA256.hash(data: Data(scope.utf8)).map { String(format: "%02x", $0) }.joined()
-        self.directory = directory ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        self.directory = directory ?? ClientStoragePaths.directory?.appendingPathComponent("SessionSync-v1", isDirectory: true)
+            ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Corptie/SessionSync-v1", isDirectory: true)
     }
 

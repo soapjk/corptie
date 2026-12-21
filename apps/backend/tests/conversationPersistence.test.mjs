@@ -158,3 +158,19 @@ test("a collaboration result survives an outage after submission without prepari
   assert.equal((await sending).status,"delivered");
   assert.deepEqual([sent,claimed,settled],[1,1,2]);
 });
+
+test("legacy queued messages for a removed session are retired and new queues follow the selected root", async t => {
+  const {store,writes,reference,options,root} = await fixture(t);
+  writes.stageEvent(event,reference);
+  await writes.close();
+  const directory = join(root,"volume","state","PendingMessages");
+  const current = new ConversationPersistence({...store,readStoreWriteReceipt:()=>null,command() {
+    throw Object.assign(new Error("gone"),{code:"SESSION_NOT_FOUND"});
+  }}, {...options,directory});
+  await current.restore();
+  assert.deepEqual(await readdir(writes.directory),[]);
+  assert.equal(current.pending.size,0);
+  const next = current.stageEvent(event,reference);
+  await current.close();
+  assert.ok((await readdir(directory)).some(file => file.endsWith(next.requestId + ".json")));
+});

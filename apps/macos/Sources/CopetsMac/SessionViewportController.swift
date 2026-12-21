@@ -128,6 +128,17 @@ final class SessionViewportController: ObservableObject {
         return completed.wait(timeout: .now() + max(0, timeout)) == .success
     }
 
+    func removeDeletedSession(_ sessionID: String) async throws {
+        loads[sessionID]?.cancel()
+        await loads[sessionID]?.value
+        pendingRepositoryWrites[sessionID] = nil
+        positionsObservedDuringHydration[sessionID] = nil
+        positions[sessionID] = nil
+        timestamps[sessionID] = nil
+        recency.removeAll { $0 == sessionID }
+        try await repository?.delete(sessionID: sessionID)
+    }
+
     func flush() async {
         persistenceTask?.cancel()
         persistenceTask = nil

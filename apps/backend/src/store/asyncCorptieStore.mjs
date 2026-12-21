@@ -2,7 +2,7 @@ import { RepositoryWorktreeInventory } from "../runtime/repositoryWorktreeInvent
 import { OrdinarySendPolicy } from "./ordinarySendPolicy.mjs";
 import { requiresFreshRead } from "./queryCachePolicy.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { Worker } from "node:worker_threads";
+import { Worker } from "../utils/backendLogging.mjs";
 import { dirname, resolve } from "node:path";
 import { AsyncQueryCache, invalidateDatabaseQueries, observeRemoteDatabaseCommits } from "./queryCache.mjs";
 import { NamedDatabaseQueue } from "./namedDatabaseWorkerPort.mjs";

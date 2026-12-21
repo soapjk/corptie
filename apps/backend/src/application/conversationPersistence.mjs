@@ -22,10 +22,12 @@ const closed = () => Object.assign(new Error("Conversation persistence is closin
 
 export class ConversationPersistence {
   constructor(store, { root = join(homedir(), "Library", "Application Support", "Corptie", "PendingMessages"),
-    activeReference, warn = code => console.warn("[conversation-persistence]", code) } = {}) {
+    directory, activeReference, warn = code => console.warn("[conversation-persistence]", code) } = {}) {
     this.store = store;
     this.activeReference = activeReference;
-    this.directory = join(root, createHash("sha256").update(store.dbPath).digest("hex"));
+    const previous = join(root, createHash("sha256").update(store.dbPath).digest("hex"));
+    this.directory = directory ?? previous;
+    this.previousDirectory = directory && directory !== previous ? previous : null;
     this.warn = warn;
     this.pending = new Set();
     this.backlog = [];
@@ -147,7 +149,8 @@ export class ConversationPersistence {
       if (this.closing || error.outcome === "unknown") {
         this.save(record);
       } else {
-        if (record.restored && !error.committed) this.pending.delete(record);
+        const retired = ["SESSION_NOT_FOUND", "SESSION_PERMANENTLY_DELETED"].includes(error.code);
+        if (record.restored && !error.committed && !retired) this.pending.delete(record);
         else await this.forget(record);
       }
       throw error;
@@ -155,13 +158,19 @@ export class ConversationPersistence {
   }
 
   async restore() {
-    const files = await readdir(this.directory).catch(error => {
+    // Drain earlier interrupted sends using their original request IDs.
+    if (this.previousDirectory) await this.restoreFrom(this.previousDirectory);
+    if (!this.closing) await this.restoreFrom(this.directory);
+  }
+
+  async restoreFrom(directory) {
+    const files = await readdir(directory).catch(error => {
       if (error.code !== "ENOENT") this.warn(error.code);
       return [];
     });
     for (const file of files.sort()) {
       if (!/^\d+-\d+-[\da-f-]+\.json$/.test(file)) continue;
-      const path = join(this.directory, file);
+      const path = join(directory, file);
       try {
         const { method, args, requestId, finalItems } = JSON.parse(await readFile(path, "utf8"));
         if (!facts.has(method) || !Array.isArray(args) || !file.endsWith("-" + requestId + ".json")

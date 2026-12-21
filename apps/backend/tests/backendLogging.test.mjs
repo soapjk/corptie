@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rename, stat, rm } from "node:fs/promises";
 import os from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { configureBackendLogging, logSettings, suspendBackendLogging } from "../src/utils/backendLogging.mjs";
+import { configureBackendLogging, logSettings, suspendBackendLogging, guardStandardStreams, Worker, recordFatalError } from "../src/utils/backendLogging.mjs";
 
 test("backend logging uses the configured directory and rotates bounded files", async () => {
   const directory = await mkdtemp(join(os.tmpdir(), "corptie-logging-"));
@@ -33,4 +33,23 @@ test("losing the directory during rotation keeps console and subsequent suspensi
   } finally {
     await rm(moved, { recursive: true, force: true });
   }
+});
+
+test("worker diagnostics stay in rotating logs and a full inherited descriptor is nonfatal", async () => {
+  const {EventEmitter, once} = await import("node:events");
+  const stream = new EventEmitter();
+  guardStandardStreams([stream]);
+  stream.emit("error", Object.assign(new Error("disk full"), {code:"ENOSPC"}));
+  const directory = await mkdtemp(join(os.tmpdir(),"corptie-worker-log-"));
+  try {
+    configureBackendLogging(directory);
+    recordFatalError(Object.assign(new Error("x".repeat(20000)), {code:"FAKE"}), "test");
+    const crash = await readFile(join(directory,"last-backend-crash.log"),"utf8");
+    assert.equal(JSON.parse(crash).code,"FAKE");
+    assert.ok(crash.length < 17000);
+    const worker = new Worker('console.warn("[sqlite-slow] worker")', { eval: true });
+    assert.deepEqual(await once(worker,"exit"), [0]);
+    await suspendBackendLogging();
+    assert.match(await readFile(join(directory,"backend.err.log"),"utf8"), /sqlite-slow/);
+  } finally { await rm(directory,{recursive:true,force:true}); }
 });

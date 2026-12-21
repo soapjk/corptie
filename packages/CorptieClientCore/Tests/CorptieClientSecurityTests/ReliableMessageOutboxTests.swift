@@ -5,6 +5,25 @@ import CorptieClientCore
 @testable import CorptieClientSecurity
 
 struct ReliableMessageOutboxTests {
+    @Test func deletedSessionRemovesItsAcknowledgementsAndPendingMessagesOnly() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let key = SymmetricKey(size: .bits256)
+        let store = ReliableMessageOutbox(directory: directory, key: key)
+        for session in ["gone", "kept"] {
+            let message = ReliableOutgoingMessage(serverID: "server", deviceID: "device", sessionID: session,
+                displaySessionID: session, text: "pending")
+            try await store.save(message)
+            try await store.acknowledge(message, messageID: "client:" + message.id)
+        }
+        try await store.removeDeletedSession(serverID: "server", deviceID: "device", displaySessionID: "gone")
+        let reopened = ReliableMessageOutbox(directory: directory, key: key)
+        let records = try await reopened.all()
+        let receipts = try await reopened.acceptedIdentities()
+        #expect(records.map(\.displaySessionID) == ["kept"])
+        #expect(receipts.map(\.sessionID) == ["kept"])
+    }
+
     @Test func interruptedSubmissionPersistsOnlyAnEncryptedMarkerAndCannotReplayOnRestart() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

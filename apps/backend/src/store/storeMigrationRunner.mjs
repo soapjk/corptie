@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { Worker } from "node:worker_threads";
+import { Worker } from "../utils/backendLogging.mjs";
 
 function runStoreWorker(options, operation, onProgress) {
   return new Promise((resolve, reject) => {

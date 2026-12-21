@@ -1,4 +1,4 @@
-import { Worker } from "node:worker_threads";
+import { Worker } from "../utils/backendLogging.mjs";
 import { DatabaseWorkerPool } from "./databaseWorkerPool.mjs";
 
 // Receipt confirmation is interactive admission traffic. It cannot queue behind

@@ -792,7 +792,7 @@ enum ComposerSendPolicy {
                         renderInputs: SessionPageRenderInputs?) -> Bool {
         let online = renderInputs?.online ?? backendClient.isOnline
         if let renderInputs, renderInputs.actionSession(generation: renderInputs.activity.generation) == nil { return false }
-        guard online, let session, session.isReady else { return false }
+        guard online, backendClient.storeReady, let session, session.isReady else { return false }
         if let renderInputs {
             guard !renderInputs.verifyingBinding, renderInputs.historicalThreadID == nil else { return false }
         } else {

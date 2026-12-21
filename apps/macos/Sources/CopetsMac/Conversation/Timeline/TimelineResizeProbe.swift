@@ -14,7 +14,7 @@ final class TimelineResizeProbe {
     static let shared = TimelineResizeProbe()
 
     private static let logPath: String = {
-        let directory = NSHomeDirectory() + "/Library/Logs/Corptie"
+        let directory = CorptieAppEnvironment.logDirectory.path
         try? FileManager.default.createDirectory(atPath: directory,
                                                   withIntermediateDirectories: true)
         return directory + "/timeline-resize-probe.log"

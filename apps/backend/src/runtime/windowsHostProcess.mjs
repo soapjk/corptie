@@ -1,6 +1,6 @@
 import http from "node:http";
 import { Duplex } from "node:stream";
-import { Worker } from "node:worker_threads";
+import { Worker } from "../utils/backendLogging.mjs";
 import { maxHostHeaderBytes, windowsControlActions, windowsHostSubsystem } from "./windowsHostProtocol.mjs";
 
 export function runHostCommand(directory, request, local = false) {

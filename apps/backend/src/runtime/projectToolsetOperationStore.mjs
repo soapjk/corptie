@@ -1,5 +1,5 @@
 import { AsyncQueryCache, invalidateDatabaseQueries } from "../store/queryCache.mjs";
-import { Worker } from "node:worker_threads";
+import { Worker } from "../utils/backendLogging.mjs";
 import { resolve } from "node:path";
 import { NamedDatabaseQueue } from "../store/namedDatabaseWorkerPort.mjs";
 import { storeDomainError, validateStoreDomainArguments } from "../store/storeDomainContract.mjs";

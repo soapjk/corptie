@@ -1,5 +1,5 @@
 import { DatabaseWorkerActivity, databaseActivity } from "./databaseWorkerActivity.mjs";
-import { Worker } from 'node:worker_threads';
+import { Worker } from "../utils/backendLogging.mjs";
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 const failure = code => Object.assign(new Error(code), { code, statusCode: 503 });

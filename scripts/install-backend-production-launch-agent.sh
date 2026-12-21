@@ -16,10 +16,9 @@ if [ -z "${NODE_BIN}" ]; then
   exit 1
 fi
 PLIST="${HOME}/Library/LaunchAgents/com.corptie.backend.plist"
-LOG_DIR="${HOME}/Library/Logs/Corptie"
 DEFAULT_WORKSPACE="${CORPTIE_DEFAULT_WORKSPACE:-${HOME}/corptie}"
 
-mkdir -p "$(dirname "${PLIST}")" "${LOG_DIR}" "${DEFAULT_WORKSPACE}"
+mkdir -p "$(dirname "${PLIST}")" "${DEFAULT_WORKSPACE}"
 
 cat > "${PLIST}" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -60,4 +59,4 @@ launchctl bootout "gui/$(id -u)" "${PLIST}" >/dev/null 2>&1 || true
 launchctl bootstrap "gui/$(id -u)" "${PLIST}"
 
 echo "Installed ${PLIST}; CorptieMac will start it when the App opens."
-echo "Logs: ${LOG_DIR}/backend.out.log and ${LOG_DIR}/backend.err.log"
+echo "Backend logs are in the selected data root under logs/."

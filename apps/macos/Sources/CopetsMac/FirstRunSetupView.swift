@@ -40,6 +40,7 @@ struct SchemaMigrationProgress: Decodable, Equatable {
 
 struct BackendHealthSnapshot: Decodable {
     let stateReadable: Bool
+    var storeReady: Bool?
     let schemaMigration: SchemaMigrationProgress?
 }
 
