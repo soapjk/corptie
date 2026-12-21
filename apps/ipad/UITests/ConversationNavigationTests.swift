@@ -3,6 +3,97 @@ import UIKit
 
 final class ConversationNavigationTests: XCTestCase {
     @MainActor
+    private func launchPairing(_ scenario: String) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchEnvironment["CORPTIE_NATIVE_LAYOUT_TESTS"] = "1"
+        app.launchEnvironment["CORPTIE_PAIRING_UI_TEST"] = scenario
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+        return app
+    }
+
+    @MainActor
+    private func capturePairing(_ app: XCUIApplication, _ name: String) {
+        let image = XCTAttachment(screenshot: app.screenshot())
+        image.name = "pairing-" + name
+        image.lifetime = .keepAlways
+        add(image)
+    }
+
+    @MainActor
+    func testPairingStartsWithChoiceAndKeepsLoginOptional() {
+        let app = launchPairing("welcome")
+        let login = app.buttons["pairing.login"]
+        XCTAssertTrue(login.waitForExistence(timeout: 30))
+        XCTAssertFalse(app.buttons["login.submit"].exists)
+        let scan = app.buttons["pairing.scan"]
+        XCTAssertTrue(scan.isHittable)
+        XCTAssertGreaterThanOrEqual(scan.frame.height, 44)
+        XCTAssertFalse(login.frame.intersects(scan.frame))
+        capturePairing(app, "welcome")
+        app.buttons["pairing.help"].tap()
+        XCTAssertTrue(app.staticTexts["连接帮助"].waitForExistence(timeout: 5))
+        app.buttons["pairing.close"].tap()
+        app.buttons["pairing.manual"].tap()
+        let submit = app.buttons["pairing.submit"]
+        XCTAssertTrue(submit.waitForExistence(timeout: 5))
+        XCTAssertFalse(submit.isEnabled)
+        XCTAssertTrue(app.secureTextFields["配对密钥"].exists)
+        XCTAssertTrue(app.buttons["pairing.rescan"].exists)
+        capturePairing(app, "manual")
+        app.buttons["pairing.close"].tap()
+        login.tap()
+        XCTAssertTrue(app.buttons["login.submit"].waitForExistence(timeout: 5))
+        app.buttons["返回"].tap()
+        XCTAssertTrue(login.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testPairingReconnectAndExactHostChoice() {
+        let app = launchPairing("reconnect")
+        let connect = app.buttons["pairing.connect"]
+        XCTAssertTrue(connect.waitForExistence(timeout: 30))
+        XCTAssertEqual(connect.label, "重新连接")
+        capturePairing(app, "reconnect")
+        let change = app.buttons["pairing.switch"]
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            XCTAssertTrue(change.exists)
+            change.tap()
+        } else if change.exists {
+            change.tap()
+        }
+        let first = app.buttons["pairing.cloud.3F2A91C8-07E3-47D5-A410-59C3DFA462DA"]
+        let second = app.buttons["pairing.cloud.7D05BE46-AE76-49A9-8D76-FE86092AABCA"]
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(first.label.contains("3F2A91C8"))
+        XCTAssertTrue(second.label.contains("7D05BE46"))
+        XCTAssertFalse(first.frame.intersects(second.frame))
+        if connect.exists {
+            XCTAssertLessThan(second.frame.maxX, connect.frame.minX)
+            second.tap()
+            XCTAssertTrue(second.isSelected)
+            XCTAssertEqual(connect.label, "连接主机")
+        } else {
+            second.tap()
+            XCTAssertTrue(app.staticTexts["cloud-status"].waitForExistence(timeout: 5))
+            XCTAssertFalse(app.buttons["login.submit"].exists)
+        }
+        capturePairing(app, "hosts")
+        app.buttons["pairing.account"].tap()
+        XCTAssertTrue(app.buttons["account.devices.manage"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testPairingEmptyAccountStillOffersLocalPairing() {
+        let app = launchPairing("empty")
+        XCTAssertTrue(app.buttons["pairing.refresh"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["pairing.manual"].exists)
+        XCTAssertTrue(app.buttons["pairing.scan"].exists)
+        XCTAssertFalse(app.buttons["login.submit"].exists)
+        capturePairing(app, "empty")
+    }
+
+    @MainActor
     func testNativeLoginAndRecoveryNavigation() throws {
         let app = XCUIApplication()
         app.launchEnvironment["CORPTIE_NATIVE_LAYOUT_TESTS"] = "1"

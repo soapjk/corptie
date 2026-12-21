@@ -1064,7 +1064,7 @@ private struct PadSettingsView: View {
     }
 }
 
-private enum PadAppearance: String, CaseIterable {
+enum PadAppearance: String, CaseIterable {
     case system = "跟随系统", light = "浅色", dark = "深色"
     var scheme: ColorScheme? {
         switch self {
@@ -1215,7 +1215,7 @@ private struct PadDeviceSettingsView: View {
                 PadCloudConnectionSheet(connection: connection, workspace: workspace)
             }
             .sheet(isPresented: Binding(get: { pairing != nil }, set: { if !$0 { pairing = nil } })) {
-                if let pairing { PairingView(connection: pairing, addingLANHost: true) }
+                if let pairing { PairingLANView(connection: pairing, start: .scanner) }
             }
     }
     private func openCloudAccount() {
@@ -1254,7 +1254,9 @@ private struct PadCloudConnectionSheet: View {
     var body: some View {
         if connection.phoneScope == nil && (!connection.cloudSignedIn || installingLogin) {
             // Keep the login view mounted until the new credential's device registration finishes.
-            PairingView(connection: connection, cloudOnly: true)
+            MobileCloudLogin(connection: connection, onClose: {
+                if !connection.cloudSignedIn { dismiss() }
+            })
                 .onChange(of: connection.busy) { _, busy in installingLogin = busy }
         } else {
             NavigationStack {

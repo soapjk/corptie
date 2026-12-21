@@ -155,7 +155,7 @@ struct PadManagedDevice: Identifiable {
         return rows
     }
 
-    private static func displayName(_ name: String?, icon: DeviceIcon) -> String {
+    static func displayName(_ name: String?, icon: DeviceIcon) -> String {
         if let name, !name.isEmpty, !name.contains("://") { return name }
         switch icon {
         case .computer: return "电脑"

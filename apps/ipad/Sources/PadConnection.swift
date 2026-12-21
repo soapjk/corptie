@@ -148,7 +148,9 @@ final class PadConnection {
     private var pairedMacIDs: [String: UUID] = [:]
 
     func managedDevices(includeCloud: Bool) -> [PadManagedDevice] {
-        PadManagedDevice.directory(hosts: workspaceDevices, registrations: includeCloud && cloudSignedIn ? cloudDevices : [],
+        let hosts = connected ? workspaceDevices : PadWorkspaceDevice.directory(
+            serverID: "", name: "", paired: PadPairedHosts.shared.addresses, shared: [])
+        return PadManagedDevice.directory(hosts: hosts, registrations: includeCloud && cloudSignedIn ? cloudDevices : [],
             localID: cloudCurrentDeviceID, connectedMacID: connectedCloudMacID,
             pairedMacIDs: pairedMacIDs, iconForHost: icon(for:))
     }
@@ -260,7 +262,16 @@ final class PadConnection {
     var pairingID = ""
     var secret = ""
     var claim: DevicePairingClaim?
-    var connected = false
+    @ObservationIgnored private var pairingOrigin: (address: String, server: String, saved: Bool)?
+    private(set) var disconnectedHost: PadPairingTarget?
+    var connected = false {
+        didSet {
+            if connected {
+                disconnectedHost = nil
+                pairingOrigin = nil
+            }
+        }
+    }
     var hasSavedPairing = false
     var restoringConnection = true
     private var attemptedStartupConnection = false
@@ -732,7 +743,7 @@ final class PadConnection {
             claim = try await DevicePairingClient(endpoint: endpoint, certificate: pairingCertificate).claim(pairingId: pairingID, pairingSecret: secret, name: String(UIDevice.current.name.prefix(80)), deviceProof: proof)
             self.endpoint = endpoint
             secret = ""
-            notice = "请在 目标主机上批准，然后点击完成配对。"
+            notice = ""
         }
     }
     #endif
@@ -741,22 +752,45 @@ final class PadConnection {
     func applyPairingCode(_ payload: String) throws {
         guard !busy, !connected, claim == nil else { throw ClientConnectionError.invalidResponse }
         let code = try DevicePairingCode.decode(payload)
+        beginPairing()
         address = code.address; serverID = code.serverId
         pairingID = code.pairingId; secret = code.pairingSecret
         pairingCertificate = code.certificate
-        hasSavedPairing = false
         notice = "已识别主机，正在申请配对。"
     }
 
-    func finishPairing() async {
-        await perform {
-            guard let endpoint, let claim else { return }
-            credentials = try await vault.exchangeAndStore(claim: claim, endpoint: endpoint, expectedServerId: serverID, certificate: pairingCertificate)
-            self.claim = nil
-            hasSavedPairing = true
-            remember(endpoint)
-            connected = true
+    private func beginPairing() {
+        if pairingOrigin == nil { pairingOrigin = (address, serverID, hasSavedPairing) }
+        hasSavedPairing = false
+    }
+
+    func applyManualPairing(_ form: PadManualPairing) throws {
+        let address = form.address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !busy, !connected, claim == nil, form.isComplete,
+              let url = URL(string: address), url.scheme == "https" else {
+            throw ClientConnectionError.invalidResponse
         }
+        let endpoint = try BackendEndpoint(url)
+        beginPairing()
+        self.address = endpoint.baseURL.absoluteString
+        serverID = form.serverID.trimmingCharacters(in: .whitespacesAndNewlines)
+        pairingID = form.pairingID.trimmingCharacters(in: .whitespacesAndNewlines)
+        secret = form.secret.trimmingCharacters(in: .whitespacesAndNewlines)
+        pairingCertificate = nil
+    }
+
+    func cancelPairing() {
+        guard !connected, !busy, let origin = pairingOrigin else { return }
+        address = origin.address
+        serverID = origin.server
+        hasSavedPairing = origin.saved
+        pairingOrigin = nil
+        claim = nil
+        endpoint = nil
+        pairingID = ""
+        secret = ""
+        pairingCertificate = nil
+        notice = ""
     }
 
     func waitForApproval() async {
@@ -764,6 +798,7 @@ final class PadConnection {
         while !Task.isCancelled && claim?.pairingId == pending.pairingId && !connected {
             do {
                 try await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled, claim?.pairingId == pending.pairingId, !connected else { return }
                 guard !busy else { continue }
                 guard pending.expiresAt > Date().timeIntervalSince1970 * 1000 else {
                     notice = "配对已过期，请重新扫码。"; claim = nil; return
@@ -778,7 +813,7 @@ final class PadConnection {
                 return
             } catch is CancellationError { return }
             catch let error as DevicePairingFailure where error.code == "PAIRING_NOT_APPROVED" {
-                notice = "等待主机批准设备…"
+                continue
             } catch {
                 notice = Self.explain(error)
                 if let error = error as? DevicePairingFailure,
@@ -1169,7 +1204,7 @@ final class PadConnection {
                 return
             }
             cloudNotice = ""
-            if !connected, UserDefaults.standard.string(forKey: "connectionMode") == "cloud" {
+            if !connected, disconnectedHost == nil, UserDefaults.standard.string(forKey: "connectionMode") == "cloud" {
                 let remembered = UserDefaults.standard.string(forKey: "cloudMacID").flatMap(UUID.init(uuidString:))
                 if let mac = availableCloudMacs.first(where: { $0.id == remembered })
                     ?? (availableCloudMacs.count == 1 ? availableCloudMacs[0] : nil) {
@@ -1188,6 +1223,7 @@ final class PadConnection {
     }
 
     private func resetCloudAuthGeneration() {
+        if case .cloud = disconnectedHost { disconnectedHost = nil }
         cloudAuthGeneration = UUID()
         hostLink = nil
         preferredRegistrationID = nil
@@ -1720,6 +1756,13 @@ final class PadConnection {
 
     func disconnect() {
         guard !busy else { return }
+        if connected {
+            if let mac = cloudTargetMacID {
+                disconnectedHost = .cloud(mac)
+            } else if !serverID.isEmpty {
+                disconnectedHost = .lan(serverID)
+            }
+        }
         connected = false
         sharedHosts = []
         pageBinding.retire()
@@ -1740,6 +1783,8 @@ final class PadConnection {
         failedCloudTarget = nil
         endpoint = nil
         claim = nil
-        notice = "现在已经断开连接。配对凭据保留在钥匙串中，可点击连接重新连接 Mac。"
+        notice = ""
+        cloudNotice = ""
+        lanConnectionNotice = ""
     }
 }

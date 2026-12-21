@@ -375,6 +375,23 @@ public struct CloudLoginView: View {
     }
 }
 
+#if os(iOS)
+public struct CorptieLoginIcon: View {
+    private let side: CGFloat
+    public init(side: CGFloat) { self.side = side }
+
+    public var body: some View {
+        CorptieStartupTie(animated: false)
+            .background(LinearGradient(colors: [Color(red: 0.91, green: 0.85, blue: 0.95),
+                                                Color(red: 0.69, green: 0.60, blue: 0.79),
+                                                Color(red: 0.52, green: 0.44, blue: 0.60)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing),
+                        in: RoundedRectangle(cornerRadius: side * 0.22))
+            .frame(width: side, height: side)
+    }
+}
+#endif
+
 private struct LoginHeading: View {
     let icon: Image?
     let title: String
@@ -388,13 +405,7 @@ private struct LoginHeading: View {
         VStack(spacing: 0) {
             ZStack {
                 #if os(iOS)
-                CorptieStartupTie(animated: false)
-                    .background(LinearGradient(colors: [Color(red: 0.91, green: 0.85, blue: 0.95),
-                                                        Color(red: 0.69, green: 0.60, blue: 0.79),
-                                                        Color(red: 0.52, green: 0.44, blue: 0.60)],
-                                               startPoint: .topLeading, endPoint: .bottomTrailing),
-                                in: RoundedRectangle(cornerRadius: side * 0.19))
-                    .frame(width: side * 0.87, height: side * 0.87)
+                CorptieLoginIcon(side: side * 0.87)
                 #else
                 icon?.resizable().scaledToFit()
                 #endif
@@ -423,7 +434,8 @@ private struct LoginHeading: View {
     }
 }
 
-private struct LoginWeave: Shape {
+public struct LoginWeave: Shape {
+    public init() {}
     private static let lines = Path { path in
         for index in 0...18 {
             let t = CGFloat(index) / 18
@@ -435,7 +447,7 @@ private struct LoginWeave: Shape {
         }
     }
 
-    func path(in rect: CGRect) -> Path {
+    public func path(in rect: CGRect) -> Path {
         Self.lines.applying(CGAffineTransform(scaleX: rect.width / 454, y: rect.height / 166))
     }
 }
