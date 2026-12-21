@@ -10,6 +10,31 @@ public enum ConversationUserInputInteractionPolicy {
     }
 }
 
+public extension View {
+    func conversationInputCardSurface() -> some View {
+        modifier(ConversationContentSurface(cornerRadius: 14, isMessage: true, role: .interaction))
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.12))
+                    .allowsHitTesting(false)
+            }
+    }
+}
+
+struct ConversationInputModeLabel: View {
+    @Environment(\.conversationStrings) private var strings
+    let question: ConversationUserInput.Question
+    var submitsDirectly = false
+
+    var body: some View {
+        // Unspecified mode allows combined answers except for the one-tap choice flow.
+        Text(strings(submitsDirectly || question.selectionMode == "single" ? "单选" : "多选"))
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize()
+    }
+}
+
 /// One inline form for both timelines. Accepted answers remain visible in the card.
 public struct ConversationInlineUserInput: View {
     @Environment(\.conversationStrings) private var strings
@@ -43,25 +68,31 @@ public struct ConversationInlineUserInput: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label(strings("需要你的输入"), systemImage: "questionmark.bubble")
-                .font(.headline)
-                .textSelection(.enabled)
-                .accessibilityAddTraits(.isHeader)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                let question = request.questions.count == 1 ? request.questions.first : nil
+                let header = question?.header ?? ""
+                Label(header.isEmpty ? strings("需要你的输入") : header, systemImage: "questionmark.bubble")
+                    .font(.title3.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .accessibilityAddTraits(.isHeader)
+                if let question, question.options != nil {
+                    Spacer(minLength: 0)
+                    ConversationInputModeLabel(question: question, submitsDirectly: directSelectionQuestionID != nil)
+                }
+            }
             if isPending {
                 ConversationInputFields(request: request, selected: $selected, typed: $typed,
                                         onOptionSelected: selectOption)
                     .disabled(submitting)
-                if directSelectionQuestionID == nil {
-                    Button(strings("提交答案")) { Task { await submit() } }
-                        .fontWeight(.semibold)
-                        .buttonStyle(.corptieActionRow)
-                        .disabled(submitting || request.answers(selected: selected, typed: typed) == nil)
-                        .accessibilityIdentifier("user-input-submit")
-                }
-                if request.canCancel == true {
-                    Button(strings("取消请求"), role: .cancel) { Task { await submit(cancelling: true) } }
-                        .buttonStyle(.corptieActionRow)
-                        .disabled(submitting)
+                if directSelectionQuestionID == nil || request.canCancel == true {
+                    let buttons = actions
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) { buttons }
+                        VStack(alignment: .trailing, spacing: 8) { buttons }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .disabled(submitting)
                 }
             } else {
                 ConversationInputFields(request: request,
@@ -82,6 +113,38 @@ public struct ConversationInlineUserInput: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("conversation-user-input")
+    }
+
+    @ViewBuilder private var actions: some View {
+        if request.canCancel == true {
+            Button(role: .cancel) { Task { await submit(cancelling: true) } } label: {
+                Text(strings("取消请求"))
+                    #if os(iOS)
+                    .frame(maxWidth: .infinity, minHeight: 38)
+                    #else
+                    .padding(.horizontal, 12).frame(minHeight: 36)
+                    #endif
+            }
+            #if os(iOS)
+            .buttonStyle(.corptieAction)
+            #else
+            .buttonStyle(.corptieInline)
+            #endif
+            .accessibilityIdentifier("user-input-cancel")
+        }
+        if directSelectionQuestionID == nil {
+            Button { Task { await submit() } } label: {
+                Text(strings("提交答案")).fontWeight(.semibold)
+                    #if os(iOS)
+                    .frame(maxWidth: .infinity, minHeight: 38)
+                    #else
+                    .padding(.horizontal, 10).frame(minHeight: 30)
+                    #endif
+            }
+            .buttonStyle(.corptiePrimary)
+            .disabled(request.answers(selected: selected, typed: typed) == nil)
+            .accessibilityIdentifier("user-input-submit")
+        }
     }
 
     private var displayedSelection: [String: Set<String>] {

@@ -2580,6 +2580,7 @@ private struct PadUserInputCard: View {
                                 userInfo: [NSLocalizedDescriptionKey: "提交尚未确认，请等待同步。"])
                         }
                     }, afterSubmit: onSubmitted)
+                    .id(message.id)
             } else {
                 VStack(alignment: .leading, spacing: 8) {
                 Text(ConversationMessageDisplayText.resolve(text: message.text,
@@ -2592,7 +2593,7 @@ private struct PadUserInputCard: View {
         }
         .frame(maxWidth: 560, alignment: .leading)
         .padding(14)
-        .modifier(ConversationContentSurface(cornerRadius: 14, isMessage: true))
+        .conversationInputCardSurface()
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

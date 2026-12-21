@@ -347,6 +347,7 @@ struct MacSharedMessageTextCard: View {
                 else if let input = row.userInput {
                     MacUserInputCard(request: input, status: row.userInputStatus, sessionID: row.sessionID,
                         itemID: row.userInputItemID, cardWidth: layout.cardWidth, copy: copy)
+                        .id(row.id)
                 }
                 else if let plan = row.executionPlan {
                     MacExecutionPlanCard(plan: plan, sessionID: row.sessionID, cardWidth: layout.cardWidth,
@@ -641,8 +642,7 @@ private struct MacUserInputCard: View {
         }
         .padding(14)
         .frame(width: cardWidth, alignment: .topLeading)
-        .modifier(ConversationContentSurface(cornerRadius: 14, tint: .orange,
-            tintOpacity: status == "pending" ? 0.10 : 0.045, isMessage: true, role: .interaction))
+        .conversationInputCardSurface()
     }
 }
 

@@ -322,22 +322,48 @@ struct CorptieControlStyleTests {
         window.sendEvent(event)
     }
 
-    @Test func answerFieldPaddingFocusesTheRightQuestionWithoutChangingTheChoice() async throws {
-        // Exercise editing without activating the test process over the user's window.
-        final class TestWindow: NSWindow {
-            override var isKeyWindow: Bool { true }
-        }
+    // Exercise the native editor without activating the test process over the user's window.
+    private final class InputTestWindow: NSWindow {
+        override var isKeyWindow: Bool { true }
+    }
+
+    private func inputWindow(_ content: some View, width: CGFloat) async throws -> NSWindow {
         _ = NSApplication.shared
+        let host = NSHostingView(rootView: content.frame(width: width).padding(14))
+        let window = InputTestWindow(contentRect: NSRect(origin: NSPoint(x: -10000, y: -10000), size: host.fittingSize),
+                                     styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(50))
+        window.makeFirstResponder(nil)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(!(window.firstResponder is NSTextView))
+        return window
+    }
+
+    private func clickInput(_ window: NSWindow, x: CGFloat, y: CGFloat) async throws {
+        let location = NSPoint(x: 14 + x, y: 14 + y)
+        try sendMouse(.leftMouseDown, to: window, at: location)
+        try sendMouse(.leftMouseUp, to: window, at: location)
+        try await Task.sleep(for: .milliseconds(60))
+    }
+
+    @Test func answerFieldPaddingFocusesTheRightQuestionWithoutChangingTheChoice() async throws {
         let json = """
         {"schemaVersion":1,"isBlocking":true,"questions":[
-          {"id":"name","header":"","question":"Name?","isOther":false,"isSecret":false},
+          {"id":"name","header":"","question":"Name?","isOther":false,"isSecret":false,"required":false},
           {"id":"route","header":"","question":"Route?","isOther":true,"isSecret":false,
            "selectionMode":"single","options":[{"label":"A","description":""}]}
         ]}
         """
         let request = try JSONDecoder().decode(ConversationUserInput.self, from: Data(json.utf8))
-        // The last field ends at the bottom of the form. Click its side and bottom insets.
+        // The bottom 80 points are one target, including the icon, title and blank corners.
         let cases = [(width: 240.0, point: NSPoint(x: 2, y: 15), chooseFirst: false),
+                     (width: 240.0, point: NSPoint(x: 20, y: 52), chooseFirst: true),
+                     (width: 320.0, point: NSPoint(x: 60, y: 54), chooseFirst: true),
+                     (width: 480.0, point: NSPoint(x: 465, y: 75), chooseFirst: false),
                      (width: 480.0, point: NSPoint(x: 460, y: 2), chooseFirst: true)]
         for (width, point, chooseFirst) in cases {
             var selected: [String: Set<String>] = [:]
@@ -345,32 +371,16 @@ struct CorptieControlStyleTests {
             let fields = ConversationInputFields(request: request,
                 selected: Binding(get: { selected }, set: { selected = $0 }),
                 typed: Binding(get: { typed }, set: { typed = $0 }))
-            let host = NSHostingView(rootView: fields.frame(width: width).padding(14))
-            let size = host.fittingSize
-            let window = TestWindow(contentRect: NSRect(origin: NSPoint(x: -10000, y: -10000), size: size),
-                                    styleMask: .titled, backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            window.contentView = host
-            window.orderBack(nil)
+            let window = try await inputWindow(fields, width: width)
             defer { window.contentView = nil; window.close() }
-            host.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(50))
-            window.makeFirstResponder(nil)
-            try await Task.sleep(for: .milliseconds(30))
-            #expect(!(window.firstResponder is NSTextView))
-
-            func click(_ position: NSPoint) async throws {
-                let location = NSPoint(x: 14 + position.x, y: 14 + position.y)
-                try sendMouse(.leftMouseDown, to: window, at: location)
-                try sendMouse(.leftMouseUp, to: window, at: location)
-                try await Task.sleep(for: .milliseconds(60))
-            }
+            let host = try #require(window.contentView)
+            let size = host.fittingSize
             if chooseFirst {
-                try await click(NSPoint(x: 20, y: 56))
+                try await clickInput(window, x: width - 12, y: 114)
                 #expect(selected["route"] == ["A"])
             }
             let initialSelection = selected
-            try await click(point)
+            try await clickInput(window, x: point.x, y: point.y)
             let editor = try #require(window.firstResponder as? NSTextView,
                 "Click at \(point) in \(host.bounds)")
             #expect(selected == initialSelection)
@@ -380,6 +390,127 @@ struct CorptieControlStyleTests {
             try await Task.sleep(for: .milliseconds(30))
             #expect(typed == ["route": "B"])
             #expect(selected["route"] == [])
+            #expect(request.answers(selected: selected, typed: typed) == ["name": [], "route": ["B"]])
+        }
+    }
+
+    @Test func singleChoiceParksItsDraftAndOnlySubmitsTheActiveAnswer() async throws {
+        let json = """
+        {"schemaVersion":1,"isBlocking":false,"canCancel":true,"questions":[
+          {"id":"route","header":"Route","question":"Which route?","isOther":true,"isSecret":false,
+           "selectionMode":"single","options":[{"label":"A","description":""},{"label":"B","description":""}]}
+        ]}
+        """
+        let request = try JSONDecoder().decode(ConversationUserInput.self, from: Data(json.utf8))
+        for resumeAt: NSPoint? in [nil, NSPoint(x: 50, y: 102), NSPoint(x: 58, y: 74)] {
+            var responses: [[String: [String]]] = []
+            let card = ConversationInlineUserInput(request: request, status: "pending") { answers, action in
+                #expect(action == "submit")
+                responses.append(answers)
+            }
+            .environment(\.locale, Locale(identifier: "zh-Hans"))
+            .environment(\.colorScheme, resumeAt != nil ? .dark : .light)
+            let window = try await inputWindow(card, width: 420)
+            defer { window.contentView = nil; window.close() }
+            // Footer is 36pt tall, then the editor and the last option, with 12pt gaps.
+            try await clickInput(window, x: 387, y: 18)
+            #expect(responses.isEmpty)
+            try await clickInput(window, x: 400, y: 108)
+            let editor = try #require(window.firstResponder as? NSTextView)
+            editor.insertText("My route", replacementRange: editor.selectedRange())
+            try await Task.sleep(for: .milliseconds(40))
+            try await clickInput(window, x: 400, y: 162)
+            #expect(responses.isEmpty)
+            if let resumeAt {
+                try await clickInput(window, x: resumeAt.x, y: resumeAt.y)
+                let restored = try #require(window.firstResponder as? NSTextView)
+                #expect(restored.string == "My route")
+            }
+            try await clickInput(window, x: 387, y: 18)
+            #expect(responses == [["route": [resumeAt != nil ? "My route" : "B"]]])
+        }
+    }
+
+    @Test func failedSubmissionKeepsAnswerAndCancellationSendsNoText() async throws {
+        let json = """
+        {"schemaVersion":1,"isBlocking":true,"canCancel":true,"questions":[
+          {"id":"route","header":"","question":"Which route?","isOther":true,"isSecret":false,
+           "selectionMode":"single","options":[{"label":"A","description":""}]}
+        ]}
+        """
+        let request = try JSONDecoder().decode(ConversationUserInput.self, from: Data(json.utf8))
+        var actions: [String] = []
+        var responses: [[String: [String]]] = []
+        let card = ConversationInlineUserInput(request: request, status: "pending") { answers, action in
+            actions.append(action)
+            responses.append(answers)
+            if action == "submit" { throw ClientConnectionError.invalidResponse }
+        }
+        .environment(\.locale, Locale(identifier: "zh-Hans"))
+        let window = try await inputWindow(card, width: 420)
+        defer { window.contentView = nil; window.close() }
+        let host = try #require(window.contentView)
+        let initialSize = host.fittingSize
+        try await clickInput(window, x: 30, y: 100)
+        let editor = try #require(window.firstResponder as? NSTextView)
+        editor.insertText("Draft", replacementRange: editor.selectedRange())
+        try await Task.sleep(for: .milliseconds(40))
+        try await clickInput(window, x: 387, y: 18)
+        let errorHeight = host.fittingSize.height - initialSize.height
+        #expect(errorHeight > 0)
+        window.setContentSize(host.fittingSize)
+        host.layoutSubtreeIfNeeded()
+        try await clickInput(window, x: 30, y: 100 + errorHeight)
+        #expect((window.firstResponder as? NSTextView)?.string == "Draft")
+        try await clickInput(window, x: 290, y: 18 + errorHeight)
+        #expect(actions == ["submit", "cancel"])
+        #expect(responses == [["route": ["Draft"]], [:]])
+    }
+
+    @Test func multipleChoiceKeepsTextWhenTogglingOptions() async throws {
+        let json = """
+        {"schemaVersion":1,"isBlocking":true,"questions":[
+          {"id":"route","header":"","question":"Which routes?","isOther":true,"isSecret":false,
+           "selectionMode":"multiple","options":[{"label":"A","description":""},{"label":"B","description":""}]}
+        ]}
+        """
+        let request = try JSONDecoder().decode(ConversationUserInput.self, from: Data(json.utf8))
+        var selected: [String: Set<String>] = [:]
+        var typed: [String: String] = [:]
+        let fields = ConversationInputFields(request: request,
+            selected: Binding(get: { selected }, set: { selected = $0 }),
+            typed: Binding(get: { typed }, set: { typed = $0 }))
+        let window = try await inputWindow(fields, width: 320)
+        defer { window.contentView = nil; window.close() }
+        try await clickInput(window, x: 25, y: 58)
+        let editor = try #require(window.firstResponder as? NSTextView)
+        editor.insertText("C", replacementRange: editor.selectedRange())
+        try await Task.sleep(for: .milliseconds(40))
+        try await clickInput(window, x: 290, y: 114)
+        try await clickInput(window, x: 290, y: 159)
+        #expect(request.answers(selected: selected, typed: typed) == ["route": ["A", "B", "C"]])
+    }
+
+    @Test func answerEditorHeightStopsGrowingAfterFourLines() throws {
+        _ = NSApplication.shared
+        let json = """
+        {"schemaVersion":1,"isBlocking":true,"questions":[
+          {"id":"route","header":"","question":"Choose a route or enter your own answer.","isOther":true,
+           "isSecret":false,"selectionMode":"single","options":[{"label":"A","description":"Fast route"}]}
+        ]}
+        """
+        let request = try JSONDecoder().decode(ConversationUserInput.self, from: Data(json.utf8))
+        for width: CGFloat in [240, 480] {
+            func height(_ count: Int) -> CGFloat {
+                let answer = Array(repeating: "Line", count: count).joined(separator: "\n")
+                let view = ConversationInputFields(request: request, selected: .constant([:]),
+                                                   typed: .constant(["route": answer]))
+                return NSHostingView(rootView: view.frame(width: width)).fittingSize.height
+            }
+            let short = height(1)
+            let four = height(4)
+            #expect(four > short)
+            #expect(abs(height(200) - four) < 1)
         }
     }
 
