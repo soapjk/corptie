@@ -375,28 +375,52 @@ final class ConsoleOutlineProjectionStore: ObservableObject {
     // store is explicitly supplied by the application host.
     init(defaults: UserDefaults? = nil) {
         self.defaults = defaults
-        manualProjectOrder = defaults?.stringArray(forKey: Self.manualProjectOrderKey) ?? []
+        var seen = Set<String>()
+        manualProjectOrder = (defaults?.stringArray(forKey: Self.manualProjectOrderKey) ?? []).filter { seen.insert($0).inserted }
     }
 
-    /// Reorder only the small Project inventory; reuse all prepared Task rows.
+    func orderedProjects(including remote: [Project], includesLocal: Bool = true) -> [Project] {
+        let local = includesLocal ? prepared.projects : []
+        guard !remote.isEmpty else { return local }
+        let projects = local + remote
+        guard !manualProjectOrder.isEmpty else { return projects }
+        var remaining = Dictionary(uniqueKeysWithValues: projects.map { ($0.id, $0) })
+        let retained = manualProjectOrder.compactMap { remaining.removeValue(forKey: $0) }
+        return retained + projects.filter { remaining[$0.id] != nil }
+    }
+
+    /// Reorder only visible slots. Offline and filtered projects keep their positions.
     @discardableResult
-    func moveProject(_ sourceID: String, relativeTo targetID: String, after: Bool) -> Bool {
-        guard sourceID != targetID,
-              let source = prepared.projects.firstIndex(where: { $0.id == sourceID }),
-              prepared.projects.contains(where: { $0.id == targetID }) else { return false }
-        var projects = prepared.projects
-        let moved = projects.remove(at: source)
-        guard let target = projects.firstIndex(where: { $0.id == targetID }) else { return false }
-        projects.insert(moved, at: target + (after ? 1 : 0))
-        let ids = projects.map(\.id)
-        guard ids != prepared.projects.map(\.id) else { return false }
-        computation?.projectIDs = ids
-        var next = prepared
-        next.projects = projects
-        sidebarVersion &+= 1
-        prepared = next
+    func moveProject(_ sourceID: String, relativeTo targetID: String, after: Bool,
+                     visibleIDs: [String]? = nil) -> Bool {
+        let visible = visibleIDs ?? prepared.projects.map(\.id)
+        guard sourceID != targetID, let source = visible.firstIndex(of: sourceID),
+              let target = visible.firstIndex(of: targetID) else { return false }
+        let destination = target + (after ? 1 : 0) - (source < target ? 1 : 0)
+        guard source != destination else { return false }
+        var moved = visible
+        moved.remove(at: source)
+        moved.insert(sourceID, at: destination)
+
+        var ids = manualProjectOrder
+        var known = Set(ids)
+        for project in prepared.projects where known.insert(project.id).inserted { ids.append(project.id) }
+        for id in visible where known.insert(id).inserted { ids.append(id) }
+        let slots = Set(visible)
+        var index = 0
+        for i in ids.indices where slots.contains(ids[i]) {
+            ids[i] = moved[index]
+            index += 1
+        }
         manualProjectOrder = ids
         defaults?.set(ids, forKey: Self.manualProjectOrderKey)
+
+        let local = Dictionary(uniqueKeysWithValues: prepared.projects.map { ($0.id, $0) })
+        var next = prepared
+        next.projects = ids.compactMap { local[$0] }
+        computation?.projectIDs = next.projects.map(\.id)
+        sidebarVersion &+= 1
+        prepared = next
         return true
     }
 

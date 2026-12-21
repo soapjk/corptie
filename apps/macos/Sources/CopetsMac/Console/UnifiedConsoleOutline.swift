@@ -213,7 +213,13 @@ extension UnifiedConsoleView {
         let roots = prepared?.workspaceRoots ?? [:]
         let hidden = taskSessionCleanup.hiddenTaskIDs
         let workersByProject = prepared?.projects ?? [:]
-        func appendProject(_ project: Project) {
+        let remote = visibleDeviceProjects.filter {
+            !queryIsActive || $0.displayName.localizedCaseInsensitiveContains(searchText)
+                || workersByProject[$0.id] != nil
+        }
+        let projects = outlineProjectionStore.orderedProjects(including: remote, includesLocal: deviceProjects.includesLocal)
+        let visibleIDs = projects.map(\.id)
+        for project in projects {
             let group = workersByProject[project.id] ?? .init()
             func worker(_ id: String) -> ConsoleNativeOutlineEntry? {
                 guard let row = index.row(id: id), row.session.resolvedSessionKind == .worker,
@@ -298,17 +304,10 @@ extension UnifiedConsoleView {
                         } else if let task = entityClient.task(id) { Task { await entityClient.loadTaskChildren(task) } }
                     } else { expandedParentTaskIDs.remove(id) }
                 }, rowIsExpandable: hasChildren, projectOrderDrop: { sourceID, after in
-                    guard !ClientWorkspaceScope.isScoped(sourceID), !ClientWorkspaceScope.isScoped(project.id) else { return false }
-                    return outlineProjectionStore.moveProject(sourceID, relativeTo: project.id, after: after)
+                    outlineProjectionStore.moveProject(sourceID, relativeTo: project.id, after: after, visibleIDs: visibleIDs)
                 }))
         }
-        if deviceProjects.includesLocal {
-            for project in orderedOutlineProjects { appendProject(project) }
-        }
         if !isShowingWorkerArchive {
-            for project in visibleDeviceProjects where !queryIsActive
-                || project.displayName.localizedCaseInsensitiveContains(searchText)
-                || workersByProject[project.id] != nil { appendProject(project) }
             for host in deviceProjects.visibleHosts {
                 for key in deviceControlKeys(host) {
                     groups.append(.init(id: "device-group:" + key, header: AnyView(deviceHeading(host, key: key)),
@@ -556,7 +555,6 @@ extension UnifiedConsoleView {
     var outlineProjection: ConsoleOutlineProjection { outlineProjectionStore.prepared }
 
     var outlineTasksByProjectID: [String: [CorptieTask]] { outlineProjection.tasksByProjectID }
-    var orderedOutlineProjects: [Project] { outlineProjection.projects }
 
     var outlineTaskActivity: [String: String] {
         outlineSort == .updated
