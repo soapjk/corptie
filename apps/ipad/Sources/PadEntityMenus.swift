@@ -271,6 +271,14 @@ struct PadCreateProjectSheet: View {
             }
             .task(id: hostKey) {
                 guard loadedHost != hostKey else { return }
+                if target == nil, onCreated != nil, !connection.showsCurrentDevice {
+                    guard let first = PadProjectHost.alternatives(to: connection, forCreation: true).first else {
+                        error = "没有可用于新建项目的设备。"
+                        return
+                    }
+                    switchHost(first.resolve())
+                    return
+                }
                 await loadOptions(host)
             }
             .task(id: journal.pending?.requestID) {

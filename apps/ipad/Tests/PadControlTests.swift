@@ -136,6 +136,24 @@ struct PadControlTests {
         #expect(!source.contains("PadOutlineToolbarControlStyle"))
     }
 
+    @Test func outlineOptionsAreIndependentOfHiddenTabsAndCreationTargets() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Sources")
+        let outline = try String(contentsOf: sources.appendingPathComponent("PadProjectOutline.swift"), encoding: .utf8)
+        let start = try #require(outline.range(of: "private var phoneToolbar:"))
+        let end = try #require(outline.range(of: "private var chatGroup:"))
+        let controls = outline[start.lowerBound..<end.lowerBound]
+        #expect(controls.contains(#"Picker("视图", selection: $viewMode)"#))
+        #expect(controls.contains(#"Picker("排序方式", selection: $sortRaw)"#))
+        #expect(controls.contains("openCreation("))
+        for item in ["新建项目", "新建聊天", "新建会话", "更多功能", "hostChoices", "openTab"] {
+            #expect(!controls.contains(item))
+        }
+        let shell = try String(contentsOf: sources.appendingPathComponent("PadAppShell.swift"), encoding: .utf8)
+        #expect(!shell.contains("unpinnedTabs:"))
+        #expect(!shell.contains("工作台「更多」"))
+    }
+
     #if os(macOS)
     @Test func tabletSessionOwnsIndentationButDoesNotOpenOnDisclosureOrCancellation() throws {
         _ = NSApplication.shared

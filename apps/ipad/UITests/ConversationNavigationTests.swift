@@ -132,27 +132,62 @@ final class ConversationNavigationTests: XCTestCase {
     }
 
     @MainActor
+    private func launchOutline() -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["CORPTIE_STANDARD_TIMELINE_FIXTURE"] = "1"
+        app.launchEnvironment["CORPTIE_OUTLINE_FIXTURE"] = "1"
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+        XCTAssertTrue(app.buttons["project-outline-create"].waitForExistence(timeout: 10))
+        return app
+    }
+
+    @MainActor
     func testPhoneWorkbenchOpensLayoutAndSortFromMoreMenu() throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone layout") }
-        let app = XCUIApplication()
-        app.launch()
+        let app = launchOutline()
         let create = app.buttons["project-outline-create"]
-        guard create.waitForExistence(timeout: 10) else { throw XCTSkip("Requires a paired workspace") }
         let more = app.buttons["project-outline-more"]
-        let options = app.buttons["project-outline-view"]
-        XCTAssertTrue(app.tabBars.firstMatch.exists)
-        XCTAssertFalse(options.exists)
+        XCTAssertTrue(create.isHittable)
+        XCTAssertEqual(create.label, "新建")
         XCTAssertTrue(more.isHittable)
+        XCTAssertGreaterThanOrEqual(more.frame.height, 44)
+        XCTAssertLessThanOrEqual(more.frame.maxX, create.frame.minX)
         more.tap()
-        XCTAssertTrue(options.waitForExistence(timeout: 3))
-        options.tap()
         for label in ["项目分组", "平铺卡片", "紧凑列表", "默认顺序", "消息时间", "名称"] {
             XCTAssertTrue(app.buttons[label].waitForExistence(timeout: 3), label)
         }
-        app.buttons["完成"].tap()
-        XCTAssertTrue(more.waitForExistence(timeout: 3))
-        XCTAssertFalse(options.exists)
+        for label in ["新建项目", "新建会话", "新建聊天", "查看归档会话", "更多功能", "资源管理", "自动化任务", "Worktree"] {
+            XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)).firstMatch.exists, label)
+        }
+        app.buttons["紧凑列表"].tap()
+        XCTAssertTrue(app.buttons["紧凑列表"].waitForNonExistence(timeout: 3))
+        XCTAssertEqual(more.value as? String, "紧凑列表 · 默认顺序")
+        more.tap()
+        app.buttons["消息时间"].tap()
+        XCTAssertTrue(app.buttons["消息时间"].waitForNonExistence(timeout: 3))
+        XCTAssertEqual(more.value as? String, "紧凑列表 · 消息时间")
     }
+
+    @MainActor
+    func testTabletViewAndSortStaySeparateFromCreation() throws {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("iPad layout") }
+        let app = launchOutline()
+        let view = app.buttons["project-outline-view"]
+        let sort = app.buttons["project-outline-sort"]
+        XCTAssertEqual(view.label, "切换视图")
+        view.tap()
+        XCTAssertTrue(app.buttons["任务列表"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["资源管理"].exists)
+        app.buttons["任务列表"].tap()
+        XCTAssertEqual(view.value as? String, "任务列表")
+        sort.tap()
+        XCTAssertTrue(app.buttons["最近更新"].waitForExistence(timeout: 3))
+        app.buttons["最近更新"].tap()
+        XCTAssertEqual(sort.value as? String, "最近更新")
+    }
+
     @MainActor
     func testPhoneProjectHeaderKeepsCreationInLongPressMenu() throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone layout") }
@@ -213,18 +248,46 @@ final class ConversationNavigationTests: XCTestCase {
 
     @MainActor
     func testOutlinePlusOpensCreationComposerDirectly() throws {
-        let app = XCUIApplication()
-        app.launch()
+        let app = launchOutline()
         let plus = app.buttons["project-outline-create"]
-        guard plus.waitForExistence(timeout: 10) else { throw XCTSkip("Requires a paired workspace") }
         plus.tap()
         let heading = app.staticTexts["conversation-creation-title"]
         XCTAssertTrue(heading.waitForExistence(timeout: 2))
         XCTAssertFalse(heading.label.isEmpty)
         XCTAssertTrue(app.descendants(matching: .any)["conversation-composer-input"].exists)
         XCTAssertTrue(app.buttons["发送"].exists)
+        app.buttons["creation-project-button"].tap()
+        XCTAssertTrue(app.buttons["新建项目"].waitForExistence(timeout: 3))
+        app.buttons["不在项目中工作"].tap()
         app.buttons["返回"].tap()
         XCTAssertTrue(plus.waitForExistence(timeout: 2))
+    }
+
+    @MainActor
+    func testCreationAppearsBeforeReceiptAndAllowsSwitchingSessions() throws {
+        let app = launchOutline()
+        app.buttons["project-outline-create"].tap()
+        let input = app.descendants(matching: .any)["conversation-composer-input"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 3))
+        input.tap()
+        input.typeText("first message")
+        app.buttons["发送"].tap()
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "outline-creation-")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 2))
+        XCTAssertTrue(row.label.contains("first message") && row.label.contains("创建中"))
+        let existing = app.buttons["outline-session-existing"]
+        XCTAssertTrue(existing.isHittable)
+        existing.tap()
+        let heading = app.buttons["conversation-task-title"]
+        XCTAssertTrue(heading.waitForExistence(timeout: 2))
+        XCTAssertTrue(heading.label.contains("原有聊天"))
+        let back = app.buttons["conversation-back"]
+        if back.exists { back.tap() }
+        let failure = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "创建未完成"), object: row)
+        wait(for: [failure], timeout: 8)
+        row.tap()
+        XCTAssertTrue(app.buttons["重新创建并发送"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["first message"].exists)
     }
 
     @MainActor

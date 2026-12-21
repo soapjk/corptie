@@ -219,9 +219,9 @@ struct PadConversationCreationPage: View {
     @State private var remoteWorkspace: PadWorkspace?
     @State private var remoteAvatars: PadProjectAvatarStore?
     @State private var choosingProject = false
+    @State private var choosingChatHost = false
     @State private var selectedName: String?
     @State private var selectedProject: ClientProject?
-    @State private var showingRemote = false
     private var connection: PadConnection { remote ?? primary }
     private var workspace: PadWorkspace { remoteWorkspace ?? primaryWorkspace }
     private var commands: PadEntityCommandState { remote?.projectCommands() ?? primaryCommands }
@@ -239,22 +239,15 @@ struct PadConversationCreationPage: View {
     @State private var selection = SessionModelSelection()
     @State private var models: ClientProviderModels?
     @State private var permission: ComposerPermissionChoice?
-    @State private var configuration: ClientCreationConfiguration?
-    @State private var configurationFailed = false
     @State private var loading = false
     @State private var loadedScope: String?
     @Environment(\.openProviderQuota) private var openQuota
     @State private var issue = ""
-    @State private var busy = false
-    @State private var creationAlert: String?
     @State private var submitted = false
     @State private var importer = PadComposerAttachmentImporter()
     @State private var attachmentIssue = ""
     @State private var addingProject = false
     @State private var recoveryTask: PadTaskStartupRecoveryRoute?
-    @State private var chatRequestID: String?
-    @State private var receipt: PadConversationCreationReceipt?
-    private var sendingTo: String? { receipt?.sessionID }
     @State private var loadRevision = 0
 
     private var project: ClientProject? {
@@ -293,7 +286,7 @@ struct PadConversationCreationPage: View {
     }
     private var canSubmit: Bool {
         guard !loading, loadedScope == scope, provider != nil, primary.includesDevice(connection.serverID),
-              !busy, !importer.importing, !submitted, connection.connected, commands.matches(connection),
+              !importer.importing, !submitted, connection.connected, commands.matches(connection),
               !commands.isBusy, prompt.utf16.count <= 16000,
               !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty else { return false }
         if taskState != nil {
@@ -308,7 +301,7 @@ struct PadConversationCreationPage: View {
             HStack {
                 Button(action: close) { Image(systemName: "chevron.left").frame(width: 44, height: 44) }
                     .buttonStyle(.corptieInline)
-                    .accessibilityLabel("返回").disabled(busy || (sendingTo != nil && !configurationFailed))
+                    .accessibilityLabel("返回")
                 if UIDevice.current.userInterfaceIdiom == .phone {
                     Spacer()
                     Text(projectID == nil ? "新建聊天" : "新建任务会话").font(.headline)
@@ -317,35 +310,27 @@ struct PadConversationCreationPage: View {
                 }
             }
             ScrollView {
-                VStack {
-                    if submitted {
-                        Text(prompt).frame(maxWidth: .infinity, alignment: .trailing)
-                        if busy { ProgressView(sendingTo == nil ? "正在创建会话…" : "正在应用设置并发送首条消息…") }
-                        notices
-                    } else {
-                        ConversationCreationSurface {
-                            creationTitle
-                        } composer: {
-                            creationComposer
-                        } destination: {
-                            ConversationCreationDestination(roles: roles, id: \.id, name: \.name, selected: roleID,
-                                select: { id in
-                                    if taskState == nil { chatRole = id } else { taskState?.draft.roleID = id }
-                                }) { role, size in
-                                    ObjectiveAvatarView(objectiveID: role.id, name: role.name, size: size, style: .appIcon)
-                                } project: {
-                                    CreationProjectButton([remote?.address, project?.displayName ?? selectedName ?? "选择项目"]
-                                        .compactMap { $0 }.joined(separator: " / "), presented: $choosingProject)
-                                        .conversationCard(isPresented: $choosingProject, above: true, alignLeading: true) {
-                                            projectChoices.disabled(busy || submitted)
-                                                .frame(idealWidth: 360, maxWidth: 360, idealHeight: 420, maxHeight: 420)
-                                        }
+                ConversationCreationSurface {
+                    creationTitle
+                } composer: {
+                    creationComposer
+                } destination: {
+                    ConversationCreationDestination(roles: roles, id: \.id, name: \.name, selected: roleID,
+                        select: { id in
+                            if taskState == nil { chatRole = id } else { taskState?.draft.roleID = id }
+                        }) { role, size in
+                            ObjectiveAvatarView(objectiveID: role.id, name: role.name, size: size, style: .appIcon)
+                        } project: {
+                            CreationProjectButton([remote?.address, project?.displayName ?? selectedName ?? "选择项目"]
+                                .compactMap { $0 }.joined(separator: " / "), presented: $choosingProject)
+                                .conversationCard(isPresented: $choosingProject, above: true, alignLeading: true) {
+                                    projectChoices.disabled(submitted)
+                                        .frame(idealWidth: 360, maxWidth: 360, idealHeight: 420, maxHeight: 420)
                                 }
-                                .id(loadRevision)
-                                .disabled(busy || submitted)
-                        } notice: { notices }
-                    }
-                }
+                        }
+                        .id(loadRevision)
+                        .disabled(submitted)
+                } notice: { notices }
                 .frame(maxWidth: 704).padding(.horizontal, 16)
                 .frame(maxWidth: .infinity)
             }
@@ -356,29 +341,19 @@ struct PadConversationCreationPage: View {
         .onChange(of: workspace.pushedReceiptRevision) {
             if let receipt = workspace.pushedReceipt { taskState?.acceptPushed(receipt) }
         }
-        .onChange(of: taskState?.pending?.input.requestId) { _, pending in
-            if submitted, pending == nil, !busy, taskState?.result == nil { submitted = false }
-        }
-        .onChange(of: taskState?.result?.sessionId) {
-            if let taskState, let target = PadConversationCreationReceipt(task: taskState) { completed(target) }
-        }
-        .alert("会话创建未完成", isPresented: Binding(get: { creationAlert != nil }, set: { if !$0 { creationAlert = nil } })) {
-            Button("好") { creationAlert = nil }
-        } message: {
-            Text(creationAlert ?? "")
-        }
-        .onChange(of: commands.outcome) { _, outcome in
-            if let outcome { acceptChat(outcome) }
-        }
         .sheet(isPresented: $addingProject) {
             PadCreateProjectSheet(connection: primary, commands: primaryCommands) { device, id, name in
                 select(device, id, name)
             }
         }
-        .fullScreenCover(isPresented: $showingRemote, onDismiss: close) {
-            if let remote, let remoteWorkspace {
-                PadHostProjectWorkspace(connection: remote, project: nil, hostName: remote.address,
-                    initialSession: sendingTo, workspace: remoteWorkspace)
+        .confirmationDialog("选择聊天设备", isPresented: $choosingChatHost, titleVisibility: .visible) {
+            if primary.showsCurrentDevice {
+                Button(primary.connectedCloudMacName ?? primary.address) { select(primary, nil, nil) }
+            }
+            if choosingChatHost {
+                ForEach(PadProjectHost.alternatives(to: primary, forCreation: true)) { host in
+                    Button(host.name) { select(host.resolve(), nil, nil) }
+                }
             }
         }
         .sheet(item: $recoveryTask) { target in
@@ -395,7 +370,7 @@ struct PadConversationCreationPage: View {
 
     private var attachmentPicker: PadComposerAttachmentPicker {
         PadComposerAttachmentPicker(importer: importer, images: $images, target: {
-            guard !submitted, !busy else { return nil }
+            guard !submitted else { return nil }
             return .creation(scope: scope, project: projectID, revision: loadRevision)
         }, busy: { if $0 { attachmentIssue = "" } }, report: { attachmentIssue = $0 })
     }
@@ -423,7 +398,7 @@ struct PadConversationCreationPage: View {
                 selection = value
                 models = catalog
             }, logo: { id in ConversationProviderIcon(provider: id).map { Image($0.mobileAsset) } },
-            attachments: attachmentPicker.menu, canSend: canSubmit, busy: busy, submit: submit) {
+            attachments: attachmentPicker.menu, canSend: canSubmit, busy: submitted, submit: submit) {
                 ConversationCreationEditor {
                     PadComposerTextView(text: $prompt, placeholder: "输入一些文字", editor: editor,
                         onHeightChange: { _ in }, onFocusChange: { _ in }, onSelectionChange: { _, _ in },
@@ -462,10 +437,7 @@ struct PadConversationCreationPage: View {
         }
         let message = !issue.isEmpty ? issue : ((taskState?.notice.isEmpty == false ? taskState?.notice : nil) ?? commands.notice)
         if !message.isEmpty { Text(message).font(.footnote).foregroundStyle(.secondary) }
-        if configurationFailed {
-            Button(configuration == nil ? "重试发送" : "重试应用设置并发送") { sendFirstMessage() }.buttonStyle(.corptieActionRow)
-                .disabled(busy || loadedScope != scope || !connection.connected)
-        } else if loading {
+        if loading {
             ProgressView()
         } else if !submitted, let id = taskState?.result?.sessionId {
             Button("打开已创建的会话") { open(id) }.buttonStyle(.corptieActionRow)
@@ -474,6 +446,9 @@ struct PadConversationCreationPage: View {
         } else if let state = taskState, state.pending != nil, state.result == nil {
             Button("核对创建结果") { Task { await state.reconcile(connection) } }.buttonStyle(.corptieActionRow)
                 .disabled(state.checking)
+        } else if let request = commands.pending?.requestID,
+                  primaryWorkspace.creations.contains(where: { $0.ownsChatRequest(request) }) {
+            Text("聊天正在创建，可在会话列表中查看进度。").font(.footnote).foregroundStyle(.secondary)
         } else if commands.pending != nil {
             Button("核对创建结果") { Task { await commands.reconcile(connection) } }.buttonStyle(.corptieActionRow)
                 .disabled(commands.checking)
@@ -488,7 +463,8 @@ struct PadConversationCreationPage: View {
             let api = ClientInventory(transport: try await primary.transport())
             return (primary, try await api.projects(cursor: cursor))
         } choose: { device, item in select(device, item.id, item.displayName, item.inventoryProject) }
-        let others = PadProjectHost.alternatives(to: primary, forCreation: true).map { host in
+        let hosts = PadProjectHost.alternatives(to: primary, forCreation: true)
+        let others = hosts.map { host in
             DeviceProjectGroup<PadConnection>(id: host.id, name: host.name) { previous, cursor in
                 let target = previous ?? host.resolve()
                 await target.connectIfNeeded()
@@ -501,12 +477,21 @@ struct PadConversationCreationPage: View {
         return ConversationProjectPicker(devices: (primary.showsCurrentDevice ? [current] : []) + others,
             selectedDevice: connection.serverID,
             selectedProject: projectID, create: { choosingProject = false; addingProject = true },
-            chat: { select(primary, nil, nil) })
+            chat: {
+                if hosts.isEmpty {
+                    select(primary, nil, nil)
+                } else if !primary.showsCurrentDevice, hosts.count == 1, let host = hosts.first {
+                    select(host.resolve(), nil, nil)
+                } else {
+                    choosingProject = false
+                    choosingChatHost = true
+                }
+            })
             .id(primary.automationNotificationScope)
     }
 
     private func select(_ device: PadConnection, _ id: String?, _ name: String?, _ snapshot: ClientProject? = nil) {
-        guard !busy, !submitted, primary.includesDevice(device.serverID) else { return }
+        guard !submitted, primary.includesDevice(device.serverID) else { return }
         choosingProject = false
         taskState = nil
         chat = nil
@@ -542,7 +527,21 @@ struct PadConversationCreationPage: View {
             }
         }
         do {
+            guard primary.includesDevice(device.serverID) else {
+                choosingProject = true
+                return
+            }
+            if device !== primary, !device.connected {
+                await device.connectIfNeeded()
+                guard !Task.isCancelled, device === connection, revision == loadRevision,
+                      target == scope, primary.includesDevice(device.serverID) else { return }
+                guard device.connected else { issue = "无法连接设备。" + device.lanConnectionNotice; return }
+            }
             if let projectID {
+                guard !primaryWorkspace.hasUnresolvedCreation(on: device, projectID: projectID) else {
+                    issue = "此项目有会话正在创建，可在列表中查看进度。"
+                    return
+                }
                 let state = PadTaskCreationState(projectID: projectID, sourceSessionID: "", connection: connection,
                                                  forConversation: true)
                 if state.result != nil { state.startAnother() }
@@ -601,88 +600,17 @@ struct PadConversationCreationPage: View {
 
     private func submit() {
         guard canSubmit, let provider else { return }
-        chatRequestID = nil
-        configuration = .init(provider: provider, permission: permission, selection: selection)
+        let item = PadConversationCreation(primary: primary, connection: connection,
+            remoteWorkspace: remoteWorkspace, commands: commands, task: taskState,
+            projectName: project?.displayName ?? selectedName ?? taskState?.options?.project.name,
+            chatRole: chatRole, model: selection.model,
+            configuration: .init(provider: provider, permission: permission, selection: selection),
+            prompt: prompt, images: images)
+        guard primaryWorkspace.startCreation(item) else {
+            issue = "暂时无法提交，请检查连接和列表中的创建进度。"
+            return
+        }
         submitted = true
-        busy = true
-        issue = ""
-        let device = connection, command = commands
-        let role = chatRole, model = selection.model
-        Task {
-            if let state = taskState {
-                await state.submit(device)
-                guard sendingTo == nil else { return }
-                busy = false
-                if let target = PadConversationCreationReceipt(task: state) { completed(target) }
-                else if state.pending == nil { submitted = false }
-            } else {
-                await command.run(device, target: .chats, kind: "chat_create", label: "新建 Chat") { api, request in
-                    chatRequestID = request
-                    return try await api.createChat(.init(requestId: request, title: "新对话", roleId: role,
-                                                  providerId: provider.id, model: model))
-                }
-                guard sendingTo == nil else { return }
-                busy = false
-                if let outcome = command.outcome, outcome.pending.requestID == chatRequestID { acceptChat(outcome) }
-                else if command.pending == nil {
-                    submitted = false
-                    if !command.notice.isEmpty { creationAlert = command.notice }
-                }
-            }
-        }
-    }
-
-    private func acceptChat(_ outcome: PadEntityCommandState.Outcome) {
-        guard submitted, taskState == nil, receipt == nil, outcome.pending.requestID == chatRequestID,
-              outcome.pending.kind == "chat_create", commands.matches(connection), loadedScope == scope else { return }
-        if let target = PadConversationCreationReceipt(chat: outcome, matching: chatRequestID) {
-            completed(target)
-        } else if outcome.status == "completed" {
-            issue = "创建回执缺少会话信息，请核对会话列表。首条消息未发送。"
-        } else {
-            submitted = false
-            creationAlert = commands.notice
-        }
-    }
-
-    private func completed(_ target: PadConversationCreationReceipt) {
-        guard submitted, receipt == nil, commands.matches(connection), loadedScope == scope else { return }
-        receipt = target
-        sendFirstMessage()
-    }
-
-    private func sendFirstMessage() {
-        guard let receipt, commands.matches(connection), loadedScope == scope else { return }
-        let device = connection, output = workspace
-        let id = receipt.sessionID, owner = receipt.owner
-        busy = true
-        issue = ""
-        configurationFailed = false
-        if output.drafts[id]?.isEmpty != false, output.draftImages[id]?.isEmpty != false {
-            output.drafts[id] = prompt
-            output.draftImages[id] = images
-        }
-        Task {
-            defer { busy = false }
-            do {
-                if let settings = configuration {
-                    let api = ClientSessionAPI(transport: try await device.transport())
-                    guard loadedScope == scope, commands.matches(device) else { throw ClientConnectionError.invalidCredential }
-                    try await settings.apply(api: api, requestID: receipt.requestID, sessionID: id, owner: owner)
-                    configuration = nil
-                }
-                guard loadedScope == scope, commands.matches(device) else { throw ClientConnectionError.invalidCredential }
-                guard await output.enqueueReliableMessage(device, sessionID: owner ?? id, displaySessionID: id, text: prompt,
-                    images: images, mentions: [], clearsDraft: true) else {
-                    configurationFailed = true
-                    issue = output.status
-                    return
-                }
-                if remote != nil { showingRemote = true } else { open(id) }
-            } catch {
-                configurationFailed = true
-                issue = "会话已创建，设置尚未确认，首条消息未发送。\(PadConnection.explain(error))"
-            }
-        }
+        close()
     }
 }
