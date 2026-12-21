@@ -10,6 +10,7 @@ struct SessionContextMenuContent: View {
     let session: TaskSession
     @Binding var isRenaming: Bool
     var usesExplicitTargetLabels = false
+    var showsDelete = true
     var isRestartPending = false
 
     var body: some View {
@@ -72,12 +73,13 @@ struct SessionContextMenuContent: View {
                 }
             }
 
-            Divider()
-
-            Button(role: .destructive) {
-                backendClient.delete(session: session)
-            } label: {
-                Label(usesExplicitTargetLabels ? L10n("Delete This Session…") : L10n("Delete"), systemImage: "trash")
+            if showsDelete {
+                Divider()
+                Button(role: .destructive) {
+                    backendClient.delete(session: session)
+                } label: {
+                    Label(usesExplicitTargetLabels ? L10n("Delete This Session…") : L10n("Delete"), systemImage: "trash")
+                }
             }
         }
     }

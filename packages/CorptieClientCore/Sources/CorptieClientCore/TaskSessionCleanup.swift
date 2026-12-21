@@ -80,6 +80,22 @@ public final class TaskSessionCleanup {
     public typealias OpenClient = @MainActor () async throws -> TaskSessionCleanupClient
     public typealias Protected = @MainActor ([Item]) async throws -> Set<String>
     public typealias Completion = @MainActor (Notice) async -> Void
+    public typealias Review = @MainActor (_ reason: String) -> Bool
+
+    public struct UndoWindow: Equatable, Sendable {
+        public let requestID: String
+        public let taskID: String
+        let sessionID: String
+        let deadline: ContinuousClock.Instant
+        let duration: Duration
+
+        public func remaining(at now: ContinuousClock.Instant = ContinuousClock.now) -> (fraction: Double, seconds: Int) {
+            let left = min(duration, now.duration(to: deadline))
+            guard left > .zero else { return (0, 0) }
+            return (left / duration, Int((left / .seconds(1)).rounded(.up)))
+        }
+    }
+
     public struct Notice: Identifiable {
         public enum Phase { case reversible, processing, reconciling, finished }
         public let id: String
@@ -91,6 +107,7 @@ public final class TaskSessionCleanup {
     }
 
     public private(set) var hiddenTaskIDs: Set<String> = []
+    private var windows: [String: UndoWindow] = [:]
     public private(set) var notices: [Notice] = []
     public private(set) var revision: UInt64 = 0
     @ObservationIgnored private var jobs: [String: Task<Void, Never>] = [:]
@@ -99,6 +116,15 @@ public final class TaskSessionCleanup {
 
     public init() { grace = .seconds(5) }
     init(grace: Duration) { self.grace = grace }
+
+    public func undoWindow(taskID: String?, sessionID: String?) -> UndoWindow? {
+        guard let taskID, let window = windows[taskID], window.sessionID == sessionID else { return nil }
+        return window
+    }
+
+    public func isPending(_ taskID: String) -> Bool {
+        windows[taskID] != nil || hiddenTaskIDs.contains(taskID)
+    }
 
     private func hide(_ ids: Set<String>) {
         guard ids != hiddenTaskIDs else { return }
@@ -109,11 +135,34 @@ public final class TaskSessionCleanup {
     // A retained row may immediately be selected again while its original
     // batch is still processing other items. Only its current owner may reveal it.
     private func restore(_ items: [Item], ownedBy id: String) {
-        for item in items where owners[item.id] == id { owners.removeValue(forKey: item.id) }
-        hide(Set(owners.keys))
+        guard !items.isEmpty else { return }
+        var hidden = hiddenTaskIDs
+        var pending = windows
+        for item in items where owners[item.id] == id {
+            owners[item.id] = nil
+            pending[item.id] = nil
+            hidden.remove(item.id)
+        }
+        if pending.count != windows.count { windows = pending }
+        hide(hidden)
     }
 
-    public func undo(_ id: String) {
+    public func undo(_ window: UndoWindow, entireBatch: Bool = false) {
+        guard windows[window.taskID] == window, ContinuousClock.now < window.deadline,
+              let index = notices.firstIndex(where: { $0.id == window.requestID && $0.phase == .reversible }) else { return }
+        if entireBatch || notices[index].items.count == 1 {
+            cancel(window.requestID)
+        } else if let item = notices[index].items.firstIndex(where: { $0.id == window.taskID }) {
+            let restored = notices[index].items.remove(at: item)
+            restore([restored], ownedBy: window.requestID)
+        }
+    }
+
+    public func canUndoBatch(_ window: UndoWindow) -> Bool {
+        (notices.first { $0.id == window.requestID }?.items.count ?? 0) > 1
+    }
+
+    private func cancel(_ id: String) {
         guard let notice = notices.first(where: { $0.id == id }), notice.phase == .reversible else { return }
         jobs.removeValue(forKey: id)?.cancel()
         notices.removeAll { $0.id == id }
@@ -121,7 +170,7 @@ public final class TaskSessionCleanup {
     }
 
     public func cancelUnsent() {
-        for notice in notices where notice.phase == .reversible { undo(notice.id) }
+        for notice in notices where notice.phase == .reversible { cancel(notice.id) }
     }
 
     public func dismiss(_ id: String) {
@@ -135,7 +184,7 @@ public final class TaskSessionCleanup {
         let page = try await client.request(.init(projectId: scope.projectId, targets: nil, cursor: cursor), nil)
         let local = try await protected(page.items)
         return (page.items.map { item in
-            if hiddenTaskIDs.contains(item.id) { return item.retained("RESOURCE_BUSY") }
+            if isPending(item.id) { return item.retained("RESOURCE_BUSY") }
             return local.contains(item.id) ? item.retained("LOCAL_DRAFT") : item
         }, page.next)
     }
@@ -159,48 +208,79 @@ public final class TaskSessionCleanup {
 
     @discardableResult
     public func begin(projectId: String, selected: [Item], open: @escaping OpenClient,
-                      protected: @escaping Protected, completed: @escaping Completion) -> Bool {
-        var seen = hiddenTaskIDs
-        let items = selected.filter { $0.state == .eligible && seen.insert($0.id).inserted }
+                      protected: @escaping Protected, review: Review? = nil,
+                      submitting: @escaping @MainActor ([Item]) -> Void = { _ in },
+                      completed: @escaping Completion) -> Bool {
+        var seen = Set(owners.keys)
+        let items = selected.filter { $0.state == .eligible && $0.sessionId != nil && seen.insert($0.id).inserted }
         guard !items.isEmpty, items.count <= 500 else { return false }
         let id = UUID().uuidString
         let deadline = ContinuousClock.now.advanced(by: grace)
-        for item in items { owners[item.id] = id }
-        hide(seen)
+        var pending = windows
+        for item in items {
+            guard let sessionID = item.sessionId else { continue }
+            owners[item.id] = id
+            pending[item.id] = UndoWindow(requestID: id, taskID: item.id, sessionID: sessionID,
+                                          deadline: deadline, duration: grace)
+        }
+        windows = pending
         notices.insert(.init(id: id, items: items, phase: .reversible), at: 0)
+        // Only an explicit single-row action can open a destructive confirmation.
+        // A batch that shrinks to one item must still retain every risky target.
+        let review = selected.count == 1 ? review : nil
+        let publish: Completion = { [weak self] notice in
+            if let review, let item = notice.items.first, item.state == .retained, let reason = item.reason,
+               !["CLEANUP_SCOPE_CHANGED", "PREVIEW_FAILED", "DEVICE_AUTH_CHANGED", "INSPECTION_FAILED"].contains(reason),
+               review(reason) {
+                self?.dismiss(notice.id)
+                return
+            }
+            await completed(notice)
+        }
         jobs[id] = Task { @MainActor in
             defer { jobs[id] = nil }
             do {
                 let client = try await open()
+                try Task.checkCancellation()
+                // Single-row deletion can use the undo interval for the Git inspection.
                 let checked = items.allSatisfy { $0.stamp != nil } ? items
-                    : try await preview(projectId, items: items, client: client, verify: false)
-                if checked.allSatisfy({ $0.state == .retained }) {
-                    guard !Task.isCancelled else { return }
-                    await finish(id, items: checked, completed: completed)
-                    return
+                    : try await preview(projectId, items: items, client: client, verify: review != nil)
+                try Task.checkCancellation()
+                if checked.contains(where: { $0.state == .eligible }) {
+                    try await Task.sleep(until: deadline, clock: .continuous)
                 }
-                try await Task.sleep(until: deadline, clock: .continuous)
-                let drafts = try await protected(checked)
+                let selection = checked.filter { owners[$0.id] == id }
+                let candidates = selection.filter { $0.state == .eligible }
+                let drafts: Set<String> = candidates.isEmpty ? [] : try await protected(candidates)
                 try Task.checkCancellation()
                 guard let index = notices.firstIndex(where: { $0.id == id && $0.phase == .reversible }) else { return }
-                guard ContinuousClock.now < deadline.advanced(by: .seconds(3)) else { undo(id); return }
-                let ready = checked.map { drafts.contains($0.id) ? $0.retained("LOCAL_DRAFT") : $0 }
-                let targets = ready.compactMap { item -> CleanupRequest.Target? in
-                    guard item.state == .eligible, let stamp = item.stamp else { return nil }
-                    return .init(taskId: item.id, logicalSessionId: item.logicalSessionId, stamp: stamp)
+                let ready = selection.map { drafts.contains($0.id) ? $0.retained("LOCAL_DRAFT") : $0 }
+                let sending = ready.filter { $0.state == .eligible }
+                if sending.isEmpty {
+                    await finish(id, items: ready, completed: publish)
+                    return
+                }
+                guard ContinuousClock.now < deadline.advanced(by: .seconds(3)) else {
+                    await finish(id, items: ready.map { $0.retained("PREVIEW_FAILED") }, completed: publish)
+                    return
+                }
+                let targets = try sending.map { item in
+                    guard let stamp = item.stamp, !stamp.isEmpty else { throw ClientConnectionError.invalidResponse }
+                    return CleanupRequest.Target(taskId: item.id, logicalSessionId: item.logicalSessionId, stamp: stamp)
                 }
                 // The MainActor serializes expiry and undo. No await or
                 // permanent mutation before the reversible phase is closed.
                 notices[index].phase = .processing
-                if targets.isEmpty {
-                    await finish(id, items: ready, completed: completed)
-                    return
-                }
+                notices[index].items = ready
+                windows = windows.filter { $0.value.requestID != id }
+                restore(ready.filter { $0.state == .retained }, ownedBy: id)
+                hide(hiddenTaskIDs.union(sending.map(\.id)))
+                submitting(sending)
                 let body = CleanupRequest(projectId: projectId, targets: targets, requestId: id)
-                await follow(id, body: body, items: ready, client: client, completed: completed)
+                await follow(id, body: body, items: ready, client: client, completed: publish)
             } catch {
                 guard !Task.isCancelled else { return }
-                await finish(id, items: items.map { $0.retained("PREVIEW_FAILED") }, completed: completed)
+                await finish(id, items: items.filter { owners[$0.id] == id }.map { $0.retained("PREVIEW_FAILED") }, completed: publish)
             }
         }
         return true
@@ -220,6 +300,7 @@ public final class TaskSessionCleanup {
                 let merged = try items.map { item -> Item in
                     if item.state == .retained { return item }
                     guard var updated = byID[item.id], updated.logicalSessionId == item.logicalSessionId,
+                          updated.sessionId == nil || updated.sessionId == item.sessionId,
                           updated.state != .eligible else { throw ClientConnectionError.invalidResponse }
                     updated.title = item.title
                     return updated

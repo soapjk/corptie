@@ -237,13 +237,13 @@ public struct SessionNotReadyDetail: View {
     }
 }
 
-/// 10pt progress ring with a 4.5pt glyph inside (desktop `UsageProgressRing`).
+/// 10pt progress ring with an optional 4.5pt glyph.
 public struct SessionUsageRing: View {
-    private let icon: String
+    private let icon: String?
     private let progress: Double
     private let color: Color
 
-    public init(icon: String, progress: Double, color: Color) {
+    public init(icon: String? = nil, progress: Double, color: Color) {
         self.icon = icon
         self.progress = progress
         self.color = color
@@ -256,7 +256,9 @@ public struct SessionUsageRing: View {
                 .trim(from: 0, to: max(0, min(1, progress)))
                 .stroke(color, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-            Image(systemName: icon).font(.system(size: 4.5, weight: .bold)).foregroundStyle(color)
+            if let icon {
+                Image(systemName: icon).font(.system(size: 4.5, weight: .bold)).foregroundStyle(color)
+            }
         }
         .frame(width: 10, height: 10)
     }

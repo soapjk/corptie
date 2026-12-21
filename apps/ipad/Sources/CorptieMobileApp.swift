@@ -351,8 +351,8 @@ struct WorkspaceView: View {
                 PadRenameTaskSheet(connection: connection, commands: commands, task: task, session: session) { }
             case .editTask(let task):
                 PadEditTaskSheet(connection: connection, commands: commands, task: task) { }
-            case .deleteTask(let task):
-                PadDeleteTaskSheet(connection: connection, commands: commands, task: task) {
+            case .deleteTask(let task, let reason):
+                PadDeleteTaskSheet(connection: connection, commands: commands, task: task, cleanupReason: reason) {
                     if let selected = workspace.selection,
                        workspace.sessionsByID[selected]?.taskId == task.id {
                         workspace.selection = nil
@@ -546,6 +546,10 @@ struct WorkspaceView: View {
                 if let project=workspace.projects.first(where:{$0.id == task.projectId}) {openTaskCreation(project,parent:task)}
             }, onEntityRoute: { route in
                 if case .createChat = route { showCreation(nil) } else { entityRoute = route }
+            }, reviewDeletion: { task, reason in
+                guard scenePhase == .active, entityRoute == nil, taskCreationRoute == nil else { return false }
+                entityRoute = .deleteTask(task, reason: reason)
+                return true
             }, focusedProject: focusedProject,
             openAccount: { compactPath.append(.account) },
             otherDevices: focusedProject == nil && !connection.additionalHost

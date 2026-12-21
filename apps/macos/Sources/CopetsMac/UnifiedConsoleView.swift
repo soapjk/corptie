@@ -71,6 +71,7 @@ struct UnifiedConsoleView: View {
     @State var taskPendingRename: CorptieTask?
     @State var sessionPendingRename: TaskSession?
     @State var taskDeletionPresentation: CorptieTask?
+    @State var taskDeletionReason: String?
     @State var cleanupScope: TaskSessionCleanupScope?
     @State var taskDeletionError: String?
     @State var taskRestartError: String?
@@ -323,6 +324,7 @@ struct UnifiedConsoleView: View {
                 CorptieTaskDeletionConfirmationView(
                     task: task,
                     plan: plan,
+                    cleanupReason: taskDeletionReason,
                     onCancel: { taskDeletionPresentation = nil },
                     onMergeFirst: {
                         taskDeletionPresentation = nil

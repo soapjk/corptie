@@ -236,6 +236,8 @@ extension UnifiedConsoleView {
             rowView.contextMenu {
                 taskContextMenuContent(for: task, session: session)
             }
+            .taskSessionCleanupRow(taskSessionCleanup, taskID: task.id, sessionID: session?.id,
+                                   title: session?.title ?? task.title, timestamp: session?.lastMessageAt)
         } else {
             rowView
         }
@@ -324,27 +326,41 @@ extension UnifiedConsoleView {
             if let session {
                 Menu(L10n("This Session")) {
                     SessionContextMenuContent(session: session, isRenaming: .constant(false),
-                        usesExplicitTargetLabels: true,
+                        usesExplicitTargetLabels: true, showsDelete: false,
                         isRestartPending: pendingTaskRestartIds.contains(task.id) && session.id == currentSession?.id)
                 }
                 .disabled(task.deletionStatus == "deleting" || pendingTaskDeletionIds.contains(task.id))
                 Divider()
             }
-            if let session, session.id == currentSession?.id, task.currentSessionId == session.id,
-               task.archived != true, let logicalID = task.logicalSessionId,
-               (session.logicalSessionId ?? session.external?.logicalSessionId) == logicalID {
-                Button(L10n("删除任务会话和历史"), systemImage: "trash", role: .destructive) {
-                    beginCleanup(projectId: task.projectId, items: [
-                        .init(taskId: task.id, logicalSessionId: logicalID, sessionId: session.id, title: session.title)
-                    ])
-                }
-                .disabled(!canStartSessionCleanup || task.deletionStatus != nil || session.executionTaskStatus != .complete
-                          || pendingTaskDeletionIds.contains(task.id))
+            Button(L10n("删除会话"), systemImage: "trash", role: .destructive) {
+                requestTaskSessionDeletion(task, session: session)
             }
-            Button(L10n("Delete Session and Associated Sessions…"), systemImage: "trash", role: .destructive) {
-                taskDeletionPresentation = task.deletionTarget(for: session)
-            }
-            .disabled(pendingTaskDeletionIds.contains(task.id) || task.deletionStatus == "deleting")
+            .disabled(!canStartSessionCleanup || pendingTaskDeletionIds.contains(task.id)
+                      || task.deletionStatus == "deleting" || taskSessionCleanup.isPending(task.id))
+        }
+    }
+
+    private func requestTaskSessionDeletion(_ task: CorptieTask, session: TaskSession?) {
+        guard canStartSessionCleanup, !pendingTaskDeletionIds.contains(task.id),
+              task.deletionStatus != "deleting", !taskSessionCleanup.isPending(task.id) else { return }
+        guard let session, session.id == sessionIndexStore.taskSessionLookup.currentSession(for: task)?.id,
+              session.taskId == task.id, task.currentSessionId == session.id,
+              task.archived != true, task.deletionStatus == nil, session.executionTaskStatus == .complete,
+              let logicalID = task.logicalSessionId, task.deletionTarget(for: session).logicalSessionId == logicalID else {
+            taskDeletionReason = nil
+            taskDeletionPresentation = task.deletionTarget(for: session)
+            return
+        }
+        beginCleanup(projectId: task.projectId, items: [
+            .init(taskId: task.id, logicalSessionId: logicalID, sessionId: session.id, title: session.title)
+        ]) { reason in
+            guard canStartSessionCleanup, taskDeletionPresentation == nil, cleanupScope == nil,
+                  let current = entityClient.task(task.id), current.projectId == task.projectId,
+                  current.logicalSessionId == logicalID, current.currentSessionId == session.id,
+                  !pendingTaskDeletionIds.contains(task.id), current.deletionStatus != "deleting" else { return false }
+            taskDeletionReason = taskSessionCleanupReason(reason)
+            taskDeletionPresentation = current.deletionTarget(for: session)
+            return true
         }
     }
 }

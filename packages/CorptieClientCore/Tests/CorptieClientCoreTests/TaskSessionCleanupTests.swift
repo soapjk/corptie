@@ -4,6 +4,7 @@ import Testing
 
 private actor CleanupHost {
     var submits: [String] = []
+    var submittedTargets: [[String]] = []
     var reads: [String] = []
     var previews = 0
     let loseReply: Bool
@@ -27,6 +28,7 @@ private actor CleanupHost {
         }
         if let id = body?.requestId {
             submits.append(id)
+            submittedTargets.append(body?.targets?.map(\.taskId) ?? [])
             #expect(body?.targets?.map(\.stamp) == ["preview"])
             if loseReply { throw URLError(.networkConnectionLost) }
         } else if let requestID {
@@ -52,12 +54,27 @@ struct TaskSessionCleanupTests {
                 open: { host.client }, protected: { _ in [] }, completed: { _ in Issue.record("cancelled") })
             #expect(began)
         }
-        #expect(cleanup.hiddenTaskIDs == ["one", "two"])
+        #expect(cleanup.hiddenTaskIDs.isEmpty)
+        #expect(cleanup.revision == 0)
         #expect(cleanup.notices.count == 2)
         let first = try #require(cleanup.notices.last)
         #expect(first.items.count == 1)
-        cleanup.undo(first.id)
-        #expect(cleanup.hiddenTaskIDs == ["two"])
+        let window = try #require(cleanup.undoWindow(taskID: "one", sessionID: "session:one"))
+        #expect(window.requestID == first.id)
+        #expect(window.duration == .seconds(5))
+        let start = window.remaining(at: window.deadline.advanced(by: .seconds(-5)))
+        #expect(start.fraction == 1 && start.seconds == 5)
+        let middle = window.remaining(at: window.deadline.advanced(by: .milliseconds(-2500)))
+        #expect(middle.fraction == 0.5 && middle.seconds == 3)
+        #expect(window.remaining(at: window.deadline.advanced(by: .seconds(-2))).seconds == 2)
+        #expect(window.remaining(at: window.deadline.advanced(by: .milliseconds(-1))).seconds == 1)
+        let end = window.remaining(at: window.deadline)
+        #expect(end.fraction == 0 && end.seconds == 0)
+        #expect(cleanup.undoWindow(taskID: "one", sessionID: "session:other") == nil)
+        #expect(cleanup.isPending("one") && cleanup.isPending("two"))
+        cleanup.undo(window)
+        #expect(!cleanup.isPending("one") && cleanup.isPending("two"))
+        #expect(cleanup.revision == 0)
         cleanup.cancelUnsent()
         await Task.yield()
         #expect(cleanup.notices.isEmpty)
@@ -65,12 +82,93 @@ struct TaskSessionCleanupTests {
         #expect(await host.submits.isEmpty)
     }
 
+    @Test func undoingOneRowKeepsTheBatchAndCannotCancelANewerRequest() async throws {
+        let cleanup = TaskSessionCleanup(grace: .milliseconds(60))
+        let host = CleanupHost()
+        var submitted: [String] = []
+        cleanup.begin(projectId: "p", selected: [item("one"), item("two")], open: { host.client },
+                      protected: { rows in
+                          #expect(rows.map(\.id) == ["one"])
+                          return []
+                      }, submitting: { rows in
+                          submitted = rows.map(\.id)
+                          #expect(cleanup.hiddenTaskIDs == ["one"])
+                          #expect(cleanup.undoWindow(taskID: "one", sessionID: "session:one") == nil)
+                      }, completed: { _ in })
+        let window = try #require(cleanup.undoWindow(taskID: "two", sessionID: "session:two"))
+        #expect(cleanup.canUndoBatch(window))
+        let duplicate = cleanup.begin(projectId: "p", selected: [item("two")], open: { host.client },
+                                      protected: { _ in [] }, completed: { _ in Issue.record("duplicate") })
+        #expect(!duplicate)
+        cleanup.undo(window)
+        #expect(cleanup.notices.first?.items.map(\.id) == ["one"])
+        cleanup.begin(projectId: "p", selected: [item("two"), item("three")], open: { host.client },
+                      protected: { _ in [] }, completed: { _ in Issue.record("cancelled batch") })
+        cleanup.undo(window)
+        let replacement = try #require(cleanup.undoWindow(taskID: "two", sessionID: "session:two"))
+        #expect(replacement.requestID != window.requestID)
+        cleanup.undo(replacement, entireBatch: true)
+        #expect(!cleanup.isPending("two") && !cleanup.isPending("three"))
+        #expect(cleanup.isPending("one") && submitted.isEmpty && cleanup.hiddenTaskIDs.isEmpty)
+        for _ in 0..<100 where cleanup.isPending("one") { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(submitted == ["one"])
+        #expect(await host.submittedTargets == [["one"]])
+        #expect(cleanup.notices.first?.deleted == 1)
+        #expect(cleanup.hiddenTaskIDs.isEmpty)
+    }
+
+    @Test func singleRowReviewsAnUnmergedWorktreeWithoutSubmittingOrHiding() async throws {
+        let cleanup = TaskSessionCleanup()
+        var review: String?
+        let client = TaskSessionCleanupClient { body, _ in
+            #expect(body?.verify == true)
+            #expect(body?.requestId == nil)
+            let retained = try JSONDecoder().decode(TaskSessionCleanupItem.self, from: Data("""
+                {"taskId":"one","logicalSessionId":"logical:one","sessionId":"session:one",
+                 "state":"retained","reason":"NOT_MERGED_INTO_MAIN"}
+                """.utf8))
+            return .init(requestId: nil, items: [retained], next: nil, finished: nil)
+        }
+        cleanup.begin(projectId: "p", selected: [item("one")], open: { client }, protected: { _ in [] },
+                      review: { reason in
+                          #expect(!cleanup.isPending("one"))
+                          review = reason
+                          return true
+                      }, submitting: { _ in Issue.record("unsafe submit") },
+                      completed: { _ in Issue.record("duplicate notice") })
+        for _ in 0..<100 where cleanup.isPending("one") { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(review == "NOT_MERGED_INTO_MAIN")
+        #expect(cleanup.notices.isEmpty && cleanup.revision == 0)
+    }
+
+    @Test func riskAtCommitRequiresReviewButAChangedTargetCannotOpenAnotherDeletion() async throws {
+        for changed in [false, true] {
+            let cleanup = TaskSessionCleanup(grace: .milliseconds(5))
+            let host = CleanupHost()
+            var reviews: [String] = []
+            let client = TaskSessionCleanupClient { body, id in
+                if body?.requestId == nil, !changed { return try await host.handle(body, id) }
+                let result = try JSONDecoder().decode(TaskSessionCleanupItem.self, from: Data("""
+                    {"taskId":"one","logicalSessionId":"logical:one","sessionId":"\(changed ? "session:replacement" : "session:one")",
+                     "state":"retained","reason":"UNCOMMITTED_CHANGES"}
+                    """.utf8))
+                return .init(requestId: body?.requestId, items: [result], next: nil, finished: true)
+            }
+            cleanup.begin(projectId: "p", selected: [item("one")], open: { client }, protected: { _ in [] },
+                          review: { reviews.append($0); return true }, completed: { _ in })
+            for _ in 0..<100 where cleanup.isPending("one") { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(reviews == (changed ? [] : ["UNCOMMITTED_CHANGES"]))
+            #expect(cleanup.notices.first?.items.first?.reason == (changed ? "CLEANUP_SCOPE_CHANGED" : nil))
+            #expect(cleanup.hiddenTaskIDs.isEmpty)
+        }
+    }
+
     @Test func draftCreatedBeforeExpiryIsPreserved() async throws {
         let cleanup = TaskSessionCleanup(grace: .milliseconds(5))
         let host = CleanupHost()
         cleanup.begin(projectId: "p", selected: [item("one")], open: { host.client }, protected: { _ in ["one"] },
                       completed: { _ in })
-        for _ in 0..<100 where !cleanup.hiddenTaskIDs.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<100 where cleanup.isPending("one") { try await Task.sleep(for: .milliseconds(10)) }
         #expect(cleanup.hiddenTaskIDs.isEmpty)
         #expect(cleanup.notices.first?.items.first?.reason == "LOCAL_DRAFT")
         #expect(await host.submits.isEmpty)
@@ -81,9 +179,10 @@ struct TaskSessionCleanupTests {
         let host = CleanupHost(loseReply: true)
         cleanup.begin(projectId: "p", selected: [item("one"), item("two")], open: { host.client },
                       protected: { _ in ["two"] }, completed: { _ in })
-        let id = try #require(cleanup.notices.first?.id)
+        let window = try #require(cleanup.undoWindow(taskID: "one", sessionID: "session:one"))
+        let id = window.requestID
         for _ in 0..<100 where cleanup.notices.first?.phase == .reversible { try await Task.sleep(for: .milliseconds(10)) }
-        cleanup.undo(id)
+        cleanup.undo(window)
         #expect(cleanup.notices.first?.id == id)
         for _ in 0..<300 where cleanup.notices.first?.phase != .finished { try await Task.sleep(for: .milliseconds(10)) }
         #expect(await host.submits == [id])
@@ -101,7 +200,7 @@ struct TaskSessionCleanupTests {
             return host.client
         }, protected: { _ in [] }, completed: { _ in Issue.record("late result") })
         await Task.yield()
-        cleanup.undo(try #require(cleanup.notices.first?.id))
+        cleanup.undo(try #require(cleanup.undoWindow(taskID: "one", sessionID: "session:one")))
         try await Task.sleep(for: .milliseconds(60))
         #expect(cleanup.hiddenTaskIDs.isEmpty)
         #expect(await host.submits.isEmpty)
@@ -119,7 +218,7 @@ struct TaskSessionCleanupTests {
         }
         cleanup.begin(projectId: "p", selected: [item("one")], open: { client },
                       protected: { _ in [] }, completed: { _ in })
-        for _ in 0..<100 where !cleanup.hiddenTaskIDs.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<100 where cleanup.isPending("one") { try await Task.sleep(for: .milliseconds(10)) }
         let notice = try #require(cleanup.notices.first)
         #expect(notice.deleted == 0)
         #expect(notice.attention == 1)

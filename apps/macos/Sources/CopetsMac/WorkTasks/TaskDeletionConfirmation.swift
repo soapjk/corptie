@@ -61,6 +61,7 @@ struct TaskDeletionInspectionView<Confirmation: View>: View {
 struct CorptieTaskDeletionConfirmationView: View {
     let task: CorptieTask
     let plan: CorptieTaskDeletionPlan
+    var cleanupReason: String? = nil
     let onCancel: () -> Void
     let onMergeFirst: () -> Void
     let onDelete: (
@@ -93,6 +94,9 @@ struct CorptieTaskDeletionConfirmationView: View {
             .foregroundStyle(Color.primary)
 
             Text(task.title).font(.headline)
+            if let cleanupReason {
+                Text(cleanupReason).font(.callout.weight(.medium)).foregroundStyle(.orange)
+            }
             if plan.parentTaskId != nil {
                 Text(L10n("删除此会话及其子会话；已合入父分支的代码不受影响。"))
                     .font(.callout).foregroundStyle(.secondary)

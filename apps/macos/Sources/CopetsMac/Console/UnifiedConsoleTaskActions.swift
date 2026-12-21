@@ -11,13 +11,14 @@ extension UnifiedConsoleView {
         return TaskSessionCleanupClient(transport: CorptieAppEnvironment.backendTransport, paired: false)
     }
 
-    func beginCleanup(projectId: String, items: [TaskSessionCleanupItem]) {
+    func beginCleanup(projectId: String, items: [TaskSessionCleanupItem], review: TaskSessionCleanup.Review? = nil) {
         guard canStartSessionCleanup else { return }
-        let cleanup = taskSessionCleanup
-        guard cleanup.begin(projectId: projectId, selected: items, open: openCleanupClient, protected: { items in
+        taskSessionCleanup.begin(projectId: projectId, selected: items, open: openCleanupClient, protected: { items in
             let protected = try await ComposerDraftRepository.shared.protectedTaskIDs(items)
             guard canStartSessionCleanup else { throw URLError(.notConnectedToInternet) }
             return protected
+        }, review: review, submitting: { sending in
+            moveSelectionAfterCleanup(projectId: projectId, sending: sending)
         }, completed: { notice in
             if notice.deleted + notice.attention > 0 {
                 await AppStateSyncController.shared.refreshSnapshot()
@@ -26,14 +27,17 @@ extension UnifiedConsoleView {
                 outcome: notice.attention > 0 ? .attention : (notice.retained > 0 ? .partial : .succeeded),
                 name: L10n("清理任务会话"),
                 summary: "已删除 \(notice.deleted) 个，保留 \(notice.retained) 个，需核对 \(notice.attention) 个"))
-        }) else { return }
+        })
+    }
 
-        guard let active = backendClient.selectedSession, let id = active.taskId, cleanup.hiddenTaskIDs.contains(id) else { return }
+    private func moveSelectionAfterCleanup(projectId: String, sending: [TaskSessionCleanupItem]) {
+        guard let active = backendClient.selectedSession,
+              sending.contains(where: { $0.sessionId == active.id && $0.id == active.taskId }) else { return }
         let sessions = backendClient.sessions.filter { $0.projectId == projectId && $0.resolvedSessionKind == .worker
             && $0.archived != true && $0.isVisibleInSessionList && !$0.isCoordinationShadow }
         let index = sessions.firstIndex(where: { $0.id == active.id }) ?? 0
-        let next = sessions.dropFirst(index).first { $0.taskId.map(cleanup.hiddenTaskIDs.contains) != true }
-            ?? sessions.prefix(index).last { $0.taskId.map(cleanup.hiddenTaskIDs.contains) != true }
+        let next = sessions.dropFirst(index).first { $0.taskId.map(taskSessionCleanup.isPending) != true }
+            ?? sessions.prefix(index).last { $0.taskId.map(taskSessionCleanup.isPending) != true }
         if let next { openSessionFromUserSelection(next) }
         else { selectedTaskId = nil; backendClient.closeDetail() }
     }
