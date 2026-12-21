@@ -105,6 +105,8 @@ struct ConversationInspectorTests {
           "options":[{"label":"A","description":"Fast"}]}]
         """
         #expect(ConversationUserInputInteractionPolicy.directSelectionQuestionID(try request(single)) == "route")
+        let withOther = single.replacingOccurrences(of: "\"isOther\":false", with: "\"selectionMode\":\"single\",\"isOther\":true")
+        #expect(ConversationUserInputInteractionPolicy.directSelectionQuestionID(try request(withOther)) == nil)
         let multiple = single.replacingOccurrences(of: "\"isOther\":false", with: "\"selectionMode\":\"multiple\",\"isOther\":false")
         #expect(ConversationUserInputInteractionPolicy.directSelectionQuestionID(try request(multiple)) == nil)
         let twoQuestions = String(single.dropLast()) + "," + String(single.dropFirst())

@@ -542,6 +542,10 @@
 "关闭本批清单，继续执行" = "Close this checklist and continue execution";
 "其他会话…" = "Other session…";
 "其他答案" = "Other answer";
+"单选" = "Choose one";
+"多选" = "Select multiple";
+"直接在这里输入…" = "Type your answer here…";
+"草稿，不会提交" = "Draft won’t be sent";
 "其他草稿已占满保留窗口；此草稿仅在本次打开期间保留" = "The draft limit has been reached. This draft is kept only while open.";
 "内容" = "Content";
 "创建 Artifact" = "Create Artifact";
