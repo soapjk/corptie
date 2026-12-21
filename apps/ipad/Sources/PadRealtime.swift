@@ -26,6 +26,7 @@ extension PadWorkspace {
     }
 
     func selectedCapabilityKey(_ connection: PadConnection) -> String {
+        // Other composer actions (e.g. switching service tier) change while running.
         "\(selection ?? "")|\(timelineGeneration)|\(connection.serverID)|\(connection.address)|\(connection.deviceID ?? "")|\(connection.connected)|\(connection.recoveryRevision)|\(capabilityRefreshRevision)|\(selectedSessionIsRunning)"
     }
 
@@ -35,11 +36,9 @@ extension PadWorkspace {
         guard verifiedCapabilityKey != key, capabilityRequestKey != key else { return }
         let token = UUID()
         capabilityRequestKey = key; capabilityRequestToken = token
-        refreshingCapabilities = true
         defer {
             if capabilityRequestToken == token {
                 capabilityRequestKey = nil; capabilityRequestToken = nil
-                refreshingCapabilities = false
             }
         }
         do {
@@ -83,10 +82,10 @@ extension PadWorkspace {
     }
 
     func stopControlEnabled(_ connection: PadConnection) -> Bool {
-        selectedSessionIsRunning && syncStoppingTurnID == nil && connection.connected && !stopSubmissionInFlight
-            && pending == nil && !refreshingCapabilities
-            && verifiedCapabilityKey == selectedCapabilityKey(connection)
-            && capabilities?.stop.available == true
+        // A capability snapshot can predate the active turn. The host authorizes
+        // the interrupt for this exact turn when it receives the command.
+        connection.connected && syncActiveTurnID != nil && selectedSessionIsRunning
+            && syncStoppingTurnID == nil && !stopSubmissionInFlight
     }
 
     private static let realtimeLog = Logger(subsystem: "com.corptie.connection", category: "MobileRealtime")

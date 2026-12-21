@@ -1500,7 +1500,6 @@ final class PadWorkspace {
         return sessionID
     }
     var capabilityRefreshRevision = 0
-    var refreshingCapabilities = false
     var stoppingSessions = Set<String>()
     var stopSubmissionInFlight: Bool { selection.map { stoppingSessions.contains($0) } ?? false }
     @ObservationIgnored var deferredStopDeliveries = Set<String>()
@@ -1880,7 +1879,6 @@ final class PadWorkspace {
         capabilityRequestToken = nil
         capabilityRequestKey = nil
         verifiedCapabilityKey = nil
-        refreshingCapabilities = false
         usageRevision = nil
         if let oldID {
             visibleMessageLimits[oldID] = visibleMessageLimit
