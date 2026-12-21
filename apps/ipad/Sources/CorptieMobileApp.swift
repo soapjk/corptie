@@ -3042,8 +3042,13 @@ private struct MobileImageGalleryViewer: View {
     let connection: PadConnection
     @Environment(\.dismiss) private var dismiss
     @State private var gallery: PadImageGallerySession
-    init(connection: PadConnection, sessionID: String, itemID: String, preview: MobileImageGalleryPreview, images: PadMessageImageStore? = nil) {
+    @State private var pull = GalleryPull()
+    @State private var controlsVisible = true
+    let images: PadMessageImageStore
+
+    init(connection: PadConnection, sessionID: String, itemID: String, preview: MobileImageGalleryPreview, images: PadMessageImageStore) {
         self.connection = connection
+        self.images = images
         let resources = preview.items.map { item -> ClientMessageImageResource in
             switch item {
             case .managed(let image):
@@ -3055,60 +3060,79 @@ private struct MobileImageGalleryViewer: View {
                     path: ConversationLocalResource(url: ref.url)?.path ?? ref.url.absoluteString, itemID: itemID)
             }
         }
-        let previews: [UIImage?] = resources.map { resource in
-            let path: String
-            let item: String?
-            switch resource.source {
-            case .managed(let value): path = value; item = nil
-            case .messageReference(let value): path = value; item = itemID
-            case .publicRemote(let url): path = url.absoluteString; item = itemID
-            }
-            if case .loaded(let image) = images?.entry(sessionID: sessionID, managedPath: path, itemID: item, pin: resource.pin) { return image }
-            return nil
-        }
-        _gallery = State(initialValue: PadImageGallerySession(resources: resources, selected: preview.selected, previews: previews))
+        _gallery = State(initialValue: PadImageGallerySession(resources: resources, selected: preview.selected,
+            preview: { images.preview(for: resources[$0]) }))
     }
+
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 12) {
-                if let image = gallery.image {
-                    PadZoomableImage(image: image)
-                } else {
-                    ContentUnavailableView("暂无预览", systemImage: "photo",
-                        description: Text("可点击底部按钮加载原图。"))
-                }
-                if let failure = gallery.failure { Text(failure).font(.caption).foregroundStyle(.secondary) }
-                if gallery.loading {
-                    if let fraction = gallery.progress?.fraction {
-                        ProgressView(value: fraction).padding(.horizontal)
-                        Text(fraction, format: .percent.precision(.fractionLength(0))).monospacedDigit()
-                    } else { ProgressView(gallery.decoding ? "正在打开原图…" : "正在加载原图…") }
+        let show = controlsVisible && !pull.active
+        VStack(spacing: 0) {
+            HStack {
+                Spacer()
+                Button("完成") { dismiss() }.buttonStyle(.corptieInline)
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            .overlay {
+                if gallery.resources.count > 1 {
+                    Text("\(gallery.selection + 1) / \(gallery.resources.count)")
+                        .font(.headline.monospacedDigit())
                 }
             }
-            .navigationTitle(gallery.resources[gallery.selection].name)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() }.buttonStyle(.corptieInline) }
-                ToolbarItemGroup(placement: .bottomBar) {
-                    Button { gallery.selection -= 1 } label: { Image(systemName: "chevron.left") }
-                        .buttonStyle(.corptieInline)
+            .padding(.horizontal)
+            .opacity(show ? 1 : 0).allowsHitTesting(show).accessibilityHidden(!show)
+
+            PadImagePager(gallery: gallery, pull: pull, toggleControls: { controlsVisible.toggle() },
+                          dismiss: { dismiss() })
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityIdentifier("attachment-gallery-pages")
+
+            VStack(spacing: 6) {
+                if let failure = gallery.failure {
+                    Text(failure).font(.caption).foregroundStyle(.secondary)
+                }
+                if gallery.loading { GalleryDownloadStatus(gallery: gallery) }
+                HStack {
+                    if gallery.resources.count > 1 {
+                        Button { gallery.move(by: -1) } label: {
+                            Image(systemName: "chevron.left").frame(width: 44, height: 44)
+                        }
                         .disabled(gallery.selection == 0)
+                        .accessibilityLabel("上一张")
+                        Spacer()
+                    }
+                    Button(gallery.canSave ? "原图已加载" : (gallery.failure == nil ? "加载原图" : "重试原图")) {
+                        gallery.requestOriginal(connection: connection)
+                    }
+                    .frame(minHeight: 44)
+                    .disabled(gallery.loading || gallery.canSave)
+                    .accessibilityIdentifier("load-original-image")
                     Spacer()
-                    Button(gallery.canSave ? "原图已加载" : (gallery.failure == nil ? "加载原图" : "重试原图")) { gallery.requestOriginal(connection: connection) }
-                        .buttonStyle(.corptieInline)
-                        .disabled(gallery.loading || gallery.canSave)
-                        .accessibilityIdentifier("load-original-image")
-                    Spacer()
-                    Button { Task { await gallery.save() } } label: { Image(systemName: "square.and.arrow.down") }
-                        .buttonStyle(.corptieInline)
-                        .disabled(!gallery.canSave || gallery.saving).accessibilityLabel("保存原图到相册")
-                    Spacer()
-                    Button { gallery.selection += 1 } label: { Image(systemName: "chevron.right") }
-                        .buttonStyle(.corptieInline)
+                    Button { Task { await gallery.save() } } label: {
+                        Image(systemName: "square.and.arrow.down").frame(width: 44, height: 44)
+                    }
+                    .disabled(!gallery.canSave || gallery.saving)
+                    .accessibilityLabel("保存原图到相册")
+                    if gallery.resources.count > 1 {
+                        Spacer()
+                        Button { gallery.move(by: 1) } label: {
+                            Image(systemName: "chevron.right").frame(width: 44, height: 44)
+                        }
                         .disabled(gallery.selection == gallery.resources.count - 1)
+                        .accessibilityLabel("下一张")
+                    }
                 }
+                .buttonStyle(.corptieInline)
+                .frame(maxWidth: gallery.resources.count > 1 ? 440 : 200)
             }
+            .padding(.horizontal)
+            .opacity(show ? 1 : 0).allowsHitTesting(show).accessibilityHidden(!show)
         }
+        .background { GalleryBackdrop(pull: pull) }
+        .presentationBackground(.clear)
+        .onChange(of: gallery.selection, initial: true) {
+            gallery.preparePreviews(in: images, connection: connection)
+        }
+        .accessibilityAction(.escape) { dismiss() }
         .onDisappear { gallery.cancel() }
         .onChange(of: connection.messageImageOwnerID) { _, _ in gallery.cancel(); dismiss() }
         .alert("保存图片", isPresented: Binding(get: { gallery.saveMessage != nil }, set: { if !$0 { gallery.saveMessage = nil } })) {
@@ -3118,8 +3142,26 @@ private struct MobileImageGalleryViewer: View {
     }
 }
 
-/// Full-size attachment sheet (the desktop opens the managed file in Preview).
-/// Fetches on demand and never retains the raster beyond the sheet's lifetime.
+private struct GalleryDownloadStatus: View {
+    let gallery: PadImageGallerySession
+    var body: some View {
+        if let fraction = gallery.progress?.fraction {
+            ProgressView(value: fraction)
+            Text(fraction, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+        } else {
+            ProgressView(gallery.decoding ? "正在打开原图…" : "正在加载原图…")
+        }
+    }
+}
+
+private struct GalleryBackdrop: View {
+    let pull: GalleryPull
+    var body: some View {
+        Color(uiColor: .systemBackground).ignoresSafeArea().opacity(1 - 0.86 * pull.progress)
+    }
+}
+
+/// Single attachments use the same on-demand viewer as the message strip.
 struct PadAttachmentViewer: View {
     let connection: PadConnection
     let preview: PadAttachmentPreview

@@ -14,6 +14,18 @@ enum MessageClipboard {
     static let mixedMessage = NSPasteboard.PasteboardType("com.corptie.message-with-images")
     private static var pending: Task<Void, Never>?
 
+    /// The viewer displays a downsampled bitmap. Publish the selected original only.
+    static func copyImage(_ bytes: Data, to board: NSPasteboard = .general) throws {
+        guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+              CGImageSourceGetCount(source) > 0, let identifier = CGImageSourceGetType(source),
+              let type = UTType(identifier as String), type.conforms(to: .image) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        pending?.cancel()
+        board.clearContents()
+        guard board.setData(bytes, forType: .init(type.identifier)) else { throw CocoaError(.fileWriteUnknown) }
+    }
+
     static func copy(_ row: AppKitChatTimelineRow) {
         pending?.cancel()
         let board = NSPasteboard.general

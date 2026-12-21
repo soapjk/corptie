@@ -8,13 +8,11 @@ import UniformTypeIdentifiers
     static let shared = ChatImageExternalOpener()
     private var pending = Set<URL>()
 
-    func show(_ images: [ChatTimelineImage], selected: Int, sessionID: String?) {
-        guard images.indices.contains(selected), let url = images[selected].displayURL,
-              pending.insert(url).inserted else { return }
+    func open(_ data: Data, source: URL, sessionID: String?) {
+        guard pending.insert(source).inserted else { return }
         Task {
-            defer { pending.remove(url) }
+            defer { pending.remove(source) }
             do {
-                let data = try await ChatTimelineImageLoader.shared.data(for: url, pin: images[selected].pin)
                 let file = try await Task.detached(priority: .userInitiated) {
                     try Self.materialize(data, directory: FileManager.default.temporaryDirectory
                         .appendingPathComponent("Corptie-Message-Images", isDirectory: true))

@@ -172,6 +172,13 @@ final class PadMessageImageStore {
         entries[Self.key(sessionID, managedPath, itemID: itemID, pin: pin)]
     }
 
+    func preview(for resource: ClientMessageImageResource) -> UIImage? {
+        let key = resource.previewKey
+        if case .loaded(let image) = entry(sessionID: resource.sessionID, managedPath: key.path,
+                                            itemID: key.item, pin: resource.pin) { return image }
+        return nil
+    }
+
     /// Idempotent per (scope, session, path): safe to call from every card appearance.
     func ensure(sessionID: String, managedPath: String, connection: PadConnection, itemID: String? = nil,
                 pin: ClientMessageImageResource.Pin? = nil, localPreview: UIImage? = nil) {
@@ -287,5 +294,16 @@ final class PadMessageImageStore {
             ] as CFDictionary)
             return (bitmap, geometry)
         }.value
+    }
+}
+
+extension ClientMessageImageResource {
+    // Match the keys used by the message strip, including the pinned version.
+    var previewKey: (path: String, item: String?) {
+        switch source {
+        case .managed(let path): (path, nil)
+        case .messageReference(let path): (path, sourceItemID)
+        case .publicRemote(let url): (url.absoluteString, sourceItemID)
+        }
     }
 }
