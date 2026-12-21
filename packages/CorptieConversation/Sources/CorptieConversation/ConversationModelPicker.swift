@@ -10,29 +10,45 @@ private let modelControlHeight: CGFloat = 44
 /// The caller owns Fast mode submission and its busy state.
 public struct ConversationFastModeToggle: View {
     @Environment(\.isEnabled) private var enabled
-    let mode: ComposerServiceTier
+    let mode: ComposerServiceTier?
     let hint: String
     let select: (String) -> Void
 
-    public init(mode: ComposerServiceTier, hint: String, select: @escaping (String) -> Void) {
+    public init(mode: ComposerServiceTier?, hint: String, select: @escaping (String) -> Void) {
         self.mode = mode
         self.hint = hint
         self.select = select
     }
 
     public var body: some View {
-        Toggle(isOn: Binding(get: { mode.isOn }, set: { enabled in
-            if let tier = mode.selection(enabled: enabled) { select(tier) }
+        Toggle(isOn: Binding(get: { mode?.isOn == true }, set: { enabled in
+            if let tier = mode?.selection(enabled: enabled) { select(tier) }
         })) {
-            Image(systemName: mode.isOn ? "bolt.fill" : "bolt")
+            #if os(iOS)
+            HStack(spacing: 4) {
+                Image(systemName: mode?.isOn == true ? "bolt.fill" : "bolt")
+                    .foregroundStyle(mode?.isOn == true ? ComposerPalette.modelAccent : Color.secondary)
+                Text("Fast")
+            }.font(.subheadline.weight(.medium))
+            #else
+            Image(systemName: mode?.isOn == true ? "bolt.fill" : "bolt")
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(enabled && mode.available ? ComposerPalette.modelAccent : Color.secondary)
+                .foregroundStyle(enabled && mode?.available == true ? ComposerPalette.modelAccent : Color.secondary)
                 .frame(width: modelControlHeight, height: modelControlHeight)
                 .contentShape(Rectangle())
+            #endif
         }
+        #if os(iOS)
+        .toggleStyle(.switch)
+        .controlSize(.small)
+        .tint(ComposerPalette.modelAccent)
+        .fixedSize()
+        .frame(minHeight: modelControlHeight)
+        #else
         .toggleStyle(.button)
         .buttonStyle(.corptieInline)
-        .disabled(!mode.available)
+        #endif
+        .disabled(mode?.available != true)
         .help("Fast · " + hint)
         .accessibilityLabel("Fast")
         .accessibilityHint(hint)
@@ -96,14 +112,17 @@ public struct ConversationReasoningSlider: View {
     private let steps: ReasoningSliderSteps
     private let label: (String) -> String
     private let select: (String) -> Void
+    private let fastMode: ConversationFastModeToggle?
     @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var edit = ReasoningSliderEdit()
 
     public init(_ title: String, levels: [String], current: String?, defaultLevel: String? = nil,
+                fastMode: ConversationFastModeToggle? = nil,
                 label: @escaping (String) -> String, select: @escaping (String) -> Void) {
         self.title = title
         self.steps = ReasoningSliderSteps(levels: levels, current: current, defaultLevel: defaultLevel)
+        self.fastMode = fastMode
         self.label = label
         self.select = select
     }
@@ -115,6 +134,18 @@ public struct ConversationReasoningSlider: View {
     private var control: some View {
         let value = label(steps.values[edit.displayed(in: steps)])
         return VStack(spacing: 0) {
+            #if os(iOS)
+            HStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    Label(title, systemImage: "brain")
+                    Text(value).foregroundStyle(ComposerPalette.modelAccent)
+                }
+                .font(.subheadline.weight(.medium))
+                .accessibilityHidden(steps.values.count > 1)
+                Spacer(minLength: 0)
+                fastMode
+            }
+            #else
             HStack(spacing: 4) {
                 Text(title).foregroundStyle(.secondary)
                 Spacer(minLength: 0)
@@ -123,6 +154,7 @@ public struct ConversationReasoningSlider: View {
             .font(.caption)
             .lineLimit(1)
             .accessibilityHidden(steps.values.count > 1)
+            #endif
             if steps.values.count > 1 {
                 Slider(value: Binding(get: { Double(edit.displayed(in: steps)) }, set: { newValue in
                     commit(edit.move(to: Int(newValue.rounded()), in: steps))
@@ -213,11 +245,27 @@ public struct ConversationModelRow: View {
             HStack {
                 Text(title).lineLimit(2)
                 Spacer()
+                #if os(iOS)
+                if selected { Image(systemName: "checkmark.circle.fill").font(.title3) }
+                #else
                 if selected { Image(systemName: "checkmark") }
+                #endif
             }
+            #if os(iOS)
+            .font(.body.weight(selected ? .semibold : .regular))
+            .foregroundStyle(selected ? ComposerPalette.modelAccent : Color.primary)
+            .padding(.horizontal, 6)
+            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+            .contentShape(Rectangle())
+            #else
             .padding(5)
+            #endif
         }
+        #if os(iOS)
+        .buttonStyle(.corptieShaped)
+        #else
         .buttonStyle(.corptieRow(selected: selected))
+        #endif
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

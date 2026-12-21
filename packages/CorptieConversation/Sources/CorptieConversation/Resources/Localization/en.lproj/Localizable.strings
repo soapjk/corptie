@@ -434,6 +434,8 @@
 "当前设备或执行引擎不支持更改权限。" = "This device or provider does not support permission changes.";
 "默认模型" = "Default model";
 "选择执行引擎和模型" = "Choose provider and model";
+"切换模型" = "Switch model";
+"确认" = "Confirm";
 "搜索模型" = "Search models";
 "刷新模型" = "Reload models";
 "此执行引擎仅支持默认模型。" = "This provider only supports its default model.";

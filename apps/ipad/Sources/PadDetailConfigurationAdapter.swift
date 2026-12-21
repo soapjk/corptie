@@ -1,4 +1,3 @@
-#if os(iOS)
 import Foundation
 import CorptieClientCore
 import CorptieConversation
@@ -14,7 +13,7 @@ import CorptieConversation
         let currentProviderID = store.snapshot?.environment["provider"].text
         let providers = (store.sections["providers"] ?? .null).items
         let currentProviderName = providers.first { $0["id"].text == currentProviderID }?["name"].text
-            ?? currentProviderID ?? "未知"
+            ?? currentProviderID ?? "尚未连接执行引擎"
         let active = workspace.selection == sessionID && store.connected && store.snapshot?.sessionId == sessionID
         let config = active ? workspace.composerConfiguration : nil
         let modelID = config?.currentModel ?? ""
@@ -63,21 +62,65 @@ import CorptieConversation
 
     private func update(_ key: String, _ id: String, provider: String?,
                         selection: KeyPath<ClientComposerConfiguration, String?>) async throws {
-        await workspace.configureComposer(connection, update: [key: id])
+        let accepted = await workspace.configureComposer(connection, update: [key: id])
         guard store.connected, store.snapshot?.sessionId == sessionID,
               store.snapshot?.environment["provider"].text == provider, workspace.selection == sessionID else {
             throw ClientDetailConfigurationFailure.unconfirmed("会话绑定已变化，请核对当前配置；未重发操作")
         }
-        guard workspace.composerConfiguration?[keyPath: selection] == id else {
+        guard accepted, workspace.composerConfiguration?[keyPath: selection] == id else {
             throw ClientDetailConfigurationFailure.unconfirmed("配置更新尚未确认，请核对当前值；不要重复提交")
         }
     }
-    func reload() async {
-        guard workspace.selection == sessionID, store.connected, store.snapshot?.sessionId == sessionID else { return }
-        await workspace.configureComposer(connection)
+    func reload() async throws -> ClientComposerConfiguration {
+        guard workspace.selection == sessionID, store.connected, store.snapshot?.sessionId == sessionID,
+              await workspace.configureComposer(connection), let current = workspace.composerConfiguration,
+              current.sessionId == workspace.capabilities?.sessionId else {
+            throw ClientDetailConfigurationFailure.unconfirmed("无法获取最新模型配置，请刷新重试。")
+        }
+        return current
+    }
+
+    /// Each response can change the model, permitted levels or service tiers.
+    /// Compare against the last confirmed configuration before the next POST.
+    func applySettings(_ choice: SessionModelSelection, switchedProvider: Bool) async throws {
+        let route = store.snapshot?.environment["routingVersion"]
+        let generation = connection.deliveryTransportGeneration
+        func current() throws -> ClientComposerConfiguration {
+            guard !Task.isCancelled, connection.connected, generation == connection.deliveryTransportGeneration,
+                  store.connected, !locked, store.snapshot?.sessionId == sessionID, workspace.selection == sessionID,
+                  let provider = choice.providerId, store.snapshot?.environment["provider"].text == provider,
+                  store.snapshot?.environment["routingVersion"] == route, !workspace.configuringComposer,
+                  let config = workspace.composerConfiguration, config.sessionId == workspace.capabilities?.sessionId
+            else { throw ClientDetailConfigurationFailure.unavailable }
+            return config
+        }
+        var applied = switchedProvider ? ["Provider"] : []
+        do {
+            var config = try current()
+            if let model = choice.model, model != config.currentModel {
+                try await select(.model, model)
+                applied.append("模型")
+                config = try current()
+            }
+            if let level = choice.reasoningLevel, level != config.currentReasoningLevel {
+                try await select(.reasoning, level)
+                applied.append("推理强度")
+                config = try current()
+            }
+            if let tier = choice.serviceTier,
+               ComposerServiceTier.isFast(tier) != ComposerServiceTier.isFast(config.currentServiceTier) {
+                try await selectServiceTier(tier)
+                applied.append("Fast")
+                _ = try current()
+            }
+        } catch {
+            guard !applied.isEmpty else { throw error }
+            throw ClientDetailConfigurationFailure.unconfirmed("已应用\(applied.joined(separator: "、"))。\(error.localizedDescription)")
+        }
     }
 }
 
+#if os(iOS)
 @MainActor struct PadDetailTurnAdapter {
     let store: PadInspectorStore
     let workspace: PadWorkspace

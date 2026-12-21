@@ -3,16 +3,30 @@ import SwiftUI
 public enum ConversationCardSurface: Sendable {
     case message
     case solidWhite
+    case modelPicker
 }
 
 private struct CardBody<Content: View>: View {
     let content: Content
     let surface: ConversationCardSurface
 
-    var body: some View {
-        // Floating cards cover transcript text. Only the area outside the corners may show through.
+    @ViewBuilder var body: some View {
+        #if os(iOS)
+        if surface == .modelPicker {
+            content
+                .modifier(ConversationContentSurface(cornerRadius: 32, isMessage: true))
+                .clipShape(RoundedRectangle(cornerRadius: 32, style: .continuous))
+        } else {
+            opaqueCard
+        }
+        #else
+        opaqueCard
+        #endif
+    }
+
+    private var opaqueCard: some View {
         content
-            .background(surface == .solidWhite ? Color.white : WorkbenchCanvasSurface.defaultColor)
+            .background(surface == .message ? WorkbenchCanvasSurface.defaultColor : Color.white)
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }
@@ -49,20 +63,24 @@ public extension View {
             }
         }
         #else
-        fullScreenCover(isPresented: isPresented) {
+        let close = {
+            if dismissOnDeactivate?() != false { isPresented.wrappedValue = false }
+        }
+        return fullScreenCover(isPresented: isPresented) {
             ZStack(alignment: mobileAlignment) {
                 Color.black.opacity(0.15).ignoresSafeArea()
-                    .onTapGesture { isPresented.wrappedValue = false }
+                    .onTapGesture(perform: close)
                     .accessibilityHidden(true)
                 CardBody(content: content(), surface: surface)
                     .contentShape(Rectangle())
                     .shadow(color: .black.opacity(0.16), radius: 10, y: 3)
-                    .padding(10)
-                Button("Close", systemImage: "xmark") { isPresented.wrappedValue = false }
+                    .padding(surface == .modelPicker ? 12 : 10)
+                Button("Close", systemImage: "xmark", action: close)
+                    .buttonStyle(.corptieInline)
                     .keyboardShortcut(.cancelAction)
                     .frame(width: 0, height: 0).clipped().opacity(0).accessibilityHidden(true)
             }
-            .accessibilityAction(.escape) { isPresented.wrappedValue = false }
+            .accessibilityAction(.escape, close)
             .presentationBackground(.clear)
         }
         #endif

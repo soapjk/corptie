@@ -19,6 +19,9 @@ public struct ConversationProviderIcon {
         case "claude-sdk", "claude", "claude-code", "claude_code", "claude code":
             (desktopAsset, mobileAsset) = ("claude-code", "ProviderClaudeCode")
         case "openclacky", "clacky", "open-clacky": (desktopAsset, mobileAsset) = ("openclacky", "ProviderOpenClacky")
+        #if os(iOS)
+        case "antigravity", "google antigravity": (desktopAsset, mobileAsset) = ("antigravity", "ProviderAntigravity")
+        #endif
         default: return nil
         }
     }
@@ -127,7 +130,7 @@ public struct ConversationModelButton<Picker: View>: View {
             .composerReasoningWheel(enabled: hovered && !showsPicker && step != nil) { step?($0) }
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: compact)
             .conversationCard(isPresented: $showsPicker, above: true, mobileAlignment: .bottom,
-                              surface: .solidWhite, content: picker)
+                              surface: .modelPicker, content: picker)
     }
 
     public func trigger(highlighted: Bool) -> some View {
@@ -330,8 +333,16 @@ struct DraftModelPicker: View {
     let select: (SessionModelSelection, ClientProviderModels?) -> Void
     var resetTitle: String?
     var fallbackProvider: String?
-    @State private var browsed: String?
     @State private var search = ""
+    #if os(iOS)
+    var body: some View {
+        MobileConversationModelPicker(search: $search, providers: providers, selection: selection,
+            catalog: active, resetTitle: resetTitle, fallbackProvider: fallbackProvider,
+            load: { id, refresh in (try await load(id, refresh), nil) },
+            confirm: { value, catalog in select(value, catalog) })
+    }
+    #else
+    @State private var browsed: String?
     @State private var revision = 0
     @State private var selectionRevision = 0
     @State private var downloaded: (id: String, catalog: ClientProviderModels)?
@@ -451,6 +462,7 @@ struct DraftModelPicker: View {
             }
         }
     }
+    #endif
 }
 
 public struct CreationProjectButton: View {

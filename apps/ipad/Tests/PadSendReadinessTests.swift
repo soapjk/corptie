@@ -80,7 +80,8 @@ struct PadSendReadinessTests {
         cancelled.cancel()
         await cancelled.value
         await probe.releaseFirstRead()
-        await first.value
+        let acceptedCancelledRead = await first.value
+        #expect(!acceptedCancelledRead)
         await replacement.value
         #expect(await probe.reads == 2)
         #expect(workspace.composerConfiguration?.currentModel == "replacement")

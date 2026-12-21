@@ -42,8 +42,9 @@ public extension ClientProviderModels {
                   models: options.models)
     }
 
-    init(settings: TaskCreationSettings, scene: SessionCreationScene) {
-        let saved = settings.value[scene]
+    /// Live previews use the Provider's catalog without any saved defaults for new conversations.
+    init(settings: TaskCreationSettings, scene: SessionCreationScene? = nil) {
+        let saved = scene.map { settings.value[$0] } ?? SessionModelSelection()
         let applies = saved.providerId == settings.selectedProviderId
         self.init(currentModel: (applies ? saved.model : nil) ?? settings.currentModel,
                   currentReasoningLevel: (applies ? saved.reasoningLevel : nil) ?? settings.currentReasoningLevel,

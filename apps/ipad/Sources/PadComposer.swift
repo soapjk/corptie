@@ -511,10 +511,7 @@ private struct PadModelMenu: View {
     let connection: PadConnection
     @Bindable var workspace: PadWorkspace
     let sessionID: String
-    @State private var browsed: String?
     @State private var search = ""
-    @State private var remoteModels: [TaskCreationSettings.Model] = []
-    @State private var loadedProvider: String?
     @State private var refreshRevision = 0
     @State private var applying = false
     @State private var failure: String?
@@ -559,7 +556,7 @@ private struct PadModelMenu: View {
 
     var body: some View {
         Button {
-            browsed = nil; search = ""; failure = nil; refreshRevision = 0
+            search = ""; failure = nil; refreshRevision = 0
             isPresented = true
         } label: {
             ComposerModelMenuLabel(
@@ -583,112 +580,60 @@ private struct PadModelMenu: View {
         .accessibilityValue(isFast ? "Fast" : "")
         .accessibilityHint("打开模型与推理设置")
         .accessibilityIdentifier("conversation-composer-model")
-        .conversationCard(isPresented: $isPresented, mobileAlignment: .bottom, surface: .solidWhite) {
-            let provider = adapter.configuration.provider
-            let target = browsed ?? provider.id
-            let current = target == provider.id
-            ConversationModelPicker(search: $search, searchTitle: "搜索模型", refreshTitle: "刷新模型", reasoningPending: reasoningPending,
-                refresh: { failure = nil; refreshRevision += 1 }) {
-                ForEach(provider.choices) { choice in
-                    Button {
-                        browsed = choice.id
-                        search = ""
-                        failure = nil
-                    } label: {
-                        Text(choice.title).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(6).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.corptieRow(selected: target == choice.id))
-                    .accessibilityAddTraits(target == choice.id ? .isSelected : [])
-                    .disabled(choice.id != provider.id && (!choice.available || !provider.canSelect))
+        .conversationCard(isPresented: $isPresented, mobileAlignment: .bottom, surface: .modelPicker,
+                          dismissOnDeactivate: { !applying }) {
+            if let config = configuration, let id = store.snapshot?.environment["provider"].text, !id.isEmpty {
+                let provider = adapter.configuration.provider
+                let choices = provider.choices.map { item in
+                    let current = item.id == id
+                    return ClientCatalogProvider(workspaceProvider: item.id, name: item.title,
+                        available: current || (item.available && provider.canSelect),
+                        models: !current || config.switchModel.available,
+                        reasoning: current && config.switchReasoning.available,
+                        serviceTier: current && config.switchServiceTier != nil)
                 }
-            } models: {
-                if current {
-                    let matches = (configuration?.models ?? []).filter { matchesSearch($0.name, $0.id) }
-                    ForEach(matches) { model in
-                        ConversationModelRow(model.name, selected: model.id == currentModelID) {
-                            apply(provider: target, model: model.id)
-                        }.disabled(configuration?.switchModel.available != true)
-                    }
-                    if matches.isEmpty { Text("没有匹配的模型").foregroundStyle(.secondary) }
-                } else {
-                    Button("使用此 Provider") { apply(provider: target, model: nil) }
-                        .buttonStyle(.corptieActionRow)
-                    if loadedProvider == target {
-                        let matches = remoteModels.filter { matchesSearch($0.name, $0.id) }
-                        ForEach(matches) { model in
-                            ConversationModelRow(model.name, selected: false) { apply(provider: target, model: model.id) }
-                        }
-                        if matches.isEmpty && failure == nil { Text("没有匹配的模型").foregroundStyle(.secondary) }
-                    } else { ProgressView() }
-                }
-            } options: {
-                if current {
-                    HStack(alignment: .bottom, spacing: 8) {
-                        if let mode = configuration?.fastMode {
-                            ConversationFastModeToggle(mode: mode,
-                                hint: mode.available ? "可能消耗更多额度或产生更高费用。"
-                                    : (mode.reason == "SESSION_BUSY" ? "本轮结束后可切换 Fast 模式。" : "会话尚未就绪，请稍后重试。")) { tier in
-                                configure { try await adapter.selectServiceTier(tier) }
-                            }
-                            .disabled(!canConfigure || reasoningPending)
-                        }
-                        reasoning
-                    }
-                }
-                if let note = failure ?? store.error { Text(note).font(.caption) }
-            }
-            .disabled(applying || (workspace.configuringComposer && !reasoningPending) || store.busy)
-            .task(id: "\(target):\(refreshRevision):\(current)") {
-                if current {
-                    if refreshRevision > 0 || configuration == nil { await adapter.reload() }
-                } else {
-                    loadedProvider = nil
-                    remoteModels = []
-                    do {
+                let selection = SessionModelSelection(providerId: id, model: config.currentModel,
+                    reasoningLevel: config.currentReasoningLevel, serviceTier: config.currentServiceTier)
+                let source = reasoningTarget
+                MobileConversationModelPicker(search: $search, providers: choices, selection: selection,
+                    catalog: models(config), session: config,
+                    blocked: !canConfigure || reasoningPending || workspace.configuringComposer || store.busy,
+                    notice: failure ?? store.error,
+                    load: { target, _ in
+                        if target == id { return (models(try await adapter.reload()), nil) }
                         let api = ClientSessionAPI(transport: try await connection.transport())
-                        let result = try await api.taskCreationSettings(providerId: target)
-                        guard !Task.isCancelled else { return }
-                        remoteModels = result.models
-                        failure = nil
-                    } catch {
-                        guard !Task.isCancelled else { return }
-                        failure = PadConnection.explain(error)
-                    }
-                    loadedProvider = target
-                }
+                        let settings = try await api.taskCreationSettings(providerId: target)
+                        guard settings.selectedProviderId == target, settings.modelError == nil,
+                              let item = settings.providers.first(where: { $0.id == target && $0.available })
+                        else { throw ClientConnectionError.invalidResponse }
+                        return (.init(settings: settings), ClientCatalogProvider(workspaceProvider: item.id,
+                            name: item.name, available: item.available, models: item.supportsModels,
+                            reasoning: item.supportsReasoning, serviceTier: item.supportsServiceTier == true))
+                    }, confirm: { choice, _ in
+                        try await apply(choice, from: source)
+                    })
+            } else if let issue = failure ?? store.error {
+                VStack {
+                    Text(issue).font(.footnote)
+                    Button("重试") { failure = nil; refreshRevision += 1 }.buttonStyle(.corptieAction)
+                }.padding()
+            } else {
+                ProgressView().padding()
             }
-            .frame(idealWidth: 363, maxWidth: 363, idealHeight: 285, maxHeight: 285)
         }
-        // A second choice can still need the inspector binding after the card closes.
+        .task(id: isPresented && store.connected && configuration == nil ? refreshRevision : nil) {
+            guard isPresented, store.connected, configuration == nil else { return }
+            do { _ = try await adapter.reload() }
+            catch { if !Task.isCancelled { failure = error.localizedDescription } }
+        }
         .task(id: needsInspector ? sessionID : nil) {
             if needsInspector { await store.observe(sessionID: sessionID, connection: connection) }
         }
         .onChange(of: workspace.selection) { isPresented = false }
     }
 
-    private func matchesSearch(_ name: String, _ id: String) -> Bool {
-        search.isEmpty || name.localizedCaseInsensitiveContains(search) || id.localizedCaseInsensitiveContains(search)
-    }
-
-    private func apply(provider: String, model: String?) {
-        guard workspace.selection == sessionID, !applying, !reasoningPending else { return }
-        applying = true
-        failure = nil
-        Task { @MainActor in
-            defer { applying = false }
-            do {
-                if adapter.configuration.provider.id != provider {
-                    try await adapter.select(.provider, provider)
-                    await adapter.reload()
-                    guard adapter.configuration.provider.id == provider else {
-                        failure = "Provider 切换尚未确认，请在切换完成后选择模型。"
-                        return
-                    }
-                }
-                if let model, currentModelID != model { try await adapter.select(.model, model) }
-            } catch { failure = error.localizedDescription }
-        }
+    private func models(_ value: ClientComposerConfiguration) -> ClientProviderModels {
+        .init(currentModel: value.currentModel, currentReasoningLevel: value.currentReasoningLevel, models: value.models)
     }
 
     private var canConfigure: Bool {
@@ -696,30 +641,35 @@ private struct PadModelMenu: View {
             && store.snapshot?.sessionId == sessionID && workspace.selection == sessionID
     }
 
-    @ViewBuilder private var reasoning: some View {
-        if !reasoningLevels.isEmpty {
-            let target = reasoningTarget
-            ConversationReasoningSlider("推理强度", levels: reasoningLevels, current: currentReasoningLevel,
-                defaultLevel: currentModel?.defaultReasoningLevel, label: ComposerModelLabel.reasoningTitle) { level in
-                selectReasoning(level, for: target)
-            }
-            .id(target)
-            .disabled(!canConfigure)
-        } else if workspace.configuringComposer {
-            Text("正在加载模型").font(.caption)
-        } else if configuration?.switchReasoning.available == false {
-            switch configuration?.switchReasoning.reason {
-            case "SESSION_NOT_READY": Text("会话尚未就绪，请稍后重试。").font(.caption)
-            case "SESSION_CONFIGURATION_LOCKED": Text("会话配置已锁定，暂时无法切换推理强度。").font(.caption)
-            case "CAPABILITY_UNSUPPORTED": Text("当前 Provider 不支持切换推理强度。").font(.caption)
-            default: Text("此会话不支持切换推理强度。").font(.caption)
-            }
-        } else {
-            Button(configuration == nil ? "模型目录不可用 · 重试" : "没有可用的推理选项 · 刷新模型") {
-                failure = nil
-                refreshRevision += 1
-            }.buttonStyle(.corptieAction).font(.caption)
+    /// The mobile host accepts one setting per command. Never send a later
+    /// setting until the previous one has been confirmed for this route.
+    private func apply(_ choice: SessionModelSelection, from source: ComposerReasoningChanges.Target) async throws {
+        guard canConfigure, !applying, !reasoningPending, !workspace.configuringComposer, !store.busy,
+              source == reasoningTarget, let provider = choice.providerId else {
+            throw ClientDetailConfigurationFailure.unavailable
         }
+        applying = true
+        failure = nil
+        defer { applying = false }
+        let generation = connection.deliveryTransportGeneration
+        let switching = store.snapshot?.environment["provider"].text != provider
+        if switching {
+            try await adapter.select(.provider, provider)
+            guard canConfigure, generation == connection.deliveryTransportGeneration else {
+                throw ClientDetailConfigurationFailure.unavailable
+            }
+            if let error = await workspace.refreshPreparedCapabilities(connection, sessionID: sessionID) {
+                throw ClientDetailConfigurationFailure.unconfirmed(error)
+            }
+            guard generation == connection.deliveryTransportGeneration else { throw ClientDetailConfigurationFailure.unavailable }
+            _ = try await adapter.reload()
+            guard store.snapshot?.environment["provider"].text == provider,
+                  workspace.capabilities?.providerId.map({ $0 == provider }) ?? true else {
+                throw ClientDetailConfigurationFailure.unconfirmed("Provider 切换尚未确认，已停止后续设置。请刷新核对。")
+            }
+        }
+        guard generation == connection.deliveryTransportGeneration else { throw ClientDetailConfigurationFailure.unavailable }
+        try await adapter.applySettings(choice, switchedProvider: switching)
     }
 
     private func selectReasoning(_ level: String, for target: ComposerReasoningChanges.Target) {
@@ -734,17 +684,6 @@ private struct PadModelMenu: View {
             try await adapter.select(.reasoning, level)
         } onFailure: { error in
             if workspace.selection == sessionID, reasoningTarget == target { failure = error.localizedDescription }
-        }
-    }
-
-    private func configure(_ action: @escaping @MainActor () async throws -> Void) {
-        guard canConfigure, !applying, !reasoningPending, !workspace.configuringComposer, !store.busy else { return }
-        applying = true
-        failure = nil
-        Task { @MainActor in
-            defer { applying = false }
-            do { try await action() }
-            catch { failure = error.localizedDescription }
         }
     }
 }
