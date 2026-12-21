@@ -1,5 +1,5 @@
-// Content-free identities fence delayed Provider and client writes after the
-// product rows they used to reference have been removed.
+// These IDs protect an unfinished deletion across worker restarts.
+// Completion removes them with the job.
 export function installSessionErasure({db, selectOne, runDataMigrationOnce}) {
   db.run(`CREATE TABLE IF NOT EXISTS erased_session_ids(id TEXT PRIMARY KEY) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS session_erasure_jobs(session_id TEXT PRIMARY KEY,logical_id TEXT UNIQUE,task_id TEXT,targets_json TEXT NOT NULL);
@@ -42,7 +42,6 @@ export function installSessionErasure({db, selectOne, runDataMigrationOnce}) {
                 ON e.id=b.logical_session_id WHERE b.binding_id=NEW.binding_id)
             BEGIN SELECT RAISE(ABORT,'SESSION_PERMANENTLY_DELETED'); END;`);
   });
-
 }
 
 // Keep the ownership paths separate so each page, including an empty last page,
@@ -102,7 +101,7 @@ function cleanupPages(job) {
 }
 
 // Derive the stage from the same ordered plan used by resumable cleanups.
-// Keep completed publish receipts and their idempotency/ownership constraints.
+// The stage index is persisted. Old jobs must resume at exactly this point.
 export const logicalSessionCleanupStage = cleanupPages({}).findIndex(page => page.table === "logical_sessions");
 
 // Each invocation owns one writer transaction. Persist the stage with the job.
@@ -127,6 +126,39 @@ export function eraseSessionRowsPage(store, job) {
 function erasePage(store, job, page) {
   let changes = 0;
   const index = job.cleanupStage ?? 0;
+  if (index === logicalSessionCleanupStage) {
+    // Jobs initiated before the checklist cleanup was introduced also pass here.
+    const ids = [job.sessionId, job.logicalSessionId ?? job.sessionId];
+    // Older jobs may only have the inbox ownership index left. Never
+    // remove a cursor that still belongs to another live session.
+    for (const table of ["provider_binding_cursors", "erased_provider_event_bindings"]) {
+      store.db.run(`DELETE FROM ${table} WHERE binding_id IN (
+        ${ownerBindings} UNION SELECT binding_id FROM inbox_owner_bindings WHERE owner IN (?,?))
+        AND NOT EXISTS (SELECT 1 FROM provider_thread_bindings b
+          WHERE b.binding_id=${table}.binding_id AND b.logical_session_id NOT IN (?,?))`, [...ids,...ids,...ids]);
+    }
+    for (const [table, column] of [
+      ["execution_checklist_plans", "owner_session_id"], ["execution_checklists", "session_id"],
+      ["coordination_decisions", "main_session_id"], ["artifact_session_publish_operations", "logical_session_id"],
+      ["inbox_owner_bindings", "owner"], ["outbox_routes", "session_id"],
+      ["project_code_receipts", "logical_session_id"], ["artifact_patch_operations", "session_id"],
+      ["artifact_ownership_operations", "session_id"], ["artifact_worker_create_operations", "session_id"],
+      ["artifact_usage_events", "session_id"], ["artifact_audit_events", "session_id"],
+      ["coordination_result_receipts", "recipient_session_id"], ["coordination_result_receipts", "execution_session_id"],
+      ["session_runtime_release_receipts", "session_id"], ["child_progress_resolved_notices", "session_id"]
+    ]) store.db.run(`DELETE FROM ${table} WHERE ${column} IN (?,?)`, ids);
+    store.db.run("DELETE FROM artifact_consumer_pins WHERE kind='message' AND source_id IN (?,?)", ids);
+    // A reader can be a different session. Retire the receipt for this
+    // grant without deleting the reader, its other grants or the artifact.
+    store.db.run(`DELETE FROM artifact_read_receipts WHERE reference_id IN
+      (SELECT reference_id FROM artifact_references WHERE session_id IN (?,?))`, ids);
+    store.db.run("DELETE FROM artifact_references WHERE session_id IN (?,?)", ids);
+    store.db.run("DELETE FROM artifact_storage_directories WHERE entity_kind='session' AND entity_id IN (?,?)", ids);
+    store.db.run("UPDATE artifacts SET bound_session_id=NULL WHERE bound_session_id IN (?,?)", ids);
+    for (const table of ["artifacts", "artifact_versions"]) {
+      store.db.run(`UPDATE ${table} SET source_session_id=NULL,source_event_id=NULL WHERE source_session_id IN (?,?)`, ids);
+    }
+  }
   if (page.snapshot) {
     const ids = [job.sessionId, job.logicalSessionId ?? job.sessionId];
     const snapshot = job.cleanupSnapshot ?? store.selectOne("SELECT snapshot_id FROM memory_dispatch_audits WHERE session_id IN (?,?) LIMIT 1",ids)?.snapshot_id;

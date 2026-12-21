@@ -1,7 +1,7 @@
 import { readTaskResource } from "./repositories/sessionOwnershipRepository.mjs";
 import { sessionForkDomainHandlers } from "./sessionForkDomain.mjs";
 import { migrationComplete } from "./historyReadSources.mjs";
-import { eraseSessionRowsPage, eventErasurePredicates, fenceErasedBindings, logicalSessionCleanupStage } from "./sessionErasure.mjs";
+import { eraseSessionRowsPage, eventErasurePredicates, fenceErasedBindings } from "./sessionErasure.mjs";
 import { childCreationSource } from "./childCreationSource.mjs";
 import { assignedConflictTargets } from "../application/worktreeExecutionBarrier.mjs";
 import { isMainThread } from "node:worker_threads";
@@ -43,11 +43,12 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
         stored = store.getSession(session.id);
       }
     }
+    if (!stored) return null;
     const managed = mergeStoredSessionPresentation(session, stored);
     const sessionKind = stored?.sessionKind ?? managed.sessionKind;
     if (!isProductSessionKind(sessionKind)) return null;
-    store.upsertSession({ ...managed, sessionKind, provider: managed.external?.provider ?? managed.provider,
-      cwd: managed.external?.cwd ?? managed.cwd, command: managed.external?.source ?? managed.command });
+    if (store.upsertSession({ ...managed, sessionKind, provider: managed.external?.provider ?? managed.provider,
+      cwd: managed.external?.cwd ?? managed.cwd, command: managed.external?.source ?? managed.command }, { allowCreate: false }) === false) return null;
     bindExistingManagedSessionAgent(managed.id, preferredAgentId);
     return managed;
   }
@@ -187,6 +188,10 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
     }
     const ids = [job.sessionId, job.logicalSessionId ?? job.sessionId];
     fenceErasedBindings(store, ids);
+    // Stop recovery as soon as the owner disappears. Runtime rows and
+    // waits are children of the plan and are removed by SQLite.
+    store.db.run("DELETE FROM execution_checklist_plans WHERE owner_session_id IN (?,?)", ids);
+    store.db.run("DELETE FROM execution_checklists WHERE session_id IN (?,?)", ids);
     job.historyPage = 0;
     store.db.run("INSERT INTO session_erasure_jobs VALUES(?,?,?,?)",[job.sessionId,job.logicalSessionId,job.taskId,JSON.stringify(job)]);
     for (const id of new Set(ids)) store.db.run("INSERT OR IGNORE INTO erased_session_ids VALUES(?)",[id]);
@@ -345,8 +350,6 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       if (independentOnly) {
         // The delivery runner resumes its own saved checkpoint. Running the
         // generic sweeper first could erase the evidence needed on startup.
-        // Also leave blocked jobs visible to explicit task reads. The background
-        // sweep resumes once the last RESTRICT reference is actually gone.
         return store.selectAll(`SELECT j.session_id FROM session_erasure_jobs j
           WHERE NOT EXISTS (SELECT 1 FROM child_task_delivery_operations d
             JOIN task_deletion_operations o ON o.operation_id=json_extract(d.progress_json,'$.deletionOperationId')
@@ -354,11 +357,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
               AND (d.state IN ('running','waiting','queued') OR (d.state='blocked' AND d.error_code='CHILD_DELIVERY_RECEIPT_MISSING')) AND o.state IN ('running','queued','failed')
               AND json_extract(o.input_json,'$.actor.type')='child_delivery'
               AND json_extract(o.input_json,'$.actor.id')=d.operation_id)
-          AND NOT EXISTS (
-            SELECT 1 FROM artifact_session_publish_operations p
-            WHERE json_extract(j.targets_json,'$.cleanupStage')=?
-              AND p.logical_session_id IN (j.logical_id,j.session_id))
-          ORDER BY j.session_id`, [logicalSessionCleanupStage]);
+          ORDER BY j.session_id`);
       }
       return taskId ? store.selectAll("SELECT session_id FROM session_erasure_jobs WHERE task_id=?", [taskId])
         : store.selectAll("SELECT session_id FROM session_erasure_jobs ORDER BY session_id");
@@ -420,19 +419,24 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       const job = JSON.parse(row.targets_json);
       if (target === "complete") {
         if (job.threads.length) fail("SESSION_PROVIDER_CLEANUP_PENDING");
+        const ids = [sessionId, job.logicalSessionId ?? sessionId];
+        store.db.run("DELETE FROM session_erasure_observations WHERE session_id=?", [sessionId]);
+        // Preserve revision numbers, but make older cursors refresh from the
+        // current inventory without storing a deleted session's identity.
+        store.db.run("UPDATE session_sync_summary_changes SET session_id='' WHERE session_id IN (?,?)", ids);
+        store.db.run("UPDATE state_change_log SET entity_type='protocol',entity_id='' WHERE entity_type='session' AND entity_id IN (?,?)", ids);
+        store.db.run("DELETE FROM erased_session_ids WHERE id IN (?,?)", ids);
         store.db.run("DELETE FROM session_erasure_jobs WHERE session_id=?", [sessionId]);
+        // Session creation, sends and page results can all contain the ID.
+        store.db.run(`DELETE FROM store_write_receipts WHERE instr(result_json,json_quote(?))>0
+          OR instr(result_json,json_quote(?))>0`, ids);
       } else {
         job.threads = job.threads.filter(t => t.providerId !== target.providerId || t.providerSessionId !== target.providerSessionId);
         store.db.run("UPDATE session_erasure_jobs SET targets_json=? WHERE session_id=?", [JSON.stringify(job),sessionId]);
       }
     },
     replaySessionErasure(reference) {
-      if (!store.selectOne("SELECT id FROM sessions WHERE id=?", [reference.sessionId])) {
-        for (const id of [reference.sessionId,reference.logicalSessionId].filter(Boolean)) {
-          store.db.run("INSERT OR IGNORE INTO erased_session_ids VALUES(?)",[id]);
-        }
-        return;
-      }
+      if (!store.selectOne("SELECT id FROM sessions WHERE id=?", [reference.sessionId])) return;
       core.detachSession(reference.sessionId);
       const logical = store.getLogicalSessionByLegacySessionId(reference.sessionId);
       const binding = logical?.activeBinding;

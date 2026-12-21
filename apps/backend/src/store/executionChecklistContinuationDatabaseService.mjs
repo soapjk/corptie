@@ -248,6 +248,8 @@ export class ExecutionChecklistContinuationDatabaseService {
     return result;
   }
   update(plan,runtime) {
+    const owner = this.store.getLogicalSession(plan.logicalSessionId);
+    if (!owner?.legacySessionId || !this.store.getSession(owner.legacySessionId)) return null;
     const old=this.repository.runtime(plan.planId);
     if(JSON.stringify(old)===JSON.stringify(runtime))return null;
     this.repository.saveRuntime(plan.planId,runtime);

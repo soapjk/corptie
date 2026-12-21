@@ -48,6 +48,31 @@ async function fixture(t,provider='codex-app-server'){
   return {store,namedStore,agent,project,task,sessionId,logicalId,route,get events(){return committedProductEvents(store);},mailbox,checklists,repository,continuation,create,change,flush};
 }
 
+test('startup only schedules the live owner when stale checklist rows survived deletion', async t => {
+  const f = await fixture(t);
+  const plan = await f.create();
+  await f.change(plan, {action:'close'});
+  await drainCoordinationTestEffects(f.namedStore, {'checklist.reconcile':async()=>{}});
+  const stale = {...plan, planId:'old-plan', logicalSessionId:'logical:removed', instructionId:'old-instruction'};
+  f.store.db.run("INSERT INTO erased_session_ids VALUES(?)", [stale.logicalSessionId]);
+  f.store.db.run("INSERT INTO execution_checklist_plans VALUES(?,?,?,?,?,?)",
+    [stale.planId, f.task.id, stale.logicalSessionId, stale.instructionId, JSON.stringify(stale), 'now']);
+  f.store.db.run("INSERT INTO execution_checklist_runtime VALUES(?,1,'needs_attention',1,?,NULL,'{}','now')",
+    [stale.planId, stale.logicalSessionId]);
+  await f.continuation.recover();
+  const scheduled = [];
+  await drainCoordinationTestEffects(f.namedStore, {
+    'checklist.reconcile': async ({planId}) => {
+      scheduled.push(planId);
+      await f.continuation.reconcile(planId);
+    },
+    'queue.wake':async()=>{}
+  });
+  // Reconciliation may schedule follow-up checks for the same plan.
+  assert.deepEqual([...new Set(scheduled)], [plan.planId]);
+  assert.equal(f.store.listAgentTasksForSession(f.sessionId).length,1);
+});
+
 test('an unrelated terminal event completes while another connection holds the writer', async t => {
   const f = await fixture(t);
   // Start the central port before taking the lock.

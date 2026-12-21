@@ -75,7 +75,7 @@ test('failed final erasure page leaves a fenced, resumable job; retry retires ex
  assert.equal(seed.selectOne('SELECT * FROM session_events WHERE session_id=?',[input.id]),null);
  const projection=createControlPlaneProjection({store:f.store,decorateSessionForClient:session=>session});
  assert.equal(await projection.readControlPlaneEntity('session',input.id),null);
- assert.equal(seed.upsertSession(input),false,'late Provider snapshots cannot resurrect a deleted Session');
+ assert.equal(await f.store.upsertManagedProviderSession(input),null,'late Provider snapshots cannot resurrect a deleted Session');
  const revision=seed.stateRevision();assert.equal((await service.deleteSession('logical:delete')).deleted,true);
  assert.equal(f.calls.length,1);assert.equal(seed.stateRevision(),revision);assert.ok(seed.getSession('session:unrelated'));assert.deepEqual(seed.selectAll('PRAGMA foreign_key_check'),[]);
 });
@@ -157,7 +157,14 @@ test('old phase-four jobs drain all inbox ownership paths in bounded commits and
   await f.restart();
   await f.application().deleteSessionForTaskDeletion(f.input.id);
   assert.deepEqual(f.seed.selectAll('SELECT provider_event_id FROM provider_event_inbox'),[{provider_event_id:'keep'}]);
-  assert.throws(() => insert('late',null,null,ref.bindingId), /SESSION_PERMANENTLY_DELETED/);
+  const { ProviderEventIngestionService } = await import("../src/application/providerEventIngestionService.mjs");
+  const service = new ProviderEventIngestionService({store:f.seed, resolveBinding:()=>null, project:()=>assert.fail()});
+  const late = service.ingest({schemaVersion:1, providerId:"test", providerSessionId:"native:delete", bindingId:ref.bindingId,
+    logicalSessionId:ref.logicalSessionId, routingVersion:1, providerEventId:"late", type:"turn.started", turnId:"late", payload:{}});
+  assert.equal(late.code, "PROVIDER_BINDING_NOT_FOUND");
+  assert.equal(count(), 1);
+  assert.deepEqual(f.seed.selectAll('SELECT * FROM erased_provider_event_bindings'), []);
+  assert.deepEqual(f.seed.selectAll("SELECT * FROM inbox_owner_bindings WHERE owner IN (?,?)",[ref.sessionId,ref.logicalSessionId]),[]);
 });
 
 test('legacy page four resumes indexed inbox cleanup through all three ownership paths',async t=>{
@@ -180,7 +187,7 @@ test('legacy page four resumes indexed inbox cleanup through all three ownership
  assert.deepEqual(f.seed.selectAll('SELECT provider_event_id FROM provider_event_inbox').map(r=>r.provider_event_id),['unrelated']);
 });
 
-test('the background sweep defers only the RESTRICT stage and resumes after the reference is removed', async t => {
+test('the background sweep resumes old RESTRICT jobs, removing publish receipts and preserving artifacts', async t => {
   const { store, seed, input, agent } = await fixture(t);
   const { logicalSessionCleanupStage } = await import('../src/store/sessionErasure.mjs');
   const project = seed.createProject({ name: 'Deletion_project', contributorAgentIds: [agent.agentId] });
@@ -192,14 +199,127 @@ test('the background sweep defers only the RESTRICT stage and resumes after the 
     VALUES ('r','a',?,'handoff','fixed',1,'user','ts')`, [project.id]);
   seed.db.run(`INSERT INTO artifact_session_publish_operations
     VALUES ('scope',?,?,'hash','key','fingerprint','a','r',1,'completed','ts')`, [project.id, logical]);
+  seed.db.run(`INSERT INTO artifact_references(reference_id,artifact_id,project_id,session_id,relation,version_policy,pinned_version,authorized_by_actor_id,authorized_at)
+    VALUES ('owned','a',?,?,'handoff','fixed',1,'user','ts')`, [project.id, input.id]);
+  for (const id of ["owned","r"]) {
+    seed.db.run(`INSERT INTO artifact_read_receipts VALUES (?, 'other', 'binding', 'turn', 'a', 1, 0, 1, 'text', ?, 'rev', 'ts')`,[id,id]);
+  }
+  seed.db.run("INSERT INTO child_progress_resolved_notices VALUES('notice',?,'ts')",[input.id]);
   const job = { sessionId: input.id, logicalSessionId: logical, historyPage: 99, cleanupStage: logicalSessionCleanupStage - 1 };
   seed.db.run("INSERT INTO session_erasure_jobs VALUES (?,?,?,?)", [input.id, logical, null, JSON.stringify(job)]);
   const available = () => store.listSessionErasures(null, { independentOnly: true });
   assert.deepEqual(await available(), [{ session_id: input.id }]);
   assert.equal((await store.drainSessionErasurePage(input.id)).cleanupStage, logicalSessionCleanupStage);
-  assert.deepEqual(await available(), []);
-  assert.deepEqual(await store.listSessionErasures(), [{ session_id: input.id }]);
-  assert.equal(seed.selectOne("SELECT COUNT(*) n FROM artifact_session_publish_operations").n, 1);
-  seed.db.run("DELETE FROM artifact_session_publish_operations WHERE actor_scope_id='scope'");
   assert.deepEqual(await available(), [{ session_id: input.id }]);
+  while ((await store.drainSessionErasurePage(input.id))?.historyPage != null) {}
+  assert.equal(seed.selectOne("SELECT COUNT(*) n FROM artifact_session_publish_operations").n, 0);
+  assert.equal(seed.selectOne("SELECT COUNT(*) n FROM artifact_versions WHERE artifact_id='a'").n, 1);
+  assert.equal(seed.selectOne("SELECT COUNT(*) n FROM artifact_references WHERE reference_id='r'").n, 1);
+  assert.deepEqual(seed.selectAll("SELECT reference_id FROM artifact_read_receipts"),[{reference_id:"r"}]);
+  assert.deepEqual(seed.selectAll("SELECT * FROM child_progress_resolved_notices"),[]);
+  assert.deepEqual(seed.selectAll("PRAGMA foreign_key_check"), []);
+});
+
+test("startup ignores retired owners and erasure removes every plan, wait, marker and deletion file", async t => {
+  const {ExecutionChecklistRepository} = await import("../src/store/repositories/executionChecklistRepository.mjs");
+  const f = await fixture(t), {seed, input, agent} = f;
+  const ledger = join(f.directory, "session-erasures");
+  const service = f.application({erasureDirectory:()=>ledger});
+  const project = seed.createProject({name:"History_project",contributorAgentIds:[agent.agentId]});
+  const task = seed.createTask({title:"History_task",projectId:project.id});
+  const plans = new ExecutionChecklistRepository(seed);
+  const plan = {planId:"plan",taskId:task.id,logicalSessionId:"logical:delete",instructionId:"instruction",updatedAt:"now"};
+  plans.save(plan);
+  plans.saveRuntime(plan.planId,{enabled:true,state:"needs_attention",generation:1,responsibleSessionId:plan.logicalSessionId});
+  seed.db.run("INSERT INTO execution_checklist_waits VALUES('plan','step','dispatch','dispatch','{}')");
+  assert.equal(plans.activePage().length,1);
+  seed.db.run("UPDATE sessions SET deleted_at='now' WHERE id=?", [input.id]);
+  assert.deepEqual(plans.activePage(),[]);
+  assert.equal(seed.upsertTimelineItemProjection(input.id, {id:"late",type:"agentMessage"}),false);
+  seed.db.run("UPDATE sessions SET deleted_at=NULL WHERE id=?", [input.id]);
+  await service.deleteSession(input.id);
+  assert.equal(await f.store.readSessionErasure(input.id), null);
+  for (const table of ["erased_session_ids","erased_provider_event_bindings","session_erasure_jobs","session_erasure_observations",
+    "execution_checklist_plans","execution_checklist_runtime","execution_checklist_waits"]) {
+    assert.deepEqual(seed.selectAll("SELECT * FROM "+table),[],table);
+  }
+  assert.equal(seed.upsertTimelineItemProjection(input.id,{id:"late",type:"agentMessage"}),false);
+  assert.equal(seed.appendSessionEvent({sessionId:input.id,eventId:"late",type:"turn.started"}),null);
+  assert.equal(seed.selectOne("SELECT 1 FROM store_write_receipts WHERE instr(result_json,?)>0",[input.id]),null);
+  const { readdir } = await import("node:fs/promises");
+  await assert.rejects(readdir(ledger),{code:"ENOENT"});
+});
+
+test("offline history purge is scoped, requires the reviewed set and rolls back on failure", async t => {
+  const { inspectHistory, purgeHistory } = await import("../scripts/purgeDeletedTaskHistory.mjs");
+  const { DatabaseSync } = await import("node:sqlite");
+  const { createCodeTaskObservabilityRecords } = await import("../src/store/repositories/business/codeTaskObservability.mjs");
+  const f = await fixture(t), {seed, input, agent, directory} = f;
+  createCodeTaskObservabilityRecords(seed).createSchema();
+  const project = seed.createProject({name:"Offline_project",contributorAgentIds:[agent.agentId]});
+  const task = seed.createTask({id:"task:child:obsolete",title:"Obsolete",projectId:project.id});
+  const keep = seed.createTask({title:"Keep_task",projectId:project.id});
+  seed.createSession({id:"session:archived",title:"Archived",provider:"test",sessionKind:"assistantChat"});
+  seed.db.run("UPDATE sessions SET task_id=?,status='complete',archived=1 WHERE id='session:archived'",[task.id]);
+  seed.db.run("UPDATE tasks SET deletion_status='delete_failed' WHERE id=?", [task.id]);
+  seed.db.run("UPDATE sessions SET task_id=?,status='deleted',archived=1,deleted_at='now' WHERE id=?", [task.id,input.id]);
+  seed.db.run("INSERT INTO erased_session_ids VALUES (?),('logical:delete')",[input.id]);
+  seed.db.run("INSERT INTO execution_checklist_plans VALUES('plan',?,'logical:delete','instruction','{}','now')",[task.id]);
+  seed.db.run("INSERT INTO execution_checklist_runtime VALUES('plan',1,'needs_attention',1,'logical:delete',NULL,'{}','now')");
+  const ledger = join(directory,"state/session-erasures");
+  await mkdir(ledger,{recursive:true});
+  const receipt = join(ledger,createHash("sha256").update(input.id).digest("hex")+".json");
+  await writeFile(receipt,JSON.stringify({sessionId:input.id,logicalSessionId:"logical:delete"}));
+  const resources = join(directory,"chat-resources/tasks/task_child_obsolete");
+  await mkdir(resources,{recursive:true});
+  const db = new DatabaseSync(seed.dbPath);
+  try {
+    const scope = inspectHistory(db,directory);
+    assert.deepEqual(scope.tasks,[task.id]);
+    assert.equal(scope.sessions.length,2);
+    const {existsSync} = await import("node:fs");
+    const {spawnSync} = await import("node:child_process");
+    const {fileURLToPath} = await import("node:url");
+    const tool = fileURLToPath(new URL("../scripts/purgeDeletedTaskHistory.mjs", import.meta.url));
+    const cli = (...args) => spawnSync(process.execPath, [tool, directory, ...args], {encoding:"utf8"});
+    const copy = join(directory,"database/corptie.sqlite");
+    await mkdir(join(directory,"database"), {recursive:true});
+    db.prepare("VACUUM INTO ?").run(copy);
+    const held = new DatabaseSync(copy);
+    held.exec("PRAGMA journal_mode=WAL");
+    held.close();
+    const preview = cli();
+    assert.equal(preview.status,0,preview.stderr);
+    assert.equal(JSON.parse(preview.stdout).confirmation,scope.confirmation);
+    assert.equal(existsSync(copy+"-wal"),false);
+    assert.equal(existsSync(copy+"-shm"),false);
+    const writer = new DatabaseSync(copy);
+    try {
+      writer.exec("BEGIN IMMEDIATE");
+      assert.equal(existsSync(copy+"-wal"),true);
+      assert.match(cli("--apply",scope.confirmation).stderr,/Close Corptie/);
+    } finally { writer.close(); }
+    db.exec("SAVEPOINT collision; PRAGMA defer_foreign_keys=ON");
+    db.prepare("UPDATE tasks SET id='task:child_obsolete' WHERE id=?").run(keep.id);
+    assert.throws(()=>inspectHistory(db,directory),/Ambiguous task resource directory/);
+    db.exec("ROLLBACK TO collision; RELEASE collision");
+    db.exec("UPDATE sessions SET archived=0 WHERE id='session:archived'");
+    assert.throws(()=>purgeHistory(db,directory,scope.confirmation),/live session/);
+    db.exec("UPDATE sessions SET archived=1 WHERE id='session:archived'");
+    assert.throws(()=>purgeHistory(db,directory,"not-approved"),/Scope changed/);
+    db.exec("CREATE TRIGGER injected_failure BEFORE DELETE ON tasks BEGIN SELECT RAISE(ABORT,'injected'); END");
+    assert.throws(()=>purgeHistory(db,directory,scope.confirmation),/injected/);
+    db.exec("DROP TRIGGER injected_failure");
+    assert.deepEqual(inspectHistory(db,directory),scope);
+    assert.deepEqual(purgeHistory(db,directory,scope.confirmation),{tasks:1,sessions:2,files:2});
+    assert.equal(existsSync(resources),false);
+    assert.equal(existsSync(receipt),false);
+    assert.equal(seed.selectOne("SELECT 1 FROM sessions WHERE id='session:archived'"),null);
+    assert.deepEqual(inspectHistory(db,directory).tasks,[]);
+    assert.equal(seed.selectOne("SELECT 1 FROM tasks WHERE id=?",[task.id]),null);
+    assert.ok(seed.getTask(keep.id));
+    assert.ok(seed.getSession("session:unrelated"));
+    assert.ok(seed.selectOne("SELECT sql FROM sqlite_master WHERE name='task_snapshots_immutable_delete'"));
+    assert.deepEqual(seed.selectAll("PRAGMA foreign_key_check"),[]);
+  } finally { db.close(); }
 });

@@ -109,6 +109,7 @@ export function createClientProjectionDomain(store) {
     const log = after != null && BigInt(after) < BigInt(revision) && BigInt(revision)-BigInt(after) <= 128n
       ? store.selectAll(`SELECT session_id,CAST(revision AS TEXT) AS cursor FROM session_sync_summary_changes
           WHERE project_id=? AND revision>CAST(? AS INTEGER) ORDER BY revision`, [projectId, after]) : [];
+    if (log.some(row => !row.session_id)) log.length = 0;
     const changedIds = [...new Set(log.map(row => row.session_id))];
     const rows = store.selectAll(`SELECT s.id AS sessionId, s.title, s.project_id AS projectId,
       COALESCE(t.execution_status, s.status) AS executionStatus,

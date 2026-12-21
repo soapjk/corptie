@@ -66,8 +66,14 @@ export class ProviderEventIngestionService {
     const projectionStartedAtMs = performance.timeOrigin + performance.now();
     const event = input?.[normalizedInput] ?? normalizeProviderEvent(input);
     const binding = this.resolveBinding(event);
+    // A delayed delivery must not create a new inbox row for a removed
+    // destination. Unroutable events still receive the normal rejection.
     if (!binding) {
-      return this.quarantine(event, "PROVIDER_BINDING_NOT_FOUND", "Provider event Binding is not registered.");
+      return { status: "quarantined", code: "PROVIDER_BINDING_NOT_FOUND", message: "Provider event Binding is not registered.", event };
+    }
+    if (binding.sessionId && this.store.selectOne &&
+        !this.store.selectOne("SELECT 1 FROM sessions WHERE id=? AND deleted_at IS NULL", [binding.sessionId])) {
+      return { status: "quarantined", code: "SESSION_NOT_FOUND", message: "Session is unavailable.", event };
     }
     const bindingError = validateBinding(event, binding);
     if (bindingError) {

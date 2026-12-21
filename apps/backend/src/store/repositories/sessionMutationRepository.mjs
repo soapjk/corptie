@@ -34,14 +34,14 @@ export class SessionMutationRepository {
     this.scheduleSave();
   }
 
-  upsertSession(session) {
+  upsertSession(session, { allowCreate = true } = {}) {
     const persistedAssociation = this.selectOne(
       "SELECT project_id, task_id, session_kind, deleted_at FROM sessions WHERE id = ?",
       [session.id]
     );
     // Provider discovery can race with, or arrive late after, local deletion.
     // A Provider projection must never resurrect a deliberately deleted actor.
-    if (persistedAssociation?.deleted_at || (!persistedAssociation && this.selectOne("SELECT 1 FROM erased_session_ids WHERE id=?", [session.id]))) return false;
+    if ((!persistedAssociation && !allowCreate) || persistedAssociation?.deleted_at) return false;
     const suppliedSessionKind = session.sessionKind == null
       ? inferSessionKind({ projectId: session.projectId, taskId: session.taskId })
       : assertExplicitSessionKind(session.sessionKind, { allowLegacy: true });

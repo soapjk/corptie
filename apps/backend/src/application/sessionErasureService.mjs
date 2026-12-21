@@ -1,25 +1,10 @@
-import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, readdir, readFile, rename } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { readdir, readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { AGENT_PROVIDER_CAPABILITIES } from "../agent-provider/contracts.mjs";
 
 export function createSessionErasure({store, registry, resources, observations, directory}) {
   const flights = new Map();
-  async function remember(job) {
-    if (!directory) return;
-    const root = directory();
-    await mkdir(root,{recursive:true,mode:0o700});
-    const filename = createHash("sha256").update(job.sessionId).digest("hex") + ".json";
-    const temporary = join(root,randomUUID()+".tmp");
-    const handle = await open(temporary,"wx",0o600);
-    try {
-      await handle.writeFile(JSON.stringify({sessionId:job.sessionId,logicalSessionId:job.logicalSessionId}));
-      await handle.sync();
-    } finally {await handle.close();}
-    await rename(temporary,join(root,filename));
-    const dir = await open(root,"r");
-    try {await dir.sync();} finally {await dir.close();}
-  }
   // One outstanding maintenance write across all erasures. Rejoin the tail
   // after each commit so already waiting jobs and interactive writes can run.
   let pageQueue = Promise.resolve();
@@ -46,7 +31,6 @@ export function createSessionErasure({store, registry, resources, observations, 
   async function finish(job,context) {
     while (job?.historyPage != null) job = await nextPage(job.sessionId);
     if (!job) return {ok:true,deleted:true};
-    await remember(job);
     for (const thread of job.threads) {
       const reference = { sessionId:job.sessionId,logicalSessionId:job.logicalSessionId,...thread,
         metadata:{session:{external:{cwd:thread.cwd,agentSessionId:thread.agentSessionId}}} };
@@ -60,6 +44,10 @@ export function createSessionErasure({store, registry, resources, observations, 
     }
     if (job.hasRawObservations) await observations.eraseSessionFiles(job.sessionId);
     await resources?.reclaimSession(job);
+    if (directory) {
+      const name = createHash("sha256").update(job.sessionId).digest("hex") + ".json";
+      await unlink(join(directory(), name)).catch(error => { if (error.code !== "ENOENT") throw error; });
+    }
     await store.advanceSessionErasure(job.sessionId,"complete");
     return {ok:true,deleted:true,sessionId:job.sessionId,logicalSessionId:job.logicalSessionId,providerDeleted:true};
   }
@@ -67,7 +55,12 @@ export function createSessionErasure({store, registry, resources, observations, 
     let job = await store.readSessionErasure(id);
     if (job?.completed) return {ok:true,deleted:true,sessionId:id,providerDeleted:true};
     if (!job) {
-      const ref = await service.referenceFor(id);
+      let ref;
+      try { ref = await service.referenceFor(id); }
+      catch (error) {
+        if (error.code === "SESSION_NOT_FOUND" && id?.trim()) return {ok:true,deleted:true,sessionId:id};
+        throw error;
+      }
       await service.coordinationRequests?.cancelForMain(ref.logicalSessionId);
       job = await store.removeSessionApplicationBinding(Object.fromEntries(
         ["sessionId","logicalSessionId","bindingId","routingVersion","providerId","providerSessionId"].map(k=>[k,ref[k]??null])),true,context?.source === "task-deletion");

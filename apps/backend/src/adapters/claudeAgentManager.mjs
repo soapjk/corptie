@@ -160,7 +160,7 @@ export class ClaudeAgentManager {
     const stored = await this.storedSession(session.id);
     if (stored && stored.external?.agentSessionId !== session.agentSessionId) {
       await this.store?.upsertSession?.({...stored, agentSessionId:session.agentSessionId,
-        external:{...stored.external, agentSessionId:session.agentSessionId}});
+        external:{...stored.external, agentSessionId:session.agentSessionId}}, {allowCreate:false});
     }
   }
 

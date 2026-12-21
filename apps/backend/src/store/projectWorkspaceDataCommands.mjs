@@ -455,6 +455,14 @@ export const projectWorkspaceDataHandlers={
   return false;
  },
  beginAuthorizedTaskDeletion(store,taskId,input,key,options={}){
+  // Concurrent retries can retire the task before the final receipt is
+  // recorded. The server recomputes the target after removing the worktree.
+  // Compare the original actor and options, never the transient target.
+  if (options.retryFailed) {
+    const prior = store.getTaskDeletionOperationByKey(taskId,key);
+    if (prior && prior.state !== "failed" &&
+        isDeepStrictEqual({...prior.input, target:null}, {...input, target:null})) return prior;
+  }
   if(!projectWorkspaceDataHandlers.readTaskDeletionAuthorization(store,input.actor,taskId))fail('TASK_DELETE_FORBIDDEN');
   if (input.actor?.type==='child_delivery') {
     const row=store.selectOne('SELECT progress_json FROM child_task_delivery_operations WHERE operation_id=?',[input.actor.id]);

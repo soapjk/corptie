@@ -336,6 +336,13 @@ test("same-key failed cleanup resumes once, preserves intent and skips removed W
     assert.equal(transfers, 2);
     assert.equal(done.input.artifactDisposition, "project");
     assert.equal(f.store.getTask("task:delete"), null);
+    const port = projectWorkspaceTestStore(f.store);
+    const late = await port.beginAuthorizedTaskDeletion("task:delete", failed.input, input.idempotencyKey, {retryFailed:true});
+    assert.equal(late.operationId, done.operationId);
+    assert.equal(late.state, "succeeded");
+    await assert.rejects(port.beginAuthorizedTaskDeletion("task:delete",
+      {...failed.input, actor:{type:"user",id:"someone-else"}}, input.idempotencyKey, {retryFailed:true}),
+      {code:"TASK_DELETE_FORBIDDEN"});
     const replay = await f.deletion.request("task:delete", input, localUser);
     assert.equal(replay.operation.state, "succeeded");
     assert.equal(transfers, 2);

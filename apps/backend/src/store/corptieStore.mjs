@@ -761,8 +761,8 @@ export class CorptieStore {
     return this.sessionToolCatalogRepository.insertAppliedSessionToolCatalogMaterialization(input, expected);
   }
 
-  upsertSession(session) {
-    return this.sessionMutationRepository.upsertSession(session);
+  upsertSession(session, options) {
+    return this.sessionMutationRepository.upsertSession(session, options);
   }
 
   // 将已有 Session 归属到某个 Task（及其 Project），只更新归属两列，不覆盖其它字段。

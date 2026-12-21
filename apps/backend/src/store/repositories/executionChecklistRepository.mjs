@@ -53,7 +53,10 @@ export class ExecutionChecklistRepository {
       WHERE r.enabled=1 AND r.state NOT IN ('completed','cancelled') AND (p.owner_session_id=? OR r.responsible_session_id=?)`,[logicalId,logicalId]).map(row=>JSON.parse(row.body_json));
   }
   activePage(after="") { return this.store.selectAll(`SELECT p.body_json FROM execution_checklist_plans p JOIN execution_checklist_runtime r USING(plan_id)
-    WHERE r.enabled=1 AND r.state NOT IN ('completed','cancelled') AND p.plan_id>? ORDER BY p.plan_id LIMIT 100`,[after]).map(row=>JSON.parse(row.body_json)); }
+    WHERE r.enabled=1 AND r.state NOT IN ('completed','cancelled') AND p.plan_id>?
+      AND EXISTS (SELECT 1 FROM logical_sessions l JOIN sessions s ON s.id=l.legacy_session_id
+        WHERE l.logical_session_id=p.owner_session_id AND l.deleted_at IS NULL AND s.deleted_at IS NULL)
+    ORDER BY p.plan_id LIMIT 100`,[after]).map(row=>JSON.parse(row.body_json)); }
   bindBatch(planId,batchId) { this.store.db.run("INSERT OR IGNORE INTO execution_plan_batches VALUES(?,?)",[batchId,planId]); }
   planForBatch(batchId) { return batchId?this.store.selectOne("SELECT plan_id FROM execution_plan_batches WHERE batch_id=?",[batchId])?.plan_id??null:null; }
 }

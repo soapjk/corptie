@@ -41,6 +41,7 @@ export class SessionEventRepository {
     // The outer Provider ingestion transaction, when present, owns commit and
     // rollback. Standalone callers still receive one BEGIN IMMEDIATE here.
     const appended = this.runInTransaction(() => {
+      if (!this.selectOne("SELECT 1 FROM sessions WHERE id=? AND deleted_at IS NULL", [sessionId])) return null;
       this.ensureSessionLog(sessionId);
       const existing = this.selectOne(
         "SELECT 1 FROM session_events WHERE event_id = ?",
