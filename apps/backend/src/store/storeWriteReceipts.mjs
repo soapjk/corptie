@@ -49,14 +49,6 @@ export function ensureStoreWriteReceiptTable(target) {
     committed_at TEXT NOT NULL
   )`);
   execStatement(target, "CREATE INDEX IF NOT EXISTS idx_store_write_receipts_committed_at ON store_write_receipts(committed_at)");
-  // A single mutation may return both a legacy and a logical ID. Only new
-  // writes populate this index. Opening a Store never reads historical results.
-  execStatement(target, `CREATE TABLE IF NOT EXISTS store_write_receipt_owners(
-    owner_id TEXT NOT NULL,
-    request_id TEXT NOT NULL REFERENCES store_write_receipts(request_id) ON DELETE CASCADE,
-    PRIMARY KEY(owner_id, request_id)
-  ) WITHOUT ROWID`);
-  execStatement(target, "CREATE INDEX IF NOT EXISTS idx_receipt_owners_request ON store_write_receipt_owners(request_id)");
 }
 
 // Collect typed IDs during the existing response serialization. Free-form text

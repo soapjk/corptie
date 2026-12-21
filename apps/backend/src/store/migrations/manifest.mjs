@@ -4,4 +4,6 @@ const require = createRequire(import.meta.url);
 export const migrations = Object.freeze([
   Object.freeze({ version: 46, id: "session-lifecycle", file: "./versions/0046-session-lifecycle.mjs",
     sha256: "4749719affc7312329a08fcbbc802fef6e0d8991edc72a23bab1d6e4a4a1ce65", load: () => require("./versions/0046-session-lifecycle.mjs") }),
+  Object.freeze({ version: 47, id: "receipt-owners", file: "./versions/0047-receipt-owners.mjs",
+    sha256: "be0172819f5dfa3d388202a8d1202d0b587585e0d045f16fb49da294f609f68b", load: () => require("./versions/0047-receipt-owners.mjs") }),
 ]);

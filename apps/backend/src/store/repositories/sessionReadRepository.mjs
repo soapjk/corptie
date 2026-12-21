@@ -146,6 +146,10 @@ export class SessionReadRepository {
     };
   }
 
+  hasLiveSession(id) {
+    return Boolean(this.selectOne("SELECT 1 FROM sessions WHERE id=? AND deleted_at IS NULL", [id]));
+  }
+
   getSession(id) {
     const row = this.selectOne(
       `${sessionProjectionSelectSQL()} WHERE sessions.id = ? AND sessions.deleted_at IS NULL`,

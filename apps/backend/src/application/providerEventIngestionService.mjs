@@ -71,8 +71,7 @@ export class ProviderEventIngestionService {
     if (!binding) {
       return { status: "quarantined", code: "PROVIDER_BINDING_NOT_FOUND", message: "Provider event Binding is not registered.", event };
     }
-    if (binding.sessionId && this.store.selectOne &&
-        !this.store.selectOne("SELECT 1 FROM sessions WHERE id=? AND deleted_at IS NULL", [binding.sessionId])) {
+    if (binding.sessionId && this.store.sessionReadRepository?.hasLiveSession(binding.sessionId) === false) {
       return { status: "quarantined", code: "SESSION_NOT_FOUND", message: "Session is unavailable.", event };
     }
     const bindingError = validateBinding(event, binding);
