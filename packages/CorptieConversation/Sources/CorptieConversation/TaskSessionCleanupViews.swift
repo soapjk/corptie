@@ -1,7 +1,7 @@
 import CorptieClientCore
 import SwiftUI
 
-private func cleanupReason(_ code: String?) -> String {
+public func taskSessionCleanupReason(_ code: String?) -> String {
     switch code {
     case "LOCAL_DRAFT": "有草稿或待发送的内容"
     case "TASK_NOT_FINISHED", "CHECKLIST_PENDING": "任务或清单尚未完成"
@@ -26,6 +26,104 @@ private func cleanupReason(_ code: String?) -> String {
     case let code? where code.contains("DIRTY") || code.contains("UNCOMMITTED"): "有尚未提交的文件"
     case let code?: "需要核对删除影响（\(code)）"
     case nil: "请查看删除影响"
+    }
+}
+
+public extension View {
+    func taskSessionCleanupRow<Pending: View>(
+        _ cleanup: TaskSessionCleanup, taskID: String?, sessionID: String?, title: String,
+        @ViewBuilder pending: @escaping (TaskSessionCleanupUndo) -> Pending
+    ) -> some View {
+        modifier(CleanupRow(cleanup: cleanup, taskID: taskID, sessionID: sessionID, title: title, pending: pending))
+    }
+}
+
+private struct CleanupRow<Pending: View>: ViewModifier {
+    let cleanup: TaskSessionCleanup
+    let taskID: String?
+    let sessionID: String?
+    let title: String
+    let pending: (TaskSessionCleanupUndo) -> Pending
+
+    func body(content: Content) -> some View {
+        if let window = cleanup.undoWindow(taskID: taskID, sessionID: sessionID) {
+            // Preserve the exact height of variable-size cards and nested rows.
+            content
+                .disabled(true)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .hidden()
+                .background(Color.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 9))
+                .overlay(alignment: .leading) {
+                    pending(TaskSessionCleanupUndo(cleanup: cleanup, window: window, title: title))
+                        .id(window.requestID)
+                }
+        } else {
+            content
+        }
+    }
+}
+
+public struct TaskSessionCleanupUndo: View {
+    let cleanup: TaskSessionCleanup
+    let window: TaskSessionCleanup.UndoWindow
+    let title: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
+    @State private var expired = false
+
+    public var body: some View {
+        let batch = cleanup.canUndoBatch(window)
+        let ink: Color = scheme == .dark ? .black : .white
+        let fill = Color(white: scheme == .dark ? 0.97 : 0.13)
+        // Only this control ticks. Reused sidebar cells read the original deadline.
+        TimelineView(.animation(minimumInterval: reduceMotion ? 1 : 1.0 / 30, paused: expired)) { _ in
+            let remaining = window.remaining()
+            if remaining.seconds > 0 {
+                HStack(spacing: 7) {
+                    Button { cleanup.undo(window) } label: {
+                        HStack(spacing: 5) {
+                            SessionUsageRing(progress: remaining.fraction, color: ink)
+                                .accessibilityHidden(true)
+                            Text("撤销").fontWeight(.semibold)
+                        }
+                        .foregroundStyle(ink)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(fill, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        #if os(iOS)
+                        .frame(maxHeight: 44)
+                        #endif
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.corptieShaped)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .accessibilityLabel("撤销删除\(title)")
+                    .accessibilityIdentifier("session.cleanup.undo.\(window.taskID)")
+                    .help(batch ? "撤销删除，打开菜单可撤销本批" : "撤销删除")
+                    .contextMenu {
+                        if batch {
+                            Button("撤销本批") { cleanup.undo(window, entireBatch: true) }
+                                .buttonStyle(.corptieInline)
+                        }
+                    }
+                    Text("\(remaining.seconds) 秒后删除")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .minimumScaleFactor(0.85)
+                        .allowsHitTesting(false)
+                }
+            } else {
+                Text("正在检查…").foregroundStyle(.secondary)
+                    .onAppear { expired = true }
+            }
+        }
+        #if os(macOS)
+        .font(.system(size: 11))
+        #else
+        .font(.caption)
+        #endif
+        .lineLimit(1)
     }
 }
 
@@ -81,7 +179,7 @@ public struct TaskSessionCleanupSheet: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(item.title ?? item.id).lineLimit(2)
                             if item.state == .retained {
-                                Text(cleanupReason(item.reason)).font(.caption).foregroundStyle(.secondary)
+                                Text(taskSessionCleanupReason(item.reason)).font(.caption).foregroundStyle(.secondary)
                             } else if waiting {
                                 Text("正在核对工作区…").font(.caption).foregroundStyle(.secondary)
                             }
@@ -104,7 +202,7 @@ public struct TaskSessionCleanupSheet: View {
             if available.count > 500 {
                 Text("每次最多选择 500 个，请缩小选择范围。").font(.callout)
             }
-            Text("将永久删除所选会话的历史及已合并的专属工作区和本地分支。有风险的会话会保留。提交后 5 秒内可撤销。")
+            Text("将永久删除所选会话的历史及已合并的专属工作区和本地分支。有风险的会话会保留。5 秒内可在会话行撤销，打开撤销按钮的菜单可撤销本批。")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button("取消") { dismiss() }.buttonStyle(.corptieAction).keyboardShortcut(.cancelAction)
@@ -161,18 +259,16 @@ public struct TaskSessionCleanupNotices: View {
     public init(cleanup: TaskSessionCleanup) { self.cleanup = cleanup }
 
     public var body: some View {
-        if !cleanup.notices.isEmpty {
+        let notices = cleanup.notices.filter { $0.phase != .reversible }
+        if !notices.isEmpty {
             ScrollView {
                 LazyVStack(spacing: 6) {
-                    ForEach(cleanup.notices) { notice in
+                    ForEach(notices) { notice in
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(spacing: 8) {
                                 Text(message(notice)).font(.callout).lineLimit(3)
                                 Spacer(minLength: 0)
-                                if notice.phase == .reversible {
-                                    Button(notice.items.count == 1 ? "撤销" : "撤销本批") { cleanup.undo(notice.id) }
-                                        .buttonStyle(.corptieAction)
-                                } else if notice.phase == .finished {
+                                if notice.phase == .finished {
                                     if notice.retained + notice.attention > 0 {
                                         Button(expandedID == notice.id ? "收起" : "查看原因") {
                                             expandedID = expandedID == notice.id ? nil : notice.id
@@ -185,7 +281,7 @@ public struct TaskSessionCleanupNotices: View {
                             }
                             if expandedID == notice.id {
                                 ForEach(notice.items.filter { $0.state != .deleted }) { item in
-                                    Text("\(item.title ?? item.id) · \(cleanupReason(item.reason))")
+                                    Text("\(item.title ?? item.id) · \(taskSessionCleanupReason(item.reason))")
                                         .font(.caption).fixedSize(horizontal: false, vertical: true)
                                 }
                             }
@@ -195,7 +291,7 @@ public struct TaskSessionCleanupNotices: View {
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(maxWidth: 380, maxHeight: expandedID != nil ? 310 : CGFloat(min(cleanup.notices.count, 3)) * 88)
+            .frame(maxWidth: 380, maxHeight: expandedID != nil ? 310 : CGFloat(min(notices.count, 3)) * 88)
             .padding(8)
         }
     }
@@ -203,10 +299,7 @@ public struct TaskSessionCleanupNotices: View {
     private func message(_ notice: TaskSessionCleanup.Notice) -> String {
         let count = notice.items.count
         switch notice.phase {
-        case .reversible:
-            let name = count == 1 ? "「\(String((notice.items.first?.title ?? "任务会话").prefix(18)))」" : "\(count) 个会话"
-            return "已移出\(name)，将删除历史和已合并的专属工作区"
-        case .processing: return "正在后台清理 · 已处理 \(notice.deleted + notice.retained + notice.attention) / \(count)"
+        case .reversible, .processing: return "正在后台清理 · 已处理 \(notice.deleted + notice.retained + notice.attention) / \(count)"
         case .reconciling: return "提交结果待确认，正在查询回执"
         case .finished:
             return "已删除 \(notice.deleted) 个，保留 \(notice.retained) 个" +

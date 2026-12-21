@@ -9,7 +9,7 @@ enum PadEntityRoute: Identifiable {
     case editProject(ClientProject)
     case renameTask(ClientTask, ClientSession?)
     case editTask(ClientTask)
-    case deleteTask(ClientTask)
+    case deleteTask(ClientTask, reason: String? = nil)
     case deleteProject(ClientProject)
 
     var id: String {
@@ -19,7 +19,7 @@ enum PadEntityRoute: Identifiable {
         case .editProject(let project): return "edit-project-\(project.id)"
         case .renameTask(let t, let session): return "rename-task-\(session?.id ?? t.id)"
         case .editTask(let t): return "edit-task-\(t.id)"
-        case .deleteTask(let t): return "delete-task-\(t.id)"
+        case .deleteTask(let t, _): return "delete-task-\(t.id)"
         case .deleteProject(let project): return "delete-project-\(project.id)"
         }
     }
@@ -759,6 +759,7 @@ struct PadDeleteTaskSheet: View {
     let connection: PadConnection
     let commands: PadEntityCommandState
     let task: ClientTask
+    let cleanupReason: String?
     let onFinished: () -> Void
 
     @State private var plan: ClientTaskDeletionPlan?
@@ -812,6 +813,9 @@ struct PadDeleteTaskSheet: View {
 
         Section("Task") {
             Text(task.title).font(.headline)
+            if let cleanupReason {
+                Text(cleanupReason).font(.callout.weight(.medium)).foregroundStyle(.orange)
+            }
             if plan.parentTaskId != nil {
                 Text("删除此会话及其子会话；已合入父分支的代码不受影响。")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -972,6 +976,7 @@ struct PadDeleteTaskSheet: View {
             let api = ClientSessionAPI(transport: try await connection.transport())
             let response = try await api.taskDeletionPlan(logicalSessionID: task.logicalSessionId)
             guard !Task.isCancelled else { return }
+            guard response.taskId == task.id else { throw ClientConnectionError.invalidResponse }
             plan = response
             loading = false
         } catch is CancellationError {

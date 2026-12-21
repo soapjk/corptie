@@ -905,22 +905,24 @@ final class PadWorkspace {
         return protected
     }
 
-    func beginCleanup(projectId: String, items: [TaskSessionCleanupItem], connection: PadConnection) {
+    func beginCleanup(projectId: String, items: [TaskSessionCleanupItem], connection: PadConnection,
+                      review: TaskSessionCleanup.Review? = nil) {
         let scope = connection.automationNotificationScope
-        guard cleanup.begin(projectId: projectId, selected: items, open: { [weak self] in
+        cleanup.begin(projectId: projectId, selected: items, open: { [weak self] in
             guard let self, scope == connection.automationNotificationScope else { throw CancellationError() }
             return try await self.cleanupClient(connection)
         }, protected: { [weak self] items in
             guard let self, scope == connection.automationNotificationScope else { throw CancellationError() }
             return try self.protectedCleanupTasks(items, connection: connection)
+        }, review: review, submitting: { [weak self] sending in
+            guard let self, scope == connection.automationNotificationScope, let id = self.selection,
+                  sending.contains(where: { $0.sessionId == id && $0.id == self.sessionsByID[id]?.taskId }) else { return }
+            self.selection = nil
         }, completed: { [weak self] notice in
             if notice.deleted + notice.attention > 0, scope == connection.automationNotificationScope {
                 await self?.inventory(connection)
             }
-        }) else { return }
-        if let id = selection, let taskID = sessionsByID[id]?.taskId, cleanup.hiddenTaskIDs.contains(taskID) {
-            selection = nil
-        }
+        })
     }
 
     var creations: [PadConversationCreation] = []

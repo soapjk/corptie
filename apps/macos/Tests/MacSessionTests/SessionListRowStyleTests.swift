@@ -2,9 +2,113 @@ import SwiftUI
 import XCTest
 import AppKit
 import CorptieClientCore
+import CorptieConversation
 @testable import CorptieMac
 
 final class SessionListRowStyleTests: XCTestCase {
+    @MainActor
+    func testInlineUndoOnlyTheStatusButtonCancels() throws {
+        _ = NSApplication.shared
+        let cleanup = TaskSessionCleanup()
+        defer { cleanup.cancelUnsent() }
+        var opened = 0
+        let item = TaskSessionCleanupItem(taskId: "task:one", logicalSessionId: "logical:one",
+                                         sessionId: "session:one", title: "清理测试")
+        let row = ConsoleSessionListItem(title: "清理测试", isUnread: false, isActive: true, onOpen: { opened += 1 })
+            .taskSessionCleanupRow(cleanup, taskID: item.id, sessionID: item.sessionId, title: "清理测试")
+            .modifier(ConsoleSessionCardSurface(isSelected: false))
+        let host = NSHostingView(rootView: row)
+        let window = NSWindow(contentRect: .init(x: -10000, y: 0, width: 260, height: 44),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        func click(_ x: CGFloat, _ y: CGFloat, number: Int) throws {
+            host.layoutSubtreeIfNeeded()
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: y), modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: number, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
+                window.sendEvent(event)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+            }
+        }
+        XCTAssertTrue(cleanup.begin(projectId: "p", selected: [item], open: {
+            try await Task.sleep(for: .seconds(10))
+            throw CancellationError()
+        }, protected: { _ in [] }, completed: { _ in XCTFail("Cancelled deletion completed") }))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        // Window coordinates start at the bottom. Title, countdown and former overlay are inert.
+        for (index, point) in [NSPoint(x: 35, y: 32), NSPoint(x: 92, y: 12), NSPoint(x: 130, y: 22)].enumerated() {
+            try click(point.x, point.y, number: index + 1)
+            XCTAssertEqual(opened, 0)
+            XCTAssertTrue(cleanup.isPending(item.id))
+        }
+        try click(35, 12, number: 4)
+        XCTAssertEqual(opened, 0)
+        XCTAssertFalse(cleanup.isPending(item.id))
+        try click(35, 32, number: 5)
+        XCTAssertEqual(opened, 1)
+    }
+
+    @MainActor
+    func testInlineUndoKeepsOriginalSessionRowSizeInLightAndDarkMode() async throws {
+        let cleanup = TaskSessionCleanup()
+        defer { cleanup.cancelUnsent() }
+        let item = TaskSessionCleanupItem(taskId: "task:one", logicalSessionId: "logical:one",
+                                          sessionId: "session:one", title: "会话快速清理与批量删除优化")
+        let today = Calendar.current.startOfDay(for: Date())
+        func row(_ id: String, title: String, minute: Int) -> some View {
+            let time = today.addingTimeInterval(TimeInterval((21 * 60 + minute) * 60)).ISO8601Format()
+            let session = TaskSession(id: "session:" + id, title: title, agent: "Fixture",
+                roleId: nil, sessionKind: .worker, taskId: "task:" + id, status: .complete, progress: 1, summary: "",
+                suggestedOptions: nil, suggestedPrompt: nil, activityStatus: nil, updatedAt: "", lastMessageAt: time,
+                accent: .cyan, archived: false, pinned: false, sortOrder: 0, capabilities: nil, external: nil)
+            return ConsoleSessionListItem(showsHoverFeedback: false, title: session.title, session: session,
+                isUnread: false, isActive: false, onOpen: { XCTFail("Inactive row opened") })
+                .taskSessionCleanupRow(cleanup, taskID: session.taskId, sessionID: session.id,
+                                       title: session.title, timestamp: session.lastMessageAt)
+        }
+        let pending = row("one", title: item.title ?? "", minute: 24)
+        XCTAssertTrue(cleanup.begin(projectId: "p", selected: [item], open: {
+            try await Task.sleep(for: .seconds(10))
+            throw CancellationError()
+        }, protected: { _ in [] }, completed: { _ in XCTFail("Unexpected submission") }))
+        let window = try XCTUnwrap(cleanup.undoWindow(taskID: item.id, sessionID: item.sessionId))
+        let directory = ProcessInfo.processInfo.environment["CORPTIE_UNDO_CAPTURE_DIR"]
+        if directory != nil { try await Task.sleep(for: .milliseconds(2100)) }
+        for scheme in [ColorScheme.light, .dark] {
+            for width in [160.0, 300.0] {
+                let content = pending.frame(width: width).background(.background).environment(\.colorScheme, scheme)
+                let renderer = ImageRenderer(content: content)
+                renderer.scale = 2
+                let image = try XCTUnwrap(renderer.nsImage)
+                XCTAssertEqual(image.size.width, width, accuracy: 0.5)
+                XCTAssertEqual(image.size.height, 44, accuracy: 0.5)
+                if let directory {
+                    let list = VStack(spacing: 0) {
+                        row("above", title: "移动端模型切换", minute: 30).frame(height: 44)
+                        pending.frame(height: 44)
+                        row("below", title: "桌面通知优化", minute: 18).frame(height: 44)
+                    }
+                    .frame(width: width)
+                    .environment(\.consoleSessionCardHandlesFeedback, true)
+                    .background(.background)
+                    .environment(\.colorScheme, scheme)
+                    .environment(\.locale, Locale(identifier: "zh_Hans_CN"))
+                    let capture = ImageRenderer(content: list)
+                    capture.scale = 2
+                    let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(capture.cgImage))
+                    let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+                    try png.write(to: URL(fileURLWithPath: directory).appending(path: "undo-\(Int(width))-\(scheme == .dark ? "dark" : "light").png"))
+                }
+            }
+        }
+        cleanup.undo(window)
+        XCTAssertFalse(cleanup.isPending(item.id))
+    }
+
     @MainActor
     func testRunningTurnDoesNotTakeTitleSpaceForStatusTextOrElapsedTime() throws {
         let turn = try JSONDecoder().decode(ConversationExecutionTurn.self, from: Data(

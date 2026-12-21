@@ -37,6 +37,7 @@ struct PadProjectOutline: View {
     let createTask: (ClientProject) -> Void
     var createChild: (ClientTask) -> Void = {_ in}
     let onEntityRoute: (PadEntityRoute) -> Void
+    let reviewDeletion: (ClientTask, String) -> Bool
     var focusedProject: ClientProject?
     let openAccount: () -> Void
     let otherDevices: [PadWorkspaceDevice]
@@ -697,17 +698,28 @@ struct PadProjectOutline: View {
         deletingChat = true
     }
 
-    private func canClean(_ task: ClientTask, _ session: ClientSession) -> Bool {
-        canCreateHere && !task.archived && task.deletionStatus == nil && task.currentSessionId == session.id
-            && task.logicalSessionId != nil && task.logicalSessionId == session.logicalSessionId
-            && SessionExecutionState(executionStatus: session.executionStatus) == .complete
-    }
-
-    private func clean(_ task: ClientTask, _ session: ClientSession) {
-        guard canClean(task, session), let logicalID = task.logicalSessionId else { return }
+    private func requestTaskSessionDeletion(_ task: ClientTask, _ session: ClientSession) {
+        guard canCreateHere, task.deletionStatus != "deleting", !workspace.cleanup.isPending(task.id) else { return }
+        guard session.taskId == task.id, session.projectId == nil || session.projectId == task.projectId,
+              let logicalID = session.logicalSessionId, task.logicalSessionId == logicalID else {
+            entityCommands.notice = "会话绑定已变化，请刷新后再删除。"
+            return
+        }
+        guard !task.archived, task.deletionStatus == nil, task.currentSessionId == session.id,
+              SessionExecutionState(executionStatus: session.executionStatus) == .complete else {
+            onEntityRoute(.deleteTask(task))
+            return
+        }
+        let scope = connection.automationNotificationScope
         workspace.beginCleanup(projectId: task.projectId, items: [
             .init(taskId: task.id, logicalSessionId: logicalID, sessionId: session.id, title: session.title)
-        ], connection: connection)
+        ], connection: connection) { reason in
+            guard scope == connection.automationNotificationScope, canCreateHere, workspace.cleanupScope == nil,
+                  let current = workspace.shortcutTaskByID[task.id], current.projectId == task.projectId,
+                  current.logicalSessionId == logicalID, current.currentSessionId == session.id,
+                  current.deletionStatus != "deleting" else { return false }
+            return reviewDeletion(current, taskSessionCleanupReason(reason))
+        }
     }
 
     private func sessionSwipe(_ session: ClientSession, task: ClientTask? = nil) -> PadSessionSwipe {
@@ -715,7 +727,8 @@ struct PadProjectOutline: View {
         let options = PadSessionSwipeOptions(kind: kind, unread: workspace.unreadSessionIDs.contains(session.id))
         let allowed = isPhone && isActive && connection.connected && connection.showsCurrentDevice
             && connection.recoveryBlockedMessage == nil
-            && (task == nil ? !modifyingChat : !entityCommands.isBusy && task?.deletionStatus != "deleting")
+            && (task == nil ? !modifyingChat : !entityCommands.isBusy && task?.deletionStatus != "deleting"
+                && task.map { workspace.cleanup.isPending($0.id) } != true)
         return PadSessionSwipe(sessionID: session.id, options: options, activeID: $activeSwipeID, enabled: allowed) { action in
             switch action {
             case .read:
@@ -726,8 +739,7 @@ struct PadProjectOutline: View {
             case .archive, .restore:
                 if let task, task.archived == (action == .restore) { toggleTaskArchive(task) }
             case .delete:
-                if let task, canClean(task, session) { clean(task, session) }
-                else if let task { onEntityRoute(.deleteTask(task)) }
+                if let task { requestTaskSessionDeletion(task, session) }
                 else { confirmChatDeletion(session) }
             }
         }
@@ -1213,6 +1225,21 @@ struct PadProjectOutline: View {
             }
             .modifier(layout)
             .modifier(sessionSwipe(session, task: task))
+            .taskSessionCleanupRow(workspace.cleanup, taskID: task.id, sessionID: session.id, title: session.title) { undo in
+                VStack(alignment: .leading, spacing: layout.tablet ? 2 : 0) {
+                    layout.heading(session.title, dynamicTypeSize: dynamicTypeSize) {
+                        if isPhone {
+                            phoneTimestamp(ConversationTimestampText.date(from: workspace.phoneMessageTime(session)))
+                        }
+                    }
+                    .foregroundStyle(.primary.opacity(0.64))
+                    .fixedSize(horizontal: false, vertical: true)
+                    undo
+                }
+                .padding(.leading, layout.titleLeadingInset(card: usesCards && session.projectId != nil))
+                .padding(.trailing, layout.phoneGroup ? PadSessionListRow.phoneGroupInset : ProjectOutlineMetrics.rowSpacing)
+                .padding(.top, layout.phoneGroup ? 10 : 0)
+            }
             if let parentID = hierarchyProjection.footerParentByRowID[task.id],
                let parentTask = hierarchyProjection.taskByID[parentID] {
                 childrenFooter(parentTask)
@@ -1365,17 +1392,11 @@ struct PadProjectOutline: View {
 
             Divider()
 
-            if !task.archived {
-                Button("删除任务会话和历史", systemImage: "trash", role: .destructive) {
-                    clean(task, session)
-                }.disabled(!canClean(task, session))
+            Button("删除会话", systemImage: "trash", role: .destructive) {
+                requestTaskSessionDeletion(task, session)
             }
-            Button(role: .destructive) {
-                onEntityRoute(.deleteTask(task))
-            } label: {
-                Label("查看删除影响…", systemImage: "trash")
-            }
-            .disabled(isDeleting || entityCommands.isBusy)
+            .disabled(isDeleting || !canCreateHere || workspace.cleanup.isPending(task.id)
+                      || session.logicalSessionId == nil || session.logicalSessionId != task.logicalSessionId)
         }
 
         if layout.phoneGroup {

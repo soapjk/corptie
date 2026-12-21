@@ -110,7 +110,13 @@ struct PadSessionListRow: ViewModifier {
 
     private var separatorInset: CGFloat {
         if phoneGroup { return leadingInset(for: nextDepth ?? depth) }
-        return leadingInset(for: depth) + (showsProjectAvatar ? Self.avatarSize + ProjectOutlineMetrics.rowSpacing : Self.titleInset)
+        return titleLeadingInset(card: false)
+    }
+
+    func titleLeadingInset(card: Bool) -> CGFloat {
+        let inset = leadingInset(for: depth)
+        if phoneGroup || card { return inset }
+        return inset + (showsProjectAvatar ? Self.avatarSize + ProjectOutlineMetrics.rowSpacing : Self.titleInset)
     }
 
     func label<Label: View>(@ViewBuilder _ content: () -> Label) -> some View {
@@ -122,6 +128,19 @@ struct PadSessionListRow: ViewModifier {
     }
 
     /// Keep the title independent of the width of the child-session controls.
+    func heading<Time: View>(_ title: String, dynamicTypeSize: DynamicTypeSize, @ViewBuilder time: () -> Time) -> some View {
+        let fonts = PadPhoneTypography(dynamicTypeSize)
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(title)
+                .font(tablet ? PadOutlineMetrics.sessionTitle : fonts.title)
+                .multilineTextAlignment(.leading).lineLimit(!tablet && dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+            Spacer(minLength: 0)
+            time().font(fonts.date).layoutPriority(1)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
     func phoneContent<Time: View, Status: View, Actions: View>(
         _ title: String, dynamicTypeSize: DynamicTypeSize,
         @ViewBuilder time: () -> Time,
@@ -133,15 +152,7 @@ struct PadSessionListRow: ViewModifier {
         let metadata = largeText ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 0))
                                  : AnyLayout(HStackLayout(spacing: 6))
         return VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(title)
-                    .font(fonts.title)
-                    .multilineTextAlignment(.leading).lineLimit(largeText ? 2 : 1)
-                Spacer(minLength: 0)
-                time().font(fonts.date).layoutPriority(1)
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+            heading(title, dynamicTypeSize: dynamicTypeSize, time: time)
 
             metadata {
                 status()

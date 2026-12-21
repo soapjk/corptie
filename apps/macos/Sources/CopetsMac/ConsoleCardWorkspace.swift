@@ -265,7 +265,10 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
                               ScrollView {
                                LazyVStack(alignment: .leading, spacing: 12) {
                                 Text(browsing.name).font(.headline)
-                                ForEach(pageTasks.filter { !isDeferred($0) }) { task in card(task) }
+                                ForEach(pageTasks.filter { !cleanup.hiddenTaskIDs.contains($0.id) && !isDeferred($0) }) { task in
+                                    card(task)
+                                        .taskSessionCleanupRow(cleanup, taskID: task.id, sessionID: task.currentSessionId, title: task.title)
+                                }
                                 if let loadError { Text(loadError).foregroundStyle(.red) }
                                 if hasMore || loadError != nil {
                                     Button(isLoading ? L10n("加载中…") : L10n("加载更多")) { loadPage(browsing, reset: false) }
@@ -319,7 +322,8 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
         }
         .task(id: canvasRequest) {
             guard let request = canvasRequest else { return }
-            let result = await planner.prepare(request, projects: projects, tasks: tasks,
+            let hidden = cleanup.hiddenTaskIDs
+            let result = await planner.prepare(request, projects: projects, tasks: hidden.isEmpty ? tasks : tasks.filter { !hidden.contains($0.id) },
                 orderedIDs: sessionIndex.orderedIDs.filter { AppStateStore.shared.deviceProjects.includes($0) }, lookup: sessionIndex.taskSessionLookup,
                 previous: canvas, deferred: deferred)
             guard !Task.isCancelled, let result, request == canvasRequest else { return }
@@ -349,9 +353,11 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
         .onReceive(AppStateStore.shared.$syncError.removeDuplicates()) { syncError = $0 }
     }
 
+    private var cleanup: TaskSessionCleanup { BackgroundTaskCenter.shared.taskSessionCleanup }
+
     private var canvasRequest: ProjectCanvasRequest? {
         guard isActive else { return nil }
-        return ProjectCanvasRequest(entities: entityRevision, devices: deviceRevision,
+        return ProjectCanvasRequest(entities: entityRevision &+ cleanup.revision, devices: deviceRevision,
             sessions: sessionRevision, selectedTaskID: selectedTaskID,
             query: query, sort: sortMode, archive: showsArchive, expanded: expandedChildGroups,
             fixed: displayPreferences.taskIDs, deferralRevision: deferralRevision)
@@ -383,7 +389,9 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
                                     .font(.caption).buttonStyle(.corptieInline)
                                     .accessibilityLabel(L10n(expandedChildGroups.contains(task.id) ? "收起子任务" : "展开子任务"))
                                 }
-                            }.padding(.leading,CGFloat(min(hierarchy.depths[task.id] ?? 0,6))*14)
+                            }
+                            .taskSessionCleanupRow(cleanup, taskID: task.id, sessionID: task.currentSessionId, title: task.title)
+                            .padding(.leading,CGFloat(min(hierarchy.depths[task.id] ?? 0,6))*14)
                         }
                     }
                 }

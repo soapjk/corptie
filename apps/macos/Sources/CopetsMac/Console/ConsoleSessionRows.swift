@@ -104,6 +104,8 @@ struct ConsoleSessionRow<MenuContent: View>: View {
             .contextMenu {
                 menuContent(session, $isRenaming)
             }
+            .taskSessionCleanupRow(BackgroundTaskCenter.shared.taskSessionCleanup, taskID: session.taskId,
+                                   sessionID: session.id, title: session.title, timestamp: session.lastMessageAt)
         .sheet(isPresented: $isRenaming) {
             // The sheet inherits the injected client. Observing it here would
             // invalidate every mounted row on unrelated client publications.
@@ -255,7 +257,6 @@ struct ConsoleSessionListItem: View {
     @State private var presentation: ConsoleRowPresentation?
     @Environment(\.consoleTrailingDisclosure) private var trailingDisclosure
     @Environment(\.consoleSessionCardHandlesFeedback) private var inCard
-    @Environment(\.consoleCardPosition) private var position
     var showsHoverFeedback = true
     var inProjectOutline = false
     let title: String
@@ -396,21 +397,7 @@ struct ConsoleSessionListItem: View {
     var body: some View {
         let activity = sessionActivity
         let status = statusText(activity)
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Text(title)
-                    .font(.system(size: 13, weight: .medium))
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityHidden(true)
-                if let timestamp = session?.lastMessageAt {
-                    ConsoleSessionTime(timestamp: timestamp)
-                        .font(.system(size: 11).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .fixedSize()
-                }
-            }
-            .allowsHitTesting(false)
+        ConsoleSessionLines(title: title, timestamp: session?.lastMessageAt, inProjectOutline: inProjectOutline) {
             HStack(spacing: 4) {
                 HStack(spacing: 4) {
                     TaskActivityIndicator(activity: activity, lifecycleState: task?.lifecycleState ?? "",
@@ -432,10 +419,6 @@ struct ConsoleSessionListItem: View {
             .font(.system(size: 12))
             .frame(height: 16)
         }
-        .lineLimit(1)
-        .padding(.leading, ConsoleSessionItemLayout.titleLeadingInset + (inCard ? position.contentInset : 0))
-        .padding(.trailing, ConsoleSessionItemLayout.avatarTrailingInset)
-        .padding(.leading, inProjectOutline && !inCard ? ConsoleSessionItemLayout.compactLeadingInset : 0)
         .frame(height: inCard ? nil : layout.height)
         .frame(maxHeight: inCard ? .infinity : nil)
         // Keep the entire card selectable behind the independent second-line actions.
@@ -456,6 +439,50 @@ struct ConsoleSessionListItem: View {
         .disabled(task?.deletionStatus == "deleting")
         .help([title, outlineActivity.map { L10n($0.title) } ?? status,
                outlineActivity.flatMap { $0.reason.isEmpty ? nil : $0.reason }].compactMap { $0 }.joined(separator: " · "))
+    }
+}
+
+private struct ConsoleSessionLines<Status: View>: View {
+    @Environment(\.consoleSessionCardHandlesFeedback) private var inCard
+    @Environment(\.consoleCardPosition) private var position
+    let title: String
+    let timestamp: String?
+    var inProjectOutline = false
+    var pending = false
+    @ViewBuilder let status: Status
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: pending ? 2 : 0) {
+            HStack(spacing: 8) {
+                Text(title)
+                    .font(.system(size: 13, weight: .medium))
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .opacity(pending ? 0.64 : 1)
+                    .accessibilityHidden(true)
+                if let timestamp {
+                    ConsoleSessionTime(timestamp: timestamp)
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                }
+            }
+            .allowsHitTesting(false)
+            status
+        }
+        .lineLimit(1)
+        .padding(.leading, ConsoleSessionItemLayout.titleLeadingInset + (inCard ? position.contentInset : 0))
+        .padding(.trailing, ConsoleSessionItemLayout.avatarTrailingInset)
+        .padding(.leading, inProjectOutline && !inCard ? ConsoleSessionItemLayout.compactLeadingInset : 0)
+    }
+}
+
+extension View {
+    func taskSessionCleanupRow(_ cleanup: TaskSessionCleanup, taskID: String?, sessionID: String?,
+                               title: String, timestamp: String? = nil) -> some View {
+        taskSessionCleanupRow(cleanup, taskID: taskID, sessionID: sessionID, title: title) { undo in
+            ConsoleSessionLines(title: title, timestamp: timestamp, pending: true) { undo }
+        }
     }
 }
 
