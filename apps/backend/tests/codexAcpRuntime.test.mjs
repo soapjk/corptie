@@ -314,13 +314,25 @@ test("selecting a model on a detached thread does not resume it", async () => {
   await f.runtime.close();
 });
 
-test("busy selection leaves the current prompt alone and the next prompt uses its saved configuration", async () => {
-  const f = fixture();
+test("busy selection leaves the current prompt alone and applies model, reasoning and Fast before the next prompt", async t => {
+  const configOptions = [
+    { id: "model", category: "model", currentValue: "previous" },
+    { id: "effort", category: "thought_level", currentValue: "low" },
+    { id: "fast-mode", category: "speed", currentValue: "off" }
+  ];
+  const calls = [];
+  const f = fixture((method, input) => {
+    if (method === "session/new") return { sessionId: "session", configOptions };
+    if (method === "session/set_config_option") {
+      calls.push([input.configId, input.value]);
+      configOptions.find(option => option.id === input.configId).currentValue = input.value;
+      return { configOptions };
+    }
+  });
+  t.after(() => f.runtime.close());
   await f.runtime.startThread({ cwd: "/work" });
   const record = f.runtime.sessions.get("session");
   const finish = Promise.withResolvers();
-  const calls = [];
-  record.conversation.configure = async (key, value) => calls.push([key, value]);
   record.conversation.prompt = async () => {
     calls.push(["prompt"]);
     f.runtime.markStarted(record, record.turn);
@@ -328,14 +340,13 @@ test("busy selection leaves the current prompt alone and the next prompt uses it
   };
   await f.runtime.startTurn("session", "first");
   const done = record.turn.done;
-  const selection = { model: "next", reasoningEffort: "high" };
+  const selection = { model: "next", reasoningEffort: "high", serviceTier: "priority" };
   await f.runtime.configureNextTurn("session", selection, "running", () => assert.fail("unexpected reattach"));
   assert.deepEqual(calls, [["prompt"]]);
   finish.resolve({ stopReason: "end_turn" });
   await done;
   await f.runtime.startTurn("session", "second", selection);
-  assert.deepEqual(calls.slice(1), [["model", "next"], ["thought_level", "high"], ["prompt"]]);
-  await f.runtime.close();
+  assert.deepEqual(calls.slice(1), [["model", "next"], ["effort", "high"], ["fast-mode", "on"], ["prompt"]]);
 });
 
 test("only an identity-matched ACP not-found response enters binding recovery", async () => {

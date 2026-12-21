@@ -64,7 +64,7 @@ export function sessionActionAvailability(action, session, providerOrDescriptor,
     return unavailable("CAPABILITY_UNSUPPORTED", false);
   }
 
-  if (["switchServiceTier", "updatePermissions"].includes(action) && ["running", "blocked"].includes(session.status)) {
+  if (action === "updatePermissions" && ["running", "blocked"].includes(session.status)) {
     return unavailable("SESSION_BUSY", true);
   }
   const legacy = session.capabilities ?? {};

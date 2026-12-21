@@ -755,14 +755,19 @@ test("production Codex registry and stored Session round-trip mobile Fast select
   f.store.upsertSession({ ...f.store.getSession(sessionId), provider: providerId,
     external: { provider: providerId, threadId: "thread", currentModel: "alternate", currentReasoningLevel: "high" } });
   const applied = [];
+  const deferred = [];
+  let preparing = 0;
   const { updateCodexProviderConfiguration } = createCodexSessionCommands({
     store: f.store, now: () => new Date().toISOString(), upsertManagedCodexSession: session => f.store.upsertSession(session)
   });
   const registry = createProviderRuntimeRegistryComposition(new Proxy({
     claudeProviderRuntime: { descriptor: { id: "claude-sdk", displayName: "Claude", transport: "acp" } },
     openClackyManager: {}, updateCodexProviderConfiguration,
-    prepareCodexProviderExecution: async () => ({ prepared: true }),
-    codexRuntime: { updateThreadSettings: async (id, options) => applied.push([id, options]) },
+    prepareCodexProviderExecution: async () => { preparing++; return { prepared: true }; },
+    codexRuntime: {
+      updateThreadSettings: async (id, options) => applied.push([id, options]),
+      configureNextTurn: async (id, options, status) => deferred.push([id, options, status])
+    },
     loadCodexModels: async () => ({ currentModel: "base", models: [{ id: "alternate", name: "Other", audioInput: true,
       serviceTiers: [{ id: "priority", name: "Fast", private: "hidden" }] }] })
   }, { get: (target, key) => target[key] ?? (() => assert.fail(String(key))) }));
@@ -787,6 +792,22 @@ test("production Codex registry and stored Session round-trip mobile Fast select
     assert.equal((await api.capabilities(identity, sessionId)).currentServiceTier, serviceTier);
     assert.deepEqual(applied.at(-1), ["thread", { model: "alternate", serviceTier }]);
   }
+  for (const [status, serviceTier] of [["running", "priority"], ["blocked", "default"]]) {
+    const session = f.store.getSession(sessionId);
+    f.store.upsertSession({ ...session, status, external: { ...session.external, activeTurnId: "turn:current" } });
+    assert.equal((await api.capabilities(identity, sessionId)).switchServiceTier.available, true);
+    const config = await api.configuration(identity, sessionId, { serviceTier });
+    assert.equal(config.currentServiceTier, serviceTier);
+    assert.equal(config.currentModel, "alternate");
+    assert.equal(config.currentReasoningLevel, "high");
+    const saved = f.store.getSession(sessionId);
+    assert.equal(saved.status, status);
+    assert.equal(saved.external.activeTurnId, "turn:current");
+    assert.equal(saved.external.currentServiceTier, serviceTier);
+    assert.deepEqual(deferred.at(-1), ["thread", { serviceTier }, status]);
+  }
+  assert.equal(deferred.length, 2);
+  assert.equal(preparing, 2);
   const denied = new ClientSessionAPI({ store: f.store, ...callbacks,
     actions: () => ({ switchModel: { available: true }, switchServiceTier: { available: false, reason: "SESSION_BUSY" } }),
     composer: api.composer });

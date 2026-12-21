@@ -26,7 +26,7 @@ extension PadWorkspace {
     }
 
     func selectedCapabilityKey(_ connection: PadConnection) -> String {
-        // Other composer actions (e.g. switching service tier) change while running.
+        // Actions such as stopping the current turn change while running.
         "\(selection ?? "")|\(timelineGeneration)|\(connection.serverID)|\(connection.address)|\(connection.deviceID ?? "")|\(connection.connected)|\(connection.recoveryRevision)|\(capabilityRefreshRevision)|\(selectedSessionIsRunning)"
     }
 
