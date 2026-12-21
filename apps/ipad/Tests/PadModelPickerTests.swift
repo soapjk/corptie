@@ -75,6 +75,7 @@ struct PadModelPickerTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let workspace = PadWorkspace(defaults: defaults)
         workspace.selection = "session"
+        workspace.syncExecutionStatus = "running"
         let decoder = JSONDecoder()
         workspace.capabilities = try decoder.decode(ClientSessionCapabilities.self, from: backend.configuration)
         workspace.composerConfiguration = try decoder.decode(ClientComposerConfiguration.self, from: backend.configuration)
@@ -108,6 +109,12 @@ struct PadModelPickerTests {
             try await adapter.applySettings(.init(providerId: "different", model: "a"), switchedProvider: false)
         }
         #expect(backend.requests == expected)
+        var standard = desired
+        standard.serviceTier = "default"
+        try await adapter.applySettings(standard, switchedProvider: false)
+        #expect(backend.requests == expected + [["serviceTier": "default"]])
+        #expect(workspace.capabilities?.currentServiceTier == "default")
+        #expect(workspace.syncExecutionStatus == "running")
     }
 }
 

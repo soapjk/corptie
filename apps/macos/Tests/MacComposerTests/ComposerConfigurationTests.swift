@@ -427,10 +427,11 @@ final class ComposerConfigurationTests: XCTestCase {
         let client = BackendClient(appState: store)
         _ = try store.deviceProjects.insert(project, created: true)
         var session = TaskSession.workspace(try XCTUnwrap(route.workspaceScope), owner: "logical:slider",
-            task: "task:slider", project: "p", title: "Slider", role: nil, updated: "now", status: "complete")
+            task: "task:slider", project: "p", title: "Slider", role: nil, updated: "now", status: "running")
         let capabilities = """
         {"schemaVersion":1,"sessionId":"session:slider","providerId":"engine","currentModel":"m","currentReasoningLevel":"medium",
-         "readMessages":true,"send":{"available":true},"stop":{"available":false},"switchReasoning":{"available":true}}
+         "readMessages":true,"send":{"available":true},"stop":{"available":true},"switchReasoning":{"available":true},
+         "switchServiceTier":{"available":true},"currentServiceTier":"default"}
         """
         session.applyWorkspaceCapabilities(try JSONDecoder().decode(ClientSessionCapabilities.self, from: Data(capabilities.utf8)))
         store.deviceProjects.accept(session)
@@ -438,7 +439,7 @@ final class ComposerConfigurationTests: XCTestCase {
         let catalog = ProviderCatalogStore(baseURL: url, publishError: { XCTFail($0 ?? "Unexpected catalog failure") })
         catalog.bind(project, session: session)
         let model = CodexModel(id: "m", name: "Model", description: nil, defaultReasoningLevel: "medium",
-                               reasoningLevels: ["low", "medium", "high"], serviceTiers: nil)
+                               reasoningLevels: ["low", "medium", "high"], serviceTiers: [.init(id: "priority", name: "Fast")])
         catalog.acceptModels(.init(currentModel: "m", currentReasoningLevel: "medium", catalog: [model]), for: "engine")
         // Deliberately keep the original page snapshot through both responses.
         let host = NSHostingView(rootView: ComposerProviderModelPicker(context: .session(session), activeModels: [model],
@@ -452,6 +453,8 @@ final class ComposerConfigurationTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(60))
         func slider() throws -> AnyObject { try XCTUnwrap(find("composer-reasoning-slider", in: host)) }
+        let fast = try XCTUnwrap(find("composer-fast-mode", in: host))
+        XCTAssertEqual(fast.isAccessibilityEnabled?(), true, "A running turn accepts Fast for the next turn")
         func settle(line: UInt = #line, until ready: () -> Bool) async throws {
             let start = ContinuousClock.now
             let deadline = start + .seconds(2)

@@ -578,6 +578,7 @@
 "本次操作记录你的人工确认，不代表自动化测试已通过，也不会自动合并主分支。" = "This records your manual approval. It does not mark automated tests as passed or merge into main.";
 "本轮合并已取消并回滚，来源 Worktree 提交已保留。" = "Merge cancelled and rolled back. Source Worktree commits were kept.";
 "本轮结束后可切换 Fast 模式。" = "You can switch Fast mode after this turn.";
+"更改将在下一轮生效。" = "Changes apply next turn.";
 "条件" = "Condition";
 "来源 Session：%@，目标 Session：%@" = "Source session — %@, target session — %@";
 "来源 Worktree" = "Source Worktree";

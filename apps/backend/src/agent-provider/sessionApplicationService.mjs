@@ -1154,9 +1154,6 @@ export class SessionApplicationService {
     if (current?.awaitingStartupBinding) {
       throw Object.assign(new Error("Session is not ready."), { code: "SESSION_NOT_READY", statusCode: 409 });
     }
-    if (["running", "blocked"].includes(current?.status)) {
-      throw Object.assign(new Error("Wait for the current turn before changing service tier."), { code: "SESSION_BUSY", statusCode: 409 });
-    }
     const value = requiredText(tier, "service tier");
     // Turning Fast off must still work after an account or catalog change.
     if (value !== "default") {

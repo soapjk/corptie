@@ -578,7 +578,7 @@ private struct PadModelMenu: View {
         }
         .accessibilityLabel(currentModelLabel)
         .accessibilityValue(isFast ? PadL10n("Fast") : "")
-        .accessibilityHint(Text("打开模型与推理设置", bundle: .module))
+        .accessibilityHint(Text(PadL10n("打开模型与推理设置")))
         .accessibilityIdentifier("conversation-composer-model")
         .conversationCard(isPresented: $isPresented, mobileAlignment: .bottom, surface: .modelPicker,
                           dismissOnDeactivate: { !applying }) {
@@ -595,10 +595,12 @@ private struct PadModelMenu: View {
                 let selection = SessionModelSelection(providerId: id, model: config.currentModel,
                     reasoningLevel: config.currentReasoningLevel, serviceTier: config.currentServiceTier)
                 let source = reasoningTarget
+                let state = SessionExecutionState(executionStatus: workspace.syncExecutionStatus ?? workspace.detailSession(sessionID)?.executionStatus)
+                let nextTurn = state == .running || state == .blocked
                 MobileConversationModelPicker(search: $search, providers: choices, selection: selection,
                     catalog: models(config), session: config,
                     blocked: !canConfigure || reasoningPending || workspace.configuringComposer || store.busy,
-                    notice: failure ?? store.error,
+                    notice: failure ?? store.error ?? (nextTurn ? PadL10n("更改将在下一轮生效。") : nil),
                     load: { target, _ in
                         if target == id { return (models(try await adapter.reload()), nil) }
                         let api = ClientSessionAPI(transport: try await connection.transport())

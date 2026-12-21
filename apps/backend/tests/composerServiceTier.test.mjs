@@ -33,26 +33,35 @@ test('tier validates supported model, explicit standard reset, and capability', 
   assert.deepEqual(unsupported.calls, []);
 });
 
-test('busy session does not change tier; unsupported model resets before switching', async () => {
-  const busy = fixture({ status: 'running' });
-  await assert.rejects(busy.service.switchServiceTier('s', 'priority'), { code: 'SESSION_BUSY' });
-  assert.deepEqual(busy.calls, []);
-  assert.equal(sessionActionAvailability('switchServiceTier', busy.session, busy.provider).available, false);
-  const f = fixture({ tier: 'priority' });
+test('running and approval-blocked sessions allow both Fast selections but keep permission changes locked', async () => {
+  for (const status of ['running', 'blocked']) {
+    const f = fixture({ status });
+    f.provider.descriptor.capabilities.push(C.PERMISSIONS_UPDATE);
+    assert.equal(sessionActionAvailability('switchServiceTier', f.session, f.provider).available, true);
+    assert.equal(sessionActionAvailability('updatePermissions', f.session, f.provider).reason, 'SESSION_BUSY');
+    await f.service.switchServiceTier('s', 'priority');
+    await f.service.switchServiceTier('s', 'default');
+    await assert.rejects(f.service.switchServiceTier('s', 'ultrafast'), { code: 'SERVICE_TIER_UNSUPPORTED' });
+    assert.deepEqual(f.calls, [[C.SERVICE_TIER_SWITCH, 'priority'], [C.SERVICE_TIER_SWITCH, 'default']]);
+    assert.equal(f.session.status, status);
+  }
+});
+
+test('switching to an unsupported model resets Fast before switching even during a turn', async () => {
+  const f = fixture({ status: 'running', tier: 'priority' });
   await f.service.switchModel('s', 'other');
   assert.deepEqual(f.calls, [[C.SERVICE_TIER_SWITCH, 'default'], [C.MODEL_SWITCH, 'other']]);
 });
 
-test('explicit reset survives a missing catalog and Fast stays locked during startup or approval', async () => {
+test('explicit reset survives a missing catalog and Fast stays locked during startup', async () => {
   const f = fixture({ tier: 'priority' });
   f.service.listModels = () => assert.fail('reset must not depend on model discovery');
   await f.service.switchServiceTier('s', 'default');
   assert.equal(f.session.external.currentServiceTier, 'default');
   f.session.awaitingStartupBinding = true;
+  assert.equal(sessionActionAvailability('switchServiceTier', f.session, f.provider).reason, 'SESSION_NOT_READY');
   await assert.rejects(f.service.switchServiceTier('s', 'priority'), { code: 'SESSION_NOT_READY' });
-  const blocked = fixture({ status: 'blocked' });
-  await assert.rejects(blocked.service.switchServiceTier('s', 'priority'), { code: 'SESSION_BUSY' });
-  assert.deepEqual(blocked.calls, []);
+  assert.deepEqual(f.calls, [[C.SERVICE_TIER_SWITCH, 'default']]);
 });
 
 test('dispatcher reads durable session tier rather than global defaults', async () => {

@@ -241,9 +241,8 @@ struct ComposerProviderModelPicker: View {
             return ComposerServiceTier(tiers: tiers, current: selection.wrappedValue, available: true)
         case .session(let session):
             guard let action = session.actions?.switchServiceTier else { return nil }
-            let busy = session.executionTaskStatus == .running || session.executionTaskStatus == .blocked
             return ComposerServiceTier(tiers: tiers, current: session.external?.currentServiceTier,
-                available: action.available && !busy, reason: action.reason ?? (busy ? "SESSION_BUSY" : nil))
+                available: action.available, reason: action.reason)
         }
     }
 
@@ -324,8 +323,8 @@ struct ComposerProviderModelPicker: View {
                         reasoning
                     }
                 }
-                if current, let session = context.session, session.status == .running || session.status == .blocked {
-                    Text(L10n("Model and reasoning changes apply next turn."))
+                if current, let session = context.session, session.executionTaskStatus == .running || session.executionTaskStatus == .blocked {
+                    Text(L10n("Changes apply next turn."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if let message = note ?? loadError { Text(message).font(.caption).lineLimit(3).help(message).textSelection(.enabled) }
