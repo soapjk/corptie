@@ -1,7 +1,8 @@
 import { readTaskResource } from "./repositories/sessionOwnershipRepository.mjs";
 import { sessionForkDomainHandlers } from "./sessionForkDomain.mjs";
 import { migrationComplete } from "./historyReadSources.mjs";
-import { eraseSessionRowsPage, eventErasurePredicates, fenceErasedBindings, sessionReceiptPage } from "./sessionErasure.mjs";
+import { eraseSessionRowsPage, eventErasurePredicates, fenceErasedBindings } from "./sessionErasure.mjs";
+import { deleteOwnedWriteReceipts } from "./storeWriteReceipts.mjs";
 import { childCreationSource } from "./childCreationSource.mjs";
 import { assignedConflictTargets } from "../application/worktreeExecutionBarrier.mjs";
 import { isMainThread } from "node:worker_threads";
@@ -413,19 +414,14 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       store.db.run("UPDATE session_erasure_jobs SET targets_json=? WHERE session_id=?",[JSON.stringify(job),sessionId]);
       return job;
     },
-    advanceSessionErasure(sessionId, target, after = 0) {
+    advanceSessionErasure(sessionId, target) {
       const row = store.selectOne("SELECT targets_json FROM session_erasure_jobs WHERE session_id=?", [sessionId]);
       if (!row) return;
       const job = JSON.parse(row.targets_json);
       if (target === "complete") {
         if (job.threads.length) fail("SESSION_PROVIDER_CLEANUP_PENDING");
-        const page = sessionReceiptPage(store, sessionId, job.logicalSessionId, after);
-        if (page.matches.length) {
-          store.db.run("DELETE FROM store_write_receipts WHERE rowid IN (SELECT value FROM json_each(?))",
-            [JSON.stringify(page.matches)]);
-        }
-        if (page.next != null) return page.next;
         const ids = [sessionId, job.logicalSessionId ?? sessionId];
+        deleteOwnedWriteReceipts(store, ids);
         store.db.run("DELETE FROM session_erasure_observations WHERE session_id=?", [sessionId]);
         // Preserve revision numbers, but make older cursors refresh from the
         // current inventory without storing a deleted session's identity.

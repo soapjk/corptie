@@ -220,29 +220,40 @@ test('the background sweep resumes old RESTRICT jobs, removing publish receipts 
   assert.deepEqual(seed.selectAll("PRAGMA foreign_key_check"), []);
 });
 
-test("receipt cleanup commits bounded pages, skips empty writes and resumes before dropping the deletion marker", async t => {
+test("erasure uses indexed ownership, preserves text mentions and rolls back with the deletion marker", async t => {
   const f = await fixture(t), {seed, input} = f;
   const service = f.application();
-  seed.db.run(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<900)
-    INSERT INTO store_write_receipts(request_id,method,result_json,committed_at)
-    SELECT 'page:'||i,'test',json_object('value',CASE WHEN i=1 THEN 'session:delete'
-      WHEN i IN (800,900) THEN 'logical:delete' ELSE 'session:delete:other' END),
-      strftime('%Y-%m-%dT%H:%M:%fZ','now') FROM n`);
-  seed.db.run(`CREATE TRIGGER fail_receipt_page BEFORE DELETE ON store_write_receipts
-    WHEN OLD.request_id='page:800' BEGIN SELECT RAISE(ABORT,'later receipt page failed'); END`);
+  const {encodeStoreWriteResult, recordStoreWriteReceipt, deleteOwnedWriteReceipts} =
+    await import("../src/store/storeWriteReceipts.mjs");
+  for (const [id, result] of [
+    ["owned", {sessionId:input.id, logicalSessionId:"logical:delete"}],
+    ["nested", {route:{logicalSessionId:"logical:delete"}}],
+    ["unrelated", {sessionId:"session:unrelated", text:input.id}]
+  ]) {
+    const owners = new Set();
+    const encoded = encodeStoreWriteResult(result, owners);
+    assert.equal(encoded, JSON.stringify({value:result}));
+    recordStoreWriteReceipt(seed, id, "test", encoded, undefined, owners);
+  }
+  const plan = [];
+  deleteOwnedWriteReceipts({run(sql,args) {
+    plan.push(...seed.selectAll("EXPLAIN QUERY PLAN " + sql,args).map(row => row.detail));
+  }}, [input.id,"logical:delete"]);
+  assert.ok(plan.some(line => line.includes("SEARCH store_write_receipt_owners")), plan.join("\n"));
+  assert.ok(plan.some(line => line.includes("SEARCH store_write_receipts")), plan.join("\n"));
+  assert.ok(!plan.some(line => line.includes("SCAN store_write_receipt")), plan.join("\n"));
+  seed.db.run(`CREATE TRIGGER fail_owned BEFORE DELETE ON store_write_receipts
+    WHEN OLD.request_id='owned' BEGIN SELECT RAISE(ABORT,'owned receipt failed'); END`);
   try {
-    await assert.rejects(service.deleteSession(input.id), /later receipt page failed/);
-  } finally { seed.db.run("DROP TRIGGER fail_receipt_page"); }
-  assert.equal(seed.selectOne("SELECT 1 FROM store_write_receipts WHERE request_id='page:1'"), null);
-  assert.ok(seed.selectOne("SELECT 1 FROM store_write_receipts WHERE request_id='page:800'"));
+    await assert.rejects(service.deleteSession(input.id), /owned receipt failed/);
+  } finally { seed.db.run("DROP TRIGGER fail_owned"); }
   assert.ok(await f.store.readSessionErasure(input.id));
   assert.ok(seed.selectOne("SELECT 1 FROM erased_session_ids WHERE id=?", [input.id]));
-  assert.equal(seed.selectOne(`SELECT count(*) AS n FROM store_write_receipts
-    WHERE method='advanceSessionErasure' AND json_type(result_json,'$.value')='integer'`).n, 1);
   await service.deleteSession(input.id);
   assert.equal(await f.store.readSessionErasure(input.id), null);
-  assert.equal(seed.selectOne("SELECT count(*) AS n FROM store_write_receipts WHERE request_id LIKE 'page:%'").n, 897);
-  assert.equal(seed.selectOne("SELECT 1 FROM store_write_receipts WHERE request_id IN ('page:800','page:900')"), null);
+  assert.equal(seed.selectOne("SELECT 1 FROM store_write_receipts WHERE request_id IN ('owned','nested')"), null);
+  assert.equal(seed.selectOne("SELECT 1 FROM store_write_receipt_owners WHERE owner_id IN (?,?)", [input.id,"logical:delete"]),null);
+  assert.ok(seed.selectOne("SELECT 1 FROM store_write_receipts WHERE request_id='unrelated'"));
   assert.deepEqual(f.calls, ["native:delete"]);
 });
 

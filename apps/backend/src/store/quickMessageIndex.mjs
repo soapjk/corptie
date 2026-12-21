@@ -113,6 +113,7 @@ function writeContribution(db, row) {
     if (row) db.run("DELETE FROM quick_message_contributions_v1 WHERE source_row=?", [row.rowid]);
     return;
   }
+  if (row.contribution_current) return;
   db.run(`DELETE FROM quick_message_contributions_v1 WHERE source_row=?
     AND (session_id<>? OR text<>? OR created_at<>?)`, [row.rowid, row.session_id, row.text, row.created_at]);
   db.run("INSERT OR IGNORE INTO quick_message_contributions_v1 VALUES(?,?,?,?)",
@@ -121,7 +122,9 @@ function writeContribution(db, row) {
 
 export function refreshMessageContribution(db, sessionId, itemId) {
   const row = db.get(`SELECT rowid,session_id,type,status,queue_visibility,presentation_role,raw_metadata_json,
-    CASE WHEN length(text) BETWEEN 1 AND 80 THEN text END AS text,created_at
-    FROM session_items WHERE session_id=? AND id=?`, [sessionId, itemId]);
+    CASE WHEN length(text) BETWEEN 1 AND 80 THEN text END AS text,created_at,
+    EXISTS(SELECT 1 FROM quick_message_contributions_v1 c WHERE c.source_row=i.rowid
+      AND c.session_id=i.session_id AND c.text=i.text AND c.created_at=i.created_at) AS contribution_current
+    FROM session_items i WHERE session_id=? AND id=?`, [sessionId, itemId]);
   writeContribution(db, row);
 }

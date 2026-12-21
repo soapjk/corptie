@@ -1,17 +1,3 @@
-// Receipt results may include either session ID. Bound the scan itself, including
-// when nothing matches. A LIMIT on the number deleted would still scan the table.
-export function sessionReceiptPage(store, sessionId, logicalId, after) {
-  const limit = 256;
-  const rows = store.selectAll(`SELECT rowid AS id,
-    instr(result_json, ?) OR instr(result_json, ?) AS matched
-    FROM store_write_receipts WHERE rowid > ? ORDER BY rowid LIMIT ?`,
-    [JSON.stringify(sessionId), JSON.stringify(logicalId ?? sessionId), after, limit]);
-  return {
-    next: rows.length === limit ? rows.at(-1).id : undefined,
-    matches: rows.filter(row => row.matched).map(row => row.id)
-  };
-}
-
 // These IDs protect an unfinished deletion across worker restarts.
 // Completion removes them with the job.
 export function installSessionErasure({db, selectOne, runDataMigrationOnce}) {

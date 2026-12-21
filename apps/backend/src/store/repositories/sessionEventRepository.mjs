@@ -41,19 +41,17 @@ export class SessionEventRepository {
     // The outer Provider ingestion transaction, when present, owns commit and
     // rollback. Standalone callers still receive one BEGIN IMMEDIATE here.
     const appended = this.runInTransaction(() => {
-      if (!this.selectOne("SELECT 1 FROM sessions WHERE id=? AND deleted_at IS NULL", [sessionId])) return null;
-      this.ensureSessionLog(sessionId);
-      const existing = this.selectOne(
-        "SELECT 1 FROM session_events WHERE event_id = ?",
-        [event.eventId]
-      );
-      if (existing) {
+      const row = this.selectOne(
+        `SELECT EXISTS(SELECT 1 FROM session_events WHERE event_id=?) AS duplicate,
+          EXISTS(SELECT 1 FROM session_logs WHERE session_id=s.id) AS has_log,
+          (SELECT MAX(sequence) FROM session_events WHERE session_id=s.id) AS sequence,
+          (SELECT logical_session_id FROM logical_sessions WHERE legacy_session_id=s.id AND deleted_at IS NULL) AS owner
+          FROM sessions s WHERE s.id=? AND s.deleted_at IS NULL`, [event.eventId, sessionId]);
+      if (!row) return null;
+      if (row.duplicate) {
         throw new Error(`Duplicate event_id: ${event.eventId}`);
       }
-      const row = this.selectOne(
-        `SELECT COALESCE(MAX(sequence), 0) AS sequence,
-          (SELECT logical_session_id FROM logical_sessions WHERE legacy_session_id=? AND deleted_at IS NULL) AS owner
-          FROM session_events WHERE session_id = ?`, [sessionId,sessionId]);
+      if (!row.has_log) this.ensureSessionLog(sessionId);
       if (row?.owner && event.logicalSessionId != null && event.logicalSessionId !== row.owner)
         throw Object.assign(new Error("SESSION_OWNER_CHANGED"),{code:"SESSION_OWNER_CHANGED",statusCode:409});
       const sequence = Number(row?.sequence ?? 0) + 1;

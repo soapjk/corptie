@@ -49,17 +49,47 @@ export function ensureStoreWriteReceiptTable(target) {
     committed_at TEXT NOT NULL
   )`);
   execStatement(target, "CREATE INDEX IF NOT EXISTS idx_store_write_receipts_committed_at ON store_write_receipts(committed_at)");
+  // A single mutation may return both a legacy and a logical ID. Only new
+  // writes populate this index. Opening a Store never reads historical results.
+  execStatement(target, `CREATE TABLE IF NOT EXISTS store_write_receipt_owners(
+    owner_id TEXT NOT NULL,
+    request_id TEXT NOT NULL REFERENCES store_write_receipts(request_id) ON DELETE CASCADE,
+    PRIMARY KEY(owner_id, request_id)
+  ) WITHOUT ROWID`);
+  execStatement(target, "CREATE INDEX IF NOT EXISTS idx_receipt_owners_request ON store_write_receipt_owners(request_id)");
+}
+
+// Collect typed IDs during the existing response serialization. Free-form text
+// and command output mentioning another session do not establish ownership.
+export function encodeStoreWriteResult(value, owners) {
+  return JSON.stringify({ value }, function(key, item) {
+    if (typeof item === "string" && item && (
+      /(?:[sS]ession|[tT]ask)_?[iI]d$/.test(key) ||
+      (key === "id" && (this.sessionKind || this.provider || this.lifecycleState))
+    )) owners.add(item);
+    return item;
+  });
+}
+
+export function deleteOwnedWriteReceipts(target, ids) {
+  runStatement(target, `DELETE FROM store_write_receipts WHERE request_id IN (
+    SELECT request_id FROM store_write_receipt_owners WHERE owner_id IN (SELECT value FROM json_each(?))
+  )`, [JSON.stringify(ids)]);
 }
 
 // `encodedResult` is the exact JSON payload the Worker would have returned, so a
 // reconnected reader can hand the caller the original result instead of a
 // placeholder. A null payload means the result could not be persisted; the
 // receipt still proves the commit.
-export function recordStoreWriteReceipt(target, requestId, method, encodedResult, now = new Date().toISOString()) {
+export function recordStoreWriteReceipt(target, requestId, method, encodedResult, now = new Date().toISOString(), owners) {
   const bytes = typeof encodedResult === "string" ? Buffer.byteLength(encodedResult, "utf8") : Infinity;
   const resultJson = bytes <= MAX_RECEIPT_RESULT_BYTES ? encodedResult : null;
   runStatement(target, "INSERT OR REPLACE INTO store_write_receipts(request_id, method, result_json, committed_at) VALUES(?,?,?,?)",
     [requestId, method, resultJson, now]);
+  if (resultJson !== null && owners?.size) {
+    runStatement(target, `INSERT INTO store_write_receipt_owners(owner_id, request_id)
+      SELECT value, ? FROM json_each(?)`, [requestId, JSON.stringify([...owners])]);
+  }
   return { resultAvailable: resultJson !== null };
 }
 

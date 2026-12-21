@@ -23,7 +23,7 @@ import { resolveDataRootLayout } from "../runtime/dataRootLayout.mjs";
 import { environmentName } from "./storeDataLocation.mjs";
 import { resumeQuickMessageIndex } from "./quickMessageIndex.mjs";
 import { serializeStoreDomainError as serializeError } from "./storeDomainErrorWire.mjs";
-import { ensureStoreWriteReceiptTable,
+import { encodeStoreWriteResult, ensureStoreWriteReceiptTable,
   readStoreWriteReceipt, recordStoreWriteReceipt } from "./storeWriteReceipts.mjs";
 import { createSessionLaunchPreparationDomain } from "./sessionLaunchPreparationDomain.mjs";
 import { createRuntimeQueueDomain } from "./runtimeQueueDomain.mjs";
@@ -444,10 +444,11 @@ if (initialized) parentPort.on("message", message => {
           const value = execute();
           notifications.authorityChanges = collectAuthorityChanges(store.db.dependencies("write"));
           const beforeEncode = performance.now();
-          try { encoded = JSON.stringify({ value }); } catch { encoded = null; }
+          const owners = new Set();
+          try { encoded = encodeStoreWriteResult(value, owners); } catch { encoded = null; }
           serializationMs = performance.now() - beforeEncode;
           const receiptStart = performance.now();
-          recordStoreWriteReceipt(store, message.requestId, operation.method, encoded);
+          recordStoreWriteReceipt(store, message.requestId, operation.method, encoded, undefined, owners);
           timings.receiptMs = Math.round(performance.now() - receiptStart);
           return value;
         }, { statement: workerData.databaseStatement, timings })

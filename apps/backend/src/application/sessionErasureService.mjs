@@ -10,13 +10,11 @@ export function createSessionErasure({store, registry, resources, observations, 
   let pageQueue = Promise.resolve();
   let consecutiveTimeouts = 0;
   let resumeAt = 0;
-  function nextPage(sessionId, receiptAfter) {
+  function nextPage(sessionId) {
     const page = pageQueue.then(async () => {
       await new Promise(resolve => setTimeout(resolve, Math.max(1, resumeAt - Date.now())));
       try {
-        const result = receiptAfter == null
-          ? await store.drainSessionErasurePage(sessionId)
-          : await store.advanceSessionErasure(sessionId, "complete", receiptAfter);
+        const result = await store.drainSessionErasurePage(sessionId);
         consecutiveTimeouts = 0;
         return result;
       } catch (error) {
@@ -50,10 +48,7 @@ export function createSessionErasure({store, registry, resources, observations, 
       const name = createHash("sha256").update(job.sessionId).digest("hex") + ".json";
       await unlink(join(directory(), name)).catch(error => { if (error.code !== "ENOENT") throw error; });
     }
-    // A restart can safely rescan earlier pages. Only the final transaction
-    // removes the job, and no page result contains a deleted session ID.
-    let after = 0;
-    while (after != null) after = await nextPage(job.sessionId, after);
+    await store.advanceSessionErasure(job.sessionId,"complete");
     return {ok:true,deleted:true,sessionId:job.sessionId,logicalSessionId:job.logicalSessionId,providerDeleted:true};
   }
   async function erase(id,context,service) {

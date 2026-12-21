@@ -11,6 +11,7 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { eraseSessionRowsPage } from "../src/store/sessionErasure.mjs";
+import { deleteOwnedWriteReceipts } from "../src/store/storeWriteReceipts.mjs";
 
 const hash = value => createHash("sha256").update(value).digest("hex");
 const taskDirectory = id => id.trim().replace(/[^a-zA-Z0-9._-]+/g, "_");
@@ -156,10 +157,10 @@ function purgeRows(db, scope) {
     DELETE FROM tasks WHERE id ${tasks};
     UPDATE session_sync_summary_changes SET session_id='' WHERE session_id ${sessions};
     UPDATE state_change_log SET entity_type='protocol', entity_id='' WHERE entity_id ${sessions} OR entity_id ${tasks};
-    DELETE FROM store_write_receipts WHERE EXISTS (
-      SELECT 1 FROM (SELECT id FROM retired_sessions UNION ALL SELECT id FROM retired_tasks)
-      WHERE instr(result_json, json_quote(id))>0);
   `);
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='store_write_receipt_owners'").get()) {
+    deleteOwnedWriteReceipts(db, [...scope.tasks, ...scope.sessions.flat()]);
+  }
   for (const {sql} of saved) db.exec(sql);
   if (db.prepare("PRAGMA foreign_key_check").get()) throw new Error("Foreign key check failed");
   db.exec("DROP TABLE retired_tasks; DROP TABLE retired_sessions");

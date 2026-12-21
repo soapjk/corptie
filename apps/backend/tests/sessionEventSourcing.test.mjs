@@ -385,12 +385,16 @@ test("canonical completion migration tolerates retained events whose historical 
   const dbPath = join(directory, "corptie.sqlite");
   let reopened = null;
   try {
-    store.appendSessionEvent({
-      eventId: "orphaned-canonical-completion",
-      sessionId: "deleted-session",
-      type: "turn.completed",
-      payload: { hasAgentMessage: true, turnId: "turn:deleted" }
-    });
+    const payload = { hasAgentMessage: true, turnId: "turn:deleted" };
+    assert.equal(store.appendSessionEvent({
+      eventId: "orphaned-canonical-completion", sessionId: "deleted-session", type: "turn.completed", payload
+    }), null);
+    // Current writers reject missing owners. Reproduce the old on-disk row
+    // directly so the migration still has a real orphan to repair.
+    store.db.run(`INSERT INTO session_events
+      (event_id,session_id,sequence,type,payload_json,created_at)
+      VALUES ('orphaned-canonical-completion','deleted-session',1,'turn.completed',?,?)`,
+      [JSON.stringify(payload), new Date().toISOString()]);
     store.db.run(
       "DELETE FROM data_migrations WHERE migration_id = ?",
       ["session-events-canonical-agent-message-v2"]
