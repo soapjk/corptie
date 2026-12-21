@@ -200,7 +200,7 @@ test("Worker Session context includes its bound Task and Project details", () =>
   assert.match(context.prompt, /Child tasks still deliver to their parent\. This grants no push permission/);
 });
 
-test("Worker Session context prefers applied project-code tools with bounded fallback", () => {
+test("Worker Session context prefers native navigation and reserves project-code for authorized exceptions", () => {
   const context = buildProjectSessionContext({
     session: {
       id: "session:strict",
@@ -219,11 +219,15 @@ test("Worker Session context prefers applied project-code tools with bounded fal
     toolCatalogVersion: "catalog:project-code:1"
   });
 
-  assert.match(context.prompt, /use corptie_project_code_search first/);
+  assert.match(context.navigationPrompt, /Prefer Provider-native search and file reads.*bound Worktree/);
+  assert.match(context.navigationPrompt, /only when authorized native capabilities are unavailable or insufficient/);
+  assert.match(context.navigationPrompt, /corptie_project_code_search.*Skip search for known paths/);
+  assert.match(context.navigationPrompt, /Omit snapshot_receipt_id for current files/);
+  assert.match(context.navigationPrompt, /exact snapshot.*without substituting current content/);
   assert.match(context.prompt, /corptie_project_code_read/);
   assert.match(context.prompt, /do not need to search or load the domain first/);
   assert.doesNotMatch(context.prompt, /expected_catalog_version/);
-  assert.match(context.prompt, /Fall back to Provider-native search or rg only when/);
+  assert.doesNotMatch(context.prompt, /project_code_search first|Fall back to Provider-native search/);
   assert.match(context.prompt, /does not apply to builds, tests, Git operations/);
 });
 
@@ -400,6 +404,7 @@ test("enabling project-code sends navigation without replaying binding", () => {
   const ref = {sessionId: "s", providerId: "codex"};
   delivery.prepare(ref, build([]), {mode: "append"}).commit();
   const delta = delivery.prepare(ref, build(["project-code"]), {mode: "append"}).context;
+  assert.match(delta.prompt, /Prefer Provider-native search and file reads/);
   assert.match(delta.prompt, /corptie_project_code_search/);
   assert.doesNotMatch(delta.prompt, /corptie_project_session_binding/);
   assert.ok(delta.contextDelivery.reusedSectionIds.includes("session-binding"));

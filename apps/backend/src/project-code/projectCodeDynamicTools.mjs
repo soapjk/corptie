@@ -15,12 +15,12 @@ export const PROJECT_CODE_MODEL_RECOMMENDATION_ENABLED = true;
 export const projectCodeDynamicTools = Object.freeze([
   tool(
     "corptie_project_code_snapshot",
-    "Create and persist an authoritative source Snapshot for this Worker Session's current Startup-bound Worktree.",
+    "Create a source Snapshot only when a persisted snapshot of this Worker Session's bound Worktree is required. Ordinary search and reads need no explicit snapshot.",
     {}
   ),
   tool(
     "corptie_project_code_search",
-    "Prefer this indexed tool for code-location, symbol, caller/import, scoped, and natural-language source queries in a ready Worker Session. Fall back to provider-native search while the index is warming or degraded; deeper layers remain capability-gated.",
+    "Prefer Provider-native search for ordinary code navigation. Use indexed search only when native search is unavailable or insufficient, or semantic or snapshot search is required.",
     {
       snapshot_receipt_id: snapshotId,
       snapshot_policy: { type: "string", enum: ["reuse_current", "require_exact", "create_new"], description: "Defaults to reuse_current; require_exact requires snapshot_receipt_id." },
@@ -43,7 +43,7 @@ export const projectCodeDynamicTools = Object.freeze([
   ),
   tool(
     "corptie_project_code_read",
-    "Read a bounded source file window. Supply target_session_id to read another Worker’s current worktree.",
+    "Prefer Provider-native file reads for current files. Use this bounded read only when native reads are unavailable or insufficient, for an exact snapshot (snapshot_receipt_id), or for an authorized peer's current Worktree (target_session_id without snapshot_receipt_id).",
     {
       target_session_id: { type: "string", minLength: 1, description: "Logical Session owning the target worktree." },
       snapshot_receipt_id: snapshotId,

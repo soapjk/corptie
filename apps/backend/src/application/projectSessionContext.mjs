@@ -227,12 +227,10 @@ function projectCodeInstructions(toolDomains) {
   if (!Array.isArray(toolDomains) || !toolDomains.includes("project-code")) return "";
   return [
     "Code navigation policy:",
-    "- For source-code location, exact symbols, callers/imports, directory-scoped searches, and natural-language source queries, use corptie_project_code_search first.",
-    "- Read a bounded code window from a search hit with corptie_project_code_read.",
-    "- Call project-code tools directly through corptie_tool_call. You do not need to search or load the domain first.",
-    "- Search arguments require query and may include mode=auto|exact|files|symbols|semantic, paths, languages, kinds, limit, min_results, timeout_ms, snapshot_policy, and response_detail.",
-    "- Read arguments require snapshot_receipt_id and path; start_line, line_count, max_bytes, and max_scan_bytes are optional.",
-    "- Fall back to Provider-native search or rg only when project-code reports warming, degraded, unavailable, timed out, stale source, or insufficient results; retain the reported reason as fallback evidence.",
+    "- Prefer Provider-native search and file reads for ordinary navigation in the bound Worktree, including exact symbols, callers, paths and known files. Use authorized shell tools such as rg when available. Combine related queries and nearby line ranges; reuse unchanged results.",
+    "- Use project-code MCP only when authorized native capabilities are unavailable or insufficient, or the task requires indexed semantic search, a specific snapshot or an authorized peer Worktree read. Never bypass access restrictions or switch to a different workspace.",
+    "- For these exceptions call authorized tools through corptie_tool_call. You do not need to search or load the domain first. Use corptie_project_code_search with query and optional mode or paths. Skip search for known paths.",
+    "- Use corptie_project_code_read with path and optional start_line and line_count. Omit snapshot_receipt_id for current files, including peer reads with target_session_id. For an exact snapshot supply its snapshot_receipt_id; if unavailable, report the limitation without substituting current content.",
     "- This preference does not apply to builds, tests, Git operations, process inspection, or log inspection."
   ].join("\n");
 }

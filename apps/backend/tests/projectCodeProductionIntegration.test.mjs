@@ -156,11 +156,13 @@ test("Project Tool Host production entry persists authoritative L0-L3 receipts t
   }
 });
 
-test("project-code recommendation is enabled after three real-repository p50/p95 wins over rg", () => {
+test("project-code remains available without taking priority over native search and reads", () => {
   assert.equal(PROJECT_CODE_MODEL_RECOMMENDATION_ENABLED, true);
   const search = projectCodeDynamicTools.find((definition) => definition.name === "corptie_project_code_search");
-  assert.match(search.description, /prefer this indexed tool/i);
-  assert.match(search.description, /fall back to provider-native search while the index is warming or degraded/i);
+  const read = projectCodeDynamicTools.find((definition) => definition.name === "corptie_project_code_read");
+  assert.match(search.description, /Prefer Provider-native search.*unavailable or insufficient/);
+  assert.match(read.description, /Prefer Provider-native file reads.*unavailable or insufficient/);
+  assert.match(read.description, /target_session_id without snapshot_receipt_id/);
 });
 
 test("a changed Worktree invalidates the cached Snapshot and reuse_current refreshes once", async () => {
