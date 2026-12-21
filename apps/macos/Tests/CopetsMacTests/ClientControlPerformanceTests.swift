@@ -9,17 +9,17 @@ import CorptieConversation
 /// layout, excluding run-loop settling. They aren't GPU frame times.
 @MainActor
 final class ClientControlPerformanceTests: XCTestCase {
-    func testProviderSettingsPairAdaptsWithoutRemountingEditors() throws {
+    func testProviderSettingsRowAdaptsWithoutRemountingEditors() throws {
         _ = NSApplication.shared
         let state = SceneGridState()
         let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 920, height: 500),
                               styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.contentView = nil; window.close() }
-        let host = NSHostingView(rootView: ProviderSettingsPair {
-            GroupBox { SceneAnchor(state: state, scene: .chat).frame(height: 120) }
-            GroupBox { SceneAnchor(state: state, scene: .task).frame(height: 180) }
-        }.groupBoxStyle(CorptieGroupBoxStyle()))
+        let host = NSHostingView(rootView: VStack(alignment: .leading, spacing: 16) {
+            ProviderSettingsRow("Budget") { SceneAnchor(state: state, scene: .chat).frame(height: 28) }
+            ProviderSettingsRow("Models") { SceneAnchor(state: state, scene: .task).frame(height: 28) }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading))
         window.contentView = host
         window.orderBack(nil)
         var original: NSView?
@@ -34,13 +34,9 @@ final class ClientControlPerformanceTests: XCTestCase {
             original = first
             let left = first.convert(first.bounds, to: nil)
             let right = second.convert(second.bounds, to: nil)
-            if width > 500 {
-                XCTAssertLessThan(left.maxX, right.minX)
-                XCTAssertEqual(left.maxY, right.maxY, accuracy: 1)
-            } else {
-                XCTAssertGreaterThan(left.minY, right.maxY)
-                XCTAssertEqual(left.minX, right.minX, accuracy: 1)
-            }
+            XCTAssertGreaterThan(left.minY, right.maxY)
+            XCTAssertEqual(left.minX, right.minX, accuracy: 1)
+            XCTAssertEqual(left.minX, width > 500 ? 135 : 0, accuracy: 1)
         }
     }
 
@@ -55,7 +51,7 @@ final class ClientControlPerformanceTests: XCTestCase {
         """#.utf8)
         let settings = try JSONDecoder().decode(TaskCreationSettings.self, from: data)
         let backend = BackendClient()
-        for width in [CGFloat(920), 320] {
+        for width in [CGFloat(920), 690, 320] {
             let state = SceneGridState()
             // ConversationCardPanel positions against its owner's screen.
             // An off-screen benchmark window has no screen and cannot open one.
@@ -87,7 +83,7 @@ final class ClientControlPerformanceTests: XCTestCase {
             let frames = state.buttons.values.map { $0.convert($0.bounds, to: nil) }
             XCTAssertTrue(frames.allSatisfy { $0.minX >= 0 && $0.maxX <= width && $0.height > 0 })
             let rows = Set(frames.map { Int($0.midY.rounded()) })
-            XCTAssertEqual(rows.count, width > 500 ? 1 : 3)
+            XCTAssertEqual(rows.count, width > 800 ? 2 : (width > 500 ? 3 : 6))
             let button = try XCTUnwrap(state.buttons[.chat])
             let point = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {

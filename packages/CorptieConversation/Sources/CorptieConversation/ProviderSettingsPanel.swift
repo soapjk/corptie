@@ -8,6 +8,7 @@ public struct ProviderSettingsPanel<Brand: View, Common: View>: View {
     private let brand: (String, String) -> Brand
     private let addPath: ((ProviderEngine) -> Void)?
     private let manage: ((ProviderEngine) -> Void)?
+    private let localAccountPicker: ((ProviderEngine) -> AnyView)?
     private let common: () -> Common
     @State private var deviceMenu = false
     @State private var filterMenu = false
@@ -15,12 +16,14 @@ public struct ProviderSettingsPanel<Brand: View, Common: View>: View {
 
     public init(model: ProviderSettingsState, active: Bool = true,
                 addPath: ((ProviderEngine) -> Void)? = nil, manage: ((ProviderEngine) -> Void)? = nil,
+                localAccountPicker: ((ProviderEngine) -> AnyView)? = nil,
                 @ViewBuilder brand: @escaping (String, String) -> Brand,
                 @ViewBuilder common: @escaping () -> Common) {
         self.model = model
         self.active = active
         self.addPath = addPath
         self.manage = manage
+        self.localAccountPicker = localAccountPicker
         self.brand = brand
         self.common = common
     }
@@ -139,7 +142,9 @@ public struct ProviderSettingsPanel<Brand: View, Common: View>: View {
             ForEach(catalog.engines) { engine in
                 ProviderEngineRow(model: model, engine: engine, brand: brand(engine.id, engine.name),
                     addPath: model.host?.isLocal == true ? addPath.map { action in { action(engine) } } : nil,
-                    manage: model.host?.isLocal == true ? manage.map { action in { action(engine) } } : nil)
+                    manage: model.host?.isLocal == true ? manage.map { action in { action(engine) } } : nil,
+                    localAccountPicker: model.host?.isLocal == true && engine.supportsAccountManagement == true
+                        ? localAccountPicker : nil)
                     .id(engine.id)
                 Divider()
             }
@@ -198,5 +203,48 @@ public struct ProviderSettingsPanel<Brand: View, Common: View>: View {
                     .buttonStyle(.corptiePrimary).disabled(cannotSave)
             }
         }
+    }
+}
+
+/// Keep the editor mounted across width changes, including its task and any unsaved input.
+public struct ProviderSettingsRow<Content: View>: View {
+    private let title: String
+    private let content: Content
+    @State private var inline = false
+    @ScaledMetric(relativeTo: .body) private var titleWidth: CGFloat = 125
+
+    public init(_ title: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    public var body: some View {
+        let layout = inline
+            ? AnyLayout(HStackLayout(alignment: .top, spacing: 10))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+        let threshold = titleWidth + 410
+        layout {
+            Text(title).font(.callout.weight(.semibold))
+                .frame(width: inline ? titleWidth : nil, alignment: .leading)
+                .frame(minHeight: inline ? 28 : nil, alignment: .leading)
+                .accessibilityAddTraits(.isHeader)
+            content.frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .labeledContentStyle(ProviderFieldStyle())
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: Bool.self) { $0.size.width >= threshold } action: { inline = $0 }
+    }
+}
+
+private struct ProviderFieldStyle: LabeledContentStyle {
+    @ScaledMetric(relativeTo: .body) private var labelWidth: CGFloat = 84
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 10) {
+            configuration.label.font(.callout).foregroundStyle(.secondary)
+                .frame(width: labelWidth, alignment: .leading)
+            configuration.content
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

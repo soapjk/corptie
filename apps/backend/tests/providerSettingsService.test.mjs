@@ -27,6 +27,15 @@ function fixture() {
   return { service, provider, setup, commits };
 }
 
+test("empty account managers advertise management without a full account scan", async () => {
+  const { service, provider } = fixture();
+  assert.equal((await service.readEngines("mac")).engines[0].supportsAccountManagement, false);
+  provider.accounts = { settingsAccounts: () => [], list: () => assert.fail("no binding enumeration") };
+  const { engines: [engine] } = await service.readEngines("mac");
+  assert.equal(engine.supportsAccountManagement, true);
+  assert.deepEqual(engine.accounts, []);
+});
+
 test("device projection distinguishes equal versions and rejects stale, cross-device and arbitrary selections", async () => {
   const { service, commits } = fixture();
   const { engines: [row] } = await service.readEngines("mac");

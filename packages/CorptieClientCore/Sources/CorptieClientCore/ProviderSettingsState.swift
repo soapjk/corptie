@@ -185,6 +185,18 @@ public final class ProviderSettingsState {
         message = nil
     }
 
+    /// Management writes are already committed on the owning Mac. Only a newly
+    /// added account becomes a draft selection, never a rename or reauthorization.
+    public func localAccountsChanged(for engineID: String, addedAccountID: String?) {
+        guard host?.isLocal == true, section == .engines, !saving,
+              let engine = catalog?.engines.first(where: { $0.id == engineID }),
+              engine.supportsAccountManagement == true else { return }
+        if let id = addedAccountID, !engine.accounts.contains(where: { $0.id == id }) {
+            stage(engine) { $0.accountId = id }
+        }
+        reload()
+    }
+
     private func accept(_ result: ProviderEngineCatalog) {
         var remaining = drafts
         for engine in result.engines {

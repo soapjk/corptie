@@ -779,39 +779,30 @@ struct SettingsView: View {
                 addPath: addProviderProgram, manage: { engine in
                     if providerPage.drafts.isEmpty { self.managedEngine = engine.id }
                     else { providerPage.message = "请先保存或放弃当前引擎修改，再管理账号与来源" }
+                }, localAccountPicker: { engine in
+                    AnyView(ProviderAccountPicker(providerID: engine.id, settings: providerPage,
+                                                  engine: engine, compact: true))
                 }, brand: { id, name in
                     ProviderBrandLabel(iconAsset: id, label: name, iconSize: 16, spacing: 6, font: .callout.weight(.semibold))
                 }) {
                 VStack(alignment: .leading, spacing: 16) {
-                    SettingsSectionHeading(title: L10n("共用配置"), mode: L10n("Session defaults use Save Settings below. Background models are saved separately."))
-                    GroupBox {
-                        TaskCreationDefaultsSettingsView(
-                            load: { try await ProviderSettingsAPI.readTaskDefaults(providerId: $0) },
-                            save: { try await ProviderSettingsAPI.saveTaskDefaults($0) },
-                            draft: Binding(
-                                get: { draft.taskCreation },
-                                set: { draft.taskCreation = $0 })) { scene, selection, settings in
-                            SettingsComposerModelButton(scene: scene, selection: selection, settings: settings,
-                                                        backend: backendClient)
-                        }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(8)
-                            .disabled(draft.isReadOnly)
+                    Text(L10n("共用配置")).font(WorkbenchTypography.font(for: .sectionTitle))
+                        .accessibilityAddTraits(.isHeader)
+                    TaskCreationDefaultsSettingsView(
+                        load: { try await ProviderSettingsAPI.readTaskDefaults(providerId: $0) },
+                        save: { try await ProviderSettingsAPI.saveTaskDefaults($0) },
+                        draft: Binding(get: { draft.taskCreation }, set: { draft.taskCreation = $0 })
+                    ) { scene, selection, settings in
+                        SettingsComposerModelButton(scene: scene, selection: selection, settings: settings,
+                                                    backend: backendClient)
                     }
-                    ProviderSettingsPair {
-                        GroupBox {
-                            VerificationBudgetSettingsView {
-                                ClientVerificationBudgetAPI(transport: try BackendTransport(endpoint: BackendEndpoint(CorptieAppEnvironment.backendBaseURL)))
-                            }.padding(8).disabled(draft.isReadOnly)
-                        }
-                        GroupBox {
-                            FoundationModelSettingsView(modelCatalog: backendClient.modelCatalog, draft: foundationDraft)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(8)
-                        }
+                    Divider()
+                    VerificationBudgetSettingsView {
+                        ClientVerificationBudgetAPI(transport: try BackendTransport(endpoint: BackendEndpoint(CorptieAppEnvironment.backendBaseURL)))
                     }
+                    Divider()
+                    FoundationModelSettingsView(modelCatalog: backendClient.modelCatalog, draft: foundationDraft)
                 }
-                .groupBoxStyle(CorptieGroupBoxStyle())
             }
             .disabled(draft.isReadOnly || draft.isSaving)
             .padding(.trailing, 8)

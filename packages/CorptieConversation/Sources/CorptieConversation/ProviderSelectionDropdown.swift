@@ -108,6 +108,7 @@ struct ProviderEngineRow<Brand: View>: View {
     let brand: Brand
     let addPath: (() -> Void)?
     let manage: (() -> Void)?
+    let localAccountPicker: ((ProviderEngine) -> AnyView)?
     @State private var programs = false
     @State private var accounts = false
     @State private var enteringPath = false
@@ -239,7 +240,15 @@ struct ProviderEngineRow<Brand: View>: View {
         return "账号与来源"
     }
 
-    private var accountButton: some View {
+    @ViewBuilder private var accountButton: some View {
+        if let localAccountPicker {
+            localAccountPicker(engine)
+        } else {
+            accountChoices
+        }
+    }
+
+    private var accountChoices: some View {
         ProviderSelectionDropdown(title: strings("账号与模型来源"), value: accountTitle, compact: true,
                                   isPresented: $accounts, showTitle: false, icon: "person.crop.circle",
                                   longList: engine.accounts.count + engine.sources.count > 6) {

@@ -40,6 +40,7 @@ function withDeadline(work, timeoutMs, makeError) {
 // the provider-thread environment before publishing a newly created Session.
 export function createCodexEnvironmentRuntime({ registry, environment, prepare, instructions,
   createRuntime = (options) => new CodexProviderRuntime(options), maxEnvironments = 4,
+  observeQuota = (_profile, read) => read(),
   canRelease = () => true, assertProfileReady = async () => {}, executionAuthentication, resolveSourceThread = () => null, ...options }) {
   const runtimes = new Map();
   const quotaScopes = new Map();
@@ -323,11 +324,11 @@ export function createCodexEnvironmentRuntime({ registry, environment, prepare, 
       }
       await assertProfileReady(profile);
       const command = typeof options.command === "function" ? await options.command() : options.command;
-      return readRateLimitsWithEnvironment(await environment(profile, command), command);
+      return observeQuota(profile, async () => readRateLimitsWithEnvironment(await environment(profile, command), command));
     },
     async readAccountRateLimits() {
       const profile = registry.current;
-      return withExecutionRuntime(profile, runtime => runtime.readAccountRateLimits());
+      return withExecutionRuntime(profile, runtime => observeQuota(profile, () => runtime.readAccountRateLimits()));
     },
     async close() {
       await Promise.all([...runtimes.keys()].map(release));

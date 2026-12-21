@@ -25,6 +25,19 @@ function fixture() {
   return { calls, dependencies, dispatch };
 }
 
+test("account menu GET reads management details without starting an account operation", async () => {
+  const { dependencies, dispatch } = fixture();
+  const projection = { selectedAccountId: "a", accounts: [{ id: "a" }] };
+  dependencies.firstRunSetup.accountOperation = async (id, input) => {
+    assert.equal(id, "codex-app-server");
+    assert.equal(input, null);
+    return projection;
+  };
+  const { handled, result } = dispatch("/providers/codex-app-server/accounts");
+  assert.ok(handled);
+  assert.deepEqual(await result, { status: 200, body: projection });
+});
+
 test("model catalogs decode provider IDs and catch synchronous registry failures", async () => {
   const f = fixture();
   assert.equal((await f.dispatch("/providers/test%2Fprovider/models?refresh=true").result).status, 200);
