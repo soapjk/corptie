@@ -512,7 +512,7 @@ struct PadControlTests {
             [.devices, .proxy, .gateway], [.roles, .memory, .archivedSessions]
         ])
         #expect(PadSettingsGroup.allCases.flatMap(\.tabs) == PadSettingsTab.allCases)
-        #expect(PadSettingsTab.allCases.map(\.title) == ["通用", "执行引擎", "外观", "通知", "设备接入",
+        #expect(PadSettingsTab.allCases.map(\.title) == ["通用", "执行引擎", "外观", "通知", "设备管理",
             "代理", "网关", "角色", "记忆", "已归档会话"])
     }
 

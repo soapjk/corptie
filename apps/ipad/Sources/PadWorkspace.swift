@@ -84,6 +84,105 @@ struct PadWorkspaceDevice: Identifiable, Equatable, Sendable {
     }
 }
 
+/// Device management uses the full directory, independent of the Work filter.
+/// A Cloud UUID identifies a registration, not a server or a physical device.
+struct PadManagedDevice: Identifiable {
+    let host: PadWorkspaceDevice?
+    let registration: CloudDevice?
+    let icon: DeviceIcon
+    let name: String
+    let isLocal: Bool
+    private(set) var subtitle: String
+
+    var isCurrent: Bool { host?.route == .current }
+    var badgeID: String { host?.id ?? registration?.id.uuidString.lowercased() ?? "local" }
+    var id: String { isLocal ? "local" : (host == nil ? "cloud:" : "host:") + badgeID }
+
+    static func directory(hosts: [PadWorkspaceDevice], registrations: [CloudDevice],
+                          localID: UUID?, connectedMacID: UUID?, pairedMacIDs: [String: UUID],
+                          iconForHost: (PadWorkspaceDevice) -> DeviceIcon) -> [Self] {
+        var active: [UUID: CloudDevice] = [:]
+        for device in registrations where device.revokedAt == nil { active[device.id] = device }
+        let local = localID.flatMap { active.removeValue(forKey: $0) }
+        let localRow = Self(host: nil, registration: local, icon: .local,
+                            name: displayName(local?.displayName, icon: .local), isLocal: true, subtitle: "本机")
+        var rows: [Self] = []
+        var gateway = "主机"
+        for host in hosts {
+            let current = host.route == .current
+            let macID: UUID?
+            switch host.route {
+            case .current: macID = connectedMacID ?? pairedMacIDs[host.id]
+            case .paired: macID = pairedMacIDs[host.id]
+            case .relay: macID = nil
+            }
+            let mac = macID.flatMap { id -> CloudDevice? in
+                guard active[id]?.kind == .mac else { return nil }
+                return active.removeValue(forKey: id)
+            }
+            let icon = mac?.deviceIcon ?? iconForHost(host)
+            let route: String
+            var label = host.name
+            switch host.route {
+            case .current:
+                route = connectedMacID == nil ? "局域网" : "Cloud"
+            case .paired(_, let relay):
+                label = relay?.name ?? host.name
+                route = mac != nil ? "局域网 · Cloud" : (relay == nil ? "局域网" : "局域网 · 转接")
+            case .relay:
+                route = "经 \(gateway) 转接"
+            }
+            let name = displayName(mac?.displayName ?? label, icon: icon)
+            rows.append(Self(host: host, registration: mac, icon: icon, name: name,
+                             isLocal: false, subtitle: route))
+            if current { gateway = name }
+        }
+        rows.insert(localRow, at: rows.first?.isCurrent == true ? 1 : 0)
+        for item in registrations {
+            guard let device = active.removeValue(forKey: item.id) else { continue }
+            let icon = device.deviceIcon ?? (device.kind == .mac ? .mac : .mobile)
+            rows.append(Self(host: nil, registration: device, icon: icon,
+                             name: displayName(device.displayName, icon: icon), isLocal: false, subtitle: "Cloud"))
+        }
+        var counts: [String: Int] = [:]
+        for row in rows { counts[row.name, default: 0] += 1 }
+        for index in rows.indices where !rows[index].isLocal && !rows[index].isCurrent {
+            if counts[rows[index].name, default: 0] > 1 {
+                let suffix = rows[index].registration?.id.uuidString ?? rows[index].badgeID
+                rows[index].subtitle += " · " + String(suffix.prefix(8))
+            }
+        }
+        return rows
+    }
+
+    private static func displayName(_ name: String?, icon: DeviceIcon) -> String {
+        if let name, !name.isEmpty, !name.contains("://") { return name }
+        switch icon {
+        case .computer: return "电脑"
+        case .mobile: return "移动设备"
+        case .mac: return "Mac"
+        case .macMini: return "Mac mini"
+        case .macStudio: return "Mac Studio"
+        case .macPro: return "Mac Pro"
+        case .imac: return "iMac"
+        case .macbook: return "MacBook"
+        case .macBookAir: return "MacBook Air"
+        case .macBookPro: return "MacBook Pro"
+        case .macBookNeo: return "MacBook Neo"
+        case .iphone: return "iPhone"
+        case .ipad: return "iPad"
+        case .centos: return "CentOS"
+        case .rhel: return "Red Hat Enterprise Linux"
+        case .rocky: return "Rocky Linux"
+        case .almalinux: return "AlmaLinux"
+        case .opensuse: return "openSUSE"
+        case .linuxmint: return "Linux Mint"
+        case .arch: return "Arch Linux"
+        case .windows, .linux, .ubuntu, .debian, .fedora: return icon.rawValue.capitalized
+        }
+    }
+}
+
 /// Owned by the root phone connection, outside the tab and session lifetimes.
 /// Only a complete directory for the selecting gateway can retire an absent ID.
 @MainActor @Observable

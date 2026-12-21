@@ -1184,185 +1184,45 @@ private struct PadDeviceSettingsView: View {
     var fromAccount = false
     let disconnected: () -> Void
     @Environment(\.dismiss) private var dismiss
-    private var phone: Bool { connection.phoneScope != nil }
-    @State private var cloudRevocation: CloudDevice?
-
-    private struct Host: Identifiable {
-        let id: String
-        let address: String
-    }
     @State private var pairing: PadConnection?
-    @State private var inspectedHost: Host?
-    @State private var sharedDirectory: ClientSharedHost?
-    @State private var removingShare: ClientSharedHost?
-    @State private var shareError: String?
-    @State private var showDetails = false
     @ObservedObject private var profile = AccountProfileStore.shared
     @State private var showCloudConnection = false
 
     private var showsDirectory: Bool { connection.cloudSignedIn && !profile.requiresProfileLogin }
 
-    private func disconnectHost(_ generation: UUID) {
-        guard generation == connection.deliveryTransportGeneration, connection.connected, !connection.busy else { return }
-        connection.disconnect()
-        disconnected()
-    }
-
     var body: some View {
-        let host = connection.accountHostPresentation(realtimeConnected: workspace.realtimeConnected,
-                                                      hasInterrupted: workspace.realtimePausedAt != nil)
-        let directory = showsDirectory ? connection.accountDeviceDirectory : .empty
-        let generation = connection.deliveryTransportGeneration
-        return Form {
-            Section("添加设备") {
-                additionButtons
-            }
-            if let host, !directory.includes(host), showsDirectory || host.route == .lan {
-                Section("当前主机") {
-                    ConnectedDeviceRow(host.name, status: host.status,
-                                       badge: DeviceBadge(id: PadWorkspaceDevice.key(connection.serverID), icon: connection.currentHostIcon),
-                                       state: host.state) {
-                        Button("设备详情") { showDetails = true }
-                        Button("断开连接") { disconnectHost(generation) }.disabled(connection.busy)
-                    }
-                }
-            }
-            if showsDirectory {
-                Section {
-                    cloudDeviceRows(directory, host: host, generation: generation)
-                } header: {
-                    HStack {
-                        Text("账号设备")
-                        if directory.registrationCount > 0 || connection.accountDirectory == .ready {
-                            Text("\(directory.registrationCount) 条登记").foregroundStyle(.secondary)
+        let devices = connection.managedDevices(includeCloud: showsDirectory)
+        PadDeviceList(connection: connection, workspace: workspace, rows: devices, openCloudAccount: openCloudAccount, disconnected: disconnected)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button { pairing = PadConnection(additionalHost: true) } label: {
+                            Label("扫码配对", systemImage: "qrcode.viewfinder")
+                            Text("同一局域网")
                         }
-                    }
+                        Button(action: openCloudAccount) {
+                            Label("Cloud 连接", systemImage: "icloud")
+                            Text(cloudDetail)
+                        }.disabled(connection.busy || connection.cloudSignInPreparing || connection.cloudAccountState == .restoring)
+                    } label: { PadAddIcon() }
+                    .corptieIconMenuStyle()
+                    .accessibilityLabel("添加设备")
                 }
-            } else if connection.cloudSignedIn && profile.requiresProfileLogin {
-                Button("登录已失效，重新登录") { openCloudAccount() }.corptieFormRow()
+                .sharedBackgroundVisibility(.hidden)
             }
-            let devices = connection.workspaceDevices
-            if devices.count > (connection.connected ? 1 : 0) || shareError != nil {
-                Section("主机与配对设备") {
-                    ForEach(devices) { device in
-                        if case .paired(let id, let shared) = device.route {
-                            let address = device.name
-                            let direct = PadPairedHosts.shared.session(id: id, address: address)
-                            let offline = direct.lanRouteUnreachable && shared == nil
-                            ConnectedDeviceRow(address, status: offline ? "已离线" : "已配对",
-                                               badge: DeviceBadge(id: device.id, icon: connection.icon(for: device)),
-                                               routes: shared == nil ? [.lan] : [.lan, .relay],
-                                               state: offline ? .offline : nil) {
-                                Button("设备详情") { inspectedHost = Host(id: id, address: address) }
-                                if let shared {
-                                    Button("经网关浏览目录") { sharedDirectory = shared }
-                                    Button("移除转接路径…", role: .destructive) { removingShare = shared }
-                                }
-                            }
-                        }
-                    }
-                    ForEach(devices) { device in
-                        if case .relay(let shared) = device.route {
-                            ConnectedDeviceRow(shared.name, status: "经由 " + (connection.connectedCloudMacName ?? connection.address),
-                                               badge: DeviceBadge(id: device.id, icon: connection.icon(for: device)),
-                                               route: .relay) {
-                                Button("浏览项目目录") { sharedDirectory = shared }
-                                Button("移除转接路径…", role: .destructive) { removingShare = shared }
-                            }
-                        }
-                    }
-                    if let shareError { Text(shareError).foregroundStyle(.secondary) }
-                }
+            .sheet(isPresented: $showCloudConnection) {
+                PadCloudConnectionSheet(connection: connection, workspace: workspace)
             }
-            if connection.connected {
-                DisclosureGroup("当前主机详情", isExpanded: $showDetails) {
-                    if !connection.connectedThroughCloud {
-                        LabeledContent("地址", value: connection.address)
-                        LabeledContent("服务器", value: connection.serverID)
-                    }
-                    ProjectDirectorySettingsSection {
-                        try ClientSessionAPI(transport: await connection.transport())
-                    }.id(connection.automationNotificationScope)
-                }
+            .sheet(isPresented: Binding(get: { pairing != nil }, set: { if !$0 { pairing = nil } })) {
+                if let pairing { PairingView(connection: pairing, addingLANHost: true) }
             }
-            if !phone {
-                Section {
-                    if connection.cloudSignedIn {
-                        Button("退出 Cloud 账号", role: .destructive) {
-                            Task {
-                                await connection.signOutCloud()
-                                if !connection.connected { disconnected() }
-                            }
-                        }.corptieFormRow().disabled(connection.busy)
-                    } else {
-                        Button("登录 Corptie Cloud") { openCloudAccount() }.corptieFormRow()
-                    }
-                }
-            }
-        }
-        .onChange(of: connection.cloudCurrentDeviceID) { _, _ in cloudRevocation = nil }
-        .onChange(of: profile.requiresProfileLogin) { _, expired in
-            if expired { cloudRevocation = nil }
-        }
-        .sheet(isPresented: $showCloudConnection) {
-            PadCloudConnectionSheet(connection: connection, workspace: workspace)
-        }
-        .sheet(isPresented: Binding(get: { pairing != nil }, set: { if !$0 { pairing = nil } })) {
-            if let pairing { PairingView(connection: pairing, addingLANHost: true) }
-        }
-        .sheet(item: $sharedDirectory) { host in
-            PadSharedHostDirectory(connection: connection, host: host)
-        }
-        .onChange(of: connection.sharedHosts) { _, hosts in
-            if let sharedDirectory, !hosts.contains(sharedDirectory) { self.sharedDirectory = nil }
-        }
-        .sheet(item: $inspectedHost) { host in
-            PadPairedHostDetails(serverID: host.id, address: host.address)
-        }
-        .alert("移除本设备的转接路径？", isPresented: Binding(get: { removingShare != nil },
-            set: { if !$0 { removingShare = nil } }), presenting: removingShare) { host in
-            Button("取消", role: .cancel) { }
-            Button("移除", role: .destructive) {
-                Task {
-                    do { try await connection.removeSharedHost(host); shareError = nil }
-                    catch { shareError = PadConnection.explain(error) }
-                }
-            }
-        } message: { host in
-            Text("移除后，如需再次经此网关访问 " + host.name + "，请在网关上重新共享。")
-        }
-        .alert("移除 Cloud 设备？", isPresented: Binding(
-            get: { cloudRevocation != nil }, set: { if !$0 { cloudRevocation = nil } }
-        ), presenting: cloudRevocation) { device in
-            Button("取消", role: .cancel) { cloudRevocation = nil }
-            Button("移除设备", role: .destructive) {
-                cloudRevocation = nil
-                Task { await connection.revokeCloudDevice(device, verifyAccount: CloudSignInSession.verifyDeviceManagement) }
-            }
-        } message: { device in
-            CloudDeviceRemovalMessage(device: device,
-                disconnectsCurrentMac: device.id == connection.connectedCloudMacID)
-        }
     }
-
     private func openCloudAccount() {
         if fromAccount && (!showsDirectory || connection.accountDirectory == .registrationRequiresLogin) {
             dismiss()
         } else {
             showCloudConnection = true
         }
-    }
-
-    private var additionButtons: some View {
-        let cloudBusy = connection.busy || connection.cloudSignInPreparing || connection.cloudAccountState == .restoring
-        return DeviceAdditionButtons([
-            .init(.lan, title: "扫码配对", detail: phone ? "同一局域网" : "扫描局域网内主机的二维码") {
-                pairing = PadConnection(additionalHost: true)
-            },
-            .init(.cloud, title: "Cloud 连接", detail: cloudDetail, enabled: !cloudBusy) {
-                openCloudAccount()
-            }
-        ])
     }
 
     private var cloudDetail: String {
@@ -1376,45 +1236,10 @@ private struct PadDeviceSettingsView: View {
         case .restoring: "正在恢复账号…"
         case .storageUnavailable: "重试读取账号凭据"
         case .temporarilyUnavailable: "暂时无法验证登录状态"
-        case .authenticated: phone ? "同一账号下的 Mac" : "选择同一账号下的 Mac"
+        case .authenticated: connection.phoneScope != nil ? "同一账号下的 Mac" : "选择同一账号下的 Mac"
         }
     }
 
-    @ViewBuilder private func cloudDeviceRows(_ directory: AccountDeviceDirectory, host: AccountHostPresentation?,
-                                               generation: UUID) -> some View {
-        let state = connection.accountDirectory
-        if connection.cloudAccountNeedsRecovery {
-            Text(connection.cloudAccountStatus).foregroundStyle(.secondary)
-            if connection.cloudAccountState != .restoring {
-                Button("重试验证") { Task { await connection.retryCloudRestore() } }
-                    .corptieFormRow().disabled(connection.busy)
-            }
-        } else if let message = state.message(hasRecords: directory.registrationCount > 0) {
-            Text(message).foregroundStyle(.secondary)
-            if state == .registrationRequiresLogin {
-                Button("重新登录") { openCloudAccount() }.corptieFormRow().disabled(connection.busy)
-            }
-        }
-        if let message = connection.targetNotice, connection.canSelectCloudMac {
-            Text(message).foregroundStyle(.secondary)
-        }
-        if !connection.cloudNotice.isEmpty {
-            Text(connection.cloudNotice).foregroundStyle(.secondary)
-        }
-        CloudDeviceRows(directory, host: host) { device, duplicate in
-            CloudDeviceRow(device: device, isCurrentDevice: device.id == directory.current,
-                hasDuplicateName: duplicate, busy: connection.busy,
-                connect: device.kind == .mac && connection.canSelectCloudMac ? {
-                    Task { await connection.connectCloud(to: device) }
-                } : nil,
-                host: host, showDetails: { showDetails = true },
-                disconnect: { disconnectHost(generation) }, remove: { cloudRevocation = device })
-        }
-        if !connection.cloudAccountNeedsRecovery {
-            Button("刷新设备列表") { Task { await connection.refreshCloudDevices() } }
-                .corptieFormRow().disabled(connection.busy)
-        }
-    }
 }
 
 private struct PadCloudConnectionSheet: View {
@@ -1498,33 +1323,265 @@ private struct PadCloudConnectionSheet: View {
     }
 }
 
+private struct PadDeviceList: View {
+    let connection: PadConnection
+    let workspace: PadWorkspace
+    let rows: [PadManagedDevice]
+    let openCloudAccount: () -> Void
+    @ObservedObject private var profile = AccountProfileStore.shared
+    let disconnected: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var feedback = ""
+
+    var body: some View {
+        List {
+            Section {
+                if profile.requiresProfileLogin || connection.accountDirectory == .registrationRequiresLogin {
+                    Button("重新登录", action: openCloudAccount).disabled(connection.busy)
+                } else if connection.cloudAccountNeedsRecovery && connection.cloudAccountState != .restoring {
+                    Button("重试验证") { Task { await connection.retryCloudRestore() } }.disabled(connection.busy)
+                }
+                ForEach(rows) { row in
+                    NavigationLink {
+                        PadDeviceDetails(device: row, connection: connection, workspace: workspace,
+                                         disconnected: disconnected, listFeedback: $feedback)
+                    } label: { label(row) }
+                    .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+                    .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 49 }
+                }
+            } header: {
+                Text("我的设备")
+            } footer: {
+                if !feedback.isEmpty { Text(feedback) }
+                else if connection.cloudAccountNeedsRecovery || connection.cloudNeedsLogin {
+                    Text(connection.cloudAccountStatus)
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .refreshable {
+            guard connection.cloudSignedIn, !connection.busy else { return }
+            feedback = ""
+            await connection.refreshCloudDevices(reportSuccess: false)
+            feedback = connection.cloudNotice
+        }
+    }
+
+    private func label(_ row: PadManagedDevice) -> some View {
+        HStack(spacing: 15) {
+            DeviceBadge(id: row.badgeID, icon: row.icon, side: 34)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.name).font(.body.weight(.medium)).lineLimit(2)
+                HStack(spacing: 5) {
+                    if row.isCurrent {
+                        PadCurrentDeviceStatus(connection: connection, workspace: workspace)
+                        Text("·")
+                    } else if let host = row.host, case .paired(let id, nil) = host.route,
+                              PadPairedHosts.shared.isUnreachable(id: id, address: host.name) {
+                        Text("已离线 ·")
+                    }
+                    Text(row.subtitle)
+                }
+                .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 67, alignment: .leading)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+
+
+}
+
+private struct PadCurrentDeviceStatus: View {
+    let connection: PadConnection
+    let workspace: PadWorkspace
+
+    var body: some View {
+        let status = PadServerConnectionStatus.resolve(hasPairing: connection.connected,
+            realtimeConnected: workspace.realtimeConnected, hasInterrupted: workspace.realtimePausedAt != nil,
+            reconnectFailed: workspace.realtimeReconnectFailed)
+        switch status {
+        case .connected:
+            HStack(spacing: 4) {
+                Circle().frame(width: 7, height: 7).accessibilityHidden(true)
+                Text("已连接").fontWeight(.medium)
+            }.foregroundStyle(.green)
+        case .connecting: Text("正在连接")
+        case .streamInterrupted: Text(connection.networkAvailable ? "正在重连" : "已离线")
+        case .disconnected: Text("已断开")
+        }
+    }
+}
+
+private struct PadDeviceDetails: View {
+    @ObservedObject private var profile = AccountProfileStore.shared
+    let device: PadManagedDevice
+    let connection: PadConnection
+    let workspace: PadWorkspace
+    let disconnected: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @Binding var listFeedback: String
+    @State private var cloudRevocation: CloudDevice?
+    @State private var sharedDirectory: ClientSharedHost?
+    @State private var removingShare: ClientSharedHost?
+    @State private var feedback = ""
+
+    var body: some View {
+        let generation = connection.deliveryTransportGeneration
+        Form {
+            Section {
+                LabeledContent("设备名称", value: device.name)
+                if device.isLocal {
+                    LabeledContent("系统", value: UIDevice.current.systemName + " " + UIDevice.current.systemVersion)
+                }
+                if device.isCurrent {
+                    LabeledContent("连接方式", value: connection.connectedThroughCloud ? "Cloud" : "局域网")
+                }
+            }
+            if let host = device.host {
+                switch host.route {
+                case .current:
+                    if host.id == PadWorkspaceDevice.key(connection.serverID), connection.connected {
+                        if !connection.connectedThroughCloud {
+                            LabeledContent("地址", value: connection.address)
+                            LabeledContent("服务器", value: connection.serverID)
+                        }
+                        ProjectDirectorySettingsSection {
+                            try ClientSessionAPI(transport: await connection.transport())
+                        }.id(connection.automationNotificationScope)
+                        Button("断开连接", role: .destructive) {
+                            guard generation == connection.deliveryTransportGeneration, connection.connected, !connection.busy else { return }
+                            connection.disconnect()
+                            disconnected()
+                        }.buttonStyle(.corptieRow).disabled(connection.busy)
+                    }
+                case .paired(let id, let relay):
+                    PadPairedHostDetails(serverID: id, address: host.name)
+                    if let relay { relayActions(relay) }
+                case .relay(let shared):
+                    relayActions(shared)
+                }
+            }
+            if let registration = device.registration, connection.cloudSignedIn, !profile.requiresProfileLogin,
+               let live = connection.cloudDevices.first(where: { $0.id == registration.id && $0.revokedAt == nil }) {
+                cloudSection(live)
+            }
+            if !feedback.isEmpty { Text(feedback).foregroundStyle(.secondary) }
+            if device.isLocal, connection.phoneScope == nil, connection.cloudSignedIn {
+                Button("退出 Cloud 账号", role: .destructive) {
+                    Task {
+                        await connection.signOutCloud()
+                        if !connection.connected { disconnected() }
+                    }
+                }.buttonStyle(.corptieRow).disabled(connection.busy)
+            }
+        }
+        .navigationTitle("设备详情")
+        .onChange(of: connection.cloudCurrentDeviceID) { _, _ in cloudRevocation = nil }
+        .onChange(of: profile.requiresProfileLogin) { _, expired in
+            if expired { cloudRevocation = nil }
+        }
+        .sheet(item: $sharedDirectory) { host in
+            PadSharedHostDirectory(connection: connection, host: host)
+        }
+        .onChange(of: connection.sharedHosts) { _, hosts in
+            if let sharedDirectory, !hosts.contains(where: sharedDirectory.sameRoute) { self.sharedDirectory = nil }
+            if let removingShare, !hosts.contains(where: removingShare.sameRoute) { self.removingShare = nil }
+        }
+        .alert("移除本设备的转接路径？", isPresented: Binding(get: { removingShare != nil },
+            set: { if !$0 { removingShare = nil } }), presenting: removingShare) { host in
+            Button("取消", role: .cancel) { }
+            Button("移除", role: .destructive) {
+                Task {
+                    guard connection.sharedHosts.contains(where: host.sameRoute) else { return }
+                    do {
+                        try await connection.removeSharedHost(host)
+                        dismiss()
+                    } catch { feedback = PadConnection.explain(error) }
+                }
+            }
+        } message: { host in
+            Text("移除后，如需再次经此网关访问 " + host.name + "，请在网关上重新共享。")
+        }
+        .alert("移除 Cloud 设备？", isPresented: Binding(
+            get: { cloudRevocation != nil }, set: { if !$0 { cloudRevocation = nil } }
+        ), presenting: cloudRevocation) { target in
+            Button("取消", role: .cancel) { cloudRevocation = nil }
+            Button("移除设备", role: .destructive) {
+                cloudRevocation = nil
+                Task {
+                    feedback = ""
+                    guard connection.cloudDevices.contains(where: { $0.id == target.id && $0.revokedAt == nil }) else { return }
+                    await connection.revokeCloudDevice(target, verifyAccount: CloudSignInSession.verifyDeviceManagement)
+                    if connection.cloudDevices.contains(where: { $0.id == target.id }) {
+                        feedback = connection.cloudNotice
+                    } else {
+                        listFeedback = connection.cloudNotice
+                        dismiss()
+                    }
+                }
+            }
+        } message: { device in
+            CloudDeviceRemovalMessage(device: device,
+                disconnectsCurrentMac: device.id == connection.connectedCloudMacID)
+        }
+    }
+
+    @ViewBuilder private func relayActions(_ host: ClientSharedHost) -> some View {
+        if connection.sharedHosts.contains(where: host.sameRoute) {
+            Section("转接") {
+                Button("经网关浏览目录") { sharedDirectory = host }.buttonStyle(.corptieRow)
+                Button("移除转接路径…", role: .destructive) { removingShare = host }.buttonStyle(.corptieRow)
+            }
+        }
+    }
+
+    private func cloudSection(_ registration: CloudDevice) -> some View {
+        Section("Cloud") {
+            LabeledContent("设备编号", value: registration.id.uuidString)
+            LabeledContent("注册时间", value: registration.createdAt.formatted(date: .abbreviated, time: .shortened))
+            if !device.isLocal, registration.id != connection.cloudCurrentDeviceID {
+                if registration.kind == .mac, connection.canSelectCloudMac,
+                   registration.id != connection.connectedCloudMacID || !workspace.realtimeConnected {
+                    Button("通过 Cloud 连接") {
+                        Task {
+                            feedback = ""
+                            if await connection.connectCloud(to: registration) { dismiss() }
+                            else { feedback = connection.targetNotice ?? connection.cloudNotice }
+                        }
+                    }.buttonStyle(.corptieRow)
+                }
+                Button("移除 Cloud 设备…", role: .destructive) {
+                    cloudRevocation = registration
+                }.buttonStyle(.corptieRow)
+            }
+        }.disabled(connection.busy)
+    }
+}
+
 private struct PadPairedHostDetails: View {
     let serverID: String
     let address: String
     private var connection: PadConnection { PadPairedHosts.shared.session(id: serverID, address: address) }
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
-            Form {
-                LabeledContent("地址", value: address)
-                LabeledContent("服务器", value: serverID)
-                if connection.connected {
-                    ProjectDirectorySettingsSection {
-                        try ClientSessionAPI(transport: await connection.transport())
-                    }
-                } else if connection.lanConnecting {
-                    ProgressView("正在验证主机…")
-                } else if !connection.lanConnectionNotice.isEmpty {
-                    Text(connection.lanConnectionNotice)
-                    Button("重试") { Task { await connection.connectIfNeeded() } }
-                        .corptieFormRow()
+        Section {
+            LabeledContent("地址", value: address)
+            LabeledContent("服务器", value: serverID)
+        }
+        .task(id: serverID) { await connection.connectIfNeeded() }
+        Group {
+            if connection.connected {
+                ProjectDirectorySettingsSection {
+                    try ClientSessionAPI(transport: await connection.transport())
                 }
-            }
-            .navigationTitle("设备详情")
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() }.buttonStyle(.corptieInline) } }
-            .task {
-                await connection.connectIfNeeded()
+            } else if connection.lanConnecting {
+                ProgressView("正在验证主机…")
+            } else if !connection.lanConnectionNotice.isEmpty {
+                Text(connection.lanConnectionNotice)
+                Button("重试") { Task { await connection.connectIfNeeded() } }
+                    .buttonStyle(.corptieRow)
             }
         }
     }

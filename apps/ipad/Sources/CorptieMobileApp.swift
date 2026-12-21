@@ -207,6 +207,7 @@ struct PairingView: View {
     @State private var cloudLoginTask: Task<Void, Never>?
     @Environment(\.scenePhase) private var scenePhase
     private enum Scanner: String, Identifiable { case camera; var id: String { rawValue } }
+
     var body: some View {
         if addingLANHost && !initialScanFinished {
             // The device page already presented a sheet. Swap its contents instead

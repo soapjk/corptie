@@ -175,7 +175,7 @@ enum PadSettingsTab: String, CaseIterable, Hashable, Identifiable {
         case .provider: "执行引擎"
         case .appearance: "外观"
         case .notifications: "通知"
-        case .devices: "设备接入"
+        case .devices: "设备管理"
         case .proxy: "代理"
         case .gateway: "网关"
         case .roles: "角色"
