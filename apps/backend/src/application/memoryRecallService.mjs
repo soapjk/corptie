@@ -1,3 +1,4 @@
+import { assertWorkerMemoryScope } from "./memorySourceSession.mjs";
 import { preferenceQuery, selectPreferences } from "./preferenceSelection.mjs";
 import { parseMemoryClassification } from "./memoryTaxonomy.mjs";
 const TRUSTED_SOURCE_TYPES = new Set(["user", "system", "consolidated", "pre_compaction"]);
@@ -167,7 +168,10 @@ export class MemoryRecallService {
     const now = Date.parse(this.clock());
     const memories = [];
     // Order is intentional and is retained as a stable tie-breaker by rankMemory.
-    if (scope.taskId) memories.push(...this.store.listMemoriesByOwner("task", scope.taskId));
+    if (scope.workerSessionId) {
+      assertWorkerMemoryScope(this.store, scope);
+      memories.push(...this.store.listMemoriesByOwner("workerSession", scope.workerSessionId));
+    }
     if (scope.projectId) memories.push(...this.store.listMemoriesByOwner("project", scope.projectId));
     memories.push(...this.store.listMemoriesByOwner("global", "user:local"));
     if (scope.agentId) memories.push(...this.store.listMemoriesByOwner("agent", scope.agentId));

@@ -16,7 +16,12 @@ const effectiveMemory = `m.promotion_status = 'active' AND m.revoked_at IS NULL 
   AND (m.expires_at IS NULL OR m.expires_at > ?)
   AND ((m.owner_type = 'global' AND m.owner_id = 'user:local') OR
        (m.owner_type = 'project' AND m.owner_id = s.project_id) OR
-       (m.owner_type = 'task' AND m.owner_id = s.task_id))`;
+       (m.owner_type = 'workerSession' AND m.owner_id = m.worker_session_id AND s.session_kind='worker'
+        AND EXISTS (SELECT 1 FROM logical_sessions w WHERE w.logical_session_id=m.worker_session_id
+          AND w.legacy_session_id=s.id AND w.session_kind='worker' AND w.project_id=s.project_id AND w.role_id=s.agent_id
+          AND w.deleted_at IS NULL AND w.deletion_status IS NULL
+          AND NOT EXISTS(SELECT 1 FROM coordination_shadow_sessions sh WHERE sh.shadow_session_id=w.logical_session_id)
+          AND NOT EXISTS(SELECT 1 FROM coordination_requests rq WHERE rq.shadow_session_id=w.logical_session_id))))`;
 
 export function activeMemoryIdsForSourceSql() {
   return `SELECT m.id FROM memory_message_sources l JOIN memories m ON m.id = l.memory_id
@@ -40,7 +45,7 @@ export function readMessageMemoryMarkers(db, { sessionId, itemIds }, now = new D
 function itemReference(db, event) {
   const { payload, source, type } = event;
   if (type === "SessionUserMessageCreated" || type === "user.message.accepted") {
-    if (!isDirectUserMessageSource(source?.type) || source.taskId || source.automationId || source.scheduledTaskId
+    if (!isDirectUserMessageSource(source?.type) || source.workerSessionId || source.automationId || source.scheduledTaskId
       || (event.producer && event.producer !== "user" && type === "SessionUserMessageCreated")) return null;
     return { id: payload.message?.id ?? payload.itemReference?.id ?? payload.itemId, role: "user" };
   }

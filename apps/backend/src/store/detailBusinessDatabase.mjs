@@ -61,7 +61,8 @@ export function memoryHits(store, scope, cursor, limit) {
 }
 
 export function memoryPage(store, scope, cursor, limit, options) {
-  const ownerType = scope.task ? "task" : "project", ownerId = scope.task?.id ?? scope.project?.id;
+  const worker = scope.session.sessionKind === "worker";
+  const ownerType = worker ? "workerSession" : "project", ownerId = worker ? scope.session.workerSessionId : scope.project?.id;
   if (!ownerId) return { items: [], hasMore: false, sourceCursor: null };
   const continuation = decodeMemoryContinuation(cursor);
   const result = store.listMemoryPage({ ownerType, ownerId, includeRevoked: true, limit, ...(continuation !== null ? { cursor: continuation } : {}) });

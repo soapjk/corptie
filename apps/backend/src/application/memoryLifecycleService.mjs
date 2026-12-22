@@ -1,3 +1,4 @@
+import { isWorkerMemorySource } from "./memorySourceSession.mjs";
 import { isTrustedMemory } from "./memoryRecallService.mjs";
 
 export class MemoryLifecycleService {
@@ -8,9 +9,12 @@ export class MemoryLifecycleService {
 
   preserveBeforeCompaction({ sessionId, content, kind = "episodic", sourceEventSeqs = [] } = {}) {
     const session = this.store.getSession(sessionId);
-    if (!session) throw lifecycleError("SESSION_NOT_FOUND", `Session not found: ${sessionId}`);
-    const owner = session.taskId
-      ? { ownerType: "task", ownerId: session.taskId, taskId: session.taskId }
+    if (!session || session.deletedAt) throw lifecycleError("SESSION_NOT_FOUND", `Session not found: ${sessionId}`);
+    if (session.sessionKind === "worker" && (!session.workerSessionId
+        || !isWorkerMemorySource(this.store.getWorkerSession(session.workerSessionId), session)))
+      throw lifecycleError("MEMORY_SCOPE_REQUIRED", "Worker Session has no valid memory owner.");
+    const owner = session.workerSessionId
+      ? { ownerType: "workerSession", ownerId: session.workerSessionId, workerSessionId: session.workerSessionId }
       : session.projectId
         ? { ownerType: "project", ownerId: session.projectId }
         : { ownerType: "agent", ownerId: session.agentId };
@@ -39,7 +43,8 @@ export class MemoryLifecycleService {
       throw lifecycleError("MEMORY_NOT_FOUND", "At least two consolidation inputs must exist.");
     }
     const ownerKey = `${memories[0].owner_type}:${memories[0].owner_id}`;
-    if (memories.some((memory) => `${memory.owner_type}:${memory.owner_id}` !== ownerKey)) {
+    if (memories.some((memory) => `${memory.owner_type}:${memory.owner_id}` !== ownerKey
+        || memory.owner_type === "workerSession" && memory.worker_session_id !== memory.owner_id)) {
       throw lifecycleError("MEMORY_SCOPE_MISMATCH", "Consolidation inputs must share one owner.");
     }
     if (memories.some((memory) => !isTrustedMemory(memory))) {
@@ -52,7 +57,7 @@ export class MemoryLifecycleService {
     const consolidated = this.store.createMemory({
       ownerType: first.owner_type,
       ownerId: first.owner_id,
-      taskId: first.owner_type === "task" ? first.owner_id : null,
+      workerSessionId: first.owner_type === "workerSession" ? first.owner_id : null,
       kind: first.kind,
       content: requiredText(content, "content"),
       primaryTopic: memories.every((memory) => memory.primary_topic === first.primary_topic)

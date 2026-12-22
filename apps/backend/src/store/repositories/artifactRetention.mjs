@@ -7,12 +7,13 @@ export function watchArtifactRetention(db, listener) { listeners.set(db, listene
 export function notifyArtifactRetention(db) { listeners.get(db)?.(); }
 
 export function retireArtifactReferenceTarget(db, kind, id) {
-  const root = kind === "session" ? `SELECT artifact_id FROM artifact_references WHERE session_id=?
-    OR session_id IN (SELECT logical_session_id FROM logical_sessions WHERE legacy_session_id=?)
-    UNION SELECT artifact_id FROM artifact_consumer_pins WHERE kind='message' AND source_id=?`
-    : `SELECT artifact_id FROM artifact_references WHERE task_id=?
+  const root = kind === "session"
+    ? `SELECT artifact_id FROM artifact_references WHERE session_id=?
+       UNION SELECT artifact_id FROM artifact_consumer_pins WHERE kind='message' AND source_id=?`
+    : `SELECT artifact_id FROM artifact_references WHERE session_id=(
+         SELECT legacy_session_id FROM logical_sessions WHERE logical_session_id=? AND session_kind='worker')
        UNION SELECT artifact_id FROM artifact_consumer_pins WHERE kind='delivery' AND source_id=?`;
-  db.run(queueArtifactDependents(root), kind === "session" ? [id,id,id] : [id,id]);
+  db.run(queueArtifactDependents(root), [id, id]);
   notifyArtifactRetention(db);
 }
 
@@ -74,19 +75,24 @@ export function hasSurvivingConsumer(store, artifactId, childId) {
   )
   SELECT 1 FROM upstream u JOIN artifacts a ON a.artifact_id=u.id
     LEFT JOIN child_artifact_lifecycle l ON l.artifact_id=u.id
-    LEFT JOIN sessions owner_session ON owner_session.id=a.bound_session_id
+    LEFT JOIN logical_sessions owner ON owner.legacy_session_id=a.bound_session_id
     WHERE (
-      (u.id!=? AND (l.source_class='original' OR (COALESCE(a.bound_task_id,owner_session.task_id,'')!=(SELECT id FROM retiring)
-        AND (l.retired_task_id IS NULL OR EXISTS(SELECT 1 FROM tasks t WHERE t.id=l.retired_task_id AND COALESCE(t.deletion_status,'')!='deleted')))))
-      OR EXISTS (SELECT 1 FROM artifact_consumer_pins p LEFT JOIN sessions s ON s.id=p.source_id
-        LEFT JOIN tasks t ON t.id=CASE WHEN p.kind='delivery' THEN p.source_id ELSE s.task_id END
+      (u.id!=? AND (l.source_class='original' OR (COALESCE(owner.logical_session_id,'')!=(SELECT id FROM retiring)
+        AND (l.retired_worker_session_id IS NULL OR EXISTS(SELECT 1 FROM logical_sessions w
+          WHERE w.logical_session_id=l.retired_worker_session_id AND w.session_kind='worker'
+            AND COALESCE(w.deletion_status,'')!='deleted')))))
+      OR EXISTS (SELECT 1 FROM artifact_consumer_pins p
+        LEFT JOIN sessions s ON p.kind='message' AND s.id=p.source_id
+        LEFT JOIN logical_sessions m ON m.legacy_session_id=s.id
+        LEFT JOIN logical_sessions d ON p.kind='delivery' AND d.logical_session_id=p.source_id AND d.session_kind='worker'
         WHERE p.artifact_id=u.id AND (p.kind='keep' OR (p.kind='message' AND s.id IS NOT NULL AND s.deleted_at IS NULL
-          AND COALESCE(s.task_id,'')!=(SELECT id FROM retiring) AND COALESCE(t.deletion_status,'')!='deleted')
-          OR (p.kind='delivery' AND t.id IS NOT NULL AND t.id!=(SELECT id FROM retiring) AND COALESCE(t.deletion_status,'')!='deleted')))
-      OR EXISTS (SELECT 1 FROM artifact_references r LEFT JOIN logical_sessions ls ON ls.logical_session_id=r.session_id
-        LEFT JOIN sessions s ON s.id=COALESCE(ls.legacy_session_id,r.session_id) LEFT JOIN tasks t ON t.id=COALESCE(r.task_id,s.task_id)
-        WHERE r.artifact_id=u.id AND r.revoked_at IS NULL AND (r.task_id IS NOT NULL OR (s.id IS NOT NULL AND s.deleted_at IS NULL))
-          AND COALESCE(r.task_id,s.task_id,'')!=(SELECT id FROM retiring) AND COALESCE(t.deletion_status,'')!='deleted')
+          AND COALESCE(m.logical_session_id,'')!=(SELECT id FROM retiring) AND m.deleted_at IS NULL AND COALESCE(m.deletion_status,'')!='deleted')
+          OR (p.kind='delivery' AND d.logical_session_id!=(SELECT id FROM retiring) AND d.deleted_at IS NULL AND COALESCE(d.deletion_status,'')!='deleted')))
+      OR EXISTS (SELECT 1 FROM artifact_references r JOIN sessions s ON s.id=r.session_id
+        JOIN logical_sessions ls ON ls.legacy_session_id=s.id
+        WHERE r.artifact_id=u.id AND r.revoked_at IS NULL AND r.project_id IS a.project_id
+          AND s.project_id IS r.project_id AND ls.project_id IS s.project_id AND s.deleted_at IS NULL AND ls.deleted_at IS NULL
+          AND ls.logical_session_id!=(SELECT id FROM retiring) AND COALESCE(ls.deletion_status,'')!='deleted')
       OR EXISTS(SELECT 1 FROM artifact_repository_promotions WHERE artifact_id=u.id)
     ) LIMIT 1`, [childId, artifactId, artifactId]));
 }

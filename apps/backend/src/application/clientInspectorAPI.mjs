@@ -1,3 +1,4 @@
+import { detailWorkerSession, inspectorArtifactOwned, inspectorMemoryOwned } from "./detailDocumentScope.mjs";
 import { currentDetailScope } from "./detailRequestScope.mjs";
 import { deviceError, pairedDeviceActor } from "./clientDeviceAuthority.mjs";
 import { executeClientCommand } from "./clientEntityCommands.mjs";
@@ -38,7 +39,7 @@ export class ClientInspectorAPI {
       const { session, logicalSessionId, routingVersion, task, project } = currentDetailScope(this.store, id);
       const projectId = project?.id ?? task?.project_id ?? session.projectId ?? null;
       const actorId = `client-device:${identity.deviceId}`;
-      return { session, sessionId: session.id, logicalSessionId, routingVersion, task, projectId,
+      return { session, sessionId: session.id, logicalSessionId, workerSessionId: session.workerSessionId ?? null, routingVersion, task, projectId,
         actor: { type: "user", id: actorId }, context: { kind: "local_user", actorId, projectId } };
     }
     let reference;
@@ -48,19 +49,18 @@ export class ClientInspectorAPI {
       throw error;
     }
     const session = this.store.getSession(reference.sessionId);
-    if (!session || session.archived) throw deviceError("SESSION_NOT_FOUND", 404);
-    const task = session.taskId ? this.store.getTask(session.taskId) : null;
+    const task = detailWorkerSession(this.store, session, reference.logicalSessionId);
     const projectId = task?.project_id ?? session.projectId ?? null;
     return { session, sessionId: reference.sessionId, logicalSessionId: reference.logicalSessionId, routingVersion: reference.routingVersion,
-      task, projectId, actor: { type: "user", id: `client-device:${identity.deviceId}` },
+      task, workerSessionId: session.workerSessionId ?? null, projectId, actor: { type: "user", id: `client-device:${identity.deviceId}` },
       context: { kind: "local_user", actorId: `client-device:${identity.deviceId}`, projectId } };
   }
-  readScope(id, identity, pinnedRead = false) {
-    return this.databaseStore.readClientInspectorScope(id, `client-device:${identity.deviceId}`, pinnedRead);
+  readScope(id, identity) {
+    return this.databaseStore.readClientInspectorScope(id, `client-device:${identity.deviceId}`);
   }
   async snapshot(identity, id) {
     const scope = await this.readScope(id, identity);
-    const { session, task, projectId, sessionId } = scope;
+    const { session, sessionId } = scope;
     const sections = {};
     const errors = {};
     // Independent sections retain independent failures; an Artifact timeout is not an empty list.
@@ -87,13 +87,12 @@ export class ClientInspectorAPI {
       sections, errors };
   }
   async artifactPage(scope, offset) {
-    const { task, projectId, context } = scope;
+    const { session, projectId, context } = scope;
     const options = { limit: 21, offset, currentProjectOnly: true, logicalSessionId: scope.logicalSessionId };
-    const sessionOnly = task || scope.session?.sessionKind === "worker" || !projectId;
-    const rows = sessionOnly && this.artifacts.listForSession
-      ? await this.artifacts.listForSession(context, scope.sessionId, scope.historicalTaskId ?? task?.id ?? null, options)
-      : task ? await this.artifacts.listForTask(context, task.id, options)
-      : sessionOnly ? [] : await this.artifacts.list(context, options);
+    const sessionOnly = session.sessionKind === "worker" || !projectId;
+    const rows = sessionOnly
+      ? await this.artifacts.listForSession(context, scope.sessionId, session.workerSessionId ?? null, options)
+      : await this.artifacts.list(context, options);
     const items = rows.slice(0, 20).map(item => publicArtifactResult({ ...item, audit: (item.audit ?? []).slice(0, 30) }));
     return { items, hasMore: rows.length > 20, nextOffset: rows.length > 20 ? offset + items.length : null };
   }
@@ -101,7 +100,7 @@ export class ClientInspectorAPI {
     return this.databaseStore.readClientInspectorMemoryPage(databaseScope(scope), cursor ?? null);
   }
   async read(identity, sessionId, resource, input = {}) {
-    const scope = await this.readScope(sessionId, identity, resource === "artifact" && input.referenceId != null);
+    const scope = await this.readScope(sessionId, identity);
     if (resource === "abilities" && this.abilities) return this.abilities.inspect(scope.logicalSessionId ?? scope.sessionId);
     if (resource === "session-worktree") {
       if (!this.readSessionWorktree) throw deviceError("ROUTE_NOT_AVAILABLE", 404);
@@ -157,14 +156,13 @@ export class ClientInspectorAPI {
   artifact(scope, id) {
     if (this.databaseStore) return this.databaseStore.readClientInspectorArtifact(databaseScope(scope), id);
     const artifact = this.store.getArtifact(id);
-    if (!artifact || artifact.projectId !== scope.projectId) throw deviceError("ARTIFACT_NOT_FOUND", 404);
+    if (!inspectorArtifactOwned(scope, artifact)) throw deviceError("ARTIFACT_NOT_FOUND", 404);
     return artifact;
   }
   memory(scope, id) {
     if (this.databaseStore) return this.databaseStore.readClientInspectorMemory(databaseScope(scope), id);
     const memory = this.store.getMemory(id);
-    if (!memory || memory.owner_type !== (scope.task ? "task" : "project")
-        || memory.owner_id !== (scope.task?.id ?? scope.projectId)) throw deviceError("MEMORY_NOT_FOUND", 404);
+    if (!inspectorMemoryOwned(scope, memory)) throw deviceError("MEMORY_NOT_FOUND", 404);
     return memory;
   }
   command(api, identity, sessionId, input, revalidate) {
@@ -177,6 +175,9 @@ export class ClientInspectorAPI {
       fields: input.fields, uncertainCode: "INSPECTOR_OUTCOME_UNCERTAIN",
       run: async fingerprint => {
         let current = await this.readScope(sessionId, identity);
+        if (/^(reference|memory)\./.test(input.action) && (current.logicalSessionId !== scope.logicalSessionId
+            || current.sessionId !== scope.sessionId || current.projectId !== scope.projectId
+            || current.workerSessionId !== scope.workerSessionId)) throw deviceError("DETAIL_SCOPE_CHANGED", 409);
         if (input.action.startsWith("artifact.")) {
           if (current.logicalSessionId !== sessionId || current.logicalSessionId !== scope.logicalSessionId || current.sessionId !== scope.sessionId
               || current.projectId !== scope.projectId || current.routingVersion !== scope.routingVersion)
@@ -278,5 +279,6 @@ export class ClientInspectorAPI {
 }
 
 function databaseScope(scope) {
-  return { sessionId: scope.sessionId, taskId: scope.task?.id ?? null, projectId: scope.projectId ?? null, actorId: scope.actor.id };
+  return { sessionId: scope.sessionId, logicalSessionId: scope.logicalSessionId,
+    workerSessionId: scope.session.workerSessionId ?? null, projectId: scope.projectId ?? null, actorId: scope.actor.id };
 }

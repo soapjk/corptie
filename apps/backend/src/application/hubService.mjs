@@ -1,12 +1,13 @@
 // 统一检索 hub（12）：记忆检索 + 工具/技能发现 + 去抖缓存 + none 三岔路。
 //
-// - retrieveMemory：按 owner 作用域（task > work > agent）收集记忆，
+// - retrieveMemory：按 owner 作用域（workerSession > project > agent）收集记忆，
 //   优先 embedding 语义召回（embedder 注入），回退关键词匹配；confidence 加权排序。
 // - search：发现工具/技能，先查去抖缓存（命中/否定结果都缓存），未命中则 discover 并缓存。
 // - discover 命中否定的 none 三岔路（proposeSkill 起草技能 / justDoIt 自干 / 用户门禁）由调用方裁决。
 // - proposeSkill：创建技能 = 持久副作用，走 guard 分级（至少 moderate），默认落 draft 待用户裁决。
 
 import { randomUUID } from "node:crypto";
+import { assertWorkerMemoryScope } from "./memorySourceSession.mjs";
 import { isTrustedMemory } from "./memoryRecallService.mjs";
 import { normalizeMemoryLexicalText } from "./memoryLexicalNormalization.mjs";
 
@@ -146,9 +147,10 @@ export class HubService {
 
   // 记忆检索（12）：作用域聚合 → embedding 召回（回退关键词）→ confidence 加权排序。
   async retrieveMemory(intent, scope = {}, options = {}) {
-    const { projectId, taskId, agentId } = scope;
+    const { projectId, workerSessionId, agentId } = scope;
+    assertWorkerMemoryScope(this.store, scope);
     const memories = [];
-    if (taskId) memories.push(...this.store.listMemoriesByOwner("task", taskId));
+    if (workerSessionId) memories.push(...this.store.listMemoriesByOwner("workerSession", workerSessionId));
     if (projectId) memories.push(...this.store.listMemoriesByOwner("project", projectId));
     memories.push(...this.store.listMemoriesByOwner("global", "user:local"));
     if (agentId) memories.push(...this.store.listMemoriesByOwner("agent", agentId));
@@ -173,7 +175,7 @@ export class HubService {
   }
 
   async rankMemory(intent, memories, options = {}) {
-    const scopePriority = { task: 4, project: 3, global: 2, agent: 1 };
+    const scopePriority = { workerSession: 4, project: 3, global: 2, agent: 1 };
     const scored = await this.scoreMemories(intent, memories, options);
     return scored.sort((left, right) => right.score - left.score
       || (scopePriority[right.memory.owner_type] ?? 0) - (scopePriority[left.memory.owner_type] ?? 0)
@@ -253,7 +255,7 @@ export class HubService {
 
   // 工具/技能发现 + 去抖缓存
   search(intent, scope = {}, _options = {}) {
-    const { projectId, taskId, sessionId, agentId } = scope;
+    const { projectId, workerSessionId, sessionId, agentId } = scope;
     // Version the cache namespace so historical Role-scoped Registry entries
     // cannot survive the move to dedicated Session-authorized Skill discovery.
     const intentHash = `memory-discovery-v2:${this.hashIntent(intent)}`;
@@ -262,7 +264,7 @@ export class HubService {
       return { ...JSON.parse(cached.result_json || "{}"), cached: true };
     }
     const result = this.discover(intent, scope);
-    this.store.cacheHubIntent({ sessionId, taskId, projectId, agentId, intentHash, result });
+    this.store.cacheHubIntent({ sessionId, workerSessionId, projectId, agentId, intentHash, result });
     return { ...result, cached: false };
   }
 

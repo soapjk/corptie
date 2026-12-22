@@ -5,6 +5,7 @@ import { createArtifactBackupDomain } from "./artifactBackupDomain.mjs";
 import { createArtifactFileDomain } from "./artifactFileDomain.mjs";
 import { createArtifactReadDomain } from "./artifactReadDomain.mjs";
 import { createArtifactContentDomain } from "./artifactContentDomain.mjs";
+import { checkedArtifactHash } from "../application/artifactAuthorization.mjs";
 import { ArtifactService } from "../application/artifactService.mjs";
 import { artifactDatabaseMethods } from "./artifactDomainContract.mjs";
 import { assertWorker, runKnowledgeCommand } from "./knowledgeDomainReceipts.mjs";
@@ -23,14 +24,14 @@ export function createArtifactDomain(store) {
   for (const [name, kind] of Object.entries(artifactDatabaseMethods)) {
     const method = `artifact${name[0].toUpperCase()}${name.slice(1)}`;
     const execute = (...args) => {
-      if (name === "createPreparedTaskReference") {
+      if (name === "createPreparedWorkerSessionReference") {
         if (!args[0]?.authorizationInput) throw Object.assign(new Error("Prepared Artifact authority is required."), { code: "ARTIFACT_WRITE_FORBIDDEN" });
         args[0] = { ...args[0], authorizationInput: authority(args[0].authorizationInput) };
-      } else if (name === "commitTaskDisposalDatabase" && args[0]?.childDeliveryOperationId) {
-        const [context, taskId, disposition] = args;
+      } else if (name === "commitWorkerSessionDisposalDatabase" && args[0]?.childDeliveryOperationId) {
+        const [context, workerSessionId, disposition] = args;
         const revalidateUser = () => {
           const operation = assertChildDeliveryAuthority(store, context.childDeliveryOperationId, {requiredPhase: "cleanup"});
-          if (operation.taskId !== taskId || disposition !== "retain" ||
+          if (operation.workerSessionId !== workerSessionId || disposition !== "retain" ||
               !operation.progress.codeDelivered || !operation.progress.artifactsDelivered) {
             throw Object.assign(new Error("清理只能保留当前交付子任务的 Artifact。"), {code: "ARTIFACT_WRITE_FORBIDDEN"});
           }
@@ -44,7 +45,7 @@ export function createArtifactDomain(store) {
       const implementation = { search: "searchDatabase", updateMetadata: "updateMetadataDatabase" }[name] ?? name;
       const result = service[implementation](...args);
       if (name === "context") return serializableContext(result);
-      if (name === "prepareTaskCreationReference") return { ...result, context: serializableContext(result.context),
+      if (name === "prepareWorkerSessionCreationReference") return { ...result, context: serializableContext(result.context),
         authorizationInput: serializableContext(result.authorizationInput) };
       return result;
     };
@@ -54,12 +55,12 @@ export function createArtifactDomain(store) {
   function childPlan(input) {
     const operation = assertChildDeliveryAuthority(store, input.operationId, { requiredPhase: "artifacts" });
     const pin = operation.snapshot.artifacts.find(value => value.artifactId === input.artifactId);
-    if (!pin || operation.snapshot.parentTaskId !== operation.parentTaskId) throw Object.assign(new Error("Artifact is outside the accepted delivery."), { code: "ARTIFACT_WRITE_FORBIDDEN" });
+    if (!pin || operation.snapshot.parentWorkerSessionId !== operation.parentWorkerSessionId) throw Object.assign(new Error("Artifact is outside the accepted delivery."), { code: "ARTIFACT_WRITE_FORBIDDEN" });
     const selected = pin.deliveryVersions ?? [{ version: pin.currentVersion, contentHash: pin.versions?.find(value => value.version === pin.currentVersion)?.contentHash }];
     const versions = selected.map(value => {
       const stored = store.getArtifactVersion(pin.artifactId, value.version);
       if (!stored) throw Object.assign(new Error("Delivery version is unavailable."), { code: "CHILD_ARTIFACT_VERSION_UNAVAILABLE" });
-      return stored;
+      return { ...stored, contentHash: checkedArtifactHash(value.contentHash, stored.contentHash) };
     });
     const context = { kind: isSessionDelivery(operation.actor) ? "child_delivery" : "local_user",
       actorId: operation.actor.id, projectId: operation.projectId, childDeliveryOperationId: operation.operationId,

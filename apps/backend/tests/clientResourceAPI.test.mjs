@@ -32,16 +32,22 @@ test("resource catalog: scoped metadata, fixed versions, source discovery and au
   const core = new CollaborationCore(store);
   const agent = store.createAgent({ name: "Resource Session", provider: "claude-sdk" });
   for (const projectId of ["work:a", "work:b"]) store.createProject({ id: projectId, name: projectId.replace(":", "-"), contributorAgentIds: [agent.agentId] });
-  store.createTask({ id: "task:a", projectId: "work:a", title: "SDK", mainAgentId: agent.agentId });
-  store.upsertSession({ id: "session:a", title: "SDK Session", provider: "claude-sdk", status: "running", sessionKind: "worker", agentId: agent.agentId, projectId: "work:a", taskId: "task:a" });
-  store.bindSessionToTask("session:a", "task:a", "work:a"); core.bindSession({ agentId: agent.agentId, sessionId: "session:a" });
-  const worker = { actorId: agent.agentId, sessionId: "session:a", projectId: "work:a", taskId: "task:a" };
+  store.createWorkerSession({ id: "session:worker-a", projectId: "work:a", title: "SDK", mainAgentId: agent.agentId });
+  store.upsertSession({ id: "session:a", title: "SDK Session", provider: "claude-sdk", status: "running", sessionKind: "worker", agentId: agent.agentId, projectId: "work:a", workerSessionId: "session:worker-a" });
+  store.bindSessionToWorkerSession("session:a", "session:worker-a", "work:a");
+  if (!store.getLogicalSession("session:worker-a")?.activeBinding) {
+    store.createLogicalSessionRoute({ logicalSessionId: "session:worker-a", legacySessionId: "session:a",
+      providerId: "claude-sdk", providerThreadId: "thread:a", providerSessionId: "native:a", sessionKind: "worker",
+      projectId: "work:a", boundCwd: directory, sessionName: "SDK Session" });
+  }
+  core.bindSession({ agentId: agent.agentId, sessionId: "session:a" });
+  const worker = { actorId: agent.agentId, sessionId: "session:a", projectId: "work:a", workerSessionId: "session:worker-a" };
   const local = projectId => ({ kind: "local_user", projectId });
   let created;
   try {
     await t.test("Project creation auto-references once and keeps the reference fixed after publish", async () => {
       created = await artifacts.create(worker, { scope: "project", title: "SDK design", summary: "SDK overview", content: "\\[夏普比率=\\frac{收益}{风险}\\]", idempotencyKey: "sdk-design" });
-      assert.equal(created.references.length, 1); assert.equal(created.references[0].taskId, "task:a");
+      assert.equal(created.references.length, 1); assert.equal(created.references[0].sessionId, "session:a");
       assert.equal(created.references[0].pinnedVersion, 1);
       await artifacts.create(worker, { scope: "project", title: "SDK design", summary: "SDK overview", content: "\\[夏普比率=\\frac{收益}{风险}\\]", idempotencyKey: "sdk-design" });
       assert.equal(store.listArtifactReferences({ artifactId: created.artifactId }).length, 1);
@@ -81,7 +87,7 @@ test("resource catalog: scoped metadata, fixed versions, source discovery and au
       await assert.rejects(() => api.list(new URLSearchParams({ projectId: "work:b", cursor: page.nextCursor })), { code: "INVALID_CURSOR" });
       await assert.rejects(() => api.list(new URLSearchParams("limit=1&limit=2")), { code: "INVALID_QUERY" });
       await assert.rejects(() => api.list(new URLSearchParams({ limit: "101" })), { code: "INVALID_QUERY" });
-      const source = artifacts.listForSession(local("work:a"), "session:a", "task:a");
+      const source = artifacts.listForSession(local("work:a"), "session:a", "session:worker-a");
       assert.ok(source.some(row => row.artifactId === legacy.artifactId));
       const draft = await api.list(new URLSearchParams({ projectId: "work:a", status: "draft", query: "SDK" }));
       assert.equal(draft.items.length, 1);
@@ -90,6 +96,21 @@ test("resource catalog: scoped metadata, fixed versions, source discovery and au
       assert.equal(draft.items[0].previewState, "draft");
       const scoped = await api.list(new URLSearchParams({ sourceSessionId: "session:a" }));
       assert.equal(scoped.counts, undefined);
+      assert.ok(scoped.items.some(item => item.id === created.artifactId));
+      const byOwner = await api.list(new URLSearchParams({ sourceSessionId: worker.workerSessionId }));
+      assert.deepEqual(byOwner.items, scoped.items);
+      const detail = await api.detail(identity, created.artifactId, 1,
+        new URLSearchParams({ referenceId: created.references[0].referenceId }));
+      for (const target of [detail.references[0], detail.targets.find(t => t.id === worker.sessionId)]) {
+        assert.equal(target.logicalSessionId, worker.workerSessionId);
+        assert.equal(target.workerSessionId, worker.workerSessionId);
+      }
+      assert.equal(detail.references[0].sessionId, worker.sessionId);
+      store.createWorkerSession({ id: "session:reserved", projectId: "work:a", mainAgentId: agent.agentId, title: "Reserved" });
+      const reserved = await api.list(new URLSearchParams({ sourceSessionId: "session:reserved" }));
+      assert.deepEqual(reserved.items, []);
+      assert.equal(reserved.counts, undefined);
+      await assert.rejects(api.list(new URLSearchParams({ sourceSessionId: "" })), { code: "INVALID_QUERY" });
       const json = JSON.stringify(draft);
       for (const key of ["storageKey", "repositoryLocator", "new draft", "legacy body", "audit"]) assert.ok(!json.includes(key));
     });
@@ -145,7 +166,7 @@ test("resource catalog: scoped metadata, fixed versions, source discovery and au
       assert.ok(page.content.includes("夏普比率"));
       const exported = await api.command(identity, created.artifactId, { action: "export", version: 1, hash: old.contentHash, confirmed: true, expectedRevision: detail.resource.revision });
       assert.equal(Buffer.from(exported.dataBase64, "base64").toString(), page.content);
-      assert.ok((await api.detail(identity, created.artifactId)).references.every(ref => ref.taskId || ref.sessionId));
+      assert.ok((await api.detail(identity, created.artifactId)).references.every(ref => ref.sessionId));
       await assert.rejects(api.command(identity, created.artifactId, { action: "metadata", title: "bad", expectedRevision: -1 }), { code: "RESOURCE_REVISION_CONFLICT" });
       const storedVersions = store.listArtifactVersions(created.artifactId).map(version => [version.storageKey, version.contentHash]);
       await api.command(identity, created.artifactId, { action: "metadata", title: "SDK updated", expectedRevision: detail.resource.revision });

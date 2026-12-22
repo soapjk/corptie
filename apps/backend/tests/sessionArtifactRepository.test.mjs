@@ -2,21 +2,25 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { ArtifactRepository } from '../src/store/repositories/artifactRepository.mjs';
-import { ArtifactReferenceAuthorizer } from '../src/application/artifactAuthorization.mjs';
+import { ArtifactReferenceAuthorizer, hasArtifactAccess } from '../src/application/artifactAuthorization.mjs';
 import { artifactSchemaSql } from '../src/store/migrations/artifactSchemaSql.mjs';
-import { canManageArtifact } from '../src/domain/sessionAuthorization.mjs';
 
-test('a worker without a legacy resource cannot manage an unbound task attachment', () => {
-  const worker = { kind: 'worker', sessionId: 's', taskId: null, projectId: 'p' };
-  const attachment = { scope: 'task', boundTaskId: null, projectId: 'p' };
-  assert.equal(canManageArtifact(worker, attachment, {}, () => {}), false);
-  assert.equal(canManageArtifact(worker, { ...attachment, scope: 'session', boundSessionId: 's' }, {}, () => {}), true);
+test('private ownership requires the exact projection even on a logical ID collision', () => {
+  const worker = { kind: 'worker', logicalSessionId: 'owner', productSessionId: 'peer', projectId: 'p' };
+  const attachment = { scope: 'session', visibility: 'session_private', projectId: 'p', boundSessionId: 'owner' };
+  assert.equal(hasArtifactAccess(worker, attachment), false);
+  assert.equal(hasArtifactAccess({ ...worker, kind: 'projectChat' }, attachment), false);
+  assert.equal(hasArtifactAccess({ ...worker, delegatedOwner: 'owner' }, attachment), true);
+  assert.equal(hasArtifactAccess({ ...worker, productSessionId: 'owner' }, attachment), true);
+  for (const kind of ['worker', 'projectChat', 'local_user']) {
+    assert.equal(hasArtifactAccess({ ...worker, kind }, { ...attachment, boundSessionId: null }), false);
+  }
 });
 
 test('fixed reference authorization uses indexed point reads and enforces audience without widening project access', t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  db.exec('PRAGMA foreign_keys=OFF; CREATE TABLE projects(id TEXT PRIMARY KEY); CREATE TABLE tasks(id TEXT PRIMARY KEY)');
+  db.exec('PRAGMA foreign_keys=OFF; CREATE TABLE projects(id TEXT PRIMARY KEY)');
   db.exec(artifactSchemaSql.split('CREATE TABLE IF NOT EXISTS task_file_references')[0]);
   db.exec("INSERT INTO artifacts(artifact_id,project_id,title,scope,visibility,bound_session_id,current_version,created_by_actor_id,created_at,updated_at) " +
     "VALUES ('private','p','png','session','session_private','owner',2,'actor','now','now')," +
@@ -54,6 +58,14 @@ test('fixed reference authorization uses indexed point reads and enforces audien
   assert.throws(() => authorizer.authorize({ ...peer, projectId: 'elsewhere' }, privatePin),
     { code: 'ARTIFACT_NOT_FOUND_OR_FORBIDDEN' });
   assert.equal(changes(), before);
+  // Moving ownership does not re-target existing grants. Revocation closes
+  // only the named grant, even if a different Session now owns the file.
+  db.exec("UPDATE artifacts SET bound_session_id='peer' WHERE artifact_id='private'");
+  assert.equal(authorizer.authorize(owner, privatePin).version.version, 1);
+  assert.throws(() => authorizer.authorize(peer, privatePin), { code: 'ARTIFACT_NOT_FOUND_OR_FORBIDDEN' });
+  assert.throws(() => authorizer.authorize(owner, { ...privatePin, version: 2 }), { code: 'ARTIFACT_VERSION_NOT_PINNED' });
+  db.exec("UPDATE artifact_references SET revoked_at='later' WHERE reference_id='private-ref'");
+  assert.throws(() => authorizer.authorize(owner, privatePin), { code: 'ARTIFACT_NOT_FOUND_OR_FORBIDDEN' });
 });
 
 test('publication identity join rejects another owner, project drift and deletion without Task reads', () => {
@@ -61,12 +73,12 @@ test('publication identity join rejects another owner, project drift and deletio
   try {
     db.exec(`CREATE TABLE artifacts(artifact_id TEXT,project_id TEXT,bound_session_id TEXT);
       CREATE TABLE logical_sessions(logical_session_id TEXT,legacy_session_id TEXT,project_id TEXT,deleted_at TEXT,
-        archived INTEGER DEFAULT 0,session_kind TEXT DEFAULT 'worker',historical_task_id TEXT,transition_state TEXT);
-      CREATE TABLE sessions(id TEXT,project_id TEXT,session_kind TEXT,task_id TEXT,deleted_at TEXT,archived INTEGER);
+        archived INTEGER DEFAULT 0,session_kind TEXT DEFAULT 'worker',role_id TEXT DEFAULT 'role',deletion_status TEXT,transition_state TEXT);
+      CREATE TABLE sessions(id TEXT,project_id TEXT,session_kind TEXT,agent_id TEXT,deleted_at TEXT,archived INTEGER);
       CREATE TABLE coordination_shadow_sessions(shadow_session_id TEXT);
       CREATE TABLE coordination_requests(shadow_session_id TEXT);
       INSERT INTO artifacts VALUES('a','p','old-session');
-      INSERT INTO sessions VALUES('old-session','p','worker',NULL,NULL,0);
+      INSERT INTO sessions VALUES('old-session','p','worker','role',NULL,0);
       INSERT INTO logical_sessions(logical_session_id,legacy_session_id,project_id) VALUES('logical:one','old-session','p'),('logical:other','other-session','p');`);
     const reads=[];
     const repo=new ArtifactRepository({selectOne:(sql,args)=>{reads.push(sql);return db.prepare(sql).get(...args);}});
@@ -83,6 +95,39 @@ test('publication identity join rejects another owner, project drift and deletio
     assert.equal(repo.getArtifact('a','logical:one'),null);
     assert.equal(reads.every(sql=>!sql.includes('tasks')),true);
   } finally { db.close(); }
+});
+
+test('worker pagination and totals use the same projection, shadow and active reference filters', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec(`CREATE TABLE logical_sessions(logical_session_id TEXT PRIMARY KEY,legacy_session_id TEXT,project_id TEXT,
+      session_kind TEXT,role_id TEXT,deletion_status TEXT,deleted_at TEXT);
+    CREATE TABLE sessions(id TEXT PRIMARY KEY,project_id TEXT,session_kind TEXT,agent_id TEXT,deleted_at TEXT);
+    CREATE TABLE coordination_shadow_sessions(shadow_session_id TEXT);
+    CREATE TABLE coordination_requests(shadow_session_id TEXT);
+    CREATE TABLE artifacts(artifact_id TEXT,project_id TEXT,status TEXT,updated_at TEXT);
+    CREATE TABLE artifact_references(artifact_id TEXT,session_id TEXT,project_id TEXT,revoked_at TEXT);
+    INSERT INTO logical_sessions VALUES('owner','run','work','worker','role',NULL,NULL),
+      ('reserved',NULL,'work','worker','role',NULL,NULL),('peer','owner','work','worker','role',NULL,NULL);
+    INSERT INTO sessions VALUES('run','work','worker','role',NULL),('owner','work','worker','role',NULL);
+    INSERT INTO artifacts VALUES('a','work','active','1'),('b','work','active','2'),('c','other','active','3');
+    INSERT INTO artifact_references VALUES('a','run','work',NULL),('a','run','work',NULL),
+      ('b','owner','work',NULL),('b','run','work','revoked'),('b',NULL,'work',NULL),('c','run','other',NULL);`);
+  const repo = new ArtifactRepository({ selectOne: (sql,args) => db.prepare(sql).get(...args),
+    selectAll: (sql,args) => db.prepare(sql).all(...args) });
+  function expectPage(id, expected) {
+    assert.deepEqual(repo.listArtifactsReferencedByWorkerSession(id, { limit: 1 }).map(a => a.artifactId), expected);
+    assert.equal(repo.countArtifactsReferencedByWorkerSession(id), expected.length);
+  }
+  expectPage('owner', ['a']);
+  expectPage('peer', ['b']);
+  expectPage('reserved', []);
+  db.exec("INSERT INTO coordination_requests VALUES('owner')");
+  expectPage('owner', []);
+  db.exec("DELETE FROM coordination_requests; INSERT INTO coordination_shadow_sessions VALUES('owner')");
+  expectPage('owner', []);
+  db.exec("DELETE FROM coordination_shadow_sessions; UPDATE logical_sessions SET legacy_session_id=NULL WHERE logical_session_id='owner'");
+  expectPage('owner', []);
 });
 
 test('canonical publish receipt survives without any Task row and replays its immutable content hash', () => {

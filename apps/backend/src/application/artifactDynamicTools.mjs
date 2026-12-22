@@ -8,7 +8,7 @@ function tool(name, description, properties = {}, required = [], executionEffect
   });
 }
 
-const artifactId = { type: "string", pattern: "^artifact:", description: "Stable Artifact identity; management follows Project, Task, or Session ownership." };
+const artifactId = { type: "string", pattern: "^artifact:", description: "Stable Artifact identity; management follows Project or Session ownership." };
 const version = { type: "integer", minimum: 1 };
 
 const attachments = { type: "array", description: "Fixed Artifact dependencies embedded in this document (optional).",
@@ -30,7 +30,7 @@ export const artifactDynamicTools = Object.freeze([
   }, ["artifact_id", "version"], "read"),
   tool("corptie_artifact_search", "Search bounded Artifact metadata across only Artifacts authorized for the authenticated Session. Private bodies remain available only through fixed get pages.", {
     query: { type: "string", minLength: 1 }, limit: { type: "integer", minimum: 1, maximum: 50 },
-    scope: { type: "string", enum: ["project", "task", "session"] },
+    scope: { type: "string", enum: ["project", "session"] },
     kinds: { type: "array", items: { type: "string" } },
     category_prefix: { type: "string" },
     tags: { type: "array", items: { type: "string" } }
@@ -57,11 +57,11 @@ export const artifactDynamicTools = Object.freeze([
   tool("corptie_artifact_create", "Create requested files or final file deliverables. Ordinary code and verification can deliver zero files. Use patch or publish for revisions. Runtime-bound ownership: assistantChat defaults to its own Session, Worker to its bound logical Session, Project Chat to its Project. Workers may also create Project-scoped Artifacts. Other owners' Artifacts are read-only; creation uses a Session-scoped idempotency key. To deliver an image to the user, include ![description](artifact:ID?version=VERSION&hash=CONTENT_HASH) in the final reply using the returned immutable version/hash. Tool image inspection alone is not image delivery; preserve PNG/JPEG bytes rather than wrapping screenshots in SVG.", {
     title: { type: "string", minLength: 1 }, summary: { type: "string" }, content: { type: "string" },
     content_encoding: { type: "string", enum: ["utf-8", "base64"], description: "Use base64 for original raster image bytes, bounded to 16 MiB decoded; default utf-8 preserves document creation." },
-    visibility: { type: "string", enum: ["project_private", "task_private", "session_private", "repository_tracked"] },
-    bound_task_id: { type: "string" }, bound_session_id: { type: "string" },
+    visibility: { type: "string", enum: ["project_private", "session_private", "repository_tracked"] },
+    bound_session_id: { type: "string" },
     repository_locator: { type: "string" }, confirmed_repository_tracked: { type: "boolean" },
     attachments, mime_type: { type: "string" }, approval_status: { type: "string", enum: ["draft", "approved"] },
-    scope: { type: "string", enum: ["project", "task", "session"] },
+    scope: { type: "string", enum: ["project", "session"] },
     kind: { type: "string" }, category_path: { type: "string" },
     tags: { type: "array", items: { type: "string" } },
     aliases: { type: "array", items: { type: "string" } },
@@ -73,8 +73,8 @@ export const artifactDynamicTools = Object.freeze([
   }, ["title"]),
   tool("corptie_artifact_transfer", "Change ownership of a manageable Artifact within writable scopes. Requires management of both source and destination; read-only access cannot claim ownership. Preserves versions and references, and audits the transfer.", {
     artifact_id: artifactId, expected_resource_version: { type: "integer", minimum: 1 },
-    scope: { type: "string", enum: ["project", "task", "session"] },
-    task_id: { type: "string" }, session_id: { type: "string" },
+    scope: { type: "string", enum: ["project", "session"] },
+    logical_session_id: { type: "string" }, session_id: { type: "string" },
     idempotency_key: { type: "string", minLength: 1, maxLength: 200 }
   }, ["artifact_id", "expected_resource_version", "scope", "idempotency_key"]),
   tool("corptie_artifact_update_metadata", "Update the title, summary, kind, hierarchical category path, tags, aliases, or keywords of a manageable Artifact.", {
@@ -92,12 +92,12 @@ export const artifactDynamicTools = Object.freeze([
     expected_pinned_hash: { type: "string", pattern: "^[a-f0-9]{64}$" },
     idempotency_key: { type: "string", minLength: 1, maxLength: 200 }
   }, ["artifact_id", "content"]),
-  tool("corptie_artifact_reference", "Create an explicit versioned Reference. Worker Sessions may target only their current Task or Session.", {
-    artifact_id: artifactId, task_id: { type: "string" }, session_id: { type: "string" }, logical_session_id: { type: "string", minLength: 1 },
+  tool("corptie_artifact_reference", "Create an explicit versioned Reference. Worker Sessions may target only their current Session.", {
+    artifact_id: artifactId, session_id: { type: "string" }, logical_session_id: { type: "string", minLength: 1 },
     relation: { type: "string", enum: ["implementation_spec", "security_requirement", "test_plan", "research_evidence", "handoff", "acceptance_evidence"] },
     required: { type: "boolean" }, version_policy: { type: "string", enum: ["fixed", "latest_approved"] }, version
   }, ["artifact_id", "relation"]),
-  tool("corptie_artifact_revoke_reference", "Revoke a manageable explicit Task or Session Artifact Reference with an audit reason.", {
+  tool("corptie_artifact_revoke_reference", "Revoke a manageable explicit Session Artifact Reference with an audit reason.", {
     reference_id: { type: "string", minLength: 1 }, reason: { type: "string", minLength: 1 }
   }, ["reference_id", "reason"]),
   tool("corptie_artifact_delete", "Logically delete a manageable Artifact while retaining immutable versions and audit history.", {
@@ -126,7 +126,7 @@ async function executeArtifactTool(service, input, options) {
     turnExecutionId: input.context ? input.context.metadata?.turnExecutionId
       : input.metadata?.turnExecutionId ?? input.turnExecutionId ?? input.turnId,
     projectId: input.metadata?.projectId,
-    taskId: input.metadata?.taskId,
+    workerSessionId: input.metadata?.workerSessionId,
     routingVersion: input.metadata?.routingVersion,
     providerBindingId: input.metadata?.providerBindingId
   };
@@ -140,7 +140,7 @@ async function executeArtifactTool(service, input, options) {
     });
     case "corptie_artifact_transfer": return service.transferOwnership(context, args.artifact_id, {
       expectedResourceVersion: args.expected_resource_version, scope: args.scope,
-      taskId: args.task_id, sessionId: args.session_id, idempotencyKey: args.idempotency_key
+      logicalSessionId: args.logical_session_id, sessionId: args.session_id, idempotencyKey: args.idempotency_key
     });
     case "corptie_artifact_patch": return service.patch(context, args.artifact_id, {
       version: args.version, referenceId: args.reference_id, contentHash: args.content_hash,
@@ -163,7 +163,7 @@ async function executeArtifactTool(service, input, options) {
     });
     case "corptie_artifact_create": return service.create(context, {
       title: args.title, summary: args.summary, content: artifactCreateContent(args), visibility: args.visibility,
-      boundTaskId: args.bound_task_id, boundSessionId: args.bound_session_id,
+      boundSessionId: args.bound_session_id,
       repositoryLocator: args.repository_locator, confirmedRepositoryTracked: args.confirmed_repository_tracked,
       mimeType: args.mime_type, attachments: attachmentPins(args.attachments), approvalStatus: args.approval_status,
       scope: args.scope, kind: args.kind, categoryPath: args.category_path,
@@ -182,7 +182,7 @@ async function executeArtifactTool(service, input, options) {
       idempotencyKey: args.idempotency_key
     });
     case "corptie_artifact_reference": return service.createReference(context, args.artifact_id, {
-      taskId: args.task_id, sessionId: args.session_id, logicalSessionId: args.logical_session_id, relation: args.relation,
+      sessionId: args.session_id, logicalSessionId: args.logical_session_id, relation: args.relation,
       required: args.required, versionPolicy: args.version_policy, version: args.version
     });
     case "corptie_artifact_revoke_reference": return service.revokeReference(context, args.reference_id, args.reason);

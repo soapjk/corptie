@@ -1,4 +1,5 @@
 import { isMainThread } from "node:worker_threads";
+import { checkedArtifactHash } from "./artifactAuthorization.mjs";
 import { messageArtifactPins, resolveMessagePins } from "./artifactRetention.mjs";
 import { parseJson } from "../store/storedJson.mjs";
 
@@ -12,7 +13,7 @@ export function childResultArtifactPins(store, task) {
   if (Array.isArray(reviewed) && reviewed.length) {
     // Fix both components of the message primary key. Starting at session_items
     // made SQLite scan every historical payload for a handful of accepted IDs.
-    const sessions = store.records.childArtifactSelection.taskSessions(task.id);
+    const sessions = store.records.childArtifactSelection.workerSessions(task.id);
     items = [];
     for (const session of sessions) {
       for (let offset = 0; offset < reviewed.length; offset += 200) {
@@ -20,7 +21,7 @@ export function childResultArtifactPins(store, task) {
       }
     }
   } else if (!review) {
-    items = store.records.childArtifactSelection.lastResult(task.current_session_id ?? null);
+    items = store.records.childArtifactSelection.lastResult(task.legacy_session_id ?? null);
   } else { items = []; }
   const outputs = new Map();
   for (const item of items) {
@@ -35,8 +36,7 @@ export function childResultArtifactPins(store, task) {
   return outputs;
 }
 
-// This inspection is read-only and deliberately treats absence of evidence
-// about old files as unknown. Only positively tracked working files may be purged.
+// Only positively tracked working files may be purged. Keep legacy files intact.
 export function childArtifactDisposition({ outputs, userKept, externallyReferenced, managedWorkingFile }) {
   if (outputs?.length) return "deliver";
   if (userKept || externallyReferenced) return "retain";
@@ -53,38 +53,63 @@ export function fixedDeliveryVersions(store, artifact, pins) {
       throw Object.assign(new Error(`交付文件「${artifact.title}」的 v${number} 缺少匹配的固定版本。`),
         { code: "CHILD_ARTIFACT_VERSION_UNAVAILABLE", statusCode: 409 });
     }
-    versions.set(number, { version: number, contentHash: row.contentHash });
+    const previous = versions.get(number);
+    const contentHash = checkedArtifactHash(row.contentHash, pin.contentHash, previous?.contentHash);
+    const referenceIds = previous?.referenceIds ?? [];
+    if (pin.referenceId != null && !referenceIds.includes(pin.referenceId)) referenceIds.push(pin.referenceId);
+    versions.set(number, { version: number, contentHash, ...(referenceIds.length && { referenceIds }) });
   }
   return [...versions.values()].sort((a, b) => a.version - b.version);
 }
 
-export function ownedChildArtifacts(store, taskId, sessionIds, outputIds = null) {
+export function ownedChildArtifacts(store, workerSessionId, sessionIds, outputIds = null) {
   assertChildArtifactWorker();
-    return store.records.childArtifactSelection.ownedArtifacts(taskId, sessionIds, outputIds);
+  return store.records.childArtifactSelection.ownedArtifacts(workerSessionId, sessionIds, outputIds);
 }
 
 export function selectChildArtifacts(store, task, sessionIds, { preview = false } = {}) {
   assertChildArtifactWorker();
-    const outputs = childResultArtifactPins(store, task);
-    const candidates = ownedChildArtifacts(store, task.id, sessionIds, preview ? null : [...outputs.keys()]).filter(item => item.status === "active");
-    const owned = new Set(candidates.map(item => item.artifactId));
-    for (const id of outputs.keys()) {
-      if (owned.has(id)) continue;
-      const existing = store.getArtifact(id);
-      if (!existing || existing.projectId !== task.project_id || existing.status !== "active") {
-        throw failure("CHILD_ARTIFACT_VERSION_UNAVAILABLE", `成果链接 ${id} 无法在本项目读取，请在最终回复中补齐有效的固定链接。`);
-      }
-      candidates.push({ ...existing, referenceOnly: true });
+  const outputs = childResultArtifactPins(store, task);
+  const candidates = ownedChildArtifacts(store, task.id, sessionIds, preview ? null : [...outputs.keys()]).filter(item => item.status === "active");
+  const owned = new Set(candidates.map(item => item.artifactId));
+  for (const id of outputs.keys()) {
+    if (owned.has(id)) continue;
+    const existing = store.getArtifact(id);
+    if (!existing || existing.projectId !== task.project_id || existing.status !== "active") {
+      throw failure("CHILD_ARTIFACT_VERSION_UNAVAILABLE", `成果链接 ${id} 无法在本项目读取，请在最终回复中补齐有效的固定链接。`);
     }
-    return candidates.map(item => {
-      const deliveryVersions = fixedDeliveryVersions(store, item, outputs.get(item.artifactId)?.values() ?? []);
-      const original = item.sourceClass === "original";
-      const disposition = childArtifactDisposition({ outputs: deliveryVersions, userKept: original,
-        externallyReferenced: preview && store.records.artifactRetention.hasSurvivingConsumer(item.artifactId, task.id),
-        managedWorkingFile: item.sourceClass === "worker" });
-      return { ...item, disposition, referenceOnly: item.referenceOnly || original,
-        ...(deliveryVersions.length ? { deliveryVersions } : {}) };
-    }).sort((left, right) => left.artifactId < right.artifactId ? -1 : left.artifactId > right.artifactId ? 1 : 0);
+    candidates.push({ ...existing, referenceOnly: true });
+  }
+  return candidates.map(item => {
+    const deliveryVersions = fixedDeliveryVersions(store, item, outputs.get(item.artifactId)?.values() ?? []);
+    if (item.referenceOnly && item.scope !== "project" || deliveryVersions.some(pin => pin.referenceIds)) {
+      const grants = store.listArtifactReferences({ artifactId: item.artifactId, sessionId: task.legacy_session_id });
+      assertDeliveryGrants(task, item, deliveryVersions, grants);
+    }
+    const original = item.sourceClass === "original";
+    const disposition = childArtifactDisposition({ outputs: deliveryVersions, userKept: original,
+      externallyReferenced: preview && store.records.artifactRetention.hasSurvivingConsumer(item.artifactId, task.id),
+      managedWorkingFile: item.sourceClass === "worker" });
+    return { ...item, disposition, referenceOnly: item.referenceOnly || original,
+      ...(deliveryVersions.length ? { deliveryVersions } : {}) };
+  }).sort((left, right) => left.artifactId < right.artifactId ? -1 : left.artifactId > right.artifactId ? 1 : 0);
+}
+
+// Keep the exact grant named by each fixed link through staging and commit.
+// An alternate grant for the same bytes cannot resurrect a revoked link.
+export function assertDeliveryGrants(worker, artifact, versions, grants) {
+  if (!worker?.legacy_session_id || worker.deletion_status || worker.deleted_at)
+    throw failure("CHILD_ARTIFACT_VERSION_UNAVAILABLE", "子会话无法读取交付文件。");
+  for (const pin of versions) {
+    const matches = ref => !ref.revokedAt && ref.artifactId === artifact.artifactId
+      && ref.projectId === worker.project_id && ref.sessionId === worker.legacy_session_id
+      && ref.pinnedVersion === pin.version;
+    if (pin.referenceIds?.length
+      ? !pin.referenceIds.every(id => grants.some(ref => ref.referenceId === id && matches(ref)))
+      : artifact.scope !== "project" && artifact.boundSessionId !== worker.legacy_session_id && !grants.some(matches)) {
+      throw failure("CHILD_ARTIFACT_VERSION_UNAVAILABLE", "子会话没有该私有成果固定版本的有效引用。");
+    }
+  }
 }
 
 function assertChildArtifactWorker() {

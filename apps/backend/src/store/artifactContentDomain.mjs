@@ -37,10 +37,10 @@ export function createArtifactContentDomain(store, service, authority) {
         steps = service.migrateVersionDatabaseSteps(request.artifactId, input.version);
       } else if (action === "relocateRetired") {
         const membership = store.selectOne(`SELECT 1 FROM child_artifact_lifecycle l
-          JOIN tasks t ON t.id = l.retired_task_id WHERE l.artifact_id = ?
-          AND t.id = ? AND t.deletion_status = 'deleted'`, [request.artifactId, input.childTaskId]);
+          JOIN logical_sessions t ON t.logical_session_id=l.retired_worker_session_id AND t.session_kind='worker' WHERE l.artifact_id = ?
+          AND t.logical_session_id = ? AND t.deletion_status = 'deleted'`, [request.artifactId, input.childWorkerSessionId]);
         if (!membership) fail("ARTIFACT_RELOCATION_FORBIDDEN");
-        steps = service.relocateRetiredDatabaseSteps(request.artifactId, input.childTaskId);
+        steps = service.relocateRetiredDatabaseSteps(request.artifactId, input.childWorkerSessionId);
       } else if (action === "changeVisibility") {
         steps = service.changeVisibilityDatabaseSteps(context, request.artifactId, input.visibility, { confirmed: input.confirmed });
       } else if (action === "patch") {
@@ -107,8 +107,8 @@ export function createArtifactContentDomain(store, service, authority) {
         }
         if (step.kind === "retire") {
           const version = step.version;
-          store.db.run("INSERT OR IGNORE INTO child_artifact_cleanup_files(storage_key,task_id,bytes) VALUES(?,?,?)",
-            [version.storageKey, step.sourceTaskId ?? "artifact-retired", version.byteLength]);
+          store.db.run("INSERT OR IGNORE INTO child_artifact_cleanup_files(storage_key,worker_session_id,bytes) VALUES(?,?,?)",
+            [version.storageKey, step.sourceWorkerSessionId ?? "artifact-retired", version.byteLength]);
           outcome = run.steps.next(); continue;
         }
         const spec = fileSpec(step), file = files[index++];

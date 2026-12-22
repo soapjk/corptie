@@ -634,7 +634,8 @@ export class DetailDocumentService {
           };
           for (const row of results.memories?.data?.items ?? []) {
             const target = { resourceType: "memory", id: row.resource.id }, resource = this.store.readClientInspectorMemory
-              ? await this.store.readClientInspectorMemory({ sessionId: scope.session.id, taskId: scope.task?.id ?? null,
+              ? await this.store.readClientInspectorMemory({ sessionId: scope.session.id, logicalSessionId: scope.logicalSessionId,
+                workerSessionId: scope.session.workerSessionId ?? null,
                 projectId: scope.project?.id ?? null, actorId: identity.principalId ?? identity.deviceId }, target.id)
               : this.store.getMemory?.(target.id);
             if (!resource || resource.revoked_at || typeof resource.content !== "string" || resource.content.length > 16000) continue;

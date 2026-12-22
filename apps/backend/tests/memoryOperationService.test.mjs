@@ -7,6 +7,8 @@ import { CollaborationCore } from "../src/collaboration/collaborationCore.mjs";
 import { AgentContextService } from "../src/application/agentContextService.mjs";
 import { HubService } from "../src/application/hubService.mjs";
 import { MemoryExtractor } from "../src/application/memoryExtractor.mjs";
+import { memoryDynamicTools } from "../src/application/memoryDynamicTools.mjs";
+import { validateMemoryInput } from "../src/application/memoryUserValidation.mjs";
 import { MemoryOperationService, reviewExtractedMemory } from "../src/application/memoryOperationService.mjs";
 import { MemoryRecallService } from "../src/application/memoryRecallService.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
@@ -27,8 +29,8 @@ async function fixture(options = {}) {
     name: "Bound_Work",
     contributorAgentIds: [agent.agentId]
   });
-  store.createTask({
-    id: "task:bound",
+  store.createWorkerSession({
+    id: "session:worker-bound",
     projectId: "work:bound",
     title: "Bound_Task",
     mainAgentId: agent.agentId
@@ -41,9 +43,9 @@ async function fixture(options = {}) {
     sessionKind: "worker",
     agentId: agent.agentId,
     projectId: "work:bound",
-    taskId: "task:bound"
+    workerSessionId: "session:worker-bound"
   });
-  store.bindSessionToTask("session:current", "task:bound", "work:bound");
+  store.bindSessionToWorkerSession("session:current", "session:worker-bound", "work:bound");
   core.bindSession({ agentId: agent.agentId, sessionId: "session:current" });
   const hubService = new HubService({ store });
   const service = new MemoryOperationService({
@@ -66,7 +68,67 @@ function call(service, actorId, tool, arguments_, metadata = {}) {
   });
 }
 
-test("manual remember defaults to the most-specific current Task and preserves provenance", async () => {
+test("a role and a claimed logical ID cannot substitute for the authenticated projection", async () => {
+  const f = await fixture();
+  try {
+    for (const claim of [{ sessionId: null }, { sessionId: "session:worker-bound" },
+      { logicalSessionId: "session:other" }, { workerSessionId: "session:current" }]) {
+      await assert.rejects(() => call(f.service, f.agent.agentId, "corptie_memory_remember",
+        { content: "private fact", kind: "fact" }, claim), { code: "MEMORY_SESSION_SCOPE_REQUIRED" });
+    }
+    const original = f.store.getSession.bind(f.store);
+    const projection = original("session:current");
+    for (const drift of [{ shadowOwnerSessionId: "session:parent", sessionPurpose: "coordinationShadow" },
+      { logicalSessionId: "session:other" }, { workerSessionId: null }, { agentId: f.other.agentId }]) {
+      f.store.getSession = id => id === projection.id ? { ...projection, ...drift } : original(id);
+      await assert.rejects(() => call(f.service, f.agent.agentId, "corptie_memory_list", {}),
+        { code: "MEMORY_SESSION_SCOPE_REQUIRED" });
+    }
+    f.store.getSession = original;
+    assert.deepEqual(f.store.listMemoriesByOwner("workerSession", "session:worker-bound"), []);
+  } finally {
+    await f.store.close();
+    await rm(f.directory, { recursive: true, force: true });
+  }
+});
+
+test("workerSession scope agrees across tools, manual input, storage and authorization", async () => {
+  const f = await fixture();
+  try {
+    const scope = "workerSession", ownerId = "session:worker-bound";
+    const run = (name, args) => call(f.service, f.agent.agentId, "corptie_memory_" + name, args);
+    const input = { ownerType: scope, ownerId, sourceSessionId: "session:current", kind: "fact", content: "Private fact" };
+    for (const name of ["corptie_memory_list", "corptie_memory_remember"]) {
+      const schema = memoryDynamicTools.find(tool => tool.name === name).inputSchema;
+      assert.deepEqual(schema.properties.scope.enum, ["global", "agent", "project", scope]);
+    }
+    validateMemoryInput(input, f.store);
+    assert.throws(() => validateMemoryInput({ ...input, sourceSessionId: ownerId }, f.store),
+      { code: "INVALID_MEMORY_SOURCE_SESSION" });
+    assert.throws(() => f.store.createMemory({ ...input, workerSessionId: input.sourceSessionId }),
+      { code: "INVALID_MEMORY_ASSOCIATION" });
+    assert.throws(() => validateMemoryInput({ ...input, ownerType: "task" }, f.store), { code: "INVALID_MEMORY_SCOPE" });
+    assert.throws(() => f.store.createMemory({ ...input, ownerType: "task" }), { code: "INVALID_MEMORY_ASSOCIATION" });
+    await assert.rejects(run("list", { scope: "task" }), { code: "INVALID_MEMORY_SCOPE" });
+    const args = { scope, kind: input.kind, content: input.content, idempotency_key: "worker-memory" };
+    const { memory } = await run("remember", args);
+    const row = f.store.getMemory(memory.id);
+    assert.deepEqual([row.owner_type, row.owner_id, row.worker_session_id, row.source_session_id],
+      [scope, ownerId, ownerId, input.sourceSessionId]);
+    assert.equal((await run("remember", args)).idempotentReplay, true);
+    assert.deepEqual((await run("list", { scope })).memories.map(m => m.id), [memory.id]);
+    const page = f.store.listMemoryPage({ ownerType: scope, ownerId });
+    assert.deepEqual(page.items.map(m => m.id), [memory.id]);
+    await run("revoke", { memory_id: memory.id, reason: "withdrawn" });
+    assert.equal((await run("list", { scope })).count, 0);
+    assert.equal((await run("list", { scope, include_revoked: true })).count, 1);
+  } finally {
+    await f.store.close();
+    await rm(f.directory, { recursive: true, force: true });
+  }
+});
+
+test("manual remember defaults to the current Worker Session and preserves provenance", async () => {
   const f = await fixture();
   try {
     const remembered = await call(f.service, f.agent.agentId, "corptie_memory_remember", {
@@ -74,8 +136,9 @@ test("manual remember defaults to the most-specific current Task and preserves p
       kind: "preference",
       tags: ["style"]
     });
-    assert.equal(remembered.memory.ownerType, "task");
-    assert.equal(remembered.memory.ownerId, "task:bound");
+    assert.equal(remembered.memory.ownerType, "workerSession");
+    assert.equal(remembered.memory.ownerId, "session:worker-bound");
+    assert.equal(remembered.memory.workerSessionId, "session:worker-bound");
     assert.equal(remembered.memory.sourceType, "user");
     assert.equal(remembered.memory.sourceSessionId, "session:current");
     assert.deepEqual(remembered.memory.sourceEventSeqs, [1]);
@@ -86,7 +149,7 @@ test("manual remember defaults to the most-specific current Task and preserves p
     const nextSessionRecall = await f.hubService.retrieveMemory("summarize changes", {
       agentId: f.agent.agentId,
       projectId: "work:bound",
-      taskId: "task:bound"
+      workerSessionId: "session:worker-bound"
     }, { touch: false });
     assert.equal(nextSessionRecall[0].id, remembered.memory.id);
     const startupContext = await new AgentContextService({
@@ -94,13 +157,13 @@ test("manual remember defaults to the most-specific current Task and preserves p
       hubService: f.hubService
     }).buildAgentContext(f.agent.agentId, {
       intent: "summarize changes",
-      scope: { projectId: "work:bound", taskId: "task:bound" }
+      scope: { projectId: "work:bound", workerSessionId: "session:worker-bound" }
     });
     assert.match(startupContext.instructions, /Always summarize changes concisely/);
     const bootstrapIdentity = await new AgentContextService({
       store: f.store, hubService: f.hubService
     }).buildAgentContext(f.agent.agentId, {
-      scope: { sessionId: "session:current", projectId: "work:bound", taskId: "task:bound" },
+      scope: { sessionId: "session:current", projectId: "work:bound", workerSessionId: "session:worker-bound" },
       includeMemories: false
     });
     assert.deepEqual(bootstrapIdentity.memories, []);
@@ -163,9 +226,9 @@ test("remember derives Project/Task owners and rejects every unbound scope", asy
     const task = await call(f.service, f.agent.agentId, "corptie_memory_remember", {
       content: "Bound work item lesson",
       kind: "lesson",
-      scope: "task"
+      scope: "workerSession"
     });
-    assert.equal(task.memory.ownerId, "task:bound");
+    assert.equal(task.memory.ownerId, "session:worker-bound");
 
     f.store.upsertSession({
       id: "session:assistant",
@@ -426,12 +489,12 @@ test("automatic extraction and manual memory use distinct source_type with exact
     const extracted = await new MemoryExtractor({ store: f.store, classifyMany: async (events) => [{
       retention: { basis: "stable_knowledge", evidenceIndex: 0 },
       eventSequence: events[0].sequence, evidence: events[0].text, content: events[0].text,
-      kind: "fact", scope: "task", scopeRationale: "Task context", rationale: "Stable fact",
+      kind: "fact", scope: "workerSession", scopeRationale: "Task context", rationale: "Stable fact",
       confidence: 0.8, conflict: false, primaryTopic: "work_project"
     }] }).extractFromSession("session:current", {
       agentId: f.agent.agentId,
       projectId: "work:bound",
-      taskId: "task:bound"
+      workerSessionId: "session:worker-bound"
     });
     assert.equal(extracted[0].source_type, "extracted");
     assert.equal(extracted[0].source_session_id, "session:current");

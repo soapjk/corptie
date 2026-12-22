@@ -6,19 +6,19 @@ export function createChildArtifactCleanupDomain(store) {
   const service = new ChildArtifactCleanup(store, () => null, null);
   const handlers = {
     readChildArtifactCleanupPending: id => service.pending(id),
-    readChildArtifactCleanupPage: ({ taskId = null, after = "" } = {}) => store.selectAll(`SELECT q.artifact_id,l.retired_task_id,l.source_class,l.relocated
-      FROM child_artifact_sweep q JOIN child_artifact_lifecycle l USING(artifact_id) JOIN tasks t ON t.id=l.retired_task_id
-      WHERE t.deletion_status='deleted' AND (? IS NULL OR l.retired_task_id=?) AND q.artifact_id>?
-      ORDER BY q.artifact_id LIMIT 64`, [taskId, taskId, after]),
-    readChildArtifactCleanupFiles: ({ taskId = null, after = "" } = {}) => store.selectAll(`SELECT storage_key,bytes
-      FROM child_artifact_cleanup_files WHERE (? IS NULL OR task_id=?) AND storage_key>? ORDER BY storage_key LIMIT 64`, [taskId, taskId, after])
+    readChildArtifactCleanupPage: ({ workerSessionId = null, after = "" } = {}) => store.selectAll(`SELECT q.artifact_id,l.retired_worker_session_id,l.source_class,l.relocated
+      FROM child_artifact_sweep q JOIN child_artifact_lifecycle l USING(artifact_id) JOIN logical_sessions t ON t.logical_session_id=l.retired_worker_session_id AND t.session_kind='worker'
+      WHERE t.deletion_status='deleted' AND (? IS NULL OR l.retired_worker_session_id=?) AND q.artifact_id>?
+      ORDER BY q.artifact_id LIMIT 64`, [workerSessionId, workerSessionId, after]),
+    readChildArtifactCleanupFiles: ({ workerSessionId = null, after = "" } = {}) => store.selectAll(`SELECT storage_key,bytes
+      FROM child_artifact_cleanup_files WHERE (? IS NULL OR worker_session_id=?) AND storage_key>? ORDER BY storage_key LIMIT 64`, [workerSessionId, workerSessionId, after])
   };
   const writes = {
     stageChildArtifactCleanup: operation => service.stage(operation),
     collectChildArtifactCleanup: row => {
       // The host cursor is never authority: reload lifecycle and deletion state.
       const current = store.selectOne(`SELECT l.* FROM child_artifact_lifecycle l JOIN child_artifact_sweep q USING(artifact_id)
-        JOIN tasks t ON t.id=l.retired_task_id WHERE l.artifact_id=? AND t.deletion_status='deleted'`, [row.artifact_id]);
+        JOIN logical_sessions t ON t.logical_session_id=l.retired_worker_session_id AND t.session_kind='worker' WHERE l.artifact_id=? AND t.deletion_status='deleted'`, [row.artifact_id]);
       return current ? { relocate: service.collectDecision(current), row: current } : { relocate: false };
     },
     claimChildArtifactCleanupFile: key => {

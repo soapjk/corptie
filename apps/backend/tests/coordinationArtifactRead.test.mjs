@@ -26,10 +26,6 @@ import { ClientResourceDatabase } from "../src/store/clientResourceDatabase.mjs"
 import { expectedImagePin, pinnedImagePath } from "../src/application/attachmentPin.mjs";
 import { messageDomainHandlers } from "../src/store/messageDomainCommands.mjs";
 import { startQueueMessage } from "../src/store/messageQueue.mjs";
-import { migrateSessionOwnership } from "../src/store/sessionOwnershipMigration.mjs";
-import { inspectSessionOwnershipCutover, sealLegacyTaskWrites } from "../src/store/sessionOwnershipCutover.mjs";
-import { migrateSessionArtifactOwnership } from "../src/store/sessionArtifactOwnershipMigration.mjs";
-import { migrateSessionArtifactPublishReceipts } from "../src/store/sessionArtifactPublishMigration.mjs";
 import { CoordinationReadService } from "../src/application/coordinationReadService.mjs";
 
 async function fixture(t, provider = "codex-app-server", Service = AsyncArtifactService) {
@@ -45,12 +41,12 @@ async function fixture(t, provider = "codex-app-server", Service = AsyncArtifact
   artifacts = new Service({ store: Service === AsyncArtifactService ? port : store, contentRoot: store.layout.artifactsDirectory });
   const agent = store.createAgent({ name: "Reader", provider });
   const project = store.createProject({ name: "Documents", contributorAgentIds: [agent.agentId] });
-  const task = store.createTask({ projectId: project.id, title: "Parent", mainAgentId: agent.agentId });
   const core = new CollaborationCore(store);
   function open(name) {
     const sessionId = `session:${name}`;
-    store.createSession({ id: sessionId, agentId: agent.agentId, provider, title: name, sessionKind: "worker", projectId: project.id, taskId: task.id });
-    store.createLogicalSessionRoute({ logicalSessionId: `logical:${name}`, legacySessionId: sessionId,
+    const worker = store.createWorkerSession({ id: "session:owner-" + name, projectId: project.id, title: name, mainAgentId: agent.agentId });
+    store.createSession({ id: sessionId, agentId: agent.agentId, provider, title: name, sessionKind: "worker", projectId: project.id, workerSessionId: worker.id });
+    store.createLogicalSessionRoute({ logicalSessionId: worker.id, legacySessionId: sessionId,
       providerId: provider, providerThreadId: name, providerSessionId: name, boundCwd: dir, sessionName: name,
       sessionKind:"worker",projectId:project.id });
     core.bindSession({ sessionId, agentId: agent.agentId });
@@ -58,7 +54,7 @@ async function fixture(t, provider = "codex-app-server", Service = AsyncArtifact
     return { sessionId, logicalSessionId: route.logicalSessionId, bindingId: route.activeBinding.bindingId };
   }
   const main = open("main");
-  store.bindSessionToTask(main.sessionId, task.id, project.id);
+  const task = store.getWorkerSession(main.logicalSessionId);
   await artifacts.initialize({ performMaintenance: false });
   const read = new CoordinationReadService({ store:port, artifacts });
   const context = { sessionId: main.sessionId, logicalSessionId: main.logicalSessionId, providerBindingId: main.bindingId };
@@ -71,16 +67,6 @@ async function fixture(t, provider = "codex-app-server", Service = AsyncArtifact
 
 // Image tests instrument the synchronous storage and authorization boundaries directly.
 const imageFixture = t => fixture(t, "codex-app-server", ArtifactService);
-
-// Only these two tests use the post-cutover worker contract. Apply the
-// existing cutover to their isolated fixture, never to the runtime store.
-async function ownedImageFixture(t) {
-  const f = await imageFixture(t);
-  const db = f.store.db.database;
-  assert.equal(migrateSessionOwnership(db).ambiguous, 0);
-  sealLegacyTaskWrites(db);
-  return f;
-}
 
 const screenshot = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
 const screenshotHash = createHash("sha256").update(screenshot).digest("hex");
@@ -169,19 +155,14 @@ test("isolated PNG tool replay preserves the fixed reference, original bytes and
   assert.equal(replay.result.versions[0].contentHash, screenshotHash);
   assert.equal(page.contentHash, screenshotHash);
   assert.equal(first.counts.bindingChecks, 1, "the Worker must recheck the active binding in its commit transaction");
-  assert.ok(first.counts.taskLookups <= 1, "only the legacy storage directory title can require a Task lookup");
+  assert.equal(first.counts.taskLookups, 0);
 });
 
 test("local private PNG import and paired reads retain the same grant across a lost reply and refuse a swapped audience", async t => {
   const f = await imageFixture(t);
-  const { dir, main, project, task, store, artifacts } = f;
+  const { dir, main, project, store, artifacts } = f;
   const other = f.open("other");
-  // Both Sessions once belonged to one Task. The new private grant must
-  // authorize only the selected logical Session, even on that same Project.
-  for (const session of [main, other]) {
-    store.db.run("UPDATE logical_sessions SET project_id=?, historical_task_id=?, session_kind='worker' WHERE logical_session_id=?",
-      [project.id, task.id, session.logicalSessionId]);
-  }
+  assert.notEqual(main.logicalSessionId, other.logicalSessionId);
   const local = { kind: "local_user", projectId: project.id, actorId: "macos-local-user" };
   const path = join(dir, "mac.png");
   await writeFile(path, screenshot);
@@ -193,7 +174,7 @@ test("local private PNG import and paired reads retain the same grant across a l
   const { artifact, receipt } = first.result;
   const { artifactId, referenceId, version, contentHash } = artifact;
   assert.ok(artifactId && referenceId);
-  assert.equal(artifact.boundSessionId, main.logicalSessionId);
+  assert.equal(artifact.boundSessionId, main.sessionId);
   assert.equal(artifact.references[0].logicalSessionId, main.logicalSessionId);
   assert.equal(artifact.references[0].pinnedHash, screenshotHash);
   assert.equal(artifact.references[0].required, true);
@@ -208,7 +189,7 @@ test("local private PNG import and paired reads retain the same grant across a l
   assert.equal(store.listArtifactVersions(artifactId).length, 1);
   assert.equal(store.listArtifactReferences({ artifactId }).length, 1);
   assert.equal(store.getArtifactReference(referenceId).sessionId, main.sessionId);
-  assert.equal(store.getArtifactReference(referenceId).taskId, null);
+  assert.equal(Object.hasOwn(store.getArtifactReference(referenceId), "taskId"), false);
   const sameLength = Buffer.from(screenshot);
   sameLength[sameLength.length - 1] ^= 1;
   await writeFile(path, sameLength);
@@ -244,7 +225,7 @@ test("local private PNG import and paired reads retain the same grant across a l
   await assert.rejects(save(), { code: "ARTIFACT_IDEMPOTENCY_STATE_INVALID" });
   await assert.rejects(page("ipad"), { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
   assert.equal((await page("iphone", main, { referenceId: grant.referenceId, readId: "new-grant" })).contentHash, contentHash);
-  store.db.run("UPDATE logical_sessions SET historical_task_id=? WHERE logical_session_id=?", ["task:other", main.logicalSessionId]);
+  store.db.run("UPDATE logical_sessions SET legacy_session_id=NULL WHERE logical_session_id=?", [main.logicalSessionId]);
   // Either the Session projection or the joined grant guard must catch
   // inconsistent historical ownership before bytes reach the client.
   await assert.rejects(page("ipad", main, { referenceId: grant.referenceId }),
@@ -254,14 +235,14 @@ test("local private PNG import and paired reads retain the same grant across a l
 });
 
 test("inspector worker without a Task keeps imports private and pages by authorized Session without per-row reads", async t => {
-  const f = await ownedImageFixture(t);
+  const f = await imageFixture(t);
   const { store, artifacts, project } = f;
   const owner = store.createOwnedSession({ logicalSessionId: "logical:mobile", projectId: project.id, title: "Mobile",
     sessionKind: "worker", agentId: store.getSession(f.main.sessionId).agentId, providerId: "codex-app-server" });
   const inspector = new ClientInspectorAPI({ artifacts, databaseStore: createClientInspectorDatabase(store),
     importFile: inspectorFileImporter({ store: { dataRoot: f.dir }, artifacts }) });
   const scope = await inspector.readScope(owner.logicalSessionId, { deviceId: "paired" });
-  assert.equal(scope.task, null);
+  assert.equal(scope.session.workerSessionId, owner.logicalSessionId);
   const file = { fileName: "fixed.png", dataBase64: screenshot.toString("base64") };
   const create = () => inspector.perform(scope, "artifact.import", file, "same-import-key");
   const first = await create();
@@ -349,7 +330,7 @@ test("local Session creation rolls back on lost grant or owner change before com
     assert.equal(store.db.get("SELECT COUNT(*) AS n FROM " + table).n, 0);
   const other = store.createProject({ name: "Foreign", contributorAgentIds: [store.getSession(main.sessionId).agentId] });
   await assert.rejects(artifacts.create({ ...local, projectId: other.id }, input), { code: "ARTIFACT_REFERENCE_TARGET_FORBIDDEN" });
-  await assert.rejects(artifacts.create(local, { ...input, boundTaskId: f.task.id }), { code: "ARTIFACT_SCOPE_INVALID" });
+  await assert.rejects(artifacts.create(local, { ...input, boundSessionId: f.main.sessionId }), { code: "ARTIFACT_SCOPE_INVALID" });
   const [created, replay] = await Promise.all([artifacts.create(local, input), artifacts.create(local, input)]);
   assert.equal(created.referenceId, replay.referenceId);
   assert.equal(replay.idempotentReplay, true);
@@ -511,16 +492,14 @@ test("PNG fixed locator remains reachable past the first 100 grants without per-
   t.diagnostic(JSON.stringify({ single: initial.counts, many: page.counts }));
 });
 
-test("a historical Task link and the canonical Session page retain the same pre-cutover PNG grant", async t => {
+test("worker and Session routes retain one projection grant without a legacy lookup", async t => {
   const f = await imageFixture(t);
   const { store, project, task, main, artifacts } = f;
   const { artifactId, referenceId, version, contentHash } = await screenshotTool(f, "historical-png");
-  // New grants are Session-owned. Seed the historical grant explicitly.
-  store.db.run("UPDATE artifacts SET scope='task', visibility='task_private', bound_task_id=?, bound_session_id=NULL WHERE artifact_id=?",
-    [task.id, artifactId]);
-  store.db.run("UPDATE artifact_references SET task_id=?, session_id=NULL WHERE reference_id=?", [task.id, referenceId]);
-  assert.equal(store.getArtifactReference(referenceId).taskId, task.id);
-  assert.equal(migrateSessionOwnership(store.db.database).ambiguous, 0);
+  assert.equal(store.getArtifact(artifactId).boundSessionId, main.sessionId);
+  assert.equal(store.getArtifactReference(referenceId).sessionId, main.sessionId);
+  assert.equal(store.selectAll("PRAGMA table_info(artifacts)").some(c => c.name === "bound_task_id"), false);
+  assert.equal(store.selectAll("PRAGMA table_info(artifact_references)").some(c => c.name === "task_id"), false);
   const page = async (prefix, path) => {
     let result;
     const handled = await handleSessionArtifactHttp({ request: { method: "GET" }, response: {}, service: artifacts,
@@ -529,47 +508,42 @@ test("a historical Task link and the canonical Session page retain the same pre-
     assert.equal(handled, true);
     return result;
   };
-  const legacy = await countArtifactSQL(store, () => page("", "/tasks/" + encodeURIComponent(task.id)));
+  const workerPage = await countArtifactSQL(store, () => page("", "/worker-sessions/" + encodeURIComponent(task.id)));
   const canonical = await countArtifactSQL(store, () => page("/client/v1", "/sessions/" + encodeURIComponent(main.logicalSessionId)));
-  t.diagnostic(JSON.stringify({ legacy: legacy.counts, canonical: canonical.counts }));
-  assert.deepEqual(canonical.result, legacy.result);
+  t.diagnostic(JSON.stringify({ worker: workerPage.counts, canonical: canonical.counts }));
+  assert.deepEqual(canonical.result, workerPage.result);
   assert.equal(canonical.result.totalCount, 1);
   assert.equal(canonical.result.artifacts[0].references[0].referenceId, referenceId);
   assert.equal(canonical.result.artifacts[0].versions[0].storageKey, undefined);
-  assert.equal(legacy.counts.reads, canonical.counts.reads + 1);
-  assert.equal(legacy.counts.writes + canonical.counts.writes, 0);
+  assert.equal(workerPage.counts.reads, canonical.counts.reads);
+  assert.equal(workerPage.counts.writes + canonical.counts.writes, 0);
   const input = { ...main, projectId: project.id, artifactId, referenceId, version, contentHash };
   assert.deepEqual((await artifacts.readMessageImage(input)).data, screenshot);
-  store.db.run("UPDATE logical_sessions SET historical_task_id=? WHERE logical_session_id=?", ["task:other", main.logicalSessionId]);
+  store.db.run("UPDATE logical_sessions SET legacy_session_id=NULL WHERE logical_session_id=?", [main.logicalSessionId]);
   await assert.rejects(artifacts.readMessageImage(input), { code: "MESSAGE_IMAGE_UNAVAILABLE" });
-  await assert.rejects(page("", "/tasks/" + encodeURIComponent(task.id)), { code: "HISTORICAL_SESSION_NOT_FOUND" });
+  assert.equal(store.countArtifactsReferencedByWorkerSession(task.id), 0);
 });
 
 test("path-based legacy publish receipts replay the exact request after ownership migration", async t => {
-  const { store, artifacts, task, project, main } = await imageFixture(t);
-  const db = store.db.database;
+  const { store, artifacts, project, main } = await imageFixture(t);
   const actor = { kind: "local_user", projectId: project.id };
   const row = { artifactId: "artifact:migrated", projectId: project.id, actorId: main.sessionId, createdAt: "now" };
-  store.createArtifactMetadata({ ...row, title: "Notes", scope: "task", visibility: "task_private", boundTaskId: task.id });
+  store.createArtifactMetadata({ ...row, title: "Notes", scope: "session", visibility: "session_private", boundSessionId: main.sessionId });
   store.createArtifactVersion({ ...row, version: 2, byteLength: 5, mimeType: "text/markdown", approvalStatus: "approved" });
   store.updateArtifact(row.artifactId, { currentVersion: 2 });
-  store.createArtifactReference({ ...row, referenceId: "ref", taskId: task.id, relation: "handoff", required: false,
+  store.createArtifactReference({ ...row, referenceId: "ref", sessionId: main.sessionId, relation: "handoff", required: false,
     versionPolicy: "fixed", pinnedVersion: 2, authorizedAt: "now" });
   const contentHash = createHash("sha256").update("saved").digest("hex");
-  const original = { artifactId: row.artifactId, taskId: task.id, expectedResourceVersion: 1, expectedPinnedVersion: 1,
+  const original = { artifactId: row.artifactId, taskId: "task:original", expectedResourceVersion: 1, expectedPinnedVersion: 1,
     contentHash, mimeType: "text/markdown", summary: "summary", approvalStatus: "approved", referenceId: "ref" };
   const actorScopeId = "local-actor:local-user", idempotencyKey = "original";
-  const receipt = store.createArtifactWorkerPublishOperation({ ...row, actorScopeId, taskId: task.id,
-    idempotencyKey, requestFingerprint: createHash("sha256").update(JSON.stringify(original)).digest("hex"),
-    referenceId: "ref", version: 2 });
-  assert.equal(migrateSessionOwnership(db).ambiguous, 0);
-  assert.deepEqual(migrateSessionArtifactOwnership(db), { applied: 2, ambiguous: 0 });
-  const pending = () => inspectSessionOwnershipCutover(db).pendingArtifacts.find(x => x.table === "artifact_worker_publish_operations").count;
-  assert.equal(pending(), 1);
-  assert.deepEqual(migrateSessionArtifactPublishReceipts(db), { applied: 1, ambiguous: 0 });
-  assert.equal(pending(), 0);
-  assert.deepEqual(migrateSessionArtifactPublishReceipts(db), { applied: 0, ambiguous: 0 });
-  assert.deepEqual(store.getArtifactWorkerPublishOperation(actorScopeId, idempotencyKey), receipt);
+  // A migrated signature includes the original serialized selector. The live
+  // authorization still resolves only the current logical owner and its grant.
+  store.records.artifact.saveOwnershipReceipt("artifact-publish:" + actorScopeId, idempotencyKey,
+    createHash("sha256").update(JSON.stringify(original)).digest("hex"), JSON.stringify({
+      logical_session_id: main.logicalSessionId, legacy_task_id: original.taskId,
+      project_id: project.id, artifact_id: row.artifactId, reference_id: "ref", version: 2
+    }));
   assert.equal(store.getArtifactWorkerPublishOperation(actorScopeId, idempotencyKey, "logical:other"), null);
   const replay = patch => artifacts.publishAndRepin(actor, row.artifactId, { ...main, idempotencyKey, content: "saved",
     referenceId: "ref", summary: "summary", expectedResourceVersion: 1, expectedPinnedVersion: 1, ...patch });
@@ -581,20 +555,12 @@ test("path-based legacy publish receipts replay the exact request after ownershi
     await assert.rejects(replay(patch), { code: "ARTIFACT_IDEMPOTENCY_CONFLICT" });
   assert.equal(store.selectOne("SELECT total_changes() AS n").n, before);
 
-  // An unrelated reference must remain unclaimed and block cutover, even
-  // when the recorded resource has only one possible session.
-  store.createArtifactVersion({ ...row, version: 3, byteLength: 5, mimeType: "text/markdown", approvalStatus: "approved" });
-  store.createArtifactReference({ ...row, referenceId: "orphan", sessionId: "someone:else", relation: "handoff",
-    required: false, versionPolicy: "fixed", pinnedVersion: 3, authorizedAt: "now" });
-  store.createArtifactWorkerPublishOperation({ ...row, actorScopeId, taskId: task.id, idempotencyKey: "orphan",
-    requestFingerprint: receipt.request_fingerprint, referenceId: "orphan", version: 3 });
-  assert.deepEqual(migrateSessionArtifactPublishReceipts(db), { applied: 0, ambiguous: 1 });
-  assert.equal(pending(), 1);
-  assert.equal(store.getArtifactWorkerPublishOperation(actorScopeId, "orphan", main.logicalSessionId), null);
+  artifacts.revokeReference(actor, "ref", "withdrawn");
+  await assert.rejects(replay(), { code: "ARTIFACT_PUBLISH_NEEDS_REPAIR" });
 });
 
 test("native logical worker pins a private PNG and replays without any Task identity or lookup", async t => {
-  const f = await ownedImageFixture(t);
+  const f = await imageFixture(t);
   const { store, project, artifacts } = f;
   const logicalSessionId = "logical:png-native";
   const agentId = store.getSession(f.main.sessionId).agentId;
@@ -614,7 +580,7 @@ test("native logical worker pins a private PNG and replays without any Task iden
   assert.equal(replay.counts.writes, 0);
   assert.equal(replay.result.idempotentReplay, true);
   assert.equal(first.result.boundSessionId, logicalSessionId);
-  assert.equal(first.result.boundTaskId, null);
+  assert.equal(Object.hasOwn(first.result, "boundTaskId"), false);
   const { artifactId, referenceId, version, contentHash } = first.result;
   const pin = { artifactId, referenceId, version, contentHash };
   for (const [key, value] of Object.entries(pin)) assert.equal(replay.result[key], value);
@@ -633,7 +599,7 @@ test("native logical worker pins a private PNG and replays without any Task iden
   assert.equal(grant.logicalSessionId, logicalSessionId);
   assert.equal(artifacts.createReference(local, artifactId, target).referenceId, grant.referenceId);
   assert.throws(() => artifacts.createReference(local, artifactId, { ...target, sessionId: f.main.sessionId }),
-    { code: "ARTIFACT_REFERENCE_TARGET_FORBIDDEN" });
+    { code: "ARTIFACT_REFERENCE_TARGET_REQUIRED" });
   artifacts.revokeReference(local, referenceId, "removed");
   await assert.rejects(artifacts.readMessageImage(request), { code: "MESSAGE_IMAGE_UNAVAILABLE" });
   assert.deepEqual((await artifacts.readMessageImage({ ...request, referenceId: grant.referenceId })).data, screenshot);
@@ -655,9 +621,7 @@ test("an authenticated tool cannot silently follow a replacement Provider bindin
 
 test("an exact Session patch repins once, restores its receipt and refuses a revoked pin", async t => {
   const f = await imageFixture(t);
-  const { main, task, project, store, artifacts } = f;
-  store.db.run("UPDATE logical_sessions SET project_id=?, historical_task_id=?, session_kind='worker' WHERE logical_session_id=?",
-    [project.id, task.id, main.logicalSessionId]);
+  const { main, project, store, artifacts } = f;
   const created = await artifacts.create(f.context, { content: "original", title: "Session text", idempotencyKey: "create-base" });
   const hash = text => createHash("sha256").update(text).digest("hex");
   const patch = (changes = {}) => callArtifactDynamicTool(artifacts, { metadata: f.context, tool: "corptie_artifact_patch",
@@ -724,7 +688,7 @@ for (const change of ["route", "permissions", "ownership revision", "active Work
             return;
           }
           if (change === "active Worker") {
-            f.store.db.run("UPDATE tasks SET current_session_id=NULL WHERE id=?", [f.task.id]);
+            f.store.db.run("UPDATE logical_sessions SET legacy_session_id=NULL WHERE logical_session_id=?", [f.task.id]);
             return;
           }
           if (change === "permissions") {
@@ -746,7 +710,8 @@ for (const change of ["route", "permissions", "ownership revision", "active Work
   await assert.rejects(screenshotTool(f, key), error =>
     ["ARTIFACT_SESSION_BINDING_INVALID", "ARTIFACT_TASK_FORBIDDEN", "SESSION_BINDING_CHANGED"].includes(error.code));
   assert.ok(preparedID);
-  assert.equal(f.store.getLogicalSessionByLegacySessionId(f.main.sessionId).activeBinding.bindingId,
+  if (change === "active Worker") assert.equal(f.store.getLogicalSession(f.main.logicalSessionId).legacySessionId, null);
+  else assert.equal(f.store.getLogicalSessionByLegacySessionId(f.main.sessionId).activeBinding.bindingId,
     change === "route" ? "binding:new" : f.main.bindingId);
   for (const table of ["artifacts", "artifact_versions", "artifact_references", "artifact_worker_create_operations"]) {
     assert.equal(f.store.db.get("SELECT COUNT(*) AS n FROM " + table + " WHERE artifact_id = ?", [preparedID]).n, 0, table);
@@ -768,7 +733,7 @@ for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
     store.db.run("UPDATE provider_thread_bindings SET routing_version=routing_version+1 WHERE binding_id=?", [main.bindingId]);
     await assert.rejects(screenshotTool(f, "authority"), bindingFailure);
     store.db.run("UPDATE provider_thread_bindings SET routing_version=? WHERE binding_id=?", [binding.routingVersion, main.bindingId]);
-    store.db.run("UPDATE tasks SET current_session_id=NULL WHERE id=?", [task.id]);
+    store.db.run("UPDATE logical_sessions SET archived=1 WHERE logical_session_id=?", [task.id]);
     await assert.rejects(screenshotTool(f, "authority"), bindingFailure);
     for (const actor of [context, { sessionId: session.id }]) {
       await assert.rejects(artifacts.get(actor, artifactId, { ...pin, turnExecutionId: "turn:retired" }), bindingFailure);
@@ -781,8 +746,11 @@ for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
     }), { code: "MESSAGE_IMAGE_UNAVAILABLE" });
     assert.equal(store.getMessageDelivery(deliveryId), null);
     assert.equal(store.getAgentTask(messageId), null);
-    // The immutable reference stays available to authorized history readers.
+    // Archiving retains historical reads. Detaching the projection removes its audience.
     assert.deepEqual((await artifacts.readMessageImage({ ...submit, forSubmission: false })).data, screenshot);
+    store.db.run("UPDATE logical_sessions SET legacy_session_id=NULL WHERE logical_session_id=?", [task.id]);
+    await assert.rejects(artifacts.readMessageImage({ ...submit, forSubmission: false }),
+      { code: "MESSAGE_IMAGE_UNAVAILABLE" });
   });
 }
 
@@ -930,13 +898,17 @@ for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
   test(`main and authorized request/summary shadows read with their own identity (${provider})`, async t => {
     const f = await fixture(t, provider), artifact = await f.create("shared evidence");
     const request = f.open("request"), summary = f.open("summary");
-    f.store.bindSessionToTask(f.main.sessionId, f.task.id, f.project.id);
+    const privateFile = await f.artifacts.create(f.context, {
+      title: "Private", content: "private evidence", idempotencyKey: "private-evidence"
+    });
     const now = new Date().toISOString();
-    f.store.db.run(`INSERT INTO coordination_requests(request_id,main_session_id,parent_task_id,message_id,shadow_session_id,status,created_at,updated_at)
+    f.store.db.run(`INSERT INTO coordination_requests(request_id,main_session_id,parent_worker_session_id,message_id,shadow_session_id,status,created_at,updated_at)
       VALUES ('request:test',?,?, 'message:input',?,'running',?,?)`, [f.main.logicalSessionId, f.task.id, request.logicalSessionId, now, now]);
-    f.store.db.run(`INSERT INTO coordination_shadow_sessions(main_session_id,parent_task_id,shadow_session_id,state,scope_json,created_at,updated_at)
+    f.store.db.run(`INSERT INTO coordination_shadow_sessions(main_session_id,parent_worker_session_id,shadow_session_id,state,scope_json,created_at,updated_at)
       VALUES (?,?,?,'ready','{}',?,?)`, [f.main.logicalSessionId, f.task.id, summary.logicalSessionId, now, now]);
     for (const reference of [f.main, request, summary]) {
+      const delegated = await f.body(privateFile.referenceId, reference);
+      assert.equal(delegated.content, "private evidence");
       const result = await f.body(artifact.artifactId, reference);
       assert.equal(result.content, "shared evidence");
       const receipt = f.store.getArtifactReadReceipt(result.readReceiptIds[0]);
@@ -949,6 +921,8 @@ for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
     await assert.rejects(f.body(artifact.artifactId, request), { code: "COORDINATION_READ_SCOPE_INVALID" });
     f.store.db.run("UPDATE coordination_shadow_sessions SET state='failed'");
     await assert.rejects(f.body(artifact.artifactId, summary), { code: "COORDINATION_READ_SCOPE_INVALID" });
+    for (const retired of [request, summary])
+      await assert.rejects(f.body(privateFile.referenceId, retired), { code: "COORDINATION_READ_SCOPE_INVALID" });
   });
 }
 

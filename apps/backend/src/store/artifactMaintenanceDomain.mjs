@@ -40,7 +40,7 @@ export function createArtifactMaintenanceDomain(store) {
       }
       installArtifactStorageTombstones(store);
       store.db.run("INSERT OR IGNORE INTO artifact_storage_tombstones VALUES(?)", [key]);
-      store.db.run("INSERT OR IGNORE INTO child_artifact_cleanup_files(storage_key,task_id,bytes) VALUES(?,?,0)", [key, "artifact-recovery"]);
+      store.db.run("INSERT OR IGNORE INTO child_artifact_cleanup_files(storage_key,worker_session_id,bytes) VALUES(?,?,0)", [key, "artifact-recovery"]);
       store.updateArtifactContentOperation(id, "rolled_back", "ARTIFACT_RECOVERED_UNCOMMITTED");
       if (store.selectOne("SELECT 1 FROM sqlite_master WHERE name='artifact_mutation_plans'")) {
         store.db.run(`UPDATE artifact_mutation_plans SET status='aborted' WHERE status='prepared' AND EXISTS(
@@ -55,7 +55,7 @@ export function createArtifactMaintenanceDomain(store) {
       if (store.selectOne("SELECT 1 FROM artifact_content_operations WHERE final_path=? AND status IN ('prepared','file_committed') LIMIT 1", [path])) return false;
       installArtifactStorageTombstones(store);
       store.db.run("INSERT OR IGNORE INTO artifact_storage_tombstones VALUES(?)", [storageKey]);
-      store.db.run("INSERT INTO child_artifact_cleanup_files(storage_key,task_id,bytes) VALUES(?,?,?)", [storageKey, "artifact-orphan", byteLength]);
+      store.db.run("INSERT INTO child_artifact_cleanup_files(storage_key,worker_session_id,bytes) VALUES(?,?,?)", [storageKey, "artifact-orphan", byteLength]);
       return true;
     }
   };

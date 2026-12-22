@@ -19,8 +19,8 @@ export function createMemoryUserDomain(store) {
     readUserMemoryJobs: () => store.listMemoryExtractionJobs(100),
     readUserMemoryPage(input) {
       const { global = false, ...query } = input;
-      if (!global) validateMemoryOwnerReference(store, query.ownerType, query.ownerId);
-      if (query.ownerType === "task" && !store.getTask(query.ownerId).current_session_id) return { items: [], hasMore: false, nextCursor: null };
+      const owner = !global && validateMemoryOwnerReference(store, query.ownerType, query.ownerId);
+      if (query.ownerType === "workerSession" && !owner?.legacy_session_id) return { items: [], hasMore: false, nextCursor: null };
       return store.listMemoryPage(query);
     },
     readSourceMemoryPage({ sourceSessionId: requested, sourceItemId, ...query }) {

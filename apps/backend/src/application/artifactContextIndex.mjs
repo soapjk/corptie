@@ -8,9 +8,7 @@ const RELATION_ORDER = new Map([
   "handoff", "acceptance_evidence"
 ].map((value, index) => [value, index]));
 const CONTEXT_RELATION_ORDER = Object.freeze({
-  task_reference: 0,
   session_reference: 1,
-  task_owned_unreferenced: 2,
   session_owned_unreferenced: 3,
   work_unreferenced: 4
 });
@@ -19,13 +17,14 @@ export function buildArtifactContextIndex({ store, session } = {}) {
   const projectId = session?.projectId ?? session?.project_id ?? null;
   const sessionKind = session?.sessionKind ?? session?.session_kind ?? null;
   const sessionId = session?.id ?? null;
-  const taskId = session?.taskId ?? session?.task_id ?? null;
-  if (!store || !projectId || !sessionId || !["worker", "projectChat"].includes(sessionKind)) {
+  if (!store || !projectId || !sessionId || !["worker", "projectChat"].includes(sessionKind)
+      || session.deletedAt || session.shadowOwnerSessionId || session.sessionPurpose === "coordinationShadow"
+      || sessionKind === "worker" && (!session.workerSessionId
+        || session.logicalSessionId && session.workerSessionId !== session.logicalSessionId)) {
     return emptyIndex(sessionKind);
   }
-  const scoped = store.listArtifactReferences({ sessionId });
-  if (sessionKind === "worker" && taskId) scoped.push(...store.listArtifactReferences({ taskId }));
-  const references = new Map(scoped.filter(ref => ref.projectId === projectId).map(ref => [ref.referenceId,ref])).values();
+  const references = store.listArtifactReferences({ sessionId }).filter(ref =>
+    ref.sessionId === sessionId && !ref.revokedAt && ref.projectId === projectId);
   const byArtifact = new Map();
   for (const reference of references) {
     const group = byArtifact.get(reference.artifactId) ?? [];
@@ -33,7 +32,7 @@ export function buildArtifactContextIndex({ store, session } = {}) {
     byArtifact.set(reference.artifactId, group);
   }
   const candidates = [];
-  const artifacts = store.listArtifactContextCandidates(projectId, taskId, sessionId, sessionKind === "projectChat", [...byArtifact.keys()]);
+  const artifacts = store.listArtifactContextCandidates(projectId, sessionId, sessionKind === "projectChat", [...byArtifact.keys()]);
   const pinned = [];
   for (const artifact of artifacts) {
     const activeReferences = byArtifact.get(artifact.artifactId) ?? [];
@@ -49,6 +48,8 @@ export function buildArtifactContextIndex({ store, session } = {}) {
     if (!version) continue;
     const summary = boundArtifactSummary(artifact.summary);
     const pending = canonicalPending(activeReferences);
+    const manageable = !session.archived && (artifact.scope === "project"
+      || sessionKind === "worker" && artifact.boundSessionId === sessionId);
     candidates.push({
       artifactId,
       title: artifact.title,
@@ -63,21 +64,12 @@ export function buildArtifactContextIndex({ store, session } = {}) {
       byteLength: version.byteLength,
       mimeType: version.mimeType,
       required: activeReferences.some((reference) => reference.required),
-      contextRelation: taskId && activeReferences.some((reference) => reference.taskId === taskId)
-        ? "task_reference"
-        : activeReferences.length > 0 ? "session_reference"
-          : artifact.scope === "task" ? "task_owned_unreferenced"
-            : artifact.scope === "session" ? "session_owned_unreferenced" : "work_unreferenced",
+      contextRelation: activeReferences.length ? "session_reference"
+        : artifact.scope === "session" ? "session_owned_unreferenced" : "work_unreferenced",
       relations: [...new Set(activeReferences.map((reference) => reference.relation))]
         .sort((left, right) => relationRank(left) - relationRank(right) || left.localeCompare(right)),
       referenceIds: activeReferences.map((reference) => reference.referenceId).sort(),
-      access: {
-        read: true,
-        write: sessionKind === "projectChat" || artifact.scope === "project"
-          || (artifact.scope === "task" && artifact.boundTaskId === taskId),
-        delete: sessionKind === "projectChat" || artifact.scope === "project"
-          || (artifact.scope === "task" && artifact.boundTaskId === taskId)
-      },
+      access: { read: true, write: manageable, delete: manageable },
       pendingUpdate: pending,
       authorizedAt: activeReferences.reduce((latest, reference) =>
         reference.authorizedAt > latest ? reference.authorizedAt : latest, "")

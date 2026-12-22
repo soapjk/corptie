@@ -1,3 +1,4 @@
+import { hasArtifactAccess } from "./artifactAuthorization.mjs";
 import { createHash } from "node:crypto";
 import { deviceError } from "./clientDeviceAuthority.mjs";
 
@@ -22,7 +23,7 @@ export class ClientResourceAPI {
   }
   async row(id) {
     const row = await this.store.getArtifact(id);
-    if (!row || row.status === "revoked") throw deviceError("RESOURCE_NOT_FOUND", 404);
+    if (!row || !hasArtifactAccess({ kind: "local_user", projectId: row.projectId }, row)) throw deviceError("RESOURCE_NOT_FOUND", 404);
     return row;
   }
   async create(identity, input) {
@@ -77,7 +78,7 @@ export class ClientResourceAPI {
       return { schemaVersion: 1, deleted: true };
     } else if (input.action === "reference") {
       const target = input.logicalSessionId ?? input.sessionId;
-      if (input.logicalSessionId != null && input.sessionId != null || input.taskId != null || typeof target !== "string" || !target.trim()
+      if (input.logicalSessionId != null && input.sessionId != null || input.workerSessionId != null || input.taskId != null || typeof target !== "string" || !target.trim()
           || !Number.isSafeInteger(input.version) || input.version < 1) throw deviceError("REFERENCE_TARGET_INVALID", 400);
       const logical = input.logicalSessionId != null || target?.startsWith?.("logical:");
       // Resolve the target and immutable version once, inside createReference.

@@ -1,3 +1,4 @@
+export const MEMORY_OWNER_TYPES = Object.freeze(["global", "agent", "project", "workerSession"]);
 export const MEMORY_TOPICS = Object.freeze([
   "personal", "life", "fitness_health", "work_project", "programming",
   "communication", "product", "finance", "learning_creative", "other"
@@ -28,7 +29,7 @@ export function validateMemoryClassification(input = {}, { extracted = false } =
     || new Set(appliesTo).size !== appliesTo.length) throw invalid("Invalid Memory applicability.");
   if (!["on_demand", "applicable_preference"].includes(deliveryMode)) throw invalid("Invalid Memory delivery mode.");
   if (deliveryMode === "applicable_preference"
-    && (input.kind !== "preference" || !["global", "project", "task"].includes(input.ownerType) || appliesTo.length === 0)) {
+    && (input.kind !== "preference" || !["global", "project", "workerSession"].includes(input.ownerType) || appliesTo.length === 0)) {
     throw invalid("Active preferences require a supported owner and applicability.");
   }
   if (extracted && deliveryMode === "applicable_preference" && input.userEvidence !== true) {

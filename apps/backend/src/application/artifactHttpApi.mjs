@@ -8,7 +8,7 @@ export function handleArtifactHttpRequest({ request, response, url, service, req
   const path = url.pathname;
   const isArtifactApi = path === "/resources" || path.startsWith("/resources/") || path === "/artifacts" || path.startsWith("/artifacts/")
     || /^\/projects\/[^/]+\/artifacts(?:\/(?:backup|restore))?$/.test(path)
-    || /^\/(?:tasks|sessions)\/[^/]+\/artifacts(?:\/[^/]+\/publish)?$/.test(path);
+    || /^\/(?:worker-sessions|sessions)\/[^/]+\/artifacts(?:\/[^/]+\/publish)?$/.test(path);
   if (!isArtifactApi) return false;
 
   const timeout = setTimeout(() => {
@@ -77,12 +77,13 @@ export function handleArtifactHttpRequest({ request, response, url, service, req
         // accepts this selector. Other mutation routes resolve their own scope.
         const creation = { ...mapInput(input), logicalSessionId: input.logicalSessionId,
           relation: input.relation, required: input.required, versionPolicy: input.versionPolicy };
-        if (input.sessionId != null || input.taskId != null || input.referenceId != null
-            || input.boundTaskId != null || input.boundSessionId != null
+        if (input.sessionId != null || input.workerSessionId != null || input.referenceId != null
+            || input.taskId != null || input.boundTaskId != null || input.visibility === "task_private"
+            || input.boundWorkerSessionId != null || input.boundSessionId != null
             || (input.scope != null && input.scope !== (input.logicalSessionId != null ? "session" : "project"))) {
           throw httpError("ARTIFACT_INVALID_INPUT", "Conflicting attachment selectors.", 400);
         }
-        if (input.logicalSessionId == null && ["session_private", "task_private"].includes(input.visibility))
+        if (input.logicalSessionId == null && input.visibility === "session_private")
           throw httpError("SESSION_OWNERSHIP_UPGRADE_REQUIRED", "Session ownership is required for private attachments.", 409);
         const artifact = input.importPath
           ? await service.importLocalFile(context, { ...creation, path: input.importPath })
@@ -127,7 +128,7 @@ export function handleArtifactHttpRequest({ request, response, url, service, req
       const artifactId = decodeURIComponent(referencesMatch[1]);
       const artifact = await requiredArtifact(service, artifactId);
       const input = await readJson(request);
-      if (input.taskId != null) throw httpError("LOGICAL_SESSION_ID_REQUIRED", "Use the Session target.", 400);
+      if (input.workerSessionId != null || input.taskId != null || input.boundTaskId != null) throw httpError("LOGICAL_SESSION_ID_REQUIRED", "Use the Session target.", 400);
       return sendJson(response, 201, await service.createReference(localContext(artifact.projectId), artifactId, {
         logicalSessionId: input.logicalSessionId, sessionId: input.sessionId, relation: input.relation,
         required: input.required, versionPolicy: input.versionPolicy, version: input.version
@@ -199,7 +200,7 @@ async function requiredArtifact(service, artifactId) { const artifact = await se
 function mapInput(input) {
   return {
     artifactId: input.artifactId, title: input.title, summary: input.summary, content: input.content,
-    visibility: input.visibility, boundTaskId: input.boundTaskId, boundSessionId: input.boundSessionId,
+    visibility: input.visibility, boundSessionId: input.boundSessionId,
     repositoryLocator: input.repositoryLocator, confirmedRepositoryTracked: input.confirmedRepositoryTracked,
     mimeType: input.mimeType, approvalStatus: input.approvalStatus, sourceEventId: input.sourceEventId,
     expectedResourceVersion: input.expectedResourceVersion,
