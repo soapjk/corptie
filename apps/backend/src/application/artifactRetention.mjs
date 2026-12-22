@@ -5,7 +5,8 @@ export function messageArtifactPins(text, presentationText, metadata) {
   for (const file of [metadata?.artifacts, metadata?.attachments, metadata?.images].flatMap(value => Array.isArray(value) ? value : [])) {
     if (typeof file?.artifactId !== "string" || !file.artifactId.startsWith("artifact:")) continue;
     if (Number.isSafeInteger(file.version) && file.version > 0) {
-      pins.push({ artifactId: file.artifactId, version: file.version, contentHash: file.contentHash });
+      pins.push({ artifactId: file.artifactId, version: file.version, contentHash: file.contentHash,
+        ...(file.referenceId != null && { referenceId: file.referenceId }) });
     }
   }
   return pins;

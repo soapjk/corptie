@@ -39,21 +39,21 @@ async function fixture() {
   await store.initialize();
   const agent = store.createAgent({ name: "Artifact E2E", provider: "receipt-provider" });
   store.createProject({ id: "work:e2e", name: "ArtifactE2E", contributorAgentIds: [agent.agentId] });
-  store.createTask({
-    id: "task:e2e", projectId: "work:e2e", title: "WorkerE2E", mainAgentId: agent.agentId
+  store.createWorkerSession({
+    id: "logical:worker-e2e", projectId: "work:e2e", title: "WorkerE2E", mainAgentId: agent.agentId
   });
   const sessions = [
-    { id: "session:worker-e2e", kind: "worker", taskId: "task:e2e" },
-    { id: "session:work-e2e", kind: "projectChat", taskId: null }
+    { id: "session:worker-e2e", kind: "worker", workerSessionId: "logical:worker-e2e" },
+    { id: "session:work-e2e", kind: "projectChat", workerSessionId: null }
   ];
   for (const session of sessions) {
     store.upsertSession({
       id: session.id, title: session.id, provider: "receipt-provider", status: "running",
       sessionKind: session.kind, agentId: agent.agentId, projectId: "work:e2e",
-      taskId: session.taskId
+      workerSessionId: session.workerSessionId
     });
     if (session.kind === "worker") {
-      store.bindSessionToTask(session.id, session.taskId, "work:e2e");
+      store.bindSessionToWorkerSession(session.id, session.workerSessionId, "work:e2e");
     } else {
       store.bindSessionToProject(session.id, "work:e2e");
     }
@@ -116,16 +116,16 @@ async function fixture() {
     const logical = store.getLogicalSession(logicalSessionId);
     const active = logical?.activeBinding;
     const session = logical?.legacySessionId ? store.getSession(logical.legacySessionId) : null;
-    const task = session?.taskId ? store.getTask(session.taskId) : null;
+    const task = session?.workerSessionId ? store.getWorkerSession(session.workerSessionId) : null;
     if (!active || !session) return null;
     return {
       logicalSessionId, providerBindingId: active.bindingId, providerId: active.providerId,
       providerSessionId: active.providerSessionId, routingVersion: active.routingVersion,
       state: active.state, isCurrent: logical.activeThreadId === active.providerThreadId,
       tombstoned: false, sessionId: session.id, sessionKind: session.sessionKind,
-      projectId: session.projectId, taskId: session.taskId,
-      currentTaskSessionId: task?.current_session_id ?? null,
-      agentId: session.agentId, authorizationRevision: task?.resource_version ?? 1
+      projectId: session.projectId, workerSessionId: session.workerSessionId,
+      currentTaskSessionId: task?.legacy_session_id ?? null,
+      agentId: session.agentId, authorizationRevision: task?.ownership_revision ?? 1
     };
   };
   const coordinator = new ToolHostMaterializationCoordinator({
@@ -197,7 +197,7 @@ test("Project Chat search/load applies on demand and gateway dispatch reasserts 
     const metadata = {
       logicalSessionId, providerBindingId: binding.providerBindingId,
       sessionId: binding.sessionId, sessionKind: binding.sessionKind,
-      projectId: binding.projectId, taskId: null
+      projectId: binding.projectId, workerSessionId: null
     };
     const search = await value.toolHost.execute({
       tool: TOOL_CATALOG_SEARCH, actorId: value.agent.agentId, metadata,

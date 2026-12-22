@@ -4,11 +4,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { deviceError } from "./clientDeviceAuthority.mjs";
 
 // This selector comes from readClientInspectorScope, never command fields.
-// Worker uploads use the exact Session grant.
+// Only an attached worker can import a private file.
 export function inspectorArtifactTarget(scope, idempotencyKey) {
   if (!scope.projectId) throw deviceError("PROJECT_REQUIRED", 409);
-  if (!scope.task && scope.session?.sessionKind !== "worker") return { visibility: "project_private", idempotencyKey };
-  if (!scope.logicalSessionId) throw deviceError("LOGICAL_SESSION_ID_REQUIRED", 409);
+  if (!scope.workerSessionId && scope.session?.sessionKind !== "worker") return { visibility: "project_private", idempotencyKey };
+  if (!scope.sessionId || !scope.logicalSessionId || scope.workerSessionId !== scope.logicalSessionId) throw deviceError("LOGICAL_SESSION_ID_REQUIRED", 409);
   return { visibility: "session_private", logicalSessionId: scope.logicalSessionId,
     expectedRoutingVersion: scope.routingVersion, idempotencyKey };
 }
@@ -22,6 +22,7 @@ export function inspectorArtifactReceipt(artifact) {
 /** Device-selected bytes only. No client-controlled host destination path. */
 export function inspectorFileImporter({ store, references, artifacts }) {
   return async (scope, action, input, fingerprint) => {
+    if (!scope.sessionId) throw deviceError("SESSION_NOT_FOUND", 404);
     if (typeof input.dataBase64 !== "string" || input.dataBase64.length > 12 * 1024 * 1024
         || !/^[A-Za-z0-9+/]*={0,2}$/.test(input.dataBase64)) throw deviceError("INVALID_DOCUMENT", 400);
     const data = Buffer.from(input.dataBase64, "base64");

@@ -206,7 +206,7 @@ export class ChatResourceService {
   }
 
   async readImage(reference, managedPath, { forSubmission = false, expectedPin = null } = {}) {
-    this.#assertOwned(reference, managedPath);
+    const directory = this.#assertOwned(reference, managedPath, { read: true });
     const pin = managedImagePin(managedPath);
     if (expectedPin) {
       const fixed = attachmentPin(expectedPin, { strict: true });
@@ -220,7 +220,7 @@ export class ChatResourceService {
       }
     }
     if (pin) {
-      if (!this.artifacts || managedPath !== pinnedImagePath(this.#relativeDirectory(reference), pin))
+      if (!this.artifacts || managedPath !== pinnedImagePath(directory, pin))
         throw resourceError("CHAT_IMAGE_FORBIDDEN", "Image unavailable.", 404);
       try {
         return await this.artifacts.readMessageImage({ ...pin, ...messageResourceReference(reference),
@@ -236,6 +236,9 @@ export class ChatResourceService {
       throw error;
     });
     if (!info.isFile()) throw resourceError("CHAT_IMAGE_MISSING", "The image file is missing.", 404);
+    if (directory.startsWith("chat-resources/tasks/task_") &&
+        await realpath(path) !== join(this.canonicalEnvironmentRoot, managedPath))
+      throw resourceError("CHAT_IMAGE_FORBIDDEN", "Image is outside the Session directory.", 403);
     const data = await readFile(path);
     const type = detectedImageType(data.subarray(0, 32), extname(path));
     if (!type) throw resourceError("CHAT_IMAGE_FORMAT_UNSUPPORTED", "The stored image format is unsupported.", 415);
@@ -322,7 +325,7 @@ export class ChatResourceService {
   async reclaimSession(job) {
     await this.initialize();
     const id = job.logicalSessionId ?? job.sessionId;
-    for (const value of [id, job.taskId, job.projectId].filter(Boolean)) {
+    for (const value of [id, job.workerSessionId, job.projectId].filter(Boolean)) {
       if ([".", ".."].includes(safeSegment(value))) throw resourceError("CHAT_RESOURCE_RECLAMATION_SCOPE_INVALID","Invalid resource scope",409);
     }
     const relative = this.#relativeDirectory({logicalSessionId:id,metadata:{session:job}});
@@ -334,10 +337,13 @@ export class ChatResourceService {
     await rm(join(parent,basename(directory)),{recursive:true,force:true});
   }
 
-  async reclaimDeletedTask(taskId) {
+  async reclaimDeletedWorkerSession(workerSessionId) {
     if(typeof this.store?.readDeletedChildChatResourceScope!=="function")throw new TypeError("Chat resource cleanup requires the asynchronous database port.");
-    const scope=await this.store.readDeletedChildChatResourceScope(taskId);
-    const directory = this.#safePath(`chat-resources/tasks/${safeSegment(taskId, "task")}`);
+    const scope=await this.store.readDeletedChildChatResourceScope(workerSessionId);
+    const segment = safeSegment(workerSessionId, "task");
+    if (!workerSessionId || [".", ".."].includes(segment) || scope.id !== workerSessionId)
+      throw resourceError("CHAT_RESOURCE_RECLAMATION_SCOPE_INVALID", "Invalid deleted Session.", 409);
+    const directory = this.#safePath(`chat-resources/tasks/${segment}`);
     // rm does not follow the final symlink. Verify the parent as well: an
     // externally replaced managed directory must not reach another data root.
     const parent = await realpath(join(directory, ".." )).catch(error => {
@@ -348,7 +354,7 @@ export class ChatResourceService {
     if (parent !== resolve(this.canonicalEnvironmentRoot, "chat-resources", "tasks")) {
       throw resourceError("CHAT_RESOURCE_RECLAMATION_SCOPE_INVALID", "Managed resource root changed.", 409);
     }
-    await this.store.readDeletedChildChatResourceScope(taskId,scope.fingerprint);
+    await this.store.readDeletedChildChatResourceScope(workerSessionId,scope.fingerprint);
     await rm(join(parent, basename(directory)), { recursive: true, force: true });
   }
 
@@ -390,6 +396,10 @@ export class ChatResourceService {
   async exists(reference, managedPath) {
     try {
       if (managedImagePin(managedPath)) await this.readImage(reference, managedPath);
+      else if (managedPath.startsWith("chat-resources/tasks/task_")) {
+        this.#assertOwned(reference, managedPath, { read: true });
+        return await realpath(this.#safePath(managedPath)) === join(this.canonicalEnvironmentRoot, managedPath);
+      }
       else await access(this.resolveAbsolutePath(reference, managedPath));
       return true;
     } catch {
@@ -404,8 +414,8 @@ export class ChatResourceService {
   #relativeDirectory(reference, media = "images") {
     const session = reference?.metadata?.session ?? {};
     const logicalSessionId = safeSegment(reference?.logicalSessionId ?? reference?.sessionId, "session");
-    if (session.taskId) {
-      return `chat-resources/tasks/${safeSegment(session.taskId, "task")}/${logicalSessionId}/${media}`;
+    if (session.workerSessionId) {
+      return `chat-resources/tasks/${safeSegment(session.workerSessionId, "task")}/${logicalSessionId}/${media}`;
     }
     if (session.projectId) {
       return `chat-resources/projects/${safeSegment(session.projectId, "project")}/${logicalSessionId}/${media}`;
@@ -413,13 +423,22 @@ export class ChatResourceService {
     return `chat-resources/sessions/${logicalSessionId}/${media}`;
   }
 
-  #assertOwned(reference, managedPath) {
+  #assertOwned(reference, managedPath, { read = false } = {}) {
     const normalized = String(managedPath ?? "").replaceAll("\\", "/");
-    const prefix = `${this.#relativeDirectory(reference)}/`;
+    let directory = this.#relativeDirectory(reference);
+    // Earlier image paths include a creation-time directory above the
+    // authenticated logical Session directory. Never reuse it for writes.
+    if (read && !normalized.startsWith(directory + "/") && reference?.logicalSessionId
+        && reference.metadata?.session?.workerSessionId === reference.logicalSessionId) {
+      const historical = /^chat-resources\/tasks\/task_[A-Za-z0-9._-]+\/([^/]+)\/images(?=\/)/u.exec(normalized);
+      if (historical && historical[1] === safeSegment(reference.logicalSessionId, "session")) directory = historical[0];
+    }
+    const prefix = directory + "/";
     if (!normalized.startsWith(prefix) || normalized !== managedPath
         || normalized.split("/").some(part => !part || part === "." || part === "..")) {
       throw resourceError("CHAT_IMAGE_FORBIDDEN", "The image does not belong to this Session.", 403);
     }
+    return directory;
   }
 
   #safePath(managedPath) {
@@ -436,7 +455,7 @@ export class ChatResourceService {
 // Once admission is paused, already accepted operations may finish; no new
 // import or cleanup can escape the migration/shutdown drain.
 for(const name of ['readMessageResource','importImage','readImage','bindMessageImages','importImageData','importAudio','resolveAudio','removeUnsentImage',
-  'reclaimSession','reclaimDeletedTask','copyForkMetadata','exists']) {
+  'reclaimSession','reclaimDeletedWorkerSession','copyForkMetadata','exists']) {
   const execute=ChatResourceService.prototype[name];
   Object.defineProperty(ChatResourceService.prototype,name,{value:function(...args){
     if(this.lifecycleContext.getStore()===this)return execute.apply(this,args);

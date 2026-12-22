@@ -10,6 +10,7 @@ export function createArtifactBackupDomain(store, service, authority) {
     readArtifactBackupPage: (context, input, after = "") => {
       const { context: scope } = service.backupScopeDatabase(authority(context), input);
       const artifacts = store.selectAll("SELECT artifact_id FROM artifacts WHERE project_id IS ? AND artifact_id>? ORDER BY artifact_id LIMIT 16", [scope.projectId, after]).map(row => store.getArtifact(row.artifact_id));
+      for (const artifact of artifacts) service.assertBackupArtifact(scope, artifact);
       return { entries: artifacts.map(artifact => ({ artifact, versions: store.listArtifactVersions(artifact.artifactId),
         references: store.listArtifactReferences({ artifactId: artifact.artifactId, includeRevoked: true }) })),
       storageDirectories: artifactStorageDirectorySnapshots(store, artifacts) };
@@ -57,22 +58,15 @@ export function createArtifactBackupDomain(store, service, authority) {
         if (existing) {
           if (file) {
             store.relocateArtifactVersion(artifact.artifactId, version.version, existing.storageKey, file.storageKey);
-            if (existing.storageKey) store.db.run("INSERT OR IGNORE INTO child_artifact_cleanup_files(storage_key,task_id,bytes) VALUES(?,?,?)", [existing.storageKey, "artifact-restore", existing.byteLength]);
+            if (existing.storageKey) store.db.run("INSERT OR IGNORE INTO child_artifact_cleanup_files(storage_key,worker_session_id,bytes) VALUES(?,?,?)", [existing.storageKey, "artifact-restore", existing.byteLength]);
           }
         } else store.createArtifactVersion({ ...version, artifactId: artifact.artifactId, storageKey: file?.storageKey ?? null,
           actorId: version.createdByActorId ?? context.actorId, createdAt: version.createdAt ?? new Date().toISOString() });
         if (file) store.updateArtifactContentOperation(file.operationId, "completed");
       }
       store.updateArtifact(artifact.artifactId, { currentVersion: artifact.currentVersion, approvedVersion: artifact.approvedVersion,
-        status: artifact.status, updatedAt: new Date().toISOString() });
-      for (const reference of entry.references ?? []) {
-        if (store.getArtifactReference(reference.referenceId)) continue;
-        if (reference.taskId && !store.getTask(reference.taskId) || reference.sessionId && !store.getSession(reference.sessionId)) continue;
-        const created = store.createArtifactReference({ ...reference, projectId: context.projectId, artifactId: artifact.artifactId,
-          actorId: context.actorId, authorizedAt: reference.authorizedAt ?? new Date().toISOString() });
-        if (reference.revokedAt) store.updateArtifactReference(created.referenceId, { revokedAt: reference.revokedAt,
-          revokedByActorId: reference.revokedByActorId ?? context.actorId, revocationReason: reference.revocationReason ?? "Restored revoked reference" });
-      }
+        status: current?.status === "revoked" ? current.status : artifact.status, updatedAt: new Date().toISOString() });
+      service.restoreReferencesDatabase(context, entry);
       store.enqueueArtifactSearchDocument(store.getArtifact(artifact.artifactId));
       const result = { artifactId: artifact.artifactId, restored: !current, verifiedContentObjects: files.length };
       store.db.run("UPDATE artifact_restore_plans SET status='completed',result_json=? WHERE operation_id=?", [JSON.stringify(result), id]); return result;

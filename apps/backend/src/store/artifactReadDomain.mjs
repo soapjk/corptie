@@ -60,8 +60,8 @@ export function createArtifactReadDomain(store, service, authority) {
       store.adjustArtifactTurnReadReservation({ ...input, byteDelta: -row.bytes, pageDelta: -1, updatedAt: new Date().toISOString() });
       store.db.run("UPDATE artifact_page_reservations SET status='canceled' WHERE receipt_id=?", [readReceiptId]); return true;
     },
-    commitArtifactEvidence: (context, id, version, byteLength) => {
-      const plan = service.evidenceDatabase(authority(context), id, { version });
+    commitArtifactEvidence: (context, id, version, byteLength, referenceId, contentHash) => {
+      const plan = service.evidenceDatabase(authority(context), id, { version, referenceId, contentHash });
       const readReceiptId = service.recordReadDatabase(plan, byteLength);
       if (!readReceiptId) fail("ARTIFACT_READ_RECEIPT_UNAVAILABLE");
       return { readReceiptId, approvalStatus: plan.version.approvalStatus, relation: plan.reference?.relation ?? null,

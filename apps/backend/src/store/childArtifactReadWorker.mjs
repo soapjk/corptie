@@ -19,16 +19,15 @@ parentPort.on('message', ({ requestId, operation, input }) => {
     store.db.run('BEGIN');
     let result;
     try {
-      const task = store.getTask(input.taskId);
+      const task = store.getWorkerSession(input.workerSessionId);
       if (!task || task.archived || task.deletion_status) throw Object.assign(new Error('Child task is no longer available.'),
         { code: 'CHILD_DELIVERY_SCOPE_INVALID', statusCode: 409 });
       if (input.expected && (task.project_id !== input.expected.projectId
-        || task.parent_task_id !== input.expected.parentTaskId)) {
+        || task.parent_logical_session_id !== input.expected.parentWorkerSessionId)) {
         throw Object.assign(new Error('Child task changed before artifact inspection.'),
           { code: 'CHILD_DELIVERY_CHANGED', statusCode: 409 });
       }
-      const sessions = store.listSessionsByTask(task.id).flatMap(session =>
-        [session.id, store.getLogicalSessionByLegacySessionId(session.id)?.logicalSessionId].filter(Boolean));
+      const sessions = task.legacy_session_id ? [task.legacy_session_id] : [];
       result = input.legacy ? ownedChildArtifacts(store, task.id, sessions)
         : selectChildArtifacts(store, task, sessions, { preview: input.preview === true });
       store.db.run('COMMIT');

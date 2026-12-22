@@ -19,10 +19,10 @@ test("Schema upgrade moves stored recall snapshots into the entries table", asyn
   await store.initialize();
   store.createAgent({ id: "agent:upgrade", name: "Upgrade" });
   store.createProject({ id: "work:upgrade", name: "Upgrade", contributorAgentIds: ["agent:upgrade"] });
-  store.createTask({ id: "task:upgrade", projectId: "work:upgrade", title: "Upgrade" });
+  store.createWorkerSession({ id: "session:worker-upgrade", projectId: "work:upgrade", title: "Upgrade", mainAgentId: "agent:upgrade" });
   store.createSession({ id: "session:upgrade", title: "Upgrade", provider: "codex-app-server",
     status: "running", sessionKind: "worker", agentId: "agent:upgrade",
-    projectId: "work:upgrade", taskId: "task:upgrade" });
+    projectId: "work:upgrade", workerSessionId: "session:worker-upgrade" });
   for (const id of ["m1", "m2"]) {
     store.createMemory({ id: `memory:${id}`, ownerType: "global", ownerId: "user:local",
       kind: "preference", content: `current ${id}` });

@@ -1,3 +1,4 @@
+import { isWorkerMemorySource } from "./memorySourceSession.mjs";
 // A model decides which conversational statements deserve durable memory.
 import { validatedPreferenceScope } from "./preferenceSelection.mjs";
 import { normalizeMemoryLexicalText } from "./memoryLexicalNormalization.mjs";
@@ -26,11 +27,11 @@ function parse(value) {
   try { return JSON.parse(value || "{}"); } catch { return {}; }
 }
 
-export function ownerForKind(_kind, scope, requestedScope = "task") {
+export function ownerForKind(_kind, scope, requestedScope = "workerSession") {
   switch (requestedScope) {
     case "global": return { ownerType: "global", ownerId: GLOBAL_OWNER_ID };
     case "project": return scope.projectId ? { ownerType: "project", ownerId: scope.projectId } : null;
-    case "task": return scope.taskId ? { ownerType: "task", ownerId: scope.taskId } : null;
+    case "workerSession": return scope.workerSessionId ? { ownerType: "workerSession", ownerId: scope.workerSessionId } : null;
     default: return null;
   }
 }
@@ -197,7 +198,7 @@ export class MemoryExtractor {
 
   commitExtraction({ sessionId, scope, afterSequence, endSequence, history, reprocess, backfill, validated, existing }) {
     const currentScope = this.resolveExecutionScope(sessionId, scope);
-    if (["projectId", "taskId", "agentId", "providerId"].some(key => currentScope[key] !== scope[key])) {
+    if (["projectId", "workerSessionId", "agentId", "providerId"].some(key => currentScope[key] !== scope[key])) {
       throw failure("MEMORY_SCOPE_MISMATCH", "Session scope changed while the model was running.");
     }
     return this.store.runInTransaction(() => {
@@ -230,7 +231,9 @@ export class MemoryExtractor {
         const matching = (cached && memoryKey(cached.owner_type, cached.owner_id, cached.content) === key
           ? cached : null) ?? (content && this.store.findMemoryByContent(owner.ownerType, owner.ownerId, content));
         const current = target ? this.store.getMemory(target.id) : matching;
-        if (current && isSuppressed(current)) continue;
+        if (current && (isSuppressed(current) || current.owner_type !== owner.ownerType
+            || current.owner_id !== owner.ownerId
+            || current.owner_type === "workerSession" && current.worker_session_id !== owner.ownerId)) continue;
         if (candidate.retention?.basis === "repeated_choice") {
           const previous = current && readIndependentChoice(current, { ...scope, sessionId },
             id => this.store.getSession(id), (id, seqs) => this.store.readMemoryEvidence(id, seqs));
@@ -295,7 +298,7 @@ export class MemoryExtractor {
       ...owner, sourceSessionId: sessionId, sourceEventSequence: event.sequence
     }) ? null : event.sequence;
     const memory = this.store.createMemory({
-      ...owner, taskId: owner.ownerType === "task" ? scope.taskId : null,
+      ...owner, workerSessionId: owner.ownerType === "workerSession" ? scope.workerSessionId : null,
       kind: candidate.kind, content: candidate.content, ...candidate.classification,
       sourceType: "extracted", sourceSessionId: sessionId, sourceEventSequence,
       sourceEventSeqs: candidate.sources.map((source) => source.sequence),
@@ -338,28 +341,28 @@ export class MemoryExtractor {
         if (terms.size < 48) terms.add(word);
       }
     }
-    return this.readCandidates({ sessionId, projectId: scope.projectId, taskId: scope.taskId,
+    return this.readCandidates({ sessionId, projectId: scope.projectId, workerSessionId: scope.workerSessionId,
       itemIds: messages.map(message => message.itemId), terms: [...terms] });
   }
 
   resolveExecutionScope(sessionId, claimedScope = {}) {
     const session = this.store.getSession(sessionId);
-    if (!session) throw failure("SESSION_NOT_FOUND", `Session not found: ${sessionId}`);
+    if (!session || session.deletedAt) throw failure("SESSION_NOT_FOUND", `Session not found: ${sessionId}`);
     if (!["worker", "projectChat", "assistantChat"].includes(session.sessionKind)) {
       throw failure("MEMORY_SESSION_KIND_UNSUPPORTED", "Unsupported Session kind for Memory extraction.");
     }
-    const task = session.taskId ? this.store.getTask(session.taskId) : null;
-    if (session.sessionKind === "worker" && (!task || task.project_id !== session.projectId)) {
-      throw failure("INVALID_TASK_SESSION", "Session is not bound to its Task and Project.");
+    const task = session.workerSessionId ? this.store.getWorkerSession(session.workerSessionId) : null;
+    if ((session.sessionKind === "worker" || session.workerSessionId) && !isWorkerMemorySource(task, session)) {
+      throw failure("INVALID_TASK_SESSION", "The source projection does not belong to this Worker Session.");
     }
     if (session.projectId && !this.store.getProject(session.projectId)) {
       throw failure("PROJECT_NOT_FOUND", "Session references a missing Project.");
     }
     const derived = { projectId: session.projectId ?? null,
-      taskId: session.sessionKind === "worker" ? session.taskId : null,
-      agentId: session.agentId ?? task?.main_agent_id ?? null,
+      workerSessionId: session.sessionKind === "worker" ? session.workerSessionId : null,
+      agentId: session.agentId ?? task?.role_id ?? null,
       providerId: session.provider ?? null };
-    for (const key of ["projectId", "taskId", "agentId"]) {
+    for (const key of ["projectId", "workerSessionId", "agentId"]) {
       const claimed = typeof claimedScope[key] === "string" ? claimedScope[key].trim() : "";
       if (claimed && claimed !== derived[key]) throw failure("MEMORY_SCOPE_MISMATCH", `${key} does not match Session binding.`);
     }

@@ -1,3 +1,4 @@
+import { resolveMemorySourceSession } from "../src/application/memorySourceSession.mjs";
 import { prepareLegacySchemaFixture } from "./helpers/legacySchemaFixture.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -31,17 +32,17 @@ async function fixture() {
   await store.initialize();
   const agent = store.createAgent({ id: "agent:recall", name: "Recall" });
   store.createProject({ id: "work:recall", name: "Recall", contributorAgentIds: [agent.agentId] });
-  store.createTask({ id: "task:recall", projectId: "work:recall", title: "Recall" });
+  store.createWorkerSession({ id: "session:worker-recall", projectId: "work:recall", title: "Recall", mainAgentId: agent.agentId });
   store.createSession({
     id: "session:recall", title: "Recall", provider: "codex-app-server", status: "running",
     sessionKind: "worker", agentId: agent.agentId,
-    projectId: "work:recall", taskId: "task:recall"
+    projectId: "work:recall", workerSessionId: "session:worker-recall"
   });
   return {
     directory, dbPath, configPath, store,
     scope: {
       sessionId: "session:recall", agentId: agent.agentId,
-      projectId: "work:recall", taskId: "task:recall"
+      projectId: "work:recall", workerSessionId: "session:worker-recall"
     }
   };
 }
@@ -62,7 +63,7 @@ test("startup needs an intent and ranks relevant trusted memories by scope", asy
     memory(f.store, { ownerType: "agent", ownerId: "agent:recall", content: "same agent" });
     memory(f.store, { ownerType: "project", ownerId: "work:recall", content: "same project" });
     memory(f.store, {
-      ownerType: "task", ownerId: "task:recall", taskId: "task:recall",
+      ownerType: "workerSession", ownerId: "session:worker-recall", workerSessionId: "session:worker-recall",
       sourceSessionId: "session:recall", content: "same work item"
     });
     memory(f.store, { content: "untrusted", sourceType: "extracted", trustLevel: "untrusted" });
@@ -75,7 +76,7 @@ test("startup needs an intent and ranks relevant trusted memories by scope", asy
       clock: () => "2026-08-23T00:00:00.000Z"
     }).startup(f.scope, { intent: "same" });
     assert.equal(recall.memories.length, 3);
-    assert.deepEqual(recall.memories.slice(0, 3).map((item) => item.owner_type), ["task", "project", "agent"]);
+    assert.deepEqual(recall.memories.slice(0, 3).map((item) => item.owner_type), ["workerSession", "project", "agent"]);
     assert.ok(recall.memories.every((item) => item.trust_level === "trusted"));
     assert.equal(recall.mode, "bounded_trusted");
     const presented = presentMemoryRecallAudit(f.store, recall);
@@ -163,7 +164,7 @@ test("development discussion excludes a personal fact until the conversation tur
     const exception = memory(f.store, { ownerType: "project", ownerId: f.scope.projectId, kind: "preference",
       content: "本项目分模块测试。", appliesTo: ["development"], deliveryMode: "applicable_preference" });
     assert.deepEqual(service.applicablePreferences(f.scope, profile).selectedIds, [rule.id, exception.id]);
-    assert.deepEqual(service.applicablePreferences({ ...f.scope, projectId: null, taskId: null }, profile).selectedIds, [rule.id]);
+    assert.deepEqual(service.applicablePreferences({ ...f.scope, projectId: null, workerSessionId: null }, profile).selectedIds, [rule.id]);
     const sdk = await service.startup(f.scope, { intent: "讨论 MarketCow SDK", profile });
     assert.ok(!sdk.selectedIds.includes(cat.id));
     const pet = await service.turn("我养的公猫怎么样", f.scope,
@@ -279,7 +280,7 @@ test("grounded preferences activate while injected recall stays excluded", async
     const extracted = await new MemoryExtractor({ store: f.store, classifyMany: async (events) => [{
       retention: { basis: "personal_preference", evidenceIndex: 0 },
       eventSequence: events[0].sequence, evidence: events[0].text, content: events[0].text,
-      kind: "preference", scope: "task", scopeRationale: "Task-specific",
+      kind: "preference", scope: "workerSession", scopeRationale: "Task-specific",
       rationale: "User preference", confidence: 0.8, conflict: false, primaryTopic: "programming"
     }] }).extractFromSession("session:recall");
     assert.equal(extracted.length, 1);
@@ -621,7 +622,7 @@ test("pre-compaction preservation, consolidation audit/rollback, and recall audi
       sessionId: "session:recall", content: "Recover this before compaction", sourceEventSeqs: [1, 2]
     });
     const second = memory(f.store, {
-      ownerType: "task", ownerId: "task:recall", taskId: "task:recall",
+      ownerType: "workerSession", ownerId: "session:worker-recall", workerSessionId: "session:worker-recall",
       sourceSessionId: "session:recall", content: "Second trusted checkpoint"
     });
     const consolidated = lifecycle.consolidate({
@@ -633,7 +634,7 @@ test("pre-compaction preservation, consolidation audit/rollback, and recall audi
     assert.equal(f.store.getMemory(consolidated.memory.id).promotion_status, "rolled_back");
 
     const untrusted = memory(f.store, {
-      ownerType: "task", ownerId: "task:recall", taskId: "task:recall",
+      ownerType: "workerSession", ownerId: "session:worker-recall", workerSessionId: "session:worker-recall",
       sourceSessionId: "session:recall", content: "untrusted",
       sourceType: "extracted", trustLevel: "untrusted"
     });
@@ -668,18 +669,25 @@ test("one provider-neutral Memory tool contract exposes search/get/update/revoke
   assert.ok(!names.some((name) => /codex|claude|openclacky/i.test(name)));
 });
 
-test("applicable preferences honor Project and Task scope and delivery context", async () => {
+test("applicable preferences honor Project and Worker Session scope and delivery context", async () => {
   const f = await fixture();
   try {
     const base = { kind:"preference", content:"Batch tests", appliesTo:["development"], deliveryMode:"applicable_preference" };
     f.store.createMemory({...base, ownerType:"global", ownerId:"user:local"});
     f.store.createMemory({...base, content:"Project exception", ownerType:"project", ownerId:f.scope.projectId});
-    f.store.createMemory({...base, content:"Task exception", ownerType:"task", ownerId:f.scope.taskId, sourceSessionId:f.scope.sessionId});
+    const exception = f.store.createMemory({...base, content:"Task exception", ownerType:"workerSession", ownerId:f.scope.workerSessionId, sourceSessionId:f.scope.sessionId});
     const service = new MemoryRecallService({store:f.store,hubService:new HubService({store:f.store})});
     const contexts = {contexts:["development"]};
-    assert.deepEqual(service.applicablePreferences(f.scope, contexts).memories.map(m=>m.owner_type), ["global","project","task"]);
+    assert.deepEqual(service.applicablePreferences(f.scope, contexts).memories.map(m=>m.owner_type), ["global","project","workerSession"]);
     assert.deepEqual(service.applicablePreferences({}, contexts).memories.map(m=>m.owner_type), ["global"]);
     assert.equal(service.applicablePreferences(f.scope,{contexts:["fitness"]}),null);
+    const terms = () => f.store.selectAll("SELECT owner_type, owner_id FROM memory_preference_terms WHERE id=?", [exception.id]);
+    assert.deepEqual(terms().map(row => [row.owner_type, row.owner_id]), [["workerSession", f.scope.workerSessionId]]);
+    assert.throws(() => service.applicablePreferences({ ...f.scope, sessionId: f.scope.workerSessionId }, contexts),
+      { code: "MEMORY_SCOPE_MISMATCH" });
+    // Stale index entries must not turn a private preference into a global one.
+    f.store.db.run("UPDATE memory_preference_terms SET owner_type='global',owner_id='user:local' WHERE id=?", [exception.id]);
+    assert.deepEqual(service.applicablePreferences({}, contexts).memories.map(m => m.owner_type), ["global"]);
   } finally { await f.store.close(); await rm(f.directory,{recursive:true,force:true}); }
 });
 
@@ -822,7 +830,7 @@ test("byte budget retains the task exception, collapses duplicate text and refre
       appliesTo:["all"], ownerType:"project", ownerId:f.scope.projectId, content, ...options });
     save("验证".repeat(3000));
     const general = save("先集中测试");
-    const exception = save("当前任务逐项测试", {ownerType:"task", ownerId:f.scope.taskId, sourceSessionId:f.scope.sessionId});
+    const exception = save("当前任务逐项测试", {ownerType:"workerSession", ownerId:f.scope.workerSessionId, sourceSessionId:f.scope.sessionId});
     save("先集中测试", {ownerType:"global", ownerId:"user:local"});
     const scoped = save("仅在支付页面启用确认", { structuredJson:{preferenceScope:{module:["支付页面"]}} });
     const withoutAgent = {...f.scope, agentId:null};
@@ -835,4 +843,17 @@ test("byte budget retains the task exception, collapses duplicate text and refre
     result = recall.applicablePreferences(withoutAgent, {}, "打开结算页面");
     assert.ok(result.selectedIds.includes(scoped.id));
   } finally { await f.store.close(); await rm(f.directory,{recursive:true,force:true}); }
+});
+
+test("message memory lookup never aliases a reservation to a colliding physical Session", () => {
+  const logicalSessionId = "session:reserved", physical = "session:history";
+  const logical = { logicalSessionId, legacySessionId: null };
+  const store = {
+    getLogicalSession: id => id === logicalSessionId ? logical : null,
+    getSession: id => ({ id, sessionKind: "projectChat", logicalSessionId: id === physical ? logicalSessionId : "session:foreign" })
+  };
+  assert.equal(resolveMemorySourceSession(store, logicalSessionId), null);
+  logical.legacySessionId = physical;
+  assert.equal(resolveMemorySourceSession(store, logicalSessionId), physical);
+  assert.equal(resolveMemorySourceSession(store, physical), physical);
 });

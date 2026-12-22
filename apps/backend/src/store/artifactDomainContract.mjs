@@ -1,7 +1,7 @@
 export const artifactDatabaseMethods = Object.freeze({
-  context: "read", list: "read", listForTask: "read", listForSession: "read", listForOwnedSession: "read",
-  prepareTaskCreationReference: "read", taskDisposalPlanDatabase: "read", commitTaskDisposalDatabase: "write", indexForSession: "read", present: "read",
-  verifyRepositoryPromotion: "read", documentLocatorDatabase: "read", evidenceDatabase: "read", search: "read", createReference: "write", createPreparedTaskReference: "write",
+  context: "read", list: "read", listForWorkerSession: "read", listForSession: "read", listForOwnedSession: "read",
+  prepareWorkerSessionCreationReference: "read", workerSessionDisposalPlanDatabase: "read", commitWorkerSessionDisposalDatabase: "write", indexForSession: "read", present: "read",
+  verifyRepositoryPromotion: "read", documentLocatorDatabase: "read", evidenceDatabase: "read", search: "read", createReference: "write", createPreparedWorkerSessionReference: "write",
   revokeReference: "write", setVersionKept: "write", updateMetadata: "write",
   restoreArtifact: "write", supersede: "write", revokeArtifact: "write", acknowledgePendingReference: "write"
 });

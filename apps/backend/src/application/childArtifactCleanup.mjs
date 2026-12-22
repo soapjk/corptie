@@ -20,13 +20,13 @@ export class ChildArtifactCleanup {
     if (operation.snapshot.version < 2) return;
     const store = this.store;
     store.runInTransaction(() => {
-      store.records.childArtifactCleanup.markRetired(operation.taskId, operation.projectId, operation.taskId, JSON.stringify(operation.snapshot.sessionIds));
-      store.records.childArtifactCleanup.enqueueSweep(operation.taskId);
+      store.records.childArtifactCleanup.markRetired(operation.workerSessionId, operation.projectId, JSON.stringify(operation.snapshot.sessionIds));
+      store.records.childArtifactCleanup.enqueueSweep(operation.workerSessionId);
     });
   }
 
-  pending(taskId) {
-    return Boolean(this.store.records.childArtifactCleanup.hasPending(taskId, taskId));
+  pending(workerSessionId) {
+    return Boolean(this.store.records.childArtifactCleanup.hasPending(workerSessionId, workerSessionId));
   }
 
   schedule(delay = 0) {
@@ -38,24 +38,24 @@ export class ChildArtifactCleanup {
     this.timer.unref?.();
   }
 
-  drain(taskId = null) {
-    const next = this.tail.then(() => this.sweep(taskId));
+  drain(workerSessionId = null) {
+    const next = this.tail.then(() => this.sweep(workerSessionId));
     this.tail = next.catch(() => {});
     return next;
   }
 
-  async sweep(taskId) {
+  async sweep(workerSessionId) {
     let error;
     const store = this.store;
     const metrics = { releasedFiles: 0, releasedBytes: 0 };
     if (!store.storageOpen) return metrics;
     if (process.env.CORPTIE_CHILD_ARTIFACT_CLEANUP_PAUSED === "1") {
-      if (taskId && this.pending(taskId)) throw Object.assign(new Error("宿主已暂停物理回收"), { code: "CHILD_ARTIFACT_CLEANUP_PAUSED" });
+      if (workerSessionId && this.pending(workerSessionId)) throw Object.assign(new Error("宿主已暂停物理回收"), { code: "CHILD_ARTIFACT_CLEANUP_PAUSED" });
       return metrics;
     }
     let after = "";
     for (;;) {
-      const rows = store.records.childArtifactCleanup.sweepPage(taskId, after, pageSize);
+      const rows = store.records.childArtifactCleanup.sweepPage(workerSessionId, after, pageSize);
       for (const row of rows) {
         after = row.artifact_id;
         try { await this.collect(row); }
@@ -68,7 +68,7 @@ export class ChildArtifactCleanup {
     }
     after = "";
     for (;;) {
-      const files = store.records.childArtifactCleanup.filePage(taskId, after, pageSize);
+      const files = store.records.childArtifactCleanup.filePage(workerSessionId, after, pageSize);
       for (const file of files) {
         after = file.storage_key;
         try {
@@ -90,8 +90,8 @@ export class ChildArtifactCleanup {
     if (error) throw error;
     // Removal of a root can enqueue a descendant behind the current cursor.
     // Finish those rows before telling the reclamation service it can purge its receipt.
-    if (store.records.childArtifactCleanup.hasSweep(taskId)) {
-      const remaining = await this.sweep(taskId);
+    if (store.records.childArtifactCleanup.hasSweep(workerSessionId)) {
+      const remaining = await this.sweep(workerSessionId);
       metrics.releasedFiles += remaining.releasedFiles;
       metrics.releasedBytes += remaining.releasedBytes;
     }
@@ -99,7 +99,7 @@ export class ChildArtifactCleanup {
   }
 
   async collect(row) {
-    const { artifact_id: id, retired_task_id: child } = row, store = this.store;
+    const { artifact_id: id, retired_worker_session_id: child } = row, store = this.store;
     const move = this.collectDecision(row);
     if (move) {
       await this.relocate(id, child);
@@ -109,7 +109,7 @@ export class ChildArtifactCleanup {
   }
 
   collectDecision(row) {
-    const { artifact_id: id, retired_task_id: child } = row, store = this.store;
+    const { artifact_id: id, retired_worker_session_id: child } = row, store = this.store;
     return store.runInTransaction(() => {
       const artifact = store.getArtifact(id);
       if (!artifact) return false;
@@ -117,7 +117,7 @@ export class ChildArtifactCleanup {
         throw Object.assign(new Error("文件仍在写入"), { code: "ARTIFACT_WRITE_IN_PROGRESS" });
       }
       // If ownership was changed after staging, the new owner governs retention.
-      if (artifact.boundTaskId !== child && !(artifact.boundSessionId && store.records.childArtifactCleanup.activeSession(child, artifact.boundSessionId, artifact.boundSessionId))) {
+      if (!artifact.boundSessionId || !store.records.childArtifactCleanup.ownsProjection(child, artifact.boundSessionId)) {
         store.records.childArtifactCleanup.releaseRetired(id);
         store.records.childArtifactCleanup.finishSweep(id);
         return false;

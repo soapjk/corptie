@@ -68,9 +68,9 @@ export function admittedClaim(candidate, proofs) {
 }
 
 // Only offer a historical choice already grounded in a visible preference in the
-// same Project and a different Task. Missing evidence is an ordinary skip.
+// same Project and a different TaskSession. Missing evidence is an ordinary skip.
 export function readIndependentChoice(memory, scope, getSession, readEvidence) {
-  if (!scope.taskId || memory.source_type !== "extracted" || memory.kind !== "preference" || memory.revoked_at
+  if (!scope.workerSessionId || memory.source_type !== "extracted" || memory.kind !== "preference" || memory.revoked_at
     || !["candidate", "active"].includes(memory.promotion_status)) return null;
   let metadata;
   try { metadata = JSON.parse(memory.structured_json); } catch { return null; }
@@ -84,8 +84,9 @@ export function readIndependentChoice(memory, scope, getSession, readEvidence) {
     && !containsLocalRequest(range.quote));
   if (!range) return null;
   const source = getSession(evidence.sessionId);
-  if (source?.sessionKind !== "worker" || !source.taskId || source.taskId === scope.taskId
-    || source.projectId !== scope.projectId) return null;
+  if (source?.sessionKind !== "worker" || !source.workerSessionId || source.workerSessionId === scope.workerSessionId
+    || source.projectId !== scope.projectId || source.deletedAt || source.shadowOwnerSessionId
+    || source.sessionPurpose === "coordinationShadow" || source.logicalSessionId && source.logicalSessionId !== source.workerSessionId) return null;
   const message = readEvidence(evidence.sessionId, [range.eventSequence]).get(range.eventSequence);
   return message?.role === "user" && message.text.slice(range.start, range.end) === range.quote
     && !localClause(range, message) ? range.quote : null;

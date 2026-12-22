@@ -44,7 +44,7 @@ test("desktop create and import pass only the requested Session audience to the 
     assert.equal(artifact.contentHash, hash);
     assert.equal(artifact.versions[0].storageKey, undefined);
   }
-  for (const selector of ["boundSessionId", "boundTaskId", "sessionId", "taskId", "referenceId"]) {
+  for (const selector of ["boundSessionId", "boundTaskId", "sessionId", "taskId", "workerSessionId", "referenceId"]) {
     const result = await exchange({ method: "POST", path, service, body: { ...fields, [selector]: "forged" } });
     assert.equal(result.statusCode, 400);
   }
@@ -58,14 +58,10 @@ test("desktop create and import pass only the requested Session audience to the 
   assert.equal(calls.length, 2);
 });
 
-function historicalStore() {
-  const owner = { logicalSessionId: "logical:one", historicalSessionId: "session:one", taskId: "task:one", projectId: "work:one" };
+function workerStore(overrides = {}) {
+  const owner = { logicalSessionId: "logical:one", historicalSessionId: "session:one",
+    sessionKind: "worker", workerSessionId: "logical:one", projectId: "work:one", ...overrides };
   return {
-    resolveHistoricalSessionOwner(kind, id) {
-      assert.equal(kind, "task");
-      assert.equal(id, owner.taskId);
-      return { status: "resolved", logicalSessionId: owner.logicalSessionId, candidates: [owner] };
-    },
     getSessionOwnership(id) {
       assert.equal(id, owner.logicalSessionId);
       return owner;
@@ -73,7 +69,7 @@ function historicalStore() {
   };
 }
 
-test("historical Task Artifact HTTP list resolves only the matching Session projection", async () => {
+test("TaskSession Artifact HTTP list resolves only the matching Session projection", async () => {
   const artifact = {
     artifactId: "artifact:one", currentVersion: 1, approvedVersion: null, resourceVersion: 4,
     versions: [{ version: 1, approvalStatus: "draft" }],
@@ -84,33 +80,43 @@ test("historical Task Artifact HTTP list resolves only the matching Session proj
   const calls = [];
   const service = {
     store: {
-      ...historicalStore(),
+      ...workerStore(),
       countArtifactsReferencedBySession: (id, options) => {
         assert.equal(id, "session:one");
-        assert.equal(options.historicalTaskId, "task:one");
+        assert.equal(options.logicalSessionId, "logical:one");
         return 1;
       }
     },
     listForOwnedSession(context, owner) {
-      calls.push({ context, taskId: owner.taskId });
+      calls.push({ context, workerSessionId: owner.workerSessionId });
       return [artifact];
     }
   };
-  const result = await exchange({ method: "GET", path: "/tasks/task%3Aone/artifacts", service });
+  const result = await exchange({ method: "GET", path: "/worker-sessions/logical%3Aone/artifacts", service });
   assert.equal(result.statusCode, 200);
   assert.deepEqual(result.body, { schemaVersion: 1, logicalSessionId: "logical:one", artifacts: [artifact], totalCount: 1, nextOffset: null });
-  assert.equal(calls[0].taskId, "task:one");
+  assert.equal(calls[0].workerSessionId, "logical:one");
 });
 
-test("historical Task aliases cannot publish, guess an ambiguous target or follow a different project", async () => {
-  const service = { store: historicalStore() };
-  const path = "/tasks/task%3Aone/artifacts";
-  assert.equal((await exchange({ method: "POST", path: path + "/artifact%3Aone/publish", service })).statusCode, 405);
-  const original = service.store.resolveHistoricalSessionOwner("task", "task:one");
-  service.store.resolveHistoricalSessionOwner = () => ({ ...original, status: "ambiguous" });
-  assert.equal((await exchange({ method: "GET", path, service })).statusCode, 409);
-  service.store.resolveHistoricalSessionOwner = () => ({ ...original, candidates: [{ ...original.candidates[0], projectId: "other" }] });
-  assert.equal((await exchange({ method: "GET", path, service })).statusCode, 404);
+test("a reserved TaskSession cannot enumerate attachments or publish before projection", async () => {
+  const service = { store: workerStore({ historicalSessionId: null }) };
+  for (const route of ["sessions", "worker-sessions"]) {
+    const path = `/${route}/logical%3Aone/artifacts`;
+    const page = await exchange({ method: "GET", path: path + "?includeTotal=true", service });
+    assert.equal(page.statusCode, 200);
+    assert.deepEqual(page.body, { schemaVersion: 1, logicalSessionId: "logical:one", artifacts: [], totalCount: 0, nextOffset: null });
+    const publish = await exchange({ method: "POST", path: path + "/artifact%3Aone/publish", service, body: {} });
+    assert.equal(publish.statusCode, 403);
+  }
+});
+
+test("worker routes require the exact worker owner and retire historical aliases", async () => {
+  const path = "/worker-sessions/logical%3Aone/artifacts";
+  for (const overrides of [{ sessionKind: "projectChat" }, { workerSessionId: "logical:other" }]) {
+    const service = { store: workerStore(overrides) };
+    assert.equal((await exchange({ method: "GET", path, service })).statusCode, 404);
+  }
+  assert.equal(handleArtifactHttpRequest({ url: new URL("http://local/tasks/task%3Aone/artifacts") }), false);
 });
 
 test("Mac reference command forwards the logical Session and selected version without a Task lookup", async () => {
@@ -133,7 +139,7 @@ test("Mac reference command forwards the logical Session and selected version wi
 test("Session private publish HTTP maps optimistic pin and idempotency fields", async () => {
   let received = null;
   const service = {
-    store: { getSessionOwnership: historicalStore().getSessionOwnership },
+    store: { getSessionOwnership: workerStore().getSessionOwnership },
     async publishAndRepin(context, artifactId, input) {
       received = { context, artifactId, input };
       const contentHash = "b".repeat(64), projectId = context.projectId, referenceId = input.referenceId;
@@ -205,8 +211,8 @@ test('count-free project and task pages use a lookahead and retain the next offs
     return [1,2,3];
   };
   const service = {list, listForOwnedSession: (context, _id, options) => list(context, options),
-    store: historicalStore()};
-  for (const path of ['/projects/p/artifacts','/tasks/task%3Aone/artifacts']) {
+    store: workerStore()};
+  for (const path of ['/projects/p/artifacts','/worker-sessions/logical%3Aone/artifacts']) {
     const result = await exchange({method:'GET',path:path+'?limit=2&offset=4&includeTotal=false',service});
     assert.deepEqual(result.body.artifacts,[1,2]);
     assert.equal(result.body.nextOffset,6);

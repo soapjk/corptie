@@ -43,18 +43,15 @@ export function resolveArtifactStorageContainer(store, artifact) {
     if (!project) throw storageError("Artifact Project no longer exists; retain its original content.");
     owner = join("projects", segment("project", artifact.projectId, project.name));
   }
-  if (artifact.scope === "task") {
-    const task = store.getTask(artifact.boundTaskId);
-    if (!task || task.project_id !== artifact.projectId) throw storageError("Artifact Task binding is unavailable.");
-    owner = join(owner, "tasks", segment("task", artifact.boundTaskId, task.title));
-  } else if (artifact.scope === "session") {
+  if (artifact.scope === "session") {
     const session = store.getSession(artifact.boundSessionId);
     if (!session || (session.projectId ?? session.project_id ?? null) !== (artifact.projectId ?? null)) throw storageError("Artifact Session binding is unavailable.");
-    const taskId = session.taskId ?? session.task_id;
-    if (taskId) {
-      const task = store.getTask(taskId);
-      if (!task || task.project_id !== artifact.projectId) throw storageError("Artifact Session Task is unavailable.");
-      owner = join(owner, "tasks", segment("task", taskId, task.title));
+    const workerSessionId = session.workerSessionId;
+    if (workerSessionId) {
+      // Keep the existing physical tree and directory snapshots. Only new versions allocate keys.
+      const task = store.getWorkerSession(workerSessionId);
+      if (!task || task.project_id !== artifact.projectId || task.legacy_session_id !== session.id) throw storageError("Artifact Session binding is unavailable.");
+      owner = join(owner, "tasks", segment("task", workerSessionId, task.title));
     }
     owner = join(owner, "sessions", segment("session", artifact.boundSessionId, session.title));
   } else if (artifact.scope !== "project" || !artifact.projectId) {
@@ -74,12 +71,11 @@ function storageDirectoryIdentities(store, artifacts) {
   for (const artifact of artifacts) {
     add("artifact", artifact.artifactId);
     add("project", artifact.projectId);
-    add("task", artifact.boundTaskId);
     if (artifact.boundSessionId) {
       add("session", artifact.boundSessionId);
       const session = store.getSession(artifact.boundSessionId);
-      const taskId = session?.taskId ?? session?.task_id;
-      add("task", taskId);
+      const workerSessionId = session?.workerSessionId;
+      add("task", workerSessionId);
     }
   }
   return ids;

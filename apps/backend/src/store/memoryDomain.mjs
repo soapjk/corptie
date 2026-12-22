@@ -1,3 +1,4 @@
+import { isWorkerMemorySource } from "../application/memorySourceSession.mjs";
 import { hasDispatchAuditWork, projectDispatchAudit, stageDispatchAudits } from "./dispatchMemoryAudit.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { MemoryExtractor } from "../application/memoryExtractor.mjs";
@@ -41,12 +42,12 @@ export function createMemoryDomain(store) {
     readLegacyMemoryClassificationPage: () => extractor.readLegacyClassificationPage(),
     readOrdinaryRecallInputs(scope) {
       const snapshot = recallSnapshot(store, scope, true);
-      const owners = [["global","user:local"],["project",scope.projectId],["task",scope.taskId],["agent",scope.agentId]].filter(([,id]) => id);
+      const owners = [["global","user:local"],["project",scope.projectId],["workerSession",scope.workerSessionId],["agent",scope.agentId]].filter(([,id]) => id);
       const preferences = store.selectAll(`SELECT m.id,m.owner_type,m.content,m.kind,m.created_at,m.applies_to_json,
         m.snapshot_revision,m.promotion_status,m.trust_level,m.source_type,m.expires_at,r.rule_json
         FROM json_each(?) o CROSS JOIN memories m JOIN memory_preference_rules r ON r.id=m.id
         WHERE m.owner_type=json_extract(o.value,'$[0]') AND m.owner_id=json_extract(o.value,'$[1]')
-          AND m.kind='preference' AND m.revoked_at IS NULL AND m.promotion_status='active'`, [JSON.stringify(owners)]);
+          AND (m.owner_type<>'workerSession' OR m.worker_session_id=m.owner_id) AND m.kind='preference' AND m.revoked_at IS NULL AND m.promotion_status='active'`, [JSON.stringify(owners)]);
       return { ...snapshot, preferences, startupRecorded: startupRecorded(scope.sessionId) };
     },
     readDispatchPreferences: (scope, profile, intent) => {
@@ -176,11 +177,14 @@ function requireSession(store, sessionId) {
 }
 function assertScope(store, scope = {}) {
   const session = scope.sessionId ? requireSession(store, scope.sessionId) : null;
-  if (session) for (const key of ["projectId", "taskId", "agentId"]) {
+  if (session) for (const key of ["projectId", "workerSessionId", "agentId"]) {
     if (scope[key] != null && scope[key] !== session[key]) fail("MEMORY_SCOPE_MISMATCH");
   }
-  const task = scope.taskId ? store.getTask(scope.taskId) : null;
-  if (scope.taskId && (!task || scope.projectId && task.project_id !== scope.projectId)) fail("MEMORY_SCOPE_MISMATCH");
+  const task = scope.workerSessionId ? store.getWorkerSession(scope.workerSessionId) : null;
+  if (scope.workerSessionId && (!task || task.deleted_at || task.deletion_status || !task.legacy_session_id
+      || scope.projectId && task.project_id !== scope.projectId
+      || scope.agentId && task.role_id !== scope.agentId
+      || session && !isWorkerMemorySource(task, session))) fail("MEMORY_SCOPE_MISMATCH");
   if (scope.projectId && !store.getProject(scope.projectId)) fail("PROJECT_NOT_FOUND");
   return { session, task };
 }
@@ -188,10 +192,10 @@ function scopeProofFor(store, scope) {
   const { session, task } = assertScope(store, scope);
   const route = session ? store.getLogicalSessionByLegacySessionId(session.id) : null;
   return hash({ scope, session: session ? { id: session.id, agentId: session.agentId, projectId: session.projectId,
-    taskId: session.taskId, kind: session.sessionKind, archived: session.archived } : null,
-  task: task ? { id: task.id, projectId: task.project_id, currentSessionId: task.current_session_id,
-    deletionStatus: task.deletion_status, resourceVersion: task.resource_version } : null,
-  route: route ? { bindingId: route.activeBinding?.bindingId, bindingState: route.activeBinding?.state,
+    workerSessionId: session.workerSessionId, kind: session.sessionKind, archived: session.archived } : null,
+  workerSession: task ? { id: task.id, projectId: task.project_id, legacySessionId: task.legacy_session_id,
+    deletionStatus: task.deletion_status, ownershipRevision: task.ownership_revision } : null,
+  route: route ? { logicalSessionId: route.logicalSessionId, bindingId: route.activeBinding?.bindingId, bindingState: route.activeBinding?.state,
     routingVersion: route.routingVersion, activeThreadId: route.activeThreadId, archived: route.archived } : null });
 }
 function assertScopeProof(store, scope, proof) {
@@ -199,10 +203,10 @@ function assertScopeProof(store, scope, proof) {
   if (proof != null && current !== proof) fail("MEMORY_SCOPE_MISMATCH");
 }
 function visible(store, scope, omitPreferences) {
-  const owners = [["task", scope.taskId], ["project", scope.projectId], ["global", "user:local"], ["agent", scope.agentId]].filter(([, id]) => id);
+  const owners = [["workerSession", scope.workerSessionId], ["project", scope.projectId], ["global", "user:local"], ["agent", scope.agentId]].filter(([, id]) => id);
   const now = new Date().toISOString();
   return owners.flatMap(([type, id]) => store.selectAll(`SELECT * FROM memories
-    WHERE owner_type=? AND owner_id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)
+    WHERE owner_type=? AND owner_id=? AND (owner_type<>'workerSession' OR worker_session_id=owner_id) AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)
     ${omitPreferences === true ? "AND kind != 'preference'" : ""}
     ORDER BY confidence DESC, id LIMIT 500`, [type, id, now]));
 }
@@ -215,12 +219,13 @@ function matchingMemory(store, stamp) {
   return current && !current.revoked_at && current.version === stamp.version && current.updated_at === stamp.updatedAt ? current : null;
 }
 function recallOwnerFilter(store, scope) {
-  const session = scope.sessionId ? requireSession(store, scope.sessionId) : null;
+  const { session } = assertScope(store, scope);
   const owners = new Map([["global", "user:local"]]);
-  for (const [type, key] of [["task", "taskId"], ["project", "projectId"], ["agent", "agentId"]]) {
+  for (const [type, key] of [["workerSession", "workerSessionId"], ["project", "projectId"], ["agent", "agentId"]]) {
     if (scope[key] && (!session || session[key] === scope[key])) owners.set(type, scope[key]);
   }
-  return memory => memory && owners.has(memory.owner_type) && owners.get(memory.owner_type) === memory.owner_id;
+  return memory => memory && owners.has(memory.owner_type) && owners.get(memory.owner_type) === memory.owner_id
+    && (memory.owner_type !== "workerSession" || memory.worker_session_id === memory.owner_id);
 }
 function resolveSelected(store, visibleNow, stamps) {
   if (!Array.isArray(stamps) || stamps.length > 100) fail("MEMORY_SELECTION_INVALID");
@@ -229,9 +234,9 @@ function resolveSelected(store, visibleNow, stamps) {
 function topicSnapshot(store, sessionId) {
   const session = requireSession(store, sessionId);
   const profile = store.getSessionMemoryTopics(sessionId)?.profile ?? null;
-  const scope = { sessionId, projectId: session.projectId ?? null, taskId: session.taskId ?? null, agentId: session.agentId ?? null };
+  const scope = { sessionId, projectId: session.projectId ?? null, workerSessionId: session.workerSessionId ?? null, agentId: session.agentId ?? null };
   return { session, profile, profileHash: hash(profile), scopeProof: scopeProofFor(store, scope),
-    taskTitle: session.taskId ? store.getTask(session.taskId)?.title ?? "" : "",
+    taskTitle: session.workerSessionId ? store.getWorkerSession(session.workerSessionId)?.title ?? "" : "",
     project: session.projectId ? store.getProject(session.projectId) : null,
     idle: !session.archived && session.status !== "running" && !store.getRunningAgentTaskForSession(sessionId)
       && store.listQueuedAgentTasksForSession(sessionId, 1).length === 0 };

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { NativeDatabase } from '../src/store/nativeDatabase.mjs';
-import { readMailboxDispatchPage, mailboxCandidatePageSql } from '../src/store/dispatchReadQueries.mjs';
+import { readExtractionCandidates, readMailboxDispatchPage, mailboxCandidatePageSql } from '../src/store/dispatchReadQueries.mjs';
 
 test('queue discovery skips history using the live index and advances past ineligible candidates', () => {
   const db = new NativeDatabase(':memory:');
@@ -25,5 +25,36 @@ test('queue discovery skips history using the live index and advances past ineli
     const second = readMailboxDispatchPage(db,{after:first.nextCursor,limit:1});
     assert.equal(second.rows[0].operation_id,'ready');
     assert.equal(readMailboxDispatchPage(db,{after:second.nextCursor,limit:1}).nextCursor,0);
+  } finally { db.close(); }
+});
+
+test("extraction candidates require the exact worker projection and skip detached or shadow sources", () => {
+  const db = new NativeDatabase(":memory:");
+  try {
+    db.run(`CREATE TABLE sessions(id TEXT PRIMARY KEY,project_id TEXT,session_kind TEXT,agent_id TEXT,deleted_at TEXT);
+      CREATE TABLE logical_sessions(logical_session_id TEXT PRIMARY KEY,legacy_session_id TEXT,project_id TEXT,
+        session_kind TEXT,role_id TEXT,deleted_at TEXT,deletion_status TEXT);
+      CREATE TABLE coordination_shadow_sessions(shadow_session_id TEXT);
+      CREATE TABLE coordination_requests(shadow_session_id TEXT);
+      CREATE TABLE memories(id TEXT PRIMARY KEY,owner_type TEXT,owner_id TEXT,worker_session_id TEXT,
+        content TEXT,keywords_json TEXT,updated_at TEXT,kind TEXT,source_type TEXT);
+      CREATE TABLE memory_message_sources(memory_id TEXT,session_id TEXT,item_id TEXT);
+      INSERT INTO sessions VALUES('projection','p','worker','role',NULL);
+      INSERT INTO logical_sessions VALUES('session:main','projection','p','worker','role',NULL,NULL),
+        ('session:reserved',NULL,'p','worker','role',NULL,NULL);
+      INSERT INTO memories VALUES
+        ('private','workerSession','session:main','session:main','fact','[]','1','fact','user'),
+        ('invalid','workerSession','session:main','session:reserved','fact','[]','1','fact','user'),
+        ('reserved','workerSession','session:reserved','session:reserved','fact','[]','1','fact','user'),
+        ('shared','project','p',NULL,'fact','[]','1','fact','user');`);
+    const ids = (changes = {}) => readExtractionCandidates(db, { projectId: "p", sessionId: "projection",
+      workerSessionId: "session:main", itemIds: [], terms: [], ...changes }).map(row => row.id);
+    assert.deepEqual(ids(), ["private", "shared"]);
+    assert.deepEqual(ids({ sessionId: "session:main" }), ["shared"]);
+    assert.deepEqual(ids({ workerSessionId: "session:reserved" }), ["shared"]);
+    db.run("INSERT INTO coordination_requests VALUES('session:main')");
+    assert.deepEqual(ids(), ["shared"]);
+    db.run("DELETE FROM coordination_requests; UPDATE logical_sessions SET legacy_session_id=NULL");
+    assert.deepEqual(ids(), ["shared"]);
   } finally { db.close(); }
 });

@@ -9,7 +9,7 @@ test("session topics change with conversation while short follow-ups reuse the c
   const store = {
     getSessionMemoryTopics: () => profile ? { profile } : null,
     upsertSessionMemoryTopics: (_id, next) => { profile = next; },
-    getTask: () => ({ title: "MarketCow SDK" }),
+    getWorkerSession: () => ({ title: "MarketCow SDK" }),
     getProject: () => ({ name: "MarketCow" })
   };
   const service = new MemoryTopicService({ store, classify: async ({ message }) => {
@@ -18,7 +18,7 @@ test("session topics change with conversation while short follow-ups reuse the c
       ? { topics: ["personal"], contexts: ["personal"], keywords: [] }
       : { topics: ["programming"], contexts: ["development"], keywords: ["MarketCow"] };
   } });
-  const session = { id: "session:a", sessionKind: "worker", taskId: "task:a", projectId: "work:a" };
+  const session = { id: "session:a", sessionKind: "worker", workerSessionId: "session:worker-a", projectId: "work:a" };
   const first = await service.update(session, "讨论 MarketCow SDK");
   assert.deepEqual(first.contexts, ["development"]);
   assert.deepEqual((await service.update(session, "继续")).topics, ["programming"]);
@@ -72,7 +72,7 @@ function queuedFixture(classify, options = {}) {
   const store = {
     getSessionMemoryTopics: id => profiles.has(id) ? { profile: profiles.get(id) } : null,
     upsertSessionMemoryTopics: (id, profile) => profiles.set(id, { ...profile }),
-    getSession: id => sessions.get(id), getTask: () => null, getProject: () => null,
+    getSession: id => sessions.get(id), getWorkerSession: () => null, getProject: () => null,
     getLogicalSessionByLegacySessionId: () => ({ id: 'logical', activeThreadId: 'thread', routingVersion: version }),
     listQueuedAgentTasksForSession: () => queued ? [{}] : [], getRunningAgentTaskForSession: () => null
   };

@@ -181,9 +181,10 @@ export class AsyncArtifactService {
     const plan = await this.store.artifactEvidenceDatabase(context, artifactId, options);
     const bytes = await readFile(safeArtifactStoragePath(this.contentRoot, plan.version.storageKey));
     await artifactAuthorityDTO(contextInput);
+    const contentHash = verifyArtifactBytes(bytes, plan.version.contentHash, options.contentHash);
     const receipt = await knowledgeCommand(this.store, "commitArtifactEvidence", [context, artifactId,
-      plan.version.version, bytes.byteLength]);
-    return { artifactId, version: plan.version.version, contentHash: plan.version.contentHash,
+      plan.version.version, bytes.byteLength, plan.reference?.referenceId, contentHash]);
+    return { artifactId, version: plan.version.version, contentHash,
       complete: true, content: bytes.toString("utf8"), byteLength: bytes.byteLength, ...receipt };
   }
   async readDocument(contextInput, target, { cursor = null, signal } = {}) {
@@ -453,13 +454,13 @@ export class AsyncArtifactService {
   async changeVisibility(context, id, visibility, { confirmed = false } = {}) {
     return this.mutateContent("prepareArtifactVisibility", context, id, { visibility, confirmed });
   }
-  async disposeBoundArtifactsForTaskDeletion(contextInput, taskId, disposition) {
+  async disposeBoundArtifactsForWorkerSessionDeletion(contextInput, workerSessionId, disposition) {
     const context = await artifactAuthorityDTO(contextInput);
-    if (disposition !== "project") return knowledgeCommand(this.store, "artifactCommitTaskDisposalDatabase", [context, taskId, disposition]);
-    const plan = await this.store.artifactTaskDisposalPlanDatabase(context, taskId, disposition);
+    if (disposition !== "project") return knowledgeCommand(this.store, "artifactCommitWorkerSessionDisposalDatabase", [context, workerSessionId, disposition]);
+    const plan = await this.store.artifactWorkerSessionDisposalPlanDatabase(context, workerSessionId, disposition);
     for (const artifact of plan.artifacts) await this.transferOwnership(contextInput, artifact.artifactId, {
       scope: "project", expectedResourceVersion: artifact.resourceVersion,
-      idempotencyKey: `task-deletion:${taskId}:${artifact.artifactId}:${artifact.resourceVersion}` });
+      idempotencyKey: `task-deletion:${workerSessionId}:${artifact.artifactId}:${artifact.resourceVersion}` });
     return { disposition, artifactIds: plan.artifacts.map(value => value.artifactId) };
   }
   async transferChildDeliveryArtifact(operation, pin, revalidate) {
@@ -467,16 +468,19 @@ export class AsyncArtifactService {
     const request = { operationId: operation.operationId, artifactId: pin.artifactId, snapshot: operation.snapshot };
     const plan = await this.store.readArtifactChildDeliveryPlan(request);
     if (plan.pin.disposition === "deliver") for (const version of plan.versions) {
-      if (version.storageKey) await access(safeArtifactStoragePath(this.contentRoot, version.storageKey), constants.R_OK);
+      if (!version.storageKey) continue;
+      const path = safeArtifactStoragePath(this.contentRoot, version.storageKey);
+      if (version.contentHash) await verifyArtifactFile(path, version.contentHash);
+      else await access(path, constants.R_OK);
     }
     await revalidate();
     if (!plan.pin.referenceOnly) await this.transferOwnership({ ...plan.context, revalidateUser: revalidate }, pin.artifactId, {
-      scope: "task", taskId: plan.operation.parentTaskId, expectedResourceVersion: plan.pin.resourceVersion,
+      scope: "session", logicalSessionId: plan.operation.parentWorkerSessionId, expectedResourceVersion: plan.pin.resourceVersion,
       idempotencyKey: `child-delivery:${operation.operationId}:${pin.artifactId}` });
     return knowledgeCommand(this.store, "commitArtifactChildDelivery", [request]);
   }
   async transferOwnership(context, id, input = {}) { return this.mutateContent("prepareArtifactOwnership", context, id, input); }
-  async relocateRetiredArtifact(id, childTaskId) { return this.mutateContent("prepareArtifactRetiredRelocation", {}, id, { childTaskId }); }
+  async relocateRetiredArtifact(id, childWorkerSessionId) { return this.mutateContent("prepareArtifactRetiredRelocation", {}, id, { childWorkerSessionId }); }
   async publishVersion(context, id, input = {}) { return this.mutateContent("prepareArtifactPublish", context, id, input); }
   async publishAndRepin(context, id, input = {}) { return this.mutateContent("prepareArtifactPublishAndRepin", context, id, input); }
   mutateContent(method, contextInput, artifactId, input, patch = null) {
@@ -575,7 +579,7 @@ for (const name of ["get", "readPinnedEvidence", "readDocument", "verifyIntegrit
     return operation;
   } });
 }
-const noAuthority = new Set(["indexForSession", "present", "verifyRepositoryPromotion", "createPreparedTaskReference"]);
+const noAuthority = new Set(["indexForSession", "present", "verifyRepositoryPromotion", "createPreparedWorkerSessionReference"]);
 for (const [name, kind] of Object.entries(artifactDatabaseMethods)) {
   Object.defineProperty(AsyncArtifactService.prototype, name, { value: async function (...args) {
     if (this.closed || this.paused) throw unavailable(this);

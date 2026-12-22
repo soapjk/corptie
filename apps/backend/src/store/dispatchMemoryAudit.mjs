@@ -30,7 +30,7 @@ export function installDispatchMemoryAudit(db) {
 
 export function assertDispatchAuditScope(records, session) {
   for (const r of records ?? []) {
-    if (r.scope.sessionId !== session.id || ["agentId","projectId","taskId"].some(k =>
+    if (r.scope.sessionId !== session.id || ["agentId","projectId","workerSessionId"].some(k =>
       (r.scope[k] ?? null) !== (session[k] ?? null))) throw new Error("Memory dispatch scope changed");
   }
 }

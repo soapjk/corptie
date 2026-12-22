@@ -56,7 +56,7 @@ async function fixture() {
   await store.initialize();
   store.createAgent({ id: "agent:test", name: "Test" });
   store.createProject({ id: "work:test", name: "Test", contributorAgentIds: ["agent:test"] });
-  store.createSession({ id: "s", projectId: "work:test", title: "Test" });
+  store.createSession({ id: "s", projectId: "work:test", title: "Test", sessionKind: "projectChat", agentId: "agent:test" });
   const calls = [];
   const inspector = new ClientInspectorAPI({ store, databaseStore: projectWorkspaceTestStore(store), resolveSession: sessionId => ({ sessionId, logicalSessionId: sessionId }),
     references: { list: () => [], create: async (id, fields) => { calls.push([id, fields]); return { id: "ref" }; } },
@@ -98,7 +98,7 @@ test("task Detail snapshot omits retired definition fields on both clients", asy
   try {
     const task = f.store.createWorkerSession({ projectId: "work:test", title: "Task",
         mainAgentId: "agent:test" });
-    f.store.createSession({ id: "s:task", title: "Worker", projectId: "work:test", workerSessionId: task.id, agentId: "agent:test" });
+    f.store.createSession({ id: "s:task", title: "Worker", projectId: "work:test", workerSessionId: task.id, sessionKind: "worker", agentId: "agent:test" });
     const snapshot = await f.inspector.snapshot(identity, "s:task");
     assert.equal(snapshot.workerSessionId, task.id);
     assert.equal(Object.hasOwn(snapshot.taskDefinition, "description"), false);
@@ -165,7 +165,7 @@ test("header read exposes only authorized presentation metadata", async () => {
   const f = await fixture();
   try {
     const task = f.store.createWorkerSession({ projectId: "work:test", title: "Header_task", mainAgentId: "agent:test" });
-    f.store.createSession({ id: "s:header", projectId: "work:test", workerSessionId: task.id, title: "Header",
+    f.store.createSession({ id: "s:header", projectId: "work:test", workerSessionId: task.id, sessionKind: "worker", agentId: "agent:test", title: "Header",
       provider: "claude-sdk", cwd: "/project/fallback",
       raw: { secret: "private", workspace: { id: "tree:header", repositoryId: "repo:header",
         path: "/project/active", branchName: "feature/ui",
@@ -183,7 +183,7 @@ test("header read exposes only authorized presentation metadata", async () => {
       worktrees: [{ worktreeId: "tree:header", path: "/project/active", canonicalPath: "/project/active",
         gitDirCanonicalPath: "/project/active/.git", isMain: true, availability: "available", branchName: "feature/ui" }]
     });
-    f.store.createLogicalSessionRoute({ logicalSessionId: "logical:header", legacySessionId: "s:header",
+    f.store.createLogicalSessionRoute({ logicalSessionId: task.id, legacySessionId: "s:header", sessionKind: "worker", projectId: "work:test",
       providerId: "claude-sdk", providerThreadId: "thread:header", boundCwd: "/project/active",
       worktreeId: "tree:header", repositoryId: "repo:header" });
     assert.deepEqual(await f.inspector.read(identity, "s:header", "header"), {
@@ -209,5 +209,46 @@ test("memory operations use shared user provenance, version checks and audited r
     assert.ok(f.store.listMemoryAudit({ memoryId: memory.id }).some(item => item.action === "rollback"));
     const other = f.store.createMemory({ ownerType: "agent", ownerId: "agent:test", content: "Private", kind: "fact" });
     await assert.rejects(() => f.inspector.read(identity, "s", "memory-audit", { id: other.id }), { code: "MEMORY_NOT_FOUND" });
+  } finally { await f.close(); }
+});
+
+test("worker inspector binds memory pages and file references to separate logical and physical keys", async () => {
+  const f = await fixture();
+  try {
+    const projectId = "work:test", workerSessionId = "session:memory-owner", sessionId = "session:history";
+    const worker = { projectId, title: "Memory", mainAgentId: "agent:test" };
+    f.store.createWorkerSession({ ...worker, id: workerSessionId });
+    f.store.createWorkerSession({ ...worker, id: "session:reserved" });
+    f.store.createSession({ id: sessionId, sessionKind: "worker", projectId, workerSessionId, title: "History", agentId: worker.mainAgentId });
+    const scope = await f.inspector.readScope(workerSessionId, identity);
+    assert.equal(scope.sessionId, sessionId);
+    assert.equal(scope.workerSessionId, workerSessionId);
+    const value = await f.inspector.perform(scope, "memory.create", { kind: "fact", content: "private fact" });
+    assert.equal(value.ownerType, "workerSession");
+    assert.equal(value.ownerId, workerSessionId);
+    assert.equal(value.workerSessionId, workerSessionId);
+    assert.equal(value.sourceSessionId, sessionId);
+    const page = await f.inspector.read(identity, sessionId, "memories");
+    assert.deepEqual(page.items.map(row => row.id), [value.id]);
+    const binding = { sessionId, logicalSessionId: workerSessionId, workerSessionId, projectId };
+    const database = f.inspector.databaseStore;
+    const detail = await database.readDetailMemoryPage(binding, null, 20, {});
+    assert.deepEqual(detail.items.map(row => row.resource.id), [value.id]);
+    await assert.rejects(database.readClientInspectorMemory({ ...binding, workerSessionId: null }, value.id),
+      { code: "DETAIL_SCOPE_CHANGED" });
+    await assert.rejects(database.readClientInspectorMemory({ ...binding, logicalSessionId: "session:reserved" }, value.id),
+      { code: "DETAIL_SCOPE_CHANGED" });
+    await assert.rejects(f.inspector.read(identity, "s", "memory-audit", { id: value.id }), { code: "MEMORY_NOT_FOUND" });
+    const files = [];
+    f.inspector.references.list = id => { files.push(id); return []; };
+    f.inspector.artifacts.listForSession = () => [];
+    const snapshot = await f.inspector.snapshot(identity, workerSessionId);
+    assert.equal(snapshot.resolvedSessionId, sessionId);
+    assert.equal(snapshot.workerSessionId, workerSessionId);
+    assert.equal(snapshot.sections.memories.items[0].workerSessionId, workerSessionId);
+    await assert.rejects(f.inspector.snapshot(identity, "session:reserved"), { code: "SESSION_NOT_FOUND" });
+    await assert.rejects(f.inspector.read(identity, "session:reserved", "artifact",
+      { id: "unrelated", referenceId: "pin", readId: "reserved-read" }), { code: "SESSION_NOT_FOUND" });
+    assert.deepEqual(files, [sessionId]);
   } finally { await f.close(); }
 });

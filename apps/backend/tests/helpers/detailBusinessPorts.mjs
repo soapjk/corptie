@@ -3,7 +3,7 @@ import { focusWorkerSessions, memoryHits, memoryPage, recentRecalls } from "../.
 
 export function fixtureDetailBusinessReadPorts({ store, ...options }) {
   const scope = input => ({
-    session: { id: input.sessionId, sessionKind: input.workerSessionId ? "worker" : "projectChat" },
+    session: { id: input.sessionId, workerSessionId: input.workerSessionId, sessionKind: input.workerSessionId ? "worker" : "projectChat" },
     task: input.workerSessionId ? { id: input.workerSessionId } : null, project: input.projectId ? { id: input.projectId } : null
   });
   return createDetailBusinessReadPorts({ ...options, databaseStore: {

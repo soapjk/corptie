@@ -1,3 +1,5 @@
+import { MEMORY_OWNER_TYPES } from "../../application/memoryTaxonomy.mjs";
+import { isWorkerMemorySource } from "../../application/memorySourceSession.mjs";
 import { writePreferenceIndex, readPreferenceCandidates } from "../preferenceIndex.mjs";
 import { memorySequenceSource } from "../historyReadSources.mjs";
 import { readSnapshotEntries, snapshotFields } from "../memoryRecallVersions.mjs";
@@ -6,17 +8,19 @@ import { activeMemoryIdsForSourceSql, readMemoryEvidence, readMessageMemoryMarke
 import { randomUUID } from "node:crypto";
 import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
 
-// Task/Session readers enforce existing association rules on the same Store snapshot.
+const validMemoryOwner = "(owner_type <> 'workerSession' OR worker_session_id = owner_id)";
+
+// Session readers enforce existing association rules on the same Store snapshot.
 // Transactions and connection ownership stay with the caller.
 export class MemorySkillRepository {
-  constructor({ getDatabase, selectAll, selectOne, scheduleSave, getTask, getSession, afterCommit, runInTransaction }) {
+  constructor({ getDatabase, selectAll, selectOne, scheduleSave, getWorkerSession, getSession, afterCommit, runInTransaction }) {
     this.getDatabase = getDatabase;
     this.selectAll = selectAll;
     this.selectOne = selectOne;
     this.scheduleSave = scheduleSave;
     this.afterCommit = afterCommit;
     this.runInTransaction = runInTransaction;
-    this.getTask = getTask;
+    this.getWorkerSession = getWorkerSession;
     this.getSession = getSession;
   }
 
@@ -39,7 +43,7 @@ export class MemorySkillRepository {
     const now = createdAtFromOrNow();
     this.db.run(
       `INSERT INTO memories (
-        id, owner_type, owner_id, task_id, kind, content, structured_json, tags_json,
+        id, owner_type, owner_id, worker_session_id, kind, content, structured_json, tags_json,
         primary_topic, secondary_topics_json, keywords_json, applies_to_json, delivery_mode,
         base_confidence, confidence, recency_score, usage_count, last_accessed_at,
         source_type, source_session_id, source_event_sequence, source_event_seqs_json,
@@ -50,7 +54,7 @@ export class MemorySkillRepository {
         id,
         input.ownerType,
         input.ownerId,
-        association.taskId,
+        association.workerSessionId,
         input.kind,
         input.content,
         JSON.stringify(input.structuredJson ?? {}),
@@ -95,7 +99,8 @@ export class MemorySkillRepository {
 
   listMemoriesByOwner(ownerType, ownerId) {
     return this.selectAll(
-      `SELECT * FROM memories WHERE owner_type = ? AND owner_id = ? ORDER BY confidence DESC`,
+      `SELECT * FROM memories WHERE owner_type = ? AND owner_id = ?
+        AND ${validMemoryOwner} ORDER BY confidence DESC`,
       [ownerType, ownerId]
     );
   }
@@ -166,12 +171,12 @@ export class MemorySkillRepository {
 
   listMemoriesForExtraction(ownerType, ownerId, limit = 100) {
     return this.selectAll(`SELECT * FROM memories WHERE owner_type = ? AND owner_id = ?
-      ORDER BY updated_at DESC LIMIT ?`, [ownerType, ownerId, limit]);
+      AND ${validMemoryOwner} ORDER BY updated_at DESC LIMIT ?`, [ownerType, ownerId, limit]);
   }
 
   findMemoryByContent(ownerType, ownerId, content) {
     return this.selectOne(`SELECT * FROM memories WHERE owner_type = ? AND owner_id = ?
-      AND LOWER(TRIM(content)) = LOWER(TRIM(?))
+      AND ${validMemoryOwner} AND LOWER(TRIM(content)) = LOWER(TRIM(?))
       ORDER BY CASE WHEN revoked_at IS NOT NULL OR promotion_status IN ('archived','rejected','rolled_back','superseded') THEN 0
         WHEN promotion_status = 'active' THEN 1 ELSE 2 END, updated_at DESC, id LIMIT 1`, [ownerType, ownerId, content]);
   }
@@ -300,7 +305,8 @@ export class MemorySkillRepository {
   getMemoryBySourceEvent({ ownerType, ownerId, sourceSessionId, sourceEventSequence }) {
     return this.selectOne(
       `SELECT * FROM memories
-       WHERE owner_type = ? AND owner_id = ? AND source_session_id = ? AND source_event_sequence = ?`,
+       WHERE owner_type = ? AND owner_id = ? AND source_session_id = ? AND source_event_sequence = ?
+         AND ${validMemoryOwner}`,
       [ownerType, ownerId, sourceSessionId, sourceEventSequence]
     );
   }
@@ -372,55 +378,51 @@ export class MemorySkillRepository {
   }
 
   validateMemoryAssociation(input = {}) {
-    const ownerType = typeof input.ownerType === "string" ? input.ownerType.trim() : "";
+    const ownerType = input.ownerType;
     const ownerId = typeof input.ownerId === "string" ? input.ownerId.trim() : "";
-    if (!ownerType || !ownerId) {
-      throw memoryAssociationError("INVALID_MEMORY_ASSOCIATION", "Memory ownerType and ownerId are required.");
+    if (!MEMORY_OWNER_TYPES.includes(ownerType) || !ownerId) {
+      throw memoryAssociationError("INVALID_MEMORY_ASSOCIATION", "A supported memory ownerType and ownerId are required.");
     }
     if (ownerType === "global") {
-      if (ownerId !== "user:local" || input.taskId != null) {
+      if (ownerId !== "user:local" || input.workerSessionId != null) {
         throw memoryAssociationError("INVALID_MEMORY_ASSOCIATION", "Global Memory must belong to the local user.");
       }
-      return { taskId: null };
+      return { workerSessionId: null };
     }
-    if (ownerType !== "task") {
-      if (input.taskId != null && String(input.taskId).trim()) {
+    if (ownerType !== "workerSession") {
+      if (input.workerSessionId != null && String(input.workerSessionId).trim()) {
         throw memoryAssociationError(
           "INVALID_MEMORY_ASSOCIATION",
-          "taskId is only valid for task memories."
+          "workerSessionId is only valid for Worker Session memories."
         );
       }
-      return { taskId: null };
+      return { workerSessionId: null };
     }
-    const taskId = typeof input.taskId === "string" && input.taskId.trim()
-      ? input.taskId.trim()
-      : ownerId;
-    if (taskId !== ownerId) {
+    const workerSessionId = input.workerSessionId ?? ownerId;
+    if (workerSessionId !== ownerId || input.ownerId !== ownerId) {
       throw memoryAssociationError(
         "INVALID_MEMORY_ASSOCIATION",
-        "taskId must match ownerId for task memories."
+        "workerSessionId must match ownerId for Worker Session memories."
       );
     }
-    const task = this.getTask(taskId);
+    const task = this.getWorkerSession(workerSessionId);
     if (!task) {
-      throw memoryAssociationError("TASK_NOT_FOUND", `Task not found: ${taskId}`);
+      throw memoryAssociationError("TASK_NOT_FOUND", `Worker Session not found: ${workerSessionId}`);
     }
-    if (!task.current_session_id) {
+    if (!task.legacy_session_id) {
       throw memoryAssociationError(
         "TASK_NOT_STARTED",
-        "Task memories cannot be created before execution starts."
+        "Worker Session memories cannot be created before execution starts."
       );
     }
-    const sourceSessionId = typeof input.sourceSessionId === "string" ? input.sourceSessionId.trim() : "";
-    const sourceSession = sourceSessionId ? this.getSession(sourceSessionId) : null;
-    if (!sourceSession || sourceSession.taskId !== task.id
-      || sourceSession.projectId !== task.project_id) {
+    const sourceSession = input.sourceSessionId === task.legacy_session_id ? this.getSession(task.legacy_session_id) : null;
+    if (!isWorkerMemorySource(task, sourceSession)) {
       throw memoryAssociationError(
         "INVALID_MEMORY_SOURCE_SESSION",
-        "Task memory requires a bound Worker Session for that Task as its source."
+        "Memory requires the owning Worker’s exact Session projection as its source."
       );
     }
-    return { taskId };
+    return { workerSessionId };
   }
 
   listMemoriesByKind(kind) {
@@ -446,7 +448,7 @@ export class MemorySkillRepository {
     const limit = Math.max(1, Math.min(100, Number(options.limit) || 50));
     const cursor = options.cursor ?? null;
     const hasCursor = typeof cursor?.updatedAt === "string" && typeof cursor?.id === "string";
-    const clauses = [];
+    const clauses = [validMemoryOwner];
     const params = [];
     if (options.sourceSessionId && options.sourceItemId) {
       clauses.push(`id IN (${activeMemoryIdsForSourceSql()})`);
