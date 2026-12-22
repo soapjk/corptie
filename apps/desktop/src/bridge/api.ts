@@ -42,6 +42,9 @@ export type Message = {
   question?: Interaction; attachments?: string[]; audio?: { sampleCount: number }[]
   collaborationConfirmationStatus?: string; withdrawn?: boolean; queuedMessageTaskId?: string; queuePosition?: number
 }
+export function isStreamingStatus(status: Message['status']) {
+  return status === 'inProgress' || status === 'streaming' || status === 'running'
+}
 export type Page = { items: Message[]; before: string | null }
 export type ModelField = 'model' | 'reasoningLevel' | 'serviceTier'
 export type Selection = Partial<Record<ModelField, string>>

@@ -615,6 +615,33 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
         XCTAssertFalse(commentary.showsHeader)
     }
 
+    func testStreamingLinkOnlyHidesItsUnfinishedDestination() throws {
+        let source = "请看[详情](https://example.invalid/long/part"
+        func reply(_ text: String, status: String = "inProgress") throws -> AppKitChatTimelineRow {
+            let value = try item(["text": text, "turnStatus": "running", "status": status])
+            return builder().nativeAppKitRow(.init(kind: .message(value)), expandedTurnIds: [])
+        }
+        let partial = try reply(source)
+        XCTAssertEqual(partial.nativeText, "请看详情")
+        XCTAssertEqual(partial.copyText, source)
+        XCTAssertEqual(try reply(source + ")").nativeText, source + ")")
+        for status in ["completed", "cancelled"] {
+            let stopped = try reply(source, status: status)
+            XCTAssertTrue(stopped.nativeText.contains("example.invalid/long/part"))
+            XCTAssertEqual(stopped.copyText, source)
+        }
+        XCTAssertEqual(try reply(source).nativeText, partial.nativeText)
+    }
+
+    func testStreamingLinkFilterLeavesLiteralAndNonTrailingTextAlone() {
+        let link = "[详情](https://example.invalid/path"
+        for text in ["!" + link, "\\" + link, "`" + link, "```swift\n" + link, "~~~\n" + link,
+                     link + "\n后续文字", "https://example.invalid/path", link + ")"] {
+            XCTAssertEqual(ClickableMessageText.rewriteLinks(in: text, baseDirectory: nil, streaming: true),
+                           ClickableMessageText.rewriteLinks(in: text, baseDirectory: nil), text)
+        }
+    }
+
     func testDesktopProjectionSplitsSyntheticOutboundCollaborationTurn() throws {
         let items = try [item(["id": "u", "type": "userMessage", "presentationRole": NSNull(), "turnStatus": "running"]),
             item(["id": "t1", "type": "mcpToolCall", "presentationRole": NSNull(), "turnStatus": "running"]),

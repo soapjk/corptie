@@ -458,20 +458,35 @@ enum ClickableMessageText {
         pattern: #"`[^`]*`|!?\[[^\]]*\]\([^\)]*\)|<(?:(?:https?|file)://)[^>]+>"#,
         options: [.caseInsensitive]
     )
+    // Before the closing parenthesis, Markdown would lay out the whole URL
+    // as prose, then remove those lines as soon as the link becomes valid.
+    private static let unfinishedLink = try! NSRegularExpression(
+        pattern: #"(?<![!\\])\[([^\[\]`]+)\]\([ \t]*<?(?:(?:https?|file)://|artifact:|~?/|\.\.?/)[^\s()`]*\z"#,
+        options: [.caseInsensitive]
+    )
 
     @MainActor
-    static func markdown(from text: String, baseDirectory: String?) -> String {
-        ClickableMessageTextCache.shared.markdown(from: text, baseDirectory: baseDirectory)
+    static func markdown(from text: String, baseDirectory: String?, streaming: Bool = false) -> String {
+        ClickableMessageTextCache.shared.markdown(from: text, baseDirectory: baseDirectory, streaming: streaming)
     }
 
-    static func rewriteLinks(in text: String, baseDirectory: String?) -> String {
-        var inFence = false
-        return text.components(separatedBy: "\n").map { line in
-            if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
-                inFence.toggle()
+    static func rewriteLinks(in text: String, baseDirectory: String?, streaming: Bool = false) -> String {
+        var fence: Character?
+        let lines = text.components(separatedBy: "\n")
+        return lines.enumerated().map { index, line in
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                if fence == trimmed.first { fence = nil } else if fence == nil { fence = trimmed.first }
                 return line
             }
-            return inFence ? line : linkCandidates(in: line, baseDirectory: baseDirectory)
+            guard fence == nil else { return line }
+            if streaming, index == lines.count - 1, line.contains("]("),
+               let match = unfinishedLink.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+               let link = Range(match.range, in: line), let label = Range(match.range(at: 1), in: line),
+               line[..<link.lowerBound].filter({ $0 == "`" }).count.isMultiple(of: 2) {
+                return linkCandidates(in: String(line[..<link.lowerBound]), baseDirectory: baseDirectory) + String(line[label])
+            }
+            return linkCandidates(in: line, baseDirectory: baseDirectory)
         }.joined(separator: "\n")
     }
 
@@ -527,6 +542,7 @@ final class ClickableMessageTextCache {
     private struct Key: Hashable {
         let text: String
         let baseDirectory: String?
+        let streaming: Bool
     }
 
     static let shared = ClickableMessageTextCache()
@@ -537,13 +553,13 @@ final class ClickableMessageTextCache {
     private let entryLimit = 1_000
     private let characterLimit = 2_000_000
 
-    func markdown(from text: String, baseDirectory: String?) -> String {
-        let key = Key(text: text, baseDirectory: normalized(baseDirectory))
+    func markdown(from text: String, baseDirectory: String?, streaming: Bool = false) -> String {
+        let key = Key(text: text, baseDirectory: normalized(baseDirectory), streaming: streaming)
         if let cached = values[key] {
             touch(key)
             return cached
         }
-        let result = ClickableMessageText.rewriteLinks(in: text, baseDirectory: key.baseDirectory)
+        let result = ClickableMessageText.rewriteLinks(in: text, baseDirectory: key.baseDirectory, streaming: streaming)
         values[key] = result
         recency.append(key)
         totalCharacterCost += max(1, text.count)
@@ -552,7 +568,7 @@ final class ClickableMessageTextCache {
     }
 
     func contains(text: String, baseDirectory: String?) -> Bool {
-        values[Key(text: text, baseDirectory: normalized(baseDirectory))] != nil
+        values[Key(text: text, baseDirectory: normalized(baseDirectory), streaming: false)] != nil
     }
 
     func removeAllForTesting() {

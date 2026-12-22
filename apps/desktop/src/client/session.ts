@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { Actions, Message, Page, Interaction } from '../bridge/api'
+import { isStreamingStatus, type Actions, type Message, type Page, type Interaction } from '../bridge/api'
 
 export const id = z.string().min(1).max(512).refine(s => !/[\x00-\x1f/\\]/.test(s) && s !== '.' && s !== '..')
 const optional = z.string().nullish().transform(s => s ?? undefined)
@@ -135,7 +135,7 @@ function apply(next: State, op: Record<string, unknown>, rev: string) {
       const row = item.parse({ ...data, type: data.type ?? roles[role], id: op.messageId,
         turnId: id.parse(op.turnId), text: z.string().parse(op.text), presentationText: undefined,
         createdAt: op.createdAt ?? data.createdAt, images: op.images ?? data.images,
-        presentationRole: role === 'assistant' ? phase === 'final' ? 'final_answer' : 'commentary' : data.presentationRole })
+        presentationRole: role === 'assistant' && phase === 'final' ? 'final_answer' : data.presentationRole })
       next.rows.set(row.id, row)
       next.baseline = phase === 'partial' ? { id: row.id, revision: rev } : undefined
       return
@@ -166,7 +166,7 @@ export function overlay(state: State, raw: unknown): State {
   if (typeof tid === 'string' && ['succeeded','stopped','failed'].includes(state.turns.get(tid) ?? '')) return state
   const existing = value && state.rows.get(value.id)
   if (existing && (existing.turnId !== tid || ['completed','failed','cancelled','submitted'].includes(existing.status ?? '') ||
-      existing.presentationRole === 'final_answer')) return state
+      (existing.presentationRole === 'final_answer' && !isStreamingStatus(existing.status)))) return state
   const next = { ...state, rows: new Map(state.rows), turns: new Map(state.turns) }
   apply(next, op, '')
   return next
