@@ -1,39 +1,103 @@
-import test from 'node:test';
-import assert from 'node:assert/strict';
-import { DatabaseSync } from 'node:sqlite';
-import { migrateSessionArtifactOwnership } from '../src/store/sessionArtifactOwnershipMigration.mjs';
+import assert from "node:assert/strict";
+import test from "node:test";
+import { addWorker, upgrade, v48 } from "./helpers/sessionIdentityFixture.mjs";
+import { inspectSessionOwnershipCutover } from "../src/store/sessionOwnershipCutover.mjs";
 
-test('artifact migration preserves content and exact references; ambiguous Task edges require adjudication', () => {
-  const db = new DatabaseSync(':memory:');
-  try {
-    db.exec(`CREATE TABLE logical_sessions(logical_session_id TEXT,legacy_session_id TEXT,project_id TEXT);
-      CREATE TABLE legacy_session_resolution(source_kind TEXT,source_id TEXT,logical_session_id TEXT);
-      CREATE TABLE session_ownership_migration(source_table TEXT,source_id TEXT,target_logical_session_id TEXT,
-        rule TEXT,evidence_json TEXT,state TEXT,updated_at TEXT,PRIMARY KEY(source_table,source_id));
-      CREATE TABLE artifacts(artifact_id TEXT,project_id TEXT,bound_task_id TEXT,bound_session_id TEXT,
-        source_session_id TEXT,scope TEXT,visibility TEXT,resource_version INTEGER);
-      CREATE TABLE artifact_references(reference_id TEXT,project_id TEXT,task_id TEXT,session_id TEXT,
-        artifact_id TEXT,pinned_version INTEGER,resource_version INTEGER);
-      CREATE TABLE artifact_versions(artifact_id TEXT,version INTEGER,storage_key TEXT,content_hash TEXT);
-      INSERT INTO logical_sessions VALUES('l1','s1','p'),('l2','s2','p');
-      INSERT INTO legacy_session_resolution VALUES('task','t1','l1'),('task','shared','l1'),('task','shared','l2');
-      INSERT INTO artifacts VALUES('a','p','t1',NULL,'s1','task','task_private',4),
-        ('b','p','shared',NULL,NULL,'task','task_private',9);
-      INSERT INTO artifact_references VALUES('ref:a','p','t1',NULL,'a',2,7),('ref:b','p','shared',NULL,'b',1,1),
-        ('ref:conflict','p','t1','s2','a',2,7);
-      INSERT INTO artifact_versions VALUES('a',2,'original/image.png','same-hash');`);
-    const before = db.prepare('SELECT * FROM artifact_versions').all();
-    assert.deepEqual(migrateSessionArtifactOwnership(db),{applied:2,ambiguous:3});
-    const conflict = db.prepare("SELECT * FROM artifact_references WHERE reference_id='ref:conflict'").get();
-    assert.equal(conflict.task_id,'t1');
-    assert.equal(conflict.session_id,'s2');
-    const a = db.prepare("SELECT * FROM artifacts WHERE artifact_id='a'").get();
-    assert.equal(a.bound_task_id,null);assert.equal(a.bound_session_id,'s1');assert.equal(a.resource_version,4);
-    const ref = db.prepare("SELECT * FROM artifact_references WHERE reference_id='ref:a'").get();
-    assert.equal(ref.session_id,'s1');assert.equal(ref.pinned_version,2);assert.equal(ref.resource_version,7);
-    assert.deepEqual(db.prepare('SELECT * FROM artifact_versions').all(),before);
-    assert.equal(db.prepare("SELECT bound_task_id FROM artifacts WHERE artifact_id='b'").get().bound_task_id,'shared');
-    assert.equal(db.prepare("SELECT state FROM session_ownership_migration WHERE source_id='ref:b'").get().state,'ambiguous');
-    assert.deepEqual(migrateSessionArtifactOwnership(db),{applied:0,ambiguous:0});
-  } finally { db.close(); }
+function artifact(db, owner, id) {
+  db.run(`INSERT INTO artifacts(artifact_id,project_id,title,visibility,scope,bound_task_id,current_version,
+      created_by_actor_id,created_at,updated_at,resource_version)
+    VALUES(?,'p',?,'task_private','task',?,1,'user','then','now',7)`, [id,id,owner]);
+  db.run(`INSERT INTO artifact_versions(artifact_id,version,byte_length,storage_key,created_by_actor_id,created_at)
+    VALUES(?,1,1024,?,'user','then')`, [id,"original/" + id]);
+  db.run(`INSERT INTO artifact_references(reference_id,artifact_id,project_id,task_id,relation,required,
+      version_policy,pinned_version,authorized_by_actor_id,authorized_at,revoked_at,revoked_by_actor_id,
+      revocation_reason,resource_version)
+    VALUES(?,?,'p',?,'handoff',1,'fixed',1,'user','then','later','admin','withdrawn',5)`, ["ref:"+id,id,owner]);
+}
+
+test("private artifacts stay private for unstarted, deleted, delegated and failed-delete workers", async t => {
+  const db = await v48(t);
+  db.run(`INSERT INTO tasks(id,project_id,created_at,updated_at,deletion_status,deletion_error)
+    VALUES('new','p','then','now',NULL,NULL),('gone','p','then','now','deleted',NULL),
+          ('retry','p','then','now','delete_failed','worktree in use'),('main','p','then','now',NULL,NULL);
+    INSERT INTO task_start_title_inputs SELECT id,id FROM tasks;
+    INSERT INTO task_deletion_operations(operation_id,task_id,idempotency_key,state,stage,input_json,created_at,updated_at)
+      VALUES('op','retry','request','failed','worktree_removed','{"reservation":{"taskId":"retry"}}','then','now');
+    INSERT INTO task_delivery_worktrees(task_id,repository_id,worktree_id,startup_operation_id,created_at,updated_at)
+      VALUES('retry','repo','worktree','startup','then','now');
+    INSERT INTO session_cleanup_items(actor_id,request_id,project_id,task_id,logical_id,stamp,operation_id)
+      VALUES('user','batch','p','retry','historical','stamp','op');`);
+  addWorker(db,"main","s:main","l:main");
+  addWorker(db,"main","s:shadow","l:shadow");
+  db.run(`INSERT INTO coordination_shadow_sessions(main_session_id,parent_task_id,shadow_session_id,
+      scope_json,created_at,updated_at) VALUES('l:main','main','l:shadow','{}','then','now')`);
+  for (const id of ["new","gone","retry","main"]) artifact(db,id,id);
+  db.run(`INSERT INTO artifact_storage_directories VALUES('task','new','directory','Name');
+    INSERT INTO child_artifact_lifecycle(artifact_id,origin_task_id,retired_task_id) VALUES('gone','gone','gone');
+    INSERT INTO artifact_worker_publish_operations(actor_scope_id,project_id,task_id,idempotency_key,
+      request_fingerprint,artifact_id,reference_id,version,created_at)
+      VALUES('actor','p','main','publish','original','main','ref:main',1,'then');
+    INSERT INTO artifact_worker_create_operations VALUES('s:main','p','main','create','hash','main','ref:main','then');
+    INSERT INTO artifact_ownership_operations VALUES('artifact-publish:actor','publish','original',
+      '{"logical_session_id":"l:main","legacy_task_id":"main","project_id":"p","version":1}');
+    INSERT INTO artifact_audit_events(audit_id,artifact_id,project_id,action,actor_id,task_id,created_at)
+      VALUES('event','gone','p','retired','user','gone','then');
+    UPDATE artifacts SET source_session_id='s:shadow' WHERE artifact_id='main';
+    UPDATE artifact_references SET session_id='l:main' WHERE reference_id='ref:main'`);
+  const before = db.all("SELECT * FROM artifact_versions ORDER BY artifact_id");
+  upgrade(db);
+  const reserved = id => db.get("SELECT * FROM logical_sessions WHERE title=?",[id]);
+  const ids = { new:reserved("new").logical_session_id, gone:reserved("gone").logical_session_id,
+    retry:reserved("retry").logical_session_id, main:"s:main" };
+  assert.equal(new Set(Object.values(ids)).size,4);
+  for (const [name,key] of Object.entries(ids)) {
+    assert.deepEqual(db.get("SELECT scope,visibility,bound_session_id,resource_version FROM artifacts WHERE artifact_id=?",[name]),
+      {scope:"session",visibility:"session_private",bound_session_id:key,resource_version:7});
+    assert.deepEqual(db.get(`SELECT session_id,pinned_version,required,revoked_at,revoked_by_actor_id,revocation_reason,
+      resource_version FROM artifact_references WHERE artifact_id=?`, [name]), {
+      session_id:key,pinned_version:1,required:1,revoked_at:"later",revoked_by_actor_id:"admin",
+      revocation_reason:"withdrawn",resource_version:5
+    });
+  }
+  assert.equal(db.get("SELECT source_session_id FROM artifacts WHERE artifact_id='main'").source_session_id,"s:shadow");
+  assert.equal(reserved("gone").deleted_at,"now");
+  assert.equal(reserved("retry").deletion_status,"delete_failed");
+  assert.equal(reserved("retry").deletion_error,"worktree in use");
+  assert.equal(db.get("SELECT worker_session_id FROM session_cleanup_items").worker_session_id,ids.retry);
+  assert.deepEqual(db.get("SELECT worker_session_id,worktree_id FROM session_delivery_worktrees"),
+    {worker_session_id:ids.retry,worktree_id:"worktree"});
+  assert.equal(db.get("SELECT worker_session_id FROM session_deletion_operations").worker_session_id,ids.retry);
+  assert.equal(JSON.parse(db.get("SELECT input_json FROM session_deletion_operations").input_json).reservation.workerSessionId,ids.retry);
+  assert.equal(db.get("SELECT worker_session_id FROM artifact_worker_create_operations").worker_session_id,"l:main");
+  assert.deepEqual(db.get("SELECT worker_session_id,request_fingerprint FROM artifact_worker_publish_operations"),
+    {worker_session_id:"l:main",request_fingerprint:"original"});
+  const receipt = db.get("SELECT request_hash,receipt_json FROM artifact_ownership_operations");
+  assert.equal(receipt.request_hash,"original");
+  assert.deepEqual(JSON.parse(receipt.receipt_json),
+    {logical_session_id:"l:main",worker_session_id:"l:main",project_id:"p",version:1});
+  assert.equal(db.get("SELECT worker_session_id FROM artifact_audit_events").worker_session_id,ids.gone);
+  assert.deepEqual(db.get("SELECT origin_worker_session_id,retired_worker_session_id FROM child_artifact_lifecycle"),
+    {origin_worker_session_id:ids.gone,retired_worker_session_id:ids.gone});
+  assert.deepEqual(db.get("SELECT entity_kind,entity_id,directory_key FROM artifact_storage_directories"),
+    {entity_kind:"session",entity_id:ids.new,directory_key:"directory"});
+  assert.deepEqual(db.all("SELECT * FROM artifact_versions ORDER BY artifact_id"),before);
+  assert.equal(inspectSessionOwnershipCutover(db.database).ready,true);
+  assert.throws(()=>db.run("DELETE FROM logical_sessions WHERE logical_session_id=?",[ids.new]),/ARTIFACT_DEPENDENCY/);
+  assert.deepEqual(db.all("PRAGMA foreign_key_check"),[]);
 });
+
+for (const [table,column] of [["artifacts","bound_session_id"],["artifact_references","session_id"]]) {
+  test(`conflicting ${table} ownership refuses upgrade even if a grant was already revoked`,async t=>{
+    const db = await v48(t);
+    db.run("INSERT INTO tasks(id,project_id,created_at,updated_at) VALUES('a','p','then','now'),('b','p','then','now')");
+    addWorker(db,"a","s:a","l:a");
+    addWorker(db,"b","s:b","l:b");
+    artifact(db,"a","private");
+    db.run(`UPDATE ${table} SET ${column}='s:b'`);
+    assert.throws(()=>upgrade(db),/ARTIFACT_SCOPE/);
+    assert.equal(db.get("PRAGMA user_version").user_version,48);
+    assert.equal(db.get("SELECT bound_task_id FROM artifacts").bound_task_id,"a");
+    assert.equal(db.get("SELECT revoked_at FROM artifact_references").revoked_at,"later");
+    assert.equal(db.get("SELECT storage_key FROM artifact_versions").storage_key,"original/private");
+  });
+}

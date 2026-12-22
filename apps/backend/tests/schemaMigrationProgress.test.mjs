@@ -4,7 +4,7 @@ import os from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { migrateStoreOffMainThread } from "../src/store/storeMigrationRunner.mjs";
-import { MIGRATION_PHASES } from "../src/store/migrations/migrateStoreDatabase.mjs";
+import { EXPECTED_SCHEMA_VERSION, LEGACY_BASE_VERSION } from "../src/store/schemaVersion.mjs";
 
 test("migration worker emits ordered phase progress during a fresh upgrade", async () => {
   const root = await mkdtemp(join(os.tmpdir(), "corptie-migration-progress-"));
@@ -14,18 +14,13 @@ test("migration worker emits ordered phase progress during a fresh upgrade", asy
     const events = [];
     await migrateStoreOffMainThread({ dbPath, configPath, dataRoot: root }, progress => events.push(progress));
 
-    // A phase reports when it completes, and a long rewrite may report progress
-    // in between; what the installer relies on is the order and the monotonic
-    // sequence, not exactly one event per phase.
-    assert.ok(events.length >= MIGRATION_PHASES.length, "every phase must report at least once");
-    assert.deepEqual([...new Set(events.map(e => e.phase))], [...MIGRATION_PHASES], "phases must be emitted in order");
+    const total = EXPECTED_SCHEMA_VERSION - LEGACY_BASE_VERSION;
+    assert.equal(events[0].step, "install-session-schema");
+    assert.equal(events[0].completed, 0);
+    assert.equal(events.at(-1).completed, total);
+    assert.ok(events.every(e => e.phase === "schema" && e.total === total && e.sourceVersion === 0));
     assert.deepEqual(events.map(e => e.progressSeq), events.map((_, index) => index + 1),
       "progressSeq must increase by one for every event");
-    for (const event of events) assert.equal(event.total, MIGRATION_PHASES.length);
-    for (const [index, phase] of MIGRATION_PHASES.entries()) {
-      assert.ok(events.some(event => event.phase === phase && event.completed === index + 1),
-        `${phase} must report its completion`);
-    }
   } finally {
     // A passive WAL checkpoint can still be closing its sidecars after ready.
     await rm(root, { recursive: true, force: true, maxRetries: 3 });

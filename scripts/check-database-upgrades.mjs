@@ -45,15 +45,22 @@ function verifyData(paths, original) {
       const row = db.prepare("SELECT * FROM project_session_startup_operations WHERE startup_operation_id='startup:old'").get();
       assert.ok(row, "Historical startup was lost");
       for (const key of Object.keys(original)) {
+        if (key === "task_id") continue;
         assert.equal(row[key], original[key], `Historical startup changed at ${key}`);
       }
+      assert.equal(Object.hasOwn(row, "task_id"), false);
+      const owner = db.prepare("SELECT * FROM logical_sessions WHERE logical_session_id=?").get(row.worker_session_id);
+      assert.equal(owner.session_kind, "worker");
+      assert.equal(owner.project_id, original.project_id);
+      assert.equal(owner.role_id, original.assignee_agent_id);
+      assert.equal(owner.legacy_session_id, null);
       assert.equal(row.requested_service_tier, original.requested_service_tier ?? null, "Historical tier changed");
     }
     const rows = db.prepare(`
       SELECT op.idempotency_key, op.requested_service_tier
       FROM project_session_startup_operations op
-      JOIN task_start_sessions link ON link.task_id=op.task_id AND link.session_id=op.reserved_session_id
-      JOIN sessions s ON s.id=link.session_id AND s.task_id=op.task_id
+      JOIN logical_sessions owner ON owner.logical_session_id=op.worker_session_id AND owner.session_kind='worker'
+      JOIN sessions s ON s.id=owner.legacy_session_id AND s.id=op.reserved_session_id
       WHERE op.assignee_agent_id='agent:probe' ORDER BY op.idempotency_key
     `).all();
     assert.deepEqual(rows.map(row => [row.idempotency_key, row.requested_service_tier]),

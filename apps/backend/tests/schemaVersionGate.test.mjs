@@ -170,7 +170,7 @@ test("v36 upgrades the session projection before its first provider read", async
     assert.equal(store.migrate(), true);
     assert.equal(store.sessionReadRepository.hasVisibleProvider("codex-app-server"), true);
     assert.equal(store.getSession(id).title, "Legacy title");
-    assert.equal(store.getSession(id).lifecycleState, null);
+    assert.equal(store.selectOne("SELECT lifecycle_state FROM logical_sessions WHERE legacy_session_id=?", [id]).lifecycle_state, "in_progress");
     for (const table of ["session_items", "session_events"]) {
       assert.ok(store.selectAll(`PRAGMA table_info(${table})`).some(column => column.name === "logical_session_id"));
     }
@@ -195,6 +195,7 @@ test("a stale schema version re-runs the migration pass", async () => {
     const project = store.createProject({ name: "Migration", contributorAgentIds: [agent.agentId] });
     const session = store.createSession({ id: "session:migration", title: "Migration", provider: "codex-app-server",
       sessionKind: "projectChat", projectId: project.id, agentId: agent.agentId });
+    prepareLegacySchemaFixture(store.db);
     store.db.run("DROP TRIGGER reject_work_chat_update");
     store.db.run("UPDATE sessions SET session_kind='workChat' WHERE id=?", [session.id]);
     const guardName = "project_session_startup_binding_ready_guard";
@@ -205,7 +206,6 @@ test("a stale schema version re-runs the migration pass", async () => {
     store.db.run(`CREATE TRIGGER ${guardName} BEFORE UPDATE OF status ON project_session_startup_bindings
       WHEN NEW.status='ready' AND NEW.tool_contract_hash IS NULL
       BEGIN SELECT RAISE(ABORT, 'START_PROVIDER_ACTIVATION_PROOF_REQUIRED'); END`);
-    prepareLegacySchemaFixture(store.db);
     store.db.run("PRAGMA user_version = 19");
     assert.equal(store.migrate(), true, "a stale database must re-run the migration pass");
     assert.equal(store.getSession(session.id).sessionKind, "projectChat");

@@ -6,6 +6,29 @@ export function releaseStartupReservation(db, sessionId) {
   db.run("UPDATE execution_spaces SET reserved_session_id=NULL WHERE reserved_session_id=?", [sessionId]);
 }
 
+// An empty projection on a live worker denotes a reservation. Detaching an
+// existing projection must instead leave a tombstone, even across a restart.
+export function retireSessionProjection(db, sessionId, { erasing = false } = {}) {
+  const owner = db.get(`SELECT l.logical_session_id,l.session_kind,l.deletion_status,s.deleted_at FROM logical_sessions l
+    JOIN sessions s ON s.id=l.legacy_session_id WHERE s.id=? AND s.deleted_at IS NOT NULL`, [sessionId]);
+  if (!owner) return;
+  if (erasing && owner.session_kind !== "worker") {
+    db.run("UPDATE logical_sessions SET legacy_session_id=NULL WHERE logical_session_id=? AND legacy_session_id=?",
+      [owner.logical_session_id,sessionId]);
+    return;
+  }
+  db.run(`UPDATE provider_thread_bindings SET state='invalid',updated_at=?
+    WHERE logical_session_id=? AND state='active'`, [owner.deleted_at,owner.logical_session_id]);
+  // During workspace reclamation retain the public key until the erasure page.
+  if (!erasing && owner.deletion_status === "deleting") return;
+  const detach = owner.session_kind === "worker";
+  db.run(`UPDATE logical_sessions SET legacy_session_id=CASE WHEN ? THEN NULL ELSE legacy_session_id END,
+      active_thread_id=NULL,active_workspace_id=NULL,archived=1,pinned=0,
+      deleted_at=COALESCE(deleted_at,?),updated_at=?,routing_version=routing_version+1
+    WHERE logical_session_id=? AND legacy_session_id=?`,
+    [Number(detach),owner.deleted_at,owner.deleted_at,owner.logical_session_id,sessionId]);
+}
+
 export function removeSessionReceipts(store, ids) {
   deleteOwnedWriteReceipts(store, ids);
   // Preserve the revision sequence so an older cursor refreshes its inventory.
@@ -96,9 +119,8 @@ function cleanupPages(job) {
     (recipient_session_id IN (?,?) OR (sender_session_id IN (?,?) AND NOT EXISTS
     (SELECT 1 FROM session_collaboration_deliveries d WHERE d.message_id=session_collaboration_messages.message_id AND d.status='delivered')))`,
     [...ids,...ids], "body='',resource_context_json='{}'");
-  // Keep both persisted cursor positions. Detach only the exact runtime
-  // projection, retaining the worker for the deletion and audit receipts.
-  add("logical_sessions","logical_session_id=? AND legacy_session_id=?", [logicalId,job.sessionId], "legacy_session_id=NULL");
+  // Preserve the release slot for persisted cleanup cursors.
+  pages.push({ releaseProjection: true });
   add("agents","current_session_id=?", [job.sessionId], "current_session_id=NULL");
   add("memories","source_session_id IN (?,?)",ids,"source_session_id=NULL,source_event_sequence=NULL,source_event_seqs_json='[]'");
   for (const table of ["project_session_startup_receipts","project_session_startup_audit","project_session_startup_bindings","project_session_startup_operations"])
@@ -180,6 +202,8 @@ function erasePage(store, job, page, limit) {
   if (index === logicalSessionCleanupStage) {
     // Jobs initiated before the checklist cleanup was introduced also pass here.
     const ids = [job.sessionId, job.logicalSessionId ?? job.sessionId];
+    // A pre-v49 job may already have passed the projection-release page.
+    retireSessionProjection(store.db, job.sessionId, { erasing:true });
     // Older jobs may only have the inbox ownership index left. Never
     // remove a cursor that still belongs to another live session.
     for (const table of ["provider_binding_cursors", "erased_provider_event_bindings"]) {
@@ -188,6 +212,7 @@ function erasePage(store, job, page, limit) {
         AND NOT EXISTS (SELECT 1 FROM provider_thread_bindings b
           WHERE b.binding_id=${table}.binding_id AND b.logical_session_id NOT IN (?,?))`, [...ids,...ids,...ids]);
     }
+    store.db.run("DELETE FROM provider_thread_bindings WHERE logical_session_id=?", [job.logicalSessionId ?? null]);
     for (const [table, column] of [
       ["execution_checklist_plans", "owner_session_id"], ["execution_checklists", "session_id"],
       ["coordination_decisions", "main_session_id"], ["artifact_session_publish_operations", "logical_session_id"],
@@ -217,7 +242,6 @@ function erasePage(store, job, page, limit) {
         throw Object.assign(new Error("任务会话归属已变化。"), {code:"CLEANUP_SCOPE_CHANGED"});
       // Deleting this row would cascade through other work and invalidate
       // immutable delivery receipts. Remove only its own runtime state.
-      store.db.run("DELETE FROM provider_thread_bindings WHERE logical_session_id=?", [logicalId]);
       store.db.run("DELETE FROM session_tool_catalog_materializations WHERE logical_session_id=?", [logicalId]);
       store.db.run("DELETE FROM session_summary_jobs WHERE worker_session_id=?", [logicalId]);
       store.db.run("DELETE FROM session_summary_versions WHERE worker_session_id=?", [logicalId]);
@@ -230,7 +254,9 @@ function erasePage(store, job, page, limit) {
   if (page.table === "sessions") {
     releaseStartupReservation(store.db, job.sessionId);
   }
-  if (page.snapshot) {
+  if (page.releaseProjection) {
+    retireSessionProjection(store.db, job.sessionId, { erasing:true });
+  } else if (page.snapshot) {
     const ids = [job.sessionId, job.logicalSessionId ?? job.sessionId];
     const snapshot = job.cleanupSnapshot ?? store.selectOne("SELECT snapshot_id FROM memory_dispatch_audits WHERE session_id IN (?,?) LIMIT 1",ids)?.snapshot_id;
     if (snapshot != null) {
