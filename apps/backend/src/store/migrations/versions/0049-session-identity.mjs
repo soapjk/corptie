@@ -649,6 +649,7 @@ export function apply(db, progress) {
     DROP TABLE IF EXISTS legacy_session_resolution;
     DROP TABLE IF EXISTS session_ownership_migration;
     DROP TABLE IF EXISTS session_ownership_state;
+    DROP TABLE IF EXISTS schema_migration_history;
     ALTER TABLE logical_sessions RENAME TO v48_logical_sessions`);
   for (const [input, destination] of transfers) {
     if (input === destination) db.run(`ALTER TABLE ${input} RENAME TO v48_${input}`);
@@ -677,7 +678,7 @@ export function install(db) {
 export function verify(db) {
   const stale = db.get(`SELECT name FROM sqlite_schema WHERE name IN
       ('tasks','task_presentation','legacy_session_resolution','session_ownership_migration','session_ownership_state',
-       'scheduled_session_tasks','child_task_delivery_operations','project_task_association_audit','quarantined_task_memories')
+       'schema_migration_history','scheduled_session_tasks','child_task_delivery_operations','project_task_association_audit','quarantined_task_memories')
       OR name GLOB 'task_*' OR name GLOB 'v48_*' LIMIT 1`);
   if (stale) reject("OBSOLETE_OBJECT", stale.name);
   const column = db.get(`SELECT s.name AS tbl,c.name FROM sqlite_schema s JOIN pragma_table_info(s.name) c

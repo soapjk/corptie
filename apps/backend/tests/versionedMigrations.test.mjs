@@ -9,6 +9,7 @@ import { migrateStoreOffMainThread } from "../src/store/storeMigrationRunner.mjs
 import { LEGACY_BASE_VERSION, EXPECTED_SCHEMA_VERSION, validateManifest, readSchemaVersion } from "../src/store/schemaVersion.mjs";
 import { loadMigrationSteps, runVersionedMigrations } from "../src/store/migrations/runVersionedMigrations.mjs";
 import { checkUpgradeSpace } from "../src/store/migrations/schemaBackup.mjs";
+import { requiresIdentityBackup } from "../src/store/migrations/versionRules.mjs";
 import { configureStoreDatabase } from "../src/store/storeDatabaseConnection.mjs";
 import { baselines, baselineSql, restoreBaseline } from "../../../scripts/database-upgrades/baselines.mjs";
 import { addWorker, projectSeed } from "./helpers/sessionIdentityFixture.mjs";
@@ -77,11 +78,12 @@ for (const version of [46, 47, 48]) test(`v${version} upgrades pending delivery 
     INSERT INTO event_outbox(outbox_id,topic,event_type,payload_json,created_at)
       VALUES('effect','coordination-effects:v1','child.delivery','{"phase":"waiting","input":{"operationId":"delivery"}}','now');
     INSERT INTO coordination_waits VALUES('effect','delivery','worktree_free','job','tree')`);
-  const history = db.all("SELECT * FROM schema_migration_history ORDER BY version");
+  const receipts = db.all("SELECT * FROM data_migrations ORDER BY migration_id");
   assert.equal(store.migrate(), true);
   assertDeliveryTargets(db, "child_session_delivery_operations");
   assert.equal(db.get("SELECT 1 FROM sqlite_schema WHERE sql GLOB '*child_task_delivery_operations*'"), null);
-  assert.deepEqual(db.all("SELECT * FROM schema_migration_history WHERE version<=? ORDER BY version", [version]), history);
+  assert.equal(readSchemaVersion(db), EXPECTED_SCHEMA_VERSION);
+  assert.deepEqual(db.all("SELECT * FROM data_migrations ORDER BY migration_id"), receipts);
   const op = db.get("SELECT rowid,* FROM child_session_delivery_operations WHERE operation_id='delivery'");
   assert.deepEqual([op.rowid,op.child_worker_session_id,op.parent_worker_session_id,op.revision,op.state],
     [73,"logical:c","logical:p",7,"waiting"]);
@@ -172,20 +174,18 @@ test("a new store stops at 45, commits one step at a time and resumes after a ro
   assert.throws(() => upgrade(store, [first, { ...second, verify: () => false }], event => events.push(event)),
     /v47 \(seed-example\)/);
   assert.equal(readSchemaVersion(store.db), 46);
-  assert.deepEqual(store.db.all("SELECT version FROM schema_migration_history"), [{ version: 46 }]);
+  assert.equal(store.db.get("SELECT 1 FROM sqlite_schema WHERE name='schema_migration_history'"), null);
   assert.equal(store.db.get("SELECT count(*) n FROM upgrade_example").n, 0);
   assert.deepEqual(events.map(e => e.progressSeq), events.map((_, index) => index + 1));
   assert.equal(events.at(-1).step, second.id);
-  assert.ok(upgrade(store, [first, second]));
+  const resumed = [];
+  assert.ok(upgrade(store, [first, second], event => resumed.push(event.step)));
+  assert.deepEqual(resumed, [second.id, second.id]);
   assert.equal(readSchemaVersion(store.db), 47);
   assert.equal(upgrade(store, [first, second]), false);
   assert.deepEqual(store.db.all("SELECT id FROM upgrade_example"), [{ id: 1 }]);
-  assert.equal(store.db.get("SELECT count(*) n FROM schema_migration_history").n, 2);
-  for (const change of [{ id: "other-branch" }, { sha256: "c".repeat(64) }]) {
-    assert.throws(() => upgrade(store, [{ ...first, ...change }, second]), { code: "SCHEMA_HISTORY_MISMATCH" });
-  }
-  store.db.run("DELETE FROM schema_migration_history WHERE version=46");
-  assert.throws(() => upgrade(store, [first, second]), { code: "SCHEMA_HISTORY_MISMATCH" });
+  assert.equal(store.db.get("SELECT 1 FROM sqlite_schema WHERE name='schema_migration_history'"), null);
+  assert.throws(() => upgrade(store, [first]), { code: "SCHEMA_TOO_NEW" });
 });
 
 test("legacy incremental upgrades cannot skip the first manifest entry or commit a failed version", async t => {
@@ -205,7 +205,8 @@ test("legacy incremental upgrades cannot skip the first manifest entry or commit
   store.db.run = run;
   assert.ok(upgrade(store, [first]));
   store.db.run("PRAGMA user_version=45");
-  assert.throws(() => upgrade(store, [first]), { code: "SCHEMA_HISTORY_MISMATCH" });
+  assert.throws(() => upgrade(store, [first]), /upgrade_example already exists/);
+  assert.equal(readSchemaVersion(store.db), 45);
 });
 
 test("unknown v0, missing or wrongly typed current columns fail without silent repair", async t => {
@@ -226,6 +227,15 @@ test("unknown v0, missing or wrongly typed current columns fail without silent r
   store.db.run(`ALTER TABLE ${table} DROP COLUMN requested_reasoning_level`);
   assert.throws(() => store.migrate(), /requested_reasoning_level/);
   assert.equal(readSchemaVersion(store.db), EXPECTED_SCHEMA_VERSION);
+});
+
+test("only a populated store crossing the session identity boundary needs a backup", () => {
+  assert.equal(requiresIdentityBackup(0, 49), true); // populated, unversioned legacy store
+  assert.equal(requiresIdentityBackup(44, 48), false);
+  assert.equal(requiresIdentityBackup(48, 49), true);
+  assert.equal(requiresIdentityBackup(48, 50), true);
+  assert.equal(requiresIdentityBackup(49, 49), false);
+  assert.equal(requiresIdentityBackup(49, 50), false);
 });
 
 test("capacity reserves both SQLite rebuild space and the backup on their own volumes", () => {
@@ -310,7 +320,7 @@ test("ambiguous v48 owners leave the live database and the protected backup at v
       assert.equal(db.prepare("PRAGMA user_version").get().user_version,48);
       assert.equal(db.prepare("SELECT count(*) AS n FROM sessions WHERE task_id='task:old'").get().n,2);
       assert.equal(db.prepare("SELECT rowid FROM session_items WHERE text='preserve'").get().rowid,93);
-      assert.equal(db.prepare("SELECT MAX(version) AS v FROM schema_migration_history").get().v,48);
+      assert.ok(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='tasks'").get());
       assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
       assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(),[]);
     } finally { db.close(); }

@@ -40,7 +40,7 @@ function assertFinalSchema(db) {
     { type: "TEXT", required: 1, hidden: 0 });
   assert.deepEqual(db.get(`SELECT [table], [to] FROM pragma_foreign_key_list('project_session_startup_operations')
     WHERE [from]='worker_session_id'`), { table: "logical_sessions", to: "logical_session_id" });
-  assert.equal(db.get("SELECT count(*) AS n FROM schema_migration_history").n,4);
+  assert.equal(db.get("SELECT 1 FROM sqlite_schema WHERE name='schema_migration_history'"),null);
 }
 
 test("empty installation creates only final schema and reserves a single worker identity", t => {
@@ -48,7 +48,7 @@ test("empty installation creates only final schema and reserves a single worker 
   const sql = [], run = db.run.bind(db);
   db.run = (s, ...args) => { sql.push(s); return run(s,...args); };
   assert.equal(upgrade(db),true);
-  assert.doesNotMatch(sql.join("\n"),/CREATE (?:TABLE|VIEW) (?:IF NOT EXISTS )?"?(?:tasks|task_\w+|scheduled_session_tasks)\b/i);
+  assert.doesNotMatch(sql.join("\n"),/CREATE (?:TABLE|VIEW) (?:IF NOT EXISTS )?"?(?:tasks|task_\w+|scheduled_session_tasks|schema_migration_history)\b/i);
   assertFinalSchema(db);
   db.run(projectSeed);
   const project = `INSERT INTO sessions(id,title,agent,agent_id,provider,status,project_id,session_kind,created_at,updated_at)
@@ -79,6 +79,22 @@ test("empty installation creates only final schema and reserves a single worker 
   assert.deepEqual(db.get("PRAGMA schema_version"),before);
 });
 
+test("a failed fresh install rolls back the schema and user_version together before retry", t => {
+  const db = emptyDatabase(t);
+  const run = db.run.bind(db);
+  db.run = (sql, ...args) => {
+    const result = run(sql, ...args);
+    if (sql === "PRAGMA user_version = 49") throw new Error("interrupted after setting v49");
+    return result;
+  };
+  assert.throws(() => upgrade(db), /interrupted after setting v49/);
+  db.run = run;
+  assert.equal(db.get("PRAGMA user_version").user_version, 0);
+  assert.equal(db.get("SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' LIMIT 1"), null);
+  assert.equal(upgrade(db), true);
+  assertFinalSchema(db);
+});
+
 test("v48 signed sandbox receipt survives cutover and only its logical owner can allocate startup", async t => {
   const db = await v48(t);
   db.run(`INSERT INTO tasks(id,project_id,main_agent_id,created_at,updated_at) VALUES('old','p','agent:1','then','now');
@@ -89,13 +105,12 @@ test("v48 signed sandbox receipt survives cutover and only its logical owner can
   const body = { schemaVersion: 2, status: "ready", executionStrategy: "managedSandbox",
     executionSpaceId: "sandbox", startupOperationId: "sandbox", projectId: "p", taskId: "old",
     logicalSessionId: "logical:one", canonicalWorkingDirectory: "/sandbox" };
-  const prior = db.all("SELECT * FROM schema_migration_history ORDER BY version");
   db.run(`INSERT INTO execution_spaces(execution_space_id,project_id,task_id,session_id,logical_session_id,
     workspace_id,strategy,status,root_path,idempotency_key,request_fingerprint,receipt_json,created_at,updated_at)
     VALUES('sandbox','p','old','public:one','logical:one','ws','managedSandbox','ready','/sandbox',
       'key','fingerprint',?,'then','now')`, [JSON.stringify(sign({ ...body, taskId: "foreign" }))]);
   assert.throws(() => upgrade(db), /STARTUP_SCOPE/);
-  assert.deepEqual(db.all("SELECT * FROM schema_migration_history ORDER BY version"), prior);
+  assert.equal(db.get("PRAGMA user_version").user_version,48);
   const bytes = JSON.stringify(sign(body));
   db.run("UPDATE execution_spaces SET receipt_json=?", [bytes]);
   upgrade(db);
@@ -127,7 +142,7 @@ test("v48 signed sandbox receipt survives cutover and only its logical owner can
 
 test("v48 inventory preserves 342 owners, 283 reservations, three main/shadow pairs and unlinked history", async t => {
   const db = await v48(t);
-  const prior = db.all("SELECT * FROM schema_migration_history ORDER BY version");
+  const prior = db.all("SELECT * FROM data_migrations ORDER BY migration_id");
   db.run(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<342)
     INSERT INTO tasks(id,project_id,main_agent_id,created_at,updated_at,current_session_id,resource_version,
       parent_task_id,source_task_id,archived,priority,auto_reclaim_on_completion)
@@ -195,7 +210,7 @@ test("v48 inventory preserves 342 owners, 283 reservations, three main/shadow pa
   assert.equal(upgrade(db),true);
   assertFinalSchema(db);
   assert.deepEqual(sessions(), existingIds);
-  assert.deepEqual(db.all("SELECT * FROM schema_migration_history WHERE version<=48 ORDER BY version"),prior);
+  assert.deepEqual(db.all("SELECT * FROM data_migrations ORDER BY migration_id"),prior);
   assert.equal(db.get("SELECT count(*) n FROM logical_sessions WHERE session_kind='worker'").n,345);
   assert.equal(db.get("SELECT count(*) n FROM logical_sessions WHERE legacy_session_id IS NULL").n,283);
   const root = db.get("SELECT * FROM logical_sessions WHERE logical_session_id='l1'");
@@ -405,7 +420,6 @@ test("a missing historical project or conflicting owner cannot redirect a projec
   db.run(`INSERT INTO tasks(id,project_id,created_at,updated_at)
     VALUES('first','p','then','now'),('second','p','then','now')`);
   addWorker(db,"first","public:worker","logical:worker");
-  const history = db.all("SELECT * FROM schema_migration_history ORDER BY version");
   for (const [project, owner, reason] of [["removed","first",/PROJECT_CONFLICT/], ["p","second",/OWNER_CONFLICT/]]) {
     db.run("UPDATE logical_sessions SET project_id=?,historical_task_id=? WHERE logical_session_id='logical:worker'",[project,owner]);
     assert.throws(() => upgrade(db),reason);
@@ -414,12 +428,11 @@ test("a missing historical project or conflicting owner cannot redirect a projec
       {project_id:"p",task_id:"first"});
     assert.deepEqual(db.get("SELECT project_id,historical_task_id FROM logical_sessions WHERE logical_session_id='logical:worker'"),
       {project_id:project,historical_task_id:owner});
-    assert.deepEqual(db.all("SELECT * FROM schema_migration_history ORDER BY version"), history);
     assert.equal(db.get("SELECT 1 FROM projects WHERE id='removed'"),null);
   }
 });
 
-test("an inconsistent item claim rolls back DDL, temporary maps, receipts and connection settings", async t => {
+test("an inconsistent item claim rolls back DDL, temporary maps and connection settings", async t => {
   const db = await v48(t);
   db.run("INSERT INTO tasks(id,project_id,created_at,updated_at) VALUES('t','p','then','now')");
   addWorker(db,"t","s","logical:s");
@@ -427,13 +440,12 @@ test("an inconsistent item claim rolls back DDL, temporary maps, receipts and co
     VALUES(45,'item','s','turn','completed','userMessage','','keep','now','wrong');
     INSERT INTO task_summary_jobs(task_id,requested_at) VALUES('t','now');
     PRAGMA legacy_alter_table=OFF`);
-  const before = snapshotSchema(db.database), history = db.all("SELECT * FROM schema_migration_history");
+  const before = snapshotSchema(db.database);
   assert.throws(()=>upgrade(db),/TIMELINE_CONFLICT/);
   assert.equal(db.get("PRAGMA user_version").user_version,48);
   assert.equal(db.get("PRAGMA foreign_keys").foreign_keys,1);
   assert.equal(db.get("PRAGMA legacy_alter_table").legacy_alter_table,0);
   assert.deepEqual(schemaDifferences(before,snapshotSchema(db.database)),[]);
-  assert.deepEqual(db.all("SELECT * FROM schema_migration_history"),history);
   assert.equal(db.get("SELECT task_id FROM task_summary_jobs").task_id,"t");
   assert.equal(db.get("SELECT rowid FROM session_items WHERE logical_session_id='wrong'").rowid,45);
   assert.deepEqual(db.all("SELECT name FROM sqlite_temp_schema WHERE name GLOB 'v49_*'"),[]);
@@ -442,8 +454,12 @@ test("an inconsistent item claim rolls back DDL, temporary maps, receipts and co
   assertFinalSchema(db);
 });
 
-test("a late foreign key violation aborts before committing the v49 receipt", async t => {
+test("v49 retires legacy history atomically and retries from user_version after a late foreign key failure", async t => {
   const db = await v48(t);
+  // Even incomplete bookkeeping left by older builds is irrelevant to the upgrade.
+  db.run(`CREATE TABLE schema_migration_history(
+    version INTEGER PRIMARY KEY, migration_id TEXT NOT NULL UNIQUE, sha256 TEXT NOT NULL, applied_at TEXT NOT NULL);
+    INSERT INTO schema_migration_history VALUES(48,'session-cleanup','legacy','then')`);
   const entries = loadMigrationSteps().map(step => step.version !== 49 ? step : {
     ...step, apply(connection, progress) {
       step.apply(connection, progress);
@@ -453,9 +469,11 @@ test("a late foreign key violation aborts before committing the v49 receipt", as
   assert.throws(()=>upgrade(db,entries),/FOREIGN_KEY/);
   assert.equal(db.get("PRAGMA user_version").user_version,48);
   assert.equal(db.get("PRAGMA foreign_keys").foreign_keys,1);
-  assert.equal(db.get("SELECT 1 FROM schema_migration_history WHERE version=49"),null);
+  assert.deepEqual(db.all("SELECT * FROM schema_migration_history"),
+    [{version:48,migration_id:"session-cleanup",sha256:"legacy",applied_at:"then"}]);
   assert.ok(db.get("SELECT 1 FROM sqlite_schema WHERE name='tasks'"));
   assert.equal(upgrade(db),true);
+  assertFinalSchema(db);
 });
 
 test("a retired startup placeholder preserves its failed deletion and the worktree needed for retry",async t=>{

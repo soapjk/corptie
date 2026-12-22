@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { LEGACY_BASE_VERSION, readSchemaVersion, validateManifest, writeSchemaVersion } from "../schemaVersion.mjs";
 import { migrations } from "./manifest.mjs";
-import { inspectSchemaSource, schemaError, verifyHistory, verifyStartupSchema } from "./verifySchema.mjs";
+import { inspectSchemaSource, schemaError, verifyStartupSchema } from "./verifySchema.mjs";
+import { SESSION_IDENTITY_VERSION } from "./versionRules.mjs";
 
 const require = createRequire(import.meta.url);
 
@@ -34,18 +35,6 @@ function invoke(fn, db, progress) {
   if (result === false) throw new Error("Migration check failed");
 }
 
-function createHistory(db) {
-  db.run(`CREATE TABLE schema_migration_history (
-    version INTEGER PRIMARY KEY, migration_id TEXT NOT NULL UNIQUE,
-    sha256 TEXT NOT NULL, applied_at TEXT NOT NULL
-  )`);
-}
-
-function recordHistory(db, entry) {
-  db.run("INSERT INTO schema_migration_history(version,migration_id,sha256,applied_at) VALUES(?,?,?,?)",
-    [entry.version, entry.id, entry.sha256, new Date().toISOString()]);
-}
-
 // SQLite cannot change foreign_keys inside BEGIN. Deferring constraints would
 // still run ON DELETE actions during DROP TABLE. Only the checked rebuild may
 // suspend them on this writer, and the check must precede the version commit.
@@ -67,7 +56,6 @@ function transact(db, runInTransaction, entry, operation) {
 export function runVersionedMigrations({ db, runInTransaction, migrateLegacy, onProgress }, entries = loadMigrationSteps()) {
   const target = validateManifest(entries);
   const { version: source, populated } = inspectSchemaSource(db, target);
-  verifyHistory(db, source, entries);
   if (source === target) {
     verifyStartupSchema(db, target);
     return false;
@@ -80,7 +68,7 @@ export function runVersionedMigrations({ db, runInTransaction, migrateLegacy, on
   }
   // Empty installations start at the immutable baseline. Later manifest
   // entries, if any, still run in order. A populated v0 is a legacy upgrade.
-  const baseline = !populated && entries.find(step => step.version === 49 && step.install);
+  const baseline = !populated && entries.find(step => step.version === SESSION_IDENTITY_VERSION && step.install);
   if (baseline) {
     const phase = { phase: "schema", step: "install-session-schema", completed: 0, total: 0 };
     report(phase);
@@ -91,12 +79,9 @@ export function runVersionedMigrations({ db, runInTransaction, migrateLegacy, on
         db.run(baseTables);
         invoke(baseline.install, db);
         db.run(baseObjects);
-        createHistory(db);
-        for (const entry of entries) if (entry.version <= baseline.version) recordHistory(db, entry);
         invoke(baseline.verify, db);
         verifyStartupSchema(db, baseline.version);
         writeSchemaVersion(db, baseline.version);
-        verifyHistory(db, readSchemaVersion(db), entries);
       });
     } catch (cause) {
       throw schemaError("SCHEMA_MIGRATION_FAILED", `Installation v${baseline.version} failed: ${cause.message}`, cause);
@@ -120,14 +105,10 @@ export function runVersionedMigrations({ db, runInTransaction, migrateLegacy, on
       transact(db, runInTransaction, entry, () => {
         const current = readSchemaVersion(db);
         if (current !== entry.version - 1) throw new Error(`Expected v${entry.version - 1}, got v${current}`);
-        verifyHistory(db, current, entries);
-        if (current === LEGACY_BASE_VERSION) createHistory(db);
         invoke(entry.apply, db, table => report({ ...phase, table }));
         invoke(entry.verify, db);
         if (entry.version === target) verifyStartupSchema(db, target);
-        recordHistory(db, entry);
         writeSchemaVersion(db, entry.version);
-        verifyHistory(db, readSchemaVersion(db), entries);
       });
     } catch (cause) {
       throw schemaError("SCHEMA_MIGRATION_FAILED", `Migration v${entry.version} (${entry.id}) failed: ${cause.message}`, cause);
