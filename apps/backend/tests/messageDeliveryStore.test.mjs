@@ -100,6 +100,8 @@ test("user message, Delivery, queue work, domain event, and Outbox commit togeth
     assert.equal(created.message.status, "queued");
     assert.equal(created.message.bindingId, binding.bindingId);
     assert.equal(created.task.status, "queued");
+    assert.equal(created.task.operationId, "message:one");
+    assert.equal(Object.hasOwn(created.task, "taskId"), false);
     assert.equal(created.task.source.deliveryId, "delivery:one");
     assert.equal(store.listSessionEvents("session:one")[0].type, "SessionUserMessageCreated");
     assert.equal(store.listPendingEventOutbox()[0].event_type, "MessageDeliveryQueued");
@@ -131,6 +133,25 @@ test("message creation is idempotent and a conflicting Delivery key is explicit"
       () => store.createUserMessageDelivery({ ...input, messageId: "message:other" }),
       (error) => error.code === "MESSAGE_DELIVERY_CONFLICT"
     );
+  } finally {
+    await store.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("a fresh message cannot reuse the operation of an Automation", async () => {
+  const { directory, store } = await fixture();
+  const operationId = "operation:reserved";
+  const sessionId = "session:one";
+  const agentId = "agent:one";
+  try {
+    store.enqueueAgentTask({ operationId, sessionId, agentId, kind: "user", text: "automation", priority: 75,
+      source: { type: "scheduled_session_task", automationId: "automation:one" } });
+    assert.throws(() => store.createUserMessageDelivery({ sessionId, agentId, messageId: operationId,
+      deliveryId: "delivery:reserved", binding, text: "manual" }), { code: "MESSAGE_DELIVERY_CONFLICT" });
+    assert.equal(store.getMessageDelivery("delivery:reserved"), null);
+    assert.equal(store.getSessionItem(sessionId, operationId), null);
+    assert.equal(store.getAgentTask(operationId).source.automationId, "automation:one");
   } finally {
     await store.close();
     await rm(directory, { recursive: true, force: true });
@@ -234,7 +255,7 @@ test("persisting a fixed PNG reference adds only its retention index and reuses 
         const messageId = "client:" + createHash("sha256").update("test:png").digest("hex");
         const source = { ...input.source, clientReceipt };
         const { task, delivery } = store.createUserMessageDelivery({ ...retry, messageId, source });
-        store.updateAgentTask(task.taskId, { status: "failed", source: { ...task.source, dispatchBlock: { code: "SESSION_BINDING_CHANGED" } } });
+        store.updateAgentTask(task.operationId, { status: "failed", source: { ...task.source, dispatchBlock: { code: "SESSION_BINDING_CHANGED" } } });
         store.updateMessageDelivery(delivery.deliveryId, { status: "failed", attemptCount: 1 });
         store.db.run("INSERT INTO deleted_user_messages VALUES(?,?,?,?)", [input.sessionId, retry.messageId, "old", "now"]);
         clientReceipt.retryRejectedAt = messageDomainHandlers.readReliableMessageIntent(store, "test", "png", true).receipt.updatedAt;
@@ -488,7 +509,7 @@ test('same message identity returns its committed receipt and rejects changed co
     const first=store.createUserMessageDelivery(input);
     const again=store.createUserMessageDelivery(input);
     assert.equal(first.inserted,true); assert.equal(again.inserted,false);
-    assert.equal(again.task.taskId,first.task.taskId);
+    assert.equal(again.task.operationId,first.task.operationId);
     assert.throws(()=>store.createUserMessageDelivery({...input,text:'different'}),{code:'MESSAGE_DELIVERY_CONFLICT'});
     assert.equal(store.getAgentTask(input.messageId).text,'once');
   } finally {await store.close();await rm(directory,{recursive:true,force:true});}
@@ -537,7 +558,7 @@ test('real HTTP lost acknowledgement reconciles once during concurrent Artifact 
       times.push(performance.now()-start);
     }
     await indexing;
-    assert.equal(store.selectOne("SELECT count(*) n FROM agent_operations WHERE task_id='message:http'").n,1);
+    assert.equal(store.selectOne("SELECT count(*) n FROM agent_operations WHERE operation_id='message:http'").n,1);
     assert.equal(store.selectOne('SELECT count(*) n FROM artifact_index_jobs').n,0);
     t.diagnostic(`100 Artifact documents, HTTP health+admission max=${Math.max(...times).toFixed(2)}ms`);
     assert.ok(Math.max(...times)<2000);

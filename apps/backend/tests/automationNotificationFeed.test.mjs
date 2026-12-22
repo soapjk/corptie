@@ -7,12 +7,12 @@ test("notification feed is transactional, stable, bounded, environment scoped an
   const store = new CorptieStore({ dbPath: ":memory:", configPath: "/unused-notifications", manageProcessEnvironment: false });
   await store.initialize({ resolveDataPath: false });
   const now = new Date("2026-10-31T12:00:00Z");
-  const task = store.createScheduledSessionTask({ taskId: "auto:test", logicalSessionId: "logical:test", name: "Check",
+  const task = store.createScheduledSessionTask({ automationId: "auto:test", logicalSessionId: "logical:test", name: "Check",
     message: { text: "private prompt" }, scheduleType: "interval", intervalSeconds: 60, timezone: "UTC",
     missedPolicy: "coalesce_once", sourceType: "session", sourceId: "logical:test", environment: "development",
     expiresAt: "2027-01-01T00:00:00Z" });
   const emit = (type = "ScheduledSessionRunCompleted", payload = {}, createdAt = now.toISOString(), environment = "development") =>
-    store.recordScheduledSessionEvent({ taskId: task.taskId, type, payload, environment, createdAt });
+    store.recordScheduledSessionEvent({ automationId: task.automationId, type, payload, environment, createdAt });
   const read = cursor => readAutomationNotifications(store, "development", cursor, now);
   try {
     for (let i = 0; i < 500; i++) emit();
@@ -27,6 +27,9 @@ test("notification feed is transactional, stable, bounded, environment scoped an
     const event = emit("ScheduledSessionRunFailed", { willRetry: false });
     let page = read(baseline.cursor);
     assert.equal(page.events[0].eventId, event.eventId);
+    assert.equal(page.events[0].automationId, task.automationId);
+    assert.equal(page.events[0].logicalSessionId, task.logicalSessionId);
+    assert.equal(Object.hasOwn(page.events[0], "taskId"), false);
     assert.equal(page.events[0].kind, "failed");
     assert.doesNotMatch(JSON.stringify(page), /private prompt|payload_json/);
     assert.deepEqual(read(baseline.cursor), page);

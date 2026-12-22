@@ -15,6 +15,12 @@ import {
 const execFileAsync = promisify(execFile);
 const TERMINAL_TASK_STATUSES = new Set(["cancelled", "completed", "expired"]);
 
+function deliveryIdentity(run) {
+  const agentOperationId = run?.agentOperationId ?? null;
+  const delivery = run?.actionResults?.find(result => result.agentOperationId === agentOperationId);
+  return { agentOperationId, deliveryId: delivery?.deliveryId ?? null };
+}
+
 export class ScheduledSessionTaskService {
   constructor(options = {}) {
     this.store = options.store;
@@ -77,7 +83,7 @@ export class ScheduledSessionTaskService {
     const task = await this.store.createScheduledSessionTask({
       ...normalized,
       policySpec: { ...normalized.policySpec, ...executionOwner },
-      taskId: resolvedInput.taskId ?? `scheduled_task:${randomUUID()}`,
+      automationId: resolvedInput.automationId ?? `scheduled_task:${randomUUID()}`,
       sourceType: actor.type,
       sourceId: actor.id,
       projectId: scope.projectId ?? null,
@@ -88,13 +94,13 @@ export class ScheduledSessionTaskService {
     return task;
   }
 
-  async get(taskId, actor) {
+  async get(automationId, actor) {
     await this.#expireDueTasks(this.now());
-    const task = await this.#task(taskId);
+    const task = await this.#task(automationId);
     await this.#authorize(actor, task.logicalSessionId, "read", task);
-    const runs = await this.store.listScheduledSessionRuns(taskId);
-    const pending = [...this.pendingEvents.values()].filter(event => event.taskId === taskId);
-    const events = await this.store.listScheduledSessionEvents(taskId);
+    const runs = await this.store.listScheduledSessionRuns(automationId);
+    const pending = [...this.pendingEvents.values()].filter(event => event.automationId === automationId);
+    const events = await this.store.listScheduledSessionEvents(automationId);
     const persisted = new Set(events.map(event => event.eventId));
     return { ...task, runs, events: [...events, ...pending.filter(event => !persisted.has(event.eventId))].slice(-200) };
   }
@@ -131,7 +137,7 @@ export class ScheduledSessionTaskService {
     phaseStartedAt = performance.now();
     const result = authorizedTasks.length && options.includeRuns && !options.overview
       ? attachRuns(authorizedTasks, new Map(await this.store.readScheduledRunGroups(
-        authorizedTasks.map((task) => task.taskId)
+        authorizedTasks.map((task) => task.automationId)
       )))
       : authorizedTasks;
     phases.runQueryMs = roundedMilliseconds(performance.now() - phaseStartedAt);
@@ -146,14 +152,14 @@ export class ScheduledSessionTaskService {
     return result;
   }
 
-  async update(taskId, input, actor) {
+  async update(automationId, input, actor) {
     await this.#expireDueTasks(this.now());
-    const task = await this.#task(taskId);
+    const task = await this.#task(automationId);
     await this.#authorize(actor, task.logicalSessionId, "update", task);
-    if (TERMINAL_TASK_STATUSES.has(task.status)) operationError("TASK_NOT_MUTABLE", `Task ${taskId} is ${task.status}.`);
+    if (TERMINAL_TASK_STATUSES.has(task.status)) operationError("TASK_NOT_MUTABLE", `Task ${automationId} is ${task.status}.`);
     const normalized = validateScheduledSessionTaskPatch(input, task, { now: this.now() });
     validateConditionResources(normalized.conditionSpec);
-    const updated = await this.store.updateScheduledSessionTask(taskId, {
+    const updated = await this.store.updateScheduledSessionTask(automationId, {
       name: normalized.name,
       message: normalized.message,
       triggerSpec: normalized.triggerSpec,
@@ -188,26 +194,26 @@ export class ScheduledSessionTaskService {
     return updated;
   }
 
-  async pause(taskId, actor) {
-    const task = await this.#task(taskId);
+  async pause(automationId, actor) {
+    const task = await this.#task(automationId);
     await this.#authorize(actor, task.logicalSessionId, "pause", task);
     operationError("TASK_PAUSE_UNSUPPORTED", "Automations no longer have a paused state; cancel the Automation instead.");
   }
 
-  async resume(taskId, actor, { takeover = false, expectedResourceVersion } = {}) {
+  async resume(automationId, actor, { takeover = false, expectedResourceVersion } = {}) {
     await this.#expireDueTasks(this.now());
-    const task = await this.#task(taskId);
+    const task = await this.#task(automationId);
     await this.#authorize(actor, task.logicalSessionId, takeover ? "takeover" : "resume", task);
     if (expectedResourceVersion != null && task.resourceVersion !== expectedResourceVersion) {
       operationError("AUTOMATION_CHANGED", "The Automation changed. Refresh before retrying.");
     }
     if (takeover && (task.sourceType || actor.type !== "user")) operationError("TASK_NOT_RESUMABLE", "Only an unclaimed Automation can be taken over by a user.");
-    if (task.status !== "error") operationError("TASK_NOT_RESUMABLE", `Task ${taskId} is ${task.status}.`);
+    if (task.status !== "error") operationError("TASK_NOT_RESUMABLE", `Task ${automationId} is ${task.status}.`);
     const now = this.now();
     const nextRunAt = task.nextRunAt ?? task.pendingScheduledFor ?? (task.scheduleType === "interval"
       ? new Date(now.getTime() + task.intervalSeconds * 1000).toISOString()
       : now.toISOString());
-    const updated = await this.store.updateScheduledSessionTask(taskId, {
+    const updated = await this.store.updateScheduledSessionTask(automationId, {
       ...(takeover ? { sourceType: "user", sourceId: actor.id } : {}),
       status: "active", nextRunAt, pausedAt: null, retryCount: 0,
       lastErrorCode: null, lastErrorMessage: null, leaseOwner: null, leaseExpiresAt: null
@@ -217,16 +223,16 @@ export class ScheduledSessionTaskService {
     return updated;
   }
 
-  async cancel(taskId, actor, { expectedResourceVersion } = {}) {
+  async cancel(automationId, actor, { expectedResourceVersion } = {}) {
     await this.#expireDueTasks(this.now());
-    const task = await this.#task(taskId);
+    const task = await this.#task(automationId);
     await this.#authorize(actor, task.logicalSessionId, "cancel", task);
     if (task.status === "cancelled") return task;
     if (TERMINAL_TASK_STATUSES.has(task.status)) {
-      operationError("TASK_NOT_MUTABLE", `Task ${taskId} is ${task.status}.`);
+      operationError("TASK_NOT_MUTABLE", `Task ${automationId} is ${task.status}.`);
     }
     const timestamp = this.now().toISOString();
-    const updated = await this.store.updateScheduledSessionTask(taskId, {
+    const updated = await this.store.updateScheduledSessionTask(automationId, {
       status: "cancelled", cancelledAt: timestamp, nextRunAt: null,
       leaseOwner: null, leaseExpiresAt: null
     }, expectedResourceVersion ?? task.resourceVersion);
@@ -234,20 +240,20 @@ export class ScheduledSessionTaskService {
     return updated;
   }
 
-  async runNow(taskId, actor, { expectedResourceVersion } = {}) {
+  async runNow(automationId, actor, { expectedResourceVersion } = {}) {
     await this.#expireDueTasks(this.now());
-    const task = await this.#task(taskId);
+    const task = await this.#task(automationId);
     await this.#authorize(actor, task.logicalSessionId, "run", task);
     if (expectedResourceVersion != null && task.resourceVersion !== expectedResourceVersion) {
       operationError("AUTOMATION_CHANGED", "The Automation changed. Refresh before retrying.");
     }
-    if (task.status !== "active") operationError("TASK_NOT_ACTIVE", `Task ${taskId} is ${task.status}.`);
+    if (task.status !== "active") operationError("TASK_NOT_ACTIVE", `Task ${automationId} is ${task.status}.`);
     const timestamp = this.now().toISOString();
     const nonce = randomUUID();
     const run = await this.store.createScheduledSessionRun({
       runId: `scheduled_run:${nonce}`,
-      taskId,
-      runKey: `${taskId}:manual:${nonce}`,
+      automationId,
+      runKey: `${automationId}:manual:${nonce}`,
       scheduledFor: timestamp,
       triggerKind: "manual",
       triggerReason: "run_now",
@@ -280,7 +286,7 @@ export class ScheduledSessionTaskService {
           else if (task.scheduleType === "process") await this.#tickProcess(task, now);
           else await this.#tickTime(task, now);
         } catch (error) {
-          logError("scheduled-task.trigger", error, { taskId: task.taskId, stage: "trigger" });
+          logError("scheduled-task.trigger", error, { automationId: task.automationId, stage: "trigger" });
           await this.#handleTriggerFailure(task, null, error, now);
         }
       }
@@ -313,9 +319,9 @@ export class ScheduledSessionTaskService {
     const missed = now.getTime() - new Date(scheduledFor).getTime() > this.missedGraceMs;
     if (missed) {
       const missedRun = await this.store.createScheduledSessionRun({
-        runId: stableId("scheduled_missed", task.taskId, scheduledFor),
-        taskId: task.taskId,
-        runKey: `${task.taskId}:missed:${scheduledFor}`,
+        runId: stableId("scheduled_missed", task.automationId, scheduledFor),
+        automationId: task.automationId,
+        runKey: `${task.automationId}:missed:${scheduledFor}`,
         scheduledFor,
         triggerKind: "recovery",
         triggerReason: "backend_or_computer_unavailable",
@@ -333,11 +339,11 @@ export class ScheduledSessionTaskService {
         return this.#catchUp(task, scheduledFor, now);
       }
     }
-    const runKey = `${task.taskId}:scheduled:${scheduledFor}`;
+    const runKey = `${task.automationId}:scheduled:${scheduledFor}`;
     const existing = await this.store.getScheduledSessionRunByKey(runKey);
     const run = existing ?? await this.store.createScheduledSessionRun({
-      runId: stableId("scheduled_run", task.taskId, scheduledFor),
-      taskId: task.taskId,
+      runId: stableId("scheduled_run", task.automationId, scheduledFor),
+      automationId: task.automationId,
       runKey,
       scheduledFor,
       triggerKind: missed ? "recovery" : "scheduled",
@@ -363,7 +369,7 @@ export class ScheduledSessionTaskService {
       lastObservation: observation
     };
     if (observation.state === "running") {
-      await this.store.updateScheduledSessionTask(task.taskId, {
+      await this.store.updateScheduledSessionTask(task.automationId, {
         processState: state,
         nextRunAt: new Date(now.getTime() + task.processSpec.pollIntervalSeconds * 1000).toISOString(),
         leaseOwner: null,
@@ -379,10 +385,10 @@ export class ScheduledSessionTaskService {
     }
     state.terminalObservedAt = now.toISOString();
     const identity = task.processSpec.expectedStartTime ?? state.firstObservedAt ?? task.createdAt;
-    const runKey = `${task.taskId}:process:${task.processSpec.pid}:${identity}`;
+    const runKey = `${task.automationId}:process:${task.processSpec.pid}:${identity}`;
     const run = await this.store.getScheduledSessionRunByKey(runKey) ?? await this.store.createScheduledSessionRun({
-      runId: stableId("scheduled_run", task.taskId, runKey),
-      taskId: task.taskId,
+      runId: stableId("scheduled_run", task.automationId, runKey),
+      automationId: task.automationId,
       runKey,
       scheduledFor: now.toISOString(),
       triggerKind: "process",
@@ -393,7 +399,7 @@ export class ScheduledSessionTaskService {
       deadlineAt: new Date(now.getTime() + task.timeoutSeconds * 1000).toISOString(),
       createdAt: now.toISOString()
     });
-    await this.store.updateScheduledSessionTask(task.taskId, { processState: state });
+    await this.store.updateScheduledSessionTask(task.automationId, { processState: state });
     await this.#record("ScheduledSessionTaskDue", task, run, { type: "system", id: this.leaseOwner }, {
       triggerReason: observation.reason,
       exitStatus: observation.exitStatus
@@ -418,7 +424,7 @@ export class ScheduledSessionTaskService {
       lastObservation: observation
     };
     if (observation.state === "not_matched" || observation.fire === false) {
-      await this.store.updateScheduledSessionTask(task.taskId, {
+      await this.store.updateScheduledSessionTask(task.automationId, {
         conditionState: state,
         nextRunAt: new Date(now.getTime() + task.conditionSpec.checkIntervalSeconds * 1000).toISOString(),
         leaseOwner: null,
@@ -430,14 +436,14 @@ export class ScheduledSessionTaskService {
       return;
     }
     if (observation.state === "indeterminate") {
-      await this.store.updateScheduledSessionTask(task.taskId, { conditionState: state });
+      await this.store.updateScheduledSessionTask(task.automationId, { conditionState: state });
       operationError(observation.errorCode ?? "CONDITION_STATE_INDETERMINATE", observation.errorMessage);
     }
     state.terminalObservedAt = now.toISOString();
-    const runKey = `${task.taskId}:condition:${task.createdAt}`;
+    const runKey = `${task.automationId}:condition:${task.createdAt}`;
     const run = await this.store.getScheduledSessionRunByKey(runKey) ?? await this.store.createScheduledSessionRun({
-      runId: stableId("scheduled_run", task.taskId, runKey),
-      taskId: task.taskId,
+      runId: stableId("scheduled_run", task.automationId, runKey),
+      automationId: task.automationId,
       runKey,
       scheduledFor: now.toISOString(),
       triggerKind: "condition",
@@ -448,7 +454,7 @@ export class ScheduledSessionTaskService {
       deadlineAt: new Date(now.getTime() + task.timeoutSeconds * 1000).toISOString(),
       createdAt: now.toISOString()
     });
-    await this.store.updateScheduledSessionTask(task.taskId, { conditionState: state });
+    await this.store.updateScheduledSessionTask(task.automationId, { conditionState: state });
     await this.#record("ScheduledSessionTaskDue", task, run, { type: "system", id: this.leaseOwner }, {
       triggerReason: "condition_script_satisfied",
       conditionResult: observation
@@ -473,8 +479,8 @@ export class ScheduledSessionTaskService {
       });
       const actions = task.actions?.length ? task.actions : [{ type: "queueSessionMessage", message: task.message }];
       if (!actions.some(action => action.type === "queueSessionMessage")) {
-        if (await this.store.countActiveScheduledSessionRuns(task.taskId) > task.maxConcurrentRuns) {
-          operationError("AUTOMATION_CONCURRENCY_LIMIT", `Automation ${task.taskId} reached its concurrent run limit.`);
+        if (await this.store.countActiveScheduledSessionRuns(task.automationId) > task.maxConcurrentRuns) {
+          operationError("AUTOMATION_CONCURRENCY_LIMIT", `Automation ${task.automationId} reached its concurrent run limit.`);
         }
         if (await this.store.countPendingScheduledSessionRunsForLogicalSession(task.logicalSessionId) > task.backpressureLimit) {
           operationError("AUTOMATION_BACKPRESSURE", `Logical Session ${task.logicalSessionId} reached its automation queue limit.`);
@@ -494,7 +500,7 @@ export class ScheduledSessionTaskService {
           routingVersion: route.binding?.routingVersion
         }))
       });
-      let currentTask = await this.store.getScheduledSessionTask(task.taskId);
+      let currentTask = await this.store.getScheduledSessionTask(task.automationId);
       if (currentTask?.status !== "active" || beforeExpiration(now.toISOString(), currentTask.expiresAt) == null) {
         if (currentTask?.status === "active") currentTask = await this.#expireTask(currentTask, now);
         const cancelledRun = await this.store.updateScheduledSessionRun(run.runId, {
@@ -527,9 +533,10 @@ export class ScheduledSessionTaskService {
             JSON.stringify(message.payload ?? null)
           );
           // A fast queue consumer may start or finish before enqueue returns.
-          await this.store.updateScheduledSessionRun(run.runId, {agentTaskId: `scheduled:${deliveryId}`});
+          const agentOperationId = `scheduled:${deliveryId}`;
+          await this.store.updateScheduledSessionRun(run.runId, { agentOperationId });
           const enqueueResult = await this.enqueue({
-            taskId: `scheduled:${deliveryId}`,
+            operationId: agentOperationId,
             agentId: route.agentId,
             sessionId: route.sessionId,
             kind: "user",
@@ -537,8 +544,7 @@ export class ScheduledSessionTaskService {
             text: message.text,
             source: {
               type: "scheduled_session_task",
-              automationId: task.taskId,
-              scheduledTaskId: task.taskId,
+              automationId: task.automationId,
               scheduledRunId: run.runId,
               automationName: task.name ?? null,
               messageType: message.type,
@@ -554,15 +560,15 @@ export class ScheduledSessionTaskService {
             createdAt: now.toISOString()
           });
           queuedOperation = enqueueResult?.task ?? enqueueResult;
-          if (!queuedOperation?.taskId) {
-            operationError("AUTOMATION_DELIVERY_RECEIPT_INVALID", `Delivery ${deliveryId} returned no durable work item.`);
+          if (queuedOperation?.operationId !== agentOperationId) {
+            operationError("AUTOMATION_DELIVERY_RECEIPT_INVALID", `Delivery ${deliveryId} did not return the expected operation.`);
           }
           const deduplicated = enqueueResult?.inserted === false;
           actionResults.push({
             type: action.type,
             status: deduplicated ? "deduplicated" : "queued",
             deliveryId,
-            taskId: queuedOperation.taskId,
+            agentOperationId: queuedOperation.operationId,
             completedAt: this.now().toISOString()
           });
           await this.#record(
@@ -570,13 +576,13 @@ export class ScheduledSessionTaskService {
             task,
             run,
             { type: "system", id: this.leaseOwner },
-            { scheduledFor: run.scheduledFor, deliveryId, agentTaskId: queuedOperation.taskId }
+            { scheduledFor: run.scheduledFor, deliveryId, agentOperationId: queuedOperation.operationId }
           );
         } else if (action.type === "activateSession") {
-          await this.activate({ logicalSessionId: task.logicalSessionId, sessionId: route.sessionId, automationId: task.taskId, runId: run.runId });
+          await this.activate({ logicalSessionId: task.logicalSessionId, sessionId: route.sessionId, automationId: task.automationId, runId: run.runId });
           actionResults.push({ type: action.type, status: "requested", completedAt: this.now().toISOString() });
         } else if (action.type === "localNotification") {
-          await this.notify({ ...action, logicalSessionId: task.logicalSessionId, sessionId: route.sessionId, automationId: task.taskId, runId: run.runId });
+          await this.notify({ ...action, logicalSessionId: task.logicalSessionId, sessionId: route.sessionId, automationId: task.automationId, runId: run.runId });
           actionResults.push({ type: action.type, status: "requested", completedAt: this.now().toISOString() });
         } else {
           operationError("AUTOMATION_ACTION_UNSUPPORTED", `Unsupported Automation action ${action.type}.`);
@@ -593,7 +599,7 @@ export class ScheduledSessionTaskService {
       const deliveryStatus = queuedOperation ? "queued" : "completed";
       const dispatchPatch = {
         status: deliveryStatus,
-        agentTaskId: queuedOperation?.taskId ?? null,
+        agentOperationId: queuedOperation?.operationId ?? null,
         bindingId: route.binding?.bindingId,
         providerSessionId: route.binding?.providerSessionId,
         routingVersion: route.binding?.routingVersion,
@@ -611,7 +617,7 @@ export class ScheduledSessionTaskService {
         lastErrorCode: null,
         lastErrorMessage: null
       } : this.#successTaskPatch(task, { ...run, status:deliveryStatus }, now);
-      const {updatedRun, updatedTask} = await this.store.commitScheduledDispatch(task.taskId, run.runId, dispatchPatch, {
+      const {updatedRun, updatedTask} = await this.store.commitScheduledDispatch(task.automationId, run.runId, dispatchPatch, {
         ...taskPatch,
         leaseOwner: null,
         leaseExpiresAt: null,
@@ -619,14 +625,14 @@ export class ScheduledSessionTaskService {
         pendingScheduledFor: null
       });
       await this.#record(queuedOperation ? "ScheduledSessionRunQueued" : "ScheduledSessionRunCompleted", updatedTask, updatedRun, { type: "system", id: this.leaseOwner }, {
-        agentTaskId: queuedOperation?.taskId ?? null,
+        agentOperationId: queuedOperation?.operationId ?? null,
         targetSessionId: route.sessionId,
         bindingId: route.binding?.bindingId,
         routingVersion: route.binding?.routingVersion
       });
       return updatedRun;
     } catch (error) {
-      logError("scheduled-task.execute", error, { taskId: task.taskId, stage: "execute" });
+      logError("scheduled-task.execute", error, { automationId: task.automationId, stage: "execute" });
       return await this.#handleTriggerFailure(task, run, error, now, options);
     }
   }
@@ -664,7 +670,7 @@ export class ScheduledSessionTaskService {
       : task.expiresAt == null
         ? { status: "completed", nextRunAt: null, completedAt: now.toISOString() }
         : { status: "active", nextRunAt: null };
-    const updated = await this.store.updateScheduledSessionTask(task.taskId, {
+    const updated = await this.store.updateScheduledSessionTask(task.automationId, {
       ...patch,
       leaseOwner: null,
       leaseExpiresAt: null,
@@ -685,10 +691,10 @@ export class ScheduledSessionTaskService {
     }
     let lastRun = null;
     for (const scheduledFor of slots) {
-      const runKey = `${task.taskId}:scheduled:${scheduledFor}`;
+      const runKey = `${task.automationId}:scheduled:${scheduledFor}`;
       const run = await this.store.getScheduledSessionRunByKey(runKey) ?? await this.store.createScheduledSessionRun({
-        runId: stableId("scheduled_run", task.taskId, scheduledFor),
-        taskId: task.taskId,
+        runId: stableId("scheduled_run", task.automationId, scheduledFor),
+        automationId: task.automationId,
         runKey,
         scheduledFor,
         triggerKind: "recovery",
@@ -706,7 +712,7 @@ export class ScheduledSessionTaskService {
     const nextRunAt = beforeExpiration(
       nextIntervalRun(slots.at(-1) ?? firstScheduledFor, task.intervalSeconds, now), task.expiresAt
     );
-    await this.store.updateScheduledSessionTask(task.taskId, {
+    await this.store.updateScheduledSessionTask(task.automationId, {
       status: "active",
       nextRunAt,
       pendingScheduledFor: null,
@@ -721,7 +727,7 @@ export class ScheduledSessionTaskService {
 
   async #recoverExpiredRuns(now) {
     for (const run of await this.store.listExpiredScheduledSessionRuns(now.toISOString(), this.environment)) {
-      const task = await this.store.getScheduledSessionTask(run.taskId);
+      const task = await this.store.getScheduledSessionTask(run.automationId);
       if (!task) continue;
       const error = new Error(`Automation run ${run.runId} exceeded ${task.timeoutSeconds} seconds.`);
       error.code = "AUTOMATION_RUN_TIMEOUT";
@@ -731,7 +737,7 @@ export class ScheduledSessionTaskService {
   }
 
   async #handleExecutionTimeout(task, run, error, now) {
-    const currentTask = await this.store.getScheduledSessionTask(task.taskId) ?? task;
+    const currentTask = await this.store.getScheduledSessionTask(task.automationId) ?? task;
     const failedRun = await this.store.updateScheduledSessionRun(run.runId, {
       status: "failed",
       errorCode: error.code,
@@ -740,7 +746,7 @@ export class ScheduledSessionTaskService {
     });
     let updatedTask = currentTask;
     if (currentTask.lastRunId === run.runId) {
-      updatedTask = await this.store.updateScheduledSessionTask(task.taskId, {
+      updatedTask = await this.store.updateScheduledSessionTask(task.automationId, {
         lastRunStatus: "failed",
         lastRunAt: now.toISOString(),
         lastErrorCode: error.code,
@@ -753,7 +759,7 @@ export class ScheduledSessionTaskService {
       errorCode: error.code,
       errorMessage: error.message,
       scheduledFor: run.scheduledFor,
-      deliveryId: run.agentTaskId,
+      ...deliveryIdentity(run),
       retryCount: currentTask.retryCount,
       willRetry: false,
       retrySuppressed: "delivery_already_committed"
@@ -762,7 +768,7 @@ export class ScheduledSessionTaskService {
   }
 
   async #handleTriggerFailure(task, run, error, now = this.now(), options = {}) {
-    task = await this.store.getScheduledSessionTask(task.taskId) ?? task;
+    task = await this.store.getScheduledSessionTask(task.automationId) ?? task;
     const code = error?.code ?? "SCHEDULE_TRIGGER_FAILED";
     const message = error?.message ?? String(error);
     const retryCount = task.retryCount + 1;
@@ -776,10 +782,10 @@ export class ScheduledSessionTaskService {
     const scheduledFor = task.pendingScheduledFor ?? task.nextRunAt ?? now.toISOString();
     let failedRun = run;
     if (!failedRun && !["condition", "process"].includes(task.scheduleType)) {
-      const runKey = `${task.taskId}:scheduled:${scheduledFor}`;
+      const runKey = `${task.automationId}:scheduled:${scheduledFor}`;
       failedRun = await this.store.getScheduledSessionRunByKey(runKey) ?? await this.store.createScheduledSessionRun({
-        runId: stableId("scheduled_run", task.taskId, scheduledFor),
-        taskId: task.taskId,
+        runId: stableId("scheduled_run", task.automationId, scheduledFor),
+        automationId: task.automationId,
         runKey,
         scheduledFor,
         triggerKind: "scheduled",
@@ -796,7 +802,7 @@ export class ScheduledSessionTaskService {
         errorCode: code,
         errorMessage: message,
         scheduledFor: failedRun?.scheduledFor ?? scheduledFor,
-        deliveryId: failedRun?.agentTaskId ?? null,
+        ...deliveryIdentity(failedRun),
         retryCount: task.retryCount,
         willRetry: false,
         retrySuppressed: `task_${task.status}`
@@ -813,7 +819,7 @@ export class ScheduledSessionTaskService {
         completedAt: status === "error" ? now.toISOString() : null
       });
     }
-    const updated = await this.store.updateScheduledSessionTask(task.taskId, {
+    const updated = await this.store.updateScheduledSessionTask(task.automationId, {
       status,
       nextRunAt: status === "active" && !options.preserveSchedule
         ? beforeExpiration(new Date(now.getTime() + delayMs).toISOString(), task.expiresAt)
@@ -845,7 +851,7 @@ export class ScheduledSessionTaskService {
   }
 
   async #expireTask(task, now) {
-    const updated = await this.store.updateScheduledSessionTask(task.taskId, {
+    const updated = await this.store.updateScheduledSessionTask(task.automationId, {
       status: "expired",
       nextRunAt: null,
       pendingScheduledFor: null,
@@ -859,8 +865,8 @@ export class ScheduledSessionTaskService {
     return updated;
   }
 
-  async #task(taskId) {
-    const task = await this.store.getScheduledSessionTask(taskId);
+  async #task(automationId) {
+    const task = await this.store.getScheduledSessionTask(automationId);
     if (!task || task.environment !== this.environment) operationError("SCHEDULED_TASK_NOT_FOUND", "计划任务 not found.");
     return task;
   }
@@ -875,7 +881,7 @@ export class ScheduledSessionTaskService {
   async #record(type, task, run, actor, payload) {
     const event = {
       eventId: randomUUID(),
-      taskId: task.taskId,
+      automationId: task.automationId,
       runId: run?.runId ?? null,
       type,
       actorType: actor?.type ?? null,
@@ -885,16 +891,16 @@ export class ScheduledSessionTaskService {
       createdAt: this.now().toISOString()
     };
     this.pendingEvents.set(event.eventId, event);
-    const previous = this.eventWrites.get(task.taskId) ?? Promise.resolve();
+    const previous = this.eventWrites.get(task.automationId) ?? Promise.resolve();
     const write = previous.then(() => this.store.recordScheduledSessionEvent(event))
-      .catch(error => logError("scheduled-session.event", error, { stage: "persist", taskId: task.taskId }))
+      .catch(error => logError("scheduled-session.event", error, { stage: "persist", automationId: task.automationId }))
       .finally(() => {
         this.pendingEvents.delete(event.eventId);
-        if (this.eventWrites.get(task.taskId) === write) this.eventWrites.delete(task.taskId);
+        if (this.eventWrites.get(task.automationId) === write) this.eventWrites.delete(task.automationId);
       });
-    this.eventWrites.set(task.taskId, write);
+    this.eventWrites.set(task.automationId, write);
     void Promise.resolve().then(() => this.onEvent?.(type, { task, run, event, ...payload }))
-      .catch(error => logError("scheduled-session.event", error, { stage: "publish", taskId: task.taskId }));
+      .catch(error => logError("scheduled-session.event", error, { stage: "publish", automationId: task.automationId }));
     return event;
   }
 }
@@ -1118,8 +1124,8 @@ function stableId(prefix, ...parts) {
   return `${prefix}:${createHash("sha256").update(parts.join("\u0000")).digest("hex").slice(0, 32)}`;
 }
 
-function attachRuns(tasks, runsByTaskId) {
-  return tasks.map((task) => ({ ...task, runs: runsByTaskId.get(task.taskId) ?? [] }));
+function attachRuns(tasks, runsByAutomationId) {
+  return tasks.map((task) => ({ ...task, runs: runsByAutomationId.get(task.automationId) ?? [] }));
 }
 
 function roundedMilliseconds(value) {

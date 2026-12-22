@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { presentTaskAcceptance } from "../src/application/taskAcceptance.mjs";
+import { presentWorkerSessionAcceptance } from "../src/application/taskAcceptance.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 
 async function fixture() {
@@ -20,8 +20,7 @@ async function fixture() {
     name: "ProjectOne",
     contributorAgentIds: [agent.agentId]
   });
-  const task = store.createTask({
-    id: "task:one",
+  const worker = store.createWorkerSession({
     projectId: project.id,
     title: "TaskOne",
     mainAgentId: agent.agentId
@@ -30,13 +29,13 @@ async function fixture() {
     id: "session:one",
     title: "SessionOne",
     projectId: project.id,
-    taskId: task.id,
+    workerSessionId: worker.id,
     agentId: agent.agentId,
     sessionKind: "worker",
     status: "complete"
   });
   store.createLogicalSessionRoute({
-    logicalSessionId: "logical:one",
+    logicalSessionId: worker.id,
     legacySessionId: session.id,
     providerThreadId: "thread:one",
     providerSessionId: "provider:one",
@@ -44,13 +43,13 @@ async function fixture() {
     boundCwd: directory,
     sessionName: "SessionOne"
   });
-  return { directory, store, task };
+  return { directory, store, worker };
 }
 
-function createSchedule(store, overrides = {}) {
+function createSchedule({store, worker}, overrides = {}) {
   return store.createScheduledSessionTask({
-    taskId: overrides.taskId ?? "scheduled:one",
-    logicalSessionId: "logical:one",
+    automationId: overrides.automationId ?? "scheduled:one",
+    logicalSessionId: overrides.logicalSessionId ?? worker.id,
     message: { type: "text", text: "Wake" },
     scheduleType: "once",
     runAt: "2026-09-06T00:00:00.000Z",
@@ -60,13 +59,13 @@ function createSchedule(store, overrides = {}) {
     timezone: "UTC",
     missedPolicy: "coalesce_once",
     sourceType: "session",
-    sourceId: "logical:one",
+    sourceId: overrides.logicalSessionId ?? worker.id,
     environment: "development",
     ...overrides
   });
 }
 
-test("Chat wake indicator needs no Task and publishes cancellation to the Session", async () => {
+test("Chat wake indicator needs no worker Session and publishes cancellation to the Session", async () => {
   const f = await fixture();
   try {
     const options = { environment: "development", now: "2026-09-05T00:00:00.000Z" };
@@ -79,18 +78,19 @@ test("Chat wake indicator needs no Task and publishes cancellation to the Sessio
         providerId: "test-provider", providerThreadId: id, providerSessionId: id,
         boundCwd: f.directory, sessionName: kind });
       const revision = f.store.stateRevision();
-      createSchedule(f.store, { taskId: `schedule:${kind}`, logicalSessionId });
+      createSchedule(f, { automationId: `schedule:${kind}`, logicalSessionId });
       assert.ok(f.store.listSessionIdsWithPendingScheduledWake(options).includes(id));
+      assert.deepEqual(f.store.listWorkerSessionIdsWithPendingScheduledWake(options), []);
       assert.deepEqual(f.store.stateChangesAfter(revision).map(c => [c.entityType, c.entityId]), [["session", id]]);
       assert.equal(f.store.listSessionIdsWithPendingScheduledWake({ ...options, environment: "production" }).includes(id), false);
       f.store.updateScheduledSessionTask(`schedule:${kind}`, { status: "cancelled", nextRunAt: null });
       assert.equal(f.store.listSessionIdsWithPendingScheduledWake(options).includes(id), false);
       for (const status of ["completed", "error", "expired"]) {
-        createSchedule(f.store, { taskId: `schedule:${kind}:${status}`, logicalSessionId, status });
+        createSchedule(f, { automationId: `schedule:${kind}:${status}`, logicalSessionId, status });
         f.store.updateScheduledSessionTask(`schedule:${kind}:${status}`, { status });
       }
-      createSchedule(f.store, { taskId: `schedule:${kind}:past-expiry`, logicalSessionId, expiresAt: options.now });
-      createSchedule(f.store, { taskId: `schedule:${kind}:consumed`, logicalSessionId, nextRunAt: null });
+      createSchedule(f, { automationId: `schedule:${kind}:past-expiry`, logicalSessionId, expiresAt: options.now });
+      createSchedule(f, { automationId: `schedule:${kind}:consumed`, logicalSessionId, nextRunAt: null });
       assert.equal(f.store.listSessionIdsWithPendingScheduledWake(options).includes(id), false);
     }
   } finally {
@@ -99,45 +99,47 @@ test("Chat wake indicator needs no Task and publishes cancellation to the Sessio
   }
 });
 
-test("Task scheduled-wake projection only exposes active unexpired pending plans", async () => {
+test("Worker Session scheduled-wake projection only exposes active unexpired pending plans", async () => {
   const f = await fixture();
   try {
     const now = "2026-09-05T00:00:00.000Z";
     const revision = f.store.stateRevision();
-    createSchedule(f.store);
+    createSchedule(f);
 
-    assert.deepEqual(f.store.listTaskIdsWithPendingScheduledWake({
+    assert.deepEqual(f.store.listWorkerSessionIdsWithPendingScheduledWake({
       environment: "development", now
-    }), [f.task.id]);
-    assert.equal(f.store.hasPendingScheduledWakeForTask(f.task.id, {
+    }), [f.worker.id]);
+    assert.equal(f.store.hasPendingScheduledWakeForWorkerSession(null, { environment: "development", now }), false);
+    assert.equal(f.store.hasPendingScheduledWakeForWorkerSession("session:one", { environment: "development", now }), false);
+    assert.equal(f.store.hasPendingScheduledWakeForWorkerSession(f.worker.id, {
       environment: "development", now
     }), true);
-    assert.equal(presentTaskAcceptance(f.store.getTask(f.task.id), {
+    assert.equal(presentWorkerSessionAcceptance(f.store.getWorkerSession(f.worker.id), {
       hasPendingScheduledWake: true
     }).hasPendingScheduledWake, true);
     assert.deepEqual(
       f.store.stateChangesAfter(revision).map((change) => [change.entityType, change.entityId]),
-      [["session", "session:one"], ["task", f.task.id]]
+      [["session", "session:one"], ["workerSession", f.worker.id]]
     );
 
     f.store.updateScheduledSessionTask("scheduled:one", {
       status: "cancelled",
       nextRunAt: null
     });
-    assert.equal(f.store.hasPendingScheduledWakeForTask(f.task.id, {
+    assert.equal(f.store.hasPendingScheduledWakeForWorkerSession(f.worker.id, {
       environment: "development", now
     }), false);
 
-    createSchedule(f.store, {
-      taskId: "scheduled:completed",
+    createSchedule(f, {
+      automationId: "scheduled:completed",
       nextRunAt: null
     });
-    createSchedule(f.store, {
-      taskId: "scheduled:expired",
+    createSchedule(f, {
+      automationId: "scheduled:expired",
       nextRunAt: "2026-09-04T00:00:00.000Z",
       expiresAt: "2026-09-04T12:00:00.000Z"
     });
-    assert.equal(f.store.hasPendingScheduledWakeForTask(f.task.id, {
+    assert.equal(f.store.hasPendingScheduledWakeForWorkerSession(f.worker.id, {
       environment: "development", now
     }), false);
   } finally {
@@ -146,13 +148,13 @@ test("Task scheduled-wake projection only exposes active unexpired pending plans
   }
 });
 
-test("one remaining pending plan keeps the Task indicator visible", async () => {
+test("one remaining pending plan keeps the worker Session indicator visible", async () => {
   const f = await fixture();
   try {
     const options = { environment: "development", now: "2026-09-05T00:00:00.000Z" };
-    createSchedule(f.store, { taskId: "scheduled:first" });
-    createSchedule(f.store, {
-      taskId: "scheduled:second",
+    createSchedule(f, { automationId: "scheduled:first" });
+    createSchedule(f, {
+      automationId: "scheduled:second",
       scheduleType: "interval", intervalSeconds: 3600, expiresAt: null,
       nextRunAt: "2026-09-06T01:00:00.000Z"
     });
@@ -160,13 +162,13 @@ test("one remaining pending plan keeps the Task indicator visible", async () => 
       status: "error",
       nextRunAt: null
     });
-    assert.equal(f.store.hasPendingScheduledWakeForTask(f.task.id, options), true);
+    assert.equal(f.store.hasPendingScheduledWakeForWorkerSession(f.worker.id, options), true);
     assert.deepEqual(f.store.listSessionIdsWithPendingScheduledWake(options), ["session:one"]);
     f.store.updateScheduledSessionTask("scheduled:second", {
       status: "completed",
       nextRunAt: null
     });
-    assert.equal(f.store.hasPendingScheduledWakeForTask(f.task.id, options), false);
+    assert.equal(f.store.hasPendingScheduledWakeForWorkerSession(f.worker.id, options), false);
   } finally {
     await f.store.close();
     await rm(f.directory, { recursive: true, force: true });

@@ -68,24 +68,24 @@ export function handleScheduledSessionTaskHttpRequest({
     const relativePath = path.slice(basePath.length);
     const actionMatch = relativePath.match(/^\/([^/]+)\/(pause|resume|cancel|run|takeover)$/);
     if (request.method === "POST" && actionMatch) {
-      const taskId = decodeURIComponent(actionMatch[1]);
+      const automationId = decodeURIComponent(actionMatch[1]);
       const action = actionMatch[2];
-      const result = action === "takeover" ? await service.resume(taskId, actor, { takeover: true }) : action === "pause"
-        ? await service.pause(taskId, actor)
+      const result = action === "takeover" ? await service.resume(automationId, actor, { takeover: true }) : action === "pause"
+        ? await service.pause(automationId, actor)
         : action === "resume"
-          ? await service.resume(taskId, actor)
+          ? await service.resume(automationId, actor)
           : action === "cancel"
-            ? await service.cancel(taskId, actor)
-            : await service.runNow(taskId, actor);
+            ? await service.cancel(automationId, actor)
+            : await service.runNow(automationId, actor);
       return sendJson(response, 200, action === "run" ? { run: result } : { task: result });
     }
 
     const itemMatch = relativePath.match(/^\/([^/]+)$/);
     if (itemMatch) {
-      const taskId = decodeURIComponent(itemMatch[1]);
-      if (request.method === "GET") return sendJson(response, 200, await service.get(taskId, actor));
+      const automationId = decodeURIComponent(itemMatch[1]);
+      if (request.method === "GET") return sendJson(response, 200, await service.get(automationId, actor));
       if (request.method === "PATCH") {
-        return sendJson(response, 200, { task: await service.update(taskId, await readJson(request), actor) });
+        return sendJson(response, 200, { task: await service.update(automationId, await readJson(request), actor) });
       }
     }
     return sendJson(response, 405, { error: "Method not allowed", code: "METHOD_NOT_ALLOWED" });

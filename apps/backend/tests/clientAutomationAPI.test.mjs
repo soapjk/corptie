@@ -5,7 +5,7 @@ import { ClientDeviceGateway } from "../src/application/clientDeviceGateway.mjs"
 import { deviceError } from "../src/application/clientDeviceAuthority.mjs";
 
 function fixture() {
-  const row = { taskId: "scheduled_task:1", name: "Check", logicalSessionId: "logical:target", status: "active",
+  const row = { automationId: "scheduled_task:1", name: "Check", logicalSessionId: "logical:target", status: "active",
     resourceVersion: 9, environment: "development", message: { text: "private" }, events: [{ command: "private" }],
     runs: Array.from({ length: 25 }, (_, i) => ({ runId: "run:" + i, status: "completed", scheduledFor: new Date(i * 1000).toISOString(),
       error: "private", stages: ["private"] })) };
@@ -70,10 +70,10 @@ test("automation receipts deduplicate and refuse stale targets or forbidden fiel
   const { call, calls, command, row } = fixture();
   const first = await call(command);
   assert.equal(first.code, 202);
-  assert.deepEqual(first.body.commandResult, { id: row.taskId, status: "queued" });
+  assert.deepEqual(first.body.commandResult, { id: row.automationId, status: "queued" });
   assert.deepEqual((await call(command)).body, first.body);
   assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0], { key: row.taskId, actor: { type: "user", id: "user:paired-device:paired-1" },
+  assert.deepEqual(calls[0], { key: row.automationId, actor: { type: "user", id: "user:paired-device:paired-1" },
     options: { expectedResourceVersion: 9 } });
   assert.equal((await call({ ...command, action: "cancel" })).code, 409);
   for (const override of [{ confirmed: false }, { action: "pause" }, { sourceId: "admin" }, { expectedResourceVersion: null }]) {

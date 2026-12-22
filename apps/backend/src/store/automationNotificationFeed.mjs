@@ -11,7 +11,7 @@ const terminalKinds = {
 export function recordAutomationNotification(store, event, task) {
   const kind = terminalKinds[event.type];
   if (!kind || event.payload?.willRetry === true || !task) return;
-  const value = { eventId: event.eventId, automationId: event.taskId, runId: event.runId ?? null,
+  const value = { eventId: event.eventId, automationId: event.automationId, runId: event.runId ?? null,
     logicalSessionId: task.logicalSessionId, name: task.name ?? "", kind,
     occurredAt: event.createdAt, scheduleType: task.scheduleType };
   store.db.run(`INSERT OR IGNORE INTO automation_notification_feed

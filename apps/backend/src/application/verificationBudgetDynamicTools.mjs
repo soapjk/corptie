@@ -14,9 +14,9 @@ export const verificationBudgetDynamicTools = [{ type: "function", name: "corpti
 // Only deferred tool responses live here. The durable ledger holds execution
 // identity and status, never command output. A lost response cannot start a run.
 const deferred = new WeakMap();
-function responseKey(context, executionId) {
-  const { logicalSessionId, providerBindingId, taskId } = context.metadata;
-  return JSON.stringify([logicalSessionId, providerBindingId, taskId, executionId]);
+function responseKey(context, instructionId, executionId) {
+  const { logicalSessionId, providerBindingId, workerSessionId } = context.metadata;
+  return JSON.stringify([logicalSessionId, providerBindingId, workerSessionId, instructionId, executionId]);
 }
 
 function keepResponse(service, key, results) {
@@ -46,7 +46,7 @@ async function inspect(service, context, args) {
   ]);
   if (state.executionReceipt?.status !== "found") return state;
   const { executionId, matches } = state.executionReceipt;
-  const entry = deferred.get(service)?.get(responseKey(current, executionId));
+  const entry = deferred.get(service)?.get(responseKey(current, state.instructionId, executionId));
   if (entry) {
     await context.revalidate();
     return { ...state, results: entry.results };
@@ -63,7 +63,7 @@ export async function callVerificationBudgetTool(service, input, { waitMs = 240_
   if (args.action !== "run") throw Object.assign(new Error("VERIFICATION_ACTION_INVALID"), { statusCode: 400 });
   let timer, detached = false;
   const run = service.execute(input.context, args).then(result => {
-    if (detached && result.results) keepResponse(service, responseKey(input.context, args.executionId), result.results);
+    if (detached && result.results) keepResponse(service, responseKey(input.context, result.budget.instructionId, args.executionId), result.results);
     return result;
   });
   try {
