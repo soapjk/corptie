@@ -1,32 +1,57 @@
 import { parseJson } from "./storedJson.mjs";
 
-// Partially upgraded routes can have default ownership fields while the
-// attached Task still owns the worker. Migration assigns resource_id on cutover.
-export function sessionOwnerLifecycleSQL(logical, session) {
-  return `CASE WHEN ${logical}.resource_id IS NOT NULL OR ${session}.task_id IS NULL
-    THEN ${logical}.lifecycle_state END`;
+// A shadow is a separate actor even when its delegation has ended. Never
+// promote it to an ordinary worker because a request is no longer running.
+export function ordinarySessionSQL(alias) {
+  return `NOT EXISTS (SELECT 1 FROM coordination_shadow_sessions sh WHERE sh.shadow_session_id=${alias}.logical_session_id)
+    AND NOT EXISTS (SELECT 1 FROM coordination_requests rq WHERE rq.shadow_session_id=${alias}.logical_session_id)`;
 }
+
+export function workerSessionSQL(alias) {
+  return `${alias}.session_kind='worker' AND ${ordinarySessionSQL(alias)}`;
+}
+
+// Runtime projections keep their public key. A shadow can name a worker only
+// through one unambiguous same-project coordination record. Authorization to
+// act for that worker is checked separately against the live delegation.
+export const projectedWorkerSessionIdSQL = `CASE WHEN projection_logical.session_kind='worker' THEN
+  CASE WHEN projection_summary.shadow_session_id IS NULL AND projection_request.shadow_session_id IS NULL
+    THEN projection_logical.logical_session_id ELSE projection_main.logical_session_id END END`;
+
+export const sessionOwnershipJoinsSQL = `LEFT JOIN logical_sessions projection_logical
+      ON projection_logical.legacy_session_id = sessions.id
+    LEFT JOIN coordination_shadow_sessions projection_summary
+      ON projection_summary.shadow_session_id=projection_logical.logical_session_id
+    LEFT JOIN coordination_requests projection_request
+      ON projection_request.shadow_session_id=projection_logical.logical_session_id
+    LEFT JOIN logical_sessions projection_main
+      ON projection_main.logical_session_id=COALESCE(projection_summary.main_session_id,projection_request.main_session_id)
+      AND projection_main.logical_session_id=COALESCE(projection_summary.parent_worker_session_id,projection_request.parent_worker_session_id)
+      AND (projection_summary.shadow_session_id IS NULL OR projection_request.shadow_session_id IS NULL)
+      AND projection_main.logical_session_id<>projection_logical.logical_session_id
+      AND projection_main.project_id=projection_logical.project_id AND projection_main.session_kind='worker'
+      AND projection_main.legacy_session_id IS NOT NULL AND projection_main.deleted_at IS NULL
+      AND projection_main.deletion_status IS NOT 'deleted'
+      AND ${ordinarySessionSQL("projection_main")}`;
 
 export function sessionProjectionSelectSQL() {
   return `SELECT sessions.*,
-    projection_task.processing_source AS processing_source,
-    projection_task.deletion_status AS deletion_status,
-    projection_task.coordination_enabled AS super_agent_enabled,
-    projection_task.current_session_id AS mode_owner_session_id,
-    (SELECT sh.main_session_id FROM coordination_shadow_sessions sh WHERE sh.shadow_session_id=projection_logical.logical_session_id) AS projection_summary_owner,
-    (SELECT rq.main_session_id FROM coordination_requests rq WHERE rq.shadow_session_id=projection_logical.logical_session_id) AS projection_request_owner,
+    projection_logical.processing_source AS processing_source,
+    projection_logical.deletion_status AS deletion_status,
+    ${projectedWorkerSessionIdSQL} AS projection_worker_session_id,
+    projection_summary.main_session_id AS projection_summary_owner,
+    projection_request.main_session_id AS projection_request_owner,
     (SELECT COUNT(*) FROM coordination_requests rq
       WHERE rq.main_session_id=projection_logical.logical_session_id AND rq.status='running') AS running_request_shadow_count,
     projection_logical.logical_session_id AS projection_logical_session_id,
     projection_logical.project_id AS projection_owner_project_id,
-    projection_logical.historical_task_id AS projection_historical_task_id,
+    projection_logical.archived AS projection_owner_archived,
     projection_logical.title AS projection_owner_title,
-    ${sessionOwnerLifecycleSQL("projection_logical", "sessions")} AS projection_owner_lifecycle,
+    projection_logical.lifecycle_state AS projection_owner_lifecycle,
     projection_logical.parent_logical_session_id AS projection_owner_parent_id,
     projection_logical.session_kind AS projection_owner_kind,
     projection_logical.coordination_enabled AS projection_owner_coordination,
     projection_logical.ownership_revision AS projection_owner_revision,
-    projection_task.resource_version AS projection_task_revision,
     projection_logical.role_id AS projection_owner_role_id,
     projection_logical.transition_state AS projection_transition_state,
     projection_logical.routing_version AS projection_routing_version,
@@ -56,44 +81,28 @@ export function sessionProjectionSelectSQL() {
      WHERE deliveries.session_id = sessions.id
      ORDER BY deliveries.created_at DESC, deliveries.delivery_id DESC
      LIMIT 1) AS projection_delivery_status,
-    (SELECT cursors.connection_status
-     FROM logical_sessions logical
-     JOIN provider_thread_bindings bindings
-       ON bindings.provider_thread_id = logical.active_thread_id
-     LEFT JOIN provider_binding_cursors cursors
-       ON cursors.binding_id = bindings.binding_id
-     WHERE logical.legacy_session_id = sessions.id
-     LIMIT 1) AS projection_provider_connection_status,
-    (SELECT cursors.sync_health
-     FROM logical_sessions logical
-     JOIN provider_thread_bindings bindings
-       ON bindings.provider_thread_id = logical.active_thread_id
-     LEFT JOIN provider_binding_cursors cursors
-       ON cursors.binding_id = bindings.binding_id
-     WHERE logical.legacy_session_id = sessions.id
-     LIMIT 1) AS projection_sync_health
+    projection_cursor.connection_status AS projection_provider_connection_status,
+    projection_cursor.sync_health AS projection_sync_health
     FROM sessions
-    LEFT JOIN tasks projection_task ON projection_task.id=sessions.task_id
     LEFT JOIN session_turns projection_turn ON projection_turn.rowid = COALESCE(
       (SELECT rowid FROM session_turns WHERE session_id = sessions.id AND execution_status = 'blocked' ORDER BY updated_at DESC, rowid DESC LIMIT 1),
       (SELECT rowid FROM session_turns WHERE session_id = sessions.id AND execution_status = 'running' ORDER BY updated_at DESC, rowid DESC LIMIT 1),
       (SELECT rowid FROM session_turns WHERE session_id = sessions.id
        ORDER BY COALESCE(ended_at, started_at, updated_at) DESC, rowid DESC LIMIT 1))
-    LEFT JOIN logical_sessions projection_logical
-      ON projection_logical.legacy_session_id = sessions.id AND projection_logical.deleted_at IS NULL
+    ${sessionOwnershipJoinsSQL}
     LEFT JOIN provider_thread_bindings projection_binding
       ON projection_binding.provider_thread_id = projection_logical.active_thread_id
      AND projection_binding.logical_session_id = projection_logical.logical_session_id
-     AND projection_binding.state = 'active'`;
+     AND projection_binding.state = 'active'
+    LEFT JOIN provider_binding_cursors projection_cursor ON projection_cursor.binding_id=projection_binding.binding_id`;
 }
 
 export function sessionPresentationTitle(row) {
-  if (row.projection_owner_lifecycle != null) return row.projection_owner_title ?? row.title ?? row.id;
-  return row.title ?? row.id;
+  return row.projection_owner_title ?? row.title ?? row.id;
 }
 
-export function effectiveSessionArchivedSQL() {
-  return "sessions.archived";
+export function effectiveSessionArchivedSQL(alias = "projection_logical") {
+  return `COALESCE(${alias}.archived,sessions.archived)`;
 }
 
 export function normalizedExecutionStatus(value) {

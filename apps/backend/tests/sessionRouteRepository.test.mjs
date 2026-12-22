@@ -143,12 +143,12 @@ test("worktree occupancy ignores message deliveries and their admission project 
     store.createAgent({id:"agent:busy",name:"Busy",role:"independentContributor"});
     store.upsertSession({id:"session:busy",title:"Busy Session",agent:"Busy",status:"complete",provider:"provider:test"});
     const binding = {bindingId:"binding:busy",providerId:"provider:test",providerSessionId:"thread:busy",routingVersion:1};
-    const created = store.createUserMessageDelivery({deliveryId:"delivery:busy",messageId:"message:busy",sessionId:"session:busy",
+    store.createUserMessageDelivery({deliveryId:"delivery:busy",messageId:"message:busy",sessionId:"session:busy",
       binding,agentId:"agent:busy",text:"run"});
     assert.equal(store.getSessionRuntimeBlocker("session:busy",{includeQueued:false}), null,
       "new queued messages must not block the integration that holds them");
     assert.equal(store.getSessionRuntimeBlocker("session:busy",{includeDeliveries:false}),null);
-    store.claimAgentTask(created.task.taskId);
+    store.claimAgentTask("message:busy");
     assert.equal(store.getSessionRuntimeBlocker("session:busy",{includeDeliveries:false}),null);
     assert.deepEqual(store.getSessionRuntimeBlocker("session:busy",{includeQueued:false}), {reason:"BACKGROUND_OPERATION"},
       "claimed project blocks Git even before Provider acknowledgement");
@@ -176,4 +176,117 @@ test("worktree occupancy ignores message deliveries and their admission project 
     const columns = store.selectAll("PRAGMA index_info(idx_message_deliveries_session)");
     assert.deepEqual(columns.map(c=>c.name),["session_id","created_at"]);
   } finally { await store.close(); }
+});
+
+async function workerRoutes(t) {
+  const store=new CorptieStore({dbPath:":memory:",configPath:"/unused-routes",manageProcessEnvironment:false});
+  t.after(()=>store.close());
+  await store.initialize({resolveDataPath:false});
+  const agent=store.createAgent({name:"Worker"});
+  const project=store.createProject({name:"Route",contributorAgentIds:[agent.agentId]});
+  const reserve=(name,parent=null)=>{
+    const worker=store.createWorkerSession({id:"session:"+name,projectId:project.id,title:name,
+      parentWorkerSessionId:parent?.logicalSessionId ?? null,mainAgentId:agent.agentId});
+    const projection=store.createSession({id:"public:"+name,workerSessionId:worker.id,
+      projectId:project.id,agentId:agent.agentId,provider:"test",status:"idle"});
+    return {logicalSessionId:worker.id,legacySessionId:projection.id,providerThreadId:"native:"+name,
+      projectId:project.id,sessionKind:"worker",providerId:"test",boundCwd:"/workspace"};
+  };
+  return {store,project,reserve};
+}
+
+test("binding a reserved child preserves the logical edge and rejects a different scope or a second identity", async t => {
+  const {store,project,reserve}=await workerRoutes(t);
+  const parent=reserve("Parent"), child=reserve("Child",parent);
+  const original=store.getWorkerSession(child.logicalSessionId);
+  assert.throws(()=>store.assertLogicalProjectSessionBinding(child.logicalSessionId),{code:"PROJECT_SESSION_BINDING_INVALID"});
+  for (const change of [
+    {logicalSessionId:"session:other"}, {projectId:"work:other"}, {parentLogicalSessionId:"session:other"},
+    {agentId:"agent:other"}, {workerSessionId:parent.logicalSessionId}, {parentLogicalSessionId:null},
+    {sessionKind:"projectChat"}, {legacySessionId:parent.legacySessionId}
+  ]) {
+    assert.throws(()=>store.createLogicalSessionRoute({...child,...change}),{code:"SESSION_BINDING_CHANGED"});
+    assert.equal(store.getProviderThreadBinding(child.providerThreadId),null);
+    assert.deepEqual(store.getWorkerSession(child.logicalSessionId),original);
+  }
+  const route=store.createLogicalSessionRoute({...child,title:"Provider",parentLogicalSessionId:parent.logicalSessionId});
+  assert.equal(route.title,"Child");
+  assert.equal(route.parentLogicalSessionId,parent.logicalSessionId);
+  assert.equal(route.legacySessionId,child.legacySessionId);
+  assert.equal(route.activeThreadId,child.providerThreadId);
+  assert.equal(route.activeBinding.logicalSessionId,child.logicalSessionId);
+  assert.equal(store.getLogicalSessionByProviderSessionId("test",child.providerThreadId).logicalSessionId,child.logicalSessionId);
+  assert.equal(store.assertLogicalProjectSessionBinding(child.logicalSessionId).workerSessionId,child.logicalSessionId);
+  assert.throws(()=>store.createLogicalSessionRoute({...child,providerThreadId:"native:duplicate"}),{code:"SESSION_BINDING_CHANGED"});
+  assert.equal(store.getProviderThreadBinding("native:duplicate"),null);
+  assert.equal(store.listWorkerSessionsByProject(project.id).length,2);
+  assert.throws(()=>store.setWorkerSessionArchived(child.logicalSessionId,true,{
+    logicalSessionId:parent.logicalSessionId,historicalSessionId:child.legacySessionId,routingVersion:1
+  }),{code:"SESSION_BINDING_CHANGED"});
+  assert.throws(()=>store.setWorkerSessionArchived(child.logicalSessionId,true,{
+    logicalSessionId:child.logicalSessionId,historicalSessionId:child.legacySessionId,routingVersion:2
+  }),{code:"SESSION_BINDING_CHANGED"});
+  assert.equal(store.getSession(child.legacySessionId).archived,false);
+  store.db.run("UPDATE logical_sessions SET transition_state='sessionRecovery' WHERE logical_session_id=?",[child.logicalSessionId]);
+  assert.throws(()=>store.setWorkerSessionArchived(child.logicalSessionId,true),{code:"SESSION_BINDING_CHANGED"});
+  assert.equal(store.getSession(child.legacySessionId).canSend,false);
+});
+
+test("only explicit coordination records delegate a shadow, and aliases do not expose shadow routes", async t => {
+  const {store,project,reserve}=await workerRoutes(t);
+  const main=reserve("Main"), summary=reserve("Summary"), request=reserve("Request");
+  for (const input of [main,summary,request]) store.createLogicalSessionRoute(input);
+  const owner=main.logicalSessionId;
+  store.db.run(`INSERT INTO coordination_shadow_sessions
+    (main_session_id,parent_worker_session_id,shadow_session_id,state,scope_json,created_at,updated_at)
+    VALUES (?,?,?,'ready','{}','01','01')`,[owner,owner,summary.logicalSessionId]);
+  store.db.run(`INSERT INTO coordination_requests
+    (request_id,main_session_id,parent_worker_session_id,message_id,shadow_session_id,status,created_at,updated_at)
+    VALUES ('request',?,?,'message',?,'running','01','01')`,[owner,owner,request.logicalSessionId]);
+  for (const shadow of [summary,request]) {
+    const session=store.getSession(shadow.legacySessionId);
+    assert.equal(session.logicalSessionId,shadow.logicalSessionId);
+    assert.equal(session.id,shadow.legacySessionId);
+    assert.equal(session.workerSessionId,owner);
+    assert.equal(session.shadowOwnerSessionId,owner);
+    assert.equal(session.sessionPurpose,"coordinationShadow");
+    assert.equal(store.getWorkerSession(shadow.logicalSessionId),null);
+    assert.equal(store.getWorkerSessionBySessionId(shadow.legacySessionId),null);
+    assert.equal(store.getSessionOwnership(shadow.logicalSessionId).isCurrentWorker,0);
+    assert.deepEqual(store.findLogicalSessionsByName(session.title),[]);
+    assert.equal(store.assertLogicalProjectSessionBinding(shadow.logicalSessionId).workerSessionId,owner);
+    assert.throws(()=>store.updateWorkerSession(owner,{title:"Spoof",titleSessionId:shadow.legacySessionId}),
+      {code:"TASK_SESSION_REQUIRED"});
+    assert.throws(()=>store.createWorkerSession({projectId:project.id,title:"Spoof",parentWorkerSessionId:shadow.logicalSessionId}),
+      {code:"TASK_PARENT_UNAVAILABLE"});
+  }
+  assert.deepEqual(store.listWorkerSessionsByProject(project.id).map(row=>row.id),[owner]);
+  assert.deepEqual(store.listSessionPage({workerSessionId:owner}).items.map(row=>row.id),[main.legacySessionId]);
+  assert.deepEqual(store.listWorkerSessionHierarchyPage({projectId:project.id}).items.map(row=>row.id),[owner]);
+  assert.deepEqual(new Set(store.listSessionsByWorkerSession(owner).map(row=>row.logicalSessionId)),
+    new Set([owner,summary.logicalSessionId,request.logicalSessionId]));
+  assert.equal(store.getSession(main.legacySessionId).runningRequestShadowCount,1);
+  store.db.run("UPDATE coordination_requests SET status='completed' WHERE request_id='request'");
+  assert.throws(()=>store.assertLogicalProjectSessionBinding(request.logicalSessionId),{code:"COORDINATION_DELEGATION_UNAVAILABLE"});
+  assert.equal(store.getWorkerSession(request.logicalSessionId),null);
+  store.db.run("UPDATE coordination_shadow_sessions SET parent_worker_session_id=? WHERE main_session_id=?",
+    [request.logicalSessionId,owner]);
+  const detached=store.getSession(summary.legacySessionId);
+  assert.equal(detached.workerSessionId,null);
+  assert.equal(detached.shadowOwnerSessionId,null);
+  assert.equal(detached.sessionPurpose,"coordinationShadow");
+  assert.throws(()=>store.assertLogicalProjectSessionBinding(summary.logicalSessionId),{code:"COORDINATION_DELEGATION_UNAVAILABLE"});
+  assert.equal(store.getWorkerSession(owner).legacy_session_id,main.legacySessionId);
+});
+
+test("channel aliases use canonical titles and do not silently select between matching workers",async t=>{
+  const {store,reserve}=await workerRoutes(t);
+  const first=reserve("First"), second=reserve("Second");
+  store.createLogicalSessionRoute(first);
+  store.createLogicalSessionRoute(second);
+  assert.equal(store.getLogicalSessionByName("@First").logicalSessionId,first.logicalSessionId);
+  store.updateWorkerSession(second.logicalSessionId,{title:"First"});
+  assert.equal(store.getLogicalSessionByName("@First"),null);
+  assert.deepEqual(new Set(store.findLogicalSessionsByName("First").map(row=>row.logicalSessionId)),
+    new Set([first.logicalSessionId,second.logicalSessionId]));
 });
