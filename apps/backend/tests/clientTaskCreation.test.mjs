@@ -216,9 +216,9 @@ test('device child requests omit parent version and replay once',async()=>{
  try{
   const parent=f.store.createWorkerSession({projectId:input.projectId,title:'Parent',mainAgentId:input.mainAgentId});
   f.store.updateWorkerSession(parent.id,{});
-  f.store.createSession({id:'session:parent',title:'Parent',sessionKind:'worker',projectId:input.projectId,
+  f.store.createSession({id:parent.id,title:'Parent',sessionKind:'worker',projectId:input.projectId,
     agentId:input.mainAgentId,workerSessionId:parent.id,status:'idle'});
-  f.store.createLogicalSessionRoute({logicalSessionId:parent.id,legacySessionId:'session:parent',
+  f.store.createLogicalSessionRoute({logicalSessionId:parent.id,legacySessionId:parent.id,
     providerThreadId:'parent',boundCwd:'/tmp',sessionKind:'worker',projectId:input.projectId});
   const request={...input,parentLogicalSessionId:parent.id,requestId:'child_no_version'};
   await assert.rejects(f.make().createWorkerSession(identity,'session:test',{...request,parentWorkerSessionId:parent.id}),{code:'INVALID_TASK_CREATION'});

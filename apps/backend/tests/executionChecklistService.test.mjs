@@ -1,4 +1,5 @@
 import { sessionToolTestContext } from "./helpers/sessionToolTestAuthority.mjs";
+import { migrateWorkerFixture } from "./helpers/sessionIdentityFixture.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
@@ -13,16 +14,23 @@ import { join } from "node:path";
 import { createServer } from "node:http";
 import { handleExecutionChecklistHttp } from "../src/application/executionChecklistHttpApi.mjs";
 
-async function fixture(t, providerId = "codex-app-server", dbPath = ":memory:") {
+async function fixture(t, providerId = "codex-app-server", dbPath = ":memory:", migrated = false) {
   const store = new CorptieStore({ dbPath, configPath: "/unused-checklist-config", manageProcessEnvironment: false });
-  await store.initialize({ resolveDataPath: false }); t.after(() => store.close());
-  const role = store.createAgent({ name: "Worker" });
-  const project = store.createProject({ name: "Checklists", contributorAgentIds: [role.agentId] });
-  const task = store.createWorkerSession({ projectId: project.id, title: "Finite_project", mainAgentId: role.agentId });
-  const sessionId = "provider:checklist";
-  store.createSession({ id: sessionId, agentId: role.agentId, title: "Checklist", provider: providerId, projectId: project.id, workerSessionId: task.id, raw: { activeTurnId: "initial" }, sessionKind: "worker" });
+  t.after(() => store.close());
+  await store.initialize({ resolveDataPath: false, performMigrations: !migrated, initializeRuntimeIndexes: !migrated });
+  let task, sessionId;
+  if (migrated) {
+    sessionId = "public:checklist";
+    ({ task } = migrateWorkerFixture(store, { sessionId, provider: providerId, turnId: "initial" }));
+  } else {
+    const role = store.createAgent({ name: "Worker" });
+    const project = store.createProject({ name: "Checklists", contributorAgentIds: [role.agentId] });
+    task = store.createWorkerSession({ projectId: project.id, title: "Finite_project", mainAgentId: role.agentId });
+    sessionId = task.id;
+    store.createSession({ id: sessionId, agentId: role.agentId, title: "Checklist", provider: providerId, projectId: project.id, workerSessionId: task.id, raw: { activeTurnId: "initial" }, sessionKind: "worker" });
+  }
   store.createLogicalSessionRoute({ logicalSessionId: task.id, legacySessionId: sessionId,
-    providerThreadId: "checklist", providerSessionId: sessionId, providerId, boundCwd: "/tmp", sessionName: "Checklist" });
+    providerThreadId: "checklist", providerSessionId: "provider:checklist", providerId, boundCwd: "/tmp", sessionName: "Checklist" });
   const logical = store.getLogicalSessionByLegacySessionId(sessionId);
   let date = "2026-11-03T00:00:00.000Z", supported = true;
   const wakes = [], changes = [];
@@ -69,7 +77,7 @@ test("Session scope and model tool schema cannot target another worker Session o
 });
 
 test("the active instruction selects its own checklist and cannot address another worker's plan", async t => {
-  const f = await fixture(t);
+  const f = await fixture(t, "codex-app-server", ":memory:", true);
   const { logicalSessionId, legacySessionId } = f.logical;
   assert.equal(logicalSessionId, f.task.id);
   assert.notEqual(logicalSessionId, legacySessionId);

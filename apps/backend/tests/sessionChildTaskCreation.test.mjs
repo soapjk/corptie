@@ -30,12 +30,13 @@ async function fixture(t, providerId = "codex-app-server") {
   const project = await projectService.createProject({ name: "Child_test", contributorAgentIds: [agent.agentId] });
   const root = store.createWorkerSession({ id: "session:source", projectId: project.id, title: "Parent", mainAgentId: agent.agentId });
   const open = (id, workerSessionId, kind = "worker") => {
-    store.createSession({ id: `provider:${id}`, agentId: agent.agentId, title: id, provider: providerId,
+    const sessionId = workerSessionId ?? `provider:${id}`;
+    store.createSession({ id: sessionId, agentId: agent.agentId, title: id, provider: providerId,
       projectId: project.id, workerSessionId, sessionKind: kind });
-    store.createLogicalSessionRoute({ logicalSessionId: workerSessionId ?? `session:${id}`, legacySessionId: `provider:${id}`,
+    store.createLogicalSessionRoute({ logicalSessionId: workerSessionId ?? `session:${id}`, legacySessionId: sessionId,
       providerThreadId: id, providerSessionId: `provider:${id}`, providerId, boundCwd: "/tmp", sessionName: id });
-    core.bindSession({ agentId: agent.agentId, sessionId: `provider:${id}` });
-    return { sessionId: `provider:${id}` };
+    core.bindSession({ agentId: agent.agentId, sessionId });
+    return { sessionId };
   };
   const source = open("source", root.id);
   let sequence = 0;
@@ -227,7 +228,8 @@ test("failed startup retains the original Task, recovery details and frozen defa
   const created = await f.service.createWorkerSessionAndSession(f.source, f.agent.agentId, input);
   assert.equal(created.task.id, workerSessionId);
   const projected = f.store.getWorkerSession(workerSessionId);
-  assert.equal(projected.legacy_session_id, "provider:child-1");
+  assert.equal(projected.legacy_session_id, workerSessionId);
+  assert.equal(f.store.getLogicalSession(workerSessionId).activeBinding.providerSessionId, "provider:child-1");
   assert.equal(f.store.getLogicalSessionByLegacySessionId(projected.legacy_session_id).logicalSessionId, workerSessionId);
   assert.equal(f.store.getSession(projected.legacy_session_id).workerSessionId, workerSessionId);
   assert.equal(f.store.listWorkerSessions().length, 2);

@@ -32,16 +32,16 @@ test("resource catalog: scoped metadata, fixed versions, source discovery and au
   const core = new CollaborationCore(store);
   const agent = store.createAgent({ name: "Resource Session", provider: "claude-sdk" });
   for (const projectId of ["work:a", "work:b"]) store.createProject({ id: projectId, name: projectId.replace(":", "-"), contributorAgentIds: [agent.agentId] });
-  store.createWorkerSession({ id: "session:worker-a", projectId: "work:a", title: "SDK", mainAgentId: agent.agentId });
-  store.upsertSession({ id: "session:a", title: "SDK Session", provider: "claude-sdk", status: "running", sessionKind: "worker", agentId: agent.agentId, projectId: "work:a", workerSessionId: "session:worker-a" });
-  store.bindSessionToWorkerSession("session:a", "session:worker-a", "work:a");
-  if (!store.getLogicalSession("session:worker-a")?.activeBinding) {
-    store.createLogicalSessionRoute({ logicalSessionId: "session:worker-a", legacySessionId: "session:a",
+  store.createWorkerSession({ id: "session:a", projectId: "work:a", title: "SDK", mainAgentId: agent.agentId });
+  store.upsertSession({ id: "session:a", title: "SDK Session", provider: "claude-sdk", status: "running", sessionKind: "worker", agentId: agent.agentId, projectId: "work:a", workerSessionId: "session:a" });
+  store.bindSessionToWorkerSession("session:a", "session:a", "work:a");
+  if (!store.getLogicalSession("session:a")?.activeBinding) {
+    store.createLogicalSessionRoute({ logicalSessionId: "session:a", legacySessionId: "session:a",
       providerId: "claude-sdk", providerThreadId: "thread:a", providerSessionId: "native:a", sessionKind: "worker",
       projectId: "work:a", boundCwd: directory, sessionName: "SDK Session" });
   }
   core.bindSession({ agentId: agent.agentId, sessionId: "session:a" });
-  const worker = { actorId: agent.agentId, sessionId: "session:a", projectId: "work:a", workerSessionId: "session:worker-a" };
+  const worker = { actorId: agent.agentId, sessionId: "session:a", projectId: "work:a", workerSessionId: "session:a" };
   const local = projectId => ({ kind: "local_user", projectId });
   let created;
   try {
@@ -87,7 +87,7 @@ test("resource catalog: scoped metadata, fixed versions, source discovery and au
       await assert.rejects(() => api.list(new URLSearchParams({ projectId: "work:b", cursor: page.nextCursor })), { code: "INVALID_CURSOR" });
       await assert.rejects(() => api.list(new URLSearchParams("limit=1&limit=2")), { code: "INVALID_QUERY" });
       await assert.rejects(() => api.list(new URLSearchParams({ limit: "101" })), { code: "INVALID_QUERY" });
-      const source = artifacts.listForSession(local("work:a"), "session:a", "session:worker-a");
+      const source = artifacts.listForSession(local("work:a"), "session:a", "session:a");
       assert.ok(source.some(row => row.artifactId === legacy.artifactId));
       const draft = await api.list(new URLSearchParams({ projectId: "work:a", status: "draft", query: "SDK" }));
       assert.equal(draft.items.length, 1);

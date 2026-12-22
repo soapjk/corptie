@@ -30,9 +30,9 @@ async function fixture(t,provider='codex-app-server'){
   const namedStore=projectWorkspaceTestStore(store);
   const agent=store.createAgent({name:'Worker'}),project=await new ProjectApplicationService({store:namedStore}).createProject({name:'Plans',contributorAgentIds:[agent.agentId]});
   const task=store.createWorkerSession({projectId:project.id,title:'Plan',mainAgentId:agent.agentId});
-  const sessionId='provider:plan',logicalId=task.id;
+  const sessionId=task.id,logicalId=task.id;
   store.createSession({id:sessionId,agentId:agent.agentId,title:'Plan',provider,projectId:project.id,workerSessionId:task.id,sessionKind:'worker'});
-  store.createLogicalSessionRoute({logicalSessionId:logicalId,legacySessionId:sessionId,providerId:provider,providerThreadId:'plan',providerSessionId:sessionId,boundCwd:'/tmp',sessionName:'Plan'});
+  store.createLogicalSessionRoute({logicalSessionId:logicalId,legacySessionId:sessionId,providerId:provider,providerThreadId:'plan',providerSessionId:'provider:plan',boundCwd:'/tmp',sessionName:'Plan'});
   const route=store.getLogicalSession(logicalId),events=[],mailbox=new SessionMailboxService({store:namedStore});
   const checklists=new ExecutionChecklistService({store:namedStore}),repository=checklists.repository;
   const continuation=new ExecutionChecklistContinuationService({store:namedStore,checklists,mailbox,emitEvent:(...e)=>events.push(e)});
@@ -342,11 +342,11 @@ test('continuation inherits the original verification instruction identity, not 
 function decisionService(f){
   // Seed a historical, fully bound delegation. Authorization and recipient
   // selection still run in the real database Worker for every command.
-  if(!f.store.getLogicalSession('shadow')){
-    f.store.createSession({id:'provider:shadow',agentId:f.agent.agentId,title:'Shadow',provider:f.store.getSession(f.sessionId).provider,projectId:f.project.id,sessionPurpose:'coordinationShadow',sessionKind:'worker'});
-    f.store.createLogicalSessionRoute({logicalSessionId:'shadow',legacySessionId:'provider:shadow',providerId:f.store.getSession(f.sessionId).provider,providerThreadId:'shadow',providerSessionId:'provider:shadow',boundCwd:'/tmp',sessionName:'Shadow'});
+  if(!f.store.getLogicalSession('logical:shadow')){
+    f.store.createOwnedSession({logicalSessionId:'logical:shadow',agentId:f.agent.agentId,title:'Shadow',providerId:f.store.getSession(f.sessionId).provider,projectId:f.project.id,sessionKind:'worker'});
+    f.store.createLogicalSessionRoute({logicalSessionId:'logical:shadow',legacySessionId:'logical:shadow',providerId:f.store.getSession(f.sessionId).provider,providerThreadId:'shadow',providerSessionId:'provider:shadow',boundCwd:'/tmp',sessionName:'Shadow'});
     const now=new Date().toISOString();
-    f.store.db.run(`INSERT INTO coordination_shadow_sessions(main_session_id,parent_worker_session_id,shadow_session_id,state,scope_json,created_at,updated_at) VALUES(?,?,?,'ready',?,?,?)`,[f.logicalId,f.task.id,'shadow',JSON.stringify(SHADOW_SCOPE),now,now]);
+    f.store.db.run(`INSERT INTO coordination_shadow_sessions(main_session_id,parent_worker_session_id,shadow_session_id,state,scope_json,created_at,updated_at) VALUES(?,?,?,'ready',?,?,?)`,[f.logicalId,f.task.id,'logical:shadow',JSON.stringify(SHADOW_SCOPE),now,now]);
   }
   const shadow=new ShadowSessionService({store:f.namedStore});
   return new CoordinationDecisionService({...f,store:f.namedStore,shadow,continuations:f.continuation});
@@ -354,7 +354,7 @@ function decisionService(f){
 const question={category:'business',question:'Which retention policy should be applied?',topicKey:'retention',options:[{id:'short',label:'Short'},{id:'long',label:'Long'}],recommendation:'Short',impact:'Storage usage',stepIds:[],allowsText:true};
 test('a delegated checklist charges its original balance and pauses the actual shadow operation', async t => {
   const f=await fixture(t), plan=await f.create(), decisions=decisionService(f);
-  const scope={mainId:f.logicalId,shadowId:'shadow',planId:plan.planId};
+  const scope={mainId:f.logicalId,shadowId:'logical:shadow',planId:plan.planId};
   const decision=await decisions.propose(scope,{...question,stepIds:[plan.steps[0].stepId]});
   const item=f.store.getSessionItem(f.sessionId,decision.id);
   await decisions.answer(f.sessionId,decision.id,{[item.userInput.questions[0].id]:['Short']},{type:'desktop'});
@@ -362,7 +362,7 @@ test('a delegated checklist charges its original balance and pauses the actual s
   assert.equal(runtime.responsibleSessionId,scope.shadowId);
   assert.equal(runtime.budgetSessionId,f.logicalId);
   const op=f.store.claimAgentTask(runtime.operationId);
-  assert.equal(op.sessionId,'provider:shadow');
+  assert.equal(op.sessionId,'logical:shadow');
   const shadow=f.store.getLogicalSession(scope.shadowId);
   const context=sessionToolTestContext(f.store,{sessionId:scope.shadowId,providerBindingId:shadow.activeBinding.bindingId});
   const budget=new VerificationBudgetService({store:f.namedStore,workingDirectory:()=>'/tmp',
@@ -390,7 +390,7 @@ test('a delegated checklist charges its original balance and pauses the actual s
 });
 
 test('one genuine question is visible on paired clients and an answer queues exactly one shadow action',async t=>{
-  const f=await fixture(t),plan=(await f.create()),decisions=decisionService(f),scope={mainId:f.logicalId,shadowId:'shadow',planId:plan.planId};
+  const f=await fixture(t),plan=(await f.create()),decisions=decisionService(f),scope={mainId:f.logicalId,shadowId:'logical:shadow',planId:plan.planId};
   assert.equal((await decisions.propose(scope,{...question,category:'engineering'})),null);
   assert.equal((await decisions.propose(scope,'.')),null);
   const first=(await decisions.propose(scope,question)),again=(await decisions.propose(scope,question));
@@ -400,19 +400,19 @@ test('one genuine question is visible on paired clients and an answer queues exa
   const answer={[visible.questions[0].id]:['Short']};
   const receipt=await decisions.answer(f.sessionId,first.id,answer,{type:'remote-client'});
   assert.ok(receipt.messageId);assert.equal((await decisions.answer(f.sessionId,first.id,answer,{type:'desktop'})).reused,true);
-  assert.equal((await decisions.pending(f.logicalId)).length,0);assert.equal(f.store.listAgentTasksForSession('provider:shadow').length,1);
+  assert.equal((await decisions.pending(f.logicalId)).length,0);assert.equal(f.store.listAgentTasksForSession('logical:shadow').length,1);
   assert.equal((await decisions.propose(scope,question)).status,'answered');
 });
 
 test('stale answers and untrusted senders cannot resolve or replace a changed decision',async t=>{
-  const f=await fixture(t),plan=(await f.create()),decisions=decisionService(f),scope={mainId:f.logicalId,shadowId:'shadow',planId:plan.planId};
+  const f=await fixture(t),plan=(await f.create()),decisions=decisionService(f),scope={mainId:f.logicalId,shadowId:'logical:shadow',planId:plan.planId};
   const old=(await decisions.propose(scope,question)),oldItem=f.store.getSessionItem(f.sessionId,old.id),answer={[oldItem.userInput.questions[0].id]:['Short']};
   await assert.rejects((decisions.answer(f.sessionId,old.id,answer,{type:'background'})),{code:'SHADOW_DECISION_USER_REQUIRED'});
   const admission = await decisions.prepareAnswer(f.sessionId,old.id,answer,{type:'desktop'});
   await decisions.propose(scope,{...question,existingDecisionId:old.id,question:'Choose the updated retention policy now?'});
   await assert.rejects(f.namedStore.command("coordinationDecisionAnswer",
     [f.sessionId,old.id,answer,{type:'desktop'},admission.questionRevision]),{code:'SHADOW_DECISION_CHANGED'});
-  assert.equal((await decisions.pending(f.logicalId)).length,1);assert.equal(f.store.listAgentTasksForSession('provider:shadow').length,0);
+  assert.equal((await decisions.pending(f.logicalId)).length,1);assert.equal(f.store.listAgentTasksForSession('logical:shadow').length,0);
 });
 
 test('one plan card replaces updates across children and carries an honest overall state',async t=>{
@@ -505,7 +505,7 @@ test('retained delivery corrects the first parent and child delta and wakes only
   const stored=await f.checklists.read(f.task.id,{planId:plan.planId});
   assert.deepEqual(stored.steps.map(s=>s.status),['completed','completed','pending']);
   for(const step of stored.steps.slice(0,2))assert.deepEqual(step.completionEvidence,{deliveryOperationId:claim.operationId,dispatchId:'current'});
-  const tasks=f.store.listAgentTasksForSession('provider:shadow');
+  const tasks=f.store.listAgentTasksForSession('logical:shadow');
   assert.equal(tasks.length,1);
   assert.deepEqual(tasks[0].source.checklistContinuation.stepIds,[plan.steps[2].stepId]);
 });
@@ -559,7 +559,7 @@ test('a manual child refreshes its cached card while the parent checklist remain
   assert.deepEqual(await f.namedStore.readPendingCoordinationEffects({kinds:['checklist.reconcile']}),[]);
   assert.equal((await f.repository.runtime(plan.planId)).state,'paused_user');
   assert.equal((await f.checklists.read(f.task.id,{planId:plan.planId})).completedCount,0);
-  assert.equal(f.store.listAgentTasksForSession('provider:shadow').length,0);
+  assert.equal(f.store.listAgentTasksForSession('logical:shadow').length,0);
 });
 
 test('a delivery receipt survives reclamation but cannot certify verification or a later delivery phase',async t=>{
@@ -585,12 +585,12 @@ test('pause and resume requests retain retry identity and cannot consume a chang
 
 test('answering a dependency is the continuation itself, not a second queued planner turn',async t=>{
   const f=await fixture(t),plan=(await f.create()),decisions=decisionService(f);
-  const decision=(await decisions.propose({mainId:f.logicalId,shadowId:'shadow',planId:plan.planId},{...question,stepIds:[plan.steps[0].stepId]}));
+  const decision=(await decisions.propose({mainId:f.logicalId,shadowId:'logical:shadow',planId:plan.planId},{...question,stepIds:[plan.steps[0].stepId]}));
   (await f.repository.wait(plan.planId,{stepId:plan.steps[0].stepId,kind:'decision',resourceId:decision.id}));
   await f.continuation.reconcile(plan.planId);assert.equal((await f.repository.runtime(plan.planId)).state,'waiting_user');
   const item=f.store.getSessionItem(f.sessionId,decision.id);
   await decisions.answer(f.sessionId,decision.id,{[item.userInput.questions[0].id]:['Short']},{type:'desktop'});await f.flush();
-  assert.equal(f.store.listAgentTasksForSession('provider:shadow').length,1);
+  assert.equal(f.store.listAgentTasksForSession('logical:shadow').length,1);
   assert.ok((await f.repository.runtime(plan.planId)).operationId);
   assert.equal((await f.repository.waits(plan.planId)).length,0);
   assert.equal((await f.repository.runtime(plan.planId)).state,'running');
@@ -625,13 +625,13 @@ test('legacy question duplicates become one visible decision while placeholders 
 });
 
 test('null scaffolding and punctuation never become actionable user questions',async t=>{
- const f=await fixture(t),d=decisionService(f),scope={mainId:f.logicalId,shadowId:'shadow'};
+ const f=await fixture(t),d=decisionService(f),scope={mainId:f.logicalId,shadowId:'logical:shadow'};
  for(const question of [':null','： null','**null**','null.','{"question":null}','undefined','/not-used','---','???'])assert.equal((await d.propose(scope,{question})),null,question);
  assert.equal((await d.pending(f.logicalId)).length,0);assert.equal(f.store.getItems(f.sessionId).length,0);
 });
 
 test('configuration questions reuse their subject and parameter identity despite wording and order',async t=>{
- const f=await fixture(t),d=decisionService(f),scope={mainId:f.logicalId,shadowId:'shadow'};
+ const f=await fixture(t),d=decisionService(f),scope={mainId:f.logicalId,shadowId:'logical:shadow'};
  const variants=[
  '自动快照仍需批准 commits、deltaBytes、maxAgeMs、maxCipherBytes、retryMs 的值，或提供已授权配置位置；批准前保持未配置。',
  '自动快照仍缺 commits、deltaBytes、maxAgeMs、maxCipherBytes、retryMs 的批准值或已授权配置位置，批准前保持未配置；未经批准的完整校验回退不启用。',
@@ -640,7 +640,7 @@ test('configuration questions reuse their subject and parameter identity despite
  for(const q of variants.slice(1))assert.equal((await d.propose(scope,{question:q})).id,first.id);
  assert.equal((await d.pending(f.logicalId)).length,1);assert.equal(f.store.getItems(f.sessionId).filter(i=>i.type==='userInput').length,1);
  const item=f.store.getSessionItem(f.sessionId,first.id);await d.answer(f.sessionId,first.id,{[item.userInput.questions[0].id]:['Use existing authorized configuration']},{type:'desktop'});
- assert.equal((await d.propose(scope,{question:variants[0]})).status,'answered');assert.equal(f.store.listAgentTasksForSession('provider:shadow').length,1);
+ assert.equal((await d.propose(scope,{question:variants[0]})).status,'answered');assert.equal(f.store.listAgentTasksForSession('logical:shadow').length,1);
  for(const q of ['日志快照仍需批准 commits、deltaBytes、maxAgeMs、maxCipherBytes、retryMs 的值。','删除自动快照 commits、deltaBytes、maxAgeMs、maxCipherBytes、retryMs 的配置？','自动快照仍需批准 commits、deltaBytes 的值。','自动快照仍需批准 commits、deltaBytes、maxAgeMs、maxCipherBytes、retryMs 的值，最长等待 300 秒。'])assert.notEqual((await d.propose(scope,{question:q})).id,first.id);
 });
 
@@ -648,7 +648,7 @@ test('repair removes invalid and duplicate existing cards, rewires waits, and re
  const f=await fixture(t),plan=(await f.create()),d=decisionService(f);
  const questions=['自动快照仍需批准 commits、deltaBytes 的值。','自动快照的 commits、deltaBytes 仍缺批准值。',':null'];
  for(let i=0;i<questions.length;i++){
-  const id=`old:${i}`,topicKey=JSON.stringify([plan.planId,questions[i]]),value={id,mainId:f.logicalId,shadowId:'shadow',planId:plan.planId,status:'pending',revision:1,questionRevision:1,question:questions[i],topicKey,options:[],allowsText:true,stepIds:[plan.steps[0].stepId],createdAt:`2026-11-01T00:00:0${i}Z`};
+  const id=`old:${i}`,topicKey=JSON.stringify([plan.planId,questions[i]]),value={id,mainId:f.logicalId,shadowId:'logical:shadow',planId:plan.planId,status:'pending',revision:1,questionRevision:1,question:questions[i],topicKey,options:[],allowsText:true,stepIds:[plan.steps[0].stepId],createdAt:`2026-11-01T00:00:0${i}Z`};
   f.store.db.run('INSERT INTO coordination_decisions VALUES(?,?,?,?,?,?,?,?,?)',[id,f.logicalId,plan.planId,topicKey,'pending',1,JSON.stringify(value),value.createdAt,value.createdAt]);(await d.publish(value));
  }
  (await f.repository.wait(plan.planId,{stepId:plan.steps[0].stepId,kind:'decision',resourceId:'old:1'}));
@@ -656,11 +656,11 @@ test('repair removes invalid and duplicate existing cards, rewires waits, and re
  assert.equal((await d.pending(f.logicalId)).length,1);assert.equal(f.store.getItems(f.sessionId).filter(i=>i.type==='userInput').length,1);
  assert.equal((await f.repository.waits(plan.planId))[0].resourceId,'old:0');
  await assert.rejects((d.answer(f.sessionId,'old:1',{}, {type:'desktop'})),{code:'USER_INPUT_NOT_PENDING'});
- assert.equal(f.store.listAgentTasksForSession('provider:shadow').length,0);
+ assert.equal(f.store.listAgentTasksForSession('logical:shadow').length,0);
 });
 
 test('answer choices and plan scope prevent unrelated decisions from merging',async t=>{
- const f=await fixture(t),firstPlan=(await f.create()),d=decisionService(f),scope={mainId:f.logicalId,shadowId:'shadow',planId:firstPlan.planId};
+ const f=await fixture(t),firstPlan=(await f.create()),d=decisionService(f),scope={mainId:f.logicalId,shadowId:'logical:shadow',planId:firstPlan.planId};
  const first=(await d.propose(scope,question));
  const changed=(await d.propose(scope,{...question,options:[{id:'other',label:'Different policy'}]}));assert.notEqual(changed.id,first.id);
  const secondPlan=(await f.create([{text:'Second request'}],{instructionId:'second',turnId:'second'}));

@@ -119,9 +119,9 @@ test('a committed claim without a recoverable result cannot start an external Se
 test('a Worker cannot claim a sibling conflict workspace; the Project Chat can recover the original claim', async t => {
   const { seed, store, input, task, directory } = await fixture(t);
   const source = seed.createWorkerSession({id:'session:original',projectId:task.project_id,title:'Original',mainAgentId:input.assigneeAgentId});
-  seed.createSession({id:'source:worker',sessionKind:'worker',workerSessionId:source.id,projectId:task.project_id,
+  seed.createSession({id:source.id,sessionKind:'worker',workerSessionId:source.id,projectId:task.project_id,
     agentId:input.assigneeAgentId,cwd:directory});
-  seed.createLogicalSessionRoute({logicalSessionId:source.id,legacySessionId:'source:worker',providerThreadId:'thread:worker',
+  seed.createLogicalSessionRoute({logicalSessionId:source.id,legacySessionId:source.id,providerThreadId:'thread:worker',
     providerSessionId:'source:worker',providerId:'provider:test',sessionKind:'worker',projectId:task.project_id,boundCwd:directory});
   await assert.rejects(store.command('claimPreparedProjectSessionLaunch',[{...input,sourceSessionId:source.id}]),{code:'TASK_OUTSIDE_PROJECT'});
   assert.equal(seed.getGitWorktree(input.workspace.worktreeId).createdByStartupOperationId,null);

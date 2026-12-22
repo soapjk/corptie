@@ -1,3 +1,4 @@
+import { retireWorkerFixture } from "./helpers/sessionIdentityFixture.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
@@ -225,7 +226,7 @@ test("local private PNG import and paired reads retain the same grant across a l
   await assert.rejects(save(), { code: "ARTIFACT_IDEMPOTENCY_STATE_INVALID" });
   await assert.rejects(page("ipad"), { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
   assert.equal((await page("iphone", main, { referenceId: grant.referenceId, readId: "new-grant" })).contentHash, contentHash);
-  store.db.run("UPDATE logical_sessions SET legacy_session_id=NULL WHERE logical_session_id=?", [main.logicalSessionId]);
+  retireWorkerFixture(store, main.logicalSessionId);
   // Either the Session projection or the joined grant guard must catch
   // inconsistent historical ownership before bytes reach the client.
   await assert.rejects(page("ipad", main, { referenceId: grant.referenceId }),
@@ -519,7 +520,7 @@ test("worker and Session routes retain one projection grant without a legacy loo
   assert.equal(workerPage.counts.writes + canonical.counts.writes, 0);
   const input = { ...main, projectId: project.id, artifactId, referenceId, version, contentHash };
   assert.deepEqual((await artifacts.readMessageImage(input)).data, screenshot);
-  store.db.run("UPDATE logical_sessions SET legacy_session_id=NULL WHERE logical_session_id=?", [main.logicalSessionId]);
+  retireWorkerFixture(store, main.logicalSessionId);
   await assert.rejects(artifacts.readMessageImage(input), { code: "MESSAGE_IMAGE_UNAVAILABLE" });
   assert.equal(store.countArtifactsReferencedByWorkerSession(task.id), 0);
 });
@@ -688,7 +689,7 @@ for (const change of ["route", "permissions", "ownership revision", "active Work
             return;
           }
           if (change === "active Worker") {
-            f.store.db.run("UPDATE logical_sessions SET legacy_session_id=NULL WHERE logical_session_id=?", [f.task.id]);
+            retireWorkerFixture(f.store, f.task.id);
             return;
           }
           if (change === "permissions") {
@@ -748,7 +749,7 @@ for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
     assert.equal(store.getAgentTask(messageId), null);
     // Archiving retains historical reads. Detaching the projection removes its audience.
     assert.deepEqual((await artifacts.readMessageImage({ ...submit, forSubmission: false })).data, screenshot);
-    store.db.run("UPDATE logical_sessions SET legacy_session_id=NULL WHERE logical_session_id=?", [task.id]);
+    retireWorkerFixture(store, task.id);
     await assert.rejects(artifacts.readMessageImage({ ...submit, forSubmission: false }),
       { code: "MESSAGE_IMAGE_UNAVAILABLE" });
   });

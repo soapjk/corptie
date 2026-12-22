@@ -17,7 +17,7 @@ async function fixture() {
   store.createProject({
     id: "work:memory", name: "Memory_lifecycle", contributorAgentIds: [agent.agentId]
   });
-  for (const workerSessionId of ["session:worker-one", "session:worker-two"]) {
+  for (const workerSessionId of ["session:one", "session:two"]) {
     store.createWorkerSession({
       id: workerSessionId,
       projectId: "work:memory",
@@ -28,7 +28,7 @@ async function fixture() {
   return { directory, dbPath, configPath, store };
 }
 
-function start(store, workerSessionId, sessionId) {
+function start(store, sessionId) {
   return store.createSession({
     id: sessionId,
     title: sessionId,
@@ -36,7 +36,7 @@ function start(store, workerSessionId, sessionId) {
     provider: "codex-app-server",
     status: "running",
     projectId: "work:memory",
-    workerSessionId,
+    workerSessionId: sessionId,
     agentId: "agent:memory"
   });
 }
@@ -44,12 +44,12 @@ function start(store, workerSessionId, sessionId) {
 test("Task memory lifecycle starts empty, upserts from execution context, reloads, and stays isolated", async () => {
   const f = await fixture();
   try {
-    assert.deepEqual(f.store.listMemoriesByOwner("workerSession", "session:worker-one"), []);
+    assert.deepEqual(f.store.listMemoriesByOwner("workerSession", "session:one"), []);
     assert.throws(
       () => f.store.createMemory({
         ownerType: "workerSession",
-        ownerId: "session:worker-one",
-        workerSessionId: "session:worker-one",
+        ownerId: "session:one",
+        workerSessionId: "session:one",
         sourceSessionId: "session:not-started",
         kind: "fact",
         content: "placeholder"
@@ -57,8 +57,8 @@ test("Task memory lifecycle starts empty, upserts from execution context, reload
       { code: "TASK_NOT_STARTED" }
     );
 
-    start(f.store, "session:worker-one", "session:one");
-    start(f.store, "session:worker-two", "session:two");
+    start(f.store, "session:one");
+    start(f.store, "session:two");
     f.store.upsertTimelineItemProjection("session:one", { id: "event:one", type: "userMessage", text: "记住 Initial implementation context" });
     f.store.appendSessionEvent({
       eventId: "event:one",
@@ -78,8 +78,8 @@ test("Task memory lifecycle starts empty, upserts from execution context, reload
     const created = await extractor.extractFromSession("session:one");
     assert.equal(created.length, 1);
     assert.equal(created[0].owner_type, "workerSession");
-    assert.equal(created[0].owner_id, "session:worker-one");
-    assert.equal(created[0].worker_session_id, "session:worker-one");
+    assert.equal(created[0].owner_id, "session:one");
+    assert.equal(created[0].worker_session_id, "session:one");
     assert.equal(created[0].source_session_id, "session:one");
     assert.equal(created[0].source_event_sequence, 1);
 
@@ -87,19 +87,19 @@ test("Task memory lifecycle starts empty, upserts from execution context, reload
     assert.equal(updated.length, 0);
     assert.equal(f.store.getMemory(created[0].id).content, "Initial implementation context");
     assert.equal(f.store.getMemory(created[0].id).version, 1);
-    assert.equal(f.store.listMemoriesByOwner("workerSession", "session:worker-one").length, 1);
-    assert.deepEqual(f.store.listMemoriesByOwner("workerSession", "session:worker-two"), []);
+    assert.equal(f.store.listMemoriesByOwner("workerSession", "session:one").length, 1);
+    assert.deepEqual(f.store.listMemoriesByOwner("workerSession", "session:two"), []);
     assert.deepEqual(
       (await new HubService({ store: f.store }).retrieveMemory("verification", {
-        workerSessionId: "session:worker-two"
+        workerSessionId: "session:two"
       }, { touch: false })).map((memory) => memory.id),
       []
     );
     assert.throws(
       () => f.store.createMemory({
         ownerType: "workerSession",
-        ownerId: "session:worker-two",
-        workerSessionId: "session:worker-two",
+        ownerId: "session:two",
+        workerSessionId: "session:two",
         sourceSessionId: "session:one",
         kind: "fact",
         content: "cross-task leak"
@@ -110,15 +110,15 @@ test("Task memory lifecycle starts empty, upserts from execution context, reload
     await f.store.close();
     f.store = new CorptieStore({ dbPath: f.dbPath, configPath: f.configPath });
     await f.store.initialize();
-    const reloaded = f.store.listMemoriesByOwner("workerSession", "session:worker-one");
+    const reloaded = f.store.listMemoriesByOwner("workerSession", "session:one");
     assert.equal(reloaded.length, 1);
     assert.equal(reloaded[0].owner_type, "workerSession");
     assert.equal(reloaded[0].content, "Initial implementation context");
-    assert.equal(reloaded[0].worker_session_id, "session:worker-one");
+    assert.equal(reloaded[0].worker_session_id, "session:one");
     assert.deepEqual(f.store.listMemoryPage({ sourceSessionId: "session:one", sourceItemId: "event:one" })
       .items.map(item => item.id), [created[0].id]);
     assert.deepEqual(f.store.listActiveMemoryMarkers("session:one", ["event:one"]).markers.map(item => item.count), [1]);
-    assert.deepEqual(f.store.listMemoriesByOwner("workerSession", "session:worker-two"), []);
+    assert.deepEqual(f.store.listMemoriesByOwner("workerSession", "session:two"), []);
     assert.deepEqual(
       f.store.stateConsistencyIssues().filter((issue) => issue.code.startsWith("memory_")),
       []

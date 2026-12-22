@@ -1,4 +1,4 @@
-import { coordinationDelegation, relatedTaskWorktrees } from "../domain/coordinationDelegation.mjs";
+import { coordinationDelegation, relatedWorkerSessionWorktrees } from "../domain/coordinationDelegation.mjs";
 
 // Identify the Git job and worktree that own an unresolved merge.
 export function unresolvedMergeTarget(job) {
@@ -32,7 +32,7 @@ export function ownedPausedConflictTarget(store, workerSessionId, job) {
     || store.records?.worktreeExecutionBarrier.blockedParentDelivery(workerSessionId, job.id);
   if (owned) return target;
   const task = store.getWorkerSession?.(workerSessionId);
-  return task && store.records?.coordinationDelegation && relatedTaskWorktrees(store,task).some(tree => tree.id === target) ? target : null;
+  return task && store.records?.coordinationDelegation && relatedWorkerSessionWorktrees(store,task).some(tree => tree.id === target) ? target : null;
 }
 
 export function assignedConflictTargets(store, task, sessionId) {

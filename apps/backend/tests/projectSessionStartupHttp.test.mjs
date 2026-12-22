@@ -33,7 +33,7 @@ async function call(method, path, body, callbacks = {}) {
     projectService: { store: {} },
     startProjectSession: callbacks.start,
     getWorkerSessionStartup: callbacks.get,
-    workerSessionStartupRecovery: callbacks.recovery,
+    sessionStartupRecovery: callbacks.recovery,
     getSessionStartupBinding: callbacks.session
   });
   await res.finished;

@@ -387,7 +387,7 @@ public struct ClientEntityCommandResult: Codable, Sendable, Equatable {
     public let state: String?
 }
 
-/// A mode belongs to a logical Session. A Task can outlive its current Session.
+/// A mode belongs to the logical session and its current binding.
 public struct ClientSessionSuperMode: Equatable, Sendable {
     public let ownerID: String
     public let sessionID: String
@@ -499,7 +499,7 @@ extension ClientProjectManagement {
 
 extension ClientEntityCommandResult {
     private enum CodingKeys: String, CodingKey {
-        case logicalSessionId, coordinationEnabled, resourceVersion
+        case logicalSessionId, coordinationEnabled, ownershipRevision, resourceVersion
         case sessionId, workerSessionId, projectId, title, name, archived
         case status, operationId, state
     }
@@ -508,6 +508,7 @@ extension ClientEntityCommandResult {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         logicalSessionId = try values.decodeIfPresent(String.self, forKey: .logicalSessionId)
         coordinationEnabled = try values.decodeIfPresent(Bool.self, forKey: .coordinationEnabled)
+        ownershipRevision = try values.decodeIfPresent(Int.self, forKey: .ownershipRevision)
         resourceVersion = try values.decodeIfPresent(Int.self, forKey: .resourceVersion)
         sessionId = try values.decodeIfPresent(String.self, forKey: .sessionId)
         workerSessionId = try values.decodeIfPresent(String.self, forKey: .workerSessionId)

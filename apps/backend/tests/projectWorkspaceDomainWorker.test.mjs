@@ -28,10 +28,10 @@ async function fixture(fault=null, workerSessionId="session:worker-one", prepare
   const parent=child && seed.createWorkerSession({projectId:"project:one",title:"Parent"});
   const task=seed.createWorkerSession({id:workerSessionId,projectId:'project:one',title:'Authoritative_startup',mainAgentId:'agent:worker',
     ...(child && {parentWorkerSessionId:parent.id})},{},child?{expectedParentResourceVersion:parent.ownership_revision}:{});
-  for(const [id,kind,cwd]of [['source','projectChat',directory],['worker','worker',path]]){
+  for(const [id,kind,cwd]of [['source','projectChat',directory],[task.id,'worker',path]]){
    if (kind==='worker' && reserved) continue;
    seed.createSession({id,title:id,provider:'provider:test',agentId:'agent:worker',sessionKind:kind,projectId:'project:one',...(kind==='worker'?{workerSessionId:task.id,deferWorkerSessionProjection:true}:{}),cwd});
-   seed.createLogicalSessionRoute({logicalSessionId:kind==='worker'?task.id:`session:${id}`,sessionKind:kind,projectId:task.project_id,legacySessionId:id,providerThreadId:`native:${id}`,providerSessionId:`native:${id}`,providerId:'provider:test',boundCwd:cwd,sessionName:id});
+   seed.createLogicalSessionRoute({logicalSessionId:kind==='worker'?task.id:`session:${id}`,sessionKind:kind,projectId:task.project_id,legacySessionId:id,providerThreadId:kind==='worker'?'native:worker':'native:source',providerSessionId:kind==='worker'?'native:worker':'native:source',providerId:'provider:test',boundCwd:cwd,sessionName:id});
   }
   prepareSeed?.(seed);
   await seed.close();
@@ -200,7 +200,7 @@ test('a conflict question survives a worker restart and its resolution clears th
  try{
   const job=await f.store.createWorktreeIntegrationJob({id:'job:decision',repositoryId:'repository:one',
    status:'paused',phase:'conflict',planFingerprint:'pin',details:{plan:{items:[]}}});
-  const notice={id:'conflict-decision:test',messageId:'conflict-decision:test',sessionId:'worker',title:'合并冲突需要你决定',body:'选择 A 或 B',occurredAt:new Date().toISOString()};
+  const notice={id:'conflict-decision:test',messageId:'conflict-decision:test',sessionId:'session:worker-one',title:'合并冲突需要你决定',body:'选择 A 或 B',occurredAt:new Date().toISOString()};
   await f.store.transitionWorktreeIntegrationJob(job,{phase:'conflict_waiting_for_user',
    details:{...job.details,conflictResolution:{decisionNotice:notice}}});
   const store=await f.restart();
@@ -224,31 +224,31 @@ test('session projection uses the explicit parent route and excludes unrelated h
      const parentId=id==='child-current'?'session:worker-parent':null;
      const worker=seed.createWorkerSession({id:'session:'+id,projectId:'project:one',title:id,mainAgentId:'agent:worker',
        ...(parentId && {parentWorkerSessionId:parentId})},{},parentId?{expectedParentResourceVersion:seed.getWorkerSession(parentId).ownership_revision}:{});
-     seed.createSession({id,title:id,provider:'provider:test',sessionKind:'worker',agentId:'agent:worker',
+     seed.createSession({id:worker.id,title:id,provider:'provider:test',sessionKind:'worker',agentId:'agent:worker',
        projectId:'project:one',workerSessionId:worker.id,deferWorkerSessionProjection:true});
-     seed.createLogicalSessionRoute({logicalSessionId:worker.id,legacySessionId:id,providerThreadId:'native:'+id,
+     seed.createLogicalSessionRoute({logicalSessionId:worker.id,legacySessionId:worker.id,providerThreadId:'native:'+id,
        providerId:'provider:test',boundCwd:process.cwd(),projectId:'project:one',sessionKind:'worker',parentLogicalSessionId:parentId});
    }
  });
  try {
-   const child = await f.store.getSession('child-current');
+   const child = await f.store.getSession('session:child-current');
    assert.equal(child.parentLogicalSessionId, 'session:worker-parent');
    assert.equal('boundParentWorkerSessionId' in child, false);
-   assert.equal((await f.store.getSession('child-history')).parentLogicalSessionId, null);
+   assert.equal((await f.store.getSession('session:child-history')).parentLogicalSessionId, null);
  } finally { await f.close(); }
 });
 
 test('cleanup rejects other tasks and records failure independently of the completed merge',async()=>{
  const id='worktree_integration:cleanup', workerSessionId='session:worker-opaque-cleanup-helper';
  const f=await fixture(null,workerSessionId,seed=>{
-   seed.db.run("UPDATE sessions SET status='idle' WHERE id='worker'");
+   seed.db.run("UPDATE sessions SET status='idle' WHERE id=?",[workerSessionId]);
    seed.db.run("UPDATE logical_sessions SET active_workspace_id='worktree:one',repository_id='repository:one',processing_source='child_reclamation', processing_job_id=? WHERE logical_session_id=?",[id,workerSessionId]);
  });
  try{
   const actor={type:'conflict_cleanup',id};
   const job=await f.store.createWorktreeIntegrationJob({id,repositoryId:'repository:one',status:'completed',
-    phase:'completed',planFingerprint:'pin',details:{plan:{items:[]},conflictAutomation:{workerSessionId,sessionId:'worker',workspaceId:'worktree:one'}}});
-  assert.equal((await f.store.getSession('worker')).sessionPurpose, 'temporaryProcessing');
+    phase:'completed',planFingerprint:'pin',details:{plan:{items:[]},conflictAutomation:{workerSessionId,sessionId:workerSessionId,workspaceId:'worktree:one'}}});
+  assert.equal((await f.store.getSession(workerSessionId)).sessionPurpose, 'temporaryProcessing');
   assert.equal((await f.store.getSession('source')).sessionPurpose, 'ordinary');
   assert.equal(await f.store.readWorkerSessionDeletionAuthorization(actor,'session:worker-one'),false);
   assert.equal(await f.store.readWorkerSessionDeletionAuthorization(actor,workerSessionId),true);
@@ -264,27 +264,27 @@ test('cleanup rejects other tasks and records failure independently of the compl
 for (const own of [true, false]) test("conflict cleanup checks the owner of process wakes, answers and checklist continuations: " + own, async () => {
  const id="worktree_integration:owned", workerSessionId="session:conflict-owned";
  const f=await fixture(null,workerSessionId,seed=>{
-   seed.db.run("UPDATE sessions SET status='idle' WHERE id='worker'");
+   seed.db.run("UPDATE sessions SET status='idle' WHERE id=?",[workerSessionId]);
    seed.db.run("UPDATE logical_sessions SET active_workspace_id='worktree:one',repository_id='repository:one',processing_source='worktree_management', processing_job_id=? WHERE logical_session_id=?",[id,workerSessionId]);
    const owner=own ? workerSessionId : "session:source";
    const now=new Date().toISOString();
    seed.db.run(`INSERT INTO session_automations (automation_id,logical_session_id,message_json,schedule_type,timezone,
      status,source_type,source_id,environment,created_at,updated_at)
      VALUES ('test-exit',?,'{}','process','UTC','completed','session',?,'test',?,?)`,[owner,owner,now,now]);
-   seed.upsertTimelineItemProjection("worker",{id:"question",turnId:"turn",type:"userInput",status:"submitted"});
+   seed.upsertTimelineItemProjection(workerSessionId,{id:"question",turnId:"turn",type:"userInput",status:"submitted"});
    for (const [operationId,source] of [
      ["merge",{type:"worktree-integration"}],
      ["checklist",{type:"mailbox_event",checklistContinuation:{instructionId:"merge"}}],
      ["answer",{type:"desktop",userInputItemId:"question",userInputTurnId:"turn"}],
      ["wake",{type:"scheduled_session_task",automationId:"test-exit",triggerKind:"process"}]
    ]) {
-     seed.enqueueAgentTask({operationId,sessionId:"worker",agentId:"agent:worker",kind:"user",text:operationId,priority:100,source});
+     seed.enqueueAgentTask({operationId,sessionId:workerSessionId,agentId:"agent:worker",kind:"user",text:operationId,priority:100,source});
      seed.updateAgentTask(operationId,{status:"completed"});
    }
  });
  try {
    await f.store.createWorktreeIntegrationJob({id,repositoryId:"repository:one",status:"completed",phase:"completed",
-     planFingerprint:"pin",details:{plan:{items:[]},conflictAutomation:{workerSessionId,sessionId:"worker",workspaceId:"worktree:one"}}});
+     planFingerprint:"pin",details:{plan:{items:[]},conflictAutomation:{workerSessionId,sessionId:workerSessionId,workspaceId:"worktree:one"}}});
    const auth=f.store.readWorkerSessionDeletionAuthorization({type:"conflict_cleanup",id},workerSessionId);
    if (own) assert.equal(await auth,true);
    else await assert.rejects(auth,{code:"CONFLICT_SESSION_CONTINUED"});
@@ -294,31 +294,31 @@ for (const own of [true, false]) test("conflict cleanup checks the owner of proc
 for (const status of ["queued","running","completed"]) test("conflict cleanup preserves an additional user instruction ("+status+")",async()=>{
  const id="worktree_integration:user",workerSessionId="session:conflict-user";
  const f=await fixture(null,workerSessionId,seed=>{
-   seed.db.run("UPDATE sessions SET status='idle' WHERE id='worker'");
+   seed.db.run("UPDATE sessions SET status='idle' WHERE id=?",[workerSessionId]);
    seed.db.run("UPDATE logical_sessions SET active_workspace_id='worktree:one',repository_id='repository:one',processing_source='worktree_management', processing_job_id=? WHERE logical_session_id=?",[id,workerSessionId]);
-   seed.enqueueAgentTask({operationId:"follow-up",sessionId:"worker",agentId:"agent:worker",kind:"user",text:"继续",priority:100,source:{type:"desktop"}});
+   seed.enqueueAgentTask({operationId:"follow-up",sessionId:workerSessionId,agentId:"agent:worker",kind:"user",text:"继续",priority:100,source:{type:"desktop"}});
    if(status!=="queued")seed.updateAgentTask("follow-up",{status});
  });
  try {
    await f.store.createWorktreeIntegrationJob({id,repositoryId:"repository:one",status:"completed",phase:"completed",
-     planFingerprint:"pin",details:{plan:{items:[]},conflictAutomation:{workerSessionId,sessionId:"worker",workspaceId:"worktree:one"}}});
+     planFingerprint:"pin",details:{plan:{items:[]},conflictAutomation:{workerSessionId,sessionId:workerSessionId,workspaceId:"worktree:one"}}});
    await assert.rejects(f.store.readWorkerSessionDeletionAuthorization({type:"conflict_cleanup",id},workerSessionId),
      {code:status==="completed"?"CONFLICT_SESSION_CONTINUED":"CONFLICT_CLEANUP_BUSY"});
    assert.equal((await f.store.getAgentTask("follow-up")).status,status);
-   assert.equal((await f.store.getSession("worker")).archived,false);
+   assert.equal((await f.store.getSession(workerSessionId)).archived,false);
  } finally {await f.close();}
 });
 
 test('pending question survives restart and excludes the conflict task from deletion',async()=>{
  const id='worktree_integration:wait',workerSessionId='session:conflict-wait';
  const f=await fixture(null,workerSessionId,seed=>{
-   seed.db.run("UPDATE sessions SET status='idle' WHERE id='worker'");
+   seed.db.run("UPDATE sessions SET status='idle' WHERE id=?",[workerSessionId]);
    seed.db.run("UPDATE logical_sessions SET active_workspace_id='worktree:one',repository_id='repository:one',processing_source='child_reclamation', processing_job_id=? WHERE logical_session_id=?",[id,workerSessionId]);
-   seed.upsertTimelineItemProjection('worker',{id:'question',turnId:'turn',type:'userInput',status:'pending'});
+   seed.upsertTimelineItemProjection(workerSessionId,{id:'question',turnId:'turn',type:'userInput',status:'pending'});
  });
  try{
    await f.store.createWorktreeIntegrationJob({id,repositoryId:'repository:one',status:'completed',phase:'completed',
-     planFingerprint:'pin',details:{plan:{items:[]},conflictAutomation:{workerSessionId,sessionId:'worker',workspaceId:'worktree:one'}}});
+     planFingerprint:'pin',details:{plan:{items:[]},conflictAutomation:{workerSessionId,sessionId:workerSessionId,workspaceId:'worktree:one'}}});
    const store=await f.restart();
    await assert.rejects(store.readWorkerSessionDeletionAuthorization({type:'conflict_cleanup',id},workerSessionId),{code:'CONFLICT_CLEANUP_WAITING_INPUT'});
    assert.equal((await store.getWorktreeIntegrationJob(id)).status,'completed');
@@ -344,7 +344,7 @@ test('recovery releases a deletion held before any Provider stop for explicit re
 async function interruptedDeletion(t, { held = true, checkpoint = false } = {}) {
   const f = await fixture(null, "session:worker-one", seed => {
     const now = new Date().toISOString();
-    seed.upsertSession({ ...seed.getSession("worker"), status: "complete" });
+    seed.upsertSession({ ...seed.getSession("session:worker-one"), status: "complete" });
     seed.db.run(`INSERT INTO session_delivery_worktrees(worker_session_id,repository_id,worktree_id,startup_operation_id,created_at,updated_at)
       VALUES ('session:worker-one','repository:one','worktree:one','startup:one',?,?)`, [now, now]);
   });
@@ -352,7 +352,7 @@ async function interruptedDeletion(t, { held = true, checkpoint = false } = {}) 
   const actor = { type: "user", id: "user:local-macos" };
   const target = { version: 1, workerSessionId: f.input.workerSessionId, projectId:'project:one',parentWorkerSessionId: null, repositoryId: "repository:one",
     worktreeId: "worktree:one", path: f.allocation.canonicalWorktreePath, branchName: "task/one",
-    headOid: oid, statusSummary: "", bindingRevision: 1, sessionIds: ["worker"], artifactIds: [] };
+    headOid: oid, statusSummary: "", bindingRevision: 1, sessionIds: ["session:worker-one"], artifactIds: [] };
   const input = { actor, target, mode: "force", deleteWorktree: true, acknowledgeDataLoss: true, artifactDisposition: "delete" };
   const { operationId } = await f.store.beginAuthorizedWorkerSessionDeletion(target.workerSessionId, input, "delete:interrupted");
   const claim = await f.store.claimWorkerSessionDeletionPass(operationId);
@@ -392,7 +392,7 @@ for (const held of [false, true]) test(`startup releases only an intact user del
 
 for (const change of ["head", "dirty", "checkpoint", "inspection", "session"]) test(`interrupted cleanup stays fenced after ${change} changes`, async t => {
   const { service, store, operationId, target, worktree, calls } = await interruptedDeletion(t, { checkpoint: change === "checkpoint" });
-  if (change === "session") await store.deleteSession("worker");
+  if (change === "session") await store.deleteSession("session:worker-one");
   if (change === "head") worktree.headOid = "b".repeat(40);
   if (change === "dirty") worktree.dirty = true;
   if (change === "inspection") service.inspectWorktree = async () => { throw new Error("Unavailable"); };

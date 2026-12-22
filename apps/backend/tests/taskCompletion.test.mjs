@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createHostToolCatalog } from "../src/application/hostToolCatalogComposition.mjs";
-import { createSessionTaskCommands } from "../src/application/sessionTaskCommands.mjs";
+import { createWorkerSessionCommands } from "../src/application/sessionTaskCommands.mjs";
 import { createAsyncSessionToolContextResolver } from "../src/application/sessionToolScope.mjs";
 import { ToolHostService } from "../src/application/toolHostService.mjs";
 import { CollaborationCore } from "../src/collaboration/collaborationCore.mjs";
@@ -277,7 +277,7 @@ async function sessionFixture(t) {
     await f.store.close();
     await rm(f.directory, { recursive: true, force: true });
   });
-  const sessionId = "provider-session:completion";
+  const sessionId = f.task.id;
   const logicalSessionId = f.task.id;
   const agentId = f.agent.agentId;
   f.store.createSession({
@@ -302,7 +302,7 @@ async function sessionFixture(t) {
 test("a stale tool call at turn end leaves the next user instruction queued and the binding available", async t => {
   const f = await sessionFixture(t);
   const store = projectWorkspaceTestStore(f.store);
-  const commands = createSessionTaskCommands({
+  const commands = createWorkerSessionCommands({
     store, childDeliveryApprovalService: f.service, presentTaskForClient: presentTaskAcceptance
   });
   const host = new ToolHostService({

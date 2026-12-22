@@ -21,7 +21,7 @@ function createStartedWorkerSession(store) {
   store.createProject({ id: "o1", name: "Project", contributorAgentIds: [agent.agentId] });
   store.createWorkerSession({ id: "session:wi1", projectId: "o1", title: "Worker", mainAgentId: agent.agentId });
   store.createSession({
-    id: "s1", title: "Worker", provider: "codex-app-server", status: "running",
+    id: "session:wi1", title: "Worker", provider: "codex-app-server", status: "running",
     sessionKind: "worker", projectId: "o1", workerSessionId: "session:wi1", agentId: "a1"
   });
 }
@@ -34,7 +34,7 @@ test("retrieveMemory 按作用域聚合 + 关键词匹配", async () => {
       ownerType: "workerSession",
       ownerId: "session:wi1",
       workerSessionId: "session:wi1",
-      sourceSessionId: "s1",
+      sourceSessionId: "session:wi1",
       kind: "lesson",
       content: "SQLite 外键要手动开",
       confidence: 0.9
@@ -43,7 +43,7 @@ test("retrieveMemory 按作用域聚合 + 关键词匹配", async () => {
       ownerType: "workerSession",
       ownerId: "session:wi1",
       workerSessionId: "session:wi1",
-      sourceSessionId: "s1",
+      sourceSessionId: "session:wi1",
       kind: "fact",
       content: "无关内容",
       confidence: 0.9
@@ -85,13 +85,13 @@ test("search 去抖缓存：第二次命中 cached", async () => {
       content: "git commit 流程"
     });
     const hub = new HubService({ store });
-    const scope = { agentId: "a1", sessionId: "s1", projectId: "o1", workerSessionId: "session:wi1" };
+    const scope = { agentId: "a1", sessionId: "session:wi1", projectId: "o1", workerSessionId: "session:wi1" };
 
     const first = hub.search("git commit", scope);
     assert.equal(first.cached, false);
     assert.equal(first.found, true);
 
-    assert.equal(store.selectOne("SELECT worker_session_id FROM hub_intent_cache WHERE session_id=?", ["s1"]).worker_session_id,
+    assert.equal(store.selectOne("SELECT worker_session_id FROM hub_intent_cache WHERE session_id=?", ["session:wi1"]).worker_session_id,
       scope.workerSessionId);
     const second = hub.search("git commit", scope);
     assert.equal(second.cached, true);
@@ -111,8 +111,8 @@ test("discover none 三岔路 + 活跃工具集", async () => {
     assert.equal(noneResult.found, false);
     assert.equal(noneResult.decision, "none");
 
-    hub.registerActiveTool("s1", "git_commit", { desc: "git 提交" });
-    const tools = hub.listActiveTools("s1");
+    hub.registerActiveTool("session:wi1", "git_commit", { desc: "git 提交" });
+    const tools = hub.listActiveTools("session:wi1");
     assert.equal(tools.length, 1);
     assert.equal(tools[0].tool_name, "git_commit");
   } finally {
@@ -128,7 +128,7 @@ test("缓存 key 含 agentId：同 task 不同 agent 不误命中", async () => 
     // a1 有 procedure 记忆，a2 没有
     store.createMemory({ ownerType: "agent", ownerId: "a1", kind: "procedure", content: "git commit 流程" });
     const hub = new HubService({ store });
-    const shared = { projectId: "o1", workerSessionId: "session:wi1", sessionId: "s1" };
+    const shared = { projectId: "o1", workerSessionId: "session:wi1", sessionId: "session:wi1" };
 
     const first = hub.search("git commit", { ...shared, agentId: "a1" });
     assert.equal(first.cached, false);

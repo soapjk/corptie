@@ -32,17 +32,17 @@ async function fixture() {
   await store.initialize();
   const agent = store.createAgent({ id: "agent:recall", name: "Recall" });
   store.createProject({ id: "work:recall", name: "Recall", contributorAgentIds: [agent.agentId] });
-  store.createWorkerSession({ id: "session:worker-recall", projectId: "work:recall", title: "Recall", mainAgentId: agent.agentId });
+  store.createWorkerSession({ id: "session:recall", projectId: "work:recall", title: "Recall", mainAgentId: agent.agentId });
   store.createSession({
     id: "session:recall", title: "Recall", provider: "codex-app-server", status: "running",
     sessionKind: "worker", agentId: agent.agentId,
-    projectId: "work:recall", workerSessionId: "session:worker-recall"
+    projectId: "work:recall", workerSessionId: "session:recall"
   });
   return {
     directory, dbPath, configPath, store,
     scope: {
       sessionId: "session:recall", agentId: agent.agentId,
-      projectId: "work:recall", workerSessionId: "session:worker-recall"
+      projectId: "work:recall", workerSessionId: "session:recall"
     }
   };
 }
@@ -63,7 +63,7 @@ test("startup needs an intent and ranks relevant trusted memories by scope", asy
     memory(f.store, { ownerType: "agent", ownerId: "agent:recall", content: "same agent" });
     memory(f.store, { ownerType: "project", ownerId: "work:recall", content: "same project" });
     memory(f.store, {
-      ownerType: "workerSession", ownerId: "session:worker-recall", workerSessionId: "session:worker-recall",
+      ownerType: "workerSession", ownerId: "session:recall", workerSessionId: "session:recall",
       sourceSessionId: "session:recall", content: "same work item"
     });
     memory(f.store, { content: "untrusted", sourceType: "extracted", trustLevel: "untrusted" });
@@ -622,7 +622,7 @@ test("pre-compaction preservation, consolidation audit/rollback, and recall audi
       sessionId: "session:recall", content: "Recover this before compaction", sourceEventSeqs: [1, 2]
     });
     const second = memory(f.store, {
-      ownerType: "workerSession", ownerId: "session:worker-recall", workerSessionId: "session:worker-recall",
+      ownerType: "workerSession", ownerId: "session:recall", workerSessionId: "session:recall",
       sourceSessionId: "session:recall", content: "Second trusted checkpoint"
     });
     const consolidated = lifecycle.consolidate({
@@ -634,7 +634,7 @@ test("pre-compaction preservation, consolidation audit/rollback, and recall audi
     assert.equal(f.store.getMemory(consolidated.memory.id).promotion_status, "rolled_back");
 
     const untrusted = memory(f.store, {
-      ownerType: "workerSession", ownerId: "session:worker-recall", workerSessionId: "session:worker-recall",
+      ownerType: "workerSession", ownerId: "session:recall", workerSessionId: "session:recall",
       sourceSessionId: "session:recall", content: "untrusted",
       sourceType: "extracted", trustLevel: "untrusted"
     });

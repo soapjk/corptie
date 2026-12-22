@@ -52,12 +52,12 @@ async function fixture(t, providerId = "codex-app-server") {
   const parent = store.createWorkerSession({ projectId: project.id, title: "Parent", mainAgentId: role.agentId });
   let sessions = 0;
   const open = (name, workerSessionId, cwd = main) => {
-    const id = `provider:${name}`;
+    const id = workerSessionId ?? `provider:${name}`;
     store.createSession({ id, title: name, agentId: role.agentId, provider: providerId, projectId: project.id,
       workerSessionId, sessionKind: workerSessionId ? "worker" : "projectChat", cwd, deferWorkerSessionProjection: true });
     store.createLogicalSessionRoute({ logicalSessionId: workerSessionId ?? `logical:${name}`, legacySessionId: id,
       sessionKind: workerSessionId ? "worker" : "projectChat", projectId: project.id,
-      providerThreadId: name, providerSessionId: id, providerId, boundCwd: cwd, sessionName: name });
+      providerThreadId: name, providerSessionId: `provider:${name}`, providerId, boundCwd: cwd, sessionName: name });
     core.bindSession({ agentId: role.agentId, sessionId: id });
     return store.getSession(id);
   };
@@ -173,7 +173,7 @@ for (const providerId of ["codex-app-server", "claude-sdk", "openclacky"]) {
     assert.equal((await f.dispatch.get(id)).status, "failed");
     assert.equal((await f.dispatch.get(id)).target_worker_session_id, null);
     const child = f.store.selectOne("SELECT *,logical_session_id AS id FROM logical_sessions WHERE session_kind='worker' AND parent_logical_session_id=?", [f.parent.id]);
-    const old = await f.application.taskStartup({ workerSessionId: child.id, sourceSessionId: f.metadata.sessionId });
+    const old = await f.application.workerSessionStartup({ workerSessionId: child.id, sourceSessionId: f.metadata.sessionId });
     assert.equal(old.canRetry, true, JSON.stringify(old));
     const progress = await f.dispatch.progress.refresh(admission.batchId);
     assert.equal(progress.items[0].state, "blocked");
@@ -225,7 +225,7 @@ test("a restored parent resource permits an explicit retry of its actionable pre
   await f.dispatch.runDispatch(id);
   assert.equal((await f.dispatch.get(id)).error_code, "PARENT_WORKTREE_REQUIRED");
   const child = f.store.selectOne("SELECT logical_session_id AS id FROM logical_sessions WHERE session_kind='worker' AND parent_logical_session_id=?", [f.parent.id]);
-  assert.equal((await f.application.taskStartup({ workerSessionId: child.id, sourceSessionId: f.metadata.sessionId })).canRetry, true);
+  assert.equal((await f.application.workerSessionStartup({ workerSessionId: child.id, sourceSessionId: f.metadata.sessionId })).canRetry, true);
   f.store.db.run("UPDATE git_worktrees SET availability='available' WHERE worktree_id=?", [f.parentTree.worktreeId]);
   await f.retry(id); await f.dispatch.runDispatch(id);
   assert.equal((await f.dispatch.get(id)).status, "queued", (await f.dispatch.get(id)).error_message);

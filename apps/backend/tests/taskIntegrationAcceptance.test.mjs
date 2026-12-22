@@ -251,7 +251,7 @@ test("self delivery commits a dirty child and merges into its parent ahead of a 
     artifactService:{verifyRepositoryPromotion:async()=>false},deletionService:{},prepareProtection:async()=>{}});
   jobs.authorizeShadowDelivery = async id => Boolean(await service.assertAuthority(id));
   jobs.onEvent = (type,payload)=>service.onRuntimeEvent(type,payload);
-  const sessionId = "session:worker", logicalSessionId = child.id;
+  const sessionId = child.id, logicalSessionId = sessionId;
   const agent = f.store.createAgent({name:"Followup",role:"independentContributor"});
   f.store.upsertSession({id:sessionId,title:"Worker",status:"complete",provider:"provider:test",
     sessionKind:"worker",projectId:child.project_id,workerSessionId:child.id,agentId:agent.agentId});

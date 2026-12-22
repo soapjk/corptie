@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { migrateWorkerFixture } from "./helpers/sessionIdentityFixture.mjs";
 import { CollaborationCore } from "../src/collaboration/collaborationCore.mjs";
 import { AgentContextService } from "../src/application/agentContextService.mjs";
 import { HubService } from "../src/application/hubService.mjs";
@@ -19,33 +20,48 @@ async function fixture(options = {}) {
     dbPath: join(directory, "corptie.sqlite"),
     configPath: join(directory, "config.json")
   });
-  await store.initialize();
+  try {
+    return await setup(store, directory, options);
+  } catch (error) {
+    await store.close();
+    await rm(directory, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+async function setup(store, directory, options) {
+  await store.initialize({ performMigrations: !options.migrated, initializeRuntimeIndexes: !options.migrated });
   store.readMemoryTopicSnapshot = sessionId => ({ profile: store.getSessionMemoryTopics(sessionId)?.profile ?? null });
-  const core = new CollaborationCore(store);
-  const agent = store.createAgent({ name: "Memory Agent", provider: "codex-app-server" });
+  let agent;
+  if (options.migrated) {
+    ({ agent } = migrateWorkerFixture(store, { sessionId: "session:current", provider: "codex-app-server" }));
+  } else {
+    agent = store.createAgent({ name: "Memory Agent", provider: "codex-app-server" });
+    store.createProject({
+      id: "work:bound",
+      name: "Bound_Work",
+      contributorAgentIds: [agent.agentId]
+    });
+    store.createWorkerSession({
+      id: "session:current",
+      projectId: "work:bound",
+      title: "Bound_Task",
+      mainAgentId: agent.agentId
+    });
+    store.upsertSession({
+      id: "session:current",
+      title: "Current",
+      provider: "codex-app-server",
+      status: "running",
+      sessionKind: "worker",
+      agentId: agent.agentId,
+      projectId: "work:bound",
+      workerSessionId: "session:current"
+    });
+    store.bindSessionToWorkerSession("session:current", "session:current", "work:bound");
+  }
   const other = store.createAgent({ name: "Other Agent", provider: "claude-sdk" });
-  store.createProject({
-    id: "work:bound",
-    name: "Bound_Work",
-    contributorAgentIds: [agent.agentId]
-  });
-  store.createWorkerSession({
-    id: "session:worker-bound",
-    projectId: "work:bound",
-    title: "Bound_Task",
-    mainAgentId: agent.agentId
-  });
-  store.upsertSession({
-    id: "session:current",
-    title: "Current",
-    provider: "codex-app-server",
-    status: "running",
-    sessionKind: "worker",
-    agentId: agent.agentId,
-    projectId: "work:bound",
-    workerSessionId: "session:worker-bound"
-  });
-  store.bindSessionToWorkerSession("session:current", "session:worker-bound", "work:bound");
+  const core = new CollaborationCore(store);
   core.bindSession({ agentId: agent.agentId, sessionId: "session:current" });
   const hubService = new HubService({ store });
   const service = new MemoryOperationService({
@@ -71,8 +87,8 @@ function call(service, actorId, tool, arguments_, metadata = {}) {
 test("a role and a claimed logical ID cannot substitute for the authenticated projection", async () => {
   const f = await fixture();
   try {
-    for (const claim of [{ sessionId: null }, { sessionId: "session:worker-bound" },
-      { logicalSessionId: "session:other" }, { workerSessionId: "session:current" }]) {
+    for (const claim of [{ sessionId: null }, { sessionId: "session:other" },
+      { logicalSessionId: "session:other" }, { workerSessionId: "session:other" }]) {
       await assert.rejects(() => call(f.service, f.agent.agentId, "corptie_memory_remember",
         { content: "private fact", kind: "fact" }, claim), { code: "MEMORY_SESSION_SCOPE_REQUIRED" });
     }
@@ -85,7 +101,7 @@ test("a role and a claimed logical ID cannot substitute for the authenticated pr
         { code: "MEMORY_SESSION_SCOPE_REQUIRED" });
     }
     f.store.getSession = original;
-    assert.deepEqual(f.store.listMemoriesByOwner("workerSession", "session:worker-bound"), []);
+    assert.deepEqual(f.store.listMemoriesByOwner("workerSession", "session:current"), []);
   } finally {
     await f.store.close();
     await rm(f.directory, { recursive: true, force: true });
@@ -93,9 +109,10 @@ test("a role and a claimed logical ID cannot substitute for the authenticated pr
 });
 
 test("workerSession scope agrees across tools, manual input, storage and authorization", async () => {
-  const f = await fixture();
+  const f = await fixture({ migrated: true });
   try {
-    const scope = "workerSession", ownerId = "session:worker-bound";
+    const scope = "workerSession", ownerId = f.store.getSession("session:current").workerSessionId;
+    assert.notEqual(ownerId, "session:current");
     const run = (name, args) => call(f.service, f.agent.agentId, "corptie_memory_" + name, args);
     const input = { ownerType: scope, ownerId, sourceSessionId: "session:current", kind: "fact", content: "Private fact" };
     for (const name of ["corptie_memory_list", "corptie_memory_remember"]) {
@@ -137,8 +154,8 @@ test("manual remember defaults to the current Worker Session and preserves prove
       tags: ["style"]
     });
     assert.equal(remembered.memory.ownerType, "workerSession");
-    assert.equal(remembered.memory.ownerId, "session:worker-bound");
-    assert.equal(remembered.memory.workerSessionId, "session:worker-bound");
+    assert.equal(remembered.memory.ownerId, "session:current");
+    assert.equal(remembered.memory.workerSessionId, "session:current");
     assert.equal(remembered.memory.sourceType, "user");
     assert.equal(remembered.memory.sourceSessionId, "session:current");
     assert.deepEqual(remembered.memory.sourceEventSeqs, [1]);
@@ -149,7 +166,7 @@ test("manual remember defaults to the current Worker Session and preserves prove
     const nextSessionRecall = await f.hubService.retrieveMemory("summarize changes", {
       agentId: f.agent.agentId,
       projectId: "work:bound",
-      workerSessionId: "session:worker-bound"
+      workerSessionId: "session:current"
     }, { touch: false });
     assert.equal(nextSessionRecall[0].id, remembered.memory.id);
     const startupContext = await new AgentContextService({
@@ -157,13 +174,13 @@ test("manual remember defaults to the current Worker Session and preserves prove
       hubService: f.hubService
     }).buildAgentContext(f.agent.agentId, {
       intent: "summarize changes",
-      scope: { projectId: "work:bound", workerSessionId: "session:worker-bound" }
+      scope: { projectId: "work:bound", workerSessionId: "session:current" }
     });
     assert.match(startupContext.instructions, /Always summarize changes concisely/);
     const bootstrapIdentity = await new AgentContextService({
       store: f.store, hubService: f.hubService
     }).buildAgentContext(f.agent.agentId, {
-      scope: { sessionId: "session:current", projectId: "work:bound", workerSessionId: "session:worker-bound" },
+      scope: { sessionId: "session:current", projectId: "work:bound", workerSessionId: "session:current" },
       includeMemories: false
     });
     assert.deepEqual(bootstrapIdentity.memories, []);
@@ -228,7 +245,7 @@ test("remember derives Project/Task owners and rejects every unbound scope", asy
       kind: "lesson",
       scope: "workerSession"
     });
-    assert.equal(task.memory.ownerId, "session:worker-bound");
+    assert.equal(task.memory.ownerId, "session:current");
 
     f.store.upsertSession({
       id: "session:assistant",
@@ -494,7 +511,7 @@ test("automatic extraction and manual memory use distinct source_type with exact
     }] }).extractFromSession("session:current", {
       agentId: f.agent.agentId,
       projectId: "work:bound",
-      workerSessionId: "session:worker-bound"
+      workerSessionId: "session:current"
     });
     assert.equal(extracted[0].source_type, "extracted");
     assert.equal(extracted[0].source_session_id, "session:current");

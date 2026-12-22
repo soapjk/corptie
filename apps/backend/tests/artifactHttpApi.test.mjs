@@ -115,6 +115,8 @@ test("worker routes require the exact worker owner and retire historical aliases
   for (const overrides of [{ sessionKind: "projectChat" }, { workerSessionId: "logical:other" }]) {
     const service = { store: workerStore(overrides) };
     assert.equal((await exchange({ method: "GET", path, service })).statusCode, 404);
+    const general = await exchange({ method: "GET", path: "/sessions/logical%3Aone/artifacts", service });
+    assert.equal(general.statusCode, 409);
   }
   assert.equal(handleArtifactHttpRequest({ url: new URL("http://local/tasks/task%3Aone/artifacts") }), false);
 });

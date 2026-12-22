@@ -15,8 +15,7 @@ export async function handleSessionArtifactHttp({ request, response, url, prefix
   if (match[2] && !writesAllowed) fail('DEVELOPMENT_PREVIEW_READ_ONLY', 403);
   await revalidate();
   const id = decodeURIComponent(match[1]);
-  const owner = await requireSessionOwner(service.store, id);
-  if (workerRoute && (owner.sessionKind !== "worker" || owner.workerSessionId !== id)) fail("SESSION_NOT_FOUND", 404);
+  const owner = await requireSessionOwner(service.store, id, { workerOnly: workerRoute });
   const context = { kind: 'local_user', actorId, projectId: owner.projectId, revalidateUser: revalidate };
   if (!match[2]) {
     if ([...url.searchParams.keys()].some(key => !['limit','offset','includeTotal'].includes(key) || url.searchParams.getAll(key).length !== 1)) fail('ARTIFACT_INVALID_QUERY', 400);

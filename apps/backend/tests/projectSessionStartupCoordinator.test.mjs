@@ -168,7 +168,7 @@ for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
           url: new URL(`http://localhost/sessions/${encodeURIComponent(session.id)}/startup-recovery`),
           response: { writeHead(status) { this.status = status; }, end(json) { resolve({ status: this.status, body: JSON.parse(json) }); } },
           projectService: new ProjectApplicationService({ store }),
-          workerSessionStartupRecovery: (args, retry) => retry ? service.retryWorkerSessionStartup(args) : service.workerSessionStartup(args)
+          sessionStartupRecovery: (args, retry) => retry ? service.retryWorkerSessionStartup(args) : service.workerSessionStartup(args)
         });
       });
       assert.equal((await request("POST", { "x-corptie-logical-session-id": "session:source" })).status, 403);
@@ -669,14 +669,14 @@ test("an existing Worker Session rejects a second startup before side effects", 
   const f = await fixture();
   try {
     f.store.createSession({
-      id: "provider:existing", title: "Existing", provider: "codex-app-server",
+      id: f.task.id, title: "Existing", provider: "codex-app-server",
       agentId: "agent:worker", sessionKind: "worker", projectId: "work:one",
-      workerSessionId: "session:one", cwd: f.directory
+      workerSessionId: f.task.id, cwd: f.directory
     });
     await assert.rejects(
       f.service.start(input("start:duplicate")),
       (error) => error.code === "START_TASK_SESSION_ALREADY_EXISTS"
-        && error.sessionId === "provider:existing"
+        && error.sessionId === f.task.id
     );
     assert.equal(f.calls.prepare, 0);
     assert.equal(f.calls.create, 0);
@@ -1394,7 +1394,7 @@ function desktopCreation(f, { supported = true } = {}) {
       url: new URL(path, "http://localhost"),
       response: { writeHead(status) { this.status = status; }, end(json) { resolve({ status: this.status, body: JSON.parse(json) }); } },
       projectService, startProjectSession: command => startup.start(command),
-      workerSessionStartupRecovery: (input, retry) => retry ? startup.retryWorkerSessionStartup(input) : startup.workerSessionStartup(input),
+      sessionStartupRecovery: (input, retry) => retry ? startup.retryWorkerSessionStartup(input) : startup.workerSessionStartup(input),
       deleteFailedStartupSession: (...args) => deletion.deleteFailedStartupSession(...args)
     });
   });

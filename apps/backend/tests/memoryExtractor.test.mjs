@@ -15,12 +15,22 @@ async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), "corptie-memory-model-"));
   const store = new CorptieStore({ dbPath: join(directory, "store.sqlite"),
     configPath: join(directory, "config.json") });
+  try {
+    return await setup(store, directory);
+  } catch (error) {
+    await store.close();
+    await rm(directory, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+async function setup(store, directory) {
   await store.initialize();
   store.createAgent({ id: "agent:a", name: "A", role: "independentContributor" });
   store.createProject({ id: "work:a", name: "A", contributorAgentIds: ["agent:a"] });
-  store.createWorkerSession({ id: "session:worker-a", projectId: "work:a", title: "A", mainAgentId: "agent:a" });
+  store.createWorkerSession({ id: "session:a", projectId: "work:a", title: "A", mainAgentId: "agent:a" });
   store.createSession({ id: "session:a", title: "A", provider: "test-provider", status: "running",
-    sessionKind: "worker", agentId: "agent:a", projectId: "work:a", workerSessionId: "session:worker-a" });
+    sessionKind: "worker", agentId: "agent:a", projectId: "work:a", workerSessionId: "session:a" });
   return { store, directory, close: async () => {
     await store.close(); await rm(directory, { recursive: true, force: true });
   } };
@@ -112,8 +122,8 @@ test("one user message can yield separate atomic memories with the same evidence
 });
 
 test("explicit scope is independent of kind and Global is available without a Project", () => {
-  assert.deepEqual(ownerForKind("procedure", { workerSessionId: "session:worker-a" }, "workerSession"),
-    { ownerType: "workerSession", ownerId: "session:worker-a" });
+  assert.deepEqual(ownerForKind("procedure", { workerSessionId: "session:a" }, "workerSession"),
+    { ownerType: "workerSession", ownerId: "session:a" });
   assert.deepEqual(ownerForKind("fact", {}, "global"),
     { ownerType: "global", ownerId: "user:local" });
   assert.equal(ownerForKind("preference", {}, "project"), null);
@@ -154,7 +164,7 @@ test("model extraction uses the selected background Provider instead of the sour
       }
     }, cwd: "/tmp" });
     assert.deepEqual(await classify([{ sequence: 1, role: "user", text: "Preference" }], {
-      scope: { providerId: "test-provider", workerSessionId: "session:worker-a" },
+      scope: { providerId: "test-provider", workerSessionId: "session:a" },
       existing: [
         { id: "memory:active", owner_type: "workerSession", kind: "preference", content: "List view", promotion_status: "active",
           independentChoice: "I choose the list view." },
@@ -285,11 +295,11 @@ test("a repeated choice needs a still-visible user source in a different TaskSes
         eventSequence: first.sequence, role: "user", evidenceRanges: [
           { eventSequence: first.sequence, start: 0, end: choice.length, quote: choice }
         ] } } });
-    s.createWorkerSession({ id: "session:worker-b", projectId: "work:a", title: "B", mainAgentId: "agent:a" });
-    s.createWorkerSession({ id: "session:worker-c", projectId: "work:a", title: "C", mainAgentId: "agent:a" });
-    const run = async (sessionId, workerSessionId, { offered, withdraw = false }) => {
+    s.createWorkerSession({ id: "session:edited", projectId: "work:a", title: "B", mainAgentId: "agent:a" });
+    s.createWorkerSession({ id: "session:other-worker", projectId: "work:a", title: "C", mainAgentId: "agent:a" });
+    const run = async (sessionId, { offered, withdraw = false }) => {
       if (!s.getSession(sessionId)) s.createSession({ id: sessionId, title: sessionId, provider: "test-provider", sessionKind: "worker",
-        projectId: "work:a", workerSessionId, agentId: "agent:a" });
+        projectId: "work:a", workerSessionId: sessionId, agentId: "agent:a" });
       userEvent(s, "source-" + sessionId, "我也选列表视图。", sessionId);
       return new MemoryExtractor({ store: s, classifyMany: async ([event], { existing }) => {
         assert.equal(existing.find(m => m.id === memory.id)?.independentChoice, offered ? choice : undefined);
@@ -298,12 +308,12 @@ test("a repeated choice needs a still-visible user source in a different TaskSes
           retention: { basis: "repeated_choice", evidenceIndex: 0 } })];
       } }).extractFromSession(sessionId);
     };
-    assert.deepEqual(await run("session:a", "session:worker-a", { offered: false }), []);
-    assert.deepEqual(await run("session:edited", "session:worker-b", { offered: true, withdraw: true }), []);
+    assert.deepEqual(await run("session:a", { offered: false }), []);
+    assert.deepEqual(await run("session:edited", { offered: true, withdraw: true }), []);
     assert.equal(s.getMemory(memory.id).promotion_status, "candidate");
     assert.equal(s.listSourceItemsForMemories([memory.id]).length, 0);
     s.upsertTimelineItemProjection("session:a", { id: "choice-a", type: "userMessage", text: choice });
-    const [promoted] = await run("session:other-worker", "session:worker-c", { offered: true });
+    const [promoted] = await run("session:other-worker", { offered: true });
     assert.equal(promoted.id, memory.id);
     assert.equal(promoted.promotion_status, "active");
     assert.equal(s.listSourceItemsForMemories([memory.id]).length, 1);
@@ -587,7 +597,7 @@ test("auto-activated Global Memory is recalled in a different Project Session", 
 test("migration quarantines old extracted candidates and keeps a rollback audit", async () => {
   const f = await fixture();
   try {
-    const old = f.store.createMemory({ ownerType: "workerSession", ownerId: "session:worker-a", workerSessionId: "session:worker-a",
+    const old = f.store.createMemory({ ownerType: "workerSession", ownerId: "session:a", workerSessionId: "session:a",
       kind: "fact", content: "Old heuristic claim", sourceType: "extracted",
       sourceSessionId: "session:a", promotionStatus: "candidate", trustLevel: "untrusted" });
     f.store.db.run("DELETE FROM data_migrations WHERE migration_id = ?",

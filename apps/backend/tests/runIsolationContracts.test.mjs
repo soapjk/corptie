@@ -3,9 +3,28 @@ import assert from "node:assert/strict";
 import { validateStartupBindingReceipt as validateToolsetStartup } from "../src/runtime/projectToolsetContracts.mjs";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
-import { canonicalizeJson, cleanupReceiptSchema, receiptHash, runReceiptSchema, SAFETY_CHECKS, SAFETY_ERROR_CODES, signReceipt, toolsetValidationReceiptSchema, validateReceipt } from "../src/runIsolation/receiptContracts.mjs";
+import { loadProjectCodeReceiptSchema, loadRunIsolationReceiptSchema } from "../src/project-code/projectCodeContracts.mjs";
+import { canonicalizeJson, cleanupReceiptSchema, receiptHash, runReceiptSchema, searchSnapshotReceiptSchema, SAFETY_CHECKS, SAFETY_ERROR_CODES, signReceipt, toolsetValidationReceiptSchema, validateReceipt } from "../src/runIsolation/receiptContracts.mjs";
 import { DEPENDENCY_CONTRACT_MANIFEST, projectToolsetValidationReceiptPointer, resolveToolsetValidationReceiptPointer, validateDependencyManifest, validateStageOwnership, validateStartupBindingReceipt, validateToolsetValidationReceiptPointer } from "../src/runIsolation/dependencyContractManifest.mjs";
 import { fixture, prepareInput, session, startupRef } from "./runIsolationTestHelpers.mjs";
+
+test("run isolation and project code enforce the same closed session identity", async () => {
+  assert.deepEqual(runReceiptSchema, await loadRunIsolationReceiptSchema("RunReceipt"));
+  assert.deepEqual(cleanupReceiptSchema, await loadRunIsolationReceiptSchema("CleanupReceipt"));
+  assert.deepEqual(searchSnapshotReceiptSchema, await loadProjectCodeReceiptSchema());
+  const snapshot = searchSnapshotReceiptSchema.$defs.RepositorySourceSnapshotReceipt;
+  const toolset = toolsetValidationReceiptSchema.properties.identity;
+  for (const schema of [runReceiptSchema, cleanupReceiptSchema, snapshot, toolset]) {
+    assert.equal(schema.additionalProperties, false);
+    assert.ok(schema.required.includes("workerSessionId"));
+    assert.equal(schema.properties.workerSessionId.minLength, 1);
+    assert.equal(Object.hasOwn(schema.properties, "taskId"), false);
+  }
+  for (const schema of [snapshot, toolset]) {
+    assert.ok(schema.required.includes("projectId"));
+    assert.equal(Object.hasOwn(schema.properties, "workId"), false);
+  }
+});
 
 test("approved RunReceipt v6, CleanupReceipt v4 and ToolsetValidationReceipt v3 compile as JSON Schema 2020-12",()=>{const ajv=new Ajv2020({strict:false,allErrors:true});addFormats(ajv);for(const schema of [runReceiptSchema,cleanupReceiptSchema,toolsetValidationReceiptSchema]){assert.equal(ajv.validateSchema(schema),true);assert.equal(typeof ajv.compile(schema),"function");assert.equal(schema.additionalProperties,false)}assert.equal(runReceiptSchema.properties.schemaVersion.const,6);assert.equal(cleanupReceiptSchema.properties.schemaVersion.const,4);assert.equal(toolsetValidationReceiptSchema.properties.schemaVersion.const,3)});
 test("RFC8785 canonicalization has deterministic golden vectors",()=>{assert.equal(canonicalizeJson({b:[true,null,1e30],a:"€"}),'{"a":"€","b":[true,null,1e+30]}');assert.equal(receiptHash({receiptHash:"f".repeat(64),b:2,a:1}),"43258cff783fe7036d8a43033f830adfc60ec037382473548ac742b888292777")});
