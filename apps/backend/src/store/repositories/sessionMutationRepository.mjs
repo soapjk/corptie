@@ -1,4 +1,5 @@
 import { retireArtifactReferenceTarget } from "./artifactRetention.mjs";
+import { retireWorkerProjection } from "../sessionErasure.mjs";
 import { randomUUID } from "node:crypto";
 import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
 import { inferSessionKind, assertExplicitSessionKind, SESSION_KIND } from "../../utils/sessionKinds.mjs";
@@ -329,11 +330,6 @@ export class SessionMutationRepository {
         [timestamp, timestamp, id]
       );
       this.db.run(
-        `UPDATE tasks SET current_session_id = NULL, updated_at = ?
-         WHERE current_session_id = ? AND COALESCE(deletion_status, '') <> 'deleting'`,
-        [timestamp, id]
-      );
-      this.db.run(
         `UPDATE agent_sessions SET unbound_at = COALESCE(unbound_at, ?)
          WHERE session_id = ? AND unbound_at IS NULL`,
         [timestamp, id]
@@ -347,6 +343,9 @@ export class SessionMutationRepository {
          WHERE id = ? AND deleted_at IS NULL`,
         [timestamp, timestamp, id]
       );
+      // Keep the public key until the projection has actually retired. Both
+      // sides and the provider binding change in this writer transaction.
+      retireWorkerProjection(this.db, id);
       this.notifyTimelineDirty(id, { quickMessagesChanged: true, quickMessagesGlobalChanged: true });
     });
     this.scheduleSave();

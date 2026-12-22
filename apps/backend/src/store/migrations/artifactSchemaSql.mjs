@@ -1,5 +1,12 @@
 // Schema text is ordered by migrations/index.mjs; execution remains owned by CorptieStore.
-import { queueArtifactDependents } from "../artifactRetentionSql.mjs";
+// The historical installer runs before the session-identity conversion.
+// Its triggers must reference the columns present at that point.
+const queueArtifactDependents = root => `
+  INSERT OR IGNORE INTO child_artifact_sweep(artifact_id)
+    SELECT artifact_id FROM child_artifact_lifecycle WHERE retired_task_id IS NOT NULL AND artifact_id IN (
+      WITH RECURSIVE downstream(id) AS (${root} UNION
+        SELECT p.artifact_id FROM artifact_consumer_pins p JOIN downstream d ON p.source_id=d.id WHERE p.kind='document')
+      SELECT id FROM downstream);`;
 
 export const artifactAuditPageIndexSql = `CREATE INDEX IF NOT EXISTS idx_artifact_audit_page
   ON artifact_audit_events(artifact_id, created_at DESC, audit_id DESC)`;

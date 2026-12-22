@@ -1,9 +1,23 @@
 import { deleteOwnedWriteReceipts } from "./storeWriteReceipts.mjs";
 
 export function releaseStartupReservation(db, sessionId) {
-  db.run("DELETE FROM task_start_sessions WHERE session_id=?", [sessionId]);
   db.run("UPDATE project_session_startup_operations SET reserved_session_id=NULL WHERE reserved_session_id=?", [sessionId]);
   db.run("UPDATE execution_spaces SET reserved_session_id=NULL WHERE reserved_session_id=?", [sessionId]);
+}
+
+// An empty projection on a live worker denotes a reservation. Detaching an
+// existing projection must instead leave a tombstone, even across a restart.
+export function retireWorkerProjection(db, sessionId) {
+  const owner = db.get(`SELECT l.logical_session_id,s.deleted_at FROM logical_sessions l
+    JOIN sessions s ON s.id=l.legacy_session_id WHERE s.id=? AND s.deleted_at IS NOT NULL
+      AND l.session_kind='worker'`, [sessionId]);
+  if (!owner) return;
+  db.run(`UPDATE provider_thread_bindings SET state='invalid',updated_at=?
+    WHERE logical_session_id=? AND state='active'`, [owner.deleted_at,owner.logical_session_id]);
+  db.run(`UPDATE logical_sessions SET legacy_session_id=NULL,active_thread_id=NULL,
+      deleted_at=COALESCE(deleted_at,?),updated_at=?,routing_version=routing_version+1
+    WHERE logical_session_id=? AND legacy_session_id=?`,
+    [owner.deleted_at,owner.deleted_at,owner.logical_session_id,sessionId]);
 }
 
 export function removeSessionReceipts(store, ids) {
@@ -75,7 +89,7 @@ export function fenceErasedBindings(store, ids) {
 function cleanupPages(job) {
   const ids = [job.sessionId, job.logicalSessionId ?? job.sessionId];
   const owned = "IN (?,?)";
-  const operations = "SELECT task_id FROM agent_operations WHERE session_id IN (?,?)";
+  const operations = "SELECT operation_id FROM agent_operations WHERE session_id IN (?,?)";
   const batches = `SELECT batch_id FROM session_collaboration_batches WHERE operation_id IN (${operations})`;
   const startups = "SELECT startup_operation_id FROM project_session_startup_operations WHERE legacy_session_id IN (?,?) OR logical_session_id IN (?,?)";
   const pages = [];
@@ -94,22 +108,25 @@ function cleanupPages(job) {
     (recipient_session_id IN (?,?) OR (sender_session_id IN (?,?) AND NOT EXISTS
     (SELECT 1 FROM session_collaboration_deliveries d WHERE d.message_id=session_collaboration_messages.message_id AND d.status='delivered')))`,
     [...ids,...ids], "body='',resource_context_json='{}'");
-  for (const table of ["tasks","agents"]) add(table, "current_session_id IN (?,?)", ids, "current_session_id=NULL");
+  // Keep the former owner-release slot so persisted page numbers stay valid.
+  pages.push({ releaseProjection: true });
+  add("agents", "current_session_id IN (?,?)", ids, "current_session_id=NULL");
   add("memories","source_session_id IN (?,?)",ids,"source_session_id=NULL,source_event_sequence=NULL,source_event_seqs_json='[]'");
   for (const table of ["project_session_startup_receipts","project_session_startup_audit","project_session_startup_bindings","project_session_startup_operations"])
     add(table,`startup_operation_id IN (${startups})`,[...ids,...ids]);
   add("observation_turn_executions","logical_session_id IN (?,?)",ids,null,true);
-  for (const table of ["session_recovery_binding_audit","session_recovery_attempts","workspace_transitions","scheduled_session_tasks",
+  for (const table of ["session_recovery_binding_audit","session_recovery_attempts","workspace_transitions","session_automations",
     "session_ability_preferences","session_ability_activations","session_ability_preference_receipts","mcp_runtime_events"]) add(table,"logical_session_id IN (?,?)");
   add("session_collaboration_channel_requests","(request_json!='{}' OR failure_json IS NOT NULL) AND (requesting_session_id IN (?,?) OR requested_recipient_session_id IN (?,?))",
     [...ids,...ids],"request_json='{}',failure_json=NULL");
   add("provider_thread_lineage","parent_thread_id IN (SELECT provider_thread_id FROM provider_thread_bindings WHERE logical_session_id IN (?,?))");
   for (const table of ["agent_sessions","agent_operations","session_events","session_items","session_logs","session_item_archive_v1","memory_recall_audit","session_association_repair_audit","hub_intent_cache","deleted_user_messages","quick_message_stats_v1","quick_message_revisions_v1","session_active_tools","skill_runtime_events","feishu_session_assignments"]) add(table,"session_id IN (?,?)");
   add("client_image_chunks","(device_id,upload_id) IN (SELECT device_id,upload_id FROM client_image_uploads WHERE session_id IN (?,?))",ids,null,true);
-  for (const [table,column] of [["memory_message_sources","session_id"],["quarantined_task_memories","source_session_id"],["session_mailbox_settings","recipient_session_id"],["session_fork_operations","source_session_id"],["scene_command_previews","session_id"],["artifact_read_receipts","logical_session_id"],["artifact_turn_read_usage","logical_session_id"]]) add(table,`${column} ${owned}`);
+  for (const [table,column] of [["memory_message_sources","session_id"],["quarantined_session_memories","source_session_id"],["session_mailbox_settings","recipient_session_id"],["session_fork_operations","source_session_id"],["scene_command_previews","session_id"],["artifact_read_receipts","logical_session_id"],["artifact_turn_read_usage","logical_session_id"]]) add(table,`${column} ${owned}`);
   for (const table of ["client_command_receipts","client_message_receipts","client_image_uploads"]) add(table,"session_id IN (?,?)",ids,null,true);
   for (const table of ["platform_admin_operations","platform_admin_confirmations"]) add(table,"actor_session_id IN (?,?)");
-  add("logical_sessions","logical_session_id IN (?,?)");
+  // Worker receipts and worktrees still reference the retired owner.
+  add("logical_sessions","logical_session_id=? AND session_kind<>'worker'",[ids[1]]);
   add("sessions","id=?",[job.sessionId]);
   add("history_tool_candidates","session_id IN (?,?)",ids,null,true);
   return pages;
@@ -158,6 +175,8 @@ function erasePage(store, job, page, limit) {
   if (index === logicalSessionCleanupStage) {
     // Jobs initiated before the checklist cleanup was introduced also pass here.
     const ids = [job.sessionId, job.logicalSessionId ?? job.sessionId];
+    // A pre-v49 job may already have passed the projection-release page.
+    retireWorkerProjection(store.db, job.sessionId);
     // Older jobs may only have the inbox ownership index left. Never
     // remove a cursor that still belongs to another live session.
     for (const table of ["provider_binding_cursors", "erased_provider_event_bindings"]) {
@@ -166,6 +185,7 @@ function erasePage(store, job, page, limit) {
         AND NOT EXISTS (SELECT 1 FROM provider_thread_bindings b
           WHERE b.binding_id=${table}.binding_id AND b.logical_session_id NOT IN (?,?))`, [...ids,...ids,...ids]);
     }
+    store.db.run("DELETE FROM provider_thread_bindings WHERE logical_session_id=?", [ids[1]]);
     for (const [table, column] of [
       ["execution_checklist_plans", "owner_session_id"], ["execution_checklists", "session_id"],
       ["coordination_decisions", "main_session_id"], ["artifact_session_publish_operations", "logical_session_id"],
@@ -191,7 +211,9 @@ function erasePage(store, job, page, limit) {
   if (page.table === "sessions") {
     releaseStartupReservation(store.db, job.sessionId);
   }
-  if (page.snapshot) {
+  if (page.releaseProjection) {
+    retireWorkerProjection(store.db, job.sessionId);
+  } else if (page.snapshot) {
     const ids = [job.sessionId, job.logicalSessionId ?? job.sessionId];
     const snapshot = job.cleanupSnapshot ?? store.selectOne("SELECT snapshot_id FROM memory_dispatch_audits WHERE session_id IN (?,?) LIMIT 1",ids)?.snapshot_id;
     if (snapshot != null) {

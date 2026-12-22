@@ -42,7 +42,7 @@ export function* migrateAutomationTimelineV2({ db, selectAll, selectOne }) {
         '$.messageOrigin','scheduled_task','$.automationRunId',?,'$.automationId',?,'$.automationName',?)
         WHERE session_id=? AND id=? AND type='userMessage'`,
         [source.scheduledRunId ?? null, source.automationId ?? source.scheduledTaskId ?? null,
-          source.automationName ?? null, row.session_id, source.messageId ?? row.task_id]);
+          source.automationName ?? null, row.session_id, source.messageId ?? row.operation_id]);
     }
   });
 }
