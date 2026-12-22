@@ -21,6 +21,8 @@ struct UnifiedCreationSubmission {
     let supportsPermissions: Bool
     let supportsServiceTier: Bool
     var reasoningLevel: String? = nil
+    var files: [ComposerDraftFile] = []
+    var displayText: String { ([text] + files.map { "📎 " + $0.fileName }).filter { !$0.isEmpty }.joined(separator: "\n") }
     var initialTitle: String { projectID == nil ? "新对话" : "新任务_\(requestID.prefix(6))" }
 }
 
@@ -128,6 +130,8 @@ extension UnifiedCreationDraft {
                 onDelivery?(session)
                 onDelivery = nil
                 for image in localDraftImages { try? await ComposerDraftImageStore.shared.remove(image) }
+                for file in submission.files { try? await ComposerDraftImageStore.shared.remove(file) }
+                editor.draft.files = []
                 localDraftImages = []
             } catch {
                 // Keep the real stage, frozen intent, completed preparation and
@@ -363,6 +367,7 @@ final class UnifiedCreationService: UnifiedCreationServing {
 
     func send(_ input: UnifiedCreationSubmission, session: TaskSession, images: [ChatImageReference]) async throws {
         let urls = input.imageURLs
+        let files = try await ComposerDraftImageStore.shared.outgoingFiles(input.files)
         let localImages = try await Task.detached {
             try urls.map { url -> ClientDraftImage in
                 let data = try Data(contentsOf: url)
@@ -374,7 +379,8 @@ final class UnifiedCreationService: UnifiedCreationServing {
             let (data, response) = try await MacCredentialServices.loopbackMessageSender.sendInitialMessage(
                 baseURL: backend.baseURL, sessionID: session.id,
                 logicalSessionID: try DesktopSessionSync.owner(of: session), messageID: input.messageID,
-                deliveryID: input.deliveryID, text: input.text, managedPaths: images.map(\.managedPath), images: localImages, managedReferences: images)
+                deliveryID: input.deliveryID, text: input.text, managedPaths: images.map(\.managedPath),
+                images: localImages, files: files, managedReferences: images)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
                 throw BackendError.message(BackendClient.errorMessage(from: data) ?? L10n("发送失败，草稿已保留。"))
             }

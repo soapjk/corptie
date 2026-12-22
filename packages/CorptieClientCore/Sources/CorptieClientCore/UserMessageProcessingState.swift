@@ -46,8 +46,10 @@ public struct UserMessageStatusPresentation: Equatable, Sendable {
                  localDeliveryState: String? = nil, queuePosition: Int? = nil,
                  processingError: String? = nil, showsPendingAsProcessing: Bool = false, executionBlock: ClientExecutionBlock? = nil) {
         reasonCode = executionBlock?.code
-        transferProgress = localDeliveryState?.hasPrefix("上传图片 ") == true
-            ? String(localDeliveryState!.dropFirst("上传图片 ".count)) : nil
+        transferProgress = localDeliveryState.flatMap { state in
+            guard let prefix = ["上传图片 ", "上传附件 "].first(where: { state.hasPrefix($0) }) else { return nil }
+            return String(state.dropFirst(prefix.count))
+        }
         if let state = UserMessageProcessingState(
             authoritativeValue: authoritativeStatus, legacyStatus: legacyStatus
         ) {
@@ -86,14 +88,14 @@ public struct UserMessageStatusPresentation: Equatable, Sendable {
         if localDeliveryState.hasPrefix("发送失败：") {
             kind = .deliveryFailed
             failureReason = Self.nonempty(String(localDeliveryState.dropFirst("发送失败：".count)))
-        } else if localDeliveryState.hasPrefix("上传图片 ") {
+        } else if transferProgress != nil {
             kind = .uploading
             failureReason = nil
         } else {
             switch localDeliveryState {
             case "发送失败": kind = .deliveryFailed
             case "Sending", "发送中": kind = .sending
-            case "图片已上传，正在提交": kind = .submitting
+            case "图片已上传，正在提交", "附件已上传，正在提交": kind = .submitting
             case "Sent", "后端已接收": kind = .accepted
             case "已保存，等待发送", "等待网络，恢复后自动发送", "等待前一条消息处理": kind = .waitingToSend
             case "等待重试，将自动发送": kind = .retrying

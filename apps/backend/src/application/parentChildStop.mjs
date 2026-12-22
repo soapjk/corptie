@@ -1,7 +1,7 @@
 import { isDirectUserOperation } from "./manualChildStop.mjs";
 
 export function parseParentChildStop(message) {
-  if (message.images?.length || message.mentions?.length) return null;
+  if (message.images?.length || message.files?.length || message.mentions?.length) return null;
   const text = message.text.trim();
   const selected = /^停止子任务[：:]\s*(.+)$/u.exec(text);
   if (selected) return { selector: selected[1].trim() };

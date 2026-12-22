@@ -1,5 +1,6 @@
 import { attachmentPin, managedImagePin, invalidPin } from "./attachmentPin.mjs";
 import { invalidAudio, voiceClips, voiceLabel, voiceReference } from "./voiceClip.mjs";
+import { fileLabel, fileReference, invalidFile } from "./conversationFile.mjs";
 import { isAbsolute } from "node:path";
 import { normalizedImageGeometry } from "./messageImageGeometry.mjs";
 import { isDirectUserMessageSource } from "./directUserTaskCreationAuthorization.mjs";
@@ -62,15 +63,19 @@ export function normalizeConversationMessage(input) {
   const mentions = Array.isArray(input.mentions)
     ? input.mentions.map(normalizeConversationMention)
     : [];
+  const fileParts = input.files ?? (Array.isArray(input.content) ? input.content.filter(part => part?.type === "file") : []);
+  if (!Array.isArray(fileParts) || fileParts.length + images.length > MAX_CONVERSATION_IMAGES) throw invalidMessage("Too many attachments.");
+  const files = fileParts.map(fileReference);
+  if (files.reduce((total, file) => total + file.byteLength, 0) > 20 * 1024 * 1024) throw invalidFile();
   const parts = Array.isArray(input.content) ? input.content.filter(part => part?.type === "audio") : [];
   if (input.audio !== undefined || parts.length) {
     if (parts.length && input.audio !== undefined) throw invalidAudio();
     const clips = voiceClips(parts.length ? parts : input.audio).map(voiceReference);
-    if (clips.length + images.length > MAX_CONVERSATION_IMAGES) throw invalidAudio();
+    if (clips.length + images.length + files.length > MAX_CONVERSATION_IMAGES) throw invalidAudio();
     const audio = Object.freeze(clips);
-    return Object.freeze({ ...message(text.trim() || voiceLabel(audio), images, mentions), audio });
+    return Object.freeze({ ...message(text.trim() || voiceLabel(audio), images, mentions, files), audio });
   }
-  return message(text, images, mentions);
+  return message(text, images, mentions, files);
 }
 
 export function conversationMessageText(input) {
@@ -87,12 +92,13 @@ export function conversationMessageContent(input) {
     ...(normalized.text && (!normalized.audio || normalized.text !== voiceLabel(normalized.audio))
       ? [{ type: "text", text: normalized.text }] : []),
     ...normalized.images.map(image => ({ type: "image", ...image })),
+    ...(normalized.files ?? []).map(file => ({ type: "file", ...file })),
     ...voiceClips(normalized.audio).map(clip => ({ type: "audio", ...clip }))
   ];
 }
 
-function message(text, images, mentions = []) {
-  const normalizedText = String(text ?? "").trim();
+function message(text, images, mentions = [], files = []) {
+  const normalizedText = String(text ?? "").trim() || fileLabel(files);
   if (images.length > MAX_CONVERSATION_IMAGES) {
     throw invalidMessage(`A message can contain at most ${MAX_CONVERSATION_IMAGES} images.`);
   }
@@ -105,6 +111,7 @@ function message(text, images, mentions = []) {
   return Object.freeze({
     text: normalizedText,
     images: Object.freeze(images),
+    ...(files.length && { files: Object.freeze(files) }),
     ...(mentions.length > 0 ? { mentions: Object.freeze(mentions) } : {})
   });
 }

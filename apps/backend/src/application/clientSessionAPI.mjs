@@ -50,7 +50,7 @@ export class ClientSessionAPI {
     searchPage = null, deleteUserMessage = null, cancelQueuedMessage = null, setMessageQueuePaused = null,
     quickMessages = null, /* userMessageNavigation = null, */ messageStore, imageUploads = null,
     store, readWindow, send, stop, actions, resolveSession = id => id,
-    readSession = null, composer = null, images = null, audio = null, schedule = null,
+    readSession = null, composer = null, images = null, audio = null, files = null, schedule = null,
     conversationCommands = null, taskCreation = null, projectDiscussion = null, markRead = null, readiness = null,
     usage = null, cachedAccountUsage = null, accountScope = null, entityCommands = null,
     respondToApproval = null, respondToUserInput = null, respondToSessionChannelRequest = null,
@@ -85,7 +85,7 @@ export class ClientSessionAPI {
 //     this.userMessageNavigationReader = userMessageNavigation;
     this.searchPage = searchPage;
     this.inspector = inspector;
-    Object.assign(this, { store, readWindow, send, stop, actions, resolveSession, readSession, composer, images, audio, schedule, conversationCommands });
+    Object.assign(this, { store, readWindow, send, stop, actions, resolveSession, readSession, composer, images, audio, files, schedule, conversationCommands });
     // Optional host projections: Session readiness (desktop ThreadMetaView light) and usage (context / quota).
     this.readiness = readiness;
     this.usageReader = usage;
@@ -580,6 +580,7 @@ export class ClientSessionAPI {
     const actions = readiness?.actions ?? await this.actions(resolved.session);
     const sendImages = Boolean(await this.images?.available(resolved.session));
     const sendAudio = Boolean(this.admitReliableMessage && await this.audio?.available(resolved.session));
+    const sendFiles = Boolean(this.admitReliableMessage && this.files?.import);
     const notReadyReason = readiness?.notReadyReason && typeof readiness.notReadyReason === "object"
       ? { code: String(readiness.notReadyReason.code ?? "SESSION_NOT_READY"),
         message: String(readiness.notReadyReason.message ?? ""),
@@ -607,7 +608,8 @@ export class ClientSessionAPI {
       deleteUnreceivedMessage: Boolean(this.deleteUserMessage),
       sendImages: sendImages,
       sendAudio,
-      imageUploads: this.admitReliableMessage && (sendImages || sendAudio) ? imageUploadPolicy : null,
+      sendFiles,
+      imageUploads: this.admitReliableMessage && (sendImages || sendAudio || sendFiles) ? imageUploadPolicy : null,
       sendMentions: true,
       reliableMessages: this.admitReliableMessage ? { version: 1, maximumAgeSeconds: 604800, messageIdentityVersion: 2 } : null,
       scheduleMessage: Boolean(this.schedule),

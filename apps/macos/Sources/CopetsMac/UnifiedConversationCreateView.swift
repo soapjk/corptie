@@ -2,7 +2,6 @@ import AppKit
 import SwiftUI
 import CorptieClientCore
 import CorptieConversation
-import UniformTypeIdentifiers
 
 struct UnifiedCreationContext {
     var projectID: String?
@@ -84,10 +83,11 @@ final class UnifiedCreationDraft: ObservableObject {
     @Published var failedCreation: ClientDesktopCreation?
     @Published var discardPending = false
     @Published var editingProject = false
-    @Published var choosingImages = false
-    @Published var importingLocalImages = false
-    @Published var imageURLs: [URL] = []
-    @Published var localDraftImages: [ComposerDraftImage] = []
+    var localDraftImages: [ComposerDraftImage] {
+        get { editor.draft.images }
+        set { editor.draft.images = newValue }
+    }
+    var imageURLs: [URL] { localDraftImages.compactMap { $0.local?.fileURL } }
     @Published var importedImages: [ChatImageReference] = []
     @Published var createdSession: TaskSession? = nil
     @Published var submissionStarted = false
@@ -208,7 +208,7 @@ final class UnifiedCreationDraft: ObservableObject {
         }
     }
     func prepare(_ context: UnifiedCreationContext, parentTaskID: String? = nil) {
-        guard prompt.isEmpty, imageURLs.isEmpty, !submissionStarted, !editingProject else { return }
+        guard prompt.isEmpty, !editor.draft.hasAttachments, !submissionStarted, !editingProject else { return }
         selectProject(context.projectID)
         self.context = context; self.parentTaskID = parentTaskID
         projectID = context.projectID; roleID = context.roleID
@@ -224,6 +224,7 @@ struct CreationComposerContent: View {
     let images: [ComposerDraftImage]
     let onSendableTextChange: (Bool) -> Void
     let onPasteImages: (NSPasteboard) -> Bool
+    var onDropAttachments: ((ComposerAttachmentInput) -> Void)? = nil
     let onRemove: (ComposerDraftImage) -> Void
     let onSubmit: () -> Void
 
@@ -234,11 +235,13 @@ struct CreationComposerContent: View {
                 font: WorkbenchTypography.nativeFont(for: .composerInput),
                 onSendableTextChange: onSendableTextChange,
                 onPasteImages: onPasteImages,
+                onDropAttachments: onDropAttachments,
                 onSubmit: { _ in onSubmit() })
                 .accessibilityLabel(L10n("Send an instruction"))
         } attachments: {
-            if !images.isEmpty {
-                ComposerAttachmentsSurface(images: images, onRemove: onRemove)
+            if !images.isEmpty || !controller.draft.files.isEmpty {
+                ComposerAttachmentsSurface(images: images, files: controller.draft.files,
+                    onRemoveFile: controller.draft.removeFile, onRemove: onRemove)
             }
         }
     }
@@ -265,8 +268,8 @@ struct UnifiedConversationCreateView: View {
     @Binding private var busy: Bool
     @Binding private var error: String?
     @Binding private var editingProject: Bool
-    @Binding private var choosingImages: Bool
-    @Binding private var imageURLs: [URL]
+    @State private var attachmentImport = ComposerImageImportState()
+    private var composerDraft: ComposerDraftBuffer { draftState.editor.draft }
     @Binding private var importedImages: [ChatImageReference]
     @Binding private var createdSession: TaskSession?
     @Binding private var submissionStarted: Bool
@@ -284,8 +287,6 @@ struct UnifiedConversationCreateView: View {
         _busy = Binding(get: { draft.busy }, set: { draft.busy = $0 })
         _error = Binding(get: { draft.error }, set: { draft.error = $0 })
         _editingProject = Binding(get: { draft.editingProject }, set: { draft.editingProject = $0 })
-        _choosingImages = Binding(get: { draft.choosingImages }, set: { draft.choosingImages = $0 })
-        _imageURLs = Binding(get: { draft.imageURLs }, set: { draft.imageURLs = $0 })
         _importedImages = Binding(get: { draft.importedImages }, set: { draft.importedImages = $0 })
         _createdSession = Binding(get: { draft.createdSession }, set: { draft.createdSession = $0 })
         _submissionStarted = Binding(get: { draft.submissionStarted }, set: { draft.submissionStarted = $0 })
@@ -379,9 +380,10 @@ struct UnifiedConversationCreateView: View {
         .onChange(of: client.roles) { _, _ in reconcile() }
         .onChange(of: client.projects) { _, _ in reconcile() }
         .onChange(of: catalog?.agentProviders) { _, _ in reconcile() }
-        .fileImporter(isPresented: $choosingImages, allowedContentTypes: [.image], allowsMultipleSelection: true) { result in
-            if case .success(let urls) = result {
-                addLocalImages(.init(items: urls.prefix(9).map { [.file($0)] }))
+        .onChange(of: attachmentImport.errorMessage) { _, reason in
+            if let reason {
+                error = reason
+                attachmentImport.dismissError()
             }
         }
     }
@@ -417,18 +419,18 @@ struct UnifiedConversationCreateView: View {
                     onSendableTextChange: { hasSendableText = $0 },
                     onPasteImages: { board in
                         guard !submissionStarted, let snapshot = ComposerImagePasteboard.capture(board) else { return false }
-                        addLocalImages(snapshot)
+                        addAttachments(ComposerAttachmentInput { snapshot })
                         return true
                     },
+                    onDropAttachments: addAttachments,
                     onRemove: { image in
                         guard !submissionStarted else { return }
                         draftState.localDraftImages.removeAll { $0.id == image.id }
-                        imageURLs.removeAll { $0 == image.local?.fileURL }
-                        draftState.editor.draft.images = draftState.localDraftImages
                         Task { try? await ComposerDraftImageStore.shared.remove(image) }
                     },
                     onSubmit: submit)
             }
+            .composerAttachmentDrop(addAttachments)
             .disabled(busy)
             .background(ComposerTransitionAnchor(sessionID: nil))
         } destination: {
@@ -439,6 +441,7 @@ struct UnifiedConversationCreateView: View {
                                   validation: validation, reload: draftState.reloadOptions)
         }
         .onAppear {
+            attachmentImport.activate()
             hasSendableText = draftState.editor.draft.hasSendableText
             if !submissionStarted {
                 draftState.editor.resumePresentation()
@@ -451,6 +454,7 @@ struct UnifiedConversationCreateView: View {
         }
         .onDisappear {
             screenshot.cancel()
+            attachmentImport.invalidate()
             draftState.editor.suspendPresentation()
         }
     }
@@ -483,10 +487,10 @@ struct UnifiedConversationCreateView: View {
                 guard !submissionStarted, self.catalog === source, revision == draftState.optionsRevision else { return }
                 draftState.choose(choice, models: models)
             }, logo: { id in ProviderBrandIcon.image(for: id, providers: available).map { Image(nsImage: $0) } },
-            attachments: .init(chooseFiles: { choosingImages = true }, takeScreenshot: takeScreenshot,
-                screenshotDisabledReason: screenshotDisabledReason, importing: draftState.importingLocalImages),
-            canSend: !submissionStarted && !busy && !draftState.importingLocalImages && validation == nil
-                && (hasSendableText || !imageURLs.isEmpty),
+            attachments: .init(chooseFiles: chooseAttachmentFiles, takeScreenshot: takeScreenshot,
+                screenshotDisabledReason: screenshotDisabledReason, importing: attachmentImport.busy),
+            canSend: !submissionStarted && !busy && !attachmentImport.busy && validation == nil
+                && (hasSendableText || composerDraft.hasAttachments),
             busy: busy, submit: submit, content: content) {
                 DraftComposerUsageSurface(provider: selectedProvider?.id ?? "", model: model,
                     supported: selectedProvider?.supports("usage.account.read"), source: usage)
@@ -512,7 +516,7 @@ struct UnifiedConversationCreateView: View {
     }
 
     private var screenshotDisabledReason: String? {
-        if imageURLs.count >= ComposerShellMetrics.maximumAttachments { return ComposerImagePasteboard.PasteError.full.message }
+        if composerDraft.attachmentCount >= ComposerShellMetrics.maximumAttachments { return L10n("最多添加 8 个附件。") }
         // A paired host reports image support on the created session, not in its creation catalog.
         guard let selectedProvider, draftState.usesWorkspace || selectedProvider.supports("conversation.send.image")
         else { return ComposerImagePasteboard.PasteError.unsupported.message }
@@ -520,33 +524,29 @@ struct UnifiedConversationCreateView: View {
     }
 
     private func takeScreenshot() {
-        guard !submissionStarted, !busy, !draftState.importingLocalImages, screenshotDisabledReason == nil else { return }
+        guard !submissionStarted, !busy, !attachmentImport.busy, screenshotDisabledReason == nil else { return }
         let revision = draftState.optionsRevision
         screenshot.start { snapshot in
             guard draftState.isPresented, revision == draftState.optionsRevision, screenshotDisabledReason == nil else { return }
-            addLocalImages(snapshot)
+            addAttachments(ComposerAttachmentInput { snapshot })
         } onFailure: { message in
             draftState.error = message
         }
     }
 
-    private func addLocalImages(_ snapshot: ComposerImagePasteboard.Snapshot) {
-        guard !submissionStarted, !draftState.importingLocalImages else { return }
-        draftState.importingLocalImages = true
-        Task {
-            defer { draftState.importingLocalImages = false }
-            let batch = await ComposerImagePreparation.shared.prepare(snapshot,
-                capacity: max(0, ComposerShellMetrics.maximumAttachments - imageURLs.count))
-            defer { batch.cleanup() }
-            for prepared in batch.images {
-                do {
-                    let image = try await ComposerDraftImageStore.shared.importImage(at: prepared.url)
-                    draftState.localDraftImages.append(image)
-                    imageURLs.append(image.local!.fileURL)
-                    draftState.editor.draft.images = draftState.localDraftImages
-                } catch { draftState.error = error.localizedDescription }
-            }
-            if batch.failed > 0 { draftState.error = ComposerImagePasteboard.PasteError.partial(batch.failed).message }
+    private func chooseAttachmentFiles() {
+        guard !submissionStarted, !busy, !attachmentImport.busy,
+              let input = ComposerAttachmentInput.chooseFiles() else { return }
+        addAttachments(input)
+    }
+
+    private func addAttachments(_ input: ComposerAttachmentInput) {
+        guard !submissionStarted, !busy, !attachmentImport.busy else { return }
+        error = nil
+        let revision = draftState.optionsRevision
+        let imagesEnabled = draftState.usesWorkspace || selectedProvider?.supports("conversation.send.image") == true
+        attachmentImport.add(input, to: composerDraft, supportsImages: imagesEnabled) {
+            !submissionStarted && !busy && revision == draftState.optionsRevision && draftState.editor.isPresentationEnabled
         }
     }
 
@@ -585,15 +585,19 @@ struct UnifiedConversationCreateView: View {
             draftState.start(submission, service: service)
             return
         }
-        guard !busy, !draftState.importingLocalImages, validation == nil, let roleID,
-              !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !imageURLs.isEmpty else { return }
+        guard !busy, !attachmentImport.busy, validation == nil, let roleID,
+              !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || composerDraft.hasAttachments else { return }
+        if !composerDraft.files.isEmpty && prompt.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/") {
+            error = L10n("请单独发送斜杠命令。")
+            return
+        }
         draftState.start(UnifiedCreationSubmission(requestID: requestID, messageID: messageID, deliveryID: deliveryID,
-            text: prompt, imageURLs: imageURLs, projectID: projectID, parentTaskID: parentTaskID,
+            text: prompt, imageURLs: draftState.imageURLs, projectID: projectID, parentTaskID: parentTaskID,
             roleID: roleID, providerID: providerID, modelID: modelID,
             permission: draftState.permission, serviceTier: draftState.serviceTier,
             supportsPermissions: selectedProvider?.supports("configuration.permissions.update") == true,
             supportsServiceTier: selectedProvider?.supports("configuration.serviceTier.switch") == true,
-            reasoningLevel: draftState.reasoningLevel), service: service)
+            reasoningLevel: draftState.reasoningLevel, files: composerDraft.files), service: service)
     }
 
     private func completeVisibleCreation() {

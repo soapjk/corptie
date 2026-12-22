@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { createHash } from "node:crypto";
@@ -188,15 +188,19 @@ test("image chunks resume after restart, reject cross-device access and commit o
   } finally { await f.close(); }
 });
 
-for (const kind of ["image", "voice", "mixed"]) test(`desktop HTTP ${kind} upload and WebSocket send share ownership and a durable receipt`, async t => {
-  const voice = kind !== "image", mixed = kind === "mixed";
+for (const kind of ["image", "voice", "mixed", "file", "image+file"]) test(`desktop HTTP ${kind} upload and WebSocket send share ownership and a durable receipt`, async t => {
+  const mixed = kind === "mixed", voice = kind === "voice" || mixed;
+  const withFile = kind.endsWith("file");
   const f = await fixture();
   t.after(() => f.close());
   const imported = [];
   const resources = new ChatResourceService({ environmentRoot: dirname(f.path.dbPath) });
   await resources.initialize();
   const ref = { sessionId: "session:reliable" };
-  const api = makeAPI(f.store, { audio: {
+  const api = makeAPI(f.store, { files: { import: async (id, data, file) => {
+    assert.equal(id, ref.sessionId);
+    return resources.importFile(ref, data, file);
+  } }, audio: {
     available: () => voice,
     read: async (id, clip) => {
       assert.equal(id, ref.sessionId);
@@ -208,7 +212,7 @@ for (const kind of ["image", "voice", "mixed"]) test(`desktop HTTP ${kind} uploa
       return resources.importAudio(ref, bytes, upload);
     }
   }, composer: { read: async () => ({ currentModel: "native", models: [{ id: "native", audioInput: true }] }) },
-  images: { available: () => !voice || mixed, import: async (_session, image) => {
+  images: { available: () => (!voice && kind !== "file") || mixed, import: async (_session, image) => {
     const data = Buffer.from(image.dataBase64, "base64");
     imported.push(data);
     return resources.importImageData(ref, data, image.fileName);
@@ -237,7 +241,9 @@ for (const kind of ["image", "voice", "mixed"]) test(`desktop HTTP ${kind} uploa
     const chunk = { schemaVersion: 1, offset: 0, dataBase64: bytes.toString("base64"), sha256 };
     assert.equal((await fetch(path + "/" + uploadId, { method: "PUT", headers, body: JSON.stringify(chunk) })).status, 200);
   };
-  await stage(uploadId, bytes, voice ? "voice.wav" : "test.png");
+  const markdown = Buffer.from("# 计划\n\nSend the original bytes.\n");
+  if (kind !== "file") await stage(uploadId, bytes, voice ? "voice.wav" : "test.png");
+  if (withFile) await stage("desktop_file_1", markdown, "项目计划.md");
   const other = await fetch(path + "/" + uploadId, { headers: { ...headers, authorization: "Bearer " + "b".repeat(43) } });
   assert.equal(other.status, 404);
   const ws = new WebSocket(`ws://${host}/api/session-sync`, "corptie.session.v1", { headers });
@@ -251,6 +257,22 @@ for (const kind of ["image", "voice", "mixed"]) test(`desktop HTTP ${kind} uploa
     assert.equal((await exchange({ type: "hello", version: 1 })).type, "ready");
     const frame = { type: "command", operation: "send", commandId: "desktop-image-send", sessionId: "session:reliable",
       params: { clientMessageId: "local-image", createdAt: new Date().toISOString(), text: "", imageUploadIds: [uploadId] } };
+    if (withFile) {
+      if (kind === "file") delete frame.params.imageUploadIds;
+      else frame.params.text = "请查看附件";
+      frame.params.fileUploads = [{ uploadId: "desktop_file_1", fileName: "项目计划.md", sha256: digest(markdown) }];
+      for (const change of [{ fileName: "../other.md" }, { fileName: "other.md" }, { sha256: "0".repeat(64) },
+        { path: "/ignored" }]) {
+        const bad = structuredClone(frame);
+        delete bad.params.imageUploadIds;
+        Object.assign(bad.params.fileUploads[0], change);
+        assert.equal((await exchange(bad)).error.code, "INVALID_FILE_ATTACHMENT");
+      }
+      const duplicate = structuredClone(frame);
+      duplicate.params.imageUploadIds = ["desktop_file_1"];
+      assert.equal((await exchange(duplicate)).error.code, "INVALID_FILE_ATTACHMENT");
+      assert.equal(f.store.listQueuedAgentTasksForSession(frame.sessionId).length, 0);
+    }
     if (voice) {
       delete frame.params.imageUploadIds;
       frame.params.audioUpload = [{ uploadId, sha256: digest(bytes), model: "native" }];
@@ -271,9 +293,25 @@ for (const kind of ["image", "voice", "mixed"]) test(`desktop HTTP ${kind} uploa
     const receipt = await exchange(frame);
     assert.equal(receipt.status, "accepted", JSON.stringify(receipt));
     assert.equal((await exchange(frame)).messageId, receipt.messageId);
-    assert.deepEqual(imported, mixed ? [bytes, second, png] : [bytes]);
+    assert.deepEqual(imported, mixed ? [bytes, second, png] : kind === "file" ? [] : [bytes]);
     const tasks = f.store.listQueuedAgentTasksForSession(frame.sessionId);
     assert.equal(tasks.length, 1);
+    if (withFile) {
+      const message = tasks[0].source.messageContent;
+      assert.deepEqual(message.files, [{ fileName: "项目计划.md", byteLength: markdown.length, sha256: digest(markdown) }]);
+      assert.equal(message.images.length, kind === "file" ? 0 : 1);
+      assert.equal(message.text, frame.params.text || "📎 项目计划.md");
+      const [resolved] = await resources.resolveFiles(ref, message.files);
+      assert.deepEqual(await readFile(resolved.path), markdown);
+      startQueueMessage(f.store, tasks[0]);
+      const projected = publicClientMessage(f.store.getSessionItem(frame.sessionId, receipt.messageId, false));
+      assert.equal(projected.text, [frame.params.text, "📎 项目计划.md"].filter(Boolean).join("\n"));
+      assert.ok(!JSON.stringify(projected).includes(resolved.path));
+      assert.ok(!JSON.stringify(projected).includes(digest(markdown)));
+      const changed = structuredClone(frame);
+      changed.params.fileUploads[0].fileName = "changed.md";
+      assert.equal((await exchange(changed)).error.code, "IDEMPOTENCY_CONFLICT");
+    }
     if (voice) {
       const message = tasks[0].source.messageContent;
       assert.equal(message.text, mixed ? frame.params.text : "🎙 0:01");
@@ -382,7 +420,7 @@ async function fixture() {
 function makeAPI(store, overrides = {}) {
   return new ClientSessionAPI({ store, actions: () => ({ send: { available: true } }),
     admitReliableMessage: (sessionId, input, source) => {
-      const message = input.audio ? normalizeConversationMessage(input) : input;
+      const message = input.audio || input.files ? normalizeConversationMessage(input) : input;
       return store.createUserMessageDelivery({
         deliveryId: `delivery:${source.messageId}`, messageId: source.messageId, sessionId, binding,
         agentId: "agent:reliable", text: message.text, content: message, source

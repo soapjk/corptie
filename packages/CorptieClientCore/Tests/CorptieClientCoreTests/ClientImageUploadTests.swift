@@ -72,6 +72,27 @@ import Testing
         #expect(progress?.shortLabel(languageCode: "zh") == "上传中 45%")
         #expect(UserMessageStatusPresentation(authoritativeStatus: nil, legacyStatus: nil,
             localDeliveryState: "图片已上传，正在提交")?.kind == .submitting)
+        #expect(UserMessageStatusPresentation(authoritativeStatus: nil, legacyStatus: nil,
+            localDeliveryState: "上传附件 42%")?.shortLabel(languageCode: "zh") == "上传中 42%")
+        #expect(UserMessageStatusPresentation(authoritativeStatus: nil, legacyStatus: nil,
+            localDeliveryState: "附件已上传，正在提交")?.kind == .submitting)
+    }
+
+    @Test func oldHostRejectsFileBeforeAnyUploadOrSubmission() async throws {
+        let probe = ImageUploadProbe()
+        let api = ClientSessionAPI(transport: BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
+            data: { try await probe.handle($0) }, bytes: { _ in throw CancellationError() }))
+        let client = SessionSyncClient(connect: { throw CancellationError() }, history: { _, _ in throw CancellationError() })
+        do {
+            _ = try await api.sendSynchronized(using: client, sessionID: "session", commandID: "request_file",
+                messageID: "client:one", createdAt: "now", text: "", images: [], mentions: [],
+                files: [.init(fileName: "readme.md", data: Data([1]))]) { Issue.record("Unexpected submission") }
+            Issue.record("Host does not advertise sendFiles")
+        } catch let error as ClientServiceFailure {
+            #expect(error.code == "FILE_CAPABILITY_UNSUPPORTED")
+        }
+        #expect(await probe.uploaded.isEmpty)
+        #expect(await probe.submissions == 0)
     }
 }
 

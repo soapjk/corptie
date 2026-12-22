@@ -15,7 +15,7 @@ struct CreationConversationTimeline<Footer: View>: View {
             if let input = draft.submission {
                 AppKitChatTimelineView(sessionID: input.requestID, rows: [
                     AppKitChatTimelineRow(id: input.messageID, contentRevision: 0,
-                        nativeText: input.text, copyText: input.text, nativeStyle: .user,
+                        nativeText: input.displayText, copyText: input.text, nativeStyle: .user,
                         title: "", metadata: "", expandableTurnId: nil, isExpanded: false,
                         showsHeader: false, images: input.imageURLs.map {
                             ChatTimelineImage(managedPath: $0.path, displayURL: $0, originalPath: $0.path)

@@ -37,11 +37,19 @@ struct ComposerDraftImage: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
+/// The original name is display metadata, never a storage path.
+struct ComposerDraftFile: Codable, Hashable, Identifiable, Sendable {
+    let id: UUID
+    let fileName: String
+    let byteLength: Int
+}
+
 struct PersistedComposerDraft: Codable, Sendable {
     var text: String
     var images: [ComposerDraftImage]
     var mentions: [ConversationMention]? = nil
     var restoredWithdrawalIDs: Set<String>? = nil
+    var files: [ComposerDraftFile]? = nil
 }
 
 /// No transport or backend dependency. All file work runs on this actor;
@@ -51,8 +59,54 @@ actor ComposerDraftImageStore {
         CorptieAppEnvironment.clientDirectory
             .appendingPathComponent("ComposerDrafts", isDirectory: true))
     let directory: URL
-    private var pendingRemovals: [String: ComposerDraftImage] = [:]
+    private var pendingRemovals: [String: [URL]] = [:]
     init(directory: URL) { self.directory = directory }
+
+    private func fileURL(_ file: ComposerDraftFile) -> URL {
+        directory.appendingPathComponent(file.id.uuidString + ".attachment")
+    }
+
+    private func readFile(_ url: URL, limit: Int) throws -> Data {
+        guard url.isFileURL else { throw CocoaError(.fileReadUnsupportedScheme) }
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard values.isRegularFile == true, values.isSymbolicLink != true,
+              let size = values.fileSize, size > 0 else { throw CocoaError(.fileReadUnknown) }
+        guard size <= limit else { throw CocoaError(.fileReadTooLarge) }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        guard let bytes = try handle.read(upToCount: size + 1), bytes.count == size else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return bytes
+    }
+
+    func importFile(at source: URL, remainingBytes: Int) throws -> ComposerDraftFile {
+        let bytes = try readFile(source, limit: min(remainingBytes, ComposerImagePasteboard.maximumBytes))
+        try Task.checkCancellation()
+        try prepareDirectory()
+        let name = source.lastPathComponent.components(separatedBy: .controlCharacters.union(.newlines)
+            .union(CharacterSet(charactersIn: "\\"))).joined(separator: "_")
+        let file = ComposerDraftFile(id: UUID(), fileName: name, byteLength: bytes.count)
+        let url = fileURL(file)
+        do {
+            try bytes.write(to: url, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            return file
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            throw error
+        }
+    }
+
+    func outgoingFiles(_ files: [ComposerDraftFile]) throws -> [ClientDraftFile] {
+        var available = ComposerImagePasteboard.maximumBytes
+        return try files.map { file in
+            let data = try readFile(fileURL(file), limit: available)
+            guard data.count == file.byteLength else { throw CocoaError(.fileReadCorruptFile) }
+            available -= data.count
+            return ClientDraftFile(fileName: file.fileName, data: data)
+        }
+    }
 
     func importImage(at source: URL) throws -> ComposerDraftImage {
         try prepareDirectory()
@@ -105,15 +159,23 @@ actor ComposerDraftImageStore {
 
     func remove(_ image: ComposerDraftImage) throws {
         guard let local = image.local else { return }
-        // A delayed manifest save or another draft can still own this file.
-        // Deletion is deferred until all durable draft references are gone.
-        if try isReferenced(image.id) { pendingRemovals[image.id] = image; return }
-        try removeFiles(image, local: local)
+        try scheduleRemoval(image.id, urls: [local.fileURL, local.thumbnailURL])
     }
 
-    private func removeFiles(_ image: ComposerDraftImage, local: ComposerDraftImage.Local) throws {
-        pendingRemovals.removeValue(forKey: image.id)
-        for url in [local.fileURL, local.thumbnailURL] {
+    func remove(_ file: ComposerDraftFile) throws {
+        try scheduleRemoval(file.id.uuidString, urls: [fileURL(file)])
+    }
+
+    private func scheduleRemoval(_ id: String, urls: [URL]) throws {
+        // A delayed manifest save or another draft can still own this file.
+        // Deletion is deferred until all durable draft references are gone.
+        if try referencedAttachmentIDs().contains(id) { pendingRemovals[id] = urls; return }
+        try removeFiles(id, urls: urls)
+    }
+
+    private func removeFiles(_ id: String, urls: [URL]) throws {
+        pendingRemovals.removeValue(forKey: id)
+        for url in urls {
             try assertOwned(url)
             if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
         }
@@ -124,22 +186,20 @@ actor ComposerDraftImageStore {
         let url = manifest(sessionID)
         try JSONEncoder().encode(draft).write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-        if !pendingRemovals.isEmpty, let referenced = try? referencedImageIDs() {
-            for image in Array(pendingRemovals.values) where !referenced.contains(image.id) {
-                if let local = image.local { try? removeFiles(image, local: local) }
+        if !pendingRemovals.isEmpty, let referenced = try? referencedAttachmentIDs() {
+            for (id, urls) in pendingRemovals where !referenced.contains(id) {
+                try? removeFiles(id, urls: urls)
             }
         }
     }
-    private func isReferenced(_ id: String) throws -> Bool {
-        try referencedImageIDs().contains(id)
-    }
-    private func referencedImageIDs() throws -> Set<String> {
+    private func referencedAttachmentIDs() throws -> Set<String> {
         guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
         var ids = Set<String>()
         for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             where file.pathExtension == "draft" {
             let draft = try JSONDecoder().decode(PersistedComposerDraft.self, from: Data(contentsOf: file))
             ids.formUnion(draft.images.map(\.id))
+            ids.formUnion((draft.files ?? []).map { $0.id.uuidString })
         }
         return ids
     }
@@ -165,10 +225,11 @@ actor ComposerDraftImageStore {
         }
         return draft
     }
-    func removeDraft(sessionID: String, currentImages: [ComposerDraftImage] = []) throws {
+    func removeDraft(sessionID: String, currentImages: [ComposerDraftImage] = [], currentFiles: [ComposerDraftFile] = []) throws {
         let persisted = try load(sessionID: sessionID)
         if persisted != nil { try FileManager.default.removeItem(at: manifest(sessionID)) }
         for image in Set(currentImages + (persisted?.images ?? [])) { try remove(image) }
+        for file in Set(currentFiles + (persisted?.files ?? [])) { try remove(file) }
     }
 
     private func manifest(_ id: String) -> URL { directory.appendingPathComponent(Self.digest(Data(id.utf8)) + ".draft") }

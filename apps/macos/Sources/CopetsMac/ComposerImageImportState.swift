@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// A composer owns at most one image import transaction. Disappearing invalidates
+/// A composer owns at most one attachment import transaction. Disappearing invalidates
 /// it even when an underlying file/provider operation cannot be cancelled.
 @MainActor @Observable
 final class ComposerImageImportState {

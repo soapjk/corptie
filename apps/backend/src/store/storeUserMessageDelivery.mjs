@@ -1,4 +1,5 @@
 import { isUserConversation } from "../application/conversationMessage.mjs";
+import { fileDisplayText } from "../application/conversationFile.mjs";
 import { attachmentPin, managedImagePin } from "../application/attachmentPin.mjs";
 import { directUserMessageEvidenceForEvent } from "../application/directUserMessageEvidence.mjs";
 import { isDeepStrictEqual } from "node:util";
@@ -116,7 +117,7 @@ export function createUserMessageDelivery(store, {
       priority,
       text,
       source: { ...source, messageId, deliveryId,
-        ...((content?.images?.length || content?.audio) && !source.messageContent ? {messageContent:content} : {}),
+        ...((content?.images?.length || content?.audio || content?.files?.length) && !source.messageContent ? {messageContent:content} : {}),
         ...(dispatchStartedAt && { runtimeDispatchAttempted: true }) },
       localVisibility: "normal",
       createdAt
@@ -154,8 +155,9 @@ export function createUserMessageDelivery(store, {
         turnStatus: "inProgress",
         type: "userMessage",
         title,
-        text,
-        rawMetadataJSON: source.syncCommandId || images.length || content?.audio ? JSON.stringify({
+        text: fileDisplayText(text, content?.files),
+        rawMetadataJSON: source.syncCommandId || images.length || content?.audio || content?.files ? JSON.stringify({
+          ...(content?.files && { files: content.files }),
           ...(content?.audio && { audio: content.audio }), ...(images.length && {images}), ...(source.syncCommandId && {
             commandId: source.syncCommandId, clientMessageId: source.syncClientMessageId
           })

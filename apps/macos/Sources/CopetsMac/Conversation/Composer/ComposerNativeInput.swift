@@ -29,6 +29,7 @@ struct ComposerInputTextView: NSViewRepresentable {
     var onSendableTextChange: (Bool) -> Void = { _ in }
     var onContentHeightChange: (CGFloat) -> Void = { _ in }
     var onPasteImages: (NSPasteboard) -> Bool = { _ in false }
+    var onDropAttachments: ((ComposerAttachmentInput) -> Void)? = nil
     var onMentionQueryChange: (ComposerMentionQuery?) -> Void = { _ in }
     var onMentionAnchorChange: (UnitPoint) -> Void = { _ in }
     var onMentionCommand: (ComposerMentionCommand) -> Bool = { _ in false }
@@ -70,6 +71,7 @@ struct ComposerInputTextView: NSViewRepresentable {
         textView.onFocusChange = onFocusChange
         textView.onSubmit = context.coordinator.submit
         textView.onPasteImages = onPasteImages
+        textView.onDropAttachments = onDropAttachments
         textView.onMentionCommand = onMentionCommand
 
         scrollView.documentView = textView
@@ -112,6 +114,7 @@ struct ComposerInputTextView: NSViewRepresentable {
         textView.onFocusChange = onFocusChange
         textView.onSubmit = context.coordinator.submit
         textView.onPasteImages = onPasteImages
+        textView.onDropAttachments = onDropAttachments
         textView.onMentionCommand = onMentionCommand
         controller.attach(textView)
         context.coordinator.endProgrammaticUpdate()

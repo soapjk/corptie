@@ -36,6 +36,8 @@ test("upgrading an existing version 16 database installs the sync journal withou
     store.db.run(`DROP TRIGGER "${name}"`);
   }
   prepareLegacySchemaFixture(store.db);
+  // The v16 fixture predates the cleanup table, its indexes and the trigger on task_deletion_operations.
+  store.db.run("DROP TRIGGER session_cleanup_receipt_state; DROP TABLE session_cleanup_items");
   store.db.run("DROP TABLE session_sync_changes; DROP TABLE session_sync_summary_changes; PRAGMA user_version=16");
   assert.throws(() => readSessionSync(store, sessionId, null), /no such table: session_sync_changes/);
 

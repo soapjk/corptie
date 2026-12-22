@@ -84,6 +84,36 @@ for (const providerId of [CODEX_ACP_PROVIDER_ID, CLAUDE_ACP_PROVIDER_ID, OPENCLA
   });
 }
 
+test("file-only delivery re-resolves the Session reference and never submits a missing attachment", async () => {
+  const file = { fileName: "report.md", sha256: "a".repeat(64), byteLength: 4 };
+  const { operation, calls } = fixture();
+  await operation.sendUnifiedSessionMessage("session", { files: [{ ...file, path: "/ignored" }] });
+  const message = calls.find(([name]) => name === "persist")[1].source.messageContent;
+  assert.deepEqual(message, { text: "📎 report.md", files: [file], images: [] });
+  await assert.rejects(operation.sendUnifiedSessionMessage("session", { ...message, text: "/clear" }),
+    { code: "INVALID_COMMAND_ARGUMENTS" });
+  let sent;
+  const resolvedFiles = [{ fileName: file.fileName, path: "/host/managed.md" }];
+  const queue = fixture({
+    store: { getLogicalSession: () => ({}), hasUnsettledSessionTurn: () => false },
+    chatResourceService: { resolveFiles: async (ref, files) => {
+      assert.equal(ref.logicalSessionId, "logical");
+      if (files.some(item => item.fileName !== file.fileName)) throw Object.assign(new Error("Missing"), { code: "INVALID_FILE_ATTACHMENT" });
+      return resolvedFiles;
+    } },
+    sessionApplicationService: { sendMessage: async (_id, input) => {
+      sent = input; return { turnId: "turn:files", delivery: "accepted" };
+    } },
+    providerTurnResponseWatchdog: { watch() {} }
+  });
+  const run = input => queue.operation.sendUnifiedSessionMessage("session", input, {}, { fromAgentWorkQueue: true });
+  await assert.rejects(run({ text: "test", files: [file, { ...file, fileName: "missing" }] }),
+    { code: "INVALID_FILE_ATTACHMENT" });
+  assert.equal(sent, undefined);
+  await run(message);
+  assert.deepEqual(sent.resolvedFiles, resolvedFiles);
+});
+
 test("voice admission keeps only a durable reference and rechecks provider support on dispatch", async () => {
   const audio = { model: "voice", sha256: "a".repeat(64), sampleCount: 24000 };
   const { operation, calls } = fixture();

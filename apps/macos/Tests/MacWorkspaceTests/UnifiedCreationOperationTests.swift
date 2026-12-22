@@ -99,10 +99,13 @@ final class UnifiedCreationOperationTests: XCTestCase {
         for failed in ["create", "send"] {
             let draft = UnifiedCreationDraft(), service = try CreationServiceStub()
             service.failOnce = failed
-            let intent = input()
+            var intent = input()
+            intent.files = [ComposerDraftFile(id: UUID(), fileName: "设计.md", byteLength: 32)]
+            draft.editor.draft.files = intent.files
             draft.start(intent, service: service)
             await draft.operationTask?.value
             XCTAssertNotNil(draft.error)
+            XCTAssertEqual(draft.editor.draft.files, intent.files)
             draft.prompt = "A different draft after leaving"
             draft.providerID = "another-provider"
             draft.start(input(project: nil), service: service)
@@ -113,6 +116,7 @@ final class UnifiedCreationOperationTests: XCTestCase {
                 XCTAssertEqual(retried.messageID, intent.messageID)
                 XCTAssertEqual(retried.deliveryID, intent.deliveryID)
                 XCTAssertEqual(retried.text, intent.text)
+                XCTAssertEqual(retried.files, intent.files)
                 XCTAssertEqual(retried.projectID, intent.projectID)
                 XCTAssertEqual(retried.parentTaskID, intent.parentTaskID)
                 XCTAssertEqual(retried.providerID, intent.providerID)
@@ -332,8 +336,6 @@ final class UnifiedCreationOperationTests: XCTestCase {
         draft.deliveryID = intent.deliveryID
         draft.prompt = intent.text
         draft.localDraftImages = [image]
-        draft.imageURLs = intent.imageURLs
-        draft.editor.draft.images = [image]
         var deletes = 0
         CreationURLProtocol.handler = { request in
             if request.url?.path == "/desktop/tasks/create" {

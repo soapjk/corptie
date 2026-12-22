@@ -827,7 +827,7 @@ final class RemoteProjectFlowTests: XCTestCase {
         XCTAssertTrue(directory.tasks.isEmpty)
         let draft = UnifiedCreationDraft()
         let image = URL(fileURLWithPath: "/tmp/draft.png")
-        draft.imageURLs = [image]
+        draft.localDraftImages = [.init(local: .init(id: UUID(), fileURL: image, thumbnailURL: image, byteLength: 1))]
         draft.projectID = "p"
         draft.parentTaskID = "local-only"
         draft.prompt = "hello"

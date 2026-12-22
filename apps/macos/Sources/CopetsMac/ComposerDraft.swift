@@ -44,7 +44,7 @@ final class ComposerDraftRepository {
             guard let id = item.sessionId else { protected.insert(item.id); continue }
             do {
                 if let saved = try await imageStore.load(sessionID: id),
-                   !saved.text.isEmpty || !saved.images.isEmpty || saved.mentions?.isEmpty == false {
+                   !saved.text.isEmpty || !saved.images.isEmpty || saved.files?.isEmpty == false || saved.mentions?.isEmpty == false {
                     protected.insert(item.id)
                 }
             } catch { protected.insert(item.id) }
@@ -53,7 +53,7 @@ final class ComposerDraftRepository {
         // made in a detached window during the undo period.
         for item in items {
             guard let id = item.sessionId, let draft = unsaved[id] ?? drafts.object(forKey: id as NSString) else { continue }
-            if !draft.text.isEmpty || !draft.images.isEmpty || draft.snapshot.mentions?.isEmpty == false {
+            if !draft.text.isEmpty || draft.hasAttachments || draft.snapshot.mentions?.isEmpty == false {
                 protected.insert(item.id)
             }
         }
@@ -62,7 +62,7 @@ final class ComposerDraftRepository {
 
     private func scheduleSave(_ draft: ComposerDraftBuffer, sessionID: String) {
         unsaved[sessionID] = draft
-        let cleared = draft.text.isEmpty && draft.images.isEmpty
+        let cleared = draft.text.isEmpty && !draft.hasAttachments
         deadlines[sessionID] = cleared ? .now : .now.advanced(by: .milliseconds(300))
         if let writer = writers[sessionID] {
             if cleared { writer.cancel() }
@@ -96,7 +96,7 @@ final class ComposerDraftRepository {
             writer.cancel()
             await writer.value
         }
-        try await imageStore.removeDraft(sessionID: sessionID, currentImages: draft?.images ?? [])
+        try await imageStore.removeDraft(sessionID: sessionID, currentImages: draft?.images ?? [], currentFiles: draft?.files ?? [])
     }
 
     func flushPendingWrites() async {
@@ -153,7 +153,29 @@ final class ComposerDraftBuffer {
     var focusRequested = false
     var focusEventNumber: Int?
     var sessionId: String?
-    var images: [ComposerDraftImage] = [] { didSet { changed() } }
+    // Share attachment changes across editors without observing every keystroke.
+    @Observable fileprivate final class Attachments {
+        var images: [ComposerDraftImage] = []
+        var files: [ComposerDraftFile] = []
+    }
+    private let attachments = Attachments()
+    var images: [ComposerDraftImage] {
+        get { attachments.images }
+        set { attachments.images = newValue; changed() }
+    }
+    var files: [ComposerDraftFile] {
+        get { attachments.files }
+        set { attachments.files = newValue; changed() }
+    }
+    var hasAttachments: Bool { !images.isEmpty || !files.isEmpty }
+    var attachmentCount: Int { images.count + files.count + voiceDraft.entries.count }
+    var attachmentBytes: Int {
+        images.reduce(0) { $0 + ($1.local?.byteLength ?? 0) } + files.reduce(0) { $0 + $1.byteLength }
+    }
+    func removeFile(_ file: ComposerDraftFile) {
+        files.removeAll { $0.id == file.id }
+        Task { try? await ComposerDraftImageStore.shared.remove(file) }
+    }
     let voiceDraft = ComposerVoiceDraft()
     var onChange: (() -> Void)?
     private(set) var persistenceRevision: UInt64 = 0
@@ -162,7 +184,7 @@ final class ComposerDraftBuffer {
 
     fileprivate var snapshot: PersistedComposerDraft {
         PersistedComposerDraft(text: text, images: images, mentions: mentions,
-                               restoredWithdrawalIDs: restoredWithdrawalIDs)
+                               restoredWithdrawalIDs: restoredWithdrawalIDs, files: files.isEmpty ? nil : files)
     }
 
     fileprivate func restore(_ saved: PersistedComposerDraft) {
@@ -170,6 +192,7 @@ final class ComposerDraftBuffer {
         onChange = nil
         updateFromEditor(saved.text)
         images = saved.images
+        files = saved.files ?? []
         mentions = saved.mentions ?? []
         restoredWithdrawalIDs = saved.restoredWithdrawalIDs ?? []
         onChange = notify
@@ -208,7 +231,7 @@ final class ComposerDraftBuffer {
     func restoreWithdrawnMessage(id: String, message: WithdrawnUserMessage) -> Bool {
         if restoredWithdrawalIDs.contains(id) { return true }
         let newImages = message.images.filter { image in !images.contains(where: { $0.server?.managedPath == image.managedPath }) }.map { ComposerDraftImage(server: $0) }
-        guard images.count + newImages.count + voiceDraft.entries.count <= ComposerShellMetrics.maximumAttachments else { return false }
+        guard attachmentCount + newImages.count <= ComposerShellMetrics.maximumAttachments else { return false }
         restoredWithdrawalIDs.insert(id)
         let existing = text
         updateFromEditor(existing.isEmpty ? message.text : existing + (message.text.isEmpty ? "" : "\n\n" + message.text))
@@ -371,7 +394,7 @@ final class ComposerEditorController {
             presentedDraftRevision = draft.revision
         }
         if let submission = draft.submission() { return submission }
-        guard allowingImageOnly, !draft.images.isEmpty || !draft.voiceDraft.isEmpty else { return nil }
+        guard allowingImageOnly, draft.hasAttachments || !draft.voiceDraft.isEmpty else { return nil }
         return ComposerDraftBuffer.Submission(text: draft.text, revision: draft.revision)
     }
 
