@@ -11,6 +11,8 @@ SIGN_UPDATE=false
 if [[ "${1:-}" == "--signed-update" ]]; then
   # Keep the seed path out of the public preflight and the entire build.
   : "${CORPTIE_UPDATE_PRIVATE_KEY_FILE:?Set the Sparkle signing seed file}"
+  : "${CORPTIE_BACKEND_UPDATE_BASE_URL:?Set the backend release download URL}"
+  : "${CORPTIE_BACKEND_UPDATE_PUBLIC_KEY:?Set the backend release public key}"
   SIGN_UPDATE=true
 fi
 
@@ -284,7 +286,7 @@ BACKEND_DEST="${APP_DIR}/Contents/Resources/backend"
 )
 mkdir -p "${BACKEND_DEST}"
 cp -R "${BACKEND_SOURCE}/package.json" "${BACKEND_SOURCE}/package-lock.json" "${BACKEND_SOURCE}/src" "${BACKEND_SOURCE}/scripts" "${BACKEND_SOURCE}/resources" "${BACKEND_DEST}/"
-node "${ROOT}/scripts/package-backend-release.mjs" stamp "${APP_VERSION}" "${BACKEND_DEST}"
+node "${ROOT}/scripts/package-backend-release.mjs" stamp "${APP_VERSION}" "${BACKEND_DEST}" "${CORPTIE_RELEASE_COMMIT:-}"
 mkdir -p "${BACKEND_DEST}/native"
 cp "${BACKEND_SOURCE}/native/corptie_native.node" "${BACKEND_DEST}/native/"
 # Cargo embeds the build directory as LC_ID_DYLIB. Give the packaged copy a

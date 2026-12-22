@@ -121,6 +121,7 @@ test('only an explicit release passes the private key path to the archive comman
   const env = {
     PATH: process.env.PATH, CORPTIE_UPDATE_FEED_URL: feed, CORPTIE_UPDATE_PUBLIC_KEY: fixtureKeys().pub,
     CORPTIE_UPDATE_DOWNLOAD_BASE_URL: downloadBase, CORPTIE_UPDATE_PRIVATE_KEY_FILE: 'fixture',
+    CORPTIE_BACKEND_UPDATE_BASE_URL: downloadBase, CORPTIE_BACKEND_UPDATE_PUBLIC_KEY: fixtureKeys().pub,
   };
   const invoke = (args, settings = env) => execFileSync('/bin/bash', ['-c', snippet, packager, ...args], {
     encoding: 'utf8', env: settings, stdio: 'pipe',
@@ -130,6 +131,8 @@ test('only an explicit release passes the private key path to the archive comman
   assert.equal(invoke(['--signed-update']), 'signed\n');
   assert.throws(() => invoke(['--signed-update'], { ...env, CORPTIE_UPDATE_PRIVATE_KEY_FILE: '' }));
   assert.throws(() => invoke(['--signed-update'], { ...env, CORPTIE_UPDATE_DOWNLOAD_BASE_URL: '' }));
+  assert.throws(() => invoke(['--signed-update'], { ...env, CORPTIE_BACKEND_UPDATE_BASE_URL: '' }));
+  assert.throws(() => invoke(['--signed-update'], { ...env, CORPTIE_BACKEND_UPDATE_PUBLIC_KEY: '' }));
   assert.throws(() => invoke(['--signed-update', 'extra']));
   assert.throws(() => invoke(['--signed-updte']));
 });
@@ -263,7 +266,8 @@ test('real Sparkle signer and public-only prepublish verification reject mismatc
       CORPTIE_UPDATE_FEED_URL: feed, CORPTIE_UPDATE_PUBLIC_KEY: pub,
       CORPTIE_UPDATE_DOWNLOAD_BASE_URL: downloadBase, CORPTIE_UPDATE_RELEASE_NOTES: 'A < B & C',
     };
-    const options = { ...inputs, CORPTIE_UPDATE_PRIVATE_KEY_FILE: keyFile };
+    const options = { ...inputs, CORPTIE_UPDATE_PRIVATE_KEY_FILE: keyFile,
+      CORPTIE_BACKEND_UPDATE_BASE_URL: downloadBase, CORPTIE_BACKEND_UPDATE_PUBLIC_KEY: fixtureKeys().pub };
     const mismatch = fixture.run({ ...options, CORPTIE_UPDATE_PUBLIC_KEY: fixtureKeys().pub }, '--signed-update');
     assert.notEqual(mismatch.status, 0);
     assert.match(mismatch.stderr, /does not match/);
@@ -320,12 +324,16 @@ test('publisher accepts exactly one regular, nonempty installer per format for t
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const gate = publishing.match(/^assets=\([\s\S]*?^done$/m)?.[0];
   assert.ok(gate && !gate.includes('gh '));
-  const select = () => spawnSync('/bin/bash', ['-euc', gate], {
-    cwd, env: { version: '1.2.3', next_build: '42' }, encoding: 'utf8',
+  const commit = 'a'.repeat(40);
+  const backend = 'Corptie-Backend-1.2.3-' + commit + '-linux-x64-gnu.tar.gz';
+  const select = (asset = backend) => spawnSync('/bin/bash', ['-euc', gate + '\n' + 'printf "%s\\n" "${assets[@]}"'], {
+    cwd, env: { version: '1.2.3', next_build: '42', backend: asset, commit }, encoding: 'utf8',
   });
   for (const file of ['Corptie-1.2.3-42.zip', 'appcast.xml', 'Corptie-Production-1.2.3-1.pkg', 'Corptie-Production-1.2.2-1.dmg']) {
     writeFileSync(join(cwd, file), 'fixture');
   }
+  writeFileSync(join(cwd, backend), 'archive');
+  writeFileSync(join(cwd, backend + '.json'), 'manifest');
   const dmg = join(cwd, 'Corptie-Production-1.2.3-1.dmg');
   assert.notEqual(select().status, 0);
   symlinkSync('Corptie-Production-1.2.2-1.dmg', dmg);
@@ -334,7 +342,16 @@ test('publisher accepts exactly one regular, nonempty installer per format for t
   writeFileSync(dmg, '');
   assert.notEqual(select().status, 0);
   writeFileSync(dmg, 'fixture');
-  assert.equal(select().status, 0);
+  const selected = select();
+  assert.equal(selected.status, 0, selected.stderr);
+  assert.deepEqual(selected.stdout.trim().split('\n').slice(4), [backend, backend + '.json']);
+  assert.notEqual(select(backend.replace('x64', 'arm64')).status, 0);
+  assert.notEqual(select(backend.replace(commit, 'b'.repeat(40))).status, 0);
+  for (const file of [backend, backend + '.json']) {
+    rmSync(join(cwd, file));
+    assert.notEqual(select().status, 0);
+    writeFileSync(join(cwd, file), 'fixture');
+  }
   writeFileSync(join(cwd, 'Corptie-Production-1.2.3-2.dmg'), 'duplicate');
   assert.notEqual(select().status, 0);
 });

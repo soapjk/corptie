@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -11,7 +12,7 @@ import { compareBackendRelease } from "../src/application/backendBuildInfo.mjs";
 import { BackendRuntimeMaintenance } from "../src/application/backendRuntimeMaintenance.mjs";
 import { BackendUpgradeService, handleBackendUpgrade } from "../src/application/backendUpgradeService.mjs";
 import { archiveName, parseLauncher, replaceRelease, verifyManifest } from "../src/runtime/backendUpgradeRunner.mjs";
-import { releaseMetadata } from "../../../scripts/package-backend-release.mjs";
+import { releaseMetadata, signLinuxArchive } from "../../../scripts/package-backend-release.mjs";
 
 const { privateKey, publicKey } = generateKeyPairSync("ed25519");
 const key = publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("base64");
@@ -72,6 +73,27 @@ test("signature binds platform, target, digest and predecessor list", () => {
   assert.throws(() => archiveName(build.buildId, "ppc64"));
 });
 
+test("the host signs only for its configured key and publishes an immutable Linux x64 pair", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "corptie-backend-sign-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, "input"), seed = join(dir, "seed");
+  await writeFile(file, archive);
+  await writeFile(seed, privateKey.export({ type: "pkcs8", format: "der" }).subarray(-32).toString("base64"), { mode: 0o600 });
+  const other = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).subarray(-32);
+  await assert.rejects(signLinuxArchive(file, dir, { build, source: { ...source, publicKey: other.toString("base64") } }, seed),
+    /does not match/);
+  const name = join(dir, archiveName(build.buildId, "x64"));
+  await signLinuxArchive(file, dir, { build, source }, seed);
+  const signed = JSON.parse(await readFile(name + ".json", "utf8"));
+  const metadata = verifyManifest(signed, key, build, "x64");
+  assert.equal(metadata.sha256, manifest.sha256);
+  assert.equal(metadata.size, archive.length);
+  await writeFile(file, "replacement");
+  await assert.rejects(signLinuxArchive(file, dir, { build, source }, seed), { code: "EEXIST" });
+  assert.deepEqual(await readFile(name), archive);
+  assert.deepEqual(JSON.parse(await readFile(name + ".json", "utf8")), signed);
+});
+
 const launcher = [
   "#!/bin/sh", "set -eu", 'release="$HOME/.local/share/corptie/releases/previous"',
   'git_root="$release/git-linux-2.56.1/usr"', 'export PATH="$git_root/bin:$PATH"',
@@ -119,7 +141,8 @@ test("maintenance drains earlier requests, blocks new work and expires without a
   assert.equal((await gate.prepare("stopping", () => [])).state, "busy");
 });
 
-function fixture({ remote = {}, bytes = archive, signed = envelope(), lost = false, activation } = {}) {
+function fixture({ remote = {}, bytes = archive, signed = envelope(), lost = false, activation,
+  updateSource = source, download } = {}) {
   const calls = [], requests = [];
   const info = { state: "inspected", arch: "x64", current: installed, manager: "standalone",
     release: "previous", pid: 123, ownershipId: "owner", serverId, ...remote };
@@ -129,6 +152,7 @@ function fixture({ remote = {}, bytes = archive, signed = envelope(), lost = fal
     assert.equal(fresh, true);
     assert.equal(argv[0], "node");
     const input = JSON.parse(Buffer.from(argv.at(-1), "base64url"));
+    assert.ok(!JSON.stringify(input).includes("sig=temporary"));
     calls.push(input.action);
     const ok = value => ({ state: "completed", exitCode: 0, stdout: JSON.stringify(value) + "\n" });
     if (input.action === "inspect") return ok(info);
@@ -152,9 +176,56 @@ function fixture({ remote = {}, bytes = archive, signed = envelope(), lost = fal
     assert.ok(url.startsWith(source.baseURL + "/" + archiveName(build.buildId, "x64")));
     return new Response(url.endsWith(".json") ? JSON.stringify(signed) : bytes);
   };
-  const service = new BackendUpgradeService({ execute, executeTransfer: execute }, { build, source, fetcher });
+  const service = new BackendUpgradeService({ execute, executeTransfer: execute },
+    { build, source: updateSource, fetcher: download ?? fetcher });
   return { service, calls, info, requests };
 }
+
+const githubSource = { ...source, baseURL: "https://github.com/soapjk/corptie/releases/download/v" + build.version };
+const assetHost = "https://release-assets.githubusercontent.com/github-production-release-asset/";
+
+test("pinned GitHub assets follow one short-lived redirect per file without exposing it to SSH", async () => {
+  const urls = [];
+  const name = archiveName(build.buildId, "x64");
+  const { service, calls } = fixture({ updateSource: githubSource, async download(url, options) {
+    urls.push(url);
+    if (url.startsWith(githubSource.baseURL + "/")) {
+      assert.equal(options.redirect, "manual");
+      return Response.redirect(assetHost + (url.endsWith(".json") ? "manifest" : "archive") + "?sig=temporary", 302);
+    }
+    assert.equal(options.redirect, "error");
+    assert.equal(options.headers?.authorization, undefined);
+    return new Response(url.includes("manifest") ? JSON.stringify(envelope()) : archive);
+  } });
+  const offer = await service.inspect(host, serverId);
+  assert.equal(offer.state, "available");
+  assert.ok(!JSON.stringify(offer).includes("temporary"));
+  assert.equal((await service.run(host, serverId, offer.inspectionId, randomUUID(), () => {})).state, "completed");
+  assert.deepEqual(urls, [githubSource.baseURL + "/" + name + ".json", assetHost + "manifest?sig=temporary",
+    githubSource.baseURL + "/" + name, assetHost + "archive?sig=temporary"]);
+  assert.deepEqual(calls, ["inspect", "inspect", "stage", "activate"]);
+});
+
+test("untrusted redirects cannot supply a manifest or an archive", async () => {
+  for (const location of ["http://release-assets.githubusercontent.com/github-production-release-asset/file",
+    "https://release-assets.githubusercontent.com.evil.invalid/file", "https://release-assets.githubusercontent.com@evil.invalid/file",
+    assetHost + "../other", "https://127.0.0.1/file", "https://github.com/other/repo", assetHost + "asset#fragment"]) {
+    let attempts = 0;
+    const { service } = fixture({ updateSource: githubSource, async download() {
+      attempts++;
+      return Response.redirect(location, 302);
+    } });
+    assert.equal((await service.inspect(host, serverId)).state, "release_unavailable");
+    assert.equal(attempts, 1);
+  }
+  const { service, calls } = fixture({ updateSource: githubSource, async download(url) {
+    return url.endsWith(".json") ? new Response(JSON.stringify(envelope())) : Response.redirect("https://evil.invalid/file");
+  } });
+  const offer = await service.inspect(host, serverId);
+  assert.equal(offer.state, "available");
+  assert.equal((await service.run(host, serverId, offer.inspectionId, randomUUID(), () => {})).state, "release_unavailable");
+  assert.deepEqual(calls, ["inspect", "inspect"]);
+});
 
 test("one confirmation binds a device and streams a single activation even on repeated submission", async () => {
   const { service, calls, requests } = fixture();
