@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -8,11 +8,11 @@ import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
-import { compareBackendRelease } from "../src/application/backendBuildInfo.mjs";
+import { backendReleaseSource, compareBackendRelease } from "../src/application/backendBuildInfo.mjs";
 import { BackendRuntimeMaintenance } from "../src/application/backendRuntimeMaintenance.mjs";
 import { BackendUpgradeService, handleBackendUpgrade } from "../src/application/backendUpgradeService.mjs";
 import { archiveName, parseLauncher, replaceRelease, verifyManifest } from "../src/runtime/backendUpgradeRunner.mjs";
-import { releaseMetadata, signLinuxArchive } from "../../../scripts/package-backend-release.mjs";
+import { bundleLinuxArchive, releaseMetadata, signLinuxArchive } from "../../../scripts/package-backend-release.mjs";
 
 const { privateKey, publicKey } = generateKeyPairSync("ed25519");
 const key = publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("base64");
@@ -180,6 +180,45 @@ function fixture({ remote = {}, bytes = archive, signed = envelope(), lost = fal
     { build, source: updateSource, fetcher: download ?? fetcher });
   return { service, calls, info, requests };
 }
+
+test("local production upgrades use the bundled pair without network access or a persistent signing seed", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "corptie-local-upgrade-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, "input");
+  const pkg = join(dir, "package.json");
+  await writeFile(file, archive);
+  await writeFile(pkg, JSON.stringify({ name: "@corptie/backend" }));
+  await bundleLinuxArchive(file, dir, build);
+  const staged = JSON.parse(await readFile(pkg, "utf8"));
+  assert.deepEqual(staged.corptieRelease, build);
+  const updates = staged.corptieBackendUpdates;
+  assert.deepEqual(Object.keys(updates).sort(), ["bundled", "publicKey"]);
+  const updateSource = backendReleaseSource(updates, dir);
+  const name = archiveName(build.buildId, "x64");
+  assert.deepEqual((await readdir(join(dir, "releases"))).sort(), [name, name + ".json"]);
+  const local = join(dir, "releases", name);
+  const remote = { current: { ...installed, version: "0.5.3" } };
+  const { service, calls, requests } = fixture({ updateSource, remote });
+  const check = () => service.inspect(host, serverId);
+  const offer = await check();
+  assert.equal(offer.state, "available");
+  assert.ok(!JSON.stringify(offer).includes(dir));
+  assert.equal((await service.run(host, serverId, offer.inspectionId, randomUUID(), () => {})).state, "completed");
+  assert.deepEqual(calls, ["inspect", "inspect", "stage", "activate"]);
+  const retry = await check();
+  await writeFile(local, Buffer.alloc(archive.length));
+  assert.equal((await service.run(host, serverId, retry.inspectionId, randomUUID(), () => {})).state, "invalid_archive");
+  assert.equal(calls.filter(action => action === "activate").length, 1);
+  await rm(local);
+  assert.equal((await check()).state, "release_unavailable");
+  await symlink(file, local);
+  assert.equal((await check()).state, "invalid_archive");
+  await writeFile(local + ".json", JSON.stringify(envelope()));
+  assert.equal((await check()).state, "invalid_signature");
+  await rm(local + ".json");
+  assert.equal((await check()).state, "release_unavailable");
+  assert.deepEqual(requests, []);
+});
 
 const githubSource = { ...source, baseURL: "https://github.com/soapjk/corptie/releases/download/v" + build.version };
 const assetHost = "https://release-assets.githubusercontent.com/github-production-release-asset/";

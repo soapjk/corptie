@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import https from "node:https";
 import http from "node:http";
-import { ClientDeviceAuthority } from "../src/application/clientDeviceAuthority.mjs";
+import { ClientDeviceAuthority, restoreWorkspaceGrants, validHostGrant } from "../src/application/clientDeviceAuthority.mjs";
 import { ClientDeviceGateway, startConfiguredDeviceGateway } from "../src/application/clientDeviceGateway.mjs";
 
 async function fixture() {
@@ -151,6 +151,18 @@ test("authenticated relay peer shares LAN identity without rotating tokens; forg
     await a.registerCloudRelayPeer({ cloudDeviceId, name: "Phone" });
     assert.notEqual(a.messageGrantRevision(grant.deviceId), originalRevision);
   } finally { await f.close(); }
+});
+
+test("workspace restoration keeps active identities without reviving expired or revoked keys", () => {
+  const grant = { scope: "workspace", keyHash: "active", revision: 2 };
+  const grants = [{ ...grant, expires: null }, { ...grant, expires: 1 }, { ...grant, expires: 101 },
+    { scope: "workspace", revision: 1 }, { keyHash: "read", expires: 101 }];
+  restoreWorkspaceGrants({ hostReadGrants: grants }, () => 100);
+  assert.deepEqual(grants[0], grant);
+  assert.equal(grants[1].keyHash, undefined);
+  assert.deepEqual(grants[2], grant);
+  assert.equal(grants[3].keyHash, undefined);
+  assert.equal(validHostGrant(grants[4], () => 102), false);
 });
 
 test("legacy per-feature grants are removed and never exposed after restart", async () => {

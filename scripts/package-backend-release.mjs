@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { createHash, createPrivateKey, sign } from "node:crypto";
+import { createHash, createPrivateKey, generateKeyPairSync, sign } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { cp, copyFile, link, mkdir, mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -62,6 +62,22 @@ async function buildLinuxArchive(output, build) {
   } finally { await rm(stage, { recursive: true, force: true }); }
 }
 
+// A loopback proxy on the Mac is reachable via the VM gateway, not the
+// container's own loopback. Only pass a configured, local proxy to Colima.
+function containerProxy() {
+  if (process.platform !== "darwin" || process.env.DOCKER_HOST ||
+      execFileSync("docker", ["context", "show"], { encoding: "utf8" }).trim() !== "colima") return [];
+  const settings = execFileSync("/usr/sbin/scutil", ["--proxy"], { encoding: "utf8" });
+  const port = settings.match(/^\s*HTTPSPort\s*:\s*(\d+)\s*$/m)?.[1];
+  if (!port || !/^\s*HTTPSEnable\s*:\s*1\s*$/m.test(settings) ||
+      !/^\s*HTTPSProxy\s*:\s*127\.0\.0\.1\s*$/m.test(settings)) return [];
+  const gateway = execFileSync("colima", ["ssh", "--", "getent", "hosts", "host.lima.internal"],
+    { encoding: "utf8" }).trim().split(/\s+/)[0];
+  if (!/^\d+(?:\.\d+){3}$/.test(gateway)) throw new Error("Cannot resolve Colima host proxy");
+  const proxy = "http://" + gateway + ":" + port;
+  return ["-e", "HTTPS_PROXY=" + proxy, "-e", "https_proxy=" + proxy, "-e", "HTTP_PROXY=" + proxy, "-e", "http_proxy=" + proxy];
+}
+
 // Use stdin/stdout for the two archives. No host volumes, credentials, or
 // worktree-specific .git paths are exposed to the Linux build.
 export async function buildLinuxInDocker(sources, archive, build) {
@@ -74,23 +90,37 @@ export async function buildLinuxInDocker(sources, archive, build) {
   try {
     const output = await open(archive, "wx", 0o600);
     try {
-      execFileSync("docker", ["run", "--rm", "--platform", "linux/amd64", "-i", image,
+      execFileSync("docker", ["run", "--rm", "--platform", "linux/amd64", ...containerProxy(), "-i", image,
         build.version, build.commit], { stdio: [input.fd, output.fd, "inherit"] });
     } finally { await output.close(); }
   } finally { await input.close(); }
 }
 
 export async function signLinuxArchive(archive, output, metadata, keyPath) {
+  const seed = (await readFile(keyPath, "utf8")).trim();
+  keyMatches(seed, metadata.source.publicKey);
+  const key = createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"),
+    Buffer.from(seed, "base64")]), format: "der", type: "pkcs8" });
+  await publishArchive(archive, output, metadata, key);
+}
+
+export async function bundleLinuxArchive(archive, directory, build) {
+  // The signed app binds this one archive to its public key. The private key
+  // never leaves this process and is independent of both publishing keys.
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const source = { bundled: true, publicKey: publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("base64") };
+  const metadata = { build, source };
+  await publishArchive(archive, join(directory, "releases"), metadata, privateKey);
+  await stamp(directory, metadata);
+}
+
+async function publishArchive(archive, output, metadata, key) {
   const name = archiveName(metadata.build.buildId, "x64");
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(archive)) hash.update(chunk);
   const supersedes = (process.env.CORPTIE_BACKEND_SUPERSEDES ?? "").split(",").filter(Boolean);
   const data = { ...metadata.build, platform: "linux", arch: "x64", libc: "glibc",
     size: (await stat(archive)).size, sha256: hash.digest("hex"), supersedes };
-  const seed = (await readFile(keyPath, "utf8")).trim();
-  keyMatches(seed, metadata.source.publicKey);
-  const key = createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"),
-    Buffer.from(seed, "base64")]), format: "der", type: "pkcs8" });
   const bytes = Buffer.from(JSON.stringify(data));
   const envelope = { payload: bytes.toString("base64"), signature: sign(null, bytes, key).toString("base64") };
   verifyManifest(envelope, metadata.source.publicKey, metadata.build, "x64");
@@ -112,26 +142,31 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const keyPath = process.env.CORPTIE_BACKEND_UPDATE_PRIVATE_KEY_FILE;
   delete process.env.CORPTIE_BACKEND_UPDATE_PRIVATE_KEY_FILE;
   delete process.env.CORPTIE_UPDATE_PRIVATE_KEY_FILE;
-  if (!directory || !["stamp", "linux", "archive"].includes(action)) throw new Error("Expected stamp|linux|archive VERSION PATH");
+  if (!directory || !["stamp", "linux", "bundle", "archive"].includes(action)) throw new Error("Expected stamp|linux|bundle|archive VERSION PATH");
   if (action === "archive") {
     await buildLinuxArchive(directory, releaseMetadata(version, expectedCommit, {}).build);
   } else {
     const commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
     if (expectedCommit && expectedCommit !== commit) throw new Error("Release checkout changed");
-    const metadata = releaseMetadata(version, commit, process.env);
+    const metadata = releaseMetadata(version, commit, action === "bundle" ? {} : process.env);
     if (action === "stamp") {
       await stamp(resolve(directory), metadata);
     } else {
-      if (!metadata.source || !keyPath) throw new Error("Backend release source and signing key required");
+      if (action === "linux" && (!metadata.source || !keyPath)) throw new Error("Backend release source and signing key required");
+      const inputs = ["apps/backend", "scripts/package-backend-release.mjs", "scripts/backend-release.Dockerfile",
+        "scripts/macos-update.mjs", "scripts/check-database-upgrades.mjs", "scripts/check-database-boundary.mjs",
+        "scripts/check-native-database-dependencies.mjs", "scripts/database-upgrades"];
+      if (execFileSync("git", ["status", "--porcelain", "--", ...inputs], { cwd: root }).length) {
+        throw new Error("Commit backend build inputs before packaging so Mac and Linux use the same source");
+      }
       const folder = await mkdtemp(join(tmpdir(), "corptie-linux-"));
       try {
         const sources = join(folder, "sources.tar");
         const archive = join(folder, "backend.tar.gz");
-        execFileSync("git", ["archive", "-o", sources, commit, "apps/backend", "scripts/package-backend-release.mjs",
-          "scripts/macos-update.mjs", "scripts/check-database-upgrades.mjs", "scripts/check-database-boundary.mjs",
-          "scripts/check-native-database-dependencies.mjs", "scripts/database-upgrades"], { cwd: root });
+        execFileSync("git", ["archive", "-o", sources, commit, ...inputs], { cwd: root });
         await buildLinuxInDocker(sources, archive, metadata.build);
-        await signLinuxArchive(archive, resolve(directory), metadata, keyPath);
+        if (action === "bundle") await bundleLinuxArchive(archive, resolve(directory), metadata.build);
+        else await signLinuxArchive(archive, resolve(directory), metadata, keyPath);
         console.log(archiveName(metadata.build.buildId, "x64"));
       } finally { await rm(folder, { recursive: true, force: true }); }
     }

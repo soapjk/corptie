@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
-import { deviceError } from "../application/clientDeviceAuthority.mjs";
+import { deviceError, restoreWorkspaceGrants, validHostGrant } from "../application/clientDeviceAuthority.mjs";
 import { NativeDatabase } from "./nativeDatabase.mjs";
 
 // Each subsystem invocation is independent. Serialize just the synchronous
@@ -47,6 +47,7 @@ export class WindowsHostAuthority {
     if (this.generation !== undefined && this.generation !== state.generation) {
       throw deviceError("HOST_ACCESS_DENIED", 403);
     }
+    restoreWorkspaceGrants(state);
     return state;
   }
 
@@ -54,7 +55,7 @@ export class WindowsHostAuthority {
     this.db.run("BEGIN IMMEDIATE");
     try {
       const state = this.state;
-      state.hostReadGrants = state.hostReadGrants.filter(grant => grant.expires === null || grant.expires > Date.now());
+      state.hostReadGrants = state.hostReadGrants.filter(grant => validHostGrant(grant));
       const result = mutate(state);
       if (result?.then) throw new TypeError("Host grant changes must be synchronous.");
       if (state.hostReadGrants.length > 500) throw deviceError("DEVICE_LIMIT", 409);

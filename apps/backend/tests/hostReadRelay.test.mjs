@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { ClientDeviceAuthority } from "../src/application/clientDeviceAuthority.mjs";
+import { HostReadRelay } from "../src/application/hostReadRelay.mjs";
 import { deviceIcon, localDeviceIcon, linuxIcon, macIcon } from "../src/application/deviceIcon.mjs";
 import { SshWorkspaceTransport } from "../src/runtime/sshWorkspaceTransport.mjs";
 import { proxyWorkspace, workspacePath } from "../src/application/hostWorkspaceRelay.mjs";
@@ -84,6 +85,31 @@ test("cancelling or revoking access while SSH opens releases the channel before 
   await assert.rejects(relay(req, {}, undefined, () => { throw denied; }), denied);
   assert.equal(exits.length, 2);
   for (const [, signal] of await Promise.all(exits)) assert.equal(signal, "SIGTERM");
+});
+
+test("SSH enrollment binds the expected host and principal independently of the returned deadline", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "corptie-enroll-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const authority = new ClientDeviceAuthority(dir);
+  await authority.initialize();
+  const saved = { hostIdentity: "pinned", label: "linux" };
+  const relay = new HostReadRelay(authority, () => ({ repository: { connection: async () => saved } }));
+  t.after(() => relay.close());
+  const gatewayId = authority.state.serverId;
+  const hostId = randomUUID();
+  const request = { deviceId: gatewayId, connectionId: "saved", hostId };
+  const grant = { scope: "workspace", principalId: randomUUID(), hostId, expires: Date.now() + 86400000 };
+  for (const other of [gatewayId, "invalid", randomUUID()]) {
+    relay.contact = async () => ({ ...grant, hostId: other });
+    await assert.rejects(relay.open(request), { code: "HOST_IDENTITY_INVALID" });
+  }
+  relay.contact = async () => ({ ...grant, principalId: "invalid" });
+  await assert.rejects(relay.open(request), { code: "HOST_GRANT_INVALID" });
+  relay.contact = async () => grant;
+  assert.deepEqual(await relay.open(request), { hostId });
+  assert.equal(Object.hasOwn(authority.state.hostShares[0], "expires"), false);
+  relay.contact = () => assert.fail("the existing pinned route should be reused");
+  assert.deepEqual(await relay.open(request), { hostId });
 });
 
 test("one device switch grants only live SSH workspaces and disconnects active streams", async t => {
@@ -307,8 +333,10 @@ test("one device switch grants only live SSH workspaces and disconnects active s
   assert.equal((await list())[0].principalId, workspace.principalId);
   const grants = (await a.call("/internal/client-devices")).body.incomingHostGrants;
   const grant = grants.find(g => g.deviceId === deviceId);
-  assert.equal(grant.expires, null);
+  assert.equal(Object.hasOwn(grant, "expires"), false);
+  assert.ok(a.authority.messageGrantRevision(workspace.principalId) > 0);
   await a.call("/internal/client-devices/revoke-incoming-host", { gatewayId: grant.gatewayId, deviceId });
+  assert.throws(() => a.authority.messageGrantRevision(workspace.principalId), { code: "DEVICE_REVOKED" });
   assert.equal((await mac.call(path + "/create", { name: "revoked" }, phone)).status, 403);
   await finish();
 });

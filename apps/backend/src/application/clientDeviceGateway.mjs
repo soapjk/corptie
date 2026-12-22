@@ -191,7 +191,7 @@ export class ClientDeviceGateway {
   trackDelegated(request, emitter) {
     this.authenticateRequest(request);
     const grant = this.hostRelay.delegatedGrant(request.headers);
-    this.hostRelay.track(grant.gatewayId, grant.deviceId, grant.expires, () => emitter.destroy(), emitter);
+    this.hostRelay.track(grant.gatewayId, grant.deviceId, () => emitter.destroy(), emitter);
   }
 
   async handle(request, response) {

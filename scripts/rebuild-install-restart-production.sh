@@ -452,7 +452,7 @@ mkdir -p "${PRODUCTION_BUILD_LOG_DIR}"
 BUILD_LOG="${PRODUCTION_BUILD_LOG_DIR}/production-build-$(date '+%Y%m%d-%H%M%S')-$$.log"
 install -m 600 /dev/null "${BUILD_LOG}"
 echo "Production build log: ${BUILD_LOG}"
-"${ROOT}/scripts/package-macos-installer.sh" 2>&1 | tee -a "${BUILD_LOG}"
+CORPTIE_BUNDLE_LINUX_X64=1 "${ROOT}/scripts/package-macos-installer.sh" 2>&1 | tee -a "${BUILD_LOG}"
 # Keep the installation, backend startup and rollback diagnostics in the same
 # log as compilation. Finish the packaging pipeline first so its manifest lines
 # have been flushed before parsing them below.
