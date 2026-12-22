@@ -23,7 +23,7 @@ export function outline(projectList: Project[], sessions: Session[], order: Orde
     // Session and project inventories are paged independently. Don't drop a
     // session or infer a creation permission when its project hasn't arrived.
     if (!projects.has(row.projectId)) {
-      projects.set(row.projectId, { project: { id: row.projectId, name: '项目', deviceName: row.deviceName, canCreate: false }, discussions: [], tasks: [] })
+      projects.set(row.projectId, { project: { id: row.projectId, name: '项目', device: row.device, canCreate: false }, discussions: [], tasks: [] })
     }
     const group = projects.get(row.projectId)!
     if (row.unread) group.unread = true

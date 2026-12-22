@@ -341,11 +341,15 @@ register('receipt', z.tuple([id, request]), (ctx, k, req) => {
   ctx.hub.channel(ctx.reader, k)
   return ctx.hub.source.receipt(k, req)
 })
-register('float', z.tuple([id, z.string().max(1024), key, z.string().max(512)]), (ctx, k, title, name, project) => {
+register('float', z.tuple([id, z.string().max(1024), z.strictObject({
+  id: z.string().max(512), name: key, maintenanceBranch: z.string().max(1024).optional(), maintenanceBranchIsMain: z.boolean().optional()
+})]), (ctx, k, title, project) => {
   ctx.hub.channel(ctx.reader, k)
   const source = ctx.hub.source
-  const icon = source instanceof Remote ? source.icon(project) : project === 'corptie' ? '/icon.png' : undefined
-  openWindow(scoped(source.host.scope, k), { title, project: { id: project, name, icon } })
+  const icon = source instanceof Remote ? source.icon(project.id) : project.id === 'corptie' ? '/icon.png' : undefined
+  const host = directory.snapshot().devices.find(row => row.scope === source.host.scope)
+  const device = host && !host.demo ? { id: host.id, name: host.name, icon: host.deviceIcon } : undefined
+  openWindow(scoped(source.host.scope, k), { title, project: { ...project, icon, device } })
 })
 register('windowAction', z.tuple([z.enum(['close','minimize','maximize','pin'])]), ({ win, key }, which) => {
   if (which === 'close') win.close()

@@ -401,7 +401,7 @@ struct UnifiedConversationCreateView: View {
 
     private var creationTitle: some View {
         let selected = project
-        return ConversationCreationTitle(projectTitle: projectID.map { _ in selected?.displayName ?? L10n("Project") },
+        return ConversationCreationTitle(projectTitle: projectID.map { _ in selected?.projectTitle ?? ClientProjectTitle(L10n("Project")) },
                                          chatTitle: L10n("这次想聊什么？")) { size in
             if let selected {
                 CreationProjectLogo(project: selected, size: size, local: localIconSource(selected),
@@ -504,7 +504,7 @@ struct UnifiedConversationCreateView: View {
             select: { roleID = $0 }) { role, size in
                 RoleCardAvatar(role: role, size: size)
             } project: {
-                DesktopProjectPicker(draft: draftState, projectName: project?.displayName)
+                DesktopProjectPicker(draft: draftState, projectTitle: project?.projectTitle)
             }
             .id(draftState.optionsRevision)
             .disabled(submissionStarted || busy)

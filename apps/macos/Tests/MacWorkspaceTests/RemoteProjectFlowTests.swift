@@ -322,7 +322,9 @@ final class RemoteProjectFlowTests: XCTestCase {
             let id = scope.scopedID("logical:shared")
             ids.append(id)
             var chat = try XCTUnwrap(store.session(id))
-            XCTAssertEqual(directory.deviceName(for: id), host.name)
+            XCTAssertEqual(directory.titleDevice(for: id)?.name, host.name)
+            XCTAssertEqual(directory.titleDevice(for: id)?.id, host.id.uuidString)
+            XCTAssertEqual(directory.titleDevice(for: id), directory.titleDevice(for: project.id))
             XCTAssertTrue(try directory.route(for: id) === route)
             XCTAssertEqual(chat.lastAgentMessageSequence, 4)
             chat.lastReadMessageSequence = 4
@@ -339,7 +341,7 @@ final class RemoteProjectFlowTests: XCTestCase {
         XCTAssertTrue(directory.includes("session:local"))
         XCTAssertTrue(directory.includes(ids[0]))
         XCTAssertFalse(directory.includes(ids[1]))
-        XCTAssertNil(directory.deviceName(for: "session:local"))
+        XCTAssertNil(directory.titleDevice(for: "session:local"))
         directory.selectDevices([DesktopProjectDirectory.localID])
         XCTAssertFalse(directory.includes(ids[0]))
         XCTAssertNotNil(try directory.route(for: ids[0]))
@@ -607,7 +609,17 @@ final class RemoteProjectFlowTests: XCTestCase {
         let route = try base.workspaceTransport(to: host)
         let directory = DesktopProjectDirectory()
         let project = try directory.insert(.init(host: .shared(host), transport: route, id: "p",
-                                                 name: "Demo · main", avatarVersion: "v1"))
+                                                 name: "Demo", avatarVersion: "v1",
+                                                 maintenanceBranch: "main", maintenanceBranchIsMain: true))
+        XCTAssertEqual(project.name, "Demo")
+        XCTAssertNil(project.projectTitle.badge)
+        XCTAssertEqual(directory.target(project.id)?.maintenanceBranch, "main")
+        let update = ProjectPickerItem(id: "p", name: "Demo", maintenanceBranch: "release/1", maintenanceBranchIsMain: false)
+        let unrelated = ClientSharedHost(hostId: host.id, name: host.name, scope: "workspace", principalId: UUID())
+        directory.acceptMaintenanceBranch(update, on: .shared(unrelated))
+        XCTAssertNil(directory.target(project.id)?.projectTitle.badge)
+        directory.acceptMaintenanceBranch(update, on: .shared(host))
+        XCTAssertEqual(directory.target(project.id)?.projectTitle.badge, "release/1")
         XCTAssertEqual(directory.target(project.id)?.avatarVersion, "v1")
         let loader = ConsoleProjectIconLoader()
         let wrongScope = await loader.remoteImage(projectID: "p", transport: route)
@@ -620,16 +632,19 @@ final class RemoteProjectFlowTests: XCTestCase {
         await log.setDenied(true)
         let denied = await loader.remoteImage(projectID: project.id, transport: route)
         XCTAssertNil(denied)
-        _ = try directory.insert(.init(host: .shared(host), transport: route, id: "p", name: "Demo · main"))
+        _ = try directory.insert(.init(host: .shared(host), transport: route, id: "p", name: "Demo",
+                                       maintenanceBranch: "release/2", maintenanceBranchIsMain: false))
+        XCTAssertEqual(directory.target(project.id)?.projectTitle.badge, "release/2")
+        XCTAssertEqual(directory.target(project.id)?.name, "Demo")
         XCTAssertNil(directory.target(project.id)?.avatarVersion)
     }
 
     @MainActor func testCreationHeadingShowsLogoOnlyForProjectsAtOriginalSize() {
         _ = NSApplication.shared
         let chat = "这次想聊什么？"
-        let project = "Demo · main"
+        let project = "Demo"
         func size(_ title: String?) -> CGSize {
-            let view = ConversationCreationTitle(projectTitle: title, chatTitle: chat) { size in
+            let view = ConversationCreationTitle(projectTitle: title.map { ClientProjectTitle($0) }, chatTitle: chat) { size in
                 Color.clear.frame(width: size, height: size)
             }
             return NSHostingView(rootView: view.font(.system(size: 26, weight: .semibold))).fittingSize
@@ -644,6 +659,27 @@ final class RemoteProjectFlowTests: XCTestCase {
         XCTAssertEqual(withLogo.height, textSize(chat).height, accuracy: 2)
     }
 
+    @MainActor func testTitleFitsBesideTheDeviceBadgeAndPrimaryBranchTakesNoSpace() {
+        _ = NSApplication.shared
+        let device = ProjectTitleDevice(id: "mac", icon: .mac, name: String(repeating: "Remote Mac ", count: 12))
+        let base = ClientProjectTitle("Corptie")
+        let primary = ClientProjectTitle("Corptie", maintenanceBranch: "trunk", maintenanceBranchIsMain: true)
+        let linked = ClientProjectTitle("Corptie", maintenanceBranch: "release/" + String(repeating: "stable-", count: 20) + "2.1")
+        for scheme in [ColorScheme.light, .dark] {
+            func size(_ title: ClientProjectTitle, width: CGFloat? = nil) -> CGSize {
+                let row = HStack(spacing: 7) {
+                    ProjectTitleLabel(title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                    ProjectTitleDeviceBadge(device)
+                }.frame(width: width).environment(\.colorScheme, scheme)
+                return NSHostingView(rootView: row).fittingSize
+            }
+            XCTAssertEqual(size(primary), size(base))
+            XCTAssertGreaterThan(size(linked).width, size(base).width)
+            XCTAssertEqual(size(linked, width: 180).height, size(primary, width: 180).height, accuracy: 1)
+            XCTAssertEqual(size(linked, width: 180).width, 180, accuracy: 1)
+        }
+    }
+
     @MainActor func testCreationLayoutKeepsHeightWhileLoadingDeniedOrRetrying() {
         _ = NSApplication.shared
         let failures: [Error?] = [nil, ClientServiceFailure(statusCode: 403, code: "HOST_ACCESS_DENIED"), URLError(.timedOut)]
@@ -652,7 +688,8 @@ final class RemoteProjectFlowTests: XCTestCase {
                 var heights: [CGFloat] = []
                 for failure in failures {
                     for validation in [nil, "Loading…"] as [String?] {
-                        let title = validation == nil ? nil : String(repeating: "Long Project ", count: 20) + "· main"
+                        let title = validation == nil ? nil : ClientProjectTitle(
+                            String(repeating: "Long Project ", count: 20), maintenanceBranch: "release/2026.12")
                         let view = ConversationCreationSurface {
                             ConversationCreationTitle(projectTitle: title, chatTitle: "这次想聊什么？") { size in
                                 CorptieConversation.ObjectiveAvatarView(objectiveID: "p", name: "Demo", size: size)
@@ -711,7 +748,8 @@ final class RemoteProjectFlowTests: XCTestCase {
          "contributorAgentIds":[],"createdAt":"a","updatedAt":"b","maintenanceBranch":"release/2"}
         """
         var project = try JSONDecoder().decode(Project.self, from: Data(json.utf8))
-        XCTAssertEqual(project.displayName, "Demo · release/2")
+        XCTAssertEqual(project.displayName, "Demo (release/2)")
+        XCTAssertEqual(project.projectTitle.badge, "release/2")
         XCTAssertEqual(project.name, "Demo")
         project.maintenanceBranch = nil
         let old = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(project))

@@ -456,7 +456,13 @@ struct PadProjectOutline: View {
                 .accessibilityHint("打开我的账号")
                 .accessibilityIdentifier("workbench-account")
             } else {
-                Text(showingArchived ? PadL10n("归档会话") : focusedProject?.displayName ?? hostName)
+                Group {
+                    if !showingArchived, let focusedProject {
+                        ProjectTitleLabel(focusedProject.projectTitle)
+                    } else {
+                        Text(showingArchived ? PadL10n("归档会话") : hostName)
+                    }
+                }
                     .font(PadPhoneTypography.navigationTitle).lineLimit(1).accessibilityAddTraits(.isHeader)
             }
             Spacer(minLength: 0)
@@ -845,7 +851,7 @@ struct PadProjectOutline: View {
                 if card {
                     HStack(spacing: 7) {
                         if let project { phoneProjectIcon(project, size: 24) }
-                        Text(project?.displayName ?? "项目").lineLimit(1)
+                        ProjectTitleLabel(project?.projectTitle ?? ClientProjectTitle(PadL10n("项目"))).lineLimit(1)
                         Spacer(minLength: 4)
                         phoneTimestamp(date).font(phoneFonts.date)
                     }
@@ -863,7 +869,7 @@ struct PadProjectOutline: View {
                 }
                 HStack(spacing: 6) {
                     if compact, let project {
-                        Text(project.displayName).lineLimit(1)
+                        ProjectTitleLabel(project.projectTitle).lineLimit(1)
                         Text("·")
                     }
                     if card, let activity {
@@ -950,7 +956,7 @@ struct PadProjectOutline: View {
                     .foregroundStyle(isPhone || (showsPersistentSelection && workspace.selection == session.id)
                         ? Color.primary : PadOutlineMetrics.sessionColor(scheme))
                 if viewMode == "tasks", let projectID = session.projectId {
-                    Text(projectsByID[projectID]?.displayName ?? "项目")
+                    ProjectTitleLabel(projectsByID[projectID]?.projectTitle ?? ClientProjectTitle(PadL10n("项目")))
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         .padding(.leading, activity == nil ? 0 : PadSessionListRow.titleInset)
                 }
@@ -1034,18 +1040,11 @@ struct PadProjectOutline: View {
                     HStack(spacing: isPhone ? 7 : ProjectOutlineMetrics.rowSpacing) {
                         PadProjectAvatar(project: project, size: isPhone ? 28 : PadOutlineMetrics.avatarSize,
                             image: projectAvatars.image(for: project), style: isPhone ? .projectCircle : .project)
-                        VStack(alignment: .leading, spacing: 2) {
-                            ConsoleProjectTitle(title: project.displayName,
-                            isWorking: workspace.processingProjectIDs.contains(project.id),
-                            isActive: isActive)
+                        ProjectTitleLabel(project.projectTitle,
+                            isWorking: workspace.processingProjectIDs.contains(project.id), isActive: isActive)
                             .font(headerFont)
-                            .truncationMode(.middle)
                             .foregroundStyle(headerColor(selected: isSelected))
                             .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                            if !groupByHost, !otherDevices.isEmpty {
-                                Text(hostName).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                            }
-                        }
                         if isPhone {
                             Text(String(workersByProject[project.id]?.count ?? 0)).font(.caption).foregroundStyle(.secondary)
                             ProjectOutlineDisclosureChevron(isExpanded: isExpanded)
@@ -1060,6 +1059,9 @@ struct PadProjectOutline: View {
             .accessibilityLabel(project.displayName)
             .accessibilityValue(isExpanded ? PadL10n("已展开") : PadL10n("已折叠"))
             .accessibilityIdentifier("project-header-\(project.id)")
+            if !groupByHost, !otherDevices.isEmpty {
+                ProjectTitleDeviceBadge(connection.projectTitleDevice)
+            }
 
         } discussion: {
             if discussions.count == 1, let discussion = discussions.first {
@@ -1712,7 +1714,6 @@ private struct PadProjectHostHeader: View {
 
 private struct PadHostProjectLabel: View {
     let project: ClientProject
-    let hostName: String?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var scheme
 
@@ -1722,13 +1723,10 @@ private struct PadHostProjectLabel: View {
             PadProjectAvatar(project: project,
                 size: tablet ? PadOutlineMetrics.avatarSize : ProjectOutlineMetrics.headerIconSize, image: nil,
                 style: UIDevice.current.userInterfaceIdiom == .phone ? .projectCircle : .project)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(project.displayName)
-                    .font(tablet ? PadOutlineMetrics.projectTitle : PadPhoneTypography(dynamicTypeSize).title)
-                    .foregroundStyle(tablet ? PadOutlineMetrics.projectColor(scheme) : Color.primary)
-                    .lineLimit(2)
-                if let hostName { Text(hostName).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
-            }
+            ProjectTitleLabel(project.projectTitle)
+                .font(tablet ? PadOutlineMetrics.projectTitle : PadPhoneTypography(dynamicTypeSize).title)
+                .foregroundStyle(tablet ? PadOutlineMetrics.projectColor(scheme) : Color.primary)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
         }
         .frame(minHeight: PadOutlineMetrics.minimumHeight)
         .contentShape(Rectangle())
@@ -1746,6 +1744,7 @@ struct PadPairedHostProjects: View {
     let relayHost: ClientSharedHost?
     @State private var useSharedReads = false
     private var connection: PadConnection { PadPairedHosts.shared.session(id: hostID, address: address) }
+    private var hostIcon: DeviceIcon { PadPairedHosts.shared.icon(for: hostID) ?? relayHost?.deviceIcon ?? .computer }
     @State private var expanded = Set<String>()
     @State private var openedProject: ClientProject?
     @State private var commands: PadEntityCommandState?
@@ -1762,11 +1761,12 @@ struct PadPairedHostProjects: View {
 
     var body: some View {
         let tablet = UIDevice.current.userInterfaceIdiom == .pad
+        let titleDevice = ProjectTitleDevice(id: PadWorkspaceDevice.key(hostID), icon: hostIcon,
+            name: PadManagedDevice.displayName(connection.connectedCloudMacName ?? relayHost?.name ?? address, icon: hostIcon))
         VStack(alignment: .leading, spacing: tablet ? 0 : 4) {
             if grouped {
                 HStack {
-                    PadProjectHostHeader(name: address, id: hostID,
-                                         icon: PadPairedHosts.shared.icon(for: hostID) ?? relayHost?.deviceIcon ?? .computer)
+                    PadProjectHostHeader(name: titleDevice.name, id: hostID, icon: titleDevice.icon)
                     // The offline project browser has no workbench creation page.
                     if !gateway.connected {
                         Spacer()
@@ -1800,10 +1800,13 @@ struct PadPairedHostProjects: View {
                     Button(action: toggle) {
                         HStack(spacing: tablet ? 0 : nil) {
                             ProjectOutlineDisclosureChevron(isExpanded: expanded.contains(project.id))
-                            PadHostProjectLabel(project: project, hostName: grouped ? nil : address)
+                            PadHostProjectLabel(project: project)
                         }
                         .contentShape(Rectangle())
                     }.buttonStyle(ProjectOutlineTitleButtonStyle())
+                    if !grouped {
+                        ProjectTitleDeviceBadge(titleDevice)
+                    }
                 } discussion: { EmptyView() } actions: {
                     Menu {
                         Button("打开项目") { openedProject = project }
@@ -1836,7 +1839,7 @@ struct PadPairedHostProjects: View {
             if outcome?.status == "completed" { revision += 1 }
         }
         .sheet(item: $openedProject, onDismiss: { revision += 1 }) { project in
-            PadHostProjectWorkspace(connection: connection, project: project, hostName: address)
+            PadHostProjectWorkspace(connection: connection, project: project, hostName: titleDevice.name)
                 .id([hostID, project.id])
         }
         .sheet(item: $route, onDismiss: { revision += 1 }) { destination in
@@ -1980,17 +1983,23 @@ private struct PadSharedHostProjects: View {
             } else if loading { ProgressView() }
             else if projects.isEmpty { Text("暂无项目").font(.caption).foregroundStyle(.secondary) }
             ForEach(sort.projects(projects).filter { query.isEmpty || $0.displayName.localizedCaseInsensitiveContains(query) }) { project in
-                Button {
-                    routedConnection = PadConnection(gateway: connection, host: host)
-                    selectedProject = project
-                } label: {
-                    PadHostProjectLabel(project: project, hostName: grouped ? nil : host.name)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
+                HStack(spacing: 0) {
+                    Button {
+                        routedConnection = PadConnection(gateway: connection, host: host)
+                        selectedProject = project
+                    } label: {
+                        PadHostProjectLabel(project: project)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(ProjectOutlineRowButtonStyle())
+                    .disabled(!host.canOperate)
+                    if !grouped {
+                        ProjectTitleDeviceBadge(.init(id: host.id.uuidString.lowercased(),
+                                                     icon: host.deviceIcon ?? .computer, name: host.name))
+                    }
                 }
-                .buttonStyle(ProjectOutlineRowButtonStyle())
                 .projectOutlineRowFeedback(selected: false)
-                .disabled(!host.canOperate)
             }
         }
         .sheet(item: $selectedProject, onDismiss: { revision += 1 }) { project in
@@ -2088,10 +2097,10 @@ struct PadHostProjectWorkspace: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                VStack(alignment: .leading) {
-                    Text(project?.displayName ?? PadL10n("任务会话")).font(.headline).lineLimit(1)
-                    Text(hostName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
+                ProjectTitleLabel(project?.projectTitle ?? ClientProjectTitle(PadL10n("任务会话")))
+                    .font(.headline).lineLimit(1)
+                ProjectTitleDeviceBadge(.init(id: PadWorkspaceDevice.key(connection.serverID),
+                    icon: connection.currentHostIcon, name: PadManagedDevice.displayName(hostName, icon: connection.currentHostIcon)))
                 Spacer()
                 Button("完成") { dismiss() }.buttonStyle(.corptieAction)
             }.padding(.horizontal).padding(.vertical, 8)

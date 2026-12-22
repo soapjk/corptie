@@ -4,6 +4,7 @@ import { ArrowDown, ArrowUpRight, ChevronDown, GitBranch, Pin, SquareArrowOutUpR
 import { rawID } from '../../../bridge/devices'
 import type { Message, Project, Session } from '../../../bridge/api'
 import { Badge, cn, explain, IconButton, Lights, Status } from '../../ui/common'
+import { ProjectMarkers } from '../console/ProjectMarkers'
 import { docked } from '../console/layout'
 import { Inspector } from './Inspector'
 import { Composer } from './Composer'
@@ -81,9 +82,13 @@ export const Conversation = memo(function Conversation({ item, project, projects
   }, [through, item.id, updateRow])
   const started = useRef(false)
   const detach = useCallback(async () => {
-    try { await window.desktop.float(item.id, item.title, project.name, rawID(project.id)); floatingDone?.() }
+    try {
+      const { id, name, maintenanceBranch, maintenanceBranchIsMain } = project
+      await window.desktop.float(item.id, item.title, { id: rawID(id), name, maintenanceBranch, maintenanceBranchIsMain })
+      floatingDone?.()
+    }
     catch (e) { floatingDone?.(explain(e)) }
-  }, [item.id, item.title, project.name, project.id, floatingDone])
+  }, [item.id, item.title, project, floatingDone])
   useEffect(() => {
     if (!openFloating) { started.current = false; return }
     if (started.current) return
@@ -123,8 +128,8 @@ export const Conversation = memo(function Conversation({ item, project, projects
         {floating && document.documentElement.dataset.platform !== 'win32' && <Lights/>}
         <div className="title-block">
           <h2 className="clip">{item.title}</h2>
-          <div className="crumb">{item.deviceName && <span className="clip">{item.deviceName} · </span>}<Badge project={project} small/><span className="clip">{project.name}</span>
-            {!floating && project.maintenanceBranch && <><GitBranch size={11}/>{project.maintenanceBranch}</>}</div>
+          <div className="crumb"><Badge project={project} small/><span className="clip">{project.name}</span>
+            <ProjectMarkers project={project} device={item.device}/></div>
         </div>
         <div className="thread-actions">
           {demo && !floating && <span className="demo">本地演示</span>}
@@ -157,10 +162,10 @@ export const Conversation = memo(function Conversation({ item, project, projects
         onKeyDown={e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') expand(e.key === 'ArrowLeft') }}/>
       <aside className="details" inert={!detail}>
         <h2>会话详情</h2>
-        <section><Badge project={project}/><h3>{project.name}</h3><span>{item.title}</span>{item.deviceName && <span>{item.deviceName}</span>}</section>
+        <section><Badge project={project}/><h3>{project.name}</h3><span>{item.title}</span>{item.device && <span>{item.device.name}</span>}</section>
         <section><h3>当前状态</h3><span>{!data?.live ? '连接中' : data.active ? '运行中' : '空闲'}</span>
           <span>{data?.actions.provider}</span><span>{data?.actions.model}</span>
-          {project.maintenanceBranch && <span><GitBranch size={13}/> 项目主分支 · {project.maintenanceBranch}</span>}</section>
+          {project.maintenanceBranch && <span><GitBranch size={13}/> 目标分支 · {project.maintenanceBranch}</span>}</section>
         <section><h3>已加载消息</h3><span>{data?.items.length ?? 0} 条</span>
           {data?.before && <button onClick={earlier}><ChevronDown size={14}/>加载更早的消息</button>}
           <button onClick={latest}><ArrowUpRight size={14}/>回到最新消息</button></section>

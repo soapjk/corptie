@@ -428,6 +428,35 @@ async function maintenanceFixture(t, options) {
   return { ...f, root, head, git, create, api, port:f.initialization.store };
 }
 
+test("desktop and mobile title metadata follows the primary worktree independently of branch spelling", async t => {
+  const f = await maintenanceFixture(t);
+  await f.git("branch", "-m", "trunk");
+  await f.git("branch", "main");
+  const api = new ClientSessionAPI({ store: f.store, entityCommands: {
+    createProject: (input, options) => f.initialization.createForClient(input, options)
+  } });
+  const created = await api.createProject(sshOwner, {
+    requestId: "ssh_project_trunk", name: "Product", contributorAgentIds: [f.agent.agentId],
+    directoryPath: f.root, maintenance: { mode: "local", branch: "trunk" }
+  }, () => sshOwner);
+  const primary = created.entityResult;
+  assert.equal(primary.maintenanceBranch, "trunk");
+  assert.equal(primary.maintenanceBranchIsMain, true);
+  const linked = await f.create("work:linked", { mode: "local", branch: "main" }, { name: "Product" });
+  assert.equal(linked.maintenanceBranch, "main");
+  assert.equal(linked.maintenanceBranchIsMain, false);
+  const mobile = await f.port.readClientInventoryPage("projects", []);
+  for (const rows of [f.store.listProjects(), mobile.items]) {
+    const a = rows.find(row => row.id === primary.projectId);
+    const b = rows.find(row => row.id === linked.id);
+    assert.equal(a.name, b.name);
+    assert.equal(a.maintenanceBranch, "trunk");
+    assert.equal(a.maintenanceBranchIsMain, true);
+    assert.equal(b.maintenanceBranch, "main");
+    assert.equal(b.maintenanceBranchIsMain, false);
+  }
+});
+
 test("project names use the Git repository, a plain directory or the user's override, with exclusive branch ownership", async t => {
   const f = await maintenanceFixture(t);
   const options = await f.api("options",{directoryPath:f.root},sshOwner);
@@ -441,6 +470,7 @@ test("project names use the Git repository, a plain directory or the user's over
   assert.equal(first.name,options.defaultName);
   assert.equal(second.name,first.name);
   assert.equal(first.maintenanceBranch,"develop");
+  assert.equal(first.maintenanceBranchIsMain,false);
   assert.equal(second.maintenanceBranch,"release/2.0");
   assert.equal(first.repository.id,second.repository.id);
   assert.notEqual(first.directory,second.directory);
@@ -460,12 +490,14 @@ test("project names use the Git repository, a plain directory or the user's over
   const named = await f.create("work:main",{mode:"local",branch:"main"},{name:"Product"});
   assert.equal(named.directory,f.root);
   assert.equal(named.name,"Product");
+  assert.equal(named.maintenanceBranchIsMain,true);
   assert.equal(await f.git("branch","--show-current"),"main");
   const plain = join(f.directory,"Plain.folder");
   await mkdir(plain);
   const plainProject = await f.create("work:plain",undefined,{directoryPath:plain});
   assert.equal(plainProject.name,"Plain.folder");
   assert.equal(plainProject.repository,null);
+  assert.equal(plainProject.maintenanceBranchIsMain,undefined);
   assert.equal(f.launches.length,4);
 });
 
@@ -496,11 +528,11 @@ test("parallel projects deliver existing and new tasks to the reviewed maintenan
   const task = async (project,key) => {
     const row = f.store.createWorkerSession({projectId:project.id,title:key,mainAgentId:f.agent.agentId});
     const tree = await manager.ensureWorkerSessionWorktreeForRepository({repositoryId,workerSessionId:row.id,workingDirectory:f.root});
-    const id = "worker:"+key, logicalSessionId = "logical:"+key;
-    f.store.createSession({id,title:key,sessionKind:"worker",agentId:f.agent.agentId,
+    const logicalSessionId = row.id;
+    f.store.createSession({id:logicalSessionId,title:key,sessionKind:"worker",agentId:f.agent.agentId,
       workerSessionId:row.id,projectId:project.id,cwd:tree.path,provider:"test-provider",deferWorkerSessionProjection:true});
-    f.store.createLogicalSessionRoute({logicalSessionId,legacySessionId:id,projectId:project.id,sessionKind:"worker",
-      providerThreadId:id,providerSessionId:id,providerId:"test-provider",worktreeId:tree.worktreeId,repositoryId,
+    f.store.createLogicalSessionRoute({logicalSessionId,legacySessionId:logicalSessionId,projectId:project.id,sessionKind:"worker",
+      providerThreadId:"thread:"+key,providerSessionId:"worker:"+key,providerId:"test-provider",worktreeId:tree.worktreeId,repositoryId,
       boundCwd:tree.path,sessionName:key});
     const command = {logicalSessionId,projectGitBinding:await f.port.getProjectGitBinding(project.id)};
     return {tree,command};
@@ -585,8 +617,14 @@ test("switch previews are read-only, principal-bound and invalidate stale plans 
   const preview = await f.api("switch-preview",command);
   assert.equal(preview.planCount,1);
   const confirmation = {...command,previewId:preview.previewId,requestId:"switch-one"};
+  const revision = await f.port.readClientStateRevision();
   const result = await f.api("switch",confirmation);
   assert.equal(result.ok,true);
+  assert.equal(result.maintenanceBranchIsMain,false);
+  const delta = await f.port.readClientInventoryChanges(revision);
+  const updated = delta.upserts.projects.find(row => row.id === first.id);
+  assert.equal(updated.maintenanceBranch,"next");
+  assert.equal(updated.maintenanceBranchIsMain,false);
   assert.deepEqual(await f.api("switch",confirmation),result);
   assert.deepEqual(transitions,[first.projectChat.logicalSessionId]);
   assert.equal(f.store.selectOne("SELECT status FROM worktree_integration_jobs WHERE id='job:pending'").status,"canceled");

@@ -115,7 +115,7 @@ extension UnifiedConsoleView {
         .help([child.title, L10n(child.activity.title), child.activity.reason].filter { !$0.isEmpty }.joined(separator: " · "))
     }
 
-    func hierarchyTaskRow(_ task: CorptieWorkerSession, showsHoverFeedback: Bool = true, nativeDisclosure: Bool = false, projectName: String? = nil) -> some View {
+    func hierarchyTaskRow(_ task: CorptieWorkerSession, showsHoverFeedback: Bool = true, nativeDisclosure: Bool = false, projectName: ClientProjectTitle? = nil) -> some View {
         let isExpanded = expandedParentWorkerSessionIDs.contains(task.id)
             || (nativeDisclosure && !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         let hasChildren = (task.hierarchy?.childCount ?? 0) > 0 || task.hierarchy?.pendingChildren?.isEmpty == false
@@ -198,7 +198,7 @@ extension UnifiedConsoleView {
     }
 
     @ViewBuilder
-    func taskRow(_ task: CorptieWorkerSession, ownsContextMenu: Bool = true, showsHoverFeedback: Bool = true, projectName: String? = nil) -> some View {
+    func taskRow(_ task: CorptieWorkerSession, ownsContextMenu: Bool = true, showsHoverFeedback: Bool = true, projectName: ClientProjectTitle? = nil) -> some View {
         let session = workerSession(for: task)
             ?? archivedSessionIndexStore.taskSessionLookup.firstSession(for: task.id)
         let presentedTask: CorptieWorkerSession = {

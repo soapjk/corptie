@@ -144,7 +144,7 @@ export async function clientProjectManagement(api, identity, projectId) {
   const project = await requireProject(api, projectId);
   const deleting = (await api.store.listWorkerSessionsByProject(project.id)).some(task => task.deletion_status === "deleting");
   return { schemaVersion: 1, project: { id: project.id, name: project.name, description: project.description ?? "", status: project.status,
-      ...(project.maintenanceBranch && {maintenanceBranch:project.maintenanceBranch}) },
+      ...(project.maintenanceBranch && { maintenanceBranch: project.maintenanceBranch, maintenanceBranchIsMain: project.maintenanceBranchIsMain }) },
     actions: { edit: action(true), delete: action(!deleting, "PROJECT_TASK_DELETING"),
       ...(typeof commands.repairProjectLocalState === "function" ? { repairLocalState: action(true) } : {}) } };
 }
@@ -200,7 +200,9 @@ export async function createClientProject(api, identity, input, revalidateIdenti
           if (revalidateIdentity && clientCommandPrincipalKey(await revalidateIdentity())!==clientCommandPrincipalKey(identity))
             throw deviceError("INVALID_CREDENTIAL",401);
         } });
-      return { projectId: project.id, name: project.name };
+      return { projectId: project.id, name: project.name, ...(project.maintenanceBranch && {
+        maintenanceBranch: project.maintenanceBranch, maintenanceBranchIsMain: project.maintenanceBranchIsMain
+      }) };
     } });
 }
 

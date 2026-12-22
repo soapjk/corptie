@@ -299,7 +299,7 @@ struct ConsoleGroupStatusIndicators: View {
 struct ConsoleProjectOutlineHeader: View {
     let project: Project
     var workspaceRoot: String? = nil
-    var deviceName: String? = nil
+    var device: ProjectTitleDevice? = nil
     let isExpanded: Bool
     let isSelected: Bool
     let isWorking: Bool
@@ -327,11 +327,10 @@ struct ConsoleProjectOutlineHeader: View {
                 HStack(spacing: 7) {
                     ConsoleProjectIcon(source: .init(avatar: project.avatarPath, root: workspaceRoot),
                         isExpanded: isExpanded)
-                    ConsoleProjectTitle(title: project.displayName, isWorking: isWorking && isExpanded, isActive: isActive, fontSize: 14, weight: .semibold)
+                    ProjectTitleLabel(project.projectTitle, isWorking: isWorking && isExpanded, isActive: isActive, fontSize: 14, weight: .semibold)
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1).truncationMode(.middle)
-                    if let deviceName { ProjectDeviceBadge(name: deviceName) }
                 }
                 .padding(.vertical, 3)
                 .contentShape(Rectangle())
@@ -340,6 +339,7 @@ struct ConsoleProjectOutlineHeader: View {
             .accessibilityLabel(project.displayName)
             .accessibilityValue(accessibilityValue)
             .help(isExpanded ? L10n("Collapse Project") : L10n("Expand Project"))
+            if let device { ProjectTitleDeviceBadge(device).padding(.leading, 7) }
         } discussion: {
             EmptyView()
         } actions: {
@@ -388,7 +388,7 @@ extension ConsoleProjectOutlineHeader: Equatable {
         guard lhs.actionOwner === rhs.actionOwner else { return false }
         return lhs.project == rhs.project
             && lhs.workspaceRoot == rhs.workspaceRoot
-            && lhs.deviceName == rhs.deviceName
+            && lhs.device == rhs.device
             && lhs.isExpanded == rhs.isExpanded
             && lhs.isSelected == rhs.isSelected
             && lhs.isWorking == rhs.isWorking

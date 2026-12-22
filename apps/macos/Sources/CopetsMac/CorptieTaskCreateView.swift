@@ -228,7 +228,7 @@ struct CorptieTaskCreateView: View {
             CorptiePicker(L10n("Project"), selection: $selectedProjectId) {
                 Text(L10n("请选择项目")).tag(String?.none)
                 ForEach(availableProjects) { project in
-                    Text(project.displayName).tag(String?.some(project.id))
+                    ProjectTitleLabel(project.projectTitle).tag(String?.some(project.id))
                 }
             }
             .labelsHidden()

@@ -6,10 +6,10 @@ import { validAnswers } from '../bridge/answers'
 import type { Source } from './host'
 
 const projects = [
-  { id: 'corptie', name: 'Corptie', icon: '/icon.png', maintenanceBranch: 'main' },
-  { id: 'studio', name: '图标设计', maintenanceBranch: 'main' },
-  { id: 'notes', name: '研究笔记', maintenanceBranch: 'draft' },
-  { id: 'atlas', name: 'Atlas', maintenanceBranch: 'develop' }
+  { id: 'corptie', name: 'Corptie', icon: '/icon.png', maintenanceBranch: 'main', maintenanceBranchIsMain: true },
+  { id: 'studio', name: '图标设计', maintenanceBranch: 'main', maintenanceBranchIsMain: true },
+  { id: 'notes', name: '研究笔记', maintenanceBranch: 'draft', maintenanceBranchIsMain: false },
+  { id: 'atlas', name: 'Atlas', maintenanceBranch: 'develop', maintenanceBranchIsMain: false }
 ]
 const titles = [
   ['桌面工作台布局', '长会话滚动性能', '远程设备配对', '输入框交互细节', '整理发布说明', '分支与工作树'],

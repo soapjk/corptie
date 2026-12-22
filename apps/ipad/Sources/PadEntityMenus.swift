@@ -152,7 +152,7 @@ struct PadCreateChatSheet: View {
 struct PadCreateProjectSheet: View {
     let connection: PadConnection
     let commands: PadEntityCommandState
-    var onCreated: ((PadConnection, String, String) -> Void)? = nil
+    var onCreated: ((PadConnection, String, ClientProjectTitle) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var target: PadConnection?
     @State private var name = PadProjectNameDraft()
@@ -292,7 +292,8 @@ struct PadCreateProjectSheet: View {
                 guard outcome?.status == "completed", let id = outcome?.result?.projectId else { return }
                 if target != nil { PadPairedHosts.shared.refreshProjects(on: host.serverID) }
                 let title = outcome?.result?.name ?? name.submittedName
-                onCreated?(host, id, ClientProjectTitle.display(title, maintenanceBranch: gitState.maintenance(for: gitSource)?.branch))
+                onCreated?(host, id, ClientProjectTitle(title, maintenanceBranch: outcome?.result?.maintenanceBranch,
+                    maintenanceBranchIsMain: outcome?.result?.maintenanceBranchIsMain))
                 dismiss()
             }
         }
@@ -424,7 +425,7 @@ struct PadEditProjectSheet: View {
     let connection: PadConnection
     let commands: PadEntityCommandState
     let project: ClientProject
-    let onBranchChanged: (String) -> Void
+    let onBranchChanged: (ClientProjectBranch) -> Void
     let onFinished: () -> Void
     @State private var name: String
     @State private var projectDescription: String
@@ -435,7 +436,7 @@ struct PadEditProjectSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     init(connection: PadConnection, commands: PadEntityCommandState, project: ClientProject,
-         onBranchChanged: @escaping (String) -> Void = { _ in }, onFinished: @escaping () -> Void) {
+         onBranchChanged: @escaping (ClientProjectBranch) -> Void = { _ in }, onFinished: @escaping () -> Void) {
         self.connection = connection
         self.commands = commands
         self.project = project

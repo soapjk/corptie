@@ -168,6 +168,12 @@ final class PadConnection {
             shared: additionalHost ? [] : sharedHosts)
     }
 
+    var projectTitleDevice: ProjectTitleDevice {
+        let icon = currentHostIcon
+        return ProjectTitleDevice(id: PadWorkspaceDevice.key(serverID), icon: icon,
+            name: PadManagedDevice.displayName(relayHost?.name ?? connectedCloudMacName ?? address, icon: icon))
+    }
+
     var currentHostIcon: DeviceIcon {
         relayHost?.deviceIcon ?? pairedHosts.icon(for: serverID) ?? (connectedCloudMacID == nil ? .computer : .mac)
     }

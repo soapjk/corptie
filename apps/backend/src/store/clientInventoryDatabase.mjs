@@ -1,9 +1,10 @@
+import { clientProjectSelect, projectMaintenanceFields } from "./repositories/projectRepository.mjs";
 import { activeWorkerSessionSQL } from "./workerSessionScope.mjs";
 import {isMainThread} from "node:worker_threads";
 import {deviceError} from "../application/clientDeviceAuthority.mjs";
 const projectors = {
   // `hasAvatar` is the only avatar signal; bytes travel through `projectAvatar()` and the path never leaves the host.
-  projects: row => ({ id: row.id, name: row.name, ...(row.maintenanceBranch && { maintenanceBranch: row.maintenanceBranch }), status: row.status, hasAvatar: typeof row.avatar_path === "string" && row.avatar_path.length > 0,
+  projects: row => ({ id: row.id, name: row.name, ...projectMaintenanceFields(row), status: row.status, hasAvatar: typeof row.avatar_path === "string" && row.avatar_path.length > 0,
     updatedAt: row.updated_at }),
   workerSessions: (row, store, context) => {
     let boundSession = null;
@@ -160,12 +161,10 @@ export class ClientInventoryDatabase {
       if (!ids[kind].size) continue;
       const placeholders = [...ids[kind]].map(() => "?").join(",");
       const query = kind === "projects"
-        ? `SELECT id,name,status,avatar_path,updated_at,
-          (SELECT substr(maintenance_ref,12) FROM project_git_bindings WHERE project_id=projects.id) AS maintenanceBranch
-          FROM projects WHERE status='active'`
+        ? clientProjectSelect
         : `SELECT l.*,l.logical_session_id AS id FROM logical_sessions l WHERE ${activeWorkerSessionSQL}
             AND l.creation_state='ready' AND COALESCE(l.deletion_status,'') <> 'deleted'`;
-      const rows = this.store.selectAll(`${query} AND ${kind === "projects" ? "id" : "l.logical_session_id"} IN (${placeholders})`, [...ids[kind]]);
+      const rows = this.store.selectAll(`${query} AND ${kind === "projects" ? "p.id" : "l.logical_session_id"} IN (${placeholders})`, [...ids[kind]]);
       result.upserts[kind] = this.projectRows(kind, rows);
       const visible = new Set(rows.map(row => row.id));
       result.deletes[kind] = [...ids[kind]].filter(id => !visible.has(id));

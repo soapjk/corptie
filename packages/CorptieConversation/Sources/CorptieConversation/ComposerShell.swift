@@ -1,4 +1,5 @@
 import SwiftUI
+import CorptieClientCore
 
 /// Geometry of the message composer row, identical on macOS (`MessageComposer`)
 /// and iPad. Hosts keep their own text engine (NSTextView / UITextView); the
@@ -279,30 +280,31 @@ public struct ComposerShellSurface: ViewModifier {
 
 /// The creation surface supplies the same typography for both destinations.
 public struct ConversationCreationTitle<Logo: View>: View {
-    private let projectTitle: String?
+    private let projectTitle: ClientProjectTitle?
     private let chatTitle: String
     private let logo: (CGFloat) -> Logo
 
-    public init(projectTitle: String?, chatTitle: String, @ViewBuilder logo: @escaping (CGFloat) -> Logo) {
+    public init(projectTitle: ClientProjectTitle?, chatTitle: String, @ViewBuilder logo: @escaping (CGFloat) -> Logo) {
         self.projectTitle = projectTitle
         self.chatTitle = chatTitle
         self.logo = logo
     }
 
     public var body: some View {
-        let title = projectTitle ?? chatTitle
+        let title = projectTitle ?? ClientProjectTitle(chatTitle)
         HStack(spacing: 8) {
             if projectTitle != nil {
                 logo(ceil(creationTitleSize / ObjectiveAvatarGeometry.visualScale))
                     .accessibilityHidden(true)
             }
-            Text(verbatim: title)
+            ProjectTitleLabel(title)
                 .lineLimit(1)
-                .truncationMode(.middle)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(title.plainText)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("conversation-creation-title")
         }
-        .help(title)
+        .help(title.plainText)
     }
 }
 

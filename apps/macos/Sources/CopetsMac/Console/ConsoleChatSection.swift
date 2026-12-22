@@ -1,5 +1,6 @@
 import SwiftUI
 import CorptieConversation
+import CorptieClientCore
 
 /// One source-list section for both navigation modes, including empty and reveal rows.
 @MainActor enum ConsoleChatSection {
@@ -43,7 +44,7 @@ struct ConsoleSidebarSessionRow<MenuContent: View>: View {
     let row: SessionRowModel
     var runningChildren = 0
     var task: CorptieWorkerSession? = nil
-    var projectName: String? = nil
+    var projectName: ClientProjectTitle? = nil
     let isActive: Bool
     let isSelected: Bool
     let select: (TaskSession) -> Void

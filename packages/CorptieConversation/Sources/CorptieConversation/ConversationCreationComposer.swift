@@ -466,27 +466,37 @@ struct DraftModelPicker: View {
 }
 
 public struct CreationProjectButton: View {
-    let label: String
+    let title: ClientProjectTitle
+    let device: ProjectTitleDevice?
     @Binding var presented: Bool
     @Environment(\.compactCreationControls) private var compact
 
-    public init(_ label: String, presented: Binding<Bool>) {
-        self.label = label
+    public init(_ title: ClientProjectTitle, device: ProjectTitleDevice? = nil, presented: Binding<Bool>) {
+        self.title = title
+        self.device = device
         _presented = presented
     }
 
     public var body: some View {
-        Button { presented.toggle() } label: {
-            Label(label, systemImage: "folder")
+        HStack(spacing: 0) {
+            Button { presented.toggle() } label: {
+                Label {
+                    ProjectTitleLabel(title)
+                } icon: {
+                    Image(systemName: "folder")
+                }
                 .lineLimit(1).truncationMode(.middle)
                 .padding(.horizontal, compact ? 6 : 9)
                 .frame(minWidth: compact ? creationTouchTarget : nil,
                        minHeight: compact ? creationTouchTarget : creationControlHeight)
                 .contentShape(Rectangle())
+            }
+            .buttonStyle(ProjectPickerButtonStyle(active: presented))
+            .accessibilityLabel(title.plainText)
+            .help(title.plainText)
+            .accessibilityIdentifier("creation-project-button")
+            if let device { ProjectTitleDeviceBadge(device) }
         }
-        .buttonStyle(ProjectPickerButtonStyle(active: presented))
-        .help(label)
-        .accessibilityIdentifier("creation-project-button")
     }
 }
 

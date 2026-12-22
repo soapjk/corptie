@@ -245,7 +245,8 @@ struct SessionDetailPanel: View {
                         },
                         worktreeAPI: { ClientSessionWorktreeAPI(transport: route.transport, route: .pairedDevice, expectedWorktreeID: $0) },
                         onWorktreeJob: { _ in }, resident: .init(taskTitle: session.title,
-                            projectName: backendClient.appState.deviceProjects.target(session.projectId)?.name ?? "")),
+                            projectTitle: backendClient.appState.deviceProjects.target(session.projectId)?.projectTitle,
+                            maintenanceBranch: backendClient.appState.deviceProjects.target(session.projectId)?.maintenanceBranch)),
                     activity: activity, api: { ClientDetailAPI(transport: route.transport, route: .pairedDevice) })
                     .id(session.id)
             }
@@ -298,7 +299,7 @@ struct SessionDetailPanel: View {
                     OperationNotificationManager.shared.track(jobID: job.id, resourceName: "Worktree")
                     if let notification = job.notification { OperationNotificationManager.shared.observe(notification) }
                 }
-            }, resident: .init(taskTitle: task?.title ?? "", projectName: project?.displayName ?? "", projectDescription: project?.description ?? "", maintenanceBranch: project?.maintenanceBranch),
+            }, resident: .init(taskTitle: task?.title ?? "", projectTitle: project?.projectTitle, projectDescription: project?.description ?? "", maintenanceBranch: project?.maintenanceBranch),
             referenceManagement: .init(addKinds: ConversationReferenceAddKind.allCases, canAdd: canManageReferences,
                 add: beginAddingReference, operations: referenceOperations, perform: performReferenceOperation),
             manageMemory: isPresentationActive ? memoryManagementAction : nil,

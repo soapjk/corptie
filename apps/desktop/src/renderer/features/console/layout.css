@@ -44,7 +44,11 @@
 .device-notice.warning {color:var(--warn)}
 .archive-return {margin:4px 10px;background:var(--hover)}
 .archive-preview {padding:30px;overflow-wrap:anywhere;text-align:center}
-.device-name {max-width:32%;font-size:10px;color:var(--soft);margin-left:auto}
+.project-branch {display:inline-flex;align-items:center;gap:3.5px;max-width:48%;min-width:0;flex:0 1 auto;
+  background:light-dark(#e9e9fa,#393753);color:light-dark(#514d97,#cfcbff);border-radius:999px;
+  font:500 10.75px/17px ui-monospace,monospace;padding:0 7px 0 5.5px}
+.project-branch svg,.project-device {flex:none}
+.project-device {display:inline-flex}
 .section-label {height:24px;justify-content:space-between;margin:4px 0 0;padding-left:4px;color:var(--soft)}
 .section-label h3 {font-size:12px;font-weight:500}
 .project-group {transition:transform .16s ease-out}

@@ -51,6 +51,7 @@ function checkTarget(store, { projectId, repositoryId, worktreeId, branchName, w
       [repositoryId,branchName,projectId])) {
     reject("PROJECT_BRANCH_IN_USE", "此维护分支已绑定其他项目。");
   }
+  return tree;
 }
 
 function registerProjectGitBinding(store, input) {
@@ -130,7 +131,7 @@ function finishProjectBranchChange(store, operationId, commit) {
     const change = JSON.parse(row.payload_json);
     const { projectId, worktreeId, branchName, workspaceId, previous } = change;
     if (commit) {
-      checkTarget(store, change);
+      const tree = checkTarget(store, change);
       const discussion = store.getLogicalSession(change.logicalSessionId);
       if (!ownedDiscussion(store, discussion, projectId) || discussion.activeBinding.boundCwd !== change.path)
         reject("PROJECT_CHAT_MISMATCH","项目讨论目录与新维护工作树不一致。");
@@ -157,7 +158,9 @@ function finishProjectBranchChange(store, operationId, commit) {
       }
       if (updated) store.setRuntimeState(key,entries);
       store.setRuntimeState("project-local-state:" + projectId, change.localState);
-      store.setRuntimeState(operationId, { fingerprint:change.fingerprint, result:{schemaVersion:1,ok:true,revision:previous.revision+1} });
+      store.setRuntimeState(operationId, { fingerprint:change.fingerprint, result:{
+        schemaVersion:1,ok:true,revision:previous.revision+1,maintenanceBranchIsMain:tree.isMain
+      } });
     } else {
       store.db.run("UPDATE project_git_bindings SET state=? WHERE project_id=?", [previous.status,projectId]);
     }

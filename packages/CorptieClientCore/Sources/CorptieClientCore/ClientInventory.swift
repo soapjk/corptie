@@ -6,9 +6,14 @@ public struct ClientInventoryPage<Item: Decodable & Sendable>: Decodable, Sendab
     public let hasMore: Bool
     public let nextCursor: String?
 }
-public struct ClientProject: Decodable, Sendable, Identifiable, Equatable {
+public struct ClientProject: Decodable, Sendable, Identifiable, Equatable, ClientProjectNaming {
     public var maintenanceBranch: String?
-    public var displayName: String { ClientProjectTitle.display(name, maintenanceBranch: maintenanceBranch) }
+    public var maintenanceBranchIsMain: Bool?
+
+    public mutating func applyMaintenanceBranch(_ branch: ClientProjectBranch) {
+        maintenanceBranch = branch.name
+        maintenanceBranchIsMain = branch.isMain
+    }
     public let description: String?
     public let id: String
     public let name: String
@@ -17,12 +22,13 @@ public struct ClientProject: Decodable, Sendable, Identifiable, Equatable {
     public let hasAvatar: Bool
     public let updatedAt: String
 
-    enum CodingKeys: String, CodingKey { case id, name, status, hasAvatar, updatedAt, description, maintenanceBranch }
+    enum CodingKeys: String, CodingKey { case id, name, status, hasAvatar, updatedAt, description, maintenanceBranch, maintenanceBranchIsMain }
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(String.self, forKey: .id)
         name = try container.decode(String.self, forKey: .name)
         maintenanceBranch = try container.decodeIfPresent(String.self, forKey: .maintenanceBranch)
+        maintenanceBranchIsMain = try container.decodeIfPresent(Bool.self, forKey: .maintenanceBranchIsMain)
         description = try container.decodeIfPresent(String.self, forKey: .description)
         status = try container.decode(String.self, forKey: .status)
         hasAvatar = try container.decodeIfPresent(Bool.self, forKey: .hasAvatar) ?? false

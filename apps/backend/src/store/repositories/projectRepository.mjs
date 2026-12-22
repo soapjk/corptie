@@ -4,6 +4,23 @@ import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
 import { associationError, validateProjectInput } from "../../domain/projectTaskValidation.mjs";
 import { parseJson } from "../storedJson.mjs";
 
+// The repository's primary worktree determines the main target. A project may
+// own a linked worktree in the same repository. Never infer this from its name.
+const projectSource = `FROM projects p
+  LEFT JOIN project_git_bindings b ON b.project_id=p.id
+  LEFT JOIN git_worktrees w ON w.worktree_id=b.worktree_id AND w.repository_id=b.repository_id`;
+const maintenanceColumns = `substr(b.maintenance_ref,12) AS maintenanceBranch, w.is_main AS maintenanceBranchIsMain`;
+const projectSelect = `SELECT p.*, ${maintenanceColumns} ${projectSource}`;
+export const clientProjectSelect = `SELECT p.id, p.name, p.status, p.avatar_path, p.updated_at, ${maintenanceColumns}
+  ${projectSource} WHERE p.status='active'`;
+
+export function projectMaintenanceFields(row) {
+  return row.maintenanceBranch ? {
+    maintenanceBranch: row.maintenanceBranch,
+    maintenanceBranchIsMain: row.maintenanceBranchIsMain === 1
+  } : {};
+}
+
 export class ProjectRepository {
   constructor({ getDatabase, selectAll, selectOne, assertAssignableAgent, getWorkspace, createWorkspace, runInTransaction, scheduleSave }) {
     this.getDatabase = getDatabase;
@@ -69,24 +86,22 @@ export class ProjectRepository {
   }
 
   listProjects() {
-    return this.selectAll(`SELECT p.*, substr(b.maintenance_ref,12) AS maintenanceBranch FROM projects p LEFT JOIN project_git_bindings b ON p.id=b.project_id ORDER BY p.created_at DESC`)
+    return this.selectAll(`${projectSelect} ORDER BY p.created_at DESC`)
       .map((row) => projectFromRow(row, this.listProjectContributors(row.id)));
   }
 
   listClientProjectPage({ limit, cursor }) {
     const rows = this.selectAll(
-      `SELECT id, name, status, avatar_path, updated_at,
-        (SELECT substr(maintenance_ref,12) FROM project_git_bindings WHERE project_id=projects.id) AS maintenanceBranch
-       FROM projects WHERE status = 'active'
-       ${cursor ? "AND (updated_at < ? OR (updated_at = ? AND id < ?))" : ""}
-       ORDER BY updated_at DESC, id DESC LIMIT ?`,
+      `${clientProjectSelect}
+       ${cursor ? "AND (p.updated_at < ? OR (p.updated_at = ? AND p.id < ?))" : ""}
+       ORDER BY p.updated_at DESC, p.id DESC LIMIT ?`,
       [...(cursor ? [cursor.updatedAt, cursor.updatedAt, cursor.id] : []), limit + 1]);
     const items = rows.slice(0, limit), tail = items.at(-1), hasMore = rows.length > limit;
     return { items, hasMore, nextCursor: hasMore ? { id: tail.id, updatedAt: tail.updated_at } : null };
   }
 
   getProject(id) {
-    const row = this.selectOne(`SELECT p.*, substr(b.maintenance_ref,12) AS maintenanceBranch FROM projects p LEFT JOIN project_git_bindings b ON p.id=b.project_id WHERE p.id = ?`, [id]);
+    const row = this.selectOne(`${projectSelect} WHERE p.id = ?`, [id]);
     return row ? projectFromRow(row, this.listProjectContributors(id)) : null;
   }
 
@@ -266,7 +281,7 @@ function projectFromRow(row, contributors = []) {
   return {
     id: row.id,
     workspaceId: row.workspace_id,
-    ...(row.maintenanceBranch && { maintenanceBranch: row.maintenanceBranch }),
+    ...projectMaintenanceFields(row),
     name: row.name,
     description: row.description ?? "",
     avatarPath: row.avatar_path ?? null,

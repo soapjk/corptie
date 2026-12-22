@@ -127,19 +127,16 @@ final class ProjectGitEditor {
     }
 
     func execute(api: @MainActor () async throws -> ClientProjectGitAPI,
-                 completion: (OperationNotificationOutcome, String?) -> Void) async {
+                 completion: (OperationNotificationOutcome, ClientProjectBranch?) -> Void) async {
         guard !busy, !completed, let review, review.canExecute, failure == nil || uncertain else { return }
         busy = true
         defer { busy = false }
         do {
-            try await api().execute(review)
+            let branch = try await api().execute(review)
             completed = true
             uncertain = false
             failure = nil
-            switch review.preview {
-            case .change(_, let change): completion(.succeeded, change.to)
-            case .port: completion(.succeeded, nil)
-            }
+            completion(.succeeded, branch)
         } catch {
             // Only an explicit rejection allows replacing the request. A lost
             // response keeps the same review for a user-initiated retry.

@@ -68,7 +68,7 @@ export function App({ initial }: { initial: Boot }) {
     <div className="empty" role="status"><h2>设备已离线</h2><p>草稿已保留，请在工作台刷新设备。</p></div>
   </div>
   if (floating && label) return <div className="floating">
-    <Conversation item={{ id: floating, title: label.title, deviceName: host.demo ? undefined : host.name }} project={label.project}
+    <Conversation item={{ id: floating, title: label.title, device: label.project.device }} project={label.project}
       scope={host.scope} demo={host.demo} floating/>
   </div>
   return <AccountProvider><SidebarLayout {...{ current, show, labels }} platform={initial.platform}>

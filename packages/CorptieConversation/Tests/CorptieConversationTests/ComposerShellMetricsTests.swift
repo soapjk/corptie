@@ -258,7 +258,8 @@ struct ComposerShellMetricsTests {
                     select: { _ in }) { _, size in
                         Color.clear.frame(width: size, height: size)
                     } project: {
-                        CreationProjectButton(String(repeating: "Host / Project ", count: 12), presented: .constant(false))
+                        CreationProjectButton(ClientProjectTitle(String(repeating: "Host / Project ", count: 12),
+                            maintenanceBranch: "release/long-term-maintenance/2026.12"), presented: .constant(false))
                     }
             } notice: { EmptyView() }
             let host = NSHostingView(rootView: surface.environment(\.compactCreationControls, true).frame(width: 288))

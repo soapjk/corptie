@@ -289,10 +289,12 @@ struct UnifiedConsoleControlSurfaceTests {
         _ = NSApplication.shared
         var toggles = 0
         var taskCreates = 0
-        let project = Project(id: "project:hit-test", workspaceId: "workspace:test", name: "Project",
+        let project = Project(maintenanceBranch: "release/2.x", maintenanceBranchIsMain: false,
+            id: "project:hit-test", workspaceId: "workspace:test", name: "Project",
             description: "", status: "active", profile: "general", tags: [], contributorRoleIds: [],
             createdAt: "", updatedAt: "")
         let host = NSHostingView(rootView: ConsoleProjectOutlineHeader(project: project,
+            device: .init(id: "device", icon: .macMini, name: "工作室的 Mac mini"),
             isExpanded: false, isSelected: false, isWorking: false, hasUnread: false,
             toggleExpanded: { toggles += 1 },
             createTask: { taskCreates += 1 })

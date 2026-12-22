@@ -617,7 +617,7 @@ struct WorkspaceView: View {
         if let existing = taskCreationStates[project.id], existing.matches(connection),
            existing.pending != nil || candidates.contains(where: { $0.id == existing.sourceSessionID }) {
             if existing.pending == nil {existing.selectParent(parent)}
-            taskCreationRoute = PadTaskCreationRoute(projectName: project.displayName, state: existing)
+            taskCreationRoute = PadTaskCreationRoute(projectTitle: project.projectTitle, state: existing)
             return
         }
         taskCreationStates[project.id]?.flush()
@@ -629,7 +629,7 @@ struct WorkspaceView: View {
         let state = PadTaskCreationState(projectID: project.id, sourceSessionID: source.id, connection: connection)
         if state.pending == nil {state.selectParent(parent)}
         taskCreationStates[project.id] = state
-        taskCreationRoute = PadTaskCreationRoute(projectName: project.displayName, state: state)
+        taskCreationRoute = PadTaskCreationRoute(projectTitle: project.projectTitle, state: state)
     }
 }
 
@@ -1309,7 +1309,7 @@ struct ConversationView: View {
             .contextMenu { copyTitleButton(title) }
             HStack(spacing: 5) {
                 if let id = session?.projectId, let project = workspace.projects.first(where: { $0.id == id }) {
-                    Text(project.displayName).lineLimit(1)
+                    ProjectTitleLabel(project.projectTitle).lineLimit(1)
                     Text("·")
                 }
                 PadThreadMetaView(executionStatus: workspace.syncExecutionStatus, activity: workspace.syncActivity,

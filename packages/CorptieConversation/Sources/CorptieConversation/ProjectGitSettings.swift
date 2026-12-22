@@ -7,13 +7,13 @@ public struct ProjectGitSettingsButton: View {
     let branch: String?
     let compact: Bool
     let api: @MainActor () async throws -> ClientProjectGitAPI
-    let completion: (OperationNotificationEvent, String?) -> Void
+    let completion: (OperationNotificationEvent, ClientProjectBranch?) -> Void
     @State private var showing = false
     @State private var updatedBranch: String?
 
     public init(projectID: String, name: String, branch: String?, compact: Bool = false,
                 api: @escaping @MainActor () async throws -> ClientProjectGitAPI,
-                completion: @escaping (OperationNotificationEvent, String?) -> Void) {
+                completion: @escaping (OperationNotificationEvent, ClientProjectBranch?) -> Void) {
         self.projectID = projectID
         self.name = name
         self.branch = branch
@@ -46,13 +46,13 @@ public struct ProjectGitSettingsButton: View {
             }
         }
         .accessibilityLabel(Text("维护分支与跨版本交付", bundle: .module))
-        .accessibilityValue(ClientProjectTitle.display(name, maintenanceBranch: updatedBranch ?? branch))
+        .accessibilityValue([name, updatedBranch ?? branch].compactMap { $0 }.joined(separator: ", "))
         .help(Text("维护分支与跨版本交付", bundle: .module))
         .accessibilityIdentifier("project.git.settings." + projectID)
         .onChange(of: branch) { _, _ in updatedBranch = nil }
         .sheet(isPresented: $showing) {
             ProjectGitSettings(projectID: projectID, name: name, api: api) { event, next in
-                if let next { updatedBranch = next }
+                if let next { updatedBranch = next.name }
                 completion(event, next)
             }
             .id(projectID)
@@ -64,7 +64,7 @@ private struct ProjectGitSettings: View {
     let projectID: String
     let name: String
     let api: @MainActor () async throws -> ClientProjectGitAPI
-    let completion: (OperationNotificationEvent, String?) -> Void
+    let completion: (OperationNotificationEvent, ClientProjectBranch?) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
     @State private var editor: ProjectGitEditor?

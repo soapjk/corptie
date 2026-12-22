@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import CorptieClientCore
+import CorptieConversation
 
 extension ClientProject {
     var avatarVersion: String? { hasAvatar ? updatedAt : nil }
@@ -140,9 +141,9 @@ final class DesktopProjectDirectory: ObservableObject {
         return selection.includes(target.host.id)
     }
 
-    func deviceName(for id: String) -> String? {
+    func titleDevice(for id: String) -> ProjectTitleDevice? {
         guard ClientWorkspaceScope.isScoped(id), let host = hostID(for: id) else { return nil }
-        return hosts.first { $0.id == host }?.label
+        return hosts.first { $0.id == host }?.titleDevice
     }
 
     /// Search returns a physical ID. Navigation accepts only an existing,
@@ -263,7 +264,22 @@ final class DesktopProjectDirectory: ObservableObject {
               let device = hosts.first(where: { $0.id == hostID }),
               let route = routes[hostID], let scope = route.workspaceScope,
               let raw = try? scope.resourceID(id) else { return nil }
-        return .init(host: device, transport: route, id: raw, name: project.displayName, avatarVersion: avatarVersions[id])
+        return .init(host: device, transport: route, id: raw, name: project.name, avatarVersion: avatarVersions[id],
+                     maintenanceBranch: project.maintenanceBranch, maintenanceBranchIsMain: project.maintenanceBranchIsMain)
+    }
+
+    /// A picker may switch a different project from the current draft. Keep the
+    /// loaded row in sync without recreating a removed route or resetting its page.
+    func acceptMaintenanceBranch(_ update: ProjectPickerItem, on host: ProjectDevice) {
+        guard let scope = connection(to: host)?.workspaceScope else { return }
+        let key = scope.scopedID(update.id)
+        guard hostIDs[key] == host.id, var project = projects[key],
+              project.maintenanceBranch != update.maintenanceBranch ||
+              project.maintenanceBranchIsMain != update.maintenanceBranchIsMain else { return }
+        project.maintenanceBranch = update.maintenanceBranch
+        project.maintenanceBranchIsMain = update.maintenanceBranchIsMain
+        projects[key] = project
+        revision &+= 1
     }
 
     func route(for id: String) throws -> BackendTransport {
@@ -288,7 +304,7 @@ final class DesktopProjectDirectory: ObservableObject {
         if routes[host.id]?.sharesWorkspaceConnection(with: target.transport) != true {
             routes[host.id] = target.transport
         }
-        let project = upsert(host.id, scope: scope, id: target.id, name: target.name,
+        let project = upsert(host.id, scope: scope, id: target.id, project: target,
                              avatarVersion: target.avatarVersion, first: true)
         expanded.insert(host.id)
         if created {
@@ -300,10 +316,11 @@ final class DesktopProjectDirectory: ObservableObject {
         return project
     }
 
-    private func upsert(_ host: String, scope: ClientWorkspaceScope, id: String, name: String,
+    private func upsert(_ host: String, scope: ClientWorkspaceScope, id: String, project source: some ClientProjectNaming,
                         avatarVersion: String?, first: Bool) -> Project {
         let key = scope.scopedID(id)
-        let project = Project(id: key, workspaceId: scope.key, name: name, description: "",
+        let project = Project(maintenanceBranch: source.maintenanceBranch, maintenanceBranchIsMain: source.maintenanceBranchIsMain,
+            id: key, workspaceId: scope.key, name: source.name, description: "",
             status: "active", profile: "general", tags: [], contributorRoleIds: [], createdAt: "", updatedAt: "")
         if hostIDs[key] != host {
             if let old = hostIDs[key] { projectIDs[old]?.removeAll { $0 == key } }
@@ -414,7 +431,7 @@ final class DesktopProjectDirectory: ObservableObject {
                 }
                 if routes[key]?.sharesWorkspaceConnection(with: route) != true { routes[key] = route }
                 for item in page.items {
-                    _ = upsert(key, scope: scope, id: item.id, name: item.displayName,
+                    _ = upsert(key, scope: scope, id: item.id, project: item,
                                avatarVersion: item.avatarVersion, first: false)
                 }
                 pages[key] = Page(loaded: true, cursor: page.hasMore ? page.nextCursor : nil)
