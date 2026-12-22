@@ -26,6 +26,20 @@ async function program() {
     'catch (error) { report({ state: error.upgradeCode || "failed" }); }';
 }
 
+// GitHub issues a temporary download URL for each asset. Never persist or
+// expose that URL in the inspection, or follow a second redirect.
+async function fetchAsset(fetcher, url, options) {
+  const github = /^https:\/\/github\.com\/soapjk\/corptie\/releases\/download\/v\d+\.\d+\.\d+\/[^/?#]+$/u.test(url);
+  const response = await fetcher(url, { ...options, redirect: github ? "manual" : "error" });
+  if (!github || response.status !== 302) return response;
+  await response.body?.cancel();
+  const location = response.headers.get("location");
+  const target = new URL(location);
+  if (target.origin !== "https://release-assets.githubusercontent.com" || target.username || target.password || target.hash ||
+      !target.pathname.startsWith("/github-production-release-asset/")) fail("release_unavailable");
+  return fetcher(target.href, { ...options, redirect: "error" });
+}
+
 async function signedRelease(fetcher, source, build, arch) {
   if (!source || !isRelease(build)) fail("release_unavailable");
   const base = new URL(source.baseURL);
@@ -33,7 +47,7 @@ async function signedRelease(fetcher, source, build, arch) {
   const url = base.href.replace(/\/$/u, "") + "/" + archiveName(build.buildId, arch);
   let envelope;
   try {
-    const response = await fetcher(url + ".json", { redirect: "error", signal: AbortSignal.timeout(12000) });
+    const response = await fetchAsset(fetcher, url + ".json", { signal: AbortSignal.timeout(12000) });
     if (response.status !== 200) fail("release_unavailable");
     const chunks = [];
     let size = 0;
@@ -207,8 +221,8 @@ export class BackendUpgradeService {
     let supplied = false, transferError, response;
     try {
       report({ state: "transferring", progress: 0 });
-      response = await this.fetcher(release.url, {
-        redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(600000)]),
+      response = await fetchAsset(this.fetcher, release.url, {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(600000)]),
         headers: { "accept-encoding": "identity" }
       }).catch(() => fail("release_unavailable"));
       if (response.status !== 200 || !response.body) fail("release_unavailable");

@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 const execute = promisify(execFile);
-const reviewedInputs = "5999118110419e6f217fdc86a0a3ce72b84e7c9dfbbd4b701925ff2e3097ddee";
+const reviewedInputs = "11e782eedfce27233cccf44213563842340dc362f8084217bf82b1f1edbdc807";
 const linkedLibraries = new Set([
   "/System/Library/Frameworks/Security.framework/Versions/A/Security",
   "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",

@@ -187,7 +187,8 @@ int corptie_local_state_rollback(const char *root, CorptieLocalStateResult *rece
   if (dir < 0 || fstat(parent, &base) || fstat(dir, &actual)
       || (uint64_t)base.st_dev != receipt->root_device || base.st_ino != receipt->root_inode
       || (uint64_t)actual.st_dev != receipt->directory_device || actual.st_ino != receipt->directory_inode) {
-    if (dir >= 0) close(dir); if (parent >= 0) close(parent);
+    if (dir >= 0) close(dir);
+    if (parent >= 0) close(parent);
     errno = ESTALE; return local_fail(receipt, "LOCAL_STATE_PATH_CHANGED");
   }
   // Other content means another operation adopted the base. Keep its ignore rule.
@@ -282,7 +283,9 @@ int corptie_write_local_file(const char *root, const char *relative, const unsig
       || !S_ISREG(ignore_stat.st_mode) || (uint64_t)ignore_stat.st_dev != receipt->ignore_device || ignore_stat.st_ino != receipt->ignore_inode
       || ignore_stat.st_size <= 0 || ignore_stat.st_size > 65536
       || pread(ignore, rules, ignore_stat.st_size, 0) != ignore_stat.st_size || strcmp(rules, receipt->ignore_text)) {
-    if (ignore >= 0) close(ignore); if (dir >= 0) close(dir); if (parent >= 0) close(parent);
+    if (ignore >= 0) close(ignore);
+    if (dir >= 0) close(dir);
+    if (parent >= 0) close(parent);
     return fail(out, "ARTIFACT_PATH_UNSAFE", "Bound local state directory or ignore rules changed.");
   }
   int status = write_relative_at(dir, relative, bytes, length, out);
@@ -367,7 +370,8 @@ int corptie_open_local_file(const char *root, const char *relative, CorptieLocal
   if (dir < 0 || fstat(parent, &base) || fstat(dir, &local)
       || (uint64_t)base.st_dev != receipt->root_device || base.st_ino != receipt->root_inode
       || (uint64_t)local.st_dev != receipt->directory_device || local.st_ino != receipt->directory_inode) {
-    if (dir >= 0) close(dir); if (parent >= 0) close(parent);
+    if (dir >= 0) close(dir);
+    if (parent >= 0) close(parent);
     fail(out, "LOCAL_STATE_PATH_CHANGED", "Bound directory changed."); return -1;
   }
   char *leaf = NULL;
