@@ -208,7 +208,19 @@ public struct CloudOAuthTokenClient: Sendable {
         var form = URLComponents()
         form.queryItems = fields.sorted(by: { $0.key < $1.key }).map(URLQueryItem.init)
         request.httpBody = form.percentEncodedQuery?.data(using: .utf8)
-        let (data, response) = try await session.data(for: request)
+        let started = ContinuousClock.now
+        let result: (Data, URLResponse)
+        do {
+            result = try await session.data(for: request)
+        } catch let error as URLError where priorRefreshToken != nil &&
+            (error.code == .networkConnectionLost || error.code == .timedOut) {
+            // Cloud can replay the same rotation for 10 seconds. Leave time for delivery
+            // and skip the retry if the app was suspended or the request took too long.
+            try await Task.sleep(for: .milliseconds(200))
+            guard started.duration(to: .now) < .seconds(5) else { throw error }
+            result = try await session.data(for: request)
+        }
+        let (data, response) = result
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             if priorRefreshToken != nil, (response as? HTTPURLResponse)?.statusCode == 400,
                data.count <= 16_384,

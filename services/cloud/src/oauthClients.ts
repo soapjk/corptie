@@ -30,6 +30,8 @@ export class OAuthClientConflictError extends Error {
   readonly code = "OAUTH_CLIENT_CONFLICT";
 }
 
+export const CLOUD_ACCESS_TOKEN_TTL_SECONDS = 3600;
+
 export const CLOUD_RESOURCE_SCOPES = [
   "devices:read",
   "devices:write",
@@ -52,14 +54,19 @@ export class NativeOAuthClientRegistry {
   ) {}
 
   ensureFirstPartyClients(): void {
-    // insertOnly leaves the original device-only policy in upgraded databases.
-    // Only upgrade our exact initial policy. Never replace an administrator's edits.
+    // insertOnly does not migrate existing rows. Match only the original
+    // device-only policy or our native policy, including pre-upgrade installs.
+    const scopes = JSON.stringify(CLOUD_NATIVE_SCOPES);
     this.database.prepare(`
-      UPDATE oauthResource SET allowedScopes = ?, policyVersion = 2, updatedAt = ?
-      WHERE identifier = ? AND disabled = 0 AND policyVersion = 1
-        AND accessTokenTtl = 600 AND allowedScopes = ?
-    `).run(JSON.stringify(CLOUD_NATIVE_SCOPES), this.now().toISOString(),
-      this.resourceIdentifier, JSON.stringify(CLOUD_RESOURCE_SCOPES));
+      UPDATE oauthResource SET accessTokenTtl = ?, allowedScopes = ?, policyVersion = 3, updatedAt = ?
+      WHERE identifier = ? AND name IN ('Corptie API', identifier) AND disabled = 0
+        AND accessTokenTtl = 600 AND refreshTokenTtl IS NULL
+        AND signingAlgorithm IS NULL AND signingKeyId IS NULL AND customClaims IS NULL
+        AND COALESCE(dpopBoundAccessTokensRequired, 0) = 0 AND metadata IS NULL
+        AND ((policyVersion = 1 AND allowedScopes = ?)
+          OR (policyVersion IN (1, 2) AND allowedScopes = ?))
+    `).run(CLOUD_ACCESS_TOKEN_TTL_SECONDS, scopes, this.now().toISOString(),
+      this.resourceIdentifier, JSON.stringify(CLOUD_RESOURCE_SCOPES), scopes);
     this.register({
       clientId: "corptie-ios",
       name: "Corptie for iPhone and iPad",
@@ -101,8 +108,9 @@ export class NativeOAuthClientRegistry {
         INSERT OR IGNORE INTO oauthResource(
           id, identifier, name, accessTokenTtl, allowedScopes, disabled,
           createdAt, updatedAt, policyVersion
-        ) VALUES (?, ?, 'Corptie API', 600, ?, 0, ?, ?, 1)
-      `).run(randomUUID(), this.resourceIdentifier, JSON.stringify(CLOUD_NATIVE_SCOPES), timestamp, timestamp);
+        ) VALUES (?, ?, 'Corptie API', ?, ?, 0, ?, ?, 3)
+      `).run(randomUUID(), this.resourceIdentifier, CLOUD_ACCESS_TOKEN_TTL_SECONDS,
+        JSON.stringify(CLOUD_NATIVE_SCOPES), timestamp, timestamp);
       this.database.prepare(`
         INSERT INTO oauthClient(
           id, clientId, clientSecret, disabled, skipConsent, enableEndSession,

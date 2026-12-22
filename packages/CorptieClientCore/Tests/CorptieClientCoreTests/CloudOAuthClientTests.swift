@@ -128,6 +128,62 @@ struct CloudOAuthClientTests {
         #expect(OAuthStubProtocol.fields["refresh_token"] == "refresh-one")
     }
 
+    @Test func refreshAdoptsServerLifetimeAndKeepsTheOneMinuteMargin() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [OAuthStubProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let issued = Date()
+        let client = CloudOAuthTokenClient(configuration: try config(), session: session, now: { issued })
+        OAuthStubProtocol.status = 200
+        OAuthStubProtocol.response = #"{"access_token":"next","refresh_token":"rotated","token_type":"Bearer","expires_in":3600}"#
+        let old = CloudOAuthTokens(accessToken: "old", refreshToken: "previous", tokenType: "Bearer",
+                                   expiresAt: issued.addingTimeInterval(50), scope: "offline_access")
+        #expect(old.isNearExpiry)
+        let renewed = try await client.refresh(old)
+        #expect(renewed.expiresAt == issued.addingTimeInterval(3600))
+        #expect(renewed.refreshToken == "rotated")
+        #expect(!renewed.isNearExpiry)
+    }
+
+    @Test func lostRefreshResponseRetriesOnceWithIdenticalFields() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [OAuthStubProtocol.self]
+        let session = URLSession(configuration: configuration)
+        let client = CloudOAuthTokenClient(configuration: try config(), session: session)
+        let old = CloudOAuthTokens(accessToken: "old", refreshToken: "previous", tokenType: "Bearer",
+                                   expiresAt: .distantPast, scope: "offline_access")
+        defer {
+            session.invalidateAndCancel()
+            OAuthStubProtocol.failures = []
+            OAuthStubProtocol.attempts = []
+        }
+        OAuthStubProtocol.status = 200
+        OAuthStubProtocol.response = #"{"access_token":"next","refresh_token":"rotated","token_type":"Bearer","expires_in":3600}"#
+        OAuthStubProtocol.attempts = []
+        OAuthStubProtocol.failures = [.networkConnectionLost]
+        let renewed = try await client.refresh(old)
+        #expect(renewed.refreshToken == "rotated")
+        #expect(OAuthStubProtocol.attempts.count == 2)
+        #expect(OAuthStubProtocol.attempts.first == OAuthStubProtocol.attempts.last)
+        #expect(OAuthStubProtocol.fields["refresh_token"] == "previous")
+
+        OAuthStubProtocol.attempts = []
+        OAuthStubProtocol.failures = [.timedOut, .networkConnectionLost]
+        await #expect(throws: URLError.self) { try await client.refresh(old) }
+        #expect(OAuthStubProtocol.attempts.count == 2)
+
+        OAuthStubProtocol.attempts = []
+        OAuthStubProtocol.failures = [.networkConnectionLost]
+        await #expect(throws: URLError.self) { try await client.exchange(code: "test", verifier: "test") }
+        #expect(OAuthStubProtocol.attempts.count == 1)
+
+        OAuthStubProtocol.attempts = []
+        OAuthStubProtocol.failures = [.cancelled]
+        await #expect(throws: URLError.self) { try await client.refresh(old) }
+        #expect(OAuthStubProtocol.attempts.count == 1)
+    }
+
     @Test func refreshOnlyExplicitInvalidGrantInvalidatesCredentials() async throws {
         let settings = URLSessionConfiguration.ephemeral
         settings.protocolClasses = [OAuthStubProtocol.self]
@@ -362,6 +418,8 @@ private final class EmailStub: URLProtocol, @unchecked Sendable {
 }
 
 private final class OAuthStubProtocol: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var failures: [URLError.Code] = []
+    nonisolated(unsafe) static var attempts: [[String: String]] = []
     nonisolated(unsafe) static var status = 200
     nonisolated(unsafe) static var response = ""
     nonisolated(unsafe) static var fields: [String: String] = [:]
@@ -373,6 +431,11 @@ private final class OAuthStubProtocol: URLProtocol, @unchecked Sendable {
         Self.fields = requestBody(request).flatMap { data in
             URLComponents(string: "?" + String(decoding: data, as: UTF8.self))?.queryItems
         }.map { Dictionary(uniqueKeysWithValues: $0.map { ($0.name, $0.value ?? "") }) } ?? [:]
+        Self.attempts.append(Self.fields)
+        if !Self.failures.isEmpty {
+            client?.urlProtocol(self, didFailWithError: URLError(Self.failures.removeFirst()))
+            return
+        }
         let response = HTTPURLResponse(url: request.url!, statusCode: Self.status, httpVersion: "HTTP/1.1", headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(Self.response.utf8))

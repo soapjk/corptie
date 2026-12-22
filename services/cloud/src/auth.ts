@@ -7,7 +7,7 @@ import type { CloudConfig } from "./config.js";
 import type { CloudMailer } from "./mail.js";
 import { CloudDeviceService } from "./devices.js";
 import type { AccountRevocationEvents } from "./accountSecurity.js";
-import { CLOUD_NATIVE_SCOPES, CLOUD_RESOURCE_SCOPES } from "./oauthClients.js";
+import { CLOUD_ACCESS_TOKEN_TTL_SECONDS, CLOUD_NATIVE_SCOPES, CLOUD_RESOURCE_SCOPES } from "./oauthClients.js";
 
 export { CLOUD_RESOURCE_SCOPES };
 
@@ -53,9 +53,11 @@ export function createCloudAuth(
     resources: [{
       identifier: resourceIdentifier,
       allowedScopes: [...CLOUD_NATIVE_SCOPES],
-      accessTokenTtl: 600
+      accessTokenTtl: CLOUD_ACCESS_TOKEN_TTL_SECONDS
     }],
     resourceSeedMode: "insertOnly",
+    // A lost response may be retried with the same client, scopes and resource.
+    refreshTokenReuseInterval: 10,
     enforcePerClientResources: true,
     clientRegistrationDefaultResources: [resourceIdentifier],
     grantTypes: ["authorization_code", "refresh_token"]
