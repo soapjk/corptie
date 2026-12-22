@@ -35,6 +35,35 @@ struct ConversationMessageRendererTests {
         #expect(worker.cachedSnapshot(for: revision) == nil)
     }
 
+    @Test func nativeAgentSizingPreservesContentAndOtherLayouts() async throws {
+        let normal = ConversationMessageRenderer()
+        let native = ConversationMessageRenderer(premeasureAgentText: false)
+        let source = "## 结果\n\n| 标题 | 数据 |\n| --- | --- |\n| 测试 | 123 |\n\n**末行** Complete"
+        let input = Self.request(source)
+        let images = [MessageImageGeometry(pixelWidth: 600, pixelHeight: 400)]
+        let a = try await normal.layout(normal.prepare(input), width: 337.5, images: images)
+        let b = try await native.layout(native.prepare(input), width: 337.5, images: images)
+        #expect(a.content.request == b.content.request)
+        #expect(a.fragments.map(\.id) == b.fragments.map(\.id))
+        #expect(a.images == b.images)
+        #expect(b.fragments.compactMap(\.table).count == 1)
+        #expect(b.fragments.contains { $0.text != nil })
+        for (old, new) in zip(a.fragments, b.fragments) {
+            #expect(old.text?.value.string == new.text?.value.string)
+            if old.text != nil {
+                #expect(old.height > 0 && new.height == 0)
+            } else {
+                #expect(old.height == new.height)
+                #expect(old.table?.viewportWidth == new.table?.viewportWidth)
+            }
+        }
+        let user = Self.request("用户消息", style: .user)
+        let userA = try await normal.layout(normal.prepare(user), width: 337)
+        let userB = try await native.layout(native.prepare(user), width: 337)
+        let height = try #require(userB.fragments.first?.height)
+        #expect(height > 0 && height == userA.fragments.first?.height)
+    }
+
     @Test func richContentUsesOneWidthAndPreservesSource() async throws {
         let source = """
         **结果** [说明](https://example.com)

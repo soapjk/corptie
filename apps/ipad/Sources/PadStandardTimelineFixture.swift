@@ -293,9 +293,39 @@ private struct PickerTouchFixture: View {
             "type": "userMessage", "text": "本地图片卡片", "images": [["managedPath": "fixture/image.png", "mimeType": "image/png"]]]))
         nextReply += 1
     }
+    private func longReply(id: Int, body: String, done: Bool) -> ClientMessage {
+        decode(["id": "standard:\(id)", "turnId": "turn:\(id)", "type": "agentMessage",
+                "presentationRole": "final_answer", "text": body,
+                "turnStatus": done ? "completed" : "running"])
+    }
     func streamReply() {
         stream?.cancel()
         let id = nextReply
+        if ProcessInfo.processInfo.environment["CORPTIE_LONG_REPLY_FIXTURE"] == "1" {
+            nextReply += 1
+            let initial = (101...124).map { section in
+                "### Reading section \(section)\n\n- **Markdown** 中文列表\n- English text\n\n"
+                    + String(repeating: "Reading across multiple lines. 中文内容换行。", count: 6) + "\n\n---\n\n"
+            }.joined()
+            let prior = workspace.messages.last
+            workspace.messages.append(longReply(id: id, body: initial, done: false))
+            stream = Task { [weak self] in
+                var body = initial
+                for step in 1...121 {
+                    do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                    guard let self, workspace.messages.last?.id == "standard:\(id)" else { return }
+                    if step == 60, let prior, workspace.messages.dropLast().last?.id == prior.id {
+                        workspace.messages.remove(at: workspace.messages.count - 2)
+                    } else if step == 61, let prior, !workspace.messages.contains(where: { $0.id == prior.id }) {
+                        workspace.messages.insert(prior, at: workspace.messages.count - 1)
+                    }
+                    if step < 120 { body += "持续追加 \(step)。" }
+                    if step == 120 { body += "\n\nComplete final line" }
+                    workspace.messages[workspace.messages.count - 1] = longReply(id: id, body: body, done: step == 121)
+                }
+            }
+            return
+        }
         appendReply()
         stream = Task { [weak self] in
             for step in 1...12 {

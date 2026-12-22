@@ -104,6 +104,108 @@ struct PadStandardTimelinePolicyTests {
         #expect(row.visible(for: request, worker: worker) == nil)
     }
 
+    @MainActor @Test func heldTailPublishesNewestRevisionOnly() async throws {
+        let worker = ConversationMessageRenderer(premeasureAgentText: false)
+        let row = PadMessageBody()
+        let motion = PadTimelineMotion()
+        var commits = 0
+        let rendering = PadMessageRendering(worker: worker, motion: motion) { commits += 1 }
+        func snapshot(_ text: String) async throws -> ConversationMessageRenderer.Snapshot {
+            try await worker.layout(worker.prepare(.init(sessionID: "one", messageID: "reply",
+                text: text, style: .agent, typography: .codexReading)), width: 337)
+        }
+        let first = try await snapshot("开头")
+        await row.publish(first, in: rendering)
+        let stale = try await snapshot("开头 + 1")
+        let newest = try await snapshot("开头 + 1 + 2")
+        let request = newest.content.request
+        motion.setHeldTail("tail")
+        let superseded = Task { await row.publish(stale, in: rendering, holding: "tail") }
+        await Task.yield()
+        superseded.cancel()
+        await superseded.value
+        let current = Task { await row.publish(newest, in: rendering, holding: "tail") }
+        await Task.yield()
+        #expect(commits == 1)
+        #expect(row.visible(for: request, worker: worker)?.content === first.content)
+        await motion.waitUntilIdle(holding: "other")
+        motion.begin(firstRowID: "first")
+        motion.setHeldTail(nil)
+        await Task.yield()
+        #expect(commits == 1)
+        motion.end()
+        await current.value
+        #expect(commits == 2)
+        #expect(row.visible(for: request, worker: worker)?.content === newest.content)
+        #expect(row.visible(for: .init(sessionID: "two", messageID: "reply", text: request.text,
+            style: .agent, typography: .codexReading), worker: worker) == nil)
+        #expect(row.visible(for: .init(sessionID: "one", messageID: "reply", text: "完全替换",
+            style: .agent, typography: .codexReading), worker: worker) == nil)
+    }
+
+    @MainActor @Test func terminalStatusReleasesHeldTail() async throws {
+        for status in ["running", "inProgress", "in_progress", "streaming"] {
+            #expect(PadMessageBody.isStreaming(turnStatus: status, status: nil))
+            #expect(PadMessageBody.isStreaming(turnStatus: "running", status: status))
+        }
+        for status in ["completed", "failed", "cancelled", "interrupted"] {
+            #expect(!PadMessageBody.isStreaming(turnStatus: status, status: "running"))
+            #expect(!PadMessageBody.isStreaming(turnStatus: "running", status: status))
+        }
+        #expect(!PadMessageBody.isStreaming(turnStatus: nil, status: "streaming"))
+        let worker = ConversationMessageRenderer()
+        let motion = PadTimelineMotion()
+        let rendering = PadMessageRendering(worker: worker, motion: motion) {}
+        let row = PadMessageBody()
+        let request = ConversationMessageRenderer.Request(sessionID: "s", messageID: "r",
+            text: "状态结束时正文未变", style: .agent, typography: .codexReading)
+        #expect(row.visible(for: request, worker: worker) == nil)
+        let snapshot = try await worker.layout(worker.prepare(request), width: 337)
+        motion.setHeldTail("r")
+        let waiting = Task { await row.publish(snapshot, in: rendering, holding: "r") }
+        await Task.yield()
+        #expect(row.visible(for: request, worker: worker) == nil)
+        waiting.cancel()
+        await waiting.value
+        let terminal = PadMessageBody.isStreaming(turnStatus: "completed", status: nil)
+        try #require(!terminal)
+        await row.publish(snapshot, in: rendering, holding: terminal ? "r" : nil)
+        #expect(row.visible(for: request, worker: worker)?.content === snapshot.content)
+        motion.setHeldTail(nil)
+    }
+
+    private func geometry(_ height: CGFloat, _ offset: CGFloat, viewport: CGFloat = 710) -> PadNativeTimelineGeometry {
+        .init(contentHeight: height, viewportHeight: viewport, topInset: 0, bottomInset: 0, offset: offset)
+    }
+    @Test func passiveShrinkAndRecoveryKeepHistory() {
+        var policy = PadStandardTimelinePolicy()
+        let before = geometry(3246, 1936)
+        let compressed = geometry(2476, 1766)
+        let recovered = geometry(3688, 1936)
+        policy.beginInteraction(bottom: before.isAtBottom)
+        policy.endInteraction(bottom: false)
+        for (count, sample) in [(12, compressed), (13, recovered)] {
+            policy.contentChanged()
+            policy.observeBottom(sample.isAtBottom, keyboardChanging: false)
+            #expect(policy.atBottom == (count == 12))
+            #expect(!policy.followsLatest && policy.unreadBelow)
+        }
+        #expect(!PadStandardTimelinePolicy.confirmsBottom(after: before, now: compressed))
+        #expect(!PadStandardTimelinePolicy.confirmsBottom(after: before, now: geometry(3246, 2546, viewport: 700)))
+    }
+    @Test func passiveBottomDoesNotClearUnread() {
+        var policy = PadStandardTimelinePolicy()
+        policy.beginInteraction(bottom: false)
+        policy.endInteraction()
+        policy.contentChanged()
+        policy.observeBottom(true, keyboardChanging: false)
+        policy.beginInteraction(bottom: true)
+        policy.endInteraction(bottom: true, userReachedBottom: false)
+        #expect(!policy.followsLatest && policy.unreadBelow)
+        policy.beginInteraction(bottom: false)
+        policy.endInteraction(bottom: true, userReachedBottom: true)
+        #expect(policy.followsLatest && !policy.unreadBelow)
+    }
     @Test func bottomBounceWithoutGeometryCallbackKeepsFollowingThroughKeyboardChange() {
         var policy = PadStandardTimelinePolicy()
         policy.beginInteraction(bottom: true)
@@ -117,7 +219,7 @@ struct PadStandardTimelinePolicyTests {
         var policy = PadStandardTimelinePolicy()
         policy.beginInteraction(bottom: false)
         #expect(!policy.followsLatest)
-        policy.observeBottom(true, keyboardChanging: true)
+        policy.observeBottom(true, keyboardChanging: true, source: .gesture)
         #expect(policy.followsLatest)
         policy.endInteraction(bottom: true, keyboardChanging: true)
         #expect(policy.followsLatest)
@@ -141,10 +243,14 @@ struct PadStandardTimelinePolicyTests {
     @Test func lateBottomGeometryResumesFollowingAfterIdle() {
         var policy = PadStandardTimelinePolicy()
         policy.beginInteraction()
-        policy.observeBottom(false, keyboardChanging: false)
+        policy.observeBottom(false, keyboardChanging: false, source: .gesture)
         policy.endInteraction()
         #expect(!policy.followsLatest)
-        policy.observeBottom(true, keyboardChanging: false)
+        let end = geometry(3246, 2534)
+        let arrived = geometry(3246, 2536)
+        #expect(PadStandardTimelinePolicy.confirmsBottom(after: end, now: arrived))
+        #expect(!PadStandardTimelinePolicy.confirmsBottom(after: end, now: geometry(3245, 2536)))
+        policy.observeBottom(true, keyboardChanging: false, source: .finalGesturePosition)
         #expect(policy.followsLatest)
         policy.contentChanged()
         policy.observeBottom(false, keyboardChanging: false)
@@ -187,7 +293,7 @@ struct PadStandardTimelinePolicyTests {
     @Test func historyIsNotPulledByNewMessagesAndExplicitJumpOverridesIt() {
         var policy = PadStandardTimelinePolicy()
         policy.beginInteraction()
-        policy.observeBottom(false, keyboardChanging: false)
+        policy.observeBottom(false, keyboardChanging: false, source: .gesture)
         policy.contentChanged()
         #expect(!policy.followsLatest && policy.unreadBelow)
         #expect(policy.showsJump(hasMessages: true, keyboardVisible: false, keyboardChanging: false))
@@ -207,9 +313,9 @@ struct PadStandardTimelinePolicyTests {
         var policy = PadStandardTimelinePolicy()
         policy.beginInteraction()
         #expect(policy.followsLatest)
-        policy.observeBottom(false, keyboardChanging: false)
+        policy.observeBottom(false, keyboardChanging: false, source: .gesture)
         #expect(!policy.followsLatest)
-        policy.observeBottom(true, keyboardChanging: false)
+        policy.observeBottom(true, keyboardChanging: false, source: .gesture)
         policy.endInteraction()
         #expect(policy.followsLatest)
         policy.beginInteraction(); policy.observeBottom(false, keyboardChanging: false)

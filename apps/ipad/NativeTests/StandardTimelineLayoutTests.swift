@@ -1,6 +1,7 @@
 import XCTest
 import SwiftUI
 import UIKit
+import CorptieConversation
 @testable import CorptieMobile
 
 /// Native layout checks supplement, but never replace, real finger UI tests.
@@ -10,16 +11,28 @@ import UIKit
     private var scroll: UIScrollView?
     private var handle = PadNativeTimelineHandle()
     private var frames: [String: CGRect] = [:]
+    private weak var watchedText: UITextView?
+    private var character = 0
+    private var positions: [CGFloat] = []
     private let imageStore = PadMessageImageStore()
-    private func input(count: Int = 180, height: CGFloat = 120, first: Int = 0, ready: Bool = true,
+    private func input(count: Int = 180, height: CGFloat? = nil, first: Int = 0, ready: Bool = true,
+                       omitting: Int? = nil,
+                       latest: ConversationMessageRenderer.Snapshot? = nil,
+                       keyboard: PadKeyboardViewport = .init(),
                        saved: PadTimelineReadingPosition? = nil) -> PadNativeTimeline<AnyView, AnyView> {
-        .init(ids: (first..<count).map { "row:\($0)" }, versions: [:], ready: ready,
-            savedPosition: saved, jumpRevision: 0, keyboard: .init(), handle: handle,
+        .init(ids: (first..<count).compactMap { $0 == omitting ? nil : "row:\($0)" }, versions: [:], ready: ready,
+            savedPosition: saved, jumpRevision: 0, keyboard: keyboard, handle: handle,
             imageStore: imageStore, dynamicTypeSize: .large,
             row: { id, width in
                 let index = Int(id.split(separator: ":").last!)!
+                if index == count - 1, let latest, let fragment = latest.fragments.last {
+                    return AnyView(PadMessageText(text: latest.content.request.text, fromUser: false,
+                        boundary: fragment.boundary, animatedMessageID: id, prepared: fragment,
+                        preparedWidth: latest.width).frame(width: width - 24)
+                        .frame(height: height, alignment: .top))
+                }
                 return AnyView(Text(id).frame(width: width,
-                    height: index == count - 1 ? height : CGFloat(40 + index % 7 * 35)))
+                    height: index == count - 1 ? (height ?? 120) : CGFloat(40 + index % 7 * 35)))
             }, composer: AnyView(Text("Composer").frame(height: 70)),
             onScrollView: { self.scroll = $0 }, onNearTop: { _, _, _ in }, onSave: { _ in },
             onUserInteraction: {}, onVisibleFrames: { frames, _ in self.frames = frames })
@@ -128,6 +141,133 @@ import UIKit
         XCTAssertEqual(after.minY, before.minY, accuracy: 3)
     }
 
+    private func readNearTail() async throws -> ConversationMessageRenderer.Snapshot {
+        try await start()
+        window.frame.size.height = 568
+        let scroll = try XCTUnwrap(scroll)
+        let worker = ConversationMessageRenderer(premeasureAgentText: false)
+        let request = ConversationMessageRenderer.Request(sessionID: "test", messageID: "row:179",
+            text: LongReplySample.body(dividers: 1), style: .agent, typography: .chat(bodySize: 14))
+        let width = scroll.bounds.width - 2 * PadTimelineLayoutMetrics.horizontalMargin - 24
+        let latest = try await worker.layout(worker.prepare(request), width: width)
+        host.rootView = PadStandardTimeline(input: input(latest: latest), contentRevision: 2)
+        await settle()
+        handle.scrollbarInteraction?(true)
+        handle.scrollToOffset?(scroll.contentOffset.y - 300)
+        await settle()
+        handle.scrollbarInteraction?(false)
+        await settle()
+        XCTAssertEqual(handle.currentPosition?()?.entryID, "row:179")
+        return latest
+    }
+
+    // A lazy stack can temporarily publish no row frames in one layout pass.
+    // Check the same typeset character at display refreshes instead.
+    private func watchLine() throws -> CADisplayLink {
+        let scroll = try XCTUnwrap(scroll)
+        let text = try XCTUnwrap(LongReplySample.find(scroll))
+        let visible = text.convert(scroll.bounds.insetBy(dx: 0, dy: 70), from: scroll)
+        character = try XCTUnwrap(PadMessageText.Coordinator.captureLine(in: text, visible: visible)).character
+        watchedText = text
+        sampleLine()
+        let link = CADisplayLink(target: self, selector: #selector(sampleLine))
+        link.add(to: .main, forMode: .common)
+        return link
+    }
+    @objc private func sampleLine() {
+        guard let scroll else { return }
+        if watchedText?.window == nil { watchedText = LongReplySample.find(scroll) }
+        guard let view = watchedText, let y = PadMessageText.Coordinator.lineTop(in: view, utf16Index: character) else {
+            positions.append(.infinity)
+            return
+        }
+        let layer = view.layer.presentation() ?? view.layer
+        positions.append(layer.convert(CGPoint(x: 0, y: y), to: nil).y)
+    }
+
+    private func assertLineStayedStill() throws {
+        XCTAssertGreaterThan(positions.count, 2)
+        let startY = try XCTUnwrap(positions.first)
+        let worst = try XCTUnwrap(positions.map { abs($0 - startY) }.max())
+        XCTAssertLessThanOrEqual(worst, 1)
+    }
+
+    func testTransientShrinkKeepsVisibleText() async throws {
+        let latest = try await readNearTail()
+        let link = try watchLine()
+        defer { link.invalidate() }
+        // 300 pt below the reader, then 170 pt inside the viewport.
+        let shortened = try XCTUnwrap(frames["row:179"]).height - 470
+        host.rootView = PadStandardTimeline(input: input(height: shortened, latest: latest), contentRevision: 3)
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(34))
+        XCTAssertEqual(try XCTUnwrap(frames["row:179"]).height, shortened, accuracy: 1)
+        host.rootView = PadStandardTimeline(input: input(latest: latest), contentRevision: 4)
+        await settle()
+        XCTAssertEqual(handle.currentPosition?()?.entryID, "row:179")
+        XCTAssertTrue(handle.hasNewMessagesBelow)
+        try assertLineStayedStill()
+    }
+
+    func testChangingRowBeforeLongReplyKeepsItsReadingOffset() async throws {
+        let latest = try await readNearTail()
+        let id = "row:179"
+        let startY = try XCTUnwrap(frames[id]).minY
+        let link = try watchLine()
+        defer { link.invalidate() }
+        XCTAssertLessThan(startY, -100)
+        for (index, omitted) in [Int?(178), nil].enumerated() {
+            var next = input(omitting: omitted, latest: latest)
+            next.bottomOverlayHeight = 34
+            host.rootView = PadStandardTimeline(input: next, contentRevision: UInt64(index + 3))
+            await settle()
+            XCTAssertEqual(handle.currentPosition?()?.entryID, id)
+            XCTAssertEqual(try XCTUnwrap(frames[id]).minY, startY, accuracy: 1)
+        }
+        try assertLineStayedStill()
+    }
+
+    func testPermanentRemovalReleasesReadingExtent() async throws {
+        _ = try await readNearTail()
+        host.rootView = PadStandardTimeline(input: input(height: 100), contentRevision: 3)
+        await settle()
+        try assertBottom()
+        XCTAssertEqual(handle.currentPosition?()?.followsLatest, false)
+        XCTAssertTrue(handle.hasNewMessagesBelow)
+        host.rootView = PadStandardTimeline(input: input(count: 179), contentRevision: 4)
+        await settle()
+        XCTAssertNotEqual(handle.currentPosition?()?.entryID, "row:179")
+        XCTAssertEqual(handle.currentPosition?()?.followsLatest, false)
+        handle.scrollbarInteraction?(true)
+        let scroll = try XCTUnwrap(scroll)
+        handle.scrollToOffset?(scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom)
+        await settle()
+        handle.scrollbarInteraction?(false)
+        XCTAssertEqual(handle.currentPosition?()?.followsLatest, true)
+    }
+
+    func testLatestTextClearsShortcuts() async throws {
+        try await start()
+        let scroll = try XCTUnwrap(scroll)
+        let worker = ConversationMessageRenderer(premeasureAgentText: false)
+        let text = LongReplySample.body(dividers: 24)
+        for (index, overlay) in [CGFloat(0), 34, 122, 34].enumerated() {
+            let request = ConversationMessageRenderer.Request(sessionID: "test", messageID: "row:179",
+                text: text, style: .agent, typography: .chat(bodySize: index < 2 ? 14 : 19))
+            let width = scroll.bounds.width - 2 * PadTimelineLayoutMetrics.horizontalMargin - 24
+            let latest = try await worker.layout(worker.prepare(request), width: width)
+            let keyboard = PadKeyboardViewport(isVisible: index == 2, isChanging: false, revision: UInt64(index))
+            var next = input(latest: latest, keyboard: keyboard)
+            next.bottomOverlayHeight = overlay
+            window.frame.size.height = keyboard.isVisible ? 520 : 852
+            host.rootView = PadStandardTimeline(input: next, contentRevision: UInt64(index + 2))
+            await settle()
+            try LongReplySample.assertVisible(in: scroll, overlay: overlay)
+            let bottom = scroll.bounds.height - scroll.adjustedContentInset.top - scroll.adjustedContentInset.bottom
+            XCTAssertEqual(try XCTUnwrap(frames["row:179"]).maxY + max(overlay, 8), bottom, accuracy: 2)
+        }
+    }
+
     func testLateInitialBookmarkCannotOverrideAReaderGesture() async throws {
         try await start(ready: false)
         handle.scrollbarInteraction?(true)
@@ -158,9 +298,15 @@ import UIKit
         XCTAssertEqual(try XCTUnwrap(frames[id]).minY, y, accuracy: 3)
         XCTAssertTrue(handle.showsJump)
     }
-    override func tearDown() {
-        window?.isHidden = true; window?.rootViewController = nil
-        window = nil; host = nil; scroll = nil; frames = [:]
-        super.tearDown()
+    override func tearDown() async throws {
+        await MainActor.run {
+            window?.isHidden = true
+            window?.rootViewController = nil
+            window = nil
+            host = nil
+            scroll = nil
+            frames = [:]
+        }
+        try await super.tearDown()
     }
 }
