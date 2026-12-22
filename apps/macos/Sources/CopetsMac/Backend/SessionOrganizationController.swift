@@ -141,11 +141,11 @@ final class SessionOrganizationController {
                 if ClientWorkspaceScope.isScoped(session.id) {
                     let route = try DesktopSessionSync.workspace(session.id)
                     let requestID = UUID().uuidString
-                    var input = ClientTaskUpdate(requestId: requestID)
+                    var input = ClientWorkerSessionUpdate(requestId: requestID)
                     input.title = trimmedTitle
                     input.titleSessionId = route.owner
                     let receipt = try await ClientSessionAPI(transport: route.transport)
-                        .taskCommand(logicalSessionID: route.owner, command: .update, body: input)
+                        .workerSessionCommand(logicalSessionID: route.owner, command: .update, body: input)
                     guard receipt.requestId == requestID, receipt.kind == "task_update", receipt.status == "completed",
                           var current = AppStateStore.shared.session(session.id),
                           try AppStateStore.shared.deviceProjects.route(for: session.id) === route.transport else {
@@ -182,13 +182,13 @@ final class SessionOrganizationController {
         Task {
             do {
                 if session.awaitingStartupBinding {
-                    guard session.status == .failed, let taskID = session.taskId, let projectID = session.projectId,
+                    guard session.status == .failed, let workerSessionID = session.workerSessionId, let projectID = session.projectId,
                           !ClientWorkspaceScope.isScoped(session.id) else {
                         throw BackendError.message(L10n("正在准备工作区与会话"))
                     }
                     let receipt: ClientDesktopCreation?
                     do {
-                        receipt = try await FailedCreationCleanup.api(baseURL).status(operationId: taskID, projectId: projectID)
+                        receipt = try await FailedCreationCleanup.api(baseURL).status(operationId: workerSessionID, projectId: projectID)
                     } catch let failure as ClientServiceFailure where failure.code == "CREATION_NOT_FOUND" {
                         // Paired-device reservations use the existing Session deletion flow.
                         receipt = nil

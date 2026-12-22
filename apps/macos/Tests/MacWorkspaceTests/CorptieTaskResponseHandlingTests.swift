@@ -37,7 +37,7 @@ final class CorptieTaskResponseHandlingTests: XCTestCase {
             """.utf8
         )
 
-        let items = try decoder().decode(CorptieTaskListEnvelope.self, from: data).tasks
+        let items = try decoder().decode(CorptieWorkerSessionListEnvelope.self, from: data).tasks
         XCTAssertEqual(items.count, 1)
         XCTAssertNil(items[0].acceptanceAssessment)
     }
@@ -67,7 +67,7 @@ final class CorptieTaskResponseHandlingTests: XCTestCase {
             """.utf8
         )
 
-        let item = try XCTUnwrap(decoder().decode(CorptieTaskListEnvelope.self, from: data).tasks.first)
+        let item = try XCTUnwrap(decoder().decode(CorptieWorkerSessionListEnvelope.self, from: data).tasks.first)
         XCTAssertEqual(item.executionStatus, "start_failed")
         XCTAssertNil(item.currentSessionId)
     }
@@ -119,7 +119,7 @@ final class CorptieTaskResponseHandlingTests: XCTestCase {
             """.utf8
         )
 
-        let item = try XCTUnwrap(decoder().decode(CorptieTaskListEnvelope.self, from: data).tasks.first)
+        let item = try XCTUnwrap(decoder().decode(CorptieWorkerSessionListEnvelope.self, from: data).tasks.first)
         XCTAssertEqual(item.lifecycleState, "in_progress")
         XCTAssertEqual(item.acceptanceAssessment?.status, "passed")
         XCTAssertEqual(item.completionSuggestion?.recommended, true)
@@ -148,7 +148,7 @@ final class CorptieTaskResponseHandlingTests: XCTestCase {
             """.utf8
         )
 
-        XCTAssertThrowsError(try decoder().decode(CorptieTaskListEnvelope.self, from: data))
+        XCTAssertThrowsError(try decoder().decode(CorptieWorkerSessionListEnvelope.self, from: data))
     }
 
 }

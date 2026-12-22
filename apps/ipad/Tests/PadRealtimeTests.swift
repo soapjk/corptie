@@ -118,7 +118,7 @@ struct PadRealtimeTests {
         #expect(workspace.sessions.first?.id == "session:recovered")
         #expect(!workspace.hasReceivedRealtimeState)
         #expect(ReadyOnlyRealtimeProtocol.requests.filter { $0.hasSuffix("/projects") }.count == 1)
-        #expect(ReadyOnlyRealtimeProtocol.requests.filter { $0.hasSuffix("/tasks") }.count == 1)
+        #expect(ReadyOnlyRealtimeProtocol.requests.filter { $0.hasSuffix("/worker-sessions") }.count == 1)
         #expect(ReadyOnlyRealtimeProtocol.requests.filter { $0.hasSuffix("/sessions") }.count == 1)
 
         live.cancel()

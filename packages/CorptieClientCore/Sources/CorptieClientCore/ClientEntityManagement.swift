@@ -8,9 +8,10 @@ public struct ClientEntityAction: Decodable, Sendable, Equatable {
     public init(available: Bool, reason: String? = nil) { self.available = available; self.reason = reason }
 }
 
-public struct ClientTaskManagement: Decodable, Sendable {
-    public struct TaskDetail: Decodable, Sendable, Equatable {
+public struct ClientWorkerSessionManagement: Decodable, Sendable {
+    public struct WorkerSessionDetail: Decodable, Sendable, Equatable {
         public let id: String
+        public var logicalSessionId: String? = nil
         public let projectId: String
         public let title: String
         public let priority: String
@@ -20,7 +21,7 @@ public struct ClientTaskManagement: Decodable, Sendable {
         public let deletionStatus: String?
         // Legacy transport names remain stable; business code uses Role.
     enum CodingKeys: String, CodingKey {
-        case id
+        case id, logicalSessionId
         case projectId
         case title
         case priority
@@ -39,13 +40,14 @@ public struct ClientTaskManagement: Decodable, Sendable {
         public let delete: ClientEntityAction
     }
     public let schemaVersion: Int
-    public let task: TaskDetail
-    public let roles: [ClientTaskCreationOptions.Resource]
+    public var logicalSessionId: String? = nil
+    public let task: WorkerSessionDetail
+    public let roles: [ClientWorkerSessionCreationOptions.Resource]
     public let priorities: [String]
     public let actions: Actions
     // Legacy transport names remain stable; business code uses Role.
     enum CodingKeys: String, CodingKey {
-        case schemaVersion
+        case schemaVersion, logicalSessionId
         case task
         case roles = "agents"
         case priorities
@@ -54,9 +56,9 @@ public struct ClientTaskManagement: Decodable, Sendable {
 }
 
 /// Deletion confirmation includes process paths needed for an informed stop decision.
-public struct ClientTaskDeletionPlan: Decodable, Sendable {
+public struct ClientWorkerSessionDeletionPlan: Decodable, Sendable {
     public var recoveryAvailable: Bool? = nil
-    public let parentTaskId: String?
+    public let parentWorkerSessionId: String?
     public struct Artifact: Decodable, Sendable, Identifiable, Equatable {
         public let id: String
         public let title: String
@@ -75,12 +77,12 @@ public struct ClientTaskDeletionPlan: Decodable, Sendable {
         public let commitCount: Int?
     }
     public let schemaVersion: Int
-    public let taskId: String
+    public let workerSessionId: String
     /// `blocked` / `risky` / `safe`.
     public let status: String
     public let associatedSessionCount: Int
-    public let associatedTaskIds: [String]?
-    public let childTaskIds: [String]?
+    public let associatedWorkerSessionIds: [String]?
+    public let childWorkerSessionIds: [String]?
     public let artifacts: [Artifact]
     public let worktree: Worktree?
     public let risks: [Risk]
@@ -136,7 +138,7 @@ public struct ClientProjectLocalState: Decodable, Sendable, Equatable {
 
 /// Closed command bodies; the host rejects unknown keys, so each command only
 /// carries the fields the matching macOS action edits.
-public struct ClientTaskUpdate: Codable, Sendable, Equatable {
+public struct ClientWorkerSessionUpdate: Codable, Sendable, Equatable {
     public var titleSessionId: String?
     public let requestId: String?
     public var title: String?
@@ -155,12 +157,12 @@ public struct ClientTaskUpdate: Codable, Sendable, Equatable {
         case mainRoleId = "mainAgentId"
     }
 }
-public struct ClientTaskArchive: Codable, Sendable, Equatable {
+public struct ClientWorkerSessionArchive: Codable, Sendable, Equatable {
     public let requestId: String?
     public let archived: Bool
     public init(requestId: String? = nil, archived: Bool) { self.requestId = requestId; self.archived = archived }
 }
-public struct ClientTaskDeletionOptions: Codable, Sendable, Equatable {
+public struct ClientWorkerSessionDeletionOptions: Codable, Sendable, Equatable {
     public var stopRunning = false
     public var cancelStartup = false
     public var deleteAssociatedTasks = false
@@ -178,7 +180,7 @@ public struct ClientTaskDeletionOptions: Codable, Sendable, Equatable {
     }
 }
 
-public struct ClientTaskDeletion: Codable, Sendable, Equatable {
+public struct ClientWorkerSessionDeletion: Codable, Sendable, Equatable {
     public let requestId: String
     /// `safe` or `force`.
     public var mode = "safe"
@@ -215,7 +217,7 @@ public struct ClientProjectUpdate: Codable, Sendable, Equatable {
 public struct ClientProjectCreationOptions: Decodable, Sendable {
     public let directoryBrowsing: Bool?
     public let directoryRoots: [String]?
-    public let roles: [ClientTaskCreationOptions.Resource]
+    public let roles: [ClientWorkerSessionCreationOptions.Resource]
     // Legacy transport names remain stable; business code uses Role.
     enum CodingKeys: String, CodingKey {
         case roles = "agents"
@@ -236,7 +238,7 @@ public struct ClientChatCreationOptions: Decodable, Sendable {
     }
     public let permissionDefaults: ComposerPermissionChoice?
     public let schemaVersion: Int
-    public let roles: [ClientTaskCreationOptions.Resource]
+    public let roles: [ClientWorkerSessionCreationOptions.Resource]
     public let providers: [Provider]
     public let defaultProviderId: String?
 
@@ -374,7 +376,7 @@ public struct ClientEntityCommandResult: Codable, Sendable, Equatable {
     public let coordinationEnabled: Bool?
     public let resourceVersion: Int?
     public let sessionId: String?
-    public let taskId: String?
+    public let workerSessionId: String?
     public let projectId: String?
     public let title: String?
     public let name: String?
@@ -388,7 +390,7 @@ public struct ClientEntityCommandResult: Codable, Sendable, Equatable {
 public struct ClientSessionSuperMode: Equatable, Sendable {
     public let ownerID: String
     public let sessionID: String
-    public let taskID: String?
+    public let workerSessionID: String?
     public let enabled: Bool
     public let revision: Int
 
@@ -399,7 +401,7 @@ public struct ClientSessionSuperMode: Equatable, Sendable {
               !capabilities.sessionId.isEmpty else { return nil }
         ownerID = owner
         sessionID = capabilities.sessionId
-        taskID = workspace.taskId
+        workerSessionID = workspace.workerSessionId
         enabled = value
         revision = version
     }
@@ -410,7 +412,7 @@ public struct ClientSessionSuperMode: Equatable, Sendable {
               let value = session.superAgentEnabled, let version = session.superAgentRevision, version >= 0 else { return nil }
         ownerID = owner
         sessionID = session.id
-        taskID = session.taskId
+        workerSessionID = session.workerSessionId
         enabled = value
         revision = version
     }
@@ -421,25 +423,25 @@ public struct ClientSessionSuperMode: Equatable, Sendable {
               let version = result.resourceVersion, version >= 0 else { return nil }
         ownerID = owner
         sessionID = id
-        taskID = result.taskId
+        workerSessionID = result.workerSessionId
         enabled = value
         revision = version
     }
 
     /// Only a newer receipt for this exact binding may precede its inventory update.
     public func supersedes(_ other: Self) -> Bool {
-        ownerID == other.ownerID && sessionID == other.sessionID && taskID == other.taskID && revision > other.revision
+        ownerID == other.ownerID && sessionID == other.sessionID && workerSessionID == other.workerSessionID && revision > other.revision
     }
 
     public func confirms(_ receipt: ClientCommandReceipt, requestID: String, enabled target: Bool) -> Bool {
         guard receipt.schemaVersion == 1, receipt.requestId == requestID,
-              receipt.kind == ClientTaskCommand.update.kind, receipt.status == "completed",
+              receipt.kind == ClientWorkerSessionCommand.update.kind, receipt.status == "completed",
               let result = receipt.entityResult, let updated = Self(result: result) else { return false }
         return updated.enabled == target && updated.supersedes(self)
     }
 }
 
-public enum ClientTaskCommand: String, Sendable {
+public enum ClientWorkerSessionCommand: String, Sendable {
     case update, archive, restart, delete
     public var kind: String { "task_\(rawValue)" }
 }
@@ -467,7 +469,7 @@ public struct ClientDeletionProcess: Codable, Sendable, Equatable, Identifiable 
     public let canStop: Bool?
 }
 
-extension ClientTaskManagement.TaskDetail {
+extension ClientWorkerSessionManagement.WorkerSessionDetail {
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decode(String.self, forKey: .id)
@@ -497,7 +499,7 @@ extension ClientProjectManagement {
 extension ClientEntityCommandResult {
     private enum CodingKeys: String, CodingKey {
         case logicalSessionId, coordinationEnabled, resourceVersion
-        case sessionId, taskId, projectId, title, name, archived
+        case sessionId, workerSessionId, projectId, title, name, archived
         case status, operationId, state
     }
 
@@ -507,7 +509,7 @@ extension ClientEntityCommandResult {
         coordinationEnabled = try values.decodeIfPresent(Bool.self, forKey: .coordinationEnabled)
         resourceVersion = try values.decodeIfPresent(Int.self, forKey: .resourceVersion)
         sessionId = try values.decodeIfPresent(String.self, forKey: .sessionId)
-        taskId = try values.decodeIfPresent(String.self, forKey: .taskId)
+        workerSessionId = try values.decodeIfPresent(String.self, forKey: .workerSessionId)
         projectId = try values.decodeIfPresent(String.self, forKey: .projectId)
         title = try values.decodeIfPresent(String.self, forKey: .title)
         name = try values.decodeIfPresent(String.self, forKey: .name)

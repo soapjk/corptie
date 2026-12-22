@@ -45,11 +45,11 @@ enum SessionListTitlePolicy {
     }
 }
 
-private extension CorptieTask {
+private extension CorptieWorkerSession {
     var activityBinding: TaskActivityBinding? {
-        TaskActivityBinding(taskID: id, projectID: projectId, logicalSessionID: logicalSessionId,
+        TaskActivityBinding(workerSessionID: id, projectID: projectId, logicalSessionID: logicalSessionId,
                             currentSessionID: currentSessionId, archived: archived == true,
-                            lifecycleState: lifecycleState, purpose: sessionPurpose)
+                            lifecycleState: lifecycleState, purpose: sessionPurpose, processingSource: processingSource)
     }
 }
 
@@ -57,9 +57,9 @@ private extension CorptieTask {
 struct TaskSessionLookup: Sendable {
     private(set) var byID: [String: TaskSession] = [:]
     private var logicalMembers: [String: Set<String>] = [:]
-    private var firstActiveByTaskID: [String: TaskSession] = [:]
-    private var latestActiveByTaskID: [String: TaskSession] = [:]
-    private var firstByTaskID: [String: TaskSession] = [:]
+    private var firstActiveByWorkerSessionID: [String: TaskSession] = [:]
+    private var latestActiveByWorkerSessionID: [String: TaskSession] = [:]
+    private var firstByWorkerSessionID: [String: TaskSession] = [:]
     private var projectChats: [String: TaskSession] = [:]
     private var taskMembers: [String: [String]] = [:]
     private var projectChatMembers: [String: [String]] = [:]
@@ -80,14 +80,14 @@ struct TaskSessionLookup: Sendable {
         var tasks: Set<String> = [], projects: Set<String> = []
         for update in patch.updated {
             if let old = byID[update.sessionID] {
-                if let id = old.taskId { tasks.insert(id) }
+                if let id = old.workerSessionId { tasks.insert(id) }
                 if let id = old.projectId { projects.insert(id) }
-                if owner(old) != owner(update.session) || old.taskId != update.session.taskId || chatProject(old) != chatProject(update.session) || old.isCoordinationShadow != update.session.isCoordinationShadow {
+                if owner(old) != owner(update.session) || old.workerSessionId != update.session.workerSessionId || chatProject(old) != chatProject(update.session) || old.isCoordinationShadow != update.session.isCoordinationShadow {
                     removeMembership(old); addMembership(update.session)
                 }
             } else { addMembership(update.session) }
             byID[update.sessionID] = update.session
-            if let id = update.session.taskId { tasks.insert(id) }
+            if let id = update.session.workerSessionId { tasks.insert(id) }
             if let id = update.session.projectId { projects.insert(id) }
         }
         for id in tasks { refreshTask(id) }
@@ -95,7 +95,7 @@ struct TaskSessionLookup: Sendable {
     }
 
     func projectChat(for projectID: String) -> TaskSession? { projectChats[projectID] }
-    func firstSession(for taskID: String) -> TaskSession? { firstByTaskID[taskID] }
+    func firstSession(for workerSessionID: String) -> TaskSession? { firstByWorkerSessionID[workerSessionID] }
 
     private func chatProject(_ session: TaskSession) -> String? {
         session.resolvedSessionKind == .projectChat && session.archived != true ? session.projectId : nil
@@ -106,7 +106,7 @@ struct TaskSessionLookup: Sendable {
     private mutating func addMembership(_ session: TaskSession) {
         guard !session.isCoordinationShadow else { return }
         if let id = owner(session) { logicalMembers[id, default: []].insert(session.id) }
-        if let id = session.taskId { taskMembers[id, default: []].append(session.id) }
+        if let id = session.workerSessionId { taskMembers[id, default: []].append(session.id) }
         if let id = chatProject(session) { projectChatMembers[id, default: []].append(session.id) }
     }
     private mutating func removeMembership(_ session: TaskSession) {
@@ -114,7 +114,7 @@ struct TaskSessionLookup: Sendable {
             logicalMembers[id]?.remove(session.id)
             if logicalMembers[id]?.isEmpty == true { logicalMembers[id] = nil }
         }
-        if let id = session.taskId {
+        if let id = session.workerSessionId {
             taskMembers[id]?.removeAll { $0 == session.id }
             if taskMembers[id]?.isEmpty == true { taskMembers[id] = nil }
         }
@@ -126,10 +126,10 @@ struct TaskSessionLookup: Sendable {
     private mutating func refreshTask(_ id: String) {
         let members = (taskMembers[id] ?? []).compactMap { byID[$0] }
         let first = members.min { (order[$0.id] ?? .max) < (order[$1.id] ?? .max) }
-        firstByTaskID[id] = first
+        firstByWorkerSessionID[id] = first
         let active = members.filter { $0.archived != true }
-        firstActiveByTaskID[id] = active.min { (order[$0.id] ?? .max) < (order[$1.id] ?? .max) }
-        latestActiveByTaskID[id] = active.max {
+        firstActiveByWorkerSessionID[id] = active.min { (order[$0.id] ?? .max) < (order[$1.id] ?? .max) }
+        latestActiveByWorkerSessionID[id] = active.max {
             $0.updatedAt == $1.updatedAt ? (order[$0.id] ?? .max) > (order[$1.id] ?? .max) : $0.updatedAt < $1.updatedAt
         }
     }
@@ -139,7 +139,7 @@ struct TaskSessionLookup: Sendable {
     }
 
     /// Task restart targets only the authoritative current binding, never a fallback/history row.
-    func currentSession(for task: CorptieTask) -> TaskSession? {
+    func currentSession(for task: CorptieWorkerSession) -> TaskSession? {
         guard let id = task.logicalSessionId else { return nil }
         return activeSession(logicalID: id)
     }
@@ -150,9 +150,9 @@ struct TaskSessionLookup: Sendable {
         return active.count == 1 ? active.first : nil
     }
 
-    func session(for task: CorptieTask) -> TaskSession? { currentSession(for: task) }
+    func session(for task: CorptieWorkerSession) -> TaskSession? { currentSession(for: task) }
 
-    func activity(for task: CorptieTask) -> TaskSessionActivity {
+    func activity(for task: CorptieWorkerSession) -> TaskSessionActivity {
         guard let binding = task.activityBinding else { return .noSession }
         let bound: TaskSession?
         switch binding.key {
@@ -160,7 +160,7 @@ struct TaskSessionLookup: Sendable {
         case .row(let id): bound = byID[id]
         }
         guard let bound, !bound.isCoordinationShadow,
-              binding.matches(taskID: bound.taskId, projectID: bound.projectId, kind: bound.sessionKind?.rawValue,
+              binding.matches(workerSessionID: bound.workerSessionId, projectID: bound.projectId, kind: bound.sessionKind?.rawValue,
                               purpose: bound.sessionPurpose, archived: bound.archived == true,
                               lifecycleState: bound.lifecycleState) else { return .noSession }
         return .resolve(hasBinding: true, sessionExecutionStatus: bound.executionStatus ?? bound.status.rawValue,
@@ -207,20 +207,20 @@ final class SessionRowModel: ObservableObject, Identifiable {
         SessionListTitlePolicy.displayTitle(
             session.title,
             isCorptieTaskSession: session.resolvedSessionKind == .worker
-                && session.taskId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                && session.workerSessionId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
         )
     }
 }
 
 private actor ProjectActivityPlanner {
     struct Index: Sendable {
-        var tasks: [String: CorptieTask]
+        var tasks: [String: CorptieWorkerSession]
         var bindings: [TaskActivityBinding.Key: Set<String>] = [:]
         var processing: Set<String> = []
         var counts: [String: Int] = [:]
     }
 
-    func prepare(_ tasks: [CorptieTask], lookup: TaskSessionLookup) -> Index? {
+    func prepare(_ tasks: [CorptieWorkerSession], lookup: TaskSessionLookup) -> Index? {
         guard !Task.isCancelled else { return nil }
         var index = Index(tasks: Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last }))
         for task in index.tasks.values {
@@ -259,7 +259,7 @@ final class SessionIndexStore: ObservableObject {
     private var processingAssistantCount = 0
     private var unreadAssistantCount = 0
     private var unreadProjectCounts: [String: Int] = [:]
-    private var projectTasks: [String: CorptieTask] = [:]
+    private var projectTasks: [String: CorptieWorkerSession] = [:]
     private var boundTasksBySession: [TaskActivityBinding.Key: Set<String>] = [:]
     private var processingTasks: Set<String> = []
     private var processingCounts: [String: Int] = [:]
@@ -267,7 +267,7 @@ final class SessionIndexStore: ObservableObject {
     private let activityPlanner = ProjectActivityPlanner()
     private var projectRequest: UInt64 = 0
 
-    func updateProjectTasks(_ tasks: [CorptieTask]) async {
+    func updateProjectTasks(_ tasks: [CorptieWorkerSession]) async {
         projectRequest &+= 1
         let request = projectRequest
         // A session delta may arrive during the full rebuild. Never overwrite a newer status.
@@ -333,7 +333,7 @@ final class SessionIndexStore: ObservableObject {
             unread(old, delta: -1); unread(new, delta: 1)
             processingAssistant(old, delta: -1); processingAssistant(new, delta: 1)
             if old?.lastMessageAt != new?.lastMessageAt || old?.projectId != new?.projectId
-                || old?.taskId != new?.taskId || old?.archived != new?.archived { activityChanged = true }
+                || old?.workerSessionId != new?.workerSessionId || old?.archived != new?.archived { activityChanged = true }
             if old?.title != new?.title || old?.updatedAt != new?.updatedAt
                 || old?.resolvedSessionKind != new?.resolvedSessionKind
                 || old?.isVisibleInSessionList != new?.isVisibleInSessionList

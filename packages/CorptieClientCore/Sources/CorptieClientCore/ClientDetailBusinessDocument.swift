@@ -55,17 +55,17 @@ public struct ClientDetailBusinessDocument: Decodable, Equatable, Sendable {
     }
 }
 
-public struct ClientDetailBusinessTask: Decodable, Equatable, Sendable {
-    public let taskId: String
+public struct ClientDetailBusinessWorkerSession: Decodable, Equatable, Sendable {
+    public let workerSessionId: String
     public let title: String
     public let status: String
     public let resourceRevision: String
-    public let summary: ClientDetailBusinessTaskSummary
-    public var parentTaskId: String? = nil
+    public let summary: ClientDetailBusinessWorkerSessionSummary
+    public var parentWorkerSessionId: String? = nil
     public var coordinationProgress: ClientCoordinationProgress? = nil
     public var coordinationEnabled: Bool? = nil
     public var coordinationExecution: ClientCoordinationExecution? = nil
-    public var coordinationDispatches: [ClientTaskCoordinationDispatch]? = nil
+    public var coordinationDispatches: [ClientWorkerSessionCoordinationDispatch]? = nil
     public var parentSessionId: String? = nil
     public var hierarchy: TaskHierarchySummary? = nil
 }
@@ -155,7 +155,7 @@ public struct ClientDetailBusinessArtifacts: Decodable, Equatable, Sendable {
 public struct ClientDetailBusinessCard: Decodable, Equatable, Identifiable, Sendable {
     public enum Payload: Equatable, Sendable {
         case coordinationProgress(ClientCoordinationProgress)
-        case task(ClientDetailBusinessTask), artifacts(ClientDetailBusinessArtifacts), unsupported
+        case task(ClientDetailBusinessWorkerSession), artifacts(ClientDetailBusinessArtifacts), unsupported
         case session(ClientDetailBusinessSession), summary(ClientDetailBusinessSummary), project(ClientDetailBusinessProject)
         case focus(ClientDetailBusinessList<ClientDetailBusinessFocus>), references(ClientDetailBusinessList<ClientDetailBusinessReference>)
         case memories(ClientDetailBusinessList<ClientDetailBusinessMemory>), hits(ClientDetailBusinessList<ClientDetailBusinessMemory>)
@@ -180,7 +180,7 @@ public struct ClientDetailBusinessCard: Decodable, Equatable, Identifiable, Send
         loadState = try value.decode(String.self, forKey: .loadState)
         nextCursor = try value.decodeIfPresent(String.self, forKey: .nextCursor)
         if version == 1 && kind == "taskInfo" {
-            payload = .task(try value.decode(ClientDetailBusinessTask.self, forKey: .data))
+            payload = .task(try value.decode(ClientDetailBusinessWorkerSession.self, forKey: .data))
             actions = try value.decode([ClientDetailAction].self, forKey: .actions)
         } else if version == 1 && kind == "artifacts" {
             payload = .artifacts(try value.decode(ClientDetailBusinessArtifacts.self, forKey: .data))
@@ -240,13 +240,13 @@ public struct ClientDetailBusinessCard: Decodable, Equatable, Identifiable, Send
             }
             guard dispatches.count <= 5, Set(dispatches.map(\.id)).count == dispatches.count,
                 actions.filter({ ["task.coordination.update", "task.request.control", "task.shadow.recover"].contains($0.operation) }).allSatisfy({
-                    $0.target?.resourceType == "task" && $0.target?.id == task.taskId
+                    $0.target?.resourceType == "task" && $0.target?.id == task.workerSessionId
                 }) else { throw ClientDetailFailure.invalidGraph }
-            guard !task.taskId.isEmpty, [task.title, task.status, task.resourceRevision].allSatisfy({ validText($0) }),
+            guard !task.workerSessionId.isEmpty, [task.title, task.status, task.resourceRevision].allSatisfy({ validText($0) }),
                 actions.filter({ $0.kind == "navigation" }).allSatisfy({ action in
-                    (action.operation == "editor.open" && action.target?.resourceType == "task" && action.target?.id == task.taskId)
+                    (action.operation == "editor.open" && action.target?.resourceType == "task" && action.target?.id == task.workerSessionId)
                     || (action.operation == "resource.open" && action.target?.resourceType == "session"
-                        && task.parentTaskId != nil && task.parentSessionId?.isEmpty == false
+                        && task.parentWorkerSessionId != nil && task.parentSessionId?.isEmpty == false
                         && action.target?.id == task.parentSessionId)
                 }) else { throw ClientDetailFailure.invalidGraph }
         case .artifacts(let list):

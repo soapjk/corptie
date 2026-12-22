@@ -4,7 +4,7 @@ import CorptieConversation
 
 // 控制台主视图：三栏布局。
 //
-// 左栏使用原生 Project Sidebar；中栏平铺 CorptieTask 看板；右栏是独立的详情卡片。
+// 左栏使用原生 Project Sidebar；中栏平铺 CorptieWorkerSession 看板；右栏是独立的详情卡片。
 
 enum WarRoomProjectScope {
     static let allSelectionId = "war-room:all-projects"
@@ -22,20 +22,20 @@ struct WarRoomView: View {
     @EnvironmentObject private var router: AppTabRouter
     @EnvironmentObject private var sidebarState: TabSidebarState
     @State private var selectedProjectId: String?
-    @State private var selectedCorptieTaskId: String?
-    @State private var tasks: [CorptieTask] = []
+    @State private var selectedWorkerSessionId: String?
+    @State private var tasks: [CorptieWorkerSession] = []
     @State private var tasksReloadToken = 0
     @State private var isCreatingProject = false
     @State private var projectPendingEdit: Project?
     @State private var projectPendingDeletion: Project?
     @State private var projectDeletionError: String?
-    @State private var taskPendingEdit: CorptieTask?
-    @State private var deletionPresentation: CorptieTask?
+    @State private var taskPendingEdit: CorptieWorkerSession?
+    @State private var deletionPresentation: CorptieWorkerSession?
     @State private var deletionNotice: String?
-    @State private var deletingCorptieTaskIds = Set<String>()
+    @State private var deletingWorkerSessionIds = Set<String>()
     /// 记录用户最后选中的 Project，跨窗口/重启恢复，避免有 Project 时看板空白。
     private static let lastSelectedProjectKey = "warRoom.lastSelectedWorkId"
-    /// 记录用户最后选中的 CorptieTask；与 Project 一起恢复，重启后直接展示其详情。
+    /// 记录用户最后选中的 CorptieWorkerSession；与 Project 一起恢复，重启后直接展示其详情。
     private static let lastSelectedCorptieTaskKey = "warRoom.lastSelectedTaskId"
 
     var body: some View {
@@ -53,7 +53,7 @@ struct WarRoomView: View {
         .toolbar(removing: .sidebarToggle)
         .task {
             await client.refreshProjects()
-            // CorptieTask 只持久化绑定的 repository id；详情页需要仓库目录将其解析为名称。
+            // CorptieWorkerSession 只持久化绑定的 repository id；详情页需要仓库目录将其解析为名称。
             // App 重启后 repositories 缓存为空，若不主动刷新会把有效绑定误显示为“未绑定”。
             if client.repositories.isEmpty {
                 await client.refreshRepositories()
@@ -66,7 +66,7 @@ struct WarRoomView: View {
         .task(id: selectedProjectId) {
             // 选中目标变化时拉取其工作项（三栏共享同一份 tasks）
             if selectedProjectId == WarRoomProjectScope.allSelectionId {
-                if let loaded = await client.allCorptieTasks() {
+                if let loaded = await client.allWorkerSessions() {
                     tasks = loaded
                 }
             } else if let projectId = selectedProjectId,
@@ -83,7 +83,7 @@ struct WarRoomView: View {
             // 执行/换 Agent/保存后强制重新拉取，看板列与「当前执行」才能反映真实状态。
             guard tasksReloadToken != 0 else { return }
             if selectedProjectId == WarRoomProjectScope.allSelectionId {
-                if let loaded = await client.allCorptieTasks() {
+                if let loaded = await client.allWorkerSessions() {
                     tasks = loaded
                 }
             } else if let projectId = selectedProjectId,
@@ -98,20 +98,20 @@ struct WarRoomView: View {
             restoreSelectionIfNeeded(projects)
         }
         .onChange(of: selectedProjectId) { _, newValue in
-            selectedCorptieTaskId = nil
+            selectedWorkerSessionId = nil
             if let newValue {
                 Self.recordProjectId(newValue)
             }
         }
         .onChange(of: tasks) { _, items in
-            restoreCorptieTaskSelectionIfNeeded(items)
+            restoreWorkerSessionSelectionIfNeeded(items)
         }
         .onChange(of: client.tasksRevision) { _, _ in
             tasksReloadToken &+= 1
         }
-        .onChange(of: selectedCorptieTaskId) { _, newValue in
+        .onChange(of: selectedWorkerSessionId) { _, newValue in
             if let newValue {
-                Self.recordCorptieTaskId(newValue)
+                Self.recordWorkerSessionId(newValue)
             }
         }
         .sheet(item: $projectPendingEdit) { project in
@@ -155,7 +155,7 @@ struct WarRoomView: View {
                     onMergeFirst: {
                         deletionPresentation = nil
                         deletionNotice = L10nFormat(
-                            plan.parentTaskId == nil
+                            plan.parentWorkerSessionId == nil
                                 ? "CorptieTask 未删除。请先在项目 Worktree 管理中将分支 %@ 合并到目标主分支，确认无待提交文件后再重试删除。"
                                 : "子任务未删除。可在 Worktree 管理中将分支 %@ 合并到父分支，或重新选择强制删除。",
                             plan.worktree?.branchName ?? ""
@@ -174,7 +174,7 @@ struct WarRoomView: View {
         }
     }
 
-    // MARK: - 右侧 CorptieTask 详情卡片
+    // MARK: - 右侧 CorptieWorkerSession 详情卡片
 
     private var consoleWorkspace: some View {
         HStack(spacing: TwoPaneLayoutMetrics.contentPadding) {
@@ -311,7 +311,7 @@ struct WarRoomView: View {
             CorptieTaskBoardView(
                 project: nil,
                 items: tasks,
-                selectedCorptieTaskId: $selectedCorptieTaskId,
+                selectedWorkerSessionId: $selectedWorkerSessionId,
                 pendingDeletionIds: pendingDeletionIds,
                 onRequestEdit: { taskPendingEdit = $0 },
                 onRequestDeletion: { item in prepareDeletion(item) },
@@ -322,7 +322,7 @@ struct WarRoomView: View {
             CorptieTaskBoardView(
                 project: project,
                 items: tasks,
-                selectedCorptieTaskId: $selectedCorptieTaskId,
+                selectedWorkerSessionId: $selectedWorkerSessionId,
                 pendingDeletionIds: pendingDeletionIds,
                 onRequestEdit: { taskPendingEdit = $0 },
                 onRequestDeletion: { item in prepareDeletion(item) },
@@ -344,7 +344,7 @@ struct WarRoomView: View {
 
     @ViewBuilder
     private var taskDetail: some View {
-        if let task = tasks.first(where: { $0.id == selectedCorptieTaskId }) {
+        if let task = tasks.first(where: { $0.id == selectedWorkerSessionId }) {
             let owningProject = client.projects.first(where: { $0.id == task.projectId })
             CorptieTaskDetailView(
                 task: task,
@@ -387,39 +387,39 @@ struct WarRoomView: View {
         CorptieAppEnvironment.userDefaults.string(forKey: lastSelectedProjectKey)
     }
 
-    // MARK: - 上次选中 CorptieTask 的持久化
+    // MARK: - 上次选中 CorptieWorkerSession 的持久化
 
-    private func restoreCorptieTaskSelectionIfNeeded(_ items: [CorptieTask]) {
+    private func restoreWorkerSessionSelectionIfNeeded(_ items: [CorptieWorkerSession]) {
         guard !items.isEmpty else {
-            selectedCorptieTaskId = nil
+            selectedWorkerSessionId = nil
             return
         }
 
         // 刷新列表时保留仍然有效的当前选择；首次进入或切换 Project 时，
         // 优先恢复上次选择。若它已删除，则选择当前 Project 的第一个工作项，
         // 保证详情栏不会停留在无效的空状态。
-        if let selectedCorptieTaskId,
-           items.contains(where: { $0.id == selectedCorptieTaskId }) {
+        if let selectedWorkerSessionId,
+           items.contains(where: { $0.id == selectedWorkerSessionId }) {
             return
         }
-        if let lastId = Self.restoredCorptieTaskId(),
+        if let lastId = Self.restoredWorkerSessionId(),
            let last = items.first(where: { $0.id == lastId }) {
-            selectedCorptieTaskId = last.id
+            selectedWorkerSessionId = last.id
         } else {
-            selectedCorptieTaskId = items.first?.id
+            selectedWorkerSessionId = items.first?.id
         }
     }
 
-    private static func recordCorptieTaskId(_ id: String) {
+    private static func recordWorkerSessionId(_ id: String) {
         CorptieAppEnvironment.userDefaults.set(id, forKey: lastSelectedCorptieTaskKey)
     }
 
-    private static func restoredCorptieTaskId() -> String? {
+    private static func restoredWorkerSessionId() -> String? {
         CorptieAppEnvironment.userDefaults.string(forKey: lastSelectedCorptieTaskKey)
     }
 
     private var pendingDeletionIds: Set<String> {
-        deletingCorptieTaskIds
+        deletingWorkerSessionIds
     }
 
     private func deleteProject(_ project: Project) async {
@@ -432,20 +432,20 @@ struct WarRoomView: View {
         }
     }
 
-    private func prepareDeletion(_ task: CorptieTask) {
+    private func prepareDeletion(_ task: CorptieWorkerSession) {
         guard !pendingDeletionIds.contains(task.id) else { return }
         deletionNotice = nil
         deletionPresentation = task
     }
 
     private func enqueueDeletion(
-        _ task: CorptieTask,
+        _ task: CorptieWorkerSession,
         force: Bool,
         deleteWorktree: Bool,
-        artifactDisposition: CorptieTaskArtifactDisposition,
-        options: ClientTaskDeletionOptions
+        artifactDisposition: CorptieWorkerSessionArtifactDisposition,
+        options: ClientWorkerSessionDeletionOptions
     ) {
-        guard !deletingCorptieTaskIds.contains(task.id) else { return }
+        guard !deletingWorkerSessionIds.contains(task.id) else { return }
 
         // 用户确认后立即收起模态窗口。清理在后台 Task 中继续，控制台仅展示非阻塞状态。
         deletionPresentation = nil
@@ -453,18 +453,18 @@ struct WarRoomView: View {
             id: "task.deletion.\(task.id)",
             title: L10nFormat("删除 CorptieTask：%@", task.title)
         ) {
-            deletingCorptieTaskIds.insert(task.id)
-            let deleted = await client.deleteCorptieTask(
+            deletingWorkerSessionIds.insert(task.id)
+            let deleted = await client.deleteWorkerSession(
                 task: task,
                 force: force,
                 deleteWorktree: deleteWorktree,
                 artifactDisposition: artifactDisposition, options: options
             )
-            deletingCorptieTaskIds.remove(task.id)
+            deletingWorkerSessionIds.remove(task.id)
 
             if deleted {
                 tasks.removeAll { $0.id == task.id }
-                if selectedCorptieTaskId == task.id { selectedCorptieTaskId = nil }
+                if selectedWorkerSessionId == task.id { selectedWorkerSessionId = nil }
                 tasksReloadToken &+= 1
                 return .success(L10nFormat("CorptieTask“%@”已删除。", task.title))
             }

@@ -100,8 +100,8 @@ public struct ClientSessionWorktreeAPI: Sendable {
     private var root: [String] {
         switch route { case .desktop: ["worktree-management"]; case .pairedDevice: ["client", "v1", "worktrees"] }
     }
-    public var hierarchyAPI: ClientTaskHierarchyAPI {
-        ClientTaskHierarchyAPI(transport:transport,surface:route == .desktop ? .local : .pairedDevice)
+    public var hierarchyAPI: ClientWorkerSessionHierarchyAPI {
+        ClientWorkerSessionHierarchyAPI(transport:transport,surface:route == .desktop ? .local : .pairedDevice)
     }
     public func prepareHierarchy(sessionID: String, action: String, receiptId: String? = nil) async throws -> ClientWorktreeJob {
         let current=try await detail(sessionID:sessionID)

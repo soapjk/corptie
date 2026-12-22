@@ -35,9 +35,9 @@ struct PadProjectOutline: View {
     let onOpenSession: (String) -> Void
     let openCreation: (String?) -> Void
     let createTask: (ClientProject) -> Void
-    var createChild: (ClientTask) -> Void = {_ in}
+    var createChild: (ClientWorkerSession) -> Void = {_ in}
     let onEntityRoute: (PadEntityRoute) -> Void
-    let reviewDeletion: (ClientTask, String) -> Bool
+    let reviewDeletion: (ClientWorkerSession, String) -> Bool
     var focusedProject: ClientProject?
     let openAccount: () -> Void
     let otherDevices: [PadWorkspaceDevice]
@@ -63,7 +63,7 @@ struct PadProjectOutline: View {
     @State private var revealedSelection: String?
     @State private var workerSessions: [ClientSession] = []
     @State private var workersByProject: [String: PadProjectWorkerGroup] = [:]
-    @State private var taskMetadata: [String: ClientTask] = [:]
+    @State private var taskMetadata: [String: ClientWorkerSession] = [:]
     @State private var actionChat: ClientSession?
     @State private var chatTitle = ""
     @State private var renamingChat = false
@@ -74,11 +74,11 @@ struct PadProjectOutline: View {
     @State private var isSearching = false
     @State private var searchText = ""
     @State private var showingArchived = false
-    @State private var selectedArchivedTask: ClientTask?
+    @State private var selectedArchivedTask: ClientWorkerSession?
     @State private var creationDetails: PadConversationCreation?
     @State private var remoteCreation: PadConversationCreation?
     @State private var processingTarget: ConflictProcessingTarget?
-    @State private var startupRecoveryTask: ClientTask?
+    @State private var startupRecoveryTask: ClientWorkerSession?
     @State private var fullyExpandedProjectIDs = Set<String>()
     @FocusState private var searchFocused: Bool
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -235,14 +235,17 @@ struct PadProjectOutline: View {
             PadConflictProcessingPanel(target: target, connection: connection)
         }
         .sheet(item: $startupRecoveryTask) { task in
-            ConversationTaskStartupRecovery(taskId: task.id, api: {
-                guard let source = workspace.sessions.first(where: { $0.projectId == task.projectId && $0.sessionKind == "projectChat" })
-                    ?? workspace.sessions.first(where: { $0.projectId == task.projectId && $0.taskId == (workspace.parentTask(of: task)?.id ?? task.id) }) else {
-                    throw ClientConnectionError.invalidResponse
+            ConversationTaskStartupRecovery(workerSessionId: task.id, api: {
+                let candidates = workspace.sessions.lazy.filter {
+                    $0.projectId == task.projectId && !$0.archived && $0.sessionPurpose != .coordinationShadow
                 }
-                return ClientTaskStartupAPI(transport: try await connection.transport(), route: .paired, sourceSessionId: source.logicalSessionId ?? source.id, logicalSessionID: task.logicalSessionId)
+                let parent = workspace.parentTask(of: task)?.id
+                let source = candidates.first(where: { $0.sessionKind == "projectChat" })
+                    ?? parent.flatMap { id in candidates.first(where: { $0.workerSessionId == id }) }
+                return ClientSessionStartupAPI(transport: try await connection.transport(), route: .paired,
+                    sourceSessionId: source?.id, logicalSessionID: task.logicalSessionId)
             }, openSession: onOpenSession, openParent: { parentId in
-                if let sessionId = workspace.sessionIDByTaskID[parentId] { onOpenSession(sessionId) }
+                if let sessionId = workspace.sessionIDByWorkerSessionID[parentId] { onOpenSession(sessionId) }
             })
         }
     }
@@ -384,8 +387,8 @@ struct PadProjectOutline: View {
             showingArchived ? archivedSessions : workspace.sessions, showingArchived: showingArchived,
             focusedProjectID: focusedProject?.id, query: query, projectName: { projectsByID[$0]?.displayName })
         if !creating.isEmpty { matching.removeAll { creating.contains($0.id) } }
-        let hidden = workspace.cleanup.hiddenTaskIDs
-        if !hidden.isEmpty { matching.removeAll { $0.taskId.map(hidden.contains) == true } }
+        let hidden = workspace.cleanup.hiddenWorkerSessionIDs
+        if !hidden.isEmpty { matching.removeAll { $0.workerSessionId.map(hidden.contains) == true } }
         let sorted = isPhone ? workspace.orderedPhoneSessions(matching, sort: sort)
             : sort.ordered(matching, id: { $0.id }, title: { $0.title },
                            updatedAt: { $0.updatedAt }, activityAt: { $0.lastMessageAt })
@@ -404,7 +407,7 @@ struct PadProjectOutline: View {
         func append(_ session: ClientSession) {
             guard visited.insert(session.id).inserted else { return }
             ordered.append(session)
-            if hasSearch || session.taskId.map(expandedParentIDs.contains) == true {
+            if hasSearch || session.workerSessionId.map(expandedParentIDs.contains) == true {
                 for child in children[session.id] ?? [] { append(child) }
             }
         }
@@ -428,8 +431,8 @@ struct PadProjectOutline: View {
     private func revealSelectedChild() {
         guard connection.showsCurrentDevice, let selected = workspace.selection,
               selected != revealedSelection,
-              let taskID = workspace.sessionsByID[selected]?.taskId,
-              let child = workspace.tasks.first(where: { $0.id == taskID }) else { return }
+              let workerSessionID = workspace.sessionsByID[selected]?.workerSessionId,
+              let child = workspace.tasks.first(where: { $0.id == workerSessionID }) else { return }
         revealedSelection = selected
         guard let parent = workspace.parentTask(of: child)?.id else { return }
         expandedProjectIDs.insert(child.projectId)
@@ -698,9 +701,9 @@ struct PadProjectOutline: View {
         deletingChat = true
     }
 
-    private func requestTaskSessionDeletion(_ task: ClientTask, _ session: ClientSession) {
+    private func requestTaskSessionDeletion(_ task: ClientWorkerSession, _ session: ClientSession) {
         guard canCreateHere, task.deletionStatus != "deleting", !workspace.cleanup.isPending(task.id) else { return }
-        guard session.taskId == task.id, session.projectId == nil || session.projectId == task.projectId,
+        guard session.workerSessionId == task.id, session.projectId == nil || session.projectId == task.projectId,
               let logicalID = session.logicalSessionId, task.logicalSessionId == logicalID else {
             entityCommands.notice = "会话绑定已变化，请刷新后再删除。"
             return
@@ -712,7 +715,7 @@ struct PadProjectOutline: View {
         }
         let scope = connection.automationNotificationScope
         workspace.beginCleanup(projectId: task.projectId, items: [
-            .init(taskId: task.id, logicalSessionId: logicalID, sessionId: session.id, title: session.title)
+            .init(workerSessionId: task.id, logicalSessionId: logicalID, sessionId: session.id, title: session.title)
         ], connection: connection) { reason in
             guard scope == connection.automationNotificationScope, canCreateHere, workspace.cleanupScope == nil,
                   let current = workspace.shortcutTaskByID[task.id], current.projectId == task.projectId,
@@ -722,7 +725,7 @@ struct PadProjectOutline: View {
         }
     }
 
-    private func sessionSwipe(_ session: ClientSession, task: ClientTask? = nil) -> PadSessionSwipe {
+    private func sessionSwipe(_ session: ClientSession, task: ClientWorkerSession? = nil) -> PadSessionSwipe {
         let kind: PadSessionSwipeOptions.Kind = task.map { $0.archived ? .archivedTask : .task } ?? .chat
         let options = PadSessionSwipeOptions(kind: kind, unread: workspace.unreadSessionIDs.contains(session.id))
         let allowed = isPhone && isActive && connection.connected && connection.showsCurrentDevice
@@ -774,7 +777,7 @@ struct PadProjectOutline: View {
                                 nextDepth: Int? = nil) -> PadSessionListRow {
         PadSessionListRow(grouped: grouped, selected: showsPersistentSelection && workspace.selection == session.id,
                           showsSeparator: showsSeparator, tablet: !isPhone,
-                          depth: session.taskId.flatMap { hierarchyProjection.depthByTaskID[$0] } ?? 0,
+                          depth: session.workerSessionId.flatMap { hierarchyProjection.depthByWorkerSessionID[$0] } ?? 0,
                           showsProjectAvatar: isPhone && viewMode == "tasks" && session.projectId.flatMap { projectsByID[$0] } != nil,
                           nextDepth: nextDepth)
     }
@@ -986,7 +989,7 @@ struct PadProjectOutline: View {
                                         nextDepth: Int? = nil) -> some View {
         let layout = sessionListRow(session, grouped: grouped, showsSeparator: showsSeparator, nextDepth: nextDepth)
         // Open integration conversations directly, without ordinary task management actions.
-        if (session.sessionPurpose ?? .ordinary) == .ordinary, let task = session.taskId.flatMap({ taskMetadata[$0] }) {
+        if (session.sessionPurpose ?? .ordinary) == .ordinary, let task = session.workerSessionId.flatMap({ taskMetadata[$0] }) {
             hierarchyTaskRow(task, session: session, layout: layout)
         } else {
             sessionRow(session, layout: layout)
@@ -1006,7 +1009,7 @@ struct PadProjectOutline: View {
                         workerRow(session, grouped: true,
                                   showsSeparator: next < rows.items.endIndex || (isPhone && rows.hiddenCount > 0),
                                   nextDepth: isPhone && next < rows.items.endIndex
-                                      ? rows.items[next].taskId.flatMap { hierarchyProjection.depthByTaskID[$0] } ?? 0 : 0)
+                                      ? rows.items[next].workerSessionId.flatMap { hierarchyProjection.depthByWorkerSessionID[$0] } ?? 0 : 0)
                     }
                     if rows.hiddenCount > 0 { showAllTasksButton(projectID: project.id, hiddenCount: rows.hiddenCount) }
                 }
@@ -1170,7 +1173,7 @@ struct PadProjectOutline: View {
         .accessibilityLabel("展开全部会话，还剩 \(hiddenCount) 个")
     }
 
-    private func hierarchyTaskRow(_ task: ClientTask, session: ClientSession, layout: PadSessionListRow) -> some View {
+    private func hierarchyTaskRow(_ task: ClientWorkerSession, session: ClientSession, layout: PadSessionListRow) -> some View {
         let count = max(task.hierarchy?.childCount ?? 0, hierarchyProjection.childCountByParent[task.id] ?? 0)
         let parent = count > 0 || task.hierarchy?.pendingChildren?.isEmpty == false
         let expanded = hasSearch || expandedParentIDs.contains(task.id)
@@ -1178,7 +1181,7 @@ struct PadProjectOutline: View {
             taskRow(task, session: session, layout: layout) {
                 if !showingArchived, let activity = task.hierarchy?.activity, let target = activity.deliveryTarget {
                     OutlineDeliveryButton(target: target, api: {
-                        ClientTaskHierarchyAPI(transport: try await connection.transport(), surface: .pairedDevice)
+                        ClientWorkerSessionHierarchyAPI(transport: try await connection.transport(), surface: .pairedDevice)
                     }) {
                         Label(activity.title, systemImage: activity.symbol).font(.caption).frame(minHeight: 44)
                     }.buttonStyle(.corptieInline)
@@ -1225,7 +1228,7 @@ struct PadProjectOutline: View {
             }
             .modifier(layout)
             .modifier(sessionSwipe(session, task: task))
-            .taskSessionCleanupRow(workspace.cleanup, taskID: task.id, sessionID: session.id, title: session.title) { undo in
+            .taskSessionCleanupRow(workspace.cleanup, workerSessionID: task.id, sessionID: session.id, title: session.title) { undo in
                 VStack(alignment: .leading, spacing: layout.tablet ? 2 : 0) {
                     layout.heading(session.title, dynamicTypeSize: dynamicTypeSize) {
                         if isPhone {
@@ -1248,7 +1251,7 @@ struct PadProjectOutline: View {
         }
     }
 
-    @ViewBuilder private func childrenFooter(_ parent: ClientTask) -> some View {
+    @ViewBuilder private func childrenFooter(_ parent: ClientWorkerSession) -> some View {
         let pending = showingArchived ? [] : (parent.hierarchy?.pendingChildren ?? [])
         ForEach(pending) { child in
             let label = HStack {
@@ -1258,7 +1261,7 @@ struct PadProjectOutline: View {
             }.frame(minHeight: 44).contentShape(Rectangle())
             if let target = child.activity.deliveryTarget {
                 OutlineDeliveryButton(target: target, api: {
-                    ClientTaskHierarchyAPI(transport: try await connection.transport(), surface: .pairedDevice)
+                    ClientWorkerSessionHierarchyAPI(transport: try await connection.transport(), surface: .pairedDevice)
                 }) { label }.buttonStyle(.corptieInline)
             } else {
                 label.accessibilityHint(child.activity.reason)
@@ -1298,11 +1301,11 @@ struct PadProjectOutline: View {
     }
 
     @ViewBuilder private func taskRow<Actions: View>(
-        _ task: ClientTask, session: ClientSession, layout: PadSessionListRow, @ViewBuilder actions: () -> Actions
+        _ task: ClientWorkerSession, session: ClientSession, layout: PadSessionListRow, @ViewBuilder actions: () -> Actions
     ) -> some View {
         let sessionID: String? = session.id
         // Use the same activity projection that drives the running Project title.
-        let activity = workspace.activityByTaskID[task.id]
+        let activity = workspace.activityByWorkerSessionID[task.id]
             ?? .resolve(hasBinding: sessionID != nil, sessionExecutionStatus: session.executionStatus,
                         taskExecutionStatus: task.executionStatus)
         let isDeleting = task.deletionStatus == "deleting"
@@ -1375,7 +1378,7 @@ struct PadProjectOutline: View {
             Button {
                 Task {
                     _ = await entityCommands.run(connection, target: .task(task.id), kind: "task_restart", label: "重启会话") { api, requestID in
-                        try await api.taskCommand(logicalSessionID: task.logicalSessionId, command: .restart, body: ClientEntityRequest(requestId: requestID))
+                        try await api.workerSessionCommand(logicalSessionID: task.logicalSessionId, command: .restart, body: ClientEntityRequest(requestId: requestID))
                     }
                 }
             } label: {
@@ -1415,14 +1418,14 @@ struct PadProjectOutline: View {
 
     // MARK: Shared pieces
 
-    private func toggleTaskArchive(_ task: ClientTask) {
+    private func toggleTaskArchive(_ task: ClientWorkerSession) {
         guard !entityCommands.isBusy, task.deletionStatus != "deleting" else { return }
         let willArchive = !task.archived
         Task {
             _ = await entityCommands.run(connection, target: .task(task.id), kind: "task_archive",
                                           label: willArchive ? "归档会话" : "恢复会话") { api, requestID in
-                try await api.taskCommand(logicalSessionID: task.logicalSessionId, command: .archive,
-                    body: ClientTaskArchive(requestId: requestID, archived: willArchive))
+                try await api.workerSessionCommand(logicalSessionID: task.logicalSessionId, command: .archive,
+                    body: ClientWorkerSessionArchive(requestId: requestID, archived: willArchive))
             }
         }
     }
@@ -1478,14 +1481,14 @@ private struct PadCreationProgress: View {
     var body: some View {
         if !item.isVisible(on: primary) {
             Text("设备连接已变化。").onAppear { dismiss() }
-        } else if item.phase == .startup, let state = item.task, let id = state.failedTaskID {
-            ConversationTaskStartupRecovery(taskId: id, api: {
+        } else if item.phase == .startup, let state = item.task, let id = state.failedWorkerSessionID {
+            ConversationTaskStartupRecovery(workerSessionId: id, api: {
                 guard item.matchesDevice else { throw ClientConnectionError.invalidCredential }
-                return ClientTaskStartupAPI(transport: try await item.connection.transport(), route: .paired,
-                    sourceSessionId: state.sourceSessionID, logicalSessionID: state.failedLogicalSessionID)
+                return ClientSessionStartupAPI(transport: try await item.connection.transport(), route: .paired,
+                    sourceSessionId: state.recoverySourceSessionID, logicalSessionID: state.failedWorkerSessionID)
             }, openSession: { sessionID in
                 guard item.matchesDevice else { return }
-                state.acceptRecovered(taskId: id, sessionId: sessionID)
+                state.acceptRecovered(workerSessionId: id, sessionId: sessionID)
                 item.resume(in: workspace)
                 dismiss()
             })
@@ -1892,8 +1895,8 @@ private struct PadPairedProjectTasks: View {
     let connection: PadConnection
     let project: ClientProject
     let revision: Int
-    let editTask: (ClientTask) -> Void
-    @State private var tasks: [ClientTask] = []
+    let editTask: (ClientWorkerSession) -> Void
+    @State private var tasks: [ClientWorkerSession] = []
     @State private var error: String?
     @State private var loading = true
     @State private var retry = 0
@@ -1918,11 +1921,11 @@ private struct PadPairedProjectTasks: View {
             loading = true
             error = nil
             do {
-                let api = ClientTaskHierarchyAPI(transport: try await connection.transport(), surface: .pairedDevice)
+                let api = ClientWorkerSessionHierarchyAPI(transport: try await connection.transport(), surface: .pairedDevice)
                 var cursor: String?
                 var cursors = Set<String>()
                 var ids = Set<String>()
-                var result: [ClientTask] = []
+                var result: [ClientWorkerSession] = []
                 repeat {
                     let page = try await api.page(projectID: project.id, parentLogicalSessionID: nil, cursor: cursor, includeCompleted: false)
                     try Task.checkCancellation()

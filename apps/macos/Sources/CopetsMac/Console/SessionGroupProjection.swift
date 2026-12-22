@@ -94,7 +94,7 @@ final class SessionGroupProjectionStore: ObservableObject {
 func makeSessionGroups(
     rows: [SessionRowModel],
     roles: [Role],
-    tasks: [CorptieTask],
+    tasks: [CorptieWorkerSession],
     projects: [Project],
     category: SessionCategory,
     workerScope: WorkerSessionScope = .active,
@@ -151,7 +151,7 @@ func makeSessionGroups(
             let projectKey = registerProject(session.projectId)
             projectRows[projectKey, default: []].append(row)
         case .worker:
-            let task = session.taskId.flatMap { tasksByID[$0] }
+            let task = session.workerSessionId.flatMap { tasksByID[$0] }
             let isArchived = session.archived == true
             guard (workerScope == .archived) == isArchived else { continue }
             visibleWorkerRows.append(row)

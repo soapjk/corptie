@@ -352,7 +352,7 @@ struct PadWorktreeTests {
         let actions = ["createChild", "mergeChildren", "syncChildren", "mergeToParent", "syncFromParent", "syncFromMain", "promoteToMain"]
             .map { #""\#($0)":{"available":false}"# }.joined(separator: ",")
         let parent = String(tree("parent", pending: false).dropLast())
-            + #","hierarchy":{"version":1,"role":"parent","taskId":"p","rootTaskId":"p","bindingRevision":1,"hierarchyRevision":1,"comparison":{"kind":"main","worktreeId":"main"},"childCount":1,"actions":{\#(actions)}}}"#
+            + #","hierarchy":{"version":1,"role":"parent","workerSessionId":"p","rootWorkerSessionId":"p","bindingRevision":1,"hierarchyRevision":1,"comparison":{"kind":"main","worktreeId":"main"},"childCount":1,"actions":{\#(actions)}}}"#
         let json = #"{"repositoryId":"repo:test","inventoryVersion":"1","mainWorktreeId":"main","mainPath":"/repo","pendingWorktreeCount":2,"worktrees":["#
             + [tree("main", main: true, pending: false), tree("one", pending: true),
                parent, tree("two", pending: true)].joined(separator: ",") + "]}"

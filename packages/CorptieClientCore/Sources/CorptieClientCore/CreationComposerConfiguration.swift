@@ -18,7 +18,7 @@ public struct ComposerPermissionChoice: Decodable, Equatable, Sendable {
 }
 
 public extension ClientCatalogProvider {
-    init(task provider: ClientTaskCreationOptions.Provider) {
+    init(task provider: ClientWorkerSessionCreationOptions.Provider) {
         self.init(workspaceProvider: provider.id, name: provider.name, available: provider.available,
                   models: provider.supportsModels, reasoning: provider.supportsReasoning,
                   serviceTier: provider.supportsServiceTier == true, accountUsage: provider.supportsAccountUsage == true,
@@ -37,7 +37,7 @@ public extension ClientCatalogProvider {
 }
 
 public extension ClientProviderModels {
-    init(task options: ClientTaskCreationOptions) {
+    init(task options: ClientWorkerSessionCreationOptions) {
         self.init(currentModel: options.currentModel, currentReasoningLevel: options.currentReasoningLevel,
                   models: options.models)
     }

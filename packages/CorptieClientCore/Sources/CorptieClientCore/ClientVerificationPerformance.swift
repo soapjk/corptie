@@ -3,7 +3,7 @@ import Foundation
 public struct ClientVerificationPerformance: Decodable, Equatable, Sendable {
     public let sessionId: String
     public var logicalSessionId: String? = nil
-    public let taskId: String?
+    public let workerSessionId: String?
     public let available: Bool
     public let policyEditable: Bool
     public let revision: String
@@ -21,7 +21,7 @@ public struct ClientVerificationPerformance: Decodable, Equatable, Sendable {
         public let status: String
         public let createdAt: String
         public let executorSessionId: String?
-        public let executorTaskId: String?
+        public let executorWorkerSessionId: String?
     }
     public struct Admission: Decodable, Equatable, Sendable {
         public let canStart: Bool
@@ -31,7 +31,7 @@ public struct ClientVerificationPerformance: Decodable, Equatable, Sendable {
     public struct Budget: Decodable, Equatable, Identifiable, Sendable {
         public var id: String { instructionId }
         public let instructionId: String
-        public let taskId: String
+        public let workerSessionId: String
         public let sessionId: String
         public let instruction: String
         public let enabled: Bool

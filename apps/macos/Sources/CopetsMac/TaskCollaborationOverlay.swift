@@ -13,8 +13,8 @@ struct TaskCollaborationFlowEvent: Decodable {
 
 struct TaskCollaborationEdge: Decodable, Equatable, Identifiable {
     let id: String
-    let sourceTaskId: String
-    let targetTaskId: String
+    let sourceWorkerSessionId: String
+    let targetWorkerSessionId: String
     let sourceSessionId: String
     let targetSessionId: String
     struct Response: Decodable { let edges: [TaskCollaborationEdge] }

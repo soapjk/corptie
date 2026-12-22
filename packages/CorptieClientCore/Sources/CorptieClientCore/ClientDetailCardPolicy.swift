@@ -4,11 +4,11 @@ import Foundation
 /// authorization decision: the host still controls data and every operation.
 public struct ClientDetailContext: Equatable, Sendable {
     public let kind: ConversationInspectorKind
-    public let taskID: String?
+    public let workerSessionID: String?
     public let projectID: String?
-    public init(sessionKind: String?, taskID: String?, projectID: String?) {
-        kind = .resolve(sessionKind: sessionKind, taskID: taskID, projectID: projectID)
-        self.taskID = taskID; self.projectID = projectID
+    public init(sessionKind: String?, workerSessionID: String?, projectID: String?) {
+        kind = .resolve(sessionKind: sessionKind, workerSessionID: workerSessionID, projectID: projectID)
+        self.workerSessionID = workerSessionID; self.projectID = projectID
     }
 }
 
@@ -28,8 +28,8 @@ public enum ClientDetailCardPolicy {
     public static func isVisible(_ card: ClientDetailBusinessCard, context: ClientDetailContext) -> Bool {
         guard let kind = ClientDetailCardKind(rawValue: card.kind), order(context).contains(kind) else { return false }
         if ["projectOverview", "focusTasks", "artifacts"].contains(card.kind), context.projectID == nil { return false }
-        if card.kind == "taskInfo", context.taskID == nil { return false }
-        if card.kind == "memoryResources", context.taskID == nil && context.projectID == nil { return false }
+        if card.kind == "taskInfo", context.workerSessionID == nil { return false }
+        if card.kind == "memoryResources", context.workerSessionID == nil && context.projectID == nil { return false }
         // Failure is not proof of emptiness or a missing Worktree binding.
         if card.loadState == "error" { return true }
         switch card.payload {

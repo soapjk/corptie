@@ -7,14 +7,14 @@ struct CorptieTaskBoardView: View {
     @ObservedObject private var backendClient = BackendClient.shared
     @EnvironmentObject private var router: AppTabRouter
     let project: Project?
-    let items: [CorptieTask]
-    @Binding var selectedCorptieTaskId: String?
+    let items: [CorptieWorkerSession]
+    @Binding var selectedWorkerSessionId: String?
     let pendingDeletionIds: Set<String>
-    let onRequestEdit: (CorptieTask) -> Void
-    let onRequestDeletion: (CorptieTask) -> Void
+    let onRequestEdit: (CorptieWorkerSession) -> Void
+    let onRequestDeletion: (CorptieWorkerSession) -> Void
     var onRequestReload: () -> Void = {}
     var onRequestLoadMore: () async -> Void = {}
-    @State private var boardItems: [CorptieTask] = []
+    @State private var boardItems: [CorptieWorkerSession] = []
     @State private var isCreating = false
     @State private var isCreatingProjectChat = false
     @State private var collapsedColumns: Set<CorptieTaskColumn> = []
@@ -46,7 +46,7 @@ struct CorptieTaskBoardView: View {
                         column: column,
                         items: boardItems.filter { CorptieTaskColumn.column(for: $0.lifecycleState) == column },
                         sessions: backendClient.sessions,
-                        selectedCorptieTaskId: $selectedCorptieTaskId,
+                        selectedWorkerSessionId: $selectedWorkerSessionId,
                         pendingDeletionIds: pendingDeletionIds,
                         onRequestEdit: onRequestEdit,
                         onRequestDeletion: onRequestDeletion,
@@ -110,12 +110,12 @@ struct CorptieTaskBoardView: View {
 
 struct CorptieTaskColumnView: View {
     let column: CorptieTaskColumn
-    let items: [CorptieTask]
+    let items: [CorptieWorkerSession]
     let sessions: [TaskSession]
-    @Binding var selectedCorptieTaskId: String?
+    @Binding var selectedWorkerSessionId: String?
     let pendingDeletionIds: Set<String>
-    let onRequestEdit: (CorptieTask) -> Void
-    let onRequestDeletion: (CorptieTask) -> Void
+    let onRequestEdit: (CorptieWorkerSession) -> Void
+    let onRequestDeletion: (CorptieWorkerSession) -> Void
     @Binding var isCollapsed: Bool
 
     var body: some View {
@@ -154,12 +154,12 @@ struct CorptieTaskColumnView: View {
                             CorptieTaskCard(
                                 item: item,
                                 sessions: sessions,
-                                isSelected: selectedCorptieTaskId == item.id,
+                                isSelected: selectedWorkerSessionId == item.id,
                                 isDeletionPending: pendingDeletionIds.contains(item.id)
                             )
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .contentShape(Rectangle())
-                                .onTapGesture { selectedCorptieTaskId = item.id }
+                                .onTapGesture { selectedWorkerSessionId = item.id }
                                 .contextMenu {
                                     Button(L10n("编辑"), systemImage: "square.and.pencil") {
                                         onRequestEdit(item)
@@ -190,7 +190,7 @@ struct CorptieTaskColumnView: View {
 // MARK: - 工作项卡片
 
 struct CorptieTaskCard: View {
-    let item: CorptieTask
+    let item: CorptieWorkerSession
     let sessions: [TaskSession]
     let isSelected: Bool
     let isDeletionPending: Bool

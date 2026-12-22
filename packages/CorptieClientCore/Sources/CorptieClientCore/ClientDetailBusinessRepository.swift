@@ -8,11 +8,11 @@ public struct ClientDetailBusinessScope: Equatable, Sendable {
     public let ownerID: String
     public let principalID: String
     public let sessionID: String
-    public let taskID: String?
+    public let workerSessionID: String?
     public let projectID: String?
-    public init(serverID: String, ownerID: String, principalID: String, sessionID: String, taskID: String?, projectID: String?) {
+    public init(serverID: String, ownerID: String, principalID: String, sessionID: String, workerSessionID: String?, projectID: String?) {
         self.serverID = serverID; self.ownerID = ownerID; self.principalID = principalID
-        self.sessionID = sessionID; self.taskID = taskID; self.projectID = projectID
+        self.sessionID = sessionID; self.workerSessionID = workerSessionID; self.projectID = projectID
     }
 }
 

@@ -282,7 +282,7 @@ private struct PendingGitOperationAction: Identifiable {
 struct WorktreeManagementView: View {
     private let router = AppTabRouter.shared
     private let sidebar: MainSidebar
-    private let hierarchyAPI: @MainActor () async throws -> ClientTaskHierarchyAPI
+    private let hierarchyAPI: @MainActor () async throws -> ClientWorkerSessionHierarchyAPI
     @Environment(\.colorScheme) private var colorScheme
     private let directory = AppStateStore.shared.deviceProjects
     @State private var coverage = AppStateStore.shared.deviceProjects.coverage
@@ -336,8 +336,8 @@ struct WorktreeManagementView: View {
         client: WorktreeManagementClient = .shared,
         sidebar: MainSidebar = .shared,
         backendClient: BackendClient = .shared,
-        hierarchyAPI: @escaping @MainActor () async throws -> ClientTaskHierarchyAPI = {
-            ClientTaskHierarchyAPI(transport: try BackendTransport(endpoint: BackendEndpoint(CorptieAppEnvironment.backendBaseURL)), surface: .local)
+        hierarchyAPI: @escaping @MainActor () async throws -> ClientWorkerSessionHierarchyAPI = {
+            ClientWorkerSessionHierarchyAPI(transport: try BackendTransport(endpoint: BackendEndpoint(CorptieAppEnvironment.backendBaseURL)), surface: .local)
         }
     ) {
         self.sidebar = sidebar
@@ -1413,7 +1413,7 @@ struct WorktreeManagementView: View {
                 } else {
                     ForEach(worktree.associations, id: \.logicalSessionId) { association in
                         VStack(alignment: .leading, spacing: 3) {
-                            if let task = association.taskTitle ?? association.taskId {
+                            if let task = association.taskTitle ?? association.workerSessionId {
                                 Text(task).fontWeight(.medium)
                             }
                             if let sessionId = association.sessionId {
@@ -1503,12 +1503,12 @@ struct WorktreeManagementView: View {
                         hierarchyAction(L10nFormat("合入 %@", target), tree, "merge_children", hierarchy.actions.mergeToParent)
                     }
                 } else if ready {
-                    ConversationIntegrationAcceptance(taskID: hierarchy.rootLogicalSessionId ?? "", api: hierarchyAPI,
-                       openParent: { openConflictSession(sessionId: $0, taskId: hierarchy.rootTaskId) },
+                    ConversationIntegrationAcceptance(workerSessionID: hierarchy.rootLogicalSessionId ?? "", api: hierarchyAPI,
+                       openParent: { openConflictSession(sessionId: $0, workerSessionId: hierarchy.rootWorkerSessionId) },
                        localize: L10n, worktreeTarget: target) { status in
                         hierarchyAction(L10nFormat("合入 %@", target), tree, "promote_parent", hierarchy.actions.promoteToMain, receipt: status?.receiptId)
                     }
-                    .id("\(hierarchy.rootTaskId):\(hierarchy.hierarchyRevision):\(hierarchy.bindingRevision)")
+                    .id("\(hierarchy.rootWorkerSessionId):\(hierarchy.hierarchyRevision):\(hierarchy.bindingRevision)")
                 }
             }
         }
@@ -1643,7 +1643,7 @@ struct WorktreeManagementView: View {
                     if let sessionId = job.graphExecution?.acceptanceSessionId,
                        let state = job.graphExecution, state.steps.indices.contains(state.index) {
                         Button(L10n("Open Parent Acceptance Session")) {
-                            openConflictSession(sessionId: sessionId, taskId: state.steps[state.index].rootTaskId)
+                            openConflictSession(sessionId: sessionId, workerSessionId: state.steps[state.index].rootWorkerSessionId)
                         }.buttonStyle(.corptieAction).controlSize(.small)
                     }
                 } else if job.supports("repreflight") {
@@ -1666,7 +1666,7 @@ struct WorktreeManagementView: View {
                 } else if job.hasMergeConflict,
                           let resolution = job.currentConflictResolution,
                           let sessionId = resolution.sessionId {
-                    conflictSessionButton(job, sessionId: sessionId, taskId: resolution.taskId,
+                    conflictSessionButton(job, sessionId: sessionId, workerSessionId: resolution.workerSessionId,
                         identifier: "worktree.integrate.open-conflict-agent")
                     if job.supports("retry"), resolution.status == "ready" {
                         Button(L10n("Revalidate and Continue")) { Task { await client.retryJob() } }
@@ -1700,7 +1700,7 @@ struct WorktreeManagementView: View {
                     .accessibilityIdentifier("worktree.integrate.handle-markdown-policy")
                 } else if job.hasMergeConflict, job.supports("resolve_conflict_with_agent") {
                     if let sessionId = job.conflictAutomation?.sessionId {
-                        conflictSessionButton(job, sessionId: sessionId, taskId: job.conflictAutomation?.taskId,
+                        conflictSessionButton(job, sessionId: sessionId, workerSessionId: job.conflictAutomation?.workerSessionId,
                             identifier: "worktree.integrate.open-plan-conflict-agent")
                     }
                     Button(L10n(job.conflictAutomation?.status == "blocked"
@@ -1725,7 +1725,7 @@ struct WorktreeManagementView: View {
                 }
                 if job.supports("repreflight"), let resolution = job.currentConflictResolution,
                    let sessionId = resolution.sessionId {
-                    conflictSessionButton(job, sessionId: sessionId, taskId: resolution.taskId,
+                    conflictSessionButton(job, sessionId: sessionId, workerSessionId: resolution.workerSessionId,
                         identifier: "worktree.integrate.open-previous-conflict-agent")
                 }
                 if job.supports("resume") {
@@ -1755,9 +1755,9 @@ struct WorktreeManagementView: View {
             if let graph = job.graphExecution {
                 WorktreeIntegrationStepsView(steps: graph.steps)
                 if job.phase == "awaiting_integration_acceptance", graph.steps.indices.contains(graph.index),
-                   let taskID=graph.steps[graph.index].rootLogicalSessionId {
-                    ConversationIntegrationAcceptance(taskID: taskID, api: hierarchyAPI,
-                       openParent: { openConflictSession(sessionId: $0, taskId: taskID) }, localize: L10n) { status in
+                   let workerSessionID=graph.steps[graph.index].rootLogicalSessionId {
+                    ConversationIntegrationAcceptance(workerSessionID: workerSessionID, api: hierarchyAPI,
+                       openParent: { openConflictSession(sessionId: $0, workerSessionId: workerSessionID) }, localize: L10n) { status in
                         Button(L10n("继续合并到主分支")) { Task { await client.retryJob() } }
                             .buttonStyle(.corptieAction)
                             .disabled(status?.mayPromote != true || client.isMutating)
@@ -1957,11 +1957,11 @@ struct WorktreeManagementView: View {
         job.plan.items.first { $0.worktreeId == job.currentWorktreeId && $0.mergeStatus == "conflict" }
     }
 
-    private func conflictSessionButton(_ job: WorktreeIntegrationJob, sessionId: String, taskId: String?,
+    private func conflictSessionButton(_ job: WorktreeIntegrationJob, sessionId: String, workerSessionId: String?,
                                        identifier: String) -> some View {
         let decision = job.pendingConflictDecision(for: sessionId)
         return Button(L10n("View Resolution Session")) {
-            openConflictSession(sessionId: sessionId, taskId: taskId)
+            openConflictSession(sessionId: sessionId, workerSessionId: workerSessionId)
         }.buttonStyle(.corptieAction)
         .controlSize(.small)
         .overlay(alignment: .topTrailing) {
@@ -1978,10 +1978,10 @@ struct WorktreeManagementView: View {
         .accessibilityIdentifier(identifier)
     }
 
-    private func openConflictSession(sessionId: String, taskId: String?) {
-        if let taskId, !taskId.isEmpty {
+    private func openConflictSession(sessionId: String, workerSessionId: String?) {
+        if let workerSessionId, !workerSessionId.isEmpty {
             router.openTaskSession(
-                taskId: taskId,
+                workerSessionId: workerSessionId,
                 sessionId: sessionId,
                 source: .userSelection
             )
@@ -3190,14 +3190,14 @@ private struct WorktreeIntegrationFlowSheet: View {
                     )
                     if let diagnosis = client.candidateReview.diagnosis {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(diagnosis.taskTitle ?? diagnosis.taskId).font(.headline)
-                            Text(diagnosis.taskId).font(.caption).textSelection(.enabled)
+                            Text(diagnosis.taskTitle ?? diagnosis.workerSessionId).font(.headline)
+                            Text(diagnosis.workerSessionId).font(.caption).textSelection(.enabled)
                             Text(L10n("Recover this task's startup or delivery binding before retrying. No resources were modified."))
                                 .font(.caption).foregroundStyle(.secondary)
                             if let sessionId = diagnosis.sessionId {
                                 Button(L10n("Open Task Session")) {
                                     isPresented = false
-                                    router.openTaskSession(taskId: diagnosis.taskId, sessionId: sessionId, source: .userSelection)
+                                    router.openTaskSession(workerSessionId: diagnosis.workerSessionId, sessionId: sessionId, source: .userSelection)
                                 }
                                 .buttonStyle(.corptieAction)
                             }
@@ -3243,9 +3243,9 @@ private struct WorktreeDeliveryNotices: View {
 
     var body: some View {
         ForEach(notices) { notice in
-            Label(L10nFormat("Excluded failed task with no delivery resources: %@", notice.taskTitle ?? notice.taskId), systemImage: "info.circle")
+            Label(L10nFormat("Excluded failed task with no delivery resources: %@", notice.taskTitle ?? notice.workerSessionId), systemImage: "info.circle")
                 .font(.caption).foregroundStyle(.secondary)
-                .help(notice.taskId)
+                .help(notice.workerSessionId)
         }
     }
 }

@@ -56,10 +56,10 @@ extension UnifiedConsoleView {
             sessionRevision: sessionIndexStore.contentRevision &+ (searchText.isEmpty ? 0 : sessionIndexStore.filterRevision),
             archiveRevision: archivedSessionIndexStore.contentRevision &+ (searchText.isEmpty ? 0 : archivedSessionIndexStore.filterRevision),
             projectionCount: outlineProjectionStore.computationCount, projectionKey: outlineProjectionStore.preparedKey,
-            selectedSessionID: selectionController.presentationSessionID, selectedTaskID: selectedTaskId,
+            selectedSessionID: selectionController.presentationSessionID, selectedWorkerSessionID: selectedWorkerSessionId,
             selectedProjectID: selectedProjectId, online: backendClient.isOnline,
             language: AppLanguageController.shared.languageCode, search: searchText,
-            fullyExpandedProjectIDs: outlineFullyExpandedProjectIDs, expandedTaskIDs: expandedParentTaskIDs,
+            fullyExpandedProjectIDs: outlineFullyExpandedProjectIDs, expandedWorkerSessionIDs: expandedParentWorkerSessionIDs,
             showingArchive: isShowingWorkerArchive, sidebarActive: sidebarState.isSelected,
             showsAllChats: showsAllChatSessions, flatLayout: navigationMode == .sessionList,
             childPresentationRevision: entityClient.childPresentationRevision, sidebarVersion: outlineProjectionStore.sidebarVersion,
@@ -96,7 +96,7 @@ extension UnifiedConsoleView {
     private func isSessionCardSelected(_ entry: ConsoleNativeOutlineEntry) -> Bool {
         switch entry {
         case .session(let row): return selectionController.presentationSessionID == row.id
-        case .task(let task): return selectedTaskId == task.id
+        case .task(let task): return selectedWorkerSessionId == task.id
         case .projectChat(let project):
             guard let session = projectChatSession(for: project.id) else { return false }
             return selectionController.presentationSessionID == session.id
@@ -108,7 +108,7 @@ extension UnifiedConsoleView {
     private func outlineEntryContent(_ entry: ConsoleNativeOutlineEntry) -> some View {
         switch entry {
         case .session(let row):
-            let task = row.session.isCoordinationShadow ? nil : row.session.taskId.flatMap { entityClient.task($0) }
+            let task = row.session.isCoordinationShadow ? nil : row.session.workerSessionId.flatMap { entityClient.task($0) }
             ConsoleSidebarSessionRow(row: row, runningChildren: sessionIndexStore.runningChildCount(
                 parentID: row.session.logicalSessionId ?? row.session.external?.logicalSessionId, hierarchyCount: task?.hierarchy?.runningChildCount), task: task,
                 projectName: navigationMode == .sessionList ? row.session.projectId.flatMap { backendClient.appState.project($0)?.displayName } : nil,
@@ -122,7 +122,7 @@ extension UnifiedConsoleView {
             outlineProjectChatRow(project)
         case .task(let task):
             hierarchyTaskRow(task, showsHoverFeedback: false, nativeDisclosure: !isShowingWorkerArchive, projectName: navigationMode == .sessionList ? backendClient.appState.project(task.projectId)?.displayName : nil)
-                .consoleOutlineRowSurface(isSelected: selectedTaskId == task.id, leadingInset: ConsoleSessionItemLayout.compactLeadingInset, nativeRowHeight: navigationMode == .sessionList ? ConsoleSessionItemLayout.listedTask.height : ConsoleSessionItemLayout.groupedTask.height)
+                .consoleOutlineRowSurface(isSelected: selectedWorkerSessionId == task.id, leadingInset: ConsoleSessionItemLayout.compactLeadingInset, nativeRowHeight: navigationMode == .sessionList ? ConsoleSessionItemLayout.listedTask.height : ConsoleSessionItemLayout.groupedTask.height)
         case .childPage(let parent):
             childPageControl(parent)
         case .pendingChild(let child, let parent):
@@ -153,7 +153,7 @@ extension UnifiedConsoleView {
         func owner(_ entry: ConsoleNativeOutlineEntry) -> ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry>? {
             switch entry {
             case .session(let row):
-                let projectID = row.session.projectId ?? row.session.taskId.flatMap { entityClient.task($0)?.projectId }
+                let projectID = row.session.projectId ?? row.session.workerSessionId.flatMap { entityClient.task($0)?.projectId }
                 return projectID.flatMap { byProject[$0] }
             case .task(let task): return byProject[task.projectId]
             case .pendingChild(_, let parent), .childPage(let parent): return byProject[parent.projectId]
@@ -211,7 +211,7 @@ extension UnifiedConsoleView {
             header: AnyView(ConsolePrimarySectionHeading(title: L10n("Projects"))),
             isSection: true, showsDisclosureIndicator: false))
         let roots = prepared?.workspaceRoots ?? [:]
-        let hidden = taskSessionCleanup.hiddenTaskIDs
+        let hidden = taskSessionCleanup.hiddenWorkerSessionIDs
         let workersByProject = prepared?.projects ?? [:]
         let remote = visibleDeviceProjects.filter {
             !queryIsActive || $0.displayName.localizedCaseInsensitiveContains(searchText)
@@ -224,14 +224,14 @@ extension UnifiedConsoleView {
             func worker(_ id: String) -> ConsoleNativeOutlineEntry? {
                 guard let row = index.row(id: id), row.session.resolvedSessionKind == .worker,
                       row.session.isVisibleInSessionList, !row.session.isCoordinationShadow,
-                      row.session.taskId.map(hidden.contains) != true,
-                      (row.session.projectId ?? row.session.taskId.flatMap { entityClient.task($0)?.projectId }) == project.id
+                      row.session.workerSessionId.map(hidden.contains) != true,
+                      (row.session.projectId ?? row.session.workerSessionId.flatMap { entityClient.task($0)?.projectId }) == project.id
                 else { return nil }
                 return .session(row)
             }
             func extraRows(_ row: SessionRowModel) -> [ConsoleNativeOutlineEntry] {
                 guard !isShowingWorkerArchive, !queryIsActive,
-                      let id = row.session.taskId, let parent = entityClient.task(id) else { return [] }
+                      let id = row.session.workerSessionId, let parent = entityClient.task(id) else { return [] }
                 if ClientWorkspaceScope.isScoped(id) { return needsDevicePageControl(id) ? [.devicePage(id)] : [] }
                 var result = (parent.hierarchy?.pendingChildren ?? []).map { ConsoleNativeOutlineEntry.pendingChild($0, parent) }
                 if entityClient.childState.errors[id] != nil || entityClient.taskChildrenCursors[id] != nil
@@ -241,7 +241,7 @@ extension UnifiedConsoleView {
             func hasChildren(_ entry: ConsoleNativeOutlineEntry) -> Bool {
                 guard case .session(let row) = entry else { return false }
                 if group.children[row.id] != nil { return true }
-                guard !queryIsActive, !isShowingWorkerArchive, let id = row.session.taskId else { return false }
+                guard !queryIsActive, !isShowingWorkerArchive, let id = row.session.workerSessionId else { return false }
                 return (entityClient.task(id)?.hierarchy?.childCount ?? 0) > 0 || !extraRows(row).isEmpty
             }
             var rows = (group.earlier.isEmpty ? group.roots : group.visibleRoots).compactMap(worker)
@@ -293,16 +293,16 @@ extension UnifiedConsoleView {
                     return children + extraRows(row)
                 }, rowIsExpanded: { entry in
                     guard case .session(let row) = entry, !row.session.isCoordinationShadow else { return false }
-                    return queryIsActive || expandedParentTaskIDs.contains(row.session.taskId ?? row.id)
+                    return queryIsActive || expandedParentWorkerSessionIDs.contains(row.session.workerSessionId ?? row.id)
                 }, rowExpansionChanged: { entry, expanded in
                     guard case .session(let row) = entry, !row.session.isCoordinationShadow else { return }
-                    let id = row.session.taskId ?? row.id
+                    let id = row.session.workerSessionId ?? row.id
                     if expanded {
-                        expandedParentTaskIDs.insert(id)
+                        expandedParentWorkerSessionIDs.insert(id)
                         if ClientWorkspaceScope.isScoped(id) {
                             if deviceProjects.pages[id]?.loaded != true { Task { await deviceProjects.load(id) } }
                         } else if let task = entityClient.task(id) { Task { await entityClient.loadTaskChildren(task) } }
-                    } else { expandedParentTaskIDs.remove(id) }
+                    } else { expandedParentWorkerSessionIDs.remove(id) }
                 }, rowIsExpandable: hasChildren, projectOrderDrop: { sourceID, after in
                     outlineProjectionStore.moveProject(sourceID, relativeTo: project.id, after: after, visibleIDs: visibleIDs)
                 }))
@@ -536,7 +536,7 @@ extension UnifiedConsoleView {
     var outlinePreparationKey: ConsoleOutlineProjectionKey {
         ConsoleOutlineProjectionKey(entityRevision: entityGroupingRevision,
             sessionRevision: outlineSort == .updated ? sessionIndexStore.outlineActivityRevision : 0,
-            search: searchText, sort: outlineSort, expandedTaskIDs: isShowingWorkerArchive ? expandedParentTaskIDs : [],
+            search: searchText, sort: outlineSort, expandedWorkerSessionIDs: isShowingWorkerArchive ? expandedParentWorkerSessionIDs : [],
             archiveRevision: isShowingWorkerArchive ? archivedSessionIndexStore.groupingRevision : 0,
             archiveFilterRevision: isShowingWorkerArchive && !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? archivedSessionIndexStore.filterRevision : 0,
@@ -554,15 +554,15 @@ extension UnifiedConsoleView {
 
     var outlineProjection: ConsoleOutlineProjection { outlineProjectionStore.prepared }
 
-    var outlineTasksByProjectID: [String: [CorptieTask]] { outlineProjection.tasksByProjectID }
+    var outlineTasksByProjectID: [String: [CorptieWorkerSession]] { outlineProjection.tasksByProjectID }
 
     var outlineTaskActivity: [String: String] {
         outlineSort == .updated
-            ? Dictionary(grouping: backendClient.sessions, by: { $0.taskId ?? "" })
+            ? Dictionary(grouping: backendClient.sessions, by: { $0.workerSessionId ?? "" })
                 .mapValues { $0.compactMap(\.lastMessageAt).max() ?? "" } : [:]
     }
 
-    func sortedOutlineTasks(_ tasks: [CorptieTask], activity: [String: String]? = nil) -> [CorptieTask] {
+    func sortedOutlineTasks(_ tasks: [CorptieWorkerSession], activity: [String: String]? = nil) -> [CorptieWorkerSession] {
         guard outlineSort != .standard else { return tasks }
         let activity = activity ?? outlineTaskActivity
         return outlineSort.ordered(tasks, id: { $0.id }, title: { $0.title },
@@ -575,10 +575,10 @@ extension UnifiedConsoleView {
         let taskProjectIDs = Dictionary(uniqueKeysWithValues: entityClient.tasks.map { ($0.id, $0.projectId) })
         return Dictionary(
             grouping: searchFilteredRows.filter { $0.session.resolvedSessionKind == .worker && $0.session.isVisibleInSessionList
-                && $0.session.taskId.map(taskSessionCleanup.hiddenTaskIDs.contains) != true },
+                && $0.session.workerSessionId.map(taskSessionCleanup.hiddenWorkerSessionIDs.contains) != true },
             by: { row in
                 row.session.projectId
-                    ?? row.session.taskId.flatMap { taskProjectIDs[$0] }
+                    ?? row.session.workerSessionId.flatMap { taskProjectIDs[$0] }
                     ?? ""
             }
         )
@@ -622,9 +622,9 @@ extension UnifiedConsoleView {
         return backendClient.appState.project(selectedProjectId)
     }
 
-    var selectedTask: CorptieTask? {
-        guard let selectedTaskId else { return nil }
-        return backendClient.appState.task(selectedTaskId)
+    var selectedTask: CorptieWorkerSession? {
+        guard let selectedWorkerSessionId else { return nil }
+        return backendClient.appState.task(selectedWorkerSessionId)
     }
 
     var assistantSessionRows: [SessionRowModel] {
@@ -642,7 +642,7 @@ extension UnifiedConsoleView {
         }
     }
 
-    var visibleProjectTasks: [CorptieTask] {
+    var visibleProjectTasks: [CorptieWorkerSession] {
         guard let selectedProjectId else { return [] }
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         return entityClient.tasks
@@ -662,9 +662,9 @@ extension UnifiedConsoleView {
 /// controls continue to own task/session selection and context menus.
 enum ConsoleNativeOutlineEntry: Identifiable {
     case session(SessionRowModel)
-    case task(CorptieTask)
-    case childPage(CorptieTask)
-    case pendingChild(PendingOutlineChild, CorptieTask)
+    case task(CorptieWorkerSession)
+    case childPage(CorptieWorkerSession)
+    case pendingChild(PendingOutlineChild, CorptieWorkerSession)
     case projectChat(Project)
     case empty(String, String)
     case more(String, Int)

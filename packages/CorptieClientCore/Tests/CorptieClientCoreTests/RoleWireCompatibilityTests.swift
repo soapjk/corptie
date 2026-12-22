@@ -13,7 +13,7 @@ struct RoleWireCompatibilityTests {
         let projectWire = try JSONSerialization.jsonObject(with: JSONEncoder().encode(project)) as! [String: Any]
         #expect(projectWire["contributorAgentIds"] as? [String] == ["agent:stable"])
         #expect(projectWire["contributorRoleIds"] == nil)
-        let task = ClientTaskCreation(requestId: "request:task", projectId: "project:one", title: "Task", mainRoleId: "agent:stable", providerId: "codex-app-server")
+        let task = ClientWorkerSessionCreation(requestId: "request:task", projectId: "project:one", title: "Task", mainRoleId: "agent:stable", providerId: "codex-app-server")
         let taskWire = try JSONSerialization.jsonObject(with: JSONEncoder().encode(task)) as! [String: Any]
         #expect(taskWire["mainAgentId"] as? String == "agent:stable")
         #expect(taskWire["mainRoleId"] == nil)

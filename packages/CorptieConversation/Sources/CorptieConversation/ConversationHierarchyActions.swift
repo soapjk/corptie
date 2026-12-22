@@ -5,13 +5,13 @@ import CorptieClientCore
 /// existing reviewed Jobs; no Git commands or fabricated test results here.
 public struct ConversationHierarchyActions: View {
     private let hierarchy: WorktreeHierarchy
-    private let api: @MainActor () async throws -> ClientTaskHierarchyAPI
+    private let api: @MainActor () async throws -> ClientWorkerSessionHierarchyAPI
     private let prepare: @MainActor (String, String?) async -> Void
     private let localize: (String) -> String
     private let openParent: ((String) -> Void)?
     @State private var activeScope: String?
-    private var scopeID: String { "\(hierarchy.rootTaskId):\(hierarchy.hierarchyRevision):\(hierarchy.bindingRevision)" }
-    public init(hierarchy: WorktreeHierarchy, api: @escaping @MainActor () async throws -> ClientTaskHierarchyAPI,
+    private var scopeID: String { "\(hierarchy.rootWorkerSessionId):\(hierarchy.hierarchyRevision):\(hierarchy.bindingRevision)" }
+    public init(hierarchy: WorktreeHierarchy, api: @escaping @MainActor () async throws -> ClientWorkerSessionHierarchyAPI,
                 prepare: @escaping @MainActor (String,String?) async -> Void,
                 openParent: ((String) -> Void)? = nil,
                 localize: @escaping (String)->String = { NSLocalizedString($0, comment: "") }) {
@@ -38,7 +38,7 @@ public struct ConversationHierarchyActions: View {
             if hierarchy.role != "child" {
                 operation("同步","sync_main",hierarchy.actions.syncFromMain, target: target)
                 Divider()
-                ConversationIntegrationAcceptance(taskID: hierarchy.rootLogicalSessionId ?? "", api: api, openParent: openParent, localize: localize) { status in
+                ConversationIntegrationAcceptance(workerSessionID: hierarchy.rootLogicalSessionId ?? "", api: api, openParent: openParent, localize: localize) { status in
                     Button(localize("合并到") + " " + target) { Task { await prepare("promote_parent",status?.receiptId) } }
                         .buttonStyle(.corptieActionRow)
                         .disabled(!hierarchy.actions.promoteToMain.available)

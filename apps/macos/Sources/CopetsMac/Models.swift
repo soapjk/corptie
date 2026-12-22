@@ -95,6 +95,7 @@ struct SessionAttention: Codable, Equatable, Sendable {
 
 struct TaskSession: Identifiable, Codable, Equatable, Sendable {
     var sessionPurpose: SessionPurpose? = nil
+    var processingSource: String? = nil
     var superAgentEnabled: Bool? = nil
     var shadowOwnerSessionId: String? = nil
     var hasRunningRequestShadow = false
@@ -111,7 +112,7 @@ struct TaskSession: Identifiable, Codable, Equatable, Sendable {
     let roleId: String?
     var sessionKind: SessionKind? = nil
     var projectId: String? = nil
-    var taskId: String? = nil
+    var workerSessionId: String? = nil
     let status: TaskStatus
     var executionTurn: ConversationExecutionTurn? = nil
     var executionStatus: String? = nil
@@ -165,13 +166,13 @@ struct TaskSession: Identifiable, Codable, Equatable, Sendable {
 
     var resolvedSessionKind: SessionKind {
         if let sessionKind { return sessionKind }
-        if taskId?.isEmpty == false { return .worker }
+        if workerSessionId?.isEmpty == false { return .worker }
         return projectId?.isEmpty == false ? .projectChat : .legacy
     }
 
     var isVisibleInSessionList: Bool {
-        (sessionPurpose ?? .ordinary).isVisibleInSessionList(
-            workerTaskID: resolvedSessionKind == .worker ? taskId : nil)
+        !isCoordinationShadow && (sessionPurpose ?? .ordinary).isVisibleInSessionList(
+            workerSessionID: resolvedSessionKind == .worker ? workerSessionId : nil, processingSource: processingSource)
     }
 
     var isCoordinationShadow: Bool { sessionPurpose == .coordinationShadow || shadowOwnerSessionId != nil }
@@ -243,7 +244,7 @@ struct TaskSession: Identifiable, Codable, Equatable, Sendable {
     }
     // Legacy transport names remain stable; business code uses Role.
     enum CodingKeys: String, CodingKey {
-        case sessionPurpose
+        case sessionPurpose, processingSource
         case superAgentEnabled
         case shadowOwnerSessionId
         case hasRunningRequestShadow, runningRequestShadowCount
@@ -255,7 +256,7 @@ struct TaskSession: Identifiable, Codable, Equatable, Sendable {
         case roleId = "agentId"
         case sessionKind
         case projectId
-        case taskId
+        case workerSessionId
         case status
         case executionTurn
         case executionStatus
@@ -295,14 +296,18 @@ extension TaskSession {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         superAgentEnabled = try values.decodeIfPresent(Bool.self, forKey: .superAgentEnabled)
         sessionPurpose = try values.decodeIfPresent(SessionPurpose.self, forKey: .sessionPurpose)
+        processingSource = try values.decodeIfPresent(String.self, forKey: .processingSource)
         shadowOwnerSessionId = try values.decodeIfPresent(String.self, forKey: .shadowOwnerSessionId)
         hasRunningRequestShadow = try values.decodeIfPresent(Bool.self, forKey: .hasRunningRequestShadow) ?? false
         runningRequestShadowCount = try values.decodeIfPresent(Int.self, forKey: .runningRequestShadowCount) ?? (hasRunningRequestShadow ? 1 : 0)
         verificationPause = try values.decodeIfPresent(ClientVerificationPause.self, forKey: .verificationPause)
         id = try values.decode(String.self, forKey: .id)
-        logicalSessionId = try values.decodeIfPresent(String.self, forKey: .logicalSessionId)
+        let owner = try values.decodeIfPresent(String.self, forKey: .logicalSessionId)
         lifecycleState = try values.decodeIfPresent(String.self, forKey: .lifecycleState)
-        parentLogicalSessionId = try values.decodeIfPresent(String.self, forKey: .parentLogicalSessionId)
+        enum ParentKeys: CodingKey { case parentWorkerSessionId }
+        parentLogicalSessionId = try ClientSessionOwnershipContract.workerOwner(
+            id: decoder.container(keyedBy: ParentKeys.self).decodeIfPresent(String.self, forKey: .parentWorkerSessionId),
+            logicalSessionID: values.decodeIfPresent(String.self, forKey: .parentLogicalSessionId))
         routingVersion = try values.decodeIfPresent(Int.self, forKey: .routingVersion)
         bindingId = try values.decodeIfPresent(String.self, forKey: .bindingId)
         title = try values.decode(String.self, forKey: .title)
@@ -310,7 +315,10 @@ extension TaskSession {
         roleId = try values.decodeIfPresent(String.self, forKey: .roleId)
         sessionKind = try values.decodeIfPresent(SessionKind.self, forKey: .sessionKind)
         projectId = try values.decodeIfPresent(String.self, forKey: .projectId)
-        taskId = try values.decodeIfPresent(String.self, forKey: .taskId)
+        workerSessionId = try values.decodeIfPresent(String.self, forKey: .workerSessionId)
+        logicalSessionId = sessionKind == .worker && sessionPurpose != .coordinationShadow && shadowOwnerSessionId == nil
+            ? try ClientSessionOwnershipContract.workerOwner(id: workerSessionId, logicalSessionID: owner)
+            : owner
         status = try values.decode(TaskStatus.self, forKey: .status)
         executionTurn = try values.decodeIfPresent(ConversationExecutionTurn.self, forKey: .executionTurn)
         executionStatus = try values.decodeIfPresent(String.self, forKey: .executionStatus)
@@ -365,11 +373,11 @@ struct PendingCollaborationConfirmation: Codable, Equatable, Sendable {
     let initiatorSessionId: String?
     let initiatorSessionTitle: String?
     let initiatorSessionKind: String?
-    let initiatorCorptieTaskId: String?
+    let initiatorWorkerSessionId: String?
     let recipientSessionId: String?
     let recipientSessionTitle: String?
     let recipientSessionKind: String?
-    let recipientCorptieTaskId: String?
+    let recipientWorkerSessionId: String?
     let routeStatus: String?
     let routingVersion: Int?
     let taskTitle: String
@@ -388,11 +396,11 @@ struct PendingCollaborationConfirmation: Codable, Equatable, Sendable {
         case initiatorSessionId
         case initiatorSessionTitle
         case initiatorSessionKind
-        case initiatorCorptieTaskId
+        case initiatorWorkerSessionId
         case recipientSessionId
         case recipientSessionTitle
         case recipientSessionKind
-        case recipientCorptieTaskId
+        case recipientWorkerSessionId
         case routeStatus
         case routingVersion
         case taskTitle
@@ -416,11 +424,11 @@ extension PendingCollaborationConfirmation {
         initiatorSessionId = try values.decodeIfPresent(String.self, forKey: .initiatorSessionId)
         initiatorSessionTitle = try values.decodeIfPresent(String.self, forKey: .initiatorSessionTitle)
         initiatorSessionKind = try values.decodeIfPresent(String.self, forKey: .initiatorSessionKind)
-        initiatorCorptieTaskId = try values.decodeIfPresent(String.self, forKey: .initiatorCorptieTaskId)
+        initiatorWorkerSessionId = try values.decodeIfPresent(String.self, forKey: .initiatorWorkerSessionId)
         recipientSessionId = try values.decodeIfPresent(String.self, forKey: .recipientSessionId)
         recipientSessionTitle = try values.decodeIfPresent(String.self, forKey: .recipientSessionTitle)
         recipientSessionKind = try values.decodeIfPresent(String.self, forKey: .recipientSessionKind)
-        recipientCorptieTaskId = try values.decodeIfPresent(String.self, forKey: .recipientCorptieTaskId)
+        recipientWorkerSessionId = try values.decodeIfPresent(String.self, forKey: .recipientWorkerSessionId)
         routeStatus = try values.decodeIfPresent(String.self, forKey: .routeStatus)
         routingVersion = try values.decodeIfPresent(Int.self, forKey: .routingVersion)
         taskTitle = try values.decode(String.self, forKey: .taskTitle)
@@ -709,7 +717,7 @@ struct RepositoryIntegrationCandidate: Identifiable, Decodable, Equatable, Senda
     let path: String
     let branchName: String?
     let headOid: String?
-    let taskId: String?
+    let workerSessionId: String?
     let taskTitle: String?
 }
 
@@ -719,7 +727,7 @@ struct RepositoryIntegrationExcludedCandidate: Identifiable, Decodable, Equatabl
     let path: String
     let branchName: String?
     let headOid: String?
-    let taskId: String?
+    let workerSessionId: String?
     let taskTitle: String?
     let reason: String
 }
@@ -747,7 +755,7 @@ struct RepositoryIntegrationRun: Identifiable, Decodable, Equatable, Sendable {
     let integrationWorktreeId: String?
     let integrationWorktreePath: String?
     let integrationBranch: String?
-    let conflictCorptieTaskId: String?
+    let conflictWorkerSessionId: String?
     let conflictSessionId: String?
     let error: String?
     let items: [RepositoryIntegrationRunItem]
@@ -758,7 +766,7 @@ struct RepositoryIntegrationRun: Identifiable, Decodable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, repositoryId, projectId, status, mainHeadBefore
-        case mainHeadAfter, integrationWorktreeId, integrationWorktreePath, integrationBranch, conflictCorptieTaskId
+        case mainHeadAfter, integrationWorktreeId, integrationWorktreePath, integrationBranch, conflictWorkerSessionId
         case conflictSessionId, error, items, counts, createdAt
         case updatedAt, completedAt
     }
@@ -777,7 +785,7 @@ extension RepositoryIntegrationRun {
         integrationWorktreeId = try values.decodeIfPresent(String.self, forKey: .integrationWorktreeId)
         integrationWorktreePath = try values.decodeIfPresent(String.self, forKey: .integrationWorktreePath)
         integrationBranch = try values.decodeIfPresent(String.self, forKey: .integrationBranch)
-        conflictCorptieTaskId = try values.decodeIfPresent(String.self, forKey: .conflictCorptieTaskId)
+        conflictWorkerSessionId = try values.decodeIfPresent(String.self, forKey: .conflictWorkerSessionId)
         conflictSessionId = try values.decodeIfPresent(String.self, forKey: .conflictSessionId)
         error = try values.decodeIfPresent(String.self, forKey: .error)
         items = try values.decode([RepositoryIntegrationRunItem].self, forKey: .items)
@@ -792,7 +800,7 @@ struct RepositoryIntegrationRunItem: Identifiable, Decodable, Equatable, Sendabl
     var id: String { worktreeId }
     let runId: String
     let worktreeId: String
-    let taskId: String
+    let workerSessionId: String
     let taskTitle: String
     let branchName: String?
     let sourceHeadOid: String
@@ -814,7 +822,7 @@ struct RepositoryIntegrationCounts: Decodable, Equatable, Sendable {
 
 struct RepositoryIntegrationConflictCorptieTaskResponse: Decodable, Sendable {
     let run: RepositoryIntegrationRun
-    let task: CorptieTask
+    let task: CorptieWorkerSession
     let session: TaskSession?
     let reused: Bool
 }
@@ -1154,7 +1162,7 @@ struct CollaborationRole: Identifiable, Decodable, Equatable {
     let systemPrompt: String?
     let currentSessionId: String?
     let currentProjectId: String?
-    let currentCorptieTaskId: String?
+    let currentWorkerSessionId: String?
     let projectIds: [String]?
     let createdAt: String
     let updatedAt: String
@@ -1171,7 +1179,7 @@ struct CollaborationRole: Identifiable, Decodable, Equatable {
         case systemPrompt
         case currentSessionId
         case currentProjectId
-        case currentCorptieTaskId
+        case currentWorkerSessionId
         case projectIds
         case createdAt
         case updatedAt
@@ -1193,7 +1201,7 @@ extension CollaborationRole {
         systemPrompt = try values.decodeIfPresent(String.self, forKey: .systemPrompt)
         currentSessionId = try values.decodeIfPresent(String.self, forKey: .currentSessionId)
         currentProjectId = try values.decodeIfPresent(String.self, forKey: .currentProjectId)
-        currentCorptieTaskId = try values.decodeIfPresent(String.self, forKey: .currentCorptieTaskId)
+        currentWorkerSessionId = try values.decodeIfPresent(String.self, forKey: .currentWorkerSessionId)
         projectIds = try values.decodeIfPresent([String].self, forKey: .projectIds)
         createdAt = try values.decode(String.self, forKey: .createdAt)
         updatedAt = try values.decode(String.self, forKey: .updatedAt)
@@ -1574,7 +1582,7 @@ struct CodexThreadItem: Identifiable, Decodable, Equatable, Sendable {
     var sourceType: String? = nil
     var localVisibility: String? = nil
     var taskId: String? = nil
-    var collaborationTaskId: String? = nil
+    var collaborationWorkerSessionId: String? = nil
     var presentationRole: String? = nil
     var presentationText: String? = nil
     var collaborationDirection: String? = nil
@@ -1592,8 +1600,8 @@ struct CodexThreadItem: Identifiable, Decodable, Equatable, Sendable {
     var collaborationSourceProjectName: String? = nil
     var collaborationTargetProjectId: String? = nil
     var collaborationTargetProjectName: String? = nil
-    var collaborationSourceCorptieTaskId: String? = nil
-    var collaborationTargetCorptieTaskId: String? = nil
+    var collaborationSourceWorkerSessionId: String? = nil
+    var collaborationTargetWorkerSessionId: String? = nil
     var collaborationRelation: String? = nil
     var collaborationRouteStatus: String? = nil
     var collaborationRoutingVersion: Int? = nil

@@ -4,7 +4,7 @@ import CorptieConversation
 
 struct ConversationToolStrip<QuickMessages: View>: View {
     let sessionID: String
-    let taskID: String?
+    let workerSessionID: String?
     let scheduledTaskCount: Int
     var errors: [ConversationErrorRecord] = []
     let connected: Bool
@@ -18,7 +18,7 @@ struct ConversationToolStrip<QuickMessages: View>: View {
     @ObservedObject private var entities = EntityAPIClient.shared
     @ObservedObject private var sessions = BackendClient.shared.sessionIndexStore
     @State private var columns = 1
-    private var parent: CorptieTask? { taskID.flatMap(entities.task) }
+    private var parent: CorptieWorkerSession? { workerSessionID.flatMap(entities.task) }
     private let inbox = OperationNotificationManager.shared
 
     private var errorList: ConversationErrorList {
@@ -50,7 +50,7 @@ struct ConversationToolStrip<QuickMessages: View>: View {
             case .quick, .queue, .errors: EmptyView()
             case .checklist:
                 if let plan, plan.closed != true, plan.isExecutionChecklist {
-                    DesktopExecutionChecklistContent(plan: plan, taskID: taskID, columns: columns,
+                    DesktopExecutionChecklistContent(plan: plan, workerSessionID: workerSessionID, columns: columns,
                         maximumScrollHeight: 260, canEdit: owner?.isCoordinationShadow == false && owner?.archived != true
                             && plan.logicalSessionId == ownerID, isExpanded: true, deliveryControl: delivery)
                 } else { delivery }
@@ -92,11 +92,11 @@ struct ConversationToolStrip<QuickMessages: View>: View {
 }
 
 private struct ConversationChildList: View {
-    let parent: CorptieTask
+    let parent: CorptieWorkerSession
     let shadows: [SessionRowModel]
     let close: () -> Void
     @ObservedObject var entities = EntityAPIClient.shared
-    @State private var children: [CorptieTask] = []
+    @State private var children: [CorptieWorkerSession] = []
     @State private var loaded = false
 
     var body: some View {
@@ -116,7 +116,7 @@ private struct ConversationChildList: View {
                     childRow(title: child.title, status: child.hierarchy?.activity?.title ?? child.executionStatus ?? child.lifecycleState) {
                         if let id = child.logicalSessionId {
                             close()
-                            AppTabRouter.shared.openTaskSession(taskId: child.id, sessionId: id, source: .userSelection)
+                            AppTabRouter.shared.openTaskSession(workerSessionId: child.id, sessionId: id, source: .userSelection)
                         }
                     }.disabled(child.logicalSessionId == nil)
                     Divider()
@@ -148,5 +148,5 @@ private struct ConversationChildList: View {
         }.buttonStyle(.corptieRow)
     }
 
-    private func refresh() { children = entities.tasks.filter { $0.parentTaskId == parent.id } }
+    private func refresh() { children = entities.tasks.filter { $0.parentWorkerSessionId == parent.id } }
 }

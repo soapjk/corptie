@@ -43,17 +43,17 @@ struct QuickMessageContractTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let cache = ClientQuickMessageCache(defaults: defaults)
-        let a = ClientQuickMessageCache.scope(host: "host", taskID: "task:a", sessionID: "s1")
-        let b = ClientQuickMessageCache.scope(host: "host", taskID: "task:b", sessionID: "s2")
+        let a = ClientQuickMessageCache.scope(host: "host", workerSessionID: "task:a", sessionID: "s1")
+        let b = ClientQuickMessageCache.scope(host: "host", workerSessionID: "task:b", sessionID: "s2")
         #expect(cache.revision(for: a) == 0 && cache.revision(for: b) == 0)
         let items = cache.remember(try result(8).items, for: a)
-        cache.invalidate(host: "host", taskID: "task:a", sessionID: "s3")
+        cache.invalidate(host: "host", workerSessionID: "task:a", sessionID: "s3")
         #expect(cache.revision(for: a) == 1 && cache.revision(for: b) == 0)
         cache.connectionRecovered()
         #expect(cache.revision(for: a) == 2 && cache.revision(for: b) == 1)
         #expect(cache.items(for: a) == items)
-        let frame = Data(#"{"payload":{"schemaVersion":1,"sessionId":"s3","taskId":"task:a"}}"#.utf8)
-        #expect(try ClientQuickMessageInvalidation.decodeEnvelope(frame).taskId == "task:a")
+        let frame = Data(#"{"payload":{"schemaVersion":1,"sessionId":"s3","workerSessionId":"task:a"}}"#.utf8)
+        #expect(try ClientQuickMessageInvalidation.decodeEnvelope(frame).workerSessionId == "task:a")
         #expect(throws: ClientConnectionError.self) {
             try ClientQuickMessageInvalidation.decodeEnvelope(Data(#"{"payload":{"schemaVersion":2,"sessionId":"s3"}}"#.utf8))
         }
@@ -186,7 +186,7 @@ struct QuickMessageContractTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let cache = ClientQuickMessageCache(defaults: defaults)
-        let scope = ClientQuickMessageCache.scope(host: "host", taskID: "task:a", sessionID: "s")
+        let scope = ClientQuickMessageCache.scope(host: "host", workerSessionID: "task:a", sessionID: "s")
         let old = try result(6), fresh = try result(8)
         let waiter = Task { @MainActor in
             try await cache.read(scope: scope) {
@@ -199,7 +199,7 @@ struct QuickMessageContractTests {
             await Task.yield()
         }
         #expect(cache.inFlightCount == 1)
-        cache.invalidate(host: "host", taskID: "task:a", sessionID: "s")
+        cache.invalidate(host: "host", workerSessionID: "task:a", sessionID: "s")
         #expect(try await cache.read(scope: scope) { fresh } == fresh)
         await #expect(throws: CancellationError.self) { try await waiter.value }
         #expect(cache.inFlightCount == 0)
@@ -209,7 +209,7 @@ struct QuickMessageContractTests {
 private final class QuickMessageProtocol: URLProtocol, @unchecked Sendable {
     static func payload(_ count: Int, version: Int = 1) -> Data {
         let items = (0..<count).map { ["id": "q\($0)", "text": "指令\($0)", "scope": "task", "count": 3] as [String: Any] }
-        return try! JSONSerialization.data(withJSONObject: ["schemaVersion": version, "taskId": "task:a", "items": items])
+        return try! JSONSerialization.data(withJSONObject: ["schemaVersion": version, "workerSessionId": "task:a", "items": items])
     }
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }

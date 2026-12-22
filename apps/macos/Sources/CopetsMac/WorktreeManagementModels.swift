@@ -232,9 +232,9 @@ enum ManagedWorktreeDeletionPolicy {
         }
         if worktree.mergedIntoMain != true { return .init(code: "NOT_MERGED_INTO_MAIN", reason: "This Worktree has commits that are not merged into main.") }
         if worktree.isDetached || worktree.branchName == nil { return .init(code: "WORKTREE_BRANCH_AMBIGUOUS", reason: "The branch for this Worktree cannot be determined safely.") }
-        let taskAssociations = worktree.associations.filter { $0.taskId != nil }
+        let taskAssociations = worktree.associations.filter { $0.workerSessionId != nil }
         if !taskAssociations.isEmpty {
-            let labels = associationLabels(taskAssociations, title: \ManagedWorktreeAssociation.taskTitle, id: \ManagedWorktreeAssociation.taskId)
+            let labels = associationLabels(taskAssociations, title: \ManagedWorktreeAssociation.taskTitle, id: \ManagedWorktreeAssociation.workerSessionId)
             return .init(
                 code: "TASK_ASSOCIATED",
                 reason: "This Worktree is still associated with CorptieTask\(labels.count == 1 ? "" : "s") \(labels.joined(separator: ", ")). Complete or move \(labels.count == 1 ? "it" : "them") before deleting the Worktree."
@@ -344,7 +344,7 @@ struct ManagedWorktreeAssociation: Decodable, Equatable, Sendable {
     let sessionId: String?
     let title: String?
     let active: Bool
-    let taskId: String?
+    let workerSessionId: String?
     let taskTitle: String?
 }
 
@@ -388,10 +388,10 @@ struct WorktreeIntegrationCandidate: Identifiable, Decodable, Equatable, Sendabl
 }
 
 struct WorktreeDeliveryNotice: Decodable, Equatable, Sendable, Identifiable {
-    let taskId: String
+    let workerSessionId: String
     let taskTitle: String?
     let reason: String
-    var id: String { taskId }
+    var id: String { workerSessionId }
 }
 
 typealias WorktreeDeliveryDiagnosis = ClientWorktreeDeliveryDiagnosis
@@ -631,7 +631,7 @@ struct WorktreeConflictAutomation: Decodable, Equatable, Sendable {
     let status: String
     let scopeWorktreeIds: [String]
     let completedWorktreeIds: [String]
-    let taskId: String?
+    let workerSessionId: String?
     let sessionId: String?
     let sessionName: String?
     let roleId: String?
@@ -651,7 +651,7 @@ struct WorktreeConflictAutomation: Decodable, Equatable, Sendable {
         case status
         case scopeWorktreeIds
         case completedWorktreeIds
-        case taskId
+        case workerSessionId
         case sessionId
         case sessionName
         case roleId = "agentId"
@@ -685,7 +685,7 @@ struct WorktreeConflictResolution: Decodable, Equatable, Sendable {
     let worktreeId: String?
     let conflictKey: String?
     let workspace: WorktreeConflictResolutionWorkspace
-    let taskId: String?
+    let workerSessionId: String?
     let sessionId: String?
     let roleId: String?
     let agentName: String?
@@ -697,7 +697,7 @@ struct WorktreeConflictResolution: Decodable, Equatable, Sendable {
         case conflictKey
         case decisionNotice
         case workspace
-        case taskId
+        case workerSessionId
         case sessionId
         case roleId = "agentId"
         case agentName
@@ -747,7 +747,7 @@ struct WorktreeIntegrationGraph: Decodable, Equatable, Sendable {
 struct WorktreeIntegrationGraphStep: Identifiable, Decodable, Equatable, Sendable {
     let id: String
     let kind: String
-    let rootTaskId: String?
+    let rootWorkerSessionId: String?
     var rootLogicalSessionId: String? = nil
     let sourceWorktreeIds: [String]
     let targetWorktreeId: String

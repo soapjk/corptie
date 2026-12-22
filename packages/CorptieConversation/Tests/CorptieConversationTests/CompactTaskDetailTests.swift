@@ -25,7 +25,7 @@ import AppKit
         init() throws {
             _ = NSApplication.shared
             let scope = ClientDetailBusinessScope(serverID: "fixture", ownerID: "test", principalID: "test",
-                sessionID: "session:current", taskID: "task:current", projectID: "project:current")
+                sessionID: "session:current", workerSessionID: "task:current", projectID: "project:current")
             handle = repository.entry(for: scope)
             let adapters = ConversationDetailAdapters(
                 readTurnSummary: { _ in throw ClientDetailConfigurationFailure.unavailable },
@@ -35,7 +35,7 @@ import AppKit
             let handle = handle, commands = commands
             host = NSHostingView(rootView: AnyView(ConversationDetailDashboard {
                 ConversationNativeBusinessDetail(store: handle.store, api: nil, actions: nil,
-                    context: .init(sessionKind: "worker", taskID: scope.taskID, projectID: scope.projectID),
+                    context: .init(sessionKind: "worker", workerSessionID: scope.workerSessionID, projectID: scope.projectID),
                     adapters: adapters, handle: handle, arrangement: retained.arrangement, refresh: {},
                     canCommand: { _, action in handle.store.isCurrent && action.available && !commands.busy },
                     perform: { _, action, fields in
@@ -54,7 +54,7 @@ import AppKit
                      supported: Bool = true, available: Bool = true, hiddenLength: Int = 1) throws {
             revision += 1
             let hidden = String(repeating: "REMOVED_CONTENT", count: hiddenLength)
-            let data: [String: Any] = ["taskId": "task:current", "title": hidden, "status": "active",
+            let data: [String: Any] = ["workerSessionId": "task:current", "title": hidden, "status": "active",
                 "description": hidden, "acceptanceCriteria": hidden, "verificationCriteria": hidden,
                 "resourceRevision": "\(revision)", "coordinationEnabled": enabled,
                 "coordinationExecution": ["status": supported ? "enforced" : "unsupported", "reason": hidden],

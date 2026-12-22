@@ -32,7 +32,7 @@ final class DesktopProjectDirectory: ObservableObject {
     private(set) var expanded = Set<String>()
     private(set) var pages: [String: Page] = [:]
     private(set) var projects: [String: Project] = [:]
-    private(set) var tasks: [String: CorptieTask] = [:]
+    private(set) var tasks: [String: CorptieWorkerSession] = [:]
     private(set) var sessions: [String: TaskSession] = [:]
     private(set) var archives: [String: [ClientSession]] = [:]
     private(set) var discoveryError: String?
@@ -430,20 +430,26 @@ final class DesktopProjectDirectory: ObservableObject {
                     session.resolvedSessionKind == .worker && session.projectId == projectID && session.parentLogicalSessionId == parent?.logicalSessionId
                         ? session.id : nil
                 }
-                let page = try await ClientTaskHierarchyAPI(transport: target.transport, surface: .pairedDevice)
+                let page = try await ClientWorkerSessionHierarchyAPI(transport: target.transport, surface: .pairedDevice)
                     .page(projectID: target.id, parentLogicalSessionID: owner, cursor: cursor)
                 guard routes[target.host.id] === target.transport, projects[projectID] != nil,
                       !Task.isCancelled else { return }
                 if !page.hasMore, !known.isEmpty {
-                    let current = Set(page.tasks.filter { !$0.archived }.compactMap { $0.logicalSessionId.map(scope.scopedID) })
+                    let current = Set(page.tasks.filter { !$0.archived && $0.sessionPurpose != .coordinationShadow }.compactMap { $0.logicalSessionId.map(scope.scopedID) })
                     removeSessions(Set(known).subtracting(current))
                 }
-                for task in page.tasks where !task.archived {
+                for task in page.tasks where !task.archived && task.sessionPurpose != .coordinationShadow {
                     guard let raw = try? ClientSessionOwnershipContract.requireLogicalID(task.logicalSessionId) else { continue }
-                    var session = TaskSession.workspace(scope, owner: raw, task: task.id, project: task.projectId,
+                    let key = scope.scopedID(raw)
+                    let previous = sessions[key]
+                    let rowID = task.currentSessionId
+                    let sameRow = rowID != nil && rowID == (previous?.workspaceSessionID ?? inventorySessionIDs[key])
+                    var session = TaskSession.workspace(scope, owner: raw, project: task.projectId,
                         title: task.title, role: task.mainAgentId, updated: task.updatedAt, status: task.executionStatus,
-                        parent: task.parentLogicalSessionId, existing: sessions[scope.scopedID(raw)])
+                        parent: task.parentLogicalSessionId, existing: sameRow ? previous : nil)
+                    session.awaitingStartupBinding = rowID?.isEmpty != false
                     session.sessionPurpose = task.sessionPurpose
+                    session.processingSource = task.processingSource
                     session.hasPendingScheduledWake = task.hasPendingScheduledWake
                     session.lifecycleState = task.lifecycleState
                     store(session, hierarchy: task)
@@ -493,7 +499,7 @@ final class DesktopProjectDirectory: ObservableObject {
         var rows = cursor == nil ? [] : archives[host] ?? []
         var seen = Set(rows.map(\.id))
         for item in page.items where item.archived
-            && (item.sessionPurpose ?? .ordinary).isVisibleInSessionList(workerTaskID: item.taskId)
+            && (item.sessionPurpose ?? .ordinary).isVisibleInSessionList(workerSessionID: item.workerSessionId, processingSource: item.processingSource)
             && seen.insert(item.id).inserted {
             rows.append(item)
         }
@@ -513,7 +519,7 @@ final class DesktopProjectDirectory: ObservableObject {
             throw ClientConnectionError.invalidResponse
         }
         var current = Set<String>()
-        for item in page.items where !item.archived && item.taskId == nil {
+        for item in page.items where !item.archived && item.workerSessionId == nil {
             guard let owner = try? ClientSessionOwnershipContract.requireLogicalID(item.logicalSessionId),
                   let kind = item.sessionKind.flatMap(SessionKind.init(rawValue:)),
                   (kind == .assistantChat && item.projectId == nil)
@@ -524,7 +530,7 @@ final class DesktopProjectDirectory: ObservableObject {
             guard previous == nil || chatHosts[id] == host else { continue }
             current.insert(id)
             if let previous, previous.updatedAt > item.updatedAt { continue }
-            var chat = TaskSession.workspace(scope, owner: owner, task: nil, project: item.projectId,
+            var chat = TaskSession.workspace(scope, owner: owner, project: item.projectId,
                 title: item.title, role: item.roleId, updated: item.updatedAt, status: item.executionStatus,
                 existing: previous, kind: kind)
             chat.lastMessageAt = item.lastMessageAt
@@ -557,7 +563,7 @@ final class DesktopProjectDirectory: ObservableObject {
         let children = Dictionary(grouping: sessions.values, by: \.parentLogicalSessionId)
         var pending = Array(roots)
         while let id = pending.popLast() {
-            guard let session = sessions.removeValue(forKey: id), let task = session.taskId else { continue }
+            guard let session = sessions.removeValue(forKey: id), let task = session.workerSessionId else { continue }
             inventorySessionIDs[id] = nil
             pending.append(contentsOf: (children[id] ?? []).map(\.id))
             tasks[task] = nil
@@ -566,7 +572,7 @@ final class DesktopProjectDirectory: ObservableObject {
         }
     }
 
-    private func parentOwner(_ parent: CorptieTask) throws -> String {
+    private func parentOwner(_ parent: CorptieWorkerSession) throws -> String {
         guard let owner = parent.logicalSessionId else { throw ClientConnectionError.invalidResponse }
         return owner
     }
@@ -575,15 +581,15 @@ final class DesktopProjectDirectory: ObservableObject {
         if chatHosts[session.id] != nil {
             guard let previous = sessions[session.id], previous != session,
                   session.sessionKind == previous.sessionKind, session.projectId == previous.projectId,
-                  session.taskId == nil, (try? route(for: session.id)) != nil else { return }
+                  session.workerSessionId == nil, (try? route(for: session.id)) != nil else { return }
             sessions[session.id] = session
             revision &+= 1
             sessionsChanged()
             return
         }
-        guard let project = session.projectId, let task = session.taskId,
+        guard let project = session.projectId, !session.isCoordinationShadow,
+              session.workerSessionId == session.id, session.logicalSessionId == session.id,
               let scope = target(project)?.transport.workspaceScope,
-              (try? scope.resourceID(task)) != nil,
               (try? scope.resourceID(session.id)) != nil, sessions[session.id] != session else { return }
         let isNew = sessions[session.id] == nil
         store(session)
@@ -595,12 +601,14 @@ final class DesktopProjectDirectory: ObservableObject {
         sessionsChanged()
     }
 
-    private func store(_ session: TaskSession, hierarchy: ClientTask? = nil) {
-        guard let task = session.taskId, let project = session.projectId else { return }
+    private func store(_ session: TaskSession, hierarchy: ClientWorkerSession? = nil) {
+        guard let task = session.workerSessionId, let project = session.projectId else { return }
         sessions[session.id] = session
-        var item = tasks[task] ?? CorptieTask(id: task, projectId: project, title: session.title, priority: "medium",
+        var item = tasks[task] ?? CorptieWorkerSession(id: task, projectId: project, title: session.title, priority: "medium",
             lifecycleState: "active", createdAt: session.updatedAt, updatedAt: session.updatedAt)
-        item.currentSessionId = session.id
+        item.sessionPurpose = session.sessionPurpose
+        item.processingSource = session.processingSource
+        item.currentSessionId = session.awaitingStartupBinding ? nil : session.id
         item.logicalSessionId = session.logicalSessionId
         item.parentLogicalSessionId = session.parentLogicalSessionId
         item.title = session.title
@@ -611,20 +619,20 @@ final class DesktopProjectDirectory: ObservableObject {
             item.hierarchy = hierarchy.hierarchy
             item.lifecycleState = hierarchy.lifecycleState
             item.resourceVersion = hierarchy.resourceVersion ?? item.resourceVersion
-            item.parentTaskId = hierarchy.parentTaskId.flatMap { id in target(project)?.transport.workspaceScope?.scopedID(id) }
+            item.parentWorkerSessionId = hierarchy.parentWorkerSessionId.flatMap { id in target(project)?.transport.workspaceScope?.scopedID(id) }
         }
         tasks[task] = item
     }
 }
 
 extension TaskSession {
-    static func workspace(_ scope: ClientWorkspaceScope, owner: String, task: String?, project: String?, title: String,
+    static func workspace(_ scope: ClientWorkspaceScope, owner: String, project: String?, title: String,
                           role: String?, updated: String, status: String, parent: String? = nil,
                           existing: TaskSession? = nil, kind: SessionKind = .worker) -> TaskSession {
         let id = scope.scopedID(owner)
         var value = TaskSession(logicalSessionId: id, parentLogicalSessionId: parent.map(scope.scopedID),
             id: id, title: title, agent: role ?? "", roleId: role, sessionKind: kind,
-            projectId: project.map(scope.scopedID), taskId: task.map(scope.scopedID),
+            projectId: project.map(scope.scopedID), workerSessionId: kind == .worker ? id : nil,
             status: TaskStatus(rawValue: status) ?? .complete, executionStatus: status,
             readiness: existing?.readiness, notReadyReason: existing?.notReadyReason,
             progress: 0, summary: "", suggestedOptions: nil, suggestedPrompt: nil, activityStatus: nil,

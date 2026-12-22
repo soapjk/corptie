@@ -42,7 +42,7 @@ struct ConversationChecklistDockProjection {
                 && old.executionPlan?.planId == next.executionPlan?.planId
                 && old.executionPlan?.revision == next.executionPlan?.revision
                 && old.executionPlan?.logicalSessionId == next.executionPlan?.logicalSessionId
-                && old.executionPlan?.taskId == next.executionPlan?.taskId
+                && old.executionPlan?.workerSessionId == next.executionPlan?.workerSessionId
                 && old.executionPlan?.closed == next.executionPlan?.closed
         }
         guard sameStructure else {
@@ -149,7 +149,7 @@ struct PinnedExecutionChecklistCard: View {
             ? Self.height(plan: plan, width: width, expanded: true) : 36
         ScrollView(.vertical) {
             if plan.isExecutionChecklist {
-                DesktopExecutionChecklistContent(plan: plan, taskID: plan.taskId, columns: TaskExecutionChecklist.columns(for: width - 20),
+                DesktopExecutionChecklistContent(plan: plan, workerSessionID: plan.workerSessionId, columns: TaskExecutionChecklist.columns(for: width - 20),
                     isExpanded: expanded, onToggleExpansion: toggleExpansion, compact: true, deliveryControl: deliveryControl)
                     .padding(.horizontal, 10).padding(.vertical, 8)
                     // Probe the floating card's own scroll content, never the
@@ -204,7 +204,7 @@ struct PinnedExecutionChecklistCard: View {
 /// changes, never token streams or the complete global entity collection.
 struct TaskExecutionChecklistDetailCard: View {
     let logicalSessionID: String
-    let taskID: String?
+    let workerSessionID: String?
     let width: CGFloat
     var active = true
     var readOnly = false
@@ -215,7 +215,7 @@ struct TaskExecutionChecklistDetailCard: View {
     @State private var requestGeneration = UUID()
     var body: some View {
         ConversationDetailChecklist(plan: plan, failed: error != nil, retry: refresh) { plan in
-            DesktopExecutionChecklistContent(plan: plan, taskID: taskID, columns: TaskExecutionChecklist.columns(for: width),
+            DesktopExecutionChecklistContent(plan: plan, workerSessionID: workerSessionID, columns: TaskExecutionChecklist.columns(for: width),
                 canEdit: !readOnly && writesAllowed && plan.logicalSessionId == logicalSessionID, compact: true, observesAssignments: false)
         }
         .task(id: active ? logicalSessionID : nil) {
@@ -228,13 +228,13 @@ struct TaskExecutionChecklistDetailCard: View {
             await load()
         }
         .onReceive(NotificationCenter.default.publisher(for: .executionChecklistChanged).whilePresented(active)) { event in
-            guard active, let target = event.object as? String, target == logicalSessionID || target == taskID else { return }
+            guard active, let target = event.object as? String, target == logicalSessionID || target == workerSessionID else { return }
             guard let next = event.userInfo?["checklist"] as? ConversationExecutionPlan,
                   next.logicalSessionId == logicalSessionID else { refresh(); return }
             if next.revision >= (plan?.revision ?? 0) { plan = next }
         }
         .onReceive(NotificationCenter.default.publisher(for: .executionChecklistAssignmentChanged).whilePresented(active)) { event in
-            guard active, let target = event.object as? String, target == logicalSessionID || target == taskID,
+            guard active, let target = event.object as? String, target == logicalSessionID || target == workerSessionID,
                   plan?.steps.contains(where: { $0.assignment != nil }) == true else { return }
             refresh()
         }
@@ -263,7 +263,7 @@ struct TaskExecutionChecklistDetailCard: View {
 
 struct DesktopExecutionChecklistContent: View {
     let plan: ConversationExecutionPlan
-    let taskID: String?
+    let workerSessionID: String?
     let columns: Int
     var maximumScrollHeight: CGFloat?
     var canEdit = true
@@ -314,7 +314,7 @@ struct DesktopExecutionChecklistContent: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .executionChecklistAssignmentChanged).whilePresented(observesAssignments)) { event in
             guard observesAssignments, let target = event.object as? String,
-                  target == plan.logicalSessionId || target == taskID,
+                  target == plan.logicalSessionId || target == workerSessionID,
                   currentPlan.steps.contains(where: { $0.assignment != nil }) else { return }
             assignmentRefresh?.cancel()
             assignmentRefresh = Task { await loadAssignments() }

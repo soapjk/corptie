@@ -36,9 +36,9 @@ struct ComposerShellMetricsTests {
     }
 
     @Test func recommendationsDecodeTheSharedVersionedContract() throws {
-        let data = Data(#"{"schemaVersion":1,"taskId":"task:a","items":[{"id":"a","text":"继续","scope":"task","count":3}]}"#.utf8)
+        let data = Data(#"{"schemaVersion":1,"workerSessionId":"task:a","items":[{"id":"a","text":"继续","scope":"task","count":3}]}"#.utf8)
         let value = try JSONDecoder().decode(ClientQuickMessageRecommendations.self, from: data)
-        #expect(value.taskId == "task:a")
+        #expect(value.workerSessionId == "task:a")
         #expect(value.items.first?.text == "继续")
         #expect(value.items.first?.count == 3)
     }

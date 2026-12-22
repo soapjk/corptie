@@ -27,7 +27,7 @@ struct PadConversationInspector: View {
     @State private var detailDocument: PadInspectorDocument?
     private struct TaskEditorDestination: Identifiable {
         let id: String
-        let task: ClientTask
+        let task: ClientWorkerSession
         let definition: ClientInspectorValue
         let scope: ClientDetailActionScope
     }
@@ -81,7 +81,7 @@ struct PadConversationInspector: View {
 
     @Environment(PadControlStore.self) private var controls
     private var kind: ConversationInspectorKind {
-        .resolve(sessionKind: session?.sessionKind, taskID: session?.taskId, projectID: session?.projectId)
+        .resolve(sessionKind: session?.sessionKind, workerSessionID: session?.workerSessionId, projectID: session?.projectId)
     }
     var body: some View {
         ConversationDetailDashboard {
@@ -92,11 +92,11 @@ struct PadConversationInspector: View {
                 PadInspectorResources(store: inspector, connection: connection, sessionID: sessionID, workspace: workspace,
                     kind: kind, onOpenAutomation: onOpenAutomation, richPresentation: richDetailReady != false) { references in
                     ConversationServerDetail(scope: resourceScope,
-                        sessionID: sessionID, context: ClientDetailContext(sessionKind: session.sessionKind, taskID: session.taskId, projectID: session.projectId), actions: nativeDetailNavigation,
+                        sessionID: sessionID, context: ClientDetailContext(sessionKind: session.sessionKind, workerSessionID: session.workerSessionId, projectID: session.projectId), actions: nativeDetailNavigation,
                         coordinator: { selected, canonical in try await detailCoordinator(selected: selected, canonicalSessionID: canonical) },
                         onPresentationChanged: { richDetailReady = $0 },
                         repository: connection.detailBusinessRepository,
-                        displayScope: connection.businessDisplayScope(sessionID: sessionID, taskID: session.taskId, projectID: session.projectId),
+                        displayScope: connection.businessDisplayScope(sessionID: sessionID, workerSessionID: session.workerSessionId, projectID: session.projectId),
                         presentationRepository: detailPresentation,
                         adapters: detailAdapters(session, references: references), api: {
                             ClientDetailAPI(transport: try await connection.transport(), route: .pairedDevice)
@@ -146,7 +146,7 @@ struct PadConversationInspector: View {
             }
         }
         .onChange(of: inspector.connected) { _, connected in if !connected { detailDocument = nil; detailTaskEditor = nil } }
-        .onChange(of: inspector.snapshot?.taskId) { _, _ in detailDocument = nil; detailTaskEditor = nil }
+        .onChange(of: inspector.snapshot?.workerSessionId) { _, _ in detailDocument = nil; detailTaskEditor = nil }
         .onChange(of: inspector.snapshot?.projectId) { _, _ in detailDocument = nil; detailTaskEditor = nil }
         .onChange(of: activeDetailDocumentIsCurrent) { _, current in if !current { detailDocument = nil } }
         .task(id: resourceScope) {
@@ -158,13 +158,13 @@ struct PadConversationInspector: View {
         }
         .onChange(of: inspector.connected) { _, value in if !value { retireNativeManagement() } }
         .onChange(of: inspector.snapshot?.environment["provider"].text) { _, _ in retireNativeManagement() }
-        .onChange(of: inspector.snapshot?.taskId) { _, _ in retireNativeManagement() }
+        .onChange(of: inspector.snapshot?.workerSessionId) { _, _ in retireNativeManagement() }
         .onChange(of: inspector.snapshot?.projectId) { _, _ in retireNativeManagement() }
         .onDisappear { retireNativeManagement() }
     }
     private func detailAdapters(_ session: ClientSession, references: ConversationReferenceManagement) -> ConversationDetailAdapters {
         let authority = try? connection.detailActionScope(sessionID: sessionID, negotiation: .legacy)
-        let task = workspace.tasks.first { $0.id == session.taskId }
+        let task = workspace.tasks.first { $0.id == session.workerSessionId }
         let project = workspace.projects.first { $0.id == session.projectId }
         let turn = PadDetailTurnAdapter(store: inspector, workspace: workspace, connection: connection, sessionID: sessionID)
         return ConversationDetailAdapters(
@@ -221,7 +221,7 @@ struct PadConversationInspector: View {
             switch target.resourceType {
             case "schedule": onOpenAutomation(target.id)
             case "session":
-                if let id = permittedDetailSession(target.id, expectedTaskID: fields["sourceResourceType"]?.text == "task" ? fields["sourceResourceId"]?.text : nil) { workspace.selection = id }
+                if let id = permittedDetailSession(target.id, expectedWorkerSessionID: fields["sourceResourceType"]?.text == "task" ? fields["sourceResourceId"]?.text : nil) { workspace.selection = id }
             case "artifact":
                 if let artifact = detailArtifact(target.id),
                    let focus = ConversationInspectorPolicy.artifactFocus(artifact,
@@ -239,7 +239,7 @@ struct PadConversationInspector: View {
                 let generation = detailOpeningGeneration
                 Task {
                     do {
-                        let result = try await ClientSessionAPI(transport: connection.transport()).historicalTaskSession(taskID: target.id)
+                        let result = try await ClientSessionAPI(transport: connection.transport()).historicalWorkerSession(workerSessionID: target.id)
                         guard generation == detailOpeningGeneration, inspector.connected else { return }
                         if let id = result.historicalSessionId, let current = workspace.detailSession(id)?.logicalSessionId,
                            current != result.logicalSessionId { throw ClientConnectionError.invalidResponse }
@@ -264,20 +264,20 @@ struct PadConversationInspector: View {
         }
         return ClientSessionWorktreeAPI(transport: transport, route: .pairedDevice, expectedWorktreeID: expectedWorktreeID)
     }
-    private func permittedDetailSession(_ id: String, expectedTaskID: String? = nil) -> String? {
+    private func permittedDetailSession(_ id: String, expectedWorkerSessionID: String? = nil) -> String? {
         guard inspector.connected, inspector.snapshot?.sessionId == sessionID,
               let destination = workspace.detailSession(id) else { return nil }
-        let task = destination.taskId.flatMap { taskID in workspace.tasks.first { $0.id == taskID } }
+        let task = destination.workerSessionId.flatMap { workerSessionID in workspace.tasks.first { $0.id == workerSessionID } }
         let bound = task?.logicalSessionId.flatMap { workspace.detailSession($0)?.id }
         guard ClientDetailNavigationPolicy.permitsSession(targetID: destination.id, sourceProjectID: session?.projectId,
-            destinationProjectID: destination.projectId ?? task?.projectId, destinationTaskID: destination.taskId,
-            taskID: task?.id, taskProjectID: task?.projectId, taskCurrentSessionID: bound,
-            retired: task?.archived == true || task?.deletionStatus != nil, expectedTaskID: expectedTaskID) else { return nil }
+            destinationProjectID: destination.projectId ?? task?.projectId, destinationWorkerSessionID: destination.workerSessionId,
+            workerSessionID: task?.id, taskProjectID: task?.projectId, taskCurrentSessionID: bound,
+            retired: task?.archived == true || task?.deletionStatus != nil, expectedWorkerSessionID: expectedWorkerSessionID) else { return nil }
         return destination.id
     }
     private func canOpenTaskEditor(_ action: ClientDetailAction) -> Bool {
-        guard let target = action.target, target.resourceType == "task", target.id == session?.taskId,
-              target.id == inspector.snapshot?.taskId, !inspector.busy, inspector.pending == nil, !entityCommands.isBusy,
+        guard let target = action.target, target.resourceType == "task", target.id == session?.workerSessionId,
+              target.id == inspector.snapshot?.workerSessionId, !inspector.busy, inspector.pending == nil, !entityCommands.isBusy,
               workspace.tasks.contains(where: { $0.id == target.id }),
               let revision = inspector.snapshot?.taskDefinition?["revision"].number,
               revision.isFinite, revision > 0, revision <= 9_007_199_254_740_991, revision.rounded(.down) == revision else { return false }

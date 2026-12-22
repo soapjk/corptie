@@ -14,7 +14,7 @@ struct ProjectCanvasRequest: Equatable, Sendable {
     let entities: UInt64
     let devices: UInt64
     let sessions: UInt64
-    let selectedTaskID: String?
+    let selectedWorkerSessionID: String?
     let query: String
     let sort: ProjectOutlineSort
     let archive: Bool
@@ -25,7 +25,7 @@ struct ProjectCanvasRequest: Equatable, Sendable {
 
 struct CanvasTaskHierarchyProjection: Sendable {
     var roots: [String] = []
-    var rowsByRoot: [String: [CorptieTask]] = [:]
+    var rowsByRoot: [String: [CorptieWorkerSession]] = [:]
     var depths: [String: Int] = [:]
     var childCounts: [String: Int] = [:]
 }
@@ -38,7 +38,7 @@ struct ProjectCanvasSnapshot: Sendable {
     var runningDiscussions: Set<String> = []
     var discussionIDs: [String: String] = [:]
     var hierarchy: [String: CanvasTaskHierarchyProjection] = [:]
-    var tasksByID: [String: CorptieTask] = [:]
+    var tasksByID: [String: CorptieWorkerSession] = [:]
     var attentionCount = 0
     var deferred: [String: ConsoleAttentionPolicy.Receipt] = [:]
     var usedMainThread = false
@@ -47,7 +47,7 @@ struct ProjectCanvasSnapshot: Sendable {
 /// Prepare attention membership and layout inputs together. The view retains
 /// live selection, hit testing, drag positions and the previous valid canvas.
 actor ProjectCanvasPlanner {
-    func prepare(_ request: ProjectCanvasRequest, projects: [Project], tasks: [CorptieTask],
+    func prepare(_ request: ProjectCanvasRequest, projects: [Project], tasks: [CorptieWorkerSession],
                  orderedIDs: [String], lookup: TaskSessionLookup,
                  previous: ProjectCanvasSnapshot, deferred: [String: ConsoleAttentionPolicy.Receipt])
         -> ProjectCanvasSnapshot? {
@@ -59,8 +59,8 @@ actor ProjectCanvasPlanner {
         for id in orderedIDs {
             guard !Task.isCancelled else { return nil }
             guard let session = lookup.byID[id], !session.isCoordinationShadow else { continue }
-            if let taskID = session.taskId, let date = session.lastMessageAt {
-                activity[taskID] = max(date, activity[taskID] ?? "")
+            if let workerSessionID = session.workerSessionId, let date = session.lastMessageAt {
+                activity[workerSessionID] = max(date, activity[workerSessionID] ?? "")
             }
             guard session.archived != true else { continue }
             if session.resolvedSessionKind == .projectChat, let projectID = session.projectId {
@@ -93,7 +93,7 @@ actor ProjectCanvasPlanner {
                     continue
                 }
                 var input = ConsoleAttentionPolicy.input(task, session: session,
-                    selected: task.id == request.selectedTaskID, deferred: next.deferred[task.id] == receipt)
+                    selected: task.id == request.selectedWorkerSessionID, deferred: next.deferred[task.id] == receipt)
                 let automaticallyVisible = ConsoleAttentionPolicy.shouldShow(input)
                 input.fixedDisplay = request.fixed.contains(task.id)
                 if ConsoleAttentionPolicy.shouldShow(input) {
@@ -117,17 +117,17 @@ actor ProjectCanvasPlanner {
             var seen = Set(candidates.map(\.id))
             var offset = 0
             while offset < candidates.count {
-                if let id = candidates[offset].parentTaskId, seen.insert(id).inserted,
+                if let id = candidates[offset].parentWorkerSessionId, seen.insert(id).inserted,
                    let parent = next.tasksByID[id], parent.projectId == projectID { candidates.append(parent) }
                 offset += 1
             }
-            let nodes = candidates.map { TaskHierarchyIndex.Node(id: $0.id, projectId: projectID, parentTaskId: $0.parentTaskId) }
+            let nodes = candidates.map { TaskHierarchyIndex.Node(id: $0.id, projectId: projectID, parentWorkerSessionId: $0.parentWorkerSessionId) }
             let index = TaskHierarchyIndex(nodes: nodes)
             let order = TaskHierarchyIndex.visibleOrder(nodes: nodes, expanded: request.query.isEmpty ? request.expanded : seen)
             var hierarchy = CanvasTaskHierarchyProjection(roots: index.rootIDsByProject[projectID] ?? [],
-                depths: index.depthByTaskID, childCounts: index.childrenByParentID.mapValues(\.count))
+                depths: index.depthByWorkerSessionID, childCounts: index.childrenByParentID.mapValues(\.count))
             for id in order {
-                if let root = index.rootByTaskID[id], let task = next.tasksByID[id] {
+                if let root = index.rootByWorkerSessionID[id], let task = next.tasksByID[id] {
                     hierarchy.rowsByRoot[root, default: []].append(task)
                 }
             }
@@ -143,12 +143,12 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var isActive = true
     let projects: [Project]
-    let tasks: [CorptieTask]
+    let tasks: [CorptieWorkerSession]
     let sessionIndex: SessionIndexStore
     var entityRevision: UInt64 = 0
     var deviceRevision: UInt64 = 0
     var sessionRevision: UInt64 = 0
-    let selectedTaskID: String?
+    let selectedWorkerSessionID: String?
     var selectedSessionID: String? = nil
     let query: String
     var sortMode: ProjectOutlineSort = .standard
@@ -156,11 +156,11 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
     @Binding var attentionCount: Int
     let openChat: (TaskSession) -> Void
     let createChat: () -> Void
-    let openTask: (CorptieTask, TaskSession?) -> Void
+    let openTask: (CorptieWorkerSession, TaskSession?) -> Void
     let clearSelection: () -> Void
     let discuss: (Project) -> Void
     let createTask: (Project) -> Void
-    let taskMenu: (CorptieTask) -> TaskMenu
+    let taskMenu: (CorptieWorkerSession) -> TaskMenu
     @State private var planner = ProjectCanvasPlanner()
     @State private var canvas = ProjectCanvasSnapshot()
     @State private var expandedChildGroups: Set<String> = []
@@ -185,7 +185,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
         (showsArchive ? [] : [Self.chatCardID]) + canvas.projects.map(\.id)
     }
     private var selectedCardID: String? {
-        if let selectedTaskID, let task = canvas.tasksByID[selectedTaskID] {
+        if let selectedWorkerSessionID, let task = canvas.tasksByID[selectedWorkerSessionID] {
             return task.projectId
         }
         guard let selectedSessionID, let session = sessionIndex.row(id: selectedSessionID)?.session else { return nil }
@@ -225,7 +225,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
         }
     }
     @State private var browsing: Project?
-    @State private var pageTasks: [CorptieTask] = []
+    @State private var pageTasks: [CorptieWorkerSession] = []
     @State private var cursor: String?
     @State private var hasMore = false
     @State private var isLoading = false
@@ -265,9 +265,9 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
                               ScrollView {
                                LazyVStack(alignment: .leading, spacing: 12) {
                                 Text(browsing.name).font(.headline)
-                                ForEach(pageTasks.filter { !cleanup.hiddenTaskIDs.contains($0.id) && !isDeferred($0) }) { task in
+                                ForEach(pageTasks.filter { !cleanup.hiddenWorkerSessionIDs.contains($0.id) && !isDeferred($0) }) { task in
                                     card(task)
-                                        .taskSessionCleanupRow(cleanup, taskID: task.id, sessionID: task.currentSessionId, title: task.title)
+                                        .taskSessionCleanupRow(cleanup, workerSessionID: task.id, sessionID: task.currentSessionId, title: task.title)
                                 }
                                 if let loadError { Text(loadError).foregroundStyle(.red) }
                                 if hasMore || loadError != nil {
@@ -322,7 +322,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
         }
         .task(id: canvasRequest) {
             guard let request = canvasRequest else { return }
-            let hidden = cleanup.hiddenTaskIDs
+            let hidden = cleanup.hiddenWorkerSessionIDs
             let result = await planner.prepare(request, projects: projects, tasks: hidden.isEmpty ? tasks : tasks.filter { !hidden.contains($0.id) },
                 orderedIDs: sessionIndex.orderedIDs.filter { AppStateStore.shared.deviceProjects.includes($0) }, lookup: sessionIndex.taskSessionLookup,
                 previous: canvas, deferred: deferred)
@@ -358,9 +358,9 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
     private var canvasRequest: ProjectCanvasRequest? {
         guard isActive else { return nil }
         return ProjectCanvasRequest(entities: entityRevision &+ cleanup.revision, devices: deviceRevision,
-            sessions: sessionRevision, selectedTaskID: selectedTaskID,
+            sessions: sessionRevision, selectedWorkerSessionID: selectedWorkerSessionID,
             query: query, sort: sortMode, archive: showsArchive, expanded: expandedChildGroups,
-            fixed: displayPreferences.taskIDs, deferralRevision: deferralRevision)
+            fixed: displayPreferences.workerSessionIDs, deferralRevision: deferralRevision)
     }
 
     private var canvasOrigin: CGPoint {
@@ -390,7 +390,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
                                     .accessibilityLabel(L10n(expandedChildGroups.contains(task.id) ? "收起子任务" : "展开子任务"))
                                 }
                             }
-                            .taskSessionCleanupRow(cleanup, taskID: task.id, sessionID: task.currentSessionId, title: task.title)
+                            .taskSessionCleanupRow(cleanup, workerSessionID: task.id, sessionID: task.currentSessionId, title: task.title)
                             .padding(.leading,CGFloat(min(hierarchy.depths[task.id] ?? 0,6))*14)
                         }
                     }
@@ -416,30 +416,30 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
             })
     }
 
-    private func card(_ task: CorptieTask) -> some View {
+    private func card(_ task: CorptieWorkerSession) -> some View {
         let session = sessionIndex.taskSessionLookup.currentSession(for: task)
         let execution = session?.executionTaskStatus ?? task.executionStatus.flatMap(TaskStatus.init(rawValue:))
         let needsAttention = session?.attention != nil || ConsoleAttentionPolicy.currentSummary(task, session: session)?.intervention == "required"
         return Button {
-            if let selectedTaskID { clickHistory.visit(selectedTaskID) }
+            if let selectedWorkerSessionID { clickHistory.visit(selectedWorkerSessionID) }
             clickHistory.visit(task.id)
             openTask(task, session)
         } label: {
             ConsoleConversationCardLabel(title: task.title, execution: execution, needsAttention: needsAttention,
-                status: status(task, session), isSelected: selectedTaskID == task.id,
-                isFixed: displayPreferences.taskIDs.contains(task.id), hasScheduledWake: task.hasPendingScheduledWake == true,
+                status: status(task, session), isSelected: selectedWorkerSessionID == task.id,
+                isFixed: displayPreferences.workerSessionIDs.contains(task.id), hasScheduledWake: task.hasPendingScheduledWake == true,
                 isUnread: session.map(isSessionUnread) ?? false, isActive: isActive, session: session) {
                 interventionSummary(task, session: session)
             }
         }
         .buttonStyle(SessionSelectionPressStyle()).consoleHoverFeedback().disabled(task.deletionStatus == "deleting").contextMenu {
             Button(L10n("暂不处理")) {
-                displayPreferences.setFixed(false, taskID: task.id)
+                displayPreferences.setFixed(false, workerSessionID: task.id)
                 deferred[task.id] = ConsoleAttentionPolicy.receipt(task, session: session)
                 if let data = try? JSONEncoder().encode(deferred) {
                     CorptieAppEnvironment.userDefaults.set(data, forKey: Self.deferredKey)
                 }
-                if selectedTaskID == task.id { returnAfterDeferring(task.id) }
+                if selectedWorkerSessionID == task.id { returnAfterDeferring(task.id) }
                 deferralRevision &+= 1
             }
             .disabled(ConsoleAttentionPolicy.input(task, session: session, selected: false, deferred: false).running)
@@ -449,8 +449,8 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
         }
     }
 
-    private func isDeferred(_ task: CorptieTask) -> Bool {
-        if displayPreferences.taskIDs.contains(task.id) { return false }
+    private func isDeferred(_ task: CorptieWorkerSession) -> Bool {
+        if displayPreferences.workerSessionIDs.contains(task.id) { return false }
         guard let receipt = deferred[task.id] else { return false }
         let session = sessionIndex.taskSessionLookup.currentSession(for: task)
         return receipt == ConsoleAttentionPolicy.receipt(task, session: session)
@@ -471,7 +471,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
     }
 
     @ViewBuilder
-    private func interventionSummary(_ task: CorptieTask, session: TaskSession?) -> some View {
+    private func interventionSummary(_ task: CorptieWorkerSession, session: TaskSession?) -> some View {
         let summary = ConsoleAttentionPolicy.currentSummary(task, session: session)
         let decision = ConsoleAttentionPolicy.attentionDecision(task, session: session)
         let systemAction = ConsoleAttentionPolicy.requiresSystemAction(session)
@@ -491,7 +491,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
         }
     }
 
-    private func status(_ task: CorptieTask, _ session: TaskSession?) -> String {
+    private func status(_ task: CorptieWorkerSession, _ session: TaskSession?) -> String {
         if browsing == nil, canvas.tasksByID[task.id] == nil { return "已移出活动集合 · 刷新后收起" }
         if task.archived == true { return "已归档" }
         switch session?.attention?.kind {
@@ -520,12 +520,12 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
         let nextCursor = reset ? nil : cursor
         Task { @MainActor in
             do {
-                var url = URLComponents(url: CorptieAppEnvironment.backendBaseURL.appending(path: "projects/\(project.id)/tasks"), resolvingAgainstBaseURL: false)!
+                var url = URLComponents(url: CorptieAppEnvironment.backendBaseURL.appending(path: "projects/\(project.id)/worker-sessions"), resolvingAgainstBaseURL: false)!
                 url.queryItems = [URLQueryItem(name: "limit", value: "50"), URLQueryItem(name: "includeCompleted", value: "true")]
                 if let nextCursor { url.queryItems?.append(URLQueryItem(name: "cursor", value: nextCursor)) }
                 let (data, response) = try await URLSession.shared.data(from: url.url!)
                 guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-                let page = try JSONDecoder().decode(CorptieTaskListEnvelope.self, from: data)
+                let page = try JSONDecoder().decode(CorptieWorkerSessionListEnvelope.self, from: data)
                 guard generation == browseGeneration else { return }
                 let known = Set(pageTasks.map(\.id))
                 let visiblePage = page.tasks.filter { ($0.sessionPurpose ?? .ordinary) == .ordinary }

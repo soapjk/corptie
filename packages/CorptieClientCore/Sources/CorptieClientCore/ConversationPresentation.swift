@@ -61,8 +61,8 @@ public struct ClientCollaborationPresentation: Equatable, Sendable {
     public let targetSession: String?
     public let sourceProject: String?
     public let targetProject: String?
-    public let sourceTaskID: String?
-    public let targetTaskID: String?
+    public let sourceWorkerSessionID: String?
+    public let targetWorkerSessionID: String?
     public let messageKind: String
     public let status: String
     public let body: String
@@ -104,8 +104,8 @@ public extension ClientMessage {
             targetSession: displayName(collaborationRecipientSessionTitle, fallbackID: collaborationRecipientSessionId),
             sourceProject: displayName(collaborationSourceProjectName, fallbackID: collaborationSourceProjectId),
             targetProject: displayName(collaborationTargetProjectName, fallbackID: collaborationTargetProjectId),
-            sourceTaskID: nonEmpty(collaborationSourceTaskId),
-            targetTaskID: nonEmpty(collaborationTargetTaskId),
+            sourceWorkerSessionID: nonEmpty(collaborationSourceWorkerSessionId),
+            targetWorkerSessionID: nonEmpty(collaborationTargetWorkerSessionId),
             messageKind: nonEmpty(collaborationMessageKind) ?? "message",
             status: status,
             body: nonEmpty(presentationText) ?? nonEmpty(text) ?? "协作消息正文不可用",

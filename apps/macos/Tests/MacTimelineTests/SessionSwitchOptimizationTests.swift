@@ -398,7 +398,7 @@ final class SessionSwitchOptimizationTests: XCTestCase {
         let store = client.appState
         let prefix = "fixture:console-switch-\(UUID().uuidString)"
         let ids = [prefix + "-one", prefix + "-two"]
-        let taskIDs = ids.map { $0 + "-task" }
+        let workerSessionIDs = ids.map { $0 + "-task" }
         let projectIDs = ids.map { $0 + "-project" }
         defer {
             client.sessionSelectionController.clear()
@@ -406,7 +406,7 @@ final class SessionSwitchOptimizationTests: XCTestCase {
             _ = store.apply(changeSet: .init(snapshotRequired: false, baseRevision: store.revision,
                 revision: store.revision + 1,
                 upserts: .init(sessions: [], tasks: [], projects: [], roles: [], skills: [], repositories: [], integrationRuns: []),
-                deletes: .init(sessions: ids, tasks: taskIDs, projects: projectIDs, roles: [], skills: [], repositories: [], integrationRuns: [])))
+                deletes: .init(sessions: ids, tasks: workerSessionIDs, projects: projectIDs, roles: [], skills: [], repositories: [], integrationRuns: [])))
         }
         let fixture = ChatPerformanceFixture.make(configuration: .init(turnCount: 2, rawItemCount: 10, longMessageCharacters: 200))
         func seedFixtures() {
@@ -415,12 +415,12 @@ final class SessionSwitchOptimizationTests: XCTestCase {
                     description: "", status: "active", profile: "general", tags: [], contributorRoleIds: [],
                     createdAt: "2026-10-24", updatedAt: "2026-10-24")
                 store.hydrate(projects: [project])
-                _ = store.acceptCorptieTask(CorptieTask(id: taskIDs[index], projectId: projectIDs[index],
+                _ = store.acceptWorkerSession(CorptieWorkerSession(id: workerSessionIDs[index], projectId: projectIDs[index],
                     title: "Switch task \(index)",   priority: "medium",
                     lifecycleState: "todo", mainRoleId: nil, currentSessionId: ids[index], executionStatus: "idle",
                     createdAt: "2026-10-24", updatedAt: "2026-10-24"))
                 _ = store.acceptCreatedSession(TaskSession(id: ids[index], title: "Switch task \(index)", agent: "Fixture",
-                    roleId: nil, sessionKind: .worker, projectId: projectIDs[index], taskId: taskIDs[index], status: .complete,
+                    roleId: nil, sessionKind: .worker, projectId: projectIDs[index], workerSessionId: workerSessionIDs[index], status: .complete,
                     progress: 1, summary: "", suggestedOptions: nil, suggestedPrompt: nil, activityStatus: nil,
                     updatedAt: "2026-10-24", accent: .cyan, archived: false, pinned: false, sortOrder: 0, capabilities: nil, external: nil))
                 client.storeCachedDetail(fixture.detail, for: ids[index], timelineRevision: 0)
@@ -605,27 +605,27 @@ final class SessionSwitchOptimizationTests: XCTestCase {
             "Same ID, source signature and row count must not conceal a content edit")
     }
 
-    private func task(_ id: String = "task:one", current: String? = nil) -> CorptieTask {
-        var value = CorptieTask(id: id, projectId: "project:one", title: id,
+    private func task(_ id: String = "task:one", current: String? = nil) -> CorptieWorkerSession {
+        var value = CorptieWorkerSession(id: id, projectId: "project:one", title: id,
             priority: "medium", lifecycleState: "todo", mainRoleId: nil, currentSessionId: current,
             executionStatus: "idle", createdAt: "2026-09-01", updatedAt: "2026-09-01")
         value.logicalSessionId = "logical:" + id
         return value
     }
 
-    private func session(_ id: String, taskID: String? = "task:one", archived: Bool = false,
+    private func session(_ id: String, workerSessionID: String? = "task:one", archived: Bool = false,
                          updatedAt: String = "2026-09-01", status: TaskStatus = .complete) -> TaskSession {
         var value = TaskSession(id: id, title: id, agent: "Fixture", roleId: nil, sessionKind: .worker,
-            projectId: "project:one", taskId: taskID, status: status, progress: 0, summary: "",
+            projectId: "project:one", workerSessionId: workerSessionID, status: status, progress: 0, summary: "",
             suggestedOptions: nil, suggestedPrompt: nil, activityStatus: nil, updatedAt: updatedAt,
             accent: .cyan, archived: archived, pinned: false, sortOrder: 0, capabilities: nil, external: nil)
-        value.logicalSessionId = taskID.map { "logical:" + $0 }
+        value.logicalSessionId = workerSessionID.map { "logical:" + $0 }
         return value
     }
 
     func testAmbiguousLogicalOwnerCannotSelectOrAnimateALegacyRow() {
         let sessions = [session("old"), session("latest", updatedAt: "2026-09-03", status: .running),
-            session("archived", archived: true), session("foreign", taskID: "task:other")]
+            session("archived", archived: true), session("foreign", workerSessionID: "task:other")]
         let lookup = TaskSessionLookup(sessions: sessions)
         for current in [nil, "old", "latest", "archived", "foreign", "missing", " latest ", ""] as [String?] {
             var task = task(current: current)
@@ -638,15 +638,15 @@ final class SessionSwitchOptimizationTests: XCTestCase {
 
     func testIndexRefreshesForContentRebindingDeletionAndReorder() {
         let store = SessionIndexStore()
-        let first = [session("one"), session("two", taskID: "task:two")]
+        let first = [session("one"), session("two", workerSessionID: "task:two")]
         store.replaceAll(with: first)
         XCTAssertEqual(store.taskSessionLookup.session(for: task())?.id, "one")
-        let rebound = [session("two", taskID: "task:one", status: .running)]
+        let rebound = [session("two", workerSessionID: "task:one", status: .running)]
         store.replaceAll(with: rebound)
         XCTAssertEqual(store.taskSessionLookup.session(for: task())?.id, "two")
         XCTAssertEqual(store.taskSessionLookup.activity(for: task()), .processing)
         store.beginReorder()
-        store.replaceAll(with: [session("two", taskID: "task:other")])
+        store.replaceAll(with: [session("two", workerSessionID: "task:other")])
         XCTAssertNil(store.taskSessionLookup.session(for: task()))
         store.endReorder(authoritativeSessions: [])
         XCTAssertNil(store.taskSessionLookup.session(for: task()))
@@ -693,7 +693,7 @@ final class SessionSwitchOptimizationTests: XCTestCase {
             ConsoleOutlineProjectionKey(entityRevision: 2, sessionRevision: 2, search: "query", sort: .standard),
             ConsoleOutlineProjectionKey(entityRevision: 2, sessionRevision: 2, search: "query", sort: .updated),
             ConsoleOutlineProjectionKey(entityRevision: 2, sessionRevision: 2, search: "query", sort: .updated,
-                expandedTaskIDs: ["task:parent"])
+                expandedWorkerSessionIDs: ["task:parent"])
         ] { await store.prepare(key: key, tasks: [task()], projects: [], sessions: []) }
         XCTAssertEqual(store.computationCount, 6)
     }
@@ -710,8 +710,8 @@ final class SessionSwitchOptimizationTests: XCTestCase {
     func testArchiveProjectionPreparesDeduplicatedRowsAndSearchBeforeDisclosure() async {
         var archivedTask = task("task:archive")
         archivedTask.archived = true
-        let duplicate = session("duplicate", taskID: archivedTask.id, archived: true)
-        let history = session("history", taskID: "task:history", archived: true)
+        let duplicate = session("duplicate", workerSessionID: archivedTask.id, archived: true)
+        let history = session("history", workerSessionID: "task:history", archived: true)
         let rows = [SessionRowModel(session: duplicate), SessionRowModel(session: history)]
         let store = ConsoleOutlineProjectionStore()
         let key = ConsoleOutlineProjectionKey(entityRevision: 1, sessionRevision: 0, search: "", sort: .standard,
@@ -726,7 +726,7 @@ final class SessionSwitchOptimizationTests: XCTestCase {
     }
 
     func testTaskLookupBenchmarkReportsEquivalentResults() {
-        let sessions = (0..<1000).map { session("session:\($0)", taskID: "task:\($0)") }
+        let sessions = (0..<1000).map { session("session:\($0)", workerSessionID: "task:\($0)") }
         let tasks = (0..<1000).map { task("task:\($0)") }
         let start = ContinuousClock.now
         let scanned = tasks.map { ConsoleTaskSelectionPolicy.session(for: $0, in: sessions)?.id }

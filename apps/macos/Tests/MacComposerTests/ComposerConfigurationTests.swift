@@ -427,7 +427,7 @@ final class ComposerConfigurationTests: XCTestCase {
         let client = BackendClient(appState: store)
         _ = try store.deviceProjects.insert(project, created: true)
         var session = TaskSession.workspace(try XCTUnwrap(route.workspaceScope), owner: "logical:slider",
-            task: "task:slider", project: "p", title: "Slider", role: nil, updated: "now", status: "running")
+            project: "p", title: "Slider", role: nil, updated: "now", status: "running")
         let capabilities = """
         {"schemaVersion":1,"sessionId":"session:slider","providerId":"engine","currentModel":"m","currentReasoningLevel":"medium",
          "readMessages":true,"send":{"available":true},"stop":{"available":true},"switchReasoning":{"available":true},

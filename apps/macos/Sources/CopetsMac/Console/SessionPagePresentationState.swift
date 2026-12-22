@@ -84,7 +84,7 @@ final class SessionPageRenderInputs {
     private(set) var sendFailure: String?
     private(set) var restarting = false
     private(set) var verifyingBinding = false
-    private(set) var tasks: [CorptieTask] = []
+    private(set) var tasks: [CorptieWorkerSession] = []
     private(set) var projects: [Project] = []
     private(set) var projectName: String?
     private(set) var roles: [Role] = []
@@ -353,7 +353,7 @@ final class SessionPageRenderInputs {
     }
     private func matchesScope(_ current: TaskSession) -> Bool {
         !businessHandle.retired && current.hasValidProductClassification
-            && current.id == scope.sessionID && current.taskId == scope.taskID && current.projectId == scope.projectID
+            && current.id == scope.sessionID && current.workerSessionId == scope.workerSessionID && current.projectId == scope.projectID
             && scope.serverID == backend.baseURL.absoluteString && scope.ownerID == backend.detailBusinessOwnerID
     }
     private func observe<P: Publisher>(_ publisher: P, _ change: Changes) where P.Failure == Never {

@@ -566,7 +566,7 @@ final class AppTabRouter: ObservableObject {
     var selectedTab: AppTab { selectionState.selectedTab }
     // 待选中的 session id：Sessions Tab 出现后消费它并清空。
     @Published var pendingSessionId: String?
-    @Published private(set) var pendingTaskId: String?
+    @Published private(set) var pendingWorkerSessionId: String?
     @Published private(set) var pendingSessionNavigationSource: SessionNavigationSource?
     @Published var pendingAutomationId: String?
     /// 角色与记忆是设置内的分类。它们仍需从会话/任务详情直达，
@@ -652,19 +652,19 @@ final class AppTabRouter: ObservableObject {
 
     func openSession(_ sessionId: String, source: SessionNavigationSource) {
         navigationError = nil
-        pendingTaskId = nil
+        pendingWorkerSessionId = nil
         pendingSessionNavigationSource = source
         pendingSessionId = sessionId
         selectTab(.console)
     }
 
     func openTaskSession(
-        taskId: String,
+        workerSessionId: String,
         sessionId: String,
         source: SessionNavigationSource
     ) {
         navigationError = nil
-        pendingTaskId = taskId
+        pendingWorkerSessionId = workerSessionId
         pendingSessionNavigationSource = source
         pendingSessionId = sessionId
         selectTab(.console)
@@ -673,7 +673,7 @@ final class AppTabRouter: ObservableObject {
     func consumeSessionNavigation(_ requestedSessionId: String) {
         guard pendingSessionId == requestedSessionId else { return }
         pendingSessionId = nil
-        pendingTaskId = nil
+        pendingWorkerSessionId = nil
         pendingSessionNavigationSource = nil
     }
 
@@ -720,7 +720,7 @@ final class AppTabRouter: ObservableObject {
     func failSessionNavigation(_ sessionId: String) {
         navigationError = L10nFormat("Session %@ could not be loaded.", sessionId)
         pendingSessionId = nil
-        pendingTaskId = nil
+        pendingWorkerSessionId = nil
         pendingSessionNavigationSource = nil
     }
 }

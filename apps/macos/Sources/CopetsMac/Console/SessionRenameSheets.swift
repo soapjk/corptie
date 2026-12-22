@@ -81,10 +81,10 @@ struct RenameCorptieTaskSheet: View {
     @State private var autoTitleEnabled: Bool
     @State private var isSaving = false
     @State private var saveError: String?
-    let task: CorptieTask
+    let task: CorptieWorkerSession
     let close: () -> Void
 
-    init(task: CorptieTask, close: @escaping () -> Void) {
+    init(task: CorptieWorkerSession, close: @escaping () -> Void) {
         self.task = task
         self.close = close
         _title = State(initialValue: task.title)
@@ -153,7 +153,7 @@ struct RenameCorptieTaskSheet: View {
         isSaving = true
         saveError = nil
         Task {
-            if await entityClient.updateCorptieTask(taskId: task.id, title: title == task.title ? nil : trimmedTitle,
+            if await entityClient.updateWorkerSession(workerSessionId: task.id, title: title == task.title ? nil : trimmedTitle,
                 autoTitleEnabled: autoTitleEnabled) != nil {
                 close()
             } else {

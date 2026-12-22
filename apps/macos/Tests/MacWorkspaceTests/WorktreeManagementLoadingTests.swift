@@ -533,7 +533,7 @@ struct WorktreeManagementLoadingTests {
             MainSidebarSlot(controller: controller).frame(width: 312).background(WorkbenchStyle.sidebarColor)
             Divider()
             WorktreeManagementView(client: client, sidebar: chrome, backendClient: backend) {
-                ClientTaskHierarchyAPI(transport: transport, surface: .local)
+                ClientWorkerSessionHierarchyAPI(transport: transport, surface: .local)
             }
             .environmentObject(TabSidebarState(tab: .worktrees))
             .environment(\.mainSidebarController, SidebarReference(controller))
@@ -597,7 +597,7 @@ struct WorktreeManagementLoadingTests {
             let actions = ["createChild", "mergeChildren", "syncChildren", "mergeToParent", "syncFromParent", "syncFromMain", "promoteToMain"]
             tree["changedFiles"] = (1...12).map { "file-\($0).swift" }
             tree["hierarchy"] = [
-                "version": 1, "role": "parent", "taskId": "task:c3c2", "rootTaskId": "task:c3c2",
+                "version": 1, "role": "parent", "workerSessionId": "task:c3c2", "rootWorkerSessionId": "task:c3c2",
                 "rootLogicalSessionId": "logical:c3c2", "hierarchyRevision": 1, "bindingRevision": 1,
                 "comparison": ["kind": "main", "worktreeId": "wt:main", "branchName": "main",
                                "ahead": 0, "behind": behind] as [String: Any],

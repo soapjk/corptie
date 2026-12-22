@@ -14,7 +14,7 @@ struct PadProjectActivityTests {
         func worker(_ id: String, _ status: String) -> String {
             """
             {"id":"session:\(id)","logicalSessionId":"logical:\(id)","title":"Worker \(id)",
-             "sessionKind":"worker","taskId":"task:\(id)","projectId":"work:\(id == "c" ? "2" : "1")",
+             "sessionKind":"worker","workerSessionId":"task:\(id)","projectId":"work:\(id == "c" ? "2" : "1")",
              "executionStatus":"\(status)","updatedAt":"now"}
             """
         }
@@ -30,8 +30,8 @@ struct PadProjectActivityTests {
         """.utf8))
         workspace.applyRealtimeState(snapshot)
         #expect(workspace.processingProjectIDs == ["work:1"])
-        #expect(workspace.sessionIDByTaskID["task:a"] == nil)
-        #expect(workspace.sessionIDByTaskID["task:b"] == "session:b")
+        #expect(workspace.sessionIDByWorkerSessionID["task:a"] == nil)
+        #expect(workspace.sessionIDByWorkerSessionID["task:b"] == "session:b")
         func change(_ id: String, _ status: String) throws {
             let revision = workspace.realtimeStateRevision
             let delta = try decoder.decode(ClientInventoryDelta.self, from: Data("""
@@ -59,6 +59,36 @@ struct PadProjectActivityTests {
         #expect(workspace.processingProjectIDs.isEmpty)
     }
 
+    @Test func reservedWorkerWaitsForItsOwnProjectionAndIgnoresShadowActivity() throws {
+        let workspace = PadWorkspace()
+        let decoder = JSONDecoder()
+        workspace.tasks = try decoder.decode([ClientWorkerSession].self, from: Data("""
+        [{"id":"session:owner","title":"Worker","projectId":"w","lifecycleState":"active",
+          "executionStatus":"idle","updatedAt":"now"}]
+        """.utf8))
+        workspace.sessions = try decoder.decode([ClientSession].self, from: Data("""
+        [{"id":"session:shadow-row","workerSessionId":"session:owner","logicalSessionId":"session:shadow",
+          "shadowOwnerSessionId":"session:owner","sessionKind":"worker","title":"Shadow","projectId":"w",
+          "executionStatus":"running","lastAgentMessageSequence":9,"lastMessageAt":"2026-12-22","updatedAt":"now"}]
+        """.utf8))
+        workspace.rebuildGroups()
+        #expect(workspace.tasksByProject["w"]?.first?.id == "session:owner")
+        #expect(workspace.sessionIDByWorkerSessionID["session:owner"] == nil)
+        #expect(workspace.activityByWorkerSessionID["session:owner"] == .noSession)
+        #expect(workspace.processingProjectIDs.isEmpty)
+        #expect(workspace.unreadProjectIDs.isEmpty)
+        #expect(workspace.latestSessionActivityByProject["w"] == nil)
+
+        workspace.sessions.append(try decoder.decode(ClientSession.self, from: Data("""
+        {"id":"session:public-row","workerSessionId":"session:owner","sessionKind":"worker",
+         "title":"Worker","projectId":"w","executionStatus":"running","lastMessageAt":"2026-12-21","updatedAt":"now"}
+        """.utf8)))
+        workspace.rebuildGroups()
+        #expect(workspace.sessionIDByWorkerSessionID["session:owner"] == "session:public-row")
+        #expect(workspace.processingProjectIDs == ["w"])
+        #expect(workspace.latestSessionActivityByProject["w"] == "2026-12-21")
+    }
+
     @Test func partialInventoryWaitsForTheCurrentRowAndDropsItOnArchive() throws {
         let workspace = PadWorkspace()
         let decoder = JSONDecoder()
@@ -66,7 +96,7 @@ struct PadProjectActivityTests {
             var task = ["id":"t", "title":"T", "projectId":"w", "lifecycleState":"active",
                         "executionStatus":"running", "updatedAt":"now"]
             if removed.isEmpty { task["currentSessionId"] = "live" }
-            let rows = ids.map { ["id":$0, "title":$0, "taskId":"t", "projectId":"w",
+            let rows = ids.map { ["id":$0, "title":$0, "workerSessionId":"t", "projectId":"w",
                                   "executionStatus":"running", "updatedAt":"now"] }
             let payload: [String: Any] = [
                 "baseRevision": revision - 1, "revision": revision, "reset": revision == 1,
@@ -88,13 +118,13 @@ struct PadProjectActivityTests {
     @Test func logicalActivityNeverUsesACollidingRowOrAnAmbiguousOwner() throws {
         let workspace = PadWorkspace()
         let decoder = JSONDecoder()
-        workspace.tasks = try decoder.decode([ClientTask].self, from: Data("""
+        workspace.tasks = try decoder.decode([ClientWorkerSession].self, from: Data("""
         [{"id":"t","title":"T","projectId":"w","lifecycleState":"active","executionStatus":"running",
           "logicalSessionId":"logical:owner","currentSessionId":"old","updatedAt":"now"}]
         """.utf8))
         func row(_ id: String, _ owner: String, _ status: String, archived: Bool = false) throws -> ClientSession {
             try decoder.decode(ClientSession.self, from: Data("""
-            {"id":"\(id)","logicalSessionId":"\(owner)","projectId":"w","taskId":"t","sessionKind":"worker",
+            {"id":"\(id)","logicalSessionId":"\(owner)","projectId":"w","workerSessionId":"t","sessionKind":"worker",
              "title":"T","executionStatus":"\(status)","archived":\(archived),"updatedAt":"now"}
             """.utf8))
         }
@@ -102,15 +132,15 @@ struct PadProjectActivityTests {
                                   row("logical:owner", "logical:other", "running")]
         workspace.rebuildGroups()
         #expect(workspace.processingProjectIDs.isEmpty)
-        #expect(workspace.sessionIDByTaskID["t"] == nil)
+        #expect(workspace.sessionIDByWorkerSessionID["t"] == nil)
         workspace.sessions.append(try row("new", "logical:owner", "running"))
         workspace.rebuildGroups()
         #expect(workspace.processingProjectIDs == ["w"])
-        #expect(workspace.sessionIDByTaskID["t"] == "new")
+        #expect(workspace.sessionIDByWorkerSessionID["t"] == "new")
         workspace.sessions.append(try row("duplicate", "logical:owner", "running"))
         workspace.rebuildGroups()
         #expect(workspace.processingProjectIDs.isEmpty)
-        #expect(workspace.sessionIDByTaskID["t"] == nil)
+        #expect(workspace.sessionIDByWorkerSessionID["t"] == nil)
         workspace.sessions = [try row("new", "logical:owner", "running", archived: true)]
         workspace.rebuildGroups()
         #expect(workspace.processingProjectIDs.isEmpty)
@@ -122,40 +152,40 @@ struct PadProjectActivityTests {
         defer { defaults.removePersistentDomain(forName: key) }
         let workspace = PadWorkspace(defaults: defaults)
         let decoder = JSONDecoder()
-        workspace.tasks = try decoder.decode([ClientTask].self, from: Data(#"[{"id":"t","title":"Task","projectId":"w","lifecycleState":"active","executionStatus":"running","currentSessionId":"s","updatedAt":"now"},{"id":"unbound","title":"Task","projectId":"w2","lifecycleState":"active","executionStatus":"running","updatedAt":"now"}]"#.utf8))
+        workspace.tasks = try decoder.decode([ClientWorkerSession].self, from: Data(#"[{"id":"t","title":"Task","projectId":"w","lifecycleState":"active","executionStatus":"running","currentSessionId":"s","updatedAt":"now"},{"id":"unbound","title":"Task","projectId":"w2","lifecycleState":"active","executionStatus":"running","updatedAt":"now"}]"#.utf8))
         func sessions(_ status: String) throws -> [ClientSession] {
             try decoder.decode([ClientSession].self, from: Data("""
-            [{"id":"s","title":"Task session","taskId":"t","projectId":"w","executionStatus":"\(status)","updatedAt":"now"},
+            [{"id":"s","title":"Task session","workerSessionId":"t","projectId":"w","executionStatus":"\(status)","updatedAt":"now"},
              {"id":"chat","title":"Discussion","projectId":"w","sessionKind":"projectChat","executionStatus":"running","updatedAt":"now"}]
             """.utf8))
         }
         workspace.sessions = try sessions("failed")
         workspace.rebuildGroups()
         #expect(workspace.processingProjectIDs.isEmpty)
-        #expect(workspace.executionByTaskID["t"] == "failed")
-        #expect(workspace.activityByTaskID["t"] == .failed)
-        #expect(workspace.activityByTaskID["unbound"] == .noSession)
-        #expect(workspace.sessionIDByTaskID["t"] == nil)
+        #expect(workspace.executionByWorkerSessionID["t"] == "failed")
+        #expect(workspace.activityByWorkerSessionID["t"] == .failed)
+        #expect(workspace.activityByWorkerSessionID["unbound"] == .noSession)
+        #expect(workspace.sessionIDByWorkerSessionID["t"] == nil)
         #expect(workspace.discussionsByProject["w"]?.first?.id == "chat")
         workspace.sessions = try sessions("running")
         workspace.rebuildGroups()
         #expect(workspace.processingProjectIDs == ["w"])
-        #expect(workspace.activityByTaskID["t"] == .processing)
+        #expect(workspace.activityByWorkerSessionID["t"] == .processing)
         workspace.sessions = try sessions("completed")
         workspace.rebuildGroups()
         #expect(workspace.processingProjectIDs.isEmpty)
-        #expect(workspace.executionByTaskID["t"] == "completed")
-        #expect(workspace.activityByTaskID["t"] == .idle)
-        workspace.sessions += try decoder.decode([ClientSession].self, from: Data(#"[{"id":"older","title":"Old","taskId":"unbound","executionStatus":"failed","updatedAt":"2026-09-18"},{"id":"latest","title":"Latest","taskId":"unbound","executionStatus":"running","updatedAt":"2026-09-19"}]"#.utf8))
+        #expect(workspace.executionByWorkerSessionID["t"] == "completed")
+        #expect(workspace.activityByWorkerSessionID["t"] == .idle)
+        workspace.sessions += try decoder.decode([ClientSession].self, from: Data(#"[{"id":"older","title":"Old","workerSessionId":"unbound","executionStatus":"failed","updatedAt":"2026-09-18"},{"id":"latest","title":"Latest","workerSessionId":"unbound","executionStatus":"running","updatedAt":"2026-09-19"}]"#.utf8))
         workspace.rebuildGroups()
-        #expect(workspace.activityByTaskID["unbound"] == .noSession)
-        #expect(workspace.sessionIDByTaskID["unbound"] == nil)
+        #expect(workspace.activityByWorkerSessionID["unbound"] == .noSession)
+        #expect(workspace.sessionIDByWorkerSessionID["unbound"] == nil)
         #expect(workspace.processingProjectIDs.isEmpty)
         workspace.tasks = []
         workspace.rebuildGroups()
-        #expect(workspace.executionByTaskID.isEmpty)
-        #expect(workspace.activityByTaskID.isEmpty)
-        #expect(workspace.sessionIDByTaskID.isEmpty)
+        #expect(workspace.executionByWorkerSessionID.isEmpty)
+        #expect(workspace.activityByWorkerSessionID.isEmpty)
+        #expect(workspace.sessionIDByWorkerSessionID.isEmpty)
     }
 
     @Test func onlyFormalTimelineMessagesUpdateActivityWithoutServerInventory() throws {
@@ -170,14 +200,14 @@ struct PadProjectActivityTests {
          {"id":"w2","name":"Project 2","status":"active","updatedAt":"2026-09-02"}]
         """.utf8))
 
-        workspace.tasks = try decoder.decode([ClientTask].self, from: Data("""
+        workspace.tasks = try decoder.decode([ClientWorkerSession].self, from: Data("""
         [{"id":"t1","title":"Task 1","projectId":"w1","lifecycleState":"active","executionStatus":"running","currentSessionId":"s1","updatedAt":"2026-09-01"},
          {"id":"t2","title":"Task 2","projectId":"w2","lifecycleState":"active","executionStatus":"running","currentSessionId":"s2","updatedAt":"2026-09-02"}]
         """.utf8))
 
         workspace.sessions = try decoder.decode([ClientSession].self, from: Data("""
-        [{"id":"s1","title":"Task 1 Session","projectId":"w1","taskId":"t1","executionStatus":"running","lastMessageAt":"2026-09-01","updatedAt":"2026-09-01"},
-         {"id":"s2","title":"Task 2 Session","projectId":"w2","taskId":"t2","executionStatus":"running","lastMessageAt":"2026-09-02","updatedAt":"2026-09-02"},
+        [{"id":"s1","title":"Task 1 Session","projectId":"w1","workerSessionId":"t1","executionStatus":"running","lastMessageAt":"2026-09-01","updatedAt":"2026-09-01"},
+         {"id":"s2","title":"Task 2 Session","projectId":"w2","workerSessionId":"t2","executionStatus":"running","lastMessageAt":"2026-09-02","updatedAt":"2026-09-02"},
          {"id":"chat1","title":"Chat 1","executionStatus":"complete","lastMessageAt":"2026-09-01","updatedAt":"2026-09-01"},
          {"id":"chat2","title":"Chat 2","executionStatus":"complete","lastMessageAt":"2026-09-02","updatedAt":"2026-09-02"}]
         """.utf8))
@@ -295,8 +325,8 @@ struct PadProjectActivityTests {
         #expect(workspace.independentSessions.map(\.id) == ["chat1", "chat2"])
         #expect(PadOutlineSort.updated.tasks(workspace.tasks, latestSessionActivity: workspace.latestSessionActivityByTask).map(\.id) == ["t1", "t2"])
 
-        // A logical worker without a historical taskId still contributes formal message activity.
-        let unboundTask = try decoder.decode(ClientTask.self, from: Data("""
+        // A logical worker without a historical workerSessionId still contributes formal message activity.
+        let unboundTask = try decoder.decode(ClientWorkerSession.self, from: Data("""
         {"id":"t3","title":"Task 3","projectId":"w1","lifecycleState":"active","executionStatus":"running","logicalSessionId":"logical:three","currentSessionId":"s3","updatedAt":"2026-09-01"}
         """.utf8))
         let workerSession = try decoder.decode(ClientSession.self, from: Data("""

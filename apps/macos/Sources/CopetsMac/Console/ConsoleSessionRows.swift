@@ -81,7 +81,7 @@ struct SessionSidebarFunctionBarGlassModifier: ViewModifier {
 struct ConsoleSessionRow<MenuContent: View>: View {
     var isSelected = false
     var runningChildren = 0
-    var task: CorptieTask? = nil
+    var task: CorptieWorkerSession? = nil
     var projectName: String? = nil
     var showsHoverFeedback = true
     var isActive = true
@@ -104,7 +104,7 @@ struct ConsoleSessionRow<MenuContent: View>: View {
             .contextMenu {
                 menuContent(session, $isRenaming)
             }
-            .taskSessionCleanupRow(BackgroundTaskCenter.shared.taskSessionCleanup, taskID: session.taskId,
+            .taskSessionCleanupRow(BackgroundTaskCenter.shared.taskSessionCleanup, workerSessionID: session.workerSessionId,
                                    sessionID: session.id, title: session.title, timestamp: session.lastMessageAt)
         .sheet(isPresented: $isRenaming) {
             // The sheet inherits the injected client. Observing it here would
@@ -141,8 +141,8 @@ struct ConsoleProjectChatRowContent: View {
 }
 
 @MainActor
-func outlineDeliveryAPI() throws -> ClientTaskHierarchyAPI {
-    ClientTaskHierarchyAPI(transport: try BackendTransport(endpoint: BackendEndpoint(CorptieAppEnvironment.backendBaseURL)), surface: .local)
+func outlineDeliveryAPI() throws -> ClientWorkerSessionHierarchyAPI {
+    ClientWorkerSessionHierarchyAPI(transport: try BackendTransport(endpoint: BackendEndpoint(CorptieAppEnvironment.backendBaseURL)), surface: .local)
 }
 
 struct OutlineActivityLabel: View {
@@ -160,7 +160,7 @@ struct OutlineActivityLabel: View {
 
 struct ConsoleTaskRowContent: View {
     var showsHoverFeedback = true
-    let task: CorptieTask
+    let task: CorptieWorkerSession
     var projectName: String? = nil
     var runningChildren = 0
     var session: TaskSession? = nil
@@ -180,7 +180,7 @@ struct ConsoleTaskRowContent: View {
 struct ConsoleObservedSessionItem: View {
     @ObservedObject var row: SessionRowModel
     var title: String?
-    var task: CorptieTask?
+    var task: CorptieWorkerSession?
     var projectName: String?
     var runningChildren = 0
     var showsHoverFeedback = true
@@ -261,7 +261,7 @@ struct ConsoleSessionListItem: View {
     var inProjectOutline = false
     let title: String
     var runningChildren = 0
-    var task: CorptieTask? = nil
+    var task: CorptieWorkerSession? = nil
     var session: TaskSession? = nil
     var projectName: String? = nil
     var isSelected = false
@@ -281,7 +281,7 @@ struct ConsoleSessionListItem: View {
     }
 
     private var outlineActivity: ChildOutlineActivity? {
-        guard let task, task.parentTaskId != nil, let activity = task.hierarchy?.activity else { return nil }
+        guard let task, task.parentWorkerSessionId != nil, let activity = task.hierarchy?.activity else { return nil }
         if ["conflict_resolution", "preparation", "delivery", "code_delivery", "artifact_delivery", "reclamation", "reclamation_request"].contains(activity.phase) { return activity }
         if sessionActivity == .processing, activity.phase == "execution" { return nil }
         if [.processing, .failed, .waitingForInput, .paused].contains(sessionActivity),
@@ -368,7 +368,7 @@ struct ConsoleSessionListItem: View {
             OutlineDeliveryButton(target: target, api: { try outlineDeliveryAPI() }) {
                 OutlineActivityLabel(activity: activity).padding(.vertical, 4)
             }
-            .accessibilityIdentifier("task.deliveryStatus." + target.taskId)
+            .accessibilityIdentifier("task.deliveryStatus." + target.workerSessionId)
         } else if let task, let activity = action, let sessionId = activity.sessionId {
             Button {
                 AppDelegate.shared?.openProcessing(session: sessionId, message: activity.messageId, title: activity.title, reason: activity.reason, jobID: activity.jobId)
@@ -478,9 +478,9 @@ private struct ConsoleSessionLines<Status: View>: View {
 }
 
 extension View {
-    func taskSessionCleanupRow(_ cleanup: TaskSessionCleanup, taskID: String?, sessionID: String?,
+    func taskSessionCleanupRow(_ cleanup: TaskSessionCleanup, workerSessionID: String?, sessionID: String?,
                                title: String, timestamp: String? = nil) -> some View {
-        taskSessionCleanupRow(cleanup, taskID: taskID, sessionID: sessionID, title: title) { undo in
+        taskSessionCleanupRow(cleanup, workerSessionID: workerSessionID, sessionID: sessionID, title: title) { undo in
             ConsoleSessionLines(title: title, timestamp: timestamp, pending: true) { undo }
         }
     }
@@ -537,7 +537,7 @@ struct ConsoleChildProgress: View {
 func sessionMatchingPendingSelection(_ pendingSessionId: String?, in sessions: [TaskSession]) -> TaskSession? {
     guard let pendingSessionId = normalizedSessionRouteIdentifier(pendingSessionId) else { return nil }
     // Preserve the canonical Session id as the highest-priority match. Logical
-    // and Provider ids are accepted only as route aliases so a CorptieTask created
+    // and Provider ids are accepted only as route aliases so a CorptieWorkerSession created
     // before/after a workspace or Provider transition still opens the same
     // product Session instead of failing hydration or selecting another row.
     if let exact = sessions.first(where: { $0.id == pendingSessionId }) {

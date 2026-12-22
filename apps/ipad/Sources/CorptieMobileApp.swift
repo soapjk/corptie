@@ -354,7 +354,7 @@ struct WorkspaceView: View {
             case .deleteTask(let task, let reason):
                 PadDeleteTaskSheet(connection: connection, commands: commands, task: task, cleanupReason: reason) {
                     if let selected = workspace.selection,
-                       workspace.sessionsByID[selected]?.taskId == task.id {
+                       workspace.sessionsByID[selected]?.workerSessionId == task.id {
                         workspace.selection = nil
                     }
                 }
@@ -610,8 +610,10 @@ struct WorkspaceView: View {
         creatingConversation = true
     }
 
-    private func openTaskCreation(_ project: ClientProject, parent: ClientTask? = nil) {
-        let candidates = workspace.sessions.filter { $0.projectId == project.id }
+    private func openTaskCreation(_ project: ClientProject, parent: ClientWorkerSession? = nil) {
+        let candidates = workspace.sessions.filter {
+            $0.projectId == project.id && !$0.archived && $0.sessionPurpose != .coordinationShadow
+        }
         if let existing = taskCreationStates[project.id], existing.matches(connection),
            existing.pending != nil || candidates.contains(where: { $0.id == existing.sourceSessionID }) {
             if existing.pending == nil {existing.selectParent(parent)}
@@ -1224,7 +1226,7 @@ struct ConversationView: View {
 
     private var headerInfo: (title: String, session: ClientSession?, scheduled: Bool) {
         let session = workspace.sessionsByID[sessionID]
-        let task = workspace.tasks.first(where: { $0.id == session?.taskId })
+        let task = workspace.tasks.first(where: { $0.id == session?.workerSessionId })
         let rawTitle = session?.title ?? task?.title ?? "会话"
         let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "会话" : rawTitle
         return (title, session, task?.hasPendingScheduledWake == true)
@@ -2186,8 +2188,8 @@ private struct PadCollaborationCard: View {
                     VStack(alignment: .leading, spacing: 6) {
                         detail("来源项目", presentation?.sourceProject)
                         detail("目标项目", presentation?.targetProject)
-                        detail("来源会话", presentation?.sourceTaskID)
-                        detail("目标会话", presentation?.targetTaskID)
+                        detail("来源会话", presentation?.sourceWorkerSessionID)
+                        detail("目标会话", presentation?.targetWorkerSessionID)
                         detail("Channel", presentation?.channelID)
                     }
                     .padding(.top, 6)
@@ -2229,8 +2231,8 @@ private struct PadCollaborationCard: View {
     }
 
     private var hasDetails: Bool {
-        [presentation?.sourceProject, presentation?.targetProject, presentation?.sourceTaskID,
-         presentation?.targetTaskID, presentation?.channelID].contains { $0 != nil }
+        [presentation?.sourceProject, presentation?.targetProject, presentation?.sourceWorkerSessionID,
+         presentation?.targetWorkerSessionID, presentation?.channelID].contains { $0 != nil }
     }
 
     @ViewBuilder private func detail(_ label: String, _ value: String?) -> some View {

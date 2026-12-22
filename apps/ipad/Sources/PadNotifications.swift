@@ -484,7 +484,7 @@ final class PadNotificationManager {
         _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
     }
 
-    func syncSessions(_ sessions: [ClientSession], projects: [ClientProject], tasks: [ClientTask]) {
+    func syncSessions(_ sessions: [ClientSession], projects: [ClientProject], tasks: [ClientWorkerSession]) {
         let resourceIndex = NotificationResourceIndex(projects: projects, tasks: tasks, sessions: sessions)
         let snapshots = sessions.compactMap {
             PadSessionNotificationSnapshot($0, resourceContext: resourceIndex.context(forSessionID: $0.id))
@@ -497,7 +497,7 @@ final class PadNotificationManager {
     func syncAutomations(
         _ items: [ClientControlItem],
         projects: [ClientProject],
-        tasks: [ClientTask],
+        tasks: [ClientWorkerSession],
         sessions: [ClientSession]
     ) {
         let resourceIndex = NotificationResourceIndex(projects: projects, tasks: tasks, sessions: sessions)

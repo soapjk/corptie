@@ -4,10 +4,10 @@ import Testing
 
 struct SessionAPITests {
     @Test func taskCreationSharesBusinessFieldsAndKeepsSourceAndDestinationDistinct() throws {
-        var input = ClientTaskCreation(requestId: "task:1", projectId: "p", title: "Task", mainRoleId: "r", providerId: "provider")
-        input.parentTaskId = "task:parent"
+        var input = ClientWorkerSessionCreation(requestId: "session:1", projectId: "p", title: "Task", mainRoleId: "r", providerId: "provider")
+        input.parentWorkerSessionId = "task:parent"
         #expect(throws: ClientServiceFailure.self) { try JSONEncoder().encode(input.directUserRequest) }
-        input.parentLogicalSessionId = "logical:parent"
+        input.parentWorkerSessionId = "logical:parent"
         input.model = "model"
         func fields(_ value: some Encodable) throws -> [String: String] {
             try JSONDecoder().decode([String: String].self, from: JSONEncoder().encode(value))
@@ -17,21 +17,65 @@ struct SessionAPITests {
         let requestID = paired.removeValue(forKey: "requestId")
         let id = local.removeValue(forKey: "id")
         let key = local.removeValue(forKey: "idempotencyKey")
-        #expect(requestID == "task:1")
+        #expect(requestID == "session:1")
         #expect(id == requestID && key == requestID)
         #expect(paired == local)
         #expect(local["mainAgentId"] == "r")
-        #expect(local["parentLogicalSessionId"] == "logical:parent")
+        #expect(local["parentWorkerSessionId"] == "logical:parent")
+        #expect(local["parentLogicalSessionId"] == nil)
         #expect(local["parentTaskId"] == nil)
-        let raw = #"{"schemaVersion":1,"requestId":"task:1","sessionId":"source","kind":"create_task","status":"completed","updatedAt":"now","taskResult":{"projectId":"p","taskId":"task:1","sessionId":"thread","logicalSessionId":"logical:created"}}"#
+        let raw = #"{"schemaVersion":1,"requestId":"session:1","sessionId":"source","kind":"create_task","status":"completed","updatedAt":"now","taskResult":{"projectId":"p","workerSessionId":"session:1","sessionId":"thread","logicalSessionId":"session:1"}}"#
         let receipt = try JSONDecoder().decode(ClientCommandReceipt.self, from: Data(raw.utf8))
-        #expect(receipt.matchesTaskCreation(input, sourceSessionID: "source"))
-        #expect(!receipt.matchesTaskCreation(input, sourceSessionID: "other"))
-        #expect(receipt.completedTask(in: "other") == nil)
-        var result = try #require(receipt.completedTask(in: "p"))
-        #expect(result.deliverySessionID == "logical:created")
-        result.logicalSessionId = nil
-        #expect(result.deliverySessionID == "thread")
+        #expect(receipt.matchesWorkerSessionCreation(input, sourceSessionID: "source"))
+        #expect(!receipt.matchesWorkerSessionCreation(input, sourceSessionID: "other"))
+        #expect(receipt.completedWorkerSession(in: "other") == nil)
+        let result = try #require(receipt.completedWorkerSession(in: "p"))
+        #expect(result.deliverySessionID == "session:1")
+        #expect(result.sessionId == "thread")
+        let legacy = try JSONDecoder().decode(ClientWorkerSessionCreationResult.self,
+            from: Data(#"{"taskId":"task:old","sessionId":"thread","projectId":"p"}"#.utf8))
+        #expect(legacy.workerSessionId == nil)
+        #expect(legacy.deliverySessionID == "thread")
+        #expect(throws: ClientConnectionError.self) {
+            try JSONDecoder().decode(ClientCommandReceipt.self,
+                from: Data(raw.replacingOccurrences(of: #""logicalSessionId":"session:1""#, with: #""logicalSessionId":"session:other""#).utf8))
+        }
+    }
+
+    @Test func workerReservationsDoNotInventRuntimeRowsOrShadowOwnership() async throws {
+        let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://localhost")!), data: { request in
+            let url = try #require(request.url)
+            #expect(url.path == "/client/v1/worker-sessions")
+            let page = #"""
+            {"schemaVersion":1,"items":[{"id":"session:worker","parentWorkerSessionId":"logical:parent","projectId":"p",
+              "title":"Queued","lifecycleState":"todo","executionStatus":"idle","updatedAt":"now"}],"hasMore":false}
+            """#
+            return (Data(page.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }, bytes: { _ in throw CancellationError() })
+        let page = try await ClientInventory(transport: transport).workerSessions()
+        let worker = try #require(page.items.first)
+        #expect(worker.logicalSessionId == worker.id)
+        #expect(worker.parentLogicalSessionId == "logical:parent")
+        #expect(worker.currentSessionId == nil)
+
+        func runtime(_ fields: String) throws -> ClientSession {
+            let row = #"""
+            {"id":"session:row","title":"Main","executionStatus":"idle","updatedAt":"now","sessionKind":"worker",
+             "workerSessionId":"logical:owner"\#(fields)}
+            """#
+            return try JSONDecoder().decode(ClientSession.self, from: Data(row.utf8))
+        }
+        let main = try runtime("")
+        #expect(main.id == "session:row")
+        #expect(main.logicalSessionId == "logical:owner")
+        let shadow = try runtime(#","logicalSessionId":"session:shadow","sessionPurpose":"coordinationShadow""#)
+        #expect(shadow.logicalSessionId == "session:shadow")
+        let delegated = try runtime(#","logicalSessionId":"session:delegated","shadowOwnerSessionId":"logical:owner""#)
+        #expect(delegated.sessionPurpose == .coordinationShadow)
+        #expect(delegated.logicalSessionId == "session:delegated")
+        let child = try runtime(#","parentWorkerSessionId":"session:parent""#)
+        #expect(child.parentLogicalSessionId == "session:parent")
+        #expect(throws: ClientConnectionError.self) { try runtime(#","logicalSessionId":"session:other""#) }
     }
 
     @Test func creationAcceptsOriginalAndSharedRepliesAtTheSameEndpoint() async throws {
@@ -50,7 +94,7 @@ struct SessionAPITests {
         }
         let project = #"{"id":"p","name":"Demo"}"#
         for reply in [project, #"{"project":\#(project),"receipt":null}"#] {
-            let result = try JSONDecoder().decode(ClientCreatedProject<ClientTaskCreationOptions.Resource>.self, from: Data(reply.utf8))
+            let result = try JSONDecoder().decode(ClientCreatedProject<ClientWorkerSessionCreationOptions.Resource>.self, from: Data(reply.utf8))
             #expect(result.project.id == "p")
         }
     }
@@ -82,7 +126,7 @@ struct SessionAPITests {
         func fields(_ value: some Encodable) throws -> [String: Any] {
             try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any])
         }
-        var task = ClientTaskUpdate()
+        var task = ClientWorkerSessionUpdate()
         task.mainRoleId = "r"
         let local = try fields(task)
         #expect(local["mainAgentId"] as? String == "r")
@@ -92,7 +136,7 @@ struct SessionAPITests {
         #expect(project["name"] == nil)
         #expect(project["description"] as? String == "")
         #expect(project["requestId"] as? String == "edit")
-        let archive = try fields(ClientTaskArchive(archived: false))
+        let archive = try fields(ClientWorkerSessionArchive(archived: false))
         #expect(archive.count == 1 && archive["archived"] as? Bool == false)
     }
 
@@ -121,13 +165,13 @@ struct SessionAPITests {
             throw ClientServiceFailure(statusCode: 409, code: "STALE_SESSION_ROUTE")
         }, bytes: { _ in throw CancellationError() }))
         do {
-            _ = try await api.taskCommand(logicalSessionID: nil, command: .archive,
-                body: ClientTaskArchive(requestId: "original-request", archived: true))
+            _ = try await api.workerSessionCommand(logicalSessionID: nil, command: .archive,
+                body: ClientWorkerSessionArchive(requestId: "original-request", archived: true))
             Issue.record("Missing ownership must not submit")
         } catch let error as ClientServiceFailure { #expect(error.code == "SESSION_OWNERSHIP_UPGRADE_REQUIRED") }
         do {
-            _ = try await api.taskCommand(logicalSessionID: "logical:owner", command: .archive,
-                body: ClientTaskArchive(requestId: "original-request", archived: true))
+            _ = try await api.workerSessionCommand(logicalSessionID: "logical:owner", command: .archive,
+                body: ClientWorkerSessionArchive(requestId: "original-request", archived: true))
             Issue.record("Stale route must remain rejected")
         } catch let error as ClientServiceFailure { #expect(error.code == "STALE_SESSION_ROUTE") }
     }
@@ -138,7 +182,7 @@ struct SessionAPITests {
         #expect(session.logicalSessionId == "logical:stable")
         #expect(session.lifecycleState == "in_progress")
         #expect(session.executionStatus == "idle")
-        #expect(session.taskId == nil)
+        #expect(session.workerSessionId == nil)
         #expect(session.parentLogicalSessionId == "logical:parent")
         #expect(session.routingVersion == 4)
         #expect(session.bindingId == "binding:current")
@@ -204,7 +248,7 @@ struct SessionAPITests {
 
     @Test func projectBindingsPreserveLegacyIDsAndEncodeOnlyCanonicalFields() throws {
         let data = Data(#"{"requestId":"r","projectId":"work:old","title":"T","mainAgentId":"agent:a","providerId":"p"}"#.utf8)
-        let input = try JSONDecoder().decode(ClientTaskCreation.self, from: data)
+        let input = try JSONDecoder().decode(ClientWorkerSessionCreation.self, from: data)
         let encoded = try JSONEncoder().encode(input)
         let fields = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: String])
         #expect(fields["projectId"] == "work:old")
@@ -352,14 +396,14 @@ struct SessionAPITests {
         let transport = try BackendTransport(endpoint: BackendEndpoint(URL(string: "https://unit-test.invalid")!),
             bearerToken: "test-only", configuration: config)
         let api = ClientSessionAPI(transport: transport)
-        let input = ClientTaskCreation(requestId: "create_123", projectId: "project:test", title: "Task",
+        let input = ClientWorkerSessionCreation(requestId: "create_123", projectId: "project:test", title: "Task",
             mainRoleId: "agent:test", providerId: "provider:test")
-        let receipt = try await api.createTask(sourceSessionId: "session:test", input: input)
+        let receipt = try await api.createWorkerSession(sourceSessionId: "session:test", input: input)
         #expect(receipt.kind == "create_task")
-        #expect(receipt.taskResult?.taskId == "task:new")
+        #expect(receipt.taskResult?.workerSessionId == "logical:new")
         #expect(receipt.taskResult?.sessionId == "session:new")
         #expect(receipt.commandResult == nil)
-        let options = try await api.taskCreationOptions(sourceSessionId: "session:test", providerId: "provider:test")
+        let options = try await api.workerSessionCreationOptions(sourceSessionId: "session:test", providerId: "provider:test")
         #expect(options.project.id == "project:test")
         #expect(options.providers.first?.available == true)
         #expect(options.models.first?.reasoningLevels == ["high"])
@@ -372,13 +416,18 @@ struct SessionAPITests {
         let transport = try BackendTransport(endpoint: BackendEndpoint(URL(string: "https://unit-test.invalid")!),
             bearerToken: "test-only", configuration: config)
         let api = ClientSessionAPI(transport: transport)
-        let management = try await api.taskManagement(logicalSessionID: "logical:one")
+        await #expect(throws: ClientConnectionError.invalidResponse) {
+            try await api.workerSessionManagement(logicalSessionID: "logical:conflict")
+        }
+        let management = try await api.workerSessionManagement(logicalSessionID: "logical:one")
+        #expect(management.task.id == "logical:one")
         #expect(management.task.title == "Task")
         #expect(management.task.archived == false)
         #expect(management.actions.restart == ClientEntityAction(available: false, reason: "PROVIDER_INITIALIZING"))
         #expect(management.actions.delete.available)
         #expect(management.roles.map(\.id) == ["agent:test"])
-        let plan = try await api.taskDeletionPlan(logicalSessionID: "logical:one")
+        let plan = try await api.workerSessionDeletionPlan(logicalSessionID: "logical:one")
+        #expect(plan.workerSessionId == "logical:one")
         #expect(plan.status == "risky")
         #expect(plan.worktree?.branchName == "task/abc")
         #expect(plan.risks.first?.files == ["a.swift"])
@@ -386,16 +435,16 @@ struct SessionAPITests {
         let project = try await api.projectManagement(projectId: "project:one")
         #expect(project.project.name == "Project")
         #expect(project.actions.delete == ClientEntityAction(available: false, reason: "PROJECT_TASK_DELETING"))
-        var update = ClientTaskUpdate(requestId: "update_12345")
+        var update = ClientWorkerSessionUpdate(requestId: "update_12345")
         update.title = "Renamed"
         update.autoTitleEnabled = false
-        let renamed = try await api.taskCommand(logicalSessionID: "logical:one", command: .update, body: update)
+        let renamed = try await api.workerSessionCommand(logicalSessionID: "logical:one", command: .update, body: update)
         #expect(renamed.kind == "task_update")
         #expect(renamed.entityResult?.title == "Renamed")
         #expect(renamed.taskResult == nil && renamed.commandResult == nil)
-        var deletion = ClientTaskDeletion(requestId: "delete_12345")
+        var deletion = ClientWorkerSessionDeletion(requestId: "delete_12345")
         deletion.mode = "force"; deletion.acknowledgeDataLoss = true
-        let deleted = try await api.taskCommand(logicalSessionID: "logical:one", command: .delete, body: deletion)
+        let deleted = try await api.workerSessionCommand(logicalSessionID: "logical:one", command: .delete, body: deletion)
         #expect(deleted.entityResult?.operationId == "op:1")
         let removed = try await api.projectCommand(projectId: "project:one", command: .delete, body: ClientEntityRequest(requestId: "delete_project12"))
         #expect(removed.kind == "project_delete")
@@ -649,7 +698,8 @@ private final class SessionProtocol: URLProtocol, @unchecked Sendable {
         #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-only")
         let path = request.url!.path
         let json: String
-        if path.hasPrefix("/client/v1/sessions/logical:one/") || path.hasPrefix("/client/v1/projects/") {
+        if path.hasPrefix("/client/v1/sessions/logical:one/") || path.hasPrefix("/client/v1/projects/")
+            || path == "/client/v1/sessions/logical:conflict/management" {
             let route = path.split(separator: "/").last.map(String.init) ?? ""
             let body = (try? JSONSerialization.jsonObject(with: Self.body(of: request))) as? [String: Any]
             switch (path, route, request.httpMethod) {
@@ -660,17 +710,19 @@ private final class SessionProtocol: URLProtocol, @unchecked Sendable {
                 #expect(body?["contributorAgentIds"] as? [String] == ["agent:test"])
                 #expect(body?["requestId"] as? String == "project_create1")
                 json = #"{"schemaVersion":1,"requestId":"project_create1","sessionId":"","kind":"project_create","status":"completed","updatedAt":"now","entityResult":{"projectId":"project:new","name":"NewProject"}}"#
-            case ("/client/v1/sessions/logical:one/management", _, "GET"):
-                json = #"{"schemaVersion":1,"task":{"id":"task:one","projectId":"project:one","title":"Task","description":"","acceptanceCriteria":"","verificationCriteria":"","priority":"medium","lifecycleState":"todo","archived":false,"mainAgentId":"agent:test","deletionStatus":null},"agents":[{"id":"agent:test","name":"Test"}],"priorities":["low","medium","high","urgent"],"actions":{"rename":{"available":true,"reason":null},"edit":{"available":true,"reason":null},"restart":{"available":false,"reason":"PROVIDER_INITIALIZING"},"archive":{"available":true,"reason":null},"unarchive":{"available":false,"reason":"TASK_NOT_ARCHIVED"},"delete":{"available":true,"reason":null}}}"#
+            case ("/client/v1/sessions/logical:conflict/management", _, "GET"),
+                 ("/client/v1/sessions/logical:one/management", _, "GET"):
+                let workerID = path.contains("logical:conflict") ? "logical:conflict" : "logical:one"
+                json = #"{"schemaVersion":1,"task":{"id":"\#(workerID)","logicalSessionId":"logical:one","projectId":"project:one","title":"Task","description":"","acceptanceCriteria":"","verificationCriteria":"","priority":"medium","lifecycleState":"todo","archived":false,"mainAgentId":"agent:test","deletionStatus":null},"agents":[{"id":"agent:test","name":"Test"}],"priorities":["low","medium","high","urgent"],"actions":{"rename":{"available":true,"reason":null},"edit":{"available":true,"reason":null},"restart":{"available":false,"reason":"PROVIDER_INITIALIZING"},"archive":{"available":true,"reason":null},"unarchive":{"available":false,"reason":"TASK_NOT_ARCHIVED"},"delete":{"available":true,"reason":null}}}"#
             case ("/client/v1/sessions/logical:one/deletion", _, "GET"):
-                json = #"{"schemaVersion":1,"taskId":"task:one","status":"risky","associatedSessionCount":1,"artifacts":[{"id":"artifact:a","title":"Plan"}],"worktree":{"branchName":"task/abc","dirty":true,"mergedIntoMain":false,"aheadOfMain":2},"risks":[{"code":"DIRTY_WORKTREE","message":"uncommitted","files":["a.swift"],"commitCount":2}],"blockers":[]}"#
+                json = #"{"schemaVersion":1,"workerSessionId":"logical:one","status":"risky","associatedSessionCount":1,"artifacts":[{"id":"artifact:a","title":"Plan"}],"worktree":{"branchName":"task/abc","dirty":true,"mergedIntoMain":false,"aheadOfMain":2},"risks":[{"code":"DIRTY_WORKTREE","message":"uncommitted","files":["a.swift"],"commitCount":2}],"blockers":[]}"#
             case ("/client/v1/projects/project:one/management", _, "GET"):
                 json = #"{"schemaVersion":1,"project":{"id":"project:one","name":"Project","description":"","status":"active"},"actions":{"edit":{"available":true,"reason":null},"delete":{"available":false,"reason":"PROJECT_TASK_DELETING"}}}"#
             case ("/client/v1/sessions/logical:one/update", _, "POST"):
                 #expect(body?["title"] as? String == "Renamed")
                 #expect(body?["autoTitleEnabled"] as? Bool == false)
                 #expect(body?["description"] == nil, "unset optionals stay off the wire")
-                json = #"{"schemaVersion":1,"requestId":"update_12345","sessionId":"","kind":"task_update","status":"completed","errorCode":null,"updatedAt":"now","entityResult":{"taskId":"task:one","title":"Renamed"}}"#
+                json = #"{"schemaVersion":1,"requestId":"update_12345","sessionId":"","kind":"task_update","status":"completed","errorCode":null,"updatedAt":"now","entityResult":{"workerSessionId":"logical:one","title":"Renamed"}}"#
             case ("/client/v1/sessions/logical:one/delete", _, "POST"):
                 #expect(body?["mode"] as? String == "force")
                 #expect(body?["acknowledgeDataLoss"] as? Bool == true)
@@ -680,7 +732,7 @@ private final class SessionProtocol: URLProtocol, @unchecked Sendable {
                     #expect(body?[flag] as? Bool == false)
                 }
                 #expect(body?["deleteWorktree"] as? Bool == true)
-                json = #"{"schemaVersion":1,"requestId":"delete_12345","sessionId":"","kind":"task_delete","status":"completed","errorCode":null,"updatedAt":"now","entityResult":{"taskId":"task:one","operationId":"op:1","state":"queued"}}"#
+                json = #"{"schemaVersion":1,"requestId":"delete_12345","sessionId":"","kind":"task_delete","status":"completed","errorCode":null,"updatedAt":"now","entityResult":{"workerSessionId":"logical:one","operationId":"op:1","state":"queued"}}"#
             case ("/client/v1/projects/project:one/delete", _, "POST"):
                 #expect(body?.keys.sorted() == ["requestId"])
                 json = #"{"schemaVersion":1,"requestId":"delete_project12","sessionId":"","kind":"project_delete","status":"completed","errorCode":null,"updatedAt":"now","entityResult":{"projectId":"project:one"}}"#
@@ -688,14 +740,14 @@ private final class SessionProtocol: URLProtocol, @unchecked Sendable {
                 Issue.record("unexpected entity route \(request.httpMethod ?? "") \(path)")
                 json = "{}"
             }
-        } else if path.hasSuffix("/tasks") {
-            #expect(path == "/client/v1/sessions/session:test/tasks")
+        } else if path.hasSuffix("/worker-sessions") {
+            #expect(path == "/client/v1/sessions/session:test/worker-sessions")
             if request.httpMethod == "GET" {
                 #expect(URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first?.value == "provider:test")
                 json = #"{"schemaVersion":1,"sourceSessionId":"session:test","project":{"id":"project:test","name":"Project"},"agents":[],"providers":[{"id":"provider:test","name":"Test","available":true,"supportsModels":true}],"providerId":"provider:test","models":[{"id":"m","name":"Model","reasoningLevels":["high"]}],"priorities":["medium"]}"#
             } else {
                 #expect(request.httpMethod == "POST")
-                json = #"{"schemaVersion":1,"requestId":"create_123","sessionId":"session:test","kind":"create_task","status":"completed","updatedAt":"now","taskResult":{"taskId":"task:new","sessionId":"session:new","projectId":"project:test"}}"#
+                json = #"{"schemaVersion":1,"requestId":"create_123","sessionId":"session:test","kind":"create_task","status":"completed","updatedAt":"now","taskResult":{"workerSessionId":"logical:new","sessionId":"session:new","projectId":"project:test"}}"#
             }
         } else if path.hasSuffix("conversation-commands") {
             #expect(path == "/client/v1/sessions/session:test/conversation-commands")

@@ -14,7 +14,7 @@ extension UnifiedConsoleView {
     func beginCleanup(projectId: String, items: [TaskSessionCleanupItem], review: TaskSessionCleanup.Review? = nil) {
         guard canStartSessionCleanup else { return }
         taskSessionCleanup.begin(projectId: projectId, selected: items, open: openCleanupClient, protected: { items in
-            let protected = try await ComposerDraftRepository.shared.protectedTaskIDs(items)
+            let protected = try await ComposerDraftRepository.shared.protectedWorkerSessionIDs(items)
             guard canStartSessionCleanup else { throw URLError(.notConnectedToInternet) }
             return protected
         }, review: review, submitting: { sending in
@@ -32,29 +32,29 @@ extension UnifiedConsoleView {
 
     private func moveSelectionAfterCleanup(projectId: String, sending: [TaskSessionCleanupItem]) {
         guard let active = backendClient.selectedSession,
-              sending.contains(where: { $0.sessionId == active.id && $0.id == active.taskId }) else { return }
+              sending.contains(where: { $0.sessionId == active.id && $0.id == active.workerSessionId }) else { return }
         let sessions = backendClient.sessions.filter { $0.projectId == projectId && $0.resolvedSessionKind == .worker
             && $0.archived != true && $0.isVisibleInSessionList && !$0.isCoordinationShadow }
         let index = sessions.firstIndex(where: { $0.id == active.id }) ?? 0
-        let next = sessions.dropFirst(index).first { $0.taskId.map(taskSessionCleanup.isPending) != true }
-            ?? sessions.prefix(index).last { $0.taskId.map(taskSessionCleanup.isPending) != true }
+        let next = sessions.dropFirst(index).first { $0.workerSessionId.map(taskSessionCleanup.isPending) != true }
+            ?? sessions.prefix(index).last { $0.workerSessionId.map(taskSessionCleanup.isPending) != true }
         if let next { openSessionFromUserSelection(next) }
-        else { selectedTaskId = nil; backendClient.closeDetail() }
+        else { selectedWorkerSessionId = nil; backendClient.closeDetail() }
     }
 
-    func setTaskArchived(_ archived: Bool, task: CorptieTask) async {
-        guard await entityClient.setTaskArchived(archived, taskId: task.id) != nil else {
+    func setTaskArchived(_ archived: Bool, task: CorptieWorkerSession) async {
+        guard await entityClient.setTaskArchived(archived, workerSessionId: task.id) != nil else {
             taskArchiveError = entityClient.errorMessage ?? L10n("归档失败")
             return
         }
-        if selectedTaskId == task.id {
-            selectedTaskId = nil
+        if selectedWorkerSessionId == task.id {
+            selectedWorkerSessionId = nil
             backendClient.closeDetail()
         }
         await backendClient.refreshArchivedSessions(sessionKind: .worker)
     }
 
-    func restartTask(_ task: CorptieTask) {
+    func restartTask(_ task: CorptieWorkerSession) {
         guard !pendingTaskRestartIds.contains(task.id), task.deletionStatus != "deleting",
               let current = sessionIndexStore.taskSessionLookup.currentSession(for: task),
               current.actions?.restart?.available == true,
@@ -62,14 +62,14 @@ extension UnifiedConsoleView {
         pendingTaskRestartIds.insert(task.id)
         Task {
             defer { pendingTaskRestartIds.remove(task.id) }
-            guard await entityClient.restartCorptieTask(taskId: task.id) else {
+            guard await entityClient.restartWorkerSession(workerSessionId: task.id) else {
                 taskRestartError = entityClient.errorMessage ?? L10n("Could not restart Task.")
                 return
             }
         }
     }
 
-    func prepareTaskChat(_ task: CorptieTask) {
+    func prepareTaskChat(_ task: CorptieWorkerSession) {
         guard !pendingTaskChatIds.contains(task.id) else { return }
         guard let roleId = task.mainRoleId,
               let providerId = backendClient.settings?.newSessionDefaults?.taskCreation?[task.creationScene].providerId
@@ -81,7 +81,7 @@ extension UnifiedConsoleView {
         Task {
             defer { pendingTaskChatIds.remove(task.id) }
             let result = await entityClient.createSession(
-                taskId: task.id, roleId: roleId, providerId: providerId,
+                workerSessionId: task.id, roleId: roleId, providerId: providerId,
                 title: task.title, dispatchInitialTurn: false
             )
             guard let session = result.session else {
@@ -90,12 +90,12 @@ extension UnifiedConsoleView {
             }
             backendClient.acceptCreatedSession(session, selectImmediately: false)
             // A slow recovery must not steal selection after the user moves on.
-            guard selectedTaskId == task.id, selectedCategory == .worker else { return }
+            guard selectedWorkerSessionId == task.id, selectedCategory == .worker else { return }
             openSessionFromUserSelection(session)
         }
     }
 
-    func openTask(_ task: CorptieTask, session: TaskSession?) {
+    func openTask(_ task: CorptieWorkerSession, session: TaskSession?) {
         if let session {
             SessionSwitchTrace.shared.begin(sessionID: session.id, eventTimestamp: NSApp.currentEvent?.timestamp)
         }
@@ -104,7 +104,7 @@ extension UnifiedConsoleView {
         cardSelectionExplicitlyCleared = false
         selectedProjectId = task.projectId
         selectedCategory = .worker
-        selectedTaskId = task.id
+        selectedWorkerSessionId = task.id
         switch ConsoleTaskOpenDecision.resolve(task: task, session: session) {
         case .selectSession:
             guard let session else { return }
@@ -123,17 +123,17 @@ extension UnifiedConsoleView {
         outlineExpansionPreferences.removeProject(project.id)
         if selectedProjectId == project.id {
             selectedProjectId = entityClient.projects.first?.id
-            selectedTaskId = nil
+            selectedWorkerSessionId = nil
             selectDefaultContentForCurrentSpace()
         }
     }
 
     func deleteTask(
-        _ task: CorptieTask,
+        _ task: CorptieWorkerSession,
         force: Bool,
         deleteWorktree: Bool,
-        artifactDisposition: CorptieTaskArtifactDisposition,
-        options: ClientTaskDeletionOptions
+        artifactDisposition: CorptieWorkerSessionArtifactDisposition,
+        options: ClientWorkerSessionDeletionOptions
     ) {
         guard !pendingTaskDeletionIds.contains(task.id) else { return }
         taskDeletionPresentation = nil
@@ -142,7 +142,7 @@ extension UnifiedConsoleView {
             title: L10nFormat("删除 CorptieTask：%@", task.title)
         ) {
             pendingTaskDeletionIds.insert(task.id)
-            let deleted = await entityClient.deleteCorptieTask(
+            let deleted = await entityClient.deleteWorkerSession(
                 task: task,
                 force: force,
                 deleteWorktree: deleteWorktree,
@@ -150,8 +150,8 @@ extension UnifiedConsoleView {
             )
             pendingTaskDeletionIds.remove(task.id)
             if deleted {
-                if selectedTaskId == task.id {
-                    selectedTaskId = nil
+                if selectedWorkerSessionId == task.id {
+                    selectedWorkerSessionId = nil
                     selectDefaultContentForCurrentSpace()
                 }
                 return .success(L10nFormat("CorptieTask“%@”已删除。", task.title))
@@ -160,7 +160,7 @@ extension UnifiedConsoleView {
         }
     }
 
-    func workerSession(for task: CorptieTask) -> TaskSession? {
+    func workerSession(for task: CorptieWorkerSession) -> TaskSession? {
         sessionIndexStore.taskSessionLookup.session(for: task)
     }
 }

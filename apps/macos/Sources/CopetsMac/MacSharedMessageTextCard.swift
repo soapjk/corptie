@@ -659,7 +659,7 @@ private struct MacExecutionPlanCard: View {
             if plan.isExecutionChecklist {
                 let session = sessionID.flatMap { BackendClient.shared.sessionIndexStore.row(id: $0)?.session }
                 let owner = session?.logicalSessionId ?? session?.external?.logicalSessionId ?? sessionID
-                DesktopExecutionChecklistContent(plan: plan, taskID: plan.taskId, columns: TaskExecutionChecklist.columns(for: cardWidth - 28),
+                DesktopExecutionChecklistContent(plan: plan, workerSessionID: plan.workerSessionId, columns: TaskExecutionChecklist.columns(for: cardWidth - 28),
                     canEdit: session?.isCoordinationShadow == false && session?.archived != true
                         && plan.closed != true && plan.logicalSessionId == owner,
                     isExpanded: expanded, onToggleExpansion: toggle,

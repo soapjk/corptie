@@ -5,26 +5,29 @@ import Testing
 struct CorptieTaskDeletionInteractionTests {
     @Test func deletionUsesTheSelectedRowAndNeverFallsBackToAnotherOwner() throws {
         let decoder = JSONDecoder()
-        var task = try decoder.decode(CorptieTask.self, from: Data(#"{"id":"task:a","projectId":"p","title":"A","priority":"high","lifecycleState":"active","resourceVersion":1,"revision":1,"createdAt":"","updatedAt":""}"#.utf8))
-        var row = try decoder.decode(TaskSession.self, from: Data(#"{"id":"session:legacy","logicalSessionId":"logical:row","taskId":"task:a","projectId":"p","title":"A","agent":"a","status":"complete","progress":1,"summary":"","updatedAt":"","accent":"mint"}"#.utf8))
+        var task = try decoder.decode(CorptieWorkerSession.self, from: Data(#"{"id":"task:a","projectId":"p","title":"A","priority":"high","lifecycleState":"active","resourceVersion":1,"revision":1,"createdAt":"","updatedAt":""}"#.utf8))
+        var row = try decoder.decode(TaskSession.self, from: Data(#"{"id":"session:legacy","logicalSessionId":"logical:row","workerSessionId":"task:a","projectId":"p","title":"A","agent":"a","status":"complete","progress":1,"summary":"","updatedAt":"","accent":"mint"}"#.utf8))
         let inspected = task.deletionTarget(for: row)
         #expect(task.logicalSessionId == nil)
         task.logicalSessionId = "logical:changed"
         #expect(inspected.logicalSessionId == "logical:row")
         #expect(task.deletionTarget(for: nil).logicalSessionId == "logical:changed")
-        row.taskId = "task:other"
+        row.workerSessionId = "task:other"
         #expect(task.deletionTarget(for: row).logicalSessionId == nil)
-        row.taskId = task.id
+        row.workerSessionId = task.id
         row.projectId = "other"
         #expect(task.deletionTarget(for: row).logicalSessionId == nil)
         row.projectId = task.projectId
+        row.sessionPurpose = .coordinationShadow
+        #expect(task.deletionTarget(for: row).logicalSessionId == nil)
+        row.sessionPurpose = .ordinary
         row.logicalSessionId = nil
         #expect(task.deletionTarget(for: row).logicalSessionId == nil)
     }
 
     @Test func recoveryPlanDecodesWithoutWeakeningTheBlocker() throws {
-        let data = Data(#"{"taskId":"task:one","status":"blocked","retryable":true,"associatedSessionCount":1,"recoveryAvailable":true,"risks":[],"blockers":[{"code":"TASK_DELETE_SCOPE_INVALID","message":"目标已被替换"}]}"#.utf8)
-        let plan = try JSONDecoder().decode(CorptieTaskDeletionPlan.self, from: data)
+        let data = Data(#"{"workerSessionId":"task:one","status":"blocked","retryable":true,"associatedSessionCount":1,"recoveryAvailable":true,"risks":[],"blockers":[{"code":"TASK_DELETE_SCOPE_INVALID","message":"目标已被替换"}]}"#.utf8)
+        let plan = try JSONDecoder().decode(CorptieWorkerSessionDeletionPlan.self, from: data)
         #expect(plan.recoveryAvailable == true)
         #expect(plan.blockers.first?.code == "TASK_DELETE_SCOPE_INVALID")
     }
@@ -80,7 +83,7 @@ struct CorptieTaskDeletionInteractionTests {
         #expect(source.contains("var projectOutlineList: some View"))
         #expect(source.contains("projectPendingEdit = project"))
         #expect(source.contains("projectPendingDeletion = project"))
-        #expect(source.contains("func taskRow(_ task: CorptieTask, ownsContextMenu: Bool = true"))
+        #expect(source.contains("func taskRow(_ task: CorptieWorkerSession, ownsContextMenu: Bool = true"))
         #expect(!source.contains("Button(L10n(\"Open Details\"), systemImage: \"sidebar.right\")"))
         #expect(source.contains("taskPendingEdit = task"))
         #expect(source.contains("taskDeletionPresentation = task"))
@@ -90,7 +93,7 @@ struct CorptieTaskDeletionInteractionTests {
         let sources = try [warRoomSource(), warRoomSource("WorkTasks/CorptieTaskDetailView.swift"), unifiedConsoleSource()]
         for source in sources {
             #expect(source.contains("TaskDeletionInspectionView(task: task"))
-            #expect(!source.contains("await client.inspectCorptieTaskDeletion"))
+            #expect(!source.contains("await client.inspectWorkerSessionDeletion"))
         }
     }
 
@@ -106,7 +109,7 @@ struct CorptieTaskDeletionInteractionTests {
 
         let dismiss = try #require(functionBody.range(of: "deletionPresentation = nil"))
         let backgroundTask = try #require(functionBody.range(of: "BackgroundTaskCenter.shared.start("))
-        let request = try #require(functionBody.range(of: "client.deleteCorptieTask("))
+        let request = try #require(functionBody.range(of: "client.deleteWorkerSession("))
         #expect(dismiss.lowerBound < backgroundTask.lowerBound)
         #expect(backgroundTask.lowerBound < request.lowerBound)
         #expect(functionBody.contains("return .failure"))
@@ -134,7 +137,7 @@ struct CorptieTaskDeletionInteractionTests {
         #expect(contents.contains("关联会话及完整会话历史"))
         #expect(contents.contains("此操作无法撤销"))
         #expect(contents.contains("@State private var deleteWorktree = true"))
-        #expect(contents.contains("@State private var artifactDisposition: CorptieTaskArtifactDisposition = .delete"))
+        #expect(contents.contains("@State private var artifactDisposition: CorptieWorkerSessionArtifactDisposition = .delete"))
         #expect(contents.contains("移入项目层级"))
         #expect(contents.contains("留在原地"))
     }

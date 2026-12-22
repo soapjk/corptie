@@ -171,7 +171,7 @@ final class AutomationNotificationManager {
         NotificationResourceIndex(
             projects: client.appState.projects.map { .init(id: $0.id, name: $0.name) },
             tasks: client.appState.tasks.map { .init(id: $0.id, title: $0.title, projectID: $0.projectId) },
-            sessions: client.sessions.map { .init(id: $0.id, projectID: $0.projectId, taskID: $0.taskId, logicalSessionID: $0.logicalSessionId ?? $0.external?.logicalSessionId, title: $0.title) }
+            sessions: client.sessions.map { .init(id: $0.id, projectID: $0.projectId, workerSessionID: $0.workerSessionId, logicalSessionID: $0.logicalSessionId ?? $0.external?.logicalSessionId, title: $0.title) }
         )
     }
 }

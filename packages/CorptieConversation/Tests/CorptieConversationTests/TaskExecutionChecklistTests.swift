@@ -11,10 +11,10 @@ struct TaskExecutionChecklistTests {
         let steps: [[String: Any]] = (0..<count).map { index in
             var item: [String: Any] = ["stepId": "item:\(index)", "ordinal": index, "text": String(repeating: "长事项说明", count: 40), "status": "pending"]
             if blocked && index % 3 == 0 { item["reason"] = "等待用户输入"; item["status"] = "blocked" }
-            if assigned { item["assignment"] = ["taskId": "task:child", "sessionId": "session:child", "title": "子任务", "status": "running"] }
+            if assigned { item["assignment"] = ["workerSessionId": "task:child", "sessionId": "session:child", "title": "子任务", "status": "running"] }
             return item
         }
-        let source: [String: Any] = ["schemaVersion": 1, "planId": "checklist:task:one", "taskId": "task:one",
+        let source: [String: Any] = ["schemaVersion": 1, "planId": "checklist:task:one", "workerSessionId": "task:one",
             "revision": 1, "closed": closed, "lifecycle": "active", "completedCount": 0, "updatedAt": "2026-11-03T00:00:00Z", "steps": steps]
         return try JSONDecoder().decode(ConversationExecutionPlan.self, from: JSONSerialization.data(withJSONObject: source))
     }
@@ -133,7 +133,7 @@ struct TaskExecutionChecklistTests {
         }
         var opened: String?
         let host = NSHostingView(rootView: TaskExecutionChecklist(plan: value, width: 520,
-            openAssignment: { opened = $0.taskId }) { _ in Issue.record("Opening a child must not mutate completion") }
+            openAssignment: { opened = $0.workerSessionId }) { _ in Issue.record("Opening a child must not mutate completion") }
             .frame(width: 520, height: 240, alignment: .topLeading))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 240),
             styleMask: [.titled], backing: .buffered, defer: false)

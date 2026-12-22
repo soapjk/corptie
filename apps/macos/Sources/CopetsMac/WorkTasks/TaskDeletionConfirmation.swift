@@ -2,23 +2,24 @@ import SwiftUI
 import CorptieClientCore
 import CorptieConversation
 
-extension CorptieTask {
+extension CorptieWorkerSession {
     func deletionTarget(for session: TaskSession?) -> Self {
         guard let session else { return self }
         var target = self
-        let matches = session.taskId == id && (session.projectId == nil || session.projectId == projectId)
+        let matches = !session.isCoordinationShadow && session.workerSessionId == id
+            && (session.projectId == nil || session.projectId == projectId)
         target.logicalSessionId = matches ? (session.logicalSessionId ?? session.external?.logicalSessionId) : nil
         return target
     }
 }
 
 struct TaskDeletionInspectionView<Confirmation: View>: View {
-    let task: CorptieTask
+    let task: CorptieWorkerSession
     let client: EntityAPIClient
     let onCancel: () -> Void
-    @ViewBuilder let confirmation: (CorptieTask, CorptieTaskDeletionPlan) -> Confirmation
+    @ViewBuilder let confirmation: (CorptieWorkerSession, CorptieWorkerSessionDeletionPlan) -> Confirmation
 
-    @State private var inspected: (task: CorptieTask, plan: CorptieTaskDeletionPlan)?
+    @State private var inspected: (task: CorptieWorkerSession, plan: CorptieWorkerSessionDeletionPlan)?
     @State private var errorMessage: String?
     @State private var inspectionAttempt = 0
 
@@ -47,7 +48,7 @@ struct TaskDeletionInspectionView<Confirmation: View>: View {
         }
         .task(id: inspectionAttempt) {
             errorMessage = nil
-            let result = await client.inspectCorptieTaskDeletion(task: task)
+            let result = await client.inspectWorkerSessionDeletion(task: task)
             guard !Task.isCancelled else { return }
             if let result {
                 inspected = (task, result)
@@ -59,30 +60,30 @@ struct TaskDeletionInspectionView<Confirmation: View>: View {
 }
 
 struct CorptieTaskDeletionConfirmationView: View {
-    let task: CorptieTask
-    let plan: CorptieTaskDeletionPlan
+    let task: CorptieWorkerSession
+    let plan: CorptieWorkerSessionDeletionPlan
     var cleanupReason: String? = nil
     let onCancel: () -> Void
     let onMergeFirst: () -> Void
     let onDelete: (
         _ force: Bool,
         _ deleteWorktree: Bool,
-        _ artifactDisposition: CorptieTaskArtifactDisposition,
-        _ options: ClientTaskDeletionOptions
+        _ artifactDisposition: CorptieWorkerSessionArtifactDisposition,
+        _ options: ClientWorkerSessionDeletionOptions
     ) -> Void
 
-    @State private var options = ClientTaskDeletionOptions()
+    @State private var options = ClientWorkerSessionDeletionOptions()
     @State private var deleteWorktree = true
-    @State private var artifactDisposition: CorptieTaskArtifactDisposition = .delete
+    @State private var artifactDisposition: CorptieWorkerSessionArtifactDisposition = .delete
 
-    private var artifacts: [CorptieTaskDeletionArtifact] { plan.artifacts ?? [] }
-    private var effectiveBlockers: [CorptieTaskDeletionRisk] {
+    private var artifacts: [CorptieWorkerSessionDeletionArtifact] { plan.artifacts ?? [] }
+    private var effectiveBlockers: [CorptieWorkerSessionDeletionRisk] {
         plan.blockers.filter { (deleteWorktree || TaskDeletionConfirmationPolicy.isTaskLevelBlocker($0.code)) && !options.resolves($0.code) }
     }
 
     var body: some View {
         let visible = TaskDeletionOptionVisibility(blockerCodes: plan.blockers.lazy.map(\.code),
-                                                   childCount: plan.childTaskIds?.count ?? 0)
+                                                   childCount: plan.childWorkerSessionIds?.count ?? 0)
         VStack(alignment: .leading, spacing: 16) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -97,7 +98,7 @@ struct CorptieTaskDeletionConfirmationView: View {
             if let cleanupReason {
                 Text(cleanupReason).font(.callout.weight(.medium)).foregroundStyle(.orange)
             }
-            if plan.parentTaskId != nil {
+            if plan.parentWorkerSessionId != nil {
                 Text(L10n("删除此会话及其子会话；已合入父分支的代码不受影响。"))
                     .font(.callout).foregroundStyle(.secondary)
             }
@@ -129,9 +130,9 @@ struct CorptieTaskDeletionConfirmationView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     Picker(L10n("Artifact 处理"), selection: $artifactDisposition) {
-                        Text(L10n("删除")).tag(CorptieTaskArtifactDisposition.delete)
-                        Text(L10n("移入项目层级")).tag(CorptieTaskArtifactDisposition.project)
-                        Text(L10n("留在原地")).tag(CorptieTaskArtifactDisposition.retain)
+                        Text(L10n("删除")).tag(CorptieWorkerSessionArtifactDisposition.delete)
+                        Text(L10n("移入项目层级")).tag(CorptieWorkerSessionArtifactDisposition.project)
+                        Text(L10n("留在原地")).tag(CorptieWorkerSessionArtifactDisposition.retain)
                     }
                     .pickerStyle(.radioGroup)
                     ForEach(artifacts.prefix(5)) { artifact in
@@ -161,7 +162,7 @@ struct CorptieTaskDeletionConfirmationView: View {
             }
             if visible.deleteAssociatedTasks {
                 Toggle(L10n("一并删除共用 Worktree 的关联任务"), isOn: $options.deleteAssociatedTasks)
-                Text((plan.associatedTaskIds ?? []).joined(separator: "\n")).font(.caption).foregroundStyle(.secondary)
+                Text((plan.associatedWorkerSessionIds ?? []).joined(separator: "\n")).font(.caption).foregroundStyle(.secondary)
             }
             if visible.cancelIntegration {
                 Toggle(L10n("取消占用的集成作业后删除"), isOn: $options.cancelIntegration)
@@ -195,7 +196,7 @@ struct CorptieTaskDeletionConfirmationView: View {
         .frame(width: 520)
     }
 
-    private func riskList(title: String, risks: [CorptieTaskDeletionRisk], color: Color) -> some View {
+    private func riskList(title: String, risks: [CorptieWorkerSessionDeletionRisk], color: Color) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             Text(title).font(.caption.weight(.semibold)).foregroundStyle(color)
             ForEach(risks) { risk in

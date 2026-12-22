@@ -170,8 +170,8 @@ final class WorktreePresentationTests: XCTestCase {
         var child = try tree("needle", dirty: true, merged: true)
         let actions = ["createChild", "mergeChildren", "syncChildren", "mergeToParent", "syncFromParent", "syncFromMain", "promoteToMain"]
         let hierarchy: [String: Any] = [
-            "version": 1, "role": "child", "taskId": "task:child", "rootTaskId": "task:parent",
-            "parentTaskId": "task:parent", "parentWorktreeId": "parent", "hierarchyRevision": 1,
+            "version": 1, "role": "child", "workerSessionId": "task:child", "rootWorkerSessionId": "task:parent",
+            "parentWorkerSessionId": "task:parent", "parentWorktreeId": "parent", "hierarchyRevision": 1,
             "bindingRevision": 1, "comparison": ["kind": "parent", "worktreeId": "parent"],
             "childCount": 0, "actions": Dictionary(uniqueKeysWithValues: actions.map { ($0, ["available": false]) })
         ]

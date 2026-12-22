@@ -15,9 +15,9 @@ struct PadConversationShortcuts: View {
     @State private var quickMessages = ClientQuickMessage.defaults
     @State private var quickMessageScope = ""
 
-    private var quickMessageTaskID: String? { workspace.sessionsByID[sessionID]?.taskId }
+    private var quickMessageWorkerSessionID: String? { workspace.sessionsByID[sessionID]?.workerSessionId }
     private var recommendationScope: String {
-        ClientQuickMessageCache.scope(host: connection.serverID, taskID: quickMessageTaskID, sessionID: sessionID)
+        ClientQuickMessageCache.scope(host: connection.serverID, workerSessionID: quickMessageWorkerSessionID, sessionID: sessionID)
     }
     private var recommendationRefreshKey: String {
         "\(recommendationScope):\(sessionID):\(workspace.quickMessageCache.revision(for: recommendationScope, host: connection.serverID)):\(connection.connected):\(scenePhase == .active)"
@@ -26,9 +26,9 @@ struct PadConversationShortcuts: View {
     var body: some View {
         shortcutBar
         .task(id: recommendationRefreshKey) {
-            let taskID = quickMessageTaskID
+            let workerSessionID = quickMessageWorkerSessionID
             let scope = ClientQuickMessageCache.scope(host: connection.serverID,
-                taskID: taskID, sessionID: sessionID)
+                workerSessionID: workerSessionID, sessionID: sessionID)
             if quickMessageScope != scope {
                 quickMessages = workspace.quickMessageCache.items(for: scope)
                 quickMessageScope = scope
@@ -42,9 +42,9 @@ struct PadConversationShortcuts: View {
                     try await api.quickMessages(sessionId: routedID)
                 }
                 guard !Task.isCancelled, quickMessageScope == scope,
-                      taskID == nil || result.taskId == taskID else { return }
+                      workerSessionID == nil || result.workerSessionId == workerSessionID else { return }
                 let resolvedScope = ClientQuickMessageCache.scope(host: connection.serverID,
-                    taskID: result.taskId, sessionID: sessionID)
+                    workerSessionID: result.workerSessionId, sessionID: sessionID)
                 let items = workspace.quickMessageCache.remember(result.items, for: resolvedScope)
                 if resolvedScope != scope { workspace.quickMessageCache.remember(items, for: scope) }
                 if quickMessages != items { quickMessages = items }
@@ -80,7 +80,7 @@ struct PadConversationShortcuts: View {
         let plan = workspace.pinnedChecklist
         let session = workspace.detailSession(sessionID)
         let scheduledTaskCount = openScheduledTask == nil ? 0 : session?.activeScheduledTaskCount ?? 0
-        let parent = quickMessageTaskID.flatMap { workspace.shortcutTaskByID[$0] }
+        let parent = quickMessageWorkerSessionID.flatMap { workspace.shortcutTaskByID[$0] }
         let children = parent.flatMap { workspace.shortcutChildren[$0.id] } ?? []
         return ConversationShortcutBar(checklistBadge: plan.map { "\($0.completedCount ?? 0)/\($0.steps.count)" },
             childCount: max(parent?.hierarchy?.childCount ?? 0, children.count),
@@ -116,7 +116,7 @@ struct PadConversationShortcuts: View {
                     ScrollView {
                         LazyVStack(alignment: .leading) {
                             ForEach(children, id: \.id) { child in
-                                let target = workspace.sessionIDByTaskID[child.id] ?? child.logicalSessionId
+                                let target = workspace.sessionIDByWorkerSessionID[child.id] ?? child.logicalSessionId
                                 Button(child.title) {
                                     if let target { close(); workspace.selection = target }
                                 }.buttonStyle(.corptieActionRow).disabled(target == nil)

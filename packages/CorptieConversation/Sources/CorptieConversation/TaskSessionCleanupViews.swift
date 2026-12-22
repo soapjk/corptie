@@ -31,22 +31,22 @@ public func taskSessionCleanupReason(_ code: String?) -> String {
 
 public extension View {
     func taskSessionCleanupRow<Pending: View>(
-        _ cleanup: TaskSessionCleanup, taskID: String?, sessionID: String?, title: String,
+        _ cleanup: TaskSessionCleanup, workerSessionID: String?, sessionID: String?, title: String,
         @ViewBuilder pending: @escaping (TaskSessionCleanupUndo) -> Pending
     ) -> some View {
-        modifier(CleanupRow(cleanup: cleanup, taskID: taskID, sessionID: sessionID, title: title, pending: pending))
+        modifier(CleanupRow(cleanup: cleanup, workerSessionID: workerSessionID, sessionID: sessionID, title: title, pending: pending))
     }
 }
 
 private struct CleanupRow<Pending: View>: ViewModifier {
     let cleanup: TaskSessionCleanup
-    let taskID: String?
+    let workerSessionID: String?
     let sessionID: String?
     let title: String
     let pending: (TaskSessionCleanupUndo) -> Pending
 
     func body(content: Content) -> some View {
-        if let window = cleanup.undoWindow(taskID: taskID, sessionID: sessionID) {
+        if let window = cleanup.undoWindow(workerSessionID: workerSessionID, sessionID: sessionID) {
             // Preserve the exact height of variable-size cards and nested rows.
             content
                 .disabled(true)
@@ -99,7 +99,7 @@ public struct TaskSessionCleanupUndo: View {
                     .buttonStyle(.corptieShaped)
                     .fixedSize(horizontal: true, vertical: false)
                     .accessibilityLabel("撤销删除\(title)")
-                    .accessibilityIdentifier("session.cleanup.undo.\(window.taskID)")
+                    .accessibilityIdentifier("session.cleanup.undo.\(window.workerSessionID)")
                     .help(batch ? "撤销删除，打开菜单可撤销本批" : "撤销删除")
                     .contextMenu {
                         if batch {

@@ -19,13 +19,13 @@ struct TaskFixedDisplayTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let preferences = TaskCardDisplayPreferences(defaults: defaults)
-        #expect(preferences.taskIDs.isEmpty)
-        preferences.setFixed(true, taskID: "task:a")
-        preferences.setFixed(true, taskID: "task:b")
-        preferences.setFixed(true, taskID: "task:a")
+        #expect(preferences.workerSessionIDs.isEmpty)
+        preferences.setFixed(true, workerSessionID: "task:a")
+        preferences.setFixed(true, workerSessionID: "task:b")
+        preferences.setFixed(true, workerSessionID: "task:a")
         let restored = TaskCardDisplayPreferences(defaults: defaults)
-        #expect(restored.taskIDs == ["task:a", "task:b"])
-        restored.setFixed(false, taskID: "task:a")
-        #expect(TaskCardDisplayPreferences(defaults: defaults).taskIDs == ["task:b"])
+        #expect(restored.workerSessionIDs == ["task:a", "task:b"])
+        restored.setFixed(false, workerSessionID: "task:a")
+        #expect(TaskCardDisplayPreferences(defaults: defaults).workerSessionIDs == ["task:b"])
     }
 }

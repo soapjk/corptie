@@ -6,7 +6,7 @@ struct CorptieTaskDetailView: View {
     @ObservedObject private var client = EntityAPIClient.shared
     @ObservedObject private var backendClient = BackendClient.shared
     @EnvironmentObject private var router: AppTabRouter
-    let task: CorptieTask
+    let task: CorptieWorkerSession
     let contributorRoleIds: [String]
     var isDeletionPending = false
     var onRequestDeletion: (() -> Void)?
@@ -25,7 +25,7 @@ struct CorptieTaskDetailView: View {
     @State private var isUpdatingCoordination = false
     @State private var isLaunchingExecution = false
     @State private var sessionCreationAgent: Role?
-    @State private var worktreeStatus: CorptieTaskWorktreeStatus?
+    @State private var worktreeStatus: CorptieWorkerSessionWorktreeStatus?
     @State private var isLoadingWorktree = false
     @State private var isReclaimingWorktree = false
     @State private var showReclaimConfirmation = false
@@ -86,7 +86,7 @@ struct CorptieTaskDetailView: View {
                 onDone: { selection in
                 if let roleId = selection.first {
                     Task {
-                        _ = await client.updateCorptieTask(taskId: task.id, mainRoleId: roleId)
+                        _ = await client.updateWorkerSession(workerSessionId: task.id, mainRoleId: roleId)
                         await refreshExecution()
                         onRequestReload()
                     }
@@ -130,7 +130,7 @@ struct CorptieTaskDetailView: View {
                     onCancel: { showDeletion = false },
                     onMergeFirst: {
                         showDeletion = false
-                        deletionFeedback = L10n(deletionPlan.parentTaskId == nil
+                        deletionFeedback = L10n(deletionPlan.parentWorkerSessionId == nil
                             ? "Merge the Task Worktree into the target branch before deleting it."
                             : "可先将子分支合并到父分支，或重新选择强制删除。")
                     },
@@ -179,7 +179,7 @@ struct CorptieTaskDetailView: View {
                     guard !isUpdatingAutoTitle else { return }
                     isUpdatingAutoTitle = true
                     Task {
-                        if await client.updateCorptieTask(taskId: task.id, autoTitleEnabled: enabled) != nil {
+                        if await client.updateWorkerSession(workerSessionId: task.id, autoTitleEnabled: enabled) != nil {
                             onRequestReload()
                         }
                         isUpdatingAutoTitle = false
@@ -191,11 +191,11 @@ struct CorptieTaskDetailView: View {
                     guard !isUpdatingCoordination else { return }
                     isUpdatingCoordination = true
                     Task {
-                        if await client.updateCorptieTask(taskId: task.id, coordinationEnabled: enabled) != nil { onRequestReload() }
+                        if await client.updateWorkerSession(workerSessionId: task.id, coordinationEnabled: enabled) != nil { onRequestReload() }
                         isUpdatingCoordination = false
                     }
-                }, deliveryTaskID:task.id,deliveryLogicalSessionID:task.logicalSessionId,deliveryRefreshID:String(task.resourceVersion),deliveryAPI:{
-                    ClientTaskHierarchyAPI(transport:try BackendTransport(endpoint:BackendEndpoint(CorptieAppEnvironment.backendBaseURL)),surface:.local)
+                }, deliveryWorkerSessionID:task.id,deliveryLogicalSessionID:task.logicalSessionId,deliveryRefreshID:String(task.resourceVersion),deliveryAPI:{
+                    ClientWorkerSessionHierarchyAPI(transport:try BackendTransport(endpoint:BackendEndpoint(CorptieAppEnvironment.backendBaseURL)),surface:.local)
                 }, openDeliveryArtifact: { AppTabRouter.shared.openResource($0) }) {
                 Button { showEdit = true } label: { ConversationDetailHeaderIcon(systemName: "pencil") }
                     .buttonStyle(.corptieInline)
@@ -207,7 +207,7 @@ struct CorptieTaskDetailView: View {
                 worktreeSection.modifier(ConversationDetailModuleSurface())
             }
 
-            ArtifactSectionView(projectId: task.projectId, taskId: task.id)
+            ArtifactSectionView(projectId: task.projectId, workerSessionId: task.id)
                 .modifier(ConversationDetailModuleSurface())
             memorySection.modifier(ConversationDetailModuleSurface())
         }
@@ -227,7 +227,7 @@ struct CorptieTaskDetailView: View {
                 }
                 Button(task.archived == true ? L10n("恢复会话") : L10n("归档会话"), systemImage: "archivebox") {
                     Task {
-                        if await client.setTaskArchived(task.archived != true, taskId: task.id) == nil {
+                        if await client.setTaskArchived(task.archived != true, workerSessionId: task.id) == nil {
                             executionError = EntityLaunchError(message: client.errorMessage ?? L10n("归档失败"), code: nil)
                         }
                     }
@@ -315,7 +315,7 @@ struct CorptieTaskDetailView: View {
 
     private var taskResourcesSection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            ArtifactSectionView(projectId: task.projectId, taskId: task.id)
+            ArtifactSectionView(projectId: task.projectId, workerSessionId: task.id)
 
             Divider()
 
@@ -323,7 +323,7 @@ struct CorptieTaskDetailView: View {
         }
     }
 
-    private func creationOriginLabel(_ origin: CorptieTaskCreationOrigin) -> String {
+    private func creationOriginLabel(_ origin: CorptieWorkerSessionCreationOrigin) -> String {
         switch origin.originType {
         case "direct_user": L10n("用户创建")
         case "session": L10n("Session 创建")
@@ -332,7 +332,7 @@ struct CorptieTaskDetailView: View {
         }
     }
 
-    private func creationOriginHelp(_ origin: CorptieTaskCreationOrigin) -> String {
+    private func creationOriginHelp(_ origin: CorptieWorkerSessionCreationOrigin) -> String {
         guard origin.originType == "session", let sessionID = origin.creatorSessionId else {
             return creationOriginLabel(origin)
         }
@@ -431,13 +431,13 @@ struct CorptieTaskDetailView: View {
         }
     }
 
-    // 当前 CorptieTask 绑定的 Agent（依据 mainAgentId 从 agents 列表解析）。
+    // 当前 CorptieWorkerSession 绑定的 Agent（依据 mainAgentId 从 agents 列表解析）。
     private var currentAgent: Role? {
         guard let roleId = task.mainRoleId else { return nil }
         return client.roles.first { $0.roleId == roleId }
     }
 
-    private var acceptanceReviewState: CorptieTaskAcceptanceReviewState {
+    private var acceptanceReviewState: CorptieWorkerSessionAcceptanceReviewState {
         .resolve(task)
     }
 
@@ -447,7 +447,7 @@ struct CorptieTaskDetailView: View {
         acceptanceRejectionError = nil
         Task {
             defer { isRejectingAcceptance = false }
-            guard await client.rejectCorptieTaskAcceptance(taskId: task.id) != nil else {
+            guard await client.rejectWorkerSessionAcceptance(workerSessionId: task.id) != nil else {
                 acceptanceRejectionError = client.errorMessage ?? L10n("Unable to reject automated acceptance")
                 return
             }
@@ -457,11 +457,11 @@ struct CorptieTaskDetailView: View {
     }
 
     private func deleteTask(
-        _ task: CorptieTask,
+        _ task: CorptieWorkerSession,
         force: Bool,
         deleteWorktree: Bool,
-        artifactDisposition: CorptieTaskArtifactDisposition,
-        options: ClientTaskDeletionOptions
+        artifactDisposition: CorptieWorkerSessionArtifactDisposition,
+        options: ClientWorkerSessionDeletionOptions
     ) {
         guard !isDeletingCorptieTask else { return }
         showDeletion = false
@@ -470,7 +470,7 @@ struct CorptieTaskDetailView: View {
             title: L10nFormat("删除 CorptieTask：%@", task.title)
         ) {
             isDeletingCorptieTask = true
-            let deleted = await client.deleteCorptieTask(
+            let deleted = await client.deleteWorkerSession(
                 task: task,
                 force: force,
                 deleteWorktree: deleteWorktree,
@@ -585,14 +585,14 @@ struct CorptieTaskDetailView: View {
         guard !isLoadingWorktree else { return }
         isLoadingWorktree = true
         defer { isLoadingWorktree = false }
-        worktreeStatus = await client.worktreeStatus(taskId: task.id)
+        worktreeStatus = await client.worktreeStatus(workerSessionId: task.id)
     }
 
     private func reclaimWorktree() async {
         guard !isReclaimingWorktree else { return }
         isReclaimingWorktree = true
         defer { isReclaimingWorktree = false }
-        if let status = await client.reclaimWorktree(taskId: task.id) {
+        if let status = await client.reclaimWorktree(workerSessionId: task.id) {
             worktreeStatus = status
             await refreshExecution()
             onRequestReload()
@@ -636,7 +636,7 @@ struct CorptieTaskDetailView: View {
         }
     }
 
-    // 开始执行：已有会话则恢复；否则优先使用 CorptieTask 已绑定的 Agent，未绑定时才让用户选择。
+    // 开始执行：已有会话则恢复；否则优先使用 CorptieWorkerSession 已绑定的 Agent，未绑定时才让用户选择。
     private func startOrResumeExecution() async {
         switch CorptieTaskExecutionStartDecision.resolve(
             workspaceRetired: worktreeStatus?.status == "retired",
@@ -647,7 +647,7 @@ struct CorptieTaskDetailView: View {
             guard !isLaunchingExecution else { return }
             isLaunchingExecution = true
             defer { isLaunchingExecution = false }
-            let result = await client.restoreCorptieTaskExecution(taskId: task.id)
+            let result = await client.restoreWorkerSessionExecution(workerSessionId: task.id)
             if result.task != nil {
                 await refreshExecution()
                 onRequestReload()
@@ -723,7 +723,7 @@ struct CorptieTaskDetailView: View {
         if CorptieTaskMemoryPresentationPolicy.shouldLoad(currentSessionId: task.logicalSessionId) {
             if let loaded = await client.memories(ownerType: "task", ownerId: task.id) {
                 memories = loaded.filter {
-                    $0.ownerType == "task" && $0.ownerId == task.id && $0.taskId == task.id
+                    $0.ownerType == "task" && $0.ownerId == task.id && $0.workerSessionId == task.id
                 }
             }
         } else {

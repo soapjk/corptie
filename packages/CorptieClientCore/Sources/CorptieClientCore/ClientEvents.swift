@@ -155,14 +155,14 @@ public struct ClientStateSnapshot: Decodable, Sendable {
     public let schemaVersion: Int
     public let revision: Int
     public let projects: [ClientProject]
-    public let tasks: [ClientTask]
+    public let tasks: [ClientWorkerSession]
     public let sessions: [ClientSession]
 }
 
 public struct ClientInventoryDelta: Decodable, Sendable {
     public struct Rows: Decodable, Sendable {
         public let projects: [ClientProject]
-        public let tasks: [ClientTask]
+        public let tasks: [ClientWorkerSession]
         public let sessions: [ClientSession]
     }
     public struct Removed: Decodable, Sendable {
@@ -285,7 +285,7 @@ extension ClientStateSnapshot {
         schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
         revision = try values.decode(Int.self, forKey: .revision)
         projects = try values.decode([ClientProject].self, forKey: .projects)
-        tasks = try values.decode([ClientTask].self, forKey: .tasks)
+        tasks = try values.decode([ClientWorkerSession].self, forKey: .tasks)
         sessions = try values.decode([ClientSession].self, forKey: .sessions)
     }
 }
