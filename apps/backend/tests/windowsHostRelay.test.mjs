@@ -189,12 +189,11 @@ async function exercise(t, useSSH) {
   assert.equal((await call(base + "/browse-directory", { path: root })).status, 403);
   assert.equal((await call(base + "/create", { name: "no-write" })).status, 403);
   assert.equal((await call(base + "/create", undefined, randomUUID())).status, 403);
-  assert.equal((await call("/internal/client-devices/unshare-host", { hostId: serverId, deviceId: auth.state.serverId })).body.targetConfirmed, true);
-  // Removing a route hides the workspace-only API. The read relay still
-  // recognizes directory requests, but must reject the old grant.
+  await auth.change(state => { state.hostShares = []; });
+  await gateway.hostRelay.retryReleases();
   const missing = await call(base + "/create");
-  assert.equal(missing.status, 404);
-  assert.equal(missing.body.code, "ROUTE_NOT_AVAILABLE");
+  assert.equal(missing.status, 403);
+  assert.equal(missing.body.code, "HOST_ACCESS_DENIED");
   assert.equal((await call(base + "/browse-directory", { path: repo })).status, 403);
   assert.deepEqual((await call("/client/v1/hosts")).body.hosts, []);
   assert.deepEqual((await runHostCommand(host, { action: "grants" }, true)).body, []);

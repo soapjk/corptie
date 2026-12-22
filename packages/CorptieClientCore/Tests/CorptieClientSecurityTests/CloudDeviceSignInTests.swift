@@ -63,7 +63,7 @@ struct CloudDeviceSignInTests {
                 return
             }
 
-            let next = try await CloudDeviceIdentity.forSignIn(kind: kind, displayName: name + " 2", previous: initial, client: new)
+            let next = try await CloudDeviceIdentity.forSignIn(kind: kind, displayName: name + " 2", previous: switched, remembered: initial, client: new)
             #expect(next.id == initial.id && next.privateKey == initial.privateKey)
             #expect(next.displayName == name + " 2")
             await #expect(throws: (any Error).self) { try await socket.receive() }
@@ -74,7 +74,7 @@ struct CloudDeviceSignInTests {
             let directory = try await new.list().filter { $0.revokedAt == nil }
             #expect(directory == [updated])
             _ = try await new.revokeCurrent()
-            let afterRevocation = try await CloudDeviceIdentity.forSignIn(kind: kind, displayName: name, previous: next, client: new)
+            let afterRevocation = try await CloudDeviceIdentity.forSignIn(kind: kind, displayName: name, previous: nil, remembered: next, client: new)
             #expect(afterRevocation.id != first.id && afterRevocation.privateKey != initial.privateKey)
         }
     }

@@ -19,6 +19,9 @@ test("a new session can only renew its own active registration with a fresh devi
       publicKey: Buffer.from(keys.publicKey.export({ format: "jwk" }).x!, "base64url").toString("base64")
     });
     const original = service.register("a", "old", input);
+    const duplicate = createTestDeviceInput({ kind: "mac", publicKey: input.publicKey, displayName: "Renamed Mac" });
+    assert.throws(() => service.register("a", "another", duplicate), DeviceConflictError);
+    assert.deepEqual(service.listForAccount("a"), [original]);
     const other = service.register("a", "other", createTestDeviceInput({ kind: "mac", displayName: "Mac mini" }));
     const begin = { ...input, renewal: { step: "begin" as const } };
     const prove = (session: string) => {

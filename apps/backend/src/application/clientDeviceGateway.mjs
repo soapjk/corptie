@@ -2,7 +2,7 @@ import { workspacePath } from "./hostWorkspaceRelay.mjs";
 import { localDeviceIcon } from "./deviceIcon.mjs";
 import { currentBuild } from "./backendBuildInfo.mjs";
 import { handleBackendUpgrade } from "./backendUpgradeService.mjs";
-import { HostReadRelay, issueHostReadInvite } from "./hostReadRelay.mjs";
+import { HostReadRelay } from "./hostReadRelay.mjs";
 import { browseProjectDirectory, projectDirectoryRoots, saveProjectDirectoryRoots } from "./clientProjectDirectories.mjs";
 import { clientWorkerSessionDeletionPlan, projectCreationResult, wantsCreationResult } from './clientEntityCommands.mjs';
 import { clientAutomationCommand, clientAutomationDetail } from "./clientAutomationAPI.mjs";
@@ -237,21 +237,12 @@ export class ClientDeviceGateway {
       if (path === "/client/v1/host-grants/owner-endpoint" && request.method === "GET" && this.localGrantChannel(request)) {
         return reply(response, 200, await this.hostRelay.ownerInfo());
       }
-      const ownShare = /^\/client\/v1\/hosts\/([a-f0-9-]{36})\/access$/.exec(path);
-      if (ownShare && request.method === "DELETE" && !url.search) {
-        const { deviceId } = this.authenticateRequest(request);
-        return reply(response, 200, await this.hostRelay.configure("unshare-host", { deviceId, hostId: ownShare[1] }));
-      }
       const destination = /^\/client\/v1\/hosts\/([a-f0-9-]{36})\/api(\/client\/.*)$/.exec(path);
       if (destination) {
-        const identity = this.authenticateRequest(request);
-        if (this.hostRelay.workspaceRoute(destination[1], identity.deviceId)) {
-          const target = destination[2] + url.search;
-          if (!workspacePath(request.method, target)) throw deviceError("HOST_OPERATION_UNAVAILABLE", 403);
-          return await this.hostRelay.proxy(request, response, destination[1], target, () => this.authenticateRequest(request));
-        }
+        const target = destination[2] + url.search;
+        if (!workspacePath(request.method, target)) throw deviceError("HOST_OPERATION_UNAVAILABLE", 403);
+        return await this.hostRelay.proxy(request, response, destination[1], target, () => this.authenticateRequest(request));
       }
-      const hostRead = /^\/client\/v1\/hosts\/([a-f0-9-]{36})\/api\/client\/v1\/projects(\/browse-directory)?$/.exec(path);
       const search = path === "/client/v1/search";
       const resource = /^\/client\/v1\/resources(?:\/([^/]+)(?:\/(read|commands))?)?$/.exec(path);
       const eventV2 = path === "/client/v2/events";
@@ -293,7 +284,7 @@ export class ClientDeviceGateway {
       const composerCatalog = conversation?.[2] === "composer" && request.method === "GET"
         && url.searchParams.size === 1 && url.searchParams.has("providerId");
       const syncReceipt = commandReceipt && request.method === "GET" && url.search === "?protocol=session-sync-v1";
-      if (url.search && !composerCatalog && !(hostRead && !hostRead[2] && request.method === "GET") && !queueCursor && !syncReceipt && !verificationRead && !checklistRead && !progressRead && !resource && !search && !inventory && !taskHierarchy && !sessionHierarchy && !sessionArtifacts && !control && !eventV2 && !worktreeRepository
+      if (url.search && !composerCatalog && !queueCursor && !syncReceipt && !verificationRead && !checklistRead && !progressRead && !resource && !search && !inventory && !taskHierarchy && !sessionHierarchy && !sessionArtifacts && !control && !eventV2 && !worktreeRepository
           && !(worktreeBranches && request.method === "GET" && [...url.searchParams.keys()].length === 1 && url.searchParams.has("comparisonTarget"))
           && !/^\/client\/v1\/worker-sessions\/[^/]+\/child-deliver(?:y|ies)$/.test(path)
           && !(projectWorkerSessions && request.method === "GET")
@@ -311,15 +302,14 @@ export class ClientDeviceGateway {
       if (request.method === "POST" && path === "/client/v1/auth/refresh") {
         return reply(response, 200, await this.authority.refresh(await body(request)));
       }
-      const targetAction = /^\/client\/v1\/host-grants\/(redeem|read|release)$/.exec(path)?.[1];
-      if (targetAction) {
+      if (path === "/client/v1/host-grants/release") {
         if (request.method !== "POST" || request.socket.encrypted ||
             !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(request.socket.remoteAddress)
             || request.headers.authorization || request.headers["x-corptie-relay-cloud-device-id"]) {
           throw deviceError("HOST_LOCAL_CHANNEL_REQUIRED", 403);
         }
         const input = await body(request, 16384);
-        const result = targetAction === "redeem" ? await this.hostRelay.redeem(input) : await this.hostRelay.target(targetAction, input);
+        const result = await this.hostRelay.target("release", input);
         return reply(response, 200, result);
       }
       const identity = this.authenticateRequest(request);
@@ -328,25 +318,17 @@ export class ClientDeviceGateway {
         const deviceId = this.authenticateRequest(request).deviceId;
         const result = await this.authority.bindDeviceKey(deviceId, proof);
         this.authority.rememberDeviceIcon(deviceId, request.headers["x-corptie-device-icon"]);
-        // Report continuity only. Neither grant inherits the other one's permissions.
+        // Only verified routes share device-level preferences.
         const sameDevice = pairedDeviceId === undefined ? {} : {
           sameDevice: this.authority.sameActiveDevice(deviceId, pairedDeviceId)
         };
         return reply(response, 200, { ...result, ...sameDevice, deviceIcon: await localDeviceIcon });
       }
       if (path === "/client/v1/hosts" && request.method === "GET") {
-        const hosts = this.hostRelay.list(identity.deviceId).map(({ hostId, name, scope, principalId, connectionId, deviceIcon }) => ({
+        const hosts = (await this.hostRelay.directory(identity.deviceId)).map(({ hostId, name, scope, principalId, connectionId, deviceIcon }) => ({
           hostId, name, scope, principalId, deviceIcon, ...(identity.deviceId === identity.serverId ? { connectionId } : {})
         }));
         return reply(response, 200, { schemaVersion: 1, gatewayId: identity.serverId, deviceIcon: await localDeviceIcon, hosts });
-      }
-      if (hostRead) {
-        const directory = Boolean(hostRead[2]);
-        if (request.method !== (directory ? "POST" : "GET")) throw deviceError("HOST_OPERATION_UNAVAILABLE", 405);
-        const value = directory ? (await body(request, 8192)).path ?? null : url.searchParams.toString();
-        const result = await this.hostRelay.forward(identity, hostRead[1], directory ? "directory" : "projects", value,
-          () => this.authenticateRequest(request));
-        return reply(response, 200, result);
       }
       const settings = /^\/client\/v1\/settings\/((?:roles|proxy|gateway|mcps|memory|memory-jobs)(?:\/[^/]+){0,3})$/.exec(path);
       if (settings && this.sessionAPI?.managementSettings) {
@@ -1285,21 +1267,22 @@ export class ClientDeviceGateway {
         if (!this.hostRelay.ssh) throw deviceError("SSH_CONNECTION_UNAVAILABLE", 503);
         return await handleBackendUpgrade(request.url, input, response, this.hostRelay, this.authority.state.serverId, reply);
       }
-      if (request.method === "POST" && request.url === "/internal/client-devices/host-read-invite") {
-        return reply(response, 200, await issueHostReadInvite(this.authority.directory));
+      if (request.method === "POST" && ["/internal/client-devices/remote-access",
+          "/internal/client-devices/connected-host", "/internal/client-devices/open-desktop-host"].includes(request.url)) {
+        if (!this.resourceWritesAllowed || !isDesktopRequest(request) || !isLocalAdmin(request, this.authority, bearer(request))
+            || request.headers["x-corptie-host-key"] !== undefined) throw deviceError("ADMIN_AUTH_REQUIRED", 403);
+        const input = await body(request);
+        if (request.url.endsWith("/open-desktop-host")) {
+          if (typeof input.connectionId !== "string" || Object.keys(input).length !== 1)
+            throw deviceError("INVALID_SSH_CONNECTION", 400);
+          return reply(response, 200, await this.hostRelay.open({ connectionId: input.connectionId, deviceId: this.authority.state.serverId }));
+        }
+        if (request.url.endsWith("/connected-host")) return this.hostRelay.connectedHost(input, response);
+        await this.authority.setRemoteAccess(input);
+        return reply(response, 200, this.status?.() ?? this.deviceInventory());
       }
       if (request.method === "POST" && request.url === "/internal/client-devices/revoke-incoming-host") {
         return reply(response, 200, await this.hostRelay.revokeIncoming(await body(request)));
-      }
-      if (request.method === "POST" && request.url === "/internal/client-devices/open-desktop-host") {
-        const { connectionId } = await body(request);
-        return reply(response, 200, await this.hostRelay.configure("share-host", {
-          connectionId, deviceId: this.authority.state.serverId, scope: "workspace"
-        }));
-      }
-      const sharing = /^\/internal\/client-devices\/(share-host|unshare-host)$/.exec(request.url)?.[1];
-      if (sharing && request.method === "POST") {
-        return reply(response, 200, await this.hostRelay.configure(sharing, await body(request)));
       }
       if (request.method === "GET" && request.url === "/internal/client-devices") return reply(response, 200, this.deviceInventory());
       if (request.method === "POST" && request.url === "/internal/client-devices/invite") return reply(response, 201, this.authority.invite());

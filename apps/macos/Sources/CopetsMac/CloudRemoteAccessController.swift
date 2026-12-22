@@ -219,13 +219,17 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
             // A successful session transfer closes the old relay immediately.
             // Stop it before renewal so its recovery cannot race the vault save.
             stopAgent()
+            let client = try CloudDeviceClient(endpoint: configuration.endpoint, accessToken: tokens.accessToken)
+            let subject = try await client.accountProfile().id
+            let remembered = try await vault.identity(configuration: configuration, subject: subject)
+            guard generation == operationGeneration else { throw CancellationError() }
             let identity = try await CloudDeviceIdentity.forSignIn(
                 kind: .mac, displayName: name, previous: stored.credential?.identity,
-                client: CloudDeviceClient(endpoint: configuration.endpoint, accessToken: tokens.accessToken)
+                remembered: remembered, client: client
             )
             let next = CloudCredential(tokens: tokens, identity: identity)
             guard generation == operationGeneration else { throw CancellationError() }
-            let savedGeneration = try await vault.save(next, configuration: configuration, expectedGeneration: stored.generation)
+            let savedGeneration = try await vault.save(next, configuration: configuration, expectedGeneration: stored.generation, subject: subject)
             guard generation == operationGeneration else { throw CancellationError() }
             cloudAuthGeneration = UUID()
             directoryPolicy.invalidate()

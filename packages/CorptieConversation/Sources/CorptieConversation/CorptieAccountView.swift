@@ -138,7 +138,7 @@ public enum AccountDirectoryState: Sendable {
     public func message(hasRecords: Bool) -> String? {
         switch self {
         case .pending: hasRecords ? nil : "正在加载设备…"
-        case .ready: hasRecords ? nil : "还没有登记设备。"
+        case .ready: hasRecords ? nil : "还没有账号设备。"
         case .unavailable: hasRecords ? "设备列表暂未刷新，当前显示上次读取的记录。" : "暂时无法加载设备列表。"
         case .registrationRequiresLogin: "本机登记冲突，请重新登录以恢复远程连接。"
         }
@@ -217,7 +217,7 @@ public struct CorptieAccountView: View {
         // A still-valid access token can reach both reads before a gateway
         // outage is detected. Keep isolated failures local to their section.
         if signedIn, host == nil, retry == nil, directoryState == .unavailable, store.isUnavailable,
-           store.profile == nil, directory.registrationCount == 0 {
+           store.profile == nil, directory.deviceCount == 0 {
             return .interrupted
         }
         return nil
@@ -438,7 +438,7 @@ public struct CorptieAccountView: View {
 
     private var deviceOverview: some View {
         let visible = requiresLogin ? AccountDeviceDirectory.empty : directory
-        let hasRecords = visible.registrationCount > 0
+        let hasRecords = visible.deviceCount > 0
         return Section {
             if let host, !visible.includes(host), !requiresLogin || host.route == .lan {
                 ConnectedDeviceRow(host.name, status: host.status, state: host.state, hasActions: false) { EmptyView() }
@@ -461,15 +461,12 @@ public struct CorptieAccountView: View {
                 if let targetNotice, directoryState == .ready, retry == nil {
                     noticeRow(targetNotice, actionTitle: "重连", action: retryTarget)
                 }
-                ForEach(visible.preview) { group in
-                    let device = group.primary
+                ForEach(visible.preview) { entry in
+                    let device = entry.device
                     let current = device.id == visible.current
                     let active = host?.registrationID == device.id ? host : nil
-                    let detail = group.registrations.count > 1 ? "\(group.registrations.count) 条同名登记" :
-                        device.createdAt.formatted(accountDateStyle) + " 登记"
-                    ConnectedDeviceRow(device.displayName, status: active?.status ?? detail,
-                        badge: DeviceBadge(device: device, current: current),
-                        hasActions: false, statusBadge: current ? "本机" : (active != nil && group.registrations.count > 1 ? detail : nil)) {
+                    ConnectedDeviceRow(entry.name, status: current ? strings("本机") : (active?.status ?? "Cloud"),
+                        badge: DeviceBadge(device: device, current: current), hasActions: false) {
                         EmptyView()
                     }.padding(.vertical, 4)
                 }
@@ -478,7 +475,7 @@ public struct CorptieAccountView: View {
             HStack {
                 Text(requiresLogin ? strings("设备接入") : strings("账号设备")).font(.headline)
                 if !requiresLogin && (directoryState == .ready || hasRecords) {
-                    Text("\(visible.registrationCount) 条登记").foregroundStyle(.secondary)
+                    Text("\(visible.deviceCount) 台设备", bundle: .module).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button(strings("管理设备"), action: manageDevices).buttonStyle(.corptieLink)
@@ -486,7 +483,7 @@ public struct CorptieAccountView: View {
             }
         } footer: {
             if hasRecords {
-                Text(visible.groups.count > visible.preview.count ? strings("仅显示前 3 组。可在“管理设备”中查看全部设备或撤销授权。") : strings("如果设备丢失，可在“管理设备”中撤销授权。"))
+                Text(visible.deviceCount > visible.preview.count ? strings("仅显示前 3 台设备。可在“管理设备”中查看全部设备或撤销授权。") : strings("如果设备丢失，可在“管理设备”中撤销授权。"))
             }
         }
     }

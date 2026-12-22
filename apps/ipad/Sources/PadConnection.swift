@@ -253,14 +253,6 @@ final class PadConnection {
         }
     }
 
-    func removeSharedHost(_ host: ClientSharedHost) async throws {
-        let scope = automationNotificationScope
-        try await transport().removeSharedHost(host)
-        guard automationNotificationScope == scope else { return }
-        sharedHosts.removeAll { $0.id == host.id }
-        phoneScope?.remove(host.id.uuidString.lowercased(), available: Set(workspaceDevices.map(\.id)), gateway: scope)
-    }
-
     func observeSharedHosts() async {
         let scope = automationNotificationScope
         if phoneScope == nil || sharedHostsOwner != scope { sharedHosts = [] }
@@ -1105,13 +1097,18 @@ final class PadConnection {
         try Task.checkCancellation()
         let saved = cloudCredential == nil ? try await loadCloudCredential(configuration) : cloudCredential
         guard generation == cloudAuthGeneration else { throw CancellationError() }
+        let client = try CloudDeviceClient(endpoint: configuration.endpoint, accessToken: tokens.accessToken)
+        let subject = try await client.accountProfile().id
+        let remembered = try await cloudVault.identity(configuration: configuration, subject: subject)
+        guard generation == cloudAuthGeneration else { throw CancellationError() }
         let identity = try await CloudDeviceIdentity.forSignIn(
             kind: .mobile, displayName: deviceName, previous: saved?.identity,
-            client: CloudDeviceClient(endpoint: configuration.endpoint, accessToken: tokens.accessToken)
+            remembered: remembered, client: client
         )
         let credential = CloudCredential(tokens: tokens, identity: identity)
         guard generation == cloudAuthGeneration else { throw CancellationError() }
         resetCloudAuthGeneration()
+        try await cloudVault.remember(identity, configuration: configuration, subject: subject)
         try await cloudVault.save(credential, configuration: configuration)
         let priorTarget = cloudTargetMacID
         disconnectProfile()

@@ -12,6 +12,7 @@ const secret = () => randomBytes(32).toString("base64url");
 const isKey = value => typeof value === "string" && /^[A-Za-z0-9_-]{43}$/.test(value);
 const isID = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
 const live = (state, id) => (id && id === state.serverId) || state.devices.some(d => d.id === id && !d.revoked);
+const validGrant = grant => grant.expires === null || grant.expires > Date.now();
 const inviteDir = directory => join(directory, "host-read-invites");
 
 export async function issueHostReadInvite(directory, now = Date.now()) {
@@ -28,11 +29,12 @@ export async function issueHostReadInvite(directory, now = Date.now()) {
   return { code: expires + "." + token, expires };
 }
 
-// The remote program receives only the scoped invite or the read credential.
+// Release only the individual grant on the original target.
 // The destination and methods are constants, independent of the caller.
-const remoteRead = `import http.client, json, sys
+const remoteRelease = `import http.client, json, sys
 request = json.load(sys.stdin)
-path = {"redeem": "/client/v1/host-grants/redeem", "read": "/client/v1/host-grants/read", "release": "/client/v1/host-grants/release"}[request.pop("action")]
+request.pop("action")
+path = "/client/v1/host-grants/release"
 client = http.client.HTTPConnection("127.0.0.1", 47321, timeout=8)
 client.request("POST", path, json.dumps(request), {"Content-Type": "application/json"})
 response = client.getresponse()
@@ -48,12 +50,14 @@ export class HostReadRelay {
     this.tail = Promise.resolve();
     this.enrollment = null;
     this.active = new Map();
+    this.connected = new Map();
     this.opening = 0;
     this.releaseTimer = null;
     this.closed = false;
     this.hostIcons = new Map();
     this.authority.onHostShareRemoved = share => {
       this.drop(share.hostId, share.deviceId);
+      if (share.deviceId === this.authority.state.serverId) this.connected.get(share.hostId)?.response.end();
       if (!this.authority.state.hostShares?.some(s => s.hostId === share.hostId)) this.hostIcons.delete(share.hostId);
     };
     this.authority.onHostReleasePending = () => this.scheduleRelease();
@@ -74,7 +78,7 @@ export class HostReadRelay {
   }
 
   async release(route) {
-    if (route.expires > Date.now()) {
+    if (validGrant(route)) {
       try { await this.contact(route, "release", this.credentials(route)); }
       catch (error) {
         // The target explicitly confirms that this scoped credential is no longer valid.
@@ -89,6 +93,8 @@ export class HostReadRelay {
 
   async close() {
     this.closed = true;
+    for (const { response } of this.connected.values()) response.end();
+    this.connected.clear();
     for (const set of this.active.values()) for (const close of set) close();
     if (this.enrollment) await (await this.enrollment).close();
     clearTimeout(this.releaseTimer);
@@ -120,7 +126,7 @@ export class HostReadRelay {
         || scope !== "workspace" || (expectedHostId && expectedHostId !== hostId)) {
       throw deviceError("HOST_GRANT_INVALID", 409);
     }
-    const expires = Date.now() + 30 * 86400000;
+    const expires = null;
     const principalId = await this.authority.change(state => {
       const grants = state.hostReadGrants ??= [];
       let grant = grants.find(g => g.gatewayId === gatewayId && g.deviceId === deviceId && g.scope === scope);
@@ -141,13 +147,67 @@ export class HostReadRelay {
     const hash = digest(key);
     const grant = state.hostReadGrants?.find(g => g.gatewayId === headers["x-corptie-gateway"]
       && g.deviceId === headers["x-corptie-device"] && g.keyHash === hash);
-    if (grant?.scope !== "workspace" || !grant.principalId || grant.expires <= Date.now()) throw deviceError("HOST_ACCESS_DENIED", 403);
+    if (grant?.scope !== "workspace" || !grant.principalId || !validGrant(grant)) throw deviceError("HOST_ACCESS_DENIED", 403);
     return grant;
   }
 
+  // A saved SSH credential can outlive a desktop connection. Bind visibility to
+  // the local client's live request, including app exit and backend restarts.
+  connectedHost(input, response) {
+    const { hostId, principalId } = input ?? {};
+    const desktop = this.workspaceRoute(hostId, this.authority.state.serverId);
+    if (!desktop || desktop.principalId !== principalId || Object.keys(input).length !== 2)
+      throw deviceError("HOST_ACCESS_DENIED", 403);
+    if (response.destroyed) return;
+    const prior = this.connected.get(hostId);
+    this.connected.set(hostId, { response, key: desktop.key });
+    prior?.response.end();
+    const heartbeat = setInterval(() => response.write("\n"), 25000);
+    heartbeat.unref();
+    response.once("close", () => {
+      clearInterval(heartbeat);
+      if (this.connected.get(hostId)?.response !== response) return;
+      this.connected.delete(hostId);
+      for (const share of this.authority.state.hostShares ?? []) {
+        if (share.hostId === hostId && share.deviceId !== this.authority.state.serverId)
+          this.drop(hostId, share.deviceId);
+      }
+    });
+    response.writeHead(200, { "Content-Type": "text/plain", "Cache-Control": "no-store" });
+    response.write("\n");
+  }
+
+  desktopRoute(state, hostId, deviceId) {
+    const link = this.connected.get(hostId);
+    if (!link || link.response.destroyed || !state.devices.some(d => d.id === deviceId && !d.revoked && d.remoteAccess)) return;
+    return state.hostShares?.find(s => s.hostId === hostId && s.deviceId === state.serverId
+      && s.key === link.key && s.scope === "workspace" && validGrant(s));
+  }
+
   workspaceRoute(hostId, deviceId) {
-    return this.authority.state.hostShares?.find(s => s.hostId === hostId && s.deviceId === deviceId
-      && s.scope === "workspace" && s.expires > Date.now() && live(this.authority.state, deviceId));
+    const state = this.authority.state;
+    const route = state.hostShares?.find(s => s.hostId === hostId && s.deviceId === deviceId
+      && s.scope === "workspace" && validGrant(s));
+    if (!route || deviceId === state.serverId) return route;
+    const desktop = this.desktopRoute(state, hostId, deviceId);
+    if (desktop && desktop.connectionId === route.connectionId && desktop.hostIdentity === route.hostIdentity) return route;
+  }
+
+  async directory(deviceId) {
+    if (deviceId !== this.authority.state.serverId) {
+      for (const hostId of [...this.connected.keys()]) {
+        const desktop = this.desktopRoute(this.authority.state, hostId, deviceId);
+        if (!desktop || this.workspaceRoute(hostId, deviceId)) continue;
+        // Never expose the Mac's principal or SSH credentials to a mobile client.
+        // An unavailable target must not hide the other connected hosts.
+        try { await this.open({ deviceId, connectionId: desktop.connectionId, hostId }); }
+        catch (error) {
+          if (!error.code) throw error;
+          if (this.closed) return [];
+        }
+      }
+    }
+    return this.list(deviceId);
   }
 
   drop(hostId, deviceId) {
@@ -169,7 +229,7 @@ export class HostReadRelay {
       clearTimeout(timer); set.delete(close);
       if (!set.size) this.active.delete(key);
     });
-    check();
+    if (expires !== null) check();
   }
 
   async proxy(req, res, hostId, path, authenticate, head) {
@@ -198,13 +258,16 @@ export class HostReadRelay {
 
   list(deviceId) {
     const state = this.authority.state;
-    return (state.hostShares ?? []).filter(s => (!deviceId || s.deviceId === deviceId) && live(state, s.deviceId) && s.expires > Date.now())
+    // The local inventory only needs desktop routes for host icons and direction.
+    const owner = deviceId ?? state.serverId;
+    return (state.hostShares ?? []).filter(s => s.deviceId === owner && s.scope === "workspace" && validGrant(s)
+      && (owner === state.serverId || this.workspaceRoute(s.hostId, owner) === s))
       .map(({ hostId, name, deviceId, scope, principalId, connectionId }) =>
         ({ hostId, name, deviceId, scope, principalId, connectionId, deviceIcon: this.hostIcons.get(hostId) }));
   }
 
   incoming() {
-    return (this.authority.state.hostReadGrants ?? []).filter(g => g.keyHash && g.expires > Date.now())
+    return (this.authority.state.hostReadGrants ?? []).filter(g => g.keyHash && validGrant(g))
       .map(({ gatewayId, deviceId, expires, deviceName, gatewayName, scope }) => ({ gatewayId, deviceId, expires, deviceName, gatewayName, scope }));
   }
 
@@ -221,7 +284,7 @@ export class HostReadRelay {
   async contact(route, action, fields) {
     const result = await this.ssh().transport.execute({ connectionRef: route.connectionId,
       hostAction: action,
-      expectedHostIdentity: route.hostIdentity, cwd: "/", argv: ["sh", "-c", 'if command -v python3 >/dev/null; then exec python3 -I -c "$1"; else exec /opt/conda/bin/python3 -I -c "$1"; fi', "corptie-relay", action === "enroll" ? enrollmentProgram : remoteRead],
+      expectedHostIdentity: route.hostIdentity, cwd: "/", argv: ["sh", "-c", 'if command -v python3 >/dev/null; then exec python3 -I -c "$1"; else exec /opt/conda/bin/python3 -I -c "$1"; fi', "corptie-relay", action === "enroll" ? enrollmentProgram : remoteRelease],
       stdin: JSON.stringify({ action, ...fields }) });
     if (result.state !== "completed" || result.exitCode !== 0) throw deviceError("HOST_UNREACHABLE", 503);
     let packet;
@@ -231,58 +294,55 @@ export class HostReadRelay {
       Number.isInteger(packet?.status) && packet.status >= 400 && packet.status < 600 ? packet.status : 502);
   }
 
-  configure(action, input) {
-    const task = this.tail.then(() => action === "share-host" ? this.share(input) : this.unshare(input));
+  open(input) {
+    const task = this.tail.then(() => this.share(input));
     this.tail = task.catch(() => {});
     return task;
   }
 
-  async share({ deviceId, connectionId, code, scope }) {
-    const state = this.authority.state;
-    if (!live(state, deviceId) || !this.ssh) throw deviceError("HOST_SHARE_UNAVAILABLE", 409);
-    if (scope != null && scope !== "workspace") throw deviceError("HOST_GRANT_INVALID", 400);
-    if (!scope && !/^\d{13}\.[A-Za-z0-9_-]{43}$/.test(code ?? "")) throw deviceError("HOST_INVITE_INVALID", 400);
-    const saved = await this.ssh().repository.connection(connectionId);
+  async share({ deviceId, connectionId, hostId: target }) {
+    const scope = "workspace";
+    const gatewayId = this.authority.state.serverId;
+    const saved = await this.ssh?.().repository.connection(connectionId);
     if (!saved) throw deviceError("SSH_CONNECTION_NOT_FOUND", 404);
-    const gatewayId = state.serverId;
-    // Stable for this redemption so a lost reply can be retried with the same code.
-    const key = scope ? secret() : createHash("sha256").update(JSON.stringify(["host-read-v1", code, gatewayId, deviceId])).digest("base64url");
-    if (state.pendingHostReleases?.some(s => s.key === key)) throw deviceError("HOST_INVITE_USED", 403);
+    const authorize = state => {
+      if (this.closed || !live(state, deviceId)) throw deviceError("HOST_SHARE_UNAVAILABLE", 409);
+      if (deviceId === gatewayId) return;
+      const desktop = this.desktopRoute(state, target, deviceId);
+      if (!desktop || desktop.connectionId !== connectionId || desktop.hostIdentity !== saved.hostIdentity)
+        throw deviceError("HOST_ACCESS_DENIED", 403);
+    };
+    const state = this.authority.state;
+    authorize(state);
     const previous = state.hostShares?.find(s => s.connectionId === connectionId && s.deviceId === deviceId);
-    if (deviceId === gatewayId && scope === "workspace" && previous?.scope === scope
-        && previous.hostIdentity === saved.hostIdentity && previous.expires > Date.now() + 60000) {
+    if (previous?.scope === scope && (!target || target === previous.hostId)
+        && previous.hostIdentity === saved.hostIdentity && previous.expires === null) {
       return { hostId: previous.hostId };
     }
-    const grant = scope ? await this.contact(saved, "enroll", { scope, deviceId, gatewayId, key,
-      expectedHostId: previous?.hostId, deviceName: deviceId === gatewayId ? hostname() : state.devices.find(d => d.id === deviceId).name, gatewayName: hostname() })
-      : await this.contact(saved, "redeem", { code, gatewayId, deviceId, key });
+    const key = secret();
+    const grant = await this.contact(saved, "enroll", { scope, deviceId, gatewayId, key,
+      expectedHostId: target ?? previous?.hostId,
+      deviceName: deviceId === gatewayId ? hostname() : state.devices.find(d => d.id === deviceId).name, gatewayName: hostname() });
     const { hostId, expires, principalId } = grant;
-    if (scope && (grant.scope !== scope || !isID(principalId))) throw deviceError("HOST_GRANT_INVALID", 409);
-    if (!isID(hostId) || hostId === gatewayId || !Number.isSafeInteger(expires) || expires <= Date.now()) throw deviceError("HOST_IDENTITY_INVALID", 409);
-    await this.authority.change(next => {
-      if (!live(next, deviceId)) throw deviceError("DEVICE_REVOKED", 403);
-      const entries = next.hostShares ??= [];
-      const existing = entries.find(s => s.hostId === hostId && s.deviceId === deviceId);
-      const route = { deviceId, gatewayId, hostId, key, expires, scope, principalId, name: saved.label, connectionId, hostIdentity: saved.hostIdentity };
-      if (existing) Object.assign(existing, route);
-      else entries.push(route);
-    });
+    if (grant.scope !== scope || !isID(principalId)) throw deviceError("HOST_GRANT_INVALID", 409);
+    if (!isID(hostId) || hostId === gatewayId || (target && target !== hostId)
+        || expires !== null) throw deviceError("HOST_IDENTITY_INVALID", 409);
+    const route = { deviceId, gatewayId, hostId, key, expires, scope, principalId, name: saved.label, connectionId, hostIdentity: saved.hostIdentity };
+    try {
+      await this.authority.change(next => {
+        authorize(next);
+        const entries = next.hostShares ??= [];
+        const existing = entries.find(s => s.hostId === hostId && s.deviceId === deviceId);
+        if (existing) Object.assign(existing, route);
+        else entries.push(route);
+      });
+    } catch (error) {
+      await this.release(route);
+      throw error;
+    }
     this.rememberIcon(hostId, grant.deviceIcon);
     this.drop(hostId, deviceId);
     return { hostId };
-  }
-
-  async unshare({ deviceId, hostId }) {
-    const route = this.authority.state.hostShares?.find(s => s.deviceId === deviceId && s.hostId === hostId);
-    if (!route && !this.authority.state.pendingHostReleases?.some(s => s.deviceId === deviceId && s.hostId === hostId)) {
-      return { shared: false, targetConfirmed: true };
-    }
-    await this.authority.change(next => {
-      next.hostShares = (next.hostShares ?? []).filter(s => s.deviceId !== deviceId || s.hostId !== hostId);
-    });
-    this.drop(hostId, deviceId);
-    const pending = route ?? this.authority.state.pendingHostReleases?.find(s => s.deviceId === deviceId && s.hostId === hostId);
-    return { shared: false, targetConfirmed: pending ? await this.release(pending) : true };
   }
 
   async redeem({ code, gatewayId, deviceId, key }) {
@@ -308,7 +368,7 @@ export class HostReadRelay {
         for (const g of grants) if (g.gatewayId === gatewayId && g.deviceId === deviceId) delete g.keyHash;
         grants.push({ inviteHash, gatewayId, deviceId, keyHash, inviteExpiry: Number(match[1]),
           expires: Date.now() + 30 * 86400000 });
-        state.hostReadGrants = grants.filter(g => g.expires > Date.now() && (g.keyHash || g.inviteExpiry > Date.now()));
+        state.hostReadGrants = grants.filter(g => validGrant(g) && (g.keyHash || g.inviteExpiry > Date.now()));
       }
       return grants.find(matches).expires;
     });
@@ -319,23 +379,12 @@ export class HostReadRelay {
 
   credentials({ hostId, gatewayId, deviceId, key }) { return { hostId, gatewayId, deviceId, key }; }
 
-  async forward(identity, hostId, operation, value, authenticate) {
-    const find = () => this.authority.state.hostShares?.find(s => s.hostId === hostId && s.deviceId === identity.deviceId);
-    const route = find();
-    if (!route || !this.ssh || !live(this.authority.state, identity.deviceId)) throw deviceError("HOST_ACCESS_DENIED", 403);
-    const result = await this.contact(route, "read", { ...this.credentials(route), operation, value });
-    if (authenticate().deviceId !== identity.deviceId || find()?.key !== route.key) throw deviceError("HOST_ACCESS_DENIED", 403);
-    this.rememberIcon(hostId, result.deviceIcon);
-    delete result.deviceIcon;
-    return result;
-  }
-
   async target(action, request) {
     const find = state => {
       if (!isKey(request.key) || request.hostId !== state.serverId) throw deviceError("HOST_ACCESS_DENIED", 403);
       const hash = digest(request.key);
       const g = state.hostReadGrants?.find(g => g.gatewayId === request.gatewayId && g.deviceId === request.deviceId && g.keyHash === hash);
-      if (!g || g.expires <= Date.now()) throw deviceError("HOST_ACCESS_DENIED", 403);
+      if (!g || !validGrant(g)) throw deviceError("HOST_ACCESS_DENIED", 403);
       return g;
     };
     find(this.authority.state);

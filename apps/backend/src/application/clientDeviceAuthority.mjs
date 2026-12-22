@@ -46,21 +46,27 @@ export class ClientDeviceAuthority {
     try {
       if (!(await lstat(file)).isFile()) throw deviceError("INVALID_AUTH_STORE", 500);
       this.state = JSON.parse(await readFile(file, "utf8"));
-      if (this.state.version !== 1 || typeof this.state.serverId !== "string" || !Array.isArray(this.state.devices)) {
+      if (![1, 2].includes(this.state.version) || typeof this.state.serverId !== "string" || !Array.isArray(this.state.devices)) {
         throw deviceError("INVALID_AUTH_STORE", 500);
       }
-      // Pairing approval is the sole device authorization boundary. Remove
-      // legacy per-feature grants so an old device receives the same client
-      // capabilities as a newly paired one.
-      let migrated = false;
-      for (const device of this.state.devices) {
-        if (Object.hasOwn(device, "permissions")) { delete device.permissions; migrated = true; }
+      if (this.state.version === 1) {
+        // An old grant for one target never implies access to all workspaces.
+        // change() queues removed keys for release on the original host.
+        await this.change(state => {
+          state.version = 2;
+          for (const device of state.devices) {
+            delete device.permissions;
+            delete device.remoteAccess;
+          }
+          state.hostReadGrants = (state.hostReadGrants ?? []).filter(g => g.scope === "workspace");
+          state.hostShares = (state.hostShares ?? []).filter(s =>
+            s.deviceId === state.serverId && s.scope === "workspace");
+        });
       }
-      if (migrated) await this.save(this.state);
       await chmod(file, 0o600);
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
-      this.state = { version: 1, serverId: randomUUID(), devices: [] };
+      this.state = { version: 2, serverId: randomUUID(), devices: [] };
       await this.save(this.state);
     }
     // Rotate local management credential on every backend start; pending invites also expire on restart.
@@ -89,14 +95,15 @@ export class ClientDeviceAuthority {
     return this.withStableDeviceGrants(async () => {
       const next = structuredClone(this.state);
       const result = action(next);
+      for (const device of next.devices) if (device.revoked) delete device.remoteAccess;
       if (next.hostShares) {
         next.hostShares = next.hostShares.filter(share => share.deviceId === next.serverId
-          || next.devices.some(d => d.id === share.deviceId && !d.revoked));
+          || next.devices.some(d => d.id === share.deviceId && d.remoteAccess && !d.revoked));
       }
       const previous = this.state.hostShares ?? [];
-      const outstanding = (next.pendingHostReleases ?? []).filter(s => s.expires > this.now());
+      const outstanding = (next.pendingHostReleases ?? []).filter(s => s.expires === null || s.expires > this.now());
       for (const share of previous) {
-        if (share.expires > this.now() && !next.hostShares?.some(s => s.key === share.key)
+        if ((share.expires === null || share.expires > this.now()) && !next.hostShares?.some(s => s.key === share.key)
             && !outstanding.some(s => s.key === share.key)) outstanding.push(share);
       }
       if (outstanding.length || next.pendingHostReleases) next.pendingHostReleases = outstanding;
@@ -161,12 +168,16 @@ export class ClientDeviceAuthority {
       const result = await this.change(state => {
         let device = item.deviceKey && state.devices.find(d => d.deviceKey === item.deviceKey && !d.revoked && d.authSource !== "cloud_account");
         if (!device) {
-          if (state.devices.length >= 100) throw deviceError("DEVICE_LIMIT", 409);
+          // A new approval rotates the principal. Retired credentials with
+          // this verified LAN key have no remaining authorization to retain.
+          if (item.deviceKey) state.devices = state.devices.filter(d =>
+            !d.revoked || d.authSource === "cloud_account" || d.deviceKey !== item.deviceKey);
+          if (state.devices.filter(d => !d.revoked).length >= 100) throw deviceError("DEVICE_LIMIT", 409);
           device = { id: randomUUID(), createdAt: this.now(), revoked: false };
           state.devices.push(device);
         }
         device.name = item.name;
-        if (item.deviceKey) device.deviceKey = item.deviceKey;
+        if (item.deviceKey) this.linkDevice(state, device, item.deviceKey);
         device.refreshExpiresAt = this.now() + 30 * 86400_000;
         return this.issue(device, state.serverId);
       });
@@ -182,8 +193,29 @@ export class ClientDeviceAuthority {
     return this.change(state => {
       const device = state.devices.find(d => d.id === deviceId && !d.revoked);
       if (!device || (device.deviceKey && device.deviceKey !== key)) throw deviceError("DEVICE_IDENTITY_CONFLICT", 409);
-      device.deviceKey = key;
+      this.linkDevice(state, device, key);
       return { bound: true };
+    });
+  }
+
+  linkDevice(state, device, key) {
+    device.deviceKey = key;
+    const peers = state.devices.filter(d => !d.revoked && d.deviceKey === key);
+    if (peers.some(d => d.remoteAccess)) for (const peer of peers) peer.remoteAccess = true;
+  }
+
+  setRemoteAccess(input) {
+    if (!input || typeof input.deviceId !== "string" || typeof input.enabled !== "boolean"
+        || Object.keys(input).length !== 2) throw deviceError("INVALID_REMOTE_ACCESS", 400);
+    return this.change(state => {
+      const device = state.devices.find(d => d.id === input.deviceId && !d.revoked);
+      if (!device) throw deviceError("DEVICE_REVOKED", 403);
+      for (const peer of state.devices) {
+        if (!peer.revoked && (peer === device || (device.deviceKey && peer.deviceKey === device.deviceKey))) {
+          peer.remoteAccess = input.enabled;
+        }
+      }
+      return { enabled: input.enabled };
     });
   }
 
@@ -212,7 +244,7 @@ export class ClientDeviceAuthority {
       const now = this.now();
       let device = state.devices.find(item => item.authSource === "cloud_account" && item.cloudDeviceId === cloudDeviceId);
       if (!device) {
-        if (state.devices.length >= 100) throw deviceError("DEVICE_LIMIT", 409);
+        if (state.devices.filter(d => !d.revoked).length >= 100) throw deviceError("DEVICE_LIMIT", 409);
         device = { id: randomUUID(), createdAt: now };
         state.devices.push(device);
       }
@@ -222,6 +254,7 @@ export class ClientDeviceAuthority {
       device.lastOnlineValidatedAt = now;
       device.refreshExpiresAt = now + 24 * 60 * 60_000;
       device.revoked = false;
+      if (device.deviceKey) this.linkDevice(state, device, device.deviceKey);
       delete device.previousRefreshHash;
       delete device.previousRefreshExpiresAt;
       return { ...this.issue(device, state.serverId), cloudValidatedAt: now };
@@ -242,11 +275,12 @@ export class ClientDeviceAuthority {
     return this.change(state => {
       let device = state.devices.find(item => item.authSource === "cloud_account" && item.cloudDeviceId === cloudDeviceId);
       if (!device) {
-        if (state.devices.length >= 100) throw deviceError("DEVICE_LIMIT", 409);
+        if (state.devices.filter(d => !d.revoked).length >= 100) throw deviceError("DEVICE_LIMIT", 409);
         device = { id: randomUUID(), authSource: "cloud_account", cloudDeviceId, createdAt: this.now() };
         state.devices.push(device);
       }
       device.name = name.trim(); device.revoked = false;
+      if (device.deviceKey) this.linkDevice(state, device, device.deviceKey);
       device.lastOnlineValidatedAt = this.now();
       return { deviceId: device.id };
     }).then(result => {
@@ -391,8 +425,8 @@ export class ClientDeviceAuthority {
   }
 
   list() {
-    return { devices: this.state.devices.map(({ id, name, createdAt, revoked, deviceKey, cloudDeviceId, authSource = "local_pairing" }) =>
-      ({ id, name, createdAt, revoked, authSource, ...(deviceKey && { deviceKey }),
+    return { devices: this.state.devices.map(({ id, name, createdAt, revoked, deviceKey, cloudDeviceId, remoteAccess = false, authSource = "local_pairing" }) =>
+      ({ id, name, createdAt, revoked, authSource, remoteAccess, ...(deviceKey && { deviceKey }),
         ...(cloudDeviceId && { cloudDeviceId }),
         ...(this.deviceIcons.has(id) && { deviceIcon: this.deviceIcons.get(id) }) })),
       pending: [...this.pending].filter(([, p]) => p.expiresAt > this.now() && p.status === "pending")

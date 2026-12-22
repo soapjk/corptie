@@ -165,38 +165,12 @@ public struct ConnectedDeviceRow<Actions: View>: View {
     }
 }
 
-/// Names organize the display only. Connections, removals and auto-selection
-/// always use the individual registration, never a group representative.
-struct CloudRegistrationGroup: Identifiable {
-    private struct Name: Hashable {
-        let kind: CloudDevice.Kind
-        let value: String
-    }
-    let primary: CloudDevice
-    let registrations: [CloudDevice]
-    var id: UUID { primary.id }
-
-    static func groups(_ devices: [CloudDevice], current: UUID?, connected: UUID?) -> [Self] {
-        var seen = Set<UUID>()
-        let active = devices.filter { $0.revokedAt == nil && seen.insert($0.id).inserted }
-        let byName = Dictionary(grouping: active) { Name(kind: $0.kind, value: $0.displayName) }
-        var emitted = Set<Name>()
-        return active.compactMap { device in
-            let name = Name(kind: device.kind, value: device.displayName)
-            guard emitted.insert(name).inserted, let entries = byName[name] else { return nil }
-            guard entries.count > 1 else { return Self(primary: device, registrations: entries) }
-            let first = entries.first { $0.id == current } ?? entries.first { $0.id == connected } ?? device
-            return Self(primary: first, registrations: [first] + entries.filter { $0.id != first.id })
-        }
-    }
-
-    func status(current: UUID?, connected: UUID?, route: DeviceConnectionRoute? = nil) -> String {
-        let active = route.map { "当前连接 · \($0.name)" } ?? "当前连接"
-        let state = id == current ? "本机" : (id == connected ? active : nil)
-        guard registrations.count > 1 else { return state ?? "已登记" }
-        let count = "\(registrations.count) 条同名登记"
-        return state.map { "\($0) · \(count)" } ?? count
-    }
+/// Names are presentation only. Distinct devices can have the same name.
+struct AccountDeviceEntry: Identifiable, Sendable {
+    let device: CloudDevice
+    let duplicateName: Bool
+    var id: UUID { device.id }
+    var name: String { duplicateName ? device.displayName + " · " + String(id.uuidString.prefix(8)) : device.displayName }
 }
 
 /// This describes the committed transport. It never grants access or selects a host.
@@ -224,30 +198,26 @@ public struct AccountHostPresentation: Equatable, Sendable {
     public var connectedID: UUID? { state == .online && route != nil ? registrationID : nil }
 }
 
-/// Prepared when the owner publishes registrations or changes the verified host.
-/// The overview and the full directory use exactly the same groups and ordering.
+/// Compute the preview and the full list together when the directory changes.
 public struct AccountDeviceDirectory: Sendable {
-    let groups: [CloudRegistrationGroup]
-    let preview: ArraySlice<CloudRegistrationGroup>
+    let entries: [AccountDeviceEntry]
+    var preview: ArraySlice<AccountDeviceEntry> { entries.prefix(3) }
     public let current: UUID?
     public let preferred: UUID?
-    public let registrationCount: Int
+    public var deviceCount: Int { entries.count }
     public static let empty = prepare([], current: nil, preferred: nil)
 
     public static func prepare(_ devices: [CloudDevice], current: UUID?, preferred: UUID?) -> Self {
-        let source = CloudRegistrationGroup.groups(devices, current: current, connected: preferred)
-        var groups: [CloudRegistrationGroup] = []
-        groups.reserveCapacity(source.count)
-        if let first = source.first(where: { $0.id == current }) { groups.append(first) }
-        let target = preferred != current ? source.first(where: { $0.id == preferred }) : nil
-        if let target { groups.append(target) }
-        var count = 0
-        for group in source {
-            count += group.registrations.count
-            if group.id != current && group.id != preferred { groups.append(group) }
+        var seen = Set<UUID>()
+        let active = devices.filter { $0.revokedAt == nil && seen.insert($0.id).inserted }
+        let names = Dictionary(grouping: active, by: \.displayName)
+        let local = active.first { $0.id == current }
+        let target = preferred == current ? nil : active.first { $0.id == preferred }
+        let ordered = [local, target].compactMap { $0 } + active.filter { $0.id != current && $0.id != preferred }
+        let entries = ordered.map { device in
+            AccountDeviceEntry(device: device, duplicateName: (names[device.displayName]?.count ?? 0) > 1)
         }
-        return Self(groups: groups, preview: groups.prefix(3), current: current,
-                    preferred: target?.id, registrationCount: count)
+        return Self(entries: entries, current: current, preferred: target?.id)
     }
 
     public func includes(_ host: AccountHostPresentation) -> Bool {
@@ -256,50 +226,18 @@ public struct AccountDeviceDirectory: Sendable {
 }
 
 public struct CloudDeviceRows<Row: View>: View {
-    private let groups: [CloudRegistrationGroup]
-    private let current: UUID?
-    private let connected: UUID?
-    private let route: DeviceConnectionRoute?
+    private let directory: AccountDeviceDirectory
     private let row: (CloudDevice, Bool) -> Row
 
     public init(_ devices: [CloudDevice], current: UUID? = nil, connected: UUID? = nil,
                 @ViewBuilder row: @escaping (CloudDevice, Bool) -> Row) {
-        self.groups = CloudRegistrationGroup.groups(devices, current: current, connected: connected)
-        self.current = current
-        self.connected = connected
-        self.route = connected == nil ? nil : .cloud
-        self.row = row
-    }
-
-    public init(_ directory: AccountDeviceDirectory, host: AccountHostPresentation? = nil,
-                @ViewBuilder row: @escaping (CloudDevice, Bool) -> Row) {
-        groups = directory.groups
-        current = directory.current
-        connected = host?.connectedID
-        route = host?.route
+        self.directory = .prepare(devices, current: current, preferred: connected)
         self.row = row
     }
 
     public var body: some View {
-        ForEach(groups) { group in
-            if group.registrations.count == 1 {
-                row(group.primary, false)
-            } else {
-                DisclosureGroup {
-                    ForEach(group.registrations) { device in
-                        VStack(alignment: .leading, spacing: 4) {
-                            row(device, true)
-                            Text("最近登记 \(device.lastSeenAt.formatted(accountDateStyle.hour().minute()))")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                } label: {
-                    ConnectedDeviceRow(group.primary.displayName,
-                                       status: group.status(current: current, connected: connected, route: route),
-                                       badge: DeviceBadge(device: group.primary, current: group.primary.id == current),
-                                       hasActions: false) { EmptyView() }
-                }
-            }
+        ForEach(directory.entries) { entry in
+            row(entry.device, entry.duplicateName)
         }
     }
 }
@@ -334,8 +272,8 @@ public struct CloudDeviceRow: View {
     }
 
     public var body: some View {
-        let name = hasDuplicateName ? device.displayName + " · " + String(device.id.uuidString.prefix(8)) : device.displayName
-        let status = isCurrentDevice ? "本机" : (host?.status ?? (isConnected ? "当前连接 · Cloud" : "已登记"))
+        let name = AccountDeviceEntry(device: device, duplicateName: hasDuplicateName).name
+        let status = isCurrentDevice ? "本机" : (host?.status ?? (isConnected ? "当前连接 · Cloud" : "Cloud"))
         ConnectedDeviceRow(name, status: status, badge: DeviceBadge(device: device, current: isCurrentDevice),
                            state: host?.state ?? (isConnected ? .online : nil),
                            hasActions: !isCurrentDevice, connect: isCurrentDevice || isConnected ? nil : connect) {
@@ -358,7 +296,7 @@ public struct CloudDeviceRemovalMessage: View {
 
     public var body: some View {
         if let device {
-            Text("\(device.displayName)\n注册于 \(device.createdAt.formatted(date: .abbreviated, time: .shortened))\n设备编号 \(device.id.uuidString)\n\n这台设备将失去 Cloud 访问权限，现有远程连接会关闭。不会删除业务数据，也不会移除独立的局域网配对。\(disconnectsCurrentMac ? "\n\n你正在连接这台 Mac；移除后当前连接将断开，需要在 Mac 上重新登录才能再次接入。" : "")")
+            Text("\(device.displayName)\n设备编号 \(device.id.uuidString)\n\n这台设备将失去 Cloud 访问权限，现有远程连接会关闭。不会删除业务数据，也不会移除独立的局域网配对。\(disconnectsCurrentMac ? "\n\n你正在连接这台 Mac；移除后当前连接将断开，需要在 Mac 上重新登录才能再次接入。" : "")")
         }
     }
 }

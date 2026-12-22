@@ -25,7 +25,7 @@ struct ClientDevicesSettingsTests {
         let buttons = DeviceAdditionButtons([
             .init(.ssh, title: "添加 SSH 主机", detail: "输入命令或选择 Host") { invocations += 1 },
             .init(.lan, title: "局域网配对", detail: "显示二维码供移动端扫描") { invocations += 1 },
-            .init(.cloud, title: "Cloud 共享", detail: "让同账号设备访问本机") { invocations += 1 }
+            .init(.cloud, title: "Cloud 共享", detail: "让同账号设备访问本机", isOn: .constant(true)) { invocations += 1 }
         ])
         for scheme in [ColorScheme.light, .dark] {
             let host = NSHostingController(rootView: buttons.environment(\.colorScheme, scheme))
@@ -47,7 +47,7 @@ struct ClientDevicesSettingsTests {
         {"devices":[
           {"id":"lan","name":"Phone","authSource":"local_pairing","revoked":false,"deviceKey":"paired"},
           {"id":"relay","name":"Phone","authSource":"cloud_account","revoked":false,
-           "deviceKey":"paired","cloudDeviceId":"\(cloud)","activeRoute":"cloud"},
+           "deviceKey":"paired","remoteAccess":true,"cloudDeviceId":"\(cloud)","activeRoute":"cloud"},
           {"id":"other","name":"Phone","authSource":"local_pairing","revoked":false},
           {"id":"old","name":"Phone","authSource":"local_pairing","revoked":true,"deviceKey":"paired"}
         ],"pending":[]}
@@ -57,6 +57,8 @@ struct ClientDevicesSettingsTests {
         let linked = try #require(groups.first)
         #expect(linked.routes.map(\.id) == ["lan", "relay"])
         #expect(linked.routes.compactMap(\.cloudDeviceId) == [cloud])
+        #expect(linked.routes.contains { $0.remoteAccess == true })
+        #expect(!groups[1].routes.contains { $0.remoteAccess == true })
         #expect(linked.routes.compactMap(\.activeRoute) == ["cloud"])
     }
 
@@ -73,7 +75,13 @@ struct ClientDevicesSettingsTests {
         let view = try String(contentsOf: root.appendingPathComponent("ClientDevicesSettingsView.swift"), encoding: .utf8)
         #expect(!view.contains("Menu(\"连接新设备\")"))
         #expect(view.contains(".sheet(item: $invite)"))
-        #expect(view.contains("Destination.cloud"))
+        #expect(!view.contains("showAdd") && !view.contains("showSharing"))
+        #expect(!view.contains("showRegistrations") && !view.contains("host-read-invite"))
+        #expect(view.contains("ProjectDirectorySettingsSection("))
+        #expect(view.contains("isOn: canShare ? Binding("))
+        #expect(view.contains("关闭局域网接入"))
+        #expect(view.contains("操作其他设备"))
+        #expect(view.contains("action: \"remote-access\""))
         #expect(view.contains("selectedSSHConnection = nil"))
         #expect(view.contains("guard endpoint.isLoopback"))
         #expect(view.contains("BackendTransport(endpoint: endpoint, bearerToken: secret)"))
@@ -82,11 +90,9 @@ struct ClientDevicesSettingsTests {
         #expect(!view.contains("UserDefaults"))
         #expect(view.contains("approved: false"))
         #expect(view.contains(".alert("))
-        #expect(view.contains("Button(L10n(\"删除记录…\"), role: .destructive) { deletion = item }"))
-        #expect(view.contains("Button(L10n(\"删除\"), role: .destructive) {"))
-        #expect(view.contains("await deleteRevokedDevice(device.id)"))
-        #expect(view.contains("action: \"delete\", body: [\"deviceId\": id]"))
-        #expect(view.contains("仅删除本机已撤销的配对记录"))
+        #expect(view.contains("cloudRevocation = device"))
+        #expect(view.contains("撤销局域网访问…"))
+        #expect(view.contains("action: \"revoke\", body: [\"deviceId\": id]"))
         #expect(view.contains("客户端提供的全部功能"))
         #expect(!view.contains("availablePermissions"))
         #expect(!view.contains("expectedPermissions"))

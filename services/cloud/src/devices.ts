@@ -129,6 +129,11 @@ export class CloudDeviceService {
     if (existing && (existing.kind !== input.kind || existing.public_key !== input.publicKey)) {
       throw new DeviceConflictError("Device registration does not match its original identity");
     }
+    if (!existing && this.database.prepare(
+      "SELECT 1 FROM cloud_devices WHERE account_id = ? AND public_key = ?"
+    ).get(accountId, input.publicKey)) {
+      throw new DeviceConflictError("This device key is already registered to this account");
+    }
     const storedId = existing?.id ?? input.id.toLowerCase();
     if (this.hasActiveDeviceForSession(authorizationSessionId, storedId)) {
       throw new DeviceSessionBoundError("Sign in again to register a different device");

@@ -42,6 +42,15 @@ test("cloud registration is local-admin-only and independent of LAN availability
     assert.equal((await call(headers)).value.deviceId, first.value.deviceId);
     assert.equal(setup.state, "disabled");
     assert.equal(setup.authority.authenticateCloudRelayPeer(cloudDeviceId).deviceId, first.value.deviceId);
+    const desktop = { ...headers, "x-corptie-local-client": "desktop" };
+    const access = { deviceId: first.value.deviceId, enabled: true };
+    const enabled = await call(desktop, undefined, "remote-access", access);
+    assert.equal(enabled.status, 200);
+    assert.equal(enabled.value.state, "disabled");
+    assert.equal(enabled.value.devices[0].remoteAccess, true);
+    await setup.authority.revokeCloudDevice(cloudDeviceId);
+    await call(headers);
+    assert.equal(setup.authority.list().devices[0].remoteAccess, false);
   } finally { await setup.close(); await rm(directory, { recursive: true, force: true }); }
 });
 

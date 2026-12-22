@@ -54,7 +54,7 @@ export class WindowsHostAuthority {
     this.db.run("BEGIN IMMEDIATE");
     try {
       const state = this.state;
-      state.hostReadGrants = state.hostReadGrants.filter(grant => grant.expires > Date.now());
+      state.hostReadGrants = state.hostReadGrants.filter(grant => grant.expires === null || grant.expires > Date.now());
       const result = mutate(state);
       if (result?.then) throw new TypeError("Host grant changes must be synchronous.");
       if (state.hostReadGrants.length > 500) throw deviceError("DEVICE_LIMIT", 409);

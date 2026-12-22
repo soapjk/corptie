@@ -15,6 +15,7 @@ public actor MacAppCredentialStore {
         var revision = 0
         let environmentId: String
         var cloud: [String: CloudEntry] = [:]
+        var identities: [String: CloudDeviceIdentity]?
         var cacheKeys: [String: Data] = [:]
         var migration: [String: String] = [:]
     }
@@ -93,13 +94,26 @@ public actor MacAppCredentialStore {
         let key = try account(configuration)
         return try read { .init(credential: $0.cloud[key]?.credential, generation: $0.cloud[key]?.generation) }
     }
+    private func identityKey(_ configuration: CloudOAuthConfiguration, _ subject: String) throws -> String {
+        guard !subject.isEmpty else { throw LocalCredentialError.corrupt }
+        return try account(configuration) + "." + Data(SHA256.hash(data: Data(subject.utf8))).base64EncodedString()
+    }
+    public func identity(configuration: CloudOAuthConfiguration, subject: String) throws -> CloudDeviceIdentity? {
+        let key = try identityKey(configuration, subject)
+        return try read { $0.identities?[key] }
+    }
     @discardableResult
     public func save(_ credential: CloudCredential, configuration: CloudOAuthConfiguration,
-                     expectedGeneration: Int?) throws -> Int {
+                     expectedGeneration: Int?, subject: String? = nil) throws -> Int {
         try validate(credential)
+        let identity = try subject.map { try identityKey(configuration, $0) }
         let key = try account(configuration)
         return try update {
             guard $0.cloud[key]?.generation == expectedGeneration else { throw LocalCredentialError.conflict }
+            if let identity {
+                if $0.identities == nil { $0.identities = [:] }
+                $0.identities?[identity] = credential.identity
+            }
             let generation = (expectedGeneration ?? 0) + 1
             $0.cloud[key] = .init(generation: generation, credential: credential)
             return generation

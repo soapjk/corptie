@@ -36,7 +36,38 @@ final class DesktopProjectDirectory: ObservableObject {
     private(set) var sessions: [String: TaskSession] = [:]
     private(set) var archives: [String: [ClientSession]] = [:]
     private(set) var discoveryError: String?
-    private var routes: [String: BackendTransport] = [:]
+    private var routes: [String: BackendTransport] = [:] {
+        didSet {
+            guard defaults != nil else { return }
+            let scopes = Set(routes.values.compactMap(\.workspaceScope))
+            for scope in publishedHosts.keys where !scopes.contains(scope) {
+                publishedHosts.removeValue(forKey: scope)?.cancel()
+            }
+            for scope in scopes where publishedHosts[scope] == nil {
+                publishedHosts[scope] = Task { await Self.publishConnection(scope) }
+            }
+        }
+    }
+    private var publishedHosts: [ClientWorkspaceScope: Task<Void, Never>] = [:]
+
+    deinit { for task in publishedHosts.values { task.cancel() } }
+
+    // The backend drops mobile routes when this stream closes, even on app exit.
+    private static func publishConnection(_ scope: ClientWorkspaceScope) async {
+        while !Task.isCancelled {
+            do {
+                guard let root = BackendClient.shared.settings?.dataRoot else { throw ClientConnectionError.invalidCredential }
+                let (transport, request) = try await LocalDeviceAdminClient.preparedRequest(
+                    dataRoot: root, action: "connected-host",
+                    body: ["hostId": scope.hostID.uuidString.lowercased(),
+                           "principalId": scope.principalID.uuidString.lowercased()])
+                try Task.checkCancellation()
+                try await transport.holdConnection(for: request)
+            } catch is CancellationError { return }
+            catch { if Task.isCancelled { return } }
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+        }
+    }
     private var projectIDs: [String: [String]] = [:]
     private var hostIDs: [String: String] = [:]
     private var avatarVersions: [String: String] = [:]

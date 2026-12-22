@@ -508,7 +508,7 @@
 "云端资料" = "Cloud data";
 "仅展示最近 100 条引用" = "Showing the 100 most recent references";
 "仅提供 Mac 文件路径，由角色按需读取" = "Share only the Mac path so the role can read the file when needed.";
-"仅显示前 3 组。可在“管理设备”中查看全部设备或撤销授权。" = "Showing the first three groups. Open Manage Devices to see all devices or revoke access.";
+"仅显示前 3 台设备。可在“管理设备”中查看全部设备或撤销授权。" = "Showing the first three devices. Open Manage Devices to see all devices or revoke access.";
 "仅有 Provider 边界观测；内部耗时未细分" = "Only provider boundaries are visible. Internal durations are unavailable.";
 "仅此" = "Only";
 "仅选择%@" = "Select only %@";
@@ -1051,3 +1051,4 @@
 "更改后，点击页面底部的“保存设置”。" = "Use Save Settings at the bottom of the page to apply these changes.";
 "默认次数" = "Default limit";
 "%lld 次" = "%lld attempts";
+"%lld 台设备" = "Devices — %lld";

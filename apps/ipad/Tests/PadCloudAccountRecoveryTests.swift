@@ -206,7 +206,7 @@ struct PadCloudAccountRecoveryTests {
         #expect(connection.accountDirectory == .ready)
         #expect(connection.accountNotice == nil)
         #expect(connection.failedCloudTarget?.id == target.id)
-        #expect(connection.accountDeviceDirectory.registrationCount == 2)
+        #expect(connection.accountDeviceDirectory.deviceCount == 2)
         #expect(connection.hasIndependentLANPairing)
         let host = connection.accountHostPresentation(realtimeConnected: true, hasInterrupted: false)
         #expect(host?.route == .lan && host?.registrationID == nil)
@@ -224,7 +224,7 @@ struct PadCloudAccountRecoveryTests {
         #expect(connection.accountDirectory == .unavailable)
         #expect(connection.cloudAccountState == .authenticated && !connection.cloudAccountNeedsRecovery)
         #expect(connection.cloudDevices == before)
-        #expect(connection.accountDeviceDirectory.registrationCount == 2)
+        #expect(connection.accountDeviceDirectory.deviceCount == 2)
         #expect(connection.failedCloudTarget == nil && !connection.canSelectCloudMac)
         AccountDirectoryProtocol.listStatus = 200
         await connection.refreshCloudDevices()
@@ -244,7 +244,7 @@ struct PadCloudAccountRecoveryTests {
         #expect(connection.cloudAccountState == .authenticated)
         AccountDirectoryProtocol.listStatus = 401
         await connection.refreshCloudDevices()
-        #expect(connection.cloudNeedsLogin && connection.accountDeviceDirectory.registrationCount == 0)
+        #expect(connection.cloudNeedsLogin && connection.accountDeviceDirectory.deviceCount == 0)
         #expect(connection.hasIndependentLANPairing)
     }
 
@@ -278,7 +278,7 @@ struct PadCloudAccountRecoveryTests {
         #expect(connection.cloudDevices == [first] && connection.hasIndependentLANPairing)
         AccountDirectoryProtocol.listStatus = 200
         await connection.refreshCloudDevices()
-        #expect(connection.cloudDevices == [first] && connection.accountDeviceDirectory.registrationCount == 1)
+        #expect(connection.cloudDevices == [first] && connection.accountDeviceDirectory.deviceCount == 1)
         let reconnected = await connection.connectCloud(to: second)
         #expect(!reconnected && connection.failedCloudTarget == nil)
     }

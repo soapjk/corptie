@@ -76,13 +76,16 @@ function Install-CorptieHost {
     $files = @(
         "package.json", "src/windows-host.mjs",
         "src/application/backendBuildInfo.mjs", "src/application/clientDeviceAuthority.mjs",
-        "src/application/clientProjectDirectories.mjs", "src/application/hostReadRelay.mjs",
+        "src/application/clientProjectDirectories.mjs", "src/application/deviceIcon.mjs",
+        "src/application/hostReadRelay.mjs",
         "src/application/hostWorkspaceRelay.mjs", "src/runtime/windowsHostDirectories.mjs",
         "src/runtime/windowsHostProcess.mjs", "src/runtime/windowsHostProtocol.mjs",
         "src/runtime/windowsHostWorker.mjs", "src/store/clientInventoryDatabase.mjs",
+        "src/store/workerSessionScope.mjs", "src/store/storedSessionProjection.mjs", "src/store/storedJson.mjs",
         "src/store/nativeDatabase.mjs", "src/store/queryCache.mjs", "src/store/queryCachePolicy.mjs",
         "src/store/queryObservability.mjs", "src/store/schemaVersion.mjs", "src/store/windowsHostAuthority.mjs",
         "src/store/migrations/manifest.mjs", "src/store/migrations/versionRules.mjs",
+        "src/utils/backendLogging.mjs", "src/utils/providerRawMetadata.mjs", "src/utils/errorDiagnostics.mjs",
         "src/utils/gitWorktreeInventory.mjs", "src/utils/sqliteLockError.mjs", "scripts/windows-host.ps1"
     )
     foreach ($file in $files) {
