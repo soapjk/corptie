@@ -35,7 +35,7 @@ final class VerificationPerformanceTests: XCTestCase {
         XCTAssertFalse(OperationNotificationLedger(defaults: defaults, scope: "server").consume(event))
     }
     func testHistoryIsPagedWithoutOutputCopies() throws {
-        let data = #"{"runs":[{"executionId":"r","status":"passed","createdAt":"2026-11-15","executorSessionId":"child:s","executorTaskId":"task:c"}],"hasMore":true,"nextCursor":"10"}"#
+        let data = #"{"runs":[{"executionId":"r","status":"passed","createdAt":"2026-11-15","executorSessionId":"child:s","executorWorkerSessionId":"task:c"}],"hasMore":true,"nextCursor":"10"}"#
         let page = try JSONDecoder().decode(ClientVerificationRunPage.self, from: Data(data.utf8))
         XCTAssertEqual(page.nextCursor,"10")
         XCTAssertEqual(page.runs.first?.executorSessionId,"child:s")

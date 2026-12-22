@@ -7,7 +7,6 @@ const { backend, paths } = workerData;
 const fromBackend = file => import(pathToFileURL(join(backend, "src", file)));
 const { CorptieStore } = await fromBackend("store/corptieStore.mjs");
 const { projectSessionStartupDomainHandlers } = await fromBackend("store/projectSessionStartupDomain.mjs");
-const { DESKTOP_TASK_CREATOR } = await fromBackend("contracts/projectSessionStartCommand.mjs");
 
 // Exercise the actual database command, stopping before any provider call or
 // Git worktree creation. Do not rerun migrations to hide a broken first open.
@@ -29,16 +28,18 @@ try {
   );
   for (const tier of [null, "priority"]) {
     const key = tier ?? "omitted";
-    const task = store.createTask({
-      id: `task:${key}`, projectId: project.id, title: key, mainAgentId: agent.agentId
+    const worker = store.createWorkerSession({
+      projectId: project.id, title: key, mainAgentId: agent.agentId
     });
+    assert.match(worker.id, /^session:/);
+    assert.equal(worker.legacy_session_id, null);
     const command = {
-      taskId: task.id, assigneeAgentId: agent.agentId, sourceSessionId: DESKTOP_TASK_CREATOR,
+      workerSessionId: worker.id, assigneeAgentId: agent.agentId, sourceSessionId: "user:local-macos",
       providerId: "codex-app-server", idempotencyKey: key, ...(tier && { serviceTier: tier })
     };
     const first = allocate(command);
     assert.equal(first.requested_service_tier, tier, `requested_service_tier for ${key}`);
-    assert.ok(first.reserved_session_id, "Missing reserved session");
+    assert.equal(first.reserved_session_id, worker.id);
     const retry = allocate(command);
     assert.equal(retry.startup_operation_id, first.startup_operation_id);
     assert.equal(retry.reserved_session_id, first.reserved_session_id);

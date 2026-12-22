@@ -18,12 +18,12 @@ struct ConversationInspectorTests {
         let current = base.replacingOccurrences(of: "\"title\":", with: "\"logicalSessionId\":\"logical:a\",\"title\":")
         #expect(try JSONDecoder().decode(ClientSession.self, from: Data(current.utf8)).logicalSessionId == "logical:a")
         #expect(!ClientDetailNavigationPolicy.permitsSession(targetID: "exact", sourceProjectID: "w", destinationProjectID: "w",
-            destinationTaskID: "new-task", taskID: "new-task", taskProjectID: "w", taskCurrentSessionID: "exact", expectedTaskID: "original-task"))
+            destinationWorkerSessionID: "new-task", workerSessionID: "new-task", taskProjectID: "w", taskCurrentSessionID: "exact", expectedWorkerSessionID: "original-task"))
     }
     @Test func exactSessionNavigationRejectsRebindingAndForeignOrRetiredDestinations() {
         func permits(_ current: String?, project: String? = "w", retired: Bool = false, task: String? = "t") -> Bool {
             ClientDetailNavigationPolicy.permitsSession(targetID: "exact", sourceProjectID: "w",
-                destinationProjectID: project, destinationTaskID: "t", taskID: task, taskProjectID: "w",
+                destinationProjectID: project, destinationWorkerSessionID: "t", workerSessionID: task, taskProjectID: "w",
                 taskCurrentSessionID: current, retired: retired)
         }
         #expect(permits("exact"))
@@ -33,11 +33,11 @@ struct ConversationInspectorTests {
         #expect(!permits("exact", retired: true))
         #expect(!permits("exact", task: "other"))
         #expect(!ClientDetailNavigationPolicy.permitsSession(targetID: "exact", sourceProjectID: nil,
-            destinationProjectID: nil, destinationTaskID: nil, taskID: nil, taskProjectID: nil, taskCurrentSessionID: nil))
+            destinationProjectID: nil, destinationWorkerSessionID: nil, workerSessionID: nil, taskProjectID: nil, taskCurrentSessionID: nil))
     }
     @Test func residentResourceSelectionRequiresCurrentUnambiguousNonErrorSection() throws {
         func snapshot(_ sections: [String: ClientInspectorValue], _ errors: [String: String] = [:]) -> ClientInspectorSnapshot {
-            .init(schemaVersion: 1, sessionId: "s", resolvedSessionId: "s", projectId: nil, taskId: nil,
+            .init(schemaVersion: 1, sessionId: "s", resolvedSessionId: "s", projectId: nil, workerSessionId: nil,
                 taskDefinition: nil, projectDescription: nil, summary: nil, environment: .object([:]), sections: sections, errors: errors)
         }
         let memory = ClientInspectorValue.object(["id": .string("memory:ours"), "content": .string("Current")])
@@ -61,24 +61,24 @@ struct ConversationInspectorTests {
         #expect(ConversationInspectorPolicy.spanDurationMilliseconds(start: "1750000000000000000", end: "1750000000000123456") == 0.123456)
     }
     @Test func inspectorSectionsPreserveUnknownFieldsAndIndependentErrors() throws {
-        let json = #"{"schemaVersion":1,"sessionId":"s","resolvedSessionId":"provider:s","projectId":null,"taskId":null,"taskDefinition":null,"projectDescription":null,"summary":null,"environment":{},"sections":{"references":[],"future":{"value":true}},"errors":{"artifacts":"FAILED"}}"#
+        let json = #"{"schemaVersion":1,"sessionId":"s","resolvedSessionId":"provider:s","projectId":null,"workerSessionId":null,"taskDefinition":null,"projectDescription":null,"summary":null,"environment":{},"sections":{"references":[],"future":{"value":true}},"errors":{"artifacts":"FAILED"}}"#
         let snapshot = try JSONDecoder().decode(ClientInspectorSnapshot.self, from: Data(json.utf8))
         #expect(snapshot.sections["future"]?["value"].flag == true)
         #expect(snapshot.sections["artifacts"] == nil)
         #expect(snapshot.errors["artifacts"] == "FAILED")
     }
     @Test func explicitSessionKindControlsDetailsWithoutInferringAnExecutorFromResources() {
-        #expect(ConversationInspectorKind.resolve(sessionKind: "assistantChat", taskID: "t", projectID: "w") == .chat)
-        #expect(ConversationInspectorKind.resolve(sessionKind: "projectChat", taskID: nil, projectID: "w") == .project)
-        #expect(ConversationInspectorKind.resolve(sessionKind: "worker", taskID: "t", projectID: "w") == .task)
-        #expect(ConversationInspectorKind.resolve(sessionKind: nil, taskID: "t", projectID: "w") == .legacy)
+        #expect(ConversationInspectorKind.resolve(sessionKind: "assistantChat", workerSessionID: "t", projectID: "w") == .chat)
+        #expect(ConversationInspectorKind.resolve(sessionKind: "projectChat", workerSessionID: nil, projectID: "w") == .project)
+        #expect(ConversationInspectorKind.resolve(sessionKind: "worker", workerSessionID: "t", projectID: "w") == .task)
+        #expect(ConversationInspectorKind.resolve(sessionKind: nil, workerSessionID: "t", projectID: "w") == .legacy)
     }
     @Test func olderHostsRemainDecodableButRetiredDefinitionFieldsAreIgnored() throws {
         let old = #"{"id":"t","title":"Task","projectId":"w","lifecycleState":"todo","executionStatus":"idle","updatedAt":"now"}"#
         let decoder = JSONDecoder()
-        let original = try decoder.decode(ClientTask.self, from: Data(old.utf8))
+        let original = try decoder.decode(ClientWorkerSession.self, from: Data(old.utf8))
         let updated = old.replacingOccurrences(of: "\"title\":\"Task\"", with: "\"title\":\"Task\",\"description\":\"Full definition\",\"acceptanceCriteria\":\"Acceptance\",\"verificationCriteria\":\"Verification\"")
-        let next = try decoder.decode(ClientTask.self, from: Data(updated.utf8))
+        let next = try decoder.decode(ClientWorkerSession.self, from: Data(updated.utf8))
         #expect(next == original)
     }
 }

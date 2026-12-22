@@ -18,8 +18,8 @@ async function fixture(t) {
   core.registerAgent({ agentId: 'agent', name: 'Agent' });
   for (const sessionId of ['codex:a', 'claude:b']) core.bindSession({ agentId: 'agent', sessionId });
   t.after(async () => { await store.close(); await rm(directory, { recursive: true, force: true }); });
-  const add = (taskId, sessionId = 'codex:a') => store.enqueueAgentTask({ taskId, sessionId, agentId: 'agent',
-    kind: 'user', priority: 100, text: taskId, source: {}, createdAt: '2026-01-01T00:00:00Z' });
+  const add = (operationId, sessionId = 'codex:a') => store.enqueueAgentTask({ operationId, sessionId, agentId: 'agent',
+    kind: 'user', priority: 100, text: operationId, source: {}, createdAt: '2026-01-01T00:00:00Z' });
   return { store, dbPath, add };
 }
 
@@ -30,10 +30,10 @@ test('writer claims atomically across independent writers, isolates Sessions and
   const first = add('first'), second = add('second'), other = add('other', 'claude:b');
   const claims = await Promise.all([writers[0].claim(first), writers[1].claim(second), writers[0].claim(other)]);
   assert.equal(claims.slice(0, 2).filter(Boolean).length, 1);
-  assert.equal(claims[2].taskId, 'other');
+  assert.equal(claims[2].operationId, 'other');
   const stale = add('stale');
-  store.updateAgentTask(stale.taskId, { text: 'changed' });
-  for (const item of claims.filter(Boolean)) store.updateAgentTask(item.taskId, { status: 'completed' });
+  store.updateAgentTask(stale.operationId, { text: 'changed' });
+  for (const item of claims.filter(Boolean)) store.updateAgentTask(item.operationId, { status: 'completed' });
   assert.equal(await writers[0].claim(stale), null);
   store.db.run("INSERT INTO logical_sessions(logical_session_id,legacy_session_id,transition_state,created_at,updated_at) VALUES('logical','codex:a','committingRoute','2026-01-01','2026-01-01')");
   assert.equal(await writers[1].claim(store.getAgentTask('stale')), null);
@@ -45,11 +45,11 @@ test('receipt and claim roll back together; replay does not claim again after se
   const input = { ...item, requestId: 'receipt-atomic' };
   store.db.run("CREATE TRIGGER reject_claim_receipt BEFORE INSERT ON agent_operation_claims BEGIN SELECT RAISE(ABORT,'injected'); END");
   assert.throws(() => executeAgentClaim(store.db, input));
-  assert.equal(store.getAgentTask(item.taskId).status, 'queued');
+  assert.equal(store.getAgentTask(item.operationId).status, 'queued');
   store.db.run('DROP TRIGGER reject_claim_receipt');
   const claimed = executeAgentClaim(store.db, input);
   assert.equal(executeAgentClaim(store.db, input).startedAt, claimed.startedAt);
-  store.updateAgentTask(item.taskId, { status: 'completed' });
+  store.updateAgentTask(item.operationId, { status: 'completed' });
   assert.equal(executeAgentClaim(store.db, input), null);
 });
 

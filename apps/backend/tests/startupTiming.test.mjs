@@ -8,7 +8,7 @@ import { AGENT_PROVIDER_CAPABILITIES } from "../src/agent-provider/contracts.mjs
 
 test("startup spans correlate nested inclusive timings without paths, output or new hashes", async () => {
   const records = []; let clock = 0;
-  const timing = createStartupTiming({ startupOperationId: "startup:1", taskId: "task:1", providerId: "neutral", attempt: 2 }, {
+  const timing = createStartupTiming({ startupOperationId: "startup:1", workerSessionId: "session:1", providerId: "neutral", attempt: 2 }, {
     emit: record => records.push(record), now: () => clock
   });
   const result = await timing.measure("startup.total", async child => {

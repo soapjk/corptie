@@ -121,9 +121,9 @@ struct SessionConversationSurface: View {
     }
     private var currentChecklist: ConversationExecutionPlan? {
         let cached = cachedSessionId == sessionId ? cachedChecklistDock.latestChecklist.flatMap {
-            $0.matchesChecklistOwner(logicalSessionID: checklistOwner, historicalTaskID: selectedSession?.taskId) ? $0 : nil
+            $0.matchesChecklistOwner(logicalSessionID: checklistOwner, workerSessionID: selectedSession?.workerSessionId) ? $0 : nil
         } : nil
-        if let event = checklistEventPlan, event.matchesChecklistOwner(logicalSessionID: checklistOwner, historicalTaskID: selectedSession?.taskId),
+        if let event = checklistEventPlan, event.matchesChecklistOwner(logicalSessionID: checklistOwner, workerSessionID: selectedSession?.workerSessionId),
            event.revision >= (cached?.revision ?? 0) { return event }
         return cached
     }
@@ -579,9 +579,9 @@ struct SessionConversationSurface: View {
 
     private func receiveChecklistChange(_ event: Notification) {
         guard acceptsPresentationUpdates, let target = event.object as? String,
-              target == checklistOwner || target == selectedSession?.taskId,
+              target == checklistOwner || target == selectedSession?.workerSessionId,
               let next = event.userInfo?["checklist"] as? ConversationExecutionPlan,
-              next.matchesChecklistOwner(logicalSessionID: checklistOwner, historicalTaskID: selectedSession?.taskId) else { return }
+              next.matchesChecklistOwner(logicalSessionID: checklistOwner, workerSessionID: selectedSession?.workerSessionId) else { return }
         if next.planId != checklistEventPlan?.planId || next.revision > (checklistEventPlan?.revision ?? -1)
             || (next.revision >= (checklistEventPlan?.revision ?? -1) && next.continuation != checklistEventPlan?.continuation) {
             checklistEventPlan = next
@@ -732,7 +732,7 @@ struct SessionConversationSurface: View {
     }
 
     private var floatingDock: some View {
-        ConversationToolStrip(sessionID: sessionId, taskID: selectedSession?.taskId,
+        ConversationToolStrip(sessionID: sessionId, workerSessionID: selectedSession?.workerSessionId,
             scheduledTaskCount: selectedSession?.activeScheduledTaskCount ?? 0,
             errors: cachedSessionId == sessionId ? cachedErrors.records : [],
             connected: displayedOnline && acceptsPresentationUpdates,
@@ -811,7 +811,7 @@ struct SessionConversationSurface: View {
 
     private func dockQuickMessages(_ panel: ConversationQuickPanel) -> some View {
         MacComposerQuickMessages(panel: panel, host: backendClient.baseURL.absoluteString, sessionID: sessionId,
-            taskID: selectedSession?.taskId, online: displayedOnline,
+            workerSessionID: selectedSession?.workerSessionId, online: displayedOnline,
             refreshRevision: renderInputs?.quickMessageRevision ?? quickMessagePresentation.refreshRevision,
             enabled: quickMessageTarget != nil,
             cache: quickMessageCache,

@@ -34,14 +34,14 @@ test("structured messages support image-only input and preserve both paths", () 
   const input = normalizeConversationMessage({
     text: "",
     images: [{
-      managedPath: "chat-resources/tasks/task_one/session_one/images/image.png",
+      managedPath: "chat-resources/worker-sessions/task_one/session_one/images/image.png",
       originalPath: "/Users/me/Desktop/image.png"
     }]
   });
   assert.equal(input.text, "");
   assert.deepEqual(conversationMessageContent(input), [{
     type: "image",
-    managedPath: "chat-resources/tasks/task_one/session_one/images/image.png",
+    managedPath: "chat-resources/worker-sessions/task_one/session_one/images/image.png",
     originalPath: "/Users/me/Desktop/image.png"
   }]);
 });

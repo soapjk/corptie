@@ -23,8 +23,8 @@ function entityId(value, code) {
   if (typeof value !== "string" || !value.trim() || value.length > 512) throw deviceError(code, 400);
   return value;
 }
-async function requireTask(api, taskId) {
-  const task = await api.store.getTask(entityId(taskId, "INVALID_TASK_ID"));
+async function requireWorkerSession(api, workerSessionId) {
+  const task = await api.store.getWorkerSession(entityId(workerSessionId, "INVALID_TASK_ID"));
   if (!task) throw deviceError("TASK_NOT_FOUND", 404);
   return task;
 }
@@ -69,24 +69,23 @@ function rejection(error) {
   return REJECTION_ERROR_NAMES.has(error?.name) ? { code, status: 400 } : null;
 }
 
-function projectTask(task) {
-  return { id: task.id, projectId: task.project_id, title: task.title,
-
+function projectWorkerSession(task) {
+  return { id: task.id, logicalSessionId: task.id, workerSessionId: task.id, projectId: task.project_id, title: task.title,
     priority: task.priority, lifecycleState: task.lifecycle_state, archived: Boolean(task.archived),
     autoTitleEnabled: task.auto_title_enabled !== 0,
     coordinationEnabled: task.coordination_enabled === 1,
-    mainAgentId: task.main_agent_id ?? null,
+    mainAgentId: task.role_id ?? null,
     deletionStatus: ["deleting", "delete_failed"].includes(task.deletion_status) ? task.deletion_status : null };
 }
 
 /** Same gates as the desktop menu: deleting hides everything, restart follows the Session action projection. */
-export async function taskActions(api, task) {
+export async function workerSessionActions(api, task) {
   const deleting = task.deletion_status === "deleting";
   const archived = Boolean(task.archived);
   let retired = false;
   let restart = action(false, deleting ? "TASK_DELETING" : "SESSION_NOT_AVAILABLE");
-  if (!deleting && task.current_session_id) {
-    const session = await api.store.getSession(task.current_session_id);
+  if (!deleting && task.legacy_session_id) {
+    const session = await api.store.getSession(task.legacy_session_id);
     retired = Boolean(session?.rawStatus?.workspaceRetired);
     if (session && session.archived !== true) {
       const projected = (await api.actions?.(session))?.restart;
@@ -103,20 +102,20 @@ export async function taskActions(api, task) {
   };
 }
 
-export async function clientTaskManagement(api, identity, taskId) {
+export async function clientWorkerSessionManagement(api, identity, workerSessionId) {
   requireSupport(api);
-  const task = await requireTask(api, taskId);
+  const task = await requireWorkerSession(api, workerSessionId);
   const project = await api.store.getProject(task.project_id);
-  return { schemaVersion: 1, task: projectTask(task), agents: await contributors(api, project),
-    priorities: [...TASK_PRIORITIES], actions: await taskActions(api, task) };
+  return { schemaVersion: 1, workerSession: projectWorkerSession(task), agents: await contributors(api, project),
+    priorities: [...TASK_PRIORITIES], actions: await workerSessionActions(api, task) };
 }
 
 /** Deletion confirmation: process paths are explicitly disclosed for an informed stop decision. */
-export async function clientTaskDeletionPlan(api, identity, taskId) {
+export async function clientWorkerSessionDeletionPlan(api, identity, workerSessionId) {
   const commands = requireSupport(api);
-  const task = await requireTask(api, taskId);
+  const task = await requireWorkerSession(api, workerSessionId);
   let plan;
-  try { plan = await commands.inspectTaskDeletion(task.id, pairedDeviceActor(identity)); }
+  try { plan = await commands.inspectWorkerSessionDeletion(task.id, pairedDeviceActor(identity)); }
   catch (error) {
     const rejected = rejection(error);
     throw deviceError(rejected?.code ?? "TASK_DELETION_INSPECTION_FAILED", rejected?.status ?? 503);
@@ -128,11 +127,11 @@ export async function clientTaskDeletionPlan(api, identity, taskId) {
         .filter(key => process[key] !== undefined).map(key => [key, process[key]]))) } : {}),
     ...(Number.isFinite(row.commitCount) ? { commitCount: row.commitCount } : {}),
     ...(row.jobId ? { jobId: row.jobId, status: row.status, phase: row.phase, canResolve: row.canResolve === true, action: row.action } : {}) });
-  return { schemaVersion: 1, taskId: task.id, parentTaskId: plan?.parentTaskId ?? null,
+  return { schemaVersion: 1, workerSessionId: task.id, parentWorkerSessionId: plan?.parentWorkerSessionId ?? null,
     status: ["blocked", "risky", "safe"].includes(plan?.status) ? plan.status : "blocked",
     associatedSessionCount: Number(plan?.associatedSessionCount) || 0,
     recoveryAvailable: plan?.recoveryAvailable === true,
-    associatedTaskIds: plan?.associatedTaskIds ?? [], childTaskIds: plan?.childTaskIds ?? [],
+    associatedWorkerSessionIds: plan?.associatedWorkerSessionIds ?? [], childWorkerSessionIds: plan?.childWorkerSessionIds ?? [],
     artifacts: (plan?.artifacts ?? []).map(row => ({ id: String(row.artifactId), title: typeof row.title === "string" ? row.title : "" })).slice(0, 50),
     worktree: plan?.worktree ? { branchName: typeof plan.worktree.branchName === "string" ? plan.worktree.branchName : null,
       dirty: plan.worktree.dirty === true, mergedIntoMain: plan.worktree.mergedIntoMain === true,
@@ -143,7 +142,7 @@ export async function clientTaskDeletionPlan(api, identity, taskId) {
 export async function clientProjectManagement(api, identity, projectId) {
   const commands = requireSupport(api);
   const project = await requireProject(api, projectId);
-  const deleting = (await api.store.listTasksByProject(project.id)).some(task => task.deletion_status === "deleting");
+  const deleting = (await api.store.listWorkerSessionsByProject(project.id)).some(task => task.deletion_status === "deleting");
   return { schemaVersion: 1, project: { id: project.id, name: project.name, description: project.description ?? "", status: project.status,
       ...(project.maintenanceBranch && {maintenanceBranch:project.maintenanceBranch}) },
     actions: { edit: action(true), delete: action(!deleting, "PROJECT_TASK_DELETING"),
@@ -205,35 +204,35 @@ export async function createClientProject(api, identity, input, revalidateIdenti
     } });
 }
 
-export async function clientTaskCommand(api, identity, taskId, command, input, revalidateIdentity) {
+export async function clientWorkerSessionCommand(api, identity, workerSessionId, command, input, revalidateIdentity) {
   if (!TASK_COMMANDS.includes(command)) throw deviceError("ROUTE_NOT_AVAILABLE", 404);
   const commands = requireSupport(api);
-  const task = await requireTask(api, taskId);
-  const fields = await validateTaskCommand(api, task, command, input);
-  return execute(api, identity, revalidateIdentity, { kind: `task_${command}`,
+  const task = await requireWorkerSession(api, workerSessionId);
+  const fields = await validateWorkerSessionCommand(api, task, command, input);
+  return execute(api, identity, revalidateIdentity, { kind: `worker_session_${command}`,
     entityId: task.id, requestId: input.requestId, fields, uncertainCode: `TASK_${command.toUpperCase()}_OUTCOME_UNCERTAIN`,
     run: async fingerprint => {
-      const current = await requireTask(api, task.id);
+      const current = await requireWorkerSession(api, task.id);
       if (current.deletion_status === "deleting") throw Object.assign(new Error("TASK_DELETING"), { code: "TASK_DELETING", status: 409 });
       switch (command) {
         case "update": {
-          const updated = await commands.updateTask(current.id, fields, current);
-          return { taskId: current.id, title: fields.title ?? updated?.title ?? current.title };
+          const updated = await commands.updateWorkerSession(current.id, fields, current);
+          return { workerSessionId: current.id, title: fields.title ?? updated?.title ?? current.title };
         }
         case "archive": {
-          const updated = await commands.setTaskArchived(current.id, fields.archived);
-          return { taskId: current.id, archived: Boolean(updated?.archived ?? fields.archived) };
+          const updated = await commands.setWorkerSessionArchived(current.id, fields.archived);
+          return { workerSessionId: current.id, archived: Boolean(updated?.archived ?? fields.archived) };
         }
         case "restart": {
-          const session = current.current_session_id ? await api.store.getSession(current.current_session_id) : null;
+          const session = current.legacy_session_id ? await api.store.getSession(current.legacy_session_id) : null;
           if (!session || session.archived === true) throw Object.assign(new Error("SESSION_NOT_AVAILABLE"), { code: "SESSION_NOT_AVAILABLE", status: 409 });
-          const result = await commands.restartTask(current.id, { source: "client-device", idempotencyKey: `task-restart:device:${fingerprint}` });
-          return { taskId: current.id, status: typeof result?.status === "string" ? result.status : "restarted" };
+          const result = await commands.restartWorkerSession(current.id, { source: "client-device", idempotencyKey: `task-restart:device:${fingerprint}` });
+          return { workerSessionId: current.id, status: typeof result?.status === "string" ? result.status : "restarted" };
         }
         case "delete": {
-          const result = await commands.deleteTask(current.id, { ...fields, idempotencyKey: fields.idempotencyKey ?? `task-delete:${current.id}:device:${fingerprint}` },
+          const result = await commands.deleteWorkerSession(current.id, { ...fields, idempotencyKey: fields.idempotencyKey ?? `task-delete:${current.id}:device:${fingerprint}` },
             pairedDeviceActor(identity));
-          return { taskId: current.id, operationId: result?.operation?.operationId ?? null, state: result?.operation?.state ?? null };
+          return { workerSessionId: current.id, operationId: result?.operation?.operationId ?? null, state: result?.operation?.state ?? null };
         }
         default: throw new Error("unreachable");
       }
@@ -260,7 +259,7 @@ export async function clientProjectCommand(api, identity, projectId, command, in
         const updated = await commands.updateProject(current.id, patch);
         return { projectId: current.id, name: updated?.name ?? fields.name ?? current.name };
       }
-      if ((await api.store.listTasksByProject(current.id)).some(task => task.deletion_status === "deleting")) {
+      if ((await api.store.listWorkerSessionsByProject(current.id)).some(task => task.deletion_status === "deleting")) {
         throw Object.assign(new Error("PROJECT_TASK_DELETING"), { code: "PROJECT_TASK_DELETING", status: 409 });
       }
       await commands.deleteProject(current.id);
@@ -268,7 +267,7 @@ export async function clientProjectCommand(api, identity, projectId, command, in
     } });
 }
 
-async function validateTaskCommand(api, task, command, input) {
+async function validateWorkerSessionCommand(api, task, command, input) {
   const code = "INVALID_TASK_COMMAND";
   switch (command) {
     case "update": {
@@ -306,12 +305,12 @@ async function validateTaskCommand(api, task, command, input) {
       knownFields(input, ["requestId"], code);
       return {};
     case "delete": {
-      knownFields(input, ["requestId", "mode", "deleteWorktree", "artifactDisposition", "acknowledgeDataLoss", "stopRunning", "cancelStartup", "deleteAssociatedTasks", "cancelIntegration", "idempotencyKey"], code);
+      knownFields(input, ["requestId", "mode", "deleteWorktree", "artifactDisposition", "acknowledgeDataLoss", "stopRunning", "cancelStartup", "deleteAssociatedWorkerSessions", "cancelIntegration", "idempotencyKey"], code);
       const fields = { mode: input.mode ?? "safe", deleteWorktree: input.deleteWorktree ?? true,
         artifactDisposition: input.artifactDisposition ?? "delete" };
       if (!["safe", "force"].includes(fields.mode) || typeof fields.deleteWorktree !== "boolean"
           || !["delete", "project", "retain"].includes(fields.artifactDisposition)) throw deviceError(code, 400);
-      for (const key of ["stopRunning", "cancelStartup", "deleteAssociatedTasks", "cancelIntegration"]) {
+      for (const key of ["stopRunning", "cancelStartup", "deleteAssociatedWorkerSessions", "cancelIntegration"]) {
         if (key in input) {
           if (typeof input[key] !== "boolean") throw deviceError(code, 400);
           fields[key] = input[key];

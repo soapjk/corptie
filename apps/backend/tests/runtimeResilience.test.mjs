@@ -26,7 +26,7 @@ test("collaboration MCP environment preserves authenticated Session scope", () =
       providerBindingId: "binding:thread-one",
       sessionKind: "projectChat",
       projectId: "work:one",
-      taskId: null
+      workerSessionId: null
     }
   });
   assert.match(proof, /^[A-Za-z0-9_-]{43}$/);

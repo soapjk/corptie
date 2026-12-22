@@ -29,10 +29,10 @@ public struct ClientProject: Decodable, Sendable, Identifiable, Equatable {
         updatedAt = try container.decode(String.self, forKey: .updatedAt)
     }
 }
-public struct ClientTaskCoordinationDispatch: Codable, Sendable, Identifiable, Equatable, Hashable {
+public struct ClientWorkerSessionCoordinationDispatch: Codable, Sendable, Identifiable, Equatable, Hashable {
     public var id: String { dispatchId }
     public let dispatchId: String
-    public let taskId: String?
+    public let workerSessionId: String?
     public let title: String
     public let status: String
     public let errorCode: String?
@@ -57,9 +57,11 @@ public struct ClientTaskCoordinationDispatch: Codable, Sendable, Identifiable, E
     }
 }
 
-public struct ClientTask: Decodable, Sendable, Identifiable, Equatable {
+/// Inventory metadata for a worker logical session, including reservations
+/// without a runtime projection. The optional currentSessionId is a row link.
+public struct ClientWorkerSession: Decodable, Sendable, Identifiable, Equatable {
     public let parentLogicalSessionId: String?
-    public let parentTaskId: String?
+    public let parentWorkerSessionId: String?
     public let hierarchy: TaskHierarchySummary?
     public let resourceVersion: Int?
     public let id: String
@@ -70,7 +72,7 @@ public struct ClientTask: Decodable, Sendable, Identifiable, Equatable {
     public let title: String
     public let autoTitleEnabled: Bool
     public let coordinationEnabled: Bool
-    public let coordinationDispatches: [ClientTaskCoordinationDispatch]
+    public let coordinationDispatches: [ClientWorkerSessionCoordinationDispatch]
     public let projectId: String
     public let lifecycleState: String
     public let executionStatus: String
@@ -85,11 +87,12 @@ public struct ClientTask: Decodable, Sendable, Identifiable, Equatable {
     public let updatedAt: String
 
     public let sessionPurpose: SessionPurpose?
+    public let processingSource: String?
 
     enum CodingKeys: String, CodingKey {
         case priority, mainAgentId, revision, createdAt
-        case sessionPurpose
-        case parentLogicalSessionId, parentTaskId, hierarchy, resourceVersion, coordinationEnabled, coordinationDispatches
+        case processingSource, sessionPurpose
+        case parentLogicalSessionId, parentWorkerSessionId, hierarchy, resourceVersion, coordinationEnabled, coordinationDispatches
         case logicalSessionId
         case id, title, autoTitleEnabled, projectId, lifecycleState, executionStatus, currentSessionId, hasPendingScheduledWake, deletionStatus, archived, updatedAt
     }
@@ -100,19 +103,22 @@ public struct ClientTask: Decodable, Sendable, Identifiable, Equatable {
         revision = try container.decodeIfPresent(Int.self, forKey: .revision)
         createdAt = try container.decodeIfPresent(String.self, forKey: .createdAt)
         sessionPurpose = try container.decodeIfPresent(SessionPurpose.self, forKey: .sessionPurpose)
-        parentLogicalSessionId = try container.decodeIfPresent(String.self, forKey: .parentLogicalSessionId)
-        parentTaskId = try container.decodeIfPresent(String.self, forKey: .parentTaskId)
+        processingSource = try container.decodeIfPresent(String.self, forKey: .processingSource)
+        parentWorkerSessionId = try container.decodeIfPresent(String.self, forKey: .parentWorkerSessionId)
+        parentLogicalSessionId = try ClientSessionOwnershipContract.workerOwner(id: parentWorkerSessionId,
+            logicalSessionID: container.decodeIfPresent(String.self, forKey: .parentLogicalSessionId))
         hierarchy = try container.decodeIfPresent(TaskHierarchySummary.self, forKey: .hierarchy)
         resourceVersion = try container.decodeIfPresent(Int.self, forKey: .resourceVersion)
         id = try container.decode(String.self, forKey: .id)
         title = try container.decode(String.self, forKey: .title)
         autoTitleEnabled = try container.decodeIfPresent(Bool.self, forKey: .autoTitleEnabled) ?? true
         coordinationEnabled = try container.decodeIfPresent(Bool.self, forKey: .coordinationEnabled) ?? false
-        coordinationDispatches = try container.decodeIfPresent([ClientTaskCoordinationDispatch].self, forKey: .coordinationDispatches) ?? []
+        coordinationDispatches = try container.decodeIfPresent([ClientWorkerSessionCoordinationDispatch].self, forKey: .coordinationDispatches) ?? []
         projectId = try container.decode(String.self, forKey: .projectId)
         lifecycleState = try container.decode(String.self, forKey: .lifecycleState)
         executionStatus = try container.decode(String.self, forKey: .executionStatus)
-        logicalSessionId = try container.decodeIfPresent(String.self, forKey: .logicalSessionId)
+        logicalSessionId = try ClientSessionOwnershipContract.workerOwner(id: id,
+            logicalSessionID: container.decodeIfPresent(String.self, forKey: .logicalSessionId))
         currentSessionId = try container.decodeIfPresent(String.self, forKey: .currentSessionId)
         hasPendingScheduledWake = try container.decodeIfPresent(Bool.self, forKey: .hasPendingScheduledWake) ?? false
         deletionStatus = try container.decodeIfPresent(String.self, forKey: .deletionStatus)
@@ -140,7 +146,7 @@ public struct ClientSession: Decodable, Sendable, Identifiable, Equatable {
     public var bindingId: String? = nil
     public let title: String
     public let projectId: String?
-    public let taskId: String?
+    public let workerSessionId: String?
     public let sessionKind: String?
     public let executionStatus: String
     public let activityStatus: String?
@@ -152,11 +158,12 @@ public struct ClientSession: Decodable, Sendable, Identifiable, Equatable {
     public let updatedAt: String
 
     public let sessionPurpose: SessionPurpose?
+    public let processingSource: String?
 
     enum CodingKeys: String, CodingKey {
-        case sessionPurpose, syncRevision, roleId
-        case archived, lifecycleState, parentLogicalSessionId, routingVersion, bindingId
-        case id, logicalSessionId, title, projectId, taskId, sessionKind, executionStatus, activityStatus, summary
+        case processingSource, sessionPurpose, shadowOwnerSessionId, syncRevision, roleId
+        case archived, lifecycleState, parentLogicalSessionId, parentWorkerSessionId, routingVersion, bindingId
+        case id, logicalSessionId, title, projectId, workerSessionId, sessionKind, executionStatus, activityStatus, summary
         case hasRunningRequestShadow, runningRequestShadowCount, superAgentEnabled, superAgentRevision, activeScheduledTaskCount
         case lastAgentMessageSequence, lastReadMessageSequence, lastMessageAt, updatedAt, verificationPause, executionTurn
     }
@@ -165,7 +172,9 @@ public struct ClientSession: Decodable, Sendable, Identifiable, Equatable {
         roleId = try container.decodeIfPresent(String.self, forKey: .roleId)
         syncRevision = try container.decodeIfPresent(String.self, forKey: .syncRevision)
         executionTurn = try container.decodeIfPresent(ConversationExecutionTurn.self, forKey: .executionTurn)
-        sessionPurpose = try container.decodeIfPresent(SessionPurpose.self, forKey: .sessionPurpose)
+        let shadowOwner = try container.decodeIfPresent(String.self, forKey: .shadowOwnerSessionId)
+        sessionPurpose = shadowOwner == nil ? try container.decodeIfPresent(SessionPurpose.self, forKey: .sessionPurpose) : .coordinationShadow
+        processingSource = try container.decodeIfPresent(String.self, forKey: .processingSource)
         superAgentEnabled = try container.decodeIfPresent(Bool.self, forKey: .superAgentEnabled)
         superAgentRevision = try container.decodeIfPresent(Int.self, forKey: .superAgentRevision)
         hasRunningRequestShadow = try container.decodeIfPresent(Bool.self, forKey: .hasRunningRequestShadow) ?? false
@@ -173,20 +182,25 @@ public struct ClientSession: Decodable, Sendable, Identifiable, Equatable {
         runningRequestShadowCount = try container.decodeIfPresent(Int.self, forKey: .runningRequestShadowCount) ?? (hasRunningRequestShadow ? 1 : 0)
         verificationPause = try container.decodeIfPresent(ClientVerificationPause.self, forKey: .verificationPause)
         id = try container.decode(String.self, forKey: .id)
-        logicalSessionId = try container.decodeIfPresent(String.self, forKey: .logicalSessionId)
+        let owner = try container.decodeIfPresent(String.self, forKey: .logicalSessionId)
         archived = try container.decodeIfPresent(Bool.self, forKey: .archived) ?? false
         lifecycleState = try container.decodeIfPresent(String.self, forKey: .lifecycleState)
-        parentLogicalSessionId = try container.decodeIfPresent(String.self, forKey: .parentLogicalSessionId)
+        parentLogicalSessionId = try ClientSessionOwnershipContract.workerOwner(
+            id: container.decodeIfPresent(String.self, forKey: .parentWorkerSessionId),
+            logicalSessionID: container.decodeIfPresent(String.self, forKey: .parentLogicalSessionId))
         routingVersion = try container.decodeIfPresent(Int.self, forKey: .routingVersion)
         bindingId = try container.decodeIfPresent(String.self, forKey: .bindingId)
         title = try container.decode(String.self, forKey: .title)
         projectId = try container.decodeIfPresent(String.self, forKey: .projectId)
-        taskId = try container.decodeIfPresent(String.self, forKey: .taskId)
+        workerSessionId = try container.decodeIfPresent(String.self, forKey: .workerSessionId)
         let kind = try container.decodeIfPresent(String.self, forKey: .sessionKind)
         if kind?.trimmingCharacters(in: .whitespacesAndNewlines) == "workChat" {
             throw DecodingError.dataCorruptedError(forKey: .sessionKind, in: container, debugDescription: "Obsolete session kind workChat. Expected projectChat.")
         }
         sessionKind = kind
+        logicalSessionId = kind == "worker" && sessionPurpose != .coordinationShadow
+            ? try ClientSessionOwnershipContract.workerOwner(id: workerSessionId, logicalSessionID: owner)
+            : owner
         summary = try container.decodeIfPresent(String.self, forKey: .summary)
         executionStatus = try container.decode(String.self, forKey: .executionStatus)
         activityStatus = try container.decodeIfPresent(String.self, forKey: .activityStatus)
@@ -227,7 +241,7 @@ public struct ClientInventory: Sendable {
     private let transport: BackendTransport
     public init(transport: BackendTransport) { self.transport = transport }
     public func projects(cursor: String? = nil) async throws -> ClientInventoryPage<ClientProject> { try await page("projects", cursor: cursor) }
-    public func tasks(cursor: String? = nil) async throws -> ClientInventoryPage<ClientTask> { try await page("tasks", cursor: cursor) }
+    public func workerSessions(cursor: String? = nil) async throws -> ClientInventoryPage<ClientWorkerSession> { try await page("worker-sessions", cursor: cursor) }
     public func sessions(cursor: String? = nil, archived: Bool = false) async throws -> ClientInventoryPage<ClientSession> { try await page("sessions", cursor: cursor, archived: archived) }
     /// Raw managed avatar bytes for an active Project (`nil` when the host has none). Callers decode off-main.
     public func projectAvatar(id: String) async throws -> (data: Data, contentType: String?)? {

@@ -1,3 +1,4 @@
+import { primaryWorker } from "../projectWorkspaceDataOwnership.mjs";
 import { currentIntegrationJob } from "../../domain/worktreeIntegrationOccupancy.mjs";
 import { randomUUID } from "node:crypto";
 import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
@@ -16,8 +17,10 @@ const overlapsIntegrationScope = `EXISTS (
 // for a completed job, even across the completion -> cleanup admission crash window.
 export const outstandingConflictCleanup = `status='completed'
   AND COALESCE(json_extract(details_json,'$.conflictAutomation.cleanup.state'),'')<>'completed'
-  AND EXISTS (SELECT 1 FROM tasks t WHERE t.id=json_extract(details_json,'$.conflictAutomation.taskId')
-    AND t.processing_job_id=worktree_integration_jobs.id)`;
+  AND EXISTS (SELECT 1 FROM logical_sessions t WHERE ${primaryWorker} AND t.logical_session_id=json_extract(details_json,'$.conflictAutomation.workerSessionId')
+    AND t.processing_job_id=worktree_integration_jobs.id
+    AND t.processing_source IN ('worktree_management','child_reclamation')
+    AND t.parent_logical_session_id IS NULL AND t.deletion_status IS NOT 'deleted')`;
 
 export class RepositoryIntegrationRepository {
   constructor({ getDatabase, selectAll, selectOne, scheduleSave, runInTransaction }) {
@@ -46,13 +49,13 @@ export class RepositoryIntegrationRepository {
       for (const [index, item] of (input.items ?? []).entries()) {
         this.db.run(
           `INSERT INTO repository_integration_items (
-             run_id, worktree_id, task_id, branch_name, source_head_oid,
+             run_id, worktree_id, worker_session_id, branch_name, source_head_oid,
              ordinal, status, conflict_files_json, merged_main_head, error, updated_at
            ) VALUES (?, ?, ?, ?, ?, ?, ?, '[]', NULL, NULL, ?)`,
           [
             id,
             item.worktreeId,
-            item.taskId,
+            item.workerSessionId,
             item.branchName ?? null,
             item.sourceHeadOid,
             item.ordinal ?? index,
@@ -103,7 +106,7 @@ export class RepositoryIntegrationRepository {
     this.db.run(
       `UPDATE repository_integration_runs SET
          status=?, main_head_after=?, integration_worktree_id=?, integration_worktree_path=?,
-         integration_branch=?, conflict_task_id=?, conflict_session_id=?, error=?,
+         integration_branch=?, conflict_worker_session_id=?, conflict_session_id=?, error=?,
          updated_at=?, completed_at=? WHERE id=?`,
       [
         has("status") ? patch.status : current.status,
@@ -111,7 +114,7 @@ export class RepositoryIntegrationRepository {
         has("integrationWorktreeId") ? patch.integrationWorktreeId : current.integrationWorktreeId,
         has("integrationWorktreePath") ? patch.integrationWorktreePath : current.integrationWorktreePath,
         has("integrationBranch") ? patch.integrationBranch : current.integrationBranch,
-        has("conflictTaskId") ? patch.conflictTaskId : current.conflictTaskId,
+        has("conflictWorkerSessionId") ? patch.conflictWorkerSessionId : current.conflictWorkerSessionId,
         has("conflictSessionId") ? patch.conflictSessionId : current.conflictSessionId,
         has("error") ? patch.error : current.error,
         createdAtFromOrNow(),
@@ -159,7 +162,7 @@ export class RepositoryIntegrationRepository {
     if (this.selectOne(`SELECT 1 FROM project_branch_changes c JOIN project_git_bindings b ON b.project_id=c.project_id
         WHERE c.repository_id=? AND (b.worktree_id IN (SELECT value FROM json_each(?))
           OR json_extract(c.payload_json,'$.worktreeId') IN (SELECT value FROM json_each(?))
-          OR c.project_id=? OR EXISTS (SELECT 1 FROM tasks t JOIN task_delivery_worktrees d ON t.id=d.task_id
+          OR c.project_id=? OR EXISTS (SELECT 1 FROM logical_sessions t JOIN session_delivery_worktrees d ON t.logical_session_id=d.worker_session_id AND ${primaryWorker}
            WHERE t.project_id=c.project_id AND d.worktree_id IN (SELECT value FROM json_each(?)))) LIMIT 1`,
         [repositoryId,JSON.stringify(ids),JSON.stringify(ids),plan.projectId ?? null,JSON.stringify(ids)]))
       throw Object.assign(new Error("项目正在更换维护分支，请稍后重新预览。"),{code:"PROJECT_BUSY",statusCode:409});
@@ -322,16 +325,16 @@ export class RepositoryIntegrationRepository {
     });
   }
 
-  getActiveWorktreeIntegrationJobForConflictTask(taskId) {
+  getActiveWorktreeIntegrationJobForConflictWorkerSession(workerSessionId) {
     const row = this.selectOne(
       `SELECT * FROM worktree_integration_jobs
        WHERE status IN ('awaiting_confirmation', 'queued', 'running', 'paused', 'cancellation_requested', 'replanning')
          AND (
-           json_extract(details_json, '$.conflictAutomation.taskId') = ?
-           OR json_extract(details_json, '$.conflictResolution.taskId') = ?
+           json_extract(details_json, '$.conflictAutomation.workerSessionId') = ?
+           OR json_extract(details_json, '$.conflictResolution.workerSessionId') = ?
          )
        ORDER BY created_at DESC LIMIT 1`,
-      [taskId, taskId]
+      [workerSessionId, workerSessionId]
     );
     return worktreeIntegrationJobFromRow(row);
   }
@@ -385,7 +388,7 @@ function repositoryIntegrationRunFromRow(row, items = []) {
     integrationWorktreeId: row.integration_worktree_id ?? null,
     integrationWorktreePath: row.integration_worktree_path ?? null,
     integrationBranch: row.integration_branch ?? null,
-    conflictTaskId: row.conflict_task_id ?? null,
+    conflictWorkerSessionId: row.conflict_worker_session_id ?? null,
     conflictSessionId: row.conflict_session_id ?? null,
     error: row.error ?? null,
     items,
@@ -400,7 +403,7 @@ function repositoryIntegrationItemFromRow(row) {
   return {
     runId: row.run_id,
     worktreeId: row.worktree_id,
-    taskId: row.task_id,
+    workerSessionId: row.worker_session_id,
     branchName: row.branch_name ?? null,
     sourceHeadOid: row.source_head_oid,
     ordinal: Number(row.ordinal),

@@ -21,7 +21,7 @@ export function createSessionCollaborationComposition({ getProjectSessionStartAp
     ...options,
     projectSessionStartApplicationService: {
       start: (command) => resolve("start").start(command),
-      resumeTaskStartup: (command) => resolve("resumeTaskStartup").resumeTaskStartup(command),
+      resumeWorkerSessionStartup: (command) => resolve("resumeWorkerSessionStartup").resumeWorkerSessionStartup(command),
       getSessionBinding: (logicalSessionId) => resolve("getSessionBinding").getSessionBinding(logicalSessionId)
     }
   });

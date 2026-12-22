@@ -37,10 +37,10 @@ export function assertExplicitSessionKind(value, { allowLegacy = false, field = 
   return normalized;
 }
 
-export function inferSessionKind({ sessionKind, projectId, taskId } = {}) {
+export function inferSessionKind({ sessionKind, projectId, workerSessionId } = {}) {
   const normalized = normalizeSessionKind(sessionKind);
   if (normalized !== SESSION_KIND.legacy) return normalized;
-  if (typeof taskId === "string" && taskId.trim()) return SESSION_KIND.worker;
+  if (typeof workerSessionId === "string" && workerSessionId.trim()) return SESSION_KIND.worker;
   if (typeof projectId === "string" && projectId.trim()) return SESSION_KIND.projectChat;
   return SESSION_KIND.assistantChat;
 }

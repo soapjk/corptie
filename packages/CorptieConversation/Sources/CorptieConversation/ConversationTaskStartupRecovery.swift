@@ -3,22 +3,22 @@ import CorptieClientCore
 
 /// One bounded, user-driven recovery surface for desktop and mobile.
 public struct ConversationTaskStartupRecovery: View {
-    private let taskId: String
-    private let api: @MainActor () async throws -> ClientTaskStartupAPI
+    private let workerSessionId: String
+    private let api: @MainActor () async throws -> ClientSessionStartupAPI
     private let openSession: (String) -> Void
     private let openParent: ((String) -> Void)?
     private let localize: (String) -> String
-    @State private var value: ClientTaskStartup?
+    @State private var value: ClientSessionStartup?
     @State private var busy = false
     @State private var failure: String?
     @State private var active = true
     @State private var delivery: ClientChildDelivery?
     @State private var reclamationBatch: String?
     @Environment(\.dismiss) private var dismiss
-    public init(taskId: String, api: @escaping @MainActor () async throws -> ClientTaskStartupAPI,
+    public init(workerSessionId: String, api: @escaping @MainActor () async throws -> ClientSessionStartupAPI,
                 openSession: @escaping (String) -> Void, openParent: ((String) -> Void)? = nil,
                 localize: @escaping (String) -> String = { NSLocalizedString($0, comment: "") }) {
-        self.taskId = taskId; self.api = api; self.openSession = openSession
+        self.workerSessionId = workerSessionId; self.api = api; self.openSession = openSession
         self.openParent = openParent; self.localize = localize
     }
     public var body: some View {
@@ -50,7 +50,7 @@ public struct ConversationTaskStartupRecovery: View {
             .padding(.vertical, 12)
         }
         .frame(idealWidth: 420)
-        .task(id: taskId) { await load(nil) }
+        .task(id: workerSessionId) { await load(nil) }
         .onAppear { active = true }
         .onDisappear { active = false }
     }
@@ -98,7 +98,7 @@ public struct ConversationTaskStartupRecovery: View {
                         Button(localize("重试清理")) { Task { await load(cleanup.operationId) } }
                             .buttonStyle(.corptieActionRow)
                     }
-                } else if value.status == "failed", value.parentTaskId != nil {
+                } else if value.status == "failed", value.parentWorkerSessionId != nil {
                     if let delivery, let id = delivery.preservableStartupId {
                         Button(localize("保留工作树和分支，仅清理失败子会话")) {
                             Task { await reclaim(preserving: (id,delivery.operationId)) }
@@ -112,7 +112,7 @@ public struct ConversationTaskStartupRecovery: View {
                             .accessibilityIdentifier("task.startup.reclaim")
                     }
                 }
-                if let parent = value.parentTaskId, let openParent {
+                if let parent = value.parentWorkerSessionId, let openParent {
                     Button(localize("打开父会话")) { openParent(parent); dismiss() }
                         .buttonStyle(.corptieActionRow)
                 }
@@ -131,7 +131,7 @@ public struct ConversationTaskStartupRecovery: View {
         defer { busy = false }
         do {
             let client = try await api()
-            reclamationBatch = try await client.requestReclamation(taskId: taskId, preserving: startup)
+            reclamationBatch = try await client.requestReclamation(workerSessionId: workerSessionId, preserving: startup)
             delivery = nil
             failure = nil
         } catch { failure = error.localizedDescription }
@@ -142,9 +142,9 @@ public struct ConversationTaskStartupRecovery: View {
         defer { busy = false }
         do {
             let client = try await api()
-            let result: ClientTaskStartup
-            if let operation { result = try await client.retry(taskId: taskId, startupOperationId: operation) }
-            else { result = try await client.status(taskId: taskId) }
+            let result: ClientSessionStartup
+            if let operation { result = try await client.retry(workerSessionId: workerSessionId, startupOperationId: operation) }
+            else { result = try await client.status(workerSessionId: workerSessionId) }
             guard !Task.isCancelled, active else { return }
             value = result
             if operation != nil, result.status == "ready", let sessionId = result.sessionId {
@@ -152,8 +152,8 @@ public struct ConversationTaskStartupRecovery: View {
                 dismiss()
                 return
             }
-            if result.cleanup == nil, result.status == "failed", result.parentTaskId != nil {
-                delivery = try await client.deliveryStatus(taskId: taskId).operation
+            if result.cleanup == nil, result.status == "failed", result.parentWorkerSessionId != nil {
+                delivery = try await client.deliveryStatus(workerSessionId: workerSessionId).operation
                 if let reason = delivery?.errorMessage { failure = reason }
             }
         } catch {

@@ -2,7 +2,7 @@
 // Entries are domain operations, never SQL, transactions or callbacks.
 const reads = [
   "readClientCommandReceipt", "readReliableMessageIntent", "userMessageWithdrawalEligibility", "userMessageDeletionEligibility",
-  "getSession", "getLogicalSession", "getLogicalSessionByLegacySessionId", "getTask", "getAgentTask",
+  "getSession", "getLogicalSession", "getLogicalSessionByLegacySessionId", "getWorkerSession", "getAgentTask",
   "getMessageDelivery", "getSessionItem", "getRunningAgentTaskForSession", "listUnsettledSessionTurns", "hasUnsettledSessionTurn"
 ];
 const writes = [

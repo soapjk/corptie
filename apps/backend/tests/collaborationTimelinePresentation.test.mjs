@@ -8,8 +8,8 @@ function fixture() {
     ["recipient", { legacySessionId: "legacy-recipient", sessionName: "Recipient logical" }]
   ]);
   const sessions = new Map([
-    ["legacy-sender", { title: "Sender", agentId: "agent-s", projectId: "work-s", taskId: "task-s", sessionKind: "task" }],
-    ["legacy-recipient", { title: "Recipient", agentId: "agent-r", projectId: "work-r", taskId: "task-r", sessionKind: "project_chat" }]
+    ["legacy-sender", { title: "Sender", agentId: "agent-s", projectId: "work-s", workerSessionId: "sender", sessionKind: "worker" }],
+    ["legacy-recipient", { title: "Recipient", agentId: "agent-r", projectId: "work-r", workerSessionId: "recipient", sessionKind: "worker" }]
   ]);
   const deliveries = new Map();
   const store = {
@@ -19,13 +19,13 @@ function fixture() {
     getLogicalSessionByLegacySessionId: id => [...logical.values()].find(row => row.legacySessionId === id),
     getSession: id => sessions.get(id),
     getAgent: id => ({ name: id }),
-    getTask: id => ({ id, collaboration_relation: "delegated" }),
+    getWorkerSession: id => ({ id, collaboration_relation: "delegated" }),
     getProject: id => ({ name: id })
   };
   const api = createCollaborationTimelinePresentation({
     store,
     collaborationCore: {
-      hasTask: id => id === "request",
+      hasWorkerSession: id => id === "request",
       getDeliveryEnvelope: id => deliveries.get(id),
       getAgent: id => ({ name: id })
     },
@@ -66,7 +66,7 @@ test("channel inbound input stays in the mailbox instead of becoming a user mess
     channel: { channelId: "channel" },
     message: {
       senderSessionId: "sender", recipientSessionId: "recipient", body: "verified",
-      resourceContext: { sender: { projectId: "work-s", taskId: "task-s" }, recipient: { projectId: "work-r" } }
+      resourceContext: { sender: { projectId: "work-s", workerSessionId: "sender" }, recipient: { projectId: "work-r" } }
     }
   });
   logical.get("sender").sessionName = "Updated";
@@ -84,13 +84,13 @@ test("outbound channel projection keeps sender identity and resource context pre
     channel: { channelId: "channel" },
     message: {
       messageId: "message", senderSessionId: "sender", recipientSessionId: "recipient", body: "hello",
-      resourceContext: { sender: { projectId: "recorded-work", taskId: "recorded-task" } }
+      resourceContext: { sender: { projectId: "recorded-work", workerSessionId: "recorded-task" } }
     }
   }, "sender");
   assert.equal(item.id, "session-channel-message:message:outbound");
   assert.equal(item.collaborationDirection, "outbound");
   assert.equal(item.collaborationSourceProjectId, "recorded-work");
-  assert.equal(item.collaborationSourceTaskId, "recorded-task");
+  assert.equal(item.collaborationSourceWorkerSessionId, "recorded-task");
   assert.equal(item.collaborationSenderAgentId, "agent-s");
   assert.equal(item.productSessionId, "sender");
 });
@@ -106,7 +106,7 @@ test("confirmation projections retain distinct authorization contracts and fallb
   assert.equal(channel.collaborationAuthorizationKind, "session_channel");
   assert.equal(channel.collaborationRecipientSessionTitle, "Recipient logical");
   assert.equal(channel.collaborationSourceProjectName, "work-s");
-  assert.equal(channel.collaborationTargetTaskId, "task-r");
+  assert.equal(channel.collaborationTargetWorkerSessionId, "recipient");
 });
 
 

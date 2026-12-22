@@ -13,11 +13,11 @@ func sessionAgentDisplayName(session: TaskSession, roles: [Role]) -> String {
 
 struct SessionCorptieTaskDetailCard: View {
     @ObservedObject private var entityClient = EntityAPIClient.shared
-    let taskId: String
+    let workerSessionId: String
     var decoratesSurface = true
     var showsHeader = true
     var embedsInParentScroll = false
-    @State private var task: CorptieTask?
+    @State private var task: CorptieWorkerSession?
     @State private var isLoading = true
 
     var body: some View {
@@ -41,7 +41,7 @@ struct SessionCorptieTaskDetailCard: View {
             }
         }
         .frame(maxHeight: embedsInParentScroll ? nil : .infinity)
-        .task(id: taskId) {
+        .task(id: workerSessionId) {
             isLoading = true
             if entityClient.projects.isEmpty {
                 await entityClient.refreshProjects()
@@ -49,21 +49,21 @@ struct SessionCorptieTaskDetailCard: View {
             if entityClient.repositories.isEmpty {
                 await entityClient.refreshRepositories()
             }
-            if let cached = entityClient.task(taskId) {
+            if let cached = entityClient.task(workerSessionId) {
                 task = cached
             } else {
-                task = await entityClient.task(id: taskId)
+                task = await entityClient.task(id: workerSessionId)
             }
             isLoading = false
         }
         .onChange(of: entityClient.tasksRevision) { _, _ in
-            if let refreshed = entityClient.task(taskId) {
+            if let refreshed = entityClient.task(workerSessionId) {
                 task = refreshed
             }
         }
     }
 
-    private func taskDetail(_ task: CorptieTask, embedsInParentScroll: Bool) -> some View {
+    private func taskDetail(_ task: CorptieWorkerSession, embedsInParentScroll: Bool) -> some View {
         let project = BackendClient.shared.appState.project(task.projectId)
         return CorptieTaskDetailView(
             task: task,

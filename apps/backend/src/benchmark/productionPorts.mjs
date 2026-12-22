@@ -224,7 +224,7 @@ function closedPayload(type, payload) {
 function requestIdentity(request) { return Object.fromEntries(["experimentId", "attemptId", "sampleId", "pairIndex", "mode", "variant"]
   .map((field) => [field, request?.[field] ?? null])); }
 function authenticatedSession(authority) { return { logicalSessionId: authority.startup.logicalSessionId,
-  taskId: authority.startup.taskId, repositoryId: authority.startup.repositoryId, worktreeId: authority.startup.worktreeId }; }
+  workerSessionId: authority.startup.workerSessionId, repositoryId: authority.startup.repositoryId, worktreeId: authority.startup.worktreeId }; }
 function searchScenarioId(request) { return `benchmark_search:${contentHash(request.attemptId).slice(0, 32)}`; }
 function runEvidence(receipt) { return receipt.outcome === "passed" ? [{ kind: "assertion",
   locator: `receipt:${receipt.receiptId}`, hash: receipt.receiptHash, command: TRUE_EXECUTABLE,

@@ -8,11 +8,11 @@ export function measureCurrentStartup(stage, operation) {
 
 // Diagnostic spans only: existing stdout logging, no files, Store writes,
 // hashes, prompts, command arguments, command output or filesystem paths.
-export function createStartupTiming({ startupOperationId, taskId, providerId, attempt, dispatchId, parentTaskId } = {}, {
-  emit = record => console.info(`[task-startup-timing] ${JSON.stringify(record)}`),
+export function createStartupTiming({ startupOperationId, workerSessionId, providerId, attempt, dispatchId, parentWorkerSessionId } = {}, {
+  emit = record => console.info(`[session-startup-timing] ${JSON.stringify(record)}`),
   now = () => performance.now()
 } = {}) {
-  const identity = { startupOperationId, taskId, providerId, attempt, dispatchId, parentTaskId, runStartedAt: new Date().toISOString() };
+  const identity = { startupOperationId, workerSessionId, providerId, attempt, dispatchId, parentWorkerSessionId, runStartedAt: new Date().toISOString() };
   const origin = now();
   let sequence = 0;
   const publish = record => { try { emit({ ...identity, ...record }); } catch { /* Diagnostics cannot change startup outcome. */ } };

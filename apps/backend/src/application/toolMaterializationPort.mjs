@@ -37,7 +37,7 @@ export class ToolMaterializationPort {
     const catalogVersion = this.coordinator.catalog.snapshot().catalogVersion;
     // Let the coordinator check startup and delegated authority for non-current Workers.
     if (hasCurrentAppliedDomains(current, requestedDomains, catalogVersion)
-      && (binding.sessionKind !== "worker" || (binding.taskId && binding.projectId
+      && (binding.sessionKind !== "worker" || (binding.workerSessionId && binding.projectId
         && binding.sessionId && binding.currentTaskSessionId === binding.sessionId))) {
       await this.#assertGeneration(binding);
       return appliedView(sessionId, current);

@@ -10,7 +10,7 @@ import XCTest
 final class UnifiedCreationOperationTests: XCTestCase {
     private func input(project: String? = "project:one", images: [URL] = []) -> UnifiedCreationSubmission {
         .init(requestID: "stable-request", messageID: "message:stable", deliveryID: "delivery:stable",
-            text: "First message retained while preparing", imageURLs: images, projectID: project, parentTaskID: nil,
+            text: "First message retained while preparing", imageURLs: images, projectID: project, parentWorkerSessionID: nil,
             roleID: "agent:one", providerID: "provider:fixture", modelID: "model:one",
             permission: .init(sandbox: "read-only", approval: "on-request"), serviceTier: "priority",
             supportsPermissions: true, supportsServiceTier: true)
@@ -114,7 +114,7 @@ final class UnifiedCreationOperationTests: XCTestCase {
                 XCTAssertEqual(retried.deliveryID, intent.deliveryID)
                 XCTAssertEqual(retried.text, intent.text)
                 XCTAssertEqual(retried.projectID, intent.projectID)
-                XCTAssertEqual(retried.parentTaskID, intent.parentTaskID)
+                XCTAssertEqual(retried.parentWorkerSessionID, intent.parentWorkerSessionID)
                 XCTAssertEqual(retried.providerID, intent.providerID)
             }
             if failed == "send" {
@@ -238,14 +238,14 @@ final class UnifiedCreationOperationTests: XCTestCase {
 
     func testProgressUsesOnlyAuthoritativeStagesAndCancelsSubscription() {
         var stages: [UnifiedCreationStage] = []
-        let token = UnifiedCreationProgressEvents.updates.filter { $0.taskID == "task:one" }.sink { stages.append($0.stage) }
-        UnifiedCreationProgressEvents.publish(taskID: "task:other", action: "startup-worktree_prepared")
-        UnifiedCreationProgressEvents.publish(taskID: "task:one", action: "invented")
-        UnifiedCreationProgressEvents.publish(taskID: "task:one", action: "startup-worktree_prepared")
-        UnifiedCreationProgressEvents.publish(taskID: "task:one", action: "startup-session_bound")
-        UnifiedCreationProgressEvents.publish(taskID: "task:one", action: "startup-provider_bound")
+        let token = UnifiedCreationProgressEvents.updates.filter { $0.workerSessionID == "session:one" }.sink { stages.append($0.stage) }
+        UnifiedCreationProgressEvents.publish(workerSessionID: "session:other", action: "startup-worktree_prepared")
+        UnifiedCreationProgressEvents.publish(workerSessionID: "session:one", action: "invented")
+        UnifiedCreationProgressEvents.publish(workerSessionID: "session:one", action: "startup-worktree_prepared")
+        UnifiedCreationProgressEvents.publish(workerSessionID: "session:one", action: "startup-session_bound")
+        UnifiedCreationProgressEvents.publish(workerSessionID: "session:one", action: "startup-provider_bound")
         token.cancel()
-        UnifiedCreationProgressEvents.publish(taskID: "task:one", action: "startup-worktree_prepared")
+        UnifiedCreationProgressEvents.publish(workerSessionID: "session:one", action: "startup-worktree_prepared")
         XCTAssertEqual(stages, [.worktreePrepared, .sessionBound, .providerBound])
     }
 
@@ -260,20 +260,22 @@ final class UnifiedCreationOperationTests: XCTestCase {
             defer { step += 1 }
             switch step {
             case 0, 4:
-                XCTAssertEqual(request.url?.path, "/desktop/tasks/create")
+                XCTAssertEqual(request.url?.path, "/desktop/worker-sessions/create")
                 creationBodies.append(try CreationURLProtocol.body(request) as NSDictionary)
                 if step == 0 { return (503, #"{"error":"Workspace preparation failed"}"#) }
-                return (200, "{\"session\":\(creationSessionJSON)}")
+                let worker = creationSessionJSON.replacingOccurrences(of: #""id":"session:created""#,
+                    with: #""id":"session:created","sessionKind":"worker","workerSessionId":"session:stable-request","projectId":"project:one""#)
+                return (200, "{\"session\":\(worker)}")
             case 1:
                 XCTAssertEqual(request.httpMethod, "GET")
-                XCTAssertEqual(request.url?.path, "/desktop/creation-operations/task:stable-request")
-                return (200, #"{"logicalSessionId":"logical:created","status":"failed","canRetry":true,"startupOperationId":"startup:failed"}"#)
+                XCTAssertEqual(request.url?.path, "/desktop/creation-operations/session:stable-request")
+                return (200, #"{"logicalSessionId":"session:stable-request","workerSessionId":"session:stable-request","projectId":"project:one","status":"failed","canRetry":true,"startupOperationId":"startup:failed"}"#)
             case 2, 3:
                 XCTAssertEqual(request.httpMethod, "POST")
-                XCTAssertEqual(request.url?.path, "/sessions/logical:created/startup-recovery")
+                XCTAssertEqual(request.url?.path, "/sessions/session:stable-request/startup-recovery")
                 recoveryIDs.append(try XCTUnwrap(CreationURLProtocol.body(request)["startupOperationId"] as? String))
                 if step == 2 { throw URLError(.timedOut) }
-                return (200, #"{"status":"ready","canRetry":false,"startupOperationId":"startup:recovered"}"#)
+                return (200, #"{"workerSessionId":"session:stable-request","projectId":"project:one","status":"ready","canRetry":false,"startupOperationId":"startup:recovered"}"#)
             default: XCTFail("Unexpected duplicate request"); return (500, "{}")
             }
         }
@@ -282,7 +284,7 @@ final class UnifiedCreationOperationTests: XCTestCase {
         for _ in 0..<2 {
             do { _ = try await service.create(input()) { stages.append($0) }; XCTFail("Expected injected failure") }
             catch { }
-            UnifiedCreationProgressEvents.publish(taskID: "task:stable-request", action: "startup-worktree_prepared")
+            UnifiedCreationProgressEvents.publish(workerSessionID: "session:stable-request", action: "startup-worktree_prepared")
             XCTAssertTrue(stages.isEmpty, "Failure must release the task progress subscription")
         }
         let created = try await service.create(input()) { stages.append($0) }
@@ -290,11 +292,14 @@ final class UnifiedCreationOperationTests: XCTestCase {
         XCTAssertEqual(step, 5)
         XCTAssertEqual(recoveryIDs, ["startup:failed", "startup:failed"])
         XCTAssertEqual(creationBodies.count, 2)
-        XCTAssertNil(creationBodies.first?["parentTaskId"])
+        XCTAssertNil(creationBodies.first?["parentWorkerSessionId"])
         XCTAssertNil(creationBodies.first?["sourceSessionId"])
         XCTAssertEqual(creationBodies.first, creationBodies.last)
-        XCTAssertEqual(creationBodies.first?["id"] as? String, "task:stable-request")
-        UnifiedCreationProgressEvents.publish(taskID: "task:stable-request", action: "startup-worktree_prepared")
+        XCTAssertEqual(creationBodies.first?["id"] as? String, "session:stable-request")
+        XCTAssertEqual(creationBodies.first?["idempotencyKey"] as? String, "session:stable-request")
+        XCTAssertEqual(created.workerSessionId, "session:stable-request")
+        XCTAssertEqual(created.logicalSessionId, "session:stable-request")
+        UnifiedCreationProgressEvents.publish(workerSessionID: "session:stable-request", action: "startup-worktree_prepared")
         XCTAssertTrue(stages.isEmpty, "Success must release the task progress subscription")
     }
 
@@ -336,10 +341,10 @@ final class UnifiedCreationOperationTests: XCTestCase {
         draft.editor.draft.images = [image]
         var deletes = 0
         CreationURLProtocol.handler = { request in
-            if request.url?.path == "/desktop/tasks/create" {
-                return (409, #"{"taskId":"task:stable-request","startupOperationId":"startup:one","creationState":"failed","code":"START_WORKTREE_PREPARATION_FAILED","error":"Task was saved, but its Session did not start."}"#)
+            if request.url?.path == "/desktop/worker-sessions/create" {
+                return (409, #"{"workerSessionId":"session:stable-request","startupOperationId":"startup:one","creationState":"failed","code":"START_WORKTREE_PREPARATION_FAILED","error":"Task was saved, but its Session did not start."}"#)
             }
-            XCTAssertEqual(request.url?.path, "/desktop/creation-operations/task:stable-request")
+            XCTAssertEqual(request.url?.path, "/desktop/creation-operations/session:stable-request")
             if request.httpMethod == "GET" { return (200, failedCreationJSON) }
             let body = try CreationURLProtocol.body(request)
             XCTAssertEqual(body["action"] as? String, "discard")
@@ -349,7 +354,7 @@ final class UnifiedCreationOperationTests: XCTestCase {
             deletes += 1
             if deletes == 1 { throw URLError(.timedOut) }
             let confirmedID = deletes == 2 ? "session:other" : "session:reserved"
-            return (200, #"{"taskId":"task:stable-request","projectId":"project:one","reservedSessionId":"\#(confirmedID)","startupOperationId":"startup:one","deleted":true}"#)
+            return (200, #"{"workerSessionId":"session:stable-request","projectId":"project:one","reservedSessionId":"\#(confirmedID)","startupOperationId":"startup:one","deleted":true}"#)
         }
         let backend = BackendClient()
         let service = UnifiedCreationService(backend: backend, urlSession: session)
@@ -402,11 +407,11 @@ final class UnifiedCreationOperationTests: XCTestCase {
         let intent = input()
         draft.requestID = intent.requestID
         CreationURLProtocol.handler = { request in
-            if request.url?.path == "/desktop/tasks/create" {
-                return (409, #"{"taskId":"task:stable-request","creationState":"failed","code":"PROVIDER_CAPABILITY_UNAVAILABLE"}"#)
+            if request.url?.path == "/desktop/worker-sessions/create" {
+                return (409, #"{"workerSessionId":"session:stable-request","creationState":"failed","code":"PROVIDER_CAPABILITY_UNAVAILABLE"}"#)
             }
             XCTAssertEqual(request.httpMethod, "GET")
-            return (200, #"{"taskId":"task:stable-request","projectId":"project:one","unstarted":true,"status":"failed","canRetry":false,"errorCode":"PROVIDER_CAPABILITY_UNAVAILABLE"}"#)
+            return (200, #"{"workerSessionId":"session:stable-request","projectId":"project:one","unstarted":true,"status":"failed","canRetry":false,"errorCode":"PROVIDER_CAPABILITY_UNAVAILABLE"}"#)
         }
         draft.start(intent, service: UnifiedCreationService(backend: BackendClient(), urlSession: session))
         await draft.operationTask?.value
@@ -427,9 +432,9 @@ final class UnifiedCreationOperationTests: XCTestCase {
             .replacingOccurrences(of: #""canRetry":true"#, with: #""canRetry":false"#)
         var creates = 0, retries = 0
         CreationURLProtocol.handler = { request in
-            if request.url?.path == "/desktop/tasks/create" {
+            if request.url?.path == "/desktop/worker-sessions/create" {
                 creates += 1
-                return (409, #"{"taskId":"task:stable-request","startupOperationId":"startup:one","creationState":"failed"}"#)
+                return (409, #"{"workerSessionId":"session:stable-request","startupOperationId":"startup:one","creationState":"failed"}"#)
             }
             if request.httpMethod == "GET" { return (200, retries == 0 ? failedCreationJSON : latest) }
             let body = try CreationURLProtocol.body(request)
@@ -459,8 +464,8 @@ final class UnifiedCreationOperationTests: XCTestCase {
         for state in ["pending", "outcome_unknown", "binding_ready"] {
             let draft = UnifiedCreationDraft()
             CreationURLProtocol.handler = { request in
-                XCTAssertEqual(request.url?.path, "/desktop/tasks/create")
-                return (409, #"{"taskId":"task:stable-request","creationState":"\#(state)","code":"START_NOT_READY"}"#)
+                XCTAssertEqual(request.url?.path, "/desktop/worker-sessions/create")
+                return (409, #"{"workerSessionId":"session:stable-request","creationState":"\#(state)","code":"START_NOT_READY"}"#)
             }
             draft.start(input(), service: UnifiedCreationService(backend: BackendClient(), urlSession: session))
             await draft.operationTask?.value
@@ -508,7 +513,7 @@ final class UnifiedCreationOperationTests: XCTestCase {
                               NSSize(width: 430, height: 496), NSSize(width: 980, height: 900)].enumerated() {
             if index == 1 {
                 draft.failedCreation = try JSONDecoder().decode(ClientDesktopCreation.self, from: Data(failedCreationJSON.utf8))
-                draft.error = L10n("会话创建失败，首条消息尚未发送。") + "\n" + L10n(ClientTaskStartup.failureReasonKey("START_WORKTREE_PREPARATION_FAILED"))
+                draft.error = L10n("会话创建失败，首条消息尚未发送。") + "\n" + L10n(ClientSessionStartup.failureReasonKey("START_WORKTREE_PREPARATION_FAILED"))
             }
             if index == 2 {
                 window.appearance = NSAppearance(named: .darkAqua)
@@ -584,7 +589,7 @@ final class UnifiedCreationOperationTests: XCTestCase {
     }
 }
 
-private let failedCreationJSON = #"{"taskId":"task:stable-request","projectId":"project:one","reservedSessionId":"session:reserved","startupOperationId":"startup:one","status":"failed","canRetry":true,"canDiscard":true,"error":{"code":"START_WORKTREE_PREPARATION_FAILED","retryable":true}}"#
+private let failedCreationJSON = #"{"workerSessionId":"session:stable-request","projectId":"project:one","reservedSessionId":"session:reserved","startupOperationId":"startup:one","status":"failed","canRetry":true,"canDiscard":true,"error":{"code":"START_WORKTREE_PREPARATION_FAILED","retryable":true}}"#
 
 private let creationSessionJSON = #"{"id":"session:created","title":"Created","agent":"Fixture","status":"complete","progress":1,"summary":"","updatedAt":"2026-11-13","accent":"cyan","external":{"provider":"provider:fixture","currentModel":"model:one"},"capabilities":{"canSwitchReasoning":true}}"#
 

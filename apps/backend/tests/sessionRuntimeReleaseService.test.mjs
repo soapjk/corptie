@@ -7,7 +7,7 @@ test("archived Session runtime release waits for unsettled work and preserves pe
   let busy = true;
   const scheduled = [];
   const calls = [];
-  const session = { id: "session:worker", archived: true, taskId: "task:one" };
+  const session = { id: "session:worker", archived: true, workerSessionId: "session:one" };
   const service = new SessionRuntimeReleaseService({
     store: projectWorkspaceTestStore({
       getSession: () => session,
@@ -70,8 +70,8 @@ test("unarchiving cancels a pending runtime release", async () => {
 test("startup reconciliation select only archived Sessions", async () => {
   const requested = [];
   const sessions = [
-    { id: "session:worker", archived: true, archiveReason: "system", taskId: "task:one" },
-    { id: "session:manual", archived: true, archiveReason: "manual", taskId: null }
+    { id: "session:worker", archived: true, archiveReason: "system", workerSessionId: "session:one" },
+    { id: "session:manual", archived: true, archiveReason: "manual", workerSessionId: null }
   ];
   const service = new SessionRuntimeReleaseService({
     store: projectWorkspaceTestStore({

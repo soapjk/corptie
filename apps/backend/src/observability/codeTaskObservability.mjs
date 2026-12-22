@@ -149,7 +149,7 @@ export class CodeTaskObservabilityService {
       turnExecutionId: row.turn_execution_id,
       logicalSessionId: row.logical_session_id,
       turnId: row.turn_id,
-      taskId: row.task_id,
+      workerSessionId: row.worker_session_id,
       projectId: row.project_id,
       repositoryId: row.repository_id,
       worktreeId: row.worktree_id,
@@ -355,7 +355,7 @@ export class CodeTaskObservabilityService {
       logicalSessionId: observation.identity.logicalSessionId,
       turnId: observation.identity.turnId,
       projectId: observation.identity.projectId ?? null,
-      taskId: observation.identity.taskId ?? null,
+      workerSessionId: observation.identity.workerSessionId ?? null,
       providerBindingId: observation.identity.providerBindingId,
       bindingGeneration: observation.identity.bindingGeneration,
       repositoryId: observation.identity.repositoryId ?? null,
@@ -439,7 +439,7 @@ export class CodeTaskObservabilityService {
     if (context?.kind === "local_user") return;
     if (!context?.logicalSessionId) throw codedError("OBSERVATION_PERMISSION_DENIED", "Authenticated Session context is required.", 403);
     if (context.logicalSessionId !== row.logical_session_id) {
-      if (!(context.taskId && context.taskId === row.task_id && context.canReadRelatedObservability === true)) {
+      if (!(context.workerSessionId && context.workerSessionId === row.worker_session_id && context.canReadRelatedObservability === true)) {
         throw codedError("OBSERVATION_PERMISSION_DENIED", "The Session cannot read this observability scope.", 403);
       }
     }
@@ -569,7 +569,7 @@ export function authoritativeProviderReceipts({ event, binding, sessionEvent } =
     receiptId: `turn_execution_receipt:${turnDigest}`, turnExecutionId, turnId,
     logicalSessionId: startup.logicalSessionId, providerBindingId: startup.providerBindingId,
     bindingGeneration: startup.bindingGeneration, sourceSessionEventId: sessionEvent?.eventId ?? null });
-  const identity = Object.freeze({ projectId: startup.projectId, taskId: startup.taskId,
+  const identity = Object.freeze({ projectId: startup.projectId, workerSessionId: startup.workerSessionId,
     logicalSessionId: startup.logicalSessionId, providerBindingId: startup.providerBindingId,
     bindingGeneration: startup.bindingGeneration, repositoryId: startup.repositoryId,
     worktreeId: startup.worktreeId, turnId });
@@ -674,7 +674,7 @@ function normalizeObservation(input, authority, manifest) {
     throw codedError("PROVIDER_BINDING_GENERATION_STALE", "StartupBindingReceipt generation is stale for this Observation.", 409);
   }
   if (!startup || startup.schemaVersion !== 2 || startup.status !== "ready" || !startup.startupOperationId || !startup.receiptHash
-    || nullable(startup.projectId) !== nullable(identity.projectId) || nullable(startup.taskId) !== nullable(identity.taskId)
+    || nullable(startup.projectId) !== nullable(identity.projectId) || nullable(startup.workerSessionId) !== nullable(identity.workerSessionId)
     || startup.logicalSessionId !== identity.logicalSessionId || startup.providerBindingId !== identity.providerBindingId
     || startup.bindingGeneration !== identity.bindingGeneration
     || nullable(startup.repositoryId) !== nullable(identity.repositoryId) || nullable(startup.worktreeId) !== nullable(identity.worktreeId)) {
@@ -783,7 +783,7 @@ function validateRunIsolationReceipt(runReceipt, { runId, authority, manifest })
     "fencingToken", "logicalSessionId", "metricsRef", "mode", "outcome", "portLeaseRefs", "processLeaseRefs", "readyAt",
     "receiptHash", "receiptId", "repositoryId", "repositorySourceSnapshotReceiptRef", "resourceVersion", "runContextHash",
     "runId", "schemaVersion", "sourceFingerprint", "startedAt", "startupBindingReceiptRef", "state", "stoppedAt",
-    "toolsetValidationReceiptPointer", "taskId", "worktreeId"]);
+    "toolsetValidationReceiptPointer", "workerSessionId", "worktreeId"]);
   if (!runReceipt || runReceipt.schemaVersion !== RUN_RECEIPT_SCHEMA_VERSION || runReceipt.runId !== runId
     || !runReceipt.receiptId || !/^(run|dev):.+$/.test(runReceipt.runId)
     || !Number.isSafeInteger(runReceipt.resourceVersion) || runReceipt.resourceVersion < 1
@@ -1075,7 +1075,7 @@ function buildReport(row, projection, contextGrowth, rawCaptureStatus) {
   const versions = first?.versions ?? {};
   return { schemaVersion: 4, analysisVersion: CODE_TASK_ANALYSIS_VERSION,
     identity: { logicalSessionId: row.logical_session_id, turnId: row.turn_id, turnExecutionId: row.turn_execution_id,
-      projectId: row.project_id, taskId: row.task_id, providerBindingId: row.provider_binding_id,
+      projectId: row.project_id, workerSessionId: row.worker_session_id, providerBindingId: row.provider_binding_id,
       bindingGeneration: Number(row.binding_generation), repositoryId: row.repository_id, worktreeId: row.worktree_id },
     sourceIdentity: { sourceCommitOid: row.source_commit_oid, sourceTreeOid: row.source_tree_oid,
       snapshotReceiptId: first?.sourceIdentity?.snapshotReceiptId ?? null }, versions,
@@ -1139,8 +1139,8 @@ function toOtlp(report, spans) {
 
 function requiredIdentity(input) {
   if (!input || typeof input !== "object") throw codedError("OBSERVATION_IDENTITY_REQUIRED", "Observation identity is required.");
-  rejectUnknown(input, ["projectId", "taskId", "logicalSessionId", "providerBindingId", "bindingGeneration", "repositoryId", "worktreeId", "turnId"]);
-  return { projectId: optionalId(input.projectId, "projectId"), taskId: optionalId(input.taskId, "taskId"),
+  rejectUnknown(input, ["projectId", "workerSessionId", "logicalSessionId", "providerBindingId", "bindingGeneration", "repositoryId", "worktreeId", "turnId"]);
+  return { projectId: optionalId(input.projectId, "projectId"), workerSessionId: optionalId(input.workerSessionId, "workerSessionId"),
     logicalSessionId: requiredId(input.logicalSessionId, "logicalSessionId"), providerBindingId: requiredId(input.providerBindingId, "providerBindingId"),
     bindingGeneration: boundedInteger(input.bindingGeneration, 1, Number.MAX_SAFE_INTEGER, "bindingGeneration"),
     repositoryId: optionalId(input.repositoryId, "repositoryId"), worktreeId: optionalId(input.worktreeId, "worktreeId"),
@@ -1172,7 +1172,7 @@ function sanitizeAttributes(input = {}) { if (!input || typeof input !== "object
     if (["string", "number", "boolean"].includes(typeof value) && (typeof value !== "string" || value.length <= SAFE_SCALAR_MAX)) attributes[key] = value; else dropped += 1;
   }
   return { attributes, dropped }; }
-function sameIdentity(a, b) { return ["projectId", "taskId", "logicalSessionId", "providerBindingId", "bindingGeneration", "repositoryId", "worktreeId", "turnId"]
+function sameIdentity(a, b) { return ["projectId", "workerSessionId", "logicalSessionId", "providerBindingId", "bindingGeneration", "repositoryId", "worktreeId", "turnId"]
   .every((key) => nullable(a[key]) === nullable(b[key])); }
 function requireReceiptRef(refs, kind, receiptId) { if (!receiptId || !refs.some((ref) => ref.kind === kind && ref.receiptId === receiptId))
   throw codedError("OBSERVATION_RECEIPT_REQUIRED", `A matching ${kind} receipt reference is required.`, 409); }

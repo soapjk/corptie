@@ -66,21 +66,20 @@ const COMPATIBILITY = Object.freeze({
     status: "compatibility",
     recommendedAlternative: "Use the operation-specific corptie_automations_* canonical tool.",
     fieldMappings: Object.freeze({
-      task_id: "automation_id",
       "schedule_type.once": "schedule_type.at",
       "missed_policy.coalesce_once": "missed_policy.fireOnce"
     }),
-    resultNormalization: "Legacy task_id and task-shaped results remain accepted; Automation responses expose automationId while retaining taskId compatibility."
+    resultNormalization: "Automation responses expose automationId."
   })
 });
 
 const EXAMPLE_OVERRIDES = Object.freeze({
-  corptie_child_auto_reclaim_set: Object.freeze({ task_id:"task:example",enabled:true,request_key:"setting:example" }),
-  corptie_child_reclaim: Object.freeze({ task_ids:["task:example"], request_key:"reclaim:example" }),
+  corptie_child_auto_reclaim_set: Object.freeze({ worker_session_id:"session:example",enabled:true,request_key:"setting:example" }),
+  corptie_child_reclaim: Object.freeze({ worker_session_ids:["session:example"], request_key:"reclaim:example" }),
   corptie_child_create: Object.freeze({ items: [{ title: "Child_task", role_id: "agent:example", text: "Implement the scoped change.", idempotency_key: "child:example" }] }),
-  corptie_collaboration_tasks_create: Object.freeze({
+  corptie_collaboration_worker_sessions_create: Object.freeze({
     title:"Independent_task",agent_id:"agent:example",logical_session_id:"logical:example",
-    user_message_event_id:"user-message:example",user_message_sequence:1,turn_id:"turn:example",idempotency_key:"task:example"
+    user_message_event_id:"user-message:example",user_message_sequence:1,turn_id:"turn:example",idempotency_key:"session:example"
   }),
   corptie_artifact_materialize: Object.freeze({
     artifact_id: "artifact:example", version: 1, path: "artifacts/example.md"
@@ -165,7 +164,7 @@ export function parseDiscoveryIntent(intent) {
   const positive = text.replace(/(?:非|不要|不是|不需要)\s*(?:定时任务|计划任务|定时|计划|自动化)|\b(?:not|non)\s+(?:scheduled\s+tasks?|automation)/gu, " ");
   const automation = !excludesAutomation && /automation|scheduled|remind|schedule|process exit|进程.*(?:退出|结束)|提醒|定时|计划任务|自动化/u.test(positive);
   const create = /\b(?:create|new)\b|创建|新建/u.test(text);
-  const task = /tasks?|任务/u.test(text);
+  const task = /worker[-_ ]?sessions?|tasks?|任务|任务会话/u.test(text);
   const checklist = /\b(?:checklists?|todo|to do)\b|清单|待办/u.test(text);
   const channel = /channel|send message|发消息|发送.*消息|会话.*消息/u.test(text);
   const role = /\broles?\b|角色|agent management|管理.*agent|agent.*(?:管理|配置)/u.test(text);
@@ -197,7 +196,7 @@ export function rankDiscoveryCandidates(candidates, { intent = "", domainHint = 
       if (childIntent && name === "corptie_child_reclaim" && /回收|reclaim/iu.test(intent)) score += 125;
       if (childIntent && name === "corptie_child_instruct" && /指令|追加|instruct/iu.test(intent)) score += 125;
       if (query.operation === "checklist" && name === "corptie_execution_checklist_manage") score += 100;
-      if (query.operation === "task-create" && name === "corptie_collaboration_tasks_create") score += 100;
+      if (query.operation === "task-create" && name === "corptie_collaboration_worker_sessions_create") score += 100;
       if (query.operation === "task-create" && name === "corptie_child_create"
         && /(?:child|subtask|子任务|批量|多个|[2-9二三四五六七八九十]\s*个)/iu.test(String(intent))) score += 120;
       if (query.operation === "channel" && name === "corptie_collaboration_channel_open") score += 100;
@@ -220,7 +219,7 @@ export function buildCapabilityMap(domainDescriptors = []) {
   let bytes = 0;
   for (const domain of [...domainDescriptors].sort((a, b) => a.domainId.localeCompare(b.domainId))) {
     const summary = domain.domainId === "collaboration" && domain.canonicalToolNames
-      && !domain.canonicalToolNames.includes("corptie_collaboration_tasks_create")
+      && !domain.canonicalToolNames.includes("corptie_collaboration_worker_sessions_create")
       ? "会话 Channel 通信；当前目录未声明 Task 创建入口。"
       : CAPABILITY_SUMMARIES[domain.domainId] ?? (domain.aliases ?? []).slice(0, 3).join(" / ");
     const line = `${domain.domainId}: ${summary}`.replace(/[\u0000-\u001f\u007f<>]/g, " ");
@@ -300,7 +299,7 @@ function exampleString(name, schema) {
   if (schema?.pattern === "^[a-f0-9]{64}$" || name?.includes("hash")) return "0".repeat(64);
   if (schema?.pattern?.includes("artifact_reference") || name === "reference_id") return "artifact_reference:example";
   if (schema?.pattern?.includes("artifact") || name === "artifact_id") return "artifact:example";
-  if (name?.endsWith("task_id") || name === "taskId" || name === "targetTaskId") return "task:example";
+  if (name?.endsWith("worker_session_id") || name === "workerSessionId" || name === "targetWorkerSessionId") return "session:example";
   if (name?.includes("session_id") || name === "logicalSessionId") return "session:example";
   if (name === "projectId") return "project:example";
   if (name === "memory_id") return "memory:example";

@@ -12,7 +12,7 @@ function invalidationRouter(store, emit) {
 
 test("durable token changes invalidate session display but not metadata reads; binding/provider changes do", async () => {
   let revision = 0, oldest = 1;
-  const session = { id: "session", taskId: "task", external: { provider: "provider", currentModel: "model" } };
+  const session = { id: "session", workerSessionId: "task", external: { provider: "provider", currentModel: "model" } };
   const changes = [], received = [];
   const router = invalidationRouter({ stateRevision: () => revision,
     oldestStateChangeRevision: () => oldest, stateChangesAfter: after => changes.filter(row => row.revision > after),
@@ -23,18 +23,18 @@ test("durable token changes invalidate session display but not metadata reads; b
   assert.deepEqual(received, [{ resourceType: "session", sessionId: "session" }]);
   session.external.currentModel = "new"; await publish();
   assert.deepEqual(received.at(-2), { resourceType: "sessionMetadata", sessionId: "session" });
-  assert.deepEqual(received.at(-1), { resourceType: "task" });
+  assert.deepEqual(received.at(-1), { resourceType: "workerSession" });
   received.length = 0; await router.publishStateChanges(); assert.equal(received.length, 0);
   revision += 100; oldest = revision; await router.publishStateChanges(); assert.deepEqual(received, [undefined]);
 });
 test("Task changes invalidate Project focus lists in other Sessions without touching other Projects", async () => {
   const reads = [];
-  const cache = new DetailBusinessReadCache({ focus: { dependencies: ["task"], read: scope => { reads.push(scope.project.id); return { title: "task" }; } } });
+  const cache = new DetailBusinessReadCache({ focus: { dependencies: ["workerSession"], read: scope => { reads.push(scope.project.id); return { title: "task" }; } } });
   const a = { session: { id: "project-chat-a" }, project: { id: "project-a" } }, b = { session: { id: "project-chat-b" }, project: { id: "project-b" } };
   await cache.read(a, "focus", { sessionId: a.session.id }); await cache.read(b, "focus", { sessionId: b.session.id });
   let revision = 0;
-  const router = invalidationRouter({ stateRevision: () => revision, getTask: () => ({ project_id: "project-a" }),
-    stateChangesAfter: () => [{ revision, entityType: "task", entityId: "task-a" }] }, change => cache.invalidate(change));
+  const router = invalidationRouter({ stateRevision: () => revision, getWorkerSession: () => ({ project_id: "project-a" }),
+    stateChangesAfter: () => [{ revision, entityType: "workerSession", entityId: "task-a" }] }, change => cache.invalidate(change));
   revision++; await router.publishStateChanges();
   await cache.read(a, "focus", { sessionId: a.session.id }, { force: false });
   await cache.read(b, "focus", { sessionId: b.session.id }, { force: false });
@@ -79,8 +79,8 @@ test("known session display changes do not evict cached heavy business ports", a
 
 test("request status events invalidate only their Task even without an entity payload", () => {
   const received = [], router = new DetailBusinessInvalidation({}, change => received.push(change));
-  router.publishEvent("TaskChanged", { taskId: "task:requests", action: "coordination-request" }, null);
-  assert.deepEqual(received, [{ resourceType: "task", taskId: "task:requests" }]);
-  router.publishEvent("TaskChanged", {}, null);
+  router.publishEvent("WorkerSessionChanged", { workerSessionId: "logical:requests", action: "coordination-request" }, null);
+  assert.deepEqual(received, [{ resourceType: "workerSession", workerSessionId: "logical:requests" }]);
+  router.publishEvent("WorkerSessionChanged", {}, null);
   assert.equal(received.length, 1);
 });

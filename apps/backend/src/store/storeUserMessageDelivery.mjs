@@ -4,7 +4,6 @@ import { directUserMessageEvidenceForEvent } from "../application/directUserMess
 import { isDeepStrictEqual } from "node:util";
 import { isDirectUserMessageSource } from "../application/directUserTaskCreationAuthorization.mjs";
 import { createdAtFromOrNow } from "../utils/timestamps.mjs";
-import { attachmentWorkerCurrent, attachmentWorkerJoin } from "./repositories/business/artifact.mjs";
 
 // Fold the fixed-image check into the existing deletion guard. At most eight
 // pins share one statement, with point lookups on the three Artifact keys.
@@ -30,24 +29,17 @@ export function pinnedMessageGuard(store, sessionId, messageId, binding, images)
       JOIN provider_thread_bindings b ON b.provider_thread_id=l.active_thread_id AND b.logical_session_id=l.logical_session_id
         AND b.state='active' AND b.binding_id=? AND b.routing_version=l.routing_version AND b.routing_version=?
         AND json(b.permission_snapshot_json)=json(?)
-      ${attachmentWorkerJoin}
       WHERE r.revoked_at IS NULL AND r.version_policy='fixed' AND a.status<>'revoked'
-        AND ${attachmentWorkerCurrent}
         AND r.pinned_version=json_extract(p.value,'$.version') AND r.project_id IS a.project_id
-        AND a.project_id IS COALESCE(l.project_id,s.project_id)
-        AND (l.project_id IS NULL OR l.project_id IS s.project_id)
-        AND (l.historical_task_id IS NULL OR s.task_id IS NULL OR l.historical_task_id=s.task_id)
-        AND (l.project_id IS NULL OR l.session_kind=s.session_kind)
+        AND a.project_id IS l.project_id AND l.project_id IS s.project_id
+        AND l.session_kind=s.session_kind
+        AND (l.session_kind<>'worker' OR ((l.role_id IS NULL OR l.role_id=s.agent_id) AND l.deletion_status IS NULL))
         AND l.transition_state IS NULL
         AND NOT EXISTS(SELECT 1 FROM coordination_shadow_sessions sh WHERE sh.shadow_session_id=l.logical_session_id)
         AND NOT EXISTS(SELECT 1 FROM coordination_requests rq WHERE rq.shadow_session_id=l.logical_session_id)
-        AND (s.session_kind='projectChat' OR
-          ((r.session_id IN (s.id,l.logical_session_id) OR r.session_id IS NULL)
-            AND (r.task_id=COALESCE(l.historical_task_id,s.task_id) OR r.task_id IS NULL)
-            AND (r.task_id IS NOT NULL OR r.session_id IS NOT NULL OR
-              (r.authorized_by_actor_id='system:work-scope-read' AND (a.scope='project'
-                OR a.bound_session_id IN (s.id,l.logical_session_id)
-                OR a.bound_task_id=COALESCE(l.historical_task_id,s.task_id))))))) AS permitted`,
+        AND (s.session_kind='projectChat' OR r.session_id=s.id
+          OR (r.session_id IS NULL AND r.authorized_by_actor_id='system:work-scope-read'
+            AND (a.scope='project' OR a.bound_session_id=s.id)))) AS permitted`,
     [sessionId, messageId, JSON.stringify(pins), sessionId, binding.logicalSessionId, binding.bindingId, binding.routingVersion,
       JSON.stringify(binding.permissionSnapshot ?? {})]);
   return { deleted: row?.deleted, denied: mismatch || row?.permitted !== pins.length };
@@ -83,7 +75,8 @@ export function createUserMessageDelivery(store, {
       const original = task?.source?.messageContent ?? {text:task?.text,images:[]};
       const incoming = content ?? {text,images:[]};
       if (previous.sessionId !== sessionId || previous.messageId !== messageId || previous.deliveryId !== deliveryId
-          || !task || !isDeepStrictEqual(original,incoming)) {
+          || !task || task.operationId !== messageId || task.sessionId !== sessionId
+          || task.source?.deliveryId !== deliveryId || !isDeepStrictEqual(original,incoming)) {
         throw Object.assign(new Error("Message identity conflicts with an existing submission."),
           {code:"MESSAGE_DELIVERY_CONFLICT",statusCode:409});
       }
@@ -99,7 +92,7 @@ export function createUserMessageDelivery(store, {
       // Transport audit data is private; never project it into ordinary messages.
       source = { ...source };
       delete source.clientReceipt;
-      // Millisecond collisions must not let task-ID lexical order reorder
+      // Millisecond collisions must not let operation-ID lexical order reorder
       // consecutive instructions admitted by the reliable sender.
       const last = store.selectOne("SELECT MAX(created_at) AS timestamp FROM agent_operations WHERE session_id=?", [sessionId]);
       const previous = Date.parse(last?.timestamp);
@@ -108,8 +101,8 @@ export function createUserMessageDelivery(store, {
     const { inserted, delivery: existing } = store.messageDeliveryRepository.insertUserMessageDelivery({
       deliveryId, messageId, sessionId, binding, source, createdAt, dispatchStartedAt
     });
-    const work = store.enqueueAgentTaskWithResult({
-      taskId: messageId,
+    const { task: work, inserted: queued } = store.enqueueAgentTaskWithResult({
+      operationId: messageId,
       agentId,
       sessionId,
       kind: "user",
@@ -120,8 +113,12 @@ export function createUserMessageDelivery(store, {
         ...(dispatchStartedAt && { runtimeDispatchAttempted: true }) },
       localVisibility: "normal",
       createdAt
-    }, dispatchStartedAt).task;
+    }, dispatchStartedAt);
     if (!work) throw Object.assign(new Error("Session already owns a running operation."), { code: "SESSION_BUSY" });
+    // A genuine retry already matched its delivery above. Never attach a new
+    // message to a pre-existing operation with the same key.
+    if (!queued) throw Object.assign(new Error("Message identity conflicts with an existing operation."),
+      { code: "MESSAGE_DELIVERY_CONFLICT", statusCode: 409 });
     let outbox = null, directUserIntentContext;
     if (inserted) {
       const images = Array.isArray(content?.images) ? content.images : [];
@@ -172,7 +169,7 @@ export function createUserMessageDelivery(store, {
         payload: { deliveryId, messageId, sessionId },
         createdAt
       });
-      if (isDirectUserMessageSource(source.type) && !source.taskId && !source.automationId && !source.scheduledTaskId) {
+      if (isDirectUserMessageSource(source.type) && !source.workerSessionId && !source.automationId) {
         store.enqueueCommittedMemoryMessage(sessionId, event.sequence);
       }
     }

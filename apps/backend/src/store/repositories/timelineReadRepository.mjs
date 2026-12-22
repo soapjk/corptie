@@ -1,3 +1,4 @@
+import { activeWorkerSessionSQL } from "../workerSessionScope.mjs";
 import { historyVisibility /*, migrationComplete */ } from "../historyReadSources.mjs";
 import { readChildOutlineActivity } from "./childOutlineActivity.mjs";
 import { parseJson } from "../storedJson.mjs";
@@ -76,11 +77,11 @@ export class TimelineReadRepository {
         item = { ...item, turnStatus: turn.execution_status };
       }
     }
-    const normalized = normalizeStoredItem(item,provider,taskId=>{
-      if(operations)return operations.get(taskId) ?? null;
+    const normalized = normalizeStoredItem(item,provider,operationId=>{
+      if(operations)return operations.get(operationId) ?? null;
       const row=this.selectOne(`SELECT op.status,op.last_error,op.source_json,
         (SELECT d.last_error FROM message_deliveries d WHERE d.delivery_id=op.delivery_id AND d.session_id=op.session_id) delivery_error
-        FROM agent_operations op WHERE op.task_id=? AND op.session_id=?`,[taskId,sessionId]);
+        FROM agent_operations op WHERE op.operation_id=? AND op.session_id=?`,[operationId,sessionId]);
       return row?{status:row.status,lastError:[...new Set([row.last_error,row.delivery_error].filter(Boolean))].join('; ')||null,source:parseJson(row.source_json,{})}:null;
     });
     return associateChecklistFailure(normalized, sessionId, this.selectOne);
@@ -93,20 +94,20 @@ export class TimelineReadRepository {
     // The origin request owns these dispatch IDs. A later assignment to the
     // same child must never become the handler of an older message.
     const records = this.selectAll(`SELECT r.message_id,r.status,r.phase,r.error_message,
-        d.dispatch_id,d.status dispatch_status,t.id task_id,t.title,t.current_session_id,t.deletion_status,
+        d.dispatch_id,d.status dispatch_status,l.logical_session_id worker_session_id,l.title,l.legacy_session_id,l.deletion_status,
         json_extract(a.state_json,'$.state') state,json_extract(a.state_json,'$.phase') child_phase,
         json_extract(a.state_json,'$.reason') reason,json_extract(d.request_json,'$.creation.title') requested_title
       FROM coordination_requests r LEFT JOIN json_each(r.dispatch_json) receipt ON true
-      LEFT JOIN task_coordination_dispatches d ON d.dispatch_id=json_extract(receipt.value,'$.dispatchId')
-        AND d.parent_task_id=r.parent_task_id AND d.source_session_id=r.main_session_id
+      LEFT JOIN session_coordination_dispatches d ON d.dispatch_id=json_extract(receipt.value,'$.dispatchId')
+        AND d.parent_worker_session_id=r.parent_worker_session_id AND d.source_session_id=r.main_session_id
       LEFT JOIN coordination_progress_assignments a ON a.batch_id=d.progress_batch_id AND a.dispatch_id=d.dispatch_id
-      LEFT JOIN task_presentation t ON t.id=d.target_task_id
+      LEFT JOIN logical_sessions l ON l.logical_session_id=d.target_worker_session_id AND ${activeWorkerSessionSQL}
       WHERE r.main_session_id=(SELECT logical_session_id FROM logical_sessions WHERE legacy_session_id=?)
         AND r.message_id IN (SELECT value FROM json_each(?)) ORDER BY r.message_id,receipt.key`,
     [sessionId, JSON.stringify(ids)]);
     const deliveryIds = [...new Set(records.filter(row => row.child_phase === "delivery" &&
-      ["blocked", "waiting_dependency", "waiting_input"].includes(row.state)).map(row => row.task_id).filter(Boolean))];
-    const activities = deliveryIds.length ? readChildOutlineActivity(this.selectAll, deliveryIds).byTask : new Map();
+      ["blocked", "waiting_dependency", "waiting_input"].includes(row.state)).map(row => row.worker_session_id).filter(Boolean))];
+    const activities = deliveryIds.length ? readChildOutlineActivity(this.selectAll, deliveryIds).byWorkerSession : new Map();
     for (const row of records) {
       const child = Boolean(row.dispatch_id);
       const state = child ? row.state ?? row.dispatch_status : row.status;
@@ -115,9 +116,9 @@ export class TimelineReadRepository {
       if (row.deletion_status === "deleted" || (child && row.state === "accepted")) continue;
       const list = handlers.get(row.message_id) ?? [];
       list.push({ id: row.dispatch_id ?? "shadow", title: child ? row.title ?? row.requested_title ?? "子任务" : "影子会话",
-        sessionId: child ? row.current_session_id : null, state, phase: child ? row.child_phase : row.phase,
+        sessionId: child ? row.legacy_session_id : null, state, phase: child ? row.child_phase : row.phase,
         reason: child ? row.reason : row.error_message });
-      const activity = row.child_phase === "delivery" && activities.get(row.task_id);
+      const activity = row.child_phase === "delivery" && activities.get(row.worker_session_id);
       if (activity?.phase === "conflict_resolution" && activity.state === "waiting_input" && activity.sessionId) {
         Object.assign(list.at(-1), {state: activity.state, phase: activity.phase, sessionId: activity.sessionId,
           decisionMessageId: activity.messageId, decisionJobId: activity.jobId, reason: activity.reason});
@@ -144,13 +145,13 @@ export class TimelineReadRepository {
       // every message on the page.
       if(!terminal && !ACTIVE_USER_MESSAGE_STATUSES.includes(declared)
         && !ACTIVE_USER_MESSAGE_STATUSES.includes(row.status))continue;
-      ids.push(metadata.taskId ?? row.id);
+      ids.push(metadata.operationId ?? row.id);
     }
     if(!ids.length)return new Map();
-    const operations=this.selectAll(`SELECT op.task_id,op.status,op.last_error,op.source_json,d.last_error AS delivery_error
+    const operations=this.selectAll(`SELECT op.operation_id,op.status,op.last_error,op.source_json,d.last_error AS delivery_error
       FROM agent_operations op LEFT JOIN message_deliveries d ON d.delivery_id=op.delivery_id AND d.session_id=op.session_id
-      WHERE op.session_id=? AND op.task_id IN (${ids.map(()=>'?').join(',')})`,[sessionId,...ids]);
-    return new Map(operations.map(row=>[row.task_id,{status:row.status,lastError:[...new Set([row.last_error,row.delivery_error].filter(Boolean))].join('; ')||null,source:parseJson(row.source_json,{})}]));
+      WHERE op.session_id=? AND op.operation_id IN (${ids.map(()=>'?').join(',')})`,[sessionId,...ids]);
+    return new Map(operations.map(row=>[row.operation_id,{status:row.status,lastError:[...new Set([row.last_error,row.delivery_error].filter(Boolean))].join('; ')||null,source:parseJson(row.source_json,{})}]));
   }
 
 //   // Bounded keyset scan using the existing latest index. No schema changes,

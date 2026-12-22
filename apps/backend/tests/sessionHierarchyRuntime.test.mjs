@@ -12,7 +12,7 @@ function worker(fixture, name, parent = null, extra = {}) {
   });
 }
 
-test('three levels of native workers preserve Work, paginate scoped children and never create Tasks', async t => {
+test('three levels of native workers preserve Work, paginate scoped children and use a single logical identity', async t => {
   const f = await clientProjectionFixture(t);
   const { seed, project } = f;
   const root = worker(f,'root');
@@ -20,28 +20,28 @@ test('three levels of native workers preserve Work, paginate scoped children and
   const leaf = worker(f,'leaf',child);
   const sibling = worker(f,'sibling',root);
   const discussion = worker(f,'discussion',null,{ sessionKind: 'projectChat' });
-  assert.equal(root.taskId,null);
+  assert.equal(root.workerSessionId,root.logicalSessionId);
   assert.equal(root.parentLogicalSessionId,null);
-  assert.equal(root.resourceKind,'session');
-  assert.equal(seed.listTasks().length,1);
+  assert.equal('resourceKind' in root,false);
+  assert.deepEqual(new Set(seed.listWorkerSessions().map(row => row.id)), new Set([f.task.id,root.id,child.id,leaf.id,sibling.id]));
   assert.deepEqual(seed.sessionAssociationIssues(),[]);
-  assert.deepEqual(seed.readOwnedSessionHierarchyPage(project.id).tasks.map(row => row.logicalSessionId),[root.logicalSessionId]);
+  assert.deepEqual(seed.readOwnedSessionHierarchyPage(project.id).workerSessions.map(row => row.logicalSessionId),[root.logicalSessionId]);
   const options = [['parentLogicalSessionId',root.logicalSessionId],['limit','1']];
   const first = seed.readOwnedSessionHierarchyPage(project.id,options);
-  assert.equal(first.tasks[0].logicalSessionId,child.logicalSessionId);
+  assert.equal(first.workerSessions[0].logicalSessionId,child.logicalSessionId);
   assert.equal(first.hasMore,true);
   const second = seed.readOwnedSessionHierarchyPage(project.id,[...options,['cursor',first.nextCursor]]);
-  assert.equal(second.tasks[0].logicalSessionId,sibling.logicalSessionId);
+  assert.equal(second.workerSessions[0].logicalSessionId,sibling.logicalSessionId);
   assert.equal(second.hasMore,false);
   assert.doesNotMatch(JSON.stringify(second),/providerSessionId|providerThread|permissionSnapshot|boundCwd/);
   assert.throws(() => seed.readOwnedSessionHierarchyPage(project.id,[['cursor',first.nextCursor]]),/INVALID_SESSION_CURSOR/);
   const deepest = seed.readOwnedSessionHierarchyPage(project.id,[['parentLogicalSessionId',child.logicalSessionId]]);
-  assert.equal(deepest.tasks[0].logicalSessionId,leaf.logicalSessionId);
-  assert.equal(deepest.tasks[0].hierarchy.depth,2);
-  assert.equal(deepest.tasks[0].hierarchy.rootLogicalSessionId,root.logicalSessionId);
+  assert.equal(deepest.workerSessions[0].logicalSessionId,leaf.logicalSessionId);
+  assert.equal(deepest.workerSessions[0].hierarchy.depth,2);
+  assert.equal(deepest.workerSessions[0].hierarchy.rootLogicalSessionId,root.logicalSessionId);
   assert.equal(first.ancestors[0].hierarchy.childCount,2);
   const search = seed.readOwnedSessionHierarchyPage(project.id,[['q','leaf']]);
-  assert.deepEqual(search.tasks.map(row => row.logicalSessionId),[leaf.logicalSessionId]);
+  assert.deepEqual(search.workerSessions.map(row => row.logicalSessionId),[leaf.logicalSessionId]);
   assert.deepEqual(new Set(search.ancestors.map(row => row.logicalSessionId)),new Set([root.logicalSessionId,child.logicalSessionId]));
   assert.deepEqual(new Set(deepest.ancestors.map(row => row.logicalSessionId)),new Set([root.logicalSessionId,child.logicalSessionId]));
   const other = seed.createProject({id:'work:other',name:'Other',contributorAgentIds:[f.agent.agentId]});
@@ -103,13 +103,13 @@ test('authorization must still match the reviewed Session on every asynchronous 
 });
 
 test('a reviewed worktree cannot be applied after reassignment or a changed binding', async () => {
-  const owner = {isCurrentResource:true,logicalSessionId:'logical:root',historicalSessionId:'s',projectId:'p',taskId:'t'};
+  const owner = {isCurrentWorker:true,logicalSessionId:'logical:root',historicalSessionId:'s',projectId:'p',workerSessionId:'logical:root'};
   const service = new TaskWorktreeHierarchyService({store:{getSessionOwnership:async () => owner}});
-  service.resolveTaskDelivery = async () => ({task:{id:'t',project_id:'p',current_session_id:'s',hierarchy_revision:2},
+  service.resolveWorkerSessionDelivery = async () => ({task:{id:'logical:root',project_id:'p',legacy_session_id:'s',hierarchy_revision:2},
     binding:{binding_revision:4}});
-  const scope = {rootLogicalSessionId:'logical:root',rootTaskId:'t',expectedHierarchyRevision:2,expectedBindingRevision:4};
-  assert.equal((await service.resolveScopedDelivery(scope)).task.id,'t');
-  for (const override of [{rootLogicalSessionId:'logical:other'},{rootTaskId:'another'},{expectedBindingRevision:3}])
+  const scope = {rootLogicalSessionId:'logical:root',rootWorkerSessionId:'logical:root',expectedHierarchyRevision:2,expectedBindingRevision:4};
+  assert.equal((await service.resolveScopedDelivery(scope)).task.id,'logical:root');
+  for (const override of [{rootLogicalSessionId:'logical:other'},{rootWorkerSessionId:'another'},{expectedBindingRevision:3}])
     await assert.rejects(service.resolveScopedDelivery({...scope,...override}),{code:'TASK_HIERARCHY_CHANGED'});
   owner.historicalSessionId='reassigned';
   await assert.rejects(service.resolveScopedDelivery(scope),{code:'TASK_HIERARCHY_CHANGED'});

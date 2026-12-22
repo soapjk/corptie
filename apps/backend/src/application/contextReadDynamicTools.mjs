@@ -1,4 +1,4 @@
-const resourceType = { type: "string", enum: ["project", "task", "session", "agent", "artifact"] };
+const resourceType = { type: "string", enum: ["project", "workerSession", "session", "agent", "artifact"] };
 const id = { type: "string", minLength: 1, maxLength: 200 };
 const cursor = { type: "string", minLength: 1, maxLength: 4096 };
 const limit = { type: "integer", minimum: 1, maximum: 10 };
@@ -13,7 +13,7 @@ export const contextReadDynamicTools = Object.freeze([
       properties: {
         target_project_id: id, query: { type: "string", maxLength: 200 },
         resource_types: { type: "array", uniqueItems: true, maxItems: 3,
-          items: { type: "string", enum: ["task", "session", "artifact"] } },
+          items: { type: "string", enum: ["workerSession", "session", "artifact"] } },
         cursor, limit
       }
     }
@@ -26,7 +26,7 @@ export const contextReadDynamicTools = Object.freeze([
       type: "object", additionalProperties: false, required: ["target_type", "target_id"],
       properties: {
         target_type: resourceType, target_id: id,
-        section: { type: "string", enum: ["overview", "definition", "summary", "tasks", "sessions", "artifacts", "messages", "message", "metadata", "checklist", "deliveries", "verification"] },
+        section: { type: "string", enum: ["overview", "definition", "summary", "workerSessions", "sessions", "artifacts", "messages", "message", "metadata", "checklist", "deliveries", "verification"] },
         item_id: id, query: { type: "string", maxLength: 200 }, cursor, limit
       }
     }

@@ -46,7 +46,7 @@ export function createSessionToolContextResolver({ store, projectToolHostBinding
       scopeRequired();
     }
     if (session.sessionKind === "worker" && !binding.taskSessionAuthorization) {
-      throw Object.assign(new Error("The Session is no longer authorized to execute for this Task."), {
+      throw Object.assign(new Error("The TaskSession is no longer authorized to execute."), {
         code: "SESSION_TOOL_EXECUTION_FORBIDDEN", statusCode: 403, stage: "session_authorization"
       });
     }
@@ -58,7 +58,7 @@ export function createSessionToolContextResolver({ store, projectToolHostBinding
     const metadata = Object.freeze({
       purpose: "session", roleId, sessionKind: session.sessionKind ?? "legacy", turnId,
       sessionId: session.id, logicalSessionId: logical.logicalSessionId,
-      parentTaskId: binding.parentTaskId ?? null, projectId: session.projectId ?? null, taskId: session.taskId ?? null,
+      parentWorkerSessionId: binding.parentWorkerSessionId ?? null, projectId: session.projectId ?? null, workerSessionId: binding.workerSessionId ?? null,
       providerBindingId: binding.providerBindingId, providerId: binding.providerId,
       routingVersion: binding.routingVersion,
       ownershipRevision: binding.ownershipRevision ?? null,
@@ -84,7 +84,7 @@ export function createSessionToolContextResolver({ store, projectToolHostBinding
 
 function assertSameSessionAuthority(expected, current) {
   for (const key of ["logicalSessionId","sessionId","providerBindingId","routingVersion",
-    "ownershipRevision","parentLogicalSessionId","parentTaskId","projectId","taskId","roleId","sessionKind","turnExecutionId"]) {
+    "ownershipRevision","parentLogicalSessionId","parentWorkerSessionId","projectId","workerSessionId","roleId","sessionKind","turnExecutionId"]) {
     if (current[key] !== expected[key]) scopeRequired();
   }
 }

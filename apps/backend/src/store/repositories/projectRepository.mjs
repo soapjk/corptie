@@ -1,10 +1,11 @@
+import { workerSessionSQL } from "../storedSessionProjection.mjs";
 import { randomUUID } from "node:crypto";
 import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
 import { associationError, validateProjectInput } from "../../domain/projectTaskValidation.mjs";
 import { parseJson } from "../storedJson.mjs";
 
 export class ProjectRepository {
-  constructor({ getDatabase, selectAll, selectOne, assertAssignableAgent, getWorkspace, createWorkspace, runInTransaction, scheduleSave, listTasksByProject }) {
+  constructor({ getDatabase, selectAll, selectOne, assertAssignableAgent, getWorkspace, createWorkspace, runInTransaction, scheduleSave }) {
     this.getDatabase = getDatabase;
     this.selectAll = selectAll;
     this.selectOne = selectOne;
@@ -13,7 +14,6 @@ export class ProjectRepository {
     this.createWorkspace = createWorkspace;
     this.runInTransaction = runInTransaction;
     this.scheduleSave = scheduleSave;
-    this.listTasksByProject = listTasksByProject;
   }
 
   get db() {
@@ -147,7 +147,7 @@ export class ProjectRepository {
     const has = (key) => Object.prototype.hasOwnProperty.call(patch, key);
     const now = createdAtFromOrNow();
     this.runInTransaction(() => {
-      this.assertProjectAssociations(prospective, { projectId: id, validateTaskScope: true });
+      this.assertProjectAssociations(prospective, { projectId: id, validateWorkerSessionScope: true });
       if (prospective.workspaceId !== current.workspaceId) {
         if (this.selectOne("SELECT 1 FROM project_git_bindings WHERE project_id=?", [id])) {
           throw associationError("PROJECT_SCOPE_CONFLICT", "workspaceId", "maintenance branch change", id,
@@ -158,19 +158,21 @@ export class ProjectRepository {
           throw associationError("PROJECT_DIRECTORY_REQUIRED", "workspaceId", "ready local Workspace",
             prospective.workspaceId, "Select a ready local folder for this Project.");
         }
-        const activeTask = this.selectOne(
-          `SELECT t.id FROM tasks t WHERE t.project_id=?
+        const activeWorkerSession = this.selectOne(
+          `SELECT t.logical_session_id AS id FROM logical_sessions t
+           WHERE t.project_id=? AND t.session_kind='worker' AND t.deleted_at IS NULL
              AND COALESCE(t.deletion_status, '') <> 'deleted' AND (
-               EXISTS (SELECT 1 FROM task_delivery_worktrees d WHERE d.task_id=t.id)
-               OR EXISTS (SELECT 1 FROM project_session_startup_operations o WHERE o.task_id=t.id
+               t.active_workspace_id IS NOT NULL OR t.active_thread_id IS NOT NULL
+               OR EXISTS (SELECT 1 FROM session_delivery_worktrees d WHERE d.worker_session_id=t.logical_session_id)
+               OR EXISTS (SELECT 1 FROM project_session_startup_operations o WHERE o.worker_session_id=t.logical_session_id
                  AND o.state IN ('allocated','worktree_prepared','session_bound','provider_bound','compensating','ready'))
-               OR EXISTS (SELECT 1 FROM execution_spaces e WHERE e.task_id=t.id
+               OR EXISTS (SELECT 1 FROM execution_spaces e WHERE e.worker_session_id=t.logical_session_id
                  AND e.status NOT IN ('released','prepareFailed'))
              ) LIMIT 1`, [id]
         );
-        if (activeTask) {
+        if (activeWorkerSession) {
           throw associationError("PROJECT_SCOPE_CONFLICT", "workspaceId", "no Session using the old folder",
-            activeTask.id, `仍有会话在使用原文件夹，请先释放对应工作区。`);
+            activeWorkerSession.id, `仍有会话在使用原文件夹，请先释放对应工作区。`);
         }
       }
       this.db.run(
@@ -245,16 +247,17 @@ export class ProjectRepository {
       );
     }
 
-    if (!options.validateTaskScope || !projectId) return;
-    const agentScope = new Set(contributorAgentIds);
-    for (const task of this.listTasksByProject(projectId)) {
-      if (task.main_agent_id && !agentScope.has(task.main_agent_id)) {
-        throw associationError(
-          "PROJECT_SCOPE_CONFLICT", "contributorAgentIds", "must include every Task mainAgentId",
-          task.main_agent_id,
-          `Agent is still assigned to Task ${task.id}.`
-        );
-      }
+    if (!options.validateWorkerSessionScope || !projectId) return;
+    const assigned = this.selectOne(`SELECT w.logical_session_id, w.role_id FROM logical_sessions w
+      WHERE w.project_id=? AND ${workerSessionSQL("w")} AND w.deleted_at IS NULL
+      AND w.deletion_status IS NOT 'deleted' AND w.creation_state IN ('ready','pending')
+      AND w.role_id IS NOT NULL AND w.role_id NOT IN (SELECT value FROM json_each(?)) LIMIT 1`,
+    [projectId, JSON.stringify(contributorAgentIds)]);
+    if (assigned) {
+      throw associationError(
+        "PROJECT_SCOPE_CONFLICT", "contributorAgentIds", "must include every assigned worker role",
+        assigned.role_id, `Role is still assigned to Session ${assigned.logical_session_id}.`
+      );
     }
   }
 }

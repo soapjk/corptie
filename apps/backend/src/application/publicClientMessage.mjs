@@ -15,11 +15,11 @@ function publicExecutionPlan(value) {
     || !Number.isSafeInteger(value.revision) || !Array.isArray(value.steps)
     || value.steps.length > 200) return null;
   const hasOwner = typeof value.logicalSessionId === "string" && value.logicalSessionId.length > 0;
-  const isChecklist = hasOwner || typeof value.taskId === "string";
+  const isChecklist = hasOwner || typeof value.workerSessionId === "string";
   return {
     schemaVersion: 1,
     planId: value.planId,
-    ...(typeof value.taskId === "string" ? { taskId: value.taskId } : {}),
+    ...(typeof value.workerSessionId === "string" ? { workerSessionId: value.workerSessionId } : {}),
     ...(hasOwner ? { logicalSessionId: value.logicalSessionId } : {}),
     ...(isChecklist ? {
       closed: value.closed === true,
@@ -44,7 +44,7 @@ function publicExecutionPlan(value) {
         condition: typeof step?.condition === "string" ? boundedUnicodeText(step.condition, 2000) : null,
         reason: typeof step?.reason === "string" ? boundedUnicodeText(step.reason, 2000) : null,
         ...(step?.assignment && typeof step.assignment === "object" ? { assignment: Object.fromEntries(
-          ["taskId", "dispatchId", "title", "status", "sessionId", "reason", ...(typeof step.assignment.logicalSessionId === "string" ? ["logicalSessionId"] : [])].map(key =>
+          ["workerSessionId", "dispatchId", "title", "status", "sessionId", "reason", ...(typeof step.assignment.logicalSessionId === "string" ? ["logicalSessionId"] : [])].map(key =>
             [key, typeof step.assignment[key] === "string" ? boundedUnicodeText(step.assignment[key], key === "reason" ? 2000 : 400) : null])) } : {})
       } : {})
     }))
@@ -62,7 +62,7 @@ const PUBLIC_PRESENTATION_STRING_FIELDS = [
   "collaborationRecipientSessionTitle", "collaborationRecipientSessionKind",
   "collaborationSourceProjectId", "collaborationSourceProjectName",
   "collaborationTargetProjectId", "collaborationTargetProjectName",
-  "collaborationSourceTaskId", "collaborationTargetTaskId",
+  "collaborationSourceWorkerSessionId", "collaborationTargetWorkerSessionId",
   "collaborationRelation", "collaborationRouteStatus", "collaborationRequestTitle",
   "collaborationMessageKind", "collaborationProcessingStatus",
   "collaborationConfirmationId", "collaborationConfirmationStatus",
@@ -119,11 +119,11 @@ export function publicClientMessage(item) {
     deletionAvailable: item.deletionAvailable === true,
     withdrawalAvailable: item.withdrawalAvailable === true,
     withdrawn: Boolean(item.withdrawnMessage),
-    receiptWaitTaskId: item.type === "userMessage" && ["preparing", "unknown"].includes(item.userMessageStatus)
+    receiptWaitOperationId: item.type === "userMessage" && ["preparing", "unknown"].includes(item.userMessageStatus)
       && ["PROVIDER_RECEIPT_PENDING", "PROVIDER_RECEIPT_PENDING_AFTER_RESTART"].includes(item.executionBlock?.code)
-      ? item.taskId ?? item.id : null,
-    queuedMessageTaskId: item.type === "userMessage" && ["queued","paused"].includes(item.userMessageStatus)
-      && typeof item.taskId === "string" ? item.taskId : null,
+      ? item.operationId ?? item.id : null,
+    queuedMessageOperationId: item.type === "userMessage" && ["queued","paused"].includes(item.userMessageStatus)
+      && typeof item.operationId === "string" ? item.operationId : null,
     ...(isAutomationReceipt(item) ? { automationReceipt: publicAutomationReceipt(item.automationReceipt) } : {}),
     ...Object.fromEntries(PUBLIC_PRESENTATION_STRING_FIELDS.map(key => [key,
       publicPresentationString(item[key], key === "presentationText" ? 200_000 : 4_000)])),

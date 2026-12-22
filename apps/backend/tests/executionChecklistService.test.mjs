@@ -18,10 +18,10 @@ async function fixture(t, providerId = "codex-app-server", dbPath = ":memory:") 
   await store.initialize({ resolveDataPath: false }); t.after(() => store.close());
   const role = store.createAgent({ name: "Worker" });
   const project = store.createProject({ name: "Checklists", contributorAgentIds: [role.agentId] });
-  const task = store.createTask({ projectId: project.id, title: "Finite_project", mainAgentId: role.agentId });
+  const task = store.createWorkerSession({ projectId: project.id, title: "Finite_project", mainAgentId: role.agentId });
   const sessionId = "provider:checklist";
-  store.createSession({ id: sessionId, agentId: role.agentId, title: "Checklist", provider: providerId, projectId: project.id, taskId: task.id, raw: { activeTurnId: "initial" }, sessionKind: "worker" });
-  store.createLogicalSessionRoute({ logicalSessionId: "logical:checklist", legacySessionId: sessionId,
+  store.createSession({ id: sessionId, agentId: role.agentId, title: "Checklist", provider: providerId, projectId: project.id, workerSessionId: task.id, raw: { activeTurnId: "initial" }, sessionKind: "worker" });
+  store.createLogicalSessionRoute({ logicalSessionId: task.id, legacySessionId: sessionId,
     providerThreadId: "checklist", providerSessionId: sessionId, providerId, boundCwd: "/tmp", sessionName: "Checklist" });
   const logical = store.getLogicalSessionByLegacySessionId(sessionId);
   let date = "2026-11-03T00:00:00.000Z", supported = true;
@@ -53,17 +53,53 @@ test("CRUD, undo, stable IDs, stale revisions and idempotency never overwrite co
   assert.equal(f.service.read(f.task.id).steps[2].text, "Final verification");
 });
 
-test("Session scope and model tool schema cannot target another Task or create without current scope", async t => {
+test("Session scope and model tool schema cannot target another worker Session or create without current scope", async t => {
   const f = await fixture(t);
   const metadata = sessionToolTestContext(f.store, { sessionId: f.logical.logicalSessionId, providerBindingId: f.context.bindingId });
   assert.equal(f.service.scope(metadata).task.id, f.task.id);
   assert.throws(() => f.service.scope({ ...metadata, binding: null }), /SCOPE/);
-  assert.throws(() => f.service.scope({ ...metadata, metadata: { ...metadata.metadata, taskId: "other" } }), /SCOPE/);
+  assert.throws(() => f.service.scope({ ...metadata, metadata: { ...metadata.metadata, workerSessionId: "other" } }), /SCOPE/);
   const validate = new Ajv({ strict: false }).compile(executionChecklistDynamicTools[0].inputSchema);
   assert.equal(validate({ action: "get" }), true);
   assert.equal(validate({ action: "status", itemId: "item" }), false);
-  assert.equal(validate({ action: "get", taskId: "other" }), false);
+  assert.equal(validate({ action: "get", workerSessionId: "other" }), false);
+  assert.equal(validate({ action: "assign", operationId: "link", expectedRevision: 1, itemId: "item", workerSessionId: "session:child" }), true);
+  assert.equal(validate({ action: "assign", operationId: "link", expectedRevision: 1, itemId: "item", taskId: "task:legacy" }), false);
   assert.equal(executeChecklistTool(f.service, { context: metadata, arguments: { action: "get" } }).checklist.revision, 0);
+});
+
+test("the active instruction selects its own checklist and cannot address another worker's plan", async t => {
+  const f = await fixture(t);
+  const { logicalSessionId, legacySessionId } = f.logical;
+  assert.equal(logicalSessionId, f.task.id);
+  assert.notEqual(logicalSessionId, legacySessionId);
+  const context = sessionToolTestContext(f.store, { sessionId: logicalSessionId, providerBindingId: f.context.bindingId });
+  f.store.enqueueAgentTask({operationId:"original", sessionId:legacySessionId, agentId:f.task.role_id,
+    kind:"user",priority:10,text:"First",source:{type:"desktop"}});
+  f.store.claimAgentTask("original");
+  const first = executeChecklistTool(f.service, { context, arguments: {action:"create", operationId:"first-plan",
+    expectedRevision:0, steps:[{text:"First"}]} }).checklist;
+  const second = f.update({action:"create", steps:[{text:"Second"}]},
+    {...f.context, instructionId:"independent", sourceOperationId:null, turnId:"other"}).checklist;
+  assert.equal(f.service.read(logicalSessionId).planId, second.planId);
+  const selected = executeChecklistTool(f.service, {context, arguments:{action:"get"}}).checklist;
+  assert.equal(selected.workerSessionId, logicalSessionId);
+  assert.equal(selected.planId, first.planId);
+  assert.equal(f.service.read(logicalSessionId, {instructionId:"original"}).planId, first.planId);
+  assert.equal(f.service.read(logicalSessionId, {instructionId:"independent",planId:first.planId}), null);
+  assert.throws(() => executeChecklistTool(f.service, {context, arguments:{action:"close",planId:second.planId,
+    expectedRevision:second.revision,operationId:"cross-plan"}}), {code:"CHECKLIST_NOT_FOUND"});
+  const changed = executeChecklistTool(f.service, {context, arguments:{action:"status",itemId:first.steps[0].stepId,
+    status:"inProgress",expectedRevision:first.revision,operationId:"advance-first"}}).checklist;
+  assert.equal(changed.planId,first.planId);
+  assert.equal(f.service.read(logicalSessionId).planId,second.planId);
+  assert.equal(f.service.read(logicalSessionId).closed,false);
+  assert.equal(f.service.read(legacySessionId, {planId:first.planId}), null);
+  const child = f.store.createWorkerSession({projectId:f.task.project_id,parentWorkerSessionId:logicalSessionId,
+    mainAgentId:f.task.role_id,title:"Child"});
+  assert.equal(f.service.read(child.id, {planId:first.planId}), null);
+  assert.equal(f.service.repository.runtime(first.planId).budgetSessionId,logicalSessionId);
+  assert.equal(f.service.repository.runtime(first.planId).sourceOperationId,"original");
 });
 
 test("SQLite reopen retains progress and dedup receipts without any continuation", async t => {
@@ -71,8 +107,8 @@ test("SQLite reopen retains progress and dedup receipts without any continuation
   t.after(() => rm(dir, { recursive: true, force: true }));
   const dbPath = join(dir, "state.sqlite");
   const f = await fixture(t, "codex-app-server", dbPath); f.create();
-  const child = f.store.createTask({ projectId: f.task.project_id, parentTaskId: f.task.id, mainAgentId: f.task.main_agent_id, title: "Durable_child" });
-  f.update({ action: "assign", itemIds: [f.service.read(f.task.id).steps[0].stepId], taskId: child.id });
+  const child = f.store.createWorkerSession({ projectId: f.task.project_id, parentWorkerSessionId: f.task.id, mainAgentId: f.task.role_id, title: "Durable_child" });
+  f.update({ action: "assign", itemIds: [f.service.read(f.task.id).steps[0].stepId], workerSessionId: child.id });
   const value = f.service.read(f.task.id), command = { action: "status", itemId: value.steps[0].stepId,
     status: "completed", operationId: "durable-completion", expectedRevision: value.revision };
   f.update(command);
@@ -81,7 +117,7 @@ test("SQLite reopen retains progress and dedup receipts without any continuation
   await reopened.initialize({ resolveDataPath: false }); t.after(() => reopened.close());
   const service = new ExecutionChecklistService({ store: reopened, mailbox: new SessionMailboxService({ store: reopened }), clock: () => "2026-11-03T00:00:00.000Z" });
   assert.equal(service.read(f.task.id).completedCount, 1);
-  assert.equal(service.read(f.task.id).steps[0].assignment.taskId, child.id);
+  assert.equal(service.read(f.task.id).steps[0].assignment.workerSessionId, child.id);
   assert.equal(service.mutate(f.task.id, command, f.context).receipt.revision, 3);
   assert.equal(reopened.selectAll("SELECT * FROM execution_checklist_continuations").length, 0);
 });
@@ -93,10 +129,15 @@ test("desktop HTTP mutations require local user authority and preview remains re
     sendJson: (res, status, value) => { res.writeHead(status, { "Content-Type": "application/json" }); res.end(JSON.stringify(value)); },
     readJson: async req => { let body = ""; for await (const chunk of req) body += chunk; return JSON.parse(body); } }));
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve)); t.after(() => new Promise(resolve => server.close(resolve)));
-  const url = `http://127.0.0.1:${server.address().port}/tasks/${encodeURIComponent(f.task.id)}/execution-checklist`;
+  const url = `http://127.0.0.1:${server.address().port}/worker-sessions/${encodeURIComponent(f.task.id)}/execution-checklist`;
   assert.equal((await fetch(url, { headers: { Origin: "https://external.invalid" } })).status, 403);
   assert.equal((await fetch(url, { headers: { "x-corptie-agent-id": "role" } })).status, 403);
   const snapshot = await (await fetch(url)).json(); assert.equal(snapshot.checklist.steps.length, 3);
+  assert.equal(snapshot.checklist.workerSessionId, f.logical.logicalSessionId);
+  const canonical = await (await fetch(url.replace("/worker-sessions/", "/sessions/"))).json();
+  assert.equal(canonical.logicalSessionId, f.task.id);
+  assert.equal(canonical.checklist.planId, snapshot.checklist.planId);
+  assert.equal(handleExecutionChecklistHttp({url:new URL(url.replace("/worker-sessions/","/tasks/"))}),false);
   assert.equal(snapshot.checklist.authorizationRef, undefined);
   preview = true;
   assert.equal((await fetch(url, { method: "POST", body: "{}" })).status, 403);
@@ -147,7 +188,7 @@ test("old stopped states are ignored without modifying progress or resuming anyt
   const f = await fixture(t); f.create();
   for (const lifecycle of ["blocked", "paused", "cancelled"]) {
     const old = { ...f.service.read(f.task.id), lifecycle, stopReason: "CHECKLIST_EXPIRED", expiresAt: "2000-01-01", remainingTurns: 0 };
-    f.store.db.run("UPDATE execution_checklist_plans SET body_json=? WHERE task_id=?", [JSON.stringify(old), f.task.id]);
+    f.store.db.run("UPDATE execution_checklist_plans SET body_json=? WHERE worker_session_id=?", [JSON.stringify(old), f.task.id]);
     assert.equal(f.service.read(f.task.id).lifecycle, "active");
     assert.equal(f.service.display(old).stopReason, null);
     f.update({ action: "edit", itemId: old.steps[0].stepId, text: "Project still editable" });
@@ -158,9 +199,9 @@ test("old stopped states are ignored without modifying progress or resuming anyt
 test("retirement removes only unsent legacy checklist messages, leaving ordinary and running work intact", async t => {
   const f = await fixture(t); f.create();
   for (const id of ["legacy", "ordinary", "running"]) {
-    f.store.enqueueAgentTask({ taskId: id, agentId: f.store.getSession(f.logical.legacySessionId).agentId,
+    f.store.enqueueAgentTask({ operationId: id, agentId: f.store.getSession(f.logical.legacySessionId).agentId,
       sessionId: f.logical.legacySessionId, kind: "user", priority: 0, text: "Project",
-      source: id === "ordinary" ? { type: "desktop" } : { checklistTaskId: f.task.id } });
+      source: id === "ordinary" ? { type: "desktop" } : { checklistWorkerSessionId: f.task.id } });
   }
   f.store.claimAgentTask("running");
   f.service.retireLegacyContinuations(); f.service.retireLegacyContinuations();
@@ -172,37 +213,37 @@ test("retirement removes only unsent legacy checklist messages, leaving ordinary
 
 test("assignment supports many items per child, reassignment and removal without controlling child execution", async t => {
   const f = await fixture(t); f.create();
-  const makeChild = title => f.store.createTask({ projectId: f.task.project_id, parentTaskId: f.task.id,
-    mainAgentId: f.task.main_agent_id, title });
+  const makeChild = title => f.store.createWorkerSession({ projectId: f.task.project_id, parentWorkerSessionId: f.task.id,
+    mainAgentId: f.task.role_id, title });
   const child = makeChild("API"), other = makeChild("UI");
   const ids = f.service.read(f.task.id).steps.slice(0, 2).map(s => s.stepId);
-  f.update({ action: "assign", itemIds: ids, taskId: child.id });
+  f.update({ action: "assign", itemIds: ids, workerSessionId: child.id });
   let shown = f.service.display(f.service.read(f.task.id));
   assert.deepEqual(shown.steps.slice(0, 2).map(s => s.assignment.title), ["API", "API"]);
   assert.equal(shown.completedCount, 0);
-  const stored = JSON.parse(f.store.selectOne("SELECT body_json FROM execution_checklist_plans WHERE task_id=?", [f.task.id]).body_json);
-  assert.equal(stored.steps[0].assignment.taskId, child.id);
+  const stored = JSON.parse(f.store.selectOne("SELECT body_json FROM execution_checklist_plans WHERE worker_session_id=?", [f.task.id]).body_json);
+  assert.equal(stored.steps[0].assignment.workerSessionId, child.id);
   assert.equal(stored.steps[0].assignment.executionRevision, 0);
   assert.ok(stored.steps[0].assignment.assignedAt);
   f.update({ action: "edit", itemId: ids[0], text: "Changed definition" });
-  assert.equal(f.service.read(f.task.id).steps[0].assignment.taskId, child.id);
-  f.update({ action: "assign", itemId: ids[0], taskId: other.id });
+  assert.equal(f.service.read(f.task.id).steps[0].assignment.workerSessionId, child.id);
+  f.update({ action: "assign", itemId: ids[0], workerSessionId: other.id });
   f.update({ action: "unassign", itemIds: [ids[1]] });
   shown = f.service.display(f.service.read(f.task.id));
   assert.equal(shown.steps[0].assignment.title, "UI");
   assert.equal(shown.steps[1].assignment, undefined);
-  assert.equal(f.store.getTask(child.id).lifecycle_state, "todo");
+  assert.equal(f.store.getWorkerSession(child.id).lifecycle_state, "todo");
   assert.equal(f.wakes.length, 0);
   const before = f.service.read(f.task.id);
-  assert.throws(() => f.update({ action: "assign", itemIds: [ids[0], "missing"], taskId: child.id }), /ITEM_NOT_FOUND/);
+  assert.throws(() => f.update({ action: "assign", itemIds: [ids[0], "missing"], workerSessionId: child.id }), /ITEM_NOT_FOUND/);
   assert.deepEqual(f.service.read(f.task.id), before);
-  assert.throws(() => f.update({ action: "assign", itemIds: ids, taskId: f.task.id }), /SCOPE_INVALID/);
+  assert.throws(() => f.update({ action: "assign", itemIds: ids, workerSessionId: f.task.id }), /SCOPE_INVALID/);
 });
 
-test("missing linked tasks do not prevent checklist display or progress edits", async t => {
+test("missing linked sessions do not prevent checklist display or progress edits", async t => {
   const f = await fixture(t); f.create();
   const value = f.service.read(f.task.id);
-  value.steps[0].assignment = { taskId: "task:gone" };
+  value.steps[0].assignment = { workerSessionId: "session:gone" };
   f.service.save(value);
   assert.equal(f.service.display(f.service.read(f.task.id)).steps[0].assignment.status, "unavailable");
   f.update({ action: "status", itemId: value.steps[1].stepId, status: "completed" });
@@ -263,10 +304,10 @@ test('paired devices can read an exact plan, pause it idempotently, and cannot i
   const authority=new ClientDeviceAuthority(dir);await authority.initialize();
   const invite=authority.invite(),claim=authority.claim({...invite,name:'PlanPhone'});authority.approve(invite.pairingId,true);
   const credentials=await authority.exchange(claim);
-  const gateway=new ClientDeviceGateway(authority,{executionChecklistService:f.service,sessionAPI:{taskManagement:(_identity,id)=>{assert.equal(id,f.task.id);}}});
+  const gateway=new ClientDeviceGateway(authority,{executionChecklistService:f.service,sessionAPI:{workerSessionManagement:(_identity,id)=>{assert.equal(id,f.task.id);}}});
   const server=createServer((req,res)=>gateway.handle(req,res));await new Promise(r=>server.listen(0,'127.0.0.1',r));
   t.after(()=>new Promise(r=>{server.closeAllConnections();server.close(r);}));
-  const url=`http://127.0.0.1:${server.address().port}/client/v1/tasks/${encodeURIComponent(f.task.id)}/execution-checklist`;
+  const url=`http://127.0.0.1:${server.address().port}/client/v1/worker-sessions/${encodeURIComponent(f.task.id)}/execution-checklist`;
   const headers={authorization:`Bearer ${credentials.accessToken}`,'content-type':'application/json'};
   assert.equal((await fetch(url)).status,401);
   const plan=f.service.read(f.task.id),read=await fetch(`${url}?planId=${encodeURIComponent(plan.planId)}`,{headers});
@@ -282,7 +323,7 @@ test("completing a checklist leaves the Session and its queued message intact wi
   f.create();
   const sessionId = f.logical.legacySessionId;
   const plan = f.service.read(f.task.id);
-  f.store.enqueueAgentTask({taskId:"next",sessionId,agentId:f.store.getSession(sessionId).agentId,
+  f.store.enqueueAgentTask({operationId:"next",sessionId,agentId:f.store.getSession(sessionId).agentId,
     text:"中英文",kind:"user",priority:100,source:{type:"desktop"}});
   f.store.db.run("CREATE TRIGGER no_pointer_update BEFORE UPDATE ON execution_checklists BEGIN SELECT RAISE(ABORT,'redundant pointer write'); END");
   for (const step of plan.steps) f.update({action:"status",itemId:step.stepId,status:"completed"});
@@ -290,5 +331,5 @@ test("completing a checklist leaves the Session and its queued message intact wi
   assert.equal(f.store.getSession(sessionId).archived,false);
   assert.equal(f.store.getLogicalSession(f.logical.logicalSessionId).archived,false);
   assert.equal(f.store.getAgentTask("next").status,"queued");
-  assert.equal(f.store.selectOne("SELECT current_plan_id FROM execution_checklists WHERE task_id=?",[f.task.id]).current_plan_id,plan.planId);
+  assert.equal(f.store.selectOne("SELECT current_plan_id FROM execution_checklists WHERE worker_session_id=?",[f.task.id]).current_plan_id,plan.planId);
 });

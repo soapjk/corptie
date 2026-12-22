@@ -9,7 +9,7 @@ const allowedKeys = ["action", "requestId", "logicalSessionId", "expectedResourc
 export async function clientAutomationDetail(api, identity, id, writable) {
   const { schedules } = api.inspector;
   const task = await schedules.get(id, pairedDeviceActor(identity));
-  if (!task || task.taskId !== id || !task.logicalSessionId ||
+  if (!task || task.automationId !== id || !task.logicalSessionId ||
       (task.environment && task.environment !== schedules.environment)) throw deviceError("AUTOMATION_NOT_FOUND", 404);
   const scope = await api.inspector.readScope(task.logicalSessionId, identity);
   if (scope.logicalSessionId !== task.logicalSessionId) throw deviceError("AUTOMATION_NOT_FOUND", 404);

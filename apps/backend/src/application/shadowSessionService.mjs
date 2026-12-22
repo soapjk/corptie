@@ -114,7 +114,7 @@ export class ShadowSessionService extends AsyncCoordinationPort {
   }
   async deliver(input) {
     await this.store.command("admitCoordinationShadowDelivery", [input]);
-    return this.deliverChild?.(input.taskId);
+    return this.deliverChild?.(input.workerSessionId);
   }
   async answer(mainId, reportId, body, sourceTurnId, _mailbox) {
     return this.invoke({kind:"write",method:"coordinationShadowAnswer"},

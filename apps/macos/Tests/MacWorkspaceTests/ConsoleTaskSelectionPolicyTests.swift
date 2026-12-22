@@ -32,12 +32,12 @@ struct ConsoleTaskSelectionPolicyTests {
         )
         let stale = makeSession(
             id: "session:stale",
-            taskID: "task:other",
+            workerSessionID: "task:other",
             projectID: "project:current"
         )
         let matching = makeSession(
             id: "session:matching",
-            taskID: task.id,
+            workerSessionID: task.id,
             projectID: task.projectId
         )
 
@@ -63,7 +63,7 @@ struct ConsoleTaskSelectionPolicyTests {
         let task = makeTask(id: "task:target", projectID: "project:current")
         let session = makeSession(
             id: "session:current",
-            taskID: task.id,
+            workerSessionID: task.id,
             projectID: task.projectId
         )
 
@@ -77,8 +77,8 @@ struct ConsoleTaskSelectionPolicyTests {
         id: String,
         projectID: String,
         currentSessionID: String? = nil
-    ) -> CorptieTask {
-        var value = CorptieTask(
+    ) -> CorptieWorkerSession {
+        var value = CorptieWorkerSession(
             id: id,
             projectId: projectID,
             title: "Task",
@@ -97,7 +97,7 @@ struct ConsoleTaskSelectionPolicyTests {
 
     private func makeSession(
         id: String,
-        taskID: String,
+        workerSessionID: String,
         projectID: String
     ) -> TaskSession {
         var value = TaskSession(
@@ -107,7 +107,7 @@ struct ConsoleTaskSelectionPolicyTests {
             roleId: "agent:one",
             sessionKind: .worker,
             projectId: projectID,
-            taskId: taskID,
+            workerSessionId: workerSessionID,
             status: .complete,
             progress: 1,
             summary: "",
@@ -123,7 +123,7 @@ struct ConsoleTaskSelectionPolicyTests {
             external: nil,
             actions: nil
         )
-        value.logicalSessionId = "logical:" + taskID
+        value.logicalSessionId = "logical:" + workerSessionID
         return value
     }
 }

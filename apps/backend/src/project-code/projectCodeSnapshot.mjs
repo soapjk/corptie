@@ -26,7 +26,7 @@ import {
 
 const execFileAsync = promisify(execFile);
 const startupFields = new Set([
-  "schemaVersion", "status", "startupOperationId", "projectId", "taskId", "logicalSessionId",
+  "schemaVersion", "status", "startupOperationId", "projectId", "workerSessionId", "logicalSessionId",
   "repositoryId", "worktreeId", "canonicalWorktreePath", "headIdentity", "providerBindingId",
   "bindingGeneration", "sourceCommitOid", "sourceTreeOid", "baseRef", "repositoryInventoryVersion",
   "workspaceResourceVersion", "resourceVersion", "providerContextHash", "toolContractHash",
@@ -98,7 +98,7 @@ export class RepositorySourceSnapshotBuilder {
       artifactRef: snapshotArtifactRef(),
       startupBindingRef: startupBindingRef(input.startupReceipt),
       projectId: input.startupReceipt.projectId,
-      taskId: input.startupReceipt.taskId,
+      workerSessionId: input.startupReceipt.workerSessionId,
       logicalSessionId: input.startupReceipt.logicalSessionId,
       repositoryId: input.startupReceipt.repositoryId,
       worktreeId: input.startupReceipt.worktreeId,
@@ -142,7 +142,7 @@ export class RepositorySourceSnapshotBuilder {
   async pointReadHistorical(input) {
     await validateProjectCodeReceipt(input.receipt,"RepositorySourceSnapshotReceipt");
     verifyReceiptHash(input.receipt,"SOURCE_SNAPSHOT_HASH_MISMATCH");
-    for(const field of ["projectId","taskId","logicalSessionId"]) if(input.receipt[field]!==input.sessionContext[field])
+    for(const field of ["projectId","workerSessionId","logicalSessionId"]) if(input.receipt[field]!==input.sessionContext[field])
       throw contractError("STARTUP_BINDING_MISMATCH","Historical Snapshot belongs to another Session.",403);
     const verified=await this.startupConsumer.verify(input.startupReceipt,input.binding,input.sessionContext,{signal:input.signal});
     if(input.receipt.worktreeId!==input.startupReceipt.worktreeId || input.receipt.repositoryId!==input.startupReceipt.repositoryId)
@@ -431,7 +431,7 @@ function assertStartupAuthority(receipt, binding, sessionContext) {
   if (receipt.schemaVersion !== 2 || receipt.status !== "ready" || receipt.error !== null) {
     throw contractError("STARTUP_BINDING_MISMATCH", "Startup binding is not an approved ready schemaVersion 2 receipt.");
   }
-  for (const field of ["projectId", "taskId", "logicalSessionId"]) {
+  for (const field of ["projectId", "workerSessionId", "logicalSessionId"]) {
     if (identity[field] !== sessionContext?.[field]) {
       throw contractError("STARTUP_BINDING_MISMATCH", `Startup ${field} does not match the authenticated Session binding.`);
     }

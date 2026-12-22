@@ -15,9 +15,9 @@ export function parkCoordinationEffect(store, {kind, input, identity, owner, con
 
 export function initializeCoordinationWaits(db) {
   db.run(`CREATE TABLE IF NOT EXISTS worktree_cleanup_claims(
-    repository_id TEXT NOT NULL,worktree_id TEXT NOT NULL,operation_id TEXT NOT NULL UNIQUE REFERENCES child_task_delivery_operations(operation_id) ON DELETE CASCADE,
+    repository_id TEXT NOT NULL,worktree_id TEXT NOT NULL,operation_id TEXT NOT NULL UNIQUE REFERENCES child_session_delivery_operations(operation_id) ON DELETE CASCADE,
     PRIMARY KEY(repository_id,worktree_id));
-    CREATE TRIGGER IF NOT EXISTS cleanup_claim_release AFTER UPDATE OF state ON child_task_delivery_operations
+    CREATE TRIGGER IF NOT EXISTS cleanup_claim_release AFTER UPDATE OF state ON child_session_delivery_operations
     WHEN NEW.state IN ('completed','superseded','blocked') BEGIN
       DELETE FROM worktree_cleanup_claims WHERE operation_id=NEW.operation_id;
     END;
@@ -26,7 +26,7 @@ export function initializeCoordinationWaits(db) {
     owner TEXT NOT NULL, condition TEXT NOT NULL, subject TEXT NOT NULL, resource TEXT NOT NULL);
     CREATE TRIGGER IF NOT EXISTS coordination_child_reclaimed AFTER UPDATE OF completed_at ON child_reclamation_receipts
     WHEN OLD.completed_at IS NULL AND NEW.completed_at IS NOT NULL BEGIN
-      DELETE FROM coordination_waits WHERE condition='child_reclaimed' AND subject=NEW.task_id;
+      DELETE FROM coordination_waits WHERE condition='child_reclaimed' AND subject=NEW.worker_session_id;
     END;
     CREATE INDEX IF NOT EXISTS coordination_wait_subject ON coordination_waits(subject,condition);
     CREATE INDEX IF NOT EXISTS coordination_effect_ready ON coordination_effect_queue(topic,event_type,created_at,outbox_id)
@@ -61,7 +61,7 @@ export function initializeCoordinationWaits(db) {
       json_extract(payload_json,'$.hostId'),json_extract(payload_json,'$.leaseUntil'))
       WHERE status='pending' AND event_type='child.delivery' AND json_extract(payload_json,'$.phase')='executing';
     DROP TRIGGER IF EXISTS coordination_wait_delivery_revision;
-    CREATE TRIGGER coordination_wait_delivery_revision AFTER UPDATE OF state ON child_task_delivery_operations
+    CREATE TRIGGER coordination_wait_delivery_revision AFTER UPDATE OF state ON child_session_delivery_operations
     WHEN NEW.state <> OLD.state AND NEW.state <> 'waiting' BEGIN
       UPDATE event_outbox SET status='published',published_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),
         payload_json=json_set(payload_json,'$.phase','completed')

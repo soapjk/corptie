@@ -9,12 +9,12 @@ struct SessionCollectionPatchTests {
         let index = SessionIndexStore()
         let store = ConsoleOutlineProjectionStore()
         let task = makeCorptieTask(id: "p", lifecycleState: "in_progress")
-        let parent = makeSession(id: "root", title: "Zebra", sessionKind: .worker, taskId: task.id)
-        var child = makeSession(id: "child", title: "Needle", sessionKind: .worker, taskId: "c", projectId: task.projectId)
+        let parent = makeSession(id: "root", title: "Zebra", sessionKind: .worker, workerSessionId: task.id)
+        var child = makeSession(id: "child", title: "Needle", sessionKind: .worker, workerSessionId: "c", projectId: task.projectId)
         child.parentLogicalSessionId = parent.logicalSessionId
-        var shadow = makeSession(id: "shadow", sessionKind: .worker, taskId: "s", projectId: task.projectId)
+        var shadow = makeSession(id: "shadow", sessionKind: .worker, workerSessionId: "s", projectId: task.projectId)
         shadow.shadowOwnerSessionId = parent.logicalSessionId
-        let other = makeSession(id: "second", title: "Alpha", sessionKind: .worker, taskId: "other",
+        let other = makeSession(id: "second", title: "Alpha", sessionKind: .worker, workerSessionId: "other",
                                 projectId: task.projectId, lastMessageAt: "2026-12-15")
         let chat = makeSession(id: "chat", sessionKind: .assistantChat, updatedAt: "2026-11-01")
         let newer = makeSession(id: "newer", sessionKind: .assistantChat, lastMessageAt: "2026-12-10")
@@ -56,7 +56,7 @@ struct SessionCollectionPatchTests {
         let store = ConsoleOutlineProjectionStore()
         var sessions = (0..<10).map { number in
             makeSession(id: "s\(number)", title: "Task \(number)", sessionKind: .worker,
-                        taskId: "t\(number)", projectId: "p", status: .complete)
+                        workerSessionId: "t\(number)", projectId: "p", status: .complete)
         }
         sessions[5].executionStatus = "running"
         sessions[6].executionStatus = "blocked"
@@ -82,13 +82,13 @@ struct SessionCollectionPatchTests {
         let planner = ConsoleSidebarPlanner()
         var sessions = (0..<8).map { number in
             makeSession(id: "s\(number)", title: "Task \(number)", sessionKind: .worker,
-                        taskId: "t\(number)", projectId: "p", updatedAt: "2026-12-19T10:00:00.123Z")
+                        workerSessionId: "t\(number)", projectId: "p", updatedAt: "2026-12-19T10:00:00.123Z")
         }
-        sessions[0] = makeSession(id: "s0", title: "Task 0", sessionKind: .worker, taskId: "t0",
+        sessions[0] = makeSession(id: "s0", title: "Task 0", sessionKind: .worker, workerSessionId: "t0",
                                   projectId: "p", updatedAt: "2026-12-16T20:00:00+08:00")
-        sessions[3] = makeSession(id: "s3", title: "Task 3", sessionKind: .worker, taskId: "t3",
+        sessions[3] = makeSession(id: "s3", title: "Task 3", sessionKind: .worker, workerSessionId: "t3",
                                   projectId: "p", updatedAt: "2026-12-16T12:00:01Z")
-        sessions.append(makeSession(id: "old", sessionKind: .worker, taskId: "only",
+        sessions.append(makeSession(id: "old", sessionKind: .worker, workerSessionId: "only",
                                     projectId: "small", updatedAt: "2026-12-15T12:00:00Z"))
         index.replaceAll(with: sessions)
         let request = ConsoleSidebarRequest(sessionRevision: index.sidebarRevision, entityRevision: 1,
@@ -108,13 +108,13 @@ struct SessionCollectionPatchTests {
 
     @Test func sidebarRefreshesOnRenameAndReparentButSkipsStreamingText() async {
         let index = SessionIndexStore()
-        var row = makeSession(id: "one", sessionKind: .worker, taskId: "t", projectId: "p", status: .running,
+        var row = makeSession(id: "one", sessionKind: .worker, workerSessionId: "t", projectId: "p", status: .running,
                               lastMessageAt: "2026-12-18", timelineRevision: 1)
         index.replaceAll(with: [row])
         let revision = index.sidebarRevision
         let filter = index.filterRevision
         let model = index.row(id: row.id)
-        row = makeSession(id: "one", summary: "stream", sessionKind: .worker, taskId: "t", projectId: "p",
+        row = makeSession(id: "one", summary: "stream", sessionKind: .worker, workerSessionId: "t", projectId: "p",
                           status: .running, lastMessageAt: "2026-12-18", timelineRevision: 2)
         index.replaceAll(with: [row])
         #expect(index.sidebarRevision == revision)
@@ -138,12 +138,12 @@ struct SessionCollectionPatchTests {
         let project = makeProject(id: "project:1", name: "Work")
         let parent = makeCorptieTask(id: "p", lifecycleState: "in_progress")
         var child = makeCorptieTask(id: "c", lifecycleState: "in_progress")
-        child.parentTaskId = parent.id
-        let worker = makeSession(id: "w", sessionKind: .worker, taskId: child.id, projectId: project.id, status: .running)
+        child.parentWorkerSessionId = parent.id
+        let worker = makeSession(id: "w", sessionKind: .worker, workerSessionId: child.id, projectId: project.id, status: .running)
         let talk = makeSession(id: "talk", sessionKind: .projectChat, projectId: project.id, status: .running)
         let chat = makeSession(id: "ask", sessionKind: .assistantChat)
         let rows = [worker, talk, chat]
-        let request = ProjectCanvasRequest(entities: 1, devices: 0, sessions: 1, selectedTaskID: nil, query: "",
+        let request = ProjectCanvasRequest(entities: 1, devices: 0, sessions: 1, selectedWorkerSessionID: nil, query: "",
             sort: .standard, archive: false, expanded: [parent.id], fixed: [], deferralRevision: 0)
         let planner = ProjectCanvasPlanner()
         let result = await planner.prepare(request, projects: [project], tasks: [parent, child],
@@ -199,7 +199,7 @@ struct SessionCollectionPatchTests {
         func row(_ status: String) -> String {
             """
             {"id":"session:a","logicalSessionId":"logical:owner","title":"Run","agent":"Agent","progress":1,
-             "summary":"","accent":"cyan","sessionKind":"worker","projectId":"work:a","taskId":"task:a",
+             "summary":"","accent":"cyan","sessionKind":"worker","projectId":"work:a","workerSessionId":"task:a",
              "status":"complete","executionStatus":"\(status)","updatedAt":"now"}
             """
         }
@@ -266,7 +266,7 @@ struct SessionCollectionPatchTests {
         tasks[0].currentSessionId = "row:a"
         tasks[2].projectId = "project:2"
         var rows = tasks.map { task in
-            makeSession(id: "row:" + task.id, sessionKind: .worker, taskId: task.id,
+            makeSession(id: "row:" + task.id, sessionKind: .worker, workerSessionId: task.id,
                         projectId: task.projectId, status: .running)
         }
         rows[0].logicalSessionId = nil // older inventories have no ownership fields
@@ -329,11 +329,11 @@ struct SessionCollectionPatchTests {
         var task = makeCorptieTask(id: "task:restart", lifecycleState: "in_progress")
         task.currentSessionId = "current"
         task.logicalSessionId = nil
-        let history = makeSession(id: "history", sessionKind: .worker, taskId: task.id, archived: true)
-        var fallback = makeSession(id: "fallback", sessionKind: .worker, taskId: task.id,
+        let history = makeSession(id: "history", sessionKind: .worker, workerSessionId: task.id, archived: true)
+        var fallback = makeSession(id: "fallback", sessionKind: .worker, workerSessionId: task.id,
                                    projectId: task.projectId, status: .running)
         fallback.logicalSessionId = "logical:older"
-        var current = makeSession(id: "current", sessionKind: .worker, taskId: task.id,
+        var current = makeSession(id: "current", sessionKind: .worker, workerSessionId: task.id,
                                   projectId: task.projectId, status: .running)
         var lookup = TaskSessionLookup(sessions: [history, fallback])
         #expect(lookup.session(for: task) == nil)
@@ -344,10 +344,10 @@ struct SessionCollectionPatchTests {
         #expect(lookup.currentSession(for: task) == nil)
         task.logicalSessionId = current.logicalSessionId
         #expect(lookup.currentSession(for: task)?.id == "current")
-        current = makeSession(id: "current", sessionKind: .worker, taskId: task.id, archived: true)
+        current = makeSession(id: "current", sessionKind: .worker, workerSessionId: task.id, archived: true)
         lookup = TaskSessionLookup(sessions: [history, fallback, current])
         #expect(lookup.currentSession(for: task) == nil)
-        current = makeSession(id: "current", sessionKind: .worker, taskId: "task:other")
+        current = makeSession(id: "current", sessionKind: .worker, workerSessionId: "task:other")
         lookup = TaskSessionLookup(sessions: [history, fallback, current])
         #expect(lookup.currentSession(for: task) == nil)
         task.currentSessionId = nil
@@ -390,10 +390,10 @@ struct SessionCollectionPatchTests {
         task.executionStatus = "idle"
         await store.updateProjectTasks([task])
         var sessions = [
-            makeSession(id: "worker", sessionKind: .worker, taskId: task.id, projectId: task.projectId,
+            makeSession(id: "worker", sessionKind: .worker, workerSessionId: task.id, projectId: task.projectId,
                 status: .running, lastAgentMessageSequence: 4, lastReadMessageSequence: 1),
             makeSession(id: "chat", sessionKind: .projectChat, projectId: task.projectId),
-            makeSession(id: "archive", sessionKind: .worker, taskId: task.id, projectId: task.projectId, archived: true),
+            makeSession(id: "archive", sessionKind: .worker, workerSessionId: task.id, projectId: task.projectId, archived: true),
             makeSession(id: "assistant", sessionKind: .assistantChat, lastAgentMessageSequence: 7, lastReadMessageSequence: 1)
         ]
         func apply() {
@@ -409,7 +409,7 @@ struct SessionCollectionPatchTests {
         let activityRevision = store.outlineActivityRevision
         for index in 0..<20 {
             sessions[0] = makeSession(id: "worker", summary: "Streaming summary \(index)", sessionKind: .worker,
-                taskId: task.id, projectId: task.projectId, status: .running,
+                workerSessionId: task.id, projectId: task.projectId, status: .running,
                 lastAgentMessageSequence: 4, lastReadMessageSequence: 1)
             apply()
             #expect(store.taskSessionLookup.session(for: task)?.summary == sessions[0].summary)
@@ -605,14 +605,14 @@ struct SessionCollectionPatchTests {
         let current = makeSession(id: "one")
         let data = Data(
             """
-            {"sessions":[{"id":"one","title":"one","agent":"Codex","projectId":"project:1","taskId":"task:1","status":"complete","progress":1,"summary":"Summary","updatedAt":"2026-08-12T00:00:00Z","accent":"cyan"}]}
+            {"sessions":[{"id":"one","title":"one","agent":"Codex","projectId":"project:1","workerSessionId":"task:1","status":"complete","progress":1,"summary":"Summary","updatedAt":"2026-08-12T00:00:00Z","accent":"cyan"}]}
             """.utf8
         )
 
         let result = try await SessionPayloadProcessor().processSnapshot(data: data, current: [current])
 
         #expect(result.sessions.first?.projectId == "project:1")
-        #expect(result.sessions.first?.taskId == "task:1")
+        #expect(result.sessions.first?.workerSessionId == "task:1")
         #expect(result.patch.updated.first?.changedFields.contains(.metadata) == true)
     }
 
@@ -708,10 +708,10 @@ struct SessionCollectionPatchTests {
 
     @Test
     func conflictProcessingSessionAppearsInProjectList() {
-        var conflict = makeSession(id: "conflict", sessionKind: .worker, taskId: "task:integration_conflicts:job",
+        var conflict = makeSession(id: "conflict", sessionKind: .worker, workerSessionId: "task:integration_conflicts:job",
                                    projectId: "project:1")
         conflict.sessionPurpose = .temporaryProcessing
-        var other = makeSession(id: "other", sessionKind: .worker, taskId: "task:other", projectId: "project:1")
+        var other = makeSession(id: "other", sessionKind: .worker, workerSessionId: "task:other", projectId: "project:1")
         other.sessionPurpose = .temporaryProcessing
         #expect(conflict.isVisibleInSessionList)
         #expect(!other.isVisibleInSessionList)
@@ -728,7 +728,7 @@ struct SessionCollectionPatchTests {
             id: "worker",
             roleId: "contributor",
             sessionKind: .worker,
-            taskId: "task:1"
+            workerSessionId: "task:1"
         ))
         let legacy = SessionRowModel(session: makeSession(id: "legacy", roleId: "unknown"))
 
@@ -777,18 +777,18 @@ struct SessionCollectionPatchTests {
         let active = SessionRowModel(session: makeSession(
             id: "active-worker",
             sessionKind: .worker,
-            taskId: "task:active"
+            workerSessionId: "task:active"
         ))
         let completed = SessionRowModel(session: makeSession(
             id: "completed-worker",
             sessionKind: .worker,
-            taskId: "task:completed",
+            workerSessionId: "task:completed",
             archived: true
         ))
         let orphaned = SessionRowModel(session: makeSession(
             id: "orphaned-worker",
             sessionKind: .worker,
-            taskId: "task:missing"
+            workerSessionId: "task:missing"
         ))
 
         let groups = makeSessionGroups(
@@ -813,12 +813,12 @@ struct SessionCollectionPatchTests {
         let first = SessionRowModel(session: makeSession(
             id: "first-worker",
             sessionKind: .worker,
-            taskId: "task:first"
+            workerSessionId: "task:first"
         ))
         let second = SessionRowModel(session: makeSession(
             id: "second-worker",
             sessionKind: .worker,
-            taskId: "task:second"
+            workerSessionId: "task:second"
         ))
 
         let groups = makeSessionGroups(
@@ -848,14 +848,14 @@ struct SessionCollectionPatchTests {
         let newestMessage = SessionRowModel(session: makeSession(
             id: "newest-message",
             sessionKind: .worker,
-            taskId: "task:newest",
+            workerSessionId: "task:newest",
             updatedAt: "2026-08-20T01:00:00Z",
             lastMessageAt: "2026-08-20T03:00:00Z"
         ))
         let newestMetadata = SessionRowModel(session: makeSession(
             id: "newest-metadata",
             sessionKind: .worker,
-            taskId: "task:metadata",
+            workerSessionId: "task:metadata",
             updatedAt: "2026-08-20T04:00:00Z",
             lastMessageAt: "2026-08-20T02:00:00Z"
         ))
@@ -880,12 +880,12 @@ struct SessionCollectionPatchTests {
         let active = SessionRowModel(session: makeSession(
             id: "active-worker",
             sessionKind: .worker,
-            taskId: "task:active"
+            workerSessionId: "task:active"
         ))
         let completed = SessionRowModel(session: makeSession(
             id: "completed-worker",
             sessionKind: .worker,
-            taskId: "task:completed",
+            workerSessionId: "task:completed",
             archived: true
         ))
 
@@ -917,7 +917,7 @@ struct SessionCollectionPatchTests {
         let worker = makeSession(
             id: "worker",
             sessionKind: .worker,
-            taskId: "task:1"
+            workerSessionId: "task:1"
         )
 
         #expect(assistant.allowsManualArchive)
@@ -930,12 +930,12 @@ struct SessionCollectionPatchTests {
         let active = SessionRowModel(session: makeSession(
             id: "active-worker",
             sessionKind: .worker,
-            taskId: "task:active"
+            workerSessionId: "task:active"
         ))
         let completed = SessionRowModel(session: makeSession(
             id: "completed-worker",
             sessionKind: .worker,
-            taskId: "task:completed",
+            workerSessionId: "task:completed",
             archived: true
         ))
         #expect(resolvedSessionSelection(
@@ -1118,7 +1118,7 @@ struct SessionCollectionPatchTests {
             makeSession(
                 id: "completed-task",
                 sessionKind: .worker,
-                taskId: "task:done",
+                workerSessionId: "task:done",
                 lastAgentMessageSequence: 4
             )
         ])
@@ -1132,13 +1132,13 @@ struct SessionCollectionPatchTests {
         let activeWorker = makeSession(
             id: "active-worker",
             sessionKind: .worker,
-            taskId: "task:active",
+            workerSessionId: "task:active",
             lastAgentMessageSequence: 1
         )
         let archivedWorker = makeSession(
             id: "archived-worker",
             sessionKind: .worker,
-            taskId: "task:done",
+            workerSessionId: "task:done",
             lastAgentMessageSequence: 1,
             archived: true
         )
@@ -1276,7 +1276,7 @@ private func makeSession(
     summary: String = "Summary",
     roleId: String? = nil,
     sessionKind: SessionKind? = nil,
-    taskId: String? = nil,
+    workerSessionId: String? = nil,
     projectId: String? = nil,
     status: TaskStatus = .complete,
     updatedAt: String = "2026-08-12T00:00:00Z",
@@ -1295,7 +1295,7 @@ private func makeSession(
         roleId: roleId,
         sessionKind: sessionKind,
         projectId: projectId,
-        taskId: taskId,
+        workerSessionId: workerSessionId,
         status: status,
         progress: 1,
         summary: summary,
@@ -1315,7 +1315,7 @@ private func makeSession(
         external: external,
         actions: nil,
     )
-    value.logicalSessionId = taskId.map { "logical:" + $0 }
+    value.logicalSessionId = workerSessionId.map { "logical:" + $0 }
     return value
 }
 
@@ -1346,8 +1346,8 @@ private func makeProject(id: String, name: String) -> Project {
     )
 }
 
-private func makeCorptieTask(id: String, lifecycleState: String) -> CorptieTask {
-    var value = CorptieTask(
+private func makeCorptieTask(id: String, lifecycleState: String) -> CorptieWorkerSession {
+    var value = CorptieWorkerSession(
         id: id,
         projectId: "project:1",
         title: id,

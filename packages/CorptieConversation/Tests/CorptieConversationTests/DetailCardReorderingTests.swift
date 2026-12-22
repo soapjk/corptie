@@ -69,7 +69,7 @@ import CorptieClientCore
         controller.move(to: dropPoint)
         try await fixture.settle()
         #expect(controller.draft?.order == ["references", "summary", "hits"])
-        #expect(fixture.arrangement.ordered(ClientDetailCardPolicy.orderedCards(in: fixture.handle.store, context: .init(sessionKind: "assistantChat", taskID: nil, projectID: nil))).map(\.id) == ["summary", "references", "hits"])
+        #expect(fixture.arrangement.ordered(ClientDetailCardPolicy.orderedCards(in: fixture.handle.store, context: .init(sessionKind: "assistantChat", workerSessionID: nil, projectID: nil))).map(\.id) == ["summary", "references", "hits"])
         #expect(fixture.defaults.object(forKey: "corptie.detail.cardKindOrder.v1") == nil)
         let cells = fixture.views(DetailCardProbe.View.self)
         #expect(cells.count == 3)
@@ -192,7 +192,7 @@ import CorptieClientCore
             defaults = try #require(UserDefaults(suiteName: suite))
             arrangement = .init(defaults: defaults)
             let scope = ClientDetailBusinessScope(serverID: "test", ownerID: "test", principalID: "test",
-                sessionID: "session:test", taskID: nil, projectID: nil)
+                sessionID: "session:test", workerSessionID: nil, projectID: nil)
             handle = ClientDetailBusinessRepository().entry(for: scope)
             let adapters = ConversationDetailAdapters(
                 readTurnSummary: { _ in throw ClientDetailConfigurationFailure.unavailable },
@@ -201,7 +201,7 @@ import CorptieClientCore
             let handle = self.handle, arrangement = self.arrangement, activity = self.activity
             let content = ConversationDetailDashboard {
                 ConversationNativeBusinessDetail(store: handle.store, api: nil, actions: nil,
-                    context: .init(sessionKind: "assistantChat", taskID: nil, projectID: nil), adapters: adapters,
+                    context: .init(sessionKind: "assistantChat", workerSessionID: nil, projectID: nil), adapters: adapters,
                     handle: handle, arrangement: arrangement, refresh: {}, activity: activity,
                     canCommand: { _, _ in false }, perform: { _, _, _ in Issue.record("Drag dispatched a business command") })
             }

@@ -39,7 +39,7 @@ function fixture() {
     store, sseClients, now: () => "2026-09-27T00:00:00Z",
     eventLog: { append: event => { calls.push(["replay", event]); return { id: 1, ...event }; } },
     getClientDeviceGateway: () => null,
-    scheduleStateSyncPublish: () => calls.push(["sync"]), requestTaskSummary: id => calls.push(["summary", id]),
+    scheduleStateSyncPublish: () => calls.push(["sync"]), requestWorkerSessionSummary: id => calls.push(["summary", id]),
     notifySessionEventListeners: event => calls.push(["listener", event]),
     publishDshSessionEvent: event => calls.push(["dsh", event]),
     handleScheduledWorkEvent: () => calls.push(["scheduled"]),
@@ -69,7 +69,7 @@ test("product events wait for a committed command before SSE and acknowledge onl
 test("persistence failure cannot publish replay, SSE or state notifications", async () => {
   const f = fixture();
   f.recordFailure = new Error("storage unavailable");
-  await assert.rejects(createProductEventPublisher(f.options).emitEvent("TaskChanged", {}), /storage unavailable/);
+  await assert.rejects(createProductEventPublisher(f.options).emitEvent("WorkerSessionChanged", {}), /storage unavailable/);
   assert.equal(f.calls.some(([kind]) => ["replay", "sse", "sync", "listener"].includes(kind)), false);
 });
 
@@ -77,11 +77,11 @@ test("legacy transaction rollback drops publication and commit captures the orig
   const f = fixture(), callbacks = [];
   f.options.afterCommit = callback => callbacks.push(callback);
   const publisher = createProductEventPublisher(f.options);
-  assert.equal(publisher.emitEvent("TaskChanged", { changed: "rollback" }), null);
+  assert.equal(publisher.emitEvent("WorkerSessionChanged", { changed: "rollback" }), null);
   callbacks.length = 0;
   assert.deepEqual(f.calls, []);
   const payload = { changed: "committed" };
-  assert.equal(publisher.emitEvent("TaskChanged", payload), null);
+  assert.equal(publisher.emitEvent("WorkerSessionChanged", payload), null);
   payload.changed = "later mutation";
   callbacks.shift()();
   await new Promise(resolve => setImmediate(resolve));
@@ -93,7 +93,7 @@ test("subscriber asynchronous rejection cannot suppress other subscribers or def
   f.sseClients.add({ write: () => { throw new Error("disconnected"); } });
   f.options.handleScheduledWorkEvent = async () => { throw new Error("scheduled failure"); };
 
-  await createProductEventPublisher(f.options).emitEvent("AgentWorkCompleted", { task: { kind: "collaboration", taskId: "task:1" } });
+  await createProductEventPublisher(f.options).emitEvent("AgentWorkCompleted", { task: { kind: "collaboration", operationId: "operation:1" } });
   assert.equal(f.calls.filter(([kind]) => kind === "warning").length, 1);
   assert.equal(f.calls.filter(([kind]) => kind === "error").length, 1);
   assert.equal(f.calls.filter(([kind]) => kind === "listener").length, 1);
@@ -104,7 +104,7 @@ test("commit followed by a lost reply is recovered from durable outbox without r
   const f = fixture();
   f.afterCommitFailure = Object.assign(new Error("reply lost"), { code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true });
   const publisher = createProductEventPublisher(f.options);
-  await assert.rejects(publisher.emitEvent("TaskChanged", { value: 1 }, { eventId: "stable:one" }), { code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true });
+  await assert.rejects(publisher.emitEvent("WorkerSessionChanged", { value: 1 }, { eventId: "stable:one" }), { code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true });
   assert.equal(f.calls.some(([kind]) => kind === "sse"), false);
   assert.deepEqual(await publisher.replayPending(), { published: 1, hasMore: false });
   assert.equal(f.calls.filter(([kind]) => kind === "recordProductEvent").length, 1);
@@ -116,7 +116,7 @@ test("an unknown ACK is reconciled without duplicating in-process SSE or listene
   const f = fixture();
   f.ackFailure = Object.assign(new Error("ack lost"), { code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true });
   const publisher = createProductEventPublisher(f.options);
-  await assert.rejects(publisher.emitEvent("TaskChanged", {}, { eventId: "ack:one" }), { code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true });
+  await assert.rejects(publisher.emitEvent("WorkerSessionChanged", {}, { eventId: "ack:one" }), { code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true });
   f.ackFailure = null;
   await Promise.all([publisher.replayPending(), publisher.replayPending()]);
   assert.equal(f.calls.filter(([kind]) => kind === "sse").length, 1);
@@ -130,7 +130,7 @@ test("detached deletion publishes without a Session listener and ignored publica
   await publisher.emitEvent("SessionDeleted", { sessionId: "gone" }, { detachedSession: true });
   assert.equal(f.calls.filter(([kind]) => kind === "listener").length, 0);
   f.recordFailure = new Error("ignored rejection");
-  publisher.emitEvent("TaskChanged", {});
+  publisher.emitEvent("WorkerSessionChanged", {});
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.calls.filter(([kind]) => kind === "error").length, 1);
 });

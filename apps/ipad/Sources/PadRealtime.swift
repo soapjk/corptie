@@ -257,7 +257,7 @@ extension PadWorkspace {
                     case .quickMessagesChanged(let change):
                         if change.commonChanged == true { quickMessageCache.commonChanged(host: connection.serverID) }
                         quickMessageCache.invalidate(host: connection.serverID,
-                            taskID: change.taskId, sessionID: change.sessionId)
+                            workerSessionID: change.workerSessionId, sessionID: change.sessionId)
                     case .heartbeat:
                         realtimeConnected = true
                         realtimeReconnectFailed = false
@@ -388,7 +388,7 @@ extension PadWorkspace {
         let generation = inventoryGeneration
         let api = ClientInventory(transport: transport)
         // Re-read the loaded prefix, preserving pagination coverage and applying deletions.
-        var newProjects: [ClientProject] = [], newTasks: [ClientTask] = [], newSessions: [ClientSession] = []
+        var newProjects: [ClientProject] = [], newTasks: [ClientWorkerSession] = [], newSessions: [ClientSession] = []
         var nextProjectCursor: String?, tc: String?, sc: String?
         var requests = 0
         let projectBudget = max(1, (projects.count + 49) / 50) + 2
@@ -402,7 +402,7 @@ extension PadWorkspace {
         requests = 0
         repeat {
             requests += 1; guard requests <= taskBudget else { throw ClientConnectionError.invalidResponse }
-            let page = try await api.tasks(cursor: tc); newTasks = Self.merge(newTasks, page.items); tc = page.nextCursor
+            let page = try await api.workerSessions(cursor: tc); newTasks = Self.merge(newTasks, page.items); tc = page.nextCursor
         }
         while tc != nil && newTasks.count < max(50, tasks.count)
         requests = 0

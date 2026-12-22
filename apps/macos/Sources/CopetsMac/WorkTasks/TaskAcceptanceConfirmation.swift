@@ -3,13 +3,13 @@ import CorptieClientCore
 import CorptieConversation
 
 struct CorptieTaskAcceptanceReviewView: View {
-    let task: CorptieTask
+    let task: CorptieWorkerSession
     let isRejecting: Bool
     let rejectionError: String?
     let onClose: () -> Void
     let onReject: () -> Void
 
-    private var results: [CorptieTaskAcceptanceResult] {
+    private var results: [CorptieWorkerSessionAcceptanceResult] {
         task.completionSuggestion?.results ?? task.acceptanceAssessment?.results ?? []
     }
 
@@ -83,7 +83,7 @@ struct CorptieTaskAcceptanceReviewView: View {
         .interactiveDismissDisabled(isRejecting)
     }
 
-    private func acceptanceResult(_ result: CorptieTaskAcceptanceResult, index: Int) -> some View {
+    private func acceptanceResult(_ result: CorptieWorkerSessionAcceptanceResult, index: Int) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(alignment: .firstTextBaseline) {
                 Text("\(index + 1). \(result.criterion)")

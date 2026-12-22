@@ -46,7 +46,7 @@ export function createClientProjectionDomain(store) {
        AND COALESCE(d.status,'pending') IN ('pending','queued') AND (op.status IS NULL OR op.status='queued') THEN 1 ELSE 0 END) AS pending,
      SUM(CASE WHEN mm.read_at IS NULL THEN 1 ELSE 0 END) AS unread
      FROM session_mailbox_messages mm LEFT JOIN session_collaboration_deliveries d ON d.delivery_id=mm.channel_delivery_id
-     LEFT JOIN agent_operations op ON op.task_id=mm.operation_id WHERE mm.recipient_session_id IN (${placeholders(ids)}) GROUP BY mm.recipient_session_id`,ids))
+     LEFT JOIN agent_operations op ON op.operation_id=mm.operation_id WHERE mm.recipient_session_id IN (${placeholders(ids)}) GROUP BY mm.recipient_session_id`,ids))
      mailbox.set(row.recipient_session_id,{pendingCount:Number(row.pending??0),unreadCount:Number(row.unread??0)});
    const nativeIds=ids.filter(id=>byLogical.get(id).activeBinding && byLogical.get(id).toolDelivery!=="restricted_gateway");
    if (!nativeIds.length) continue;
@@ -163,7 +163,7 @@ export function createClientProjectionDomain(store) {
     const logical = store.getLogicalSession(id) ?? store.getLogicalSessionByLegacySessionId(id);
     const session = store.getSession(logical?.legacySessionId ?? id);
     return {requestedSessionId: id, sessionId: session?.id ?? null, logicalSessionId: logical?.logicalSessionId ?? null,
-      taskId: session?.taskId ?? null, commonRevision: includeRevision
+      workerSessionId: session?.workerSessionId ?? null, commonRevision: includeRevision
         ? store.selectOne("SELECT common_revision FROM quick_message_build_v1 WHERE id=1")?.common_revision ?? null : null};
   },
   readClientTimelineRevisions() {
@@ -203,7 +203,7 @@ export function createClientProjectionDomain(store) {
   readClientControlPlaneSnapshot(input={}){const {projection}=context(input);return {revision:store.stateRevision(),state:projection.controlPlaneSnapshot()};},
   readClientControlPlaneChanges(after,input={}){const projection=entityProjection(input);return new ClientStateDatabase({store,snapshot:()=>context(input).projection.controlPlaneSnapshot(),readEntity:projection.readControlPlaneEntity}).changesAfter(after);},
   readClientControlPlaneEntity(type,id,input={}){return entityProjection(input).readControlPlaneEntity(type,id);},
-  readClientTaskProjection(id,input={}){const task=store.getTask(id);return task?context(input,[]).projection.presentTaskForClient(task):null;},
+  readClientWorkerSessionProjection(id,input={}){const task=store.getWorkerSession(id);return task?context(input,[]).projection.presentWorkerSessionForClient(task):null;},
   readClientReadinessSnapshots(ids,input={}){
    if(!Array.isArray(ids)||ids.length>200)fail('CLIENT_PROJECTION_BATCH_INVALID','Readiness batch exceeds 200 Sessions.');
    const sessions=idsOf(ids).map(id=>store.getSession(id)).filter(Boolean),read=context(input,sessions);
@@ -216,7 +216,7 @@ export function createClientProjectionDomain(store) {
    const schedules=store.sessionScheduleIndicators({environment:input.environment,sessionIds:ids});
    return {...page,items:page.items.map(session=>read.projection.presentControlPlaneSession(session,{schedules,latestMessageTime:times.get(session.id),messageCursor:cursors.get(session.id),timelineRevision:revisions.get(session.id)}))};
   },
-  readClientGatewaySessionDescription(id){const session=store.getSession(id);if(!session)return {agentName:null,taskTitle:null};const task=session.taskId?store.getTask(session.taskId):store.getTaskBySessionId(id),agentId=session.agentId??task?.main_agent_id??null,agent=agentId?store.getAgent(agentId):null;return {agentName:agent?.name??agentId,taskTitle:task?.title??null};},
+  readClientGatewaySessionDescription(id){const session=store.getSession(id);if(!session)return {agentName:null,taskTitle:null};const task=session.workerSessionId?store.getWorkerSession(session.workerSessionId):store.getWorkerSessionBySessionId(id),agentId=session.agentId??task?.role_id??null,agent=agentId?store.getAgent(agentId):null;return {agentName:agent?.name??agentId,taskTitle:task?.title??null};},
   readClientGatewayWorkspaceCandidates(){return visibleStoredSessionProjections(store,[...store.listSessions({archived:false}),...store.listSessions({archived:true})]).map(session=>({cwd:session.external?.cwd??null,updatedAt:session.updatedAt,createdAt:session.createdAt}));},
   readClientSessionWorkspaceInventory(logicalId) {
     const logical = store.getLogicalSession(logicalId);

@@ -9,7 +9,7 @@ struct CoordinationBlockerActions: View {
     let progress: ClientCoordinationProgress
     let api: (() async throws -> ClientDetailAPI)?
     let open: (String) -> Void
-    @State private var startup: ClientTaskStartup?
+    @State private var startup: ClientSessionStartup?
     @State private var delivery: ClientChildDelivery?
     @State private var gitJob: ClientWorktreeJob?
     @State private var busy = false
@@ -18,7 +18,7 @@ struct CoordinationBlockerActions: View {
 
     private var startupPhase: Bool { item.phase == "preparation" }
     private var deliveryPhase: Bool { ["delivery", "reclamation"].contains(item.phase ?? "") }
-    private var supportsLookup: Bool { api != nil && item.taskId != nil && (startupPhase || deliveryPhase) }
+    private var supportsLookup: Bool { api != nil && item.workerSessionId != nil && (startupPhase || deliveryPhase) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -66,11 +66,11 @@ struct CoordinationBlockerActions: View {
                 Text(LocalizedStringKey(cleanup.statusTitle), bundle: .module)
                 if let code = cleanup.errorCode { Text(verbatim: code).textSelection(.enabled) }
                 if cleanup.state == "failed", cleanup.retryable {
-                    Button { Task { await retryStartup(startup.taskId, cleanup.operationId) } } label: { Text("重试清理", bundle: .module) }
+                    Button { Task { await retryStartup(startup.workerSessionId, cleanup.operationId) } } label: { Text("重试清理", bundle: .module) }
                 }
             }
             if let startup, startup.canRetry, let operation = startup.startupOperationId {
-                Button { Task { await retryStartup(startup.taskId, operation) } } label: { Text("重试这次启动", bundle: .module) }
+                Button { Task { await retryStartup(startup.workerSessionId, operation) } } label: { Text("重试这次启动", bundle: .module) }
             }
             if let delivery, let id = delivery.preservableStartupId {
                 Button(strings("保留工作树和分支，仅清理失败子任务")) {
@@ -86,14 +86,14 @@ struct CoordinationBlockerActions: View {
                 Button { open(session) } label: { Text("查看暂停与恢复选项", bundle: .module) }
             }
             Button {
-                let context = [item.taskId, delivery?.id, gitJob?.id, startup?.startupOperationId, item.id]
+                let context = [item.workerSessionId, delivery?.id, gitJob?.id, startup?.startupOperationId, item.id]
                     .compactMap { $0 }.joined(separator: " · ")
                 copyResourceText("请处理「" + item.title + "」的阻塞。当前状态：" + item.statusTitle + "。" + item.reason
                     + "\n关联记录：" + context + "。请核对原作业及当前结果，说明并处理可恢复的问题。")
                 open(progress.parentSessionId)
             } label: { Text("复制处理请求并打开父会话", bundle: .module) }
             Button {
-                copyResourceText([item.title, item.statusTitle, item.reason, item.taskId, item.id,
+                copyResourceText([item.title, item.statusTitle, item.reason, item.workerSessionId, item.id,
                                   delivery?.id, gitJob?.id, startup?.startupOperationId].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"))
             } label: { Text("复制阻塞详情", bundle: .module) }
         }
@@ -103,7 +103,7 @@ struct CoordinationBlockerActions: View {
     }
 
     @MainActor private func inspect() async {
-        guard supportsLookup, !busy, let taskID = item.taskId, let api else { return }
+        guard supportsLookup, !busy, let workerSessionID = item.workerSessionId, let api else { return }
         busy = true
         defer { busy = false }
         startup = nil
@@ -113,15 +113,15 @@ struct CoordinationBlockerActions: View {
         do {
             let client = try await api()
             if startupPhase {
-                let record = try await client.coordinationStartup(sessionID: progress.parentSessionId, targetLogicalSessionID: item.logicalSessionId).status(taskId: taskID)
+                let record = try await client.coordinationStartup(sessionID: progress.parentSessionId, targetLogicalSessionID: item.logicalSessionId).status(workerSessionId: workerSessionID)
                 try Task.checkCancellation()
-                guard record.taskId == taskID else { return }
+                guard record.workerSessionId == workerSessionID else { return }
                 startup = record
                 feedback = record.status
             } else {
                 let record = try await client.coordinationWorktrees.hierarchyAPI.childDelivery(logicalSessionID: item.logicalSessionId)
                 try Task.checkCancellation()
-                guard record.taskId == taskID else { return }
+                guard record.workerSessionId == workerSessionID else { return }
                 delivery = record.operation
                 feedback = record.operation?.state ?? String(localized: "尚未登记交付作业", bundle: .module)
                 if let id = record.operation?.gitJobId {
@@ -140,7 +140,7 @@ struct CoordinationBlockerActions: View {
         do {
             let client = try await api()
             _ = try await client.coordinationStartup(sessionID: progress.parentSessionId, targetLogicalSessionID: item.logicalSessionId)
-                .requestReclamation(taskId: operation.taskId, preserving: (startupID,operation.operationId))
+                .requestReclamation(workerSessionId: operation.workerSessionId, preserving: (startupID,operation.operationId))
             delivery = try await client.coordinationWorktrees.hierarchyAPI.childDelivery(logicalSessionID: item.logicalSessionId).operation
             feedback = delivery?.state
         } catch { feedback = error.localizedDescription }
@@ -156,12 +156,12 @@ struct CoordinationBlockerActions: View {
         } catch { gitJob = nil; feedback = error.localizedDescription }
     }
 
-    @MainActor private func retryStartup(_ taskID: String, _ operation: String) async {
+    @MainActor private func retryStartup(_ workerSessionID: String, _ operation: String) async {
         guard !busy, let api else { return }
         busy = true
         defer { busy = false }
         do {
-            startup = try await api().coordinationStartup(sessionID: progress.parentSessionId, targetLogicalSessionID: item.logicalSessionId).retry(taskId: taskID, startupOperationId: operation)
+            startup = try await api().coordinationStartup(sessionID: progress.parentSessionId, targetLogicalSessionID: item.logicalSessionId).retry(workerSessionId: workerSessionID, startupOperationId: operation)
             feedback = startup?.status
         } catch { startup = nil; feedback = error.localizedDescription }
     }

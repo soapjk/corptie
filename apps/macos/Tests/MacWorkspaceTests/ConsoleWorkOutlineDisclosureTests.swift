@@ -23,7 +23,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
 
     private struct NativeSurface: View {
         @ObservedObject var state: State
-        let tasks: [CorptieTask]
+        let tasks: [CorptieWorkerSession]
         let session: TaskSession
         var nested = false
 
@@ -226,7 +226,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
                 [ConsoleNativeOutlineGroup(id: "project", header: AnyView(Text("Project")),
                     rows: (showsAll ? ["session", "older"] : ["session"]).map { RefreshProbeRow(id: $0) }, isExpanded: true)]
             }, presentation: .init(entityRevision: revision, sessionRevision: 1, archiveRevision: 1,
-                projectionCount: 1, projectionKey: nil, selectedSessionID: nil, selectedTaskID: nil,
+                projectionCount: 1, projectionKey: nil, selectedSessionID: nil, selectedWorkerSessionID: nil,
                 selectedProjectID: nil, online: true, language: "en", search: "",
                 fullyExpandedProjectIDs: showsAll ? ["project"] : [])) { row in
                 probe.configurations += 1
@@ -265,7 +265,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
                         rows: [RefreshProbeRow(id: id + "-session")], isExpanded: true)
                 }
             }, presentation: .init(entityRevision: 1, sessionRevision: 1, archiveRevision: 1,
-                projectionCount: 1, projectionKey: nil, selectedSessionID: nil, selectedTaskID: nil,
+                projectionCount: 1, projectionKey: nil, selectedSessionID: nil, selectedWorkerSessionID: nil,
                 selectedProjectID: nil, online: true, language: "en", search: "",
                 fullyExpandedProjectIDs: [], deviceSelection: Set(devices))) { Text($0.id) }
         }
@@ -422,9 +422,9 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         """.utf8))
     }
 
-    private func motionTasks(count: Int, session: TaskSession) -> [CorptieTask] {
+    private func motionTasks(count: Int, session: TaskSession) -> [CorptieWorkerSession] {
         (0..<count).map { index in
-            CorptieTask(id: "task:\(index)", projectId: "project:motion", title: "Task \(index) with a long title",
+            CorptieWorkerSession(id: "task:\(index)", projectId: "project:motion", title: "Task \(index) with a long title",
                   priority: "medium", lifecycleState: "in_progress",
                 mainRoleId: "role:motion", currentSessionId: session.id, executionStatus: "idle",
                 acceptanceAssessment: nil, completionSuggestion: nil, createdAt: "", updatedAt: "")
@@ -438,10 +438,10 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         let preferences = ConsoleOutlineExpansionPreferences(defaults: defaults)
         let session = try motionSession(), store = ConsoleOutlineProjectionStore()
         let key = ConsoleOutlineProjectionKey(entityRevision: 1, sessionRevision: 1, search: "", sort: .standard,
-            expandedTaskIDs: ["task:0"])
+            expandedWorkerSessionIDs: ["task:0"])
         var tasks = motionTasks(count: 1_000, session: session)
         var child = tasks.removeLast()
-        child.parentTaskId = tasks[0].id
+        child.parentWorkerSessionId = tasks[0].id
         tasks.insert(child, at: 1)
         await store.prepare(key: key, tasks: tasks, projects: [], sessions: [])
         for _ in 0..<20 {
@@ -459,7 +459,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
     func testProjectChatEntryOpensWithoutHoverAndHeaderUsesSessionTitle() throws {
         _ = NSApplication.shared
         var session = try motionSession()
-        session.sessionKind = .projectChat; session.taskId = nil; session.projectId = "project:motion"
+        session.sessionKind = .projectChat; session.workerSessionId = nil; session.projectId = "project:motion"
         let row = SessionRowModel(session: session)
         var opens = 0
         let host = NSHostingView(rootView: ConsoleProjectChatRowContent(row: row, isSelected: false) { opens += 1 }
@@ -566,7 +566,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         XCTAssertEqual(store.prepared.projects.map(\.id), [first.id, second.id])
         XCTAssertEqual(store.prepared.projectRowsByProjectID[first.id]?.allRows.map(\.id), [tasks[1].id, tasks[0].id])
         var active = session
-        active.taskId = tasks[1].id; active.projectId = second.id
+        active.workerSessionId = tasks[1].id; active.projectId = second.id
         active.lastMessageAt = "2026-12-01"
         await prepare(3, .updated, [second, first], sessions: [active])
         XCTAssertEqual(store.prepared.projects.map(\.id), [first.id, second.id])
@@ -583,7 +583,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         var other = motionTasks(count: 1, session: session)[0]
         other.projectId = "project:other"
         // Different IDs across the two Projects are required by the inventory contract.
-        other = CorptieTask(id: "task:other", projectId: other.projectId, title: "Other",
+        other = CorptieWorkerSession(id: "task:other", projectId: other.projectId, title: "Other",
              priority: "medium", lifecycleState: "todo", mainRoleId: nil,
             currentSessionId: nil, executionStatus: nil, createdAt: "", updatedAt: "")
         tasks.append(other)

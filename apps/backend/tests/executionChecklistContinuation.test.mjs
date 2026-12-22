@@ -18,6 +18,7 @@ import {coordinationProgressSchema} from '../src/application/coordinationProgres
 import {publicUserInput} from '../src/application/interactionInput.mjs';
 import {ShadowSessionService,SHADOW_SCOPE} from '../src/application/shadowSessionService.mjs';
 import {VerificationBudgetService} from '../src/application/verificationBudgetService.mjs';
+import {sessionToolTestContext} from './helpers/sessionToolTestAuthority.mjs';
 
 const tick=()=>new Promise(r=>setImmediate(r));
 async function fixture(t,provider='codex-app-server'){
@@ -28,18 +29,17 @@ async function fixture(t,provider='codex-app-server'){
   t.after(async()=>{await tick();await store.close();await rm(directory,{recursive:true,force:true});});
   const namedStore=projectWorkspaceTestStore(store);
   const agent=store.createAgent({name:'Worker'}),project=await new ProjectApplicationService({store:namedStore}).createProject({name:'Plans',contributorAgentIds:[agent.agentId]});
-  const task=store.createTask({projectId:project.id,title:'Plan',mainAgentId:agent.agentId});
-  const sessionId='provider:plan',logicalId='logical:plan';
-  store.createSession({id:sessionId,agentId:agent.agentId,title:'Plan',provider,projectId:project.id,taskId:task.id,sessionKind:'worker'});
+  const task=store.createWorkerSession({projectId:project.id,title:'Plan',mainAgentId:agent.agentId});
+  const sessionId='provider:plan',logicalId=task.id;
+  store.createSession({id:sessionId,agentId:agent.agentId,title:'Plan',provider,projectId:project.id,workerSessionId:task.id,sessionKind:'worker'});
   store.createLogicalSessionRoute({logicalSessionId:logicalId,legacySessionId:sessionId,providerId:provider,providerThreadId:'plan',providerSessionId:sessionId,boundCwd:'/tmp',sessionName:'Plan'});
-  store.db.run('UPDATE tasks SET current_session_id=? WHERE id=?',[sessionId,task.id]);
   const route=store.getLogicalSession(logicalId),events=[],mailbox=new SessionMailboxService({store:namedStore});
   const checklists=new ExecutionChecklistService({store:namedStore}),repository=checklists.repository;
   const continuation=new ExecutionChecklistContinuationService({store:namedStore,checklists,mailbox,emitEvent:(...e)=>events.push(e)});
   const context={model:true,logicalSessionId:logicalId,turnId:'initial',bindingId:route.activeBinding.bindingId,instructionId:'instruction:initial'};
   let serial=0;
   const create=async (steps=[{text:'Implement'}],ctx={})=>(await checklists.mutate(task.id,{action:'create',operationId:`create:${++serial}`,expectedRevision:(await checklists.read(task.id))?.revision??0,steps},{...context,...ctx})).checklist;
-  const change=async (plan,input)=>(await checklists.mutate(task.id,{planId:plan.planId,expectedRevision:(await checklists.read(task.id,{planId:plan.planId})).revision,operationId:`change:${++serial}`,...input},context)).checklist;
+  const change=async (plan,input)=>(await checklists.mutate(task.id,{planId:plan.planId,expectedRevision:(await checklists.read(task.id,{planId:plan.planId})).revision,operationId:`change:${++serial}`,...input},{...context,instructionId:plan.instructionId})).checklist;
   const flush=()=>drainCoordinationTestEffects(namedStore,{
     'checklist.reconcile':input=>continuation.reconcile(input.planId),
     'checklist.recover':input=>continuation.recover(input.after??''),
@@ -76,7 +76,7 @@ test('startup only schedules the live owner when stale checklist rows survived d
 test('an unrelated terminal event completes while another connection holds the writer', async t => {
   const f = await fixture(t);
   // Start the central port before taking the lock.
-  await f.continuation.prepareEvent('TaskChanged', {taskId: f.task.id});
+  await f.continuation.prepareEvent('WorkerSessionChanged', {workerSessionId: f.task.id});
   f.store.db.run('BEGIN IMMEDIATE');
   try {
     await f.continuation.onRuntimeEvent('AgentWorkCompleted', {sessionId: f.sessionId, turnId: 'unrelated'});
@@ -106,9 +106,9 @@ for(const provider of ['codex-app-server','claude-sdk','openclacky'])test(`${pro
   assert.equal(op.source.checklistContinuation.planId,plan.planId);
   const queued=[];
   f.store.reconcileInterruptedSessionExecutionAtStartup(undefined,[],null,{onQueued:id=>queued.push(id)});
-  assert.deepEqual(queued,[op.taskId]);
+  assert.deepEqual(queued,[op.operationId]);
   assert.equal(f.store.getMessageDelivery(op.source.deliveryId).status,"queued");
-  const row=f.store.selectOne('SELECT * FROM session_mailbox_messages WHERE operation_id=?',[op.taskId]);
+  const row=f.store.selectOne('SELECT * FROM session_mailbox_messages WHERE operation_id=?',[op.operationId]);
   (await f.continuation.validate(row,JSON.parse(row.authorization_json)));
   (await f.continuation.recover());await f.flush();
   assert.equal(f.store.listAgentTasksForSession(f.sessionId).length,1);
@@ -141,7 +141,7 @@ test('a resolved tracked dependency releases the blocked item across reconciles'
   await f.change(dependency,{action:'status',itemId:dependency.steps[0].stepId,status:'completed'});
   const plan=await f.create(),itemId=plan.steps[0].stepId;
   await f.change(plan,{action:'status',itemId,status:'blocked',reason:'等待依赖完成'});
-  await f.repository.wait(plan.planId,{kind:'step',stepId:itemId,taskId:f.task.id,
+  await f.repository.wait(plan.planId,{kind:'step',stepId:itemId,workerSessionId:f.task.id,
     dependencyPlanId:dependency.planId,resourceId:dependency.steps[0].stepId});
   await f.continuation.reconcile(plan.planId);
   await f.flush();
@@ -174,7 +174,7 @@ test('a retired continuation failure cannot drive a replacement operation',async
   // A newer operation has already taken over the pointer. The old dispatch is
   // failing because it was retired by that takeover, not because the plan
   // needs another step dispatched.
-  f.store.enqueueAgentTask({taskId:'continuation:newer',agentId:f.agent.agentId,sessionId:f.sessionId,kind:'user',priority:5,text:'newer',
+  f.store.enqueueAgentTask({operationId:'continuation:newer',agentId:f.agent.agentId,sessionId:f.sessionId,kind:'user',priority:5,text:'newer',
     source:old.source});
   (await f.repository.saveRuntime(plan.planId,{...runtime,operationId:'continuation:newer',sequence:(runtime.sequence??0)+1,state:'queued'}));
   f.store.updateAgentTask(oldId,{status:'failed',lastError:'原清单续作已暂停、被替换或会话发生变化。',
@@ -199,8 +199,8 @@ test('independent inputs keep separate plans and late updates cannot steal the c
 test('verification waits until every implementation step is complete and cannot inherit old assignment revision',async t=>{
   const f=await fixture(t),plan=(await f.create([{text:'Implement'},{text:'Verify',phase:'verification'}]));
   decisionService(f);
-  const child=f.store.createTask({projectId:f.project.id,title:'Child',mainAgentId:f.agent.agentId,parentTaskId:f.task.id});
-  (await f.change(plan,{action:'assign',itemId:plan.steps[0].stepId,taskId:child.id}));
+  const child=f.store.createWorkerSession({projectId:f.project.id,title:'Child',mainAgentId:f.agent.agentId,parentWorkerSessionId:f.task.id});
+  (await f.change(plan,{action:'assign',itemId:plan.steps[0].stepId,workerSessionId:child.id}));
   (await f.change(plan,{action:'edit',itemId:plan.steps[0].stepId,text:'Changed implementation'}));
   let current=(await f.checklists.read(f.task.id,{planId:plan.planId}));
   assert.notEqual(current.steps[0].executionRevision,current.steps[0].assignment.executionRevision);
@@ -216,17 +216,42 @@ test('user and budget pauses are visible and only a fresh budget release resumes
   const f=await fixture(t),plan=(await f.create());
   const budget=new VerificationBudgetService({store:f.namedStore}),runtime=await f.repository.runtime(plan.planId);
   await budget.setDefault(1);
-  await budget.reserve({instructionId:runtime.instructionId,taskId:f.task.id,sessionId:f.logicalId},'fixture:spent');
-  await budget.finish(runtime.instructionId,'fixture:spent','failed');
-  f.store.db.run("UPDATE verification_budgets SET pause_reason='budget' WHERE instruction_id=?",[runtime.instructionId]);
+  assert.equal(runtime.budgetSessionId,f.logicalId);
+  assert.notEqual(runtime.instructionId,runtime.budgetSessionId);
+  const scope={instructionId:f.logicalId,workerSessionId:f.task.id,sessionId:f.logicalId};
+  await budget.reserve(scope,'fixture:spent');
+  await budget.finish(f.logicalId,'fixture:spent','failed');
+  await budget.notifyPaused(scope);
+  await assert.rejects(f.checklists.control(f.task.id,{planId:plan.planId,action:'resume',expectedRevision:plan.revision},
+    {authenticated:true}),{code:'VERIFICATION_BUDGET_EXHAUSTED'});
   await f.continuation.reconcile(plan.planId);
   assert.equal((await f.repository.runtime(plan.planId)).state,'paused_budget');
   const shown=(await f.checklists.display((await f.checklists.read(f.task.id))));assert.equal(shown.continuation.canResume,false);
   (await assert.rejects(async ()=>(await f.checklists.control(f.task.id,{planId:plan.planId,action:'resume',expectedRevision:shown.revision},{authenticated:true})),{code:'VERIFICATION_BUDGET_EXHAUSTED'}));
-  f.store.db.run("UPDATE verification_budgets SET pause_reason=NULL,limit_count=2 WHERE instruction_id=?",[runtime.instructionId]);
+  const added=await budget.extend(f.task.id,f.logicalId,{requestId:'extra'});
+  assert.equal(added.paused,true);
+  assert.deepEqual((await f.continuation.prepareEvent('VerificationBudgetChanged',{...added,instructionId:'unrelated'})).wake,[]);
+  const resumed=await budget.extend(f.task.id,f.logicalId,{requestId:'continue',resume:true});
+  assert.deepEqual((await f.continuation.prepareEvent('VerificationBudgetChanged',resumed)).wake,[plan.planId]);
   await f.continuation.reconcile(plan.planId);
   assert.equal((await f.repository.runtime(plan.planId)).pauseReason,null);
   assert.ok((await f.repository.runtime(plan.planId)).operationId);
+});
+
+test('stopping verification holds the original plan even when its balance is extended',async t=>{
+  const f=await fixture(t),plan=await f.create();
+  const budget=new VerificationBudgetService({store:f.namedStore});
+  await budget.reserve({instructionId:f.logicalId,workerSessionId:f.task.id,sessionId:f.logicalId},'before-stop');
+  await budget.finish(f.logicalId,'before-stop','passed');
+  await budget.stop(f.task.id,f.logicalId);
+  await budget.extend(f.task.id,f.logicalId,{requestId:'add',amount:1,resume:true});
+  await f.continuation.reconcile(plan.planId);
+  const runtime=await f.repository.runtime(plan.planId);
+  assert.equal(runtime.state,'paused_user');
+  assert.equal(runtime.pauseReason,'user');
+  assert.equal(f.store.listAgentTasksForSession(f.sessionId).length,0);
+  await assert.rejects(f.checklists.control(f.task.id,{planId:plan.planId,action:'resume',expectedRevision:plan.revision},
+    {authenticated:true}),{code:'VERIFICATION_STOPPED_BY_USER'});
 });
 
 test('old progress-only snapshots stay inactive and uncertain restart results never repeat side effects',async t=>{
@@ -235,7 +260,7 @@ test('old progress-only snapshots stay inactive and uncertain restart results ne
   assert.equal(await f.continuation.reconcile(plan.planId),null);
   assert.equal((await f.checklists.display(plan)).continuation,null);
   (await f.repository.saveRuntime(plan.planId,{enabled:true,state:'idle',generation:0,responsibleSessionId:f.logicalId,sourceOperationId:'failed:original'}));
-  f.store.enqueueAgentTask({taskId:'failed:original',agentId:f.agent.agentId,sessionId:f.sessionId,kind:'user',priority:0,text:'Do work',source:{messageId:'original-question'}});
+  f.store.enqueueAgentTask({operationId:'failed:original',agentId:f.agent.agentId,sessionId:f.sessionId,kind:'user',priority:0,text:'Do work',source:{messageId:'original-question'}});
   f.store.upsertTimelineItemProjection(f.sessionId,{id:'original-question',turnId:'original-turn',type:'userMessage',
     text:'Do work',status:'failed',turnStatus:'failed'});
   f.store.updateAgentTask('failed:original',{status:'failed'});
@@ -254,7 +279,7 @@ test('a completed coordination request keeps its failed continuation in the chec
   await f.continuation.reconcile(plan.planId);
   const runtime = await f.repository.runtime(plan.planId);
   f.store.updateAgentTask(runtime.operationId, {status:'failed'});
-  f.store.db.run("INSERT INTO coordination_requests(request_id,main_session_id,parent_task_id,message_id,status,created_at,updated_at) VALUES(?,?,?,?, 'completed',?,?)",
+  f.store.db.run("INSERT INTO coordination_requests(request_id,main_session_id,parent_worker_session_id,message_id,status,created_at,updated_at) VALUES(?,?,?,?, 'completed',?,?)",
     ['request:original', f.logicalId, f.task.id, 'original', plan.updatedAt, plan.updatedAt]);
   f.store.db.run("UPDATE execution_checklist_plans SET body_json=json_set(body_json,'$.originRequestId',?) WHERE plan_id=?",
     ['request:original', plan.planId]);
@@ -284,7 +309,7 @@ test('historical failure presentation retires only the superseded generation and
 test('finished turns without progress stop with one actionable failure rather than a repeating loop',async t=>{
   const f=await fixture(t),plan=(await f.create());await f.continuation.reconcile(plan.planId);
   const op=f.store.getAgentTask((await f.repository.runtime(plan.planId)).operationId);
-  f.store.updateAgentTask(op.taskId,{status:'completed',targetTurnId:'auto:turn'});
+  f.store.updateAgentTask(op.operationId,{status:'completed',targetTurnId:'auto:turn'});
   (await f.continuation.onRuntimeEvent('SessionCoordinationCompleted',{sessionId:f.sessionId,turnId:'auto:turn'}));await f.flush();
   assert.equal((await f.repository.runtime(plan.planId)).state,'needs_attention');
   await f.continuation.reconcile(plan.planId);
@@ -303,13 +328,13 @@ test('completion is finalized once and repeated reconciliation adds no delivery 
 
 test('continuation inherits the original verification instruction identity, not a fresh quota',async t=>{
   const f=await fixture(t);
-  f.store.enqueueAgentTask({taskId:'root',agentId:f.agent.agentId,sessionId:f.sessionId,kind:'user',priority:0,text:'Implement',source:{type:'desktop',messageId:'original-message'}});
+  f.store.enqueueAgentTask({operationId:'root',agentId:f.agent.agentId,sessionId:f.sessionId,kind:'user',priority:0,text:'Implement',source:{type:'desktop',messageId:'original-message'}});
   const budget=new VerificationBudgetService({store:f.namedStore});
   f.store.updateAgentTask('root',{status:'completed'});
   const plan=(await f.create(undefined,{sourceOperationId:'root'}));
   await f.continuation.reconcile(plan.planId);
-  const op=f.store.selectOne('SELECT * FROM agent_operations WHERE task_id=?',[(await f.repository.runtime(plan.planId)).operationId]);
-  assert.equal((await budget.operationRoot(op)).instructionId,(await budget.operationRoot(f.store.selectOne("SELECT * FROM agent_operations WHERE task_id='root'"))).instructionId);
+  const op=f.store.selectOne('SELECT * FROM agent_operations WHERE operation_id=?',[(await f.repository.runtime(plan.planId)).operationId]);
+  assert.equal((await budget.operationRoot(op)).instructionId,(await budget.operationRoot(f.store.selectOne("SELECT * FROM agent_operations WHERE operation_id='root'"))).instructionId);
   assert.equal(plan.instructionId,'root');
   assert.equal((await budget.operationRoot(op)).instructionId,f.logicalId);
 });
@@ -318,16 +343,52 @@ function decisionService(f){
   // Seed a historical, fully bound delegation. Authorization and recipient
   // selection still run in the real database Worker for every command.
   if(!f.store.getLogicalSession('shadow')){
-    f.store.createSession({id:'provider:shadow',agentId:f.agent.agentId,title:'Shadow',provider:f.store.getSession(f.sessionId).provider,projectId:f.project.id,taskId:f.task.id,sessionKind:'worker'});
+    f.store.createSession({id:'provider:shadow',agentId:f.agent.agentId,title:'Shadow',provider:f.store.getSession(f.sessionId).provider,projectId:f.project.id,sessionPurpose:'coordinationShadow',sessionKind:'worker'});
     f.store.createLogicalSessionRoute({logicalSessionId:'shadow',legacySessionId:'provider:shadow',providerId:f.store.getSession(f.sessionId).provider,providerThreadId:'shadow',providerSessionId:'provider:shadow',boundCwd:'/tmp',sessionName:'Shadow'});
-    f.store.db.run('UPDATE tasks SET current_session_id=? WHERE id=?',[f.sessionId,f.task.id]);
     const now=new Date().toISOString();
-    f.store.db.run(`INSERT INTO coordination_shadow_sessions(main_session_id,parent_task_id,shadow_session_id,state,scope_json,created_at,updated_at) VALUES(?,?,?,'ready',?,?,?)`,[f.logicalId,f.task.id,'shadow',JSON.stringify(SHADOW_SCOPE),now,now]);
+    f.store.db.run(`INSERT INTO coordination_shadow_sessions(main_session_id,parent_worker_session_id,shadow_session_id,state,scope_json,created_at,updated_at) VALUES(?,?,?,'ready',?,?,?)`,[f.logicalId,f.task.id,'shadow',JSON.stringify(SHADOW_SCOPE),now,now]);
   }
   const shadow=new ShadowSessionService({store:f.namedStore});
   return new CoordinationDecisionService({...f,store:f.namedStore,shadow,continuations:f.continuation});
 }
 const question={category:'business',question:'Which retention policy should be applied?',topicKey:'retention',options:[{id:'short',label:'Short'},{id:'long',label:'Long'}],recommendation:'Short',impact:'Storage usage',stepIds:[],allowsText:true};
+test('a delegated checklist charges its original balance and pauses the actual shadow operation', async t => {
+  const f=await fixture(t), plan=await f.create(), decisions=decisionService(f);
+  const scope={mainId:f.logicalId,shadowId:'shadow',planId:plan.planId};
+  const decision=await decisions.propose(scope,{...question,stepIds:[plan.steps[0].stepId]});
+  const item=f.store.getSessionItem(f.sessionId,decision.id);
+  await decisions.answer(f.sessionId,decision.id,{[item.userInput.questions[0].id]:['Short']},{type:'desktop'});
+  const runtime=await f.repository.runtime(plan.planId);
+  assert.equal(runtime.responsibleSessionId,scope.shadowId);
+  assert.equal(runtime.budgetSessionId,f.logicalId);
+  const op=f.store.claimAgentTask(runtime.operationId);
+  assert.equal(op.sessionId,'provider:shadow');
+  const shadow=f.store.getLogicalSession(scope.shadowId);
+  const context=sessionToolTestContext(f.store,{sessionId:scope.shadowId,providerBindingId:shadow.activeBinding.bindingId});
+  const budget=new VerificationBudgetService({store:f.namedStore,workingDirectory:()=>'/tmp',
+    run:async()=>{throw Object.assign(new Error('failed'),{code:1});}});
+  await budget.setDefault(1);
+  assert.equal((await budget.inspect(context)).instructionId,f.logicalId);
+  const receipt=await budget.execute(context,{executionId:'shadow:run',developmentComplete:true,commands:[{file:'check',args:[]}]});
+  assert.equal(receipt.budget.used,1);
+  assert.equal(receipt.budget.pauseReason,'budget');
+  assert.equal(receipt.budget.runs[0].executorSessionId,scope.shadowId);
+  assert.equal(receipt.budget.runs[0].executorWorkerSessionId,f.task.id);
+  assert.equal(await budget.read(scope.shadowId),null);
+  assert.equal((await budget.stateForOperation(op.operationId)).instructionId,f.logicalId);
+  const ledger=f.store.selectOne("SELECT pause_targets_json FROM verification_budgets WHERE instruction_id=?",[f.logicalId]);
+  assert.deepEqual(JSON.parse(ledger.pause_targets_json),[{operationId:op.operationId,sessionId:op.sessionId}]);
+  await f.continuation.reconcile(plan.planId);
+  assert.equal((await f.repository.runtime(plan.planId)).state,'paused_budget');
+  f.store.updateAgentTask(op.operationId,{status:'completed'});
+  await budget.control(f.logicalId,{action:'extend',instructionId:f.logicalId,amount:1,resume:true},{requestId:'continue-shadow'});
+  const resumed=await f.repository.runtime(plan.planId);
+  assert.notEqual(resumed.operationId,op.operationId);
+  assert.equal((await budget.stateForOperation(resumed.operationId)).instructionId,f.logicalId);
+  assert.equal((await budget.stateForOperation(op.operationId)).instructionId,f.logicalId);
+  assert.equal((await budget.read(f.logicalId)).used,1);
+});
+
 test('one genuine question is visible on paired clients and an answer queues exactly one shadow action',async t=>{
   const f=await fixture(t),plan=(await f.create()),decisions=decisionService(f),scope={mainId:f.logicalId,shadowId:'shadow',planId:plan.planId};
   assert.equal((await decisions.propose(scope,{...question,category:'engineering'})),null);
@@ -357,8 +418,8 @@ test('stale answers and untrusted senders cannot resolve or replace a changed de
 test('one plan card replaces updates across children and carries an honest overall state',async t=>{
   const f=await fixture(t),plan=(await f.create([{text:'Backend'},{text:'Client'},{text:'Validate',phase:'verification'}]));
   for(const step of plan.steps.slice(0,2)){
-    const child=f.store.createTask({projectId:f.project.id,title:step.text,mainAgentId:f.agent.agentId,parentTaskId:f.task.id});
-    (await f.change(plan,{action:'assign',itemId:step.stepId,taskId:child.id}));
+    const child=f.store.createWorkerSession({projectId:f.project.id,title:step.text,mainAgentId:f.agent.agentId,parentWorkerSessionId:f.task.id});
+    (await f.change(plan,{action:'assign',itemId:step.stepId,workerSessionId:child.id}));
   }
   const progress=new CoordinationProgressService({store:f.namedStore});progress.checklists=f.checklists;
   (await progress.refreshGroup(plan.planId));(await f.change(plan,{action:'status',itemId:plan.steps[0].stepId,status:'completed'}));(await progress.refreshGroup(plan.planId));
@@ -392,8 +453,8 @@ test('a missing operation releases a stale wait without completing the item or c
 
 async function claimRetainedDelivery(f,child) {
   const operation=new ChildTaskDeliveryRepository(f.store).createFromApproval({operationId:'approval:'+child.id},
-    {version:2,taskId:child.id,parentTaskId:f.task.id,projectId:f.project.id,title:child.title,
-      taskRevision:child.revision,sessionIds:[],git:null,artifacts:[]},
+    {version:2,workerSessionId:child.id,parentWorkerSessionId:f.task.id,projectId:f.project.id,title:child.title,
+      workerSessionRevision:child.revision,sessionIds:[],git:null,artifacts:[]},
     {type:'parent_session',id:f.logicalId},'deliver_only');
   return f.namedStore.command('childDeliveryClaimOperation',[operation]);
 }
@@ -402,12 +463,12 @@ const finishDelivery=(f,claim)=>f.namedStore.command('childDeliveryAdvance',[cla
 test('retained delivery corrects the first parent and child delta and wakes only its current batch and plan once',async t=>{
   const f=await fixture(t);
   decisionService(f);
-  const child=f.store.createTask({projectId:f.project.id,title:'Reused',mainAgentId:f.agent.agentId,parentTaskId:f.task.id});
+  const child=f.store.createWorkerSession({projectId:f.project.id,title:'Reused',mainAgentId:f.agent.agentId,parentWorkerSessionId:f.task.id});
   const records=f.store.records.coordinationProgress;
   for(const [id,time] of [['previous','2025-01-01'],['current','2025-01-02']]) {
     records.createBatch('batch:'+id,f.task.id,f.logicalId,'turn:'+id,time);
-    f.store.db.run(`INSERT INTO task_coordination_dispatches(dispatch_id,source_session_id,parent_task_id,source_role_id,
-      idempotency_key,request_json,runtime_json,mode_at_admission,status,target_task_id,progress_batch_id,created_at,updated_at)
+    f.store.db.run(`INSERT INTO session_coordination_dispatches(dispatch_id,source_session_id,parent_worker_session_id,source_role_id,
+      idempotency_key,request_json,runtime_json,mode_at_admission,status,target_worker_session_id,progress_batch_id,created_at,updated_at)
       VALUES(?,?,?,?,?,'{"action":"send"}','{}',1,'completed',?,?,?,?)`,
       [id,f.logicalId,f.task.id,f.agent.agentId,id,child.id,'batch:'+id,time,time]);
     records.insertAssignment('batch:'+id,id,id,child.id,time);
@@ -427,7 +488,7 @@ test('retained delivery corrects the first parent and child delta and wakes only
   const before=f.store.stateRevision();
   await finishDelivery(f,claim);
   const delta=await f.namedStore.readClientControlPlaneChanges(before,{});
-  const hierarchy=id=>delta.upserts.tasks.find(task=>task.id===id).hierarchy;
+  const hierarchy=id=>delta.upserts.workerSessions.find(task=>task.id===id).hierarchy;
   assert.equal(hierarchy(f.task.id).runningChildCount,0);
   assert.equal(hierarchy(child.id).activity.state,'delivered');
   assert.equal(cached().state,'running');
@@ -452,44 +513,44 @@ test('retained delivery corrects the first parent and child delta and wakes only
 for(const status of ['completed','failed'])test(`retained delivery after a ${status} turn only releases a no-progress stop`,async t=>{
   const f=await fixture(t);
   decisionService(f);
-  const child=f.store.createTask({projectId:f.project.id,title:'Assigned',mainAgentId:f.agent.agentId,parentTaskId:f.task.id});
+  const child=f.store.createWorkerSession({projectId:f.project.id,title:'Assigned',mainAgentId:f.agent.agentId,parentWorkerSessionId:f.task.id});
   const plan=await f.create([{text:'Implement'},{text:'Verify',phase:'verification'}]);
-  await f.change(plan,{action:'assign',itemId:plan.steps[0].stepId,taskId:child.id});
+  await f.change(plan,{action:'assign',itemId:plan.steps[0].stepId,workerSessionId:child.id});
   await f.flush();
   const op=f.store.getAgentTask((await f.repository.runtime(plan.planId)).operationId);
-  f.store.updateAgentTask(op.taskId,{status,targetTurnId:'auto:turn'});
+  f.store.updateAgentTask(op.operationId,{status,targetTurnId:'auto:turn'});
   await f.continuation.onRuntimeEvent('SessionCoordinationCompleted',{sessionId:op.sessionId,turnId:'auto:turn'});
   await f.flush();
   const stopped=await f.repository.runtime(plan.planId);
   assert.equal(stopped.state,'needs_attention');
   assert.match(stopped.reason,status==='failed'?/执行失败/:/未推进/);
-  const other=f.store.createTask({projectId:f.project.id,title:'Unrelated',mainAgentId:f.agent.agentId,parentTaskId:f.task.id});
+  const other=f.store.createWorkerSession({projectId:f.project.id,title:'Unrelated',mainAgentId:f.agent.agentId,parentWorkerSessionId:f.task.id});
   await finishDelivery(f,await claimRetainedDelivery(f,other));
   assert.deepEqual(await f.namedStore.readPendingCoordinationEffects({kinds:['checklist.reconcile']}),[]);
   await finishDelivery(f,await claimRetainedDelivery(f,child));
   await f.flush();
   const next=f.store.getAgentTask((await f.repository.runtime(plan.planId)).operationId);
   if(status==='failed'){
-    assert.equal(next.taskId,op.taskId);
+    assert.equal(next.operationId,op.operationId);
     assert.equal((await f.repository.runtime(plan.planId)).reason,stopped.reason);
     assert.equal((await f.checklists.read(f.task.id,{planId:plan.planId})).completedCount,0);
     return;
   }
-  assert.notEqual(next.taskId,op.taskId);
+  assert.notEqual(next.operationId,op.operationId);
   assert.deepEqual(next.source.checklistContinuation.stepIds,[plan.steps[1].stepId]);
 });
 
 test('a manual child refreshes its cached card while the parent checklist remains paused',async t=>{
   const f=await fixture(t);
   decisionService(f);
-  const child=f.store.createTask({projectId:f.project.id,title:'Paused',mainAgentId:f.agent.agentId,parentTaskId:f.task.id});
+  const child=f.store.createWorkerSession({projectId:f.project.id,title:'Paused',mainAgentId:f.agent.agentId,parentWorkerSessionId:f.task.id});
   const plan=await f.create();
-  const assigned=await f.change(plan,{action:'assign',itemId:plan.steps[0].stepId,taskId:child.id});
+  const assigned=await f.change(plan,{action:'assign',itemId:plan.steps[0].stepId,workerSessionId:child.id});
   await f.checklists.control(f.task.id,{planId:plan.planId,action:'pause',expectedRevision:assigned.revision},{authenticated:true});
   await f.flush();
   const records=f.store.records.coordinationProgress;
   records.createBatch('manual',f.task.id,f.logicalId,'manual:turn',child.created_at);
-  records.attachTask('manual',child.id,child.id,child.created_at);
+  records.attachWorkerSession('manual',child.id,child.id,child.created_at);
   const claim=await claimRetainedDelivery(f,child);
   const progress=new CoordinationProgressService({store:f.namedStore});
   await progress.refresh('manual');
@@ -503,13 +564,13 @@ test('a manual child refreshes its cached card while the parent checklist remain
 
 test('a delivery receipt survives reclamation but cannot certify verification or a later delivery phase',async t=>{
   const f=await fixture(t),plan=await f.create([{text:'Implement'},{text:'Verify',phase:'verification'},{text:'Deliver',phase:'delivery'}]);
-  const child=f.store.createTask({projectId:f.project.id,title:'Delivered_child',mainAgentId:f.agent.agentId,parentTaskId:f.task.id});
-  await f.change(plan,{action:'assign',itemIds:plan.steps.map(step=>step.stepId),taskId:child.id});
+  const child=f.store.createWorkerSession({projectId:f.project.id,title:'Delivered_child',mainAgentId:f.agent.agentId,parentWorkerSessionId:f.task.id});
+  await f.change(plan,{action:'assign',itemIds:plan.steps.map(step=>step.stepId),workerSessionId:child.id});
   const now=new Date(Date.now()+1000).toISOString();
-  f.store.db.run(`INSERT INTO child_task_delivery_operations(operation_id,child_task_id,parent_task_id,project_id,approval_operation_id,snapshot_json,actor_json,state,created_at,updated_at)
+  f.store.db.run(`INSERT INTO child_session_delivery_operations(operation_id,child_worker_session_id,parent_worker_session_id,project_id,approval_operation_id,snapshot_json,actor_json,state,created_at,updated_at)
     VALUES(?,?,?,?,?,'{}','{}','completed',?,?)`,['delivered',child.id,f.task.id,f.project.id,'approval:delivery',now,now]);
   (await f.continuation.recordDeliveredChild(child.id));
-  f.store.db.run('DELETE FROM child_task_delivery_operations WHERE child_task_id=?',[child.id]);
+  f.store.db.run('DELETE FROM child_session_delivery_operations WHERE child_worker_session_id=?',[child.id]);
   const stored=(await f.checklists.read(f.task.id,{planId:plan.planId}));
   assert.equal(stored.steps[0].status,'completed');assert.equal(stored.steps[0].completionEvidence.deliveryOperationId,'delivered');
   assert.deepEqual(stored.steps.slice(1).map(step=>step.status),['pending','pending']);
@@ -536,14 +597,17 @@ test('answering a dependency is the continuation itself, not a second queued pla
 });
 
 test('a budget resume binds to the existing plan without creating a second automatic operation',async t=>{
-  const f=await fixture(t),plan=(await f.create());
+  const f=await fixture(t),plan=await f.create(undefined,{sourceOperationId:'interrupted:original'});
+  const independent=await f.create([{text:'Other instruction'}],{sourceOperationId:'other',turnId:'other',instructionId:'other'});
   const runtime=(await f.repository.runtime(plan.planId));(await f.repository.saveRuntime(plan.planId,{...runtime,state:'paused_budget',pauseReason:'budget'}));
-  const queued=(await f.mailbox.enqueueExternalOperation({taskId:'budget:resume',agentId:f.agent.agentId,sessionId:f.sessionId,kind:'user',priority:10,text:'Continue original work',source:{verificationContinuation:{instructionId:runtime.instructionId}}},{sourceType:'system',authorization:{sourceId:'budget:resume',ownerLogicalSessionId:f.logicalId}}));
-  (await f.continuation.bindInstructionResume(runtime.instructionId,queued.task));
+  const queued=(await f.mailbox.enqueueExternalOperation({operationId:'budget:resume',agentId:f.agent.agentId,sessionId:f.sessionId,kind:'user',priority:10,text:'Continue original work',source:{verificationContinuation:{instructionId:f.logicalId,sourceOperationId:'interrupted:original'}}},{sourceType:'system',authorization:{sourceId:'budget:resume',ownerLogicalSessionId:f.logicalId}}));
+  await f.continuation.bindInstructionResume(f.logicalId,queued.task);
+  assert.equal((await f.repository.runtime(independent.planId)).operationId,null);
   await f.continuation.reconcile(plan.planId);
   assert.equal((await f.repository.runtime(plan.planId)).operationId,'budget:resume');
   assert.equal(f.store.listAgentTasksForSession(f.sessionId).length,1);
   assert.equal(f.store.getAgentTask('budget:resume').source.executionPlanId,plan.planId);
+  assert.equal(f.store.getAgentTask('budget:resume').source.checklistContinuation.instructionId,runtime.instructionId);
 });
 
 test('legacy question duplicates become one visible decision while placeholders stay historical',async t=>{
@@ -611,7 +675,7 @@ test('startup restores only the confirmed crossed assignment to its previous rec
   await f.change(plan,{action:"status",itemId:step.stepId,status:"blocked",reason,operationId:"child-git-final-1"});
   const row=await f.checklists.read(f.task.id,{planId:plan.planId});
   const dispatchId="dispatch:0d9648ae-4bc0-43a2-a0dd-22e431655034";
-  f.store.db.run(`INSERT INTO task_coordination_dispatches(dispatch_id,source_session_id,parent_task_id,source_role_id,idempotency_key,
+  f.store.db.run(`INSERT INTO session_coordination_dispatches(dispatch_id,source_session_id,parent_worker_session_id,source_role_id,idempotency_key,
     request_json,runtime_json,mode_at_admission,status,created_at,updated_at) VALUES(?,?,?,?,?,'{}','{}',1,'completed','now','now')`,
     [dispatchId,f.logicalId,f.task.id,f.agent.agentId,"apple"]);
   Object.assign(row.steps[0],{status:"completed",assignment:{dispatchId},completionEvidence:{deliveryOperationId:"child-delivery:f48eaeab-a237-4ce6-9519-7bb258deac1f"}});

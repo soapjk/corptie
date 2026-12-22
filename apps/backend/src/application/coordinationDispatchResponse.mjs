@@ -1,7 +1,7 @@
 // A progress card can answer its originating request. Later instructions can
 // share that card, but need a receipt at their own position in the conversation.
 export function dispatchResponse(store, sessionId, request, batchId, dispatches, createdAt) {
-  const batch = batchId && store.records.coordinationDispatchResponse.batchPlan(batchId, request.main_session_id, request.parent_task_id);
+  const batch = batchId && store.records.coordinationDispatchResponse.batchPlan(batchId, request.main_session_id, request.parent_worker_session_id);
   const progressId = batch && `coordination-progress:${batch.plan_id ?? batchId}`;
   const ownsCard = batch && (batch.plan_id
     ? Boolean(batch.instruction_id) && (batch.instruction_id === request.message_id || batch.instruction_id === request.operation_id)

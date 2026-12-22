@@ -68,7 +68,7 @@ import Testing
     }
 
     @Test func scopedConfirmationPreservesIdentityAndUsesTheReturnedReview() async throws {
-        let raw = #"{"id":"c","repositoryId":"repo","operationType":"sync","sourceWorktreeIds":["main"],"targetWorktreeId":"branch","planFingerprint":"fp","noWorkRequired":false,"plan":{"repositoryId":"repo","mainWorktreeId":"main","mainPath":"/repo","inventoryVersion":"1","mergeOrder":[],"blockingRisks":[],"items":[],"taskScope":{"version":1,"rootTaskId":"task","action":"sync_main","expectedHierarchyRevision":2,"expectedBindingRevision":3},"syncStrategy":"merge"}}"#
+        let raw = #"{"id":"c","repositoryId":"repo","operationType":"sync","sourceWorktreeIds":["main"],"targetWorktreeId":"branch","planFingerprint":"fp","noWorkRequired":false,"plan":{"repositoryId":"repo","mainWorktreeId":"main","mainPath":"/repo","inventoryVersion":"1","mergeOrder":[],"blockingRisks":[],"items":[],"taskScope":{"version":1,"rootWorkerSessionId":"task","action":"sync_main","expectedHierarchyRevision":2,"expectedBindingRevision":3},"syncStrategy":"merge"}}"#
         let candidate = try JSONDecoder().decode(ClientIntegrationCandidate.self, from: Data(raw.utf8))
         let first = candidate.startRequest(decisions: [])
         #expect(candidate.startRequest(decisions: [], retrying: first) == first)
@@ -83,11 +83,11 @@ import Testing
             #expect(request.url?.lastPathComponent == "integration-jobs")
             let body = try JSONSerialization.jsonObject(with: #require(request.httpBody)) as? [String: Any]
             let scope = body?["taskScope"] as? [String: Any]
-            #expect(scope?["rootTaskId"] as? String == "task")
+            #expect(scope?["rootWorkerSessionId"] as? String == "task")
             #expect(scope?["expectedBindingRevision"] as? Int == 3)
             #expect(body?["syncStrategy"] as? String == "merge")
             #expect(body?["idempotencyKey"] as? String == first.idempotencyKey)
-            let error = #"{"code":"PLAN_REFRESH_REQUIRED","candidate":\#(replacement),"diff":{"addedWorktreeIds":["new"],"removedWorktreeIds":[],"changedWorktrees":[],"risks":{"changed":false,"before":[],"after":[]},"mergeOrder":{"changed":true,"before":[],"after":["new"]},"changed":true},"diagnosis":{"taskId":"task","reason":"changed"}}"#
+            let error = #"{"code":"PLAN_REFRESH_REQUIRED","candidate":\#(replacement),"diff":{"addedWorktreeIds":["new"],"removedWorktreeIds":[],"changedWorktrees":[],"risks":{"changed":false,"before":[],"after":[]},"mergeOrder":{"changed":true,"before":[],"after":["new"]},"changed":true},"diagnosis":{"workerSessionId":"task","reason":"changed"}}"#
             return (Data(error.utf8), HTTPURLResponse(url: request.url!, statusCode: 409, httpVersion: nil, headerFields: nil)!)
         }, bytes: { _ in throw CancellationError() })
         do {
@@ -95,7 +95,7 @@ import Testing
             Issue.record("A stale candidate must not start a job")
         } catch let error as ClientServiceFailure {
             #expect(error.code == "PLAN_REFRESH_REQUIRED")
-            #expect(error.diagnosis?.taskId == "task")
+            #expect(error.diagnosis?.workerSessionId == "task")
             #expect(error.candidateDiff?.addedWorktreeIds == ["new"])
             #expect(error.candidateDiff?.mergeOrder.changed == true)
             let current = try #require(error.candidate)

@@ -69,12 +69,12 @@ test("production HTTP composition runs bounded S1 and Search S6 through authorit
   const diagnosticOwnership = store.assertLogicalProjectSessionBinding(startup.receipt.logicalSessionId);
   const diagnosticBinding = store.getLogicalSession(startup.receipt.logicalSessionId).activeBinding;
   assert.equal(diagnosticOwnership.projectId, startup.receipt.projectId);
-  assert.equal(diagnosticOwnership.taskId, startup.receipt.taskId);
+  assert.equal(diagnosticOwnership.workerSessionId, startup.receipt.workerSessionId);
   assert.equal(diagnosticBinding.state, "active");
   assert.equal(diagnosticBinding.worktreeId, startup.receipt.worktreeId);
   assert.equal(diagnosticBinding.boundCwd, startup.receipt.canonicalWorktreePath);
   const initialized = await toolsets.service.initialize(source.directory, {
-    authenticatedSession: { logicalSessionId: startup.receipt.logicalSessionId, taskId: startup.receipt.taskId },
+    authenticatedSession: { logicalSessionId: startup.receipt.logicalSessionId, workerSessionId: startup.receipt.workerSessionId },
     idempotencyKey: "benchmark-production-toolset"
   });
   assert.equal(initialized.outcome, "passed");
@@ -85,7 +85,7 @@ test("production HTTP composition runs bounded S1 and Search S6 through authorit
   try { resolvedPointer = projectToolsetValidationReceiptPointer(activeToolsetReceipt,
     activeToolsetReceipt.snapshotRef.sourceFingerprint, {
       logicalSessionId: startup.receipt.logicalSessionId, projectId: startup.receipt.projectId,
-      taskId: startup.receipt.taskId, repositoryId: startup.receipt.repositoryId,
+      workerSessionId: startup.receipt.workerSessionId, repositoryId: startup.receipt.repositoryId,
       worktreeId: startup.receipt.worktreeId
     }); } catch (error) { assert.fail(JSON.stringify(error.details)); }
   assert.ok(resolvedPointer);
@@ -282,7 +282,7 @@ async function establishProjectSession({ store, source }) {
     join(source.directory, ".git"), source.commitOid, now]);
   const project = await projectService.createProject({ id: PROJECT_ID, name: "Benchmark",
     contributorAgentIds: [agent.agentId], workspaceId: "workspace:benchmark" });
-  const task = await projectService.createTask({ id: TASK_ID, projectId: project.id,
+  const task = await projectService.createWorkerSession({ id: TASK_ID, projectId: project.id,
     title: "Benchmark-production", mainAgentId: agent.agentId });
   store.createSession({ id: "provider:benchmark-source", title: "Benchmark source",
     provider: "test-provider", agentId: agent.agentId, sessionKind: "projectChat",
@@ -304,8 +304,8 @@ async function establishProjectSession({ store, source }) {
       createSession: async ({ providerBindingId }) => {
         const session = store.createSession({ id: "session:benchmark", title: "Benchmark-production",
           provider: "test-provider", agentId: agent.agentId, sessionKind: "worker",
-          projectId: project.id, taskId: task.id, cwd: source.directory,
-          deferTaskProjection: true });
+          projectId: project.id, workerSessionId: task.id, cwd: source.directory,
+          deferWorkerSessionProjection: true });
         store.createLogicalSessionRoute({ logicalSessionId: "logical:benchmark", legacySessionId: session.id,
           providerThreadId: "thread:benchmark", providerSessionId: "provider-session:benchmark",
           bindingId: providerBindingId, providerId: "test-provider", repositoryId: source.identity.repositoryId,
@@ -323,7 +323,7 @@ async function establishProjectSession({ store, source }) {
         toolContractHash: "c".repeat(64), instructionSourcesHash: "d".repeat(64)
       }), compensateSession: async () => {}
     }, compensateWorktree: async () => ({ removed: false }) });
-  return coordinator.start({ taskId: task.id, assigneeAgentId: agent.agentId,
+  return coordinator.start({ workerSessionId: task.id, assigneeAgentId: agent.agentId,
     providerId: "test-provider", idempotencyKey: "benchmark-startup",
     sourceSessionId: "session:benchmark-source" });
 }

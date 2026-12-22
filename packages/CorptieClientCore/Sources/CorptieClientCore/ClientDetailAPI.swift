@@ -25,7 +25,7 @@ public struct ClientDetailAPI: Sendable {
     public var coordinationWorktrees: ClientSessionWorktreeAPI {
         .init(transport: transport, route: route == .desktop ? .desktop : .pairedDevice)
     }
-    public func coordinationStartup(sessionID: String, targetLogicalSessionID: String? = nil) -> ClientTaskStartupAPI {
+    public func coordinationStartup(sessionID: String, targetLogicalSessionID: String? = nil) -> ClientSessionStartupAPI {
         .init(transport: transport, route: route == .desktop ? .desktop : .paired, sourceSessionId: sessionID, logicalSessionID: targetLogicalSessionID)
     }
     public var actionTransport: ClientDetailActionAPI {

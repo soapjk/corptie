@@ -1,3 +1,4 @@
+import { ordinaryWorker } from "./coordinationWorkerSession.mjs";
 import { readOutboxById } from "./eventOutboxPartitions.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { COORDINATION_EFFECT_TOPIC, COORDINATION_EFFECT_KINDS } from "./coordinationEffectContract.mjs";
@@ -65,7 +66,7 @@ export function resetDeliveryWake(store, effectId) {
 // A completion can predate a subscription or its startup reconciliation.
 function completedChildWaits(store, after = "") {
   return store.selectAll(`SELECT w.effect_id FROM coordination_waits w
-    JOIN child_reclamation_receipts r ON r.task_id=w.subject
+    JOIN child_reclamation_receipts r ON r.worker_session_id=w.subject
     WHERE w.condition='child_reclaimed' AND r.completed_at IS NOT NULL
       AND w.effect_id>? ORDER BY w.effect_id LIMIT 10`, [after]);
 }
@@ -136,7 +137,7 @@ export const coordinationEffectHandlers = {
       // arrive after the resource has already released the next pass.
       if (effect.claimId !== claimId || effect.phase !== "executing") return effect;
       if (outcome === "completed" && effect.wakePending && store.selectOne(
-        "SELECT 1 FROM child_task_delivery_operations WHERE operation_id=? AND state IN ('queued','running','waiting')", [effect.input.operationId])) {
+        "SELECT 1 FROM child_session_delivery_operations WHERE operation_id=? AND state IN ('queued','running','waiting')", [effect.input.operationId])) {
         resetDeliveryWake(store, effectId);
         return this.readCoordinationEffect(store, effectId);
       }
@@ -184,16 +185,16 @@ export const coordinationEffectHandlers = {
 function reconcileCleanupClaim(store,row, startup = false) {
   if (row.event_type !== "child.delivery") return false;
   const effect=present(row);
-  const op=store.selectOne(`SELECT d.operation_id,d.revision,o.operation_id deletion_id,o.state deletion_state FROM child_task_delivery_operations d
-    JOIN task_deletion_operations o ON o.operation_id=json_extract(d.progress_json,'$.deletionOperationId')
-      AND o.task_id=d.child_task_id AND json_extract(o.input_json,'$.actor.type')='child_delivery'
+  const op=store.selectOne(`SELECT d.operation_id,d.revision,o.operation_id deletion_id,o.state deletion_state FROM child_session_delivery_operations d
+    JOIN session_deletion_operations o ON o.operation_id=json_extract(d.progress_json,'$.deletionOperationId')
+      AND o.worker_session_id=d.child_worker_session_id AND json_extract(o.input_json,'$.actor.type')='child_delivery'
       AND json_extract(o.input_json,'$.actor.id')=d.operation_id
     WHERE d.operation_id=? AND d.phase='cleanup' AND d.state IN ('running','waiting','queued','blocked')
       AND (o.state='succeeded' OR (o.state='failed' AND o.retryable=1
         AND o.error_code IN ('SESSION_BUSY','STORE_QUEUE_TIMEOUT','STORE_WRITE_NOT_COMMITTED'))
         OR (? AND o.state='running' AND o.stage='session_cleanup'
-          AND EXISTS(SELECT 1 FROM tasks t WHERE t.id=o.task_id AND t.deletion_worktree_removed_at IS NOT NULL)
-          AND EXISTS(SELECT 1 FROM session_erasure_jobs j WHERE j.task_id=o.task_id
+          AND EXISTS(SELECT 1 FROM logical_sessions t WHERE t.logical_session_id=o.worker_session_id AND ${ordinaryWorker()} AND t.deletion_worktree_removed_at IS NOT NULL)
+          AND EXISTS(SELECT 1 FROM session_erasure_jobs j WHERE j.worker_session_id=o.worker_session_id
             AND (json_type(j.targets_json,'$.historyPage')='integer' OR
               (json_extract(j.targets_json,'$.sessionId')=j.session_id
                 AND json_type(j.targets_json,'$.threads')='array'
@@ -212,7 +213,7 @@ function reconcileCleanupClaim(store,row, startup = false) {
   }
   store.db.run(`UPDATE event_outbox SET status='published',published_at=?,last_error=NULL,
     payload_json=json_set(payload_json,'$.phase','completed') WHERE outbox_id=?`,[new Date().toISOString(),row.outbox_id]);
-  store.db.run(`UPDATE child_task_delivery_operations SET state='waiting',error_code=NULL,error_message=NULL,
+  store.db.run(`UPDATE child_session_delivery_operations SET state='waiting',error_code=NULL,error_message=NULL,
     updated_at=? WHERE operation_id=?`,[new Date().toISOString(),op.operation_id]);
   wakeChildDelivery(store,op.operation_id);
   return true;

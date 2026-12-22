@@ -58,7 +58,7 @@ final class ProviderCatalogStore: ObservableObject {
 
     func loadWorkspace(_ target: RemoteProjectTarget) async throws {
         workspace = target
-        let options = try await ClientSessionAPI(transport: target.transport).projectTaskOptions(projectID: target.id)
+        let options = try await ClientSessionAPI(transport: target.transport).projectWorkerSessionOptions(projectID: target.id)
         try Task.checkCancellation()
         guard options.project.id == target.id else { throw ClientConnectionError.invalidResponse }
         roles = options.roles.map { Role(roleId: $0.id, name: $0.name, description: "", status: "available",
@@ -115,7 +115,7 @@ final class ProviderCatalogStore: ObservableObject {
             return .init(currentModel: selection.currentModel, currentReasoningLevel: selection.currentReasoningLevel,
                          models: selection.models)
         }
-        let options = try await client.projectTaskOptions(projectID: workspace.id, providerID: provider)
+        let options = try await client.projectWorkerSessionOptions(projectID: workspace.id, providerID: provider)
         guard options.project.id == workspace.id, options.providerId == provider else { throw ClientConnectionError.invalidResponse }
         return .init(currentModel: options.currentModel, currentReasoningLevel: options.currentReasoningLevel, models: options.models)
     }

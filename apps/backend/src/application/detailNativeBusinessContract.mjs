@@ -21,17 +21,17 @@ const schemas = {
   sessionInfo: object({ sessionId: string(512), projectName: string() }),
   chatSummary: object({ text: string() }),
   projectOverview: object({ projectId: string(512), name: string(), description: string() }),
-  taskInfo: extended({ taskId: string(512), title: string(), status: string(64), resourceRevision: string(512), summary }, { parentTaskId: nullable(string(512)), parentSessionId: nullable(string(512)), hierarchy: nullable(taskHierarchySummarySchema), coordinationEnabled: boolean, coordinationProgress: nullable(coordinationProgressSchema),
+  taskInfo: extended({ workerSessionId: string(512), title: string(), status: string(64), resourceRevision: string(512), summary }, { parentWorkerSessionId: nullable(string(512)), parentSessionId: nullable(string(512)), hierarchy: nullable(taskHierarchySummarySchema), coordinationEnabled: boolean, coordinationProgress: nullable(coordinationProgressSchema),
     coordinationExecution: nullable(extended({ status: { enum: ["off", "pending", "enforced", "unsupported"] }, reason: string(1024) }, {
       requests: array(object({ requestId: string(512), messageId: string(512), status: string(64), errorCode: nullable(string(512)), errorMessage: nullable(string()), cleanupError: nullable(string()), phase: string(64), relation: nullable(string(64)),
         relatedRequestId: nullable(string(512)), responseItemId: nullable(string(512)), dispatches: nullable(string()), question: nullable(string(800)) }), 100),
       shadow: nullable(extended({ sessionId: nullable(string(512)), status: { enum: ["off", "recovering", "paused", "failed", "waiting", "running", "idle"] },
         lastReportAt: nullable(string(64)), pendingDecisions: { type: "integer", minimum: 0 },
         reports: array(object({ id: string(512), text: string(1200), createdAt: string(64) }), 3) }, { recoveryReason: nullable(string(1000)), canRecover: boolean })) })),
-    coordinationDispatches: array(extended({ dispatchId: string(512), taskId: nullable(string(512)), title: string(512), status: string(64), errorCode: nullable(string(512)) }, { errorMessage: nullable(string()) }), 5) }),
+    coordinationDispatches: array(extended({ dispatchId: string(512), workerSessionId: nullable(string(512)), title: string(512), status: string(64), errorCode: nullable(string(512)) }, { errorMessage: nullable(string()) }), 5) }),
   artifacts: object({ items: array(extended({ artifactId: string(512), title: string(512), summary: string(), version: integer,
     readAvailable: boolean }, { referenceId: string(512), contentHash: { type: "string", pattern: "^[a-f0-9]{64}$" } })), hasMore: boolean }),
-  focusTasks: list({ taskId: string(512), title: string(512), sessionId: nullable(string(512)), summary: focusSummary }),
+  focusTasks: list({ workerSessionId: string(512), title: string(512), sessionId: nullable(string(512)), summary: focusSummary }),
   contextReferences: list({ referenceId: string(512), title: string(512), targetType: string(64), status: string(64), enabled: boolean }),
   memoryResources: list(memory), memoryHits: list(memory),
   schedules: list({ scheduleId: string(512), name: string(512), scheduleType: string(64), status: string(64), runAt: nullable(string(64)), nextRunAt: nullable(string(64)), timezone: string(128), resourceRevision: string(512) }),
@@ -49,7 +49,7 @@ const action = ajv.compile({ ...object({ id: string(128), kind: { enum: ["naviga
 const fail = () => { throw Object.assign(new Error("Invalid native business document"), { code: "DETAIL_BUSINESS_INVALID", status: 500 }); };
 // Only these cards are row collections with a required resource identity.
 const identityCollectionKinds = new Set(["artifacts", "focusTasks", "contextReferences", "memoryResources", "memoryHits", "schedules"]);
-const identityKeys = ["artifactId", "taskId", "referenceId", "memoryId", "scheduleId"];
+const identityKeys = ["artifactId", "workerSessionId", "referenceId", "memoryId", "scheduleId"];
 export function validateNativeBusinessDocument(document) {
   if (!document || document.protocolVersion !== 1 || document.catalog !== DETAIL_NATIVE_BUSINESS_PROFILE
     || Object.keys(document).some(key => !["protocolVersion", "catalog", "documentId", "sessionId", "generation", "revision", "cards", "order"].includes(key))) fail();
@@ -64,7 +64,7 @@ export function validateNativeBusinessDocument(document) {
       || !Array.isArray(card.actions) || card.actions.length > 64) fail();
     ids.add(card.id);
     // Collection cards carry one stable identity per row. `coordinationProgress`
-    // also exposes `items`, but its rows are assignments whose `taskId` stays
+    // also exposes `items`, but its rows are assignments whose `workerSessionId` stays
     // null until the child Task exists, so the shared `??` chain would collapse
     // every pending dispatch into the same key and reject a valid document.
     if (identityCollectionKinds.has(card.kind) && Array.isArray(card.data.items)) {
@@ -77,7 +77,7 @@ export function validateNativeBusinessDocument(document) {
       if (!action(value) || actionIDs.has(value.id)) fail(); actionIDs.add(value.id);
       if (value.kind === "navigation" && !["resource.open", "editor.open"].includes(value.operation)
         || value.kind === "read" && !["detail.collection.page", "artifact.content"].includes(value.operation)
-        || value.kind === "command" && !["memory.update", "memory.delete", "reference.add", "reference.remove", "schedule.cancel", "task.coordination.update", "task.request.control", "task.shadow.recover", "verification.control"].includes(value.operation)) fail();
+        || value.kind === "command" && !["memory.update", "memory.delete", "reference.add", "reference.remove", "schedule.cancel", "workerSession.coordination.update", "workerSession.request.control", "workerSession.shadow.recover", "verification.control"].includes(value.operation)) fail();
     }
   }
   if (document.order.length !== ids.size || new Set(document.order).size !== ids.size || document.order.some(id => !ids.has(id))

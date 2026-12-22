@@ -82,10 +82,10 @@ test("paired-device Detail reads active schedules with the scheduler actor and r
     f.inspector.schedules.list = (options, actor) => {
       assert.deepEqual(options, { logicalSessionId: "s", status: "active" });
       assert.deepEqual(actor, { type: "user", id: "user:paired-device:test-device" });
-      return [{ taskId: "scheduled:one", status: "active", name: "Next check" }];
+      return [{ automationId: "scheduled:one", status: "active", name: "Next check" }];
     };
     const active = await f.inspector.snapshot(identity, "s");
-    assert.equal(active.sections.schedules[0].taskId, "scheduled:one");
+    assert.equal(active.sections.schedules[0].automationId, "scheduled:one");
     assert.equal(f.inspector.scope("s", identity).actor.id, "client-device:test-device");
     f.inspector.schedules.list = () => { throw Object.assign(new Error("denied"), { code: "AUTHORIZATION_REVOKED" }); };
     const denied = await f.inspector.snapshot(identity, "s");
@@ -96,20 +96,20 @@ test("paired-device Detail reads active schedules with the scheduler actor and r
 test("task Detail snapshot omits retired definition fields on both clients", async () => {
   const f = await fixture();
   try {
-    const task = f.store.createTask({ projectId: "work:test", title: "Task",
+    const task = f.store.createWorkerSession({ projectId: "work:test", title: "Task",
         mainAgentId: "agent:test" });
-    f.store.createSession({ id: "s:task", title: "Worker", projectId: "work:test", taskId: task.id, agentId: "agent:test" });
+    f.store.createSession({ id: "s:task", title: "Worker", projectId: "work:test", workerSessionId: task.id, agentId: "agent:test" });
     const snapshot = await f.inspector.snapshot(identity, "s:task");
-    assert.equal(snapshot.taskId, task.id);
+    assert.equal(snapshot.workerSessionId, task.id);
     assert.equal(Object.hasOwn(snapshot.taskDefinition, "description"), false);
     assert.equal(Object.hasOwn(snapshot.taskDefinition, "acceptanceCriteria"), false);
     assert.equal(Object.hasOwn(snapshot.taskDefinition, "verificationCriteria"), false);
     assert.equal(snapshot.taskDefinition.revision, task.revision);
     assert.equal(snapshot.taskDefinition.autoTitleEnabled, true);
-    assert.throws(() => f.store.updateTask(task.id, { autoTitleEnabled: "false" }), { code: "INVALID_FIELD_TYPE" });
-    f.store.updateTask(task.id, { autoTitleEnabled: false });
+    assert.throws(() => f.store.updateWorkerSession(task.id, { autoTitleEnabled: "false" }), { code: "INVALID_FIELD_TYPE" });
+    f.store.updateWorkerSession(task.id, { autoTitleEnabled: false });
     assert.equal((await f.inspector.snapshot(identity, "s:task")).taskDefinition.autoTitleEnabled, false);
-    assert.equal(f.store.getTask(task.id).auto_title_enabled, 0);
+    assert.equal(f.store.getWorkerSession(task.id).auto_title_enabled, 0);
     const projectSnapshot = await f.inspector.snapshot(identity, "s");
     assert.equal(projectSnapshot.sections.focusTasks[0].id, task.id);
     assert.equal(projectSnapshot.sections.focusTasks[0].taskRevision, task.revision);
@@ -164,8 +164,8 @@ test("reads validate ownership and keep one immutable per-document paging identi
 test("header read exposes only authorized presentation metadata", async () => {
   const f = await fixture();
   try {
-    const task = f.store.createTask({ projectId: "work:test", title: "Header_task", mainAgentId: "agent:test" });
-    f.store.createSession({ id: "s:header", projectId: "work:test", taskId: task.id, title: "Header",
+    const task = f.store.createWorkerSession({ projectId: "work:test", title: "Header_task", mainAgentId: "agent:test" });
+    f.store.createSession({ id: "s:header", projectId: "work:test", workerSessionId: task.id, title: "Header",
       provider: "claude-sdk", cwd: "/project/fallback",
       raw: { secret: "private", workspace: { id: "tree:header", repositoryId: "repo:header",
         path: "/project/active", branchName: "feature/ui",

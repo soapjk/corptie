@@ -250,7 +250,7 @@ final class NativeMarkdownCompatibilityTests: XCTestCase {
         )
         collaboration.sourceType = "collaboration"
         collaboration.presentationRole = "collaboration"
-        collaboration.collaborationTaskId = "task:review"
+        collaboration.collaborationWorkerSessionId = "task:review"
         collaboration.presentationText = "Please review the API contract."
         collaboration.collaborationSenderName = "Platform Agent"
         collaboration.collaborationSenderAgentId = "agent:platform"
@@ -259,7 +259,7 @@ final class NativeMarkdownCompatibilityTests: XCTestCase {
         collaboration.collaborationRecipientSessionTitle = "Sessions UI"
         collaboration.collaborationRecipientSessionId = "session:ui"
         collaboration.collaborationRecipientSessionKind = "worker"
-        collaboration.collaborationTargetCorptieTaskId = "task:ui"
+        collaboration.collaborationTargetWorkerSessionId = "task:ui"
         collaboration.collaborationInitiatorSessionTitle = "Platform Project Chat"
         collaboration.collaborationInitiatorSessionId = "session:platform"
         collaboration.collaborationInitiatorSessionKind = "projectChat"
@@ -409,7 +409,7 @@ final class NativeMarkdownCompatibilityTests: XCTestCase {
         collaboration.sourceType = "collaboration"
         collaboration.presentationRole = "collaboration"
         collaboration.presentationText = "Repair the historical route."
-        collaboration.collaborationTaskId = "task:c4471174"
+        collaboration.collaborationWorkerSessionId = "task:c4471174"
         collaboration.collaborationSenderAgentId = "agent:initiator"
         collaboration.collaborationRecipientAgentId = "agent:recipient"
         collaboration.collaborationInitiatorSessionId = "session:historical-initiator"
@@ -564,7 +564,7 @@ final class NativeMarkdownCompatibilityTests: XCTestCase {
     func testUnqueryableCollaborationUsesNonExecutableSystemEventPresentation() throws {
         var anomaly = item(id: "anomaly", type: "userMessage", text: "raw")
         anomaly.presentationRole = "system_event"
-        anomaly.collaborationTaskId = "task:missing"
+        anomaly.collaborationWorkerSessionId = "task:missing"
         anomaly.systemEventKind = "invalid_collaboration_envelope"
         anomaly.systemEventReason = "task_not_found"
         anomaly.systemEventSource = "collaboration"

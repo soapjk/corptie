@@ -29,7 +29,7 @@ extension UnifiedConsoleView {
         }
     }
 
-    func archivedTasks(for projectID: String, activity: [String: String]? = nil) -> [CorptieTask] {
+    func archivedTasks(for projectID: String, activity: [String: String]? = nil) -> [CorptieWorkerSession] {
         sortedOutlineTasks(entityClient.tasks.filter {
             ($0.sessionPurpose ?? .ordinary) == .ordinary && $0.projectId == projectID && $0.archived == true
                 && (searchText.isEmpty || $0.title.localizedCaseInsensitiveContains(searchText))
@@ -72,7 +72,7 @@ extension UnifiedConsoleView {
         .contentMargins(.top, 40, for: .scrollContent)
     }
 
-    @ViewBuilder func childPageControl(_ parent: CorptieTask) -> some View {
+    @ViewBuilder func childPageControl(_ parent: CorptieWorkerSession) -> some View {
         if entityClient.childState.isLoading(parent.id) {
             ProgressView().controlSize(.small)
         } else {
@@ -89,7 +89,7 @@ extension UnifiedConsoleView {
     }
 
     @ViewBuilder
-    func pendingChildRow(_ child: PendingOutlineChild, parent: CorptieTask) -> some View {
+    func pendingChildRow(_ child: PendingOutlineChild, parent: CorptieWorkerSession) -> some View {
         let label = HStack {
             Text(child.title).lineLimit(1)
             Spacer(minLength: 4)
@@ -103,7 +103,7 @@ extension UnifiedConsoleView {
                     if let sessionId = child.activity.sessionId {
                         AppDelegate.shared?.openProcessing(session: sessionId, message: child.activity.messageId, title: child.activity.title, reason: child.activity.reason, jobID: child.activity.jobId)
                     } else if ["preparation", "startup_inspection"].contains(child.activity.phase), !child.id.hasPrefix("dispatch:") {
-                        taskStartupRecoveryTarget = .init(id: child.id, parentTaskId: parent.id, projectId: parent.projectId)
+                        taskStartupRecoveryTarget = .init(id: child.id)
                     } else {
                         openTask(parent, session: workerSession(for: parent))
                     }
@@ -115,23 +115,23 @@ extension UnifiedConsoleView {
         .help([child.title, L10n(child.activity.title), child.activity.reason].filter { !$0.isEmpty }.joined(separator: " · "))
     }
 
-    func hierarchyTaskRow(_ task: CorptieTask, showsHoverFeedback: Bool = true, nativeDisclosure: Bool = false, projectName: String? = nil) -> some View {
-        let isExpanded = expandedParentTaskIDs.contains(task.id)
+    func hierarchyTaskRow(_ task: CorptieWorkerSession, showsHoverFeedback: Bool = true, nativeDisclosure: Bool = false, projectName: String? = nil) -> some View {
+        let isExpanded = expandedParentWorkerSessionIDs.contains(task.id)
             || (nativeDisclosure && !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         let hasChildren = (task.hierarchy?.childCount ?? 0) > 0 || task.hierarchy?.pendingChildren?.isEmpty == false
             || (nativeDisclosure && outlineProjection.projectRowsByProjectID[task.projectId]?.nativeChildren[task.id]?.isEmpty == false)
         let showsDisclosure = hasChildren || task.hierarchy?.reclamationBatch != nil
-        let showsPage = expandedParentTaskIDs.contains(task.id)
+        let showsPage = expandedParentWorkerSessionIDs.contains(task.id)
             && (entityClient.childState.errors[task.id] != nil || entityClient.taskChildrenCursors[task.id] != nil)
         return taskRow(task, showsHoverFeedback: showsHoverFeedback, projectName: projectName)
             .environment(\.consoleTrailingDisclosure, showsDisclosure || showsPage ? AnyView(
                 HStack(spacing: showsHoverFeedback ? 4 : 0) {
                     if showsDisclosure {
                         ConsoleRowDisclosureButton(isExpanded: isExpanded) {
-                            let wasExpanded = expandedParentTaskIDs.contains(task.id)
+                            let wasExpanded = expandedParentWorkerSessionIDs.contains(task.id)
                             withAnimation(reduceOutlineMotion ? nil : .default) {
-                                if wasExpanded { expandedParentTaskIDs.remove(task.id) }
-                                else { expandedParentTaskIDs.insert(task.id) }
+                                if wasExpanded { expandedParentWorkerSessionIDs.remove(task.id) }
+                                else { expandedParentWorkerSessionIDs.insert(task.id) }
                             }
                             if !wasExpanded {
                                 Task { await entityClient.loadTaskChildren(task) }
@@ -148,7 +148,7 @@ extension UnifiedConsoleView {
             ) : nil)
     }
 
-    func hierarchyTasks(_ tasks: [CorptieTask]) -> [CorptieTask] {
+    func hierarchyTasks(_ tasks: [CorptieWorkerSession]) -> [CorptieWorkerSession] {
         var all=tasks
         var ids=Set(tasks.map(\.id))
         if tasks.contains(where: { $0.outlineParentID != nil }) {
@@ -162,8 +162,8 @@ extension UnifiedConsoleView {
             }
         }
         let byID=Dictionary(all.map{($0.id,$0)},uniquingKeysWith:{$1})
-        let expanded=searchText.isEmpty ? expandedParentTaskIDs : Set(all.map(\.id))
-        return TaskHierarchyIndex.visibleOrder(nodes:all.map{.init(id:$0.id,projectId:$0.projectId,parentTaskId:$0.outlineParentID)},expanded:expanded).compactMap{byID[$0]}
+        let expanded=searchText.isEmpty ? expandedParentWorkerSessionIDs : Set(all.map(\.id))
+        return TaskHierarchyIndex.visibleOrder(nodes:all.map{.init(id:$0.id,projectId:$0.projectId,parentWorkerSessionId:$0.outlineParentID)},expanded:expanded).compactMap{byID[$0]}
     }
 
     @ViewBuilder
@@ -174,7 +174,7 @@ extension UnifiedConsoleView {
             row: row,
             isSelected: selectionController.selectedSessionID == session.id
         ) {
-            selectedTaskId = nil
+            selectedWorkerSessionId = nil
             openSessionFromUserSelection(session)
         }
 
@@ -193,15 +193,15 @@ extension UnifiedConsoleView {
         }
     }
 
-    func runningChildCount(for task: CorptieTask) -> Int {
+    func runningChildCount(for task: CorptieWorkerSession) -> Int {
         sessionIndexStore.runningChildCount(parentID: task.logicalSessionId, hierarchyCount: task.hierarchy?.runningChildCount)
     }
 
     @ViewBuilder
-    func taskRow(_ task: CorptieTask, ownsContextMenu: Bool = true, showsHoverFeedback: Bool = true, projectName: String? = nil) -> some View {
+    func taskRow(_ task: CorptieWorkerSession, ownsContextMenu: Bool = true, showsHoverFeedback: Bool = true, projectName: String? = nil) -> some View {
         let session = workerSession(for: task)
             ?? archivedSessionIndexStore.taskSessionLookup.firstSession(for: task.id)
-        let presentedTask: CorptieTask = {
+        let presentedTask: CorptieWorkerSession = {
             var value = task
             if pendingTaskDeletionIds.contains(task.id) { value.deletionStatus = "deleting" }
             return value
@@ -212,7 +212,7 @@ extension UnifiedConsoleView {
                 ConsoleObservedSessionItem(row: row, title: row.session.title, task: presentedTask, projectName: projectName,
                     runningChildren: runningChildCount(for: task),
                     showsHoverFeedback: showsHoverFeedback,
-                    isSelected: selectedTaskId == task.id, isActive: sidebarState.isSelected) {
+                    isSelected: selectedWorkerSessionId == task.id, isActive: sidebarState.isSelected) {
                         openTask(task, session: row.session)
                     }
             } else {
@@ -222,7 +222,7 @@ extension UnifiedConsoleView {
             projectName: projectName,
             runningChildren: runningChildCount(for: task),
             session: session,
-            isSelected: selectedTaskId == task.id,
+            isSelected: selectedWorkerSessionId == task.id,
             isUnread: session.map(isSessionUnread) ?? false,
             isActive: sidebarState.isSelected
         ) {
@@ -236,7 +236,7 @@ extension UnifiedConsoleView {
             rowView.contextMenu {
                 taskContextMenuContent(for: task, session: session)
             }
-            .taskSessionCleanupRow(taskSessionCleanup, taskID: task.id, sessionID: session?.id,
+            .taskSessionCleanupRow(taskSessionCleanup, workerSessionID: task.id, sessionID: session?.id,
                                    title: session?.title ?? task.title, timestamp: session?.lastMessageAt)
         } else {
             rowView
@@ -251,7 +251,7 @@ extension UnifiedConsoleView {
         } else if session.isCoordinationShadow {
             SessionContextMenuContent(session: session, isRenaming: isRenaming, usesExplicitTargetLabels: true)
         } else if session.resolvedSessionKind == .worker,
-           let taskID = session.taskId, let task = entityClient.task(taskID) {
+           let workerSessionID = session.workerSessionId, let task = entityClient.task(workerSessionID) {
             taskContextMenuContent(for: task, session: session)
         } else {
             if session.resolvedSessionKind == .worker {
@@ -264,9 +264,9 @@ extension UnifiedConsoleView {
 
     @ViewBuilder
     private func failedCreationMenu(_ session: TaskSession) -> some View {
-        if let taskID = session.taskId, let projectID = session.projectId {
+        if let workerSessionID = session.workerSessionId, session.projectId != nil {
             Button(L10n("启动状态与恢复"), systemImage: "arrow.clockwise") {
-                taskStartupRecoveryTarget = .init(id: taskID, parentTaskId: nil, projectId: projectID, reservedSessionId: session.id)
+                taskStartupRecoveryTarget = .init(id: workerSessionID)
             }
         }
         Button(L10n("删除失败的会话…"), systemImage: "trash", role: .destructive) {
@@ -277,7 +277,7 @@ extension UnifiedConsoleView {
 
     @ViewBuilder
     func taskContextMenuContent(
-        for task: CorptieTask,
+        for task: CorptieWorkerSession,
         session: TaskSession?
     ) -> some View {
         if let session, session.awaitingStartupBinding && !ClientWorkspaceScope.isScoped(session.id) {
@@ -288,14 +288,14 @@ extension UnifiedConsoleView {
     }
 
     @ViewBuilder
-    private func boundTaskContextMenuContent(for task: CorptieTask, session: TaskSession?) -> some View {
+    private func boundTaskContextMenuContent(for task: CorptieWorkerSession, session: TaskSession?) -> some View {
         let currentSession = sessionIndexStore.taskSessionLookup.currentSession(for: task)
         TaskFixedDisplayMenuItem(task: task)
         if !ClientWorkspaceScope.isScoped(task.id) && (session == nil || task.logicalSessionId == nil) && task.deletionStatus == nil {
-            Button(L10n("启动状态与恢复"), systemImage: "arrow.clockwise") { taskStartupRecoveryTarget = .init(id: task.id, parentTaskId: task.parentTaskId, projectId: task.projectId) }
+            Button(L10n("启动状态与恢复"), systemImage: "arrow.clockwise") { taskStartupRecoveryTarget = .init(id: task.id) }
         }
         if task.hierarchy?.canCreateChild == true {
-            Button(L10n("新建子会话"),systemImage:"plus") { taskCreationTarget=TaskCreationTarget(projectID:task.projectId,parentTaskId:task.id) }
+            Button(L10n("新建子会话"),systemImage:"plus") { taskCreationTarget=TaskCreationTarget(projectID:task.projectId,parentWorkerSessionId:task.id) }
         }
         if let id = currentSession?.parentLogicalSessionId,
            let parent = sessionIndexStore.taskSessionLookup.activeSession(logicalID: id),
@@ -340,11 +340,11 @@ extension UnifiedConsoleView {
         }
     }
 
-    private func requestTaskSessionDeletion(_ task: CorptieTask, session: TaskSession?) {
+    private func requestTaskSessionDeletion(_ task: CorptieWorkerSession, session: TaskSession?) {
         guard canStartSessionCleanup, !pendingTaskDeletionIds.contains(task.id),
               task.deletionStatus != "deleting", !taskSessionCleanup.isPending(task.id) else { return }
         guard let session, session.id == sessionIndexStore.taskSessionLookup.currentSession(for: task)?.id,
-              session.taskId == task.id, task.currentSessionId == session.id,
+              session.workerSessionId == task.id, task.currentSessionId == session.id,
               task.archived != true, task.deletionStatus == nil, session.executionTaskStatus == .complete,
               let logicalID = task.logicalSessionId, task.deletionTarget(for: session).logicalSessionId == logicalID else {
             taskDeletionReason = nil
@@ -352,7 +352,7 @@ extension UnifiedConsoleView {
             return
         }
         beginCleanup(projectId: task.projectId, items: [
-            .init(taskId: task.id, logicalSessionId: logicalID, sessionId: session.id, title: session.title)
+            .init(workerSessionId: task.id, logicalSessionId: logicalID, sessionId: session.id, title: session.title)
         ]) { reason in
             guard canStartSessionCleanup, taskDeletionPresentation == nil, cleanupScope == nil,
                   let current = entityClient.task(task.id), current.projectId == task.projectId,

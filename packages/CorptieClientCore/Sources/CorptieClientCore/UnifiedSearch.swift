@@ -17,7 +17,7 @@ public struct UnifiedSearchHit: Decodable, Identifiable, Equatable, Sendable {
     public let createdAt: String
     public let projectId: String?
     public let sessionId: String?
-    public let taskId: String?
+    public let workerSessionId: String?
     public let messageId: String?
     public let projectTitle: String?
     public let taskTitle: String?

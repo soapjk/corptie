@@ -40,7 +40,7 @@ const ATTEMPT_FIELDS = new Set([
   "sourceBindingId", "sourceProviderSessionId", "sourceRoutingVersion", "sourceBindingGeneration",
   "targetBindingGeneration", "capabilityRevision", "boundarySequence", "boundaryTurnId",
   "triggerDeliveryId",
-  "repositoryId", "workspaceId", "worktreeId", "boundCwd", "projectId", "taskId",
+  "repositoryId", "workspaceId", "worktreeId", "boundCwd", "projectId", "workerSessionId",
   "instructionSources", "permissionSnapshot", "toolCatalog", "artifactReferences", "contextReferences",
   "strategy", "manifest", "manifestHash", "state", "cancelRequested", "replacement", "error",
   "metrics", "createdAt", "updatedAt", "completedAt"

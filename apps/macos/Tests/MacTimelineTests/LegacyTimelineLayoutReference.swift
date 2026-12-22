@@ -123,16 +123,16 @@ final class LegacyTimelineLayoutReference {
             showsMessageStatusBar: row.showsMessageStatusBar,
             hasTimeSeparator: row.timeSeparatorText != nil,
             hasScheduledSource: row.scheduledMessageSource != nil,
-            widthBucket: row.executionPlan?.taskId != nil
+            widthBucket: row.executionPlan?.workerSessionId != nil
                 ? Int((normalizedWidth * 2).rounded(.down)) : Int((normalizedWidth * 2).rounded()),
             isWorkspaceCard: row.isWorkspaceCard,
             imagePaths: row.images.map { $0.managedPath },
             imageGeometries: row.imageGeometries,
             userInput: row.userInput,
             userInputStatus: row.userInputStatus,
-            executionPlan: row.executionPlan?.taskId == nil ? row.executionPlan : nil,
-            taskChecklistID: row.executionPlan?.taskId == nil ? nil : row.executionPlan?.planId,
-            taskChecklistRevision: row.executionPlan?.taskId == nil ? nil : row.executionPlan?.revision,
+            executionPlan: row.executionPlan?.workerSessionId == nil ? row.executionPlan : nil,
+            taskChecklistID: row.executionPlan?.workerSessionId == nil ? nil : row.executionPlan?.planId,
+            taskChecklistRevision: row.executionPlan?.workerSessionId == nil ? nil : row.executionPlan?.revision,
             scheduledTriggerText: row.scheduledTrigger?.text,
             scheduledTriggerExpanded: row.scheduledTrigger?.isExpanded ?? false
         )
@@ -157,19 +157,19 @@ final class LegacyTimelineLayoutReference {
         }
 
         if let plan = row.executionPlan {
-            let cardWidth = plan.taskId != nil
+            let cardWidth = plan.workerSessionId != nil
                 ? min(780, max(120, normalizedWidth - 14))
                 : min(ChatBubbleWidthPolicy.functionalCardMaximumWidth, max(120, normalizedWidth - 8))
             let measured = NativePlanChecklistHeightCache.shared.height(of: plan, width: cardWidth - 28, expanded: row.isExpanded)
-            let height = (plan.taskId != nil ? measured : min(300, measured)) + 28
+            let height = (plan.workerSessionId != nil ? measured : min(300, measured)) + 28
             let layout = Layout(attributedText: NSAttributedString(string: ""), richBlocks: [],
                 processBlocks: [], cardWidth: cardWidth, textHeight: 0, rawStatusHeight: 0,
                 rowHeight: height + row.timeSeparatorHeight
-                    + (plan.taskId != nil ? 2 * typography.rowInset : 0),
+                    + (plan.workerSessionId != nil ? 2 * typography.rowInset : 0),
                 cardHeight: height)
             values[key] = layout
             touch(key)
-            estimatedBytes += plan.taskId != nil ? 512 : 512 + plan.steps.reduce(0) { $0 + $1.text.utf16.count * 8 }
+            estimatedBytes += plan.workerSessionId != nil ? 512 : 512 + plan.steps.reduce(0) { $0 + $1.text.utf16.count * 8 }
             evictIfNeeded()
             return layout
         }

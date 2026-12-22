@@ -59,19 +59,19 @@ print(json.dumps({"status":response.status,"body":json.loads(response.read(4096)
 `;
 
 const reads = [
-  /^\/client\/v1\/(projects|tasks|sessions|me|events|capabilities|search|settings\/project-directories|provider-settings\/task-creation)$/,
+  /^\/client\/v1\/(projects|worker-sessions|sessions|me|events|capabilities|search|settings\/project-directories|provider-settings\/task-creation)$/,
   /^\/client\/v2\/events$/,
   /^\/client\/v1\/(projects|chats)\/create$/,
-  /^\/client\/v1\/projects\/[^/]+\/(avatar|discussion|management|task-hierarchy|session-hierarchy|tasks)$/,
-  /^\/client\/v1\/tasks\/[^/]+\/management$/,
-  /^\/client\/v1\/sessions\/[^/]+\/(messages|capabilities|composer|resources|audio|tasks|task-startup|images|quick-messages|message-queue|conversation-commands|usage|detail|detail\/(events|capabilities)|preparation|coordination-history)$/,
+  /^\/client\/v1\/projects\/[^/]+\/(avatar|discussion|management|worker-session-hierarchy|session-hierarchy|worker-sessions)$/,
+  /^\/client\/v1\/worker-sessions\/[^/]+\/management$/,
+  /^\/client\/v1\/sessions\/[^/]+\/(messages|capabilities|composer|resources|audio|worker-sessions|session-startup|images|quick-messages|message-queue|conversation-commands|usage|detail|detail\/(events|capabilities)|preparation|coordination-history)$/,
   /^\/client\/v1\/commands\/[a-zA-Z0-9_-]{8,128}$/
 ];
 const writes = [
   /^\/client\/v1\/projects\/git\/(options|refresh|switch-preview|switch|port-preview|port)$/,
   /^\/client\/v1\/(projects\/(create|browse-directory)|chats\/create)$/,
-  /^\/client\/v1\/projects\/[^/]+\/(discussion|tasks)$/,
-  /^\/client\/v1\/sessions\/[^/]+\/(messages|message-deliveries|message-queue|cancel-queued-message|stop|tasks|read-receipt|image-uploads|approval|user-input|collaboration-confirmation|composer|update|conversation-commands|preparation|preparation\/[^/]+\/cancel|inspector\/read)$/
+  /^\/client\/v1\/projects\/[^/]+\/(discussion|worker-sessions)$/,
+  /^\/client\/v1\/sessions\/[^/]+\/(messages|message-deliveries|message-queue|cancel-queued-message|stop|worker-sessions|read-receipt|image-uploads|approval|user-input|collaboration-confirmation|composer|update|conversation-commands|preparation|preparation\/[^/]+\/cancel|inspector\/read)$/
 ];
 
 export function workspacePath(method, raw) {

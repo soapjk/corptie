@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { mkdir, open } from "node:fs/promises";
 import { dirname } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { backup, DatabaseSync } from "node:sqlite";
 import { isMainThread } from "node:worker_threads";
 import { contractError } from "./receiptContracts.mjs";
 import { ensureStoreWriteReceiptTable } from "../store/storeWriteReceipts.mjs";
@@ -17,21 +17,87 @@ if (isMainThread) {
   throw Object.assign(new Error("Run isolation SQLite is available only inside a dedicated Worker."), { code: "DATABASE_WORKER_REQUIRED" });
 }
 
+// This Worker owns control/isolation.sqlite. It never shares the Store's
+// user_version or its migration transaction. Inspect the actual table so a
+// fresh installation and a restarted Worker never replay the conversion.
+function needsOwnerUpgrade(db) {
+  const columns = new Set(db.prepare("PRAGMA table_info(isolation_runs)").all().map(row => row.name));
+  if (!columns.size) return false;
+  if (!columns.has("logical_session_id") || columns.has("task_id") === columns.has("worker_session_id"))
+    throw contractError("RUN_OWNER_SCHEMA_INVALID", "Isolation Run owner columns are ambiguous.");
+  return columns.has("task_id");
+}
+
+async function backupOwners(db, path) {
+  const version = db.prepare("PRAGMA data_version").get().data_version;
+  const target = path + ".before-session-identity-" + randomUUID() + ".sqlite";
+  const file = await open(target, "wx", 0o600);
+  await file.close();
+  await backup(db, target);
+  const copy = new DatabaseSync(target,{readOnly:true});
+  try {
+    if (copy.prepare("PRAGMA quick_check").get().quick_check !== "ok" || !needsOwnerUpgrade(copy))
+      throw contractError("RUN_OWNER_BACKUP_INVALID", "Isolation Run backup could not be verified.");
+  } finally { copy.close(); }
+  return version;
+}
+
+function upgradeOwners(db) {
+  // An isolated Run records its authenticated startup Session. The old task
+  // key cannot stand in for that Session. Refuse conflicting ownership evidence
+  // rather than choosing a principal from multiple possible routes.
+  const conflict = db.prepare(`SELECT 1 FROM isolation_runs
+    WHERE NULLIF(trim(logical_session_id),'') IS NULL OR NULLIF(trim(task_id),'') IS NULL
+      OR (run_context_json IS NOT NULL AND (
+        json_type(run_context_json)<>'object'
+        OR (json_type(run_context_json,'$.logicalSessionId') IS NOT NULL
+          AND json_extract(run_context_json,'$.logicalSessionId') IS NOT logical_session_id)
+        OR (json_type(run_context_json,'$.taskId') IS NOT NULL AND json_extract(run_context_json,'$.taskId') IS NOT task_id)
+        OR (json_type(run_context_json,'$.workerSessionId') IS NOT NULL
+          AND json_extract(run_context_json,'$.workerSessionId') IS NOT logical_session_id)))
+    UNION ALL SELECT 1 FROM isolation_runs GROUP BY task_id HAVING COUNT(DISTINCT logical_session_id)>1
+    UNION ALL SELECT 1 FROM isolation_runs GROUP BY logical_session_id HAVING COUNT(DISTINCT task_id)>1
+    LIMIT 1`).get();
+  if (conflict) throw contractError("RUN_OWNER_CONFLICT", "Cannot resolve the authenticated owner of an isolation Run.");
+  // Only the live context changes. Signed receipts, request hashes, process
+  // leases, fences and execution evidence remain byte-for-byte intact.
+  db.exec(`ALTER TABLE isolation_runs RENAME COLUMN task_id TO worker_session_id;
+    UPDATE isolation_runs SET worker_session_id=logical_session_id,
+      run_context_json=CASE WHEN run_context_json IS NOT NULL THEN json_set(
+        json_remove(run_context_json,'$.taskId'),'$.logicalSessionId',logical_session_id,
+        '$.workerSessionId',logical_session_id) END`);
+  if (db.prepare("PRAGMA foreign_key_check").get())
+    throw contractError("RUN_OWNER_INTEGRITY", "Isolation Run references failed validation.");
+}
+
 export class RunIsolationSqlStore {
   constructor(path, { clock = () => new Date() } = {}) { this.path = path; this.clock = clock; this.db = null; this.depth = 0; }
 
   async initialize() {
+    if (this.db) return;
     await mkdir(dirname(this.path), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(this.path);
-    this.db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;");
-    this.db.exec(SCHEMA);
-    // The transport recovers a lost write response from this table, so it must
-    // exist before the Worker reports itself ready.
-    ensureStoreWriteReceiptTable(this.db);
-    this.db.exec(`CREATE TABLE IF NOT EXISTS run_execution_evidence(
-      run_id TEXT NOT NULL REFERENCES isolation_runs(run_id) ON DELETE CASCADE,
-      generation INTEGER NOT NULL,evidence_json TEXT NOT NULL,created_at TEXT NOT NULL,output_taken INTEGER NOT NULL DEFAULT 0,
-      PRIMARY KEY(run_id,generation));`);
+    try {
+      this.db.exec("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;");
+      const version = needsOwnerUpgrade(this.db) ? await backupOwners(this.db, this.path) : null;
+      this.transaction(() => {
+        if (needsOwnerUpgrade(this.db)) {
+          if (version !== this.db.prepare("PRAGMA data_version").get().data_version)
+            throw contractError("RUN_OWNER_SOURCE_CHANGED", "Isolation Run database changed during backup.");
+          upgradeOwners(this.db);
+        }
+        this.db.exec(SCHEMA);
+        // The transport must recover lost write responses before reporting ready.
+        ensureStoreWriteReceiptTable(this.db);
+        this.db.exec(`CREATE TABLE IF NOT EXISTS run_execution_evidence(
+          run_id TEXT NOT NULL REFERENCES isolation_runs(run_id) ON DELETE CASCADE,
+          generation INTEGER NOT NULL,evidence_json TEXT NOT NULL,created_at TEXT NOT NULL,output_taken INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY(run_id,generation));`);
+      });
+    } catch (error) {
+      this.close();
+      throw error;
+    }
   }
 
   saveExecutionEvidence(runId, generation, evidence) {
@@ -59,8 +125,8 @@ export class RunIsolationSqlStore {
   // together, and the domain methods below open their own transactions.
   transaction(callback) {
     if (this.depth > 0) return callback();
-    this.depth++;
     this.db.exec("BEGIN IMMEDIATE");
+    this.depth++;
     try { const result = callback(); this.db.exec("COMMIT"); return result; }
     catch (error) { try { this.db.exec("ROLLBACK"); } catch {} throw error; }
     finally { this.depth--; }
@@ -71,14 +137,17 @@ export class RunIsolationSqlStore {
       const replay = this.db.prepare("SELECT request_hash, run_id FROM run_idempotency WHERE logical_session_id=? AND operation=? AND idempotency_key=?").get(input.logicalSessionId, "prepare", input.idempotencyKey);
       if (replay) {
         if (replay.request_hash !== input.requestHash) throw contractError("IDEMPOTENCY_CONFLICT", "prepareRun idempotency key was reused with different input.");
-        return { run: this.getRun(replay.run_id), replay: true };
+        const run = this.getRun(replay.run_id);
+        if (!run || run.logicalSessionId !== input.logicalSessionId || run.workerSessionId !== input.workerSessionId)
+          throw contractError("RUN_UNAUTHORIZED", "Isolation Run belongs to a different Session.");
+        return { run, replay: true };
       }
       this.db.prepare(`INSERT INTO isolation_runs
-        (run_id,mode,logical_session_id,task_id,repository_id,worktree_id,state,outcome,generation,root_relative_path,
+        (run_id,mode,logical_session_id,worker_session_id,repository_id,worktree_id,state,outcome,generation,root_relative_path,
          owner_nonce,quota_bytes,observed_bytes,fencing_token,resource_version,created_at,updated_at,retention_policy_version,
          retain_until,pinned,heartbeat_at,run_context_json,phase_timestamps_json,startup_ref_json,snapshot_ref_json,toolset_ref_json,source_fingerprint,error_json)
          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
-        input.runId,input.mode,input.logicalSessionId,input.taskId,input.repositoryId,input.worktreeId,"allocated",null,input.generation,
+        input.runId,input.mode,input.logicalSessionId,input.workerSessionId,input.repositoryId,input.worktreeId,"allocated",null,input.generation,
         input.rootRelativePath,input.ownerNonce,input.quotaBytes,0,1,1,input.now,input.now,input.retentionPolicyVersion,null,0,input.now,null,JSON.stringify({readyAt:null,startedAt:null,stoppedAt:null,completedAt:null}),
         JSON.stringify(input.startupBindingReceiptRef),JSON.stringify(input.repositorySourceSnapshotReceiptRef),JSON.stringify(input.toolsetValidationReceiptPointer),input.sourceFingerprint,null);
       this.db.prepare("INSERT INTO run_idempotency(logical_session_id,operation,idempotency_key,request_hash,run_id,created_at) VALUES(?,?,?,?,?,?)")
@@ -210,7 +279,7 @@ export class RunIsolationSqlStore {
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS data_root_bindings(binding_id TEXT PRIMARY KEY,canonical_path_hash TEXT NOT NULL,mount_path_hash TEXT NOT NULL,volume_uuid TEXT NOT NULL,device_id TEXT NOT NULL,root_inode TEXT NOT NULL,filesystem_type TEXT NOT NULL,marker_nonce TEXT NOT NULL,state TEXT NOT NULL,verified_at TEXT NOT NULL,fallback_policy_json TEXT NOT NULL,resource_version INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS isolation_runs(run_id TEXT PRIMARY KEY,mode TEXT NOT NULL,logical_session_id TEXT NOT NULL,task_id TEXT NOT NULL,repository_id TEXT,worktree_id TEXT,state TEXT NOT NULL,outcome TEXT,generation INTEGER NOT NULL,root_relative_path TEXT NOT NULL,owner_nonce TEXT NOT NULL,quota_bytes INTEGER NOT NULL,observed_bytes INTEGER NOT NULL,fencing_token INTEGER NOT NULL,resource_version INTEGER NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,retention_policy_version TEXT NOT NULL,retain_until TEXT,pinned INTEGER NOT NULL,heartbeat_at TEXT NOT NULL,run_context_json TEXT,phase_timestamps_json TEXT NOT NULL,startup_ref_json TEXT NOT NULL,snapshot_ref_json TEXT,toolset_ref_json TEXT,source_fingerprint TEXT,observation_id TEXT,error_json TEXT);
+CREATE TABLE IF NOT EXISTS isolation_runs(run_id TEXT PRIMARY KEY,mode TEXT NOT NULL,logical_session_id TEXT NOT NULL,worker_session_id TEXT NOT NULL,repository_id TEXT,worktree_id TEXT,state TEXT NOT NULL,outcome TEXT,generation INTEGER NOT NULL,root_relative_path TEXT NOT NULL,owner_nonce TEXT NOT NULL,quota_bytes INTEGER NOT NULL,observed_bytes INTEGER NOT NULL,fencing_token INTEGER NOT NULL,resource_version INTEGER NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,retention_policy_version TEXT NOT NULL,retain_until TEXT,pinned INTEGER NOT NULL,heartbeat_at TEXT NOT NULL,run_context_json TEXT,phase_timestamps_json TEXT NOT NULL,startup_ref_json TEXT NOT NULL,snapshot_ref_json TEXT,toolset_ref_json TEXT,source_fingerprint TEXT,observation_id TEXT,error_json TEXT);
 CREATE TABLE IF NOT EXISTS run_idempotency(logical_session_id TEXT NOT NULL,operation TEXT NOT NULL,idempotency_key TEXT NOT NULL,request_hash TEXT NOT NULL,run_id TEXT NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(logical_session_id,operation,idempotency_key));
 CREATE TABLE IF NOT EXISTS resource_leases(lease_id TEXT PRIMARY KEY,run_id TEXT NOT NULL REFERENCES isolation_runs(run_id),kind TEXT NOT NULL,resource_key TEXT NOT NULL,owner_nonce TEXT NOT NULL,state TEXT NOT NULL,fence INTEGER NOT NULL,resource_version INTEGER NOT NULL,acquired_at TEXT NOT NULL,heartbeat_at TEXT NOT NULL,expires_at TEXT NOT NULL,released_at TEXT,metadata_json TEXT);
 CREATE UNIQUE INDEX IF NOT EXISTS active_resource_key ON resource_leases(kind,resource_key) WHERE state='active';
@@ -226,7 +295,7 @@ CREATE TABLE IF NOT EXISTS retention_policies(policy_version TEXT PRIMARY KEY,su
 INSERT OR IGNORE INTO retention_policies VALUES('run-retention-v1',0,259200,21600,86400,1209600,'2026-08-30T00:00:00.000Z');
 `;
 
-function mapRun(row){return {runId:row.run_id,mode:row.mode,logicalSessionId:row.logical_session_id,taskId:row.task_id,repositoryId:row.repository_id,worktreeId:row.worktree_id,state:row.state,outcome:row.outcome,generation:Number(row.generation),rootRelativePath:row.root_relative_path,ownerNonce:row.owner_nonce,quotaBytes:Number(row.quota_bytes),observedBytes:Number(row.observed_bytes),fencingToken:Number(row.fencing_token),resourceVersion:Number(row.resource_version),createdAt:row.created_at,updatedAt:row.updated_at,retentionPolicyVersion:row.retention_policy_version,retainUntil:row.retain_until,pinned:Boolean(row.pinned),heartbeatAt:row.heartbeat_at,runContext:parse(row.run_context_json),phaseTimestamps:parse(row.phase_timestamps_json),startupBindingReceiptRef:parse(row.startup_ref_json),repositorySourceSnapshotReceiptRef:parse(row.snapshot_ref_json),toolsetValidationReceiptPointer:parse(row.toolset_ref_json),sourceFingerprint:row.source_fingerprint,observationId:row.observation_id,error:parse(row.error_json)}}
+function mapRun(row){return {runId:row.run_id,mode:row.mode,logicalSessionId:row.logical_session_id,workerSessionId:row.worker_session_id,repositoryId:row.repository_id,worktreeId:row.worktree_id,state:row.state,outcome:row.outcome,generation:Number(row.generation),rootRelativePath:row.root_relative_path,ownerNonce:row.owner_nonce,quotaBytes:Number(row.quota_bytes),observedBytes:Number(row.observed_bytes),fencingToken:Number(row.fencing_token),resourceVersion:Number(row.resource_version),createdAt:row.created_at,updatedAt:row.updated_at,retentionPolicyVersion:row.retention_policy_version,retainUntil:row.retain_until,pinned:Boolean(row.pinned),heartbeatAt:row.heartbeat_at,runContext:parse(row.run_context_json),phaseTimestamps:parse(row.phase_timestamps_json),startupBindingReceiptRef:parse(row.startup_ref_json),repositorySourceSnapshotReceiptRef:parse(row.snapshot_ref_json),toolsetValidationReceiptPointer:parse(row.toolset_ref_json),sourceFingerprint:row.source_fingerprint,observationId:row.observation_id,error:parse(row.error_json)}}
 function mapLease(row){return {leaseId:row.lease_id,runId:row.run_id,kind:row.kind,resourceKey:row.resource_key,ownerNonce:row.owner_nonce,state:row.state,fencingToken:Number(row.fence),resourceVersion:Number(row.resource_version),acquiredAt:row.acquired_at,heartbeatAt:row.heartbeat_at,expiresAt:row.expires_at,releasedAt:row.released_at,metadata:parse(row.metadata_json)}}
 function mapProcess(row){return {runId:row.run_id,role:row.role,generation:Number(row.generation),pid:Number(row.pid),kernelStartTime:row.kernel_start_time,pgid:Number(row.pgid),executableHash:row.executable_hash,runTokenHash:row.run_token_hash,serverHandleId:row.server_handle_id,state:row.state,observedAt:row.observed_at,exitAt:row.exit_at}}
 function mapCleanup(row){return {cleanupOperationId:row.cleanup_operation_id,runId:row.run_id,idempotencyKey:row.idempotency_key,requestHash:row.request_hash,state:row.state,outcome:row.outcome,ownerNonce:row.owner_nonce,fence:Number(row.fence),resourceVersion:Number(row.resource_version),sourceIdentityHash:row.source_identity_hash,trashIdentityHash:row.trash_identity_hash,startedAt:row.started_at,finishedAt:row.finished_at,error:parse(row.error_json),receipt:parse(row.receipt_json)}}

@@ -137,7 +137,7 @@ public struct ClientWorktreeAssociation: Decodable, Equatable, Sendable {
     public let sessionId: String?
     public let title: String?
     public let active: Bool
-    public let taskId: String?
+    public let workerSessionId: String?
     public let taskTitle: String?
 }
 
@@ -388,7 +388,7 @@ public struct ClientWorktreeCompletionEvidence: Decodable, Equatable, Sendable {
 public struct ClientWorktreeGraphExecution: Decodable, Equatable, Sendable {
     public struct Step: Decodable, Equatable, Sendable {
         public let kind: String
-        public let rootTaskId: String?
+        public let rootWorkerSessionId: String?
         public var rootLogicalSessionId: String? = nil
     }
     public let index: Int
@@ -398,9 +398,9 @@ public struct ClientWorktreeGraphExecution: Decodable, Equatable, Sendable {
         guard steps.indices.contains(index), steps[index].kind == "acceptance" else { return nil }
         return steps[index].rootLogicalSessionId
     }
-    public var acceptanceTaskID: String? {
+    public var acceptanceWorkerSessionID: String? {
         guard steps.indices.contains(index), steps[index].kind == "acceptance" else { return nil }
-        return steps[index].rootTaskId
+        return steps[index].rootWorkerSessionId
     }
 }
 
@@ -493,7 +493,7 @@ public struct ClientWorktreeConflictResolution: Decodable, Equatable, Sendable {
     public var decisionNotice: ClientUserDecisionNotice?
     public let status: String
     public let worktreeId: String?
-    public let taskId: String?
+    public let workerSessionId: String?
     public let sessionId: String?
     public let roleId: String?
     public let agentName: String?
@@ -503,7 +503,7 @@ public struct ClientWorktreeConflictResolution: Decodable, Equatable, Sendable {
         case decisionNotice
         case status
         case worktreeId
-        case taskId
+        case workerSessionId
         case sessionId
         case roleId = "agentId"
         case agentName
@@ -529,7 +529,7 @@ public struct ClientWorktreeConflictAutomation: Decodable, Equatable, Sendable {
     public let status: String
     public let scopeWorktreeIds: [String]
     public let completedWorktreeIds: [String]
-    public let taskId: String?
+    public let workerSessionId: String?
     public let sessionId: String?
     public let sessionName: String?
     public let roleId: String?
@@ -545,7 +545,7 @@ public struct ClientWorktreeConflictAutomation: Decodable, Equatable, Sendable {
         case status
         case scopeWorktreeIds
         case completedWorktreeIds
-        case taskId
+        case workerSessionId
         case sessionId
         case sessionName
         case roleId = "agentId"
@@ -612,7 +612,7 @@ public struct ClientWorktreePlanRequest: Encodable, Sendable {
         let usesChildren = normalized == "merge_children" || normalized == "sync_children"
         let sync = normalized == "sync_children" || normalized == "sync_main"
         let sources = usesChildren && (own || hierarchy.role != "child")
-            ? children(own ? hierarchy.taskId : hierarchy.rootTaskId) : [worktreeID]
+            ? children(own ? hierarchy.workerSessionId : hierarchy.rootWorkerSessionId) : [worktreeID]
         return try Self(operation: sync ? .synchronize : .merge, sources: sources, target: target,
                         taskScope: hierarchy.scope(action, receiptId: receiptID),
                         syncStrategy: action == "sync_main" ? "merge" : nil)
@@ -718,8 +718,8 @@ public struct ClientBranchComparison: Decodable, Sendable {
 }
 
 public struct ClientWorktreeDeliveryDiagnosis: Decodable, Equatable, Sendable {
-    public let taskId: String
-    public let parentTaskId: String?
+    public let workerSessionId: String
+    public let parentWorkerSessionId: String?
     public let worktreeId: String?
     public let taskTitle: String?
     public let sessionId: String?

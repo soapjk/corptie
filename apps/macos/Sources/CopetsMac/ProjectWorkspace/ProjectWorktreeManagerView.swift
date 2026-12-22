@@ -403,10 +403,10 @@ struct RepositoryWorktreeManagerView: View {
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(CorptiePalette.secondaryText)
                     Spacer()
-                    Button(run.conflictCorptieTaskId == nil
+                    Button(run.conflictWorkerSessionId == nil
                         ? L10n("Resolve Conflicts…")
                         : L10n("Open Conflict CorptieTask")) {
-                        if run.conflictCorptieTaskId == nil {
+                        if run.conflictWorkerSessionId == nil {
                             pendingConflictRun = run
                         } else {
                             backendClient.createIntegrationConflictCorptieTask(
@@ -419,9 +419,9 @@ struct RepositoryWorktreeManagerView: View {
                     .controlSize(.small)
                     .disabled(
                         backendClient.isCreatingIntegrationConflictCorptieTask
-                            || (run.conflictCorptieTaskId == nil && status.eligibleAgents.isEmpty)
+                            || (run.conflictWorkerSessionId == nil && status.eligibleAgents.isEmpty)
                     )
-                    .help(status.eligibleAgents.isEmpty && run.conflictCorptieTaskId == nil
+                    .help(status.eligibleAgents.isEmpty && run.conflictWorkerSessionId == nil
                         ? L10n("Add an IC Role to this Project before creating the resolution CorptieTask")
                         : L10n("Create and immediately start a CorptieTask to resolve these merge conflicts"))
                 }

@@ -210,13 +210,13 @@ struct PadTimelineProjectionTests {
     @Test func openChecklistIsPinnedAndItsClosedRevisionReturnsToHistory() throws {
         let workspace = PadWorkspace()
         workspace.sessions = [try padBoundSession("session:pinned", logicalID: "logical:pinned",
-                                                   taskID: "task:one", projectID: "project")]
+                                                   workerSessionID: "task:one", projectID: "project")]
         workspace.rebuildGroups()
         workspace.selection = "session:pinned"
         func message(_ revision: Int, closed: Bool) throws -> ClientMessage {
             let data = Data("""
             {"id":"checklist","type":"executionChecklist","text":"","executionPlan":{
-            "schemaVersion":1,"logicalSessionId":"logical:pinned","taskId":"task:one","planId":"checklist","revision":\(revision),
+            "schemaVersion":1,"logicalSessionId":"logical:pinned","workerSessionId":"task:one","planId":"checklist","revision":\(revision),
             "closed":\(closed),"lifecycle":"active","steps":[],"updatedAt":"2026-11-29T00:00:00Z"}}
             """.utf8)
             return try JSONDecoder().decode(ClientMessage.self, from: data)
@@ -226,7 +226,7 @@ struct PadTimelineProjectionTests {
         #expect(workspace.displayEntries.isEmpty)
         let original = workspace.sessions
         workspace.sessions = [try padBoundSession("session:pinned", logicalID: "logical:other",
-                                                   taskID: "task:one", projectID: "project")]
+                                                   workerSessionID: "task:one", projectID: "project")]
         workspace.rebuildGroups()
         #expect(workspace.pinnedChecklist == nil)
         #expect(workspace.displayEntries.map(\.id) == ["message:checklist"])

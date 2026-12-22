@@ -28,9 +28,9 @@ async function fixture() {
   await store.quickMessageBuild;
   const agent = store.createAgent({ name: "Test" });
   store.createProject({ id: "project", name: "Project", contributorAgentIds: [agent.agentId] });
-  for (const id of ["a", "b"]) store.createTask({ id, projectId: "project", title: id });
-  for (const [id, taskId] of [["one", "a"], ["two", "b"], ["other", "a"]]) {
-    store.createSession({ id, taskId, projectId: "project", title: id, sessionKind: "worker" });
+  for (const id of ["one", "two", "other"]) {
+    store.createWorkerSession({ id, projectId: "project", title: id, mainAgentId: agent.agentId });
+    store.createSession({ id, workerSessionId: id, agentId: agent.agentId, projectId: "project", title: id, sessionKind: "worker" });
   }
   const write = (id, text = "检查布局", extra = {}, session = "one") => store.upsertTimelineItemProjection(session,
     { id, text, type: "userMessage", createdAt: "2026-01-01T00:00:00Z", ...extra });
@@ -71,16 +71,17 @@ test("scope membership, common last-use removal and Session deletion invalidate 
   try {
     const { store, write } = f;
     write("1", "总结一下"); write("2", "总结一下"); write("3", "总结一下", {}, "two");
-    assert.equal(readQuickMessages(store, "other").items.find(i => i.text === "总结一下").count, 2);
+    assert.equal(readQuickMessages(store, "one").items.find(i => i.text === "总结一下").count, 2);
+    assert.equal(readQuickMessages(store, "other").items.find(i => i.text === "总结一下").scope, "common");
     assert.equal(readQuickMessages(store, "two").items.find(i => i.text === "总结一下").scope, "common");
     const cached = readQuickMessages(store, "one");
     write("unrelated", "别的任务内容", {}, "two");
     assert.equal(readQuickMessages(store, "one"), cached, "unrelated non-common writes retain the cached result");
     write("3", "总结一下", { status: "cancelled" }, "two");
     assert.ok(!readQuickMessages(store, "two").items.some(i => i.text === "总结一下"));
-    store.bindSessionToTask("one", "b", "project");
     assert.ok(!readQuickMessages(store, "other").items.some(i => i.text === "总结一下"));
-    assert.equal(readQuickMessages(store, "two").items.find(i => i.text === "总结一下").count, 2);
+    write("3", "总结一下", { status: "completed" }, "two");
+    assert.equal(readQuickMessages(store, "two").items.find(i => i.text === "总结一下").scope, "common");
     store.deleteSession("one");
     assert.ok(!readQuickMessages(store, "two").items.some(i => i.text === "总结一下"));
   } finally { await f.close(); }

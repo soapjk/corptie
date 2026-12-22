@@ -17,53 +17,54 @@ test("unknown preserves unresolved attention, explicit resolution and new scope 
 
 test("cancelling absent summary project leaves a newly created Task untouched", () => {
   const writes = [];
-  const task = { id: "task:new", resource_version: 1, user_summary_json: null };
+  const task = { id: "session:worker-new", ownership_revision: 1, user_summary_json: null };
   const repository = new TaskSummaryRepository({
-    getTask: () => task,
+    getWorkerSession: () => task,
     runInTransaction: (body) => body(),
     db: { run: (sql) => writes.push(sql) },
     scheduleSave: () => assert.fail("No Task change should be saved")
   });
   repository.cancel(task.id);
-  assert.equal(task.resource_version, 1);
+  assert.equal(task.ownership_revision, 1);
   assert.equal(task.user_summary_json, null);
-  assert.equal(writes.some((sql) => /UPDATE tasks\b/.test(sql)), false);
+  assert.equal(writes.some((sql) => /UPDATE logical_sessions\b/.test(sql)), false);
 });
 
 test("repeated capability blockers do not rewrite Task versions or job generations", () => {
   const repository = new TaskSummaryRepository({
     runInTransaction: (body) => body(),
+    getWorkerSession: id => ({id}),
     selectOne: () => ({ status: "blocked", error_code: "BACKGROUND_AGENT_UNAVAILABLE" }),
     db: { run: () => assert.fail("same blocker must be a no-op") }
   });
-  repository.block("task:1", "BACKGROUND_AGENT_UNAVAILABLE");
+  repository.block("session:worker-1", "BACKGROUND_AGENT_UNAVAILABLE");
 });
 
 test("cancelling an existing summary still invalidates its content", () => {
   const writes = [];
   const content = { focus: "Previous focus" };
   const repository = new TaskSummaryRepository({
-    getTask: () => ({ user_summary_json: JSON.stringify({ state: "ready", content }) }),
+    getWorkerSession: () => ({ user_summary_json: JSON.stringify({ state: "ready", content }) }),
     runInTransaction: (body) => body(),
     db: { run: (sql, parameters) => writes.push({ sql, parameters }) },
     scheduleSave: () => {}
   });
-  repository.cancel("task:existing");
-  const update = writes.find(({ sql }) => /UPDATE tasks\b/.test(sql));
+  repository.cancel("session:worker-existing");
+  const update = writes.find(({ sql }) => /UPDATE logical_sessions\b/.test(sql));
   assert.deepEqual(JSON.parse(update.parameters[0]), { state: "stale", content });
 });
 
 test("read projection downgrades stale summaries without modifying persisted content", () => {
-  const task = { title: "Task", description: "Definition", revision: 2,
-    current_session_id: "session:1", lifecycle_state: "in_progress", execution_status: "idle" };
+  const task = { id: "session:worker", title: "Task", description: "Definition", revision: 2,
+    legacy_session_id: "session:1", lifecycle_state: "in_progress", execution_status: "idle" };
   const summary = { state: "ready", content: { schemaVersion: 1, focus: "Focus", basis: {
-    taskRevision: 2, sessionID: "session:1", lifecycleState: "in_progress",
+    workerSessionId: task.id, taskRevision: 2, sessionID: "session:1", lifecycleState: "in_progress",
     definitionHash: taskSummaryDefinitionHash(task), promptVersion: TASK_SUMMARY_PROMPT_VERSION
   } } };
   task.user_summary_json = JSON.stringify(summary);
   assert.deepEqual(presentTaskSummary(task), summary);
-  for (const patch of [{ revision: 3 }, { description: "Changed without revision" },
-    { current_session_id: "session:2" }, { archived: true }, { execution_status: "running" },
+  for (const patch of [{ revision: 3 }, { title: "Changed without revision" }, {id:"session:foreign"},
+    { legacy_session_id: "session:2" }, { archived: true }, { execution_status: "running" },
     { deletion_status: "deleting" }, { lifecycle_state: "done" }]) {
     const projected = presentTaskSummary({ ...task, ...patch });
     assert.equal(projected.state, "stale");
@@ -77,10 +78,10 @@ function fixture() {
   const published = [];
   const repository = new TaskSummaryRepository({
     runInTransaction: (body) => body(),
-    getTask: () => ({ title: "现有标题", auto_title_enabled: 1, user_summary_json: null }),
+    getWorkerSession: () => ({ title: "现有标题", auto_title_enabled: 1, user_summary_json: null }),
     db: { run: (sql, parameters) => writes.push({ sql, parameters }) }
   });
-  const claim = { taskID: "task:1", generation: 2, operationID: "summary:2", basis: { hash: "basis:2", sessionID: "session:1" } };
+  const claim = { workerSessionId: "session:worker-1", generation: 2, operationID: "summary:2", basis: { hash: "basis:2", sessionID: "session:1" } };
   repository.get = () => ({ generation: 2, operation_id: "summary:2", status: "running" });
   repository.basis = () => claim.basis;
   repository.publish = (...values) => published.push(values);
@@ -92,8 +93,8 @@ test("successful summary stores exactly the content published to the card", () =
   assert.equal(repository.complete(claim, { focus: "Focus", sourceRefs: ["message:1"] }, {
     providerId: "provider:1", inputHash: "input:hash"
   }), true);
-  assert.match(writes[0].sql, /INSERT INTO task_summary_versions/);
-  assert.deepEqual(writes[0].parameters.slice(0, 5), ["task:1", 2, "summary:2", "basis:2", "input:hash"]);
+  assert.match(writes[0].sql, /INSERT INTO session_summary_versions/);
+  assert.deepEqual(writes[0].parameters.slice(0, 5), ["session:worker-1", 2, "summary:2", "basis:2", "input:hash"]);
   assert.match(writes[0].parameters[5], /^[a-f0-9]{64}$/);
   assert.deepEqual(JSON.parse(writes[0].parameters[6]), published[0][2]);
   assert.equal(published[0][1], "ready");
@@ -102,7 +103,7 @@ test("successful summary stores exactly the content published to the card", () =
 test("automatic title and summary publish together with post-rename basis and audit", () => {
   const { repository, claim, writes, published } = fixture();
   const task = { title: "旧标题" };
-  repository.store.getTask = () => task;
+  repository.store.getWorkerSession = () => task;
   repository.basis = () => ({ ...claim.basis, hash: task.title === "旧标题" ? "basis:2" : "renamed" });
   repository.store.renameSession = (id, title) => {
     assert.equal(id, claim.basis.sessionID);
@@ -117,16 +118,16 @@ test("automatic title and summary publish together with post-rename basis and au
 
 test("unchanged suggested title produces no title write", () => {
   const { repository, claim, writes } = fixture();
-  repository.store.getTask = () => ({ title: "相同标题" });
+  repository.store.getWorkerSession = () => ({ title: "相同标题" });
   repository.complete(claim, { suggestedTitle: "相同标题" });
-  assert.ok(writes.every(({ sql }) => !sql.startsWith("UPDATE tasks SET title=")));
+  assert.ok(writes.every(({ sql }) => !sql.startsWith("UPDATE logical_sessions SET title=")));
 });
 
 test("disabling automatic titles during generation keeps the current title but still publishes the summary", () => {
   const { repository, claim, writes, published } = fixture();
-  repository.store.getTask = () => ({ title: "手动标题", auto_title_enabled: 0 });
+  repository.store.getWorkerSession = () => ({ title: "手动标题", auto_title_enabled: 0 });
   assert.equal(repository.complete(claim, { suggestedTitle: "模型标题", focus: "继续工作" }), true);
-  assert.ok(writes.every(({ sql }) => !sql.startsWith("UPDATE tasks SET title=")));
+  assert.ok(writes.every(({ sql }) => !sql.startsWith("UPDATE logical_sessions SET title=")));
   assert.equal(published[0][1], "ready");
   assert.equal(published[0][2].focus, "继续工作");
   assert.equal(published[0][2].titleChange, undefined);
@@ -154,7 +155,22 @@ test("changed basis schedules a fresh generation without recording stale success
   const requested = [];
   repository.request = (id) => requested.push(id);
   assert.equal(repository.complete(claim, {}), false);
-  assert.deepEqual(requested, ["task:1"]);
+  assert.deepEqual(requested, ["session:worker-1"]);
   assert.deepEqual(writes, []);
   assert.deepEqual(published, []);
+});
+
+test("summary basis requires the exact public projection of the worker", () => {
+  const worker = {id:"session:worker",project_id:"p",legacy_session_id:"session:public",title:"Worker"};
+  const session = {id:worker.legacy_session_id,workerSessionId:worker.id,logicalSessionId:worker.id,projectId:"p"};
+  const store = {getWorkerSession:()=>worker,getSession:()=>session,selectOne:()=>({revision:3,title_revision:1})};
+  const repository = new TaskSummaryRepository(store);
+  assert.equal(repository.basis(worker.id).sessionID,session.id);
+  for (const changed of [{workerSessionId:"session:other"},{logicalSessionId:"session:shadow"},{projectId:"other"},{deletedAt:"now"}]) {
+    store.getSession=()=>({...session,...changed});
+    assert.equal(repository.basis(worker.id),null);
+  }
+  worker.legacy_session_id=null;
+  store.getSession=assert.fail;
+  assert.equal(repository.basis(worker.id),null);
 });

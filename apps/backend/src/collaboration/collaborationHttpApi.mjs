@@ -19,7 +19,7 @@ export function handleCollaborationHttpRequest({
   onSearchMemory,
   onSearchSkills,
   onLoadSkill,
-  onReportTaskAcceptance
+  onReportWorkerSessionAcceptance
 }) {
   const isInternal = url.pathname.startsWith("/internal/collaboration/");
   const isProductApi = url.pathname === "/collaboration/overview"
@@ -37,7 +37,7 @@ export function handleCollaborationHttpRequest({
           onChannelRequestResolved, onChannelMessageCreated });
       }
       const sessionMetadata = memoryMetadata(request);
-      if (request.method === "POST" && ["/internal/collaboration/tasks/children/create", "/internal/collaboration/tasks/children/instruct"].includes(url.pathname)) {
+      if (request.method === "POST" && ["/internal/collaboration/worker-sessions/children/create", "/internal/collaboration/worker-sessions/children/instruct"].includes(url.pathname)) {
         const coordinator = sessionCollaborationService?.taskCoordinationService;
         if (!coordinator) throw apiError("CAPABILITY_UNAVAILABLE", "Coordination unavailable.", 503);
         const input = await readJson(request);
@@ -46,30 +46,30 @@ export function handleCollaborationHttpRequest({
         const items = create ? input.items.map(item => ({ ...item, action: "create" })) : [{ ...input, action: "send" }];
         return sendJson(response, 202, await coordinator.acceptDispatch(dispatchMetadata(request, sessionMetadata), { items }));
       }
-      if (request.method === "POST" && url.pathname === "/internal/collaboration/tasks/children/deliver") {
+      if (request.method === "POST" && url.pathname === "/internal/collaboration/worker-sessions/children/deliver") {
         const coordinator = sessionCollaborationService?.taskCoordinationService;
         if (!coordinator) throw apiError("CAPABILITY_UNAVAILABLE", "Coordination unavailable.", 503);
         return sendJson(response, 202, await coordinator.deliverChild(dispatchMetadata(request, sessionMetadata), await readJson(request)));
       }
-      if (request.method === "POST" && url.pathname === "/internal/collaboration/tasks/reclaim") {
+      if (request.method === "POST" && url.pathname === "/internal/collaboration/worker-sessions/reclaim") {
         const coordinator = sessionCollaborationService?.taskCoordinationService;
         if (!coordinator) throw apiError("CAPABILITY_UNAVAILABLE", "Coordination unavailable.", 503);
         const metadata = dispatchMetadata(request, sessionMetadata);
-        const { requestKey, taskIds, all } = await readJson(request);
+        const { requestKey, workerSessionIds, all } = await readJson(request);
         if (typeof requestKey !== "string" || !requestKey.trim() || requestKey.length > 100)
           throw apiError("INVALID_INPUT", "A request key is required.", 400);
-        if (all === true && taskIds === undefined)
+        if (all === true && workerSessionIds === undefined)
           return sendJson(response, 202, await coordinator.reclaimAll(metadata, { requestKey }));
-        if (all !== undefined || !Array.isArray(taskIds) || !taskIds.length || taskIds.length > 100 ||
-            taskIds.some(id => typeof id !== "string" || !id.length) || new Set(taskIds).size !== taskIds.length)
+        if (all !== undefined || !Array.isArray(workerSessionIds) || !workerSessionIds.length || workerSessionIds.length > 100 ||
+            workerSessionIds.some(id => typeof id !== "string" || !id.length) || new Set(workerSessionIds).size !== workerSessionIds.length)
           throw apiError("INVALID_INPUT", "Select direct children or request all direct children.", 400);
-        const items = taskIds.map(taskId => ({
-          action: "request_reclamation", taskId, text: "回收直属子任务",
-          idempotencyKey: `reclaim:${requestKey.length}:${requestKey}:${taskId}`
+        const items = workerSessionIds.map(workerSessionId => ({
+          action: "request_reclamation", workerSessionId, text: "回收直属子任务",
+          idempotencyKey: `reclaim:${requestKey.length}:${requestKey}:${workerSessionId}`
         }));
         return sendJson(response, 202, await coordinator.acceptDispatch(metadata, { items }));
       }
-      if (request.method === "POST" && url.pathname === "/internal/collaboration/tasks/auto-reclaim") {
+      if (request.method === "POST" && url.pathname === "/internal/collaboration/worker-sessions/auto-reclaim") {
         const coordinator = sessionCollaborationService?.taskCoordinationService;
         if (!coordinator) throw apiError("CAPABILITY_UNAVAILABLE", "Coordination unavailable.", 503);
         return sendJson(response, 200, await coordinator.setAutoReclaim(dispatchMetadata(request, sessionMetadata), await readJson(request)));
@@ -89,7 +89,7 @@ export function handleCollaborationHttpRequest({
         return sendJson(response, 202, await onSwitchWorkspace(null, await readJson(request), sessionMetadata));
       }
 
-      const sessionRead = request.method === "GET" && /^\/internal\/collaboration\/(?:session-capabilities|(?:tasks|sessions|channels)(?:\/[^/]+)?)$/.test(url.pathname);
+      const sessionRead = request.method === "GET" && /^\/internal\/collaboration\/(?:session-capabilities|(?:worker-sessions|sessions|channels)(?:\/[^/]+)?)$/.test(url.pathname);
       const actorAgentId = sessionRead ? null : await requiredActor(request, core);
 
       if (request.method === "GET" && url.pathname === "/internal/collaboration/session-capabilities") {
@@ -102,7 +102,7 @@ export function handleCollaborationHttpRequest({
         return sendJson(response, 200, { sessions: (await sessionCollaborationService.discoverSessions(sessionMetadata, actorAgentId, {
           agentId: url.searchParams.get("agentId") || undefined,
           projectId: url.searchParams.get("projectId") || undefined,
-          taskId: url.searchParams.get("taskId") || undefined,
+          workerSessionId: url.searchParams.get("workerSessionId") || undefined,
           sessionKind: url.searchParams.get("sessionKind") || undefined
         })) });
       }
@@ -115,37 +115,37 @@ export function handleCollaborationHttpRequest({
         )) });
       }
 
-      if (request.method === "GET" && url.pathname === "/internal/collaboration/tasks") {
+      if (request.method === "GET" && url.pathname === "/internal/collaboration/worker-sessions") {
         if (!sessionCollaborationService) throw apiError("SESSION_COLLABORATION_UNAVAILABLE", "Scoped Task tools are unavailable.", 503);
-        return sendJson(response, 200, { tasks: (await sessionCollaborationService.listTasks(sessionMetadata, actorAgentId)) });
+        return sendJson(response, 200, { workerSessions: (await sessionCollaborationService.listWorkerSessions(sessionMetadata, actorAgentId)) });
       }
 
-      const scopedTaskMatch = url.pathname.match(/^\/internal\/collaboration\/tasks\/([^/]+)$/);
+      const scopedTaskMatch = url.pathname.match(/^\/internal\/collaboration\/worker-sessions\/([^/]+)$/);
       if (request.method === "GET" && scopedTaskMatch) {
         if (!sessionCollaborationService) throw apiError("SESSION_COLLABORATION_UNAVAILABLE", "Scoped Task tools are unavailable.", 503);
-        return sendJson(response, 200, { task: (await sessionCollaborationService.getTask(
+        return sendJson(response, 200, { task: (await sessionCollaborationService.getWorkerSession(
           sessionMetadata, actorAgentId, decodeURIComponent(scopedTaskMatch[1])
         )) });
       }
 
       // Retired clients may still attempt this URL. It can only stage a user
       // decision; no Agent-facing route can execute an unconfirmed deletion.
-      if (request.method === "POST" && url.pathname === "/internal/collaboration/tasks/delete-child") {
+      if (request.method === "POST" && url.pathname === "/internal/collaboration/worker-sessions/delete-child") {
         if (!sessionCollaborationService) throw apiError("CAPABILITY_UNAVAILABLE", "删除确认暂不可用。", 503);
         return sendJson(response, 202, await sessionCollaborationService.requestChildDiscard(dispatchMetadata(request, sessionMetadata), actorAgentId, await readJson(request)));
       }
-      if (request.method === "POST" && url.pathname === "/internal/collaboration/tasks") {
+      if (request.method === "POST" && url.pathname === "/internal/collaboration/worker-sessions") {
         if (!sessionCollaborationService) throw apiError("SESSION_COLLABORATION_UNAVAILABLE", "Scoped Task tools are unavailable.", 503);
         const input = await readJson(request);
-        if (input.parentTaskId != null) throw apiError("INVALID_INPUT", "Use child creation for a child Task.", 400);
-        return sendJson(response, 201, await sessionCollaborationService.createTaskAndSession(
+        if (input.parentWorkerSessionId != null) throw apiError("INVALID_INPUT", "Use child creation for a child Task.", 400);
+        return sendJson(response, 201, await sessionCollaborationService.createWorkerSessionAndSession(
           sessionMetadata, actorAgentId, input
         ));
       }
 
       if (request.method === "POST" && url.pathname === "/internal/collaboration/task-relations") {
         if (!sessionCollaborationService) throw apiError("SESSION_COLLABORATION_UNAVAILABLE", "Scoped Task tools are unavailable.", 503);
-        return sendJson(response, 201, { relationship: (await sessionCollaborationService.relateTasks(
+        return sendJson(response, 201, { relationship: (await sessionCollaborationService.relateWorkerSessions(
           sessionMetadata, actorAgentId, await readJson(request)
         )) });
       }
@@ -157,26 +157,26 @@ export function handleCollaborationHttpRequest({
         )));
       }
 
-      const scopedTaskAction = url.pathname.match(/^\/internal\/collaboration\/tasks\/([^/]+)\/start$/);
+      const scopedTaskAction = url.pathname.match(/^\/internal\/collaboration\/worker-sessions\/([^/]+)\/start$/);
       if (request.method === "POST" && scopedTaskAction) {
         if (!sessionCollaborationService) throw apiError("SESSION_COLLABORATION_UNAVAILABLE", "Scoped Task tools are unavailable.", 503);
         const input = await readJson(request);
-        const taskId = decodeURIComponent(scopedTaskAction[1]);
-        if (input.taskId !== taskId) {
+        const workerSessionId = decodeURIComponent(scopedTaskAction[1]);
+        if (input.workerSessionId !== workerSessionId) {
           throw apiError("TASK_REFERENCE_MISMATCH", "Project Session command Task does not match the HTTP resource.", 409);
         }
-        const result = await sessionCollaborationService.startTask(sessionMetadata, actorAgentId, input);
+        const result = await sessionCollaborationService.startWorkerSession(sessionMetadata, actorAgentId, input);
         return sendJson(response, 200, result);
       }
 
-      if (request.method === "POST" && url.pathname === "/internal/collaboration/tasks/acceptance") {
-        if (!onReportTaskAcceptance) {
+      if (request.method === "POST" && url.pathname === "/internal/collaboration/worker-sessions/acceptance") {
+        if (!onReportWorkerSessionAcceptance) {
           throw apiError("TASK_ACCEPTANCE_UNAVAILABLE", "Task acceptance reporting is unavailable.", 503);
         }
         return sendJson(
           response,
           200,
-          await onReportTaskAcceptance(actorAgentId, await readJson(request), sessionMetadata)
+          await onReportWorkerSessionAcceptance(actorAgentId, await readJson(request), sessionMetadata)
         );
       }
 
@@ -354,7 +354,7 @@ export function handleCollaborationHttpRequest({
             throw recipientAliasError(aliasResolution);
           }
           throw apiError("SESSION_CREATION_RESOURCES_REQUIRED",
-            "Supply an exact recipient Session, or targetProjectId plus sessionAgentId so Corptie can create the target Task and Session.", 400);
+            "Supply an exact recipient Session, or targetProjectId plus sessionAgentId so Corptie can create the target TaskSession.", 400);
         }
         const channelRequest = (await sessionChannelService.requestChannel({
           ...input,
@@ -408,7 +408,7 @@ export async function resolveChannelRecipientSession(service, metadata, actorId,
   const mismatches = [];
   if (input.targetProjectId && recipient.projectId !== input.targetProjectId) mismatches.push("target_project_id");
   if (input.sessionAgentId && recipient.agentId !== input.sessionAgentId) mismatches.push("session_agent_id");
-  if (input.taskId && recipient.taskId !== input.taskId) mismatches.push("task_id");
+  if (input.workerSessionId && recipient.workerSessionId !== input.workerSessionId) mismatches.push("worker_session_id");
   if (mismatches.length > 0) {
     throw apiError(
       "CHANNEL_TARGET_RESOURCE_MISMATCH",
@@ -468,9 +468,9 @@ function recipientAliasError(resolution) {
 }
 
 function safeCollaborationErrorDetails(error) {
-  if (error?.creationRecovery && typeof error.creationRecovery.taskId === "string") {
+  if (error?.creationRecovery && typeof error.creationRecovery.workerSessionId === "string") {
     const value = error.creationRecovery;
-    return { taskId: value.taskId, parentTaskId: value.parentTaskId, startupOperationId: value.startupOperationId,
+    return { workerSessionId: value.workerSessionId, parentWorkerSessionId: value.parentWorkerSessionId, startupOperationId: value.startupOperationId,
       phase: value.phase, retryable: value.retryable === true, nextAction: "read_task_then_retry_same_request" };
   }
   if (!["RECIPIENT_SESSION_ALIAS_AMBIGUOUS", "RECIPIENT_SESSION_NOT_FOUND"].includes(error?.code)) return null;
@@ -488,7 +488,7 @@ function memoryMetadata(request) {
     sessionId: headerText(request, "x-corptie-session-id"),
     providerBindingId: headerText(request, "x-corptie-provider-binding-id"),
     projectId: headerText(request, "x-corptie-project-id") || headerText(request, "x-corptie-work-id"),
-    taskId: headerText(request, "x-corptie-task-id")
+    workerSessionId: headerText(request, "x-corptie-worker-session-id")
   };
 }
 
@@ -499,14 +499,14 @@ function withAuthoritativeBinding(agent, capabilities) {
     providerSessionId: capabilities.providerSessionId,
     currentSessionId: capabilities.sourceSessionId,
     currentProjectId: capabilities.projectId,
-    currentTaskId: capabilities.taskId,
+    currentWorkerSessionId: capabilities.workerSessionId,
     runtimeBinding: {
       authoritative: true,
       sessionId: capabilities.sourceSessionId,
       providerSessionId: capabilities.providerSessionId,
       sessionKind: capabilities.sessionKind,
       projectId: capabilities.projectId,
-      taskId: capabilities.taskId
+      workerSessionId: capabilities.workerSessionId
     }
   };
 }

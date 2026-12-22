@@ -65,5 +65,5 @@ export function readProjectCodeContext(store, startupReceipts, logicalSessionId)
   const ownership = store.assertLogicalProjectSessionBinding(logicalSessionId);
   return { ownership, logical: store.getLogicalSession(logicalSessionId),
     session: ownership.sessionId ? store.getSession(ownership.sessionId) : null,
-    task: store.getTask(ownership.taskId), startupReceipt: startupReceipts.requireReady(logicalSessionId) };
+    task: store.getWorkerSession(ownership.workerSessionId), startupReceipt: startupReceipts.requireReady(logicalSessionId) };
 }

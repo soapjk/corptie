@@ -7,7 +7,7 @@ export function createSessionChannelRecords(store) {
        FROM session_collaboration_deliveries d
        LEFT JOIN session_collaboration_batch_items i ON i.delivery_id=d.delivery_id
        LEFT JOIN session_collaboration_batches b ON b.batch_id=i.batch_id
-       LEFT JOIN agent_operations op ON op.task_id=b.operation_id
+       LEFT JOIN agent_operations op ON op.operation_id=b.operation_id
        WHERE d.message_id IN (${ids.map(() => "?").join(",")})`, ids
     );
     },
@@ -158,7 +158,7 @@ export function createSessionChannelRecords(store) {
        FROM session_collaboration_deliveries d
        LEFT JOIN session_collaboration_batch_items i ON i.delivery_id=d.delivery_id
        LEFT JOIN session_collaboration_batches b ON b.batch_id=i.batch_id
-       LEFT JOIN agent_operations op ON op.task_id=b.operation_id WHERE d.delivery_id=?`, [deliveryId]);
+       LEFT JOIN agent_operations op ON op.operation_id=b.operation_id WHERE d.delivery_id=?`, [deliveryId]);
     },
 
     deliveryForMessage(messageId) {

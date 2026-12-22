@@ -24,14 +24,17 @@ export function validateDecisions(files, entries, {supportedActions=null}={}) {
 export function createMarkdownArtifactDecision({store,gitWorkspaces,artifactService,resolveOwner,trackingTargets=async()=>[]}) {
   return async(input,{removeSource,allowTracking})=>{
     const binding=await resolveOwner(input);
+    const worker = binding.workerSessionId ? await store.getWorkerSession(binding.workerSessionId) : null;
+    if (binding.workerSessionId && (!worker?.legacy_session_id || worker.project_id !== binding.projectId))
+      throw fail("SESSION_BINDING_CHANGED", "The document owner no longer has a bound Session.");
     const file=await gitWorkspaces.readIntegrationMarkdownFile({path:input.item.path,relativePath:input.relativePath,expectedContentHash:input.expectedContentHash});
     const identity=createHash("sha256").update([input.jobId,input.blockerId,input.relativePath,input.expectedContentHash,allowTracking?"track":"artifact"].join("\0")).digest("hex");
     const context={kind:"local_user",actorId:"user:local-macos",projectId:binding.projectId};
     const artifact=await artifactService.create(context,{
       artifactId:`artifact:worktree-markdown:${identity}`,title:basename(input.relativePath),
       summary:`Captured from Worktree Markdown decision for ${input.relativePath}.`,content:file.content,mimeType:"text/markdown",
-      visibility:binding.taskId?"task_private":"project_private",scope:binding.taskId?"task":"project",
-      ...(binding.taskId?{boundTaskId:binding.taskId}:{}),kind:"document",categoryPath:"worktree-markdown",tags:["worktree","markdown"],sourceEventId:input.decisionId
+      visibility:worker?"session_private":"project_private",scope:worker?"session":"project",
+      ...(worker?{boundSessionId:worker.legacy_session_id}:{}),kind:"document",categoryPath:"worktree-markdown",tags:["worktree","markdown"],sourceEventId:input.decisionId
     });
     if(allowTracking) {
       await artifactService.promoteExistingRepositoryFileFromUserDecision(context,artifact.artifactId,{
@@ -111,7 +114,7 @@ export class MarkdownCommitPolicyService {
     const owners=await this.owners(review.repositoryId,review.worktreeId);
     const ownerId=input.artifactProjectId ?? (owners.length===1?owners[0].projectId:null);
     if(!owners.some(owner=>owner.projectId===ownerId)) throw fail("COMMIT_POLICY_ARTIFACT_OWNER_AMBIGUOUS","Choose an available Project to own the Artifact.");
-    return this.artifactDecision({...common,owner:{projectId:ownerId,taskId:null}},{removeSource:action==="artifact",allowTracking:action==="track"});
+    return this.artifactDecision({...common,owner:{projectId:ownerId,workerSessionId:null}},{removeSource:action==="artifact",allowTracking:action==="track"});
   }
   async commit(context,input,prepareProtection) {
     if(typeof input.commitMessage!=="string" || !input.commitMessage.trim()) throw fail("COMMIT_MESSAGE_REQUIRED","Enter a commit message.");

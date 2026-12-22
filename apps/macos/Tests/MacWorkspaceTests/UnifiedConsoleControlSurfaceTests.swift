@@ -259,7 +259,7 @@ struct UnifiedConsoleControlSurfaceTests {
         let native = try source(named: "Console/ConsoleNativeOutline.swift")
         #expect(native.contains("let leading = rect(ofColumn: column).minX + ConsoleSessionItemLayout.compactLeadingInset"))
         #expect(native.contains("frame.origin.x = leading"))
-        #expect(mobile.contains("depth: session.taskId.flatMap { hierarchyProjection.depthByTaskID[$0] } ?? 0"))
+        #expect(mobile.contains("depth: session.workerSessionId.flatMap { hierarchyProjection.depthByWorkerSessionID[$0] } ?? 0"))
         #expect(mobile.contains(".frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())"))
         #expect(mobile.contains("childrenFooter(parentTask)"))
     }
@@ -391,7 +391,7 @@ struct UnifiedConsoleControlSurfaceTests {
         let mobile = try String(contentsOf: mobileURL, encoding: .utf8)
         #expect(desktop.contains("items = cache.items(for: next.scope)"))
         #expect(desktop.contains("generation == requestGeneration, identity == next"))
-        #expect(desktop.contains("next.taskID == nil || result.taskId == next.taskID"))
+        #expect(desktop.contains("next.workerSessionID == nil || result.workerSessionId == next.workerSessionID"))
         #expect(desktop.contains("cache.remember(result.items, for: resolved)"))
         #expect(desktop.contains("try Task.checkCancellation()"))
         #expect(desktop.contains("cache.readRefreshing(scope: next.scope"))
@@ -399,7 +399,7 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(mobile.contains(".items(for: scope)"))
         #expect(mobile.contains(".remember(result.items, for: resolvedScope)"))
         #expect(mobile.contains("!Task.isCancelled, quickMessageScope == scope"))
-        #expect(mobile.contains("taskID == nil || result.taskId == taskID"))
+        #expect(mobile.contains("workerSessionID == nil || result.workerSessionId == workerSessionID"))
         for contents in [desktop, mobile] {
             #expect(!contents.contains("quickMessages = result.items"))
             #expect(!contents.contains("\n                quickMessages = ClientQuickMessage.defaults\n"))
@@ -426,29 +426,29 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(!source.contains("显示或隐藏 Task Info"))
         let switcher = try self.source(named: "Console/SessionPageHostSwitcher.swift")
         #expect(switcher.contains("SessionDetailPanel(session: inputs.session, railWidth: ConversationDetailWidgetMetrics.railWidth,"))
-        #expect(source.contains("SessionCorptieTaskDetailCard(taskId: task.id)"))
+        #expect(source.contains("SessionCorptieTaskDetailCard(workerSessionId: task.id)"))
         #expect(source.contains(".mainSidebar(.console, configuration: sidebarConfiguration)"))
     }
 
     @Test
     func backgroundRefreshCannotChooseAnotherTaskAsDefault() throws {
         #expect(ConsoleSelectionRefreshPolicy.permitsAutomaticDefaultSelection(
-            selectedTaskID: nil,
+            selectedWorkerSessionID: nil,
             selectedSessionID: nil
         ))
         #expect(!ConsoleSelectionRefreshPolicy.permitsAutomaticDefaultSelection(
-            selectedTaskID: "task:current",
+            selectedWorkerSessionID: "task:current",
             selectedSessionID: nil
         ))
         #expect(!ConsoleSelectionRefreshPolicy.permitsAutomaticDefaultSelection(
-            selectedTaskID: nil,
+            selectedWorkerSessionID: nil,
             selectedSessionID: "session:current"
         ))
 
         let source = try source(named: "UnifiedConsoleView.swift")
         #expect(!source.contains("recoverSelectionIfNeeded"))
-        #expect(source.contains("projectID: target.projectID), parentTaskID: target.parentTaskId)"))
-        #expect(source.contains("selectedTaskId = task.id"))
+        #expect(source.contains("projectID: target.projectID), parentWorkerSessionID: target.parentWorkerSessionId)"))
+        #expect(source.contains("selectedWorkerSessionId = task.id"))
     }
 
     @Test
@@ -1007,7 +1007,7 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(!combined.contains("ScrollView {"))
         #expect(!source.contains("Text(session.title)"))
         #expect(source.contains("embedsInParentScroll: true"))
-        #expect(source.contains("if detailKind == .taskDetail, let taskId = session.taskId"))
+        #expect(source.contains("if detailKind == .taskDetail, let workerSessionId = session.workerSessionId"))
         #expect(!source.contains("会话恢复边界"))
         #expect(!source.contains("Provider 会话恢复限制"))
     }
@@ -1028,7 +1028,7 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(!source.contains("private var workspaceName: String?"))
 
         let definitionPosition = try #require(detail.range(of: "ConversationTaskInformationCard("))
-        let resourcesPosition = try #require(detail.range(of: "ArtifactSectionView(projectId: task.projectId, taskId: task.id)"))
+        let resourcesPosition = try #require(detail.range(of: "ArtifactSectionView(projectId: task.projectId, workerSessionId: task.id)"))
         #expect(definitionPosition.lowerBound < resourcesPosition.lowerBound)
         #expect(detail.contains("worktreeSection.modifier(ConversationDetailModuleSurface())"))
         #expect(detail.contains("memorySection.modifier(ConversationDetailModuleSurface())"))
@@ -1058,13 +1058,13 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(sessionSource.contains("ConversationDetailModuleCard(title: L10n(\"引用内容\"), systemImage: \"link\", headerActions:"))
         #expect(!sessionSource.contains("detailSection(title: \"执行状态\""))
         #expect(sessionSource.contains("context: ClientDetailContext(sessionKind: session.resolvedSessionKind.rawValue"))
-        #expect(artifactSource.contains("taskId == nil ? L10n(\"Artifacts\") : L10n(\"Artifact 引用\")"))
+        #expect(artifactSource.contains("workerSessionId == nil ? L10n(\"Artifacts\") : L10n(\"Artifact 引用\")"))
         #expect(!sessionSource.contains("添加文件、网页或 Corptie 对象，作为这个会话的持续上下文。"))
         #expect(!artifactSource.contains("Text(L10n(\"No private Artifacts are referenced.\"))"))
 
         #expect(sessionSource.contains("ConversationDetailHeaderIcon(systemName: \"plus\")"))
         #expect(sessionSource.contains(".detailRailReferenceRowStyle()"))
-        #expect(artifactSource.contains("ConversationInspectorSection(title: taskId == nil"))
+        #expect(artifactSource.contains("ConversationInspectorSection(title: workerSessionId == nil"))
         #expect(artifactSource.contains("ConversationDetailHeaderIcon(systemName: \"plus\")"))
         #expect(artifactSource.contains(".detailRailReferenceRowStyle()"))
         #expect(styleSource.contains("cornerRadius: 8, style: .continuous"))

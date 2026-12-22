@@ -10,7 +10,8 @@ import { LEGACY_BASE_VERSION, EXPECTED_SCHEMA_VERSION, validateManifest, readSch
 import { loadMigrationSteps, runVersionedMigrations } from "../src/store/migrations/runVersionedMigrations.mjs";
 import { checkUpgradeSpace } from "../src/store/migrations/schemaBackup.mjs";
 import { configureStoreDatabase } from "../src/store/storeDatabaseConnection.mjs";
-import { baselines, restoreBaseline } from "../../../scripts/database-upgrades/baselines.mjs";
+import { baselines, baselineSql, restoreBaseline } from "../../../scripts/database-upgrades/baselines.mjs";
+import { addWorker, projectSeed } from "./helpers/sessionIdentityFixture.mjs";
 
 async function memory(t) {
   const store = new CorptieStore({ dbPath: ":memory:", manageProcessEnvironment: false });
@@ -25,6 +26,85 @@ function upgrade(store, entries, onProgress) {
     migrateLegacy: store.migrateLegacy.bind(store), onProgress
   }, entries);
 }
+
+function assertDeliveryTargets(db, table) {
+  for (const name of ["cleanup_claim_release", "coordination_wait_delivery_revision"]) {
+    assert.equal(db.get("SELECT tbl_name FROM sqlite_schema WHERE type='trigger' AND name=?", [name])?.tbl_name, table);
+  }
+  assert.deepEqual(db.all(`SELECT "table" AS target,"to" AS key,on_delete FROM pragma_foreign_key_list('worktree_cleanup_claims')`),
+    [{ target: table, key: "operation_id", on_delete: "CASCADE" }]);
+  // SQLite resolves column names inside a trigger body when the write compiles.
+  db.get(`EXPLAIN UPDATE ${table} SET state='completed' WHERE operation_id='probe'`);
+  db.get("EXPLAIN UPDATE child_reclamation_receipts SET completed_at='now' WHERE operation_id='probe'");
+}
+
+test("CorptieStore.initialize installs delivery triggers directly on the final table", async t => {
+  const store = new CorptieStore({ dbPath: ":memory:", manageProcessEnvironment: false });
+  const steps = [];
+  await store.initialize({ resolveDataPath: false, initializeRuntimeIndexes: false, deferHistoryBackfill: true,
+    onMigrationProgress: event => steps.push(event.step) });
+  t.after(() => store.close());
+  assert.ok(steps.includes("install-session-schema"));
+  assert.ok(!steps.includes("session-identity"));
+  assertDeliveryTargets(store.db, "child_session_delivery_operations");
+  assert.equal(store.db.get("SELECT 1 FROM sqlite_schema WHERE name='child_task_delivery_operations'"), null);
+  assert.equal(store.migrate(), false);
+});
+
+for (const version of [46, 47, 48]) test(`v${version} upgrades pending delivery and releases its claim on completion`, async t => {
+  const store = await memory(t);
+  const { db } = store;
+  // v46 exercises the real legacy installer that used to fail while installing
+  // cleanup_claim_release. Also cover stores restored from the released DDL.
+  if (version !== 46) {
+    db.run(baselineSql());
+    db.run("PRAGMA user_version=45");
+  }
+  upgrade(store, loadMigrationSteps().filter(step => step.version <= version));
+  assert.equal(readSchemaVersion(db), version);
+  assertDeliveryTargets(db, "child_task_delivery_operations");
+  db.run(projectSeed);
+  db.run(`INSERT INTO tasks(id,project_id,main_agent_id,parent_task_id,created_at,updated_at)
+    VALUES('t:p','p','agent:1',NULL,'then','now'),('t:c','p','agent:1','t:p','then','now')`);
+  addWorker(db, "t:p", "public:p", "logical:p");
+  addWorker(db, "t:c", "public:c", "logical:c");
+  db.run(`INSERT INTO child_task_delivery_operations(rowid,operation_id,child_task_id,parent_task_id,project_id,
+      approval_operation_id,snapshot_json,actor_json,progress_json,state,revision,created_at,updated_at)
+    VALUES(73,'delivery','t:c','t:p','p','child-deliver:logical:p:t:c:request:t:c',
+      '{"taskId":"t:c","parentTaskId":"t:p","projectId":"p","sessionIds":["public:c"]}',
+      '{"type":"parent_session","id":"logical:p"}','{"purpose":"deliver_only"}','waiting',7,'then','now');
+    INSERT INTO worktree_cleanup_claims VALUES('repo','tree','delivery');
+    INSERT INTO event_outbox(outbox_id,topic,event_type,payload_json,created_at)
+      VALUES('effect','coordination-effects:v1','child.delivery','{"phase":"waiting","input":{"operationId":"delivery"}}','now');
+    INSERT INTO coordination_waits VALUES('effect','delivery','worktree_free','job','tree')`);
+  const history = db.all("SELECT * FROM schema_migration_history ORDER BY version");
+  assert.equal(store.migrate(), true);
+  assertDeliveryTargets(db, "child_session_delivery_operations");
+  assert.equal(db.get("SELECT 1 FROM sqlite_schema WHERE sql GLOB '*child_task_delivery_operations*'"), null);
+  assert.deepEqual(db.all("SELECT * FROM schema_migration_history WHERE version<=? ORDER BY version", [version]), history);
+  const op = db.get("SELECT rowid,* FROM child_session_delivery_operations WHERE operation_id='delivery'");
+  assert.deepEqual([op.rowid,op.child_worker_session_id,op.parent_worker_session_id,op.revision,op.state],
+    [73,"logical:c","logical:p",7,"waiting"]);
+  assert.equal(op.approval_operation_id, "child-deliver:logical:p:logical:c:request:t:c");
+  assert.deepEqual(JSON.parse(op.snapshot_json), { workerSessionId:"logical:c", parentWorkerSessionId:"logical:p",
+    projectId:"p", sessionIds:["public:c"] });
+  assert.deepEqual(JSON.parse(op.actor_json), { type:"parent_session", id:"logical:p" });
+  assert.equal(store.migrate(), false);
+  assert.equal(db.get("SELECT operation_id FROM worktree_cleanup_claims").operation_id, "delivery");
+  assert.equal(db.get("SELECT owner FROM coordination_waits WHERE effect_id='effect'").owner, "delivery");
+  const insert = `INSERT INTO child_session_delivery_operations(operation_id,child_worker_session_id,
+    parent_worker_session_id,project_id,approval_operation_id,snapshot_json,actor_json,created_at,updated_at)
+    VALUES('another','logical:c','logical:p','p',?,'{}','{}','now','now')`;
+  assert.throws(() => db.run(insert, ["another-approval"]), /UNIQUE.*child_worker_session_id/);
+  db.run("UPDATE child_session_delivery_operations SET state='completed' WHERE operation_id='delivery'");
+  assert.equal(db.get("SELECT 1 FROM worktree_cleanup_claims"), null);
+  assert.equal(db.get("SELECT 1 FROM coordination_waits WHERE effect_id='effect'"), null);
+  assert.deepEqual(db.get(`SELECT status,json_extract(payload_json,'$.phase') AS phase FROM event_outbox
+    WHERE outbox_id='effect'`), { status:"published", phase:"completed" });
+  assert.throws(() => db.run(insert, [op.approval_operation_id]), /UNIQUE.*approval_operation_id/);
+  db.run(insert, ["another-approval"]);
+  assert.deepEqual(db.all("PRAGMA foreign_key_check"), []);
+});
 
 const first = {
   version: 46, id: "create-example", sha256: "a".repeat(64),
@@ -201,4 +281,37 @@ test("worker backs up WAL data before changes, preserves a failed attempt and sk
   assert.ok(events.some(e => e.step === "verified"));
   await migrateStoreOffMainThread(paths);
   assert.equal((await readdir(backups)).length, 2);
+});
+
+test("ambiguous v48 owners leave the live database and the protected backup at v48", async t => {
+  const dataRoot = await mkdtemp(join(tmpdir(), "corptie-owner-upgrade-"));
+  t.after(() => rm(dataRoot, { recursive: true, force: true, maxRetries: 3 }));
+  const paths = { dataRoot, dbPath:join(dataRoot,"db.sqlite"), configPath:join(dataRoot,"config.json") };
+  await restoreBaseline(paths, baselines.find(entry => entry.version === 48));
+  const source = new DatabaseSync(paths.dbPath);
+  try {
+    source.exec(`INSERT INTO sessions(id,title,agent,agent_id,provider,status,project_id,task_id,session_kind,created_at,updated_at)
+        VALUES ('s1','First','Old','agent:old','test','idle','project:old','task:old','worker','then','now'),
+          ('s2','Second','Old','agent:old','test','idle','project:old','task:old','worker','then','now');
+      INSERT INTO session_items(rowid,id,session_id,turn_id,turn_status,type,title,text,created_at)
+        VALUES(93,'item','s1','turn','completed','userMessage','','preserve','now')`);
+  } finally { source.close(); }
+  await assert.rejects(migrateStoreOffMainThread(paths), /MULTIPLE_WORKERS/);
+  const backups = join(dataRoot,"backups","schema-upgrades");
+  const [id] = await readdir(backups);
+  const receipt = JSON.parse(await readFile(join(backups,id,"operation.json"),"utf8"));
+  assert.equal(receipt.state,"recovery_required");
+  assert.equal(receipt.sourceVersion,48);
+  assert.equal(receipt.actualVersion,48);
+  assert.equal(receipt.targetVersion,EXPECTED_SCHEMA_VERSION);
+  for (const file of [paths.dbPath,receipt.backup]) {
+    const db = new DatabaseSync(file,{readOnly:true});
+    try {
+      assert.equal(db.prepare("PRAGMA user_version").get().user_version,48);
+      assert.equal(db.prepare("SELECT count(*) AS n FROM sessions WHERE task_id='task:old'").get().n,2);
+      assert.equal(db.prepare("SELECT rowid FROM session_items WHERE text='preserve'").get().rowid,93);
+      assert.equal(db.prepare("SELECT MAX(version) AS v FROM schema_migration_history").get().v,48);
+      assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(),[]);
+    } finally { db.close(); }
+  }
 });

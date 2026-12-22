@@ -15,13 +15,13 @@ public enum ClientDetailNavigationPolicy {
         return result
     }
     public static func permitsSession(targetID: String, sourceProjectID: String?, destinationProjectID: String?,
-                                      destinationTaskID: String?, taskID: String?, taskProjectID: String?,
-                                      taskCurrentSessionID: String?, retired: Bool = false, expectedTaskID: String? = nil) -> Bool {
+                                      destinationWorkerSessionID: String?, workerSessionID: String?, taskProjectID: String?,
+                                      taskCurrentSessionID: String?, retired: Bool = false, expectedWorkerSessionID: String? = nil) -> Bool {
         guard !retired, !targetID.isEmpty, targetID.unicodeScalars.count <= 512,
               let sourceProjectID, destinationProjectID == sourceProjectID else { return false }
-        if let expectedTaskID, destinationTaskID != expectedTaskID { return false }
-        guard let destinationTaskID else { return true }
-        return destinationTaskID == taskID && taskProjectID == sourceProjectID && taskCurrentSessionID == targetID
+        if let expectedWorkerSessionID, destinationWorkerSessionID != expectedWorkerSessionID { return false }
+        guard let destinationWorkerSessionID else { return true }
+        return destinationWorkerSessionID == workerSessionID && taskProjectID == sourceProjectID && taskCurrentSessionID == targetID
     }
 }
 
@@ -65,7 +65,7 @@ public struct ClientInspectorSnapshot: Decodable, Equatable, Sendable {
     public let sessionId: String
     public let resolvedSessionId: String
     public let projectId: String?
-    public let taskId: String?
+    public let workerSessionId: String?
     public let taskDefinition: ClientInspectorValue?
     public let projectDescription: String?
     public let summary: String?
@@ -190,7 +190,7 @@ public struct ClientInspectorAPI: Sendable {
 
 extension ClientInspectorSnapshot {
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, sessionId, resolvedSessionId, projectId, taskId, taskDefinition
+        case schemaVersion, sessionId, resolvedSessionId, projectId, workerSessionId, taskDefinition
         case projectDescription, summary, environment, sections, errors
     }
 
@@ -200,7 +200,7 @@ extension ClientInspectorSnapshot {
         sessionId = try values.decode(String.self, forKey: .sessionId)
         resolvedSessionId = try values.decode(String.self, forKey: .resolvedSessionId)
         projectId = try values.decodeIfPresent(String.self, forKey: .projectId)
-        taskId = try values.decodeIfPresent(String.self, forKey: .taskId)
+        workerSessionId = try values.decodeIfPresent(String.self, forKey: .workerSessionId)
         taskDefinition = try values.decodeIfPresent(ClientInspectorValue.self, forKey: .taskDefinition)
         projectDescription = try values.decodeIfPresent(String.self, forKey: .projectDescription)
         summary = try values.decodeIfPresent(String.self, forKey: .summary)

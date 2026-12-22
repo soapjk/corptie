@@ -5,12 +5,12 @@ import CorptieClientCore
 
 // Keep the inventory row and logical route distinct. Commands address the
 // latter while the paired host can acknowledge the resolved row.
-func padBoundSession(_ id: String, logicalID: String, taskID: String? = nil,
+func padBoundSession(_ id: String, logicalID: String, workerSessionID: String? = nil,
                      projectID: String? = nil, routingVersion: Int = 1) throws -> ClientSession {
     var fields: [String: Any] = ["id": id, "logicalSessionId": logicalID, "title": id,
         "sessionKind": projectID == nil ? "assistantChat" : "worker", "routingVersion": routingVersion,
         "executionStatus": "idle", "updatedAt": "now"]
-    fields["taskId"] = taskID
+    fields["workerSessionId"] = workerSessionID
     fields["projectId"] = projectID
     return try JSONDecoder().decode(ClientSession.self, from: JSONSerialization.data(withJSONObject: fields))
 }
@@ -257,8 +257,8 @@ struct PadStateTests {
         let items = try JSONDecoder().decode([ClientSession].self, from: Data("""
         [
           {"id":"chat","title":"Meeting","executionStatus":"idle","updatedAt":"now"},
-          {"id":"task","title":"Project meeting","projectId":"p","taskId":"t","sessionKind":"worker","executionStatus":"idle","updatedAt":"now"},
-          {"id":"old","title":"Old meeting","projectId":"p","taskId":"a","sessionKind":"worker","archived":true,"executionStatus":"idle","updatedAt":"now"},
+          {"id":"task","title":"Project meeting","projectId":"p","workerSessionId":"t","sessionKind":"worker","executionStatus":"idle","updatedAt":"now"},
+          {"id":"old","title":"Old meeting","projectId":"p","workerSessionId":"a","sessionKind":"worker","archived":true,"executionStatus":"idle","updatedAt":"now"},
           {"id":"other","title":"Budget","executionStatus":"idle","updatedAt":"now"}
         ]
         """.utf8))
@@ -523,22 +523,22 @@ struct PadStateTests {
         let connection = PadConnection()
         connection.serverID = "server"
         let workspace = PadWorkspace()
-        func task(_ id: String, _ sessionID: String) throws -> ClientTask {
+        func task(_ id: String, _ sessionID: String) throws -> ClientWorkerSession {
             let data = try JSONSerialization.data(withJSONObject: ["id": id, "title": id,
                 "projectId": "project", "lifecycleState": "active", "executionStatus": "idle",
                 "currentSessionId": sessionID, "logicalSessionId": "logical:\(id)", "updatedAt": "now"])
-            return try JSONDecoder().decode(ClientTask.self, from: data)
+            return try JSONDecoder().decode(ClientWorkerSession.self, from: data)
         }
         workspace.tasks = [try task("first", "session:first"), try task("second", "session:second")]
         workspace.sessions = try ["first", "second"].map { (id: String) in
-            try padBoundSession("session:\(id)", logicalID: "logical:\(id)", taskID: id, projectID: "project")
+            try padBoundSession("session:\(id)", logicalID: "logical:\(id)", workerSessionID: id, projectID: "project")
         }
         workspace.rebuildGroups()
-        #expect(workspace.sessionIDByTaskID["first"] == "session:first")
+        #expect(workspace.sessionIDByWorkerSessionID["first"] == "session:first")
         #expect(workspace.logicalSessionAliases["logical:second"] == "session:second")
         #expect(workspace.previousMobileTaskSession(connection) == nil)
         workspace.rememberOpenedMobileTask(connection, sessionID: "session:first")
-        #expect(workspace.lastOpenedMobileTaskID == "first")
+        #expect(workspace.lastOpenedMobileWorkerSessionID == "first")
         #expect(workspace.previousMobileTaskSession(connection) == "session:first")
         workspace.rememberOpenedMobileTask(connection, sessionID: "discussion")
         #expect(workspace.previousMobileTaskSession(connection) == "session:first")
@@ -546,7 +546,7 @@ struct PadStateTests {
         #expect(workspace.previousMobileTaskSession(connection) == "session:second")
         workspace.tasks[1] = try task("second", "session:rebound")
         workspace.sessions[1] = try padBoundSession("session:rebound", logicalID: "logical:second",
-                                                   taskID: "second", projectID: "project", routingVersion: 2)
+                                                   workerSessionID: "second", projectID: "project", routingVersion: 2)
         workspace.rebuildGroups()
         #expect(workspace.previousMobileTaskSession(connection) == "session:rebound")
         workspace.sessions.removeLast()

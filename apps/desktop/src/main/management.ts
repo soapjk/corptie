@@ -38,9 +38,9 @@ const branch = z.object({ branchName: field, isMain: z.boolean(), availability: 
   dirty: flag, aheadOfMain: count, behindMain: count, pendingIntegration: flag })
 const job = z.object({ id, status: z.string() }).nullish()
 const snapshot = z.object({ repository: z.object({ id }), worktrees: z.array(branch.extend({ id })), latestJob: job })
-const workspace = branch.extend({ worktreeId: id, headOid: field, isProjectMaintenance: flag, taskId: field,
-  ownerTaskId: field, hierarchy: z.unknown().optional(), sessions: z.array(z.unknown()).nullish() }).transform(({ worktreeId, isProjectMaintenance, hierarchy, sessions, taskId, ownerTaskId, ...row }) =>
-  ({ ...row, id: worktreeId, maintenance: isProjectMaintenance, managed: !!(hierarchy || taskId || ownerTaskId || sessions?.length) }))
+const workspace = branch.extend({ worktreeId: id, headOid: field, isProjectMaintenance: flag, workerSessionId: field,
+  ownerWorkerSessionId: field, hierarchy: z.unknown().optional(), sessions: z.array(z.unknown()).nullish() }).transform(({ worktreeId, isProjectMaintenance, hierarchy, sessions, workerSessionId, ownerWorkerSessionId, ...row }) =>
+  ({ ...row, id: worktreeId, maintenance: isProjectMaintenance, managed: !!(hierarchy || workerSessionId || ownerWorkerSessionId || sessions?.length) }))
 const inventory = z.object({ repository: z.object({ id }), inventory: z.object({ worktrees: z.array(workspace) }), latestJob: job })
 const syncResult = z.object({ repositoryId: id, workspaceId: id, action: z.literal('synchronize'),
   result: z.object({ sourceWorktreeId: id, sourceBranch: z.string(), synchronized: z.boolean(), alreadySynchronized: z.boolean() }) })

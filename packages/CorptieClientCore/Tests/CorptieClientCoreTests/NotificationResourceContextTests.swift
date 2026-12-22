@@ -6,7 +6,7 @@ struct NotificationResourceContextTests {
     private let index = NotificationResourceIndex(
         projects: [.init(id: "project:btc", name: "BTC 五分钟反转策略")],
         tasks: [.init(id: "task:live", title: "实盘全链路本地开发", projectID: "project:btc")],
-        sessions: [.init(id: "session:provider-thread", projectID: nil, taskID: "task:live")]
+        sessions: [.init(id: "session:provider-thread", projectID: nil, workerSessionID: "task:live")]
     )
 
     @Test func resolvesTaskAndItsOwningProject() {
@@ -22,15 +22,15 @@ struct NotificationResourceContextTests {
 
     @Test func ambiguousAliasesDoNotGuessAResource() {
         let ambiguous = NotificationResourceIndex(sessions: [
-            .init(id: "session:same", projectID: "project:one", taskID: nil),
-            .init(id: "logical:same", projectID: "project:two", taskID: nil)
+            .init(id: "session:same", projectID: "project:one", workerSessionID: nil),
+            .init(id: "logical:same", projectID: "project:two", workerSessionID: nil)
         ])
         #expect(ambiguous.context(forSessionID: "provider:same").isEmpty)
     }
     @Test func canonicalIdentityAndSessionMetadataWinWithoutTaskRows() {
         let current = NotificationResourceIndex(
             projects: [.init(id: "p", name: "Current project")],
-            sessions: [.init(id: "provider:old", projectID: "p", taskID: nil,
+            sessions: [.init(id: "provider:old", projectID: "p", workerSessionID: nil,
                              logicalSessionID: "logical:stable", title: "Current session")])
         #expect(current.context(forSessionID: "logical:stable").taskTitle == "Current session")
         #expect(current.context(forSessionID: "logical:stable").projectName == "Current project")

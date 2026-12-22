@@ -22,7 +22,7 @@ function fixture(providerId, capabilities, registeredCatalog = null) {
   let reads = 0, executions = 0;
   function activate(id, sessionKind = "worker") {
     routes.set(id, { id, sessionId: id, sessionKind, agentId: "same-role", projectId: "project",
-      taskId: sessionKind === "worker" ? "task:" + id : null });
+      workerSessionId: sessionKind === "worker" ? id : null });
   }
   const store = {
     getAgentSessionBinding: id => routes.has(id) ? { logicalSessionId: id, state: "active" } : null,
@@ -37,7 +37,7 @@ function fixture(providerId, capabilities, registeredCatalog = null) {
   const authorized = ({ metadata }) => metadata?.sessionKind === "worker";
   const catalog = registeredCatalog ?? new HostToolCatalog([{ id: "tasks", authorizeDiscover: authorized, authorizeExecute: authorized,
     tools: [{ name: "corptie_task_status", inputSchema: { type: "object", additionalProperties: false, properties: {} } }],
-    execute: ({ metadata }) => { executions++; return metadata.taskId; } }]);
+    execute: ({ metadata }) => { executions++; return metadata.workerSessionId; } }]);
   const forbidden = () => { reads++; assert.fail("legacy catalog operation"); };
   const coordinator = new ToolHostMaterializationCoordinator({ catalog, store: new Proxy({}, { get: () => forbidden }),
     providerPort: {}, resolveBinding: forbidden });
@@ -45,7 +45,7 @@ function fixture(providerId, capabilities, registeredCatalog = null) {
     supports: () => capabilities.restrictedGateway, invoke: async (_id, _operation, input) => input };
   const host = new ToolHostService({ catalog, registry, coordinator, resolveInvocation });
   const request = (id, tool, args) => ({ evidence: { kind: "provider-binding", providerBindingId: id },
-    metadata: { taskId: "forged", sessionKind: "worker" }, tool, arguments: args });
+    metadata: { workerSessionId: "forged", sessionKind: "worker" }, tool, arguments: args });
   const call = (id, args = {}) => host.execute(request(id, "corptie_tool_call", {
     tool: "corptie_task_status", arguments: args, expected_catalog_version: "obsolete" }));
   return { host, catalog, routes, activate, request, call, counts: () => ({ reads, executions }) };
@@ -55,12 +55,12 @@ for (const [id, capabilities] of Object.entries(providers)) {
   test(id + " rejects retired completion calls for both worker and chat sessions", async () => {
     const catalog = createHostToolCatalog({
       getProjectCodeApplicationService: () => null,
-      completeTaskForSession: (actorId, args, metadata) => ({ actorId, args, taskId: metadata.taskId })
+      completeWorkerSessionForSession: (actorId, args, metadata) => ({ actorId, args, workerSessionId: metadata.workerSessionId })
     });
     const f = fixture(id, capabilities, catalog);
     f.activate("worker");
     f.activate("chat", "assistantChat");
-    const args = { targetTaskId: "task:worker", projectId: "project", requestId: "finish", idempotencyKey: "finish:worker" };
+    const args = { targetWorkerSessionId: "task:worker", projectId: "project", requestId: "finish", idempotencyKey: "finish:worker" };
     const call = route => f.host.execute(f.request(route, "corptie_tool_call", {
       tool: "corptie_task_complete", arguments: args
     }));
@@ -87,8 +87,8 @@ for (const [id, capabilities] of Object.entries(providers)) {
       domain_id: "tasks", expected_catalog_version: "old" }));
     assert.equal(loaded.contract.invocation.expectedCatalogVersion, undefined);
     assert.equal(loaded.status, "available");
-    assert.deepEqual(await Promise.all(ids.map(bindingId => f.call(bindingId))), ids.map(bindingId => "task:" + bindingId));
-    await assert.rejects(f.call(ids[0], { taskId: "other" }), { code: "TOOL_ARGUMENT_SCHEMA_INVALID" });
+    assert.deepEqual(await Promise.all(ids.map(bindingId => f.call(bindingId))), ids);
+    await assert.rejects(f.call(ids[0], { workerSessionId: "other" }), { code: "TOOL_ARGUMENT_SCHEMA_INVALID" });
     await assert.rejects(f.host.execute(f.request(ids[0], "corptie_task_status", {})), { code: "GATEWAY_MCP_REQUIRED" });
     f.activate(ids[0], "assistantChat");
     const hidden = await f.host.execute(f.request(ids[0], "corptie_tool_catalog_search", { intent: "corptie_task_status" }));
@@ -116,7 +116,7 @@ test("production gateway filters task operations and child creation before retur
   f.activate("chat", "assistantChat");
   f.activate("root");
   f.activate("child");
-  f.routes.get("child").parentTaskId = "task:root";
+  f.routes.get("child").parentWorkerSessionId = "root";
   for (const [domain, tool] of [["verification", "corptie_verification"],
     ["execution-checklist", "corptie_execution_checklist_manage"], ["task-acceptance", "corptie_session_get_bound"]]) {
     assert.ok((await search("root", tool)).includes(tool));
@@ -129,7 +129,7 @@ test("production gateway filters task operations and child creation before retur
   assert.ok((await load("root", "project-code")).includes("corptie_project_code_search"));
   assert.ok((await search("root", "corptie_child_create")).includes("corptie_child_create"));
   assert.ok(!(await search("child", "corptie_child_create")).includes("corptie_child_create"));
-  assert.ok(!(await load("child", "collaboration")).includes("corptie_collaboration_tasks_create"));
+  assert.ok(!(await load("child", "collaboration")).includes("corptie_collaboration_worker_sessions_create"));
   assert.ok((await load("child", "collaboration")).includes("corptie_collaboration_channel_open"));
   await assert.rejects(call("child", "corptie_child_create"), { code: "SESSION_TOOL_FORBIDDEN" });
   assert.equal(f.counts().reads, 0);

@@ -21,7 +21,7 @@ export class InitialMessageTitleService {
       if (!snapshot) return;
       const original = snapshot.session;
       const prompt = snapshot.messageText;
-      let title = generatedEntityTitle(prompt.slice(0, 32), original.taskId ? '新任务' : '新对话').slice(0, 32);
+      let title = generatedEntityTitle(prompt.slice(0, 32), original.workerSessionId ? '新任务' : '新对话').slice(0, 32);
       if (prompt) {
         try {
           directory = await mkdtemp(join(tmpdir(), 'corptie-title-'));
@@ -36,7 +36,7 @@ export class InitialMessageTitleService {
       }
       const committed = await this.store.commitInitialMessageTitle(snapshot.expected, title);
       if (!committed.applied) return;
-      if (committed.task) await this.emitEvent('TaskChanged', { action: 'updated', entity: committed.task });
+      if (committed.task) await this.emitEvent('WorkerSessionChanged', { action: 'updated', entity: committed.task });
       if (committed.session) await this.emitEvent('SessionRenamed', { session: committed.session });
     } catch { /* A failed title is never a failed message. */ }
     finally { if (directory) await rm(directory, { recursive: true, force: true }).catch(() => {}); }

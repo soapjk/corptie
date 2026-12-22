@@ -18,7 +18,7 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     this.repository={getOperation:id=>this.getOperation(id),claimOperation:(operation,claim)=>this.claimOperation(operation,claim)};
     this.hierarchy=new TaskWorktreeHierarchyService({store});this.inFlight=new Map();this.preparing=new Map();this.pending=new Set();
     this.deletionService.stageChildArtifacts=operation=>this.artifactService.childCleanup.stage(operation);
-    this.deletionService.preservesUnboundStartup=async (taskId,id)=>{const op=await this.assertAuthority(id);return op.taskId===taskId && op.phase==="cleanup" && Boolean(op.progress.preserveStartup);};
+    this.deletionService.preservesUnboundStartup=async (workerSessionId,id)=>{const op=await this.assertAuthority(id);return op.workerSessionId===workerSessionId && op.phase==="cleanup" && Boolean(op.progress.preserveStartup);};
     this.deletionService.prepareChildDelivery=async id=>{
       try { return await this.prepareCleanup(id); }
       catch (error) {
@@ -44,29 +44,29 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     }
     return processed;
   }
-  async prepareVersion(taskId,{revalidate=()=>{},operationId=null,preserveStartup=null,policyVersion=2,onExternalEffect=()=>{},deferChildInstructions=false}={}) {
+  async prepareVersion(workerSessionId,{revalidate=()=>{},operationId=null,preserveStartup=null,policyVersion=2,onExternalEffect=()=>{},deferChildInstructions=false}={}) {
     await revalidate();
-    if (preserveStartup) return this.captureVersion(taskId,policyVersion,preserveStartup);
-    const binding=(await this.store.getTaskDeliveryBinding(taskId));
+    if (preserveStartup) return this.captureVersion(workerSessionId,policyVersion,preserveStartup);
+    const binding=(await this.store.getWorkerSessionDeliveryBinding(workerSessionId));
     if(binding) {
       const tree=(await this.store.getGitWorktree(binding.worktree_id, binding.repository_id)),path=tree?.canonicalPath || tree?.path;
       if(path && (await this.gitWorkspaces.gitOutput(path,["status","--porcelain=v1"])).trim()) {
-        if (policyVersion !== 3) await this.assertChildIdle(taskId,{deferChildInstructions});
+        if (policyVersion !== 3) await this.assertChildIdle(workerSessionId,{deferChildInstructions});
         if(!this.prepareProtection) throw failure("CHILD_DELIVERY_NEEDS_COMMIT","请先在 Worktree 卡片提交修改，再验收交付。");
-        const task=(await this.store.getTask(taskId));
-        if(!task?.parent_task_id) throw failure("CHILD_DELIVERY_SCOPE_INVALID","只有子任务可以准备交付版本。");
+        const task=(await this.store.getWorkerSession(workerSessionId));
+        if(!task?.parent_logical_session_id) throw failure("CHILD_DELIVERY_SCOPE_INVALID","只有子任务可以准备交付版本。");
         onExternalEffect();
-        await this.gitWorkspaces.prepareChildDeliveryCommit({taskId,parentTaskId:task.parent_task_id,
+        await this.gitWorkspaces.prepareChildDeliveryCommit({workerSessionId,parentWorkerSessionId:task.parent_logical_session_id,
           reclaiming:policyVersion === 3,repositoryId:binding.repository_id,worktreeId:binding.worktree_id,bindingRevision:binding.binding_revision,
           path,prepareProtection:this.prepareProtection,operationId,
           verifyPromotion:fixed=>this.artifactService.verifyRepositoryPromotion(fixed),
           revalidate:async()=>{await revalidate();if (policyVersion !== 3) await this.hierarchy.assertIdle([binding.worktree_id],true);}});
       }
     }
-    return this.captureVersion(taskId, policyVersion);
+    return this.captureVersion(workerSessionId, policyVersion);
   }
-  async captureVersion(taskId, policyVersion = 2, preserveStartup = null) {
-    const capture=await this.prepareCapture(taskId);
+  async captureVersion(workerSessionId, policyVersion = 2, preserveStartup = null) {
+    const capture=await this.prepareCapture(workerSessionId);
     const {task,parent,sessionIds,binding,workspace}=capture;
     let git = null;
     if (preserveStartup) {
@@ -98,11 +98,11 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
       }
       for (const item of batch) artifacts.push({ artifactId: item.artifactId, title: item.title,
         resourceVersion: item.resourceVersion, currentVersion: item.currentVersion, status: item.status,
-        boundTaskId: item.boundTaskId, boundSessionId: item.boundSessionId, versions: item.deliveryVersions ?? versions.get(item.artifactId),
+        boundSessionId: item.boundSessionId, versions: item.deliveryVersions ?? versions.get(item.artifactId),
         ...(selection ? { disposition: item.disposition, ...(item.deliveryVersions ? { deliveryVersions: item.deliveryVersions } : {}),
           ...(item.referenceOnly ? { referenceOnly: true } : {}) } : {}) });
     }
-    return { version:policyVersion,taskId,parentTaskId:parent.id,projectId:task.project_id,title:task.title,taskRevision:task.revision,
+    return { version:policyVersion,workerSessionId,parentWorkerSessionId:parent.id,projectId:task.project_id,title:task.title,taskRevision:task.revision,
       git,artifacts,sessionIds };
   }
   async checkFailedStartupResources({startups,claims,intents}) {
@@ -127,8 +127,8 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     return this.readArtifacts(task, { preview });
   }
   async readArtifacts(task,options) {
-    const expected = { projectId: task.project_id, parentTaskId: task.parent_task_id };
-    return this.readChildArtifacts({ taskId: task.id, ...options, expected });
+    const expected = { projectId: task.project_id, parentWorkerSessionId: task.parent_logical_session_id };
+    return this.readChildArtifacts({ workerSessionId: task.id, ...options, expected });
   }
   async previewArtifacts(task) {
     const {task:current,sessionIds}=await this.prepareCapture(task.id);task=current;
@@ -140,20 +140,20 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     }
     return { counts, deliverables };
   }
-  executeShadowDeliveryEffect({taskId}) {
-    if(this.preparing.has(taskId))return this.preparing.get(taskId);
-    const flight=this.prepareShadowDelivery(taskId).catch(async error=>{
-      if(error.outcome!=='unknown')await this.preparationFailed(taskId,{code:error.code??'CHILD_DELIVERY_PREPARATION_FAILED',message:error.message,waitingForDirectCommit:error.waitingForDirectCommit===true});
+  executeShadowDeliveryEffect({workerSessionId}) {
+    if(this.preparing.has(workerSessionId))return this.preparing.get(workerSessionId);
+    const flight=this.prepareShadowDelivery(workerSessionId).catch(async error=>{
+      if(error.outcome!=='unknown')await this.preparationFailed(workerSessionId,{code:error.code??'CHILD_DELIVERY_PREPARATION_FAILED',message:error.message,waitingForDirectCommit:error.waitingForDirectCommit===true});
       throw error;
-    }).finally(()=>this.preparing.delete(taskId));
-    this.preparing.set(taskId,flight);return flight;
+    }).finally(()=>this.preparing.delete(workerSessionId));
+    this.preparing.set(workerSessionId,flight);return flight;
   }
-  async prepareShadowDelivery(taskId) {
+  async prepareShadowDelivery(workerSessionId) {
     let externalStarted=false;
     try{
-      const prepared=await this.prepareShadow(taskId);if(prepared.existing)return prepared.existing;
-      const snapshot=await this.prepareVersion(taskId,{policyVersion:3,revalidate:async()=>(await this.prepareShadow(taskId)),onExternalEffect:()=>{externalStarted=true;}});
-      return await this.commitShadow(taskId,prepared.review,snapshot);
+      const prepared=await this.prepareShadow(workerSessionId);if(prepared.existing)return prepared.existing;
+      const snapshot=await this.prepareVersion(workerSessionId,{policyVersion:3,revalidate:async()=>(await this.prepareShadow(workerSessionId)),onExternalEffect:()=>{externalStarted=true;}});
+      return await this.commitShadow(workerSessionId,prepared.review,snapshot);
     }catch(error){
       if(!externalStarted&&error.outcome!=='unknown'&&!/OUTCOME_UNKNOWN/.test(error.code??''))error.effectNotStarted=true;
       throw error;
@@ -170,18 +170,18 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     operation=scope.operation;
     if (scope.reclaim) {
       if (!operation.snapshot.git && !operation.progress.gitJobId) operation = await this.prepareStartupCleanup(operation.operationId);
-      if (!operation.progress.preserveStartup && !operation.snapshot.git && await this.store.readTaskActiveStartup(operation.taskId))
+      if (!operation.progress.preserveStartup && !operation.snapshot.git && await this.store.readWorkerSessionActiveStartup(operation.workerSessionId))
         throw waiting({condition:"startup_change"},"START_IN_PROGRESS","等待启动操作结束后继续回收。");
       // Finish a claimed Git job against its recorded input. At the next cleanup
       // boundary capture any child changes that arrived while the job ran.
       if (operation.snapshot.version === 3 && operation.phase === "code" && operation.progress.gitJobId) return operation;
-      const snapshot = await this.prepareVersion(operation.taskId, { operationId: operation.operationId,
+      const snapshot = await this.prepareVersion(operation.workerSessionId, { operationId: operation.operationId,
         preserveStartup: operation.progress.preserveStartup, policyVersion: 3 });
       if (operation.snapshot.version !== 3) return this.advance(operation, {snapshot});
       return this.refreshInputs(operation, snapshot);
     }
     await this.assertDeliveryIdle(operation);
-    const current=await this.prepareVersion(operation.taskId,{operationId:operation.operationId,
+    const current=await this.prepareVersion(operation.workerSessionId,{operationId:operation.operationId,
       preserveStartup:operation.progress.preserveStartup, deferChildInstructions:isSelfDelivery(operation) && operation.actor.id,
       revalidate:async()=>(await this.assertAuthority(operation.operationId)),policyVersion:operation.snapshot.version});
     if (operation.progress.purpose === "deliver_only") {
@@ -341,7 +341,7 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     if (!["running", "waiting"].includes(operation.state)) operation = (await this.repository.claimOperation(operation));
     if (operation.errorCode === "CHILD_DELIVERY_WAITING_DESCENDANTS") return operation;
     operation=await this.assertVersion(operation);
-    if (operation.snapshot.version !== 3) await this.assertChildIdle(operation.taskId);
+    if (operation.snapshot.version !== 3) await this.assertChildIdle(operation.workerSessionId);
     if (!operation.progress.codeDelivered) {
       operation = (await this.advance(operation, { phase: "code" }));
       const deliveredGit = await this.ensureCodeDelivered(operation);
@@ -367,7 +367,7 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
   async ensureCleanup(operation) {
     await this.assertAuthority(operation.operationId);
     if (operation.snapshot.version === 3 && !operation.progress.executionStopped && !operation.progress.deletionOperationId) {
-      await this.deletionService.stopChildExecution(operation.taskId);
+      await this.deletionService.stopChildExecution(operation.workerSessionId);
       operation = await this.advance(operation, {progress: {...operation.progress, executionStopped: true}});
     }
     const existing=operation.progress.deletionOperationId && (await this.deletionService.getOperation(operation.progress.deletionOperationId));
@@ -452,7 +452,7 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
           : await this.advance(operation,{phase:"artifacts",progress});
       }
       if(operation.phase==="artifacts") {
-        if (operation.snapshot.version !== 3) await this.assertChildIdle(operation.taskId,{deferChildInstructions:isSelfDelivery(operation) && operation.actor.id});
+        if (operation.snapshot.version !== 3) await this.assertChildIdle(operation.workerSessionId,{deferChildInstructions:isSelfDelivery(operation) && operation.actor.id});
         operation=await this.ensureArtifactsDelivered(operation);
         operation=await this.assertVersion(operation);
         if(operation.phase==="code" || operation.snapshot.artifacts.some(pin=>!operation.progress.artifacts?.some(receipt=>receipt.artifactId===pin.artifactId))) {
@@ -476,7 +476,7 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
       // Purge has its own durable recovery record. A purge error cannot turn
       // delivered code/Artifacts back into a blocked execution or replay Git.
       if (operation.snapshot.version >= 2) {
-        try { await this.artifactService.childCleanup.drain(operation.taskId); }
+        try { await this.artifactService.childCleanup.drain(operation.workerSessionId); }
         catch { this.artifactService.childCleanup.schedule(30_000); }
       }
 

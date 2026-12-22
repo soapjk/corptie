@@ -3,9 +3,10 @@ import { coordinationDelegation } from "../../domain/coordinationDelegation.mjs"
 import { ACTIVE_DELIVERY_STATUSES, ACTIVE_DELIVERY_STATUSES_WITH_QUEUED } from "../../domain/sessionActivityPolicy.mjs";
 import { randomUUID } from "node:crypto";
 import { normalizeSessionTitle } from "../../utils/sessionTitles.mjs";
-import { SESSION_KIND } from "../../utils/sessionKinds.mjs";
-import { requiredText } from "../validation.mjs";
-import { sessionOwnerLifecycleSQL } from "../storedSessionProjection.mjs";
+import { SESSION_KIND, assertExplicitSessionKind } from "../../utils/sessionKinds.mjs";
+import { requiredText, storeDomainError } from "../validation.mjs";
+import { assertWorkerSessionScope, attachWorkerProjection } from "./sessionOwnershipRepository.mjs";
+import { ordinarySessionSQL } from "../storedSessionProjection.mjs";
 import { parseJson } from "../storedJson.mjs";
 
 import { queuedChildInstruction } from "../mailboxDeliveryEvidence.mjs";
@@ -13,27 +14,23 @@ import { queuedChildInstruction } from "../mailboxDeliveryEvidence.mjs";
 export class SessionRouteRepository {
   constructor({
     getDatabase,
-    sessionProjectionSelectSQL,
-    sessionPresentationTitle,
     selectOne,
     scheduleSave,
     getSession,
     selectAll,
     runInTransaction,
     getGitWorktree,
-    getTask
+    getWorkerSession
   }) {
     this.getDatabase = getDatabase;
     this.records = { coordinationDelegation: createCoordinationDelegationRecords(this) };
-    this.sessionProjectionSelectSQL = sessionProjectionSelectSQL;
-    this.sessionPresentationTitle = sessionPresentationTitle;
     this.selectOne = selectOne;
     this.scheduleSave = scheduleSave;
     this.getSession = getSession;
     this.selectAll = selectAll;
     this.runInTransaction = runInTransaction;
     this.getGitWorktree = getGitWorktree;
-    this.getTask = getTask;
+    this.getWorkerSession = getWorkerSession;
   }
 
   get db() {
@@ -48,52 +45,62 @@ export class SessionRouteRepository {
     const bindingId = requiredText(input?.bindingId ?? `binding:${randomUUID()}`, "bindingId");
     const boundCwd = requiredText(input?.boundCwd, "boundCwd");
     const timestamp = input.createdAt || new Date().toISOString();
-    // Only the reserved startup row (or its restored current binding) owns
-    // the child. Request and summary shadows share task_id, never this edge.
-    const startupParent = input.parentLogicalSessionId == null && input.legacySessionId
-      ? `(SELECT route.logical_session_id
-          FROM sessions child JOIN tasks t ON t.id=child.task_id
-          LEFT JOIN task_start_sessions start ON start.task_id=t.id
-          JOIN tasks parent ON parent.id=t.parent_task_id AND parent.project_id=t.project_id
-          JOIN sessions owner ON owner.id=parent.current_session_id AND owner.task_id=parent.id
-          JOIN logical_sessions route ON route.legacy_session_id=owner.id
-          WHERE child.id=? AND child.session_kind='worker' AND child.project_id=t.project_id
-            AND (start.session_id=child.id OR t.current_session_id=child.id)
-            AND owner.project_id=t.project_id AND owner.deleted_at IS NULL AND route.deleted_at IS NULL)`
-      : null;
+    const legacySessionId = input.legacySessionId ?? null;
     this.runInTransaction(() => {
-      this.db.run(
-        `INSERT INTO logical_sessions (
-          logical_session_id, legacy_session_id, active_thread_id, active_workspace_id,
-          repository_id, routing_version, transition_state, pinned,
-          archived, created_at, updated_at, project_id,title,lifecycle_state,parent_logical_session_id,session_kind
-        ) VALUES (?, ?, NULL, ?, ?, 1, NULL, ?, ?, ?, ?,
-          COALESCE(?,(SELECT project_id FROM sessions WHERE id=?)),
-          COALESCE(?,(SELECT title FROM sessions WHERE id=?),?), 'in_progress', ${startupParent ?? '?'},
-          COALESCE(?,(SELECT session_kind FROM sessions WHERE id=?),'assistantChat'))
-        ON CONFLICT(logical_session_id) DO UPDATE SET
-          active_workspace_id=excluded.active_workspace_id,
-          repository_id=excluded.repository_id,updated_at=excluded.updated_at
-        WHERE logical_sessions.active_thread_id IS NULL
-          AND logical_sessions.deleted_at IS NULL
-          AND logical_sessions.legacy_session_id IS excluded.legacy_session_id`,
-        [
-          logicalSessionId,
-          input.legacySessionId || null,
-          input.worktreeId || null,
-          input.repositoryId || null,
-          input.pinned ? 1 : 0,
-          input.archived ? 1 : 0,
-          timestamp,
-          timestamp,
-          input.projectId ?? null, input.legacySessionId ?? null,
-          input.title ?? null, input.legacySessionId ?? null, input.sessionName ?? logicalSessionId,
-          startupParent ? input.legacySessionId : input.parentLogicalSessionId ?? null,
-          input.sessionKind ?? null, input.legacySessionId ?? null
-        ]
-      );
-      if (this.db.getRowsModified() !== 1) {
-        throw Object.assign(new Error('Session already has an execution route.'), { code: 'SESSION_BINDING_CHANGED' });
+      const existing = this.selectOne(`SELECT l.*, ${ordinarySessionSQL("l")} AS ordinary
+        FROM logical_sessions l WHERE l.logical_session_id=?`, [logicalSessionId]);
+      const projection = legacySessionId && this.selectOne(`SELECT id,title,project_id,session_kind,agent_id,archived,pinned
+        FROM sessions WHERE id=? AND deleted_at IS NULL`, [legacySessionId]);
+      const fail = () => { throw storeDomainError("SESSION_BINDING_CHANGED", "Session reservation or route changed.", 409); };
+      if (legacySessionId && !projection) fail();
+      const kind = assertExplicitSessionKind(input.sessionKind ?? projection?.session_kind ?? SESSION_KIND.assistantChat);
+      const projectId = input.projectId ?? projection?.project_id ?? null;
+      const roleId = input.agentId ?? input.mainAgentId ?? projection?.agent_id ?? null;
+      if (input.parentWorkerSessionId !== undefined && input.parentLogicalSessionId !== undefined
+          && input.parentWorkerSessionId !== input.parentLogicalSessionId) fail();
+      if (input.agentId != null && input.mainAgentId != null && input.agentId !== input.mainAgentId) fail();
+      if (projection && (projection.project_id !== projectId || projection.session_kind !== kind
+          || (projection.agent_id && roleId !== projection.agent_id))) fail();
+      if (input.workerSessionId != null && (kind !== SESSION_KIND.worker || input.workerSessionId !== logicalSessionId)) fail();
+      if (kind !== SESSION_KIND.worker && (input.parentWorkerSessionId != null || input.parentLogicalSessionId != null)) fail();
+      if (existing) {
+        if (existing.active_thread_id || existing.transition_state || existing.deleted_at || existing.deletion_status
+            || existing.session_kind !== kind || existing.project_id !== projectId
+            || (existing.role_id && roleId && existing.role_id !== roleId)
+            || (existing.legacy_session_id && existing.legacy_session_id !== legacySessionId)
+            || (existing.active_workspace_id && existing.active_workspace_id !== input.worktreeId)
+            || (existing.repository_id && existing.repository_id !== input.repositoryId)
+            || !existing.ordinary) fail();
+        if (kind === SESSION_KIND.worker) {
+          if (!projection || projection.archived) fail();
+          assertWorkerSessionScope(existing, {sessionId:legacySessionId,projectId,agentId:roleId,
+            parentLogicalSessionId:input.parentWorkerSessionId !== undefined ? input.parentWorkerSessionId : input.parentLogicalSessionId});
+          if (!existing.legacy_session_id)
+            attachWorkerProjection(this.db, existing, legacySessionId, roleId, timestamp);
+        } else if (existing.legacy_session_id !== legacySessionId) fail();
+        // Preserve the reservation's title, parent, lifecycle and revision.
+        this.db.run(`UPDATE logical_sessions SET active_workspace_id=?,repository_id=?,updated_at=?
+          WHERE logical_session_id=? AND legacy_session_id IS ? AND active_thread_id IS NULL
+            AND transition_state IS NULL AND deleted_at IS NULL`,
+        [input.worktreeId ?? null, input.repositoryId ?? null, timestamp, logicalSessionId, legacySessionId]);
+        if (this.db.getRowsModified() !== 1) fail();
+      } else {
+        // A new chat may acquire its first route here. Worker routes always
+        // target an explicit reservation, never a newly allocated second ID.
+        if (kind === SESSION_KIND.worker
+            || (kind === SESSION_KIND.projectChat && !projectId)
+            || (kind === SESSION_KIND.assistantChat && projectId)
+            || this.selectOne(`SELECT 1 FROM logical_sessions
+              WHERE legacy_session_id=? OR logical_session_id=? OR legacy_session_id=?
+              UNION ALL SELECT 1 FROM sessions WHERE id=? AND id IS NOT ? LIMIT 1`,
+              [legacySessionId,legacySessionId,logicalSessionId,logicalSessionId,legacySessionId])) fail();
+        this.db.run(`INSERT INTO logical_sessions (
+          logical_session_id,legacy_session_id,active_workspace_id,repository_id,routing_version,pinned,
+          archived,created_at,updated_at,project_id,title,lifecycle_state,session_kind,role_id,creation_state
+        ) VALUES (?,?,?,?,1,?,?,?,?,?,?,'in_progress',?,?,'ready')`,
+        [logicalSessionId,legacySessionId,input.worktreeId ?? null,input.repositoryId ?? null,
+          projection?.pinned ?? Number(Boolean(input.pinned)),projection?.archived ?? Number(Boolean(input.archived)),
+          timestamp,timestamp,projectId,input.title ?? projection?.title ?? input.sessionName ?? logicalSessionId,kind,roleId]);
       }
       this.db.run(
         `INSERT INTO provider_thread_bindings (
@@ -131,25 +138,39 @@ export class SessionRouteRepository {
   }
 
   getLogicalSession(logicalSessionId) {
+    return this.#readLogicalSession("logical_session_id", logicalSessionId);
+  }
+
+  getLogicalSessionByLegacySessionId(legacySessionId) {
+    return this.#readLogicalSession("legacy_session_id", legacySessionId);
+  }
+
+  // Both keys have unique indexes. Routine route reads need no execution
+  // evidence or second trip to resolve a public projection.
+  #readLogicalSession(column, id) {
     const row = this.selectOne(
-      `SELECT b.*,l.*, ${sessionOwnerLifecycleSQL("l", "s")} AS owner_lifecycle,s.title AS legacy_title,s.agent_id AS owner_agent_id,
+      `SELECT l.logical_session_id,l.project_id,l.parent_logical_session_id,l.lifecycle_state,
+        l.session_kind,l.role_id,l.legacy_session_id,l.active_thread_id,l.active_workspace_id,l.repository_id,
+        l.routing_version,l.ownership_revision,l.transition_state,l.title,l.pinned,l.archived,l.created_at,l.updated_at,
+        b.binding_id,b.provider_id,b.provider_session_id,b.provider_thread_id,b.worktree_id,b.bound_cwd,
+        b.parent_thread_id,b.parent_binding_id,b.forked_at_turn_id,b.instruction_sources_json,
+        b.permission_snapshot_json,b.provider_metadata_json,b.binding_generation,b.capability_revision,b.state,
         b.created_at AS binding_created_at,b.updated_at AS binding_updated_at,
         b.routing_version AS binding_routing_version
-       FROM logical_sessions l LEFT JOIN sessions s ON s.id=l.legacy_session_id
+       FROM logical_sessions l
        LEFT JOIN provider_thread_bindings b ON b.provider_thread_id=l.active_thread_id
          AND b.logical_session_id=l.logical_session_id AND b.state='active'
-       WHERE l.logical_session_id = ? AND l.deleted_at IS NULL`,
-      [logicalSessionId]
+       WHERE l.${column} = ? AND l.deleted_at IS NULL AND l.deletion_status IS NOT 'deleted'`,
+      [id]
     );
     if (!row) return null;
-    const title = row.title || row.legacy_title || row.logical_session_id;
     return {
       logicalSessionId: row.logical_session_id,
       projectId: row.project_id ?? null,
       parentLogicalSessionId: row.parent_logical_session_id ?? null,
-      lifecycleState: row.owner_lifecycle ?? null,
+      lifecycleState: row.lifecycle_state,
       sessionKind: row.session_kind ?? null,
-      agentId: row.role_id ?? row.owner_agent_id ?? null,
+      agentId: row.role_id ?? null,
       legacySessionId: row.legacy_session_id,
       activeThreadId: row.active_thread_id,
       activeWorkspaceId: row.active_workspace_id,
@@ -157,8 +178,8 @@ export class SessionRouteRepository {
       routingVersion: Number(row.routing_version),
       ownershipRevision: Number(row.ownership_revision ?? 1),
       transitionState: row.transition_state,
-      sessionName: title, // Compatibility field for existing clients.
-      title,
+      sessionName: row.title,
+      title: row.title,
       pinned: Boolean(row.pinned),
       archived: Boolean(row.archived),
       createdAt: row.created_at,
@@ -170,31 +191,22 @@ export class SessionRouteRepository {
     };
   }
 
-  getLogicalSessionByLegacySessionId(legacySessionId) {
-    const row = this.selectOne(
-      "SELECT logical_session_id FROM logical_sessions WHERE legacy_session_id = ?",
-      [legacySessionId]
-    );
-    return row ? this.getLogicalSession(row.logical_session_id) : null;
-  }
-
   getLogicalSessionByName(sessionName) {
-    return this.findLogicalSessionsByName(sessionName)[0] ?? null;
+    const matches = this.findLogicalSessionsByName(sessionName);
+    return matches.length === 1 ? matches[0] : null;
   }
 
   findLogicalSessionsByName(sessionName) {
     const alias = String(sessionName ?? "").trim().replace(/^[@＠]\s*/, "");
     const key = normalizeSessionTitle(alias);
     if (!key) return [];
-    const rows = this.selectAll(
-      `${this.sessionProjectionSelectSQL()}
-       WHERE sessions.deleted_at IS NULL
-         AND projection_logical.logical_session_id IS NOT NULL`
-    ).filter((row) => normalizeSessionTitle(this.sessionPresentationTitle(row)) === key)
-      .map((row) => ({ logical_session_id: row.projection_logical_session_id }));
-    return [...new Set(rows.map((row) => row.logical_session_id))]
-      .map((logicalSessionId) => this.getLogicalSession(logicalSessionId))
-      .filter(Boolean);
+    const rows = this.selectAll(`SELECT l.logical_session_id,l.title FROM logical_sessions l
+      JOIN sessions s ON s.id=l.legacy_session_id AND s.deleted_at IS NULL
+        AND s.session_kind=l.session_kind AND s.project_id IS l.project_id
+      WHERE l.deleted_at IS NULL AND l.deletion_status IS NULL AND ${ordinarySessionSQL("l")}
+        AND (l.session_kind<>'worker' OR l.creation_state='ready')`);
+    return rows.filter(row => normalizeSessionTitle(row.title) === key)
+      .map(row => this.getLogicalSession(row.logical_session_id)).filter(Boolean);
   }
 
   getLogicalSessionByProviderThreadId(providerThreadId) {
@@ -271,6 +283,7 @@ export class SessionRouteRepository {
         [logicalSessionId]
       );
       if (!logical
+        || logical.deleted_at || logical.deletion_status || logical.transition_state
         || logical.active_thread_id !== providerThreadId
         || logical.active_workspace_id !== worktreeId
         || Number(logical.routing_version) !== routingVersion) {
@@ -280,16 +293,19 @@ export class SessionRouteRepository {
         `UPDATE provider_thread_bindings
          SET bound_cwd = ?, instruction_sources_json = ?, permission_snapshot_json = ?,
              routing_version = ?, updated_at = ?
-         WHERE provider_thread_id = ? AND state = 'active'`,
+         WHERE provider_thread_id = ? AND state = 'active' AND logical_session_id=?
+           AND routing_version=? AND worktree_id=?`,
         [
           boundCwd,
           JSON.stringify(input.instructionSources ?? []),
           JSON.stringify(input.permissionSnapshot ?? {}),
           routingVersion + 1,
           timestamp,
-          providerThreadId
+          providerThreadId, logicalSessionId, routingVersion, worktreeId
         ]
       );
+      if (this.db.getRowsModified() !== 1)
+        throw storeDomainError("WORKSPACE_ROUTE_CHANGED", "The active Session binding changed.", 409);
       this.db.run(
         `UPDATE logical_sessions
          SET routing_version = routing_version + 1, updated_at = ?
@@ -356,7 +372,7 @@ export class SessionRouteRepository {
        WHERE bindings.provider_id = ?
          AND bindings.state = 'active'
          AND bindings.provider_session_id IS NOT NULL
-         AND COALESCE(sessions.archived, logical.archived, 0) = 0
+         AND logical.deleted_at IS NULL AND sessions.deleted_at IS NULL AND logical.archived=0
        ORDER BY provider_session_id ASC`,
       [normalizedProviderId]
     ).map((row) => row.provider_session_id);
@@ -401,13 +417,13 @@ export class SessionRouteRepository {
     const activeWork = this.selectOne(
       `SELECT ${defer ? `CASE WHEN json_extract(o.execution_evidence_json,'$.restartRecovery.state')
           IN ('awaiting_provider_receipt','outcome_unknown') THEN (SELECT d.delivery_id FROM message_deliveries d
-            WHERE d.message_id=o.task_id AND d.session_id=o.session_id
+            WHERE d.message_id=o.operation_id AND d.session_id=o.session_id
               AND d.delivery_id=json_extract(o.source_json,'$.deliveryId')) END AS receiptId` : "1 AS active"}
        FROM agent_operations o
        WHERE session_id=? AND status IN (${includeQueued ? "'queued'," : ""}'running')
          ${defer ? `AND NOT EXISTS (SELECT 1 FROM message_deliveries d WHERE ${queuedChildInstruction})` : ""}
          ${includeDeliveries ? "" : `AND NOT EXISTS (SELECT 1 FROM message_deliveries d
-           WHERE d.message_id=o.task_id AND d.session_id=o.session_id)`} LIMIT 1`,
+           WHERE d.message_id=o.operation_id AND d.session_id=o.session_id)`} LIMIT 1`,
       [id]
     );
     // Startup can move a tentative receipt to failed while its owning
@@ -468,6 +484,8 @@ export class SessionRouteRepository {
         timestamp
       ]
     );
+    if (!this.db.getRowsModified())
+      throw storeDomainError("SESSION_BINDING_CHANGED", "Cannot replace another Session's Provider binding.", 409);
     this.scheduleSave();
     return this.getProviderThreadBinding(providerThreadId);
   }
@@ -478,8 +496,9 @@ export class SessionRouteRepository {
       `SELECT ls.active_thread_id, ls.active_workspace_id, binding.worktree_id, binding.state
        FROM logical_sessions ls
        LEFT JOIN provider_thread_bindings binding
-         ON binding.provider_thread_id = ls.active_thread_id
-       WHERE ls.logical_session_id = ?`,
+         ON binding.provider_thread_id = ls.active_thread_id AND binding.logical_session_id=ls.logical_session_id
+           AND binding.routing_version=ls.routing_version
+       WHERE ls.logical_session_id = ? AND ls.deleted_at IS NULL AND ls.deletion_status IS NOT 'deleted'`,
       [logicalSessionId]
     );
     if (!row?.active_thread_id || row.state !== "active") {
@@ -523,7 +542,7 @@ export class SessionRouteRepository {
       );
       this.db.run(
         `UPDATE logical_sessions
-         SET active_workspace_id = NULL, archived = 1, updated_at = ?
+         SET active_workspace_id = NULL, archived = 1, ownership_revision=ownership_revision+(archived<>1), updated_at = ?
          WHERE logical_session_id = ?`,
         [timestamp, logicalSessionId]
       );
@@ -533,10 +552,6 @@ export class SessionRouteRepository {
            SET archived = 1, status = 'complete', raw_json = ?, updated_at = ?
            WHERE id = ?`,
           [JSON.stringify(rawStatus), timestamp, logical.legacySessionId]
-        );
-        if (session?.taskId) this.db.run(
-          "UPDATE tasks SET archived=?,updated_at=?,resource_version=resource_version+1 WHERE id=? AND current_session_id=? AND archived<>? AND deletion_status IS NULL",
-          [1, timestamp, session.taskId, session.id, 1]
         );
       }
       this.assertLogicalSessionRoute(logicalSessionId);
@@ -558,17 +573,13 @@ export class SessionRouteRepository {
     delete rawStatus.workspaceRetired;
     this.runInTransaction(() => {
       this.db.run(
-        `UPDATE logical_sessions SET archived = 0, updated_at = ? WHERE logical_session_id = ?`,
+        `UPDATE logical_sessions SET archived = 0, ownership_revision=ownership_revision+(archived<>0), updated_at = ? WHERE logical_session_id = ?`,
         [timestamp, logicalSessionId]
       );
       if (logical.legacySessionId) {
         this.db.run(
           `UPDATE sessions SET archived = 0, raw_json = ?, updated_at = ? WHERE id = ?`,
           [JSON.stringify(rawStatus), timestamp, logical.legacySessionId]
-        );
-        if (session?.taskId) this.db.run(
-          "UPDATE tasks SET archived=?,updated_at=?,resource_version=resource_version+1 WHERE id=? AND current_session_id=? AND archived<>? AND deletion_status IS NULL",
-          [0, timestamp, session.taskId, session.id, 0]
         );
       }
       this.assertLogicalSessionRoute(logicalSessionId);
@@ -577,70 +588,39 @@ export class SessionRouteRepository {
     return this.getLogicalSession(logicalSessionId);
   }
 
-  // A Project Session keeps one stable product Session identity while its Provider
-  // binding is replaced during a workspace transition. The Task ownership
-  // must therefore remain intact before and after every route commit.
+  // Called on both sides of a workspace switch. Check the persisted public
+  // projection against its owner before a replacement binding can be used.
   assertLogicalProjectSessionBinding(logicalSessionId) {
-    const logical = this.getLogicalSession(logicalSessionId);
-    if (logical?.lifecycleState != null) {
-      if (logical.sessionKind === SESSION_KIND.worker && !logical.projectId) {
-        throw Object.assign(new Error('Worker Session has no Project.'), { code: 'PROJECT_SESSION_BINDING_INVALID' });
+    const row = this.selectOne(`SELECT l.logical_session_id,l.legacy_session_id,l.project_id,l.role_id,
+        l.active_thread_id,b.binding_id,
+        l.parent_logical_session_id,l.session_kind,l.routing_version,l.deletion_status,
+        s.id AS projection_id,s.session_kind AS projection_kind,s.project_id AS projection_project,
+        s.agent_id AS projection_agent,${ordinarySessionSQL("l")} AS ordinary
+      FROM logical_sessions l LEFT JOIN sessions s ON s.id=l.legacy_session_id AND s.deleted_at IS NULL
+      LEFT JOIN provider_thread_bindings b ON b.logical_session_id=l.logical_session_id
+        AND b.provider_thread_id=l.active_thread_id AND b.routing_version=l.routing_version AND b.state='active'
+      WHERE l.logical_session_id=? AND l.deleted_at IS NULL`, [logicalSessionId]);
+    if (!row || row.deletion_status || (row.active_thread_id && !row.binding_id) || (row.legacy_session_id && (!row.projection_id
+        || row.project_id !== row.projection_project || row.session_kind !== row.projection_kind
+        || (row.session_kind === SESSION_KIND.worker && row.role_id !== row.projection_agent)))) {
+      throw storeDomainError("PROJECT_SESSION_BINDING_INVALID", "Session projection does not match its owner.", 409);
+    }
+    let workerSessionId = null;
+    if (row.session_kind === SESSION_KIND.worker) {
+      if (!row.project_id || !row.projection_id || !row.binding_id)
+        throw storeDomainError("PROJECT_SESSION_BINDING_INVALID", "Worker Session is not bound.", 409);
+      if (row.ordinary) workerSessionId = logicalSessionId;
+      else {
+        const delegation = coordinationDelegation(this, logicalSessionId);
+        if (!delegation || delegation.workerSessionId !== delegation.mainSessionId || delegation.mainSessionId === logicalSessionId)
+          throw storeDomainError("COORDINATION_DELEGATION_UNAVAILABLE", "Shadow delegation is unavailable.", 409);
+        workerSessionId = delegation.workerSessionId;
       }
-      return { logicalSessionId, sessionId: logical.legacySessionId,
-        projectId: logical.projectId, agentId: logical.agentId, taskId: null,
-        parentLogicalSessionId: logical.parentLogicalSessionId, routingVersion: logical.routingVersion };
-    }
-    if (!logical?.legacySessionId) {
-      // Provider-only routes can exist during migration/recovery. They are not
-      // Project Sessions and therefore have no Task ownership to preserve.
-      return { logicalSessionId, sessionId: null, taskId: null, agentId: null };
-    }
-    const session = this.getSession(logical.legacySessionId);
-    if (!session) {
-      const error = new Error(`Product Session not found: ${logical.legacySessionId}`);
-      error.code = "PROJECT_SESSION_BINDING_INVALID";
-      throw error;
-    }
-    const isProjectSession = session.sessionKind === SESSION_KIND.worker || Boolean(session.taskId);
-    if (!isProjectSession) {
-      return { logicalSessionId, sessionId: session.id, taskId: null };
-    }
-    if (!session.taskId) {
-      const error = new Error(`Worker Session ${session.id} is not bound to a Task.`);
-      error.code = "PROJECT_SESSION_BINDING_INVALID";
-      throw error;
-    }
-    const task = this.getTask(session.taskId);
-    if (!task) {
-      const error = new Error(`Task not found for Worker Session ${session.id}: ${session.taskId}`);
-      error.code = "PROJECT_SESSION_BINDING_INVALID";
-      throw error;
-    }
-    const delegation = task.current_session_id !== session.id
-      ? coordinationDelegation(this, logicalSessionId, { includeRetired: true }) : null;
-    if (task.current_session_id !== session.id && !delegation) {
-      const error = new Error(
-        `Task ${task.id} points to ${task.current_session_id ?? "no Session"}, not active Worker Session ${session.id}.`
-      );
-      error.code = "PROJECT_SESSION_BINDING_STALE";
-      throw error;
-    }
-    if (session.projectId !== task.project_id) {
-      const error = new Error(`Worker Session ${session.id} and Task ${task.id} have different Projects.`);
-      error.code = "PROJECT_SESSION_BINDING_INVALID";
-      throw error;
-    }
-    if (task.main_agent_id && session.agentId !== task.main_agent_id) {
-      const error = new Error(`Worker Session ${session.id} and Task ${task.id} have different Agents.`);
-      error.code = "PROJECT_SESSION_BINDING_INVALID";
-      throw error;
     }
     return {
-      logicalSessionId,
-      sessionId: session.id,
-      taskId: task.id,
-      projectId: task.project_id,
-      agentId: task.main_agent_id ?? session.agentId ?? null
+      logicalSessionId, sessionId:row.legacy_session_id, workerSessionId,
+      projectId:row.project_id, agentId:row.role_id ?? null,
+      parentLogicalSessionId:row.parent_logical_session_id, routingVersion:row.routing_version
     };
   }
 }

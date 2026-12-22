@@ -52,7 +52,7 @@ struct CorptieTaskCreateView: View {
     @ObservedObject private var backendClient = BackendClient.shared
     @Environment(\.dismiss) private var dismiss
     let initialProjectId: String?
-    let onCreated: (CorptieTask) -> Void
+    let onCreated: (CorptieWorkerSession) -> Void
 
     @State private var title = ""
     @State private var priority = "medium"
@@ -66,23 +66,23 @@ struct CorptieTaskCreateView: View {
     @State private var modelLoading = false
     @State private var modelError: String?
     @State private var defaultReasoningLevel: String?
-    @State private var creationId = "task:\(UUID().uuidString.lowercased())"
+    @State private var creationId = "session:\(UUID().uuidString.lowercased())"
     @State private var submissionError: String?
     @State private var isSubmitting = false
     @State private var showsAdvanced = false
     @State private var creationDefaults = TaskCreationDefaults()
-    private var taskDefaults: SessionModelSelection { creationDefaults[parentTaskId == nil ? .task : .childTask] }
+    private var taskDefaults: SessionModelSelection { creationDefaults[parentWorkerSessionId == nil ? .task : .childTask] }
     @State private var defaultsLoaded = false
-    @State private var parentTaskId: String?
-    private var parentChoices: [CorptieTask] {
+    @State private var parentWorkerSessionId: String?
+    private var parentChoices: [CorptieWorkerSession] {
         client.tasks.filter { $0.projectId == selectedProjectId && $0.hierarchy?.canCreateChild == true }
     }
 
-    init(initialProjectId: String? = nil, parentTaskId: String? = nil, onCreated: @escaping (CorptieTask) -> Void) {
+    init(initialProjectId: String? = nil, parentWorkerSessionId: String? = nil, onCreated: @escaping (CorptieWorkerSession) -> Void) {
         self.initialProjectId = initialProjectId
         self.onCreated = onCreated
         _selectedProjectId = State(initialValue: initialProjectId)
-        _parentTaskId = State(initialValue:parentTaskId)
+        _parentWorkerSessionId = State(initialValue:parentWorkerSessionId)
     }
 
     var body: some View {
@@ -107,14 +107,14 @@ struct CorptieTaskCreateView: View {
                     }
                     projectSection
                     agentSection
-                    if let parentTaskId, let parent = parentChoices.first(where: { $0.id == parentTaskId }) {
+                    if let parentWorkerSessionId, let parent = parentChoices.first(where: { $0.id == parentWorkerSessionId }) {
                         Label(parent.title, systemImage: "arrow.turn.down.right").font(.callout)
                     }
                     DisclosureGroup(L10n("执行配置与更多选项"), isExpanded: $showsAdvanced) {
                         VStack(alignment: .leading, spacing: 16) {
                             providerSection
                             if !parentChoices.isEmpty {
-                                CorptiePicker(L10n("父会话"), selection: $parentTaskId) {
+                                CorptiePicker(L10n("父会话"), selection: $parentWorkerSessionId) {
                                     Text(L10n("独立会话")).tag(String?.none)
                                     ForEach(parentChoices) { Text($0.title).tag(Optional($0.id)) }
                                 }
@@ -167,13 +167,13 @@ struct CorptieTaskCreateView: View {
             reconcileProviderSelection()
         }
         .onChange(of: client.projects) { _, _ in reconcileProjectSelection() }
-        .onChange(of: selectedProjectId) { _, _ in reconcileAgentSelection(); parentTaskId=nil }
+        .onChange(of: selectedProjectId) { _, _ in reconcileAgentSelection(); parentWorkerSessionId=nil }
         .onChange(of: modelCatalog.agentProviders) { _, _ in reconcileProviderSelection() }
-        .onChange(of: parentTaskId == nil) { _, _ in
+        .onChange(of: parentWorkerSessionId == nil) { _, _ in
             selectedProviderId = ""
             reconcileProviderSelection()
         }
-        .task(id: [selectedProviderId, parentTaskId == nil ? "task" : "child"]) { await loadModelChoices() }
+        .task(id: [selectedProviderId, parentWorkerSessionId == nil ? "task" : "child"]) { await loadModelChoices() }
         .task(id: selectedProjectId) {
             if let selectedProjectId { await client.loadTaskParentChoices(projectID:selectedProjectId) }
         }
@@ -208,8 +208,8 @@ struct CorptieTaskCreateView: View {
 
     private var canSubmit: Bool {
         guard validationMessage == nil, defaultsLoaded, selectedProvider != nil else { return false }
-        if let parentTaskId {
-            guard let parent = parentChoices.first(where: { $0.id == parentTaskId }),
+        if let parentWorkerSessionId {
+            guard let parent = parentChoices.first(where: { $0.id == parentWorkerSessionId }),
                   parent.resourceVersion > 0 else { return false }
         }
         if !selectedModelId.isEmpty && modelProviderId == selectedProviderId {
@@ -414,8 +414,8 @@ struct CorptieTaskCreateView: View {
         let requestProjectId = selectedProjectId
         let requestTitle = trimmedTitle
         let requestPriority = priority
-        let parent=parentChoices.first{$0.id == parentTaskId}
-        guard parentTaskId == nil || (parent != nil && parent?.resourceVersion != nil) else {
+        let parent=parentChoices.first{$0.id == parentWorkerSessionId}
+        guard parentWorkerSessionId == nil || (parent != nil && parent?.resourceVersion != nil) else {
             submissionError = L10n("父会话已变化，请重新选择父会话。")
             return
         }
@@ -431,7 +431,7 @@ struct CorptieTaskCreateView: View {
             isSubmitting = true
             defer { isSubmitting = false }
             let created = await PerfStopwatch.measure("CorptieTask.create.request") {
-                await client.createCorptieTask(
+                await client.createWorkerSession(
                     id: requestId,
                     projectId: requestProjectId,
                     title: requestTitle,
@@ -440,7 +440,7 @@ struct CorptieTaskCreateView: View {
                     providerId: providerId,
                     model: model.isEmpty ? nil : model,
                     reasoningLevel: reasoningLevel.isEmpty ? nil : reasoningLevel,
-                    parentTaskId:parent?.id
+                    parentWorkerSessionId:parent?.id
                 )
             }
             guard let task = created else {

@@ -1,15 +1,18 @@
+import { assertWorkerSessionScope, attachWorkerProjection } from "./sessionOwnershipRepository.mjs";
+import { workerSessionSQL } from "../storedSessionProjection.mjs";
+import { storeDomainError } from "../validation.mjs";
 import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
 import { assertExplicitSessionKind } from "../../utils/sessionKinds.mjs";
 
 // Shared connection and transaction ownership remain with Store.
 export class SessionAssociationRepository {
-  constructor({ getDatabase, selectOne, selectAll, getSession, getTask, getProject, getAgent, getRepositoryIntegrationRun, getProjectChatSession, runInTransaction, scheduleSave, notifyTimelineDirty = () => {} }) {
+  constructor({ getDatabase, selectOne, selectAll, getSession, getWorkerSession, getProject, getAgent, getRepositoryIntegrationRun, getProjectChatSession, runInTransaction, scheduleSave, notifyTimelineDirty = () => {} }) {
     this.notifyTimelineDirty = notifyTimelineDirty;
     this.getDatabase = getDatabase;
     this.selectOne = selectOne;
     this.selectAll = selectAll;
     this.getSession = getSession;
-    this.getTask = getTask;
+    this.getWorkerSession = getWorkerSession;
     this.getProject = getProject;
     this.getAgent = getAgent;
     this.getRepositoryIntegrationRun = getRepositoryIntegrationRun;
@@ -20,248 +23,160 @@ export class SessionAssociationRepository {
 
   get db() { return this.getDatabase(); }
 
-  bindSessionToTask(sessionId, taskId, projectId) {
+  bindSessionToWorkerSession(sessionId, workerSessionId, projectId) {
     return this.runInTransaction(() => {
       const session = this.getSession(sessionId);
-      if (!session) {
-        const error = new Error(`Session not found: ${sessionId}`);
-        error.name = "SessionNotFoundError";
-        error.code = "SESSION_NOT_FOUND";
-        throw error;
+      if (!session) throw storeDomainError("SESSION_NOT_FOUND", `Session not found: ${sessionId}`, 404);
+      const worker = this.assertSessionAssociation({
+        sessionId, sessionKind: "worker", projectId, workerSessionId, agentId: session.agentId
+      });
+      // A retry may observe the same binding. A live chat, a shadow or
+      // another worker cannot be converted into this reservation.
+      if (session.logicalSessionId === workerSessionId && session.workerSessionId === workerSessionId
+          && worker.legacy_session_id === sessionId) return session;
+      if (session.logicalSessionId || (session.projectId && session.projectId !== projectId)
+          || session.sessionKind === "projectChat" || session.archived
+          || this.selectOne(`SELECT 1 FROM session_items WHERE session_id=?
+            UNION ALL SELECT 1 FROM session_events WHERE session_id=?
+            UNION ALL SELECT 1 FROM session_turns WHERE session_id=? LIMIT 1`, [sessionId,sessionId,sessionId])) {
+        throw storeDomainError("SESSION_BINDING_CHANGED", "Session is already owned.", 409);
       }
-      const task = taskId ? this.getTask(taskId) : null;
-      if (taskId && !task) {
-        const error = new Error(`Task not found: ${taskId}`);
-        error.name = "TaskNotFoundError";
-        error.code = "TASK_NOT_FOUND";
-        throw error;
-      }
-      if (!taskId || !projectId || task.project_id !== projectId) {
-        const error = new Error(`Worker Session ${sessionId} must use the Project owned by Task ${taskId ?? "<missing>"}.`);
-        error.name = "SessionAssociationError";
-        error.code = "SESSION_TASK_PROJECT_MISMATCH";
-        throw error;
-      }
-      const timestamp = createdAtFromOrNow();
-      this.db.run(
-        `UPDATE sessions SET project_id = ?, task_id = ?, session_kind = 'worker', updated_at = ? WHERE id = ?`,
-        [projectId ?? null, taskId ?? null, timestamp, sessionId]
-      );
-      // 1:1 语义：task 记录当前活跃 session（换 Agent/重来时覆盖为新的）
-      if (taskId) {
-        this.db.run(
-          `UPDATE tasks SET current_session_id = ?, updated_at = ? WHERE id = ?`,
-          [sessionId, timestamp, taskId]
-        );
-      }
+      const now = createdAtFromOrNow();
+      attachWorkerProjection(this.db, worker, sessionId, session.agentId, now);
+      this.db.run(`UPDATE sessions SET project_id=?,session_kind='worker',title=?,pinned=?,
+        agent_id=COALESCE(agent_id,?),updated_at=? WHERE id=? AND deleted_at IS NULL`,
+      [projectId,worker.title,worker.pinned,worker.role_id,now,sessionId]);
+      if (this.db.getRowsModified() !== 1)
+        throw storeDomainError("SESSION_BINDING_CHANGED", "Session is no longer available.", 409);
       this.scheduleSave();
       this.notifyTimelineDirty(sessionId, { quickMessagesChanged: true, quickMessagesGlobalChanged: true });
       return this.getSession(sessionId);
     });
   }
 
-  assertSessionAssociation({ sessionId, sessionKind, projectId, taskId }) {
-    if (sessionKind !== "worker") return;
-    if (!taskId && projectId) {
-      if (!this.getProject(projectId)) throw Object.assign(new Error('Session Project not found.'), { code: 'SESSION_PROJECT_NOT_FOUND' });
-      return;
+  assertSessionAssociation({ sessionId, sessionKind, projectId, workerSessionId, agentId, parentLogicalSessionId }) {
+    if (sessionKind !== "worker") {
+      if (workerSessionId != null || parentLogicalSessionId != null)
+        throw storeDomainError("SESSION_BINDING_CHANGED", "A chat cannot take a worker reservation.", 409);
+      return null;
     }
-    if (!projectId || !taskId) {
-      const error = new Error(`Worker Session ${sessionId ?? "<unknown>"} requires projectId and taskId.`);
-      error.name = "SessionAssociationError";
-      error.code = "WORKER_SESSION_ASSOCIATION_REQUIRED";
-      throw error;
+    if (!projectId || !workerSessionId)
+      throw storeDomainError("WORKER_SESSION_ASSOCIATION_REQUIRED", "Worker Sessions require projectId and workerSessionId.");
+    const worker = this.getWorkerSession(workerSessionId);
+    assertWorkerSessionScope(worker, {sessionId, projectId, agentId, parentLogicalSessionId});
+    if (agentId != null && worker.role_id == null) {
+      const agent = this.getAgent(agentId);
+      if (!agent || agent.status === "inactive")
+        throw storeDomainError("AGENT_NOT_FOUND", "Worker role is unavailable.", 409);
     }
-    const task = this.getTask(taskId);
-    if (!task) {
-      const error = new Error(`Task not found for Worker Session ${sessionId ?? "<unknown>"}: ${taskId}`);
-      error.name = "SessionAssociationError";
-      error.code = "SESSION_TASK_NOT_FOUND";
-      throw error;
-    }
-    if (task.project_id !== projectId || !this.getProject(projectId)) {
-      const error = new Error(`Worker Session ${sessionId ?? "<unknown>"} Project does not match Task ${taskId}.`);
-      error.name = "SessionAssociationError";
-      error.code = "SESSION_TASK_PROJECT_MISMATCH";
-      throw error;
-    }
+    if (this.getProject(projectId)?.status !== "active")
+      throw storeDomainError("SESSION_PROJECT_NOT_FOUND", "Session Project is unavailable.", 409);
+    return worker;
   }
 
   sessionAssociationIssues() {
-    return this.selectAll(`
-      SELECT 'worker_project_missing' AS code, s.id AS session_id,
-             s.project_id, s.task_id, s.session_kind, s.title
-      FROM sessions s
-      WHERE s.deleted_at IS NULL AND s.session_kind='worker'
-        AND (s.project_id IS NULL OR TRIM(s.project_id)='')
-      UNION ALL
-      SELECT 'worker_task_missing', s.id, s.project_id, s.task_id, s.session_kind, s.title
-      FROM sessions s
-      WHERE s.deleted_at IS NULL AND s.session_kind='worker'
-        AND (s.task_id IS NULL OR TRIM(s.task_id)='')
-        AND NOT EXISTS (SELECT 1 FROM logical_sessions l WHERE l.legacy_session_id=s.id AND l.project_id=s.project_id
-          AND l.deleted_at IS NULL AND l.session_kind='worker' AND l.resource_id IS NOT NULL)
-      UNION ALL
-      SELECT 'session_project_not_found', s.id, s.project_id, s.task_id, s.session_kind, s.title
-      FROM sessions s LEFT JOIN projects o ON o.id=s.project_id
-      WHERE s.deleted_at IS NULL AND s.project_id IS NOT NULL AND TRIM(s.project_id)<>'' AND o.id IS NULL
-      UNION ALL
-      SELECT 'session_task_not_found', s.id, s.project_id, s.task_id, s.session_kind, s.title
-      FROM sessions s LEFT JOIN tasks wi ON wi.id=s.task_id
-      WHERE s.deleted_at IS NULL AND s.task_id IS NOT NULL AND TRIM(s.task_id)<>'' AND wi.id IS NULL
-      UNION ALL
-      SELECT 'session_task_project_mismatch', s.id, s.project_id, s.task_id, s.session_kind, s.title
-      FROM sessions s JOIN tasks wi ON wi.id=s.task_id
-      WHERE s.deleted_at IS NULL AND s.project_id IS NOT wi.project_id
-      UNION ALL
-      SELECT 'bound_session_kind_not_worker', s.id, s.project_id, s.task_id, s.session_kind, s.title
-      FROM sessions s
-      WHERE s.deleted_at IS NULL AND s.task_id IS NOT NULL
-        AND TRIM(s.task_id)<>'' AND s.session_kind<>'worker'
-      UNION ALL
-      SELECT 'project_chat_project_missing', s.id, s.project_id, s.task_id, s.session_kind, s.title
-      FROM sessions s
-      WHERE s.deleted_at IS NULL AND s.session_kind='projectChat'
-        AND (s.project_id IS NULL OR TRIM(s.project_id)='')
-      UNION ALL
-      SELECT 'project_chat_has_task', s.id, s.project_id, s.task_id, s.session_kind, s.title
-      FROM sessions s
-      WHERE s.deleted_at IS NULL AND s.session_kind='projectChat'
-        AND s.task_id IS NOT NULL AND TRIM(s.task_id)<>''
-      UNION ALL
-      SELECT 'task_current_session_not_found', wi.current_session_id, wi.project_id, wi.id, NULL, wi.title
-      FROM task_presentation wi LEFT JOIN sessions s ON s.id=wi.current_session_id AND s.deleted_at IS NULL
-      WHERE wi.current_session_id IS NOT NULL AND TRIM(wi.current_session_id)<>'' AND s.id IS NULL
-      UNION ALL
-      SELECT 'task_current_session_binding_mismatch', wi.current_session_id, wi.project_id, wi.id, s.session_kind, wi.title
-      FROM task_presentation wi JOIN sessions s ON s.id=wi.current_session_id
-      WHERE s.deleted_at IS NOT NULL OR s.task_id IS NOT wi.id
-        OR s.project_id IS NOT wi.project_id OR s.session_kind<>'worker'
-      ORDER BY code, session_id
-    `).map((row) => ({
-      code: row.code,
-      sessionId: row.session_id,
-      projectId: row.project_id ?? null,
-      taskId: row.task_id ?? null,
-      sessionKind: row.session_kind ?? null,
-      title: row.title
+    return this.selectAll(`WITH projections AS (
+      SELECT s.id AS session_id,s.project_id,s.session_kind,s.title,
+        l.logical_session_id,l.project_id AS owner_project,l.session_kind AS owner_kind,
+        CASE WHEN l.session_kind='worker' THEN l.logical_session_id END AS worker_session_id
+      FROM sessions s LEFT JOIN logical_sessions l ON l.legacy_session_id=s.id
+        AND l.deleted_at IS NULL AND l.deletion_status IS NOT 'deleted'
+      WHERE s.deleted_at IS NULL
+    )
+    SELECT 'worker_project_missing' AS code,* FROM projections
+      WHERE session_kind='worker' AND COALESCE(trim(project_id),'')=''
+    UNION ALL SELECT 'worker_session_missing',* FROM projections
+      WHERE session_kind='worker' AND logical_session_id IS NULL
+    UNION ALL SELECT 'session_project_not_found',* FROM projections
+      WHERE project_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.id=projections.project_id)
+    UNION ALL SELECT 'session_project_mismatch',* FROM projections
+      WHERE logical_session_id IS NOT NULL AND project_id IS NOT owner_project
+    UNION ALL SELECT 'session_kind_mismatch',* FROM projections
+      WHERE logical_session_id IS NOT NULL AND session_kind IS NOT owner_kind
+    UNION ALL SELECT 'project_chat_project_missing',* FROM projections
+      WHERE session_kind='projectChat' AND COALESCE(trim(project_id),'')=''
+    UNION ALL SELECT 'worker_projection_missing',l.legacy_session_id,l.project_id,NULL,l.title,
+      l.logical_session_id,l.project_id,l.session_kind,l.logical_session_id
+      FROM logical_sessions l WHERE l.legacy_session_id IS NOT NULL AND l.deleted_at IS NULL
+        AND l.deletion_status IS NULL AND l.session_kind='worker'
+        AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.id=l.legacy_session_id AND s.deleted_at IS NULL)
+    ORDER BY code,session_id`).map(row => ({
+      code:row.code, sessionId:row.session_id, projectId:row.project_id ?? null,
+      workerSessionId:row.worker_session_id ?? null, sessionKind:row.session_kind ?? null, title:row.title
     }));
   }
 
   listUnusableReplacedTaskSessionIds() {
-    return this.selectAll(
-      `SELECT DISTINCT s.id
-       FROM sessions s
-       JOIN tasks wi
-         ON wi.id=s.task_id AND wi.current_session_id IS NOT s.id
-       JOIN project_session_startup_operations replacement
-         ON replacement.task_id=s.task_id
-        AND replacement.source='self-repair'
-        AND replacement.state='ready'
-        AND replacement.replacing_session_id=s.id
-        AND replacement.idempotency_key=('self-repair:' || s.task_id || ':' || s.id)
-       WHERE s.session_kind='worker'
-         AND s.deleted_at IS NULL
-         AND NOT EXISTS (
-           SELECT 1 FROM session_turns turn WHERE turn.session_id=s.id
-         )
-       ORDER BY s.created_at ASC`
-    ).map((row) => row.id);
+    return this.selectAll(`SELECT DISTINCT s.id
+       FROM project_session_startup_operations replacement
+       JOIN logical_sessions w ON w.logical_session_id=replacement.worker_session_id AND ${workerSessionSQL("w")}
+       JOIN sessions s ON s.id=replacement.replacing_session_id AND s.project_id=w.project_id
+       WHERE replacement.source='self-repair' AND replacement.state='ready'
+         AND replacement.idempotency_key=('self-repair:' || w.logical_session_id || ':' || s.id)
+         AND w.legacy_session_id IS NOT s.id AND w.deleted_at IS NULL
+         AND s.session_kind='worker' AND s.deleted_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM logical_sessions owner WHERE owner.legacy_session_id=s.id)
+         AND NOT EXISTS (SELECT 1 FROM session_turns turn WHERE turn.session_id=s.id)
+       ORDER BY s.created_at ASC`).map(row => row.id);
   }
 
-  finalizeConflictResolutionLaunch({ sessionId, taskId, projectId, agentId, integrationRunId }) {
-    if (!this.getSession(sessionId)) {
-      const error = new Error(`Session not found: ${sessionId}`);
-      error.code = "SESSION_NOT_FOUND";
-      throw error;
-    }
-    const task = this.getTask(taskId);
-    if (!task) {
-      const error = new Error(`Task not found: ${taskId}`);
-      error.code = "TASK_NOT_FOUND";
-      throw error;
-    }
-    if (!this.getProject(projectId) || task.project_id !== projectId) {
-      const error = new Error(`Project does not match Task: ${projectId}`);
-      error.code = "PROJECT_MISMATCH";
-      throw error;
-    }
-    if (!this.getAgent(agentId)) {
-      const error = new Error(`Agent not found: ${agentId}`);
-      error.code = "AGENT_NOT_FOUND";
-      throw error;
-    }
-    if (!this.getRepositoryIntegrationRun(integrationRunId)) {
-      const error = new Error(`Integration Run not found: ${integrationRunId}`);
-      error.code = "INTEGRATION_NOT_FOUND";
-      throw error;
-    }
-    const timestamp = createdAtFromOrNow();
-    this.runInTransaction(() => {
-      this.db.run(
-        `UPDATE sessions SET project_id=?, task_id=?, session_kind='worker', agent_id=?, updated_at=? WHERE id=?`,
-        [projectId, taskId, agentId, timestamp, sessionId]
-      );
-      this.db.run(
-        `UPDATE tasks SET current_session_id=?, lifecycle_state='in_progress', execution_status='running',
-         main_agent_id=?, acceptance_assessment_json='{}', updated_at=? WHERE id=?`,
-        [sessionId, agentId, timestamp, taskId]
-      );
-      this.db.run(
-        `UPDATE repository_integration_runs SET status='conflict_resolution_running',
-         conflict_task_id=?, conflict_session_id=?, updated_at=? WHERE id=?`,
-        [taskId, sessionId, timestamp, integrationRunId]
-      );
-      const finalized = this.selectOne(
-        `SELECT wi.id
-         FROM tasks wi
-         JOIN sessions s ON s.id = wi.current_session_id
-         JOIN repository_integration_runs r ON r.id = ?
-         WHERE wi.id = ? AND wi.project_id = ? AND wi.main_agent_id = ?
-           AND s.id = ? AND s.task_id = wi.id AND s.project_id = wi.project_id
-           AND s.agent_id = wi.main_agent_id
-           AND r.conflict_task_id = wi.id AND r.conflict_session_id = s.id`,
-        [integrationRunId, taskId, projectId, agentId, sessionId]
-      );
-      if (!finalized) {
-        const error = new Error("Conflict-resolution launch violated state invariants.");
-        error.code = "STATE_INVARIANT_VIOLATION";
-        throw error;
-      }
+  finalizeConflictResolutionLaunch({ sessionId, workerSessionId, projectId, agentId, integrationRunId }) {
+    return this.runInTransaction(() => {
+      const worker = this.assertSessionAssociation({ sessionId, sessionKind:"worker", projectId, workerSessionId, agentId });
+      if (!this.getAgent(agentId)) throw storeDomainError("AGENT_NOT_FOUND", "Role not found.", 404);
+      if (!this.getRepositoryIntegrationRun(integrationRunId))
+        throw storeDomainError("INTEGRATION_NOT_FOUND", "Integration Run not found.", 404);
+      if (worker.legacy_session_id !== sessionId || worker.processing_job_id !== integrationRunId
+          || worker.processing_source !== "worktree_management")
+        throw storeDomainError("SESSION_BINDING_CHANGED", "Conflict resolution reservation changed.", 409);
+      const now = createdAtFromOrNow();
+      this.db.run(`UPDATE logical_sessions SET lifecycle_state='in_progress',execution_status='running',
+         role_id=?,acceptance_assessment_json='{}',updated_at=?,ownership_revision=ownership_revision+1
+         WHERE logical_session_id=? AND session_kind='worker' AND legacy_session_id=? AND EXISTS (
+           SELECT 1 FROM sessions s WHERE s.id=logical_sessions.legacy_session_id AND s.project_id=logical_sessions.project_id
+             AND s.session_kind='worker' AND s.agent_id=? AND s.deleted_at IS NULL)`,
+      [agentId,now,workerSessionId,sessionId,agentId]);
+      if (!this.db.getRowsModified()) throw storeDomainError("SESSION_BINDING_CHANGED", "Session binding changed.", 409);
+      this.db.run(`UPDATE repository_integration_runs SET status='conflict_resolution_running',
+         conflict_worker_session_id=?, conflict_session_id=?, updated_at=? WHERE id=? AND project_id=?`,
+      [workerSessionId,sessionId,now,integrationRunId,projectId]);
+      if (!this.db.getRowsModified()) throw storeDomainError("PROJECT_MISMATCH", "Integration project changed.", 409);
+      this.scheduleSave();
+      return {
+        session:this.getSession(sessionId), workerSession:this.getWorkerSession(workerSessionId),
+        integrationRun:this.getRepositoryIntegrationRun(integrationRunId)
+      };
     });
-    this.scheduleSave();
-    return {
-      session: this.getSession(sessionId),
-      task: this.getTask(taskId),
-      integrationRun: this.getRepositoryIntegrationRun(integrationRunId)
-    };
   }
 
   bindSessionToProject(sessionId, projectId) {
-    if (!this.getSession(sessionId)) {
-      const error = new Error(`Session not found: ${sessionId}`);
-      error.code = "SESSION_NOT_FOUND";
-      throw error;
-    }
-    if (!this.getProject(projectId)) {
-      const error = new Error(`Project not found: ${projectId}`);
-      error.code = "PROJECT_NOT_FOUND";
-      throw error;
-    }
-    const existing = this.getProjectChatSession(projectId);
-    if (existing && existing.id !== sessionId) return existing;
-    this.db.run(
-      "UPDATE sessions SET project_id = ?, task_id = NULL, session_kind = 'projectChat', updated_at = ? WHERE id = ?",
-      [projectId, createdAtFromOrNow(), sessionId]
-    );
-    this.scheduleSave();
-    return this.getSession(sessionId);
+    return this.runInTransaction(() => {
+      const session = this.getSession(sessionId);
+      if (!session) throw storeDomainError("SESSION_NOT_FOUND", "Session not found.", 404);
+      if (!this.getProject(projectId)) throw storeDomainError("PROJECT_NOT_FOUND", "Project not found.", 404);
+      if (session.sessionKind === "worker" || (session.projectId && session.projectId !== projectId)
+          || (session.logicalSessionId && session.sessionKind !== "projectChat")) {
+        throw storeDomainError("SESSION_BINDING_CHANGED", "Session scope changed.", 409);
+      }
+      const existing = this.getProjectChatSession(projectId);
+      if (existing) return existing;
+      this.db.run("UPDATE sessions SET project_id=?, session_kind='projectChat', updated_at=? WHERE id=? AND deleted_at IS NULL",
+        [projectId,createdAtFromOrNow(),sessionId]);
+      this.scheduleSave();
+      return this.getSession(sessionId);
+    });
   }
 
   setSessionKind(sessionId, sessionKind, agentId = null) {
     const normalized = assertExplicitSessionKind(sessionKind);
+    const session = this.getSession(sessionId);
+    if (!session) return null;
+    if ((session.logicalSessionId && session.sessionKind !== normalized)
+        || (normalized === "worker" && (!session.logicalSessionId || (agentId && session.agentId !== agentId))))
+      throw storeDomainError("SESSION_BINDING_CHANGED", "Session scope changed.", 409);
+    if (session.sessionKind === normalized && (!agentId || session.agentId === agentId)) return session;
     this.db.run(
-      "UPDATE sessions SET session_kind = ?, agent_id = COALESCE(?, agent_id), updated_at = ? WHERE id = ?",
+      "UPDATE sessions SET session_kind=?, agent_id=COALESCE(?,agent_id), updated_at=? WHERE id=? AND deleted_at IS NULL",
       [normalized, agentId, createdAtFromOrNow(), sessionId]
     );
     this.scheduleSave();

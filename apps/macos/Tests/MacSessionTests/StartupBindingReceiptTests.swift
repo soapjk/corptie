@@ -6,7 +6,7 @@ import Testing
 struct StartupBindingReceiptTests {
     @Test func projectSessionStartRequestUsesTheAuthoritativeFieldContract() throws {
         let request = ProjectSessionStartRequest(
-            taskId: "task:one",
+            workerSessionId: "session:one",
             assigneeRoleId: "agent:worker",
 
             providerId: "openclacky",
@@ -16,7 +16,7 @@ struct StartupBindingReceiptTests {
         )
         let object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any])
         #expect(Set(object.keys) == Set([
-            "taskId", "assigneeAgentId", "providerId", "title",
+            "workerSessionId", "assigneeAgentId", "providerId", "title",
             "idempotencyKey", "sourceSessionId"
         ]))
         #expect(object["assigneeAgentId"] as? String == "agent:worker")
@@ -27,12 +27,24 @@ struct StartupBindingReceiptTests {
 
     @Test func decodesAndVerifiesCompleteSchemaV2Receipt() throws {
         let payload = try readyPayload()
-        let decoded = try JSONDecoder().decode(CorptieTaskStartupReady.self, from: payload)
+        let decoded = try JSONDecoder().decode(WorkerSessionStartupReady.self, from: payload)
 
         #expect(decoded.status == "ready")
         #expect(decoded.receipt.schemaVersion == 2)
         #expect(decoded.receipt.bindingGeneration == 1)
         #expect(decoded.receipt.hasValidHash())
+    }
+
+    @Test func rejectsAReceiptForAnotherWorkerEvenWithAnUpdatedHash() throws {
+        var envelope = try readyObject()
+        var receipt = try #require(envelope["receipt"] as? [String: Any])
+        receipt["workerSessionId"] = "session:other"
+        receipt["receiptHash"] = try hash(receipt)
+        envelope["receipt"] = receipt
+        let data = try JSONSerialization.data(withJSONObject: envelope)
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(WorkerSessionStartupReady.self, from: data)
+        }
     }
 
     @Test func preservesExistingProjectIdentityInSignedReceipt() throws {
@@ -43,7 +55,7 @@ struct StartupBindingReceiptTests {
         envelope["receipt"] = receipt
 
         let data = try JSONSerialization.data(withJSONObject: envelope)
-        let ready = try JSONDecoder().decode(CorptieTaskStartupReady.self, from: data)
+        let ready = try JSONDecoder().decode(WorkerSessionStartupReady.self, from: data)
         #expect(ready.receipt.projectId == "work:existing")
         #expect(ready.receipt.repositoryId == "repository:one")
         #expect(ready.receipt.hasValidHash())
@@ -58,7 +70,7 @@ struct StartupBindingReceiptTests {
 
         let data = try JSONSerialization.data(withJSONObject: envelope, options: [.sortedKeys, .withoutEscapingSlashes])
         #expect(throws: DecodingError.self) {
-            try JSONDecoder().decode(CorptieTaskStartupReady.self, from: data)
+            try JSONDecoder().decode(WorkerSessionStartupReady.self, from: data)
         }
     }
 
@@ -70,7 +82,7 @@ struct StartupBindingReceiptTests {
         missing["receipt"] = missingReceipt
         let missingData = try JSONSerialization.data(withJSONObject: missing)
         #expect(throws: DecodingError.self) {
-            try JSONDecoder().decode(CorptieTaskStartupReady.self, from: missingData)
+            try JSONDecoder().decode(WorkerSessionStartupReady.self, from: missingData)
         }
 
         var invalid = try readyObject()
@@ -79,7 +91,7 @@ struct StartupBindingReceiptTests {
         invalid["receipt"] = invalidReceipt
         let invalidData = try JSONSerialization.data(withJSONObject: invalid)
         #expect(throws: DecodingError.self) {
-            try JSONDecoder().decode(CorptieTaskStartupReady.self, from: invalidData)
+            try JSONDecoder().decode(WorkerSessionStartupReady.self, from: invalidData)
         }
     }
 
@@ -91,7 +103,7 @@ struct StartupBindingReceiptTests {
         topLevel["receipt"] = topReceipt
         let topData = try JSONSerialization.data(withJSONObject: topLevel)
         #expect(throws: DecodingError.self) {
-            try JSONDecoder().decode(CorptieTaskStartupReady.self, from: topData)
+            try JSONDecoder().decode(WorkerSessionStartupReady.self, from: topData)
         }
 
         var nested = try readyObject()
@@ -103,7 +115,7 @@ struct StartupBindingReceiptTests {
         nested["receipt"] = nestedReceipt
         let nestedData = try JSONSerialization.data(withJSONObject: nested)
         #expect(throws: DecodingError.self) {
-            try JSONDecoder().decode(CorptieTaskStartupReady.self, from: nestedData)
+            try JSONDecoder().decode(WorkerSessionStartupReady.self, from: nestedData)
         }
     }
 
@@ -117,7 +129,7 @@ struct StartupBindingReceiptTests {
             "status": "ready",
             "startupOperationId": "startup:one",
             "projectId": "project:one",
-            "taskId": "task:one",
+            "workerSessionId": "session:one",
             "logicalSessionId": "session:one",
             "repositoryId": "repository:one",
             "worktreeId": "worktree:one",

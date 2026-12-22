@@ -27,7 +27,7 @@ struct ResidentSessionPageSwitcher<Fallback: View>: NSViewControllerRepresentabl
                 return SessionPageRenderInputs(session: session,
                     scope: ClientDetailBusinessScope(serverID: backend.baseURL.absoluteString,
                         ownerID: backend.detailBusinessOwnerID, principalID: ClientWorkspaceScope.parse(id)?.scope.key ?? "local-user", sessionID: id,
-                        taskID: session.taskId, projectID: session.projectId), backend: backend,
+                        workerSessionID: session.workerSessionId, projectID: session.projectId), backend: backend,
                     timeline: SessionTimelineRepository.shared.state(for: id), projection: cache.state(for: id),
                     window: window)
             }, root: { inputs in

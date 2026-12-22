@@ -248,7 +248,7 @@ test("stopping an idle restored turn releases its receipt wait and preserves the
   assert.equal((await store.getMessageDelivery("delivery:next")).attemptCount, 0);
   assert.equal((await store.decideRuntimeQueueOperation(next)).decision.code, "MESSAGE_QUEUE_PAUSED");
   await store.setMessageQueuePaused(sessionId, false, result.messageQueue.generation);
-  assert.equal((await store.claimRuntimeQueueOperation(next)).taskId, "message:next");
+  assert.equal((await store.claimRuntimeQueueOperation(next)).operationId, "message:next");
   assert.equal(await store.claimRuntimeQueueOperation(next), null);
 });
 
@@ -296,15 +296,15 @@ test("durable user-input claims reject duplicates and preserve answers across a 
 test("Session scope reads reject stale execution identities and cannot revise ownership", { timeout: 40000 }, async t => {
   const { store } = await fixture(t);
   const scope = { sessionId: "session:one", logicalSessionId: "logical:one", bindingId: "binding:one", routingVersion: 1 };
-  const {task} = await store.readBoundTaskForActor("agent:events", scope, true);
+  const {task} = await store.readBoundWorkerSessionForActor("agent:events", scope, true);
   assert.equal(task.delivery_revision, null);
-  assert.equal(task.id, "task:one");
+  assert.equal(task.id, "logical:one");
   assert.equal(task.title, "Events", "the bound Session owns the title");
-  await assert.rejects(store.readBoundTaskForActor("agent:other", scope), { code: "SESSION_ACTOR_MISMATCH" });
-  await assert.rejects(store.readBoundTaskForActor("agent:events", { ...scope, bindingId: "replaced" }), { code: "SESSION_BINDING_CHANGED" });
-  assert.equal(store.reviseBoundTaskForActor,undefined);
-  await assert.rejects(store.readBoundTaskForActor("agent:events",{...scope,routingVersion:99}),{code:"SESSION_BINDING_CHANGED"});
-  assert.equal((await store.getTask(task.id)).title, task.title);
+  await assert.rejects(store.readBoundWorkerSessionForActor("agent:other", scope), { code: "SESSION_ACTOR_MISMATCH" });
+  await assert.rejects(store.readBoundWorkerSessionForActor("agent:events", { ...scope, bindingId: "replaced" }), { code: "SESSION_BINDING_CHANGED" });
+  assert.equal(store.reviseBoundWorkerSessionForActor,undefined);
+  await assert.rejects(store.readBoundWorkerSessionForActor("agent:events",{...scope,routingVersion:99}),{code:"SESSION_BINDING_CHANGED"});
+  assert.equal((await store.getWorkerSession(task.id)).title, task.title);
 });
 
 test("project discussion keeps its dispatch claim across restart and wakes exactly once on late completion", {timeout: 40000}, async t => {
@@ -329,7 +329,7 @@ test("project discussion keeps its dispatch claim across restart and wakes exact
   const terminal = {...event("turn.completed"), ...binding, turnId};
   const result = await reopened.ingestProviderEvent(terminal);
   assert.equal(result.session.status, "complete");
-  assert.equal((await reopened.getAgentTask(task.taskId)).status, "completed");
+  assert.equal((await reopened.getAgentTask(task.operationId)).status, "completed");
   assert.equal((await reopened.ingestProviderEvent(terminal)).status, "duplicate");
   assert.equal((await reopened.readPendingProviderTerminalEffects()).length, 1);
 });
@@ -388,7 +388,7 @@ test('unknown runtime dispatch survives reopen and cannot be retried or overwrit
   assert.equal(await reopened.claimRuntimeQueueOperation(after.running), null);
   await fixtureAction(paths, 'queueTerminal');
   assert.equal(await reopened.settleRuntimeQueueDispatch(prepared.task, { state: 'failed', message: 'late failure' }), null);
-  assert.equal((await reopened.getAgentTask(task.taskId)).status, 'completed');
+  assert.equal((await reopened.getAgentTask(task.operationId)).status, 'completed');
 });
 
 test('lost preparation acknowledgement leaves a durable execution intent without replay', { timeout: 40000 }, async t => {
@@ -398,7 +398,7 @@ test('lost preparation acknowledgement leaves a durable execution intent without
   const state = await store.readRuntimeQueueSnapshot(task.sessionId, []);
   const prepared = await store.prepareRuntimeQueueDispatch(claim, { observedRun: state.runIdentity });
   assert.equal(prepared.prepared, true);
-  assert.equal(prepared.task.taskId, task.taskId);
+  assert.equal(prepared.task.operationId, task.operationId);
   assert.equal(prepared.task.source.runtimeDispatchAttempted, true);
   await store.close();
   const reopened = await open();
@@ -420,7 +420,7 @@ test('Git conflict permits direct user discussion while autonomous operations re
   assert.equal(decision.decision.allowed, false);
   assert.equal(decision.decision.code, 'WORKTREE_CONFLICT_OR_RECOVERY');
   assert.equal(await store.claimRuntimeQueueOperation(autonomous, false), null);
-  assert.equal((await store.getAgentTask(autonomous.taskId)).status, 'queued');
+  assert.equal((await store.getAgentTask(autonomous.operationId)).status, 'queued');
 });
 
 test("the first native dispatch inherits a settled legacy read-only discussion only on its original route", {timeout: 40000}, async t => {
@@ -565,13 +565,13 @@ test("committed queue and terminal events advance the parent dispatch and retry 
   await store.ingestProviderEvent(event("turn.completed","original-completion"));
   await waitFor(() => attempts > 0);
   const pending = await store.readPendingProductEventOutbox(100);
-  const completion = pending.find(record => record.type === "AgentWorkCompleted" && record.payload.task.taskId === work.taskId);
+  const completion = pending.find(record => record.type === "AgentWorkCompleted" && record.payload.task.operationId === work.operationId);
   assert.ok(completion);
   assert.equal(await status(), "running");
   rejectCompletion = false;
   await waitFor(async () => await status() === "completed" && !(await store.readPendingProductEvent(completion.outboxId)));
   assert.equal(broadcasts.filter(event => event.eventId === completion.eventId).length, 1);
-  assert.equal((await store.getAgentTask(work.taskId)).targetTurnId, "turn:one");
+  assert.equal((await store.getAgentTask(work.operationId)).targetTurnId, "turn:one");
 });
 
 test("duplicate Provider events and stale observations need no writer, changed content still conflicts", async t => {

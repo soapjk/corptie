@@ -123,8 +123,8 @@ test("Cloud peer uses read and workspace grants through SSH, with target-side re
         assert.equal(identity.deviceId, authenticate().deviceId);
         return { owner, input, provider, principal: identity.deviceId };
       },
-      projectTaskOptions: async (identity, projectId, query) => ({ projectId, providerId: query.get("providerId"), principal: identity.deviceId }),
-      createProjectTask: async (identity, projectId, input, authenticate) => {
+      projectWorkerSessionOptions: async (identity, projectId, query) => ({ projectId, providerId: query.get("providerId"), principal: identity.deviceId }),
+      createProjectWorkerSession: async (identity, projectId, input, authenticate) => {
         assert.equal(identity.deviceId, authenticate().deviceId);
         return { projectId, title: input.title, principal: identity.deviceId };
       },
@@ -241,14 +241,14 @@ test("Cloud peer uses read and workspace grants through SSH, with target-side re
     { status: 200, body: { owner, provider: null, input: command, principal } });
   assert.equal((await mac.call(sessionURL + "/composer", command, "desktop", workspace.principalId)).status, 403);
   assert.equal((await mac.call(sessionURL + "/composer?providerId=engine&other=true", undefined, "desktop", principal)).status, 403);
-  const taskURL = path + "/work:first/tasks";
-  assert.deepEqual(await mac.call(taskURL, undefined, "desktop", principal),
+  const workerSessionURL = path + "/work:first/worker-sessions";
+  assert.deepEqual(await mac.call(workerSessionURL, undefined, "desktop", principal),
     { status: 200, body: { projectId: "work:first", providerId: null, principal } });
-  assert.equal((await mac.call(taskURL, undefined, "desktop", workspace.principalId)).status, 403);
-  assert.equal((await mac.call(taskURL, { title: "stale" }, "desktop", workspace.principalId)).status, 403);
-  assert.deepEqual(await mac.call(taskURL + "?providerId=engine", undefined, "desktop", principal),
+  assert.equal((await mac.call(workerSessionURL, undefined, "desktop", workspace.principalId)).status, 403);
+  assert.equal((await mac.call(workerSessionURL, { title: "stale" }, "desktop", workspace.principalId)).status, 403);
+  assert.deepEqual(await mac.call(workerSessionURL + "?providerId=engine", undefined, "desktop", principal),
     { status: 200, body: { projectId: "work:first", providerId: "engine", principal } });
-  assert.deepEqual(await mac.call(taskURL, { title: "First" }, "desktop", principal),
+  assert.deepEqual(await mac.call(workerSessionURL, { title: "First" }, "desktop", principal),
     { status: 202, body: { projectId: "work:first", title: "First", principal } });
   assert.equal((await mac.call(path, undefined, "desktop")).status, 200);
   assert.deepEqual((await mac.call(path + "/create", undefined, "desktop")).body.directoryRoots, ["/"]);
@@ -312,7 +312,7 @@ test("the workspace relay permits the scoped conversation surface only", () => {
   assert.equal(workspacePath("DELETE", "/client/v1/sessions/logical:one/messages/message:a"), true);
   assert.equal(workspacePath("DELETE", "/client/v1/sessions/logical:one/messages"), false);
   assert.equal(workspacePath("POST", "/client/v1/projects/p/session-hierarchy"), false);
-  assert.equal(workspacePath("POST", "/client/v1/projects/%2e%2e/tasks"), false);
+  assert.equal(workspacePath("POST", "/client/v1/projects/%2e%2e/worker-sessions"), false);
   assert.equal(workspacePath("POST", "/client/v1/projects/p/delete"), false);
   assert.equal(workspacePath("POST", "/internal/client-devices/share-host"), false);
 });

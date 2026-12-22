@@ -30,15 +30,15 @@ export class SessionPreparationCoordinator {
     this.active = 0;
     this.persistence = persistence;
     this.storageError = null;
-    this.restoreTask = null;
+    this.restoreWorkerSession = null;
     this.restored = false;
     this.writes = Promise.resolve(true);
     if (!deferRestore) this.#restore();
   }
 
   #restore() {
-    this.restoreTask ??= this.#load().finally(() => { this.restored = true; });
-    return this.restoreTask;
+    this.restoreWorkerSession ??= this.#load().finally(() => { this.restored = true; });
+    return this.restoreWorkerSession;
   }
 
   async #load() {
@@ -244,7 +244,7 @@ export class SessionPreparationCoordinator {
   // Called by the same authoritative invalidation that retires readiness.
   invalidateWhere(matches, { runtimeChanged = false } = {}) {
     if (!this.restored) {
-      if (this.restoreTask) void this.restoreTask.then(() => this.invalidateWhere(matches, { runtimeChanged }));
+      if (this.restoreWorkerSession) void this.restoreWorkerSession.then(() => this.invalidateWhere(matches, { runtimeChanged }));
       return;
     }
     for (const record of this.records.values()) {

@@ -104,7 +104,7 @@ struct RoleRegistryPresentationTests {
         TaskSession(
             id: "session:one", title: "Changed chat", agent: "Test", roleId: nil,
             sessionKind: .worker,
-            projectId: nil, taskId: nil, status: .running, progress: 0, summary: "",
+            projectId: nil, workerSessionId: nil, status: .running, progress: 0, summary: "",
             suggestedOptions: nil,
             suggestedPrompt: nil, activityStatus: nil, updatedAt: "2026-11-01", accent: .cyan,
             archived: false, pinned: false, sortOrder: 0, capabilities: nil, external: nil,

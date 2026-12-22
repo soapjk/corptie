@@ -28,16 +28,17 @@ struct TaskCoordinationTests {
     }
 
     @Test func modeReceiptMustAdvanceTheExactOwnerAndConfirmTheRequestedValue() throws {
-        let input = #"{"id":"session:a","logicalSessionId":"logical:a","taskId":"task:a","sessionKind":"worker","title":"T","executionStatus":"idle","updatedAt":"now","superAgentEnabled":true,"superAgentRevision":7}"#
+        let input = #"{"id":"session:a","logicalSessionId":"logical:a","workerSessionId":"logical:a","sessionKind":"worker","title":"T","executionStatus":"idle","updatedAt":"now","superAgentEnabled":true,"superAgentRevision":7}"#
         let session = try JSONDecoder().decode(ClientSession.self, from: Data(input.utf8))
         let mode = try #require(ClientSessionSuperMode(session: session))
-        let body = #"{"schemaVersion":1,"requestId":"update_123","kind":"task_update","sessionId":"","status":"completed","updatedAt":"now","entityResult":{"logicalSessionId":"logical:a","sessionId":"session:a","taskId":"task:a","coordinationEnabled":false,"resourceVersion":8}}"#
+        let body = #"{"schemaVersion":1,"requestId":"update_123","kind":"task_update","sessionId":"","status":"completed","updatedAt":"now","entityResult":{"logicalSessionId":"logical:a","sessionId":"session:a","workerSessionId":"logical:a","coordinationEnabled":false,"resourceVersion":8}}"#
         func confirms(_ json: String) throws -> Bool {
             let receipt = try JSONDecoder().decode(ClientCommandReceipt.self, from: Data(json.utf8))
             return mode.confirms(receipt, requestID: "update_123", enabled: false)
         }
         #expect(try confirms(body))
-        for (from, to) in [("logical:a","logical:b"), ("task:a","task:b"), ("session:a","session:b"),
+        for (from, to) in [(#""logicalSessionId":"logical:a""#,#""logicalSessionId":"logical:b""#),
+                           (#""workerSessionId":"logical:a""#,#""workerSessionId":"logical:b""#), ("session:a","session:b"),
                            ("update_123","update_456"), ("completed","rejected"), ("false","true"),
                            ("task_update","task_archive"), (":8}",":7}"), (":8}",":6}")] {
             let valid = try confirms(body.replacingOccurrences(of: from, with: to))
@@ -63,48 +64,48 @@ struct TaskCoordinationTests {
     }
     @Test func modeDefaultsOffAndDispatchStateDecodesWithoutChangingAcceptance() throws {
         let legacy = #"{"id":"task:1","title":"T","projectId":"project:1","lifecycleState":"active","executionStatus":"idle","updatedAt":"now"}"#
-        let previous = try JSONDecoder().decode(ClientTask.self, from: Data(legacy.utf8))
+        let previous = try JSONDecoder().decode(ClientWorkerSession.self, from: Data(legacy.utf8))
         #expect(!previous.coordinationEnabled)
         #expect(previous.coordinationDispatches.isEmpty)
         var object = try #require(JSONSerialization.jsonObject(with: Data(legacy.utf8)) as? [String: Any])
         object["coordinationEnabled"] = true
-        object["coordinationDispatches"] = [["dispatchId": "dispatch:1", "taskId": "task:child", "title": "Child", "status": "completed"]]
-        let current = try JSONDecoder().decode(ClientTask.self, from: JSONSerialization.data(withJSONObject: object))
+        object["coordinationDispatches"] = [["dispatchId": "dispatch:1", "workerSessionId": "task:child", "title": "Child", "status": "completed"]]
+        let current = try JSONDecoder().decode(ClientWorkerSession.self, from: JSONSerialization.data(withJSONObject: object))
         #expect(current.coordinationEnabled)
         #expect(current.coordinationDispatches.count == 1)
         #expect(current.coordinationDispatches[0].statusLabel.contains("未代表验收"))
         #expect(current.lifecycleState == previous.lifecycleState)
     }
     @Test func waitingForParentWorkspaceIsNotAReportedFailure() throws {
-        let payload = #"{"dispatchId":"dispatch:waiting","taskId":null,"title":"Child","status":"waiting_workspace","errorCode":"TASK_HIERARCHY_BUSY"}"#
-        let dispatch = try JSONDecoder().decode(ClientTaskCoordinationDispatch.self, from: Data(payload.utf8))
+        let payload = #"{"dispatchId":"dispatch:waiting","workerSessionId":null,"title":"Child","status":"waiting_workspace","errorCode":"TASK_HIERARCHY_BUSY"}"#
+        let dispatch = try JSONDecoder().decode(ClientWorkerSessionCoordinationDispatch.self, from: Data(payload.utf8))
         #expect(dispatch.statusLabel == "等待父工作区操作完成")
     }
     @Test func dispatchWaitAndBlockUseTheServerReason() throws {
         for status in ["waiting_dispatch", "blocked", "failed"] {
             let data = try JSONSerialization.data(withJSONObject: ["dispatchId": "dispatch:1", "title": "Child", "status": status,
                 "errorCode": "MAILBOX_PAUSED", "errorMessage": "接收会话的邮箱已暂停自动处理。"])
-            let dispatch = try JSONDecoder().decode(ClientTaskCoordinationDispatch.self, from: data)
+            let dispatch = try JSONDecoder().decode(ClientWorkerSessionCoordinationDispatch.self, from: data)
             #expect(dispatch.statusLabel == "接收会话的邮箱已暂停自动处理。")
         }
     }
     @Test func updateUsesOneTypedUserCommand() throws {
-        var command = ClientTaskUpdate(requestId: "coordination:1")
+        var command = ClientWorkerSessionUpdate(requestId: "coordination:1")
         command.coordinationEnabled = true
         let object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(command)) as? [String: Any])
         #expect(object["coordinationEnabled"] as? Bool == true)
         #expect(object.keys.sorted() == ["coordinationEnabled", "requestId"])
     }
     @Test func nativeTaskPayloadCarriesTheSameModeAndStates() throws {
-        let payload = #"{"taskId":"task:1","title":"T","status":"in_progress","description":"","acceptanceCriteria":"","verificationCriteria":"","resourceRevision":"2","summary":{"state":"pending","focus":"","progress":"","intervention":"none","reason":"","nextAction":"","current":false},"coordinationEnabled":true,"coordinationDispatches":[{"dispatchId":"dispatch:1","taskId":null,"title":"准备子任务","status":"preparing","errorCode":null}]}"#
-        let task = try JSONDecoder().decode(ClientDetailBusinessTask.self, from: Data(payload.utf8))
+        let payload = #"{"workerSessionId":"task:1","title":"T","status":"in_progress","description":"","acceptanceCriteria":"","verificationCriteria":"","resourceRevision":"2","summary":{"state":"pending","focus":"","progress":"","intervention":"none","reason":"","nextAction":"","current":false},"coordinationEnabled":true,"coordinationDispatches":[{"dispatchId":"dispatch:1","workerSessionId":null,"title":"准备子任务","status":"preparing","errorCode":null}]}"#
+        let task = try JSONDecoder().decode(ClientDetailBusinessWorkerSession.self, from: Data(payload.utf8))
         #expect(task.coordinationEnabled == true)
         #expect(task.coordinationDispatches?.first?.status == "preparing")
         #expect(task.coordinationExecution == nil)
         var object = try #require(JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any])
         for (status, label) in [("pending", "等待生效"), ("enforced", "强协调已启用"), ("unsupported", "当前运行环境不支持")] {
             object["coordinationExecution"] = ["status": status, "reason": "server authority"]
-            let updated = try JSONDecoder().decode(ClientDetailBusinessTask.self, from: JSONSerialization.data(withJSONObject: object))
+            let updated = try JSONDecoder().decode(ClientDetailBusinessWorkerSession.self, from: JSONSerialization.data(withJSONObject: object))
             #expect(updated.coordinationExecution?.statusLabel == label)
             #expect(updated.coordinationExecution?.reason == "server authority")
         }

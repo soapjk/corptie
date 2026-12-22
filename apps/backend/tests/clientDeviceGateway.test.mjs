@@ -289,7 +289,7 @@ test("real TLS route boundary and authenticated local approval", async () => {
     cancelQueuedMessage(identity, sessionId, input) {
       assert.ok(identity.deviceId);
       assert.equal(sessionId, "session:test");
-      assert.equal(input.taskId, "operation:queued");
+      assert.equal(input.operationId, "operation:queued");
       return { schemaVersion: 1, status: "cancelled" };
     },
     inspector: {
@@ -342,18 +342,18 @@ test("real TLS route boundary and authenticated local approval", async () => {
       return { schemaVersion: 1, requestId: input.requestId, kind: "project_create", status: "completed",
         entityResult: { projectId: "project:new", name: input.name } };
     },
-    createTask(identity, sessionId, input, revalidate) {
+    createWorkerSession(identity, sessionId, input, revalidate) {
       assert.equal(revalidate().deviceId, identity.deviceId);
-      return { schemaVersion: 1, sessionId, requestId: input.requestId, kind: "create_task", status: "completed" };
+      return { schemaVersion: 1, sessionId, requestId: input.requestId, kind: "create_worker_session", status: "completed" };
     },
-    taskCreationOptions(identity, sessionId, query) {
+    workerSessionCreationOptions(identity, sessionId, query) {
       return { schemaVersion: 1, sourceSessionId: sessionId, providerId: query.get("providerId") };
     },
     session(id) { assert.equal(id, "session:test"); return { sessionId: id }; },
-    taskCreation: { startup: async (sourceId, taskId, operation) => {
+    taskCreation: { startup: async (sourceId, workerSessionId, operation) => {
       assert.equal(sourceId, "session:test");
-      assert.equal(taskId, "task:failed");
-      return { taskId, status: "failed", startupOperationId: operation ?? "startup:failed", canRetry: true };
+      assert.equal(workerSessionId, "session:failed");
+      return { workerSessionId, status: "failed", startupOperationId: operation ?? "startup:failed", canRetry: true };
     } },
     configuration(identity, sessionId, input) {
       return { schemaVersion: 1, sessionId, currentModel: input?.model ?? "current" };
@@ -376,26 +376,26 @@ test("real TLS route boundary and authenticated local approval", async () => {
       return { schemaVersion: 1, sessionId, context: { usedTokens: 10, contextWindow: 100, remainingTokens: 90, usedPercent: 10 }, account: null };
     },
     entityCommands: {},
-    taskManagement(identity, taskId) {
-      return { schemaVersion: 1, task: { id: taskId }, actions: {} };
+    workerSessionManagement(identity, workerSessionId) {
+      return { schemaVersion: 1, workerSession: { id: workerSessionId }, actions: {} };
     },
     search(identity, query) {
       assert.ok(identity.deviceId);
       return { schemaVersion: 1, query: query.get("q"), indexState: "ready", items: [], nextCursor: null };
     },
-    taskDeletionNotification(identity, operationId) {
+    workerSessionDeletionNotification(identity, operationId) {
       assert.ok(identity.deviceId);
       return { notification: { schemaVersion: 1, id: operationId, status: "completed" } };
     },
-    async taskDeletionPlan(identity, taskId) {
-      return { schemaVersion: 1, taskId, status: "safe" };
+    async workerSessionDeletionPlan(identity, workerSessionId) {
+      return { schemaVersion: 1, workerSessionId, status: "safe" };
     },
     projectManagement(identity, projectId) {
       return { schemaVersion: 1, project: { id: projectId }, actions: {} };
     },
-    taskCommand(identity, taskId, command, input, revalidate) {
+    workerSessionCommand(identity, workerSessionId, command, input, revalidate) {
       assert.equal(revalidate().deviceId, identity.deviceId);
-      return { schemaVersion: 1, requestId: input.requestId, kind: `task_${command}`, status: "completed", entityResult: { taskId } };
+      return { schemaVersion: 1, requestId: input.requestId, kind: `worker_session_${command}`, status: "completed", entityResult: { workerSessionId } };
     },
     projectCommand(identity, projectId, command, input, revalidate) {
       assert.equal(revalidate().deviceId, identity.deviceId);
@@ -513,7 +513,7 @@ test("real TLS route boundary and authenticated local approval", async () => {
     assert.equal(reliableCalls.length, 1);
     assert.equal((await call(`${reliableRoute}?unsafe=1`, { token: creds.accessToken, method: "POST", value: {} })).status, 403);
     assert.equal((await call("/client/v1/projects?limit=1")).status, 401);
-    for (const kind of ["projects", "tasks", "sessions"]) {
+    for (const kind of ["projects", "worker-sessions", "sessions"]) {
       const page = await call(`/client/v1/${kind}?limit=1`, { token: creds.accessToken });
       assert.equal(page.status, 200);
       assert.equal(page.body.items[0].id, `${kind}:one`);
@@ -600,14 +600,14 @@ test("real TLS route boundary and authenticated local approval", async () => {
     assert.equal(candidate.body.candidate.id, "candidate:one");
     const repositoryJobsPath = "/client/v1/worktrees/repositories/repo%3Aone/integration-jobs";
     assert.equal((await call(repositoryJobsPath, { token: creds.accessToken })).status, 404);
-    const taskScope = { version: 1, rootTaskId: "task:one", action: "sync_main",
+    const workerSessionScope = { version: 1, rootWorkerSessionId: "session:one", action: "sync_main",
       expectedHierarchyRevision: 2, expectedBindingRevision: 3 };
     const startedJob = await call(repositoryJobsPath, {
-      token: creds.accessToken, method: "POST", value: { idempotencyKey: "start:one", taskScope, syncStrategy: "merge" }
+      token: creds.accessToken, method: "POST", value: { idempotencyKey: "start:one", workerSessionScope, syncStrategy: "merge" }
     });
     assert.equal(startedJob.status, 202);
     assert.equal(startedJob.body.job.id, "job:started");
-    assert.deepEqual(startedJob.body.job.input.taskScope, taskScope);
+    assert.deepEqual(startedJob.body.job.input.workerSessionScope, workerSessionScope);
     assert.equal(startedJob.body.job.input.syncStrategy, "merge");
     gateway.worktreeAPI.startCandidate = async () => {
       throw Object.assign(new Error("Resolve blocking Worktree risks."), {
@@ -627,13 +627,13 @@ test("real TLS route boundary and authenticated local approval", async () => {
     assert.equal(blockedStart.status, 409);
     gateway.worktreeAPI.startCandidate = async () => {
       throw Object.assign(new Error("busy"),{code:"TASK_HIERARCHY_BUSY",statusCode:409,
-        diagnosis:{taskId:"task:one",reason:"UNSETTLED_DELIVERY",rawPayload:"secret"},
+        diagnosis:{workerSessionId:"session:one",reason:"UNSETTLED_DELIVERY",rawPayload:"secret"},
         busyContext:{sessionTitle:"Busy Session",reason:"UNSETTLED_DELIVERY",count:3,rawPayload:"secret"}});
     };
     const busyStart=await call(repositoryJobsPath,{token:creds.accessToken,method:"POST",value:{idempotencyKey:"start:busy"}});
     assert.equal(busyStart.status,409);
     assert.deepEqual(busyStart.body.busyContext,{sessionTitle:"Busy Session",reason:"UNSETTLED_DELIVERY",count:3});
-    assert.deepEqual(busyStart.body.diagnosis, { taskId: "task:one", reason: "UNSETTLED_DELIVERY" });
+    assert.deepEqual(busyStart.body.diagnosis, { workerSessionId: "session:one", reason: "UNSETTLED_DELIVERY" });
     gateway.worktreeAPI.startCandidate = async () => {
       throw Object.assign(new Error("Review new changes"), { code: "PLAN_REFRESH_REQUIRED", statusCode: 409,
         candidate: { id: "candidate:two" }, diff: { added: ["feature"] } });
@@ -704,14 +704,14 @@ test("real TLS route boundary and authenticated local approval", async () => {
     assert.equal((await call(commandsPath, { token: creds.accessToken, method: "POST", value: commandInput })).body.status, "completed");
     assert.equal((await call("/internal/client-devices/permissions", { local: true, token, method: "POST",
       value: { deviceId: creds.deviceId, permissions: [] } })).status, 404);
-    const createPath = "/client/v1/sessions/session%3Atest/tasks";
-    const recoveryPath = "/client/v1/sessions/session%3Atest/task-startup";
-    assert.equal((await call(`${recoveryPath}?taskId=task%3Afailed`)).status, 401);
-    assert.equal((await call(`${recoveryPath}?taskId=task%3Afailed`, { token: creds.accessToken })).body.status, "failed");
+    const createPath = "/client/v1/sessions/session%3Atest/worker-sessions";
+    const recoveryPath = "/client/v1/sessions/session%3Atest/session-startup";
+    assert.equal((await call(`${recoveryPath}?workerSessionId=session%3Afailed`)).status, 401);
+    assert.equal((await call(`${recoveryPath}?workerSessionId=session%3Afailed`, { token: creds.accessToken })).body.status, "failed");
     assert.equal((await call(recoveryPath, { token: creds.accessToken, method: "POST",
-      value: { taskId: "task:failed", startupOperationId: "startup:failed" } })).status, 200);
+      value: { workerSessionId: "session:failed", startupOperationId: "startup:failed" } })).status, 200);
     assert.equal((await call(recoveryPath, { token: creds.accessToken, method: "POST",
-      value: { taskId: "task:failed", providerId: "forged" } })).status, 400);
+      value: { workerSessionId: "session:failed", providerId: "forged" } })).status, 400);
     const newChatPath = "/client/v1/chats/create";
     assert.equal((await call(newChatPath)).status, 401);
     assert.equal((await call(newChatPath, { token: creds.accessToken })).body.schemaVersion, 1);
@@ -764,8 +764,8 @@ test("real TLS route boundary and authenticated local approval", async () => {
     assert.equal((await call(queuePath)).status, 401);
     assert.equal((await call(queuePath, {method:"POST",value:{paused:true}})).status, 401);
     assert.equal((await call(queuePath + "?raw=true", { token:creds.accessToken })).status, 403);
-    assert.deepEqual((await call(queuePath + "?after=task%3A40", { token:creds.accessToken })).body,
-      {sessionId:"session:test",after:"task:40"});
+    assert.deepEqual((await call(queuePath + "?after=session%3A40", { token:creds.accessToken })).body,
+      {sessionId:"session:test",after:"session:40"});
     assert.deepEqual((await call(queuePath, { method:"POST", token:creds.accessToken, value:{paused:true,generation:0} })).body,
       {sessionId:"session:test",paused:true});
     const cancelPath = "/client/v1/sessions/session%3Atest/cancel-queued-message";
@@ -773,12 +773,12 @@ test("real TLS route boundary and authenticated local approval", async () => {
     assert.equal((await call(cancelPath, { method: "POST", value: {} })).status, 401);
     assert.equal((await call(cancelPath, { token: creds.accessToken })).status, 404);
     const cancelled = await call(cancelPath, { token: creds.accessToken, method: "POST",
-      value: { taskId: "operation:queued" } });
+      value: { operationId: "operation:queued" } });
     assert.equal(cancelled.status, 200);
     assert.equal(cancelled.body.status, "cancelled");
     const created = await call(createPath, { token: creds.accessToken, method: "POST", value: createInput });
     assert.equal(created.status, 202);
-    assert.equal(created.body.kind, "create_task");
+    assert.equal(created.body.kind, "create_worker_session");
     assert.equal(created.body.sessionId, "session:test");
     const choices = await call(`${createPath}?providerId=provider%3Atest`, { token: creds.accessToken });
     assert.equal(choices.status, 200);
@@ -788,27 +788,27 @@ test("real TLS route boundary and authenticated local approval", async () => {
     assert.equal((await call("/client/v1/search?q=history")).status, 401);
     assert.equal((await call("/client/v1/search?q=history", { token: creds.accessToken })).body.query, "history");
     assert.equal((await call("/client/v1/search", { token: creds.accessToken, method: "POST", value: {} })).status, 404);
-    const operationPath = "/client/v1/task-deletion-operations/operation%3Aone";
+    const operationPath = "/client/v1/worker-session-deletion-operations/operation%3Aone";
     assert.equal((await call(operationPath)).status, 401);
     assert.equal((await call(operationPath, { token: creds.accessToken })).body.notification.id, "operation:one");
     assert.equal((await call(operationPath, { token: creds.accessToken, method: "POST", value: {} })).status, 404);
     assert.equal((await call(operationPath + "?unsafe=1", { token: creds.accessToken })).status, 403);
-    const taskPath = "/client/v1/tasks/task%3Aone";
+    const workerSessionPath = "/client/v1/worker-sessions/session%3Aone";
     const projectPath = "/client/v1/projects/work%3Aone";
     const capabilities = (await call("/client/v1/capabilities", { token: creds.accessToken })).body;
-    assert.equal(capabilities.taskManagement, true);
+    assert.equal(capabilities.workerSessionManagement, true);
     assert.equal(capabilities.projectManagement, true);
-    assert.equal((await call(`${taskPath}/management`, { token: creds.accessToken })).body.task.id, "task:one");
-    assert.equal((await call(`${taskPath}/deletion`, { token: creds.accessToken })).body.status, "safe");
-    assert.equal((await call(`${taskPath}/management?x=1`, { token: creds.accessToken })).status, 403);
-    assert.equal((await call(`${taskPath}/management`, { token: creds.accessToken, method: "POST", value: {} })).status, 404);
-    assert.equal((await call(`${taskPath}/archive`, { token: creds.accessToken })).status, 404);
-    assert.equal((await call(`${taskPath}/complete`, { token: creds.accessToken, method: "POST", value: { requestId: "complete_123" } })).status, 404);
-    const archived = await call(`${taskPath}/archive`, { token: creds.accessToken, method: "POST", value: { requestId: "archive_123", archived: true } });
+    assert.equal((await call(`${workerSessionPath}/management`, { token: creds.accessToken })).body.workerSession.id, "session:one");
+    assert.equal((await call(`${workerSessionPath}/deletion`, { token: creds.accessToken })).body.status, "safe");
+    assert.equal((await call(`${workerSessionPath}/management?x=1`, { token: creds.accessToken })).status, 403);
+    assert.equal((await call(`${workerSessionPath}/management`, { token: creds.accessToken, method: "POST", value: {} })).status, 404);
+    assert.equal((await call(`${workerSessionPath}/archive`, { token: creds.accessToken })).status, 404);
+    assert.equal((await call(`${workerSessionPath}/complete`, { token: creds.accessToken, method: "POST", value: { requestId: "complete_123" } })).status, 404);
+    const archived = await call(`${workerSessionPath}/archive`, { token: creds.accessToken, method: "POST", value: { requestId: "archive_123", archived: true } });
     assert.equal(archived.status, 202);
-    assert.equal(archived.body.kind, "task_archive");
-    assert.deepEqual(archived.body.entityResult, { taskId: "task:one" });
-    assert.equal((await call(`${taskPath}/delete`, { token: creds.accessToken, method: "POST", value: { requestId: "delete_1234", mode: "safe" } })).body.kind, "task_delete");
+    assert.equal(archived.body.kind, "worker_session_archive");
+    assert.deepEqual(archived.body.entityResult, { workerSessionId: "session:one" });
+    assert.equal((await call(`${workerSessionPath}/delete`, { token: creds.accessToken, method: "POST", value: { requestId: "delete_1234", mode: "safe" } })).body.kind, "worker_session_delete");
     assert.equal((await call(`${projectPath}/management`, { token: creds.accessToken })).body.project.id, "work:one");
     const projectUpdate = await call(`${projectPath}/update`, { token: creds.accessToken, method: "POST", value: { requestId: "update_work1", name: "New" } });
     assert.equal(projectUpdate.status, 202, JSON.stringify(projectUpdate.body));
@@ -896,13 +896,19 @@ test("refresh token rotation grace period allows replaying previous refresh toke
 
 test("paired session fork uses the confirmed source and returns only the new session identifier", async () => {
   const calls = [];
-  const identity = { deviceId: "paired-test" };
+  let identity = { deviceId: "paired-test" };
   const gateway = new ClientDeviceGateway({ checkAdmin: () => false, authenticate: () => identity }, { sessionAPI: {
-    session: async id => ({ sessionId: id === "logical" ? "source" : id }),
+    session: async id => {
+      if (id === "revoked") identity = { deviceId: "replacement" };
+      return { sessionId: id === "logical" ? "source" : id };
+    },
     fork: {
-      preview: async (id, item) => ({ sourceBindingId: id, sourceItemId: item }),
-      create: async (id, input) => {
-        calls.push([id, input]);
+      preview: async (id, item, actor) => {
+        calls.push([id, item, actor]);
+        return { sourceBindingId: id, sourceItemId: item };
+      },
+      create: async (id, input, actor) => {
+        calls.push([id, input, actor]);
         return { session: { id: "target", external: { private: true } } };
       }
     }
@@ -915,12 +921,22 @@ test("paired session fork uses the confirmed source and returns only the new ses
     const preview = await fetch(path + "?itemId=reply", { headers });
     assert.deepEqual(await preview.json(), { sourceBindingId: "source", sourceItemId: "reply" });
     const input = { itemId: "reply", requestId: "fork-test", sourceBindingId: "source", title: "Branch", priority: "high" };
+    assert.equal((await fetch(path + "?itemId=reply&actorId=forged", { headers })).status, 400);
+    for (const forged of [{ actorId: "user:local" }, { actor: { actorId: "user:local" } }, { deviceId: "other" }]) {
+      const rejected = await fetch(path, { method: "POST", headers, body: JSON.stringify({ ...input, ...forged }) });
+      assert.equal(rejected.status, 400);
+    }
     const created = await fetch(path, { method: "POST", headers, body: JSON.stringify(input) });
     assert.equal(created.status, 201);
     assert.deepEqual(await created.json(), { sessionID: "target" });
+    const changed = path.replace("/logical/", "/revoked/");
+    assert.equal((await fetch(changed + "?itemId=reply", { headers })).status, 403);
+    identity = { deviceId: "paired-test" };
+    assert.equal((await fetch(changed, { method: "POST", headers, body: JSON.stringify(input) })).status, 403);
     gateway.resourceWritesAllowed = false;
     assert.equal((await fetch(path, { method: "POST", headers, body: JSON.stringify(input) })).status, 403);
-    assert.deepEqual(calls, [["source", input]]);
+    const actor = { actorId: "user:paired-device:paired-test" };
+    assert.deepEqual(calls, [["source", "reply", actor], ["source", input, actor]]);
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));

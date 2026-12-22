@@ -7,14 +7,14 @@ public struct ClientDetailBusinessList<Row: Decodable & Equatable & Sendable>: D
 public struct ClientDetailBusinessSession: Decodable, Equatable, Sendable { public let sessionId: String; public let projectName: String }
 public struct ClientDetailBusinessSummary: Decodable, Equatable, Sendable { public let text: String }
 public struct ClientDetailBusinessProject: Decodable, Equatable, Sendable { public let projectId: String; public let name: String; public let description: String }
-public struct ClientDetailBusinessTaskSummary: Decodable, Equatable, Sendable {
+public struct ClientDetailBusinessWorkerSessionSummary: Decodable, Equatable, Sendable {
     public let state: String; public let focus: String; public let progress: String; public let intervention: String
     public let reason: String; public let nextAction: String; public let current: Bool?
     public let messageSummary: String?; public let generatedAt: String?
 }
 public struct ClientDetailBusinessFocus: Decodable, Equatable, Identifiable, Sendable {
-    public var id: String { taskId }; public let taskId: String; public let title: String
-    public let sessionId: String?; public let summary: ClientDetailBusinessTaskSummary
+    public var id: String { workerSessionId }; public let workerSessionId: String; public let title: String
+    public let sessionId: String?; public let summary: ClientDetailBusinessWorkerSessionSummary
 }
 public struct ClientDetailBusinessReference: Decodable, Equatable, Identifiable, Sendable {
     public var id: String { referenceId }; public let referenceId: String; public let title: String

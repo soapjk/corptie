@@ -1,15 +1,17 @@
+import { activeWorkerSessionSQL } from "./workerSessionScope.mjs";
 // Older startup workers captured the outcome of allocation but did not record
 // its intended path. This proof authorizes task cleanup with every tree retained.
 export function unboundStartupId(store, task) {
-  if (!task?.parent_task_id || task.creation_state !== "failed" || task.current_session_id
-    || store.getTaskDeliveryBinding(task.id) || store.listSessionsByTask(task.id).length) return null;
-  const rows = store.selectAll("SELECT * FROM project_session_startup_operations WHERE task_id=? LIMIT 2", [task.id]);
+  if (!task?.parent_logical_session_id || task.creation_state !== "failed" || task.legacy_session_id
+    || store.getWorkerSessionDeliveryBinding(task.id) || store.listSessionsByWorkerSession(task.id).length) return null;
+  const rows = store.selectAll("SELECT * FROM project_session_startup_operations WHERE worker_session_id=? LIMIT 2", [task.id]);
   const start = rows[0];
   if (rows.length !== 1 || start.state !== "failed_compensated" || start.compensation_state !== "completed"
     || start.initial_turn_state !== "pending"
     || start.logical_session_id || start.legacy_session_id || start.provider_binding_id
-    || store.selectOne("SELECT 1 FROM execution_spaces WHERE task_id=? LIMIT 1",[task.id])
-    || store.selectOne("SELECT 1 FROM tasks WHERE parent_task_id=? AND COALESCE(deletion_status,'')<>'deleted' LIMIT 1",[task.id])) return null;
+    || (start.reserved_session_id && start.reserved_session_id !== task.id)
+    || store.selectOne("SELECT 1 FROM execution_spaces WHERE worker_session_id=? LIMIT 1",[task.id])
+    || store.selectOne(`SELECT 1 FROM logical_sessions l WHERE l.parent_logical_session_id=? AND ${activeWorkerSessionSQL} LIMIT 1`,[task.id])) return null;
   if (start.error_stage === "session_creation" && start.worktree_id) {
     const compensation = JSON.parse(start.compensation_result_json || "null");
     const steps = compensation?.completedSteps;

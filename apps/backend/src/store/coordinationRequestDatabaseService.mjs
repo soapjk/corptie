@@ -27,7 +27,7 @@ export class CoordinationRequestDatabaseService {
   }
   owner(row) {
     const reference = this.resolveReference(row.main_session_id), task = this.turns.taskFor(reference);
-    if (!task || task.id !== row.parent_task_id || task.current_session_id !== reference.sessionId
+    if (!task || task.id !== row.main_session_id || task.id !== row.parent_worker_session_id || task.legacy_session_id !== reference.sessionId
       || task.archived || task.deletion_status) throw fault("REQUEST_OWNER_UNAVAILABLE");
     return reference;
   }
@@ -56,7 +56,7 @@ export class CoordinationRequestDatabaseService {
     const id = `request:${randomUUID()}`, timestamp = now();
     this.store.runInTransaction(() => {
       this.store.db.run(`INSERT INTO coordination_requests
-        (request_id,main_session_id,parent_task_id,message_id,delivery_id,operation_id,message_json,source_json,config_json,created_at,updated_at)
+        (request_id,main_session_id,parent_worker_session_id,message_id,delivery_id,operation_id,message_json,source_json,config_json,created_at,updated_at)
         VALUES(?,?,?,?,?,?,?,?,?,?,?)`, [id, reference.logicalSessionId, this.turns.taskFor(reference).id,
         messageId, delivery?.deliveryId ?? source.deliveryId ?? null, operation?.taskId ?? null,
         JSON.stringify(message), JSON.stringify(source), JSON.stringify(shadowCreationDefaults(
@@ -122,7 +122,7 @@ export class CoordinationRequestDatabaseService {
     if (operation && row.status === "accepted" && this.store.selectOne(
       "SELECT 1 FROM pending_user_messages WHERE session_id=? AND task_id=?", [main.sessionId,operation.taskId])) {
       if (queueBlock(this.store, operation, row.main_session_id)) return null;
-      const hold = manualChildHold(this.store,session.taskId);
+      const hold = manualChildHold(this.store,session.workerSessionId);
       if (hold && (!isDirectUserOperation(operation) || operation.createdAt < hold.stoppedAt)) return null;
       startQueueMessage(this.store, operation, now());
       this.wakeQueued(main.sessionId,{fromRequest:true});
@@ -152,8 +152,8 @@ export class CoordinationRequestDatabaseService {
     const cwd = this.store.getLogicalSession(row.main_session_id)?.activeBinding?.boundCwd ?? session.external?.cwd ?? session.cwd;
     const { providerId, model, reasoningLevel, serviceTier } = JSON.parse(row.config_json);
     return {providerId,input:{title:`请求影子_${id.split(':')[1]}`,sessionKind:'worker',cwd,
-      runtimeWorkspaceRoots:delegatedWorktreePaths(this.store,this.store.getTask(row.parent_task_id),cwd),
-      model, reasoningLevel, ...(serviceTier && { serviceTier })},context:{deferToolHostFinalization:true,source:'coordination-request',requestId:id,shadowOwnerSessionId:row.main_session_id,expectedOwnerBindingId:main.bindingId,actorId:session.agentId,projectId:session.projectId,taskId:session.taskId}};
+      runtimeWorkspaceRoots:delegatedWorktreePaths(this.store,this.store.getWorkerSession(row.parent_worker_session_id),cwd),
+      model, reasoningLevel, ...(serviceTier && { serviceTier })},context:{deferToolHostFinalization:true,source:'coordination-request',requestId:id,shadowOwnerSessionId:row.main_session_id,expectedOwnerBindingId:main.bindingId,actorId:session.agentId,projectId:session.projectId,workerSessionId:session.workerSessionId}};
   }
   beginExecution(id, { includeConcurrent = false } = {}) {
     const row=this.get(id);if(!row||terminal.has(row.status))return null;
@@ -164,9 +164,9 @@ export class CoordinationRequestDatabaseService {
       SELECT request_id AS requestId, message_id AS messageId, status, phase,
         relation, related_request_id AS relatedRequestId
       FROM coordination_requests
-      WHERE main_session_id=? AND parent_task_id=? AND request_id<>? AND created_at<=?
+      WHERE main_session_id=? AND parent_worker_session_id=? AND request_id<>? AND created_at<=?
         AND status IN ('accepted','preparing','running','waiting')
-      ORDER BY created_at DESC LIMIT 20`, [row.main_session_id, row.parent_task_id, id, row.created_at]) : [];
+      ORDER BY created_at DESC LIMIT 20`, [row.main_session_id, row.parent_worker_session_id, id, row.created_at]) : [];
     return {row:this.get(id),main,reference,concurrentRequests};
   }
   recordNativeReceipt(id, attempt, sessionId, bindingId, turnId) {
@@ -196,22 +196,22 @@ export class CoordinationRequestDatabaseService {
     return { requestId: id, status: row.status, responseItemId: row.response_item_id, result: result?.text ?? null, errorCode: row.error_code, dispatches: this.dispatches(row) };
   }
   dispatches(row) {
-    if (row?.dispatch_json) return this.store.selectAll(`SELECT d.dispatch_id AS dispatchId,d.target_task_id AS taskId,d.status
-      FROM json_each(?) item JOIN task_coordination_dispatches d ON d.dispatch_id=json_extract(item.value,'$.dispatchId')
-      WHERE d.parent_task_id=? AND d.source_session_id=? ORDER BY item.key`, [row.dispatch_json,row.parent_task_id,row.main_session_id]);
-    return row?.shadow_session_id ? this.store.selectAll("SELECT dispatch_id AS dispatchId,target_task_id AS taskId,status FROM task_coordination_dispatches WHERE executor_session_id=?", [row.shadow_session_id]) : [];
+    if (row?.dispatch_json) return this.store.selectAll(`SELECT d.dispatch_id AS dispatchId,d.target_worker_session_id AS workerSessionId,d.status
+      FROM json_each(?) item JOIN session_coordination_dispatches d ON d.dispatch_id=json_extract(item.value,'$.dispatchId')
+      WHERE d.parent_worker_session_id=? AND d.source_session_id=? ORDER BY item.key`, [row.dispatch_json,row.parent_worker_session_id,row.main_session_id]);
+    return row?.shadow_session_id ? this.store.selectAll("SELECT dispatch_id AS dispatchId,target_worker_session_id AS workerSessionId,status FROM session_coordination_dispatches WHERE executor_session_id=?", [row.shadow_session_id]) : [];
   }
   supplementPending(target) {
-    return !terminal.has(target.status) || this.dispatches(target).some(item => !item.taskId && !["failed", "cancelled", "unknown"].includes(item.status));
+    return !terminal.has(target.status) || this.dispatches(target).some(item => !item.workerSessionId && !["failed", "cancelled", "unknown"].includes(item.status));
   }
   assertDelegate(id) {
     const row = this.forShadow(id);
     if (!row || terminal.has(row.status)) throw fault("REQUEST_RETIRED");
     const delegation = coordinationDelegation(this.store, id);
-    if (!delegation) throw fault("REQUEST_SCOPE_INVALID");
+    if (delegation?.kind !== "request-shadow" || delegation.requestId !== row.request_id) throw fault("REQUEST_SCOPE_INVALID");
     const main = this.owner(row), reference = this.resolveReference(id);
     const a = this.store.getSession(main.sessionId), b = this.store.getSession(reference.sessionId);
-    if (!b || b.taskId !== a.taskId || b.projectId !== a.projectId) throw fault("REQUEST_SCOPE_INVALID");
+    if (!b || b.workerSessionId !== a.workerSessionId || b.projectId !== a.projectId) throw fault("REQUEST_SCOPE_INVALID");
     return row;
   }
   relate(id, relation, targetId) {
@@ -333,7 +333,7 @@ export class CoordinationRequestDatabaseService {
     const row=this.get(id); if(!row || terminal.has(row.status))return;
     const main = this.owner(row);
     this.turns.dispatch.progress?.refresh(admitted.batchId);
-    const dispatches = admitted.dispatches.map(receipt => ({dispatchId:receipt.dispatchId,taskId:receipt.targetTaskId,
+    const dispatches = admitted.dispatches.map(receipt => ({dispatchId:receipt.dispatchId,workerSessionId:receipt.targetWorkerSessionId,
       status:receipt.status,...(receipt.delivered===false ? {delivered:false,errorMessage:receipt.errorMessage}:{}),...(receipt.reused ? {reused:true} : {})}));
     const response = dispatchResponse(this.store, main.sessionId, row, admitted.batchId, dispatches, now());
     this.store.runInTransaction(() => {
@@ -354,7 +354,7 @@ export class CoordinationRequestDatabaseService {
         coordinationEvent:item.coordinationEvent ?? undefined, replyToMessageId: row.message_id, sourceSessionId: row.shadow_session_id }) };
     this.store.runInTransaction(() => {
       this.store.upsertTimelineItemProjection(main.sessionId, projected);
-      this.update(id, { response_item_id: itemId, dispatch_json: JSON.stringify(this.store.selectAll("SELECT dispatch_id AS dispatchId,target_task_id AS taskId,status FROM task_coordination_dispatches WHERE executor_session_id=?", [row.shadow_session_id])) });
+      this.update(id, { response_item_id: itemId, dispatch_json: JSON.stringify(this.store.selectAll("SELECT dispatch_id AS dispatchId,target_worker_session_id AS workerSessionId,status FROM session_coordination_dispatches WHERE executor_session_id=?", [row.shadow_session_id])) });
     });
     this.emitEvent("SessionCoordinationCompleted", { turnId: id, item: projected, hasAgentMessage: true }, { sessionId: main.sessionId });
     this.refreshReplyProgress(row);
@@ -365,8 +365,8 @@ export class CoordinationRequestDatabaseService {
       [request.main_session_id,`coordination:${request.request_id}:${request.attempt}`]);
     if(batch) this.turns.dispatch.progress?.schedule(batch.batch_id);
     for (const plan of this.store.selectAll(`SELECT plan_id FROM execution_checklist_plans
-      WHERE task_id=? AND owner_session_id=? AND json_extract(body_json,'$.originRequestId')=?`,
-      [request.parent_task_id,request.main_session_id,request.request_id])) this.turns.dispatch.progress?.refreshGroup(plan.plan_id);
+      WHERE worker_session_id=? AND owner_session_id=? AND json_extract(body_json,'$.originRequestId')=?`,
+      [request.parent_worker_session_id,request.main_session_id,request.request_id])) this.turns.dispatch.progress?.refreshGroup(plan.plan_id);
   }
   finish(id, status, error = null) {
     const row = this.get(id);
@@ -392,7 +392,7 @@ export class CoordinationRequestDatabaseService {
   retryable(row) { return row?.status === "failed" && row.phase !== "admitting" && !row.dispatch_json; }
   projectFailure(row,status,error=null) {
     const id=row.request_id,main=this.store.getLogicalSession(row.main_session_id);
-    if(!main || this.store.getSession(main.legacySessionId)?.taskId!==row.parent_task_id)return;
+    if(!main || main.logicalSessionId!==row.parent_worker_session_id || this.store.getSession(main.legacySessionId)?.workerSessionId!==row.parent_worker_session_id)return;
     const existing=this.store.getSessionItem(main.legacySessionId,`${id}:reply`);
     const partial=this.previews.get(id) ?? (existing?.status==="inProgress" ? existing : null);
     const retryable=this.retryable(row),cause=error?.message ?? row.error_message ?? "未知错误";
@@ -409,7 +409,7 @@ export class CoordinationRequestDatabaseService {
     const row = this.get(id);
     if (!row) return;
     let main; try { main = this.resolveReference(row.main_session_id); } catch { return; }
-    this.emitEvent("TaskChanged", { taskId: row.parent_task_id, action: "coordination-request" });
+    this.emitEvent("WorkerSessionChanged", { workerSessionId: row.parent_worker_session_id, action: "coordination-request" });
     this.turns.dispatch.progress?.invalidateRequestMessage(main.sessionId, row.main_session_id, id);
     this.emitEvent("SessionCoordinationRequestChanged", { requestId: id, messageId: row.message_id,
       status: row.status, errorCode: row.error_code, errorMessage: row.error_message }, { sessionId: main.sessionId });
@@ -430,7 +430,7 @@ export class CoordinationRequestDatabaseService {
     const row=this.get(input.requestId);if(!row||!terminal.has(row.status)||row.shadow_session_id!==input.shadowId||row.attempt!==input.attempt)return null;
     const logical=row.shadow_session_id&&this.store.getLogicalSession(row.shadow_session_id);
     const session=logical?.legacySessionId&&this.store.getSession(logical.legacySessionId);
-    if(session&&(session.taskId!==row.parent_task_id||this.store.getTask(session.taskId)?.current_session_id===session.id))throw fault('REQUEST_CLEANUP_SCOPE_CHANGED');
+    if(row.main_session_id!==row.parent_worker_session_id || row.shadow_session_id===row.main_session_id || session && (session.workerSessionId!==row.parent_worker_session_id || this.store.getLogicalSession(row.main_session_id)?.legacySessionId===session.id))throw fault('REQUEST_CLEANUP_SCOPE_CHANGED');
     return {row,logical,ids:[...new Set([row.shadow_session_id,logical?.legacySessionId].filter(Boolean))]};
   }
   completeReclaim(input) {

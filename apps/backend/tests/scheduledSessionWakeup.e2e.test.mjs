@@ -38,7 +38,7 @@ test("short-delay HTTP schedule wakes the same logical Session in a new queued T
     core.registerAgent({ agentId: "agent:e2e", name: "E2E Agent" });
     core.bindSession({ agentId: "agent:e2e", sessionId: "session:e2e" });
     store.enqueueAgentTask({
-      taskId: "work:original-turn",
+      operationId: "work:original-turn",
       agentId: "agent:e2e",
       sessionId: "session:e2e",
       kind: "user",
@@ -56,11 +56,11 @@ test("short-delay HTTP schedule wakes the same logical Session in a new queued T
       if (store.getRunningAgentTaskForSession("session:e2e")) return;
       const next = store.listQueuedAgentTasksForSession("session:e2e", 1)[0];
       if (!next) return;
-      const claimed = store.claimAgentTask(next.taskId);
+      const claimed = store.claimAgentTask(next.operationId);
       if (!claimed) return;
-      const started = store.updateAgentTask(claimed.taskId, { targetTurnId: "turn:scheduled-wakeup" });
+      const started = store.updateAgentTask(claimed.operationId, { targetTurnId: "turn:scheduled-wakeup" });
       await service.handleAgentWorkEvent("AgentWorkStarted", started);
-      const finished = store.updateAgentTask(claimed.taskId, { status: "completed" });
+      const finished = store.updateAgentTask(claimed.operationId, { status: "completed" });
       await service.handleAgentWorkEvent("AgentWorkCompleted", finished);
       resolveCompleted(finished);
     };
@@ -115,7 +115,7 @@ test("short-delay HTTP schedule wakes the same logical Session in a new queued T
     // Under a loaded test runner the due tick may already have happened. In
     // either timing, the durable queue must leave the original Turn running
     // and keep the wakeup queued instead of interrupting it.
-    assert.equal(store.getRunningAgentTaskForSession("session:e2e").taskId, "work:original-turn");
+    assert.equal(store.getRunningAgentTaskForSession("session:e2e").operationId, "work:original-turn");
     assert.equal(store.listQueuedAgentTasksForSession("session:e2e")
       .every((item) => item.source.type === "scheduled_session_task"), true);
     store.updateAgentTask("work:original-turn", { status: "completed" });
@@ -127,12 +127,12 @@ test("short-delay HTTP schedule wakes the same logical Session in a new queued T
     ]);
     assert.equal(finished.sessionId, "session:e2e");
     assert.equal(finished.targetTurnId, "turn:scheduled-wakeup");
-    assert.equal(finished.source.scheduledTaskId, task.taskId);
+    assert.equal(finished.source.automationId, task.automationId);
     assert.equal(finished.source.payload.check, "status");
-    const run = store.listScheduledSessionRuns(task.taskId).find((candidate) => candidate.agentTaskId === finished.taskId);
+    const run = store.listScheduledSessionRuns(task.automationId).find((candidate) => candidate.agentOperationId === finished.operationId);
     assert.equal(run.status, "completed");
     assert.equal(run.targetTurnId, "turn:scheduled-wakeup");
-    assert.equal(store.getScheduledSessionTask(task.taskId).lastRunStatus, "completed");
+    assert.equal(store.getScheduledSessionTask(task.automationId).lastRunStatus, "completed");
   } finally {
     service?.stop();
     if (server) await new Promise((resolve) => server.close(resolve));

@@ -5,7 +5,7 @@ import CorptieClientCore
 final class UnifiedCreationContextTests: XCTestCase {
     @MainActor func testSceneDefaultsReplaceNavigationHintsOnceAndNeverOverwriteDraftEdits() {
         let draft = UnifiedCreationDraft()
-        draft.prepare(.init(projectID: "p", providerID: "previous", modelID: "old"), parentTaskID: "parent")
+        draft.prepare(.init(projectID: "p", providerID: "previous", modelID: "old"), parentWorkerSessionID: "parent")
         XCTAssertEqual(draft.creationScene, .childTask)
         draft.applyDefaults(.init(providerId: "child", model: "chosen", reasoningLevel: "max", serviceTier: "priority"))
         XCTAssertEqual(draft.providerID, "child")
@@ -77,12 +77,12 @@ final class UnifiedCreationContextTests: XCTestCase {
 
     @MainActor func testProjectSelectionDeterminesTypeWithoutChangingDraftOrRetryIdentity() {
         let draft = UnifiedCreationDraft()
-        draft.prepare(.init(projectID: "original"), parentTaskID: "parent")
+        draft.prepare(.init(projectID: "original"), parentWorkerSessionID: "parent")
         draft.prompt = "Keep this message"
         let requestID = draft.requestID
         draft.selectProject(nil)
         XCTAssertFalse(draft.taskMode)
-        XCTAssertNil(draft.parentTaskID)
+        XCTAssertNil(draft.parentWorkerSessionID)
         draft.selectProject("next")
         XCTAssertTrue(draft.taskMode)
         XCTAssertEqual(draft.prompt, "Keep this message")

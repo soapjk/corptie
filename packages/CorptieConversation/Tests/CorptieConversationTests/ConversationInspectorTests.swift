@@ -19,7 +19,7 @@ struct ConversationInspectorTests {
         #expect(desktop.contains("session?.showsScheduledWake(in: entityClient.tasks) == true"))
         #expect(desktop.contains("if hasPendingScheduledWake {"))
         #expect(desktop.contains("ConsoleScheduledWakeIcon(isActive: scenePhase == .active && isPresentationActive)"))
-        #expect(mobile.contains("let task = workspace.tasks.first(where: { $0.id == session?.taskId })"))
+        #expect(mobile.contains("let task = workspace.tasks.first(where: { $0.id == session?.workerSessionId })"))
         #expect(mobile.contains("if task?.hasPendingScheduledWake == true {"))
         #expect(mobile.contains("ScheduledWakeIcon(isActive: scenePhase == .active)"))
         for source in [desktop, mobile] {

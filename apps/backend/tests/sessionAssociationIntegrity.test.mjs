@@ -5,7 +5,6 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { persistProviderSessionProjection } from "../src/application/providerSessionProjection.mjs";
-import { CollaborationCore } from "../src/collaboration/collaborationCore.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 
 async function fixture() {
@@ -21,13 +20,13 @@ async function fixture() {
     name: "Project",
     contributorAgentIds: [agent.agentId]
   });
-  const task = store.createTask({
-    id: "task:one",
+  const workerSession = store.createWorkerSession({
+    id: "session:one",
     projectId: project.id,
     title: "Project",
     mainAgentId: agent.agentId
   });
-  return { directory, store, agent, project, task };
+  return { directory, store, agent, project, workerSession };
 }
 
 async function cleanup(f) {
@@ -49,7 +48,7 @@ test("Provider projection persists the complete Worker association and preserves
       agentId: f.agent.agentId,
       sessionKind: "worker",
       projectId: f.project.id,
-      taskId: f.task.id
+      workerSessionId: f.workerSession.id
     });
     persistProviderSessionProjection(f.store, { ...providerSession, status: "complete" }, {
       providerId: "codex-app-server",
@@ -58,8 +57,11 @@ test("Provider projection persists the complete Worker association and preserves
     });
     const stored = f.store.getSession(providerSession.id);
     assert.equal(stored.projectId, f.project.id);
-    assert.equal(stored.taskId, f.task.id);
+    assert.equal(stored.workerSessionId, f.workerSession.id);
     assert.equal(stored.status, "complete");
+    assert.equal(stored.logicalSessionId, f.workerSession.id);
+    assert.equal(f.store.getWorkerSession(f.workerSession.id).legacy_session_id, providerSession.id);
+    assert.equal(f.store.getWorkerSession(providerSession.id), null);
     assert.deepEqual(f.store.sessionAssociationIssues(), []);
   } finally {
     await cleanup(f);
@@ -89,7 +91,7 @@ test("business validation and SQLite guards reject orphaned or cross-Project Wor
       status: "running",
       sessionKind: "worker",
       projectId: other.id,
-      taskId: f.task.id
+      workerSessionId: f.workerSession.id
     }), { code: "SESSION_TASK_PROJECT_MISMATCH" });
 
     assert.throws(() => f.store.db.run(

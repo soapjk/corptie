@@ -1,13 +1,14 @@
+import { primaryWorker } from "../projectWorkspaceDataOwnership.mjs";
 import { randomUUID } from "node:crypto";
 import { parseJson } from "../storedJson.mjs";
 
 export class TaskCompletionRepository {
-  constructor({ getDatabase, selectOne, selectAll, runInTransaction, getTask, scheduleSave }) {
+  constructor({ getDatabase, selectOne, selectAll, runInTransaction, getWorkerSession, scheduleSave }) {
     this.getDatabase = getDatabase;
     this.selectOne = selectOne;
     this.selectAll = selectAll;
     this.runInTransaction = runInTransaction;
-    this.getTask = getTask;
+    this.getWorkerSession = getWorkerSession;
     this.scheduleSave = scheduleSave;
   }
 
@@ -15,15 +16,15 @@ export class TaskCompletionRepository {
     return this.getDatabase();
   }
 
-  createTaskCompletionIntent(input) {
+  createWorkerSessionCompletionIntent(input) {
     this.db.run(
-      `INSERT INTO task_completion_intents (
-        receipt_id, token_hash, task_id, project_id, source_type,
+      `INSERT INTO session_completion_intents (
+        receipt_id, token_hash, worker_session_id, project_id, source_type,
         logical_session_id, user_message_event_id, user_message_sequence, turn_id,
         interaction_id, ui_surface, request_id, nonce, issued_at, expires_at, metadata_json
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        input.receiptId, input.tokenHash, input.taskId, input.projectId, input.sourceType,
+        input.receiptId, input.tokenHash, input.workerSessionId, input.projectId, input.sourceType,
         input.logicalSessionId ?? null, input.userMessageEventId ?? null,
         input.userMessageSequence ?? null, input.turnId ?? null, input.interactionId ?? null,
         input.uiSurface ?? null, input.requestId, input.nonce, input.issuedAt, input.expiresAt,
@@ -31,77 +32,77 @@ export class TaskCompletionRepository {
       ]
     );
     this.scheduleSave();
-    return this.getTaskCompletionIntent(input.receiptId);
+    return this.getWorkerSessionCompletionIntent(input.receiptId);
   }
 
-  getTaskCompletionIntent(receiptId) {
+  getWorkerSessionCompletionIntent(receiptId) {
     const row = this.selectOne(
-      "SELECT * FROM task_completion_intents WHERE receipt_id = ?",
+      "SELECT * FROM session_completion_intents WHERE receipt_id = ?",
       [receiptId]
     );
     return row ? taskCompletionIntentFromRow(row) : null;
   }
 
-  getTaskCompletionIntentByTokenHash(tokenHash) {
+  getWorkerSessionCompletionIntentByTokenHash(tokenHash) {
     const row = this.selectOne(
-      "SELECT * FROM task_completion_intents WHERE token_hash = ?",
+      "SELECT * FROM session_completion_intents WHERE token_hash = ?",
       [tokenHash]
     );
     return row ? taskCompletionIntentFromRow(row) : null;
   }
 
-  getTaskCompletionIntentByRequest(sourceType, requestId) {
+  getWorkerSessionCompletionIntentByRequest(sourceType, requestId) {
     const row = this.selectOne(
-      `SELECT * FROM task_completion_intents
+      `SELECT * FROM session_completion_intents
        WHERE source_type = ? AND request_id = ?`,
       [sourceType, requestId]
     );
     return row ? taskCompletionIntentFromRow(row) : null;
   }
 
-  getTaskCompletionOperationByIdempotency(sourceType, idempotencyKey) {
+  getWorkerSessionCompletionOperationByIdempotency(sourceType, idempotencyKey) {
     const row = this.selectOne(
-      `SELECT * FROM task_completion_operations
+      `SELECT * FROM session_completion_operations
        WHERE source_type = ? AND idempotency_key = ?`,
       [sourceType, idempotencyKey]
     );
     return row ? taskCompletionOperationFromRow(row) : null;
   }
 
-  getTaskCompletionOperation(operationId) {
+  getWorkerSessionCompletionOperation(operationId) {
     const row = this.selectOne(
-      "SELECT * FROM task_completion_operations WHERE operation_id = ?",
+      "SELECT * FROM session_completion_operations WHERE operation_id = ?",
       [operationId]
     );
     return row ? taskCompletionOperationFromRow(row) : null;
   }
 
-  listTaskCompletionOperations(taskId, limit = 100) {
+  listWorkerSessionCompletionOperations(workerSessionId, limit = 100) {
     return this.selectAll(
-      `SELECT * FROM task_completion_operations WHERE task_id = ?
+      `SELECT * FROM session_completion_operations WHERE worker_session_id = ?
        ORDER BY created_at DESC, operation_id DESC LIMIT ?`,
-      [taskId, Math.max(1, Math.min(500, Number(limit) || 100))]
+      [workerSessionId, Math.max(1, Math.min(500, Number(limit) || 100))]
     ).map(taskCompletionOperationFromRow);
   }
 
-  recordRejectedTaskCompletion(input) {
+  recordRejectedWorkerSessionCompletion(input) {
     return this.runInTransaction(() => {
-      const existing = this.getTaskCompletionOperationByIdempotency(
+      const existing = this.getWorkerSessionCompletionOperationByIdempotency(
         input.sourceType, input.idempotencyKey
       );
       if (existing) return existing;
-      this.#insertTaskCompletionOperation({ ...input, result: "rejected" });
+      this.#insertWorkerSessionCompletionOperation({ ...input, result: "rejected" });
       this.scheduleSave();
-      return this.getTaskCompletionOperation(input.operationId);
+      return this.getWorkerSessionCompletionOperation(input.operationId);
     });
   }
 
-  recordRejectedTaskCompletionBypass(task, callSurface, errorCode = "TASK_COMPLETION_INTENT_REQUIRED") {
+  recordRejectedWorkerSessionCompletionBypass(task, callSurface, errorCode = "TASK_COMPLETION_INTENT_REQUIRED") {
     if (!task) return null;
     const operationId = `completion_operation:${randomUUID()}`;
-    return this.recordRejectedTaskCompletion({
+    return this.recordRejectedWorkerSessionCompletion({
       operationId,
-      taskId: task.id,
+      workerSessionId: task.id,
       projectId: task.project_id,
       result: "rejected",
       sourceType: "non_direct_request",
@@ -116,35 +117,37 @@ export class TaskCompletionRepository {
 
   recordChildDeliveryConsent(input) {
     return this.runInTransaction(() => {
-      const existing = this.getTaskCompletionOperationByIdempotency(
+      const existing = this.getWorkerSessionCompletionOperationByIdempotency(
         input.sourceType, input.idempotencyKey
       );
       if (existing) {
-        if (existing.taskId !== input.taskId || existing.requestId !== input.requestId) {
+        if (existing.workerSessionId !== input.workerSessionId || existing.requestId !== input.requestId) {
           const error = new Error("Completion idempotency key is bound to another request.");
           error.code = "COMPLETION_IDEMPOTENCY_CONFLICT";
           throw error;
         }
-        return { operation: existing, task: this.getTask(existing.taskId), idempotentReplay: true };
+        return { operation: existing, task: this.getWorkerSession(existing.workerSessionId), idempotentReplay: true };
       }
-      const task = this.getTask(input.taskId);
+      const task = this.getWorkerSession(input.workerSessionId);
       if (!task || task.project_id !== input.projectId) {
         const error = new Error("Completion target no longer matches its Project.");
         error.code = "TASK_PROJECT_MISMATCH";
         throw error;
       }
-      if (!task.parent_task_id || !input.receiptId || input.details?.childDelivery?.taskId !== task.id
-        || input.details.childDelivery.parentTaskId !== task.parent_task_id) {
+      const parent = task.parent_logical_session_id && this.getWorkerSession(task.parent_logical_session_id);
+      if (!parent || parent.project_id!==task.project_id || parent.archived || parent.deletion_status
+        || task.archived || task.deletion_status || !input.receiptId || input.details?.childDelivery?.workerSessionId !== task.id
+        || input.details.childDelivery.parentWorkerSessionId !== task.parent_logical_session_id) {
         throw Object.assign(new Error("A child delivery approval is required."), { code: "CHILD_DELIVERY_REQUIRED" });
       }
-      const intent = this.getTaskCompletionIntent(input.receiptId);
-      if (!intent || intent.taskId !== input.taskId || intent.projectId !== input.projectId) {
+      const intent = this.getWorkerSessionCompletionIntent(input.receiptId);
+      if (!intent || intent.workerSessionId !== input.workerSessionId || intent.projectId !== input.projectId) {
         const error = new Error("Completion intent target mismatch.");
         error.code = "COMPLETION_INTENT_TARGET_MISMATCH";
         throw error;
       }
       this.db.run(
-        `UPDATE task_completion_intents
+        `UPDATE session_completion_intents
          SET consumed_operation_id = ?, consumed_at = ?
          WHERE receipt_id = ? AND consumed_operation_id IS NULL`,
         [input.operationId, input.createdAt, input.receiptId]
@@ -155,35 +158,36 @@ export class TaskCompletionRepository {
         throw error;
       }
       this.db.run(
-        `UPDATE tasks SET completion_operation_id=?, completion_source_type=?,
-         resource_version=resource_version+1, updated_at=? WHERE id=?`,
-        [input.operationId, input.sourceType, input.createdAt, input.taskId]
+        `UPDATE logical_sessions AS t SET completion_operation_id=?, completion_source_type=?,
+         ownership_revision=ownership_revision+1, updated_at=? WHERE logical_session_id=? AND ${primaryWorker}
+           AND deletion_status IS NULL AND deleted_at IS NULL`,
+        [input.operationId, input.sourceType, input.createdAt, input.workerSessionId]
       );
       if (this.db.getRowsModified() !== 1) {
         const error = new Error("Child delivery approval did not update exactly one row.");
         error.code = "TASK_COMPLETION_WRITE_FAILED";
         throw error;
       }
-      this.#insertTaskCompletionOperation({ ...input, result: "succeeded" });
+      this.#insertWorkerSessionCompletionOperation({ ...input, result: "succeeded" });
       this.scheduleSave();
       return {
-        operation: this.getTaskCompletionOperation(input.operationId),
-        task: this.getTask(input.taskId),
+        operation: this.getWorkerSessionCompletionOperation(input.operationId),
+        task: this.getWorkerSession(input.workerSessionId),
         idempotentReplay: false
       };
     });
   }
 
-  #insertTaskCompletionOperation(input) {
+  #insertWorkerSessionCompletionOperation(input) {
     this.db.run(
-      `INSERT INTO task_completion_operations (
-        operation_id, task_id, project_id, result, source_type,
+      `INSERT INTO session_completion_operations (
+        operation_id, worker_session_id, project_id, result, source_type,
         logical_session_id, user_message_event_id, user_message_sequence, turn_id,
         ui_receipt_id, ui_interaction_id, call_surface, request_id, idempotency_key,
         nonce, error_code, details_json, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        input.operationId, input.taskId, input.projectId, input.result, input.sourceType,
+        input.operationId, input.workerSessionId, input.projectId, input.result, input.sourceType,
         input.logicalSessionId ?? null, input.userMessageEventId ?? null,
         input.userMessageSequence ?? null, input.turnId ?? null, input.receiptId ?? null,
         input.interactionId ?? null, input.callSurface, input.requestId, input.idempotencyKey,
@@ -197,7 +201,7 @@ function taskCompletionIntentFromRow(row) {
   return {
     receiptId: row.receipt_id,
     tokenHash: row.token_hash,
-    taskId: row.task_id,
+    workerSessionId: row.worker_session_id,
     projectId: row.project_id,
     sourceType: row.source_type,
     logicalSessionId: row.logical_session_id ?? null,
@@ -219,7 +223,7 @@ function taskCompletionIntentFromRow(row) {
 function taskCompletionOperationFromRow(row) {
   return {
     operationId: row.operation_id,
-    taskId: row.task_id,
+    workerSessionId: row.worker_session_id,
     projectId: row.project_id,
     result: row.result,
     sourceType: row.source_type,

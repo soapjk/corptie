@@ -37,7 +37,7 @@ final class ComposerDraftRepository {
 
     var hasPendingWrites: Bool { !unsaved.isEmpty }
 
-    func protectedTaskIDs(_ items: [TaskSessionCleanupItem]) async throws -> Set<String> {
+    func protectedWorkerSessionIDs(_ items: [TaskSessionCleanupItem]) async throws -> Set<String> {
         var protected = Set<String>()
         for item in items where item.state == .eligible {
             try Task.checkCancellation()

@@ -82,7 +82,7 @@ final class PadConversationCreation: Identifiable {
     }
 
     private var pending: Bool {
-        if let task { return task.pending != nil && task.result == nil && task.failedTaskID == nil }
+        if let task { return task.pending != nil && task.result == nil && task.failedWorkerSessionID == nil }
         return chatRequestID != nil && commands.pending?.requestID == chatRequestID
     }
 
@@ -152,7 +152,7 @@ final class PadConversationCreation: Identifiable {
                 if receipt != nil {
                     phase = .sendFailed
                 } else {
-                    phase = pending || task?.result != nil || task?.failedTaskID != nil || chatOutcome != nil
+                    phase = pending || task?.result != nil || task?.failedWorkerSessionID != nil || chatOutcome != nil
                         ? .checkNeeded : .rejected
                 }
                 issue = "设备连接已变化，未向其他设备发送消息。"
@@ -204,7 +204,7 @@ final class PadConversationCreation: Identifiable {
         if task == nil, chatRequestID != nil, !commands.isBusy {
             commands.notice = ""
         }
-        if task?.failedTaskID != nil {
+        if task?.failedWorkerSessionID != nil {
             phase = .startup
         } else if pending {
             phase = .checkNeeded

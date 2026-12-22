@@ -32,7 +32,7 @@ enum PadWorktreeFailure {
             let reason = ClientWorktreeBusyContext.failureMessage(code: failure.code, context: failure.busyContext,
                 localize: { busyTranslations[$0] ?? $0 }) ?? reasons[failure.code] ?? "服务端返回错误。"
             let uncertain = mutation && failure.statusCode >= 500 ? "\n执行结果可能未确认，请先核对状态，不要重复提交。" : ""
-            let diagnosis = failure.diagnosis.map { "\n\($0.taskTitle ?? $0.taskId) · \($0.reason)" + ($0.recovery.map { "\n\($0)" } ?? "") } ?? ""
+            let diagnosis = failure.diagnosis.map { "\n\($0.taskTitle ?? $0.workerSessionId) · \($0.reason)" + ($0.recovery.map { "\n\($0)" } ?? "") } ?? ""
             let detail = failure.message.map { "\n\n\($0)" } ?? ""
             return "\(stage)：\(reason)\n\(failure.code) · HTTP \(failure.statusCode)\(detail)\(diagnosis)\(uncertain)"
         }

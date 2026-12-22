@@ -45,7 +45,7 @@ async function fixture(overrides = {}) {
     logicalSessionId: "logical:worker", providerBindingId: "binding:worker",
     providerId: overrides.providerId ?? "fake", routingVersion: 1, state: "active", isCurrent: true,
     sessionId: "session:worker", sessionKind: "worker", projectId: "work:one",
-    taskId: "task:one", currentTaskSessionId: "session:worker",
+    workerSessionId: "logical:worker", currentTaskSessionId: "session:worker",
     agentId: "agent:shared", authorizationRevision: 1
   };
   let applyCount = 0;
@@ -1022,8 +1022,8 @@ test("Task creation discovery survives wrong hints and mixed Chinese/English wit
     value.catalog.register({ id: "scheduled-tasks", tools: scheduledSessionTaskDynamicTools, execute: () => null });
     for (const [intent, domainHint] of [
       ["Create a new Task in current Project with description and attach existing research design Artifact references", "tasks"],
-      ["corptie_collaboration_tasks_create", "collaboration-tasks"],
-      ["corptie_collaboration_tasks_create", "totally-wrong"],
+      ["corptie_collaboration_worker_sessions_create", "collaboration-tasks"],
+      ["corptie_collaboration_worker_sessions_create", "totally-wrong"],
       ["新建工作任务 创建Task 非定时任务", "task-management"],
       ["创建独立Task并指定Agent", "collaboration"],
       ["创建子任务", "scheduled-tasks"]
@@ -1031,7 +1031,7 @@ test("Task creation discovery survives wrong hints and mixed Chinese/English wit
       const result = await value.coordinator.search({ logicalSessionId: value.binding.logicalSessionId,
         providerBindingId: value.binding.providerBindingId, intent, domainHint });
       assert.equal(result.domains[0].domainId, "collaboration", intent);
-      assert.equal(result.domains[0].recommendedTool, intent === "创建子任务" ? "corptie_child_create" : "corptie_collaboration_tasks_create", intent);
+      assert.equal(result.domains[0].recommendedTool, intent === "创建子任务" ? "corptie_child_create" : "corptie_collaboration_worker_sessions_create", intent);
       assert.equal(result.domains[0].tools[0].canonicalName, result.domains[0].recommendedTool);
       assert.equal(result.domains[0].tools.filter(tool => tool.recommended).length, 1);
     }
@@ -1528,16 +1528,20 @@ test('direct MCP contract expansion still requires a new observation', async () 
   } finally { value.store.close(); await rm(value.directory, { recursive: true, force: true }); }
 });
 
-test("delegated coordination Sessions materialize ordinary Provider tools only for their bound Task", async () => {
+test("delegated coordination Sessions materialize Provider tools only for the bound main Session", async () => {
   const value = await fixture();
   try {
+    value.binding.workerSessionId = "logical:other";
+    await assert.rejects(value.coordinator.ensureApplied({ logicalSessionId: value.binding.logicalSessionId,
+      providerBindingId: value.binding.providerBindingId, phase: "bootstrap" }), { code: "ACTOR_NOT_BOUND" });
     value.binding.currentTaskSessionId = "session:main";
     value.binding.taskSessionAuthorization = "request-shadow";
     const ensure = () => value.coordinator.ensureApplied({logicalSessionId:value.binding.logicalSessionId,
       providerBindingId:value.binding.providerBindingId, phase:"bootstrap"});
-    value.binding.delegation = {executionPolicy:"delegated-session", taskId:"another-task"};
+    value.binding.workerSessionId = "logical:main";
+    value.binding.delegation = { executionPolicy: "delegated-session", mainSessionId: "logical:main", workerSessionId: "logical:other" };
     await assert.rejects(ensure(), {code:"ACTOR_NOT_BOUND"});
-    value.binding.delegation.taskId = value.binding.taskId;
+    value.binding.delegation.workerSessionId = value.binding.workerSessionId;
     await ensure();
     assert.ok(value.applyCount > 0);
   } finally { await value.store.close(); await rm(value.directory, { recursive: true, force: true }); }

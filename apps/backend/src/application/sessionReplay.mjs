@@ -82,7 +82,7 @@ export function forkSession(store, sessionId, atSeq, { newSessionId } = {}) {
     provider: sourceSession?.provider,
     status: "running",
     projectId: sourceSession?.projectId,
-    taskId: sourceSession?.taskId
+    workerSessionId: sourceSession?.workerSessionId
   });
 
   // 复制事件（appendSessionEvent 自动为新 session 分配连续 sequence）。

@@ -27,11 +27,13 @@ import CorptieConversation
         #expect(row.contains("workspace.loadTaskChildren(task, connection: connection)"))
     }
 
-    private func task(_ id: String = "parent", parent: String? = nil, archived: Bool = false, temporary: Bool = false) throws -> ClientTask {
-        try JSONDecoder().decode(ClientTask.self, from: Data("""
-        {"id":"\(id)","title":"\(id)","projectId":"project","lifecycleState":"in_progress",
+    private func task(_ id: String = "parent", parent: String? = nil, archived: Bool = false, temporary: Bool = false,
+                      integration: Bool = false) throws -> ClientWorkerSession {
+        try JSONDecoder().decode(ClientWorkerSession.self, from: Data("""
+        {"id":"logical:\(id)","title":"\(id)","projectId":"project","lifecycleState":"in_progress",
+         "processingSource":\(integration ? "\"worktree_management\"" : "null"),
          "sessionPurpose":\(temporary ? "\"temporaryProcessing\"" : "null"),"archived":\(archived),"executionStatus":"completed","updatedAt":"now","resourceVersion":1,
-         "logicalSessionId":"logical:\(id)","parentLogicalSessionId":\(parent.map { "\"logical:\($0)\"" } ?? "null")}
+         "parentWorkerSessionId":\(parent.map { "\"\($0)\"" } ?? "null")}
         """.utf8))
     }
 
@@ -43,7 +45,7 @@ import CorptieConversation
         workspace.tasks = [helper, replacement, normal]
         workspace.sessions = try [helper, replacement, normal].map { row in
             try padBoundSession("session:\(row.id)", logicalID: #require(row.logicalSessionId),
-                                taskID: row.id, projectID: row.projectId)
+                                workerSessionID: row.id, projectID: row.projectId)
         }
         workspace.rebuildGroups()
         #expect(PadOutlineSort.standard.tasks(workspace.tasks).map(\.id) == [normal.id])
@@ -55,13 +57,13 @@ import CorptieConversation
     @Test func integrationWorkerIsVisibleOnArrivalAndKeepsItsLogicalSession() throws {
         let workspace = PadWorkspace()
         let decoder = JSONDecoder()
-        let taskID = "task:integration_conflicts:job"
+        let workerSessionID = "logical:job"
         let sessionID = "session:conflict"
         func update(_ revision: Int, status: String) throws {
             let delta = try decoder.decode(ClientInventoryDelta.self, from: Data("""
             {"baseRevision":\(revision - 1),"revision":\(revision),"reset":false,
              "upserts":{"projects":[],"tasks":[],"sessions":[
-              {"id":"\(sessionID)","logicalSessionId":"logical:\(taskID)","projectId":"project","taskId":"\(taskID)",
+              {"id":"\(sessionID)","logicalSessionId":"\(workerSessionID)","projectId":"project","workerSessionId":"\(workerSessionID)",
                "sessionKind":"worker","sessionPurpose":"temporaryProcessing","processingSource":"worktree_management",
                "title":"合并冲突处理-job","executionStatus":"\(status)","updatedAt":"now","lastAgentMessageSequence":1}]},
              "deletes":{"projects":[],"tasks":[],"sessions":[]}}
@@ -79,9 +81,9 @@ import CorptieConversation
         #expect(matches("corptie") == [sessionID])
         #expect(matches("合并冲突", project: "another").isEmpty)
         #expect(matches("unrelated").isEmpty)
-        workspace.tasks = [try task(taskID, temporary: true)]
+        workspace.tasks = [try task("job", temporary: true, integration: true)]
         workspace.rebuildGroups()
-        #expect(workspace.sessionIDByTaskID[taskID] == sessionID)
+        #expect(workspace.sessionIDByWorkerSessionID[workerSessionID] == sessionID)
         #expect(workspace.processingProjectIDs == ["project"])
         #expect(workspace.tasksByProject["project"] == nil)
         let connection = PadConnection()
@@ -95,22 +97,22 @@ import CorptieConversation
     }
 
     @Test func onlyDedicatedIntegrationWorkersJoinOrdinaryProjectSessions() throws {
-        func session(_ id: String, taskID: String? = "task:integration_conflicts:job:replacement-1",
+        func session(_ id: String, workerSessionID: String? = "task:integration_conflicts:job:replacement-1",
                      purpose: SessionPurpose? = .temporaryProcessing, kind: String = "worker",
                      archived: Bool = false, project: String? = "project") throws -> ClientSession {
             var fields: [String: Any] = ["id": id, "title": "合并冲突处理", "sessionKind": kind,
                 "executionStatus": "running", "updatedAt": "now", "archived": archived]
             fields["sessionPurpose"] = purpose?.rawValue
-            fields["taskId"] = taskID
+            fields["workerSessionId"] = workerSessionID
             fields["projectId"] = project
             return try JSONDecoder().decode(ClientSession.self, from: JSONSerialization.data(withJSONObject: fields))
         }
         let sessions = try [
-            session("legacy", taskID: "plain", purpose: nil), session("replacement"),
-            session("helper", taskID: "other"), session("missing", taskID: nil),
+            session("legacy", workerSessionID: "plain", purpose: nil), session("replacement"),
+            session("helper", workerSessionID: "other"), session("missing", workerSessionID: nil),
             session("shadow", purpose: .coordinationShadow), session("discussion", kind: "projectChat"),
             session("no-project", project: nil), session("old-helper", archived: true),
-            session("old-task", taskID: "old", purpose: .ordinary, archived: true)
+            session("old-task", workerSessionID: "old", purpose: .ordinary, archived: true)
         ]
         func visible(archived: Bool) -> [String] {
             PadOutlineSort.filteredWorkerSessions(sessions, showingArchived: archived, focusedProjectID: nil,
@@ -128,7 +130,7 @@ import CorptieConversation
         func group(_ status: String) throws -> PadProjectWorkerGroup {
             let merge = try JSONDecoder().decode(ClientSession.self, from: Data("""
             {"id":"merge","title":"Merge","sessionKind":"worker","sessionPurpose":"temporaryProcessing",
-             "taskId":"task:integration_conflicts:job","projectId":"project","executionStatus":"\(status)","updatedAt":"now"}
+             "workerSessionId":"task:integration_conflicts:job","projectId":"project","executionStatus":"\(status)","updatedAt":"now"}
             """.utf8))
             return PadProjectWorkerGroup(ordinary + [child, merge], rootIDs: roots)
         }
@@ -154,11 +156,11 @@ import CorptieConversation
         let plain = try task("plain")
         let items = [child1, parent, plain, child2]
         let open = PadTaskOutlineHierarchy(filtered: items, inventory: items, expanded: [parent.id], searching: false)
-        #expect(open.tasks.map(\.id) == ["parent", "child1", "child2", "plain"])
+        #expect(open.tasks.map(\.id) == [parent.id, child1.id, child2.id, plain.id])
         #expect(open.childCountByParent[parent.id] == 2)
-        #expect(open.footerParentByRowID == ["child2": parent.id])
+        #expect(open.footerParentByRowID == [child2.id: parent.id])
         let closed = PadTaskOutlineHierarchy(filtered: items, inventory: items, expanded: [], searching: false)
-        #expect(closed.tasks.map(\.id) == ["parent", "plain"])
+        #expect(closed.tasks.map(\.id) == [parent.id, plain.id])
         #expect(closed.footerParentByRowID.isEmpty)
     }
 
@@ -171,7 +173,7 @@ import CorptieConversation
         #expect(projection.footerParentByRowID == [child.id: parent.id])
     }
 
-    private func fixture(_ probe: HierarchyOutlineProbe) throws -> (PadWorkspace, PadConnection, ClientTask) {
+    private func fixture(_ probe: HierarchyOutlineProbe) throws -> (PadWorkspace, PadConnection, ClientWorkerSession) {
         let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1:1234")!),
             data: { request in try await probe.read(request) }, bytes: { _ in throw URLError(.unsupportedURL) })
         let connection = PadConnection(transportOverride: transport)
@@ -210,7 +212,7 @@ import CorptieConversation
         #expect(connection.notice.isEmpty)
         await workspace.loadTaskChildren(parent, connection: connection, force: true)
         #expect(workspace.taskChildrenErrors[parent.id] == nil)
-        #expect(workspace.tasks.map(\.id) == [parent.id, "child1"])
+        #expect(workspace.tasks.map(\.id) == [parent.id, "logical:child1"])
     }
 
     @Test func rebindingTheParentDiscardsItsInFlightChildPage() async throws {
@@ -219,13 +221,13 @@ import CorptieConversation
         let (workspace, connection, parent) = try fixture(probe)
         let pending = Task { await workspace.loadTaskChildren(parent, connection: connection) }
         await probe.waitForRead()
-        workspace.tasks = [try JSONDecoder().decode(ClientTask.self, from: Data("""
-        {"id":"parent","title":"Parent","projectId":"project","lifecycleState":"in_progress",
+        workspace.tasks = [try JSONDecoder().decode(ClientWorkerSession.self, from: Data("""
+        {"id":"logical:new","title":"Parent","projectId":"project","lifecycleState":"in_progress",
          "executionStatus":"idle","updatedAt":"now","resourceVersion":1,"logicalSessionId":"logical:new"}
         """.utf8))]
         await probe.release()
         await pending.value
-        #expect(workspace.tasks.map(\.id) == [parent.id])
+        #expect(workspace.tasks.map(\.id) == ["logical:new"])
         #expect(workspace.taskChildrenLoading.isEmpty)
         #expect(workspace.taskChildrenCursors.isEmpty)
     }
@@ -237,7 +239,7 @@ import CorptieConversation
         workspace.tasks = [parent]
         await workspace.loadTaskChildren(parent, connection: connection)
         #expect(await probe.count == 2)
-        #expect(workspace.tasks.map(\.id) == [parent.id, "child1"])
+        #expect(workspace.tasks.map(\.id) == [parent.id, "logical:child1"])
     }
 
     @Test func expiredCursorRetriesFromFirstPage() async throws {
@@ -249,7 +251,7 @@ import CorptieConversation
         await workspace.loadTaskChildren(parent, connection: connection, more: true)
         #expect(workspace.taskChildrenErrors[parent.id]?.contains("分页") == true)
         #expect(workspace.taskChildrenCursors[parent.id] == nil)
-        #expect(workspace.shortcutTaskByID["child1"] != nil)
+        #expect(workspace.shortcutTaskByID["logical:child1"] != nil)
         await workspace.loadTaskChildren(parent, connection: connection, force: true)
         #expect(workspace.taskChildrenCursors[parent.id] == "next")
         #expect(workspace.taskChildrenErrors[parent.id] == nil)
@@ -267,10 +269,10 @@ import CorptieConversation
         await workspace.loadTaskChildren(parent, connection: connection)
         await workspace.loadTaskChildren(parent, connection: connection)
         #expect(await probe.count == 1)
-        #expect(workspace.tasks.map(\.id) == ["parent", "child1"])
+        #expect(workspace.tasks.map(\.id) == [parent.id, "logical:child1"])
         await workspace.loadTaskChildren(parent, connection: connection, more: true)
         #expect(await probe.count == 2)
-        #expect(workspace.tasks.map(\.id) == ["parent", "child1", "child2"])
+        #expect(workspace.tasks.map(\.id) == [parent.id, "logical:child1", "logical:child2"])
         #expect(workspace.taskChildrenCursors[parent.id] == nil)
     }
 }
@@ -305,9 +307,9 @@ private actor HierarchyOutlineProbe {
         let cursor = more ? "null" : "\"next\""
         let body = """
         {"schemaVersion":1,"scope":{"projectId":"project","mode":"children","parentLogicalSessionId":"logical:parent","queryHash":"q"},
-        "tasks":[{"id":"\(child)","title":"\(child)","parentLogicalSessionId":"logical:parent","logicalSessionId":"logical:\(child)","projectId":"project",
+        "tasks":[{"id":"logical:\(child)","title":"\(child)","parentWorkerSessionId":"logical:parent","logicalSessionId":"logical:\(child)","projectId":"project",
         "lifecycleState":"in_progress","executionStatus":"completed","updatedAt":"now"}],
-        "ancestors":[{"id":"parent","logicalSessionId":"logical:parent","title":"parent","projectId":"project",
+        "ancestors":[{"id":"logical:parent","logicalSessionId":"logical:parent","title":"parent","projectId":"project",
         "lifecycleState":"in_progress","executionStatus":"completed","updatedAt":"now","resourceVersion":1}],"hasMore":\(!more),"nextCursor":\(cursor)}
         """
         return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)

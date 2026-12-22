@@ -83,7 +83,7 @@ struct SessionSelectionRecoveryPolicyTests {
 
     private func session(_ id: String, archived: Bool = false) -> TaskSession {
         TaskSession(id: id, title: id, agent: "Agent", roleId: "agent:one",
-            sessionKind: .worker, projectId: "project:one", taskId: "task:one",
+            sessionKind: .worker, projectId: "project:one", workerSessionId: "task:one",
             status: .complete, progress: 1, summary: "", suggestedOptions: nil,
             suggestedPrompt: nil, activityStatus: nil, updatedAt: "2026-10-30T00:00:00Z",
             accent: .cyan, archived: archived, pinned: false, sortOrder: nil,

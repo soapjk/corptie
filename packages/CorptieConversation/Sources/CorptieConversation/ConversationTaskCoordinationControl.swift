@@ -18,7 +18,7 @@ public struct ConversationTaskCoordinationControl: View {
     public let updating: Bool
     public let canChangeMode: Bool
     public let onChange: (Bool) -> Void
-    public let dispatches: [ClientTaskCoordinationDispatch]
+    public let dispatches: [ClientWorkerSessionCoordinationDispatch]
     public let execution: ClientCoordinationExecution?
     public var onRequestControl: ((String, String) -> Void)?
     @State private var reportsExpanded = false
@@ -27,7 +27,7 @@ public struct ConversationTaskCoordinationControl: View {
         if let reason = execution?.reason, !reason.isEmpty { return reason }
         return "开启后由请求影子承接用户指令；子任务始终由汇总影子管理，关闭后仍会交付和回收。"
     }
-    public init(enabled: Bool, updating: Bool = false, canChangeMode: Bool = true, dispatches: [ClientTaskCoordinationDispatch] = [], execution: ClientCoordinationExecution? = nil, onRequestControl: ((String, String) -> Void)? = nil, onChange: @escaping (Bool) -> Void) {
+    public init(enabled: Bool, updating: Bool = false, canChangeMode: Bool = true, dispatches: [ClientWorkerSessionCoordinationDispatch] = [], execution: ClientCoordinationExecution? = nil, onRequestControl: ((String, String) -> Void)? = nil, onChange: @escaping (Bool) -> Void) {
         self.enabled = enabled; self.updating = updating; self.onChange = onChange
         self.canChangeMode = canChangeMode
         self.execution = execution
@@ -123,7 +123,7 @@ public struct ConversationTaskCoordinationControl: View {
 public struct ConversationSuperModeSetting: Equatable, Sendable {
     private let mode: ClientSessionSuperMode
     private let scope: ClientDetailBusinessScope
-    public var taskID: String? { mode.taskID }
+    public var workerSessionID: String? { mode.workerSessionID }
     public var ownerID: String { mode.ownerID }
     public var enabled: Bool { mode.enabled }
     public let available: Bool
@@ -154,11 +154,11 @@ struct TaskCoordinationToggle: View {
     let enabled: Bool
     var updating = false
     var supported = true
-    var taskID: String?
+    var workerSessionID: String?
     let onChange: (Bool) -> Void
 
     var body: some View {
-        let matches = taskID == nil || mode == nil || taskID == mode?.taskID
+        let matches = workerSessionID == nil || mode == nil || workerSessionID == mode?.workerSessionID
         let current = matches ? mode?.enabled ?? enabled : enabled
         Toggle(isOn: Binding(get: { current }, set: { target in
             guard matches else { return }

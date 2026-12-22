@@ -18,8 +18,8 @@ struct ChildDeliveryTests {
                 return (Data(#"{"dispatchId":"dispatch:original"}"#.utf8),
                         HTTPURLResponse(url: url, statusCode: 202, httpVersion: nil, headerFields: nil)!)
             }, bytes: { _ in throw URLError(.unsupportedURL) })
-            let api = ClientTaskHierarchyAPI(transport: transport, surface: paired ? .pairedDevice : .local)
-            for action in [ClientTaskHierarchyAPI.PendingChildAction.retryCreation, .cancelAmendment] {
+            let api = ClientWorkerSessionHierarchyAPI(transport: transport, surface: paired ? .pairedDevice : .local)
+            for action in [ClientWorkerSessionHierarchyAPI.PendingChildAction.retryCreation, .cancelAmendment] {
                 try await api.resolvePendingChildRequest(logicalSessionID: "logical:main", action: action,
                                                          dispatchID: "dispatch:original", updatedAt: "v1")
             }
@@ -43,30 +43,31 @@ struct ChildDeliveryTests {
     @Test func historicalTaskNavigationIsReadOnlyAndRejectsAnotherOwnerOrAmbiguity() async throws {
         let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1")!)
         for paired in [false, true] {
-            for target in ["task:old", "task:other", "ambiguous"] {
+            for (target, row) in [("logical:one", "session:old"), ("logical:one", "logical:one"),
+                                  ("logical:other", "session:old"), ("ambiguous", "session:old")] {
                 let api = ClientSessionAPI(transport: BackendTransport(endpoint: endpoint, data: { request in
                     let url = try #require(request.url)
-                    #expect(url.path == (paired ? "/client/v1" : "") + "/history/tasks/task:old/session")
+                    #expect(url.path == (paired ? "/client/v1" : "") + "/history/worker-sessions/logical:one/session")
                     #expect(request.httpMethod == "GET")
                     #expect(request.httpBody == nil)
                     let json = target == "ambiguous" ? #"{"code":"HISTORICAL_SESSION_AMBIGUOUS"}"# :
-                        #"{"schemaVersion":1,"taskId":"\#(target)","logicalSessionId":"logical:one","historicalSessionId":"session:old"}"#
+                        #"{"schemaVersion":1,"workerSessionId":"\#(target)","logicalSessionId":"logical:one","historicalSessionId":"\#(row)"}"#
                     return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: target == "ambiguous" ? 409 : 200,
                                                            httpVersion: nil, headerFields: nil)!)
                 }, bytes: { _ in throw URLError(.unsupportedURL) }))
-                if target == "task:old" {
-                    let route = try await api.historicalTaskSession(taskID: target, paired: paired)
-                    #expect(route.historicalSessionId == "session:old")
+                if target == "logical:one" {
+                    let route = try await api.historicalWorkerSession(workerSessionID: target, paired: paired)
+                    #expect(route.historicalSessionId == row)
                     #expect(route.logicalSessionId == "logical:one")
                 } else {
-                    await #expect(throws: (any Error).self) { try await api.historicalTaskSession(taskID: "task:old", paired: paired) }
+                    await #expect(throws: (any Error).self) { try await api.historicalWorkerSession(workerSessionID: "logical:one", paired: paired) }
                 }
             }
         }
     }
 
     @Test func bothNativeSurfacesUseUserAcceptanceAndOneStableSubmission() async throws {
-        for surface in [ClientTaskHierarchyAPI.Surface.local, .pairedDevice] {
+        for surface in [ClientWorkerSessionHierarchyAPI.Surface.local, .pairedDevice] {
             let transport=BackendTransport(endpoint:try BackendEndpoint(URL(string:"https://unit-test.invalid")!),data:{ request in
                 let url=try #require(request.url)
                 let prefix=surface == .local ? "" : "/client/v1"
@@ -78,17 +79,19 @@ struct ChildDeliveryTests {
                 let response: String
                 if url.path.hasSuffix("child-acceptance-intents") {
                     #expect(url.path == prefix + "/sessions/logical:child/child-acceptance-intents")
+                    #expect(body["displayedWorkerSessionId"] as? String == "logical:child")
+                    #expect(body["displayedTaskId"] == nil)
                     #expect(body["displayedTaskTitle"] as? String == "Child")
-                    response = #"{"logicalSessionId":"logical:child","intentToken":"fixed-token","requestId":"user_click_123","taskId":"task:c"}"#
+                    response = #"{"logicalSessionId":"logical:child","intentToken":"fixed-token","requestId":"user_click_123","workerSessionId":"logical:child"}"#
                 } else {
                     #expect(url.path == prefix + "/sessions/logical:child/child-acceptance-confirmations")
                     #expect(body["idempotencyKey"] as? String == "child-acceptance:user_click_123")
-                    response = #"{"childDelivery":{"operationId":"delivery:1","taskId":"task:c","parentTaskId":"task:p","title":"Child","state":"queued","phase":"code","errorMessage":null,"canRetry":false,"artifacts":[]}}"#
+                    response = #"{"childDelivery":{"operationId":"delivery:1","workerSessionId":"logical:child","parentWorkerSessionId":"logical:parent","title":"Child","state":"queued","phase":"code","errorMessage":null,"canRetry":false,"artifacts":[]}}"#
                 }
                 return (Data(response.utf8),HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:nil)!)
             },bytes:{_ in throw ClientConnectionError.invalidResponse})
-            let api=ClientTaskHierarchyAPI(transport:transport,surface:surface)
-            let intent=try await api.prepareChildAcceptance(logicalSessionID:"logical:child",taskID:"task:c",title:"Child",requestID:"user_click_123")
+            let api=ClientWorkerSessionHierarchyAPI(transport:transport,surface:surface)
+            let intent=try await api.prepareChildAcceptance(logicalSessionID:"logical:child",workerSessionID:"logical:child",title:"Child",requestID:"user_click_123")
             let first=try await api.acceptChild(intent)
             let retry=try await api.acceptChild(intent)
             #expect(first.id == retry.id)
@@ -96,13 +99,13 @@ struct ChildDeliveryTests {
     }
     @Test func deliveredGitIdentifiesCommitAndParentBranch() throws {
         let record = try JSONDecoder().decode(ClientChildDelivery.self, from: Data(
-            #"{"operationId":"d","taskId":"c","parentTaskId":"p","title":"Child","state":"completed","phase":"completed","canRetry":false,"artifacts":[],"deliveredGit":{"headOid":"abc123","targetBranch":"task/parent"}}"#.utf8))
+            #"{"operationId":"d","workerSessionId":"c","parentWorkerSessionId":"p","title":"Child","state":"completed","phase":"completed","canRetry":false,"artifacts":[],"deliveredGit":{"headOid":"abc123","targetBranch":"task/parent"}}"#.utf8))
         #expect(record.deliveredGit?.headOid == "abc123")
         #expect(record.deliveredGit?.targetBranch == "task/parent")
     }
 
     @Test func recordsDecodeWithoutInternalPathsOrProviderDependencies() throws {
-        let page=try JSONDecoder().decode(ClientChildDeliveryPage.self,from:Data(#"{"items":[{"operationId":"d","taskId":"c","parentTaskId":"p","title":"Child","state":"completed","phase":"completed","errorMessage":null,"canRetry":false,"artifacts":[{"artifactId":"a","title":"Result","version":2}]}],"nextCursor":"5"}"#.utf8))
+        let page=try JSONDecoder().decode(ClientChildDeliveryPage.self,from:Data(#"{"items":[{"operationId":"d","workerSessionId":"c","parentWorkerSessionId":"p","title":"Child","state":"completed","phase":"completed","errorMessage":null,"canRetry":false,"artifacts":[{"artifactId":"a","title":"Result","version":2}]}],"nextCursor":"5"}"#.utf8))
         #expect(page.items.first?.artifacts.first?.version == 2)
         #expect(page.nextCursor == "5")
     }

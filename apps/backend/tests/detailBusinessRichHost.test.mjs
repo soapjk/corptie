@@ -10,12 +10,12 @@ const identity = { principalId: "principal", accountId: "account", serverId: "se
 const profile = { catalog: DETAIL_COMPONENTS_CATALOG, clientCapabilities: [...DETAIL_COMPONENT_CAPABILITIES] };
 const options = { authenticate: () => identity, ...profile };
 const setup = (serviceOptions) => {
-  const task = { id: "task", title: "Task", description: "Definition", project_id: "project" };
+  const task = { id: "session", legacy_session_id: "session", title: "Task", description: "Definition", project_id: "project" };
   const service = new DetailDocumentService({ getLogicalSession: () => null,
-    getSession: id => ({ id, sessionKind: "worker", taskId: "task" }), getTask: () => task, getProject: () => null }, serviceOptions);
+    getSession: id => ({ id, projectId: "project", sessionKind: "worker", workerSessionId: "session" }), getWorkerSession: () => task, getProject: () => null }, serviceOptions);
   return { service, task };
 };
-const ports = read => Object.fromEntries(names.map(name => [name, { dependencies: ["task"], read: (...args) => read(name, ...args) }]));
+const ports = read => Object.fromEntries(names.map(name => [name, { dependencies: ["workerSession"], read: (...args) => read(name, ...args) }]));
 const empty = () => ({ items: [] });
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
@@ -24,7 +24,7 @@ test("internal rich host binds strict profile baseline and preserves unchanged i
   const { service } = setup(); let reads = 0;
   let providerReads = 0;
   service.configureBusinessPorts({ ...ports(() => { reads++; return empty(); }),
-    provider: { dependencies: ["task"], read: () => { providerReads++; return empty(); } } });
+    provider: { dependencies: ["workerSession"], read: () => { providerReads++; return empty(); } } });
   const first = await service.richBusinessSnapshot("session", options);
   validateDetailV2(first, profile);
   assert.equal(first.manifest.order.length, 9);
@@ -34,7 +34,7 @@ test("internal rich host binds strict profile baseline and preserves unchanged i
   assert.equal(reads, 8);
   assert.strictEqual(await service.richBusinessSnapshot("session", options), first);
   assert.equal(reads, 16); // explicit refresh checks current facts despite unchanged result
-  service.markDirty({ resourceType: "task", sessionId: "session" });
+  service.markDirty({ resourceType: "workerSession", sessionId: "session" });
   await service.richBusinessSnapshot("session", { ...options, invalidatedOnly: true });
   assert.equal(reads, 24);
   assert.equal(providerReads, 0);
@@ -45,7 +45,7 @@ test("internal rich host binds strict profile baseline and preserves unchanged i
 
 test("both detail profiles work without a provider port", async () => {
   const { service } = setup({ richReadEnabled: true, richNativeEditorsEnabled: true });
-  service.configureBusinessPorts({ ...ports(empty), memoryHits: { dependencies: ["task"], read: empty } });
+  service.configureBusinessPorts({ ...ports(empty), memoryHits: { dependencies: ["workerSession"], read: empty } });
   const advertised = service.deliveryCapabilities(2).catalogs.map(item => item.id);
   for (const delivery of [profile, presentationProfile]) {
     assert.ok(advertised.includes(delivery.catalog));

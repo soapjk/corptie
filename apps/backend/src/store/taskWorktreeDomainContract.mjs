@@ -1,9 +1,9 @@
 export const taskWorktreeDomainOperations=Object.freeze({
-readTaskDeliveryChildren:Object.freeze({method:"readTaskDeliveryChildren",kind:"read"}),
-readTaskDeliveryProof:Object.freeze({method:"readTaskDeliveryProof",kind:"read"}),
-resolveTaskDeliveryProof:Object.freeze({method:"resolveTaskDeliveryProof",kind:"write"}),
-assertTaskWorktreesIdle:Object.freeze({method:"assertTaskWorktreesIdle",kind:"read"}),
-assertTaskStartupBaseBinding:Object.freeze({method:"assertTaskStartupBaseBinding",kind:"read"}),
-readTaskHierarchyDecoration:Object.freeze({method:"readTaskHierarchyDecoration",kind:"read"}),
-assertTaskWorkspaceCaptureAllowed:Object.freeze({method:"assertTaskWorkspaceCaptureAllowed",kind:"read"}),
+readWorkerSessionDeliveryChildren:Object.freeze({method:"readWorkerSessionDeliveryChildren",kind:"read"}),
+readWorkerSessionDeliveryProof:Object.freeze({method:"readWorkerSessionDeliveryProof",kind:"read"}),
+resolveWorkerSessionDeliveryProof:Object.freeze({method:"resolveWorkerSessionDeliveryProof",kind:"write"}),
+assertWorkerSessionWorktreesIdle:Object.freeze({method:"assertWorkerSessionWorktreesIdle",kind:"read"}),
+assertWorkerSessionStartupBaseBinding:Object.freeze({method:"assertWorkerSessionStartupBaseBinding",kind:"read"}),
+readWorkerSessionHierarchyDecoration:Object.freeze({method:"readWorkerSessionHierarchyDecoration",kind:"read"}),
+assertWorkerSessionWorkspaceCaptureAllowed:Object.freeze({method:"assertWorkerSessionWorkspaceCaptureAllowed",kind:"read"}),
 });

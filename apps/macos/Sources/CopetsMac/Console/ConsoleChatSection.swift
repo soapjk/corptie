@@ -42,7 +42,7 @@ struct ConsoleChatPreviewButton: View {
 struct ConsoleSidebarSessionRow<MenuContent: View>: View {
     let row: SessionRowModel
     var runningChildren = 0
-    var task: CorptieTask? = nil
+    var task: CorptieWorkerSession? = nil
     var projectName: String? = nil
     let isActive: Bool
     let isSelected: Bool

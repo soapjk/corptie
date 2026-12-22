@@ -14,9 +14,8 @@ enum CorptieTaskSessionSourcePolicy {
                 && $0.archived != true
                 && sourceSessionId(for: $0) != nil
         }
-        if let preferred,
-           candidates.contains(where: { $0.id == preferred.id }) {
-            return preferred
+        if let preferred, let current = candidates.first(where: { $0.id == preferred.id }) {
+            return current
         }
         return candidates.first(where: { $0.resolvedSessionKind == .projectChat })
             ?? candidates.first(where: { $0.resolvedSessionKind == .worker })
@@ -24,8 +23,9 @@ enum CorptieTaskSessionSourcePolicy {
     }
 
     static func sourceSessionId(for session: TaskSession) -> String? {
+        guard !session.isCoordinationShadow else { return nil }
         if let logical = normalized(session.logicalSessionId ?? session.external?.logicalSessionId),
-           logical.hasPrefix("logical:") {
+           logical.hasPrefix("logical:") || logical.hasPrefix("session:") {
             return logical
         }
         let id = normalized(session.id)

@@ -154,7 +154,7 @@ struct WorktreeListProjection {
         eligibleIDs = Set(eligible.map(\.worktreeId))
         eligibleMatches = eligible.filter { matchedIDs.contains($0.worktreeId) }.map(\.worktreeId)
         let included = trees.filter { matchedIDs.contains($0.worktreeId) || (parents.contains($0.worktreeId) && $0.availability != "missing") }
-        let index = TaskHierarchyIndex(nodes: included.map { .init(id: $0.worktreeId, projectId: "inventory", parentTaskId: $0.hierarchy?.parentWorktreeId) })
+        let index = TaskHierarchyIndex(nodes: included.map { .init(id: $0.worktreeId, projectId: "inventory", parentWorkerSessionId: $0.hierarchy?.parentWorktreeId) })
         // Keep a family together even if a dirty child is collapsed or excluded by the search.
         var active = Set<String>()
         for tree in trees where !WorktreePresentationPolicy.belongsInMergedGroup(tree) {

@@ -1,4 +1,5 @@
 import { associateChecklistFailure } from "./storedTimelinePresentation.mjs";
+import { verificationPauseForPlan } from "./verificationBudgetDatabaseService.mjs";
 import { isMainThread } from "node:worker_threads";
 import { selectChecklistWork, eligibleChecklistSteps } from "../domain/executionChecklistPolicy.mjs";
 import { coordinationDelegation } from "../domain/coordinationDelegation.mjs";
@@ -28,8 +29,11 @@ export class ExecutionChecklistContinuationDatabaseService {
 
   schedule(planId){return this.scheduleContinuation?.(planId);}
   owner(plan) {
-    const route=this.store.getLogicalSession(plan.logicalSessionId),session=route&&this.store.getSession(route.legacySessionId),task=this.store.getTask(plan.taskId);
-    if(!route||route.activeBinding?.state!=='active'||route.archived||!session||session.archived||session.deletedAt||!task||task.archived||task.deletion_status||task.current_session_id!==session.id)
+    const route=this.store.getLogicalSession(plan.logicalSessionId),session=route?.legacySessionId&&this.store.getSession(route.legacySessionId),task=this.store.getWorkerSession(plan.workerSessionId);
+    if (!route || route.logicalSessionId !== plan.workerSessionId || route.activeBinding?.state !== 'active'
+        || route.archived || route.deletedAt || session?.sessionKind !== 'worker'
+        || session.workerSessionId !== plan.workerSessionId || session.archived || session.deletedAt
+        || !task || task.archived || task.deletion_status || task.legacy_session_id !== session.id)
       throw fault('CHECKLIST_OWNER_UNAVAILABLE','清单所属会话当前不可执行，恢复会话后可继续。');
     return {route,session,task};
   }
@@ -39,7 +43,7 @@ export class ExecutionChecklistContinuationDatabaseService {
       const turn=this.store.selectOne('SELECT execution_status FROM session_turns WHERE session_id=? AND turn_id=? ORDER BY started_at DESC LIMIT 1',[operation.sessionId,operation.targetTurnId]);
       if(turn&&['completed','failed','cancelled'].includes(turn.execution_status))status=turn.execution_status;
     }
-    return operation?{operationId:operation.taskId,turnId:operation.targetTurnId??null,status,stepIds,authorized:true,executionRevision:revision}:null;
+    return operation?{operationId:operation.operationId,turnId:operation.targetTurnId??null,status,stepIds,authorized:true,executionRevision:revision}:null;
   }
   coverage(plan,runtime) {
     const result=[], unfinished=plan.steps.filter(s=>s.status!=='completed');
@@ -55,22 +59,22 @@ export class ExecutionChecklistContinuationDatabaseService {
     for (const step of unfinished) {
       const a=step.assignment;
       if (!a || (a.executionRevision??0)!==(step.executionRevision??0)) continue;
-      const key=a.dispatchId??a.taskId;
+      const key=a.dispatchId??a.workerSessionId;
       if (!cache.has(key)) {
-        const d=a.dispatchId?this.store.selectOne('SELECT * FROM task_coordination_dispatches WHERE dispatch_id=? AND parent_task_id=?',[a.dispatchId,plan.taskId])
-          :this.store.selectOne(`SELECT * FROM task_coordination_dispatches WHERE target_task_id=? AND parent_task_id=?
-             AND json_extract(request_json,'$.action') IN ('send','create') ORDER BY rowid DESC LIMIT 1`,[a.taskId,plan.taskId]);
+        const d=a.dispatchId?this.store.selectOne('SELECT * FROM session_coordination_dispatches WHERE dispatch_id=? AND parent_worker_session_id=?',[a.dispatchId,plan.workerSessionId])
+          :this.store.selectOne(`SELECT * FROM session_coordination_dispatches WHERE target_worker_session_id=? AND parent_worker_session_id=?
+             AND json_extract(request_json,'$.action') IN ('send','create') ORDER BY rowid DESC LIMIT 1`,[a.workerSessionId,plan.workerSessionId]);
         let fact=null;
-        if (d && (!a.taskId || d.target_task_id===a.taskId)) {
+        if (d && (!a.workerSessionId || d.target_worker_session_id===a.workerSessionId)) {
           const childResume=d.operation_id && this.store.selectOne(`SELECT r.operation_id FROM execution_checklist_runtime r JOIN execution_checklist_plans p USING(plan_id)
-            WHERE p.task_id=? AND r.enabled=1 AND r.state IN ('queued','running') AND json_extract(r.body_json,'$.sourceOperationId')=? LIMIT 1`,[d.target_task_id,d.operation_id]);
+            WHERE p.worker_session_id=? AND r.enabled=1 AND r.state IN ('queued','running') AND json_extract(r.body_json,'$.sourceOperationId')=? LIMIT 1`,[d.target_worker_session_id,d.operation_id]);
           const opId=childResume?.operation_id??d.operation_id;
           const op=opId && this.store.getAgentTask(opId);
           fact=op?this.operationFact(op,[]):{dispatchId:d.dispatch_id,status:d.status,authorized:true};
           if (d.status==='completed' && !childResume) {
-            const active=this.store.selectOne(`SELECT operation_id,state FROM child_task_delivery_operations
-              WHERE parent_task_id=? AND child_task_id=? AND created_at>=? AND state IN ('queued','running','waiting') LIMIT 1`,
-              [plan.taskId,d.target_task_id,d.created_at]);
+            const active=this.store.selectOne(`SELECT operation_id,state FROM child_session_delivery_operations
+              WHERE parent_worker_session_id=? AND child_worker_session_id=? AND created_at>=? AND state IN ('queued','running','waiting') LIMIT 1`,
+              [plan.workerSessionId,d.target_worker_session_id,d.created_at]);
             if (active) fact={dispatchId:d.dispatch_id,deliveryOperationId:active.operation_id,status:active.state,authorized:true};
           }
         }
@@ -90,9 +94,9 @@ export class ExecutionChecklistContinuationDatabaseService {
       // A completed reclamation dispatch only acknowledges handoff. The receipt
       // follows the job when deliver-only switches to a separate purge operation.
       const row=this.store.selectOne(`SELECT d.status,json_extract(d.request_json,'$.action') AS action,
-        c.completed_at,c.operation_id,c.phase,op.state FROM task_coordination_dispatches d
-        LEFT JOIN child_reclamation_receipts c ON c.task_id=d.target_task_id AND c.parent_task_id=d.parent_task_id
-        LEFT JOIN child_task_delivery_operations op ON op.operation_id=c.operation_id WHERE d.dispatch_id=?`,[id]);
+        c.completed_at,c.operation_id,c.phase,op.state FROM session_coordination_dispatches d
+        LEFT JOIN child_reclamation_receipts c ON c.worker_session_id=d.target_worker_session_id AND c.parent_worker_session_id=d.parent_worker_session_id
+        LEFT JOIN child_session_delivery_operations op ON op.operation_id=c.operation_id WHERE d.dispatch_id=?`,[id]);
       status=row?.status;
       if (row?.action==='request_reclamation' && status==='completed') {
         if(row.completed_at && row.phase==='completed') return 'succeeded';
@@ -100,7 +104,7 @@ export class ExecutionChecklistContinuationDatabaseService {
         return ['failed','cancelled'].includes(row.state)?row.state:'waiting';
       }
     }
-    if(wait.kind==='step') status=this.checklists.read(wait.taskId,{planId:wait.dependencyPlanId})?.steps.find(s=>s.stepId===id)?.status;
+    if(wait.kind==='step') status=this.checklists.read(wait.workerSessionId,{planId:wait.dependencyPlanId})?.steps.find(s=>s.stepId===id)?.status;
     if (!status) return 'missing';
     if (['completed','answered'].includes(status)) return 'succeeded';
     if (['failed','rejected'].includes(status)) return 'failed';
@@ -112,20 +116,20 @@ export class ExecutionChecklistContinuationDatabaseService {
     const holds=new Map();
     return plan.steps.flatMap(step => {
       if (step.status === "completed" || !step.assignment) return [];
-      const taskId = step.assignment.taskId ?? this.store.selectOne(
-        "SELECT target_task_id FROM task_coordination_dispatches WHERE dispatch_id=? AND parent_task_id=?",
-        [step.assignment.dispatchId,plan.taskId])?.target_task_id;
-      if (!holds.has(taskId)) holds.set(taskId,manualChildHold(this.store,taskId));
-      const hold = holds.get(taskId);
-      return hold ? [{kind:"manual_child_stop",stepId:step.stepId,taskId,resourceId:hold.operationId}] : [];
+      const workerSessionId = step.assignment.workerSessionId ?? this.store.selectOne(
+        "SELECT target_worker_session_id FROM session_coordination_dispatches WHERE dispatch_id=? AND parent_worker_session_id=?",
+        [step.assignment.dispatchId,plan.workerSessionId])?.target_worker_session_id;
+      if (!holds.has(workerSessionId)) holds.set(workerSessionId,manualChildHold(this.store,workerSessionId));
+      const hold = holds.get(workerSessionId);
+      return hold ? [{kind:"manual_child_stop",stepId:step.stepId,workerSessionId,resourceId:hold.operationId}] : [];
     });
   }
   reconcile(planId) {
     if(this.readOnly)return null;
     try{return this.drive(planId);}catch(error){
       const runtime=this.repository.runtime(planId);
-      const row=this.store.selectOne('SELECT task_id FROM execution_checklist_plans WHERE plan_id=?',[planId]);
-      const plan=row&&this.checklists.read(row.task_id,{planId});
+      const row=this.store.selectOne('SELECT worker_session_id FROM execution_checklist_plans WHERE plan_id=?',[planId]);
+      const plan=row&&this.checklists.read(row.worker_session_id,{planId});
       if(runtime&&plan&&runtime.pauseReason!=='user'&&runtime.state!=='cancelled')this.update(plan,{...runtime,state:'needs_attention',reason:error.message});
       return {coordinationOutcome:'refused',error:{code:error.code??'CHECKLIST_CONTINUATION_FAILED',message:error.message,statusCode:error.statusCode??409}};
     }
@@ -133,15 +137,19 @@ export class ExecutionChecklistContinuationDatabaseService {
   drive(planId) {
     let runtime=this.repository.runtime(planId);
     if(!runtime?.enabled)return null;
-    const row=this.store.selectOne('SELECT task_id FROM execution_checklist_plans WHERE plan_id=?',[planId]);
-    const plan=row&&this.checklists.read(row.task_id,{planId});if(!plan)return null;
+    const row=this.store.selectOne('SELECT worker_session_id FROM execution_checklist_plans WHERE plan_id=?',[planId]);
+    const plan=row&&this.checklists.read(row.worker_session_id,{planId});if(!plan)return null;
     const owner=this.owner(plan);
-    const budget=this.budget?.read(runtime.instructionId);
-    if (manualChildHold(this.store, plan.taskId) && runtime.pauseReason !== "user") {
+    if (runtime.pauseReason==='user' || runtime.state==='cancelled') return null;
+    if (manualChildHold(this.store, plan.workerSessionId) && runtime.pauseReason !== "user") {
       return this.update(plan,{...runtime,state:"paused_user",reason:MANUAL_CHILD_STOP_MESSAGE});
     }
-    if (runtime.pauseReason==='user' || runtime.state==='cancelled' ||
-        runtime.pauseReason==='budget' && budget?.paused) return null;
+    const verificationPause = verificationPauseForPlan(this.store, plan, runtime);
+    if (verificationPause === 'VERIFICATION_STOPPED_BY_USER') {
+      return this.update(plan,{...runtime,state:'paused_user',pauseReason:'user',generation:runtime.generation+1});
+    }
+    const budgetPaused = Boolean(verificationPause);
+    if (runtime.pauseReason==='budget' && budgetPaused) return null;
     const previousRuntime=runtime;
     if (runtime.state === "paused_user" && runtime.reason === MANUAL_CHILD_STOP_MESSAGE) {
       runtime={...runtime,state:"idle",reason:null,lastNoProgress:null,lastCompletedKey:null};
@@ -167,7 +175,7 @@ export class ExecutionChecklistContinuationDatabaseService {
       // user hold or uncertain outcome just because another child delivered.
       if(stalled)runtime={...runtime,state:'idle',reason:null,lastNoProgress:null,lastCompletedKey:null};
     }
-    if(runtime.pauseReason==='budget'&&!budget?.paused)runtime={...runtime,state:'idle',pauseReason:null,lastNoProgress:null,lastCompletedKey:null};
+    if(runtime.pauseReason==='budget'&&!budgetPaused)runtime={...runtime,state:'idle',pauseReason:null,lastNoProgress:null,lastCompletedKey:null};
     if(runtime!==previousRuntime)this.repository.saveRuntime(planId,runtime);
     for(const wait of waits)wait.outcome=this.waitState(wait);
     const resolvedWaits = waits.filter(wait => wait.outcome!=='waiting');
@@ -189,7 +197,7 @@ export class ExecutionChecklistContinuationDatabaseService {
       this.repository.saveRuntime(planId, runtime);
     });
     const coverage=this.coverage(plan,runtime).filter(fact=>!fact.stepIds?.some(id=>heldSteps.has(id)));
-    const selection=selectChecklistWork({plan,runtime,operations:coverage,waits:[...waits.filter(w=>w.outcome==='waiting'),...manualWaits],budgetPaused:budget?.paused===true});
+    const selection=selectChecklistWork({plan,runtime,operations:coverage,waits:[...waits.filter(w=>w.outcome==='waiting'),...manualWaits],budgetPaused});
     if(selection.kind==='progress_only')return selection;
     if(selection.kind==='execute') {
       const source=this.store.getLogicalSession(runtime.responsibleSessionId);
@@ -198,11 +206,16 @@ export class ExecutionChecklistContinuationDatabaseService {
         const recipient=this.coordinator?.shadow?.mailboxRecipient(plan.logicalSessionId);
         if(!recipient?.sessionId)return {kind:'waiting_dependency',stepIds:selection.stepIds,reason:recipient?.reason??'SHADOW_SESSION_PREPARING'};
         target=this.store.getLogicalSession(recipient.sessionId);
-      }else if(source&&(!coordinationDelegation(this.store,source.logicalSessionId)||this.coordinator?.shadow?.forShadow(source.logicalSessionId)))target=source;
+      } else if (source && source.logicalSessionId !== plan.logicalSessionId) {
+        const delegation = coordinationDelegation(this.store,source.logicalSessionId);
+        if (delegation?.kind !== 'summary-shadow' || delegation.mainSessionId !== plan.logicalSessionId)
+          throw fault('CHECKLIST_OWNER_UNAVAILABLE','清单续作的会话委托已失效。');
+        target = source;
+      }
       const fresh=this.repository.runtime(planId);
       if(fresh.generation!==runtime.generation||fresh.pauseReason==='user')return null;
-      const latest=this.checklists.read(plan.taskId,{planId});if(latest.revision!==plan.revision){this.changed(latest);return null;}
-      if (manualChildHold(this.store, plan.taskId)
+      const latest=this.checklists.read(plan.workerSessionId,{planId});if(latest.revision!==plan.revision){this.changed(latest);return null;}
+      if (manualChildHold(this.store, plan.workerSessionId)
         || this.manualChildWaits(latest).some(wait=>selection.stepIds.includes(wait.stepId))) {
         this.changed(latest);return null;
       }
@@ -221,11 +234,11 @@ export class ExecutionChecklistContinuationDatabaseService {
       const sequence=(runtime.sequence??0)+1,id=`checklist-run:${planId}:${runtime.generation}:${sequence}`;
       this.store.runInTransaction(()=>{
         const live=this.repository.runtime(planId);if(live.generation!==runtime.generation||live.pauseReason==='user')return;
-        const result=this.mailbox.enqueueExternalOperation({taskId:id,sessionId:target.logicalSessionId,kind:'user',priority:5,localVisibility:'status_only',
+        const result=this.mailbox.enqueueExternalOperation({operationId:id,sessionId:target.logicalSessionId,kind:'user',priority:5,localVisibility:'status_only',
           text:`继续执行原指令的未完成清单。先读取 planId=${planId}，从事项 ${selection.stepIds.join('、')} 继续；更新实际完成情况。不要重复已完成的工作、测试或Git操作。若仍未完成，落实后续执行、具体依赖或真正的用户问题，不能只汇报便结束。`,
           source:{type:'mailbox_event',executionPlanId:planId,checklistContinuation:{planId,generation:runtime.generation,stepIds:selection.stepIds,stepRevisions:Object.fromEntries(plan.steps.map(s=>[s.stepId,s.executionRevision??0])),instructionId:runtime.instructionId,sourceOperationId:runtime.sourceOperationId}}},
           {sourceType:'system',authorization:{sourceId:id,purpose:'checklist_continuation',ownerLogicalSessionId:target.logicalSessionId,planId,generation:runtime.generation}});
-        this.repository.saveRuntime(planId,{...runtime,state:'queued',operationId:result.task.taskId,responsibleSessionId:target.logicalSessionId,sequence,nextStepIds:selection.stepIds,queuedProgressKey:signature,reason:null});
+        this.repository.saveRuntime(planId,{...runtime,state:'queued',operationId:result.task.operationId,responsibleSessionId:target.logicalSessionId,sequence,nextStepIds:selection.stepIds,queuedProgressKey:signature,reason:null});
       });
       return this.publish(plan);
     }
@@ -244,7 +257,7 @@ export class ExecutionChecklistContinuationDatabaseService {
       }
     });
     if(notice)this.emitEvent('SessionCoordinationMilestone',{turnId:notice.id,item:notice,hasAgentMessage:true},{sessionId:owner.session.id});
-    if(finalizing)this.emitEvent('ExecutionChecklistCompleted',{taskId:plan.taskId,planId},{sessionId:owner.session.id});
+    if(finalizing)this.emitEvent('ExecutionChecklistCompleted',{workerSessionId:plan.workerSessionId,planId},{sessionId:owner.session.id});
     return result;
   }
   update(plan,runtime) {
@@ -275,12 +288,17 @@ export class ExecutionChecklistContinuationDatabaseService {
   }
   validate(row,authorization) {
     const operation=this.store.getAgentTask(row.operation_id),link=operation?.source?.checklistContinuation;
-    const runtime=link&&this.repository.runtime(link.planId),plan=link&&this.store.selectOne('SELECT task_id FROM execution_checklist_plans WHERE plan_id=?',[link.planId]);
+    const runtime=link&&this.repository.runtime(link.planId),plan=link&&this.store.selectOne('SELECT worker_session_id FROM execution_checklist_plans WHERE plan_id=?',[link.planId]);
     const logical=this.store.getLogicalSessionByLegacySessionId(operation?.sessionId);
-    if(!runtime||!plan||!runtime.enabled||runtime.generation!==link.generation||runtime.pauseReason==='user'||runtime.operationId!==operation.taskId
+    if(!runtime||!plan||!runtime.enabled||runtime.generation!==link.generation||runtime.pauseReason||runtime.operationId!==operation.operationId
+      ||runtime.instructionId!==link.instructionId||runtime.responsibleSessionId!==row.recipient_session_id
       ||authorization.planId!==link.planId||authorization.generation!==link.generation||logical?.logicalSessionId!==row.recipient_session_id)
       throw fault('CHECKLIST_CONTINUATION_RETIRED','原清单续作已暂停、被替换或会话发生变化。');
-    const current=this.checklists.read(plan.task_id,{planId:link.planId});this.owner(current);
+    const current=this.checklists.read(plan.worker_session_id,{planId:link.planId});this.owner(current);
+    if (logical.logicalSessionId !== current.logicalSessionId &&
+        coordinationDelegation(this.store,logical.logicalSessionId)?.mainSessionId !== current.logicalSessionId)
+      throw fault('CHECKLIST_CONTINUATION_RETIRED','原清单的委托已失效。');
+    if (verificationPauseForPlan(this.store,current,runtime)) throw fault('CHECKLIST_CONTINUATION_RETIRED','原清单的验证已暂停。');
     if(!link.stepIds.some(id=>current.steps.some(s=>s.stepId===id&&s.status!=='completed'&&(s.executionRevision??0)===(link.stepRevisions?.[id]??0))))throw fault('CHECKLIST_CONTINUATION_RETIRED','原续作事项已完成或定义已更新。');
   }
   collectSettledTurn({event,session}, changes) {
@@ -290,19 +308,19 @@ export class ExecutionChecklistContinuationDatabaseService {
       const runtime=this.repository.runtime(plan.planId),operation=runtime.operationId&&this.store.getAgentTask(runtime.operationId);
       const ownsTurn=operation?.targetTurnId===event.turnId || plan.anchorTurnId===event.turnId;
       if(event.type==='turn.cancelled' && !ownsTurn)continue;
-      if(event.type==='turn.cancelled'&&event.payload?.reason==='user'&&runtime.pauseReason!=='user'&&!manualChildHold(this.store, plan.taskId)) {
+      if(event.type==='turn.cancelled'&&event.payload?.reason==='user'&&runtime.pauseReason!=='user'&&!manualChildHold(this.store, plan.workerSessionId)) {
         changes.update(plan, runtime, {state:'paused_user',pauseReason:'user',generation:runtime.generation+1});
-      }else if(runtime.pauseReason!=='user'&&operation&&operation.targetTurnId===event.turnId) {
+      }else if(!runtime.pauseReason&&operation&&operation.targetTurnId===event.turnId) {
         const key=progressKey(plan),noProgress=key===runtime.queuedProgressKey;
         changes.update(plan, runtime, {state:'idle',lastCompletedKey:key,lastNoProgress:noProgress?key:null,
           ...(event.type==='turn.failed'?{state:'needs_attention',reason:'执行失败，请查看原执行记录；不会盲目重放可能已发生的操作。'}:{})});
       }
       changes.changed(plan);
     }
-    changes.dependency('operation',this.store.getAgentTaskForTurn(session.id,event.turnId)?.taskId);
-    const task=session.taskId&&this.store.getTask(session.taskId);
-    if(task?.parent_task_id)for(const row of this.store.selectAll(`SELECT p.body_json FROM execution_checklist_plans p JOIN execution_checklist_runtime r USING(plan_id)
-      WHERE p.task_id=? AND r.enabled=1 AND r.state NOT IN ('completed','cancelled')`,[task.parent_task_id]))changes.changed(JSON.parse(row.body_json));
+    changes.dependency('operation',this.store.getAgentTaskForTurn(session.id,event.turnId)?.operationId);
+    const task=session.workerSessionId&&this.store.getWorkerSession(session.workerSessionId);
+    if(task?.parent_logical_session_id)for(const row of this.store.selectAll(`SELECT p.body_json FROM execution_checklist_plans p JOIN execution_checklist_runtime r USING(plan_id)
+      WHERE p.worker_session_id=? AND r.enabled=1 AND r.state NOT IN ('completed','cancelled')`,[task.parent_logical_session_id]))changes.changed(JSON.parse(row.body_json));
   }
   onDependencyChanged(kind,id) {
     if(this.readOnly||!id)return;
@@ -310,10 +328,16 @@ export class ExecutionChecklistContinuationDatabaseService {
   }
   bindInstructionResume(instructionId,operation){
     const session=this.store.getSession(operation.sessionId),target=this.store.getLogicalSessionByLegacySessionId(operation.sessionId);
-    if(!session||!target)return;
-    const row=this.store.selectOne(`SELECT p.body_json FROM execution_checklist_plans p JOIN execution_checklist_runtime r USING(plan_id)
-      WHERE p.task_id=? AND r.enabled=1 AND r.state NOT IN ('completed','cancelled') AND json_extract(r.body_json,'$.instructionId')=? ORDER BY p.updated_at DESC LIMIT 1`,[session.taskId,instructionId]);
-    if(row)this.bindDecisionAnswer({planId:JSON.parse(row.body_json).planId},{operationId:operation.taskId},{sessionId:target.logicalSessionId});
+    const continuation = operation.source?.verificationContinuation;
+    if(!session?.workerSessionId || !target || !continuation?.sourceOperationId || continuation.instructionId!==instructionId)return;
+    // A balance spans multiple instructions. Only the interrupted operation
+    // identifies the plan a resume is allowed to take over.
+    const rows=this.store.selectAll(`SELECT p.plan_id FROM execution_checklist_plans p JOIN execution_checklist_runtime r USING(plan_id)
+      WHERE p.worker_session_id=? AND r.enabled=1 AND r.state NOT IN ('completed','cancelled','paused_user')
+        AND COALESCE(json_extract(r.body_json,'$.budgetSessionId'),p.owner_session_id)=?
+        AND (r.operation_id=? OR (r.operation_id IS NULL AND json_extract(r.body_json,'$.sourceOperationId')=?))
+      LIMIT 2`,[session.workerSessionId,instructionId,continuation.sourceOperationId,continuation.sourceOperationId]);
+    if(rows.length===1)this.bindDecisionAnswer({planId:rows[0].plan_id},{operationId:operation.operationId},{sessionId:target.logicalSessionId});
   }
   retargetOperation(operationId,logicalId){
     for(const row of this.store.selectAll('SELECT plan_id FROM execution_checklist_runtime WHERE operation_id=?',[operationId])){
@@ -324,40 +348,41 @@ export class ExecutionChecklistContinuationDatabaseService {
   }
   bindDecisionAnswer(decision,message,target){
     if(!decision.planId)return;
-    const runtime=this.repository.runtime(decision.planId),row=this.store.selectOne('SELECT task_id FROM execution_checklist_plans WHERE plan_id=?',[decision.planId]);
-    const plan=row&&this.checklists.read(row.task_id,{planId:decision.planId});
+    const runtime=this.repository.runtime(decision.planId),row=this.store.selectOne('SELECT worker_session_id FROM execution_checklist_plans WHERE plan_id=?',[decision.planId]);
+    const plan=row&&this.checklists.read(row.worker_session_id,{planId:decision.planId});
     const mailbox=message.operationId?{operation_id:message.operationId}:this.store.selectOne('SELECT operation_id FROM session_mailbox_messages WHERE message_id=?',[message.messageId]);
     const operation=mailbox&&this.store.getAgentTask(mailbox.operation_id);
     if(!runtime?.enabled||!plan||!operation)return;
     const stepIds=(decision.stepIds?.length?decision.stepIds:plan.steps.filter(s=>s.status!=='completed').map(s=>s.stepId));
-    this.store.updateAgentTask(operation.taskId,{localVisibility:'status_only',source:{...operation.source,executionPlanId:plan.planId,
+    this.store.updateAgentTask(operation.operationId,{localVisibility:'status_only',source:{...operation.source,executionPlanId:plan.planId,
       checklistContinuation:{planId:plan.planId,generation:runtime.generation,stepIds,stepRevisions:Object.fromEntries(plan.steps.map(s=>[s.stepId,s.executionRevision??0])),instructionId:runtime.instructionId,sourceOperationId:runtime.sourceOperationId}}});
-    this.repository.saveRuntime(plan.planId,{...runtime,operationId:operation.taskId,responsibleSessionId:target.sessionId,
+    this.repository.saveRuntime(plan.planId,{...runtime,operationId:operation.operationId,responsibleSessionId:target.sessionId,
+      ...(runtime.pauseReason==='budget' && !verificationPauseForPlan(this.store,plan,runtime) ? {pauseReason:null} : {}),
       state:runtime.pauseReason==='user'?'paused_user':'queued',queuedProgressKey:progressKey(plan),lastCompletedKey:null,lastNoProgress:null});
   }
   deliveryDispatch(parentId,childId,createdAt) {
-    return this.store.selectOne(`SELECT dispatch_id,progress_batch_id,status FROM task_coordination_dispatches
-      WHERE parent_task_id=? AND target_task_id=? AND created_at<=? AND status NOT IN ('failed','rejected','cancelled')
+    return this.store.selectOne(`SELECT dispatch_id,progress_batch_id,status FROM session_coordination_dispatches
+      WHERE parent_worker_session_id=? AND target_worker_session_id=? AND created_at<=? AND status NOT IN ('failed','rejected','cancelled')
         AND json_extract(request_json,'$.action') IN ('send','create')
       ORDER BY created_at DESC,rowid DESC LIMIT 1`,[parentId,childId,createdAt]);
   }
-  scheduleDeliveredChild({parentTaskId,taskId,createdAt}) {
+  scheduleDeliveredChild({parentWorkerSessionId,workerSessionId,createdAt}) {
     // Resolve one dispatch at the receipt boundary, never every historical
     // progress batch of a reused child. Reconcile rechecks the live authority.
-    const dispatch=this.deliveryDispatch(parentTaskId,taskId,createdAt);
+    const dispatch=this.deliveryDispatch(parentWorkerSessionId,workerSessionId,createdAt);
     // Manually created children have a cached card but no dispatch. The
     // partial progress_task_latest index only contains prepared assignments.
     const batchId=dispatch ? dispatch.progress_batch_id : this.store.selectOne(`SELECT a.batch_id
       FROM coordination_progress_assignments a JOIN coordination_progress_batches b USING(batch_id)
-      WHERE a.task_id=? AND a.state_json IS NOT NULL AND a.dispatch_id IS NULL
-        AND a.created_at<=? AND b.parent_task_id=?
-      ORDER BY a.created_at DESC,a.rowid DESC LIMIT 1`,[taskId,createdAt,parentTaskId])?.batch_id;
+      WHERE a.worker_session_id=? AND a.state_json IS NOT NULL AND a.dispatch_id IS NULL
+        AND a.created_at<=? AND b.parent_worker_session_id=?
+      ORDER BY a.created_at DESC,a.rowid DESC LIMIT 1`,[workerSessionId,createdAt,parentWorkerSessionId])?.batch_id;
     if(batchId)this.coordinator.progress.schedule(batchId);
     const dispatchId=dispatch?.status==='completed' ? dispatch.dispatch_id : null;
-    const links=this.repository.assignments(parentTaskId,dispatchId?[dispatchId]:[],{childId:taskId,pendingOnly:true});
+    const links=this.repository.assignments(parentWorkerSessionId,dispatchId?[dispatchId]:[],{childId:workerSessionId,pendingOnly:true});
     const plans=new Set();
     for(const {planId,step:{assignment}} of links){
-      if(assignment.assignedAt>createdAt || assignment.taskId && assignment.taskId!==taskId ||
+      if(assignment.assignedAt>createdAt || assignment.workerSessionId && assignment.workerSessionId!==workerSessionId ||
          assignment.dispatchId && assignment.dispatchId!==dispatchId)continue;
       plans.add(planId);
     }
@@ -370,22 +395,22 @@ export class ExecutionChecklistContinuationDatabaseService {
     if(step.phase==="delivery" && (!assignment.dispatchId || plan.steps.some(s=>
       s!==step && s.phase!=="delivery" && s.assignment?.dispatchId===assignment.dispatchId)))return false;
     const dispatch=assignment.dispatchId && this.store.selectOne(
-      "SELECT target_task_id,parent_task_id,created_at,status,json_extract(request_json,'$.action') AS action FROM task_coordination_dispatches WHERE dispatch_id=?", [assignment.dispatchId]);
-    if (assignment.dispatchId && (!dispatch || dispatch.parent_task_id!==plan.taskId ||
+      "SELECT target_worker_session_id,parent_worker_session_id,created_at,status,json_extract(request_json,'$.action') AS action FROM session_coordination_dispatches WHERE dispatch_id=?", [assignment.dispatchId]);
+    if (assignment.dispatchId && (!dispatch || dispatch.parent_worker_session_id!==plan.workerSessionId ||
         !["create","send"].includes(dispatch.action) || dispatch.status!=="completed" ||
-        (assignment.taskId && dispatch.target_task_id!==assignment.taskId))) return false;
-    const child=assignment.taskId??dispatch?.target_task_id;
+        (assignment.workerSessionId && dispatch.target_worker_session_id!==assignment.workerSessionId))) return false;
+    const child=assignment.workerSessionId??dispatch?.target_worker_session_id;
     if (!child) return false;
     const since=assignment.assignedAt??plan.createdAt;
-    const delivery=receipt??this.store.selectOne(`SELECT * FROM child_task_delivery_operations
-      WHERE parent_task_id=? AND child_task_id=? AND state='completed' AND created_at>=? ORDER BY updated_at DESC LIMIT 1`,[plan.taskId,child,since]);
-    if (!delivery || delivery.child_task_id!==child || delivery.parent_task_id!==plan.taskId || delivery.created_at<since) return false;
+    const delivery=receipt??this.store.selectOne(`SELECT * FROM child_session_delivery_operations
+      WHERE parent_worker_session_id=? AND child_worker_session_id=? AND state='completed' AND created_at>=? ORDER BY updated_at DESC LIMIT 1`,[plan.workerSessionId,child,since]);
+    if (!delivery || delivery.child_worker_session_id!==child || delivery.parent_worker_session_id!==plan.workerSessionId || delivery.created_at<since) return false;
     // A later instruction for a reused child can produce a different delivery.
     if (dispatch) {
-      const latest=this.deliveryDispatch(plan.taskId,child,delivery.created_at);
+      const latest=this.deliveryDispatch(plan.workerSessionId,child,delivery.created_at);
       if(latest?.dispatch_id!==assignment.dispatchId)return false;
     } else {
-      const links=this.repository.assignments(plan.taskId,[],{childId:child});
+      const links=this.repository.assignments(plan.workerSessionId,[],{childId:child});
       if(links.some(link=>link.planId!==plan.planId || link.step.assignment.dispatchId))return false;
     }
     step.status="completed";
@@ -395,13 +420,13 @@ export class ExecutionChecklistContinuationDatabaseService {
   }
   recordDeliveredChild(childId){
     if(this.readOnly)return;
-    const delivery=this.store.selectOne("SELECT * FROM child_task_delivery_operations WHERE child_task_id=? AND state='completed' ORDER BY updated_at DESC LIMIT 1",[childId]);
+    const delivery=this.store.selectOne("SELECT * FROM child_session_delivery_operations WHERE child_worker_session_id=? AND state='completed' ORDER BY updated_at DESC LIMIT 1",[childId]);
     if(!delivery)return;
-    const ids=this.store.selectAll("SELECT dispatch_id FROM task_coordination_dispatches WHERE parent_task_id=? AND target_task_id=?",[delivery.parent_task_id,childId]);
-    const links=this.repository.assignments(delivery.parent_task_id,ids.map(row=>row.dispatch_id),{childId});
+    const ids=this.store.selectAll("SELECT dispatch_id FROM session_coordination_dispatches WHERE parent_worker_session_id=? AND target_worker_session_id=?",[delivery.parent_worker_session_id,childId]);
+    const links=this.repository.assignments(delivery.parent_worker_session_id,ids.map(row=>row.dispatch_id),{childId});
     const relevant=new Set(links.map(link=>link.step.stepId));
     for(const planId of new Set(links.map(link=>link.planId))){
-      const plan=this.checklists.read(delivery.parent_task_id,{planId});let changed=false;
+      const plan=this.checklists.read(delivery.parent_worker_session_id,{planId});let changed=false;
       for (const step of eligibleChecklistSteps(plan.steps)) if (relevant.has(step.stepId)&&this.applyDelivery(plan,step,delivery)) changed=true;
       if(changed){plan.revision++;this.checklists.save(plan);this.checklists.publish(plan);this.coordinator?.progress?.refreshGroup(plan.planId);}
     }
@@ -419,12 +444,12 @@ export class ExecutionChecklistContinuationDatabaseService {
     // receipts. Preserve subsequent edits and the child's own delivery history.
     const dispatchId="dispatch:0d9648ae-4bc0-43a2-a0dd-22e431655034";
     const deliveryId="child-delivery:f48eaeab-a237-4ce6-9519-7bb258deac1f";
-    const dispatch=this.store.selectOne("SELECT parent_task_id,progress_batch_id FROM task_coordination_dispatches WHERE dispatch_id=?",[dispatchId]);
+    const dispatch=this.store.selectOne("SELECT parent_worker_session_id,progress_batch_id FROM session_coordination_dispatches WHERE dispatch_id=?",[dispatchId]);
     if (!dispatch) return;
-    const prior=this.store.selectOne("SELECT request_json FROM execution_checklist_operations WHERE task_id=? AND operation_id='child-git-final-1'",[dispatch.parent_task_id]);
+    const prior=this.store.selectOne("SELECT request_json FROM execution_checklist_operations WHERE worker_session_id=? AND operation_id='child-git-final-1'",[dispatch.parent_worker_session_id]);
     if (!prior) return;
     const before=JSON.parse(prior.request_json);
-    const plan=this.checklists.read(dispatch.parent_task_id,{planId:before.planId});
+    const plan=this.checklists.read(dispatch.parent_worker_session_id,{planId:before.planId});
     const step=plan?.steps.find(s=>s.stepId===before.itemId);
     if (before.status!=="blocked" || !before.reason || step?.status!=="completed" ||
         step.assignment?.dispatchId!==dispatchId || step.completionEvidence?.deliveryOperationId!==deliveryId) return;
@@ -451,8 +476,8 @@ export class ExecutionChecklistContinuationDatabaseService {
     for(const plan of page){
       const runtime=this.repository.runtime(plan.planId),operation=runtime.operationId&&this.store.getAgentTask(runtime.operationId);
       const original=!runtime.operationId&&runtime.sourceOperationId&&this.store.getAgentTask(runtime.sourceOperationId);
-      if(runtime.pauseReason==='user'||runtime.state==='cancelled'||runtime.pauseReason==='budget'&&this.budget?.read(runtime.instructionId)?.paused)continue;
-      if(manualChildHold(this.store,plan.taskId)||runtime.reason===MANUAL_CHILD_STOP_MESSAGE){this.changed(plan);continue;}
+      if(runtime.pauseReason==='user'||runtime.state==='cancelled'||runtime.pauseReason==='budget'&&verificationPauseForPlan(this.store,plan,runtime))continue;
+      if(manualChildHold(this.store,plan.workerSessionId)||runtime.reason===MANUAL_CHILD_STOP_MESSAGE){this.changed(plan);continue;}
       if(['failed','cancelled'].includes(this.operationFact(operation||original,[])?.status))
         this.update(plan,{...runtime,state:'needs_attention',reason:'原执行已失败、中断或结果不确定。请先核对已有结果，再明确继续；不会自动重放。'});
       else this.changed(plan);
@@ -465,7 +490,7 @@ export class ExecutionChecklistContinuationDatabaseService {
     const updates = [], wake = new Set();
     const changes = {
       update: (plan, runtime, patch, publish = false) => {
-        updates.push({ planId: plan.planId, taskId: plan.taskId, revision: plan.revision, runtime, patch, publish });
+        updates.push({ planId: plan.planId, workerSessionId: plan.workerSessionId, revision: plan.revision, runtime, patch, publish });
       },
       changed: plan => { for (const id of this.affectedPlans(plan)) wake.add(id); },
       dependency: (kind, id) => {
@@ -483,7 +508,7 @@ export class ExecutionChecklistContinuationDatabaseService {
     // mutation so a concurrent edit cannot cause a partially applied event.
     const plans = [];
     for (const update of updates) {
-      const plan = this.repository.get(update.taskId, { planId: update.planId });
+      const plan = this.repository.get(update.workerSessionId, { planId: update.planId });
       if (plan?.revision !== update.revision ||
           JSON.stringify(this.repository.runtime(update.planId)) !== JSON.stringify(update.runtime)) return false;
       plans.push(plan);
@@ -520,25 +545,31 @@ export class ExecutionChecklistContinuationDatabaseService {
       const link=operation?.source?.checklistContinuation;
       if(link&&operation.status==='failed'&&operation.source?.dispatchBlock?.code==='CHECKLIST_CONTINUATION_RETIRED'){
         const liveRuntime=this.repository.runtime(link.planId);
-        if(liveRuntime&&liveRuntime.operationId!==operation.taskId)return;
+        if(liveRuntime&&liveRuntime.operationId!==operation.operationId)return;
       }
       if(session&&turnId)this.collectSettledTurn({session,event:{type:terminal?.execution_status==='failed'||operation?.status==='failed'||payload.item?.status==='failed'?'turn.failed':terminal?.execution_status==='cancelled'||operation?.status==='cancelled'?'turn.cancelled':'turn.completed',turnId,payload}},changes);
-      else if(operation?.taskId)changes.dependency('operation',operation.taskId);
+      else if(operation?.operationId)changes.dependency('operation',operation.operationId);
     }
-    if(type==='VerificationBudgetChanged')for(const row of this.store.selectAll("SELECT p.body_json FROM execution_checklist_plans p JOIN execution_checklist_runtime r USING(plan_id) WHERE r.enabled=1 AND r.state='paused_budget' AND json_extract(r.body_json,'$.instructionId')=?",[payload.instructionId??null]))changes.changed(JSON.parse(row.body_json));
-    if(type==='TaskChanged' && payload.action==='coordination-state' && payload.taskId){
+    if(type==='VerificationBudgetChanged' && payload.instructionId && payload.workerSessionId) {
+      for(const row of this.store.selectAll(`SELECT p.body_json FROM execution_checklist_plans p JOIN execution_checklist_runtime r USING(plan_id)
+        WHERE p.worker_session_id=? AND r.enabled=1 AND r.state NOT IN ('completed','cancelled','paused_user')
+          AND (r.state='paused_budget' OR ?=1)
+          AND COALESCE(json_extract(r.body_json,'$.budgetSessionId'),p.owner_session_id)=?`,
+      [payload.workerSessionId,Number(payload.paused===true),payload.instructionId]))changes.changed(JSON.parse(row.body_json));
+    }
+    if(type==='WorkerSessionChanged' && payload.action==='coordination-state' && payload.workerSessionId){
       // Progress refresh following the purge carries the parent's ID. Only
       // wake plans that are actually waiting on a terminal dispatch.
-      const rows=this.store.selectAll(`SELECT DISTINCT w.plan_id FROM task_coordination_dispatches d
+      const rows=this.store.selectAll(`SELECT DISTINCT w.plan_id FROM session_coordination_dispatches d
         JOIN execution_checklist_waits w ON w.kind='dispatch' AND w.resource_id=d.dispatch_id
         JOIN execution_checklist_runtime r ON r.plan_id=w.plan_id
-        WHERE d.parent_task_id=? AND d.status IN ('completed','failed','cancelled')
-          AND r.enabled=1 AND r.state='waiting_dependency'`,[payload.taskId]);
+        WHERE d.parent_worker_session_id=? AND d.status IN ('completed','failed','cancelled')
+          AND r.enabled=1 AND r.state='waiting_dependency'`,[payload.workerSessionId]);
       for(const row of rows)changes.changed({planId:row.plan_id,steps:[]});
     }
-    if(type.startsWith('ChildTaskDelivery')||type==='TaskChanged'){
-      const parent=payload.operation?.parentTaskId??payload.task?.parentTaskId??payload.parentTaskId??payload.entity?.parent_task_id??payload.entity?.parentTaskId??payload.delivery?.parentTaskId??this.store.getTask(payload.taskId??payload.entity?.id??'')?.parent_task_id;
-      if(parent)for(const row of this.store.selectAll("SELECT p.body_json FROM execution_checklist_plans p JOIN execution_checklist_runtime r USING(plan_id) WHERE p.task_id=? AND r.enabled=1 AND r.state NOT IN ('completed','cancelled')",[parent]))changes.changed(JSON.parse(row.body_json));
+    if(type.startsWith('ChildTaskDelivery')||type==='WorkerSessionChanged'){
+      const parent=payload.operation?.parentWorkerSessionId??payload.task?.parentWorkerSessionId??payload.parentWorkerSessionId??payload.entity?.parent_logical_session_id??payload.entity?.parentWorkerSessionId??payload.delivery?.parentWorkerSessionId??this.store.getWorkerSession(payload.workerSessionId??payload.entity?.id??'')?.parent_logical_session_id;
+      if(parent)for(const row of this.store.selectAll("SELECT p.body_json FROM execution_checklist_plans p JOIN execution_checklist_runtime r USING(plan_id) WHERE p.worker_session_id=? AND r.enabled=1 AND r.state NOT IN ('completed','cancelled')",[parent]))changes.changed(JSON.parse(row.body_json));
     }
   }
 }

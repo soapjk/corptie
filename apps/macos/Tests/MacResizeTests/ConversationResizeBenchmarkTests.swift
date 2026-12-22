@@ -3006,20 +3006,20 @@ extension ConversationResizeBenchmarkTests {
             Project(id: key, workspaceId: key, name: key, description: "", status: "active", profile: "general",
                     tags: [], contributorRoleIds: [], createdAt: "2026-12-18", updatedAt: "2026-12-18")
         }
-        var tasks: [CorptieTask] = []
+        var tasks: [CorptieWorkerSession] = []
         var sessions: [TaskSession] = []
         for project in projects {
             for index in 0..<24 {
-                let taskID = project.id + ":task:\(index)"
-                let rowID = taskID + ":session"
+                let workerSessionID = project.id + ":task:\(index)"
+                let rowID = workerSessionID + ":session"
                 let date = "2026-12-01"
-                var task = CorptieTask(id: taskID, projectId: project.id, title: "Sidebar task \(index)", priority: "medium",
+                var task = CorptieWorkerSession(id: workerSessionID, projectId: project.id, title: "Sidebar task \(index)", priority: "medium",
                     lifecycleState: "in_progress", mainRoleId: nil, currentSessionId: rowID, executionStatus: "idle",
                     createdAt: date, updatedAt: date)
                 task.logicalSessionId = rowID
                 tasks.append(task)
                 var session = TaskSession(id: rowID, title: task.title, agent: "Fixture", roleId: nil, sessionKind: .worker,
-                    projectId: project.id, taskId: taskID, status: .complete, progress: 1, summary: "",
+                    projectId: project.id, workerSessionId: workerSessionID, status: .complete, progress: 1, summary: "",
                     suggestedOptions: nil, suggestedPrompt: nil, activityStatus: nil, updatedAt: date,
                     accent: .cyan, archived: false, pinned: false, sortOrder: nil, capabilities: nil, external: nil)
                 session.logicalSessionId = rowID

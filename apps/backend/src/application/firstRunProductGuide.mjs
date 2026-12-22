@@ -9,7 +9,7 @@ export function firstRunGreetingId(sessionId) {
 
 export function isFirstRunAssistantCandidate(session) {
   return session?.sessionKind === "assistantChat" && Boolean(session.id)
-    && !session.projectId && !session.taskId;
+    && !session.projectId && !session.workerSessionId;
 }
 
 export function isFirstRunGreeting(sessionId, item) {
@@ -37,7 +37,7 @@ const topics = Object.freeze({
   },
   start_development: {
     "zh-Hans": "打开项目讨论，告诉助理你想实现什么。想单独跟进一项工作时，可以明确要求创建任务。",
-    en: "Open the project discussion and tell the assistant what you want to build. Ask to create a task when you want to track a piece of work separately."
+    en: "Open the project discussion and tell the assistant what you want to build. Ask to create a TaskSession when you want to track a piece of work separately."
   }
 });
 

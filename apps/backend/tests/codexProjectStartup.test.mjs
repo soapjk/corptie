@@ -75,7 +75,7 @@ test("Codex project creation claims one ACP connection and never passes it to th
   assert.deepEqual(calls, []);
   assert.deepEqual(routes, []);
   const startupOperationId = "startup:codex-warmup";
-  await port.createSession({ taskId: "task:one", assigneeAgentId: "agent", providerId: "codex-app-server",
+  await port.createSession({ workerSessionId: "session:one", assigneeAgentId: "agent", providerId: "codex-app-server",
     startupOperationId, runtimeWarmup, workspace: { canonicalWorktreePath: "/work" },
     sessionContext: { agent: { name: "Worker" }, task: { title: "Task", project_id: "project" } } });
   controller.abort();

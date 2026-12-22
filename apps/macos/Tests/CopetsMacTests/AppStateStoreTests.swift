@@ -37,7 +37,7 @@ struct AppStateStoreTests {
     @Test func taskMenuLookupTracksAuthoritativeUpdatesAndRemovalWithoutAnInventoryScan() throws {
         let store = AppStateStore()
         let client = EntityAPIClient(appState: store)
-        var task = CorptieTask(id: "task:menu", projectId: "project:menu", title: "Before",
+        var task = CorptieWorkerSession(id: "task:menu", projectId: "project:menu", title: "Before",
              priority: "medium", lifecycleState: "in_progress", mainRoleId: nil,
             currentSessionId: nil, executionStatus: nil, acceptanceAssessment: nil, completionSuggestion: nil,
             createdAt: "2026-11-13T00:00:00Z", updatedAt: "2026-11-13T00:00:00Z")
@@ -268,13 +268,13 @@ struct AppStateStoreTests {
               "integrationWorktreeId": null,
               "integrationWorktreePath": null,
               "integrationBranch": null,
-              "conflictCorptieTaskId": null,
+              "conflictWorkerSessionId": null,
               "conflictSessionId": null,
               "error": null,
               "items": [{
                 "runId": "integration:1",
                 "worktreeId": "worktree:1",
-                "taskId": "task:1",
+                "workerSessionId": "task:1",
                 "taskTitle": "Memory tools",
                 "branchName": "feature/memory-tools",
                 "sourceHeadOid": "source:1",
@@ -324,7 +324,7 @@ struct AppStateStoreTests {
     }
 
     @Test func snapshotRejectsLegacyCorptieTaskShape() {
-        let payload = Data(#"{"revision":13,"state":{"sessions":[],"tasks":[{"id":"task:legacy","projectId":"project:1","title":"Legacy collaboration item","description":"","acceptanceCriteria":null,"priority":"medium","status":"done","mainAgentId":null,"currentSessionId":null,"executionStatus":null,"acceptanceAssessment":{"status":"passed","source":"collaboration","collaborationTaskId":"task:1","assessedAt":"2026-08-19T23:59:34.703Z"},"completionSuggestion":null,"createdAt":"2026-08-19T00:00:00Z","updatedAt":"2026-08-19T00:01:00Z"}],"projects":[],"agents":[],"skills":[],"repositories":[],"integrationRuns":[]}}"#.utf8)
+        let payload = Data(#"{"revision":13,"state":{"sessions":[],"tasks":[{"id":"task:legacy","projectId":"project:1","title":"Legacy collaboration item","description":"","acceptanceCriteria":null,"priority":"medium","status":"done","mainAgentId":null,"currentSessionId":null,"executionStatus":null,"acceptanceAssessment":{"status":"passed","source":"collaboration","collaborationWorkerSessionId":"task:1","assessedAt":"2026-08-19T23:59:34.703Z"},"completionSuggestion":null,"createdAt":"2026-08-19T00:00:00Z","updatedAt":"2026-08-19T00:01:00Z"}],"projects":[],"agents":[],"skills":[],"repositories":[],"integrationRuns":[]}}"#.utf8)
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
 
@@ -512,7 +512,7 @@ private extension TaskSession {
     ) -> Self {
         .init(
             id: id, title: title, agent: "Codex", roleId: nil, sessionKind: .worker,
-            projectId: nil, taskId: nil, status: status, progress: 0,
+            projectId: nil, workerSessionId: nil, status: status, progress: 0,
             summary: "", suggestedOptions: nil, suggestedPrompt: nil, activityStatus: nil,
             updatedAt: updatedAt, accent: .cyan, archived: false,
             pinned: false, sortOrder: 0, capabilities: nil,

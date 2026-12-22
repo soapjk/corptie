@@ -11,11 +11,11 @@ struct CorptieTaskAutoStartInteractionTests {
         #expect(!viewSource.contains("仅创建不执行"))
         #expect(viewSource.contains("Button(L10n(isSubmitting ? \"正在创建…\" : \"创建\"))"))
         #expect(viewSource.contains("let providerId = selectedProviderId"))
-        #expect(viewSource.contains("await client.createCorptieTask("))
+        #expect(viewSource.contains("await client.createWorkerSession("))
         #expect(viewSource.contains("providerId: providerId"))
         #expect(!viewSource.contains("await client.createSession("))
         #expect(viewSource.contains("发送第一条消息后开始执行"))
-        #expect(clientSource.contains("as: CorptieTaskCreateResponse.self"))
+        #expect(clientSource.contains("as: CorptieWorkerSessionCreateResponse.self"))
         #expect(clientSource.contains("acceptCreatedSession(created.session, selectImmediately: false)"))
     }
 

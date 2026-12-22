@@ -46,13 +46,14 @@ export class VerificationBudgetService extends AsyncCoordinationPort {
     const entry = { controller, sessionId: context.metadata?.sessionId, instructionId: context.metadata?.logicalSessionId };
     this.active.add(entry);
     try {
-      return await this.executeBatch(context, { executionId, commands, timeoutSeconds, controller });
+      const scope = await this.current(context, executionId);
+      entry.instructionId = scope.instructionId;
+      return await this.executeBatch(context, scope, { executionId, commands, timeoutSeconds, controller });
     } finally {
       this.active.delete(entry);
     }
   }
-  async executeBatch(context, { executionId, commands, timeoutSeconds, controller }) {
-    const scope = await this.current(context, executionId);
+  async executeBatch(context, scope, { executionId, commands, timeoutSeconds, controller }) {
     let receipt = scope.receipt;
     if (!receipt) {
       const cwd = await this.workingDirectory(scope.executorSessionId);
@@ -71,10 +72,10 @@ export class VerificationBudgetService extends AsyncCoordinationPort {
       instruction: "这是原执行的回执，不会重新运行；验证输出沿用原工具结果。" };
   }
   async runReserved(context, scope, { cwd, executionId, commands, timeoutSeconds, controller }) {
-    console.info("[verification.start]", JSON.stringify({ executionId, taskId: scope.executorTaskId, sessionId: scope.executorSessionId, cwd }));
+    console.info("[verification.start]", JSON.stringify({ executionId, workerSessionId: scope.executorWorkerSessionId, sessionId: scope.executorSessionId, cwd }));
     const results = [];
-    // An unknown write result here must not launch a process. The durable
-    // reservation remains charged and startup recovery marks it unknown.
+    // An unconfirmed write cannot launch a process. The durable reservation
+    // remains charged and startup recovery records the interruption.
     await this.finish(scope.instructionId, executionId, "running");
     try {
       const current = await context.revalidate();

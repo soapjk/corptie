@@ -4,14 +4,14 @@ export function taskCollaborationEdges(store) {
   const taskFor = (id) => {
     if (!tasks.has(id)) {
       const logical = store.getLogicalSession(id);
-      tasks.set(id, logical?.legacySessionId ? store.getSession(logical.legacySessionId)?.taskId ?? null : null);
+      tasks.set(id, logical?.legacySessionId ? store.getSession(logical.legacySessionId)?.workerSessionId ?? null : null);
     }
     return tasks.get(id);
   };
   return store.records.taskCollaborationEdges.activeChannels()
     .flatMap(row => {
-      const sourceTaskId = taskFor(row.session_a_id), targetTaskId = taskFor(row.session_b_id);
-      return sourceTaskId && targetTaskId && sourceTaskId !== targetTaskId
-        ? [{ id: row.channel_id, sourceTaskId, targetTaskId, sourceSessionId: row.session_a_id, targetSessionId: row.session_b_id }] : [];
+      const sourceWorkerSessionId = taskFor(row.session_a_id), targetWorkerSessionId = taskFor(row.session_b_id);
+      return sourceWorkerSessionId && targetWorkerSessionId && sourceWorkerSessionId !== targetWorkerSessionId
+        ? [{ id: row.channel_id, sourceWorkerSessionId, targetWorkerSessionId, sourceSessionId: row.session_a_id, targetSessionId: row.session_b_id }] : [];
     });
 }

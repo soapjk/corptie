@@ -111,11 +111,11 @@ test("overview counts history without embedding runs and respects authorization"
       scheduleType: "once", runAt: "2026-08-22T12:01:00Z" }, f.actor);
     const overview = () => f.service.list({ overview: true, includeRuns: true }, f.actor);
     assert.equal((await overview())[0].historyCount, 0);
-    await f.service.runNow(task.taskId, f.actor);
+    await f.service.runNow(task.automationId, f.actor);
     const [summary] = await overview();
     assert.equal(summary.historyCount, 1);
     assert.equal(summary.runs, undefined);
-    assert.equal((await f.service.get(task.taskId, f.actor)).runs.length, 1);
+    assert.equal((await f.service.get(task.automationId, f.actor)).runs.length, 1);
     f.revokeAuthorization();
     assert.deepEqual(await overview(), []);
   } finally { await cleanup(f); }
@@ -126,10 +126,10 @@ test("cancelling a queued instruction cancels its run, not completes it", async 
   try {
     const task = await f.service.create({logicalSessionId: "logical:stable", message: "check",
       scheduleType: "once", runAt: "2026-08-22T12:01:00Z"}, f.actor);
-    await f.service.runNow(task.taskId, f.actor);
+    await f.service.runNow(task.automationId, f.actor);
     const operation = f.queued[0];
     assert.equal(operation.source.automationName, "Test automation");
-    const cancelled = f.store.cancelQueuedUserAgentTask(operation.sessionId, operation.taskId);
+    const cancelled = f.store.cancelQueuedUserAgentTask(operation.sessionId, operation.operationId);
     const result = await f.service.handleAgentWorkEvent("AgentWorkCompleted", cancelled);
     assert.equal(result.status, "cancelled");
     assert.ok(result.completedAt);
@@ -141,26 +141,26 @@ test("collection and run-history queries use their covering sort indexes", async
   const f = await fixture();
   try {
     const taskPlan = f.store.selectAll(
-      `EXPLAIN QUERY PLAN SELECT * FROM scheduled_session_tasks
+      `EXPLAIN QUERY PLAN SELECT * FROM session_automations
        WHERE environment = ? AND logical_session_id = ?
-       ORDER BY created_at DESC, task_id ASC`,
+       ORDER BY created_at DESC, automation_id ASC`,
       ["development", "logical:stable"]
     ).map((row) => row.detail).join("\n");
     const allTasksPlan = f.store.selectAll(
-      `EXPLAIN QUERY PLAN SELECT * FROM scheduled_session_tasks
-       WHERE environment = ? ORDER BY created_at DESC, task_id ASC`,
+      `EXPLAIN QUERY PLAN SELECT * FROM session_automations
+       WHERE environment = ? ORDER BY created_at DESC, automation_id ASC`,
       ["development"]
     ).map((row) => row.detail).join("\n");
     const runPlan = f.store.selectAll(
       `EXPLAIN QUERY PLAN SELECT * FROM scheduled_session_runs
-       WHERE task_id = ? ORDER BY created_at DESC LIMIT ?`,
+       WHERE automation_id = ? ORDER BY created_at DESC LIMIT ?`,
       ["scheduled_task:none", 100]
     ).map((row) => row.detail).join("\n");
-    assert.match(taskPlan, /idx_scheduled_session_tasks_environment_session_created/);
-    assert.doesNotMatch(taskPlan, /SCAN scheduled_session_tasks|USE TEMP B-TREE/);
-    assert.match(allTasksPlan, /idx_scheduled_session_tasks_environment_created/);
-    assert.doesNotMatch(allTasksPlan, /SCAN scheduled_session_tasks|USE TEMP B-TREE/);
-    assert.match(runPlan, /idx_scheduled_session_runs_task/);
+    assert.match(taskPlan, /SEARCH session_automations USING (?:COVERING )?INDEX \S+ \(environment=\? AND logical_session_id=\?\)/);
+    assert.doesNotMatch(taskPlan, /SCAN session_automations|USE TEMP B-TREE/);
+    assert.match(allTasksPlan, /SEARCH session_automations USING (?:COVERING )?INDEX \S+ \(environment=\?\)/);
+    assert.doesNotMatch(allTasksPlan, /SCAN session_automations|USE TEMP B-TREE/);
+    assert.match(runPlan, /SEARCH scheduled_session_runs USING (?:COVERING )?INDEX \S+ \(automation_id=\?\)/);
     assert.doesNotMatch(runPlan, /SCAN scheduled_session_runs|USE TEMP B-TREE/);
   } finally {
     await cleanup(f);
@@ -196,37 +196,37 @@ test("validates time zones, schedule fields, authorization, and full lifecycle o
     assert.equal(created.environment, "development");
     assert.equal((await f.service.list({}, f.actor)).length, 1);
 
-    await assert.rejects(() => f.service.pause(created.taskId, f.actor),
+    await assert.rejects(() => f.service.pause(created.automationId, f.actor),
       (error) => error.code === "TASK_PAUSE_UNSUPPORTED");
-    const updated = await f.service.update(created.taskId, {
+    const updated = await f.service.update(created.automationId, {
       intervalSeconds: 120,
       resourceVersion: created.resourceVersion
     }, f.actor);
     assert.equal(updated.intervalSeconds, 120);
     for (const operation of ["runNow", "resume"]) {
-      await assert.rejects(f.service[operation](created.taskId, f.actor, { expectedResourceVersion: created.resourceVersion }),
+      await assert.rejects(f.service[operation](created.automationId, f.actor, { expectedResourceVersion: created.resourceVersion }),
         { code: "AUTOMATION_CHANGED" });
     }
     assert.equal(f.queued.length, 0);
-    await assert.rejects(() => f.service.update(created.taskId, {
+    await assert.rejects(() => f.service.update(created.automationId, {
       intervalSeconds: 180,
       resourceVersion: created.resourceVersion
     }, f.actor), (error) => error.code === "RESOURCE_VERSION_CONFLICT");
-    const immediate = await f.service.runNow(created.taskId, f.actor);
+    const immediate = await f.service.runNow(created.automationId, f.actor);
     assert.equal(immediate.status, "queued");
-    assert.equal(f.store.getScheduledSessionTask(created.taskId).status, "active");
+    assert.equal(f.store.getScheduledSessionTask(created.automationId).status, "active");
     const performance = [];
     f.service.observeListPerformance = (measurement) => performance.push(measurement);
     const [enriched] = await f.service.list({ includeRuns: true, requestId: "request:test" }, f.actor);
-    assert.deepEqual(enriched.runs, f.store.listScheduledSessionRuns(created.taskId));
+    assert.deepEqual(enriched.runs, f.store.listScheduledSessionRuns(created.automationId));
     assert.equal(enriched.runs.length, 1);
     assert.equal(performance[0].requestId, "request:test");
     assert.equal(performance[0].includeRuns, true);
     assert.equal(performance[0].phases.taskQueryMs >= 0, true);
     assert.equal(performance[0].phases.runQueryMs >= 0, true);
-    const cancelled = await f.service.cancel(created.taskId, f.actor);
+    const cancelled = await f.service.cancel(created.automationId, f.actor);
     assert.equal(cancelled.status, "cancelled");
-    assert.ok((await f.service.get(created.taskId, f.actor)).events.length >= 3);
+    assert.ok((await f.service.get(created.automationId, f.actor)).events.length >= 3);
   } finally {
     await cleanup(f);
   }
@@ -236,6 +236,7 @@ test("a newly created Automation runs immediately through the production route a
   const f = await fixture();
   try {
     const created = await f.service.create({
+      automationId: "automation:immediate",
       logicalSessionId: "logical:stable",
       name: "Immediate production-route check",
       message: "run immediately",
@@ -243,11 +244,35 @@ test("a newly created Automation runs immediately through the production route a
       intervalSeconds: 300
     }, f.actor);
 
-    const run = await f.service.runNow(created.taskId, f.actor);
+    const run = await f.service.runNow(created.automationId, f.actor);
     assert.equal(run.status, "queued");
     assert.equal(run.triggerKind, "manual");
     assert.equal(run.triggerReason, "run_now");
-    assert.equal(run.agentTaskId, f.queued[0].taskId);
+    assert.equal(run.agentOperationId, f.queued[0].operationId);
+    const operation = f.store.getAgentTask(run.agentOperationId);
+    assert.equal(created.automationId, "automation:immediate");
+    assert.equal(run.automationId, created.automationId);
+    assert.equal(operation.source.automationId, created.automationId);
+    assert.equal(operation.source.scheduledRunId, run.runId);
+    assert.equal(operation.sessionId, "session:stable");
+    assert.equal(new Set([created.automationId, created.logicalSessionId, operation.sessionId,
+      run.runId, operation.operationId, operation.source.deliveryId]).size, 6);
+    const stored = f.store.selectOne(
+      "SELECT automation_id, agent_operation_id, action_results_json FROM scheduled_session_runs WHERE run_id=?", [run.runId]);
+    assert.equal(stored.automation_id, created.automationId);
+    assert.equal(stored.agent_operation_id, operation.operationId);
+    const [result] = JSON.parse(stored.action_results_json);
+    assert.equal(result.agentOperationId, operation.operationId);
+    assert.equal(result.deliveryId, operation.source.deliveryId);
+    await f.service.eventWrites.get(created.automationId);
+    const event = f.store.listScheduledSessionEvents(created.automationId)
+      .find(record => record.type === "ScheduledSessionDeliveryCommitted");
+    assert.equal(event.automationId, created.automationId);
+    assert.equal(event.payload.agentOperationId, run.agentOperationId);
+    assert.equal(event.payload.deliveryId, operation.source.deliveryId);
+    for (const value of [created, run, operation, operation.source, result, event, event.payload]) {
+      for (const key of ["taskId", "agentTaskId", "scheduledTaskId"]) assert.equal(Object.hasOwn(value, key), false);
+    }
     assert.deepEqual(run.stages.map((value) => value.name), [
       "trigger", "authorization", "routing", "action:0:queueSessionMessage", "dispatch"
     ]);
@@ -272,7 +297,7 @@ test("expiration is optional and accepts at most one valid deadline after the fi
       { expiresAt: "2026-08-22T13:00:00Z", expiresAfterSeconds: 60 }
     ]) {
       await assert.rejects(f.service.create({ ...input, ...invalid }, f.actor), { code: "INVALID_SCHEDULED_SESSION_TASK" });
-      await assert.rejects(f.service.update(once.taskId, invalid, f.actor), { code: "INVALID_SCHEDULED_SESSION_TASK" });
+      await assert.rejects(f.service.update(once.automationId, invalid, f.actor), { code: "INVALID_SCHEDULED_SESSION_TASK" });
     }
 
     await assert.rejects(() => f.createWithoutDefaults({
@@ -295,7 +320,7 @@ test("expiration is optional and accepts at most one valid deadline after the fi
     assert.equal(countdown.expiresAt, "2026-08-22T13:00:00.000Z");
     assert.equal(countdown.createdAt, "2026-08-22T12:00:00.000Z");
     assert.equal(new Date(countdown.expiresAt) - new Date(countdown.createdAt), 3_600_000);
-    assert.equal(f.store.getScheduledSessionTask(countdown.taskId).expiresAt, countdown.expiresAt);
+    assert.equal(f.store.getScheduledSessionTask(countdown.automationId).expiresAt, countdown.expiresAt);
   } finally {
     await cleanup(f);
   }
@@ -307,8 +332,8 @@ test("intervals keep their cadence when a deadline is added, retained, removed o
     const plan = await f.service.create({
       logicalSessionId: "logical:stable", message: "repeat", scheduleType: "interval", intervalSeconds: 60
     }, f.actor);
-    const read = () => f.store.getScheduledSessionTask(plan.taskId);
-    const edit = patch => f.service.update(plan.taskId, patch, f.actor);
+    const read = () => f.store.getScheduledSessionTask(plan.automationId);
+    const edit = patch => f.service.update(plan.automationId, patch, f.actor);
     assert.equal(plan.expiresAt, null);
     f.advance(60_000);
     await f.service.tick();
@@ -346,9 +371,9 @@ test("an unbounded interval stays visible and runs across years until explicitly
       logicalSessionId: "logical:stable", scheduleType: "interval", intervalSeconds: 3600,
       actions: [{ type: "activateSession" }]
     }, f.actor);
-    const read = () => f.store.getScheduledSessionTask(plan.taskId);
+    const read = () => f.store.getScheduledSessionTask(plan.automationId);
     f.setNow("2045-01-01T00:00:00.000Z");
-    assert.deepEqual((await f.service.list({ status: "active" }, f.actor)).map(t => t.taskId), [plan.taskId]);
+    assert.deepEqual((await f.service.list({ status: "active" }, f.actor)).map(t => t.automationId), [plan.automationId]);
     assert.deepEqual(await f.service.list({ status: "expired" }, f.actor), []);
     await f.service.tick();
     assert.equal(read().nextRunAt, "2045-01-01T01:00:00.000Z");
@@ -356,12 +381,12 @@ test("an unbounded interval stays visible and runs across years until explicitly
     await f.service.tick();
     assert.equal(read().nextRunAt, "2045-01-01T02:00:00.000Z");
     assert.equal(read().expiresAt, null);
-    await f.service.cancel(plan.taskId, f.actor);
+    await f.service.cancel(plan.automationId, f.actor);
     f.advance(3_600_000);
     await f.service.tick();
     assert.equal(read().status, "cancelled");
     assert.equal(read().nextRunAt, null);
-    assert.equal(f.store.listScheduledSessionRuns(plan.taskId).filter(run => run.status === "completed").length, 2);
+    assert.equal(f.store.listScheduledSessionRuns(plan.automationId).filter(run => run.status === "completed").length, 2);
   } finally { await cleanup(f); }
 });
 
@@ -378,14 +403,14 @@ test("expiration is persisted, transitions before trigger evaluation, and permit
     }, f.actor);
     f.advance(10_000);
     await f.service.tick();
-    const expired = f.store.getScheduledSessionTask(task.taskId);
+    const expired = f.store.getScheduledSessionTask(task.automationId);
     assert.equal(expired.status, "expired");
     assert.equal(expired.nextRunAt, null);
     assert.equal(observations, 0);
     assert.equal(f.queued.length, 0);
-    assert.equal((await f.service.get(task.taskId, f.actor)).status, "expired");
+    assert.equal((await f.service.get(task.automationId, f.actor)).status, "expired");
     const schema = f.store.selectOne(
-      "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'scheduled_session_tasks'"
+      "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'session_automations'"
     ).sql;
     assert.match(schema, /status IN \('active', 'cancelled', 'completed', 'expired', 'error'\)/);
 
@@ -396,10 +421,10 @@ test("expiration is persisted, transitions before trigger evaluation, and permit
     const reopened = new CorptieStore({ dbPath: f.dbPath, configPath: join(f.directory, "reopened.json") });
     await reopened.initialize();
     f.store = reopened;
-    assert.equal(reopened.getScheduledSessionTask(unbounded.taskId).expiresAt, null);
-    assert.equal(reopened.getScheduledSessionTask(unbounded.taskId).nextRunAt, unbounded.nextRunAt);
-    assert.equal(reopened.getScheduledSessionTask(task.taskId).status, "expired");
-    assert.equal(reopened.getScheduledSessionTask(task.taskId).expiresAt, "2026-08-22T12:00:10.000Z");
+    assert.equal(reopened.getScheduledSessionTask(unbounded.automationId).expiresAt, null);
+    assert.equal(reopened.getScheduledSessionTask(unbounded.automationId).nextRunAt, unbounded.nextRunAt);
+    assert.equal(reopened.getScheduledSessionTask(task.automationId).status, "expired");
+    assert.equal(reopened.getScheduledSessionTask(task.automationId).expiresAt, "2026-08-22T12:00:10.000Z");
   } finally {
     await cleanup(f);
   }
@@ -409,7 +434,7 @@ test("one-time and interval due runs enqueue stable work without interrupting a 
   const f = await fixture();
   try {
     f.store.enqueueAgentTask({
-      taskId: "busy", agentId: "agent:owner", sessionId: "session:stable",
+      operationId: "busy", agentId: "agent:owner", sessionId: "session:stable",
       kind: "user", priority: 100, text: "busy", source: {}, createdAt: "2026-08-22T11:59:00Z"
     });
     f.store.claimAgentTask("busy");
@@ -419,12 +444,12 @@ test("one-time and interval due runs enqueue stable work without interrupting a 
     }, f.actor);
     f.advance(1_000);
     await f.service.tick();
-    assert.equal(f.store.getScheduledSessionTask(once.taskId).status, "completed");
-    await assert.rejects(() => f.service.cancel(once.taskId, f.actor),
+    assert.equal(f.store.getScheduledSessionTask(once.automationId).status, "completed");
+    await assert.rejects(() => f.service.cancel(once.automationId, f.actor),
       (error) => error.code === "TASK_NOT_MUTABLE");
     assert.equal(f.queued.length, 1);
-    assert.equal(f.store.getAgentTask(f.queued[0].taskId).status, "queued");
-    assert.equal(f.store.getRunningAgentTaskForSession("session:stable").taskId, "busy");
+    assert.equal(f.store.getAgentTask(f.queued[0].operationId).status, "queued");
+    assert.equal(f.store.getRunningAgentTaskForSession("session:stable").operationId, "busy");
 
     const interval = await f.service.create({
       logicalSessionId: "logical:stable", message: "wake interval", scheduleType: "interval",
@@ -432,8 +457,8 @@ test("one-time and interval due runs enqueue stable work without interrupting a 
     }, f.actor);
     f.advance(1_000);
     await f.service.tick();
-    assert.equal(f.store.getScheduledSessionTask(interval.taskId).nextRunAt, "2026-08-22T12:00:12.000Z");
-    assert.equal(f.store.getScheduledSessionTask(once.taskId).status, "completed");
+    assert.equal(f.store.getScheduledSessionTask(interval.automationId).nextRunAt, "2026-08-22T12:00:12.000Z");
+    assert.equal(f.store.getScheduledSessionTask(once.automationId).status, "completed");
   } finally {
     await cleanup(f);
   }
@@ -469,7 +494,7 @@ test("delivery resolves the latest Provider binding after a Provider switch", as
     });
     f.advance(5_000);
     await f.service.tick();
-    const run = f.store.listScheduledSessionRuns(task.taskId).find((entry) => entry.status === "queued");
+    const run = f.store.listScheduledSessionRuns(task.automationId).find((entry) => entry.status === "queued");
     assert.equal(run.providerSessionId, "provider:new");
     assert.equal(run.routingVersion, 2);
     assert.equal(run.bindingId, f.store.getLogicalSession("logical:stable").activeBinding.bindingId);
@@ -503,7 +528,7 @@ test("delivery resolves the latest binding after a Workspace transition", async 
     });
     f.advance(5_000);
     await f.service.tick();
-    const run = f.store.listScheduledSessionRuns(task.taskId).find((entry) => entry.status === "queued");
+    const run = f.store.listScheduledSessionRuns(task.automationId).find((entry) => entry.status === "queued");
     const after = f.store.getLogicalSession("logical:stable");
     assert.equal(run.providerSessionId, "provider:workspace-new");
     assert.equal(run.bindingId, after.activeBinding.bindingId);
@@ -533,25 +558,25 @@ test("missed schedules coalesce once, survive restart, and a lost receipt cannot
       runAt: "2026-08-22T11:00:00Z", timezone: "UTC"
     }, f.actor);
     await f.service.tick();
-    assert.equal(f.store.listScheduledSessionRuns(task.taskId).some((run) => run.status === "missed"), true);
-    assert.equal(f.store.getScheduledSessionTask(task.taskId).lastRunStatus, "retry_wait");
+    assert.equal(f.store.listScheduledSessionRuns(task.automationId).some((run) => run.status === "missed"), true);
+    assert.equal(f.store.getScheduledSessionTask(task.automationId).lastRunStatus, "retry_wait");
     f.advance(2_000);
     await f.service.tick();
     const work = f.store.listAgentTasksForSession("session:stable")
       .filter((item) => item.source.type === "scheduled_session_task");
     assert.equal(work.length, 1);
     assert.match(work[0].source.deliveryId, /^scheduled_delivery:/);
-    assert.equal(f.store.getScheduledSessionTask(task.taskId).status, "completed");
+    assert.equal(f.store.getScheduledSessionTask(task.automationId).status, "completed");
 
     const interval = await f.service.create({
       logicalSessionId: "logical:stable", message: "recover interval", scheduleType: "interval",
       runAt: "2026-08-22T10:00:00Z", intervalSeconds: 10, timezone: "UTC"
     }, f.actor);
     await f.service.tick();
-    const intervalRuns = f.store.listScheduledSessionRuns(interval.taskId);
+    const intervalRuns = f.store.listScheduledSessionRuns(interval.automationId);
     assert.equal(intervalRuns.filter((run) => run.status === "missed").length, 1);
     assert.equal(intervalRuns.filter((run) => run.status === "queued").length, 1);
-    assert.equal(new Date(f.store.getScheduledSessionTask(interval.taskId).nextRunAt) > f.service.now(), true);
+    assert.equal(new Date(f.store.getScheduledSessionTask(interval.automationId).nextRunAt) > f.service.now(), true);
 
     // Drain the service's asynchronous audit writes before reopening the store.
     await f.service.stop();
@@ -559,12 +584,12 @@ test("missed schedules coalesce once, survive restart, and a lost receipt cannot
     const reopened = new CorptieStore({ dbPath: f.dbPath, configPath: join(f.directory, "config.json") });
     await reopened.initialize();
     f.store = reopened;
-    assert.equal(reopened.getScheduledSessionTask(task.taskId).status, "completed");
-    assert.equal(reopened.listScheduledSessionRuns(task.taskId).length >= 2, true);
-    assert.equal(reopened.listScheduledSessionEvents(task.taskId)
+    assert.equal(reopened.getScheduledSessionTask(task.automationId).status, "completed");
+    assert.equal(reopened.listScheduledSessionRuns(task.automationId).length >= 2, true);
+    assert.equal(reopened.listScheduledSessionEvents(task.automationId)
       .some((event) => event.type === "ScheduledSessionDeliveryDeduplicated"), true);
-    assert.equal(reopened.getScheduledSessionTask(interval.taskId).expiresAt, null);
-    assert.equal(reopened.getScheduledSessionTask(interval.taskId).status, "active");
+    assert.equal(reopened.getScheduledSessionTask(interval.automationId).expiresAt, null);
+    assert.equal(reopened.getScheduledSessionTask(interval.automationId).status, "active");
   } finally {
     await cleanup(f);
   }
@@ -584,26 +609,28 @@ test("a committed one-time delivery timing out downstream never reactivates or r
     }, f.actor);
     f.advance(1_000);
     await f.service.tick();
-    let stored = f.store.getScheduledSessionTask(task.taskId);
+    let stored = f.store.getScheduledSessionTask(task.automationId);
     assert.equal(stored.status, "completed");
     assert.equal(stored.nextRunAt, null);
     assert.equal(f.queued.length, 1);
 
     f.advance(1_001);
     await f.service.tick();
-    stored = f.store.getScheduledSessionTask(task.taskId);
+    stored = f.store.getScheduledSessionTask(task.automationId);
     assert.equal(stored.status, "completed");
     assert.equal(stored.nextRunAt, null);
     assert.equal(stored.retryCount, 0);
     assert.equal(f.queued.length, 1);
-    assert.equal(f.store.listScheduledSessionRuns(task.taskId).length, 1);
+    assert.equal(f.store.listScheduledSessionRuns(task.automationId).length, 1);
     // The scheduler persists audit events asynchronously after tick returns.
-    await f.service.eventWrites.get(task.taskId);
-    const timeoutEvent = f.store.listScheduledSessionEvents(task.taskId)
+    await f.service.eventWrites.get(task.automationId);
+    const timeoutEvent = f.store.listScheduledSessionEvents(task.automationId)
       .find((event) => event.payload.retrySuppressed === "delivery_already_committed");
     assert.ok(timeoutEvent);
     assert.equal(timeoutEvent.payload.scheduledFor, "2026-08-22T12:00:01.000Z");
-    assert.match(timeoutEvent.payload.deliveryId, /^scheduled:scheduled_delivery:/);
+    assert.equal(timeoutEvent.payload.agentOperationId, f.queued[0].operationId);
+    assert.equal(timeoutEvent.payload.deliveryId, f.queued[0].source.deliveryId);
+    assert.match(timeoutEvent.payload.deliveryId, /^scheduled_delivery:/);
 
     f.advance(60_000);
     await f.service.tick();
@@ -621,14 +648,14 @@ async function automationQueueFixture(t) {
     scheduleType: "once", runAt: "2026-08-22T12:00:01Z", timeoutSeconds: 1, timezone: "UTC" }, f.actor);
   f.advance(1000);
   await f.service.tick();
-  await f.service.eventWrites.get(task.taskId);
-  const [run] = f.store.listScheduledSessionRuns(task.taskId);
-  return { f, paths, task, run, work: f.store.getAgentTask(run.agentTaskId) };
+  await f.service.eventWrites.get(task.automationId);
+  const [run] = f.store.listScheduledSessionRuns(task.automationId);
+  return { f, paths, task, run, work: f.store.getAgentTask(run.agentOperationId) };
 }
 
 test("automation dispatch SQL budget: validation shares the existing run lookup", async t => {
   const { f, paths, task, run, work } = await automationQueueFixture(t);
-  f.store.updateScheduledSessionTask(task.taskId, { sourceType: "user", sourceId: "user:local-macos" });
+  f.store.updateScheduledSessionTask(task.automationId, { sourceType: "user", sourceId: "user:local-macos" });
   f.store.updateScheduledSessionRun(run.runId, { deadlineAt: new Date(Date.now() + 60000).toISOString() });
   const sqlCounts = new Int32Array(new SharedArrayBuffer(8));
   const writerGate = new Int32Array(new SharedArrayBuffer(12));
@@ -666,11 +693,11 @@ for (const reason of ["timeout", "deadline", "revoked"]) {
         providerDispatchDecision(candidate) {
           // Revoke between the real claim and final validation. The schedule
           // summary can lag behind the authoritative run record.
-          if (candidate.taskId === work.taskId && candidate.status === "running") {
+          if (candidate.operationId === work.operationId && candidate.status === "running") {
             if (reason === "timeout") f.store.updateScheduledSessionRun(run.runId,
               { status: "failed", errorCode: "AUTOMATION_RUN_TIMEOUT" });
             else if (reason === "deadline") f.store.updateScheduledSessionRun(run.runId, { deadlineAt: new Date(0).toISOString() });
-            else f.store.updateScheduledSessionTask(task.taskId, { status: "cancelled" });
+            else f.store.updateScheduledSessionTask(task.automationId, { status: "cancelled" });
           }
           return { allowed: true };
         },
@@ -679,16 +706,16 @@ for (const reason of ["timeout", "deadline", "revoked"]) {
           sends.push(text);
           return { result: { delivery: "accepted", turnId: "next-turn" } };
         } });
-      queue.registerRuntimeQueuedWork(work.sessionId, work.taskId);
-      queue.registerRuntimeQueuedWork(work.sessionId, next.task.taskId);
+      queue.registerRuntimeQueuedWork(work.sessionId, work.operationId);
+      queue.registerRuntimeQueuedWork(work.sessionId, next.task.operationId);
       await queue.drainAgentWork(work.sessionId);
-      const ended = await worker.getAgentTask(work.taskId);
+      const ended = await worker.getAgentTask(work.operationId);
       assert.equal(ended.status, "failed");
       assert.equal(ended.source.dispatchBlock.code, reason === "revoked" ? "MAILBOX_AUTOMATION_AUTHORIZATION_REVOKED" : "AUTOMATION_RUN_TIMEOUT");
       assert.equal(ended.source.runtimeDispatchAttempted, undefined);
       assert.equal((await worker.getMessageDelivery(work.source.deliveryId)).attemptCount, 0);
       assert.deepEqual(sends, ["continue"]);
-      assert.equal((await worker.getAgentTask(next.task.taskId)).targetTurnId, "next-turn");
+      assert.equal((await worker.getAgentTask(next.task.operationId)).targetTurnId, "next-turn");
     } finally { await worker.close(); }
   });
 }
@@ -696,10 +723,10 @@ for (const reason of ["timeout", "deadline", "revoked"]) {
 test("restart never waits for a receipt from a claimed but unsubmitted automation", async t => {
   const { f, paths, run, work } = await automationQueueFixture(t);
   f.store.updateScheduledSessionRun(run.runId, { deadlineAt: new Date(Date.now() + 60000).toISOString() });
-  f.store.claimAgentTask(work.taskId);
+  f.store.claimAgentTask(work.operationId);
   const { queued } = await recoverStartupExecutionOffMainThread(paths);
   assert.deepEqual(queued, []);
-  const ended = f.store.getAgentTask(work.taskId);
+  const ended = f.store.getAgentTask(work.operationId);
   assert.equal(ended.status, "failed");
   assert.equal(ended.executionEvidence.restartRecovery.code, "PROCESS_RESTART_NOT_DISPATCHED");
   assert.equal(f.store.getMessageDelivery(work.source.deliveryId).attemptCount, 0);
@@ -710,9 +737,9 @@ for (const scenario of ["queued", "claimed", "legacy wait", "attempted", "pendin
     const { f, paths, task } = await automationQueueFixture(t);
     f.advance(1001);
     await f.service.tick();
-    const [run] = f.store.listScheduledSessionRuns(task.taskId);
+    const [run] = f.store.listScheduledSessionRuns(task.automationId);
     assert.equal(run.errorCode, "AUTOMATION_RUN_TIMEOUT");
-    const id = run.agentTaskId;
+    const id = run.agentOperationId;
     const work = f.store.getAgentTask(id);
     const { deliveryId, mailboxMessageId } = work.source;
     if (scenario === "queued") {
@@ -730,7 +757,7 @@ for (const scenario of ["queued", "claimed", "legacy wait", "attempted", "pendin
       ["pending-turn", deliveryId]);
     if (scenario === "dispatch intent") f.store.updateAgentTask(id, { source: { ...work.source, runtimeDispatchAttempted: true } });
     if (scenario === "legacy wait") {
-      f.store.db.run("UPDATE agent_operations SET execution_evidence_json=? WHERE task_id=?",
+      f.store.db.run("UPDATE agent_operations SET execution_evidence_json=? WHERE operation_id=?",
         [JSON.stringify({ restartRecovery: { state: "awaiting_provider_receipt",
           code: "PROVIDER_RECEIPT_PENDING_AFTER_RESTART", deliveryId } }), id]);
       f.store.updateMessageDelivery(deliveryId, { status: "failed",
@@ -812,13 +839,13 @@ test("concurrent dispatch after a lease expires commits one delivery and records
     assert.equal(attempts, 2);
     assert.equal(committed, 1);
     const work = f.store.listAgentTasksForSession("session:stable")
-      .filter((item) => item.source.scheduledTaskId === task.taskId);
+      .filter((item) => item.source.automationId === task.automationId);
     assert.equal(work.length, 1);
     assert.equal(new Set(work.map((item) => item.source.deliveryId)).size, 1);
     // tick() queues audit writes. Both schedulers must drain their own writes
     // before reading the persisted events from the separate fixture connection.
     await Promise.all([f.service.stop(), second.stop()]);
-    const events = f.store.listScheduledSessionEvents(task.taskId);
+    const events = f.store.listScheduledSessionEvents(task.automationId);
     assert.equal(events.filter((event) => event.type === "ScheduledSessionDeliveryCommitted").length, 1);
     assert.equal(events.filter((event) => event.type === "ScheduledSessionDeliveryDeduplicated").length, 1);
   } finally {
@@ -847,20 +874,20 @@ test("identical message actions deduplicate within one run while later interval 
     f.advance(1_000);
     await f.service.tick();
     assert.equal(f.store.listAgentTasksForSession("session:stable")
-      .filter((item) => item.source.scheduledTaskId === duplicate.taskId).length, 1);
-    const duplicateRun = f.store.listScheduledSessionRuns(duplicate.taskId)[0];
+      .filter((item) => item.source.automationId === duplicate.automationId).length, 1);
+    const duplicateRun = f.store.listScheduledSessionRuns(duplicate.automationId)[0];
     assert.deepEqual(duplicateRun.actionResults.map((result) => result.status), ["queued", "deduplicated"]);
 
     const firstCycle = f.store.listAgentTasksForSession("session:stable")
-      .find((item) => item.source.scheduledTaskId === interval.taskId);
+      .find((item) => item.source.automationId === interval.automationId);
     assert.ok(firstCycle);
     f.advance(10_000);
     await f.service.tick();
     const intervalProject = f.store.listAgentTasksForSession("session:stable")
-      .filter((item) => item.source.scheduledTaskId === interval.taskId);
+      .filter((item) => item.source.automationId === interval.automationId);
     assert.equal(intervalProject.length, 2);
     assert.notEqual(intervalProject[0].source.deliveryId, intervalProject[1].source.deliveryId);
-    assert.equal(f.store.getScheduledSessionTask(interval.taskId).nextRunAt, "2026-08-22T12:00:21.000Z");
+    assert.equal(f.store.getScheduledSessionTask(interval.automationId).nextRunAt, "2026-08-22T12:00:21.000Z");
   } finally {
     await cleanup(f);
   }
@@ -883,16 +910,16 @@ test("atomic leases prevent concurrent ticks and cancellation wins the pre-deliv
     f.advance(1_000);
     const ticking = f.service.tick();
     await new Promise((resolve) => setImmediate(resolve));
-    await f.service.cancel(task.taskId, f.actor);
+    await f.service.cancel(task.automationId, f.actor);
     releaseRoute();
     await ticking;
     assert.equal(f.queued.length, 0);
-    assert.equal(f.store.listScheduledSessionRuns(task.taskId)[0].status, "cancelled");
+    assert.equal(f.store.listScheduledSessionRuns(task.automationId)[0].status, "cancelled");
 
     const second = new CorptieStore({ dbPath: f.dbPath, configPath: join(f.directory, "second.json") });
     await second.initialize();
     const due = f.store.createScheduledSessionTask({
-      taskId: "scheduled_task:lease", logicalSessionId: "logical:stable", message: { text: "lease" },
+      automationId: "scheduled_task:lease", logicalSessionId: "logical:stable", message: { text: "lease" },
       scheduleType: "once", runAt: f.service.now().toISOString(), nextRunAt: f.service.now().toISOString(),
       timezone: "UTC", missedPolicy: "coalesce_once", sourceType: "session", sourceId: "logical:stable",
       environment: "development", expiresAt: "2026-08-23T12:00:00.000Z"
@@ -907,7 +934,7 @@ test("atomic leases prevent concurrent ticks and cancellation wins the pre-deliv
       }))
     ]);
     assert.equal(firstClaim.length + secondClaim.length, 1);
-    assert.equal(due.taskId, "scheduled_task:lease");
+    assert.equal(due.automationId, "scheduled_task:lease");
     await second.close();
   } finally {
     await cleanup(f);
@@ -930,16 +957,16 @@ test("process monitor restores polling, wakes once on termination, and records d
       timezone: "UTC"
     }, f.actor);
     await f.service.tick();
-    assert.equal(f.store.getScheduledSessionTask(task.taskId).processState.lastObservation.state, "running");
+    assert.equal(f.store.getScheduledSessionTask(task.automationId).processState.lastObservation.state, "running");
     f.advance(1_000);
     await f.service.tick();
-    assert.equal(f.store.getScheduledSessionTask(task.taskId).lastErrorCode, "PROCESS_PERMISSION_DENIED");
+    assert.equal(f.store.getScheduledSessionTask(task.automationId).lastErrorCode, "PROCESS_PERMISSION_DENIED");
     f.advance(2_000);
     await f.service.tick();
-    const runs = f.store.listScheduledSessionRuns(task.taskId);
+    const runs = f.store.listScheduledSessionRuns(task.automationId);
     assert.equal(runs.filter((run) => run.status === "queued").length, 1);
     assert.equal(runs[0].exitStatus.kind, "abnormal");
-    assert.equal(f.store.getScheduledSessionTask(task.taskId).status, "completed");
+    assert.equal(f.store.getScheduledSessionTask(task.automationId).status, "completed");
 
     observations.push({
       state: "exited",
@@ -954,10 +981,10 @@ test("process monitor restores polling, wakes once on termination, and records d
       timezone: "UTC"
     }, f.actor);
     await f.service.tick();
-    const normalRun = f.store.listScheduledSessionRuns(normal.taskId)[0];
+    const normalRun = f.store.listScheduledSessionRuns(normal.automationId)[0];
     assert.equal(normalRun.triggerReason, "process_normal_exit");
     assert.equal(normalRun.exitStatus.code, 0);
-    assert.equal(f.store.getScheduledSessionTask(normal.taskId).status, "completed");
+    assert.equal(f.store.getScheduledSessionTask(normal.automationId).status, "completed");
   } finally {
     await cleanup(f);
   }
@@ -984,7 +1011,7 @@ test("condition tasks poll scripts until exit zero, then wake exactly once with 
       timezone: "UTC"
     }, f.actor);
     await f.service.tick();
-    let stored = f.store.getScheduledSessionTask(task.taskId);
+    let stored = f.store.getScheduledSessionTask(task.automationId);
     assert.equal(stored.status, "active");
     assert.equal(stored.conditionState.lastObservation.exitCode, 1);
     assert.equal(stored.nextRunAt, "2026-08-22T12:00:03.000Z");
@@ -1011,22 +1038,22 @@ test("condition tasks poll scripts until exit zero, then wake exactly once with 
       },
       evaluateCondition: async () => observations.shift()
     });
-    assert.equal(reopened.getScheduledSessionTask(task.taskId).conditionState.lastObservation.exitCode, 1);
+    assert.equal(reopened.getScheduledSessionTask(task.automationId).conditionState.lastObservation.exitCode, 1);
     f.advance(3_000);
     await f.service.tick();
-    stored = f.store.getScheduledSessionTask(task.taskId);
+    stored = f.store.getScheduledSessionTask(task.automationId);
     assert.equal(stored.status, "completed");
     assert.equal(f.queued.length, 1);
     assert.equal(f.queued[0].source.triggerKind, "condition");
     assert.equal(f.queued[0].source.conditionResult.stdout, "ready\n");
-    const run = f.store.listScheduledSessionRuns(task.taskId)[0];
+    const run = f.store.listScheduledSessionRuns(task.automationId)[0];
     assert.equal(run.triggerReason, "condition_script_satisfied");
     assert.equal(run.conditionResult.exitCode, 0);
 
     f.advance(3_000);
     await f.service.tick();
     assert.equal(f.queued.length, 1);
-    assert.equal(f.store.getScheduledSessionTask(task.taskId).status, "completed");
+    assert.equal(f.store.getScheduledSessionTask(task.automationId).status, "completed");
   } finally {
     await cleanup(f);
   }
@@ -1102,8 +1129,8 @@ test("condition scripts never execute after creator authorization is revoked", a
     f.revokeAuthorization();
     await f.service.tick();
     assert.equal(executions, 0);
-    assert.equal(f.store.getScheduledSessionTask(task.taskId).status, "error");
-    assert.equal(f.store.getScheduledSessionTask(task.taskId).lastErrorCode, "AUTHORIZATION_REVOKED");
+    assert.equal(f.store.getScheduledSessionTask(task.automationId).status, "error");
+    assert.equal(f.store.getScheduledSessionTask(task.automationId).lastErrorCode, "AUTHORIZATION_REVOKED");
     assert.equal(f.queued.length, 0);
   } finally {
     await cleanup(f);
@@ -1139,7 +1166,7 @@ test("creator authorization is rechecked before delivery and revocation fails wi
     f.revokeAuthorization();
     f.advance(1_000);
     await f.service.tick();
-    const failed = f.store.getScheduledSessionTask(task.taskId);
+    const failed = f.store.getScheduledSessionTask(task.automationId);
     assert.equal(failed.status, "error");
     assert.equal(failed.lastErrorCode, "AUTHORIZATION_REVOKED");
     assert.equal(f.queued.length, 0);
@@ -1158,13 +1185,13 @@ test("deleted logical Session keeps its schedule audit and records a diagnostic 
     f.store.deleteLogicalSessionByLegacySessionId("session:stable");
     f.advance(1_000);
     await f.service.tick();
-    const failed = f.store.getScheduledSessionTask(task.taskId);
+    const failed = f.store.getScheduledSessionTask(task.automationId);
     assert.equal(failed.status, "error");
     assert.equal(failed.lastErrorCode, "SESSION_NOT_FOUND");
-    assert.equal((await f.service.get(task.taskId, f.actor)).events.at(-1).type, "ScheduledSessionRunFailed");
+    assert.equal((await f.service.get(task.automationId, f.actor)).events.at(-1).type, "ScheduledSessionRunFailed");
     // Verify the independent durable audit after the realtime projection.
     await f.service.stop();
-    assert.equal(f.store.listScheduledSessionEvents(task.taskId).at(-1).type, "ScheduledSessionRunFailed");
+    assert.equal(f.store.listScheduledSessionEvents(task.automationId).at(-1).type, "ScheduledSessionRunFailed");
     assert.equal(f.queued.length, 0);
   } finally {
     await cleanup(f);
@@ -1187,11 +1214,11 @@ test("Development and Production task claims and reads remain isolated even in o
       runAt: "2026-08-22T12:00:01Z", timezone: "UTC"
     }, f.actor);
     assert.deepEqual(await production.list({}, f.actor), []);
-    await assert.rejects(() => production.get(task.taskId, f.actor), (error) => error.code === "SCHEDULED_TASK_NOT_FOUND");
+    await assert.rejects(() => production.get(task.automationId, f.actor), (error) => error.code === "SCHEDULED_TASK_NOT_FOUND");
     f.advance(1_000);
     await production.tick();
     assert.equal(f.queued.length, 0);
-    assert.equal(f.store.getScheduledSessionTask(task.taskId).status, "active");
+    assert.equal(f.store.getScheduledSessionTask(task.automationId).status, "active");
   } finally {
     production.stop();
     await cleanup(f);
@@ -1228,7 +1255,7 @@ test("Automation projection supports after plus ordered message, activation, and
     assert.equal(task.risk.remoteWrite, false);
     f.advance(2_000);
     await f.service.tick();
-    const run = f.store.listScheduledSessionRuns(task.taskId)[0];
+    const run = f.store.listScheduledSessionRuns(task.automationId)[0];
     assert.equal(run.status, "queued");
     assert.deepEqual(run.actionResults.map((result) => result.status), ["queued", "requested", "requested"]);
     assert.ok(run.stages.some((value) => value.name === "authorization" && value.status === "completed"));
@@ -1257,9 +1284,9 @@ test("top-level message is the sole source for Session delivery alongside supple
     f.advance(2_000);
     await f.service.tick();
 
-    const run = f.store.listScheduledSessionRuns(task.taskId)[0];
+    const run = f.store.listScheduledSessionRuns(task.automationId)[0];
     assert.equal(run.status, "queued");
-    assert.ok(run.agentTaskId);
+    assert.ok(run.agentOperationId);
     assert.equal(f.queued.length, 1);
     assert.equal(f.queued[0].text, "inspect the scheduled evidence");
     assert.deepEqual(run.actionResults.map((result) => result.status), ["queued", "requested"]);
@@ -1285,9 +1312,9 @@ test("omitting top-level message runs supplemental actions without queueing a Se
     f.advance(2_000);
     await f.service.tick();
 
-    const run = f.store.listScheduledSessionRuns(task.taskId)[0];
+    const run = f.store.listScheduledSessionRuns(task.automationId)[0];
     assert.equal(run.status, "completed");
-    assert.equal(run.agentTaskId, null);
+    assert.equal(run.agentOperationId, null);
     assert.equal(f.queued.length, 0);
     assert.deepEqual(run.actionResults.map((result) => result.status), ["requested"]);
     assert.equal(actionCalls.length, 1);
@@ -1376,7 +1403,7 @@ test("structured condition protocol returns fire/message/state and overrides the
     }, f.actor);
     await f.service.tick();
     assert.equal(f.queued[0].text, "structured wake");
-    assert.deepEqual(f.store.listScheduledSessionRuns(task.taskId)[0].conditionResult.observerState, { revision: 7 });
+    assert.deepEqual(f.store.listScheduledSessionRuns(task.automationId)[0].conditionResult.observerState, { revision: 7 });
     const actual = await executeConditionScript({
       script: "printf '{\"fire\":false,\"message\":\"waiting\",\"state\":{\"cursor\":3}}'",
       timeoutSeconds: 3,
@@ -1399,36 +1426,36 @@ test("misfire policies support skip, fireOnce, and bounded catchUp", async () =>
       misfirePolicy: "catchUp", maxCatchUpRuns: 3, backpressureLimit: 10
     }, f.actor);
     await f.service.tick();
-    const caughtRuns = f.store.listScheduledSessionRuns(caught.taskId);
+    const caughtRuns = f.store.listScheduledSessionRuns(caught.automationId);
     assert.equal(caughtRuns.filter((run) => run.triggerReason === "misfire_catch_up").length, 3);
-    assert.ok(new Date(f.store.getScheduledSessionTask(caught.taskId).nextRunAt) > f.service.now());
+    assert.ok(new Date(f.store.getScheduledSessionTask(caught.automationId).nextRunAt) > f.service.now());
 
     const skipped = await f.service.create({
       logicalSessionId: "logical:stable", message: "skip", scheduleType: "once",
       runAt: "2026-08-22T11:00:00Z", misfirePolicy: "skip", expiresAfterSeconds: 1
     }, f.actor);
     await f.service.tick();
-    assert.equal(f.store.getScheduledSessionTask(skipped.taskId).lastRunStatus, "missed");
-    assert.equal(f.store.getScheduledSessionTask(skipped.taskId).status, "active");
+    assert.equal(f.store.getScheduledSessionTask(skipped.automationId).lastRunStatus, "missed");
+    assert.equal(f.store.getScheduledSessionTask(skipped.automationId).status, "active");
     f.advance(1_000);
     await f.service.tick();
-    assert.equal(f.store.getScheduledSessionTask(skipped.taskId).status, "expired");
+    assert.equal(f.store.getScheduledSessionTask(skipped.automationId).status, "expired");
 
     const skippedOnce = await f.service.create({
       logicalSessionId: "logical:stable", message: "skip", scheduleType: "once",
       runAt: "2026-08-22T11:00:00Z", misfirePolicy: "skip"
     }, f.actor);
     await f.service.tick();
-    assert.equal(f.store.getScheduledSessionTask(skippedOnce.taskId).status, "completed");
-    assert.equal(f.store.getScheduledSessionTask(skippedOnce.taskId).lastRunStatus, "missed");
+    assert.equal(f.store.getScheduledSessionTask(skippedOnce.automationId).status, "completed");
+    assert.equal(f.store.getScheduledSessionTask(skippedOnce.automationId).lastRunStatus, "missed");
 
     const fireOnce = await f.service.create({
       logicalSessionId: "logical:stable", message: "one", scheduleType: "once",
       runAt: "2026-08-22T11:00:00Z", misfirePolicy: "fireOnce"
     }, f.actor);
     await f.service.tick();
-    assert.equal(f.store.listScheduledSessionRuns(fireOnce.taskId).filter((run) => run.status === "queued").length, 1);
-    assert.equal(f.store.getScheduledSessionTask(fireOnce.taskId).status, "completed");
+    assert.equal(f.store.listScheduledSessionRuns(fireOnce.automationId).filter((run) => run.status === "queued").length, 1);
+    assert.equal(f.store.getScheduledSessionTask(fireOnce.automationId).status, "completed");
   } finally {
     await cleanup(f);
   }
@@ -1463,9 +1490,9 @@ test("read-only observer accepts only bounded SSH file probes and preserves remo
       condition: { script, checkIntervalSeconds: 1 }
     }, f.actor);
     await f.service.tick();
-    const completed = f.store.getScheduledSessionTask(matched.taskId);
+    const completed = f.store.getScheduledSessionTask(matched.automationId);
     assert.equal(completed.status, "completed");
-    assert.equal(f.store.listScheduledSessionRuns(matched.taskId)[0].conditionResult.exitCode, 0);
+    assert.equal(f.store.listScheduledSessionRuns(matched.automationId)[0].conditionResult.exitCode, 0);
 
     const pending = await f.service.create({
       logicalSessionId: "logical:stable",
@@ -1474,7 +1501,7 @@ test("read-only observer accepts only bounded SSH file probes and preserves remo
       condition: { script: script.replace("test -f", "test -e"), checkIntervalSeconds: 1 }
     }, f.actor);
     await f.service.tick();
-    const storedPending = f.store.getScheduledSessionTask(pending.taskId);
+    const storedPending = f.store.getScheduledSessionTask(pending.automationId);
     assert.equal(storedPending.status, "active");
     assert.equal(storedPending.conditionState.lastObservation.exitCode, 1);
     assert.equal(storedPending.conditionState.lastObservation.stderr, "remote marker missing\n");
@@ -1524,7 +1551,7 @@ test("the same provider-neutral Automation contract routes across Codex, Claude,
           boundCwd: f.directory
         });
       }
-      const run = await f.service.runNow(task.taskId, f.actor);
+      const run = await f.service.runNow(task.automationId, f.actor);
       observed.push({
         provider: f.store.getLogicalSession("logical:stable").activeBinding.providerId,
         providerSessionId: run.providerSessionId,
@@ -1546,11 +1573,11 @@ test("mail deposits survive queue pressure and scheduled execution deadlines sti
       maxConcurrentRuns: 1, backpressureLimit: 1, timeoutSeconds: 2
     }, f.actor);
     f.store.createScheduledSessionRun({
-      runId: "scheduled_run:running", taskId: task.taskId, runKey: `${task.taskId}:running`,
+      runId: "scheduled_run:running", automationId: task.automationId, runKey: `${task.automationId}:running`,
       scheduledFor: f.service.now().toISOString(), triggerKind: "manual", triggerReason: "fixture",
       status: "running", deadlineAt: "2026-08-22T12:00:10Z"
     });
-    assert.equal((await f.service.runNow(task.taskId, f.actor)).status, "queued");
+    assert.equal((await f.service.runNow(task.automationId, f.actor)).status, "queued");
 
     f.store.updateScheduledSessionRun("scheduled_run:running", {
       status: "queued", deadlineAt: "2026-08-22T11:59:59Z"
@@ -1559,15 +1586,15 @@ test("mail deposits survive queue pressure and scheduled execution deadlines sti
     const expired = f.store.getScheduledSessionRun("scheduled_run:running");
     assert.equal(expired.status, "failed");
     assert.equal(expired.errorCode, "AUTOMATION_RUN_TIMEOUT");
-    assert.equal(f.store.getScheduledSessionTask(task.taskId).status, "active");
-    assert.equal(f.store.getScheduledSessionTask(task.taskId).nextRunAt, "2026-08-22T12:01:00.000Z");
-    assert.equal(f.store.getScheduledSessionTask(task.taskId).lastRunStatus, "queued");
+    assert.equal(f.store.getScheduledSessionTask(task.automationId).status, "active");
+    assert.equal(f.store.getScheduledSessionTask(task.automationId).nextRunAt, "2026-08-22T12:01:00.000Z");
+    assert.equal(f.store.getScheduledSessionTask(task.automationId).lastRunStatus, "queued");
 
     const second = await f.service.create({
       logicalSessionId: "logical:stable", message: "pressure", scheduleType: "at",
       runAt: "2026-08-22T12:01:00Z", backpressureLimit: 1
     }, f.actor);
-    assert.equal((await f.service.runNow(second.taskId, f.actor)).status, "queued");
+    assert.equal((await f.service.runNow(second.automationId, f.actor)).status, "queued");
   } finally {
     await cleanup(f);
   }
@@ -1620,7 +1647,7 @@ test("host-owned management scope persists across schedule edits without changin
       runAt: "2026-08-22T12:01:00.000Z", message: { text: "collect result" } }, f.actor);
     assert.equal(task.logicalSessionId, "logical:stable");
     assert.equal(task.policySpec.childManagementMainSessionId, "logical:main");
-    const updated = await f.service.update(task.taskId, { name: "Verification updated" }, f.actor);
+    const updated = await f.service.update(task.automationId, { name: "Verification updated" }, f.actor);
     assert.equal(updated.policySpec.childManagementMainSessionId, "logical:main");
   } finally { await cleanup(f); }
 });
@@ -1642,17 +1669,17 @@ test("only explicit user takeover reactivates the selected sourceless Automation
     const create = () => f.service.create({ logicalSessionId: "logical:stable", scheduleType: "once",
       runAt: "2026-08-22T12:10:00Z", message: "wake" }, f.actor);
     const first = await create(), second = await create();
-    f.store.db.run("UPDATE scheduled_session_tasks SET status='error', source_type=NULL, source_id=NULL, last_error_code='AUTOMATION_TAKEOVER_REQUIRED'");
+    f.store.db.run("UPDATE session_automations SET status='error', source_type=NULL, source_id=NULL, last_error_code='AUTOMATION_TAKEOVER_REQUIRED'");
     const user = {type: "user", id: "user:local-macos"};
-    for (const operation of [() => f.service.runNow(first.taskId, user), () => f.service.resume(first.taskId, user),
-      () => f.service.resume(first.taskId, f.actor, { takeover: true }), () => f.service.update(first.taskId, {}, user)]) {
+    for (const operation of [() => f.service.runNow(first.automationId, user), () => f.service.resume(first.automationId, user),
+      () => f.service.resume(first.automationId, f.actor, { takeover: true }), () => f.service.update(first.automationId, {}, user)]) {
       await assert.rejects(operation, {code: "AUTOMATION_TAKEOVER_REQUIRED"});
     }
-    const claimed = await f.service.resume(first.taskId, user, {takeover:true});
+    const claimed = await f.service.resume(first.automationId, user, {takeover:true});
     assert.equal(claimed.sourceType, "user");
     assert.equal(claimed.sourceId, user.id);
     assert.equal(claimed.status, "active");
-    assert.equal(f.store.getScheduledSessionTask(second.taskId).status, "error");
+    assert.equal(f.store.getScheduledSessionTask(second.automationId).status, "error");
   } finally { await cleanup(f); }
 });
 
@@ -1674,9 +1701,9 @@ test("Run Now dispatches while its due-event history is pending", async () => {
       };
       return actual[key];
     }});
-    await f.service.runNow(task.taskId, f.actor);
+    await f.service.runNow(task.automationId, f.actor);
     assert.equal(f.queued.length, 1);
-    const due = (await f.service.get(task.taskId, f.actor)).events.filter(event => event.type === "ScheduledSessionTaskDue");
+    const due = (await f.service.get(task.automationId, f.actor)).events.filter(event => event.type === "ScheduledSessionTaskDue");
     assert.equal(due.length, 1);
     gate.resolve();
     assert.equal(await written.promise, due[0].eventId);

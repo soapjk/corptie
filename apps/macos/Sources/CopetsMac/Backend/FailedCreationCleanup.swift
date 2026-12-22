@@ -25,8 +25,8 @@ enum FailedCreationCleanup {
     static func delete(_ receipt: ClientDesktopCreation, baseURL: URL) async throws {
         try await api(baseURL).discard(receipt)
         if let id = receipt.reservedSessionId { SessionTimelineRepository.shared.remove(id) }
-        if let taskID = receipt.taskId, taskID.hasPrefix("task:") {
-            BackgroundTaskCenter.shared.dismiss(id: "creation:\(taskID.dropFirst(5))")
+        if let workerSessionID = receipt.workerSessionId, workerSessionID.hasPrefix("session:") {
+            BackgroundTaskCenter.shared.dismiss(id: "creation:\(workerSessionID.dropFirst("session:".count))")
         }
         await AppStateSyncController.shared.refreshSnapshot()
         NotificationCenter.default.post(name: didDelete, object: receipt)

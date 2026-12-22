@@ -10,7 +10,7 @@ test("legacy terminal messages with absent or non-object metadata load across ti
     store.createAgent({ id: "agent:test", name: "Test" });
     store.upsertSession({ id: "session:test", title: "Test", agentId: "agent:test", provider: "test", status: "idle" });
     const variants = [null, "null", "[]", "false", "42", '"text"', "{broken", "{}",
-      JSON.stringify({ userMessageStatus: "queued", taskId: "message:8", queuePosition: 1 })];
+      JSON.stringify({ userMessageStatus: "queued", operationId: "message:8", queuePosition: 1 })];
     for (let i = 0; i <= variants.length; i += 1) {
       store.createUserMessageDelivery({ deliveryId: `delivery:${i}`, messageId: `message:${i}`,
         sessionId: "session:test", agentId: "agent:test", text: `preserved ${i}`,
@@ -78,7 +78,7 @@ const stuckItem = () => ({
   id: "message:stuck", turnId: "work:message:stuck", turnStatus: "preparing",
   type: "userMessage", status: "running",
   rawMetadataJSON: JSON.stringify({
-    id: "message:stuck", type: "userMessage", taskId: "message:stuck",
+    id: "message:stuck", type: "userMessage", operationId: "message:stuck",
     userMessageStatus: "preparing", turnStatus: "preparing",
     executionBlock: { code: "PROVIDER_RECEIPT_PENDING", kind: "blocked", message: "Tool domain not found: work-chat" }
   })
@@ -87,7 +87,7 @@ const stuckItem = () => ({
 const stuckRepo = (operationStatus) => {
   let queries = 0;
   const repo = new TimelineReadRepository({ selectAll: () => { queries += 1; return [{
-    task_id: "message:stuck", status: operationStatus, delivery_error: null,
+    operation_id: "message:stuck", status: operationStatus, delivery_error: null,
     last_error: "Tool domain not found: work-chat",
     source_json: JSON.stringify({ dispatchBlock: { code: "TOOL_DOMAIN_NOT_FOUND", kind: "rejected" } })
   }]; } });

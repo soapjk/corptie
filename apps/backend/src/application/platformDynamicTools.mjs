@@ -20,7 +20,7 @@ const id = (description) => ({ type: "string", minLength: 1, description });
 const openObject = { type: "object", additionalProperties: true };
 const nullableString = { type: ["string", "null"] };
 const stringArray = { type: "array", items: { type: "string" } };
-const artifactVisibility = { type: "string", enum: ["project_private", "task_private", "session_private", "repository_tracked"] };
+const artifactVisibility = { type: "string", enum: ["project_private", "session_private", "repository_tracked"] };
 const artifactRelation = { type: "string", enum: ["implementation_spec", "security_requirement", "test_plan", "research_evidence", "handoff", "acceptance_evidence"] };
 const projectPatch = {
   type: "object",
@@ -91,15 +91,15 @@ export const platformDynamicTools = Object.freeze([
       then: { required: ["patch", "directory", "idempotency_key"], properties: { patch: { required: ["contributorAgentIds"], properties: { contributorAgentIds: { minItems: 1 } } } } } }] }
   ),
   tool(
-    "corptie_platform_tasks_manage",
-    "List, inspect, edit, delete, or manage dependencies for Tasks. For creation supply authoritative current direct-user turn evidence.",
+    "corptie_platform_worker_sessions_manage",
+    "List, inspect, edit, delete, or manage dependencies for TaskSessions. For creation supply authoritative current direct-user turn evidence.",
     {
       action: {
         type: "string",
         enum: ["list", "get", "create", "update", "delete", "dependencies", "add_dependency", "remove_dependency"]
       },
-      task_id: id("Task id."),
-      target_task_id: id("Dependency target Task id."),
+      worker_session_id: id("TaskSession id."),
+      target_worker_session_id: id("Dependency target TaskSession id."),
       project_id: id("Owning Project id for create or list filtering."),
       title: { type: "string", minLength: 1 },
       agent_id: id("Assigned Independent Contributor for create."),
@@ -118,7 +118,7 @@ export const platformDynamicTools = Object.freeze([
       allOf: [
         {
           if: { properties: { action: { const: "get" } }, required: ["action"] },
-          then: { required: ["task_id"] }
+          then: { required: ["worker_session_id"] }
         },
         {
           if: { properties: { action: { const: "create" } }, required: ["action"] },
@@ -127,22 +127,22 @@ export const platformDynamicTools = Object.freeze([
         },
         {
           if: { properties: { action: { const: "update" } }, required: ["action"] },
-          then: { required: ["task_id", "patch"] }
+          then: { required: ["worker_session_id", "patch"] }
         },
         {
           if: { properties: { action: { const: "delete" } }, required: ["action"] },
-          then: { required: ["task_id"] }
+          then: { required: ["worker_session_id"] }
         },
         {
           if: { properties: { action: { const: "dependencies" } }, required: ["action"] },
-          then: { required: ["task_id"] }
+          then: { required: ["worker_session_id"] }
         },
         {
           if: {
             properties: { action: { enum: ["add_dependency", "remove_dependency"] } },
             required: ["action"]
           },
-          then: { required: ["task_id", "target_task_id"] }
+          then: { required: ["worker_session_id", "target_worker_session_id"] }
         }
       ]
     }
@@ -162,7 +162,7 @@ export const platformDynamicTools = Object.freeze([
       session_id: id("Session id for all operations except list and create."),
       agent_id: id("Role that owns a newly created Session."),
       provider_id: id("Role Provider for a newly created Session."),
-      task_id: id("Optional Task for a new Worker Session."),
+      worker_session_id: id("Reserved TaskSession id."),
       title: { type: "string" },
       prompt: { type: "string" },
       archived: { type: "boolean" },
@@ -188,13 +188,13 @@ export const platformDynamicTools = Object.freeze([
       title: { type: "string", minLength: 1 }, summary: { type: "string" }, content: { type: "string" },
       query: { type: "string", minLength: 1 }, limit: { type: "integer", minimum: 1, maximum: 65536 },
       offset: { type: "integer", minimum: 0 }, version: { type: "integer", minimum: 1 },
-      visibility: artifactVisibility, bound_task_id: id("Same-Project Task id."),
-      scope: { type: "string", enum: ["project", "task"] }, kind: { type: "string" },
+      visibility: artifactVisibility,
+      scope: { type: "string", enum: ["project", "session"] }, kind: { type: "string" },
       category_path: { type: "string" }, tags: stringArray, aliases: stringArray, keywords: stringArray,
       kinds: stringArray, category_prefix: { type: "string" },
       bound_session_id: id("Same-Project Session id."), repository_locator: { type: "string", minLength: 1 },
       mime_type: { type: "string", minLength: 1 }, approval_status: { type: "string", enum: ["draft", "approved"] },
-      task_id: id("Same-Project Task reference target."), session_id: id("Same-Project Session reference target."),
+      session_id: id("Same-Project Session reference target."),
       relation: artifactRelation, required: { type: "boolean" }, version_policy: { type: "string", enum: ["fixed", "latest_approved"] },
       reason: { type: "string", minLength: 1 }, source_path: { type: "string", minLength: 1 },
       destination_path: { type: "string", minLength: 1 }, confirmation_id: id("Server-issued confirmation record id."),
@@ -205,12 +205,12 @@ export const platformDynamicTools = Object.freeze([
   ),
   tool(
     "corptie_platform_collaboration_manage",
-    "Discover exact Session actors, create a target Task with its Worker Session. create_task requires authoritative current direct-user turn evidence.",
+    "Discover exact Session actors, create a target TaskSession. create_worker_session requires authoritative current direct-user turn evidence.",
     {
-      action: { type: "string", enum: ["discover_sessions", "get_session", "create_task", "start_worker"] },
+      action: { type: "string", enum: ["discover_sessions", "get_session", "create_worker_session", "start_worker"] },
       session_id: id("Exact logical or Provider Session id."), project_id: id("Explicit target Project id."),
       agent_id: id("Role resource used to configure a Worker Session; never a message recipient."),
-      task_id: id("Target Task id."), title: { type: "string", minLength: 1 },
+      worker_session_id: id("Target TaskSession id."), title: { type: "string", minLength: 1 },
       priority: { type: "string", enum: ["low", "medium", "high", "urgent"] },
       provider_id: id("Provider resource for Worker Session creation."),
       logical_session_id: id("Authoritative logical Session from the current direct-user evidence block."),
@@ -222,7 +222,7 @@ export const platformDynamicTools = Object.freeze([
     ["action"],
     {
       allOf: [{
-        if: { properties: { action: { const: "create_task" } }, required: ["action"] },
+        if: { properties: { action: { const: "create_worker_session" } }, required: ["action"] },
         then: { required: ["project_id", "title", "agent_id", "logical_session_id",
           "user_message_event_id", "user_message_sequence", "turn_id", "idempotency_key"] }
       }]

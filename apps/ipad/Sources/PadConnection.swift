@@ -82,11 +82,11 @@ final class PadConnection {
         let server = cloudPrincipalMacID.map { "cloud-mac:\($0.uuidString)" } ?? serverID
         return "\(server)|\(principal ?? "unavailable")"
     }
-    func businessDisplayScope(sessionID: String, taskID: String?, projectID: String?) -> ClientDetailBusinessScope {
+    func businessDisplayScope(sessionID: String, workerSessionID: String?, projectID: String?) -> ClientDetailBusinessScope {
         let principal = cloudPrincipalMacID != nil ? cloudCredential?.identity.id.uuidString : deviceID
         let server = cloudPrincipalMacID.map { "cloud-mac:\($0.uuidString)" } ?? "\(serverID):\(address)"
         return .init(serverID: server, ownerID: detailBusinessOwnerID, principalID: principal ?? "unavailable",
-            sessionID: sessionID, taskID: taskID, projectID: projectID)
+            sessionID: sessionID, workerSessionID: workerSessionID, projectID: projectID)
     }
     enum CloudAccountState: Equatable {
         case signedOut, restoring, credentialAvailable, authenticated, temporarilyUnavailable

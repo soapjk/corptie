@@ -54,44 +54,44 @@ test("registered native management uses exact normalized Provider and Worktree t
   const invalid = projectDetailBusinessRich(scope, reads, { ...options, nativeEditors: true });
   assert.deepEqual(invalid.instances["business-worktree"].actions, {});
 });
-const focusRow = (id, sessionTarget) => ({ resource: { resourceType: "task", id }, title: id, sessionTarget });
+const focusRow = (id, sessionTarget) => ({ resource: { resourceType: "workerSession", id }, title: id, sessionTarget });
 const focusReads = items => ({ focusTasks: { state: "ready", data: { items } }, artifacts: result("artifact") });
-test("focus navigation preserves Task keys and targets exact associated Sessions, never wire bindings", () => {
+test("focus navigation uses the same logical key for its row and target, never wire bindings", () => {
   const state = projectDetailBusinessRich(scope, focusReads([
-    focusRow("task-a", { resourceType: "session", id: "session-a" }),
-    focusRow("task-b", { resourceType: "session", id: "session-b" })
+    focusRow("session-a", { resourceType: "session", id: "session-a" }),
+    focusRow("session-b", { resourceType: "session", id: "session-b" })
   ]), { ...options, navigation: true });
   const instance = state.instances["business-focusTasks"], page = instance.collections.resources;
-  assert.deepEqual(page.order, ["task-a", "task-b"]);
-  for (const [task, session] of [["task-a", "session-a"], ["task-b", "session-b"]]) {
-    assert.equal(page.items[task].resourceType, "task");
+  assert.deepEqual(page.order, ["session-a", "session-b"]);
+  for (const [task, session] of [["session-a", "session-a"], ["session-b", "session-b"]]) {
+    assert.equal(page.items[task].resourceType, "workerSession");
     assert.deepEqual(instance.actions[page.items[task].actionId].target, { resourceType: "session", id: session });
   }
   assert.doesNotMatch(JSON.stringify(state), /sessionTarget|navigationTargets/);
   assert.doesNotThrow(() => validateDetailV2(state, profile));
   assert.equal(Object.values(state.instances["business-artifacts"].actions)[0].target.resourceType, "artifact");
 });
-test("focus binding switch changes action identity and converges without replacing unrelated instances/templates", () => {
-  const reads = focusReads([focusRow("task-a", { resourceType: "session", id: "session-a" })]);
+test("a foreign focus binding removes the action and converges without replacing unrelated instances/templates", () => {
+  const reads = focusReads([focusRow("session-a", { resourceType: "session", id: "session-a" })]);
   const before = projectDetailBusinessRich(scope, reads, { ...options, navigation: true });
   assert.strictEqual(projectDetailBusinessRich(scope, reads, { ...options, navigation: true, previous: before }), before);
   reads.focusTasks.data.items[0].sessionTarget.id = "session-other";
   const after = projectDetailBusinessRich(scope, reads, { ...options, navigation: true, previous: before });
   const card = "business-focusTasks";
-  assert.notEqual(before.instances[card].collections.resources.items["task-a"].actionId, after.instances[card].collections.resources.items["task-a"].actionId);
+  assert.notEqual(before.instances[card].collections.resources.items["session-a"].actionId, after.instances[card].collections.resources.items["session-a"].actionId);
   assert.equal(before.manifest.cards[card].templateHash, after.manifest.cards[card].templateHash);
   assert.strictEqual(before.templates[before.manifest.cards[card].templateHash], after.templates[after.manifest.cards[card].templateHash]);
   assert.strictEqual(before.instances["business-artifacts"], after.instances["business-artifacts"]);
   assert.equal(canonicalDetailV2(applyDetailV2(before, diffDetailV2(before, after, profile), profile)), canonicalDetailV2(after));
 });
 test("missing or invalid focus associations and unavailable navigation never fall back to Task", () => {
-  for (const target of [undefined, null, { resourceType: "task", id: "task-a" }, { resourceType: "session", id: "" },
+  for (const target of [undefined, null, { resourceType: "workerSession", id: "session-a" }, { resourceType: "session", id: "" },
     { resourceType: "session", id: "bad\nID" }, { resourceType: "session", id: "x".repeat(513) }, { resourceType: "session", id: 123 }]) {
-    const state = projectDetailBusinessRich(scope, focusReads([focusRow("task-a", target)]), { ...options, navigation: true });
+    const state = projectDetailBusinessRich(scope, focusReads([focusRow("session-a", target)]), { ...options, navigation: true });
     assert.deepEqual(state.instances["business-focusTasks"].actions, {});
-    assert.equal(state.instances["business-focusTasks"].collections.resources.items["task-a"].actionId, undefined);
+    assert.equal(state.instances["business-focusTasks"].collections.resources.items["session-a"].actionId, undefined);
   }
-  const reads = focusReads([focusRow("task-a", { resourceType: "session", id: "session-a" })]);
+  const reads = focusReads([focusRow("session-a", { resourceType: "session", id: "session-a" })]);
   for (const opts of [options, { ...options, navigation: true, profile: { ...profile, clientCapabilities: profile.clientCapabilities.filter(c => c !== "detail.button") } }]) {
     assert.deepEqual(projectDetailBusinessRich(scope, reads, opts).instances["business-focusTasks"].actions, {});
   }
@@ -114,7 +114,7 @@ test("native Task editor uses the existing navigation token only behind host edi
   assert.deepEqual(closed.instances["task-information"].actions, {});
   const enabled = projectDetailBusinessRich(input, {}, { ...options, editors: true });
   validateDetailV2(enabled, profile);
-  assert.deepEqual(enabled.instances["task-information"].actions.edit.target, { resourceType: "task", id: "task" });
+  assert.deepEqual(enabled.instances["task-information"].actions.edit.target, { resourceType: "workerSession", id: "task" });
   assert.equal(enabled.instances["task-information"].actions.edit.operation, "editor.open");
   assert.equal(enabled.instances["task-information"].actions.edit.expectedResourceRevision, "14");
   assert.equal(Object.values(enabled.templates).some(template => template.card.nodes.some(node => node.id === "edit")), true);
@@ -170,7 +170,7 @@ function newPorts() {
     store: { listMemoryRecallAudit: () => [{ id: "recall", phase: facts.phase, mode: "automatic", reason: "eligible",
       createdAt: "2026-10-11T12:00:00+08:00", selectedIds: ["memory"], candidateIds: [], secret: "/private/secret",
       diagnostics: { injection: { status: "injected" }, selectedEntries: [{ id: "memory", kind: "preference", content: "偏好", snapshotAtRecall: true, secret: "secret" }] } }] },
-    schedules: { list: () => Array.from({ length: 25 }, (_, i) => ({ taskId: `schedule:${i}`, name: `${facts.schedule}${i}`,
+    schedules: { list: () => Array.from({ length: 25 }, (_, i) => ({ automationId: `schedule:${i}`, name: `${facts.schedule}${i}`,
       nextRunAt: "2026-10-11T12:00:00+08:00", runAt: "2026-10-10T04:00:00Z", timezone: "Asia/Shanghai", scheduleType: "once", status: "active", message: "secret" })) },
     providerRegistry: { descriptors: () => Array.from({ length: 25 }, (_, i) => ({ id: `provider:${i}`, displayName: `Provider ${i}`, credentials: "secret" })),
       supports: (_, capability) => [AGENT_PROVIDER_CAPABILITIES.SESSION_CREATE, AGENT_PROVIDER_CAPABILITIES.SESSION_RESUME, AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND].includes(capability) },
@@ -245,7 +245,7 @@ test("dates keep exact offset and reject absent timezone, rollover, malformed of
       { resource: { resourceType: "automation", id: "schedule" }, name: "Name", nextRunAt: value }
     ] } } }, options), /DETAIL_BUSINESS_DATE_INVALID/);
   }
-  const ports = createDetailBusinessReadPorts({ schedules: { list: () => invalid.map((runAt, i) => ({ taskId: String(i), runAt })) } });
+  const ports = createDetailBusinessReadPorts({ schedules: { list: () => invalid.map((runAt, i) => ({ automationId: String(i), runAt })) } });
   assert.ok((await ports.schedules.read(scope, {})).items.every(row => row.runAt === null));
 });
 

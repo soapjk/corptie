@@ -15,38 +15,38 @@ export class SessionCollaborationService extends AsyncCoordinationPort {
     this.revalidate=options.revalidate??(async()=>{});
     if(typeof this.projectSessionStartApplicationService?.start!=="function")throw new TypeError("Session collaboration requires ProjectSessionStartApplicationService.");
   }
-  async createTaskAndSession(metadata,actorId,input={},options={}) {
+  async createWorkerSessionAndSession(metadata,actorId,input={},options={}) {
     const key=JSON.stringify([metadata?.sessionId,input.idempotencyKey]);
     const fingerprint=JSON.stringify([input,options.runtimeConfiguration??null,options.retryStartupOperationId??null]);
     const previous=this.taskCreations.get(key);
     if(previous){if(previous.fingerprint!==fingerprint)throw fault("IDEMPOTENCY_CONFLICT","Task input changed while creation is in progress.");return previous.promise;}
     const entry={fingerprint};
-    entry.promise=this.createTaskAndSessionOnce(metadata,actorId,input,options);
+    entry.promise=this.createWorkerSessionAndSessionOnce(metadata,actorId,input,options);
     this.taskCreations.set(key,entry);
     try{return await entry.promise;}finally{if(this.taskCreations.get(key)===entry)this.taskCreations.delete(key);}
   }
-  async createTaskAndSessionOnce(metadata,actorId,input,options) {
+  async createWorkerSessionAndSessionOnce(metadata,actorId,input,options) {
     try {
       const fileEvidence=input.fileReference?await this.inspectCreationFile(metadata,actorId,input):null;
-      const preflight=await this.readTaskCreationPreflight(metadata,actorId,input);
+      const preflight=await this.readWorkerSessionCreationPreflight(metadata,actorId,input);
       if(preflight.taskInput)await new TaskWorktreeHierarchyService({store:this.store}).validateCreate(preflight.taskInput);
       await this.revalidate(metadata,actorId);
-      if(preflight.taskInput?.parentTaskId) await this.projectService?.prepareParentForChild?.(preflight.taskInput);
-      const prepared=await this.prepareTaskCreation(metadata,actorId,input,{runtimeConfiguration:options.runtimeConfiguration??null,fileEvidence});
+      if(preflight.taskInput?.parentWorkerSessionId) await this.projectService?.prepareParentForChild?.(preflight.taskInput);
+      const prepared=await this.prepareWorkerSessionCreation(metadata,actorId,input,{runtimeConfiguration:options.runtimeConfiguration??null,fileEvidence});
       let started=null;
       if(!prepared.existingSessionId){
         await this.revalidate(metadata,actorId);
         started=options.retryStartupOperationId
-          ?await this.projectSessionStartApplicationService.resumeTaskStartup({taskId:prepared.taskId,sourceSessionId:prepared.sourceSessionId,retryStartupOperationId:options.retryStartupOperationId})
+          ?await this.projectSessionStartApplicationService.resumeWorkerSessionStartup({workerSessionId:prepared.workerSessionId,sourceSessionId:prepared.sourceSessionId,retryStartupOperationId:options.retryStartupOperationId})
           :await this.projectSessionStartApplicationService.start(prepared.startupCommand);
         if(started?.status!=="ready")throw Object.assign(fault(started?.error?.code??"START_NOT_READY",started?.error?.message??"Task creation did not produce a ready Session binding."),{
-          creationPending:started?.status==="pending",retryable:started?.status==="pending"||started?.error?.retryable===true,taskId:prepared.taskId,startupOperationId:started?.startupOperationId,stage:started?.error?.stage});
+          creationPending:started?.status==="pending",retryable:started?.status==="pending"||started?.error?.retryable===true,workerSessionId:prepared.workerSessionId,startupOperationId:started?.startupOperationId,stage:started?.error?.stage});
       }
-      return await this.completeTaskCreation(metadata,actorId,input,prepared,started);
+      return await this.completeWorkerSessionCreation(metadata,actorId,input,prepared,started);
     }catch(error){
       // Read durable evidence after a lost reply; never repeat a write or an
       // external startup because its result was not observed.
-      try{const recovery=await this.taskCreationRecovery(metadata,actorId,input);if(recovery)error.creationRecovery={...error.creationRecovery,...recovery};}catch{/* Preserve the original unknown outcome. */}
+      try{const recovery=await this.workerSessionCreationRecovery(metadata,actorId,input);if(recovery)error.creationRecovery={...error.creationRecovery,...recovery};}catch{/* Preserve the original unknown outcome. */}
       throw error;
     }
   }
@@ -63,27 +63,27 @@ export class SessionCollaborationService extends AsyncCoordinationPort {
     try{await access(canonicalPath,fsConstants.R_OK);}catch{throw fault("FILE_REFERENCE_FORBIDDEN","Referenced file is not readable.",403);}
     return {...authority,requestedPath,workspaceRoot,canonicalPath,byteLength:info.size,modifiedAt:info.mtime.toISOString()};
   }
-  async createChildTasksBatch(metadata,actorId,input={}) {
-    const admission=await this.prepareChildTasksBatch(metadata,actorId,input,{ dispatchWorkers: Boolean(this.taskCoordinationService) });
+  async createChildWorkerSessionsBatch(metadata,actorId,input={}) {
+    const admission=await this.prepareChildWorkerSessionsBatch(metadata,actorId,input,{ dispatchWorkers: Boolean(this.taskCoordinationService) });
     if(admission.status==="accepted")return admission;
     const results=[];
     for(const [index,item] of admission.items.entries()){
-      try{results.push({index,idempotencyKey:item.idempotencyKey,status:"succeeded",result:await this.createTaskAndSession(metadata,actorId,{...item,...admission.shared,parentTaskId:admission.parentTaskId})});}
+      try{results.push({index,idempotencyKey:item.idempotencyKey,status:"succeeded",result:await this.createWorkerSessionAndSession(metadata,actorId,{...item,...admission.shared,parentWorkerSessionId:admission.parentWorkerSessionId})});}
       catch(error){results.push({index,idempotencyKey:item.idempotencyKey,status:"failed",error:{code:error.code??"TASK_CREATION_FAILED",message:error.message,...(error.creationRecovery?{creationRecovery:error.creationRecovery}:{})}});}
     }
     const succeeded=results.filter(item=>item.status==="succeeded").length;
-    return {parentTaskId:admission.parentTaskId,total:results.length,succeeded,failed:results.length-succeeded,status:succeeded===results.length?"completed":succeeded===0?"failed":"partial",results};
+    return {parentWorkerSessionId:admission.parentWorkerSessionId,total:results.length,succeeded,failed:results.length-succeeded,status:succeeded===results.length?"completed":succeeded===0?"failed":"partial",results};
   }
-  async startTask(metadata,actorId,input={}) {
-    const command=await this.prepareTaskStart(metadata,actorId,input);await this.revalidate(metadata,actorId);
+  async startWorkerSession(metadata,actorId,input={}) {
+    const command=await this.prepareWorkerSessionStart(metadata,actorId,input);await this.revalidate(metadata,actorId);
     const started=await this.projectSessionStartApplicationService.start(command);
-    return this.completeTaskStart(metadata,actorId,input,started);
+    return this.completeWorkerSessionStart(metadata,actorId,input,started);
   }
   async requestChildDiscard(metadata,actorId,input={}) {
     const prepared=await this.prepareChildDiscard(metadata,actorId,input),deletion=this.taskCoordinationService?.deletion;
     if(!deletion)throw fault("CAPABILITY_UNAVAILABLE","删除确认暂不可用。",503);
     await this.revalidate(metadata,actorId);
-    return input.inspectOnly?{deletion:await deletion.inspect(prepared.taskId,prepared.actor)}:deletion.request(prepared.taskId,prepared.input,prepared.actor);
+    return input.inspectOnly?{deletion:await deletion.inspect(prepared.workerSessionId,prepared.actor)}:deletion.request(prepared.workerSessionId,prepared.input,prepared.actor);
   }
   async prepareTarget(operation,args) {
     const prepared=await this.store.command(operation,args);

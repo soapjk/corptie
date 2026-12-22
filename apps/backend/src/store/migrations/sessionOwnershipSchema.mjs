@@ -1,40 +1,8 @@
-// Explicit maintenance-window migration only. Do not install from normal startup:
-// consumers must switch together, after adjudication and a verified backup.
+import { assertSessionIdentityInstalled } from "../sessionOwnershipMigration.mjs";
+
+// The maintenance surface no longer installs additive ownership columns.
 export function installSessionOwnershipSchema(db) {
-  const columns = new Set(db.prepare('PRAGMA table_info(logical_sessions)').all().map(row => row.name));
-  for (const [name, definition] of Object.entries({
-    resource_id: 'TEXT', historical_task_id: 'TEXT', historical_parent_task_id: 'TEXT',
-    project_id: 'TEXT', title: "TEXT NOT NULL DEFAULT ''",
-    lifecycle_state: "TEXT NOT NULL DEFAULT 'in_progress'",
-    parent_logical_session_id: 'TEXT', session_kind: "TEXT NOT NULL DEFAULT 'assistantChat'",
-    priority: "TEXT NOT NULL DEFAULT 'medium'", role_id: 'TEXT',
-    ownership_revision: 'INTEGER NOT NULL DEFAULT 1',
-    auto_title_enabled: 'INTEGER NOT NULL DEFAULT 1', coordination_enabled: 'INTEGER NOT NULL DEFAULT 0'
-  })) {
-    if (!columns.has(name)) db.exec(`ALTER TABLE logical_sessions ADD COLUMN ${name} ${definition}`);
-  }
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS session_ownership_migration (
-      source_table TEXT NOT NULL, source_id TEXT NOT NULL,
-      target_logical_session_id TEXT, rule TEXT NOT NULL,
-      evidence_json TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('pending','applied','ambiguous')),
-      updated_at TEXT NOT NULL, PRIMARY KEY(source_table,source_id)
-    );
-    CREATE TABLE IF NOT EXISTS legacy_session_resolution (
-      source_kind TEXT NOT NULL CHECK(source_kind IN ('task','session')),
-      source_id TEXT NOT NULL, logical_session_id TEXT NOT NULL,
-      rule TEXT NOT NULL, PRIMARY KEY(source_kind,source_id,logical_session_id)
-    );
-    CREATE INDEX IF NOT EXISTS idx_session_ownership_pending
-      ON session_ownership_migration(state,source_table,source_id);
-    CREATE INDEX IF NOT EXISTS idx_logical_session_project
-      ON logical_sessions(project_id,archived,updated_at,logical_session_id);
-    CREATE INDEX IF NOT EXISTS idx_logical_session_parent
-      ON logical_sessions(parent_logical_session_id);
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_logical_project_discussion
-      ON logical_sessions(project_id) WHERE session_kind='projectChat' AND deleted_at IS NULL;
-  `);
-  installSessionHierarchyGuards(sql => db.exec(sql));
+  assertSessionIdentityInstalled(db);
 }
 
 // These constraints apply to new edges even on databases that have not

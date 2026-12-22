@@ -23,14 +23,17 @@ async function fixture(t, setup) {
   await seed.initialize({ resolveDataPath: false });
   try {
     seed.createAgent({ id: "agent", name: "Agent" });
+    seed.createProject({id:"work:shadow", name:"Recovery", contributorAgentIds:["agent"]});
+    seed.createWorkerSession({id:"logical:main", projectId:"work:shadow", title:"Main", mainAgentId:"agent"});
     for (const id of ["main", "shadow"]) {
-      seed.upsertSession({ id, agentId: "agent", title: id, provider: "test", status: "complete" });
-      seed.createLogicalSessionRoute({ logicalSessionId: "logical:" + id, legacySessionId: id, bindingId: "b:" + id,
+      seed.upsertSession({ id, agentId: "agent", title: id, provider: "test", status: "complete",
+        projectId:"work:shadow", sessionKind:"worker", logicalSessionId:"logical:" + id, workerSessionId:"logical:" + id, deferWorkerSessionProjection:id === "shadow" });
+      seed.createLogicalSessionRoute({ logicalSessionId: "logical:" + id, legacySessionId: id, sessionKind:"worker", projectId:"work:shadow", bindingId: "b:" + id,
         providerThreadId: id, providerId: "test", providerSessionId: id, boundCwd: dataRoot });
     }
     seed.db.run(`INSERT INTO coordination_shadow_sessions
-      (main_session_id,parent_task_id,shadow_session_id,state,scope_json,created_at,updated_at)
-      VALUES ('logical:main','parent','logical:shadow','ready','{}',?,?)`, [timestamp, timestamp]);
+      (main_session_id,parent_worker_session_id,shadow_session_id,state,scope_json,created_at,updated_at)
+      VALUES ('logical:main','logical:main','logical:shadow','ready','{}',?,?)`, [timestamp, timestamp]);
     setup(seed);
   } finally { await seed.close(); }
   const db = new DatabaseSync(paths.dbPath, { readOnly: true });
@@ -57,7 +60,7 @@ function channelTask(seed, id, waiting = false) {
   seed.enqueueAgentTask({ taskId, channelDeliveryId: id, sessionId: "shadow", agentId: "agent", kind: "collaboration",
     priority: 50, text: "text", source: { type: "session_channel", deliveryId: id, messageId, runtimeDispatchAttempted: true,
       ...(waiting && { dispatchBlock: { code: "PROVIDER_RECEIPT_PENDING" } }) } });
-  seed.db.run(`UPDATE agent_operations SET status='running',started_at=?,execution_evidence_json=? WHERE task_id=?`,
+  seed.db.run(`UPDATE agent_operations SET status='running',started_at=?,execution_evidence_json=? WHERE operation_id=?`,
     [timestamp, JSON.stringify(waiting ? { restartRecovery: {
       state: "awaiting_provider_receipt", reason: "DISPATCH_ACKNOWLEDGMENT_UNAVAILABLE" } } : {}), taskId]);
   return seed.getAgentTask(taskId);
@@ -109,7 +112,7 @@ for (const id of ["old", "batch", "attempt"]) {
     for (let i = 0; i < 2; i++) {
       const { queued } = await recoverStartupExecutionOffMainThread(f.paths);
       assert.deepEqual(queued, []);
-      const row = f.db.prepare("SELECT * FROM agent_operations WHERE task_id=?").get("delivery:" + id);
+      const row = f.db.prepare("SELECT * FROM agent_operations WHERE operation_id=?").get("delivery:" + id);
       assert.equal(row.status, id === "old" ? "failed" : "running");
       assert.equal(JSON.parse(row.execution_evidence_json).restartRecovery.state,
         id === "old" ? "not_sent" : "awaiting_provider_receipt");

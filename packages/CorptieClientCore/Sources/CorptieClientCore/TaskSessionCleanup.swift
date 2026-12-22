@@ -13,8 +13,8 @@ public struct TaskSessionCleanupScope: Identifiable, Sendable {
 
 public struct TaskSessionCleanupItem: Decodable, Sendable, Identifiable {
     public enum State: String, Decodable, Sendable { case eligible, retained, pending, deleted, attention }
-    public var id: String { taskId }
-    public let taskId: String
+    public var id: String { workerSessionId }
+    public let workerSessionId: String
     public let logicalSessionId: String
     public let sessionId: String?
     public var title: String?
@@ -23,8 +23,8 @@ public struct TaskSessionCleanupItem: Decodable, Sendable, Identifiable {
     public let stamp: String?
     public let pinned: Bool?
 
-    public init(taskId: String, logicalSessionId: String, sessionId: String, title: String) {
-        self.taskId = taskId
+    public init(workerSessionId: String, logicalSessionId: String, sessionId: String, title: String) {
+        self.workerSessionId = workerSessionId
         self.logicalSessionId = logicalSessionId
         self.sessionId = sessionId
         self.title = title
@@ -43,7 +43,7 @@ public struct TaskSessionCleanupItem: Decodable, Sendable, Identifiable {
 
 struct CleanupRequest: Encodable, Sendable {
     struct Target: Encodable, Sendable {
-        let taskId: String
+        let workerSessionId: String
         let logicalSessionId: String
         let stamp: String?
     }
@@ -84,7 +84,7 @@ public final class TaskSessionCleanup {
 
     public struct UndoWindow: Equatable, Sendable {
         public let requestID: String
-        public let taskID: String
+        public let workerSessionID: String
         let sessionID: String
         let deadline: ContinuousClock.Instant
         let duration: Duration
@@ -106,7 +106,7 @@ public final class TaskSessionCleanup {
         public var attention: Int { items.filter { $0.state == .attention }.count }
     }
 
-    public private(set) var hiddenTaskIDs: Set<String> = []
+    public private(set) var hiddenWorkerSessionIDs: Set<String> = []
     private var windows: [String: UndoWindow] = [:]
     public private(set) var notices: [Notice] = []
     public private(set) var revision: UInt64 = 0
@@ -117,18 +117,18 @@ public final class TaskSessionCleanup {
     public init() { grace = .seconds(5) }
     init(grace: Duration) { self.grace = grace }
 
-    public func undoWindow(taskID: String?, sessionID: String?) -> UndoWindow? {
-        guard let taskID, let window = windows[taskID], window.sessionID == sessionID else { return nil }
+    public func undoWindow(workerSessionID: String?, sessionID: String?) -> UndoWindow? {
+        guard let workerSessionID, let window = windows[workerSessionID], window.sessionID == sessionID else { return nil }
         return window
     }
 
-    public func isPending(_ taskID: String) -> Bool {
-        windows[taskID] != nil || hiddenTaskIDs.contains(taskID)
+    public func isPending(_ workerSessionID: String) -> Bool {
+        windows[workerSessionID] != nil || hiddenWorkerSessionIDs.contains(workerSessionID)
     }
 
     private func hide(_ ids: Set<String>) {
-        guard ids != hiddenTaskIDs else { return }
-        hiddenTaskIDs = ids
+        guard ids != hiddenWorkerSessionIDs else { return }
+        hiddenWorkerSessionIDs = ids
         revision &+= 1
     }
 
@@ -136,7 +136,7 @@ public final class TaskSessionCleanup {
     // batch is still processing other items. Only its current owner may reveal it.
     private func restore(_ items: [Item], ownedBy id: String) {
         guard !items.isEmpty else { return }
-        var hidden = hiddenTaskIDs
+        var hidden = hiddenWorkerSessionIDs
         var pending = windows
         for item in items where owners[item.id] == id {
             owners[item.id] = nil
@@ -148,11 +148,11 @@ public final class TaskSessionCleanup {
     }
 
     public func undo(_ window: UndoWindow, entireBatch: Bool = false) {
-        guard windows[window.taskID] == window, ContinuousClock.now < window.deadline,
+        guard windows[window.workerSessionID] == window, ContinuousClock.now < window.deadline,
               let index = notices.firstIndex(where: { $0.id == window.requestID && $0.phase == .reversible }) else { return }
         if entireBatch || notices[index].items.count == 1 {
             cancel(window.requestID)
-        } else if let item = notices[index].items.firstIndex(where: { $0.id == window.taskID }) {
+        } else if let item = notices[index].items.firstIndex(where: { $0.id == window.workerSessionID }) {
             let restored = notices[index].items.remove(at: item)
             restore([restored], ownedBy: window.requestID)
         }
@@ -190,7 +190,7 @@ public final class TaskSessionCleanup {
     }
 
     public func preview(_ projectId: String, items: [Item], client: TaskSessionCleanupClient, verify: Bool) async throws -> [Item] {
-        let targets = items.map { CleanupRequest.Target(taskId: $0.id, logicalSessionId: $0.logicalSessionId, stamp: nil) }
+        let targets = items.map { CleanupRequest.Target(workerSessionId: $0.id, logicalSessionId: $0.logicalSessionId, stamp: nil) }
         let result = try await client.request(.init(projectId: projectId, targets: targets, verify: verify), nil)
         guard items.count == result.items.count else { throw ClientConnectionError.invalidResponse }
         return zip(items, result.items).map { old, preview in
@@ -220,7 +220,7 @@ public final class TaskSessionCleanup {
         for item in items {
             guard let sessionID = item.sessionId else { continue }
             owners[item.id] = id
-            pending[item.id] = UndoWindow(requestID: id, taskID: item.id, sessionID: sessionID,
+            pending[item.id] = UndoWindow(requestID: id, workerSessionID: item.id, sessionID: sessionID,
                                           deadline: deadline, duration: grace)
         }
         windows = pending
@@ -266,7 +266,7 @@ public final class TaskSessionCleanup {
                 }
                 let targets = try sending.map { item in
                     guard let stamp = item.stamp, !stamp.isEmpty else { throw ClientConnectionError.invalidResponse }
-                    return CleanupRequest.Target(taskId: item.id, logicalSessionId: item.logicalSessionId, stamp: stamp)
+                    return CleanupRequest.Target(workerSessionId: item.id, logicalSessionId: item.logicalSessionId, stamp: stamp)
                 }
                 // The MainActor serializes expiry and undo. No await or
                 // permanent mutation before the reversible phase is closed.
@@ -274,7 +274,7 @@ public final class TaskSessionCleanup {
                 notices[index].items = ready
                 windows = windows.filter { $0.value.requestID != id }
                 restore(ready.filter { $0.state == .retained }, ownedBy: id)
-                hide(hiddenTaskIDs.union(sending.map(\.id)))
+                hide(hiddenWorkerSessionIDs.union(sending.map(\.id)))
                 submitting(sending)
                 let body = CleanupRequest(projectId: projectId, targets: targets, requestId: id)
                 await follow(id, body: body, items: ready, client: client, completed: publish)
