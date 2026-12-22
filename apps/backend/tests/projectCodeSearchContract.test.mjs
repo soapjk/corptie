@@ -190,7 +190,7 @@ test("directory scopes expand only Snapshot candidates and point-read reaches de
 test("SQLite v5 inverted index returns symbols, callers, imports, and Chinese requirement Top-5 results", async () => {
   const fixture = await createProjectCodeFixture({ files: {
     "Sources/SessionViewportController.swift": "final class SessionViewportController {\n  func restorePositionAfterHydration() {}\n}\n",
-    "Sources/TaskService.ts": "import { startupCoordinator } from './startupCoordinator';\nexport function createAndStartTask() { startupCoordinator(); }\nexport function invokeTask() { createAndStartTask(); }\nexport function taskExecutionPrompt(description: string) { return `context ${description}`; }\n",
+    "Sources/TaskService.ts": "import { startupCoordinator } from './startupCoordinator';\nexport function createAndStartWorkerSession() { startupCoordinator(); }\nexport function invokeWorkerSession() { createAndStartWorkerSession(); }\nexport function taskExecutionPrompt(description: string) { return `context ${description}`; }\n",
     ".gitignore": ".build/\n"
   } });
   const dataRoot = await mkdtemp(join(tmpdir(), "corptie-v5-index-"));
@@ -203,7 +203,7 @@ test("SQLite v5 inverted index returns symbols, callers, imports, and Chinese re
     await access(built.index.databasePath);
     const service = new ProjectCodeSearchService({ snapshotBuilder: builder, indexStore: store });
     const callers = await service.search({ snapshot, sessionContext: fixture.sessionContext,
-      searchScenarioId: "callers", query: "谁调用 createAndStartTask", mode: "symbols" });
+      searchScenarioId: "callers", query: "谁调用 createAndStartWorkerSession", mode: "symbols" });
     assert.ok(callers.results.some((entry) => entry.kind === "call" && entry.line === 3));
     const imported = await service.search({ snapshot, sessionContext: fixture.sessionContext,
       searchScenarioId: "imports", query: "startupCoordinator", mode: "symbols" });

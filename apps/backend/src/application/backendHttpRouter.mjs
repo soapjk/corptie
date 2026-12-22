@@ -66,11 +66,11 @@ export async function routeBackendHttpRequest(request, response, ports) {
     sendJson(response, 200, clientCapabilities());
     return;
   }
-  if (request.method === "GET" && url.pathname === "/collaboration/task-edges") {
+  if (request.method === "GET" && url.pathname === "/collaboration/worker-session-edges") {
     if (!backendStoreReady || (ports.dataLocation ?? store).migrationInProgress) {
       sendJson(response, 503, { error: "Store unavailable" });
     } else {
-      sendJson(response, 200, { edges: await ports.readTaskCollaborationEdges() });
+      sendJson(response, 200, { edges: await ports.readWorkerSessionCollaborationEdges() });
     }
     return;
   }
@@ -120,11 +120,11 @@ export async function routeBackendHttpRequest(request, response, ports) {
 
   if (handleSceneHttpRequest({ request, response, url, service: sceneService })) return;
 
-  const taskSummaryRefreshMatch = url.pathname.match(/^\/tasks\/([^/]+)\/summary-refresh$/);
+  const taskSummaryRefreshMatch = url.pathname.match(/^\/worker-sessions\/([^/]+)\/summary-refresh$/);
   if (taskSummaryRefreshMatch && request.method === "POST") {
     const accepted = await taskSummaryService.request(decodeURIComponent(taskSummaryRefreshMatch[1]));
     sendJson(response, accepted ? 202 : 409, { accepted,
-      ...(accepted ? {} : { code: "TASK_SUMMARY_UNAVAILABLE", error: "此 Task 当前无法生成摘要。" }) });
+      ...(accepted ? {} : { code: "TASK_SUMMARY_UNAVAILABLE", error: "此任务会话当前无法生成摘要。" }) });
     return;
   }
 
@@ -344,33 +344,6 @@ export async function routeBackendHttpRequest(request, response, ports) {
     request, response, url, store, eventLog, sseClients, stateSyncService,
     stateSyncClients, attachLiveState, sessionStateDiagnostics, writeStateSyncFrame, sendJson
   })) return;
-
-  const cancelMatch = url.pathname.match(/^\/tasks\/([^/]+)\/cancel$/);
-  if (request.method === "POST" && cancelMatch) {
-    const taskId = decodeURIComponent(cancelMatch[1]);
-    if (taskId.startsWith("codex:")) {
-      interruptUnifiedSession(taskId, { type: "legacy-task-api" })
-        .then((session) => sendJson(response, 200, { session }))
-        .catch((error) => sendJson(response, unifiedErrorStatus(error), {
-          error: error.message,
-          code: error.code ?? null
-        }));
-      return;
-    }
-
-    const session = sessions.get(taskId);
-    if (!session) {
-      sendJson(response, 404, { error: "Task not found" });
-      return;
-    }
-
-    session.status = "cancelled";
-    session.summary = "Cancelled by user.";
-    session.updatedAt = now();
-    emitEvent("TaskCancelled", { session });
-    sendJson(response, 200, { session });
-    return;
-  }
 
   sendJson(response, 404, { error: "Not found" });
 }

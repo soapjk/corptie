@@ -547,12 +547,12 @@ test("ordered queue pages are bounded, private and independent of the history wi
   const revision = store.sessionTimelineRevision(sessionId);
   store.runInTransaction(()=>{
     for(let i=0;i<85;i++) {
-      const taskId="pending:"+i,createdAt=new Date(60000+i).toISOString();
+      const operationId="pending:"+i,createdAt=new Date(60000+i).toISOString();
       const text=i===0?"":i===1?"secret=fixtureSecret":i===2?"L".repeat(10000):"identical";
       const images=i===0?[{path:"/private/image.png"}]:[];
-      store.enqueueAgentTask({taskId,sessionId,agentId:"agent",kind:"user",priority:i===84?101:100,
+      store.enqueueAgentTask({operationId,sessionId,agentId:"agent",kind:"user",priority:i===84?101:100,
         createdAt,text,source:{type:"desktop",messageContent:{images,text},privateToken:"fixtureToken"}});
-      store.upsertTimelineItemProjection(sessionId,{id:taskId,turnId:taskId,type:"userMessage",
+      store.upsertTimelineItemProjection(sessionId,{id:operationId,turnId:operationId,type:"userMessage",
         status:"queued",turnStatus:"queued",text,queuePending:true,createdAt});
     }
   });
@@ -560,7 +560,7 @@ test("ordered queue pages are bounded, private and independent of the history wi
   assert.equal(first.count,85);
   assert.deepEqual([first.items.length,second.items.length,third.items.length,third.next],[40,40,5,null]);
   const all = [...first.items,...second.items,...third.items];
-  assert.deepEqual(all.map(item=>item.taskId),["pending:84",...Array.from({length:84},(_,i)=>"pending:"+i)]);
+  assert.deepEqual(all.map(item=>item.operationId),["pending:84",...Array.from({length:84},(_,i)=>"pending:"+i)]);
   assert.equal(all[1].imageCount,1);
   assert.equal(all[1].text,"");
   assert.ok(all[3].text.length<=513);

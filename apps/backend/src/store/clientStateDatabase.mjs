@@ -1,7 +1,7 @@
 import {isMainThread} from "node:worker_threads";
 const ENTITY_COLLECTION = Object.freeze({
   session: "sessions",
-  task: "tasks",
+  workerSession: "workerSessions",
   project: "projects",
   agent: "agents",
   skill: "skills",
@@ -11,7 +11,7 @@ const ENTITY_COLLECTION = Object.freeze({
 
 const ENTITY_ID = Object.freeze({
   sessions: (entity) => entity.id,
-  tasks: (entity) => entity.id,
+  workerSessions: (entity) => entity.id,
   projects: (entity) => entity.id,
   agents: (entity) => entity.agentId,
   skills: (entity) => entity.skillId,

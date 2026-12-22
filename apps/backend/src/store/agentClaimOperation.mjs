@@ -11,22 +11,22 @@ export function executeAgentClaim(db, input, { inspectOnly = false } = {}) {
   const repository = new AgentWorkQueueRepository({ getDatabase: () => db,
     selectAll: (...args) => db.all(...args), selectOne: (...args) => db.get(...args), scheduleSave() {} });
   if (inspectOnly) {
-    const receipt = db.get('SELECT task_id,started_at FROM agent_operation_claims WHERE request_id=?', [input.requestId]);
-    const item = receipt && repository.getAgentTask(receipt.task_id);
+    const receipt = db.get('SELECT operation_id,started_at FROM agent_operation_claims WHERE request_id=?', [input.requestId]);
+    const item = receipt && repository.getAgentTask(receipt.operation_id);
     return item?.status === 'running' && item.startedAt === receipt.started_at ? item : null;
   }
   db.run('BEGIN IMMEDIATE');
   try {
-    const replay = db.get('SELECT task_id FROM agent_operation_claims WHERE request_id=?', [input.requestId]);
+    const replay = db.get('SELECT operation_id FROM agent_operation_claims WHERE request_id=?', [input.requestId]);
     let result = null;
     if (replay) result = executeAgentClaim(db, input, { inspectOnly: true });
     else {
-      const item = repository.getAgentTask(input.taskId);
+      const item = repository.getAgentTask(input.operationId);
       if (item?.sessionId === input.sessionId && item.updatedAt === input.updatedAt && item.status === 'queued') {
-        result = repository.claimAgentTask(input.taskId);
-        if (result) db.run(`INSERT INTO agent_operation_claims(task_id,request_id,started_at) VALUES(?,?,?)
-          ON CONFLICT(task_id) DO UPDATE SET request_id=excluded.request_id,started_at=excluded.started_at`,
-          [result.taskId,input.requestId,result.startedAt]);
+        result = repository.claimAgentTask(input.operationId);
+        if (result) db.run(`INSERT INTO agent_operation_claims(operation_id,request_id,started_at) VALUES(?,?,?)
+          ON CONFLICT(operation_id) DO UPDATE SET request_id=excluded.request_id,started_at=excluded.started_at`,
+          [result.operationId,input.requestId,result.startedAt]);
       }
     }
     db.run('COMMIT');

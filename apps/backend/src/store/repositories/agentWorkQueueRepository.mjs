@@ -3,7 +3,7 @@ import { awaitingDispatchReceipt } from "../../utils/dispatchDecision.mjs";
 import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
 import { parseJson } from "../storedJson.mjs";
 
-// Historical AgentTask method names remain compatible; execution is Session-scoped.
+// Historical AgentOperation method names remain compatible; execution is Session-scoped.
 export class AgentWorkQueueRepository {
   constructor({ getDatabase, selectAll, selectOne, scheduleSave }) {
     this.getDatabase = getDatabase;
@@ -24,11 +24,11 @@ export class AgentWorkQueueRepository {
     const timestamp = createdAtFromOrNow(item.createdAt);
     this.db.run(
       `INSERT OR IGNORE INTO agent_operations (
-        task_id, agent_id, session_id, kind, priority, text, source_json,
+        operation_id, agent_id, session_id, kind, priority, text, source_json,
         local_visibility, status, started_at, delivery_id, channel_delivery_id, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        item.taskId,
+        item.operationId,
         item.agentId,
         item.sessionId,
         item.kind,
@@ -47,27 +47,27 @@ export class AgentWorkQueueRepository {
     const inserted = this.db.getRowsModified() > 0;
     if (inserted) this.scheduleSave();
     const task = inserted
-      ? this.getAgentTask(item.taskId)
+      ? this.getAgentTask(item.operationId)
       : (item.deliveryId || item.channelDeliveryId
           ? this.getAgentTaskForDelivery(item.deliveryId ?? item.channelDeliveryId)
-          : this.getAgentTask(item.taskId));
+          : this.getAgentTask(item.operationId));
     return { task, inserted };
   }
 
-  getAgentTask(taskId) {
-    const row = this.selectOne("SELECT * FROM agent_operations WHERE task_id = ?", [taskId]);
-    return row ? agentTaskFromRow(row) : null;
+  getAgentTask(operationId) {
+    const row = this.selectOne("SELECT * FROM agent_operations WHERE operation_id = ?", [operationId]);
+    return row ? agentOperationFromRow(row) : null;
   }
 
   getAgentTaskForDelivery(deliveryId) {
     const row = this.selectOne(
       `SELECT op.* FROM agent_operations op
-       JOIN session_collaboration_batches b ON b.operation_id=op.task_id
+       JOIN session_collaboration_batches b ON b.operation_id=op.operation_id
        JOIN session_collaboration_batch_items i ON i.batch_id=b.batch_id WHERE i.delivery_id=?`, [deliveryId]
     ) ?? this.selectOne(
       "SELECT * FROM agent_operations WHERE delivery_id = ? OR channel_delivery_id = ?", [deliveryId, deliveryId]
     );
-    return row ? agentTaskFromRow(row) : null;
+    return row ? agentOperationFromRow(row) : null;
   }
 
   getAgentTaskForTurn(sessionId, turnId) {
@@ -79,7 +79,7 @@ export class AgentWorkQueueRepository {
        WHERE session_id = ? AND target_turn_id = ? ORDER BY created_at DESC LIMIT 1`,
       [sessionId, turnId]
     );
-    return row ? agentTaskFromRow(row) : null;
+    return row ? agentOperationFromRow(row) : null;
   }
 
   claimRunningAgentTaskForProviderTurn(sessionId, turnId, messageId = null) {
@@ -89,9 +89,9 @@ export class AgentWorkQueueRepository {
     // A late event from the previous turn must not adopt a new claim.
     // For tracked messages the projector already matched the Delivery.
     const candidates = this.selectAll(
-      `SELECT task_id FROM agent_operations
+      `SELECT operation_id FROM agent_operations
        WHERE session_id = ? AND status = 'running' AND target_turn_id IS NULL
-         AND (task_id = ? OR (? IS NULL AND json_extract(source_json,'$.deliveryId') IS NULL))
+         AND (operation_id = ? OR (? IS NULL AND json_extract(source_json,'$.deliveryId') IS NULL))
        ORDER BY started_at ASC, created_at ASC LIMIT 2`,
       [sessionId, messageId, messageId]
     );
@@ -99,17 +99,17 @@ export class AgentWorkQueueRepository {
     if (candidates.length !== 1) return null;
     this.db.run(
       `UPDATE agent_operations SET target_turn_id = ?, updated_at = ?
-       WHERE task_id = ? AND status = 'running' AND target_turn_id IS NULL
+       WHERE operation_id = ? AND status = 'running' AND target_turn_id IS NULL
          AND NOT EXISTS (
            SELECT 1 FROM agent_operations
            WHERE session_id = ? AND target_turn_id = ?
          )`,
-      [turnId, createdAtFromOrNow(), candidates[0].task_id, sessionId, turnId]
+      [turnId, createdAtFromOrNow(), candidates[0].operation_id, sessionId, turnId]
     );
     if (this.db.getRowsModified() === 0) return this.getAgentTaskForTurn(sessionId, turnId);
     this.scheduleSave();
-    const claimed = this.getAgentTask(candidates[0].task_id);
-    return awaitingDispatchReceipt(claimed) ? this.updateAgentTask(claimed.taskId, { targetTurnId: turnId }) : claimed;
+    const claimed = this.getAgentTask(candidates[0].operation_id);
+    return awaitingDispatchReceipt(claimed) ? this.updateAgentTask(claimed.operationId, { targetTurnId: turnId }) : claimed;
   }
 
   getRunningAgentTaskForSession(sessionId) {
@@ -117,7 +117,7 @@ export class AgentWorkQueueRepository {
       "SELECT * FROM agent_operations WHERE session_id = ? AND status = 'running' ORDER BY started_at ASC LIMIT 1",
       [sessionId]
     );
-    return row ? agentTaskFromRow(row) : null;
+    return row ? agentOperationFromRow(row) : null;
   }
 
   terminalTurnForAgentWork(task) {
@@ -135,7 +135,7 @@ export class AgentWorkQueueRepository {
       "SELECT * FROM agent_operations WHERE agent_id = ? AND status = 'running' ORDER BY started_at ASC LIMIT 1",
       [agentId]
     );
-    return row ? agentTaskFromRow(row) : null;
+    return row ? agentOperationFromRow(row) : null;
   }
 
   listAgentTasksForSession(sessionId, options = {}) {
@@ -147,25 +147,25 @@ export class AgentWorkQueueRepository {
       `SELECT * FROM agent_operations WHERE session_id = ? AND status IN (${placeholders})
        ORDER BY created_at ASC`,
       [sessionId, ...statuses]
-    ).map(agentTaskFromRow);
+    ).map(agentOperationFromRow);
   }
 
   listQueuedAgentTasks(agentId, limit = 100) {
     return this.selectAll(
       `SELECT * FROM agent_operations WHERE agent_id = ? AND status = 'queued'
        ORDER BY CASE WHEN json_extract(source_json,'$.coordinationPurpose')='parent_report' THEN 1 ELSE 0 END,
-         priority DESC, created_at ASC, task_id ASC LIMIT ?`,
+         priority DESC, created_at ASC, operation_id ASC LIMIT ?`,
       [agentId, Math.max(1, Math.min(1000, Number(limit) || 100))]
-    ).map(agentTaskFromRow);
+    ).map(agentOperationFromRow);
   }
 
   listQueuedAgentTasksForSession(sessionId, limit = 100) {
     return this.selectAll(
       `SELECT * FROM agent_operations WHERE session_id = ? AND status = 'queued'
        ORDER BY CASE WHEN json_extract(source_json,'$.coordinationPurpose')='parent_report' THEN 1 ELSE 0 END,
-         priority DESC, created_at ASC, task_id ASC LIMIT ?`,
+         priority DESC, created_at ASC, operation_id ASC LIMIT ?`,
       [sessionId, Math.max(1, Math.min(1000, Number(limit) || 100))]
-    ).map(agentTaskFromRow);
+    ).map(agentOperationFromRow);
   }
 
   listAgentIdsWithQueuedWork() {
@@ -186,8 +186,8 @@ export class AgentWorkQueueRepository {
     ).map((row) => row.session_id);
   }
 
-  claimAgentTask(taskId) {
-    const item = this.getAgentTask(taskId);
+  claimAgentTask(operationId) {
+    const item = this.getAgentTask(operationId);
     if (!item || item.source?.withdrawnMessage) return null;
     // Older Corptie processes sharing a development database can recreate the
     // retired Agent-wide uniqueness index after this process has migrated it.
@@ -201,15 +201,15 @@ export class AgentWorkQueueRepository {
     const timestamp = new Date().toISOString();
     this.db.run(
       `UPDATE agent_operations SET status = 'running', started_at = ?, updated_at = ?, last_error = NULL
-       WHERE task_id = ? AND status = 'queued'
+       WHERE operation_id = ? AND status = 'queued'
          AND (?=0 OR NOT EXISTS (SELECT 1 FROM session_message_queues q
            WHERE q.session_id=agent_operations.session_id AND q.paused=1))
          AND (COALESCE(json_extract(source_json,'$.coordinationPurpose'),'') <> 'parent_report' OR NOT EXISTS (
            SELECT 1 FROM agent_operations pending WHERE pending.session_id=agent_operations.session_id
-           AND pending.task_id<>agent_operations.task_id AND pending.status='queued' AND pending.kind='user'
+           AND pending.operation_id<>agent_operations.operation_id AND pending.status='queued' AND pending.kind='user'
            AND COALESCE(json_extract(pending.source_json,'$.type'),'') NOT IN ('mailbox_event','scheduled_session_task')
            AND NOT EXISTS (SELECT 1 FROM session_message_queues s JOIN pending_user_messages q ON s.session_id=q.session_id
-             WHERE s.session_id=pending.session_id AND s.paused=1 AND q.task_id=pending.task_id)
+             WHERE s.session_id=pending.session_id AND s.paused=1 AND q.operation_id=pending.operation_id)
          ))
          AND NOT EXISTS (
            SELECT 1 FROM agent_operations running
@@ -219,27 +219,27 @@ export class AgentWorkQueueRepository {
            SELECT 1 FROM logical_sessions logical
            WHERE logical.legacy_session_id = ? AND logical.transition_state IS NOT NULL
          )`,
-      [timestamp, timestamp, taskId, Number(isUserConversation(item)), item.sessionId, item.sessionId]
+      [timestamp, timestamp, operationId, Number(isUserConversation(item)), item.sessionId, item.sessionId]
     );
     if (this.db.getRowsModified() === 0) return null;
     this.scheduleSave();
-    return this.getAgentTask(taskId);
+    return this.getAgentTask(operationId);
   }
 
-  cancelQueuedUserAgentTask(sessionId, taskId) {
+  cancelQueuedUserAgentTask(sessionId, operationId) {
     const timestamp = new Date().toISOString();
     this.db.run(
       `UPDATE agent_operations SET status = 'cancelled', completed_at = ?, updated_at = ?, execution_evidence_json = ?
-       WHERE task_id = ? AND session_id = ? AND kind = 'user' AND status = 'queued'`,
-      [timestamp, timestamp, JSON.stringify({ cancellation: { actor: "user", reason: "QUEUED_MESSAGE_CANCELLED", phase: "not_started", occurredAt: timestamp, resultRecoverability: "not_applicable" } }), taskId, sessionId]
+       WHERE operation_id = ? AND session_id = ? AND kind = 'user' AND status = 'queued'`,
+      [timestamp, timestamp, JSON.stringify({ cancellation: { actor: "user", reason: "QUEUED_MESSAGE_CANCELLED", phase: "not_started", occurredAt: timestamp, resultRecoverability: "not_applicable" } }), operationId, sessionId]
     );
     if (this.db.getRowsModified() === 0) return null;
     this.scheduleSave();
-    return this.getAgentTask(taskId);
+    return this.getAgentTask(operationId);
   }
 
-  updateAgentTask(taskId, patch = {}) {
-    const item = this.getAgentTask(taskId);
+  updateAgentTask(operationId, patch = {}) {
+    const item = this.getAgentTask(operationId);
     if (!item) return null;
     if (item.source?.deleted === true || item.source?.withdrawnMessage) return item;
     const status = patch.status ?? item.status;
@@ -255,7 +255,7 @@ export class AgentWorkQueueRepository {
         reason: patch.cancellation?.reason ?? patch.lastError ?? "CANCELLATION_REASON_UNAVAILABLE",
         phase: turnId ? "execution_started" : item.source?.mailboxDispatchAttempted || item.startedAt ? "acceptance_unknown" : "not_started",
         occurredAt: timestamp, resultRecoverability: turnId ? "inspect_original_turn" : "unknown",
-        operationId: taskId, sessionId: item.sessionId, turnId: turnId ?? null
+        operationId: operationId, sessionId: item.sessionId, turnId: turnId ?? null
       };
     }
     let source=Object.hasOwn(patch,'source')?(patch.source ?? {}):item.source;
@@ -273,7 +273,7 @@ export class AgentWorkQueueRepository {
     if(['failed','cancelled','completed'].includes(status) && source?.dispatchBlock)source={...source,dispatchBlock:{...source.dispatchBlock,kind:'settled'}};
     this.db.run(
       `UPDATE agent_operations SET status = ?, session_id = ?, target_turn_id = ?, last_error = ?,
-       started_at = ?, completed_at = ?, source_json = ?, execution_evidence_json = ?, updated_at = ? WHERE task_id = ?`,
+       started_at = ?, completed_at = ?, source_json = ?, execution_evidence_json = ?, updated_at = ? WHERE operation_id = ?`,
       [
         status,
         Object.hasOwn(patch, "sessionId") ? patch.sessionId : item.sessionId,
@@ -284,17 +284,17 @@ export class AgentWorkQueueRepository {
         JSON.stringify(source),
         JSON.stringify(evidence),
         timestamp,
-        taskId
+        operationId
       ]
     );
     this.scheduleSave();
-    return this.getAgentTask(taskId);
+    return this.getAgentTask(operationId);
   }
 }
 
-export function agentTaskFromRow(row) {
+export function agentOperationFromRow(row) {
   return {
-    taskId: row.task_id,
+    operationId: row.operation_id,
     agentId: row.agent_id,
     sessionId: row.session_id,
     kind: row.kind,

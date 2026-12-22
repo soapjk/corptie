@@ -64,7 +64,7 @@ async function fixture(options = {}) {
       seed.claimAgentTask(`message:${id}`);
     }
     if (options.missingReceipt) {
-      seed.db.run("UPDATE agent_operations SET execution_evidence_json=? WHERE task_id=?",
+      seed.db.run("UPDATE agent_operations SET execution_evidence_json=? WHERE operation_id=?",
         [JSON.stringify({ restartRecovery: { state: "awaiting_provider_receipt" } }), "message:old"]);
       seed.updateMessageDelivery("delivery:old", { status: "failed", attemptCount: 1, lastError: "PROVIDER_RECEIPT_MISSING" });
     }
@@ -119,7 +119,7 @@ test("reliable admission returns running status and queue position from the same
 test("ending an unconfirmed wait frees the running slot and never assigns an unidentified late turn to the next message", async () => {
   const f = await fixture({ claimedMessage: "old", missingReceipt: true });
   try {
-    const command = { sessionId: "session", taskId: "message:old" };
+    const command = { sessionId: "session", operationId: "message:old" };
     assert.equal(await f.store.endMessageReceiptWait({ ...command, sessionId: "other" }), null);
     const ended = await f.store.endMessageReceiptWait(command);
     assert.equal(ended.source.dispatchBlock.code, "RECEIPT_WAIT_ENDED");
@@ -224,7 +224,7 @@ test("workspace capabilities opt into a role label without enlarging normal mess
   assert.equal(projected.roleName, "Agent");
   const normal = await f.store.getSessionReferenceData("logical");
   assert.equal(Object.hasOwn(normal, "roleName"), false);
-  assert.equal(Object.hasOwn(normal, "modeTaskId"), false);
+  assert.equal(Object.hasOwn(normal, "modeWorkerSessionId"), false);
 });
 
 test("a live timeout confirms admission once and a rolled-back late start recovers the same message", async t => {
@@ -262,7 +262,7 @@ test("a live timeout confirms admission once and a rolled-back late start recove
   assert.equal((await task()).status, "running");
   assert.equal((await item()).userMessageStatus, "preparing");
   assert.equal((await item()).executionBlock.code, "PROVIDER_RECEIPT_PENDING");
-  assert.equal((await item()).receiptWaitTaskId, input.messageId);
+  assert.equal((await item()).receiptWaitOperationId, input.messageId);
   const db = new DatabaseSync(f.paths.dbPath, {readOnly: true});
   try { assert.equal(db.prepare("SELECT count(*) AS n FROM session_turns").get().n, 0); }
   finally { db.close(); }
@@ -331,7 +331,7 @@ test("ending a timed-out wait keeps its Turn correlation isolated from the succe
   const input = {...reliableInput(f), createdAt: new Date().toISOString()};
   const {task} = await f.store.admitUserMessage(input, {claimIdle: true});
   await holdDispatch(f, input, task);
-  const ended = await f.store.endMessageReceiptWait({sessionId: "session", taskId: task.taskId});
+  const ended = await f.store.endMessageReceiptWait({sessionId: "session", operationId: task.operationId});
   assert.equal(ended.status, "failed");
   const next = {...reliableInput(f, "next"), createdAt: new Date().toISOString()};
   assert.equal((await f.store.admitUserMessage(next, {claimIdle: true})).task.status, "running");
@@ -413,8 +413,8 @@ test("a timeout cannot supersede a Provider event which committed first", async 
   await f.store.ingestProviderEvent(dispatchEvent(f, "turn.started"));
   await holdDispatch(f, input, task);
   assert.equal((await f.store.getMessageDelivery(input.deliveryId)).providerTurnId, "turn:A");
-  assert.equal((await f.store.getAgentTask(task.taskId)).targetTurnId, "turn:A");
-  assert.ok(!(await f.store.getAgentTask(task.taskId)).source.dispatchBlock);
+  assert.equal((await f.store.getAgentTask(task.operationId)).targetTurnId, "turn:A");
+  assert.ok(!(await f.store.getAgentTask(task.operationId)).source.dispatchBlock);
 });
 
 for (const failedSuccessor of [false, true]) test(
@@ -500,7 +500,7 @@ test("live A, pause B/C, cancel B and admit D: only C and D start once after res
     const receipt = await queue.admitActiveUserMessage(input,reference,()=>{},false,()=>{},{busy:false},
       ()=>broadcasts.push(letter));
     await receipt.projection;
-    if (!receipt.memoryAccepted) queue.registerRuntimeQueuedWork(id,receipt.task.taskId,false);
+    if (!receipt.memoryAccepted) queue.registerRuntimeQueuedWork(id,receipt.task.operationId,false);
     return receipt;
   };
   const page = async () => (await store.readSessionSync("logical",null,true)).page;
@@ -524,7 +524,7 @@ test("live A, pause B/C, cancel B and admit D: only C and D start once after res
   assert.equal((await store.readMessageQueue("session-0")).paused,false);
   assert.equal((await store.getAgentTask("message:A")).status,"completed");
   const cancel = () => queue.withLiveQueueRemoval(id,"message:B",
-    ()=>store.cancelQueuedUserMessage({sessionId:id,taskId:"message:B"}));
+    ()=>store.cancelQueuedUserMessage({sessionId:id,operationId:"message:B"}));
   assert.equal((await Promise.all([cancel(),cancel()])).filter(Boolean).length,1);
   queue.forgetRuntimeQueuedWork(id,"message:B");
   assert.equal((await send("D")).task.status,"queued");
@@ -538,7 +538,7 @@ test("live A, pause B/C, cancel B and admit D: only C and D start once after res
   for (const name of ["C","D"]) {
     await queue.drainAgentWork(id);
     assert.equal(starts.at(-1),name);
-    assert.equal(await store.cancelQueuedUserMessage({sessionId:id,taskId:"message:"+name}),null);
+    assert.equal(await store.cancelQueuedUserMessage({sessionId:id,operationId:"message:"+name}),null);
     await store.projectLiveMessageEnd(id,"message:"+name,reference.bindingId,name,"completed");
   }
   await queue.tickAgentWorkQueue({forceDiscovery:false});
@@ -570,7 +570,7 @@ test("live cancellation holds the head across a concurrent terminal and rejects 
   const permission = Promise.withResolvers();
   const removing = queue.withLiveQueueRemoval(session.id,"message:B",async()=>{
     await permission.promise;
-    return f.store.cancelQueuedUserMessage({sessionId:session.id,taskId:"message:B"});
+    return f.store.cancelQueuedUserMessage({sessionId:session.id,operationId:"message:B"});
   });
   await assert.rejects(queue.withLiveQueueRemoval(session.id,"message:B",assert.fail),{code:"SESSION_BUSY"});
   queue.receiveLiveProviderEvent(ref.providerId,ref.providerSessionId,()=>({...ref,type:"turn.completed",turnId:"A"}));
@@ -607,7 +607,7 @@ async function stopScenario(t, {empty = false, race = false, timeout = false, co
     const receipt = await queue.admitActiveUserMessage({...f.input(letter),createdAt:new Date().toISOString()},
       reference,()=>{},false,()=>{},cold && letter !== "A" ? null : {busy:false});
     await receipt.projection;
-    if (!receipt.memoryAccepted) queue.registerRuntimeQueuedWork(session.id,receipt.task.taskId,false);
+    if (!receipt.memoryAccepted) queue.registerRuntimeQueuedWork(session.id,receipt.task.operationId,false);
     return receipt;
   };
   await send("A");
@@ -651,10 +651,10 @@ async function stopScenario(t, {empty = false, race = false, timeout = false, co
       }}});
     const api = new ClientSessionAPI({store,messageStore:store,stop:commands.interruptUnifiedSession,
       holdLiveInterrupt:queue.holdLiveInterrupt,setMessageQueuePaused:queue.setMessageQueuePaused,
-      cancelQueuedMessage:(id,taskId)=>queue.withLiveQueueRemoval(id,taskId,async()=>{
-        const cancelled = await store.cancelQueuedUserMessage({sessionId:id,taskId});
+      cancelQueuedMessage:(id,operationId)=>queue.withLiveQueueRemoval(id,operationId,async()=>{
+        const cancelled = await store.cancelQueuedUserMessage({sessionId:id,operationId});
         if (!cancelled) throw Object.assign(new Error("already removed"),{code:"SESSION_BUSY"});
-        queue.forgetRuntimeQueuedWork(id,taskId);
+        queue.forgetRuntimeQueuedWork(id,operationId);
       }),
       readSession: id=>store.getSessionReferenceData(id), actions:async()=>{
         if (!race) return {interrupt:{available:true}};
@@ -674,7 +674,7 @@ async function stopScenario(t, {empty = false, race = false, timeout = false, co
     assert.equal((await request({type:"hello"})).type,"ready");
     return {close:()=>socket.emit("close"),
       page:()=>api.messageQueue(identity,"logical"),
-      cancel:(id,taskId)=>api.cancelQueuedMessage(identity,id,{taskId}),
+      cancel:(id,operationId)=>api.cancelQueuedMessage(identity,id,{operationId}),
       resume:(generation,revalidate)=>api.setMessageQueuePaused(identity,"logical",{paused:false,generation},revalidate),
       stop:()=>request({type:"command",commandId:"stop-A",
       sessionId:"logical",operation:"interrupt",params:{turnId:"A",bindingId:reference.bindingId}})};
@@ -798,7 +798,7 @@ test("paused reliable retries, direct claims and provider holds do not block ano
   const c={...reliableInput(f,"C"),createdAt:new Date(createdAt).toISOString()};
   for (const input of [b,c,{...f.input("other"),sessionId:other.sessionId,binding:other.logical.activeBinding}]) {
     const {task}=await store.admitUserMessage(input);
-    queue.registerRuntimeQueuedWork(task.sessionId,task.taskId);
+    queue.registerRuntimeQueuedWork(task.sessionId,task.operationId);
   }
   const snapshot=await store.readRuntimeQueueSnapshot(id,[b.messageId,c.messageId]);
   assert.deepEqual(snapshot.queued.map(task=>task.text),["B","C"]);
@@ -811,7 +811,7 @@ test("paused reliable retries, direct claims and provider holds do not block ano
   await Promise.all([queue.drainAgentWork(id),queue.drainAgentWork(other.sessionId)]);
   assert.deepEqual(starts,[[other.sessionId,"other"]]);
   await store.projectLiveMessageEnd(other.sessionId,"message:other",reference.bindingId,"other","completed");
-  assert.equal((await store.cancelQueuedUserMessage({sessionId:id,taskId:b.messageId})).status,"cancelled");
+  assert.equal((await store.cancelQueuedUserMessage({sessionId:id,operationId:b.messageId})).status,"cancelled");
   queue.forgetRuntimeQueuedWork(id,b.messageId);
   for (const input of [b,c]) assert.equal((await store.admitUserMessage(input,{claimIdle:true})).inserted,false);
   assert.deepEqual((await store.readMessageQueue(id)).items.map(item=>item.text),["C"]);
@@ -842,7 +842,7 @@ for (const live of [false, true]) {
     writerGate[2] = 0;
     let { task } = await store.admitUserMessage(input, live ? { dispatchStartedAt: timestamp } : {});
     if (!live) {
-      const state = await store.readRuntimeQueueSnapshot(sessionId, [task.taskId]);
+      const state = await store.readRuntimeQueueSnapshot(sessionId, [task.operationId]);
       task = await store.claimIdleUserDispatch(state.queued[0], state.runIdentity);
       assert.equal((await claim(f, input)).allowed, true);
     }
@@ -854,7 +854,7 @@ for (const live of [false, true]) {
     t.diagnostic(`Dispatch SQL [reads, writes, writer transactions]: ${JSON.stringify(cost)}`);
     const limit = live ? [57, 26, 3] : [125, 46, 5];
     assert.ok(cost.every((n, i) => n > 0 && n <= limit[i]), JSON.stringify(cost));
-    assert.equal((await store.getAgentTask(task.taskId)).targetTurnId, result.turnId);
+    assert.equal((await store.getAgentTask(task.operationId)).targetTurnId, result.turnId);
   });
 }
 
@@ -868,14 +868,14 @@ test("a late turn cannot adopt a message claimed before dispatch", async t => {
   assert.equal(await f.store.settleRuntimeQueueDispatch(claimed, { state: "started", turnId: "unrelated" }), null);
   assert.equal(await f.store.settleRuntimeQueueDispatch(claimed, { state: "unknown" }), null);
   await f.store.ingestProviderEvent(dispatchEvent(f, "turn.completed", "turn:previous"));
-  assert.equal((await f.store.getAgentTask(task.taskId)).targetTurnId, null);
+  assert.equal((await f.store.getAgentTask(task.operationId)).targetTurnId, null);
   assert.equal((await f.store.getMessageDelivery(input.deliveryId)).attemptCount, 0);
   const state = await f.store.readRuntimeQueueSnapshot(input.sessionId);
   const prepared = await f.store.prepareRuntimeQueueDispatch(claimed, { observedRun: state.runIdentity });
   assert.equal(prepared.prepared, true);
   assert.equal((await claim(f, input)).allowed, true);
   await f.store.ingestProviderEvent(dispatchEvent(f, "turn.started", "turn:current"));
-  assert.equal((await f.store.getAgentTask(task.taskId)).targetTurnId, "turn:current");
+  assert.equal((await f.store.getAgentTask(task.operationId)).targetTurnId, "turn:current");
 });
 
 test("queue SQL costs stay bounded across page sizes and parked recovery ticks", async t => {
@@ -894,7 +894,7 @@ test("queue SQL costs stay bounded across page sizes and parked recovery ticks",
     sendUnifiedSessionMessage:()=>assert.fail("parked operations cannot dispatch")});
   const admit = async i => {
     const result = await store.admitUserMessage({...f.input("item-"+i),createdAt:new Date(60000+i).toISOString()});
-    queue.registerRuntimeQueuedWork(id,result.task.taskId);
+    queue.registerRuntimeQueuedWork(id,result.task.operationId);
   };
   const page = after=>store.readMessageQueue(id,after);
   assert.equal((await sample("empty",()=>page())).count,0);
@@ -913,7 +913,7 @@ test("queue SQL costs stay bounded across page sizes and parked recovery ticks",
   assert.ok(delta.changes.flatMap(c=>c.ops).every(op=>op.op==="queue.update"));
   await sample("park81",()=>queue.tickAgentWorkQueue({forceDiscovery:false}));
   await sample("parkedTick",()=>queue.tickAgentWorkQueue({forceDiscovery:false}));
-  await sample("cancel",()=>store.cancelQueuedUserMessage({sessionId:id,taskId:"message:item-0"}));
+  await sample("cancel",()=>store.cancelQueuedUserMessage({sessionId:id,operationId:"message:item-0"}));
   await sample("resume80",()=>queue.setMessageQueuePaused(id,false,3));
   t.diagnostic("Worker SQL [reads, writes including command receipts]: "+JSON.stringify(costs));
   assert.deepEqual(costs.empty,[1,0]);
@@ -939,8 +939,8 @@ test("paused empty queue survives reconnect, idle fast admission, and cancellati
     const snapshot = await second.readSessionSync(id,null);
     assert.deepEqual(snapshot.page.items,[]);
     assert.equal(snapshot.page.messageQueue.paused,true);
-    assert.equal(await second.cancelQueuedUserMessage({sessionId:"other",taskId:input.messageId}),null);
-    assert.equal((await second.cancelQueuedUserMessage({sessionId:id,taskId:input.messageId})).status,"cancelled");
+    assert.equal(await second.cancelQueuedUserMessage({sessionId:"other",operationId:input.messageId}),null);
+    assert.equal((await second.cancelQueuedUserMessage({sessionId:id,operationId:input.messageId})).status,"cancelled");
     const changes = (await f.store.readSessionSync(id,snapshot.revision)).changes.flatMap(c=>c.ops);
     assert.ok(changes.every(op=>op.op==="queue.update"));
     assert.equal(changes.at(-1).messageQueue.count,0);
@@ -992,14 +992,14 @@ test("cold admission commits once, then first background publication releases th
   const receipt = await operation.admitReliableMessage(session.id, input.content, input.source);
   assert.equal(receipt.accepted, true);
   await drain;
-  assert.equal((await store.getAgentTask(receipt.task.taskId)).status, "queued");
+  assert.equal((await store.getAgentTask(receipt.task.operationId)).status, "queued");
   assert.equal(calls, 0);
   first.resolve();
   await cache.read(reference);
   await drain;
   assert.equal(calls, 1);
   const replay = await operation.admitReliableMessage(session.id, input.content, input.source);
-  assert.equal(replay.task.taskId, receipt.task.taskId);
+  assert.equal(replay.task.operationId, receipt.task.operationId);
   assert.equal(calls, 1);
 });
 
@@ -1300,7 +1300,7 @@ test("recording a live dispatch creates no runnable queue entry even after dupli
   assert.equal((await f.store.admitUserMessage(input)).inserted, false);
   const snapshot = await f.store.readRuntimeQueueSnapshot(input.sessionId, [input.messageId]);
   assert.deepEqual(snapshot.queued, []);
-  assert.equal(snapshot.running.taskId, input.messageId);
+  assert.equal(snapshot.running.operationId, input.messageId);
   const result = await f.store.recordMessageDispatchReceipt({
     sessionId: input.sessionId, deliveryId: input.deliveryId, reference: f.reference,
     result: { delivery: "accepted", turnId: "native" }, timestamp: dispatchStartedAt
@@ -1358,7 +1358,7 @@ test("reliable admission survives recovery and replay reconciles identical inten
     const desktop = f.input("ordinary-during-recovery");
     assert.equal((await f.store.admitUserMessage(desktop)).inserted, true);
     assert.equal((await claim(f, desktop)).allowed, false);
-    const scheduled = { ...f.input("scheduled-during-recovery"), source: {type:"scheduled_session_task", scheduledTaskId:"schedule"} };
+    const scheduled = { ...f.input("scheduled-during-recovery"), source: {type:"scheduled_session_task", automationId:"schedule"} };
     await assert.rejects(f.store.admitUserMessage(scheduled), { code: "STALE_WORKSPACE_ROUTE" });
   } finally { await f.close(); }
 });
@@ -1452,7 +1452,7 @@ test("cancel and delete retain durable identity and prevent reliable receipt res
   const f = await fixture();
   try {
     const input = reliableInput(f); await f.store.admitUserMessage(input);
-    await f.store.cancelQueuedUserMessage({ sessionId: input.sessionId, taskId: input.messageId });
+    await f.store.cancelQueuedUserMessage({ sessionId: input.sessionId, operationId: input.messageId });
     assert.equal((await f.store.getMessageDelivery(input.deliveryId)).status, "cancelled");
     assert.equal((await f.store.deleteUnreceivedUserMessage(input.sessionId, input.messageId)).status, "deleted");
     assert.equal(await f.store.getSessionItem(input.sessionId, input.messageId), null);
@@ -1738,7 +1738,7 @@ test("live turn completion sends the queued successor once while the shared writ
         senderAckMs:percentile(Array.from(sent,([id,time])=>receipts.get(id)-time)),
         tasks:groups("agent_operations"),deliveries:groups("message_deliveries"),
         linkedMessages:db.prepare(`SELECT COUNT(*) n FROM message_deliveries d
-          JOIN agent_operations t ON t.task_id=d.message_id AND t.target_turn_id=d.provider_turn_id AND t.session_id=d.session_id
+          JOIN agent_operations t ON t.operation_id=d.message_id AND t.target_turn_id=d.provider_turn_id AND t.session_id=d.session_id
           JOIN session_events e ON e.event_id='user-message:'||d.message_id AND e.session_id=d.session_id`).get().n,
         clientReceipts:db.prepare("SELECT COUNT(*) n FROM client_message_receipts").get().n,
         acknowledged:db.prepare("SELECT COUNT(*) n FROM message_deliveries WHERE provider_acknowledged_at IS NOT NULL").get().n,
@@ -1842,7 +1842,7 @@ for (const onlyTerminal of [false, true]) test(`reopen restores a question, rece
   const rejection = assert.rejects(writing,{code:"STORE_CLOSED"});
   await new Promise(resolve=>setImmediate(resolve));
   buffer.stage("recordMessageDispatchReceipt",[{sessionId,deliveryId,reference,timestamp:createdAt,
-    operation:{taskId:messageId,startedAt:createdAt},result:{delivery:"accepted",turnId}}]);
+    operation:{operationId:messageId,startedAt:createdAt},result:{delivery:"accepted",turnId}}]);
   const item = {id:"answer",type:"agentMessage",turnId,text:"reply",status:"completed",presentationRole:"final_answer"};
   // Force a millisecond tie. The answer's ID sorts before the question.
   if (!onlyTerminal) buffer.stageEvent({...dispatchEvent(f,"assistant.message.completed"),receivedAt:createdAt,
@@ -1950,7 +1950,7 @@ test("a real SQLite write lock spills the uncommitted input and retries exactly 
     assert.equal(lock.prepare("SELECT count(*) AS n FROM session_items WHERE id=?").get(input.messageId).n,0);
     lock.exec("ROLLBACK");
   } finally { lock.close(); }
-  assert.equal((await saving).task.taskId,input.messageId);
+  assert.equal((await saving).task.operationId,input.messageId);
   assert.equal(attempts.length,2);
   assert.equal(attempts[0],attempts[1]);
   assert.deepEqual(await readdir(writes.directory),[]);

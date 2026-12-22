@@ -17,20 +17,20 @@ test("mailbox input is fenced across queue writes, Provider echoes and history r
     store.createAgent({ id: "role", name: "test", role: "independentContributor" });
     const projector = new ProviderEventProjector({ store });
     for (const source of ["scheduled_session_task", "session_channel", "mailbox_event"]) {
-      const task = store.enqueueAgentTask({ taskId: `operation:${source}`, sessionId: "session", agentId: "role",
+      const task = store.enqueueAgentTask({ operationId: `operation:${source}`, sessionId: "session", agentId: "role",
         kind: "user", priority: 50, text: "same text as user", source: { type: source, mailboxMessageId: `mailbox:${source}` } });
-      assert.equal(store.upsertTimelineItemProjection("session", { id: task.taskId, type: "userMessage", text: task.text }), false);
+      assert.equal(store.upsertTimelineItemProjection("session", { id: task.operationId, type: "userMessage", text: task.text }), false);
       for (const provider of ["codex", "claude", "openclacky"]) {
         assert.equal(projector.persistItem("session", { id: `${provider}:${source}`, type: "userMessage", text: task.text }, "binding", null, task), false);
       }
       // Simulate an old persisted projection, not an authorized new write.
       store.db.run("INSERT INTO session_items(session_id,id,turn_id,type,text,created_at,turn_status,title) VALUES(?,?,?,?,?,?,'queued','User')",
-        ["session", task.taskId, "queued", "userMessage", task.text, "2026-11-01T00:00:00Z"]);
+        ["session", task.operationId, "queued", "userMessage", task.text, "2026-11-01T00:00:00Z"]);
     }
     store.db.run("INSERT INTO session_items(session_id,id,turn_id,type,text,created_at,turn_status,title) VALUES(?,?,?,?,?,?,'completed','Automation')",
       ["session", "old-automation-event", "event", "automationEvent", "triggered", "2026-11-01T00:00:00Z"]);
     const [receipt] = automationTimelineItems([{ eventId: "live", type: "ScheduledSessionTaskCreated",
-      payload: { task: { taskId: "task", message: { text: "same text as user" } } } }]);
+      payload: { task: { operationId: "task", message: { text: "same text as user" } } } }]);
     store.upsertTimelineItemProjection("session", { ...receipt, rawMetadataJSON: JSON.stringify(receipt) });
     assert.equal(store.upsertTimelineItemProjection("session", { ...receipt, id: "echo" }), false);
     store.upsertTimelineItemProjection("session", { id: "real-user", type: "userMessage", text: "same text as user" });
@@ -57,8 +57,8 @@ test("mailbox input is fenced across queue writes, Provider echoes and history r
 
 test("child outbound correspondence stays out of chat while unrelated correspondence remains", async () => {
   const { isMailboxTimelineInput } = await import("../src/application/mailboxTimelinePolicy.mjs");
-  const item = { type: "userMessage", collaborationDirection: "outbound", collaborationSourceTaskId: "parent", collaborationTargetTaskId: "child" };
+  const item = { type: "userMessage", collaborationDirection: "outbound", collaborationSourceWorkerSessionId: "parent", collaborationTargetWorkerSessionId: "child" };
   assert.equal(isMailboxTimelineInput(item, { areParentAndChild: (a, b) => a === "parent" && b === "child" }), true);
-  assert.equal(isMailboxTimelineInput({ ...item, collaborationTargetTaskId: "unrelated" }, { areParentAndChild: () => false, operationById: () => null }), false);
+  assert.equal(isMailboxTimelineInput({ ...item, collaborationTargetWorkerSessionId: "unrelated" }, { areParentAndChild: () => false, operationById: () => null }), false);
   assert.equal(isMailboxTimelineInput({ type: "userMessage", text: "real user" }, { areParentAndChild: () => false, operationById: () => null }), false);
 });

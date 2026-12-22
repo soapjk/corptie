@@ -16,10 +16,17 @@ export async function clientProjectionFixture(t){
  t.after(async()=>{await seed.close();await rm(directory,{recursive:true,force:true});});
  const agent=seed.createAgent({id:'agent:projection',name:'Projection',role:'independentContributor'});
  const project=seed.createProject({id:'work:projection',name:'Projection',contributorAgentIds:[agent.agentId]});
- const task=seed.createTask({id:'task:projection',projectId:project.id,title:'Projection',mainAgentId:agent.agentId});
+ const task=seed.createWorkerSession({id:'session:projection',projectId:project.id,title:'Projection',mainAgentId:agent.agentId});
  const addSession=(id='session:projection',options={})=>{
-  seed.createSession({id,title:id,sessionKind:'worker',provider:'provider:test',projectId:project.id,taskId:task.id,agentId:agent.agentId,status:'complete',...options});
-  seed.createLogicalSessionRoute({logicalSessionId:`logical:${id}`,legacySessionId:id,providerThreadId:`native:${id}`,providerSessionId:`native:${id}`,providerId:options.provider ?? 'provider:test',boundCwd:directory,sessionName:id.replaceAll(':','_')});
+  const sessionKind = options.sessionKind ?? 'worker';
+  const workerSessionId = sessionKind === 'worker' ? id : null;
+  const logicalSessionId = workerSessionId ?? `logical:${id}`;
+  const projectId = sessionKind === 'assistantChat' ? null : project.id;
+  if (workerSessionId && workerSessionId !== task.id) {
+    seed.createWorkerSession({id:workerSessionId, projectId:project.id, title:'Projection', mainAgentId:agent.agentId});
+  }
+  seed.createSession({id,title:id,sessionKind,provider:'provider:test',projectId,workerSessionId,agentId:agent.agentId,status:'complete',...options});
+  seed.createLogicalSessionRoute({logicalSessionId,sessionKind,projectId,legacySessionId:id,providerThreadId:`native:${id}`,providerSessionId:`native:${id}`,providerId:options.provider ?? 'provider:test',boundCwd:directory,sessionName:id.replaceAll(':','_')});
   return seed.getSession(id);
  };
  return {seed,store,agent,project,task,addSession,directory,sync:clientStateForTest(seed)};

@@ -3,7 +3,7 @@
 const foundationalDelegates = Object.freeze({
   sessionOwnershipRepository: [
     "createOwnedSession", "getSessionOwnership", "updateSessionOwnership", "listOwnedSessionEventsAfter",
-    "resolveHistoricalSessionOwner", "listOwnedSessionChildren", "tombstoneOwnedSession", "readOwnedSessionHierarchyPage", "patchOwnedSessionMetadata"
+    "listOwnedSessionChildren", "tombstoneOwnedSession", "readOwnedSessionHierarchyPage", "patchOwnedSessionMetadata"
   ],
   skillRegistryRepository: [
     "listRegistrySkills", "getRegistrySkill", "createRegistrySkill", "updateRegistrySkill",
@@ -77,7 +77,7 @@ const foundationalDelegates = Object.freeze({
   ],
   automationRepository: [
     "createScheduledSessionTask", "getScheduledSessionTask", "listScheduledSessionTasks",
-    "listTaskIdsWithPendingScheduledWake", "hasPendingScheduledWakeForTask",
+    "listWorkerSessionIdsWithPendingScheduledWake", "hasPendingScheduledWakeForWorkerSession",
     "listSessionIdsWithPendingScheduledWake", "sessionScheduleIndicators", "updateScheduledSessionTask",
     "claimDueScheduledSessionTasks", "listExpiredActiveScheduledSessionTasks",
     "createScheduledSessionRun", "getScheduledSessionRun", "getScheduledSessionRunByKey",
@@ -145,38 +145,39 @@ const domainDelegates = Object.freeze({
     "deleteAgent"
   ],
   associationAuditRepository: [
-    "auditProjectTaskAssociations", "recordAssociationAudit", "listProjectTaskAssociationAudit"
+    "auditProjectWorkerSessionAssociations", "recordAssociationAudit", "listProjectWorkerSessionAssociationAudit"
   ],
   projectRepository: [
     "createProject", "listProjects", "listClientProjectPage",
     "getProject", "listProjectContributors", "replaceProjectContributors",
     "updateProject", "deleteProject", "assertProjectAssociations"
   ],
-  taskRepository: [
-    "listTaskCoordinationDispatches",
-    "createTask", "setTaskCreationState", "getTaskCreationOrigin", "listTasks",
-    "listTasksByProject", "listTaskPage", "getTask",
-    "getTaskWorkspaceContext", "getTaskBySessionId", "setTaskArchived",
-    "updateTask", "getTaskSnapshot", "listTaskSnapshots",
-    "reviseTask", "assertTaskAssociations", "addTaskDependency",
-    "removeTaskDependency", "listTaskDependencies", "listTaskDependents"
+  workerSessionRepository: [
+    "listWorkerSessionCoordinationDispatches",
+    "createWorkerSession", "setWorkerSessionCreationState", "getWorkerSessionCreationOrigin", "listWorkerSessions",
+    "listWorkerSessionsByProject", "listWorkerSessionPage", "getWorkerSession",
+    "getWorkerSessionWorkspaceContext", "getWorkerSessionBySessionId", "setWorkerSessionArchived",
+    "updateWorkerSession", "getWorkerSessionSnapshot", "listWorkerSessionSnapshots",
+    "reviseWorkerSession", "assertWorkerSessionAssociations", "addWorkerSessionDependency",
+    "removeWorkerSessionDependency", "listWorkerSessionDependencies", "listWorkerSessionDependents"
   ],
-  taskHierarchyRepository: [
-    "assertParentForCreate", "bumpHierarchyRevision", "hasTaskChildren", "readTaskDeliveryParticipation", "hierarchySummaries",
-    "listTaskHierarchyPage", "getTaskDeliveryBinding", "bindTaskDeliveryWorktree",
-    "assertStandaloneWorktreeMutation", "taskHierarchyAncestors"
+  workerSessionHierarchyRepository: [
+    "assertParentForCreate", "bumpHierarchyRevision", "hasWorkerSessionChildren", "readWorkerSessionDeliveryParticipation", "hierarchySummaries",
+    "listWorkerSessionHierarchyPage", "getWorkerSessionDeliveryBinding", "bindWorkerSessionDeliveryWorktree",
+    "assertStandaloneWorktreeMutation", "workerSessionHierarchyAncestors"
   ],
   artifactRepository: [
+    "listArtifactsReferencedByWorkerSession", "countArtifactsReferencedByWorkerSession",
     "listArtifactsReferencedBySession", "countArtifactsReferencedBySession",
     "createArtifactMetadata", "getArtifact", "listArtifacts", "resourceArtifactPage",
-    "listArtifactContextCandidates", "listArtifactContextVersions", "listArtifactsByProject", "countArtifactsByProject", "listArtifactsReferencedByTask",
-    "countArtifactsReferencedByTask", "listArtifactVersionsByArtifactIds", "listArtifactReferencesByArtifactIds",
+    "listArtifactContextCandidates", "listArtifactContextVersions", "listArtifactsByProject", "countArtifactsByProject",
+    "listArtifactVersionsByArtifactIds", "listArtifactReferencesByArtifactIds",
     "listArtifactAuditByArtifactIds", "updateArtifact", "upsertArtifactSearchDocument",
     "searchArtifactDocuments", "createArtifactVersion", "getArtifactVersion", "relocateArtifactVersion",
     "listArtifactVersions", "createArtifactReference", "getArtifactWorkerCreateOperation",
     "createArtifactWorkerCreateOperation", "getArtifactWorkerPublishOperation", "createArtifactWorkerPublishOperation",
-    "getArtifactAuthorizationRecords", "getArtifactReference", "listArtifactReferences", "createTaskFileReference",
-    "getTaskFileReference", "listTaskFileReferences", "updateArtifactReference",
+    "getArtifactAuthorizationRecords", "getArtifactReference", "listArtifactReferences", "createWorkerSessionFileReference",
+    "getWorkerSessionFileReference", "listWorkerSessionFileReferences", "updateArtifactReference",
     "appendArtifactAudit", "listArtifactAudit", "createArtifactContentOperation",
     "updateArtifactContentOperation", "listIncompleteArtifactContentOperations", "recordArtifactUsage",
     "getArtifactTurnReadUsage", "reserveArtifactTurnRead", "adjustArtifactTurnReadReservation",
@@ -189,23 +190,23 @@ const domainDelegates = Object.freeze({
     "createWorktreeIntegrationJob", "createWorktreeIntegrationJobIdempotently", "retireWorktreeIntegrationJob",
     "getWorktreeIntegrationJob", "getWorktreeIntegrationJobByIdempotencyKey", "listWorktreeIntegrationJobs",
     "getLatestWorktreeIntegrationJob", "readIntegrationBlockerId","listOverlappingQueuedJobIds","findReplacementIntegrationJobId","listIntegrationRecoveryIds",
-    "listWorktreeIntegrationJobsForWorktree", "getActiveWorktreeIntegrationJobForConflictTask",
+    "listWorktreeIntegrationJobsForWorktree", "getActiveWorktreeIntegrationJobForConflictWorkerSession",
     "listRecoverableWorktreeIntegrationJobs", "updateWorktreeIntegrationJob"
   ],
   sessionEventRepository: [
     "getSessionEventByIdentity", "getSessionEvent"
   ],
-  taskCompletionRepository: [
-    "createTaskCompletionIntent", "getTaskCompletionIntent", "getTaskCompletionIntentByTokenHash",
-    "getTaskCompletionIntentByRequest", "getTaskCompletionOperationByIdempotency", "getTaskCompletionOperation",
-    "listTaskCompletionOperations", "recordRejectedTaskCompletion", "recordRejectedTaskCompletionBypass",
+  workerSessionCompletionRepository: [
+    "createWorkerSessionCompletionIntent", "getWorkerSessionCompletionIntent", "getWorkerSessionCompletionIntentByTokenHash",
+    "getWorkerSessionCompletionIntentByRequest", "getWorkerSessionCompletionOperationByIdempotency", "getWorkerSessionCompletionOperation",
+    "listWorkerSessionCompletionOperations", "recordRejectedWorkerSessionCompletion", "recordRejectedWorkerSessionCompletionBypass",
     "recordChildDeliveryConsent"
   ],
-  taskDeletionRepository: [
-    "deleteTask", "markTaskDeletion", "beginTaskDeletionOperation",
-    "getTaskDeletionOperation", "getTaskDeletionOperationByKey", "listRecoverableTaskDeletionOperations",
-    "updateTaskDeletionOperation", "markTaskWorktreeRemoved", "listTaskDeletionBlockingAssociations",
-    "finalizeTaskDeletion"
+  workerSessionDeletionRepository: [
+    "deleteWorkerSession", "markWorkerSessionDeletion", "beginWorkerSessionDeletionOperation",
+    "getWorkerSessionDeletionOperation", "getWorkerSessionDeletionOperationByKey", "listRecoverableWorkerSessionDeletionOperations",
+    "updateWorkerSessionDeletionOperation", "markWorkerSessionWorktreeRemoved", "listWorkerSessionDeletionBlockingAssociations",
+    "finalizeWorkerSessionDeletion"
   ],
   memorySkillRepository: [
     "readPreferenceCandidates",

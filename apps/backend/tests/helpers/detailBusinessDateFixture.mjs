@@ -13,16 +13,16 @@ export async function detailBusinessDateFixture() {
     project: { id: "date-project", name: "Date fixture Project" } };
   const timestamps = [null, "2026-03-08T01:59:59-08:00", "2026-03-08T03:00:00-07:00", "2026-11-01T01:30:00-07:00",
     "2026-11-01T01:30:00-08:00", "2026-10-11T12:00:00+08:00", "2026-10-11T04:00:00Z", "2024-02-29T23:59:59.123+05:30"];
-  const rows = Array.from({ length: 21 }, (_, i) => ({ taskId: `schedule:${i}`, name: `计划 ${i}`, status: "active", scheduleType: "once",
+  const rows = Array.from({ length: 21 }, (_, i) => ({ automationId: `schedule:${i}`, name: `计划 ${i}`, status: "active", scheduleType: "once",
     nextRunAt: timestamps[i % timestamps.length], runAt: i === 0 ? null : "2026-10-10T04:00:00Z", timezone: "America/Los_Angeles",
     message: "do-not-export-secret" }));
   const ports = createDetailBusinessReadPorts({
-    store: { countArtifactsReferencedByTask: () => 1, listMemoryPage: () => ({ items: [], hasMore: false }),
+    store: { countArtifactsReferencedBySession: () => 1, listMemoryPage: () => ({ items: [], hasMore: false }),
       listMemoryRecallAudit: () => [{ id: "recall", phase: "planning", mode: "automatic", reason: "eligible",
         createdAt: "2026-10-11T12:00:00+08:00", selectedIds: [], candidateIds: [], diagnostics: { injection: { status: "injected" } } }] },
     references: { list: () => [{ referenceId: "reference", targetType: "webURL", displayName: "只读引用", locator: "https://do-not-export.invalid" }] },
-    artifacts: { listForTask: () => [{ artifactId: "artifact", title: "固定 Artifact", currentVersion: 3,
-      references: [{ referenceId: "artifact-reference", taskId: "date-task", required: true, versionPolicy: "fixed", pinnedVersion: 2,
+    artifacts: { listForSession: () => [{ artifactId: "artifact", title: "固定 Artifact", currentVersion: 3,
+      references: [{ referenceId: "artifact-reference", sessionId: "date-session", required: true, versionPolicy: "fixed", pinnedVersion: 2,
         pinnedHash: "a".repeat(64), pendingVersion: 3, pendingHash: "b".repeat(64) }], storageKey: "/do-not-export" }] },
     schedules: { list: () => rows }, providerRegistry: { descriptors: () => [{ id: "fixture-provider", displayName: "Provider" }], supports: () => true },
     observability: { latestSummary: () => ({ identity: { logicalSessionId: scope.logicalSessionId, turnExecutionId: "turn" },

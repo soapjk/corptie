@@ -15,10 +15,10 @@ test("defaults are cold-start fallback and all eight slots can be learned", () =
   const rows = Array.from({ length: 8 }, (_, index) => ({ text: `常用指令${index}`, count: 4 }));
   const populated = rankQuickMessages(rows, [], "a");
   assert.equal(populated.items.length, 8);
-  assert.ok(populated.items.every(item => item.scope === "task"));
+  assert.ok(populated.items.every(item => item.scope === "workerSession"));
   const repeatedDefault = rankQuickMessages([{ text: "继续", count: 5 }], [], "a");
   assert.equal(repeatedDefault.items.find(item => item.text === "继续").id, empty.items[0].id);
-  assert.equal(repeatedDefault.items[0].scope, "task");
+  assert.equal(repeatedDefault.items[0].scope, "workerSession");
   assert.equal(repeatedDefault.items[0].count, 5);
   assert.equal(repeatedDefault.items.filter(item => item.text === "继续").length, 1);
   const partial = rankQuickMessages(rows.slice(0, 6), [], "a");
@@ -43,14 +43,14 @@ test("question mark widths share frequency and identity while preserving the lat
 });
 
 test("short exact repeats rank before common defaults; sensitive/attachment content stays out", () => {
-  const row = (text, task_id = "a", extra = {}) => ({ text, task_id, ...extra });
+  const row = (text, worker_session_id = "a", extra = {}) => ({ text, worker_session_id, ...extra });
   const result = rankQuickMessages([
     row("检查布局"), row(" 检查布局 "), row("检查布局"),
     row("一次性的消息"), row("secret=private"), row("secret=private"),
     row("图片检查", "a", { raw_metadata_json: '{"images":[{}]}' }),
     row("图片检查", "a", { raw_metadata_json: '{"images":[{}]}' })
   ], [row("继续"), row("继续"), row("继续", "b")], "a");
-  assert.equal(result.taskId, "a");
+  assert.equal(result.workerSessionId, "a");
   assert.equal(result.items[0].text, "检查布局");
   assert.equal(result.items[0].count, 3);
   assert.equal(result.items[1].scope, "common");
@@ -62,7 +62,7 @@ test("short exact repeats rank before common defaults; sensitive/attachment cont
   }
 });
 
-test("real SQLite read worker isolates Tasks, merges their Sessions across Providers and matches mobile contract", async () => {
+test("real SQLite read worker isolates workers across Providers and matches mobile contract", async () => {
   const directory = await mkdtemp(join(tmpdir(), "corptie-quick-messages-"));
   const dbPath = join(directory, "db.sqlite"), configPath = join(directory, "config.json");
   const store = new CorptieStore({ dbPath, configPath, dataRoot: directory });
@@ -71,17 +71,17 @@ test("real SQLite read worker isolates Tasks, merges their Sessions across Provi
     await store.initialize();
     const agent = store.createAgent({ id: "agent:quick", name: "Quick messages" });
     store.createProject({ id: "w", name: "Project", contributorAgentIds: [agent.agentId] });
-    for (const id of ["a", "b"]) store.createTask({ id, projectId: "w", title: id });
-    for (const [id, provider, taskId] of [["a1", "codex-app-server", "a"], ["a2", "claude-code", "a"], ["b1", "openclacky", "b"]]) {
-      store.upsertSession({ id, title: id, agent: "Agent", provider, status: "complete", taskId, projectId: "w" });
+    for (const id of ["a", "b", "c"]) store.createWorkerSession({ id, projectId: "w", title: id });
+    for (const [id, provider, workerSessionId] of [["a1", "codex-app-server", "a"], ["c1", "claude-code", "c"], ["b1", "openclacky", "b"]]) {
+      store.upsertSession({ id, title: id, agent: "Agent", provider, status: "complete", sessionKind: "worker", workerSessionId, projectId: "w" });
     }
     let sequence = 0;
     function message(sessionId, text, extra = {}) {
       store.upsertTimelineItemProjection(sessionId, { id: `m${++sequence}`, type: "userMessage", text, ...extra });
     }
-    message("a1", "检查布局"); message("a2", "检查布局");
+    message("a1", "检查布局"); message("a1", "检查布局");
     message("b1", "检查接口"); message("b1", "检查接口");
-    message("a1", "继续"); message("a2", "继续"); message("b1", "继续");
+    message("a1", "继续"); message("a1", "继续"); message("b1", "继续");
     message("a1", "自动化输入", { presentationRole: "automation" });
     message("a1", "自动化输入", { presentationRole: "automation" });
     message("a1", "协作请求", { presentationRole: "collaboration" });
@@ -91,9 +91,11 @@ test("real SQLite read worker isolates Tasks, merges their Sessions across Provi
     const desktop = await pool.readQuickMessages({ sessionId: "a1" });
     const api = new ClientSessionAPI({ store, readWindow: async () => ({}), actions: () => ({}),
       quickMessages: sessionId => pool.readQuickMessages({ sessionId }) });
-    const mobile = await api.quickMessages({ deviceId: "d" }, "a2");
+    const mobile = await api.quickMessages({ deviceId: "d" }, "a1");
     assert.deepEqual(mobile, desktop);
-    assert.ok(desktop.items.some(item => item.text === "检查布局" && item.scope === "task" && item.count === 2));
+    const isolated = await pool.readQuickMessages({ sessionId: "c1" });
+    assert.ok(!isolated.items.some(item => item.text === "检查布局"));
+    assert.ok(desktop.items.some(item => item.text === "检查布局" && item.scope === "workerSession" && item.count === 2));
     assert.ok(!desktop.items.some(item => /检查接口|自动化|协作|失败/.test(item.text)));
     const other = await pool.readQuickMessages({ sessionId: "b1" });
     assert.ok(other.items.some(item => item.text === "检查接口"));
@@ -125,9 +127,9 @@ test("real SQLite read worker isolates Tasks, merges their Sessions across Provi
       "tool traffic does not erase cross-Task common-message history");
     console.log(`quick-message worker: 23k extra history rows, ${elapsed.toFixed(1)}ms, ${historical.items.length} output items`);
     for (let index = 0; index < 8; index++) {
-      message("a1", `常用操作${index}`); message("a2", `常用操作${index}`);
+      message("a1", `常用操作${index}`); message("a1", `常用操作${index}`);
     }
-    const full = await api.quickMessages({ deviceId: "d" }, "a2");
+    const full = await api.quickMessages({ deviceId: "d" }, "a1");
     assert.equal(full.items.length, 8);
     assert.ok(full.items.every(item => item.scope !== "default"));
     assert.deepEqual(full, await pool.readQuickMessages({ sessionId: "a1" }));

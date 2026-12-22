@@ -17,8 +17,8 @@ function mailboxProjection(body) {
       LEFT JOIN session_collaboration_messages m ON m.message_id=d.message_id
       LEFT JOIN session_collaboration_batch_items i ON i.delivery_id=d.delivery_id
       LEFT JOIN session_collaboration_batches b ON b.batch_id=i.batch_id
-      LEFT JOIN agent_operations op ON op.task_id=mm.operation_id
-      LEFT JOIN agent_operations cop ON cop.task_id=b.operation_id
+      LEFT JOIN agent_operations op ON op.operation_id=mm.operation_id
+      LEFT JOIN agent_operations cop ON cop.operation_id=b.operation_id
       LEFT JOIN session_turns adopted ON adopted.session_id=mm.adopted_provider_session_id
         AND adopted.binding_id=mm.adopted_binding_id AND adopted.turn_id=mm.adopted_turn_id
       LEFT JOIN message_deliveries external_delivery ON external_delivery.delivery_id=json_extract(op.source_json,'$.deliveryId')
@@ -67,7 +67,7 @@ export function createSessionMailboxRecords(store) {
         AND COALESCE(d.status,'pending') IN ('pending','queued') AND (op.status IS NULL OR op.status='queued') THEN 1 ELSE 0 END) AS pending,
       SUM(CASE WHEN mm.read_at IS NULL THEN 1 ELSE 0 END) AS unread
       FROM session_mailbox_messages mm LEFT JOIN session_collaboration_deliveries d ON d.delivery_id=mm.channel_delivery_id
-      LEFT JOIN agent_operations op ON op.task_id=mm.operation_id WHERE mm.recipient_session_id=?`, [id]);
+      LEFT JOIN agent_operations op ON op.operation_id=mm.operation_id WHERE mm.recipient_session_id=?`, [id]);
     },
 
     markRead(readAt, updatedAt, messageId) {
@@ -78,12 +78,12 @@ export function createSessionMailboxRecords(store) {
       return store.selectOne("SELECT 1 FROM session_mailbox_pending_operations WHERE message_id=?", [messageId]);
     },
 
-    setOperation(taskId, messageId) {
-      return store.db.run("UPDATE session_mailbox_messages SET operation_id=? WHERE message_id=?", [taskId, messageId]);
+    setOperation(operationId, messageId) {
+      return store.db.run("UPDATE session_mailbox_messages SET operation_id=? WHERE message_id=?", [operationId, messageId]);
     },
 
-    prioritizeOperation(updatedAt, taskId) {
-      return store.db.run("UPDATE agent_operations SET priority=90,updated_at=? WHERE task_id=?", [updatedAt, taskId]);
+    prioritizeOperation(updatedAt, operationId) {
+      return store.db.run("UPDATE agent_operations SET priority=90,updated_at=? WHERE operation_id=?", [updatedAt, operationId]);
     },
 
     requestManual(updatedAt, messageId) {
@@ -156,7 +156,7 @@ export function createSessionMailboxRecords(store) {
 
     dispatchState(sourceType, sourceId, logicalSessionId, idempotencyKey) {
       return store.selectOne(`SELECT m.message_id,COALESCE(m.operation_id,
-      json_extract(p.descriptor_json,'$.taskId')) AS operation_id FROM session_mailbox_messages m
+      json_extract(p.descriptor_json,'$.operationId')) AS operation_id FROM session_mailbox_messages m
       LEFT JOIN session_mailbox_pending_operations p USING(message_id)
       WHERE m.source_type=? AND m.source_id=? AND m.recipient_session_id=?
       AND json_extract(m.authorization_json,'$.idempotencyKey')=?`, [sourceType, sourceId, logicalSessionId, idempotencyKey]);
@@ -173,7 +173,7 @@ export function createSessionMailboxRecords(store) {
     },
 
     pendingDispatches() {
-      return store.selectAll(`SELECT task_id FROM agent_operations WHERE status IN ('queued','running')
+      return store.selectAll(`SELECT operation_id FROM agent_operations WHERE status IN ('queued','running')
       AND json_extract(source_json,'$.type')='scheduled_session_task'
       AND json_extract(source_json,'$.mailboxMessageId') IS NULL`);
     },

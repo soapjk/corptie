@@ -71,7 +71,7 @@ export class AsyncCorptieStore {
       "readMemoryExtractionCandidates", "readLegacyMemoryClassificationPage",
       "synchronizeMailboxQueuePage", "drainArtifactIndexJobs", "memorySchedulerFinishMemoryExtractionJob"
     ]);
-    const bulkReads = new Set(["artifactListForTask", "readClientControlPlaneSnapshot", "readSessionSync"]);
+    const bulkReads = new Set(["artifactListForSession", "readClientControlPlaneSnapshot", "readSessionSync"]);
     const interactive = new Set([
       "admitUserMessage", "settleRuntimeQueueDispatch", "beginMessageDispatch", "getSessionReferenceData",
       "readStoreWriteReceipt", "stageActiveMessageAudits"

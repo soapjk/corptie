@@ -1,4 +1,4 @@
-const reads = ["readEntityTaskPresentation", "readEntityTaskPage", "readEntityTaskHierarchyPage", "readMissingRegistrySkills",
+const reads = ["readEntityWorkerSessionPresentation", "readEntityWorkerSessionPage", "readEntityWorkerSessionHierarchyPage", "readMissingRegistrySkills",
   "listRoles", "getRole", "getRegistrySkill", "listRegistrySkillIdsForAgent"];
 const writes = ["createRoleWithRegistrySkillsIdempotently", "updateRoleWithRegistrySkills", "updateRole", "deleteRole"];
 export const entityPresentationDomainOperations = Object.freeze(Object.fromEntries([

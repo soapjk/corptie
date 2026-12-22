@@ -1,6 +1,6 @@
 // 助手对话服务（03 §16.4 / 07 agent.assistant.chat）：自然语言 → 元操作工具调用。
 //
-// 助手复用 owner_type 管理接口（project.*/task.*/memory.* 等）作为 assistant_tools，
+// 助手复用 owner_type 管理接口（project.*/workerSession.*/memory.* 等）作为 assistant_tools，
 // 把「用户自然语言指令」翻译为这些调用。
 //
 // 意图识别可注入 LLM（intentResolver，function-calling 风格）：
@@ -20,7 +20,7 @@ const ASSISTANT_TOOLS_PROMPT = [
   "Decide which tool to call and return ONLY JSON.",
   "Tools:",
   'project.create: { "name": string } — create a project',
-  'task.create: { "title": string, "projectId": string? } — create a work item/task',
+  'workerSession.create: { "title": string, "projectId": string? } — create a TaskSession',
   'agent.create: { "name": string, "provider": string? } — create an agent',
   'agent.list: {} — list agents',
   'agent.delete: { "name": string } — delete an agent by name',
@@ -108,7 +108,7 @@ export class AssistantService {
       return { tool: "project.create", args: { name: this.extractName(text) } };
     }
     if (/建|创建|新建/.test(text) && /工作项|任务|task|work.?item/i.test(text)) {
-      return { tool: "task.create", args: { title: this.extractName(text) } };
+      return { tool: "workerSession.create", args: { title: this.extractName(text) } };
     }
     if (/建|创建|新建/.test(text) && /agent|智能体|助手/i.test(text)) {
       return { tool: "agent.create", args: { name: this.extractName(text) } };
@@ -148,10 +148,10 @@ export class AssistantService {
           }
         ];
       }
-      case "task.create": {
+      case "workerSession.create": {
         if (!(await this.projectService.listProjects()).length) return [{ role: "user", content },
-          { role: "assistant", content: "请先新建项目并选择 Contributor Agent，然后通过新建 Task 表单创建 Task 与会话。" }];
-        return [{ role: "user", content }, { role: "assistant", content: "请使用“新建 Task”表单创建。Task 和会话必须一起完成创建。" }];
+          { role: "assistant", content: "请先新建项目并选择角色，然后新建任务会话。" }];
+        return [{ role: "user", content }, { role: "assistant", content: "请使用“新建任务会话”表单创建。" }];
       }
       case "agent.create": {
         const agent = await this.store.createAgent({

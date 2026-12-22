@@ -9,14 +9,14 @@ import { EventEmitter } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 
 function setup(kind = "worker") {
-  const session = { id: "legacy", sessionKind: kind, taskId: kind === "worker" ? "task" : null, projectId: "project" };
-  const task = { id: "task", project_id: "project", title: "Task", description: "Description", acceptance_criteria: "Acceptance",
+  const session = { id: "legacy", sessionKind: kind, workerSessionId: kind === "worker" ? "logical:sample" : null, projectId: "project" };
+  const task = { id: "logical:sample", legacy_session_id: session.id, project_id: "project", title: "Task", description: "Description", acceptance_criteria: "Acceptance",
     verification_criteria: "Verification", rawMetadata: "SECRET" };
   const project = { id: "project", name: "Project", description: "Overview", credentials: "SECRET" };
   const store = { getSession: id => id === "legacy" ? session : null,
-    getLogicalSession: () => null, getLogicalSessionByLegacySessionId: () => ({ logicalSessionId: "logical:sample" }),
-    getTask: () => task, getProject: () => project };
-  const service = new DetailDocumentService(store, { modules: ["session", "summary", "task", "project"] });
+    getLogicalSession: () => null, getLogicalSessionByLegacySessionId: () => ({ logicalSessionId: "logical:sample", legacySessionId: session.id, sessionKind: kind, projectId: session.projectId }),
+    getWorkerSession: () => task, getProject: () => project };
+  const service = new DetailDocumentService(store, { modules: ["session", "summary", "workerSession", "project"] });
   return { session, task, project, store, service };
 }
 
@@ -24,7 +24,7 @@ test("Task definitions use existing components, omit retired definition fields a
   const { service } = setup(), document = service.snapshot("legacy");
   validateDetailContract(document, "Document");
   const task = document.cards.find(card => card.id === "task-information");
-  assert.deepEqual(task.data, { taskId: "task", title: "Task" });
+  assert.deepEqual(task.data, { workerSessionId: "logical:sample", title: "Task" });
   assert.equal(task.nodes.some(node => node.id === "definition"), false);
   assert.doesNotMatch(JSON.stringify(document), /SECRET|rawMetadata|credentials/);
   validateDetailV2Envelope(service.v2Snapshot("legacy"), "State");
@@ -44,7 +44,7 @@ test("business selection follows explicit Session kind across all Provider names
     session.external = { provider, credentials: "SECRET" };
     assert.strictEqual(service.snapshot("legacy"), before);
   }
-  session.sessionKind = "assistantChat"; session.taskId = "task"; session.summary = "Chat summary";
+  session.sessionKind = "assistantChat"; session.workerSessionId = "task"; session.summary = "Chat summary";
   assert.deepEqual(service.snapshot("legacy").order, ["session-info", "session-summary"]);
 });
 
@@ -54,7 +54,7 @@ test("Task updates replace only Task data; unrelated token events reuse module/c
   service.invalidate({ resourceType: "session", sessionId: "logical:sample" });
   assert.strictEqual(service.snapshot("legacy"), before);
   task.title = "New description";
-  service.invalidate({ resourceType: "task", taskId: "task" });
+  service.invalidate({ resourceType: "workerSession", workerSessionId: "logical:sample" });
   const next = service.snapshot("legacy");
   assert.deepEqual(detailPatch(before, next).upsertCards.map(card => card.id), ["task-information"]);
   assert.strictEqual(next.cards[0], before.cards[0]);
@@ -89,9 +89,9 @@ test("module input comparison is bounded and retains trees when non-display fact
 test("scoped dependency hints only project affected modules; explicit refresh reads current facts", () => {
   const { service, task, project } = setup(), before = service.snapshot("legacy");
   task.title = "Updated"; project.name = "Not invalidated yet";
-  service.invalidate({ resourceType: "task", taskId: "different-task" });
+  service.invalidate({ resourceType: "workerSession", workerSessionId: "different-task" });
   assert.strictEqual(service.snapshot("legacy", { invalidatedOnly: true }), before);
-  service.invalidate({ resourceType: "task", taskId: "task" });
+  service.invalidate({ resourceType: "workerSession", workerSessionId: "logical:sample" });
   const delivered = service.snapshot("legacy", { invalidatedOnly: true });
   assert.equal(delivered.cards[1].data.title, "Updated");
   assert.strictEqual(delivered.cards[0], before.cards[0]);

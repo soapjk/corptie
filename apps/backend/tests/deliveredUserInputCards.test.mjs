@@ -7,7 +7,7 @@ test("legacy card repair requires one accepted reply on the same Session and bin
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   db.exec(`CREATE TABLE session_items(session_id,id,binding_id,created_at,raw_metadata_json,type,status);
-    CREATE TABLE agent_operations(session_id,task_id,target_turn_id,text,kind,created_at);
+    CREATE TABLE agent_operations(session_id,operation_id,target_turn_id,text,kind,created_at);
     CREATE TABLE message_deliveries(session_id,message_id,provider_turn_id,binding_id);`);
   const input = {schemaVersion:1, responseMode:"message", questions:[{id:"q", question:"Choose", options:[{label:"A"}]}]};
   for (const id of ["ok","duplicate","unconfirmed","foreign","missing","claimed"]) {

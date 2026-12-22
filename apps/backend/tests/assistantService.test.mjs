@@ -47,7 +47,7 @@ test("assistant.chat 建工作项在没有项目时要求先创建带 Contributo
     const response = result.messages[1];
     assert.equal(response.role, "assistant");
     assert.match(response.content, /先新建项目并选择 Contributor Agent/);
-    assert.deepEqual(store.listTasks(), []);
+    assert.deepEqual(store.listWorkerSessions(), []);
   } finally {
     await store.close();
     await rm(directory, { recursive: true, force: true });

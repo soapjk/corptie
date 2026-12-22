@@ -4,16 +4,16 @@ export function rejectDevelopmentPreviewWrite({ request, response, url, developm
     // Fail closed: GET alone is insufficient (some inventory APIs probe tools).
     const readable = ["/health", "/child-progress/notices", "/settings", "/settings/task-creation", "/first-run", "/events", "/sessions", "/search",
       "/state/snapshot", "/state/changes", "/state/events", "/session-timelines/revisions", "/provider-model-usage",
-      "/projects", "/tasks", "/agents", "/workspaces", "/repositories", "/artifacts", "/resources", "/memories",
+      "/projects", "/worker-sessions", "/agents", "/workspaces", "/repositories", "/artifacts", "/resources", "/memories",
       "/automations", "/scheduled-tasks", "/scheduled-session-tasks"].includes(url.pathname)
       || /^\/sessions\/[^/]+\/(stored-snapshot|history|coordination-history|timeline\/window|timeline\/changes|events|usage|quick-messages|context-references|images|resources|fork|worktree-detail)$/.test(url.pathname)
       || /^\/sessions\/[^/]+\/mailbox(?:\/messages\/[^/]+)?$/.test(url.pathname)
       || /^\/sessions\/[^/]+\/detail(?:\/(events|capabilities))?$/.test(url.pathname)
       || /^\/sessions\/[^/]+\/detail\/receipts\/[A-Za-z0-9_-]{8,128}$/.test(url.pathname)
-      || /^\/projects\/[^/]+(?:\/(tasks|artifacts|task-hierarchy|local-state))?$/.test(url.pathname)
+      || /^\/projects\/[^/]+(?:\/(worker-sessions|artifacts|worker-session-hierarchy|local-state))?$/.test(url.pathname)
       || /^\/worktree-management\/repositories(?:\/[^/]+(?:\/branches)?)?$/.test(url.pathname)
       || /^\/worktree-management\/repositories\/[^/]+\/worktrees\/[^/]+\/(?:local-state|diff)$/.test(url.pathname)
-      || /^\/tasks\/[^/]+(?:\/(sessions|snapshots|artifacts|integration-acceptance|startup-recovery|child-delivery|child-deliveries))?$/.test(url.pathname)
+      || /^\/worker-sessions\/[^/]+(?:\/(sessions|snapshots|artifacts|integration-acceptance|startup-recovery|child-delivery|child-deliveries))?$/.test(url.pathname)
       || /^\/child-deliveries\/[^/]+$/.test(url.pathname)
       || /^\/artifacts\/[^/]+$/.test(url.pathname)
       || /^\/resources\/[^/]+(?:\/read)?$/.test(url.pathname)

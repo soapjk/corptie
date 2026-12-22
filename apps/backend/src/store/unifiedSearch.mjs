@@ -1,3 +1,4 @@
+import { activeWorkerSessionSQL } from "./workerSessionScope.mjs";
 import { historyVisibility } from "./historyReadSources.mjs";
 import { createHash } from "node:crypto";
 
@@ -73,13 +74,26 @@ export function unifiedSearch(store, input) {
   const pattern='%'+q.replaceAll('\\','\\\\').replaceAll('%','\\%').replaceAll('_','\\_')+'%';
   const sources=[], params=[];
   const titleRank=(field)=>`CASE WHEN lower(${field})=lower(?) THEN 0 WHEN lower(${field}) LIKE lower(?) ESCAPE '\\' THEN 1 ELSE 2 END`;
-  const addTitles=(kind,table,title,projectColumn,session,task,archive)=>{
-    sources.push(`SELECT '${kind}' AS kind, '${kind}:'||x.id AS id,x.id AS resourceId,${title} AS title,'' AS snippet,x.updated_at AS createdAt,${projectColumn} AS projectId,${session} AS sessionId,${task} AS taskId,NULL AS messageId,${archive} AS archived,${titleRank(title)} AS rank FROM ${table} x WHERE ${title} LIKE ? ESCAPE '\\' ${projectId?'AND '+projectColumn+'=?':''} ${archived==='exclude'?'AND NOT ('+archive+')':''}`);
-    params.push(q,pattern.slice(1),pattern,...(projectId?[projectId]:[]));
-  };
+  // Resolve titles and visibility at read time, including results from the message index.
+  // A worker must have its own live logical binding. Unbound chats keep their public link.
+  const visibleSession=`s.deleted_at IS NULL AND l.deleted_at IS NULL
+    AND (l.logical_session_id IS NULL OR l.project_id IS s.project_id)
+    AND (s.session_kind IS NOT 'worker' OR (${activeWorkerSessionSQL}))
+    ${projectId?'AND s.project_id=?':''} ${archived==='exclude'?'AND s.archived=0 AND COALESCE(l.archived,0)=0':''}`;
+  const sessionTitle = 'COALESCE(l.title,s.title)';
+  const workerId = "CASE WHEN l.session_kind='worker' THEN l.logical_session_id END";
   if(scope!=='messages') {
-    addTitles('project','projects','x.name','x.id','NULL','NULL',"x.status='archived'");
-    addTitles('session','sessions','x.title','x.project_id','x.id','x.task_id','x.archived');
+    sources.push(`SELECT 'project' AS kind, 'project:'||x.id AS id,x.id AS resourceId,x.name AS title,
+      '' AS snippet,x.updated_at AS createdAt,x.id AS projectId,NULL AS sessionId,NULL AS workerSessionId,
+      x.status='archived' AS archived,${titleRank('x.name')} AS rank FROM projects x
+      WHERE x.name LIKE ? ESCAPE '\\' ${projectId?'AND x.id=?':''} ${archived==='exclude'?"AND x.status<>'archived'":''}`);
+    params.push(q,pattern.slice(1),pattern,...(projectId?[projectId]:[]));
+    sources.push(`SELECT 'session' AS kind,'session:'||s.id AS id,s.id AS resourceId,${sessionTitle} AS title,
+      '' AS snippet,COALESCE(l.updated_at,s.updated_at) AS createdAt,s.project_id AS projectId,s.id AS sessionId,
+      ${workerId} AS workerSessionId,NULL AS messageId,(s.archived OR COALESCE(l.archived,0)) AS archived,
+      ${titleRank(sessionTitle)} AS rank FROM sessions s LEFT JOIN logical_sessions l ON l.legacy_session_id=s.id
+      WHERE ${sessionTitle} LIKE ? ESCAPE '\\' AND ${visibleSession}`);
+    params.push(q,pattern.slice(1),pattern,...(projectId?[projectId]:[]));
   }
   if(scope!=='titles') {
     // Until backfill completes, read the projection to avoid incomplete history
@@ -87,10 +101,10 @@ export function unifiedSearch(store, input) {
     const searchableIndex=indexed && ready;
     const match=searchableIndex && [...q].length>=3;
     const content=searchableIndex?'f.text':text('i');
-    sources.push(`SELECT 'message' AS kind,'message:'||i.id AS id,i.id AS resourceId,s.title AS title,substr(${content},max(1,instr(lower(${content}),lower(?))-60),240) AS snippet,i.created_at AS createdAt,COALESCE(s.project_id,t.project_id) AS projectId,s.id AS sessionId,s.task_id AS taskId,i.id AS messageId,s.archived AS archived,3 AS rank FROM session_items i JOIN sessions s ON s.id=i.session_id LEFT JOIN tasks t ON t.id=s.task_id ${searchableIndex?'JOIN conversation_search_v1 f ON f.rowid=i.rowid':''} WHERE ${eligible('i')} ${historyVisibility(db,'i')} AND ${match?'conversation_search_v1 MATCH ?':content+" LIKE ? ESCAPE '\\'"} ${projectId?'AND COALESCE(s.project_id,t.project_id)=?':''} ${archived==='exclude'?'AND s.archived=0':''}`);
+    sources.push(`SELECT 'message' AS kind,'message:'||i.id AS id,i.id AS resourceId,${sessionTitle} AS title,substr(${content},max(1,instr(lower(${content}),lower(?))-60),240) AS snippet,i.created_at AS createdAt,s.project_id AS projectId,s.id AS sessionId,${workerId} AS workerSessionId,i.id AS messageId,(s.archived OR COALESCE(l.archived,0)) AS archived,3 AS rank FROM session_items i JOIN sessions s ON s.id=i.session_id LEFT JOIN logical_sessions l ON l.legacy_session_id=s.id ${searchableIndex?'JOIN conversation_search_v1 f ON f.rowid=i.rowid':''} WHERE ${eligible('i')} ${historyVisibility(db,'i')} AND ${match?'conversation_search_v1 MATCH ?':content+" LIKE ? ESCAPE '\\'"} AND ${visibleSession}`);
     params.push(q,match?'"'+q.replaceAll('"','""')+'"':pattern,...(projectId?[projectId]:[]));
   }
-  const rows=db.all(`SELECT r.*,w.name AS projectTitle,t.title AS taskTitle FROM (SELECT * FROM (${sources.join(' UNION ALL ')}) ${anchor?'WHERE rank>? OR (rank=? AND createdAt<?) OR (rank=? AND createdAt=? AND id>?)':''} ORDER BY rank,createdAt DESC,id LIMIT ?) r LEFT JOIN projects w ON w.id=r.projectId LEFT JOIN task_presentation t ON t.id=r.taskId ORDER BY r.rank,r.createdAt DESC,r.id`,[...params,...(anchor?[anchor.rank,anchor.rank,anchor.date,anchor.rank,anchor.date,anchor.id]:[]),limit+1]);
+  const rows=db.all(`SELECT r.*,w.name AS projectTitle,CASE WHEN r.workerSessionId IS NOT NULL THEN r.title END AS workerSessionTitle FROM (SELECT * FROM (${sources.join(' UNION ALL ')}) ${anchor?'WHERE rank>? OR (rank=? AND createdAt<?) OR (rank=? AND createdAt=? AND id>?)':''} ORDER BY rank,createdAt DESC,id LIMIT ?) r LEFT JOIN projects w ON w.id=r.projectId ORDER BY r.rank,r.createdAt DESC,r.id`,[...params,...(anchor?[anchor.rank,anchor.rank,anchor.date,anchor.rank,anchor.date,anchor.id]:[]),limit+1]);
   return {schemaVersion:1,query:q,indexState:indexed?(ready?'ready':'building'):'unavailable',items:rows.slice(0,limit).map(({rank,...row})=>({...row,title:row.title.slice(0,160),archived:Boolean(row.archived)})),nextCursor:rows.length>limit?Buffer.from(JSON.stringify({key:fingerprint,rank:rows[limit-1].rank,date:rows[limit-1].createdAt,id:rows[limit-1].id})).toString('base64url'):null};
 }
 function invalid(){return Object.assign(new Error('Invalid search query or cursor.'),{statusCode:400,code:'SEARCH_INVALID_QUERY'});}

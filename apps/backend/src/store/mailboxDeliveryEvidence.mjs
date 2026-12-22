@@ -1,7 +1,7 @@
 // o = execution, d = delivery. The mailbox must still own this exact pair.
 // Both correlated probes use primary keys, after the outer session/status filter.
 export const unsentMailbox = `
-  d.session_id=o.session_id AND d.message_id=o.task_id AND o.kind='user'
+  d.session_id=o.session_id AND d.message_id=o.operation_id AND o.kind='user'
   AND d.delivery_id=json_extract(o.source_json,'$.deliveryId')
   AND d.delivery_id=json_extract(o.source_json,'$.mailboxMessageId')
   AND d.delivery_id=json_extract(d.source_json,'$.mailboxMessageId')
@@ -17,7 +17,7 @@ export const unsentMailbox = `
   AND json_extract(o.source_json,'$.batchId') IS NULL
   AND json_extract(o.execution_evidence_json,'$.cancellation') IS NULL
   AND EXISTS (SELECT 1 FROM session_mailbox_messages m WHERE m.message_id=d.delivery_id
-    AND m.operation_id=o.task_id AND m.disposition='pending' AND m.adopted_turn_id IS NULL
+    AND m.operation_id=o.operation_id AND m.disposition='pending' AND m.adopted_turn_id IS NULL
     AND json_extract(m.authorization_json,'$.ownerLogicalSessionId')=m.recipient_session_id
     AND json_extract(m.authorization_json,'$.sourceId')=m.source_id
     AND (json_extract(o.source_json,'$.coordinationPurpose') IS NOT 'child_instruction' OR (

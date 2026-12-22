@@ -56,7 +56,7 @@ test("Task deletion projection reports actual cleanup state rather than accepted
   const completed = projectTaskDeletionNotification({ ...initial, state: "succeeded", stage: "completed" });
   assert.equal(queued.status, "queued");
   assert.equal(completed.status, "completed");
-  assert.equal(completed.plan.operationType, "task_delete");
+  assert.equal(completed.plan.operationType, "worker_session_delete");
   assert.ok(completed.revision > queued.revision);
   assert.doesNotMatch(JSON.stringify(completed), /secret|private|errorMessage/);
 });

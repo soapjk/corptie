@@ -1,5 +1,5 @@
 import { PlatformOperationService } from "./platformOperationService.mjs";
-import { createTaskAndSession } from "./taskCreationApplicationService.mjs";
+import { createAndStartWorkerSession } from "./taskCreationApplicationService.mjs";
 import { ProjectBranchService } from "./projectBranchService.mjs";
 import { ProjectBranchPortService } from "./projectBranchPortService.mjs";
 import { ProjectInitializationService } from "./projectInitializationService.mjs";
@@ -48,12 +48,12 @@ export function createPlatformOperationComposition({
     initializeProject: (input, options) => initialization.create(input, options),
     verifyCreatedProject: result => initialization.verify(result),
     createSession: async ({
-      agentId, providerId, taskId, title, prompt,
+      agentId, providerId, workerSessionId, title, prompt,
       sourceSessionId, idempotencyKey
     }) => {
-      if (taskId) {
+      if (workerSessionId) {
         const started = await startProjectSession({
-          taskId,
+          workerSessionId,
           assigneeAgentId: agentId,
 
           providerId,
@@ -71,7 +71,7 @@ export function createPlatformOperationComposition({
       }
       return launchAgentSession({ agent, providerId, title, prompt });
     },
-    createTask: ({ taskInput, providerId, sourceSessionId, creationContextMessageId, idempotencyKey }) => createTaskAndSession({
+    createWorkerSession: ({ taskInput, providerId, sourceSessionId, creationContextMessageId, idempotencyKey }) => createAndStartWorkerSession({
       projectService,
       startProjectSession,
       taskInput,

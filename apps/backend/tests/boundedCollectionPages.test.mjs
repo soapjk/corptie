@@ -20,22 +20,22 @@ async function fixture() {
 test("Task pages are stable, active-first, bounded, and expose continuation", async () => {
   const { root, store, project } = await fixture();
   try {
-    const tasks = Array.from({ length: 8 }, (_, index) => store.createTask({
+    const workerSessions = Array.from({ length: 8 }, (_, index) => store.createWorkerSession({
       projectId: project.id,
       title: `Task${index}`
     }));
-    for (const [index, task] of tasks.slice(0, 3).entries()) {
+    for (const [index, task] of workerSessions.slice(0, 3).entries()) {
       const operationId = `completion:${index}`;
       // Simulate imported v45 history. New Sessions have no "complete" command.
-      store.db.run("INSERT INTO task_completion_authorizations VALUES(?,?,?,?,?,?)",
+      store.db.run("INSERT INTO session_completion_authorizations VALUES(?,?,?,?,?,?)",
         [operationId,task.id,project.id,"ui_confirmation",operationId,new Date().toISOString()]);
-      store.db.run("UPDATE tasks SET lifecycle_state='done',completion_operation_id=? WHERE id=?",[operationId,task.id]);
+      store.db.run("UPDATE logical_sessions SET lifecycle_state='done',completion_operation_id=? WHERE session_kind='worker' AND logical_session_id=?",[operationId,task.id]);
     }
 
     const seen = [];
     let cursor = null;
     do {
-      const page = store.listTaskPage({ projectId: project.id, limit: 3, cursor });
+      const page = store.listWorkerSessionPage({ projectId: project.id, limit: 3, cursor });
       assert.ok(page.items.length <= 3);
       seen.push(...page.items);
       cursor = page.nextCursor;
@@ -46,16 +46,16 @@ test("Task pages are stable, active-first, bounded, and expose continuation", as
     assert.deepEqual(seen.map((task) => task.lifecycle_state === "done"), [
       false, false, false, false, false, true, true, true
     ]);
-    assert.equal(store.listTaskPage({ includeCompleted: false, limit: 100 }).items.length, 5);
+    assert.equal(store.listWorkerSessionPage({ includeCompleted: false, limit: 100 }).items.length, 5);
     const plan = store.selectAll(
       `EXPLAIN QUERY PLAN
-       SELECT tasks.*, CASE WHEN tasks.lifecycle_state='done' THEN 1 ELSE 0 END AS completion_rank
-       FROM tasks
-       WHERE COALESCE(tasks.deletion_status, '') <> 'deleted' AND tasks.project_id=?
-       ORDER BY completion_rank ASC, tasks.updated_at DESC, tasks.id DESC LIMIT ?`,
+       SELECT workerSessions.*, CASE WHEN workerSessions.lifecycle_state='done' THEN 1 ELSE 0 END AS completion_rank
+       FROM logical_sessions workerSessions
+       WHERE workerSessions.session_kind='worker' AND workerSessions.deleted_at IS NULL AND COALESCE(workerSessions.deletion_status, '') <> 'deleted' AND workerSessions.project_id=?
+       ORDER BY completion_rank ASC, workerSessions.updated_at DESC, workerSessions.logical_session_id DESC LIMIT ?`,
       [project.id, 51]
     ).map((row) => row.detail).join("\n");
-    assert.match(plan, /idx_tasks_project_browse_page/);
+    assert.match(plan, /SEARCH workerSessions USING (?:COVERING )?INDEX/);
     assert.doesNotMatch(plan, /USE TEMP B-TREE/);
   } finally {
     await store.close();

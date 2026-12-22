@@ -119,16 +119,16 @@ export class SessionMailboxService {
         const pending = !row.operation_id && this.store.records.sessionMailbox.pendingOperation(messageId);
         if (pending) this.attachPendingOperation(messageId);
         if (!pending && !row.operation_id && !row.channel_delivery_id) {
-          const operation = this.store.enqueueAgentTask({ taskId: `mailbox-work:${messageId}`,
+          const operation = this.store.enqueueAgentTask({ operationId: `mailbox-work:${messageId}`,
             agentId: this.store.getSession(logical.legacySessionId).agentId ?? this.resolveActor?.(logical.legacySessionId), sessionId: logical.legacySessionId,
             kind: "user", priority: 50, text: row.body,
             source: { type: "mailbox_event", mailboxMessageId: messageId, deliveryId: messageId }, createdAt: this.clock() });
           this.ensureMailboxDelivery(operation, logical);
-          this.store.records.sessionMailbox.setOperation(operation.taskId, messageId);
+          this.store.records.sessionMailbox.setOperation(operation.operationId, messageId);
         }
         const queuedWork = row.operation_id ? this.store.getAgentTask(row.operation_id)
           : row.channel_delivery_id ? this.store.getAgentTaskForDelivery(row.channel_delivery_id) : this.store.getAgentTask(`mailbox-work:${messageId}`);
-        if (queuedWork?.status === "queued") this.store.records.sessionMailbox.prioritizeOperation(this.clock(), queuedWork.taskId);
+        if (queuedWork?.status === "queued") this.store.records.sessionMailbox.prioritizeOperation(this.clock(), queuedWork.operationId);
         this.store.records.sessionMailbox.requestManual(this.clock(), messageId);
       } else if (action === "ignore") {
         this.store.records.sessionMailbox.ignore(this.clock(), messageId);
@@ -163,7 +163,7 @@ export class SessionMailboxService {
     if (work?.status === "queued") {
       const receipt = work.source?.mailboxMessageId && this.store.getMessageDelivery(work.source.deliveryId);
       if (receipt?.status === "queued" && !receipt.attemptCount) this.store.updateMessageDelivery(receipt.deliveryId, {status:"cancelled"});
-      const cancelled = this.store.updateAgentTask(work.taskId, { status: "cancelled", cancellation: { actor: "mailbox", reason },
+      const cancelled = this.store.updateAgentTask(work.operationId, { status: "cancelled", cancellation: { actor: "mailbox", reason },
         source: { ...work.source, mailboxDisposition: reason } });
       return cancelled;
     }
@@ -211,16 +211,16 @@ export class SessionMailboxService {
       if (previousId === logical.logicalSessionId && operation.sessionId === logical.legacySessionId
         && JSON.stringify(auth) === row.authorization_json && operation.status === "queued") { operation = null; return; }
       this.store.records.sessionMailbox.rebindRecipient(logical.logicalSessionId, JSON.stringify(auth), this.clock(), messageId);
-      operation = this.store.updateAgentTask(operation.taskId, { sessionId: logical.legacySessionId,
+      operation = this.store.updateAgentTask(operation.operationId, { sessionId: logical.legacySessionId,
         status: "queued", lastError: null, completedAt: null,
         source: { ...operation.source, coordinationPurpose: auth.purpose, dispatchBlock: null } });
     });
     if (operation) {
-      if (previousSessionId !== operation.sessionId) this.moveQueuedWork(previousSessionId, operation.sessionId, operation.taskId);
+      if (previousSessionId !== operation.sessionId) this.moveQueuedWork(previousSessionId, operation.sessionId, operation.operationId);
       this.notify(logical);
       const previous = this.store.getLogicalSession(previousId);
       if (previous && previousId !== logical.logicalSessionId) this.notify(previous);
-      this.wakeAfterCommit(logical.legacySessionId, operation.taskId);
+      this.wakeAfterCommit(logical.legacySessionId, operation.operationId);
     }
     return Boolean(operation);
   }
@@ -282,7 +282,7 @@ export class SessionMailboxService {
   }
 
   dispatchDecision(operation, probe = false) {
-    const userHold = manualChildHold(this.store, this.store.getSession(operation.sessionId)?.taskId);
+    const userHold = manualChildHold(this.store, this.store.getSession(operation.sessionId)?.workerSessionId);
     if (userHold && (!isDirectUserOperation(operation) || operation.createdAt < userHold.stoppedAt)) {
       return dispatchBlocked(MANUAL_CHILD_STOP, "paused");
     }
@@ -317,7 +317,7 @@ export class SessionMailboxService {
       }
     }
     if (this.reconcileCoordination?.(operation, probe) && probe) return null;
-    const current = this.store.getAgentTask(operation.taskId);
+    const current = this.store.getAgentTask(operation.operationId);
     if (current && current.sessionId !== operation.sessionId) return dispatchBlocked("MAILBOX_ROUTE_CHANGED", "waiting");
     const row = operation.source?.mailboxMessageId ? this.store.records.sessionMailbox.byId(operation.source.mailboxMessageId)
       : operation.source?.type === "session_channel" ? this.store.records.sessionMailbox.channelMessage(operation.deliveryId) : null;
@@ -348,14 +348,14 @@ export class SessionMailboxService {
     const receipt = deliveryId && this.store.getMessageDelivery(deliveryId);
     if (work?.source?.type==="mailbox_event" && (!receipt || deliveryId!==work.source.mailboxMessageId
         || dispatchPhase(work.source,work.targetTurnId,work.executionEvidence)!=="claimed")) return false;
-    return !receipt || (receipt.messageId === work.taskId && receipt.sessionId === work.sessionId
+    return !receipt || (receipt.messageId === work.operationId && receipt.sessionId === work.sessionId
       && ["queued","failed"].includes(receipt.status) && !receipt.attemptCount
       && !receipt.lastAttemptAt && !receipt.providerTurnId && !receipt.pendingProviderTurnId && !receipt.providerAcknowledgedAt);
   }
 
   resumeUnsentReceipt(work) {
     if (!this.hasUnsentReceipt(work)) return false;
-    this.store.records.sessionMailbox.retryDelivery(this.clock(), work.source?.deliveryId ?? null, work.taskId, work.sessionId);
+    this.store.records.sessionMailbox.retryDelivery(this.clock(), work.source?.deliveryId ?? null, work.operationId, work.sessionId);
     return true;
   }
 
@@ -366,14 +366,14 @@ export class SessionMailboxService {
     const deliveryId = source.deliveryId;
     if (!deliveryId || this.store.getMessageDelivery(deliveryId)) return;
     this.store.messageDeliveryRepository.insertUserMessageDelivery({
-      deliveryId, messageId: operation.taskId, sessionId: logical.legacySessionId,
+      deliveryId, messageId: operation.operationId, sessionId: logical.legacySessionId,
       binding: logical.activeBinding, source, createdAt: operation.createdAt
     });
   }
 
   enqueueExternalOperation(input, { sourceType = "automation", authorization = {}, intent = "action_required" } = {}) {
     const logical = this.logical(input.sessionId);
-    const messageId = `mailbox:${input.taskId}`;
+    const messageId = `mailbox:${input.operationId}`;
     const source = { ...input.source, deliveryId: input.source?.deliveryId ?? messageId, mailboxMessageId: messageId };
     const task = { ...input, source, status: "queued" };
     let inserted;
@@ -382,7 +382,7 @@ export class SessionMailboxService {
         messageId,
         recipientSessionId: logical.logicalSessionId,
         sourceType,
-        sourceId: input.source?.scheduledTaskId ?? authorization.sourceId ?? input.taskId,
+        sourceId: input.source?.automationId ?? authorization.sourceId ?? input.operationId,
         body: input.text,
         intent,
         priority: input.priority,
@@ -397,7 +397,7 @@ export class SessionMailboxService {
       this.store.afterCommit(() => this.attachPendingOperation(messageId));
     });
     this.notify(logical);
-    return { task: this.store.getAgentTask(input.taskId) ?? task, inserted };
+    return { task: this.store.getAgentTask(input.operationId) ?? task, inserted };
   }
 
   attachPendingOperation(messageId) {
@@ -414,9 +414,9 @@ export class SessionMailboxService {
       if (row.disposition === "pending") {
         const { task } = this.store.enqueueAgentTaskWithResult({ ...input, sessionId, agentId, priority: row.priority, text: row.body });
         this.ensureMailboxDelivery(task, logical);
-        if (!task.source?.mailboxMessageId) this.store.updateAgentTask(task.taskId, { source: { ...task.source, ...input.source } });
-        this.store.records.sessionMailbox.setOperation(task.taskId, messageId);
-        if (task.status === "queued") this.wakeAfterCommit(sessionId, task.taskId);
+        if (!task.source?.mailboxMessageId) this.store.updateAgentTask(task.operationId, { source: { ...task.source, ...input.source } });
+        this.store.records.sessionMailbox.setOperation(task.operationId, messageId);
+        if (task.status === "queued") this.wakeAfterCommit(sessionId, task.operationId);
       }
       this.store.records.sessionMailbox.clearPending(messageId);
     });
@@ -446,7 +446,7 @@ export class SessionMailboxService {
     }
     if (actionable(intent)) {
       const id = `mailbox-event:${randomUUID()}`;
-      this.enqueueExternalOperation({ taskId: id, sessionId: logical.logicalSessionId,
+      this.enqueueExternalOperation({ operationId: id, sessionId: logical.logicalSessionId,
         kind: "user", priority, text: body, source: { type: "mailbox_event", sourceType, sourceId,
           ...(authorization.coordinationDispatchId ? { coordinationDispatchId: authorization.coordinationDispatchId } : {}),
           ...(authorization.purpose ? { coordinationPurpose: authorization.purpose } : {}) }, createdAt: this.clock() },
@@ -475,8 +475,8 @@ export class SessionMailboxService {
   importQueuedAutomations() {
     const rows = this.store.records.sessionMailbox.pendingDispatches();
     for (const row of rows) {
-      const work = this.store.getAgentTask(row.task_id);
-      this.enqueueExternalOperation(work, { sourceType: "automation", authorization: { sourceId: work.source.scheduledTaskId } });
+      const work = this.store.getAgentTask(row.operation_id);
+      this.enqueueExternalOperation(work, { sourceType: "automation", authorization: { sourceId: work.source.automationId } });
     }
   }
 
@@ -495,9 +495,9 @@ export class SessionMailboxService {
       if (current?.disposition !== "pending" || current.recipient_session_id !== row.recipient_session_id) continue;
       let logical;
       try { logical=this.logical(row.recipient_session_id); }
-      catch { register(operation.sessionId,operation.taskId); continue; }
-      if (operation.sessionId !== logical.legacySessionId) this.store.updateAgentTask(operation.taskId, { sessionId: logical.legacySessionId });
-      register(logical.legacySessionId, operation.taskId);
+      catch { register(operation.sessionId,operation.operationId); continue; }
+      if (operation.sessionId !== logical.legacySessionId) this.store.updateAgentTask(operation.operationId, { sessionId: logical.legacySessionId });
+      register(logical.legacySessionId, operation.operationId);
     }
   }
 
@@ -508,7 +508,7 @@ export class SessionMailboxService {
     if (!rows.length) return;
     for (const row of rows) {
       const work = this.store.getAgentTask(row.operation_id);
-      const settled = work && this.store.updateAgentTask(work.taskId, { status, targetTurnId: turnId });
+      const settled = work && this.store.updateAgentTask(work.operationId, { status, targetTurnId: turnId });
       if (settled) this.workEvent(status === "failed" ? "AgentWorkFailed" : "AgentWorkCompleted", settled);
     }
     this.notify(logical);

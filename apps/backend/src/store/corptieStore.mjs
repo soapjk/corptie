@@ -125,7 +125,7 @@ export class CorptieStore {
         selectAll: (...args) => this.selectAll(...args),
         getSession: (...args) => this.getSession(...args),
         scheduleSave: (...args) => this.scheduleSave(...args),
-        getTask: (...args) => this.getTask(...args),
+        getWorkerSession: (...args) => this.getWorkerSession(...args),
         listGitWorktrees: (...args) => this.listGitWorktrees(...args),
         getProject: (...args) => this.getProject(...args),
         getAgent: (...args) => this.getAgent(...args),
@@ -134,7 +134,7 @@ export class CorptieStore {
         runInTransaction: (...args) => this.runInTransaction(...args),
         listProjects: (...args) => this.listProjects(...args),
         getWorkspace: (...args) => this.getWorkspace(...args),
-        listTasks: (...args) => this.listTasks(...args),
+        listWorkerSessions: (...args) => this.listWorkerSessions(...args),
         listSessions: (...args) => this.listSessions(...args),
         ensureSessionLog: (...args) => this.ensureSessionLog(...args),
         assertSessionAssociation: (...args) => this.assertSessionAssociation(...args),
@@ -145,13 +145,13 @@ export class CorptieStore {
         listRegistrySkillIdsForAgent: (...args) => this.listRegistrySkillIdsForAgent(...args),
         recordSkillRuntimeEvent: (...args) => this.recordSkillRuntimeEvent(...args),
         getGitRepositoryForWorkspace: (...args) => this.getGitRepositoryForWorkspace(...args),
-        listSessionsByTask: (...args) => this.listSessionsByTask(...args),
-        hasPendingScheduledWakeForTask: (...args) => this.hasPendingScheduledWakeForTask(...args),
-        recordRejectedTaskCompletionBypass: (...args) => this.recordRejectedTaskCompletionBypass(...args),
+        listSessionsByWorkerSession: (...args) => this.listSessionsByWorkerSession(...args),
+        hasPendingScheduledWakeForWorkerSession: (...args) => this.hasPendingScheduledWakeForWorkerSession(...args),
+        recordRejectedWorkerSessionCompletionBypass: (...args) => this.recordRejectedWorkerSessionCompletionBypass(...args),
         getSessionEvent: (...args) => this.getSessionEvent(...args),
         assertAssignableAgent: (...args) => this.assertAssignableAgent(...args),
         createWorkspace: (...args) => this.createWorkspace(...args),
-        listTasksByProject: (...args) => this.listTasksByProject(...args),
+        listWorkerSessionsByProject: (...args) => this.listWorkerSessionsByProject(...args),
         getSessionItem: (...args) => this.getSessionItem(...args),
         notifyTimelineDirty: (...args) => this.notifyTimelineDirty(...args),
         rowToSession: (...args) => this.rowToSession(...args),
@@ -170,7 +170,7 @@ export class CorptieStore {
         selectAll: this.selectAll.bind(this),
         selectOne: this.selectOne.bind(this),
         scheduleSave: this.scheduleSave.bind(this),
-        getTask: this.getTask.bind(this),
+        getWorkerSession: this.getWorkerSession.bind(this),
         getSession: this.getSession.bind(this),
         runInTransaction: this.runInTransaction.bind(this)
       }
@@ -765,9 +765,9 @@ export class CorptieStore {
     return this.sessionMutationRepository.upsertSession(session, options);
   }
 
-  // 将已有 Session 归属到某个 Task（及其 Project），只更新归属两列，不覆盖其它字段。
-  bindSessionToTask(sessionId, taskId, projectId) {
-    return this.sessionAssociationRepository.bindSessionToTask(sessionId, taskId, projectId);
+  // 把运行投影挂到已预留的逻辑会话，保留原有消息键。
+  bindSessionToWorkerSession(sessionId, workerSessionId, projectId) {
+    return this.sessionAssociationRepository.bindSessionToWorkerSession(sessionId, workerSessionId, projectId);
   }
 
   assertSessionAssociation(input) {
@@ -814,7 +814,7 @@ export class CorptieStore {
     return this.sessionContextRepository.deleteSessionContextReference(referenceId);
   }
 
-  // 创建 Session 记录（绑定 task + agent；1:1 更新 task.current_session_id）。
+  // 为逻辑会话创建运行投影。
   createSession(input = {}) {
     return this.sessionMutationRepository.createSession(input);
   }
@@ -848,8 +848,8 @@ export class CorptieStore {
     return this.sessionReadRepository.getSession(id);
   }
 
-  listSessionsByTask(taskId) {
-    return this.sessionReadRepository.listSessionsByTask(taskId);
+  listSessionsByWorkerSession(workerSessionId) {
+    return this.sessionReadRepository.listSessionsByWorkerSession(workerSessionId);
   }
 
   listSessionsByProject(projectId) {

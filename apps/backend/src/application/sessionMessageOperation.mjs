@@ -31,8 +31,8 @@ export function createSessionMessageOperation({
 const confirmationIntents = new Map();
 const waitForDispatchReceipt = receipt => waitForProviderAcknowledgement(receipt, providerDispatchTimeoutMs);
 
-async function recordDispatchError(error, sessionId, deliveryId, status, taskId) {
-  const context = { sessionId, taskId, messageId: deliveryId, stage: error.stage ?? "provider_dispatch" };
+async function recordDispatchError(error, sessionId, deliveryId, status, operationId) {
+  const context = { sessionId, operationId, messageId: deliveryId, stage: error.stage ?? "provider_dispatch" };
   logError("message.dispatch", error, context);
   try {
     const failed = await writeConversationFact(store, "recordMessageDispatchFailure", [{sessionId, deliveryId, status, message: error.message}]);
@@ -175,7 +175,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
     error.dispatchState = "not_sent";
     const deliveryId = source.deliveryId ?? options.agentTask?.source?.deliveryId;
     if (deliveryId && !userMessageWaitDecision(options.agentTask, error)) {
-      await recordDispatchError(error, routedSessionId, deliveryId, "failed", options.agentTask?.taskId);
+      await recordDispatchError(error, routedSessionId, deliveryId, "failed", options.agentTask?.operationId);
     }
     throw error;
   }
@@ -332,7 +332,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
     }));
     const dispatchReceipt = { sessionId: routedSessionId, deliveryId,
       reference: databaseReference(reference), result: databaseSendReceipt(result), timestamp: now(),
-      operation: options.agentTask ? { taskId: options.agentTask.taskId, startedAt: options.agentTask.startedAt ?? null } : null };
+      operation: options.agentTask ? { operationId: options.agentTask.operationId, startedAt: options.agentTask.startedAt ?? null } : null };
     const admission = activeAdmission?.projection?.catch(cause => {
       throw Object.assign(new Error("投递记录尚未保存。", {cause}), {code:"COMMAND_OUTCOME_UNCERTAIN", dispatchState:"unknown"});
     });
@@ -379,7 +379,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
       // Release or fail the task and its exact delivery together.
       error.unsentDeliveryId = deliveryId;
     } else if (claim.delivery) {
-      await recordDispatchError(error, routedSessionId, deliveryId, "failed", options.agentTask?.taskId);
+      await recordDispatchError(error, routedSessionId, deliveryId, "failed", options.agentTask?.operationId);
     }
     throw error;
   }
@@ -662,21 +662,21 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
       await store.getMessageDelivery(deliveryId), task);
     if (created.outbox) publishProviderEventOutbox([created.outbox]);
     return { accepted: true, queued: false, queuePosition: 0, sessionId: session.id,
-      requestId: request.request_id, task: await store.getAgentTask(task.taskId) };
+      requestId: request.request_id, task: await store.getAgentTask(task.operationId) };
   }
-  registerRuntimeQueuedWork(session.id, task.taskId, mode);
-  const queuePosition = created.queuePosition ?? (source.clientReceipt ? null : await runtimeQueuePosition(session.id, task.taskId, { newlyAdmitted: created.inserted === true }));
+  registerRuntimeQueuedWork(session.id, task.operationId, mode);
+  const queuePosition = created.queuePosition ?? (source.clientReceipt ? null : await runtimeQueuePosition(session.id, task.operationId, { newlyAdmitted: created.inserted === true }));
   logSessionMessageLatency(latencyTrace, "task_enqueued", { queuePosition });
   if (created.outbox) publishProviderEventOutbox([created.outbox]);
   emitEvent("AgentWorkQueued", { sessionId: session.id, task, queuePosition, source: persistedSource }, { sessionId: session.id, source: persistedSource });
-  scheduleAgentWorkDrain(session.id, latencyTrace, task.taskId);
+  scheduleAgentWorkDrain(session.id, latencyTrace, task.operationId);
   // The client receipt carries no queue position. Only inspect running work
   // for callers that consume the queue presentation, after dispatch is scheduled.
   if (source.clientReceipt) return { accepted: true, inserted: created.inserted, sessionId: session.id, task };
   const running = !waiting && !activeRun && await store.getRunningAgentTaskForSession(session.id);
   const reportAsQueued = waiting || shouldReportAgentWorkQueued({
     sessionHasActiveRun: activeRun,
-    hasRunningTask: Boolean(running && running.taskId !== task.taskId),
+    hasRunningTask: Boolean(running && running.operationId !== task.operationId),
     queuedTasksAhead: Math.max(0, queuePosition - 1)
   });
   return {
@@ -689,19 +689,19 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
 }
 
 async function parentStopCommand(session, message, operation) {
-  if (!stopChildren || !isDirectUserOperation(operation) || !session.taskId) return null;
+  if (!stopChildren || !isDirectUserOperation(operation) || !session.workerSessionId) return null;
   const command = parseParentChildStop(message);
-  return command && (await store.getTask(session.taskId))?.current_session_id === session.id ? command : null;
+  return command && (await store.getWorkerSession(session.workerSessionId))?.legacy_session_id === session.id ? command : null;
 }
 
 async function finishParentStop(reference, operation, command) {
-  const receipt = await stopChildren(reference, await beforeMessageDispatch(() => store.getAgentTask(operation.taskId)), command);
-  const id = `child-stop-receipt:${operation.taskId}`;
+  const receipt = await stopChildren(reference, await beforeMessageDispatch(() => store.getAgentTask(operation.operationId)), command);
+  const id = `child-stop-receipt:${operation.operationId}`;
   const item = { id, turnId: id, type: "agentMessage", presentationRole: "final_answer", text: receipt.message,
     status: "completed", turnStatus: "completed", createdAt: now(),
     rawMetadataJSON: JSON.stringify({ coordinationEvent: { kind: "receipt" } }) };
   const { published, delivery } = await store.completeParentStopMessage({ sessionId: reference.sessionId,
-    operationId: operation.taskId, deliveryId: operation.deliveryId ?? null, item });
+    operationId: operation.operationId, deliveryId: operation.deliveryId ?? null, item });
   if (published) emitEvent("SessionCoordinationMilestone", { turnId: id, item, hasAgentMessage: false }, { sessionId: reference.sessionId });
   if (delivery) emitEvent("MessageDeliveryChanged", { delivery }, { sessionId: reference.sessionId });
   return { accepted: true, queued: false, mode: "session-command", sessionId: reference.sessionId, childStop: receipt };

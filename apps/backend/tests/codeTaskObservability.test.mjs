@@ -529,11 +529,11 @@ async function fixture(options = {}) {
 }
 
 function authority({ turnExecutionId = "turn_execution:one", runId, source = false } = {}) {
-  const identity = { projectId: "work:one", taskId: "task:one", logicalSessionId: "session:one",
+  const identity = { projectId: "work:one", workerSessionId: "session:one", logicalSessionId: "session:one",
     providerBindingId: "binding:one", bindingGeneration: 2, repositoryId: "repository:one", worktreeId: "worktree:one", turnId: "turn:one" };
   const value = { identity,
     startupBindingReceipt: { schemaVersion: 2, status: "ready", startupOperationId: "startup:one", receiptHash: "a".repeat(64),
-      projectId: identity.projectId, taskId: identity.taskId, logicalSessionId: identity.logicalSessionId,
+      projectId: identity.projectId, workerSessionId: identity.workerSessionId, logicalSessionId: identity.logicalSessionId,
       providerBindingId: identity.providerBindingId,
       bindingGeneration: identity.bindingGeneration, repositoryId: identity.repositoryId, worktreeId: identity.worktreeId,
       sourceCommitOid: "commit:one", sourceTreeOid: "tree:one" },

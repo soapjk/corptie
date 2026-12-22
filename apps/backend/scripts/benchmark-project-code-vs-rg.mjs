@@ -40,7 +40,7 @@ try {
   ]);
   const sessionContext = Object.freeze({
     projectId: "project:11111111-1111-1111-1111-111111111111",
-    taskId: "task:benchmark",
+    workerSessionId: "logical:benchmark",
     logicalSessionId: "logical:benchmark"
   });
   const binding = Object.freeze({
@@ -182,7 +182,7 @@ function benchmarkStore({ binding, sessionContext, receipts }) {
     assertLogicalProjectSessionBinding: () => ({ ...sessionContext, sessionId: "session:benchmark" }),
     getLogicalSession: () => ({ activeBinding: { worktreeId: binding.worktreeId, boundCwd: binding.canonicalWorktreePath } }),
     getSession: () => ({ id: "session:benchmark", sessionKind: "worker" }),
-    getTask: () => ({ id: sessionContext.taskId }),
+    getWorkerSession: () => ({ id: sessionContext.workerSessionId, legacy_session_id: "session:benchmark", project_id: sessionContext.projectId }),
     putProjectCodeReceipt(record) {
       receipts.set(record.receiptId, { ...record });
       return record;

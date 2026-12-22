@@ -31,8 +31,8 @@ async function setup(t) {
   const workspace = { transport: "ssh", rootPath: repo, hostIdentity,
     identity: sshWorkspaceIdentity(hostIdentity, repo), connectionRef: "credential:fixture" };
   const routes = new Map([
-    ["session:a", { sessionId: "session:a", taskId: "task:a", projectId: "work:fixture", workspace, worktreePath: join(root, "task a ' $(echo injection)") }],
-    ["session:b", { sessionId: "session:b", taskId: "task:b", projectId: "work:fixture", workspace, worktreePath: join(root, "task b") }]
+    ["session:a", { sessionId: "session:a", workerSessionId: "session:a", projectId: "work:fixture", workspace, worktreePath: join(root, "task a ' $(echo injection)") }],
+    ["session:b", { sessionId: "session:b", workerSessionId: "session:b", projectId: "work:fixture", workspace, worktreePath: join(root, "task b") }]
   ]);
   const states = [];
   const approvals = [];
@@ -151,7 +151,7 @@ test("partial mutation receipts prevent automatic replay after process loss", as
   await create();
   const input = {};
   const operationId = hash(JSON.stringify([routes.get("session:a").workspace.identity, "session:a", "lost-bind"]));
-  const request = { version: 1, sessionId: "session:a", taskId: "task:a", repositoryRoot: repo,
+  const request = { version: 1, sessionId: "session:a", workerSessionId: "session:a", repositoryRoot: repo,
     worktreePath: routes.get("session:a").worktreePath, action: "bind", input, operationId };
   const canonical = (value) => value && typeof value === "object" && !Array.isArray(value)
     ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])])) : value;
@@ -214,7 +214,7 @@ test("authorization, stale routes and disconnect fail closed without invoking lo
   const denied = new RemoteWorkspaceService({ ...options, authorizeMutation: async () => ({ authorized: false }) });
   await assert.rejects(denied.perform("session:a", "bind", {}, { idempotencyKey: "denied" }), { code: "REMOTE_WRITE_NOT_AUTHORIZED" });
   const stale = new RemoteWorkspaceService({ ...options, authorizeMutation: async () => {
-    fixture.routes.get("session:a").taskId = "task:changed"; return { authorized: true };
+    fixture.routes.get("session:a").workerSessionId = "session:changed"; return { authorized: true };
   } });
   await assert.rejects(stale.perform("session:a", "bind", {}, { idempotencyKey: "stale" }), { code: "REMOTE_SESSION_ROUTE_CHANGED" });
   assert.equal(calls, 0);

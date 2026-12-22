@@ -7,7 +7,7 @@ const card = (id, kind, data, actions = [], loadState = "ready", nextCursor = nu
 const nav = (operation, resourceType, id, title, extra = {}) => ({ id: `nav-${nativeBusinessHash({ operation, resourceType, id }).slice(0, 24)}`, kind: "navigation", operation, label: { fallback: title }, available: true, target: { resourceType, id }, ...extra });
 const summary = task => {
   const value = presentTaskSummary(task), content = value?.content;
-  return { state: value?.state ?? "pending", focus: content?.focus ?? "", progress: content?.progress ?? "", intervention: content?.intervention ?? "unknown", reason: content?.reason ?? "", nextAction: content?.nextAction ?? "", current: value?.state === "ready" && content?.basis?.taskRevision === task.revision };
+  return { state: value?.state ?? "pending", focus: content?.focus ?? "", progress: content?.progress ?? "", intervention: content?.intervention ?? "unavailable", reason: content?.reason ?? "", nextAction: content?.nextAction ?? "", current: value?.state === "ready" && content?.basis?.taskRevision === task.revision };
 };
 
 export function nativeBusinessModuleCard(name, result, { editors = false, page = null, operations = [] } = {}) {
@@ -26,7 +26,7 @@ export function nativeBusinessModuleCard(name, result, { editors = false, page =
     actions.push(...data.items.filter(row => row.readAvailable).map(row => ({ id: `content-${nativeBusinessHash(row.artifactId).slice(0, 24)}`, kind: "read", operation: "artifact.content", label: { fallback: "打开 Artifact" }, available: true,
       target: { resourceType: "artifact", id: row.artifactId }, expectedResourceRevision: String(row.version) }))); break;
   case "focusTasks":
-    data = { items: (source?.items ?? []).map(row => ({ taskId: row.resource.id, title: row.title, sessionId: row.sessionTarget?.resourceType === "session" ? row.sessionTarget.id : null, summary: row.summary })), hasMore: source?.hasMore === true };
+    data = { items: (source?.items ?? []).map(row => ({ workerSessionId: row.resource.id, title: row.title, sessionId: row.sessionTarget?.resourceType === "session" && row.sessionTarget.id === row.resource.id ? row.sessionTarget.id : null, summary: row.summary })), hasMore: source?.hasMore === true };
     actions.push(...data.items.filter(row => row.sessionId).map(row => nav("resource.open", "session", row.sessionId, "打开会话"))); break;
   case "references":
     data = { items: (source?.items ?? []).map(row => ({ referenceId: row.resource.id, title: row.displayName || "引用", targetType: row.targetType, status: row.status, enabled: row.enabled })), hasMore: source?.hasMore === true };
@@ -54,9 +54,9 @@ export function nativeBusinessModuleCard(name, result, { editors = false, page =
 }
 
 /** Business data only. No nodes, templates, layout options or renderer hints. */
-export function coordinationSettingAction(taskId) {
-  return { id: "task-coordination-setting", kind: "command", operation: "task.coordination.update",
-    label: { fallback: "Super Agent 模式" }, available: true, target: { resourceType: "task", id: taskId } };
+export function coordinationSettingAction(workerSessionId) {
+  return { id: "task-coordination-setting", kind: "command", operation: "workerSession.coordination.update",
+    label: { fallback: "Super Agent 模式" }, available: true, target: { resourceType: "workerSession", id: workerSessionId } };
 }
 
 export function projectNativeBusinessDocument(scope, results, generation, { editors = false, pages = {}, operations = {}, moduleCards = {} } = {}) {
@@ -64,21 +64,21 @@ export function projectNativeBusinessDocument(scope, results, generation, { edit
   if (scope.session.sessionKind === "assistantChat" && scope.session.summary?.trim()) cards.push(card("session-summary", "chatSummary", { text: scope.session.summary }));
   if (scope.session.sessionKind === "projectChat" && scope.project) cards.push(card("project-overview", "projectOverview", { projectId: scope.project.id, name: scope.project.name ?? "", description: scope.project.description ?? "" }));
   if (scope.session.sessionKind === "worker" && scope.task) {
-    const task = scope.task, data = { taskId: task.id, title: task.title ?? "", status: task.lifecycle_state ?? "",    resourceRevision: String(task.revision), summary: summary(task) };
-    data.parentTaskId = task.parent_task_id ?? null;
+    const task = scope.task, data = { workerSessionId: task.id, title: task.title ?? "", status: task.lifecycle_state ?? "",    resourceRevision: String(task.revision), summary: summary(task) };
+    data.parentWorkerSessionId = task.parent_logical_session_id ?? null;
     data.coordinationEnabled = task.coordination_enabled === 1;
     data.coordinationExecution = task.coordinationExecution ?? null;
     data.coordinationDispatches = task.coordinationDispatches ?? [];
     data.parentSessionId = scope.parentSessionId ?? null;
     if (scope.taskHierarchy) data.hierarchy = scope.taskHierarchy;
-    const actions = editors ? [nav("editor.open", "task", task.id, "编辑 Task", { expectedResourceRevision: data.resourceRevision })] : [];
+    const actions = editors ? [nav("editor.open", "workerSession", task.id, "编辑任务会话", { expectedResourceRevision: data.resourceRevision })] : [];
     // Keep legacy uncertain commands recoverable without blocking a new explicit
-    // user action after the desktop updateTask wiring was repaired.
+    // user action after the desktop updateWorkerSession wiring was repaired.
     if (editors) actions.push(coordinationSettingAction(task.id));
-    if (editors && data.coordinationExecution?.requests?.length) actions.push({ id: "task-request-control", kind: "command", operation: "task.request.control",
-      label: { fallback: "管理请求" }, available: true, target: { resourceType: "task", id: task.id }, expectedResourceRevision: String(task.resource_version) });
-    if (editors && data.coordinationExecution?.shadow?.canRecover) actions.push({ id: "task-shadow-recover", kind: "command", operation: "task.shadow.recover",
-      label: { fallback: "恢复汇总" }, available: true, target: { resourceType: "task", id: task.id }, expectedResourceRevision: String(task.resource_version) });
+    if (editors && data.coordinationExecution?.requests?.length) actions.push({ id: "task-request-control", kind: "command", operation: "workerSession.request.control",
+      label: { fallback: "管理请求" }, available: true, target: { resourceType: "workerSession", id: task.id }, expectedResourceRevision: String(task.ownership_revision) });
+    if (editors && data.coordinationExecution?.shadow?.canRecover) actions.push({ id: "task-shadow-recover", kind: "command", operation: "workerSession.shadow.recover",
+      label: { fallback: "恢复汇总" }, available: true, target: { resourceType: "workerSession", id: task.id }, expectedResourceRevision: String(task.ownership_revision) });
     if (scope.parentSessionId) actions.push(nav("resource.open", "session", scope.parentSessionId, "打开父任务"));
     cards.push(card("task-information", "taskInfo", data, actions));
     if(task.coordinationProgress) cards.push({id:"coordination-progress",kind:"coordinationProgress",version:1,

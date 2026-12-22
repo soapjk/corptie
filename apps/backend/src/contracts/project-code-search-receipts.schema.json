@@ -194,7 +194,7 @@
         "artifactRef",
         "startupBindingRef",
         "workId",
-        "taskId",
+        "workerSessionId",
         "logicalSessionId",
         "repositoryId",
         "worktreeId",
@@ -231,7 +231,7 @@
           "minLength": 1,
           "maxLength": 512
         },
-        "taskId": {
+        "workerSessionId": {
           "type": "string",
           "minLength": 1,
           "maxLength": 512

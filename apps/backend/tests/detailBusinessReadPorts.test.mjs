@@ -8,11 +8,11 @@ const scope = { session: { id: "legacy", sessionKind: "worker" }, logicalSession
 const identity = { sessionId: "logical:sample", serverId: "server", principalId: "device:a", accountId: "account", deviceId: "a", catalogProfile: "business-read-v1" };
 test("references and Artifact metadata never expose paths/URLs/content; fixed pending reference survives", async () => {
   const hash = "a".repeat(64), pendingHash = "b".repeat(64);
-  const ports = createDetailBusinessReadPorts({ store: { countArtifactsReferencedByTask: () => 1 },
+  const ports = createDetailBusinessReadPorts({ store: { countArtifactsReferencedBySession: () => 1 },
     references: { list: () => [{ referenceId: "ref", targetType: "webURL", locator: "https://evil.invalid", displayName: "https://evil.invalid", metadata: "secret" }] },
-    artifacts: { listForTask: () => [{ artifactId: "artifact", title: "Title", storageKey: "/private", content: "secret",
+    artifacts: { listForSession: () => [{ artifactId: "artifact", title: "Title", storageKey: "/private", content: "secret",
       currentVersion: 8, versions: [{ version: 8, contentHash: pendingHash, storageKey: "/private" }],
-      references: [{ referenceId: "fixed", taskId: "task", versionPolicy: "fixed", pinnedVersion: 2, pinnedHash: hash,
+      references: [{ referenceId: "fixed", sessionId: "legacy", versionPolicy: "fixed", pinnedVersion: 2, pinnedHash: hash,
         pendingVersion: 8, pendingHash, required: true, resourceVersion: 3, authorizedByActorId: "secret" }],
       audit: [{ auditId: "audit", action: "reference.created", metadata: "secret", storageKey: "/private" }] }] } });
   const references = await ports.references.read(scope, identity), artifacts = await ports.artifacts.read(scope, identity);
@@ -25,18 +25,18 @@ test("references and Artifact metadata never expose paths/URLs/content; fixed pe
   assert.equal(artifacts.items[0].readAvailable, true);
 });
 test("focus task navigation only targets its exact non-archived associated Session", () => {
-  const tasks = [{ id: "a", title: "A", current_session_id: "session-a" }, { id: "b", title: "B", current_session_id: "session-b" }];
-  const ports = createDetailBusinessReadPorts({ store: { listTasksByProject: () => tasks,
-    getSession: value => ({ id: value, taskId: "a" }),
+  const tasks = [{ id: "a", title: "A", legacy_session_id: "session-a" }, { id: "b", title: "B", legacy_session_id: "session-b" }];
+  const ports = createDetailBusinessReadPorts({ store: { listWorkerSessionsByProject: () => tasks,
+    getSession: value => ({ id: value, workerSessionId: "a", sessionKind: "worker", projectId: "project" }),
     getLogicalSessionByLegacySessionId: value => ({ logicalSessionId: `logical:${value}`, legacySessionId: value }) } });
   const result = ports.focusTasks.read({ ...scope, task: null, session: { ...scope.session, sessionKind: "projectChat" } });
-  assert.deepEqual(result.items[0].sessionTarget, { resourceType: "session", id: "logical:session-a" });
+  assert.deepEqual(result.items[0].sessionTarget, { resourceType: "session", id: "a" });
   assert.equal(result.items[1].sessionTarget, null);
 });
 test("bounded reads preserve ISO timezone, use paired user authorization and perform no implicit Git/URL reads", async () => {
   let actor;
   const ports = createDetailBusinessReadPorts({ schedules: { list: (_, value) => { actor = value;
-    return Array.from({ length: 25 }, (_, i) => ({ taskId: `schedule:${i}`, nextRunAt: "2026-10-11T12:00:00+08:00", timezone: "Asia/Shanghai", message: "secret" })); } } });
+    return Array.from({ length: 25 }, (_, i) => ({ automationId: `schedule:${i}`, nextRunAt: "2026-10-11T12:00:00+08:00", timezone: "Asia/Shanghai", message: "secret" })); } } });
   const result = await ports.schedules.read(scope, identity);
   assert.equal(result.items.length, 20); assert.equal(result.hasMore, true);
   assert.equal(result.items[0].nextRunAt, "2026-10-11T12:00:00+08:00");
@@ -64,7 +64,7 @@ test("singleflight reads retain unaffected cached modules and invalidation rejec
   const a = cache.read(scope, "memories", identity), b = cache.read(scope, "memories", identity);
   await Promise.resolve(); finish({ items: [{ id: "memory" }] });
   assert.deepEqual(await a, await b); assert.equal(calls, 1);
-  cache.invalidate({ resourceType: "task", taskId: "different-task" });
+  cache.invalidate({ resourceType: "workerSession", workerSessionId: "different-task" });
   await cache.read(scope, "memories", identity, { force: false }); assert.equal(calls, 1);
   const late = cache.read(scope, "memories", identity);
   await Promise.resolve(); cache.clear({ principalId: identity.principalId }); finish({ items: [{ id: "late" }] });
@@ -84,14 +84,14 @@ test("performance budget is visible before the first observed turn",async ()=>{
   assert.deepEqual(await ports.turn.read({logicalSessionId:'logical:s'}),{verification});
 });
 
-test("native worker without Task keeps the selected grant on both initial and subsequent pages", async () => {
+test("native worker keeps the selected grant on both initial and subsequent pages", async () => {
   const hash = "e".repeat(64);
   const current = { ...scope, task: null };
   const ports = createDetailBusinessReadPorts({ artifacts: {
     list() { assert.fail("private sessions must not fall back to the Project list"); },
-    listForSession(_context, sessionId, taskId, options) {
+    listForSession(_context, sessionId, workerSessionId, options) {
+      assert.equal(workerSessionId, null);
       assert.equal(sessionId, current.session.id);
-      assert.equal(taskId, null);
       assert.equal(options.logicalSessionId, current.logicalSessionId);
       return [{ artifactId: "artifact:png", currentVersion: 3, versions: [{ version: 1, contentHash: hash }],
         references: [

@@ -22,8 +22,6 @@ import { AsyncSessionContextReferenceService } from "../src/application/asyncSes
 import { AsyncMemoryTopicService } from "../src/application/asyncMemoryTopicService.mjs";
 import { KnowledgeEffectDispatcher } from "../src/application/knowledgeEffectDispatcher.mjs";
 import { knowledgeCommand } from "../src/application/knowledgeCommandPort.mjs";
-import { installSessionOwnershipSchema } from "../src/store/migrations/sessionOwnershipSchema.mjs";
-import { sealLegacyTaskWrites } from "../src/store/sessionOwnershipCutover.mjs";
 
 async function fixture({ memories = [], bindWorker = false, extraMessages = [], attachmentOwners = [] } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "corptie-knowledge-boundary-"));
@@ -35,17 +33,15 @@ async function fixture({ memories = [], bindWorker = false, extraMessages = [], 
     const agent = seed.createAgent({ id: "agent:knowledge", name: "Knowledge", role: "independentContributor" });
     for (const id of ["work:one", "work:two"]) seed.createProject({ id, name: id.replace(":", "_"), contributorAgentIds: [agent.agentId] });
     if (attachmentOwners.length) {
-      installSessionOwnershipSchema(seed.db.database);
-      sealLegacyTaskWrites(seed.db.database);
       for (const logicalSessionId of attachmentOwners) {
         seed.createOwnedSession({ logicalSessionId, projectId: "work:one", title: "Private attachment",
           sessionKind: "worker", agentId: agent.agentId, providerId: "test-provider" });
       }
     } else {
-      seed.createTask({ id: "task:one", projectId: "work:one", title: "One", mainAgentId: agent.agentId });
+      seed.createWorkerSession({ id: "session:knowledge", projectId: "work:one", title: "One", mainAgentId: agent.agentId });
       seed.upsertSession({ id: "session:knowledge", title: "Knowledge", provider: "test-provider", sessionKind: "worker",
-        status: "idle", agentId: agent.agentId, projectId: "work:one", taskId: "task:one" });
-      seed.bindSessionToTask("session:knowledge", "task:one", "work:one");
+        status: "idle", agentId: agent.agentId, projectId: "work:one", workerSessionId: "session:knowledge" });
+      seed.bindSessionToWorkerSession("session:knowledge", "session:knowledge", "work:one");
       if (bindWorker) new CollaborationCore(seed).bindSession({ agentId: agent.agentId, sessionId: "session:knowledge" });
       for (const memory of memories) seed.createMemory(memory);
       seed.upsertSession({ id: "session:chat", title: "Chat", provider: "test-provider", sessionKind: "assistantChat", status: "idle", agentId: agent.agentId });
@@ -64,19 +60,17 @@ async function fixture({ memories = [], bindWorker = false, extraMessages = [], 
     await store.initialize();
     artifacts = new AsyncArtifactService({ store, contentRoot });
     await artifacts.initialize({ performMaintenance: false });
-    async function replaceWorker() {
+    async function withWriter(change) {
       const writer = new CorptieStore({ ...paths, manageProcessEnvironment: false });
       try {
         await writer.initialize({resolveDataPath:false, performMigrations:false, initializeRuntimeIndexes:false});
-        writer.createSession({id:"session:replacement", title:"Replacement", sessionKind:"worker", provider:"test-provider",
-          agentId:agent.agentId, projectId:"work:one", taskId:"task:one", deferTaskProjection:true});
-        writer.bindSessionToTask("session:replacement", "task:one", "work:one");
-        assert.equal(writer.getTask("task:one").current_session_id, "session:replacement");
+        await change(writer);
       } finally { await writer.close({checkpoint:false}); }
     }
-    return { directory, store, artifacts, contentRoot, replaceWorker,
+    const archiveWorker = () => withWriter(writer => writer.setWorkerSessionArchived("session:knowledge", true));
+    return { directory, store, artifacts, contentRoot, withWriter, archiveWorker,
       local: { kind: "local_user", actorId: "user:test", projectId: "work:one" },
-      worker: { actorId: agent.agentId, sessionId: "session:knowledge", projectId: "work:one", taskId: "task:one" },
+      worker: { actorId: agent.agentId, sessionId: "session:knowledge", projectId: "work:one", workerSessionId: "session:knowledge" },
       close: async () => { await artifacts.close(); await store.close(); await rm(directory, { recursive: true, force: true }); } };
   } catch (error) { await artifacts?.close(); await store?.close(); await seed.close().catch(() => {}); await rm(directory, { recursive: true, force: true }); throw error; }
 }
@@ -246,7 +240,7 @@ test("Artifact publish rechecks session binding after host file I/O and recovery
   f.artifacts.publishPreparedFile = async (file, bytes) => {
     path = file.finalPath;
     await publish(file, bytes);
-    await f.replaceWorker();
+    await f.archiveWorker();
   };
   try {
     await assert.rejects(f.artifacts.create(f.worker, { title: "Stale", content: "retained until fenced", idempotencyKey: "stale" }), { code: "ARTIFACT_SESSION_BINDING_INVALID" });
@@ -279,12 +273,12 @@ test("turn recall completes if task metadata changes while memories are ranked",
   try {
     const recall = new AsyncMemoryRecallService({ store: f.store, hubService: {
       async rankMemory() {
-        await f.replaceWorker();
+        await f.withWriter(writer => writer.updateWorkerSession("session:knowledge", { priority: "low" }));
         return [];
       }
     } });
-    const { sessionId, projectId, taskId } = f.worker;
-    const result = await recall.turn("Find relevant context", { sessionId, projectId, taskId }, { explicit: true });
+    const { sessionId, projectId, workerSessionId } = f.worker;
+    const result = await recall.turn("Find relevant context", { sessionId, projectId, workerSessionId }, { explicit: true });
     assert.deepEqual(result.memories, []);
     assert.equal(result.phase, "turn");
   } finally { await f.close(); }
@@ -294,7 +288,7 @@ test("Memory model output is rejected when session scope changes while the host 
   const f = await fixture();
   try {
     const extractor = new AsyncMemoryExtractor({ store: f.store, classifyMany: async events => {
-      await f.replaceWorker();
+      await f.archiveWorker();
       return [{ eventSequence: events[0].sequence, evidence: events[0].text, content: events[0].text,
         retention: { basis: "personal_preference", evidenceIndex: 0 },
         kind: "preference", scope: "global", scopeRationale: "Across all projects", rationale: "Durable preference",
@@ -332,11 +326,11 @@ test("the database Worker admits a genuine habit and skips local requirements an
 });
 
 const recallMessage = "integration conflict resolution";
-const taskMemory = { id: "memory:task", ownerType: "task", ownerId: "task:one",
+const workerSessionMemory = { id: "memory:task", ownerType: "workerSession", ownerId: "session:knowledge",
   sourceSessionId: "session:knowledge", kind: "fact", content: recallMessage };
 
 function recallWhileRanking(f, change) {
-  const { sessionId, projectId, taskId, actorId } = f.worker;
+  const { sessionId, projectId, workerSessionId, actorId } = f.worker;
   const hub = new AsyncHubService({ store: f.store });
   const recall = new AsyncMemoryRecallService({ store: f.store, hubService: {
     async rankMemory(...args) {
@@ -345,40 +339,40 @@ function recallWhileRanking(f, change) {
       return ranked;
     }
   } });
-  return recall.turn(recallMessage, { sessionId, projectId, taskId, agentId: actorId });
+  return recall.turn(recallMessage, { sessionId, projectId, workerSessionId, agentId: actorId });
 }
 
 test("turn recall commits its selected Task memory when a background summary claims the same Task", { timeout: 30000 }, async () => {
-  const f = await fixture({ memories: [taskMemory] });
-  const { taskId, sessionId } = f.worker;
+  const f = await fixture({ memories: [workerSessionMemory] });
+  const { workerSessionId, sessionId } = f.worker;
   try {
-    const job = await f.store.taskSummaryRequest(taskId);
+    const job = await f.store.workerSessionSummaryRequest(workerSessionId);
     assert.equal(job.status, "dirty");
-    const version = (await f.store.getTask(taskId)).resource_version;
+    const version = (await f.store.getWorkerSession(workerSessionId)).ownership_revision;
     const result = await recallWhileRanking(f, async ranked => {
-      assert.deepEqual(ranked.map(entry => entry.memory.id), [taskMemory.id]);
-      const claim = await f.store.taskSummaryClaim(taskId, "operation:concurrent-summary");
+      assert.deepEqual(ranked.map(entry => entry.memory.id), [workerSessionMemory.id]);
+      const claim = await f.store.workerSessionSummaryClaim(workerSessionId, "operation:concurrent-summary");
       assert.equal(claim?.basis.sessionID, sessionId);
-      assert.ok((await f.store.getTask(taskId)).resource_version > version);
+      assert.ok((await f.store.getWorkerSession(workerSessionId)).ownership_revision > version);
     });
-    assert.equal((await f.store.taskSummaryGet(taskId)).status, "running");
+    assert.equal((await f.store.workerSessionSummaryGet(workerSessionId)).status, "running");
     assert.deepEqual(result.selectedIds, ["memory:task"]);
     const audit = await f.store.readMemoryRecallAuditPage({ sessionId });
     assert.deepEqual(audit.map(record => record.id), [result.id]);
   } finally { await f.close(); }
 });
 
-test("turn recall keeps Project memory and drops old Task memory when the Session moves to another Task during ranking", { timeout: 30000 }, async () => {
+test("turn recall refuses reassignment and drops deleted worker memory during ranking", { timeout: 30000 }, async () => {
   const projectMemory = { id: "memory:project", ownerType: "project", ownerId: "work:one", kind: "fact", content: recallMessage };
-  const f = await fixture({ memories: [taskMemory, projectMemory] });
+  const f = await fixture({ memories: [workerSessionMemory, projectMemory] });
   const { sessionId, projectId, actorId } = f.worker;
   try {
-    await f.store.createTask({ id: "task:two", projectId, title: "Two", mainAgentId: actorId });
-    await f.replaceWorker();
+    await f.store.createWorkerSession({ id: "session:two", projectId, title: "Two", mainAgentId: actorId });
     const result = await recallWhileRanking(f, async ranked => {
-      assert.deepEqual(ranked.map(entry => entry.memory.id), [taskMemory.id, projectMemory.id]);
-      const session = await f.store.bindSessionToTask(sessionId, "task:two", projectId);
-      assert.equal(session.taskId, "task:two");
+      assert.deepEqual(ranked.map(entry => entry.memory.id), [workerSessionMemory.id, projectMemory.id]);
+      await assert.rejects(f.store.bindSessionToWorkerSession(sessionId, "session:two", projectId),
+        { code: "SESSION_BINDING_CHANGED" });
+      await f.withWriter(writer => writer.deleteMemory(workerSessionMemory.id));
     });
     assert.deepEqual(result.memories.map(memory => memory.id), [projectMemory.id]);
     const [audit] = await f.store.readMemoryRecallAuditPage({ sessionId });

@@ -62,10 +62,10 @@ export function createDetailBusinessActionPorts({ inspector, schedules }) {
       validateFields:(_scope,_target,fields)=>fields.action==='policy'?typeof fields.enabled==='boolean'&&Number.isSafeInteger(fields.limit):typeof fields.instructionId==='string',
       execute:(scope,target,fields,{fingerprint})=>{scope.revalidateSync?.();scope.readGuard?.();return inspector.verificationBudgetService.control(bound(scope).logicalSessionId,fields,{requestId:fingerprint});}
     },
-    "task.shadow.recover": {
+    "workerSession.shadow.recover": {
       capability: () => typeof inspector.recoverCoordinationShadow === "function",
       resource: (scope, target) => { const value = bound(scope); return value.task?.id === target.id ? value.task : null; },
-      revision: row => String(row.resource_version),
+      revision: row => String(row.ownership_revision),
       authorize: (scope, target, row) => !row.archived && !row.deletion_status && bound(scope).task?.id === target.id,
       validateFields: () => true,
       execute: (scope, target) => {
@@ -75,10 +75,10 @@ export function createDetailBusinessActionPorts({ inspector, schedules }) {
         return inspector.recoverCoordinationShadow(value.logicalSessionId);
       }
     },
-    "task.request.control": {
+    "workerSession.request.control": {
       capability: () => typeof inspector.controlCoordinationRequest === "function",
       resource: (scope, target) => { const value = bound(scope); return value.task?.id === target.id ? value.task : null; },
-      revision: row => String(row.resource_version),
+      revision: row => String(row.ownership_revision),
       authorize: (scope, target, row) => !row.archived && !row.deletion_status && bound(scope).task?.id === target.id,
       validateFields: (_scope, _target, fields) => typeof fields.requestId === "string" && ["cancel", "retry"].includes(fields.action),
       execute: (scope, target, fields) => {
@@ -88,8 +88,8 @@ export function createDetailBusinessActionPorts({ inspector, schedules }) {
         return inspector.controlCoordinationRequest(value.logicalSessionId, fields.requestId, fields.action);
       }
     },
-    "task.coordination.update": {
-      capability: () => typeof inspector.perform === "function" && typeof inspector.updateTask === "function",
+    "workerSession.coordination.update": {
+      capability: () => typeof inspector.perform === "function" && typeof inspector.updateWorkerSession === "function",
       resource: (scope, target) => { const value = bound(scope); return value.task?.id === target.id ? value.task : null; },
       authorize: (scope, target, row) => !row.archived && !row.deletion_status && bound(scope).task?.id === target.id,
       validateFields: async (_scope, _target, fields, resource) => {
@@ -101,7 +101,7 @@ export function createDetailBusinessActionPorts({ inspector, schedules }) {
         const value = bound(scope);
         if (value.task?.id !== target.id) deny("DETAIL_SCOPE_FORBIDDEN", 403);
         if (value.task.archived || value.task.deletion_status) deny("DETAIL_SCOPE_FORBIDDEN", 403);
-        return inspector.perform(value, "task.update", fields, fingerprint);
+        return inspector.perform(value, "workerSession.update", fields, fingerprint);
       }
     },
     "reference.add": {

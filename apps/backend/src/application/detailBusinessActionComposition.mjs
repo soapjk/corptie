@@ -10,13 +10,13 @@ import { ClientInspectorAPI } from "./clientInspectorAPI.mjs";
 
 /** Desktop and paired gateways must inject the same Task application operation. */
 export function createLocalDetailBusinessActionService({ commandAPI, documentService, projectService, ...inspectorOptions }) {
-  if (typeof projectService?.updateTask !== "function") throw new TypeError("Local Detail actions require ProjectApplicationService.updateTask.");
+  if (typeof projectService?.updateWorkerSession !== "function") throw new TypeError("Local Detail actions require ProjectApplicationService.updateWorkerSession.");
   return createDetailBusinessActionService({ commandAPI, documentService,
     inspector: new ClientInspectorAPI({ ...inspectorOptions,
       recoverCoordinationShadow: (...args) => projectService.recoverCoordinationShadow?.(...args),
       controlCoordinationRequest: (...args) => projectService.controlCoordinationRequest?.(...args),
       assertCoordinationCanEnable: task => projectService.assertCoordinationCanEnable?.(task),
-      updateTask: (id, fields, task) => projectService.updateTask(id, fields, task) }) });
+      updateWorkerSession: (id, fields, task) => projectService.updateWorkerSession(id, fields, task) }) });
 }
 
 /** One host-owned action profile, never inferred from an ActionRequest. A
@@ -71,7 +71,7 @@ export function createDetailBusinessActionService({ commandAPI, inspector, docum
     },
     resolveCommand: (scope, input) => {
       if (!native || input.cardId !== "task-information" || input.actionId !== "task-coordination-setting") return null;
-      if (documentService.nativeTaskSettingsEnabled !== true) throw deviceError("DETAIL_ACTION_UNAVAILABLE", 409);
+      if (documentService.nativeWorkerSessionSettingsEnabled !== true) throw deviceError("DETAIL_ACTION_UNAVAILABLE", 409);
       if (input.documentId !== `detail:${scope.sessionId}`) throw deviceError("DETAIL_DOCUMENT_CHANGED", 409);
       const current = inspector.scope(scope.sessionId, scope.identity);
       if (!current.task || current.session?.sessionKind !== "worker") throw deviceError("DETAIL_RESOURCE_FORBIDDEN", 403);

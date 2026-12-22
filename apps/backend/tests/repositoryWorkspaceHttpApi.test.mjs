@@ -11,7 +11,7 @@ function fixture() {
   ]));
   const dependencies = {
     worktreeIntegrationJobService: service("worktreeLocalState repositories repository worktreeGitHubPushStatus handleWorktreeGitOperation preflight createCandidate startCandidate cleanupMergedWorktrees deleteWorktree get confirm cancel resolveConflictWithAgent retry prepareCommitPolicyResolution resolveCommitPolicy resolveCommitPolicyResidue"),
-    repositoryWorktreeIntegrationService: service("status integrateCompleted createConflictTask"),
+    repositoryWorktreeIntegrationService: service("status integrateCompleted createConflictWorkerSession"),
     repositoryApplicationService: service("listWorkspaces runWorkspaceAction readDevelopmentService runDevelopmentServiceAction readRepository")
   };
   function dispatch(path, method = "GET", body = { marker: true }) {
@@ -95,7 +95,7 @@ const cases = [
   ["/worktree-management/jobs/job/resolve-conflict", "POST", ["resolveConflictWithAgent", "job"], 202, "job"],
   ["/repositories/work%3Agit/projects/repository%3Aproject/integrations", "GET", ["status", "work:git", "repository:project"], 200],
   ["/repositories/work%3Agit/projects/repository%3Aproject/integrations", "POST", ["integrateCompleted", "work:git", "repository:project"], 200],
-  ["/repositories/work%3Agit/projects/repository%3Aproject/integrations/run/conflict-task", "POST", ["createConflictTask", "work:git", "repository:project", "run", input], 201],
+  ["/repositories/work%3Agit/projects/repository%3Aproject/integrations/run/conflict-task", "POST", ["createConflictWorkerSession", "work:git", "repository:project", "run", input], 201],
   ["/repositories/repository/workspaces?activeWorkspaceId=active", "GET", ["listWorkspaces", "repository", { activeWorkspaceId: "active" }], 200],
   ["/repositories/repository/workspaces/tree/actions/refresh", "POST", ["runWorkspaceAction", "repository", "tree", "refresh", input], 200, null, "RepositoryWorkspaceChanged"],
   ["/repositories/repository/development-service", "GET", ["readDevelopmentService", "repository"], 200],
@@ -117,7 +117,7 @@ for (const [path, method, call, status, envelope, event] of cases) {
 
 test("reused conflict tasks return 200 and failure responses retain recovery details", async () => {
   const f = fixture();
-  f.dependencies.repositoryWorktreeIntegrationService.createConflictTask = async () => ({ reused: true });
+  f.dependencies.repositoryWorktreeIntegrationService.createConflictWorkerSession = async () => ({ reused: true });
   assert.equal((await f.dispatch("/repositories/p/projects/w/integrations/r/conflict-task", "POST").response).status, 200);
   f.dependencies.repositoryApplicationService.runWorkspaceAction = async () => { throw Object.assign(new Error("unmerged"), {
     statusCode: 409, code: "UNMERGED", unmergedCommitCount: 3, branchName: "feature"
@@ -155,12 +155,12 @@ test("candidate errors identify the blocked task without exposing startup or Pro
   const f=fixture();
   f.dependencies.worktreeIntegrationJobService.createCandidate=async()=>{
     throw Object.assign(new Error("Task Child has no proven delivery"),{statusCode:409,code:"PARENT_WORKTREE_REQUIRED",
-      diagnosis:{taskId:"task:child",parentTaskId:"task:parent",worktreeId:null,reason:"DELIVERY_BINDING_MISSING",
+      diagnosis:{workerSessionId:"session:child",parentWorkerSessionId:"session:parent",worktreeId:null,reason:"DELIVERY_BINDING_MISSING",
         allocation_json:"private",providerContext:{secret:true}}});
   };
   const result=await f.dispatch("/worktree-management/repositories/r/integration-candidates","POST").response;
   assert.equal(result.status,409);
-  assert.deepEqual(result.body.diagnosis,{taskId:"task:child",parentTaskId:"task:parent",worktreeId:null,reason:"DELIVERY_BINDING_MISSING"});
+  assert.deepEqual(result.body.diagnosis,{workerSessionId:"session:child",parentWorkerSessionId:"session:parent",worktreeId:null,reason:"DELIVERY_BINDING_MISSING"});
 });
 
 test("new candidate routes contain malformed repository URL encoding", async () => {

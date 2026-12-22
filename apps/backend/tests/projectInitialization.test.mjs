@@ -200,7 +200,7 @@ test("platform create completes a real non-Git Project and logical Project Chat 
   assert.equal(created.result.workspace.workspaceId, f.store.getProject(created.result.id).workspaceId);
   assert.equal(created.result.projectChat.logicalSessionId, f.store.getLogicalSessionByLegacySessionId(created.result.projectChat.sessionId).logicalSessionId);
   assert.equal(f.launches.length, 1);
-  assert.equal(f.store.listTasks().length, 0);
+  assert.equal(f.store.listWorkerSessions().length, 0);
   assert.equal(f.events.length, 1);
   assert.equal(JSON.parse(f.store.selectOne("SELECT result_json FROM platform_admin_operations").result_json).result.directory, f.root);
   await assert.rejects(f.execute({ name: "Different" }), { code: "IDEMPOTENCY_CONFLICT" });
@@ -494,11 +494,11 @@ test("parallel projects deliver existing and new tasks to the reviewed maintenan
   const {id:repositoryId} = dev.repository;
   const manager = new GitWorkspaceManager({store:f.port,taskWorktreesRoot:join(f.directory,"tasks")});
   const task = async (project,key) => {
-    const row = f.store.createTask({projectId:project.id,title:key,mainAgentId:f.agent.agentId});
-    const tree = await manager.ensureTaskWorktreeForRepository({repositoryId,taskId:row.id,workingDirectory:f.root});
+    const row = f.store.createWorkerSession({projectId:project.id,title:key,mainAgentId:f.agent.agentId});
+    const tree = await manager.ensureWorkerSessionWorktreeForRepository({repositoryId,workerSessionId:row.id,workingDirectory:f.root});
     const id = "worker:"+key, logicalSessionId = "logical:"+key;
     f.store.createSession({id,title:key,sessionKind:"worker",agentId:f.agent.agentId,
-      taskId:row.id,projectId:project.id,cwd:tree.path,provider:"test-provider",deferTaskProjection:true});
+      workerSessionId:row.id,projectId:project.id,cwd:tree.path,provider:"test-provider",deferWorkerSessionProjection:true});
     f.store.createLogicalSessionRoute({logicalSessionId,legacySessionId:id,projectId:project.id,sessionKind:"worker",
       providerThreadId:id,providerSessionId:id,providerId:"test-provider",worktreeId:tree.worktreeId,repositoryId,
       boundCwd:tree.path,sessionName:key});

@@ -16,13 +16,13 @@ test("real Store inventory is paginated and excludes private implementation fiel
     const agent = store.createAgent({ id: "agent:test", name: "TestAgent" });
     for (const suffix of ["One", "Two"]) {
       const project = store.createProject({ id: `work:${suffix}`, name: `Project${suffix}`, contributorAgentIds: [agent.agentId] });
-      const task = store.createTask({ id: `task:${suffix}`, projectId: project.id, title: `Task${suffix}`,
+      const task = store.createWorkerSession({ id: `session:${suffix}`, projectId: project.id, title: `Task${suffix}`,
         mainAgentId: agent.agentId});
       store.createSession({ id: `session:${suffix}`, title: `Session${suffix}`, sessionKind: "worker",
-        projectId: project.id, taskId: task.id, agentId: agent.agentId, status: "complete", summary: "PRIVATE_IMPLEMENTATION_MARKER" });
+        projectId: project.id, workerSessionId: task.id, agentId: agent.agentId, status: "complete", summary: "PRIVATE_IMPLEMENTATION_MARKER" });
     }
     const api = new ClientReadAPI(projectWorkspaceTestStore(store));
-    for (const kind of ["projects", "tasks", "sessions"]) {
+    for (const kind of ["projects", "workerSessions", "sessions"]) {
       const first = (await api.list(kind, new URLSearchParams("limit=1")));
       assert.equal(first.items.length, 1);
       assert.equal(first.hasMore, true);
@@ -43,10 +43,9 @@ test("real Store inventory is paginated and excludes private implementation fiel
     const projectCursor = (await api.list("projects", new URLSearchParams("limit=1"))).nextCursor;
     await assert.rejects(async () => (await api.list("sessions", new URLSearchParams({ cursor: projectCursor }))), { code: "INVALID_CURSOR" });
 
-    const task = store.listTaskPage({ limit: 10, includeCompleted: true }).items[0];
-    store.db.run("UPDATE tasks SET current_session_id = ? WHERE id = ?", ["session:One", task.id]);
+    const task = store.getWorkerSession("session:One");
     store.db.run("UPDATE sessions SET archived = 1 WHERE id = ?", ["session:One"]);
-    const projected = (await api.list("tasks", new URLSearchParams("limit=10"))).items.find(item => item.id === task.id);
+    const projected = (await api.list("workerSessions", new URLSearchParams("limit=10"))).items.find(item => item.id === task.id);
     assert.equal(projected.currentSessionId, null, "an effectively archived worker Session is never advertised as openable");
   } finally { await store.close(); await rm(directory, { recursive: true, force: true }); }
 });
@@ -93,7 +92,7 @@ test('real Worker inventory exposes logical identity and activity but no raw Pro
  for(const activity of ['Running command','Waiting for approval',null]){
   f.seed.upsertSession({...session,activityStatus:activity,external:{...session.external,privateKey:'SECRET',rawProviderEvent:{private:'SECRET'}}});
   const row=(await api.list('sessions',new URLSearchParams())).items[0];
-  assert.equal(row.id,session.id);assert.equal(row.logicalSessionId,`logical:${session.id}`);assert.equal(row.activityStatus,activity);
+  assert.equal(row.id,session.id);assert.equal(row.logicalSessionId,session.logicalSessionId);assert.equal(row.activityStatus,activity);
   assert.equal(Object.hasOwn(row,'external'),false);assert.equal(JSON.stringify(row).includes('SECRET'),false);
  }
 });
@@ -106,11 +105,11 @@ test('real Worker device inventory projects task deletion flags and authoritativ
  const row=(await api.list('sessions',new URLSearchParams())).items[0];
  assert.equal(row.lastAgentMessageSequence,cursor.lastAgentMessageSequence);assert.equal(row.lastReadMessageSequence,cursor.lastReadMessageSequence);
  assert.equal(row.lastMessageAt,'2026-09-30T10:00:00Z');
- f.seed.createScheduledSessionTask({taskId:'scheduled:projection',logicalSessionId:`logical:${session.id}`,message:{type:'text',text:'Wake'},scheduleType:'once',runAt:'2027-09-06T00:00:00.000Z',nextRunAt:'2027-09-06T00:00:00.000Z',expiresAt:'2027-09-07T00:00:00.000Z',intervalSeconds:null,timezone:'UTC',missedPolicy:'coalesce_once',sourceType:'session',sourceId:`logical:${session.id}`,environment:environmentName});
+ f.seed.createScheduledSessionTask({automationId:'scheduled:projection',logicalSessionId:session.logicalSessionId,message:{type:'text',text:'Wake'},scheduleType:'once',runAt:'2027-09-06T00:00:00.000Z',nextRunAt:'2027-09-06T00:00:00.000Z',expiresAt:'2027-09-07T00:00:00.000Z',intervalSeconds:null,timezone:'UTC',missedPolicy:'coalesce_once',sourceType:'session',sourceId:session.logicalSessionId,environment:environmentName});
 
  for(const status of ['deleting','delete_failed',null]){
-  f.seed.db.run('UPDATE tasks SET deletion_status=? WHERE id=?',[status,f.task.id]);
-  const projected=(await api.list('tasks',new URLSearchParams())).items.find(row=>row.id===f.task.id);
+  f.seed.db.run("UPDATE logical_sessions SET deletion_status=? WHERE session_kind='worker' AND logical_session_id=?",[status,f.task.id]);
+  const projected=(await api.list('workerSessions',new URLSearchParams())).items.find(row=>row.id===f.task.id);
   assert.equal(projected.deletionStatus,status);assert.equal(projected.hasPendingScheduledWake,true);
  }
 });
@@ -118,10 +117,10 @@ test('real Worker device inventory projects task deletion flags and authoritativ
 test("desktop and device shortcuts follow the owning session without loading its inspector", async t => {
   const { seed, store, addSession } = await clientProjectionFixture(t);
   const owner = addSession();
-  const other = addSession("session:chat", {sessionKind: "assistantChat", taskId: null});
-  const logicalSessionId = `logical:${owner.id}`;
-  const create = (taskId, changes = {}) => seed.createScheduledSessionTask({
-    taskId, logicalSessionId, scheduleType: "condition", timezone: "UTC",
+  const other = addSession("session:chat", {sessionKind: "assistantChat", workerSessionId: null});
+  const logicalSessionId = owner.logicalSessionId;
+  const create = (automationId, changes = {}) => seed.createScheduledSessionTask({
+    automationId, logicalSessionId, scheduleType: "condition", timezone: "UTC",
     sourceType: "session", sourceId: logicalSessionId, message: {text: "private schedule body"},
     missedPolicy: "coalesce_once", environment: environmentName, ...changes
   });

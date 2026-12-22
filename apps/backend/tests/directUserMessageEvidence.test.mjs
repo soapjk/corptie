@@ -80,7 +80,7 @@ for (const type of VALID_DIRECT_SOURCES) {
       assert.equal(authorizeDirectUserTaskCreation(authorization).eventId, "user-message:message:one");
       assert.equal(buildDirectUserMessageEvidence(store, { ...reference, sessionId: "session:other" }, context), null);
       assert.equal(buildDirectUserMessageEvidence(store, reference, { source: { ...context.source, deliveryId: "delivery:other" } }), null);
-      for (const source of [{ type: "collaboration" }, { type: "automation" }, { type, taskId: "task:peer" }, { type, scheduledTaskId: "scheduled:one" }]) {
+      for (const source of [{ type: "collaboration" }, { type: "automation" }, { type, workerSessionId: "logical:peer" }, { type, automationId: "scheduled:one" }]) {
         assert.equal(buildDirectUserMessageEvidence(store, reference, { source: { ...context.source, ...source } }), null);
       }
       const event = store.getSessionEvent(attributes.event_id);
@@ -122,7 +122,7 @@ test("unauthorized sources including dsh are rejected from Task creation authori
       assert.equal(evidence, null, `Evidence should be null for invalid source: ${invalidType}`);
 
       // directUserTaskCreationRejection returns DIRECT_USER_MESSAGE_REQUIRED
-      const event = store.getSessionEvent(`user-message:${created.task.taskId}`);
+      const event = store.getSessionEvent(`user-message:${created.task.operationId}`);
       assert.ok(event);
       const rejection = directUserTaskCreationRejection(event);
       assert.deepEqual(rejection, {

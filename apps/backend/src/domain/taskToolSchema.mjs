@@ -13,8 +13,8 @@ export const repositoryIdSchema = id("repository", "Registered logical Workspace
 export const roleIdSchema = id("agent", "Stable Role configuration resource ID, not an executor or authorization principal. The historical agent: namespace is retained.");
 // Compatibility export for existing tool parameter names and Provider bindings.
 export const agentIdSchema = roleIdSchema;
-export const taskIdSchema = id("task", "Stable Task identity (task: ID) within its owning Project.");
 export const sessionIdSchema = id("session", "Stable logical Session identity (session: ID), not a Provider thread id.");
+export const workerSessionIdSchema = sessionIdSchema;
 export const projectIdSchema = id("project", "Stable Project identity. Existing work: IDs remain valid.");
 
 export const taskFieldsSchema = Object.freeze({
@@ -30,7 +30,7 @@ export const taskPatchSchema = Object.freeze({
     priority: { type: "string", enum: [...TASK_PRIORITIES] },
     lifecycleState: { type: "string", enum: [...TASK_LIFECYCLE_STATES] },
     mainAgentId: { type: ["string", "null"], description: agentIdSchema.description },
-    parentTaskId: { type: ["string", "null"], description: "Creation only: root Task in the same Project. Reparenting is not supported." }
+    parentWorkerSessionId: { type: ["string", "null"], description: "Creation only: root TaskSession in the same Project. Reparenting is not supported." }
   },
   additionalProperties: false
 });

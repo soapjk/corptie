@@ -21,7 +21,7 @@ test("real catalog search and per-turn map remain bounded without Provider work"
     const start = performance.now();
     const result = await coordinator.search({ ...binding, intent: "创建独立Task并指定Agent", domainHint: "tasks" });
     durations.push(performance.now() - start);
-    assert.equal(result.domains[0].recommendedTool, "corptie_collaboration_tasks_create");
+    assert.equal(result.domains[0].recommendedTool, "corptie_collaboration_worker_sessions_create");
     assert.equal(result.domains[0].invocation.mode, "restricted_gateway");
     assert.ok(Buffer.byteLength(JSON.stringify(result)) < 65_536);
   }

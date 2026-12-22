@@ -99,8 +99,9 @@ test("compatibility entry and field mappings are explicit while canonical Automa
   assert.equal(contract.recommendedTool, "corptie_automations_create");
   const legacy = contract.tools.find((tool) => tool.canonicalName === "corptie_scheduled_tasks_manage");
   assert.equal(legacy.stability, "compatibility");
-  assert.equal(legacy.compatibility.fieldMappings.task_id, "automation_id");
-  assert.match(legacy.compatibility.resultNormalization, /taskId/);
+  assert.equal(legacy.compatibility.fieldMappings.worker_session_id, undefined);
+  assert.equal(legacy.compatibility.fieldMappings.task_id, undefined);
+  assert.match(legacy.compatibility.resultNormalization, /automationId/);
 });
 
 test("collaboration discovery recommends direct Channel open for an explicit Session alias", () => {

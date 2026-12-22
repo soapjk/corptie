@@ -57,15 +57,15 @@ export class ProviderEventProjector {
     // Once an unacknowledged command is released, an unbound event could belong
     // to it or to later work. Only use exact Turn associations in that case.
     let exactDelivery = event.turnId && this.store.getMessageDeliveryForProviderTurn?.(sessionId, event.bindingId, event.turnId);
-    let exactTask = event.turnId && this.store.getAgentTaskForTurn?.(sessionId, event.turnId);
-    if (event.turnId && !exactDelivery && !exactTask && (TERMINAL_EVENT_STATUS.has(event.type) || projectedTurnStatus(event))) {
+    let exactOperation = event.turnId && this.store.getAgentTaskForTurn?.(sessionId, event.turnId);
+    if (event.turnId && !exactDelivery && !exactOperation && (TERMINAL_EVENT_STATUS.has(event.type) || projectedTurnStatus(event))) {
       const pending = this.store.records?.providerEventProjector.claimPendingDispatch(sessionId, event);
       if (pending) {
         exactDelivery = pending.delivery;
-        exactTask = pending.task;
+        exactOperation = pending.task;
       }
     }
-    const ambiguous = event.turnId && (!exactDelivery || !exactTask) && this.store.records?.providerEventProjector.ambiguousDelivery(sessionId);
+    const ambiguous = event.turnId && (!exactDelivery || !exactOperation) && this.store.records?.providerEventProjector.ambiguousDelivery(sessionId);
     const correlatedDelivery = event.turnId
       ? exactDelivery ?? (!ambiguous && this.store.claimDispatchingMessageDeliveryForProviderTurn?.(
           sessionId,
@@ -75,7 +75,7 @@ export class ProviderEventProjector {
         ))
       : null;
     const correlatedProject = event.turnId
-      ? exactTask ?? (!ambiguous && this.store.claimRunningAgentTaskForProviderTurn?.(sessionId, event.turnId, correlatedDelivery?.messageId))
+      ? exactOperation ?? (!ambiguous && this.store.claimRunningAgentTaskForProviderTurn?.(sessionId, event.turnId, correlatedDelivery?.messageId))
       : null;
     let timelineChanged = false;
     let usage = null;
@@ -425,8 +425,8 @@ export class ProviderEventProjector {
       };
     } else if (item.type === "userMessage" && task) {
       const canonicalId = task.kind === "user"
-        ? (task.source?.messageId ?? task.taskId)
-        : `work:${task.taskId}`;
+        ? (task.source?.messageId ?? task.operationId)
+        : `work:${task.operationId}`;
       const existing = this.store.getSessionItem?.(sessionId, canonicalId);
       canonicalItem = {
         ...item,
@@ -437,13 +437,13 @@ export class ProviderEventProjector {
         presentationRole: existing?.presentationRole ?? item.presentationRole,
         presentationText: existing?.presentationText ?? item.presentationText,
         rawMetadataJSON: mergedItemMetadata(existing?.rawMetadataJSON, item.rawMetadataJSON, {
-          taskId: task.taskId,
+          operationId: task.operationId,
           sourceChannel: task.source?.type ?? null,
           ...(task.source?.type === "scheduled_session_task" ? {
-            messageOrigin: "scheduled_task", automationId: task.source.automationId ?? task.source.scheduledTaskId,
+            messageOrigin: "scheduled_task", automationId: task.source.automationId,
             automationRunId: task.source.scheduledRunId, automationName: task.source.automationName ?? null
           } : {}),
-          collaborationRequestId: task.source?.taskId ?? null
+          collaborationRequestId: task.source?.workerSessionId ?? null
         })
       };
     }

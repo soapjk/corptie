@@ -1,13 +1,13 @@
 import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { TaskWorkspaceService } from "../src/application/taskWorkspaceService.mjs";
+import { WorkerSessionWorkspaceService } from "../src/application/taskWorkspaceService.mjs";
 
 function createService(overrides = {}) {
   const calls = [];
-  const service = new TaskWorkspaceService({
+  const service = new WorkerSessionWorkspaceService({
     store: projectWorkspaceTestStore({
-      getTaskWorkspaceContext() {
+      getWorkerSessionWorkspaceContext() {
         return overrides.workspaceContext === null
           ? { workspace: null, repository: null }
           : overrides.workspaceContext ?? {
@@ -51,13 +51,13 @@ function createService(overrides = {}) {
 }
 
 const task = {
-  id: "task:one"
+  id: "logical:one"
 };
 
 test("project maintenance checkout seeds new Tasks, while a routed Task keeps its existing checkout", async () => {
   const binding = { repositoryId: "repository:one", projectId: "project:two", worktreeId: "wt:release",
     revision: 1, branchName: "release", status: "ready" };
-  const scopedTask = { ...task, project_id: binding.projectId };
+  const scopedWorkerSession = { ...task, project_id: binding.projectId };
   const existing = { worktreeId: "wt:existing", path: "/existing", branchName: "task/one",
     availability: "available", isMain: false, dirty: true, headOid: "abc" };
   const { service, calls } = createService({ workspaceContext: { workspace: { workspaceId: "workspace:linked" }, repository: null },
@@ -70,18 +70,18 @@ test("project maintenance checkout seeds new Tasks, while a routed Task keeps it
     listProjectGitBindings: () => [binding]
   });
   const onDirectoryReady = () => assert.fail("Only the Git checkout may signal a reserved directory");
-  await service.ensure({ task: scopedTask, onDirectoryReady });
+  await service.ensure({ task: scopedWorkerSession, onDirectoryReady });
   assert.deepEqual(calls, [["access", "/wt:release"], ["ensure", { repositoryId: binding.repositoryId,
-    projectId: binding.projectId, projectGitBinding: binding, workingDirectory: "/wt:release", taskId: task.id,
+    projectId: binding.projectId, projectGitBinding: binding, workingDirectory: "/wt:release", workerSessionId: task.id,
     onDirectoryReady }]]);
   Object.assign(binding, { worktreeId: "wt:next", branchName: "next", revision: 2 });
-  const result = await service.ensure({ task: scopedTask, session: { id: "session:one" } });
+  const result = await service.ensure({ task: scopedWorkerSession, session: { id: "session:one" } });
   assert.equal(result.path, "/existing");
   assert.equal(result.requiresSessionTransition, false);
   assert.deepEqual(calls.slice(2).map(([name]) => name), ["access", "route", "inspect"]);
   assert.equal(calls.at(-1)[1], "/wt:next");
   binding.status = "unavailable";
-  await assert.rejects(service.ensure({ task: scopedTask }), { code: "PROJECT_GIT_BINDING_UNAVAILABLE" });
+  await assert.rejects(service.ensure({ task: scopedWorkerSession }), { code: "PROJECT_GIT_BINDING_UNAVAILABLE" });
   assert.equal(calls.length, 5);
 });
 
@@ -95,7 +95,7 @@ test("first execution skips management inspection and directly ensures the deter
   assert.deepEqual(calls[2][1], {
     repositoryId: "repository:one",
     workingDirectory: "/repo",
-    taskId: "task:one"
+    workerSessionId: "logical:one"
   });
 });
 
@@ -178,7 +178,7 @@ test("a missing Worktree inventory record is recreated through the deterministic
   assert.deepEqual(calls.at(-1)[1], {
     repositoryId: "repository:one",
     workingDirectory: "/repo",
-    taskId: "task:one"
+    workerSessionId: "logical:one"
   });
 });
 
@@ -211,7 +211,7 @@ test("Worktree rebuild failure is stable, actionable, and never falls back to a 
 test("missing Workspace remains an explicit 409 business error before Git access", async () => {
   const { service, calls } = createService({ workspaceContext: null });
   await assert.rejects(
-    service.ensure({ task: { id: "task:no-workspace" } }),
+    service.ensure({ task: { id: "logical:no-workspace" } }),
     (error) => error.code === "WORKSPACE_REQUIRED" && error.statusCode === 409
   );
   assert.deepEqual(calls, []);

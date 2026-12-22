@@ -24,7 +24,7 @@ export function createTimelineChangeDispatcher({
       if (id) { ids.add(id); ids.add(strip(id)); ids.add(`session:${strip(id)}`); }
     }
     if (facts.requestedSessionId) ids.add(facts.requestedSessionId);
-    if (facts.taskId) { ids.add(facts.taskId); ids.add(strip(facts.taskId)); }
+    if (facts.workerSessionId) { ids.add(facts.workerSessionId); ids.add(strip(facts.workerSessionId)); }
     return [...ids].filter(Boolean);
   }
 
@@ -41,7 +41,7 @@ export function createTimelineChangeDispatcher({
       const revision = facts.commonRevision;
       const advanced = Number.isSafeInteger(revision) && revision > lastCommonRevision;
       if (advanced) lastCommonRevision = revision;
-      publishQuickMessages({ schemaVersion: 1, sessionId: change.sessionId, taskId: facts.taskId ?? null,
+      publishQuickMessages({ schemaVersion: 1, sessionId: change.sessionId, workerSessionId: facts.workerSessionId ?? null,
         ...(advanced || change.quickMessagesGlobalChanged ? { commonChanged: true } : {}) });
     }
   }

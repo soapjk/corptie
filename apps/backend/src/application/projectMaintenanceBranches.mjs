@@ -65,7 +65,7 @@ export class ProjectMaintenanceBranches {
     const [inventory, bindings, head, paths] = await Promise.all([
       this.branches.projectInventory(anchor), this.store.listProjectGitBindings(id),
       createScopedGitWorkspaceSnapshot(path,{anchor}),
-      projectId ? this.store.projectTaskCheckoutPaths(projectId,id) : []
+      projectId ? this.store.projectWorkerSessionCheckoutPaths(projectId,id) : []
     ]);
     const current = head.worktrees[0];
     if (!current || current.availability!=="available" || reserved(current.branchName) || (await this.store.readStartupWorktreeRegistration(anchor.worktreeId))?.dedicated)

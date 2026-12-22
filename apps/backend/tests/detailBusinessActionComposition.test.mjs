@@ -29,7 +29,7 @@ async function fixture(t, { rich = false, writes = false } = {}) {
   const inspector = new ClientInspectorAPI({ store, databaseStore: projectWorkspaceTestStore(store), references, schedules, resolveSession: sessionId => ({ sessionId, logicalSessionId: sessionId }) });
   const api = new ClientSessionAPI({ store: projectWorkspaceTestStore(store), inspector }), documents = detailServiceFor(store, { richReadEnabled: rich, richWritesEnabled: writes });
   if (rich) documents.configureBusinessPorts(createDetailBusinessReadPorts({ store, references, schedules,
-    artifacts: { list: () => [], listForTask: () => [] }, providerRegistry: { descriptors: () => [], supports: () => false },
+    artifacts: { list: () => [], listForSession: () => [] }, providerRegistry: { descriptors: () => [], supports: () => false },
     observability: { latestSummary: () => null }, readWorktree: async () => ({ attached: false }) }));
   const actions = createDetailBusinessActionService({ commandAPI: api, inspector, documentService: documents });
   documents.configureBusinessActionRegistry(actions.registry);

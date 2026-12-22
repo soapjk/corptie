@@ -185,12 +185,12 @@ test("session list resolves Agent and optional Task presentation before renderin
       title: "移动端会话",
       status: "idle",
       agentId: "agent-a",
-      taskId: "task-a",
+      workerSessionId: "task-a",
       external: { cwd: "/Users/example/private-project" }
     }],
     describeSession: (session) => ({
       agentName: session.agentId === "agent-a" ? "移动端 Agent" : null,
-      taskTitle: session.taskId === "task-a" ? "处理飞书体验" : null
+      taskTitle: session.workerSessionId === "task-a" ? "处理飞书体验" : null
     })
   });
 
@@ -214,19 +214,19 @@ test("the Feishu /sessions command requests and displays only unarchived session
     listSessions: async (options) => {
       listOptions.push(options);
       return [
-        { id: "session-active-a", title: "Active A", status: "idle", archived: false, sessionKind: "worker", taskId: "task-active-a" },
-        { id: "session-explicitly-archived", title: "Explicitly Archived", status: "complete", archived: true, sessionKind: "worker", taskId: "task-active-archived" },
-        { id: "session-completed-a", title: "Completed A", status: "complete", archived: false, sessionKind: "worker", taskId: "task-completed-a" },
+        { id: "session-active-a", title: "Active A", status: "idle", archived: false, sessionKind: "worker", workerSessionId: "task-active-a" },
+        { id: "session-explicitly-archived", title: "Explicitly Archived", status: "complete", archived: true, sessionKind: "worker", workerSessionId: "task-active-archived" },
+        { id: "session-completed-a", title: "Completed A", status: "complete", archived: false, sessionKind: "worker", workerSessionId: "task-completed-a" },
         { id: "session-active-b", title: "Active B", status: "running", sessionKind: "assistantChat" },
-        { id: "session-completed-legacy", title: "Completed Legacy", status: "complete", taskId: "task-completed-legacy" },
-        { id: "session-active-c", title: "Active C", status: "blocked", archived: false, sessionKind: "worker", taskId: "task-active-c" }
+        { id: "session-completed-legacy", title: "Completed Legacy", status: "complete", workerSessionId: "task-completed-legacy" },
+        { id: "session-active-c", title: "Active C", status: "blocked", archived: false, sessionKind: "worker", workerSessionId: "task-active-c" }
       ];
     },
     describeSession: (session) => {
       describedSessionIds.push(session.id);
       return {
         agentName: `Agent for ${session.title}`,
-        taskStatus: session.id.startsWith("session-completed") ? "completed" : "in_progress"
+        workerSessionStatus: session.id.startsWith("session-completed") ? "completed" : "in_progress"
       };
     }
   });
@@ -274,11 +274,11 @@ test("Feishu session lists preserve the existing empty state when every session 
     },
     listSessions: async () => [
       { id: "session-explicitly-archived", title: "Explicitly Archived", status: "complete", archived: true },
-      { id: "session-completed-task", title: "Completed Task", status: "complete", archived: true, sessionKind: "worker", taskId: "task-done" }
+      { id: "session-completed-task", title: "Completed Task", status: "complete", archived: true, sessionKind: "worker", workerSessionId: "task-done" }
     ],
     describeSession: (session) => {
       describedSessionIds.push(session.id);
-      return { taskStatus: "done" };
+      return { workerSessionStatus: "done" };
     }
   });
 

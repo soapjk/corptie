@@ -27,7 +27,7 @@ import { presentMemory } from "./memoryOperationService.mjs";
 import { validateEntityName, validateProjectInput } from "../domain/projectTaskValidation.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import os from "node:os";
-import { createTaskAndSession } from "./taskCreationApplicationService.mjs";
+import { createAndStartWorkerSession } from "./taskCreationApplicationService.mjs";
 import { handleChildTaskDeliveryHttp } from "./childTaskDeliveryHttp.mjs";
 
 // Scope concurrent imports to one Role, without subscriptions or polling.
@@ -86,8 +86,8 @@ function normalizeEnvironment(value = "") {
 }
 
 function safeApiErrorMessage(error) {
-  if (typeof error?.taskId === "string") {
-    return "Task was saved, but its Session did not start. Open startup recovery from the existing Task; do not create another Task.";
+  if (typeof error?.workerSessionId === "string") {
+    return "The worker session was saved. Use startup recovery to resume it.";
   }
   const code = typeof error?.code === "string" ? error.code : "INTERNAL";
   const stage = typeof error?.stage === "string" ? error.stage : null;
@@ -116,8 +116,8 @@ export function handleEntityHttpRequest({
   assistantService,
   startProjectSession,
   defaultSessionProviderId,
-  getTaskStartup,
-  taskStartupRecovery,
+  getWorkerSessionStartup,
+  sessionStartupRecovery,
   getSessionStartupBinding,
   launchAgentSession,
   projectDiscussionService,
@@ -125,20 +125,20 @@ export function handleEntityHttpRequest({
   createSession,
   backgroundAgentService,
   skillRegistryService,
-  inspectTaskWorktree,
-  reclaimTaskWorktree,
-  sessionCleanup, inspectTaskDeletion,
-  deleteTaskSafely,
+  inspectWorkerSessionWorktree,
+  reclaimWorkerSessionWorktree,
+  sessionCleanup, inspectWorkerSessionDeletion,
+  deleteWorkerSessionSafely,
   deleteFailedStartupSession,
-  getTaskDeletionOperation,
-  restartTask,
-  setTaskArchived,
-  restoreTaskExecution,
+  getWorkerSessionDeletionOperation,
+  restartWorkerSession,
+  setWorkerSessionArchived,
+  restoreWorkerSessionExecution,
   childDeliveryApprovalService,
   resolveAgentAvailability,
   suggestAgentSessionTitle,
   onEntityChanged,
-  observeTaskPerformance = () => {},
+  observeWorkerSessionPerformance = () => {},
   observeFormAssistPerformance = () => {},
   registerGitRepository = registerGitRepositoryDefault,
   registerWorkspace = registerWorkspaceDefault,
@@ -148,15 +148,14 @@ export function handleEntityHttpRequest({
 }) {
   let path = url.pathname;
   const ownerRoute = /^\/sessions\/([^/]+)\/(deletion|actions\/(?:delete|restore|archive)|worktree(?:\/reclaim)?|reject-acceptance|acceptance-assessment|revisions|child-acceptance-intents|child-acceptance-confirmations|startup-recovery|integration-(?:acceptance(?:-intents|-confirmations)?|snapshots)|child-deliver(?:y|ies))$/.exec(path);
-  const historyRoute = /^\/history\/tasks\/([^/]+)(\/snapshots)?$/.exec(path);
   let routeOwner = null;
   const readJson = async request => {
     const input = await readEntityJson(request);
     if (routeOwner && input?.parentLogicalSessionId !== undefined) {
-      if (input.parentLogicalSessionId !== routeOwner.parentLogicalSessionId || !routeOwner.parentTaskId)
+      if (input.parentLogicalSessionId !== routeOwner.parentLogicalSessionId || !routeOwner.parentWorkerSessionId)
         throw apiError('SESSION_PARENT_SCOPE_MISMATCH','Parent does not match this Session.',403);
       const {parentLogicalSessionId,...rest} = input;
-      return {...rest,parentTaskId:routeOwner.parentTaskId};
+      return {...rest,parentWorkerSessionId:routeOwner.parentWorkerSessionId};
     }
     return input;
   };
@@ -164,7 +163,7 @@ export function handleEntityHttpRequest({
     routeOwner && value && typeof value === 'object' && !Array.isArray(value)
       ? {...value,logicalSessionId:routeOwner.logicalSessionId,
         parentLogicalSessionId:ownerRoute[2].startsWith('integration-') ? routeOwner.logicalSessionId : routeOwner.parentLogicalSessionId,
-        ...(value.task?.id === routeOwner.taskId ? {task:{...value.task,logicalSessionId:routeOwner.logicalSessionId}} : {})} : value,extraHeaders);
+        ...(value.workerSession?.id === routeOwner.workerSessionId ? {workerSession:{...value.workerSession,logicalSessionId:routeOwner.logicalSessionId}} : {})} : value,extraHeaders);
   const presentRole = async (role) => {
     const agent = roleToLegacyAgentWire(role);
     if (!agent) return null;
@@ -201,16 +200,16 @@ export function handleEntityHttpRequest({
     return skillIds;
   };
 
-  const desktopCreate = path === "/desktop/tasks/create";
+  const desktopCreate = path === "/desktop/worker-sessions/create";
   const desktopOperation = path.match(/^\/desktop\/creation-operations\/([^/]+)$/);
-  const desktopRecovery = path.match(/^\/desktop\/tasks\/([^/]+)\/startup-recovery$/);
+  const desktopRecovery = path.match(/^\/desktop\/worker-sessions\/([^/]+)\/startup-recovery$/);
   const cleanupRoute = /^\/session-cleanups(?:\/([A-Za-z0-9_-]+))?$/.exec(path);
-  const isEntityApi = cleanupRoute || ownerRoute || historyRoute || desktopCreate || desktopRecovery || desktopOperation ||
+  const isEntityApi = cleanupRoute || ownerRoute || desktopCreate || desktopRecovery || desktopOperation ||
     path === "/projects" || path.startsWith("/projects/") ||
-    path === "/tasks" || path.startsWith("/tasks/") ||
+    path === "/worker-sessions" || path.startsWith("/worker-sessions/") ||
     path === "/child-progress/notices" || path.startsWith("/child-deliveries/") ||
-    path.startsWith("/task-completion-operations/") ||
-    path.startsWith("/task-deletion-operations/") ||
+    path.startsWith("/worker-session-completion-operations/") ||
+    path.startsWith("/worker-session-deletion-operations/") ||
     path === "/repositories" || path === "/repositories/detect" ||
     path === "/workspaces" || path === "/workspaces/detect" || path.startsWith("/workspaces/") ||
     path === "/memories" || path.startsWith("/memories/") || path === "/memory-audit" ||
@@ -227,27 +226,27 @@ export function handleEntityHttpRequest({
 
   if (!isEntityApi) return false;
 
-  let activeTaskTiming = null;
+  let activeWorkerSessionTiming = null;
   let activeFormAssistTiming = null;
-  const beginTaskTiming = (operation, taskId = null) => {
-    activeTaskTiming = {
+  const beginWorkerSessionTiming = (operation, workerSessionId = null) => {
+    activeWorkerSessionTiming = {
       operation,
-      operationId: boundedHeaderText(request, "x-corptie-operation-id") || taskId || randomUUID(),
-      taskId,
+      operationId: boundedHeaderText(request, "x-corptie-operation-id") || workerSessionId || randomUUID(),
+      workerSessionId,
       startedAt: performance.now(),
       phases: {}
     };
-    return activeTaskTiming;
+    return activeWorkerSessionTiming;
   };
-  const finishTaskTiming = (outcome, error = null) => {
-    if (!activeTaskTiming) return;
-    const timing = activeTaskTiming;
-    activeTaskTiming = null;
+  const finishWorkerSessionTiming = (outcome, error = null) => {
+    if (!activeWorkerSessionTiming) return;
+    const timing = activeWorkerSessionTiming;
+    activeWorkerSessionTiming = null;
     try {
-      observeTaskPerformance({
+      observeWorkerSessionPerformance({
         operation: timing.operation,
         operationId: timing.operationId,
-        taskId: timing.taskId,
+        workerSessionId: timing.workerSessionId,
         outcome,
         ...(error ? { errorCode: error.code ?? "INTERNAL" } : {}),
         phases: timing.phases,
@@ -296,18 +295,11 @@ export function handleEntityHttpRequest({
         const reservation = ownerRoute[2] === "startup-recovery" && selectedId.startsWith("session:")
           ? await projectService.store.readStartupReservation(selectedId) : null;
         routeOwner = reservation
-          ? { ...reservation, logicalSessionId: selectedId, parentLogicalSessionId: null }
+          ? { ...reservation, logicalSessionId: reservation.workerSessionId, parentLogicalSessionId: null }
           : await requireSessionOwner(projectService.store, selectedId);
-        if (!routeOwner.taskId) throw apiError('SESSION_RESOURCE_FLOW_REQUIRED','This Session requires the canonical lifecycle service.',409);
-        // This is a command on an existing resource, not an old-ID ownership
-        // resolver. Preserve every option and receipt in the existing service.
-        path = `/tasks/${encodeURIComponent(routeOwner.taskId)}/${ownerRoute[2] === "actions/archive" ? "archive" : ownerRoute[2]}`;
+        if (!routeOwner.workerSessionId) throw apiError('SESSION_RESOURCE_FLOW_REQUIRED','This Session requires the canonical lifecycle service.',409);
+        path = `/worker-sessions/${encodeURIComponent(routeOwner.workerSessionId)}/${ownerRoute[2] === "actions/archive" ? "archive" : ownerRoute[2]}`;
         url = new URL(url); url.pathname = path;
-      }
-      if (historyRoute) {
-        desktopUserIdentity(request);
-        if (request.method !== 'GET') throw apiError('HISTORY_READ_ONLY','Historical resources are read-only.',405);
-        path = `/tasks/${historyRoute[1]}${historyRoute[2] ?? ''}`;
       }
       // ---- Assistant ----
       if (request.method === "POST" && path === "/assistant/chat") {
@@ -900,43 +892,43 @@ export function handleEntityHttpRequest({
         }
       }
 
-      const projectTasksMatch = path.match(/^\/projects\/([^/]+)\/tasks$/);
-      if (request.method === "GET" && projectTasksMatch) {
-        const id = decodeURIComponent(projectTasksMatch[1]);
-        const page = await projectService.store.readEntityTaskPage({
+      const projectWorkerSessionsMatch = path.match(/^\/projects\/([^/]+)\/worker-sessions$/);
+      if (request.method === "GET" && projectWorkerSessionsMatch) {
+        const id = decodeURIComponent(projectWorkerSessionsMatch[1]);
+        const page = await projectService.store.readEntityWorkerSessionPage({
           projectId: id,
           includeCompleted: url.searchParams.get("includeCompleted") !== "false",
           limit: url.searchParams.get("limit"),
           cursor: decodeTaskCursor(url.searchParams.get("cursor"))
         });
         return sendJson(response, 200, {
-          tasks: page.items,
+          workerSessions: page.items,
           hasMore: page.hasMore,
           nextCursor: encodeTaskCursor(page.nextCursor)
         });
       }
 
       // ---- Task ----
-      if (request.method === "GET" && path === "/tasks") {
-        const page = await projectService.store.readEntityTaskPage({
+      if (request.method === "GET" && path === "/worker-sessions") {
+        const page = await projectService.store.readEntityWorkerSessionPage({
           includeCompleted: url.searchParams.get("includeCompleted") !== "false",
           limit: url.searchParams.get("limit"),
           cursor: decodeTaskCursor(url.searchParams.get("cursor"))
         });
         return sendJson(response, 200, {
-          tasks: page.items,
+          workerSessions: page.items,
           hasMore: page.hasMore,
           nextCursor: encodeTaskCursor(page.nextCursor)
         });
       }
-      const hierarchyMatch = path.match(/^\/projects\/([^/]+)\/task-hierarchy$/);
+      const hierarchyMatch = path.match(/^\/projects\/([^/]+)\/worker-session-hierarchy$/);
       const sessionHierarchyMatch = path.match(/^\/projects\/([^/]+)\/session-hierarchy$/);
       if (request.method === 'GET' && sessionHierarchyMatch) {
         return sendJson(response, 200, await projectService.store.readOwnedSessionHierarchyPage(
           decodeURIComponent(sessionHierarchyMatch[1]), [...url.searchParams]));
       }
-      const integrationMatch = path.match(/^\/tasks\/([^/]+)\/integration-(snapshots|acceptance)$/);
-      const userApprovalMatch = path.match(/^\/tasks\/([^/]+)\/integration-acceptance-(intents|confirmations)$/);
+      const integrationMatch = path.match(/^\/worker-sessions\/([^/]+)\/integration-(snapshots|acceptance)$/);
+      const userApprovalMatch = path.match(/^\/worker-sessions\/([^/]+)\/integration-acceptance-(intents|confirmations)$/);
       if (userApprovalMatch && request.method === "POST") {
         // These product routes intentionally never accept an Agent-reported actor.
         if (headerText(request,"origin") || hasSessionRequestHeaders(request)) throw apiError("DIRECT_USER_INTENT_REQUIRED","Use the native user acceptance action.",403);
@@ -953,7 +945,7 @@ export function handleEntityHttpRequest({
         if(request.method==="POST" && integrationMatch[2]==="snapshots") return sendJson(response,201,await projectService.integrationAcceptance.captureSnapshot(id,await readJson(request)));
       }
       if (request.method === "GET" && hierarchyMatch) {
-        return sendJson(response, 200, await projectService.store.readEntityTaskHierarchyPage(decodeURIComponent(hierarchyMatch[1]), [...url.searchParams]));
+        return sendJson(response, 200, await projectService.store.readEntityWorkerSessionHierarchyPage(decodeURIComponent(hierarchyMatch[1]), [...url.searchParams]));
       }
       if (desktopOperation && ["GET", "POST"].includes(request.method)) {
         desktopUserIdentity(request);
@@ -969,8 +961,8 @@ export function handleEntityHttpRequest({
             throw apiError("TASK_DELETE_SCOPE_INVALID", "启动状态已变化，请重新检查会话。", 409);
           }
           const result = await deleteFailedStartupSession(reservedSessionId, localMacUserActor(),
-            { taskId: id, projectId, startupOperationId });
-          return sendJson(response, 200, { taskId: id, projectId, startupOperationId, reservedSessionId, deleted: result.deleted });
+            { workerSessionId: id, projectId, startupOperationId });
+          return sendJson(response, 200, { workerSessionId: id, projectId, startupOperationId, reservedSessionId, deleted: result.deleted });
         }
         if (input) {
           rejectUnknownFields(input, new Set(["action", "projectId", "startupOperationId"]));
@@ -981,32 +973,32 @@ export function handleEntityHttpRequest({
         if (receipt.deletionStatus || !receipt.startupOperationId || receipt.startupOperationId.startsWith("execution-space:")) {
           return sendJson(response, 200, { ...receipt, status: receipt.deletionStatus ?? receipt.status, canRetry: false });
         }
-        const startup = await taskStartupRecovery({ taskId: id, sourceSessionId: DESKTOP_TASK_CREATOR,
+        const startup = await sessionStartupRecovery({ workerSessionId: id, sourceSessionId: DESKTOP_TASK_CREATOR,
           startupOperationId: input?.startupOperationId }, Boolean(input));
         const current = input ? await projectService.store.readDesktopCreationOperation(id) : receipt;
         return sendJson(response, 200, { ...startup, reservedSessionId: current.reservedSessionId,
           canDiscard: current.canDiscard && startup.startupOperationId === current.startupOperationId });
       }
-      if (request.method === "POST" && (path === "/tasks" || desktopCreate)) {
+      if (request.method === "POST" && (path === "/worker-sessions" || desktopCreate)) {
         if (desktopCreate) desktopUserIdentity(request);
-        const timing = beginTaskTiming("task.create");
+        const timing = beginWorkerSessionTiming("workerSession.create");
         let phaseStartedAt = performance.now();
         const input = await readJson(request);
         validateEntityName(input.title, "title", "Task");
-        timing.taskId = typeof input.id === "string" && input.id.trim() ? input.id.trim() : null;
+        timing.workerSessionId = typeof input.id === "string" && input.id.trim() ? input.id.trim() : null;
         timing.phases.requestParseMs = roundedMilliseconds(performance.now() - phaseStartedAt);
         phaseStartedAt = performance.now();
         const authenticatedSourceSessionId = boundedHeaderText(request, "x-corptie-logical-session-id") || null;
         const sourceSessionId = desktopCreate ? DESKTOP_TASK_CREATOR : input.sourceSessionId ?? authenticatedSourceSessionId;
         if (desktopCreate ? (input.sourceSessionId != null || authenticatedSourceSessionId != null)
           : sourceSessionId !== authenticatedSourceSessionId) {
-          throw apiError("SOURCE_SESSION_ACTOR_MISMATCH", "Task creation source does not match the authenticated Session.", 403);
+          throw apiError("SOURCE_SESSION_ACTOR_MISMATCH", "Worker session creation source does not match the authenticated Session.", 403);
         }
         const idempotencyKey = input.idempotencyKey ?? input.id;
         const { providerId, sourceSessionId: _sourceSessionId,
           model, reasoningLevel,
           idempotencyKey: _idempotencyKey, ...taskInput } = input;
-        const created = await createTaskAndSession({
+        const created = await createAndStartWorkerSession({
           settings: readSettings,
           defaultProviderId: defaultSessionProviderId,
           projectService,
@@ -1023,8 +1015,8 @@ export function handleEntityHttpRequest({
           reasoningLevel,
           idempotencyKey
         });
-        const presented = await presentTaskWithOrigin(projectService, created.task);
-        timing.taskId = presented.id;
+        const presented = await presentWorkerSessionWithOrigin(projectService, created.task);
+        timing.workerSessionId = presented.id;
         timing.phases.validateAndPersistMs = roundedMilliseconds(performance.now() - phaseStartedAt);
         const result = sendJson(response, created.idempotentReplay ? 200 : 201, {
           ...presented,
@@ -1032,26 +1024,26 @@ export function handleEntityHttpRequest({
           start: created.start,
           idempotentReplay: created.idempotentReplay
         });
-        finishTaskTiming("succeeded");
+        finishWorkerSessionTiming("succeeded");
         return result;
       }
 
-      const taskMatch = path.match(/^\/tasks\/([^/]+)$/);
-      const taskArchiveMatch = path.match(/^\/tasks\/([^/]+)\/archive$/);
-      if (taskArchiveMatch && request.method === "POST") {
-        const id = decodeURIComponent(taskArchiveMatch[1]);
+      const workerSessionMatch = path.match(/^\/worker-sessions\/([^/]+)$/);
+      const workerSessionArchiveMatch = path.match(/^\/worker-sessions\/([^/]+)\/archive$/);
+      if (workerSessionArchiveMatch && request.method === "POST") {
+        const id = decodeURIComponent(workerSessionArchiveMatch[1]);
         const input = await readJson(request);
-        if (typeof setTaskArchived !== "function") throw apiError("CAPABILITY_UNAVAILABLE", "Task archive is unavailable.", 503);
+        if (typeof setWorkerSessionArchived !== "function") throw apiError("CAPABILITY_UNAVAILABLE", "Task archive is unavailable.", 503);
         const expected = routeOwner && { historicalSessionId: routeOwner.historicalSessionId,
           logicalSessionId:routeOwner.logicalSessionId, routingVersion:routeOwner.routingVersion };
-        const task = await setTaskArchived(id, input.archived, expected);
-        projectService.emit("TaskChanged", task, input.archived ? "archived" : "unarchived");
-        return sendJson(response, 200, await presentTaskWithOrigin(projectService, task));
+        const task = await setWorkerSessionArchived(id, input.archived, expected);
+        projectService.emit("WorkerSessionChanged", task, input.archived ? "archived" : "unarchived");
+        return sendJson(response, 200, await presentWorkerSessionWithOrigin(projectService, task));
       }
-      if (taskMatch) {
-        const id = decodeURIComponent(taskMatch[1]);
+      if (workerSessionMatch) {
+        const id = decodeURIComponent(workerSessionMatch[1]);
         if (request.method === "GET") {
-          return sendJson(response, 200, await presentTaskWithOrigin(projectService, await projectService.getTask(id)));
+          return sendJson(response, 200, await presentWorkerSessionWithOrigin(projectService, await projectService.getWorkerSession(id)));
         }
         if (request.method === "PATCH") {
           const input = await readJson(request);
@@ -1065,100 +1057,100 @@ export function handleEntityHttpRequest({
           return sendJson(
             response,
             200,
-            await presentTaskWithOrigin(projectService, await projectService.updateTask(id, input))
+            await presentWorkerSessionWithOrigin(projectService, await projectService.updateWorkerSession(id, input))
           );
         }
         if (request.method === "DELETE") {
-          if (typeof deleteTaskSafely !== "function") throw apiError("CAPABILITY_UNAVAILABLE", "Safe Task deletion is unavailable.", 503);
-          return sendJson(response, 202, await deleteTaskSafely(id, await readJson(request), localMacUserActor()));
+          if (typeof deleteWorkerSessionSafely !== "function") throw apiError("CAPABILITY_UNAVAILABLE", "Safe Task deletion is unavailable.", 503);
+          return sendJson(response, 202, await deleteWorkerSessionSafely(id, await readJson(request), localMacUserActor()));
         }
       }
 
-      const taskDeletionOperationMatch = path.match(/^\/task-deletion-operations\/([^/]+)$/);
+      const taskDeletionOperationMatch = path.match(/^\/worker-session-deletion-operations\/([^/]+)$/);
       if (request.method === "GET" && taskDeletionOperationMatch) {
-        if (typeof getTaskDeletionOperation !== "function") {
+        if (typeof getWorkerSessionDeletionOperation !== "function") {
           throw apiError("CAPABILITY_UNAVAILABLE", "Task deletion operation status is unavailable.", 503);
         }
         return sendJson(response, 200, {
-          operation: await getTaskDeletionOperation(decodeURIComponent(taskDeletionOperationMatch[1]))
+          operation: await getWorkerSessionDeletionOperation(decodeURIComponent(taskDeletionOperationMatch[1]))
         });
       }
 
-      const taskRestartMatch = path.match(/^\/tasks\/([^/]+)\/restart$/);
-      if (request.method === "POST" && taskRestartMatch) {
-        if (typeof restartTask !== "function") {
+      const workerSessionRestartMatch = path.match(/^\/worker-sessions\/([^/]+)\/restart$/);
+      if (request.method === "POST" && workerSessionRestartMatch) {
+        if (typeof restartWorkerSession !== "function") {
           throw apiError("CAPABILITY_UNAVAILABLE", "Task restart is unavailable.", 503);
         }
-        const id = decodeURIComponent(taskRestartMatch[1]);
+        const id = decodeURIComponent(workerSessionRestartMatch[1]);
         const input = await readJson(request);
         const unknown = Object.keys(input).filter((field) => field !== "idempotencyKey");
         if (unknown.length > 0) {
           throw apiError("TASK_RESTART_UNKNOWN_FIELD", "Task restart request contains unknown fields.", 400);
         }
-        const result = await restartTask(id, {
+        const result = await restartWorkerSession(id, {
           source: "task-http",
           idempotencyKey: String(input.idempotencyKey ?? `task-restart:${randomUUID()}`).trim()
         });
         return sendJson(response, result?.status === "waitingForTurn" ? 202 : 200, result);
       }
 
-      const taskSnapshotsMatch = path.match(/^\/tasks\/([^/]+)\/snapshots$/);
-      if (request.method === "GET" && taskSnapshotsMatch) {
-        const id = decodeURIComponent(taskSnapshotsMatch[1]);
-        return sendJson(response, 200, { snapshots: await projectService.listTaskSnapshots(id) });
+      const workerSessionSnapshotsMatch = path.match(/^\/worker-sessions\/([^/]+)\/snapshots$/);
+      if (request.method === "GET" && workerSessionSnapshotsMatch) {
+        const id = decodeURIComponent(workerSessionSnapshotsMatch[1]);
+        return sendJson(response, 200, { snapshots: await projectService.listWorkerSessionSnapshots(id) });
       }
 
-      const taskRevisionsMatch = path.match(/^\/tasks\/([^/]+)\/revisions$/);
-      if (request.method === "POST" && taskRevisionsMatch) {
-        const id = decodeURIComponent(taskRevisionsMatch[1]);
-        const result = await projectService.reviseTask(id, await readJson(request));
+      const workerSessionRevisionsMatch = path.match(/^\/worker-sessions\/([^/]+)\/revisions$/);
+      if (request.method === "POST" && workerSessionRevisionsMatch) {
+        const id = decodeURIComponent(workerSessionRevisionsMatch[1]);
+        const result = await projectService.reviseWorkerSession(id, await readJson(request));
         return sendJson(response, 201, {
-          task: await presentTaskWithOrigin(projectService, result.task),
+          workerSession: await presentWorkerSessionWithOrigin(projectService, result.task),
           snapshot: result.snapshot
         });
       }
 
-      const taskDeletionMatch = path.match(/^\/tasks\/([^/]+)\/deletion$/);
+      const taskDeletionMatch = path.match(/^\/worker-sessions\/([^/]+)\/deletion$/);
       if (request.method === "GET" && taskDeletionMatch) {
-        if (typeof inspectTaskDeletion !== "function") throw apiError("CAPABILITY_UNAVAILABLE", "Task deletion inspection is unavailable.", 503);
-        return sendJson(response, 200, await inspectTaskDeletion(
+        if (typeof inspectWorkerSessionDeletion !== "function") throw apiError("CAPABILITY_UNAVAILABLE", "Task deletion inspection is unavailable.", 503);
+        return sendJson(response, 200, await inspectWorkerSessionDeletion(
           decodeURIComponent(taskDeletionMatch[1]), deletionActor(routeOwner)
         ));
       }
 
-      const deleteTaskMatch = path.match(/^\/tasks\/([^/]+)\/actions\/delete$/);
-      if (request.method === "POST" && deleteTaskMatch) {
-        if (typeof deleteTaskSafely !== "function") throw apiError("CAPABILITY_UNAVAILABLE", "Safe Task deletion is unavailable.", 503);
+      const deleteWorkerSessionMatch = path.match(/^\/worker-sessions\/([^/]+)\/actions\/delete$/);
+      if (request.method === "POST" && deleteWorkerSessionMatch) {
+        if (typeof deleteWorkerSessionSafely !== "function") throw apiError("CAPABILITY_UNAVAILABLE", "Safe Task deletion is unavailable.", 503);
         const input = await readJson(request);
-        if (routeOwner && (Object.hasOwn(input, "expectedTaskId") || Object.hasOwn(input, "expectedProjectId"))) {
-          if (input.expectedTaskId !== routeOwner.taskId || input.expectedProjectId !== routeOwner.projectId)
+        if (routeOwner && (Object.hasOwn(input, "expectedWorkerSessionId") || Object.hasOwn(input, "expectedProjectId"))) {
+          if (input.expectedWorkerSessionId !== routeOwner.workerSessionId || input.expectedProjectId !== routeOwner.projectId)
             throw apiError("TASK_DELETE_SCOPE_INVALID", "删除目标已变更，请重新检查。", 409);
-          delete input.expectedTaskId;
+          delete input.expectedWorkerSessionId;
           delete input.expectedProjectId;
         }
         rejectUnknownFields(input, new Set([
           "mode", "acknowledgeDataLoss", "deleteWorktree", "artifactDisposition",
-          "stopRunning", "cancelStartup", "deleteAssociatedTasks", "cancelIntegration", "idempotencyKey"
+          "stopRunning", "cancelStartup", "deleteAssociatedWorkerSessions", "cancelIntegration", "idempotencyKey"
         ]));
-        return sendJson(response, 202, await deleteTaskSafely(
-          decodeURIComponent(deleteTaskMatch[1]), input, deletionActor(routeOwner)
+        return sendJson(response, 202, await deleteWorkerSessionSafely(
+          decodeURIComponent(deleteWorkerSessionMatch[1]), input, deletionActor(routeOwner)
         ));
       }
 
-      const acceptanceAssessmentMatch = path.match(/^\/tasks\/([^/]+)\/acceptance-assessment$/);
+      const acceptanceAssessmentMatch = path.match(/^\/worker-sessions\/([^/]+)\/acceptance-assessment$/);
       if (request.method === "PUT" && acceptanceAssessmentMatch) {
         const id = decodeURIComponent(acceptanceAssessmentMatch[1]);
         const input = await readJson(request);
         return sendJson(
           response,
           200,
-          await presentTaskWithScheduledWake(projectService, await projectService.recordAcceptanceAssessment(id, input))
+          await presentWorkerSessionWithScheduledWake(projectService, await projectService.recordAcceptanceAssessment(id, input))
         );
       }
 
       if(await handleChildTaskDeliveryHttp({request,response,url,service:projectService.childTaskDeliveryService,
         completion:childDeliveryApprovalService,actor:localMacUserActor(),revalidate:()=>{},readJson,sendJson})) return;
-      const completionAuditMatch = path.match(/^\/tasks\/([^/]+)\/completion-audit$/);
+      const completionAuditMatch = path.match(/^\/worker-sessions\/([^/]+)\/completion-audit$/);
       if (request.method === "GET" && completionAuditMatch) {
         if (!childDeliveryApprovalService) throw apiError("CAPABILITY_UNAVAILABLE", "Task completion audit is unavailable.", 503);
         return sendJson(response, 200, {
@@ -1168,7 +1160,7 @@ export function handleEntityHttpRequest({
         });
       }
 
-      const completionOperationMatch = path.match(/^\/task-completion-operations\/([^/]+)$/);
+      const completionOperationMatch = path.match(/^\/worker-session-completion-operations\/([^/]+)$/);
       if (request.method === "GET" && completionOperationMatch) {
         if (!childDeliveryApprovalService) throw apiError("CAPABILITY_UNAVAILABLE", "Task completion audit is unavailable.", 503);
         return sendJson(response, 200, {
@@ -1178,40 +1170,40 @@ export function handleEntityHttpRequest({
         });
       }
 
-      const executionRestoreMatch = path.match(/^\/tasks\/([^/]+)\/actions\/restore$/);
+      const executionRestoreMatch = path.match(/^\/worker-sessions\/([^/]+)\/actions\/restore$/);
       if (request.method === "POST" && executionRestoreMatch) {
-        if (typeof restoreTaskExecution !== "function") {
+        if (typeof restoreWorkerSessionExecution !== "function") {
           throw apiError("CAPABILITY_UNAVAILABLE", "Task recovery is unavailable.", 503);
         }
         const id = decodeURIComponent(executionRestoreMatch[1]);
-        const result = await restoreTaskExecution(id);
+        const { task, ...result } = await restoreWorkerSessionExecution(id);
         return sendJson(response, 200, {
           ...result,
-          task: await presentTaskWithScheduledWake(projectService, result.task)
+          workerSession: await presentWorkerSessionWithScheduledWake(projectService, task)
         });
       }
 
-      const taskWorktreeMatch = path.match(/^\/tasks\/([^/]+)\/worktree$/);
+      const taskWorktreeMatch = path.match(/^\/worker-sessions\/([^/]+)\/worktree$/);
       if (taskWorktreeMatch) {
         const id = decodeURIComponent(taskWorktreeMatch[1]);
         if (request.method === "GET") {
-          if (typeof inspectTaskWorktree !== "function") {
+          if (typeof inspectWorkerSessionWorktree !== "function") {
             throw apiError("CAPABILITY_UNAVAILABLE", "Worktree inspection is unavailable.", 503);
           }
-          return sendJson(response, 200, await inspectTaskWorktree(id));
+          return sendJson(response, 200, await inspectWorkerSessionWorktree(id));
         }
       }
 
-      const reclaimWorktreeMatch = path.match(/^\/tasks\/([^/]+)\/worktree\/reclaim$/);
+      const reclaimWorktreeMatch = path.match(/^\/worker-sessions\/([^/]+)\/worktree\/reclaim$/);
       if (request.method === "POST" && reclaimWorktreeMatch) {
-        if (typeof reclaimTaskWorktree !== "function") {
+        if (typeof reclaimWorkerSessionWorktree !== "function") {
           throw apiError("CAPABILITY_UNAVAILABLE", "Worktree reclamation is unavailable.", 503);
         }
         const id = decodeURIComponent(reclaimWorktreeMatch[1]);
-        return sendJson(response, 200, await reclaimTaskWorktree(id));
+        return sendJson(response, 200, await reclaimWorkerSessionWorktree(id));
       }
 
-      const acceptanceRejectionMatch = path.match(/^\/tasks\/([^/]+)\/reject-acceptance$/);
+      const acceptanceRejectionMatch = path.match(/^\/worker-sessions\/([^/]+)\/reject-acceptance$/);
       if (request.method === "POST" && acceptanceRejectionMatch) {
         const id = decodeURIComponent(acceptanceRejectionMatch[1]);
         const input = await readJson(request);
@@ -1219,34 +1211,34 @@ export function handleEntityHttpRequest({
         return sendJson(
           response,
           200,
-          await presentTaskWithScheduledWake(projectService, await projectService.rejectTaskAcceptance(id, input))
+          await presentWorkerSessionWithScheduledWake(projectService, await projectService.rejectWorkerSessionAcceptance(id, input))
         );
       }
 
-      const taskSessionsMatch = path.match(/^\/tasks\/([^/]+)\/sessions$/);
+      const taskSessionsMatch = path.match(/^\/worker-sessions\/([^/]+)\/sessions$/);
       if (request.method === "GET" && taskSessionsMatch) {
         const id = decodeURIComponent(taskSessionsMatch[1]);
-        return sendJson(response, 200, { sessions: await projectService.store.listSessionsByTask(id) });
+        return sendJson(response, 200, { sessions: await projectService.store.listSessionsByWorkerSession(id) });
       }
 
-      const taskRecoveryMatch = desktopRecovery ?? path.match(/^\/tasks\/([^/]+)\/startup-recovery$/);
-      if (taskRecoveryMatch && ["GET", "POST"].includes(request.method)) {
-        if (!taskStartupRecovery) throw apiError("CAPABILITY_UNAVAILABLE", "Startup recovery is unavailable.", 503);
+      const workerSessionRecoveryMatch = desktopRecovery ?? path.match(/^\/worker-sessions\/([^/]+)\/startup-recovery$/);
+      if (workerSessionRecoveryMatch && ["GET", "POST"].includes(request.method)) {
+        if (!sessionStartupRecovery) throw apiError("CAPABILITY_UNAVAILABLE", "Startup recovery is unavailable.", 503);
         if (desktopRecovery) desktopUserIdentity(request);
         const sourceSessionId = desktopRecovery || ownerRoute
           ? DESKTOP_TASK_CREATOR : boundedHeaderText(request, "x-corptie-logical-session-id");
         const input = request.method === "POST" ? await readJson(request) : {};
         rejectUnknownFields(input, new Set(["startupOperationId"]));
-        return sendJson(response, 200, await taskStartupRecovery({ taskId: decodeURIComponent(taskRecoveryMatch[1]),
+        return sendJson(response, 200, await sessionStartupRecovery({ workerSessionId: decodeURIComponent(workerSessionRecoveryMatch[1]),
           sourceSessionId, ...input }, request.method === "POST"));
       }
-      const taskStartMatch = path.match(/^\/tasks\/([^/]+)\/start$/);
-      if (request.method === "POST" && taskStartMatch) {
+      const workerSessionStartMatch = path.match(/^\/worker-sessions\/([^/]+)\/start$/);
+      if (request.method === "POST" && workerSessionStartMatch) {
         if (typeof startProjectSession !== "function") throw apiError("CAPABILITY_UNAVAILABLE", "Authoritative Project Session startup is unavailable.", 503);
-        const taskId = decodeURIComponent(taskStartMatch[1]);
+        const workerSessionId = decodeURIComponent(workerSessionStartMatch[1]);
         const input = await readJson(request);
         const allowed = new Set([
-          "taskId", "assigneeAgentId", "providerId", "title",
+          "workerSessionId", "assigneeAgentId", "providerId", "title",
           "idempotencyKey", "sourceSessionId", "dispatchInitialTurn", "initialPrompt",
           "model", "reasoningLevel"
         ]);
@@ -1255,7 +1247,7 @@ export function handleEntityHttpRequest({
           throw apiError("UNKNOWN_START_FIELD", `Unknown Project Session start field: ${unknown.sort().join(", ")}.`, 400);
         }
         const authenticatedSourceSessionId = boundedHeaderText(request, "x-corptie-logical-session-id") || null;
-        if (input.taskId !== taskId) {
+        if (input.workerSessionId !== workerSessionId) {
           throw apiError("TASK_REFERENCE_MISMATCH", "Project Session command Task does not match the HTTP resource.", 409);
         }
         if (input.sourceSessionId !== authenticatedSourceSessionId) {
@@ -1275,22 +1267,22 @@ export function handleEntityHttpRequest({
         });
       }
 
-      const taskStartupMatch = path.match(/^\/tasks\/([^/]+)\/startup\/([^/]+)$/);
-      if (request.method === "GET" && taskStartupMatch) {
-        if (typeof getTaskStartup !== "function") throw apiError("CAPABILITY_UNAVAILABLE", "Authoritative Project Session startup is unavailable.", 503);
-        return sendJson(response, 200, getTaskStartup({
-          taskId: decodeURIComponent(taskStartupMatch[1]),
-          startupOperationId: decodeURIComponent(taskStartupMatch[2])
+      const workerSessionStartupMatch = path.match(/^\/worker-sessions\/([^/]+)\/startup\/([^/]+)$/);
+      if (request.method === "GET" && workerSessionStartupMatch) {
+        if (typeof getWorkerSessionStartup !== "function") throw apiError("CAPABILITY_UNAVAILABLE", "Authoritative Project Session startup is unavailable.", 503);
+        return sendJson(response, 200, await getWorkerSessionStartup({
+          workerSessionId: decodeURIComponent(workerSessionStartupMatch[1]),
+          startupOperationId: decodeURIComponent(workerSessionStartupMatch[2])
         }));
       }
 
       const sessionStartupMatch = path.match(/^\/sessions\/([^/]+)\/startup-binding$/);
       if (request.method === "GET" && sessionStartupMatch) {
         if (typeof getSessionStartupBinding !== "function") throw apiError("CAPABILITY_UNAVAILABLE", "Authoritative Project Session startup is unavailable.", 503);
-        return sendJson(response, 200, getSessionStartupBinding(decodeURIComponent(sessionStartupMatch[1])));
+        return sendJson(response, 200, await getSessionStartupBinding(decodeURIComponent(sessionStartupMatch[1])));
       }
 
-      const dependencyMatch = path.match(/^\/tasks\/([^/]+)\/dependencies$/);
+      const dependencyMatch = path.match(/^\/worker-sessions\/([^/]+)\/dependencies$/);
       if (dependencyMatch) {
         const id = decodeURIComponent(dependencyMatch[1]);
         if (request.method === "GET") {
@@ -1298,30 +1290,30 @@ export function handleEntityHttpRequest({
         }
         if (request.method === "POST") {
           const input = await readJson(request);
-          await projectService.addDependency(id, input.targetTaskId, input.type);
+          await projectService.addDependency(id, input.targetWorkerSessionId, input.type);
           return sendJson(response, 201, { ok: true });
         }
       }
 
       // ---- Session（执行：真正启动模型 + 绑定 task + agent，1:1；换 Agent/重来时先提炼旧记忆）----
       if (request.method === "POST" && path === "/sessions") {
-        const timing = beginTaskTiming("task.execute");
+        const timing = beginWorkerSessionTiming("workerSession.execute");
         let phaseStartedAt = performance.now();
         const input = await readJson(request);
         timing.phases.requestParseMs = roundedMilliseconds(performance.now() - phaseStartedAt);
         rejectSessionAvatarInput(input);
         const forbiddenStartFields = [
-          "taskId", "agentId", "requestedAgentId", "assigneeAgentId",
+          "workerSessionId", "taskId", "agentId", "requestedAgentId", "assigneeAgentId",
           "idempotencyKey", "sourceSessionId"
         ].filter((field) => Object.hasOwn(input, field));
         if (forbiddenStartFields.length > 0) {
           throw apiError(
             "UNKNOWN_START_FIELD",
-            `Task Project Sessions must use POST /tasks/:taskId/start; unsupported Session field: ${forbiddenStartFields.sort().join(", ")}.`,
+            `Worker Sessions must use POST /worker-sessions/:workerSessionId/start; unsupported Session field: ${forbiddenStartFields.sort().join(", ")}.`,
             400
           );
         }
-        activeTaskTiming = null;
+        activeWorkerSessionTiming = null;
         if (typeof createSession !== "function") {
           throw apiError("INTERNAL", "createSession is not configured.", 500);
         }
@@ -1448,7 +1440,7 @@ export function handleEntityHttpRequest({
           sessionId: url.searchParams.get("sessionId") ?? null,
           agentId: url.searchParams.get("agentId") ?? null,
           projectId: url.searchParams.get("projectId") ?? null,
-          taskId: url.searchParams.get("taskId") ?? null
+          workerSessionId: url.searchParams.get("workerSessionId") ?? null
         };
         await hubService.store.validateUserMemoryRecall(scope);
         const phase = url.searchParams.get("phase") === "startup" ? "startup" : "explicit";
@@ -1470,12 +1462,12 @@ export function handleEntityHttpRequest({
       // Explicit historical backfill is scoped to one Session and one bounded page.
       if (request.method === "POST" && path === "/memories/backfill") {
         const input = await readJson(request);
-        rejectUnknownFields(input, new Set(["sessionId", "projectId", "taskId", "agentId", "afterSequence", "maxEvents"]));
+        rejectUnknownFields(input, new Set(["sessionId", "projectId", "workerSessionId", "agentId", "afterSequence", "maxEvents"]));
         const sessionId = String(input.sessionId ?? "").trim();
         if (!sessionId) throw apiError("INVALID_INPUT", "sessionId is required.", 400);
         const result = await memoryExtractor.backfillSession(sessionId, {
           projectId: input.projectId,
-          taskId: input.taskId,
+          workerSessionId: input.workerSessionId,
           agentId: input.agentId
         }, { afterSequence: input.afterSequence ?? null, maxEvents: input.maxEvents ?? 500 });
         return sendJson(response, 200, {
@@ -1487,12 +1479,12 @@ export function handleEntityHttpRequest({
       }
       if (request.method === "POST" && path === "/memories/extract") {
         const input = await readJson(request);
-        rejectUnknownFields(input, new Set(["sessionId", "projectId", "taskId", "agentId"]));
+        rejectUnknownFields(input, new Set(["sessionId", "projectId", "workerSessionId", "agentId"]));
         const sessionId = String(input.sessionId ?? "").trim();
         if (!sessionId) throw apiError("INVALID_INPUT", "sessionId is required.", 400);
         const memories = await memoryExtractor.extractFromSession(sessionId, {
           projectId: input.projectId,
-          taskId: input.taskId,
+          workerSessionId: input.workerSessionId,
           agentId: input.agentId
         });
         return sendJson(response, 201, { memories });
@@ -1503,7 +1495,7 @@ export function handleEntityHttpRequest({
         const intent = url.searchParams.get("intent") ?? "";
         const scope = {
           projectId: url.searchParams.get("projectId") ?? undefined,
-          taskId: url.searchParams.get("taskId") ?? undefined,
+          workerSessionId: url.searchParams.get("workerSessionId") ?? undefined,
           agentId: url.searchParams.get("agentId") ?? undefined,
           sessionId: url.searchParams.get("sessionId") ?? undefined
         };
@@ -1522,17 +1514,17 @@ export function handleEntityHttpRequest({
     })
     .catch((error) => {
       logError("entity.http", error);
-      finishTaskTiming("failed", error);
+      finishWorkerSessionTiming("failed", error);
       finishFormAssistTiming("failed", error);
       const code = error.code ?? "INTERNAL";
       sendJson(response, error.statusCode ?? statusForCode(code), {
         error: error.code ? safeApiErrorMessage(error) : "Entity operation failed.",
         code,
         ...(desktopCreate && error.creationRecovery && {
-          taskId: error.creationRecovery.taskId, creationState: error.creationRecovery.status
+          workerSessionId: error.creationRecovery.workerSessionId, creationState: error.creationRecovery.status
         }),
         ...(typeof error.stage === "string" ? { stage: error.stage } : {}),
-        ...(typeof error.taskId === "string" ? { taskId: error.taskId } : {}),
+        ...(typeof error.workerSessionId === "string" ? { workerSessionId: error.workerSessionId } : {}),
         ...(typeof error.startupOperationId === "string" ? { startupOperationId: error.startupOperationId } : {}),
         ...(typeof error.field === "string" ? { field: error.field } : {}),
         ...(typeof error.expected === "string" ? { expected: error.expected } : {}),
@@ -1670,8 +1662,8 @@ const FORM_DRAFT_SCHEMAS = Object.freeze({
     profile: 'Exactly one of "general", "software", "office", "data", or "design"',
     tags: "Comma-separated tags"
   }),
-  task: Object.freeze({
-    title: "Short Task title: Chinese, English letters, digits, hyphens and underscores only; no leading digit or spaces",
+  workerSession: Object.freeze({
+    title: "Short TaskSession title: Chinese, English letters, digits, hyphens and underscores only; no leading digit or spaces",
     priority: 'Exactly one of "low", "medium", "high"'
   })
 });
@@ -1796,12 +1788,12 @@ function validateGeneratedFormEnums(fields, schema) {
   }
 }
 
-async function presentTaskWithOrigin(projectService, task) {
-  return projectService.store.readEntityTaskPresentation(task.id, { includeOrigin: true });
+async function presentWorkerSessionWithOrigin(projectService, task) {
+  return projectService.store.readEntityWorkerSessionPresentation(task.id, { includeOrigin: true });
 }
 
-async function presentTaskWithScheduledWake(projectService, task) {
-  return projectService.store.readEntityTaskPresentation(task.id, { includeOrigin: false });
+async function presentWorkerSessionWithScheduledWake(projectService, task) {
+  return projectService.store.readEntityWorkerSessionPresentation(task.id, { includeOrigin: false });
 }
 
 async function readJson(request) {

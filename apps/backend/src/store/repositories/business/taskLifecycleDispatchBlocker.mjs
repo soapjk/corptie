@@ -1,7 +1,7 @@
 export function createTaskLifecycleDispatchBlockerRecords(store) {
   return {
-    pendingChildDelivery(taskId) {
-      return store.selectOne("SELECT 1 FROM child_task_delivery_operations WHERE child_task_id=? AND state IN ('queued','running','waiting') LIMIT 1", [taskId]);
+    pendingChildDelivery(workerSessionId) {
+      return store.selectOne("SELECT 1 FROM child_session_delivery_operations WHERE child_worker_session_id=? AND state IN ('queued','running','waiting') LIMIT 1", [workerSessionId]);
     }
   };
 }

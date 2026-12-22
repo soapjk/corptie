@@ -16,8 +16,8 @@ export function createProjectToolsetAuthority({
       : await store.getLogicalSessionByLegacySessionId(reference.sessionId);
     if (!logical?.logicalSessionId) throw Object.assign(new Error("Project Toolset requires an authenticated logical Session."), { code: "TOOLSET_PERMISSION_DENIED", statusCode: 403 });
     const ownership = await store.assertLogicalProjectSessionBinding(logical.logicalSessionId);
-    if (!ownership?.taskId) throw Object.assign(new Error("Project Toolset requires a Task-bound Session."), { code: "TOOLSET_PERMISSION_DENIED", statusCode: 403 });
-    return Object.freeze({ logicalSessionId: logical.logicalSessionId, taskId: ownership.taskId });
+    if (!ownership?.workerSessionId) throw Object.assign(new Error("Project Toolset requires a Task-bound Session."), { code: "TOOLSET_PERMISSION_DENIED", statusCode: 403 });
+    return Object.freeze({ logicalSessionId: logical.logicalSessionId, workerSessionId: ownership.workerSessionId });
   }
 
   async function runIsolationOptions(sessionId, cwd, action) {
@@ -30,7 +30,7 @@ export function createProjectToolsetAuthority({
     if (resolve(cwd) !== resolve(startup.canonicalWorktreePath)) throw Object.assign(new Error("Toolset action Worktree differs from authoritative Startup."), { code: "RUN_UNAUTHORIZED", statusCode: 403 });
     const authority = await authorityResolver.resolve({
       logicalSessionId: runtime.logicalSessionId,
-      taskId: runtime.taskId,
+      workerSessionId: runtime.workerSessionId,
       repositoryId: runtime.repositoryId,
       worktreeId: runtime.worktreeId,
       action,
@@ -39,7 +39,7 @@ export function createProjectToolsetAuthority({
     });
     return {
       prepare: { mode: "development", sourceAware: true, toolsetRequired: true, startupBindingReceiptRef: authority.startupBindingReceiptRef, repositorySourceSnapshotReceiptRef: authority.repositorySourceSnapshotReceiptRef, toolsetValidationReceiptPointer: authority.toolsetValidationReceiptPointer, idempotencyKey: `toolset:${action}:${runtime.logicalSessionId}:${randomUUID()}` },
-      session: { logicalSessionId: runtime.logicalSessionId, taskId: runtime.taskId, repositoryId: runtime.repositoryId, worktreeId: runtime.worktreeId },
+      session: { logicalSessionId: runtime.logicalSessionId, workerSessionId: runtime.workerSessionId, repositoryId: runtime.repositoryId, worktreeId: runtime.worktreeId },
       sourceIdentity: runtimeSourceIdentity(runtime.snapshot)
     };
   }

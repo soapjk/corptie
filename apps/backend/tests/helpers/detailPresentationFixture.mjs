@@ -39,7 +39,7 @@ export function presentationFixture() {
   const instance = title => ({ revision: 1, hash: "", fields: { title, preview: "Compact preview", body: "Complete body", webData: { headline: title } },
     collections: { resources: { revision: 1, order: ["memory:1"], nextCursor: null,
       items: { "memory:1": { resourceType: "memory", id: "memory:1", title: "Preference", preview: "A preview", body: "Full memory", metadata: "Trusted" } } } },
-    actions: { manage: { id: "manage", kind: "navigation", operation: "editor.open", label: { fallback: "Manage" }, available: true, target: { resourceType: "task", id: "task:1" } } } });
+    actions: { manage: { id: "manage", kind: "navigation", operation: "editor.open", label: { fallback: "Manage" }, available: true, target: { resourceType: "workerSession", id: "task:1" } } } });
   const snapshot = rehashPresentation({ protocolVersion: 2, documentId: "detail:fixture", sessionId: "session:fixture", generation: "presentation:1",
     revision: 1, stateHash: "", manifest: { revision: 1, hash: "", order: ["a", "b"],
       cards: { a: { templateId: template.templateId, templateHash: hash }, b: { templateId: template.templateId, templateHash: hash } } },

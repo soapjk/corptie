@@ -16,14 +16,14 @@ const input = { protocolVersion: 2, ...profile, cachedTemplateHashes: [], resume
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const defer = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 const setup = () => {
-  const task = { id: "task", title: "Task", description: "Definition" };
+  const task = { id: "session", legacy_session_id: "session", title: "Task", description: "Definition" };
   const service = new DetailDocumentService({ getLogicalSession: () => null,
-    getSession: id => ({ id, taskId: "task", sessionKind: "worker" }), getTask: () => task, getProject: () => null });
+    getSession: id => ({ id, workerSessionId: "session", sessionKind: "worker" }), getWorkerSession: () => task, getProject: () => null });
   service.v2Events.coalesceMs = 1;
   return { service, task };
 };
 const ports = (read = () => ({ items: [] })) => Object.fromEntries(DETAIL_RICH_BUSINESS_MODULES.map(name => [name,
-  { dependencies: ["task"], read: (...args) => read(name, ...args) }]));
+  { dependencies: ["workerSession"], read: (...args) => read(name, ...args) }]));
 class Response extends EventEmitter {
   frames = []; destroyed = false; writableLength = 0; writableNeedDrain = false; backpressure = false;
   writeHead() { this.headersSent = true; }
@@ -37,12 +37,12 @@ class Response extends EventEmitter {
 const frame = raw => ({ name: /^event: (.*)$/m.exec(raw)[1], value: JSON.parse(/^data: (.*)$/m.exec(raw)[1]) });
 const cursor = state => ({ documentId: state.documentId, generation: state.generation, revision: state.revision, stateHash: state.stateHash });
 const realPorts = () => createDetailBusinessReadPorts({
-  store: { countArtifactsReferencedByTask: () => 0, listMemoryPage: () => ({ items: [], hasMore: false }),
+  store: { countArtifactsReferencedBySession: () => 0, listMemoryPage: () => ({ items: [], hasMore: false }),
     listMemoryRecallAudit: () => [{ id: "recall", phase: "planning", mode: "automatic", reason: "eligible",
       createdAt: "2026-10-11T12:00:00+08:00", selectedIds: [], candidateIds: [], diagnostics: { injection: { status: "injected" } }, private: "secret" }] },
   references: { list: () => [{ referenceId: "ref", targetType: "webURL", displayName: "Reference", locator: "https://secret.invalid", metadata: "secret" }] },
-  artifacts: { listForTask: () => [] },
-  schedules: { list: () => [{ taskId: "schedule", name: "计划", status: "active", scheduleType: "once", timezone: "Asia/Shanghai",
+  artifacts: { listForSession: () => [] },
+  schedules: { list: () => [{ automationId: "schedule", name: "计划", status: "active", scheduleType: "once", timezone: "Asia/Shanghai",
     runAt: "2026-10-10T04:00:00Z", nextRunAt: "2026-10-11T12:00:00+08:00", message: "secret" }] },
   providerRegistry: { descriptors: () => [{ id: "provider", displayName: "Provider", credential: "secret" }], supports: () => true },
   observability: { latestSummary: () => ({ identity: { logicalSessionId: "session", turnExecutionId: "turn" },
@@ -91,7 +91,7 @@ test("rich internal attach never downgrades wrapper profile and first subscriber
   const event = client.eventForSnapshot(null, client.previous);
   assert.equal(event.name, "detail-snapshot"); assert.equal(publishes, 0); // pure resume/diff
   await service.v2Events.deliver(client); assert.equal(response.frames.length, 1);
-  title = "Delta"; service.markDirty({ resourceType: "task", sessionId: "session" });
+  title = "Delta"; service.markDirty({ resourceType: "workerSession", sessionId: "session" });
   await service.v2Events.deliver(client);
   const delta = frame(response.frames[1]); assert.equal(delta.name, "detail-commit");
   assert.equal(canonicalDetailV2(applyDetailV2(initial.value, delta.value, profile)), canonicalDetailV2(client.previous));
@@ -165,7 +165,7 @@ test("accepted false write retains backpressure and applies only the latest subs
   const client = [...service.v2Events.clients][0]; await tick();
   assert.equal(client.busy, true); assert.equal(response.frames.length, 1); assert.ok(client.previous);
   const initial = frame(response.frames[0]).value, count = reads;
-  for (const value of ["B", "C", "D"]) { title = value; service.invalidate({ resourceType: "task", sessionId: "session" }); }
+  for (const value of ["B", "C", "D"]) { title = value; service.invalidate({ resourceType: "workerSession", sessionId: "session" }); }
   await tick(); assert.equal(reads, count); assert.equal(response.frames.length, 1);
   response.backpressure = false; response.writableNeedDrain = false; response.emit("drain");
   await new Promise(resolve => setTimeout(resolve, 15));

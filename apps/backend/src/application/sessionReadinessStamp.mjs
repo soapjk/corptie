@@ -7,7 +7,7 @@ export function sessionReadinessStamp(reference) {
   return createHash("sha256").update(canonicalRecoveryJson({
     session: reference.sessionId,
     nativeSession: reference.providerSessionId ?? null,
-    authorization: [session.agentId ?? null, session.projectId ?? null, session.taskId ?? null, session.sessionKind ?? null,
+    authorization: [session.agentId ?? null, session.projectId ?? null, session.workerSessionId ?? null, session.sessionKind ?? null,
       Boolean(session.archived || session.deletedAt || session.status === "deleted")],
     logical: reference.logicalSessionId ?? reference.sessionId,
     binding: reference.bindingId ?? reference.providerBindingId ?? reference.providerSessionId,

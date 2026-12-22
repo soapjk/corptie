@@ -1,13 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { handleSessionOwnershipHttpRequest, historicalTaskSessionResponse } from '../src/application/sessionOwnershipHttpApi.mjs';
+import { handleSessionOwnershipHttpRequest } from '../src/application/sessionOwnershipHttpApi.mjs';
 
-test('historical ambiguity never selects the last candidate', () => {
-  const result = historicalTaskSessionResponse('old-task', { status: 'ambiguous', logicalSessionId: null,
-    candidates: [{ logicalSessionId: 'logical:a' }, { logicalSessionId: 'logical:b' }] });
-  assert.equal(result.status, 409);
-  assert.equal(result.body.code, 'HISTORICAL_SESSION_AMBIGUOUS');
-  assert.equal(result.body.logicalSessionId, undefined);
+test('removed task resolution routes cannot translate historical IDs', () => {
+  for (const path of ['/history/tasks/task%3Aold/session', '/tasks/task%3Aold']) {
+    for (const method of ['GET', 'POST']) {
+      assert.equal(handleSessionOwnershipHttpRequest({
+        request: { method }, url: new URL(path, 'http://localhost'), store: {},
+        sendJson: () => assert.fail('removed route was handled')
+      }), false);
+    }
+  }
 });
 
 test('desktop ownership endpoint rejects browser identity before database access', async () => {
@@ -23,11 +26,12 @@ test('desktop ownership endpoint rejects browser identity before database access
   assert.equal(result.body.code, 'LOCAL_USER_REQUIRED');
 });
 
-test('historical route does not accept mutations', async () => {
+test('ownership administration cannot bypass lifecycle deletion', async () => {
   const result = await new Promise(resolve => handleSessionOwnershipHttpRequest({
     request: { method: 'POST', headers: {}, socket: { remoteAddress: '127.0.0.1' } }, response: {},
-    url: new URL('http://localhost/history/tasks/task%3Aold/session'), store: {},
+    url: new URL('http://localhost/desktop/session-owners/session%3Aa/delete'), store: {},
     sendJson: (_, status, body) => resolve({ status, body })
   }));
-  assert.equal(result.status, 405);
+  assert.equal(result.status, 409);
+  assert.equal(result.body.code, 'SESSION_SAFE_DELETION_REQUIRED');
 });
