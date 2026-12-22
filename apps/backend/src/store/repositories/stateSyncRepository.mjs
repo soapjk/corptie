@@ -1,3 +1,4 @@
+import { activeWorkerSessionSQL } from "../workerSessionScope.mjs";
 // Query operations use the Store-owned connection; this module opens no database.
 export class StateSyncRepository {
   constructor({ selectOne, selectAll }) {
@@ -32,66 +33,48 @@ export class StateSyncRepository {
 
   stateConsistencyIssues() {
     return this.selectAll(`
-      SELECT 'worker_session_project_missing' AS code, s.id AS entity_id,
-             s.task_id AS reference_id
-      FROM sessions s
-      WHERE s.deleted_at IS NULL AND s.session_kind='worker'
-        AND (s.project_id IS NULL OR TRIM(s.project_id)='')
+      WITH workers AS (
+        SELECT l.logical_session_id,l.legacy_session_id,l.project_id
+        FROM logical_sessions l WHERE ${activeWorkerSessionSQL}
+      )
+      SELECT 'worker_session_project_missing' AS code, s.id AS entity_id, l.logical_session_id AS reference_id
+      FROM sessions s LEFT JOIN logical_sessions l ON l.legacy_session_id=s.id
+      WHERE s.deleted_at IS NULL AND s.session_kind='worker' AND COALESCE(TRIM(s.project_id),'')=''
       UNION ALL
-      SELECT 'worker_session_task_missing', s.id, s.project_id
-      FROM sessions s
-      WHERE s.deleted_at IS NULL AND s.session_kind='worker'
-        AND (s.task_id IS NULL OR TRIM(s.task_id)='')
+      SELECT 'worker_session_owner_missing', s.id, s.project_id
+      FROM sessions s LEFT JOIN logical_sessions l ON l.legacy_session_id=s.id AND l.deleted_at IS NULL
+      WHERE s.deleted_at IS NULL AND s.session_kind='worker' AND l.session_kind IS NOT 'worker'
       UNION ALL
-      SELECT 'task_current_session_missing', wi.id,
-             wi.current_session_id AS reference_id
-      FROM tasks wi
-      LEFT JOIN sessions s ON s.id = wi.current_session_id AND s.deleted_at IS NULL
-      WHERE wi.current_session_id IS NOT NULL AND s.id IS NULL
+      SELECT 'worker_session_projection_missing', w.logical_session_id, w.legacy_session_id
+      FROM workers w LEFT JOIN sessions s ON s.id=w.legacy_session_id AND s.deleted_at IS NULL
+      WHERE w.legacy_session_id IS NOT NULL AND s.id IS NULL
       UNION ALL
-      SELECT 'task_session_binding_mismatch', wi.id, wi.current_session_id
-      FROM tasks wi
-      JOIN sessions s ON s.id = wi.current_session_id
-      WHERE s.deleted_at IS NOT NULL
-        OR s.task_id IS NOT wi.id OR s.project_id IS NOT wi.project_id
+      SELECT 'worker_session_binding_mismatch', w.logical_session_id, w.legacy_session_id
+      FROM workers w JOIN sessions s ON s.id=w.legacy_session_id
+      WHERE s.session_kind IS NOT 'worker' OR s.project_id IS NOT w.project_id
       UNION ALL
-      SELECT 'session_task_missing', s.id, s.task_id
-      FROM sessions s
-      LEFT JOIN tasks wi ON wi.id = s.task_id
-      WHERE s.deleted_at IS NULL AND s.task_id IS NOT NULL AND wi.id IS NULL
-      UNION ALL
-      SELECT 'session_project_mismatch', s.id, s.task_id
-      FROM sessions s
-      JOIN tasks wi ON wi.id = s.task_id
-      WHERE s.deleted_at IS NULL AND s.project_id IS NOT wi.project_id
-      UNION ALL
-      SELECT 'memory_task_association_mismatch', m.id, m.task_id
-      FROM memories m
-      LEFT JOIN tasks wi ON wi.id = m.task_id
-      WHERE m.owner_type = 'task'
-        AND (wi.id IS NULL OR m.task_id IS NOT m.owner_id)
+      SELECT 'memory_session_association_mismatch', m.id, m.worker_session_id
+      FROM memories m LEFT JOIN workers w ON w.logical_session_id=m.worker_session_id
+      WHERE m.owner_type='workerSession' AND (w.logical_session_id IS NULL OR m.worker_session_id IS NOT m.owner_id)
       UNION ALL
       SELECT 'memory_source_session_binding_mismatch', m.id, m.source_session_id
-      FROM memories m
-      LEFT JOIN sessions s ON s.id = m.source_session_id
-      LEFT JOIN tasks wi ON wi.id = m.task_id
-      WHERE m.owner_type = 'task'
-        AND (s.id IS NULL OR s.task_id IS NOT wi.id OR s.project_id IS NOT wi.project_id)
+      FROM memories m LEFT JOIN sessions s ON s.id=m.source_session_id
+      LEFT JOIN workers w ON w.logical_session_id=m.worker_session_id
+      WHERE m.worker_session_id IS NOT NULL AND m.source_session_id IS NOT NULL
+        AND (s.id IS NULL OR s.id IS NOT w.legacy_session_id OR s.project_id IS NOT w.project_id)
       UNION ALL
-      SELECT 'integration_conflict_task_missing', r.id, r.conflict_task_id
-      FROM repository_integration_runs r
-      LEFT JOIN tasks wi ON wi.id = r.conflict_task_id
-      WHERE r.conflict_task_id IS NOT NULL AND wi.id IS NULL
+      SELECT 'integration_conflict_worker_session_missing', r.id, r.conflict_worker_session_id
+      FROM repository_integration_runs r LEFT JOIN workers w ON w.logical_session_id=r.conflict_worker_session_id
+      WHERE r.conflict_worker_session_id IS NOT NULL AND w.logical_session_id IS NULL
       UNION ALL
       SELECT 'integration_conflict_session_missing', r.id, r.conflict_session_id
-      FROM repository_integration_runs r
-      LEFT JOIN sessions s ON s.id = r.conflict_session_id
+      FROM repository_integration_runs r LEFT JOIN sessions s ON s.id=r.conflict_session_id
       WHERE r.conflict_session_id IS NOT NULL AND s.id IS NULL
       UNION ALL
       SELECT 'integration_conflict_binding_mismatch', r.id, r.conflict_session_id
-      FROM repository_integration_runs r
-      JOIN sessions s ON s.id = r.conflict_session_id
-      WHERE r.conflict_task_id IS NULL OR s.task_id IS NOT r.conflict_task_id
+      FROM repository_integration_runs r JOIN sessions s ON s.id=r.conflict_session_id
+      LEFT JOIN workers w ON w.logical_session_id=r.conflict_worker_session_id
+      WHERE s.id IS NOT w.legacy_session_id
     `).map((row) => ({
       code: row.code,
       entityId: row.entity_id,

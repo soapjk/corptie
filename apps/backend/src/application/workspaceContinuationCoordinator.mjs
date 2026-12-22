@@ -16,4 +16,4 @@ export class WorkspaceContinuationCoordinator {
  async recordWorkStarted(task){return this.#command('recordWorkspaceContinuationStarted',task);}
  async recordWorkSettled(task){return this.#command('recordWorkspaceContinuationSettled',task);}
 }
-export function continuationTaskId(id){return `workspace-continuation:${id}`;}
+export function continuationOperationId(id){return `workspace-continuation:${id}`;}

@@ -192,7 +192,7 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
       }
       const result = admitted?.inserted && admitted.task
         ? { schemaVersion: 1, requestId: input.requestId, sessionId: syncIntent ? targetId : admitted.task.sessionId,
-          kind: "send", status: "accepted", errorCode: null, updatedAt: receipt.acceptedAt, messageId: admitted.task.taskId }
+          kind: "send", status: "accepted", errorCode: null, updatedAt: receipt.acceptedAt, messageId: admitted.task.operationId }
         : await reliableReceipt(api.messageStore, identity, input.requestId, Boolean(syncIntent));
       if (!result) throw new Error("Reliable admission did not commit its receipt");
       console.info(`[client-message] request=${input.requestId} phase=accepted`);

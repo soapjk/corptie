@@ -9,7 +9,7 @@ function fixture() {
   const api = new ClientControlReadAPI({ lists: {
     agents: () => rows,
     skills: () => [{ skillId: "skill:1", name: "One", source: "https://token@private", cachePath: "/private", description: "summary" }],
-    automations: () => [{ taskId: "auto:1", name: "Wake", status: "active", logicalSessionId: "logical:1",
+    automations: () => [{ automationId: "auto:1", name: "Wake", status: "active", logicalSessionId: "logical:1",
       sessionId: "session:1", message: { text: "private message" }, actions: [{ command: "private command" }] }],
     repositories: () => [{ id: "repo:1", name: "Repository", availability: "available", worktreeCount: 1, path: "/private" }]
   }, repository: async id => ({ repository: { id, name: "Repository", availability: "available", worktreeCount: 1 },
@@ -51,12 +51,12 @@ test("control query boundaries and cross-resource cursors reject ambiguous reque
 test("session shortcut scopes active automations before paging and binds the cursor to the owner", async () => {
   const logicalSessionId = "logical:target";
   const records = Array.from({length: 60}, (_, i) => ({
-    taskId: `a:${i}`, logicalSessionId: "logical:other", status: "active"
+    automationId: `a:${i}`, logicalSessionId: "logical:other", status: "active"
   }));
   records.push(
-    { taskId: "b", logicalSessionId, status: "cancelled" },
-    { taskId: "c", logicalSessionId, status: "active", name: "First", message: { text: "private" } },
-    { taskId: "d", logicalSessionId, status: "active", name: "Second", actions: [{ command: "private" }] }
+    { automationId: "b", logicalSessionId, status: "cancelled" },
+    { automationId: "c", logicalSessionId, status: "active", name: "First", message: { text: "private" } },
+    { automationId: "d", logicalSessionId, status: "active", name: "Second", actions: [{ command: "private" }] }
   );
   const api = new ClientControlReadAPI({
     lists: { automations: scope => { assert.equal(scope, logicalSessionId); return records; }, agents: () => [] },

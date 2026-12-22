@@ -104,9 +104,9 @@ test("domain RPC rejects raw SQL, undeclared methods, closures and mutable metad
     await assert.rejects(store.command("createSession", [{ hook: () => {} }]), { code: "STORE_ARGUMENTS_INVALID" });
     assert.throws(() => { store.config.retained.value = 2; }, TypeError);
     assert.throws(() => { store.metadata = {}; }, TypeError);
-    assert.ok(storeDomainOperationInventory.deferredRepositoryMethods.includes("createTaskCompletionIntent"));
-    assert.ok(storeDomainOperationInventory.deferredRepositoryMethods.includes("updateTask"));
-    await assert.rejects(store.command("updateTask", ["task:missing", {}]), { code: "STORE_OPERATION_UNSUPPORTED" });
+    assert.ok(storeDomainOperationInventory.deferredRepositoryMethods.includes("createWorkerSessionCompletionIntent"));
+    assert.ok(storeDomainOperationInventory.deferredRepositoryMethods.includes("updateWorkerSession"));
+    await assert.rejects(store.command("updateWorkerSession", ["task:missing", {}]), { code: "STORE_OPERATION_UNSUPPORTED" });
     const accessor = { get field() { throw new Error("must not execute"); } };
     assert.throws(() => validateStoreDomainArguments([accessor]), { code: "STORE_ARGUMENTS_INVALID" });
     assert.throws(() => validateStoreDomainArguments(["x".repeat(100)], 10), { code: "STORE_ARGUMENTS_TOO_LARGE" });
@@ -133,14 +133,14 @@ test("read cancellation retires the reader and queued project has a bounded dead
   await store.initialize();
   const controller = new AbortController();
   try {
-    const blocked = assert.rejects(store.query("getTask", [{ delayMs: 2000 }], { signal: controller.signal }), { code: "STORE_CANCELLED" });
-    const queued = assert.rejects(store.query("getTask", [{}], { queueTimeoutMs: 30 }),
+    const blocked = assert.rejects(store.query("getWorkerSession", [{ delayMs: 2000 }], { signal: controller.signal }), { code: "STORE_CANCELLED" });
+    const queued = assert.rejects(store.query("getWorkerSession", [{}], { queueTimeoutMs: 30 }),
       { code: "STORE_QUEUE_TIMEOUT", outcome: "not_submitted" });
-    await assert.rejects(store.getTask({}), { code: "STORE_QUEUE_FULL", outcome: "not_submitted" });
+    await assert.rejects(store.getWorkerSession({}), { code: "STORE_QUEUE_FULL", outcome: "not_submitted" });
     await queued;
     controller.abort();
     await blocked;
-    assert.equal((await store.getTask({ id: "recovered" })).id, "recovered");
+    assert.equal((await store.getWorkerSession({ id: "recovered" })).id, "recovered");
   } finally { await store.close(); }
 });
 
@@ -169,7 +169,7 @@ test("writer crash is decided by the receipt and does not poison later reads or 
   await store.initialize();
   try {
     await assert.rejects(store.createSession({ crash: true }), { code: "STORE_WRITE_NOT_COMMITTED", retryable: true });
-    assert.equal((await store.getTask({ id: "still-readable" })).id, "still-readable");
+    assert.equal((await store.getWorkerSession({ id: "still-readable" })).id, "still-readable");
     assert.equal((await store.createSession({ id: "new-command" })).id, "new-command");
   } finally { await store.close(); }
 });
@@ -185,7 +185,7 @@ test("close rejects queued project without submission and settles an active writ
   await store.close({ writeGraceMs: 5 });
   await Promise.all([active, queued]);
   await store.close();
-  await assert.rejects(store.getTask("after-close"), { code: "STORE_CLOSED" });
+  await assert.rejects(store.getWorkerSession("after-close"), { code: "STORE_CLOSED" });
 });
 
 test("ready-then-crash does not reset the database Worker restart budget", async () => {
@@ -238,7 +238,7 @@ test("real domain Worker performs SQLite reads and transactions without a parent
     await store.grantSessionCapability(created.id, "test");
     assert.notEqual(store.ordinaryDispatchEpoch(ref), initialEpoch);
     assert.equal((await store.getSession(created.id)).title, "Local fixture");
-    assert.equal(await store.getTask("task:missing"), null);
+    assert.equal(await store.getWorkerSession("task:missing"), null);
     assert.deepEqual(await store.getItems(created.id), []);
     // A standalone successful rename also runs inside the RPC transaction;
     // repository-level BEGIN must not bypass the shared nesting coordinator.
@@ -253,15 +253,18 @@ test("real domain Worker performs SQLite reads and transactions without a parent
     assert.equal((await store.getSession(created.id)).title, "Renamed");
     const role = await store.createAgent({ name: "RPC role" });
     const project = await store.createProject({ name: "RPC_Project", contributorAgentIds: [role.agentId] });
-    const task = await store.createTask({ title: "RPC_Task", projectId: project.id });
+    const task = await store.createWorkerSession({ title: "RPC_Task", projectId: project.id });
     const beforeBindingRefusal = committed;
-    await assert.rejects(store.bindSessionToTask(created.id, task.id, "project:wrong"), { code: "SESSION_TASK_PROJECT_MISMATCH" });
+    await assert.rejects(store.bindSessionToWorkerSession(created.id, task.id, "project:wrong"), { code: "SESSION_TASK_PROJECT_MISMATCH" });
     assert.equal(committed, beforeBindingRefusal);
-    assert.equal((await store.getTask(task.id)).current_session_id, null);
-    assert.equal((await store.bindSessionToTask(created.id, task.id, project.id)).taskId, task.id);
-    assert.equal((await store.getTask(task.id)).current_session_id, created.id);
-    await store.renameSession(created.id, "WorkerName");
-    assert.equal((await store.getSession(created.id)).title, "WorkerName");
-    assert.equal((await store.pinSession(created.id, true)).pinned, true);
+    assert.equal((await store.getWorkerSession(task.id)).legacy_session_id, null);
+    await store.createSession({ id: task.id, workerSessionId: task.id, projectId: project.id,
+      agentId: role.agentId, sessionKind: "worker", title: "RPC_Task" });
+    assert.equal((await store.bindSessionToWorkerSession(task.id, task.id, project.id)).workerSessionId, task.id);
+    assert.equal((await store.getWorkerSession(task.id)).legacy_session_id, task.id);
+    await store.renameSession(task.id, "WorkerName");
+    assert.equal((await store.getSession(task.id)).title, "WorkerName");
+    assert.equal((await store.pinSession(task.id, true)).pinned, true);
+    assert.equal((await store.getSession(created.id)).title, "Renamed");
   } finally { await store?.close(); await rm(directory, { recursive: true, force: true }); }
 });

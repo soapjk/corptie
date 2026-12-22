@@ -50,17 +50,16 @@ export function directUserTaskCreationRejection(event) {
     && event.producer === "user"
     && event.surface === true
     && isDirectUserMessageSource(sourceType)
-    && !event.source?.taskId
-    && !event.source?.automationId
-    && !event.source?.scheduledTaskId;
+    && !event.source?.workerSessionId
+    && !event.source?.automationId;
   if (direct) return null;
-  if (event?.source?.taskId || sourceType === "collaboration") {
+  if (event?.source?.workerSessionId || sourceType === "collaboration") {
     return {
       code: "COLLABORATION_MESSAGE_NOT_AUTHORIZED",
       message: "Collaboration and peer messages cannot authorize creation of a new Task."
     };
   }
-  if (event?.source?.automationId || event?.source?.scheduledTaskId
+  if (event?.source?.automationId
     || ["automation", "scheduled_session_task", "scheduled_task"].includes(sourceType)) {
     return {
       code: "AUTOMATION_MESSAGE_NOT_AUTHORIZED",

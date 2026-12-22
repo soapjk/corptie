@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { deviceError } from "./clientDeviceAuthority.mjs";
 
 // This selector comes from readClientInspectorScope, never command fields.
-// A migrated worker has no Task row. It must not fall back to project scope.
+// Worker uploads use the exact Session grant.
 export function inspectorArtifactTarget(scope, idempotencyKey) {
   if (!scope.projectId) throw deviceError("PROJECT_REQUIRED", 409);
   if (!scope.task && scope.session?.sessionKind !== "worker") return { visibility: "project_private", idempotencyKey };

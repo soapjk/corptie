@@ -19,9 +19,9 @@ export function createProviderStartupMaintenance({
   ensureCorptieOpenClackyRuntime = prepareOpenClackyRuntime,
 }) {
   async function runProviderStartupMaintenance(worktreeSource) {
-    const recoveredInterruptedTaskStarts = await projectSessionStartupCoordinator.recoverInterruptedStarts();
-    if (recoveredInterruptedTaskStarts > 0) {
-      console.warn(`[task-start-recovery] ${JSON.stringify({ recoveredInterruptedTaskStarts })}`);
+    const recoveredInterruptedWorkerSessionStarts = await projectSessionStartupCoordinator.recoverInterruptedStarts();
+    if (recoveredInterruptedWorkerSessionStarts > 0) {
+      console.warn(`[task-start-recovery] ${JSON.stringify({ recoveredInterruptedWorkerSessionStarts })}`);
     }
     await recoverSandboxTurns();
     const recoveredProjectToolsets = await runContainedStartupOperation(

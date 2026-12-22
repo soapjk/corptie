@@ -34,13 +34,13 @@ test("scheduled messages remain user messages with explicit source and run state
     const api = new ClientSessionAPI({store: f.store, ...callbacks,
       readWindow: async () => ({revision: 1, items: [
         {id: "m", type: "userMessage", text: "instruction", messageOrigin: "scheduled_task",
-          automationRunId: "run", automationName: "Original", userMessageStatus: "queued", taskId: "operation"},
+          automationRunId: "run", automationName: "Original", userMessageStatus: "queued", operationId: "operation"},
         {id: "automation-run:run", type: "automationEvent", text: "", automationRunId: "run", automationRunStatus: "running"}
       ]})});
     const page = await api.messages(identity, "session:test", new URLSearchParams());
     assert.equal(page.items[0].type, "userMessage");
     assert.equal(page.items[0].messageOrigin, "scheduled_task");
-    assert.equal(page.items[0].queuedMessageTaskId, "operation");
+    assert.equal(page.items[0].queuedMessageOperationId, "operation");
     assert.equal(page.items[0].automationRunId, page.items[1].automationRunId);
     assert.equal(page.items[1].automationRunStatus, "running");
   } finally { await f.close(); }
@@ -95,17 +95,17 @@ test("queued cancellation is capability gated, scoped, and never interrupts exec
         if (task === "running") throw Object.assign(new Error("busy"), { code: "SESSION_BUSY" });
       }, stop: () => assert.fail("queue cancellation must not stop a session") });
     assert.equal((await api.capabilities(identity, "session:test")).cancelQueuedMessage, true);
-    assert.deepEqual(await api.cancelQueuedMessage(identity, "session:test", { taskId: "queued" }),
+    assert.deepEqual(await api.cancelQueuedMessage(identity, "session:test", { operationId: "queued" }),
       { schemaVersion: 1, status: "cancelled" });
-    await assert.rejects(api.cancelQueuedMessage(identity, "session:test", { taskId: "running" }),
+    await assert.rejects(api.cancelQueuedMessage(identity, "session:test", { operationId: "running" }),
       { code: "MESSAGE_NOT_QUEUED" });
-    await assert.rejects(api.cancelQueuedMessage(identity, "session:missing", { taskId: "queued" }),
+    await assert.rejects(api.cancelQueuedMessage(identity, "session:missing", { operationId: "queued" }),
       { code: "SESSION_NOT_AVAILABLE" });
     await assert.rejects(api.cancelQueuedMessage(identity, "session:test", {}), { code: "INVALID_TASK_ID" });
     assert.deepEqual(calls, [["session:test", "queued"], ["session:test", "running"]]);
     const unsupported = new ClientSessionAPI({ store: f.store, ...callbacks });
     assert.equal((await unsupported.capabilities(identity, "session:test")).cancelQueuedMessage, false);
-    await assert.rejects(unsupported.cancelQueuedMessage(identity, "session:test", { taskId: "queued" }),
+    await assert.rejects(unsupported.cancelQueuedMessage(identity, "session:test", { operationId: "queued" }),
       { code: "CAPABILITY_UNSUPPORTED" });
   } finally { await f.close(); }
 });
@@ -115,12 +115,12 @@ test("only queued user messages expose their cancellable operation identity", as
   try {
     const api = new ClientSessionAPI({ store: f.store, ...callbacks,
       readWindow: async () => ({ revision: 1, items: [
-        { id: "1", type: "userMessage", text: "a", userMessageStatus: "queued", taskId: "operation:1" },
-        { id: "2", type: "userMessage", text: "b", userMessageStatus: "processing", taskId: "operation:2" },
-        { id: "3", type: "agentMessage", text: "c", userMessageStatus: "queued", taskId: "operation:3" }
+        { id: "1", type: "userMessage", text: "a", userMessageStatus: "queued", operationId: "operation:1" },
+        { id: "2", type: "userMessage", text: "b", userMessageStatus: "processing", operationId: "operation:2" },
+        { id: "3", type: "agentMessage", text: "c", userMessageStatus: "queued", operationId: "operation:3" }
       ] }) });
     const page = await api.messages(identity, "session:test", new URLSearchParams());
-    assert.deepEqual(page.items.map(item => item.queuedMessageTaskId ?? null), ["operation:1", null, null]);
+    assert.deepEqual(page.items.map(item => item.queuedMessageOperationId ?? null), ["operation:1", null, null]);
   } finally { await f.close(); }
 });
 
@@ -661,7 +661,7 @@ test("a workspace Session advertises only its target's public controls and binds
   const host = { ...identity, sshWorkspace: true, serverId: "target" };
   const owner = "logical:one", sessionId = "session:one";
   const allowed = { available: true };
-  const session = { sessionKind: "worker", sessionPurpose: "ordinary", agentId: "role:one",
+  const session = { sessionKind: "worker", sessionPurpose: "ordinary", agentId: "role:one", workerSessionId: owner,
     superAgentEnabled: false, superAgentRevision: 4, external: { provider: "first", currentModel: "base",
       sandbox: "read-only", approvalPolicy: "on-request", cwd: "do-not-expose" } };
   const calls = [], reads = [];
@@ -680,7 +680,7 @@ test("a workspace Session advertises only its target's public controls and binds
   const api = new ClientSessionAPI({ store: {}, messageStore: { initializeReliableMessageSchema() {} }, imageUploads: {},
     readSession: async (_id, options) => {
       reads.push(options);
-      return { sessionId, session, modeTaskId: "task:old", roleName: "Engineer",
+      return { sessionId, session, roleName: "Engineer",
         logical: { logicalSessionId: owner, routingVersion: 7 } };
     }, actions: () => actions, composer,
     usage: async (_id, _options, current) => {
@@ -690,7 +690,7 @@ test("a workspace Session advertises only its target's public controls and binds
   const capabilities = await api.capabilities(host, owner, { workspace: true });
   assert.equal(capabilities.workspace.roleName, "Engineer");
   assert.equal(capabilities.workspace.superAgentEnabled, false);
-  assert.equal(capabilities.workspace.taskId, "task:old");
+  assert.equal(capabilities.workspace.workerSessionId, owner);
   assert.equal(capabilities.workspace.routingVersion, 7);
   assert.deepEqual(capabilities.workspace.providers.map(p => p.name), ["FIRST", "SECOND"]);
   assert.ok(capabilities.workspace.providers[0].capabilities.includes("usage.session.read"));
@@ -1092,10 +1092,10 @@ test("message attachments project managed paths only and stream through the owne
 
 
 test("paired cleanup reads remain available after the Task is gone and reject invalid IDs", async () => {
-  const receiver = { store: { getTaskDeletionOperation: id => id === "operation:one" ? {
-    operationId: id, taskId: "deleted-task", state: "succeeded", stage: "completed", createdAt: "2026-10-07T00:00:00.000Z"
+  const receiver = { store: { getWorkerSessionDeletionOperation: id => id === "operation:one" ? {
+    operationId: id, workerSessionId: "deleted-task", state: "succeeded", stage: "completed", createdAt: "2026-10-07T00:00:00.000Z"
   } : null } };
-  const read = id => ClientSessionAPI.prototype.taskDeletionNotification.call(receiver, { deviceId: "paired" }, id);
+  const read = id => ClientSessionAPI.prototype.workerSessionDeletionNotification.call(receiver, { deviceId: "paired" }, id);
   assert.equal((await read("operation:one")).notification.status, "completed");
   await assert.rejects(() => read("missing"), { code: "TASK_DELETE_OPERATION_NOT_FOUND" });
   await assert.rejects(() => read(""), { code: "INVALID_OPERATION_ID" });
@@ -1108,15 +1108,15 @@ test("device keeps checklist child links and strips undeclared assignment fields
     const api = new ClientSessionAPI({ store: f.store, ...callbacks,
       readWindow: async () => ({ revision: 2, hasEarlier: false, items: [
         { id: "checklist:parent", turnId: "turn:one", type: "executionChecklist", text: "Checklist",
-          executionPlan: { schemaVersion: 1, taskId: "task:parent", planId: "checklist:parent", revision: 2,
+          executionPlan: { schemaVersion: 1, workerSessionId: "session:parent", planId: "checklist:parent", revision: 2,
             lifecycle: "active", closed: true, steps: [{ stepId: "step:one", text: "API", status: "inProgress",
-              assignment: { taskId: "task:child", dispatchId: "dispatch:one", title: "API child", status: "running",
+              assignment: { workerSessionId: "session:child", dispatchId: "dispatch:one", title: "API child", status: "running",
                 sessionId: "session:child", secret: "private" } }] } }
       ] }) });
     const page = await api.messages(identity, "session:test", new URLSearchParams());
     assert.equal(page.items[0].executionPlan.closed, true);
     const link = page.items[0].executionPlan.steps[0].assignment;
-    assert.equal(link.taskId, "task:child"); assert.equal(link.status, "running");
+    assert.equal(link.workerSessionId, "session:child"); assert.equal(link.status, "running");
     assert.equal(link.secret, undefined);
   } finally { await f.close(); }
 });
@@ -1220,10 +1220,10 @@ test("paired verification pause is explicitly projected as a special card with e
 
 test("paired clients receive the bounded structured pause reason without private source fields",async()=>{
   const f=await fixture();try{
-    const api=new ClientSessionAPI({store:f.store,...callbacks,readWindow:async()=>({revision:1,items:[{id:'m',type:'userMessage',text:'继续',status:'queued',userMessageStatus:'paused',taskId:'m',executionBlock:{code:'VERIFICATION_BUDGET_EXHAUSTED',kind:'paused',message:'预算用尽',instructionId:'i',sessionId:'logical:p',secret:'private'}}]})});
+    const api=new ClientSessionAPI({store:f.store,...callbacks,readWindow:async()=>({revision:1,items:[{id:'m',type:'userMessage',text:'继续',status:'queued',userMessageStatus:'paused',operationId:'m',executionBlock:{code:'VERIFICATION_BUDGET_EXHAUSTED',kind:'paused',message:'预算用尽',instructionId:'i',sessionId:'logical:p',secret:'private'}}]})});
     const page=await api.messages(identity,'session:test',new URLSearchParams());
     assert.equal(page.items[0].userMessageStatus,'paused');assert.equal(page.items[0].executionBlock.code,'VERIFICATION_BUDGET_EXHAUSTED');
-    assert.equal(page.items[0].queuedMessageTaskId,'m');assert.equal(page.items[0].executionBlock.secret,undefined);
+    assert.equal(page.items[0].queuedMessageOperationId,'m');assert.equal(page.items[0].executionBlock.secret,undefined);
   }finally{await f.close();}
 });
 
@@ -1270,7 +1270,7 @@ test("initial permissions require this device's direct creation receipt and an e
   row.result_json = JSON.stringify({ sessionId: "session:other" });
   await assert.rejects(edit(), { code: "STALE_SESSION_ROUTE" });
   row.result_json = JSON.stringify({ sessionId, logicalSessionId: owner });
-  row.kind = "create_task";
+  row.kind = "create_worker_session";
   row.session_id = "session:source";
   await assert.rejects(edit(), { code: "CAPABILITY_UNSUPPORTED" });
   row.session_id = "";

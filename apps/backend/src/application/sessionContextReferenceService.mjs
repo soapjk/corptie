@@ -6,7 +6,7 @@ export const SESSION_CONTEXT_REFERENCE_TYPES = Object.freeze([
   "localFile",
   "webURL",
   "project",
-  "task",
+  "workerSession",
   "agent",
   "session"
 ]);
@@ -244,9 +244,9 @@ export class SessionContextReferenceService {
       if (!target) throw serviceError("PROJECT_NOT_FOUND", "Project not found.", 404);
       return { targetKey: targetId, targetId, displayName: target.name };
     }
-    if (targetType === "task") {
-      const target = this.store.getTask(targetId);
-      if (!target) throw serviceError("TASK_NOT_FOUND", "Task not found.", 404);
+    if (targetType === "workerSession") {
+      const target = this.store.getWorkerSession(targetId);
+      if (!target) throw serviceError("TASK_NOT_FOUND", "Worker session not found.", 404);
       return { targetKey: targetId, targetId, displayName: target.title };
     }
     if (targetType === "agent") {
@@ -300,7 +300,7 @@ export class SessionContextReferenceService {
       case "localFile": return this.resolveLocalFile(reference);
       case "webURL": return { title: reference.snapshotTitle ?? reference.displayName, text: reference.snapshotText ?? "" };
       case "project": return this.resolveProject(reference);
-      case "task": return this.resolveTask(reference);
+      case "workerSession": return this.resolveWorkerSession(reference);
       case "agent": return this.resolveAgent(reference);
       case "session": return this.resolveSession(reference);
       default: throw serviceError("INVALID_CONTEXT_REFERENCE_TYPE", "Unsupported context reference type.", 400);
@@ -345,11 +345,11 @@ export class SessionContextReferenceService {
     };
   }
 
-  resolveTask(reference) {
-    const value = this.store.getTask(reference.targetId);
-    if (!value) throw serviceError("TASK_NOT_FOUND", "Referenced Task no longer exists.", 404);
+  resolveWorkerSession(reference) {
+    const value = this.store.getWorkerSession(reference.targetId);
+    if (!value) throw serviceError("TASK_NOT_FOUND", "Referenced Worker session no longer exists.", 404);
     return {
-      title: `Task: ${value.title}`,
+      title: `TaskSession: ${value.title}`,
       text: lines([
         ["Status", value.lifecycle_state], ["Priority", value.priority], ["Project id", value.project_id]
       ])

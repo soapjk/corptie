@@ -4,12 +4,13 @@ import { readFileSync } from "node:fs";
 import { EventEmitter } from "node:events";
 import { DetailDocumentService, detailDocumentCacheScope } from "../src/application/detailDocumentService.mjs";
 import { DETAIL_COMPONENTS_CATALOG, DETAIL_COMPONENT_CAPABILITIES } from "../src/application/detailV2Catalog.mjs";
+import { readDetailDocumentScope } from "../src/application/detailDocumentScope.mjs";
 import { detailV2Hash } from "../src/application/detailSyncV2.mjs";
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/detail-v2-components-sync.json", import.meta.url)));
 const rich = { catalog: DETAIL_COMPONENTS_CATALOG, clientCapabilities: [...DETAIL_COMPONENT_CAPABILITIES] };
 const identity = { principalId: "principal", accountId: "account", serverId: "server", deviceId: "device", accessToken: "secret" };
 const setup = () => new DetailDocumentService({ getLogicalSession: () => null,
-  getSession: id => ({ id, sessionKind: "assistantChat", summary: "Summary" }), getTask: () => null, getProject: () => null });
+  getSession: id => ({ id, sessionKind: "assistantChat", summary: "Summary" }), getWorkerSession: () => null, getProject: () => null });
 function publish(journal, sessionId = "session") {
   const state = structuredClone(fixture.snapshot);
   state.sessionId = sessionId; state.documentId = `detail:${sessionId}`; state.generation = journal.detailGeneration;
@@ -70,7 +71,7 @@ test("clear or revoke retires all profile journals for one principal without cle
 });
 test("business port caches separate capabilities and clear only the selected capability profile", async () => {
   const service = setup(); let reads = 0;
-  service.configureBusinessPorts({ sample: { dependencies: ["task"], read: () => ({ value: ++reads }) } });
+  service.configureBusinessPorts({ sample: { dependencies: ["workerSession"], read: () => ({ value: ++reads }) } });
   const full = { identity, ...rich, force: false }, reduced = { ...full, clientCapabilities: [] };
   assert.equal((await service.readBusinessModule("session", "sample", full)).data.value, 1);
   assert.equal((await service.readBusinessModule("session", "sample", reduced)).data.value, 2);
@@ -160,4 +161,30 @@ test("service await-time revocation clears scoped journals and never advances a 
   assert.equal(response.destroyed, true);
   assert.equal(client.previous, undefined); assert.equal(client.hash, undefined);
   assert.equal(response.frames.length, 0); assert.equal(service.v2Journals.size, 0);
+});
+
+test("detail scope binds public links to one live worker and rejects stale or delegated owners", () => {
+  const logical = { logicalSessionId: "logical:worker", legacySessionId: "session:link", sessionKind: "worker", projectId: "p" };
+  const session = { id: logical.legacySessionId, workerSessionId: logical.logicalSessionId, sessionKind: "worker", projectId: "p" };
+  const worker = { id: logical.logicalSessionId, legacy_session_id: session.id, project_id: "p", parent_logical_session_id: "logical:parent" };
+  const parent = { id: "logical:parent", legacy_session_id: "session:parent", project_id: "p" };
+  const store = {
+    getLogicalSession: id => id === logical.logicalSessionId ? logical : null,
+    getLogicalSessionByLegacySessionId: id => id === session.id ? logical : null,
+    getSession: id => id === session.id ? session : null,
+    getWorkerSession: id => id === worker.id ? worker : id === parent.id ? parent : null,
+    getProject: id => ({ id })
+  };
+  assert.equal(readDetailDocumentScope(store, session.id).task.id, logical.logicalSessionId);
+  assert.equal(readDetailDocumentScope(store, logical.logicalSessionId).parentSessionId, parent.id);
+  parent.project_id = "another";
+  assert.equal(readDetailDocumentScope(store, session.id).parentSessionId, null);
+  for (const overrides of [{ project_id: "another" }, { legacy_session_id: "another" }, { deleted_at: "now" }]) {
+    const stale = { ...store, getWorkerSession: () => ({ ...worker, ...overrides }) };
+    assert.throws(() => readDetailDocumentScope(stale, session.id, null, true), { code: "DETAIL_SCOPE_CHANGED" });
+  }
+  session.sessionPurpose = "coordinationShadow";
+  assert.throws(() => readDetailDocumentScope(store, session.id), { code: "DETAIL_SCOPE_FORBIDDEN" });
+  logical.legacySessionId = null;
+  assert.throws(() => readDetailDocumentScope(store, logical.logicalSessionId), { code: "SESSION_NOT_FOUND" });
 });

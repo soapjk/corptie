@@ -37,7 +37,7 @@ export function createSessionProviderSwitchComposition({
         logicalSessionId: logical.logicalSessionId,
         sessionKind: session?.sessionKind ?? "legacy",
         projectId: session?.projectId ?? null,
-        taskId: session?.taskId ?? null,
+        workerSessionId: session?.workerSessionId ?? null,
         desiredToolDomains
       };
       const preparedToolHost = await toolHostService.prepareSession(providerId, toolHostContext, { candidateBindingId });

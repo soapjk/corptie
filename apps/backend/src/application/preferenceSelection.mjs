@@ -99,7 +99,7 @@ export function preferencePrompt(memory, section) {
 }
 
 export function selectPreferences(rows, query, isEligible) {
-  const priority = { agent: 0, global: 1, project: 2, task: 3 };
+  const priority = { agent: 0, global: 1, project: 2, workerSession: 3 };
   const ranked = [];
   const diagnostics = { ruleVersion: 1, candidatesRead: rows.length, inapplicable: 0, duplicate: 0, overBudget: 0, selectedBytes: 0 };
   for (const memory of rows) {

@@ -33,23 +33,23 @@ export function createRuntimeAgentWorkQueue({
   const selectedModes = new Map();
   const pendingSettlements = new Map();
   const watchedSessions = new Set();
-  function registerRuntimeQueuedWork(sessionId, taskId, selectedMode) {
-    if (!sessionId || !taskId) return;
-    if (typeof selectedMode === "boolean") selectedModes.set(taskId, selectedMode);
+  function registerRuntimeQueuedWork(sessionId, operationId, selectedMode) {
+    if (!sessionId || !operationId) return;
+    if (typeof selectedMode === "boolean") selectedModes.set(operationId, selectedMode);
     const ids = queuedBySession.get(sessionId) ?? new Set();
-    ids.add(taskId); queuedBySession.set(sessionId, ids);
+    ids.add(operationId); queuedBySession.set(sessionId, ids);
   }
-  function forgetRuntimeQueuedWork(sessionId, taskId) {
-    nextReceiptPolicyCheck.delete(taskId);
-    selectedModes.delete(taskId);
+  function forgetRuntimeQueuedWork(sessionId, operationId) {
+    nextReceiptPolicyCheck.delete(operationId);
+    selectedModes.delete(operationId);
     const held = parked.get(sessionId);
-    if (held?.delete(taskId) && !held.size) parked.delete(sessionId);
+    if (held?.delete(operationId) && !held.size) parked.delete(sessionId);
     const ids = queuedBySession.get(sessionId);
     if (!ids) return;
-    ids.delete(taskId); if (!ids.size) queuedBySession.delete(sessionId);
+    ids.delete(operationId); if (!ids.size) queuedBySession.delete(sessionId);
   }
-  function moveRuntimeQueuedWork(from, to, taskId) {
-    forgetRuntimeQueuedWork(from, taskId); registerRuntimeQueuedWork(to, taskId);
+  function moveRuntimeQueuedWork(from, to, operationId) {
+    forgetRuntimeQueuedWork(from, operationId); registerRuntimeQueuedWork(to, operationId);
   }
   async function snapshot(sessionId) {
     const ids = [...(queuedBySession.get(sessionId) ?? [])];
@@ -66,15 +66,15 @@ export function createRuntimeAgentWorkQueue({
     else watchedSessions.delete(sessionId);
     result.queued = pages.flatMap(page => page.queued).sort((a, b) =>
       Number(a.source?.coordinationPurpose === 'parent_report') - Number(b.source?.coordinationPurpose === 'parent_report')
-      || b.priority - a.priority || String(a.createdAt).localeCompare(String(b.createdAt)) || a.taskId.localeCompare(b.taskId));
-    const active = new Set(result.queued.map(task => task.taskId));
+      || b.priority - a.priority || String(a.createdAt).localeCompare(String(b.createdAt)) || a.operationId.localeCompare(b.operationId));
+    const active = new Set(result.queued.map(task => task.operationId));
     for (const id of ids) if (!active.has(id)) forgetRuntimeQueuedWork(sessionId, id);
     return result;
   }
-  async function runtimeQueuePosition(sessionId, taskId, { newlyAdmitted = false } = {}) {
-    if (!queuedBySession.get(sessionId)?.has(taskId)) return 0;
+  async function runtimeQueuePosition(sessionId, operationId, { newlyAdmitted = false } = {}) {
+    if (!queuedBySession.get(sessionId)?.has(operationId)) return 0;
     if (newlyAdmitted && queuedBySession.get(sessionId).size === 1) return 1;
-    return (await snapshot(sessionId)).queued.findIndex(task => task.taskId === taskId) + 1;
+    return (await snapshot(sessionId)).queued.findIndex(task => task.operationId === operationId) + 1;
   }
   async function hostDecision(task, state) {
     const provider = await providerDispatchDecision(task, state.session);
@@ -92,7 +92,7 @@ export function createRuntimeAgentWorkQueue({
       && previous.message === (decision.message ?? decision.code)
       && previous.instructionId === decision.instructionId && previous.sessionId === decision.sessionId) return task;
     const current = await store.recordRuntimeQueueBlock(task, decision);
-    if (current && current.status !== 'queued' && current.status !== 'running') forgetRuntimeQueuedWork(task.sessionId, task.taskId);
+    if (current && current.status !== 'queued' && current.status !== 'running') forgetRuntimeQueuedWork(task.sessionId, task.operationId);
     return current;
   }
   async function wait(state, reason) {
@@ -105,9 +105,9 @@ export function createRuntimeAgentWorkQueue({
         // or a mailbox handoff while the prior receipt remains outstanding.
         const now = performance.now();
         if (task.source?.dispatchBlock?.code === reason.code && task.source.dispatchBlock.kind === reason.kind
-            && nextReceiptPolicyCheck.get(task.taskId) > now) continue;
-        nextReceiptPolicyCheck.set(task.taskId, now + 30000);
-      } else nextReceiptPolicyCheck.delete(task.taskId);
+            && nextReceiptPolicyCheck.get(task.operationId) > now) continue;
+        nextReceiptPolicyCheck.set(task.operationId, now + 30000);
+      } else nextReceiptPolicyCheck.delete(task.operationId);
       const host = await hostDecision(task, state);
       const checked = host.allowed ? await store.decideRuntimeQueueOperation(task, host.supportsNoTools === true) : { task, decision: host };
       if (checked.task) await block(checked.task, checked.decision.allowed ? reason : checked.decision);
@@ -142,8 +142,8 @@ export function createRuntimeAgentWorkQueue({
     if (resolved.providerSessionId !== task.sessionId) {
       const moved = await store.rerouteRuntimeQueueOperation(task, resolved);
       if (moved) {
-        moveRuntimeQueuedWork(task.sessionId, moved.sessionId, task.taskId);
-        scheduleAgentWorkDrain(moved.sessionId, null, task.taskId);
+        moveRuntimeQueuedWork(task.sessionId, moved.sessionId, task.operationId);
+        scheduleAgentWorkDrain(moved.sessionId, null, task.operationId);
       }
       return null;
     }
@@ -278,7 +278,7 @@ export function createRuntimeAgentWorkQueue({
     // Do not start a second writer projection over the still-running task.
     if (entry.receiptTimedOut) return waitForStoredHead(lane, entry);
     const persisted = writeConversationFact(store, "projectLiveMessageEnd",
-      [lane.sessionId, entry.task.taskId, entry.reference.bindingId, entry.turnId, status], { after: entry.finished });
+      [lane.sessionId, entry.task.operationId, entry.reference.bindingId, entry.turnId, status], { after: entry.finished });
     advanceLive(lane, persisted);
   }
 
@@ -307,17 +307,17 @@ export function createRuntimeAgentWorkQueue({
     const delivery = {deliveryId:input.deliveryId, sessionId:lane.sessionId, bindingId:reference.bindingId,
       routingVersion:reference.routingVersion, lastAttemptAt:startedAt, status:"dispatching"};
     const projection = entry.queued
-      ? writeConversationFact(store, "projectLiveMessageStart", [lane.sessionId, claimed.taskId, startedAt],
+      ? writeConversationFact(store, "projectLiveMessageStart", [lane.sessionId, claimed.operationId, startedAt],
           { view, after: Promise.all([entry.projection, lane.tail]) })
       : persistLiveAdmission(lane, {...input, createdAt:startedAt}, {dispatchStartedAt:startedAt}, view);
     entry.projection = projection;
-    projection.catch(error => logError("agent-work.persist-admission", error, {sessionId:lane.sessionId,taskId:claimed.taskId}));
+    projection.catch(error => logError("agent-work.persist-admission", error, {sessionId:lane.sessionId,operationId:claimed.operationId}));
     const submitted = Promise.withResolvers();
     entry.finished = dispatchClaimed(claimed, null, {reference, delivery, assertBindingCurrent,
       superAgentEnabled:entry.superAgentEnabled, projection, submitted, ordinaryDispatch});
     entry.finished.catch(error => {
       submitted.reject(error);
-      logError("agent-work.live-dispatch", error, {sessionId:lane.sessionId,taskId:claimed.taskId});
+      logError("agent-work.live-dispatch", error, {sessionId:lane.sessionId,operationId:claimed.operationId});
     });
     function bindTurn(turnId) {
       if (lane.current !== entry) return;
@@ -399,7 +399,7 @@ export function createRuntimeAgentWorkQueue({
       if (state.paused) {
         pausedQueues.add(sessionId);
         for (const entry of lane?.waiting.splice(0) ?? [])
-          registerRuntimeQueuedWork(sessionId, entry.task.taskId, entry.superAgentEnabled);
+          registerRuntimeQueuedWork(sessionId, entry.task.operationId, entry.superAgentEnabled);
       } else {
         pausedQueues.delete(sessionId);
         for (const id of parked.get(sessionId) ?? []) registerRuntimeQueuedWork(sessionId, id);
@@ -419,10 +419,10 @@ export function createRuntimeAgentWorkQueue({
     }
   }
 
-  async function withLiveQueueRemoval(sessionId, taskId, remove) {
+  async function withLiveQueueRemoval(sessionId, operationId, remove) {
     const lane = liveSessions.get(sessionId);
-    const entry = lane?.waiting.find(item => item.task.taskId === taskId);
-    if (lane?.current?.task.taskId === taskId || entry?.removing)
+    const entry = lane?.waiting.find(item => item.task.operationId === operationId);
+    if (lane?.current?.task.operationId === operationId || entry?.removing)
       throw Object.assign(new Error("This message is no longer available."), {code:"SESSION_BUSY"});
     if (!entry) return remove();
     entry.removing = true;
@@ -437,8 +437,8 @@ export function createRuntimeAgentWorkQueue({
       if (release) {
         // Never replay an uncertain cancellation. Only a proven queued row
         // may be handed back to the transactional dispatcher.
-        if (await store.releaseLiveQueuedMessage(sessionId, taskId))
-          registerRuntimeQueuedWork(sessionId, taskId, entry.superAgentEnabled);
+        if (await store.releaseLiveQueuedMessage(sessionId, operationId))
+          registerRuntimeQueuedWork(sessionId, operationId, entry.superAgentEnabled);
       }
       throw error;
     } finally {
@@ -450,9 +450,9 @@ export function createRuntimeAgentWorkQueue({
     }
   }
 
-  function releaseLiveReceiptWait(sessionId, taskId) {
+  function releaseLiveReceiptWait(sessionId, operationId) {
     const lane = liveSessions.get(sessionId);
-    if (lane?.current?.task.taskId === taskId && (!lane.current.turnId || lane.current.receiptTimedOut))
+    if (lane?.current?.task.operationId === operationId && (!lane.current.turnId || lane.current.receiptTimedOut))
       advanceLive(lane, lane.current.finished.catch(() => {}));
   }
 
@@ -460,7 +460,7 @@ export function createRuntimeAgentWorkQueue({
     const unsent = [];
     for (const lane of liveSessions.values()) {
       for (const entry of lane.waiting.splice(0)) {
-        unsent.push(entry.projection.then(() => store.releaseLiveQueuedMessage(lane.sessionId, entry.task.taskId)));
+        unsent.push(entry.projection.then(() => store.releaseLiveQueuedMessage(lane.sessionId, entry.task.operationId)));
       }
     }
     await Promise.all([Promise.all(unsent), flushLiveWrites()]);
@@ -508,17 +508,17 @@ export function createRuntimeAgentWorkQueue({
       }
       const {clientReceipt, ...source} = input.source;
       const queued = Boolean(lane.current || lane.holds || lane.waitingForPrior || lane.waiting.length);
-      const task = {kind:"user", sessionId, taskId:input.messageId, agentId:input.agentId,
+      const task = {kind:"user", sessionId, operationId:input.messageId, agentId:input.agentId,
         status:queued ? "queued" : "running", createdAt:input.createdAt, text:input.text, source};
       const entry = {input, reference, assertBindingCurrent, ordinaryDispatch, superAgentEnabled,
         task, queued, onDispatch, earlyEnds:new Map()};
       if (queued) {
         entry.projection = persistLiveAdmission(lane, {...input, source:{...input.source, liveDispatchReserved:true}}, {requireBoundRole:true});
-        entry.projection.catch(error => logError("agent-work.persist-queued-admission", error, {sessionId,taskId:task.taskId}));
+        entry.projection.catch(error => logError("agent-work.persist-queued-admission", error, {sessionId,operationId:task.operationId}));
         lane.waiting.push(entry);
         if (lane.waitingForPrior) {
           watchedSessions.add(sessionId);
-          scheduleAgentWorkDrain?.(sessionId, source.latencyTrace, task.taskId);
+          scheduleAgentWorkDrain?.(sessionId, source.latencyTrace, task.operationId);
         }
       } else startLive(lane, entry);
       onScheduled?.();
@@ -533,7 +533,7 @@ export function createRuntimeAgentWorkQueue({
     draining.add(sessionId);
     let dispatch;
     try {
-      const task = { kind: "user", sessionId, taskId: input.messageId, agentId: input.agentId, source: input.source, text: input.text };
+      const task = { kind: "user", sessionId, operationId: input.messageId, agentId: input.agentId, source: input.source, text: input.text };
       const host = await hostDecision(task, { session });
       if (!host.allowed || changingQueues.has(sessionId) || pausedQueues.has(sessionId)
           || interruptPending(sessionId, reference.logicalSessionId))
@@ -544,7 +544,7 @@ export function createRuntimeAgentWorkQueue({
         const { task, delivery, directUserIntentContext } = admitted;
         onDispatch?.(task.startedAt);
         dispatch = dispatchClaimed(task, null, { reference, delivery, directUserIntentContext, superAgentEnabled,
-          assertBindingCurrent }).catch(error => logError("agent-work.active-dispatch", error, { sessionId, taskId: task.taskId }));
+          assertBindingCurrent }).catch(error => logError("agent-work.active-dispatch", error, { sessionId, operationId: task.operationId }));
       }
       return admitted;
     } finally {
@@ -577,9 +577,9 @@ export function createRuntimeAgentWorkQueue({
     }
     pendingSettlements.delete(sessionId);
     if (result?.status === 'queued') {
-      retries.set(claimed.taskId, retryCount);
-      registerRuntimeQueuedWork(sessionId, claimed.taskId, pending.selectedMode);
-    } else retries.delete(claimed.taskId);
+      retries.set(claimed.operationId, retryCount);
+      registerRuntimeQueuedWork(sessionId, claimed.operationId, pending.selectedMode);
+    } else retries.delete(claimed.operationId);
     return result;
   }
   async function drain(sessionId) {
@@ -595,16 +595,16 @@ export function createRuntimeAgentWorkQueue({
       state.queued = state.queued.filter(task => {
         if (!isUserConversation(task)) return true;
         // Never park from an old read that may have raced Resume.
-        if (pausedQueues.has(sessionId) && active?.delete(task.taskId)) {
+        if (pausedQueues.has(sessionId) && active?.delete(task.operationId)) {
           if (!parked.has(sessionId)) parked.set(sessionId, new Set());
-          parked.get(sessionId).add(task.taskId);
+          parked.get(sessionId).add(task.operationId);
         }
         return false;
       });
       if (active && !active.size) queuedBySession.delete(sessionId);
     } else if (state.queueHead) {
       state.queued = state.queued.filter(task => !task.source?.deliveryId || !isUserConversation(task)
-        || task.taskId === state.queueHead);
+        || task.operationId === state.queueHead);
     }
     if (state.running) {
       const phase = dispatchPhase(state.running.source, state.running.targetTurnId, state.running.executionEvidence);
@@ -618,14 +618,14 @@ export function createRuntimeAgentWorkQueue({
       const live = state.terminal || state.receiptTurnId || phase === "dispatching" ? 'idle' : await inspect(sessionId, state);
       if (!['idle', 'stopped'].includes(live)) { await wait(state, dispatchBlocked(live === 'running' ? 'SESSION_BUSY' : 'SESSION_STATE_UNAVAILABLE')); return; }
       const recovered = await store.recoverRuntimeQueueOperation(state.running, state.runIdentity);
-      if (recovered?.status === 'queued') registerRuntimeQueuedWork(sessionId, recovered.taskId);
+      if (recovered?.status === 'queued') registerRuntimeQueuedWork(sessionId, recovered.operationId);
       return;
     }
     const lane = liveSessions.get(sessionId);
     if (lane?.waitingForPrior) {
       watchedSessions.add(sessionId);
-      const reserved = new Set(lane.waiting.map(entry => entry.task.taskId));
-      state.queued = state.queued.filter(task => !reserved.has(task.taskId));
+      const reserved = new Set(lane.waiting.map(entry => entry.task.operationId));
+      state.queued = state.queued.filter(task => !reserved.has(task.operationId));
       if (!state.queued.length) {
         if (state.priorUnsettled || held()) return;
         if (sessionHasActiveRun(state.session) && !["idle", "stopped"].includes(await inspect(sessionId, state))) {
@@ -671,7 +671,7 @@ export function createRuntimeAgentWorkQueue({
         if (!['idle', 'stopped'].includes(live)) { await wait(state, dispatchBlocked(live === 'running' ? 'SESSION_BUSY' : 'SESSION_STATE_UNAVAILABLE')); return; }
       }
       if (next.source?.type === 'session_channel' && channelMailbox) {
-        const waitMs = await channelMailbox.waitMs(next.deliveryId, next.taskId);
+        const waitMs = await channelMailbox.waitMs(next.deliveryId, next.operationId);
         if (waitMs > 0) {
           await block(next, dispatchBlocked('CHANNEL_BATCH_WAIT'));
           if (!timers.has(sessionId)) {
@@ -704,10 +704,10 @@ export function createRuntimeAgentWorkQueue({
         reconciledIdle: idle, hostDecision: host, supportsNoTools: host.supportsNoTools === true });
       if (!prepared?.prepared) {
         if (prepared?.task?.status === 'failed') {
-          forgetRuntimeQueuedWork(sessionId, claimed.taskId);
+          forgetRuntimeQueuedWork(sessionId, claimed.operationId);
           return 'retired';
         }
-        if (prepared?.task?.status === 'queued') registerRuntimeQueuedWork(sessionId, prepared.task.taskId);
+        if (prepared?.task?.status === 'queued') registerRuntimeQueuedWork(sessionId, prepared.task.operationId);
         return;
       }
       claimed = prepared.task;
@@ -718,9 +718,9 @@ export function createRuntimeAgentWorkQueue({
     const sessionId = claimed.sessionId;
     const latencyTrace = normalizeSessionMessageLatencyTrace(claimed.source?.latencyTrace ?? {}, { sessionId, traceId: claimed.source?.syncClientMessageId });
     if (!activeAdmission) watchedSessions.add(sessionId);
-    const selectedMode = activeAdmission?.superAgentEnabled ?? selectedModes.get(claimed.taskId);
+    const selectedMode = activeAdmission?.superAgentEnabled ?? selectedModes.get(claimed.operationId);
     waitingForContext.delete(sessionId);
-    forgetRuntimeQueuedWork(sessionId, claimed.taskId);
+    forgetRuntimeQueuedWork(sessionId, claimed.operationId);
     logSessionMessageLatency(latencyTrace, 'task_claimed');
     let submitted = false;
     try {
@@ -738,7 +738,7 @@ export function createRuntimeAgentWorkQueue({
           const result = await store.settleRuntimeQueueDispatch(claimed, {
             state: knownWaiting ? 'not_dispatched' : delivered?.status === 'failed' ? 'failed' : 'unknown',
             code: 'CHANNEL_DELIVERY_WAIT', message: delivered?.lastError ?? '通道投递结果等待确认。' });
-          if (result?.status === 'queued') registerRuntimeQueuedWork(sessionId, result.taskId);
+          if (result?.status === 'queued') registerRuntimeQueuedWork(sessionId, result.operationId);
           return;
         }
         turnId = delivered.targetTurnId;
@@ -752,7 +752,7 @@ export function createRuntimeAgentWorkQueue({
       if (activeAdmission || claimed.kind === "collaboration")
         await writeConversationFact(store, "settleRuntimeQueueDispatch", [claimed, { state: 'started', turnId }]);
       else await persistProviderFact(() => store.settleRuntimeQueueDispatch(claimed, { state: 'started', turnId }));
-      retries.delete(claimed.taskId);
+      retries.delete(claimed.operationId);
     } catch (error) {
       if (!submitted && error.code === "PROVIDER_DISPATCH_TIMEOUT" && error.dispatchAttempted && error.dispatchState === "unknown") {
         // Keep receipt reconciliation off the live acceptance path.
@@ -772,7 +772,7 @@ export function createRuntimeAgentWorkQueue({
       if (waiting) {
         const outcome = { state: 'not_dispatched', kind: waiting.kind, code: waiting.code, message: waiting.message,
           unsentDeliveryId: error.unsentDeliveryId ?? activeAdmission?.delivery.deliveryId };
-        const pending = { claimed, outcome, selectedMode, retryCount: retries.get(claimed.taskId) ?? 0 };
+        const pending = { claimed, outcome, selectedMode, retryCount: retries.get(claimed.operationId) ?? 0 };
         pendingSettlements.set(sessionId, pending);
         const task = await settleFailure(sessionId, pending);
         if (task?.status !== 'queued') throw error;
@@ -780,16 +780,16 @@ export function createRuntimeAgentWorkQueue({
         if (hasDispatchContext && waiting.code === "SESSION_BUSY") waitingForContext.add(sessionId);
         return;
       }
-      logError('agent-work.dispatch', error, { sessionId, taskId: claimed.taskId, stage: error.stage ?? 'dispatch', messageId: claimed.source?.messageId ?? claimed.taskId });
+      logError('agent-work.dispatch', error, { sessionId, operationId: claimed.operationId, stage: error.stage ?? 'dispatch', messageId: claimed.source?.messageId ?? claimed.operationId });
       if (submitted || error.dispatchState !== 'not_sent' && (error.committed === true || error.outcome === 'unknown'
           || error.stage === "message_dispatch_receipt" && error.providerTurnId)) {
         // The intent is already durable. Never issue a compensating failure or
         // replay after a lost write acknowledgment.
-        retries.delete(claimed.taskId); throw error;
+        retries.delete(claimed.operationId); throw error;
       }
       const retry = agentWorkPreDeliveryRetryDecision({
         errorCode: error.stage === "channel_preparation" ? error.cause?.code : error.code, targetTurnId: claimed.targetTurnId,
-        previousRetryCount: retries.get(claimed.taskId) ?? 0, maxRetries: 3 });
+        previousRetryCount: retries.get(claimed.operationId) ?? 0, maxRetries: 3 });
       const knownUnsent = ['not_dispatched', 'not_sent'].includes(error.dispatchState)
         || !error.dispatchState && !error.dispatchAttempted && ['SESSION_BUSY', 'WORKSPACE_INSPECTION_TRANSIENT'].includes(error.code);
       const pause = error.code === 'PROVIDER_DISABLED' && knownUnsent;
@@ -806,7 +806,7 @@ export function createRuntimeAgentWorkQueue({
       try {
         await settleFailure(sessionId, pending);
       } catch (writeError) {
-        logError('agent-work.dispatch.settlement', writeError, { sessionId, taskId: claimed.taskId, stage: 'settlement' });
+        logError('agent-work.dispatch.settlement', writeError, { sessionId, operationId: claimed.operationId, stage: 'settlement' });
         throw error;
       }
       if (!shouldRetry) throw error;

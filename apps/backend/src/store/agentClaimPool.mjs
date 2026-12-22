@@ -88,7 +88,7 @@ export class AgentClaimPool {
     this.worker.postMessage({ id: request.id, operation: request.operation, input: request.input });
   }
   async claim(item) {
-    const input = { taskId: item.taskId, sessionId: item.sessionId, updatedAt: item.updatedAt, requestId: randomUUID() };
+    const input = { operationId: item.operationId, sessionId: item.sessionId, updatedAt: item.updatedAt, requestId: randomUUID() };
     try { return await this.request('claim', input); }
     catch (error) {
       if (!['CLAIM_RESULT_UNKNOWN','CLAIM_WORKER_EXITED','CLAIM_WORKER_FAILED'].includes(error.code)) throw error;

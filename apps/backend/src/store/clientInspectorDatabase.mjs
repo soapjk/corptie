@@ -1,6 +1,6 @@
-import { readDetailDocumentScope } from "../application/detailDocumentScope.mjs";
+import { detailWorkerSession, readDetailDocumentScope } from "../application/detailDocumentScope.mjs";
 import { readAutomationNotifications } from "./automationNotificationFeed.mjs";
-import { focusTasks, recentRecalls, memoryHits, memoryPage } from "./detailBusinessDatabase.mjs";
+import { focusWorkerSessions, recentRecalls, memoryHits, memoryPage } from "./detailBusinessDatabase.mjs";
 import {detailSessionMetadata} from "../application/detailSessionMetadata.mjs";
 import { getSessionReferenceData } from "./sessionReferenceDomain.mjs";
 import { deviceError } from "../application/clientDeviceAuthority.mjs";
@@ -9,18 +9,18 @@ import { validateMemoryClassification, parseMemoryClassification } from "../appl
 import { presentMemoryRecallAudit } from "../application/memoryRecallService.mjs";
 import { validateMemoryInput } from "../application/memoryUserValidation.mjs";
 
-function currentScope(store, { sessionId, taskId, projectId, actorId }) {
+function currentScope(store, { sessionId, workerSessionId, projectId, actorId }) {
   const session = store.getSession(sessionId);
   if (!session || session.archived) throw deviceError("SESSION_NOT_FOUND", 404);
-  const task = session.taskId ? store.getTask(session.taskId) : null;
+  const task = detailWorkerSession(store, session, workerSessionId);
   const currentProjectId = task?.project_id ?? session.projectId ?? null;
-  if ((task?.id ?? null) !== taskId || currentProjectId !== projectId) throw deviceError("DETAIL_SCOPE_CHANGED", 403);
+  if ((task?.id ?? null) !== workerSessionId || currentProjectId !== projectId) throw deviceError("DETAIL_SCOPE_CHANGED", 403);
   return { session, task, projectId, sessionId, actor: { id: actorId } };
 }
 
 function ownedMemory(store, scope, id) {
   const row = store.getMemory(id);
-  if (!row || row.owner_type !== (scope.task ? "task" : "project")
+  if (!row || row.owner_type !== (scope.task ? "workerSession" : "project")
       || row.owner_id !== (scope.task?.id ?? scope.projectId)) throw deviceError("MEMORY_NOT_FOUND", 404);
   return row;
 }
@@ -34,7 +34,7 @@ export function createClientInspectorDatabase(store, coordinationState) {
     readDetailDocumentScope: (id, bindingOnly) => readDetailDocumentScope(store, id, coordinationState, bindingOnly),
     readClientInspectorMemory: (input, id) => ownedMemory(store, currentScope(store, input), id),
     pollAutomationNotifications: (environment, cursor) => readAutomationNotifications(store, environment, cursor),
-    readDetailFocusTasks: input => focusTasks(store, detailScope(input)),
+    readDetailFocusWorkerSessions: input => focusWorkerSessions(store, detailScope(input)),
     readDetailRecentRecalls: input => recentRecalls(store, detailScope(input)),
     readDetailMemoryHits: (input, cursor, limit) => memoryHits(store, detailScope(input), cursor, limit),
     readDetailMemoryPage: (input, cursor, limit, options) => memoryPage(store, detailScope(input), cursor, limit, options),
@@ -50,32 +50,22 @@ export function createClientInspectorDatabase(store, coordinationState) {
         if (entityType === "session") {
           const session = store.getSession(entityId);
           return {entityType,entityId, fingerprint:detailSessionMetadata(session),
-            session:session ? {taskId:session.taskId,projectId:session.projectId} : null};
+            session:session ? {workerSessionId:session.workerSessionId,projectId:session.projectId} : null};
         }
-        return {entityType,entityId, ...(entityType === "task" ? {projectId:store.getTask(entityId)?.project_id} : {})};
+        return {entityType,entityId, ...(entityType === "workerSession" ? {projectId:store.getWorkerSession(entityId)?.project_id} : {})};
       });
       return {revision, changes, reset:!rows.length};
     },
     readClientInspectorScope(id, actorId, pinnedRead = false) {
-      // A canonical request uses the ownership lookup instead of resolving
-      // a historical alias. Keep taskId only for matching pre-cutover grants.
-      const canonical = typeof id === "string" && id.startsWith("logical:");
-      const owner = canonical ? store.getSessionOwnership(id) : null;
-      const reference = canonical ? (owner?.historicalSessionId && !owner.deletedAt ? {
-        session: store.getSession(owner.historicalSessionId), logical: owner, sessionId: owner.historicalSessionId
-      } : null) : getSessionReferenceData(store, id);
+      const reference = getSessionReferenceData(store, id);
       if (!reference?.session || reference.session.archived || reference.session.deletedAt || reference.logical?.archived)
         throw deviceError("SESSION_NOT_FOUND", 404);
       const { session, logical, sessionId } = reference;
-      // The explicit grant query validates the current projection and
-      // matches historical_task_id directly. No Task DTO is consumed here.
-      const task = session.taskId && !(pinnedRead && owner?.projectId) ? store.getTask(session.taskId) : null;
-      const projectId = logical?.projectId ?? session.projectId ?? task?.project_id ?? null;
-      if ((session.projectId && session.projectId !== projectId) || (task && task.project_id !== projectId)
-          || (owner?.taskId && session.taskId && owner.taskId !== session.taskId)
-          || (owner?.projectId && (owner.projectId !== session.projectId || owner.sessionKind !== session.sessionKind)))
-        throw deviceError("DETAIL_SCOPE_CHANGED", 403);
-      return {session, sessionId, logicalSessionId:logical?.logicalSessionId ?? sessionId, historicalTaskId:owner?.taskId ?? session.taskId ?? null,
+      const logicalSessionId = logical?.logicalSessionId ?? sessionId;
+      const projectId = session.projectId ?? null;
+      // Pin reads are authorized by the exact Session grant. Never widen to the Project.
+      const task = pinnedRead ? null : detailWorkerSession(store, session, logicalSessionId);
+      return { session, sessionId, logicalSessionId,
         routingVersion:logical?.routingVersion ?? null, task, projectId, actor:{type:"user",id:actorId},
         context:{kind:"local_user",actorId,projectId}};
     },
@@ -83,8 +73,7 @@ export function createClientInspectorDatabase(store, coordinationState) {
       const scope = currentScope(store, input), artifact = store.getArtifact(id);
       if (!artifact || artifact.projectId !== scope.projectId || artifact.status === "revoked"
           || (scope.session.sessionKind !== "projectChat" && artifact.scope !== "project"
-            && !(artifact.scope === "session" && artifact.boundSessionId === scope.sessionId)
-            && !(artifact.scope === "task" && scope.task && artifact.boundTaskId === scope.task.id)))
+            && !(artifact.scope === "session" && artifact.boundSessionId === scope.sessionId)))
         throw deviceError("ARTIFACT_NOT_FOUND", 404);
       return artifact;
     },
@@ -101,7 +90,7 @@ export function createClientInspectorDatabase(store, coordinationState) {
       const { task, projectId } = currentScope(store, input);
       const ownerId = task?.id ?? projectId;
       if (!ownerId) return { items: [], hasMore: false };
-      const page = store.listMemoryPage({ ownerType: task ? "task" : "project", ownerId, includeRevoked: true, limit: 50, cursor });
+      const page = store.listMemoryPage({ ownerType: task ? "workerSession" : "project", ownerId, includeRevoked: true, limit: 50, cursor });
       return { items: page.items.map(presentMemory), hasMore: page.hasMore, nextCursor: page.nextCursor ?? null };
     },
     changeClientInspectorMemory(input, action, fields) {
@@ -109,9 +98,9 @@ export function createClientInspectorDatabase(store, coordinationState) {
       const { sessionId, task } = scope;
       switch (action) {
       case "memory.create": {
-        const input = { ownerType: task ? "task" : "project", ownerId: task?.id ?? scope.projectId,
+        const input = { ownerType: task ? "workerSession" : "project", ownerId: task?.id ?? scope.projectId,
           kind: fields.kind, content: fields.content, preferenceScope: fields.preferenceScope, tags: tags(fields.tags), sourceSessionId: sessionId,
-          ...validateMemoryClassification({ ...fields, ownerType: task ? "task" : "project" }) };
+          ...validateMemoryClassification({ ...fields, ownerType: task ? "workerSession" : "project" }) };
         validateMemoryInput(input, store);
         return presentMemory(createUserMemory(store, input, scope.actor.id));
       }
@@ -163,7 +152,7 @@ export function createClientInspectorDatabase(store, coordinationState) {
 function overview(store, { projectId, task }) {
     const sections = {};
     if (projectId && !task) {
-      const focus = store.listTasksByProject(projectId).filter(row => !row.archived && !row.deletion_status && row.lifecycle_state !== "done")
+      const focus = store.listWorkerSessionsByProject(projectId).filter(row => !row.archived && !row.deletion_status && row.lifecycle_state !== "done")
         .map(row => {
           const summary = parseSummary(row.user_summary_json);
           const current = summary?.state === "ready" && summary?.content?.schemaVersion === 1 && summary?.content?.basis?.taskRevision === row.revision;
@@ -173,14 +162,14 @@ function overview(store, { projectId, task }) {
       sections.focusTasks = focus.slice(0, 3);
     }
     return { ...sections,
-      projectId, taskId: task?.id ?? null, taskDefinition: task ? {
+      projectId, workerSessionId: task?.id ?? null, taskDefinition: task ? {
 
          summary: parseSummary(task.user_summary_json),
-        title: task.title, revision: task.revision, priority: task.priority, mainAgentId: task.main_agent_id, lifecycleState: task.lifecycle_state,
+        title: task.title, revision: task.revision, priority: task.priority, mainAgentId: task.role_id, lifecycleState: task.lifecycle_state,
         autoTitleEnabled: task.auto_title_enabled !== 0,
         coordinationEnabled: task.coordination_enabled === 1,
-        coordinationDispatches: store.listTaskCoordinationDispatches?.(task.id) ?? [],
-        parentTaskId: task.parent_task_id ?? null,
+        coordinationDispatches: store.listWorkerSessionCoordinationDispatches?.(task.id) ?? [],
+        parentWorkerSessionId: task.parent_logical_session_id ?? null,
         hierarchy: store.hierarchySummaries?.([task.id]).get(task.id) ?? null,
         agents: (store.getProject(projectId)?.contributorAgentIds ?? []).map(id => {
           const agent = store.getAgent(id); return { id, name: agent?.name ?? id };

@@ -83,7 +83,7 @@ function addScopedSession(f, suffix, options = {}) {
     contributorAgentIds: options.contributor === false ? [] : [agent.agentId],
     workspaceId
   });
-  const task = f.store.createTask({ projectId: project.id, title: `Work_${suffix}` });
+  const task = f.store.createWorkerSession({ id: `logical:${suffix}`, projectId: project.id, title: `Work_${suffix}` });
   const providerSessionId = `provider:${suffix}`;
   const logicalSessionId = `logical:${suffix}`;
   f.store.createSession({
@@ -92,7 +92,7 @@ function addScopedSession(f, suffix, options = {}) {
     agentId: agent.agentId,
     sessionKind: "worker",
     projectId: project.id,
-    taskId: task.id
+    workerSessionId: task.id
   });
   f.store.createLogicalSessionRoute({
     logicalSessionId,
@@ -107,16 +107,16 @@ function addScopedSession(f, suffix, options = {}) {
     "UPDATE logical_sessions SET repository_id=?, active_workspace_id=? WHERE logical_session_id=?",
     [repositoryId, `worktree:${suffix}`, logicalSessionId]
   );
-  f.store.db.run("UPDATE tasks SET current_session_id=? WHERE id=?", [providerSessionId, task.id]);
+  f.store.db.run("UPDATE logical_sessions SET legacy_session_id=? WHERE session_kind='worker' AND logical_session_id=?", [providerSessionId, task.id]);
   f.core.bindSession({ agentId: agent.agentId, sessionId: providerSessionId });
   return {
     agentId: agent.agentId,
     projectId: project.id,
-    taskId: task.id,
+    workerSessionId: task.id,
     providerSessionId,
     logicalSessionId,
     repositoryId,
-    metadata: { sessionId: providerSessionId, providerBindingId: f.store.getLogicalSession(logicalSessionId).activeBinding.bindingId, projectId: project.id, taskId: task.id }
+    metadata: { sessionId: providerSessionId, providerBindingId: f.store.getLogicalSession(logicalSessionId).activeBinding.bindingId, projectId: project.id, workerSessionId: task.id }
   };
 }
 
@@ -160,7 +160,7 @@ test("regression: both legacy Agent-current-session lookups fail even though eac
   try {
     const one = addScopedSession(f, "one");
     const two = addScopedSession(f, "two");
-    f.store.db.run("UPDATE agents SET current_session_id=NULL WHERE agent_id IN (?, ?)", [one.agentId, two.agentId]);
+    f.store.db.run("UPDATE agents SET legacy_session_id=NULL WHERE agent_id IN (?, ?)", [one.agentId, two.agentId]);
 
     const legacyRequireAgentLogicalSession = (agentId) => {
       const currentSessionId = f.core.getAgent(agentId)?.currentSessionId;
@@ -215,7 +215,7 @@ test("Workspace creation rejects missing, mismatched, and unauthorized Project c
     f.store.db.run("DELETE FROM agent_sessions WHERE session_id=?", [scoped.providerSessionId]);
     f.store.db.run("DELETE FROM project_contributors WHERE project_id=?", [scoped.projectId]);
     assert.equal((await f.service.listWorkspaces(scoped.metadata, null)).sourceContext.projectId, scoped.projectId);
-    f.store.db.run("UPDATE tasks SET current_session_id=NULL WHERE id=?", [scoped.taskId]);
+    f.store.db.run("UPDATE logical_sessions SET legacy_session_id=NULL WHERE session_kind='worker' AND logical_session_id=?", [scoped.workerSessionId]);
     await assert.rejects(
       () => f.service.createWorktree(scoped.metadata, scoped.agentId, { target_path: "/targets/outside" }),
       { code: "WORKSPACE_SESSION_FORBIDDEN", stage: "authorization" }

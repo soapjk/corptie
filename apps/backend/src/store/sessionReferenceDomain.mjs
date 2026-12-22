@@ -11,10 +11,11 @@ export function getSessionReferenceData(store, requestedSessionId, { includeRead
   const sessionId = logical?.legacySessionId ?? requested;
   let session = store.getSession(sessionId);
   if (!session) return null;
-  const modeTaskId = session.taskId ?? null;
-  if (logical?.lifecycleState != null) {
-    session = { ...session, taskId: null, projectId: logical.projectId,
-      title: logical.title, sessionKind: logical.sessionKind,
+  if (logical) {
+    if (logical.deletedAt || logical.legacySessionId !== session.id
+        || (logical.projectId ?? null) !== (session.projectId ?? null)
+        || logical.sessionKind !== session.sessionKind) return null;
+    session = { ...session, projectId: logical.projectId, title: logical.title, sessionKind: logical.sessionKind,
       lifecycleState: logical.lifecycleState, parentLogicalSessionId: logical.parentLogicalSessionId };
   }
   const data = { requestedSessionId: requested, sessionId, session, logical };
@@ -24,8 +25,6 @@ export function getSessionReferenceData(store, requestedSessionId, { includeRead
       && !store.selectOne("SELECT 1 FROM session_items WHERE session_id=? AND type='userMessage' LIMIT 1", [sessionId]);
   }
   if (includeRoleName) {
-    // The command receipt for a migrated worker still identifies its historical Task.
-    data.modeTaskId = modeTaskId;
     if (session.agentId) data.roleName = store.selectOne("SELECT name FROM agents WHERE agent_id = ?", [session.agentId])?.name ?? null;
   }
   if (includeReadinessContract) {
@@ -46,12 +45,12 @@ export function getSessionReferenceData(store, requestedSessionId, { includeRead
   return data;
 }
 
-export function getCoordinationRequestForUserOperation(store, taskId) {
+export function getCoordinationRequestForUserOperation(store, operationId) {
   if (isMainThread) throw new Error("Message coordination reads require a database Worker.");
   return store.selectOne("SELECT r.request_id,r.main_session_id FROM agent_operations o " +
     "JOIN logical_sessions l ON l.legacy_session_id=o.session_id " +
-    "JOIN coordination_requests r ON r.main_session_id=l.logical_session_id AND r.message_id=o.task_id " +
-    "WHERE o.task_id=? AND r.operation_id=o.task_id", [taskId]);
+    "JOIN coordination_requests r ON r.main_session_id=l.logical_session_id AND r.message_id=o.operation_id " +
+    "WHERE o.operation_id=? AND r.operation_id=o.operation_id", [operationId]);
 }
 
 export function getHistoricalSessionReferenceData(store, sessionId, bindingId) {

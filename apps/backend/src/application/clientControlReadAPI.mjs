@@ -5,7 +5,7 @@ const text = value => typeof value === "string" ? value : "";
 // Explicit read DTOs: never serialize prompts, credential-bearing Skill sources,
 // filesystem paths, automation commands or raw Provider payloads to devices.
 const projections = {
-  automations: row => ({ id: row.taskId, name: row.name, status: row.status,
+  automations: row => ({ id: row.automationId, name: row.name, status: row.status,
     logicalSessionId: row.logicalSessionId, sessionId: row.sessionId ?? null, scheduleType: row.scheduleType,
     nextRunAt: row.nextRunAt ?? null, expiresAt: row.expiresAt ?? null,
     lastRunStatus: row.lastRunStatus ?? null, updatedAt: row.updatedAt }),

@@ -6,7 +6,7 @@ function fixture(overrides = {}) {
   const calls = [];
   const dispatcher = createTimelineChangeDispatcher({
     readChangeScope: async () => ({sessionId: "session:stored", logicalSessionId: "logical:bound",
-      requestedSessionId: "public", taskId: "task:one"}),
+      requestedSessionId: "public", workerSessionId: "logical:bound"}),
     invalidateDevices: (value) => calls.push(["invalidate", value]),
     publishDeviceTimeline: (id) => calls.push(["publish", id]),
     scheduleTimelineChange: (value) => calls.push(["schedule", value]),
@@ -19,7 +19,7 @@ test("legacy aliases include resolved product identities without duplicate entri
   const f = fixture();
   const aliases = await f.dispatcher.resolveTimelineChangeSessionAliases("codex:original");
   for (const id of ["codex:original", "original", "session:original", "logical:original",
-    "session:stored", "stored", "logical:bound", "bound", "public", "task:one"]) {
+    "session:stored", "stored", "logical:bound", "bound", "public"]) {
     assert.ok(aliases.includes(id), id);
   }
   assert.equal(new Set(aliases).size, aliases.length);
@@ -45,18 +45,18 @@ test("canonical timeline publication occurs once regardless of legacy alias coun
 
 test("only quick-message contribution changes notify the exact Task scope", async () => {
   const changes = [];
-  const f = fixture({ readChangeScope: () => ({taskId:"task:one"}),
+  const f = fixture({ readChangeScope: () => ({workerSessionId:"logical:one"}),
     publishQuickMessages: change => changes.push(change) });
   await f.dispatcher.scheduleTimelineChangePublish({ sessionId: "s", revision: 1 });
   assert.equal(changes.length, 0);
   await f.dispatcher.scheduleTimelineChangePublish({ sessionId: "s", revision: 2, quickMessagesChanged: true });
-  assert.deepEqual(changes, [{ schemaVersion: 1, sessionId: "s", taskId: "task:one" }]);
+  assert.deepEqual(changes, [{ schemaVersion: 1, sessionId: "s", workerSessionId: "logical:one" }]);
 });
 
 test("only common statistics changes or completed history construction invalidate other scopes", async () => {
   let revision = 0;
   const changes = [];
-  const f = fixture({ readChangeScope: () => ({taskId:"task:one",commonRevision:revision}), publishQuickMessages: change => changes.push(change) });
+  const f = fixture({ readChangeScope: () => ({workerSessionId:"logical:one",commonRevision:revision}), publishQuickMessages: change => changes.push(change) });
   await f.dispatcher.scheduleTimelineChangePublish({ sessionId: "s", quickMessagesChanged: true });
   assert.equal(changes.at(-1).commonChanged, undefined);
   revision++;

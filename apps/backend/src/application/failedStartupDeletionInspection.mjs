@@ -9,7 +9,7 @@ export async function inspectFailedStartupDeletion({ task, session, store, gitWo
   if (reservation) return { status: "none", sessionId: reservation.sessionId, reservation,
     worktree: null, canReclaim: false, blocker: null };
   try {
-    const inventory = await gitWorkspaces.taskDeletionStatusForWorktree(repositoryId, target.worktreeId, null, task.project_id);
+    const inventory = await gitWorkspaces.workerSessionDeletionStatusForWorktree(repositoryId, target.worktreeId, null, task.project_id);
     const worktree = inventory.worktrees.find(row => row.worktreeId === target.worktreeId);
     if (!worktree || worktree.availability !== "available") return blocked("WORKTREE_UNAVAILABLE");
     if (worktree.isMain) return blocked("MAIN_WORKTREE");
@@ -17,7 +17,7 @@ export async function inspectFailedStartupDeletion({ task, session, store, gitWo
       || worktree.branchName !== allocation.headIdentity.branch) return blocked();
     for (const binding of worktree.sessions ?? []) {
       const bound = binding.sessionId ? await store.getSession(binding.sessionId) : null;
-      if (!bound || bound.taskId !== task.id) return blocked("SHARED_WITH_ACTIVE_TASK");
+      if (!bound || bound.workerSessionId !== task.id) return blocked("SHARED_WITH_ACTIVE_TASK");
       if (await isBusy(bound)) return blocked("SESSION_BUSY");
     }
     return {

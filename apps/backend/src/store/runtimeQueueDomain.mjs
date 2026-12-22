@@ -1,6 +1,6 @@
 import { sessionInterruptTarget } from "./sessionInteractionDomain.mjs";
 import { queueBlock, queueHead, queueSummary, readMessageQueue, startQueueMessage } from "./messageQueue.mjs";
-import { agentTaskFromRow } from "./repositories/agentWorkQueueRepository.mjs";
+import { agentOperationFromRow } from "./repositories/agentWorkQueueRepository.mjs";
 import { messageDomainHandlers } from "./messageDomainCommands.mjs";
 import { runtimeQueueRunIdentity } from "../utils/agentWorkQueue.mjs";
 import { isInteractiveClientMessage } from "../application/conversationMessage.mjs";
@@ -35,8 +35,8 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
     return result.value;
   }
   function match(expected, preparing = true) {
-    if (!expected?.taskId) return null;
-    const task = store.getAgentTask(expected.taskId);
+    if (!expected?.operationId) return null;
+    const task = store.getAgentTask(expected.operationId);
     if (!task || task.sessionId !== expected.sessionId || task.agentId !== expected.agentId
       || task.status !== expected.status || task.startedAt !== expected.startedAt
       || (preparing && (task.deliveryId !== expected.deliveryId || task.targetTurnId !== expected.targetTurnId
@@ -67,10 +67,10 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
   function block(task, reason) {
     const reasonDTO = blockChange(task, reason);
     if (!reasonDTO) return task;
-    task = store.updateAgentTask(task.taskId, { ...(reason.kind === 'rejected' ? { status: 'failed' } : {}),
+    task = store.updateAgentTask(task.operationId, { ...(reason.kind === 'rejected' ? { status: 'failed' } : {}),
       lastError: reasonDTO.message, source: { ...task.source, dispatchBlock: reasonDTO } });
     if (task.status === 'failed') {
-      const delivery = store.getMessageDeliveryForMessage(task.source?.messageId ?? task.taskId);
+      const delivery = store.getMessageDeliveryForMessage(task.source?.messageId ?? task.operationId);
       if (delivery?.sessionId === task.sessionId && delivery.status === 'queued' && !delivery.attemptCount
           && !delivery.providerTurnId && !delivery.providerAcknowledgedAt) {
         store.updateMessageDelivery(delivery.deliveryId, {status: 'failed', lastError: reasonDTO.message});
@@ -86,7 +86,7 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
     if (awaitingDispatchReceipt(task) || task.source?.liveDispatchReserved || task.status === 'queued' && attempted(task)) return dispatchBlocked('PROVIDER_RECEIPT_PENDING', 'blocked');
     if (!session || session.deletedAt || session.status === 'deleted') return dispatchBlocked('RECIPIENT_SESSION_NOT_FOUND', 'blocked');
     if (session.archived) return dispatchBlocked('RECIPIENT_SESSION_ARCHIVED', 'blocked');
-    if (session.taskId && childReclamationActive(store, session.taskId))
+    if (session.workerSessionId && childReclamationActive(store, session.workerSessionId))
       return dispatchBlocked('CHILD_RECLAMATION_IN_PROGRESS','rejected','宿主已接管该子任务并正在回收。');
     const blocked = queueBlock(store, task, logical?.logicalSessionId);
     if (blocked) return dispatchBlocked(blocked, "paused");
@@ -111,7 +111,7 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
     if (task.source?.mailboxMessageId) mailbox.ensureMailboxDelivery(task, mailbox.logical(task.sessionId));
     noteContinuation('assertWorkspaceContinuationTarget', task);
     const { dispatchBlock, ...source } = task.source ?? {};
-    task = store.updateAgentTask(task.taskId, { source: { ...source, runtimeDispatchAttempted: true,
+    task = store.updateAgentTask(task.operationId, { source: { ...source, runtimeDispatchAttempted: true,
       ...(source.mailboxMessageId ? { mailboxDispatchAttempted: true } : {}) }, lastError: null });
     if (startQueueMessage(store, task, task.startedAt)) requests.wakeQueued(task.sessionId);
     if (dispatchBlock) emit('AgentWorkDispatchReady', task);
@@ -121,12 +121,12 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
   function recoveredReceiptTurn(task) {
     if (!awaitingDispatchReceipt(task) || task.targetTurnId || !task.source?.deliveryId) return null;
     const delivery = store.getMessageDelivery(task.source.deliveryId);
-    return delivery?.sessionId === task.sessionId && delivery.messageId === (task.source.messageId ?? task.taskId)
+    return delivery?.sessionId === task.sessionId && delivery.messageId === (task.source.messageId ?? task.operationId)
       && delivery.providerAcknowledgedAt ? delivery.providerTurnId : null;
   }
   function holdForProviderReceipt(task, message, outcome = {}) {
     const timedOut = outcome.code === "PROVIDER_DISPATCH_TIMEOUT";
-    const delivery = store.getMessageDeliveryForMessage(task.source?.messageId ?? task.taskId);
+    const delivery = store.getMessageDeliveryForMessage(task.source?.messageId ?? task.operationId);
     if (timedOut) {
       // A Provider event may have committed while we waited for admission.
       // A timeout cannot revoke it or attach to a later dispatch claim.
@@ -146,7 +146,7 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
             messageDomainHandlers.recordMessageDispatchReceipt(store, { sessionId: task.sessionId,
               deliveryId: delivery.deliveryId, reference: delivery, operation: task,
               result: { delivery: "accepted", turnId: outcome.providerTurnId }, timestamp: existing.updated_at });
-            const updated = store.getAgentTask(task.taskId);
+            const updated = store.getAgentTask(task.operationId);
             emit(terminalStatuses.has(updated.status) ? "AgentWorkCompleted" : "AgentWorkStarted", updated);
             return updated;
           }
@@ -158,7 +158,7 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
     const reason = redactInlineSecrets(String(message ?? '执行结果尚未确认，保留原任务并等待终态。'));
     const evidence = { ...task.executionEvidence, restartRecovery: { state: 'awaiting_provider_receipt',
       reason: timedOut ? outcome.code : 'DISPATCH_ACKNOWLEDGMENT_UNAVAILABLE', occurredAt: new Date().toISOString() } };
-    store.db.run('UPDATE agent_operations SET execution_evidence_json=? WHERE task_id=?', [JSON.stringify(evidence), task.taskId]);
+    store.db.run('UPDATE agent_operations SET execution_evidence_json=? WHERE operation_id=?', [JSON.stringify(evidence), task.operationId]);
     store.scheduleSave();
     if (!timedOut && delivery?.sessionId === task.sessionId && ['queued', 'dispatching'].includes(delivery.status) && !delivery.providerTurnId && !delivery.providerAcknowledgedAt) {
       store.updateMessageDelivery(delivery.deliveryId, { status: 'failed', lastError: 'PROVIDER_RECEIPT_MISSING: ' + reason });
@@ -178,10 +178,10 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
         { code: "AGENT_WORK_BINDING_CHANGED", statusCode: 409 });
     }
     if (!claimIdle) return false;
-    const task = { taskId: input.messageId, sessionId: session.id, agentId: input.agentId, kind: "user",
+    const task = { operationId: input.messageId, sessionId: session.id, agentId: input.agentId, kind: "user",
       text: input.text, source: input.source, createdAt: input.createdAt };
     if (!(isInteractiveClientMessage(task) || input.source.type === "feishu") || logical.transitionState || hasPendingWork(session)) return false;
-    if (session.taskId && requests.accepts({ sessionId: session.id, logicalSessionId: logical.logicalSessionId }, input.source)) return false;
+    if (session.workerSessionId && requests.accepts({ sessionId: session.id, logicalSessionId: logical.logicalSessionId }, input.source)) return false;
     return policy(task, supportsNoTools, session, logical, bound).allowed;
   }
   return {
@@ -222,7 +222,7 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
         store.db.run(`UPDATE agent_operations SET source_json=json_remove(source_json,'$.liveDispatchReserved')
           WHERE session_id=? AND kind='user' AND status='queued' AND started_at IS NULL
             AND json_extract(source_json,'$.liveDispatchReserved')=1
-            AND task_id IN (SELECT task_id FROM pending_user_messages WHERE session_id=?)`, [sessionId,sessionId]);
+            AND operation_id IN (SELECT operation_id FROM pending_user_messages WHERE session_id=?)`, [sessionId,sessionId]);
       } else {
         requests.wakeQueued(sessionId);
       }
@@ -230,18 +230,18 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
       store.notifyTimelineDirty(sessionId);
       return { ...current, paused, generation: current.generation + 1, revision: current.revision + 1 };
     },
-    endMessageReceiptWait({ sessionId, taskId }) {
-      const task = store.getAgentTask(taskId);
+    endMessageReceiptWait({ sessionId, operationId }) {
+      const task = store.getAgentTask(operationId);
       if (!task || task.sessionId !== sessionId || task.kind !== "user" || !isDirectUserMessageSource(task.source?.type)) return null;
       if (task.status === "failed" && task.source?.dispatchBlock?.code === "RECEIPT_WAIT_ENDED") return task;
       if (!["running", "queued"].includes(task.status) || !awaitingDispatchReceipt(task) || task.targetTurnId) return null;
-      const delivery = store.getMessageDeliveryForMessage(task.source?.messageId ?? taskId);
+      const delivery = store.getMessageDeliveryForMessage(task.source?.messageId ?? operationId);
       const pending = delivery?.status === "dispatching" && task.executionEvidence.restartRecovery.reason === "PROVIDER_DISPATCH_TIMEOUT";
       if (!delivery || delivery.sessionId !== sessionId || (!pending && delivery.status !== "failed") || delivery.providerTurnId
           || delivery.providerAcknowledgedAt || store.hasUnsettledSessionTurn(sessionId)) return null;
       const message = "已结束等待。原消息是否送达仍未知，如需重发请手动发送。";
       if (pending) store.updateMessageDelivery(delivery.deliveryId, { status: "failed", lastError: message });
-      const ended = store.updateAgentTask(taskId, { status: "failed", lastError: message, source: { ...task.source,
+      const ended = store.updateAgentTask(operationId, { status: "failed", lastError: message, source: { ...task.source,
         dispatchBlock: { code: "RECEIPT_WAIT_ENDED", kind: "settled", message } } });
       emit("AgentWorkFailed", ended);
       return ended;
@@ -254,7 +254,7 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
       const session = store.getSession(sessionId), logical = store.getLogicalSessionByLegacySessionId(sessionId);
       if (!session?.agentId || !logical || session.archived || session.deletedAt || logical.archived || logical.deletedAt) return false;
       const task = { sessionId, agentId: session.agentId, kind: "user", source: {type: "remote-client"} };
-      if (session.taskId && requests.accepts({sessionId, logicalSessionId: logical.logicalSessionId}, task.source)) return false;
+      if (session.workerSessionId && requests.accepts({sessionId, logicalSessionId: logical.logicalSessionId}, task.source)) return false;
       if (!policy(task, supportsNoTools, session, logical).allowed) return false;
       return { busy: hasPendingWork(session) };
     },
@@ -263,56 +263,56 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
         return idleAdmission(input, session, logical, options.claimIdle, options.supportsNoTools);
       } : null);
     },
-    releaseLiveQueuedMessage(sessionId, taskId) {
-      const task = store.getAgentTask(taskId);
+    releaseLiveQueuedMessage(sessionId, operationId) {
+      const task = store.getAgentTask(operationId);
       if (task?.sessionId !== sessionId || task.status !== "queued" || !task.source.liveDispatchReserved) return false;
       const {liveDispatchReserved, ...source} = task.source;
-      store.updateAgentTask(taskId, {source});
+      store.updateAgentTask(operationId, {source});
       return true;
     },
-    projectLiveMessageStart(sessionId, taskId, startedAt) {
-      const pending = store.getAgentTask(taskId);
+    projectLiveMessageStart(sessionId, operationId, startedAt) {
+      const pending = store.getAgentTask(operationId);
       if (pending?.sessionId !== sessionId || pending.status !== "queued" || !pending.source?.liveDispatchReserved || attempted(pending))
         throw new Error("Live message projection no longer owns the pending task.");
-      const delivery = store.getMessageDeliveryForMessage(taskId);
-      if (delivery?.status !== "queued" || !store.claimAgentTask(taskId))
+      const delivery = store.getMessageDeliveryForMessage(operationId);
+      if (delivery?.status !== "queued" || !store.claimAgentTask(operationId))
         throw new Error("Live message projection could not start its task.");
       const {liveDispatchReserved, ...source} = pending.source;
-      const task = store.updateAgentTask(taskId, { startedAt, source: { ...source, runtimeDispatchAttempted: true } });
+      const task = store.updateAgentTask(operationId, { startedAt, source: { ...source, runtimeDispatchAttempted: true } });
       if (startQueueMessage(store, task, startedAt)) requests.wakeQueued(sessionId);
       store.updateMessageDelivery(delivery.deliveryId, { status: "dispatching", attemptCount: 1, lastAttemptAt: startedAt });
       return { task };
     },
-    projectLiveMessageEnd(sessionId, taskId, bindingId, turnId, status) {
-      const task = store.getAgentTask(taskId);
-      const delivery = store.getMessageDeliveryForMessage(taskId);
+    projectLiveMessageEnd(sessionId, operationId, bindingId, turnId, status) {
+      const task = store.getAgentTask(operationId);
+      const delivery = store.getMessageDeliveryForMessage(operationId);
       if (task?.sessionId !== sessionId || delivery?.bindingId !== bindingId || delivery.providerTurnId !== turnId
           || task.targetTurnId !== turnId || !terminalStatuses.has(status)) throw new Error("Live terminal identity mismatch.");
       if (task.status === "running") {
-        const updated = store.updateAgentTask(taskId, { status });
+        const updated = store.updateAgentTask(operationId, { status });
         emit("AgentWorkCompleted", updated);
       }
       if (!terminalStatuses.has(delivery.status)) store.updateMessageDelivery(delivery.deliveryId, { status });
     },
-    readRuntimeQueueSnapshot(sessionId, taskIds = [], includePredecessors = false) {
-      if (!Array.isArray(taskIds) || taskIds.length > 1000) throw new Error('Runtime queue pages are bounded to 1000 operations.');
+    readRuntimeQueueSnapshot(sessionId, operationIds = [], includePredecessors = false) {
+      if (!Array.isArray(operationIds) || operationIds.length > 1000) throw new Error('Runtime queue pages are bounded to 1000 operations.');
       const session = store.getSession(sessionId), logical = store.getLogicalSessionByLegacySessionId(sessionId);
       const running = store.getRunningAgentTaskForSession(sessionId);
       const prior = includePredecessors ? store.selectAll(`SELECT * FROM agent_operations
         WHERE session_id=? AND status='queued' AND COALESCE(json_extract(source_json,'$.liveDispatchReserved'),0)=0
-        ORDER BY priority DESC,created_at,task_id LIMIT 1000`, [sessionId]) : [];
-      const rows = taskIds.length ? store.selectAll(`SELECT * FROM agent_operations
-        WHERE session_id=? AND status='queued' AND task_id IN (${taskIds.map(() => '?').join(',')})
+        ORDER BY priority DESC,created_at,operation_id LIMIT 1000`, [sessionId]) : [];
+      const rows = operationIds.length ? store.selectAll(`SELECT * FROM agent_operations
+        WHERE session_id=? AND status='queued' AND operation_id IN (${operationIds.map(() => '?').join(',')})
         ORDER BY CASE WHEN json_extract(source_json,'$.coordinationPurpose')='parent_report' THEN 1 ELSE 0 END,
-          priority DESC,created_at ASC,task_id ASC`, [sessionId, ...taskIds]) : [];
+          priority DESC,created_at ASC,operation_id ASC`, [sessionId, ...operationIds]) : [];
       const head = prior.length || rows.length ? queueHead(store,sessionId) : null;
       return { session, logical, boundAgent: core.getAgentForSession(sessionId), running,
         ...(includePredecessors && { priorUnsettled: store.hasUnsettledSessionTurn(sessionId) ||
           Boolean(store.selectOne("SELECT 1 FROM message_deliveries WHERE session_id=? AND status IN ('dispatching','accepted','processing') LIMIT 1", [sessionId])) }),
         receiptTurnId: recoveredReceiptTurn(running),
         terminal: running ? store.terminalTurnForAgentWork(running) : null,
-        queued: [...new Map([...prior, ...rows].map(row => [row.task_id, row])).values()].map(agentTaskFromRow),
-        queuePaused: Boolean(head?.paused), queueHead:head?.task_id ?? null,
+        queued: [...new Map([...prior, ...rows].map(row => [row.operation_id, row])).values()].map(agentOperationFromRow),
+        queuePaused: Boolean(head?.paused), queueHead:head?.operation_id ?? null,
         runIdentity: runtimeQueueRunIdentity(session, logical) };
     },
     // Internal to the worker. A null decision means the mailbox may need to
@@ -337,7 +337,7 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
       if (!task || task.status !== 'queued' || attempted(task) || awaitingDispatchReceipt(task)) return null;
       const logical = store.getLogicalSession(target.sessionId);
       if (logical?.legacySessionId !== target.providerSessionId || logical?.activeBinding?.state !== 'active') return null;
-      return store.updateAgentTask(task.taskId, { sessionId: target.providerSessionId,
+      return store.updateAgentTask(task.operationId, { sessionId: target.providerSessionId,
         source: { ...task.source, recipientSessionId: target.sessionId } });
     },
     recoverRuntimeQueueOperation(expected, observedRun) {
@@ -346,11 +346,11 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
       const receiptTurnId = recoveredReceiptTurn(task);
       if (receiptTurnId) {
         const { dispatchBlock, ...source } = task.source;
-        task = store.updateAgentTask(task.taskId, { targetTurnId: receiptTurnId, source, lastError: null });
+        task = store.updateAgentTask(task.operationId, { targetTurnId: receiptTurnId, source, lastError: null });
       }
       const terminal = store.terminalTurnForAgentWork(task);
       if (terminal) {
-        task = store.updateAgentTask(task.taskId, { status: terminal.status, lastError: terminal.failure?.message ?? null,
+        task = store.updateAgentTask(task.operationId, { status: terminal.status, lastError: terminal.failure?.message ?? null,
           ...(terminal.status === 'cancelled' && task.executionEvidence?.manualChildStop?.actor === 'user'
             ? { cancellation: { actor: 'user', reason: 'CHILD_PAUSED_BY_USER' } } : {}) });
         emit('AgentWorkCompleted', task); noteContinuation('recordWorkspaceContinuationSettled', task); return task;
@@ -362,7 +362,7 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
       if (observedRun !== runtimeQueueRunIdentity(store.getSession(task.sessionId), store.getLogicalSessionByLegacySessionId(task.sessionId))) return null;
       if (dispatchPhase(task.source, task.targetTurnId, task.executionEvidence) !== "claimed")
         return holdForProviderReceipt(task);
-      task = store.updateAgentTask(task.taskId, { status: 'queued', startedAt: null, targetTurnId: null,
+      task = store.updateAgentTask(task.operationId, { status: 'queued', startedAt: null, targetTurnId: null,
         lastError: 'Provider stopped before dispatch; work was requeued.' });
       emit('AgentWorkQueued', task, { queuePosition: null }); noteContinuation('recordWorkspaceContinuationRequeued', task); return task;
     },
@@ -376,17 +376,17 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
       const decision = policy(task, supportsNoTools);
       if (!decision.allowed) { block(task, decision); return null; }
       if (!match(expected)) return null;
-      const claimed = store.claimAgentTask(task.taskId);
+      const claimed = store.claimAgentTask(task.operationId);
       return claimed ? markDispatchIntent(claimed) : null;
     },
     claimRuntimeQueueOperation(expected, supportsNoTools = false) {
       const task = match(expected);
       if (!task || task.status !== 'queued') return null;
       const decision = policy(task, supportsNoTools);
-      if (!decision.allowed) { block(store.getAgentTask(task.taskId), decision); return null; }
+      if (!decision.allowed) { block(store.getAgentTask(task.operationId), decision); return null; }
       // Mailbox policy may retarget or settle an operation while reconciling it.
       if (!match(expected)) return null;
-      return store.claimAgentTask(task.taskId);
+      return store.claimAgentTask(task.operationId);
     },
     prepareRuntimeQueueDispatch(expected, { observedRun, reconciledIdle = false, hostDecision = null, supportsNoTools = false } = {}) {
       let task = match(expected);
@@ -400,7 +400,7 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
           ? hostDecision : decision.allowed ? dispatchBlocked("SESSION_STATE_CHANGED") : decision;
         // A terminal rejection releases the claim in one update. Only a
         // temporary hold should put this operation back into the queue.
-        if (reason.kind !== "rejected") task = store.updateAgentTask(task.taskId, { status: 'queued', startedAt: null });
+        if (reason.kind !== "rejected") task = store.updateAgentTask(task.operationId, { status: 'queued', startedAt: null });
         return { prepared: false, task: block(task, reason) };
       }
       task = match(expected);
@@ -429,7 +429,7 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
         if (task.targetTurnId && task.targetTurnId !== outcome.turnId) return null;
         // A receipt or an early Provider event usually bound this Turn already.
         if (!task.targetTurnId || task.lastError != null || awaitingDispatchReceipt(task))
-          task = store.updateAgentTask(task.taskId, { targetTurnId: outcome.turnId, lastError: null });
+          task = store.updateAgentTask(task.operationId, { targetTurnId: outcome.turnId, lastError: null });
         emit('AgentWorkStarted', task); noteContinuation('recordWorkspaceContinuationStarted', task); notify(task); return task;
       }
       if (task.targetTurnId || awaitingDispatchReceipt(task)) return null;
@@ -438,12 +438,12 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
       const retry = outcome.state === 'not_dispatched';
       if (!retry && task.kind === 'collaboration' && source.type === 'session_channel' && outcome.code === 'CHANNEL_PREPARATION_FAILED') {
         const message = redactInlineSecrets(outcome.message ?? outcome.code).slice(0, 1200);
-        if (task.deliveryId !== source.deliveryId || !failUnsubmittedChannel(store.db, task.taskId, source, message, new Date().toISOString()))
+        if (task.deliveryId !== source.deliveryId || !failUnsubmittedChannel(store.db, task.operationId, source, message, new Date().toISOString()))
           return holdForProviderReceipt(task, "协作消息的投递结果尚未确认，等待原回执。");
         return block({ ...task, source }, dispatchBlocked(outcome.code, 'rejected', message));
       }
       if (outcome.unsentDeliveryId) {
-        const delivery = store.getMessageDeliveryForMessage(task.source?.messageId ?? task.taskId);
+        const delivery = store.getMessageDeliveryForMessage(task.source?.messageId ?? task.operationId);
         if (delivery?.deliveryId !== outcome.unsentDeliveryId || delivery.sessionId !== task.sessionId ||
             delivery.status !== 'dispatching' || delivery.providerTurnId || delivery.providerAcknowledgedAt)
           return holdForProviderReceipt(task, '正在确认消息投递结果。');
@@ -453,7 +453,7 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
           ? { status: 'queued', attemptCount: 0, lastAttemptAt: null, lastError: null }
           : { status: 'failed', lastError: outcome.message });
       }
-      task = store.updateAgentTask(task.taskId, { status: retry ? 'queued' : 'running',
+      task = store.updateAgentTask(task.operationId, { status: retry ? 'queued' : 'running',
         startedAt: retry ? null : task.startedAt, source });
       return block(task, dispatchBlocked(outcome.code ?? 'DISPATCH_FAILED', retry ? (outcome.kind ?? 'waiting') : 'rejected', outcome.message));
     }

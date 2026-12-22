@@ -18,7 +18,7 @@ export function createProviderEventProjectorRecords(store) {
           || task.status !== "running" && !(task.status === "failed" && task.source.dispatchBlock?.code === "RECEIPT_WAIT_ENDED")) return null;
       const delivery = store.updateMessageDelivery(pending.delivery_id, { status: "processing", providerTurnId: event.turnId,
         providerAcknowledgedAt: event.receivedAt, lastError: null }, { receiptReconciliation: true });
-      return { delivery, task: store.updateAgentTask(task.taskId, { targetTurnId: event.turnId }) };
+      return { delivery, task: store.updateAgentTask(task.operationId, { targetTurnId: event.turnId }) };
     },
     ambiguousDelivery(sessionId) {
       // A reserved Turn may not claim a different event by elimination.

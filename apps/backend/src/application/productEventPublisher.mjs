@@ -13,7 +13,7 @@ export function isDispatchExecutionEvent(type, payload) {
 export function createProductEventPublisher({
   store, getStore = () => store, afterCommit = callback => callback(),
   eventLog, sseClients, now,
-  getClientDeviceGateway, scheduleStateSyncPublish, requestTaskSummary,
+  getClientDeviceGateway, scheduleStateSyncPublish, requestWorkerSessionSummary,
   notifySessionEventListeners, publishDshSessionEvent, handleScheduledWorkEvent,
   reconcileConflictResolutionSession, reconcileDispatch, retryDelayMs = 2000,
   logger = console, invalidateDetail, onCommittedEvent
@@ -136,12 +136,12 @@ export function createProductEventPublisher({
       }
       if (type === "WorktreeIntegrationJobChanged" && payload?.job?.notification) notify("operation publish",
         () => gateway?.events.publishOperation?.(payload.job.notification), type);
-      if (type === "TaskChanged" && payload?.operation?.operationId) notify("task deletion notice",
+      if (type === "WorkerSessionChanged" && payload?.operation?.operationId) notify("task deletion notice",
         () => gateway?.events.publishOperation?.(projectTaskDeletionNotification(payload.operation)), type);
       notify("detail invalidate", invalidateDetail, type, type, payload, sessionId);
       if (type !== "MessageMemorySourcesChanged") notify("state sync", scheduleStateSyncPublish, type);
-      if (type === "TaskChanged" && payload?.entity?.id && !["child-delivery-state", "coordination-state"].includes(payload.action)) {
-        notify("task summary", requestTaskSummary, type, payload.entity.id);
+      if (type === "WorkerSessionChanged" && payload?.entity?.id && !["child-delivery-state", "coordination-state"].includes(payload.action)) {
+        notify("task summary", requestWorkerSessionSummary, type, payload.entity.id);
       }
       if (sessionEvent) {
         notify("session listeners", notifySessionEventListeners, type, sessionEvent);

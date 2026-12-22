@@ -174,14 +174,14 @@ export class SessionWorkspaceOperationService {
   }
 
   async #claim(scope,actorId,idempotencyKey,fingerprint,targetPath,input) {
-    return (await this.store.claimSessionWorkspaceCreation({sessionId:scope.session.id,projectId:scope.session.projectId,taskId:scope.session.taskId,providerBindingId:scope.logical.activeBinding.bindingId},actorId,idempotencyKey,fingerprint,targetPath,input,scope.logical));
+    return (await this.store.claimSessionWorkspaceCreation({sessionId:scope.session.id,projectId:scope.session.projectId,workerSessionId:scope.session.workerSessionId,providerBindingId:scope.logical.activeBinding.bindingId},actorId,idempotencyKey,fingerprint,targetPath,input,scope.logical));
   }
   async #scope(metadata,actorId,options={}) { return (await this.store.readSessionWorkspaceScope(metadata,actorId,options)); }
   #failureAudit(metadata, actorId, input, error) {
     this.#audit("workspace_creation_rejected", {
       sourceSessionId: metadata?.sessionId ?? null,
       projectId: metadata?.projectId ?? null,
-      taskId: metadata?.taskId ?? null,
+      workerSessionId: metadata?.workerSessionId ?? null,
       targetPath: input?.target_path ?? null,
       failureStage: error.stage ?? "context_validation",
       errorCode: error.code ?? "WORKSPACE_REQUEST_REJECTED",
@@ -199,7 +199,7 @@ function context(scope) {
     sourceSessionId: scope.logical.logicalSessionId,
     providerSessionId: scope.session.id,
     projectId: scope.session.projectId,
-    taskId: scope.session.taskId ?? null,
+    workerSessionId: scope.session.workerSessionId ?? null,
     repositoryId: scope.logical.repositoryId
   };
 }

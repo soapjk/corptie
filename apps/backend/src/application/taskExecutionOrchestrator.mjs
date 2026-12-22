@@ -1,7 +1,7 @@
-export class TaskExecutionOrchestratorError extends Error {
+export class WorkerSessionExecutionOrchestratorError extends Error {
   constructor(code, message, statusCode = 400) {
     super(message);
-    this.name = "TaskExecutionOrchestratorError";
+    this.name = "WorkerSessionExecutionOrchestratorError";
     this.code = code;
     this.statusCode = statusCode;
   }
@@ -10,9 +10,9 @@ export class TaskExecutionOrchestratorError extends Error {
 // Owns the product-level start/recovery sequence. Git preparation is kept
 // provider-neutral; only an existing Session's route transition and resume are
 // delegated to the shared Agent Provider contracts.
-export class TaskExecutionOrchestrator {
+export class WorkerSessionExecutionOrchestrator {
   constructor(options = {}) {
-    this.getTask = options.getTask;
+    this.getWorkerSession = options.getWorkerSession;
     this.getSession = options.getSession;
     this.getSessionRoute = options.getSessionRoute;
     this.ensureWorkspace = options.ensureWorkspace;
@@ -21,7 +21,7 @@ export class TaskExecutionOrchestrator {
     this.resumeSession = options.resumeSession;
     this.onChanged = options.onChanged ?? (() => {});
     for (const method of [
-      "getTask",
+      "getWorkerSession",
       "getSession",
       "getSessionRoute",
       "ensureWorkspace",
@@ -29,7 +29,7 @@ export class TaskExecutionOrchestrator {
       "resumeSession"
     ]) {
       if (typeof this[method] !== "function") {
-        throw new TypeError(`TaskExecutionOrchestrator requires ${method}().`);
+        throw new TypeError(`WorkerSessionExecutionOrchestrator requires ${method}().`);
       }
     }
   }
@@ -38,33 +38,33 @@ export class TaskExecutionOrchestrator {
     return this.ensureWorkspace({ task, session });
   }
 
-  async restore(taskId) {
-    const task = await this.getTask(requiredText(taskId, "taskId"));
+  async restore(workerSessionId) {
+    const task = await this.getWorkerSession(requiredText(workerSessionId, "workerSessionId"));
     if (!task) {
-      throw new TaskExecutionOrchestratorError(
+      throw new WorkerSessionExecutionOrchestratorError(
         "TASK_NOT_FOUND",
-        `Task not found: ${taskId}`,
+        `Task not found: ${workerSessionId}`,
         404
       );
     }
-    const sessionId = requiredOptionalText(task.current_session_id);
+    const sessionId = requiredOptionalText(task.legacy_session_id);
     const session = sessionId ? await this.getSession(sessionId) : null;
     if (!session) {
-      throw new TaskExecutionOrchestratorError(
+      throw new WorkerSessionExecutionOrchestratorError(
         "TASK_SESSION_REQUIRED",
         "The Session is no longer available for workspace recovery.",
         409
       );
     }
 
-    if (!session.rawStatus?.workspaceRetired || session.taskId !== task.id || task.deletion_status || session.deletedAt) {
-      throw new TaskExecutionOrchestratorError(
+    if (!session.rawStatus?.workspaceRetired || session.workerSessionId !== task.id || task.deletion_status || session.deletedAt) {
+      throw new WorkerSessionExecutionOrchestratorError(
         "WORKSPACE_NOT_RETIRED", "Only a Session with a reclaimed Worktree can rebuild its workspace.", 409
       );
     }
     const route = await this.getSessionRoute(session.id);
     if (!route?.activeBinding) {
-      throw new TaskExecutionOrchestratorError(
+      throw new WorkerSessionExecutionOrchestratorError(
         "TASK_SESSION_ROUTE_REQUIRED",
         "The bound Session has no recoverable Workspace route.",
         409
@@ -79,7 +79,7 @@ export class TaskExecutionOrchestrator {
       || activePath !== workspace.path) {
       transition = await this.switchWorkspace(session.id, workspace.worktreeId);
       if (transition?.status === "waitingForTurn") {
-        throw new TaskExecutionOrchestratorError(
+        throw new WorkerSessionExecutionOrchestratorError(
           "TASK_SESSION_BUSY",
           "The bound Session is still processing. Wait for it to become idle before restoring its workspace.",
           409
@@ -89,12 +89,12 @@ export class TaskExecutionOrchestrator {
 
     await this.restoreSessionRoute(session.id);
     const resumedSession = await this.resumeSession(session.id);
-    const updatedTask = await this.getTask(task.id);
-    this.onChanged("TaskChanged", {
+    const updatedWorkerSession = await this.getWorkerSession(task.id);
+    this.onChanged("WorkerSessionChanged", {
       action: "execution-restored",
-      entity: updatedTask
+      entity: updatedWorkerSession
     });
-    return { task: updatedTask, session: resumedSession, workspace, transition };
+    return { task: updatedWorkerSession, session: resumedSession, workspace, transition };
   }
 }
 

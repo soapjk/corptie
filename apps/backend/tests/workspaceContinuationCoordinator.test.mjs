@@ -2,7 +2,7 @@ import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  continuationTaskId,
+  continuationOperationId,
   WorkspaceContinuationCoordinator
 } from "../src/application/workspaceContinuationCoordinator.mjs";
 
@@ -11,14 +11,14 @@ test("a committed transition queues one hidden continuation with a stable idempo
   const first = (await fixture.coordinator.enqueueForTransition("transition:one"));
   const second = (await fixture.coordinator.enqueueForTransition("transition:one"));
 
-  assert.equal(first.taskId, continuationTaskId("transition:one"));
-  assert.equal(second.taskId, first.taskId);
+  assert.equal(first.operationId, continuationOperationId("transition:one"));
+  assert.equal(second.operationId, first.operationId);
   assert.equal(fixture.work.size, 1);
   assert.equal(first.localVisibility, "status_only");
   assert.equal(first.source.type, "workspace-continuation");
   assert.equal(first.sessionId, "session:one");
   assert.equal(first.source.productSessionId, "session:one");
-  assert.equal(first.source.taskId, "task:one");
+  assert.equal(first.source.workerSessionId, "logical:one");
   assert.equal(first.source.bindingId, "binding:next");
   assert.equal(first.source.providerSessionId, "provider:next");
   assert.equal(fixture.transition.continuationState, "queued");
@@ -28,7 +28,7 @@ test("a committed transition queues one hidden continuation with a stable idempo
 test("restart recovery completes an intent whose durable work item already finished", async () => {
   const fixture = coordinatorFixture();
   (await fixture.coordinator.enqueueForTransition("transition:one"));
-  fixture.work.get(continuationTaskId("transition:one")).status = "completed";
+  fixture.work.get(continuationOperationId("transition:one")).status = "completed";
 
   (await fixture.coordinator.recover());
 
@@ -38,7 +38,7 @@ test("restart recovery completes an intent whose durable work item already finis
 test("restart recovery requeues a failed continuation for a bounded new delivery attempt", async () => {
   const fixture = coordinatorFixture();
   (await fixture.coordinator.enqueueForTransition("transition:one"));
-  const task = fixture.work.get(continuationTaskId("transition:one"));
+  const task = fixture.work.get(continuationOperationId("transition:one"));
   task.status = "failed";
   fixture.transition.continuationState = "failed";
 
@@ -50,9 +50,9 @@ test("restart recovery requeues a failed continuation for a bounded new delivery
 
 test("restart recovery enriches legacy queued continuation work with the committed target binding", async () => {
   const fixture = coordinatorFixture();
-  const id = continuationTaskId("transition:one");
+  const id = continuationOperationId("transition:one");
   fixture.work.set(id, {
-    taskId: id,
+    operationId: id,
     agentId: "agent:one",
     sessionId: "session:one",
     status: "queued",
@@ -73,7 +73,7 @@ test("restart recovery enriches legacy queued continuation work with the committ
 
 test("restart recovery retires a continuation superseded by a newer route", async () => {
   const fixture = coordinatorFixture();
-  const id = continuationTaskId("transition:one");
+  const id = continuationOperationId("transition:one");
   (await fixture.coordinator.enqueueForTransition("transition:one"));
   fixture.logical.routingVersion = 3;
   fixture.logical.activeThreadId = "route:newer";
@@ -113,7 +113,7 @@ test("continuation delivery fails closed when the logical route no longer matche
 test("continuation delivery fails closed when the Task points to another Project Session", async () => {
   const fixture = coordinatorFixture();
   const task = (await fixture.coordinator.enqueueForTransition("transition:one"));
-  fixture.ownership.taskId = "task:replacement";
+  fixture.ownership.workerSessionId = "logical:replacement";
   (await assert.rejects(
     async () => (await fixture.coordinator.assertWorkTarget(task)),
     /target changed before dispatch/
@@ -145,7 +145,7 @@ function coordinatorFixture() {
   const ownership = {
     logicalSessionId: "logical:one",
     sessionId: "session:one",
-    taskId: "task:one",
+    workerSessionId: "logical:one",
     projectId: "work:one",
     agentId: "agent:one"
   };
@@ -171,8 +171,8 @@ function coordinatorFixture() {
     store:projectWorkspaceTestStore(store),
     resolveAgent: () => ({ agentId: "agent:one" }),
     enqueueWork(item) {
-      if (!work.has(item.taskId)) work.set(item.taskId, { ...item, status: "queued" });
-      return work.get(item.taskId);
+      if (!work.has(item.operationId)) work.set(item.operationId, { ...item, status: "queued" });
+      return work.get(item.operationId);
     },
     scheduleDrain() {}
   });

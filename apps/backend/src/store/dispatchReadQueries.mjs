@@ -1,3 +1,4 @@
+import { activeWorkerSessionSQL } from "./workerSessionScope.mjs";
 import { memorySequenceSource } from "./historyReadSources.mjs";
 import { resolveMemoryMessageRows, readMemoryEvidence } from "./memoryMessageSources.mjs";
 import { readIndependentChoice } from "../application/memoryRetention.mjs";
@@ -15,7 +16,7 @@ export function readMailboxDispatchPage(database, { after = 0, limit = 100 } = {
   limit = Math.max(1, Math.min(500, Number(limit) || 100));
   const candidates = database.all(mailboxCandidatePageSql, [after, limit], 'mailboxDispatchCandidates');
   const rows = candidates.filter(row => database.get(
-    "SELECT 1 FROM agent_operations WHERE task_id=? AND status='queued'", [row.operation_id], 'mailboxDispatchEligibility'));
+    "SELECT 1 FROM agent_operations WHERE operation_id=? AND status='queued'", [row.operation_id], 'mailboxDispatchEligibility'));
   return { rows, nextCursor: candidates.length === limit ? candidates.at(-1).sequence : 0 };
 }
 
@@ -33,18 +34,19 @@ export function readMemoryMessageWindow(database, { sessionId, afterSequence = 0
   return { events, scannedThrough: hasMore ? page.at(-1).sequence : Math.max(afterSequence, upper), hasMore };
 }
 
-export function readExtractionCandidates(db, { projectId, taskId, sessionId, itemIds, terms }) {
+export function readExtractionCandidates(db, { projectId, workerSessionId, sessionId, itemIds, terms }) {
   const rows = db.all(`SELECT m.* FROM memories m WHERE (m.owner_type = 'global' AND m.owner_id = 'user:local')
-    OR (m.owner_type = 'project' AND m.owner_id = ?) OR (m.owner_type = 'task' AND m.owner_id = ?)
+    OR (m.owner_type = 'project' AND m.owner_id = ?) OR (m.owner_type = 'workerSession' AND m.owner_id = ?)
     ORDER BY EXISTS (SELECT 1 FROM memory_message_sources l WHERE l.memory_id = m.id AND l.session_id = ?
       AND l.item_id IN (SELECT value FROM json_each(?))) DESC,
       (SELECT COUNT(*) FROM json_each(?) t WHERE instr(LOWER(m.content || ' ' || m.keywords_json), t.value) > 0) DESC,
-      m.updated_at DESC, m.id LIMIT 80`, [projectId ?? null, taskId ?? null, sessionId, JSON.stringify(itemIds), JSON.stringify(terms)]);
+      m.updated_at DESC, m.id LIMIT 80`, [projectId ?? null, workerSessionId ?? null, sessionId, JSON.stringify(itemIds), JSON.stringify(terms)]);
   // Only read an indexed source for the first few eligible preferences. Never search unrelated Task transcripts.
-  if (!taskId) return rows;
-  const scope = { projectId, taskId, sessionId };
-  const getSession = id => db.get(`SELECT task_id AS taskId, project_id AS projectId, session_kind AS sessionKind
-    FROM sessions WHERE id = ? AND deleted_at IS NULL`, [id]);
+  if (!workerSessionId) return rows;
+  const scope = { projectId, workerSessionId, sessionId };
+  const getSession = id => db.get(`SELECT l.logical_session_id AS workerSessionId, s.project_id AS projectId, s.session_kind AS sessionKind
+    FROM sessions s LEFT JOIN logical_sessions l ON l.legacy_session_id=s.id AND ${activeWorkerSessionSQL}
+    WHERE s.id = ? AND s.deleted_at IS NULL`, [id]);
   for (const row of rows.filter(m => m.source_type === "extracted" && m.kind === "preference").slice(0, 6)) {
     const quote = readIndependentChoice(row, scope, getSession, (id, seqs) => readMemoryEvidence(db, id, seqs));
     if (quote) row.independentChoice = quote;

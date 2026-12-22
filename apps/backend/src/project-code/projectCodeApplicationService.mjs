@@ -157,12 +157,12 @@ export class ProjectCodeSearchApplicationService {
       || startupReceipt.worktreeId !== logical.activeBinding.worktreeId
       || startupReceipt.canonicalWorktreePath !== logical.activeBinding.boundCwd
       || startupReceipt.projectId !== ownership.projectId
-      || startupReceipt.taskId !== ownership.taskId) {
+      || startupReceipt.workerSessionId !== ownership.workerSessionId) {
       throw contractError("STARTUP_BINDING_STALE", "Project-code request does not match the active Project Session route.");
     }
     const sessionContext = Object.freeze({
       projectId: ownership.projectId,
-      taskId: ownership.taskId,
+      workerSessionId: ownership.workerSessionId,
       logicalSessionId
     });
     const binding = Object.freeze({
@@ -308,7 +308,7 @@ export class ProjectCodeSearchApplicationService {
       receiptType,
       logicalSessionId: context.sessionContext.logicalSessionId,
       projectId: context.sessionContext.projectId,
-      taskId: context.sessionContext.taskId,
+      workerSessionId: context.sessionContext.workerSessionId,
       repositoryId: receipt.repositoryId ?? context.startupReceipt.repositoryId,
       worktreeId: receipt.worktreeId ?? context.startupReceipt.worktreeId,
       sourceFingerprint: receipt.sourceFingerprint,

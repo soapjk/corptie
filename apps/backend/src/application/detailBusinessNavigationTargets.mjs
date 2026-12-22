@@ -10,9 +10,8 @@ export function detailBusinessNavigationTarget(moduleName, row) {
   if (!resource || !token(resource.id) || !token(resource.resourceType)) return null;
   if (moduleName === "focusTasks") {
     const target = row.sessionTarget;
-    // A Task is a resource, never a Session receiver. A stale/missing binding
-    // must not fall back to the current Session or Task ID.
-    if (resource.resourceType !== "task" || target?.resourceType !== "session" || !token(target.id)) return null;
+    // A live projection can navigate only to its own logical Session.
+    if (resource.resourceType !== "workerSession" || target?.resourceType !== "session" || target.id !== resource.id) return null;
     return { resourceType: "session", id: target.id };
   }
   const mapping = Object.hasOwn(types, moduleName) ? types[moduleName] : null;

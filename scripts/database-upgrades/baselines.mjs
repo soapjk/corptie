@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { withDatabase } from "./sandbox.mjs";
+import { loadMigrationSteps, runVersionedMigrations } from "../../apps/backend/src/store/migrations/runVersionedMigrations.mjs";
+import { NativeDatabase } from "../../apps/backend/src/store/nativeDatabase.mjs";
 
 // capture.mjs produces identical SQL within each pair. The schema and
 // migration receipts are frozen independently of the candidate under test.
@@ -15,20 +17,26 @@ export const baselines = [
   { version: 44, label: "v44 missing tier", snapshot: original }, // 3d73ce0e7
   { version: 44, label: "v44 with tier", snapshot: withTier },    // 316563dc6 (0.5.347)
   { version: 43, label: "v43", snapshot: original },              // 3b30dce82
-  { version: 45, label: "v45", snapshot: withTier }               // ea51186ed
+  { version: 45, label: "v45", snapshot: withTier },              // ea51186ed
+  { version: 48, label: "v48", snapshot: withTier }
 ];
 
-export async function restoreBaseline(paths, { snapshot, version }) {
-  const sql = gunzipSync(await readFile(new URL(`./fixtures/${snapshot.file}`, import.meta.url)));
+export function baselineSql(snapshot = withTier) {
+  const sql = gunzipSync(readFileSync(new URL(`./fixtures/${snapshot.file}`, import.meta.url)));
   if (createHash("sha256").update(sql).digest("hex") !== snapshot.digest) {
     throw new Error(`Baseline checksum mismatch for ${snapshot.file}`);
   }
+  return sql.toString();
+}
+
+export async function restoreBaseline(paths, { snapshot, version }) {
+  const sql = baselineSql(snapshot);
   // Seed the historical schema directly. Current Store APIs may already
   // require columns which are absent before the migration.
-  return withDatabase(paths, false, db => {
+  const originalRow = withDatabase(paths, false, db => {
     db.exec("BEGIN");
-    db.exec(sql.toString());
-    db.exec(`PRAGMA user_version = ${version}`);
+    db.exec(sql);
+    db.exec(`PRAGMA user_version = ${Math.min(version,45)}`);
     const date = "'2026-01-01T00:00:00.000Z'";
     db.exec(`
       INSERT INTO agents(agent_id, name, created_at, updated_at)
@@ -53,4 +61,16 @@ export async function restoreBaseline(paths, { snapshot, version }) {
     db.exec("COMMIT");
     return db.prepare("SELECT * FROM project_session_startup_operations WHERE startup_operation_id='startup:old'").get();
   });
+  // Only the released steps may turn the trusted v45 seed into v48.
+  if (version > 45) {
+    const db = new NativeDatabase(paths.dbPath);
+    try {
+      runVersionedMigrations({ db, runInTransaction(fn) {
+        db.run("BEGIN IMMEDIATE");
+        try { fn(); db.run("COMMIT"); }
+        catch (error) { db.run("ROLLBACK"); throw error; }
+      } }, loadMigrationSteps().filter(step => step.version <= version));
+    } finally { db.close(); }
+  }
+  return originalRow;
 }

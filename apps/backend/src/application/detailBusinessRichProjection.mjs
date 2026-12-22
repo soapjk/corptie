@@ -134,7 +134,7 @@ function listCard(name, result) {
       throw new Error("DETAIL_BUSINESS_RESOURCE_ID");
     }
     order.push(id); items[id] = { resourceType, id, title: bounded(definition.rowTitle(row), 512) };
-    if (name === "focusTasks" && resourceType === "task" && row.sessionTarget?.resourceType === "session"
+    if (name === "focusTasks" && resourceType === "workerSession" && row.sessionTarget?.resourceType === "session" && row.sessionTarget.id === row.resource.id
       && typeof row.sessionTarget.id === "string" && /^[\x20-\x7e]{1,512}$/.test(row.sessionTarget.id)) {
       navigationTargets[id] = { resourceType: "session", id: row.sessionTarget.id };
     }
@@ -192,8 +192,8 @@ export function projectDetailBusinessRich(scope, readResults = {}, { profile, ge
   if (cards[0]?.id === "task-information" && editors && profile.clientCapabilities.includes("detail.button")
     && Number.isSafeInteger(scope.task.revision) && scope.task.revision > 0) {
     cards[0].template = taskEditorTemplate;
-    cards[0].actions = { edit: { id: "edit", kind: "navigation", operation: "editor.open", label: text("编辑 Task"), available: true,
-      target: { resourceType: "task", id: scope.task.id }, expectedResourceRevision: String(scope.task.revision) } };
+    cards[0].actions = { edit: { id: "edit", kind: "navigation", operation: "editor.open", label: text("编辑任务会话"), available: true,
+      target: { resourceType: "workerSession", id: scope.task.id }, expectedResourceRevision: String(scope.task.revision) } };
   }
   if (scope.session.sessionKind === "projectChat" && scope.project) cards.push({ id: "project-overview", template: contentTemplate,
     fields: { title: bounded(scope.project.name, 512), state: "只读项目概述", body: bounded(scope.project.description, 32768) } });
@@ -231,7 +231,7 @@ export function projectDetailBusinessRich(scope, readResults = {}, { profile, ge
       for (const item of Object.values(card.page.items)) {
         const target = card.id === "business-focusTasks" ? card.navigationTargets[item.id]
           : { resourceType: { contextReference: "reference", automation: "schedule" }[item.resourceType] ?? item.resourceType, id: item.id };
-        if (!target || !["session", "task", "project", "schedule", "artifact", "memory", "reference"].includes(target.resourceType)) continue;
+        if (!target || !["session", "workerSession", "project", "schedule", "artifact", "memory", "reference"].includes(target.resourceType)) continue;
         const id = `open-${detailV2Hash({ type: target.resourceType, id: target.id }).slice(7, 31)}`;
         item.actionId = id;
         actions[id] = { id, kind: "navigation", operation: "resource.open", label: text("打开"), available: true, target };

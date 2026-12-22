@@ -38,16 +38,15 @@ export function automationTimelineItems(events = [], options = {}) {
   return events.filter((event) => AUTOMATION_TIMELINE_EVENT_TYPES.has(normalizedText(event?.type))).map((event) => {
     const referencedAutomationId = normalizedText(
       event.payload?.task?.automationId
-        ?? event.payload?.task?.taskId
         ?? event.payload?.automationId
-        ?? event.source?.taskId
+        ?? event.source?.automationId
     );
     const task = event.payload?.task
       ?? (referencedAutomationId && options.resolveAutomation?.(referencedAutomationId))
       ?? {};
     const suppliedRun = event.payload?.run ?? null;
     const run = (suppliedRun?.runId && options.resolveRun?.(suppliedRun.runId)) ?? suppliedRun;
-    const automationId = normalizedText(task.automationId ?? task.taskId) ?? referencedAutomationId;
+    const automationId = normalizedText(task.automationId) ?? referencedAutomationId;
     if (!automationId) return null;
     const trigger = task.trigger ?? task.triggerSpec ?? {};
     const triggerType = normalizedText(trigger.type ?? task.scheduleType ?? run?.triggerKind);

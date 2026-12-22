@@ -17,7 +17,7 @@ async function fixture(onChanged) {
     id: "project-a", name: "Ship-context", description: "Build references",
     contributorAgentIds: [agent.agentId]
   });
-  store.createTask({ id: "task-a", projectId: project.id, title: "Implement-resolver"});
+  store.createWorkerSession({ id: "task-a", projectId: project.id, title: "Implement-resolver"});
   const localPath = join(directory, "reference.md");
   await writeFile(localPath, "# Local reference\nUse the shared Provider contract.");
   const service = new SessionContextReferenceService({
@@ -84,7 +84,7 @@ test("Assistant Sessions persist and resolve Provider-neutral context references
       { targetType: "localFile", locator: value.localPath },
       { targetType: "webURL", locator: "https://example.com/reference" },
       { targetType: "project", targetId: "project-a" },
-      { targetType: "task", targetId: "task-a" },
+      { targetType: "workerSession", targetId: "task-a" },
       { targetType: "agent", targetId: value.agent.agentId },
       { targetType: "session", targetId: "referenced-session" }
     ];
@@ -129,7 +129,7 @@ test("Task Worker Sessions can manage and resolve references; self references an
   try {
     value.store.createSession({
       id: "worker", title: "Worker", sessionKind: "worker", status: "complete",
-      projectId: "project-a", taskId: "task-a"
+      projectId: "project-a", workerSessionId: "task-a"
     });
     const created = await value.service.create("worker", { targetType: "project", targetId: "project-a" });
     assert.equal(value.service.list("worker").length, 1);

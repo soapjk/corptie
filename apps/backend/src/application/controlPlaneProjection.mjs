@@ -28,6 +28,6 @@ export function createControlPlaneProjection({ store, environmentName, decorateS
     value => decorateSessionForClient(value),
     value => type === 'session' && value != null
   );
-  const presentTaskForClient = task => task ? store.readClientTaskProjection(task.id, input()) : Promise.resolve(null);
-  return { controlPlaneSnapshot, readControlPlaneSnapshotEnvelope, readControlPlaneChanges, readControlPlaneEntity, presentTaskForClient };
+  const presentWorkerSessionForClient = task => task ? store.readClientWorkerSessionProjection(task.id, input()) : Promise.resolve(null);
+  return { controlPlaneSnapshot, readControlPlaneSnapshotEnvelope, readControlPlaneChanges, readControlPlaneEntity, presentWorkerSessionForClient };
 }

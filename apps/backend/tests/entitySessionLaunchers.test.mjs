@@ -7,7 +7,7 @@ import { createEntitySessionLaunchers } from "../src/application/entitySessionLa
 
 function fixture() {
   const calls = [];
-  const projectService={getTask:async()=>({title:"Task",acceptance_criteria:""}),listProjects:async()=>[]};
+  const projectService={getWorkerSession:async()=>({title:"Task",acceptance_criteria:""}),listProjects:async()=>[]};
   const launchers = createEntitySessionLaunchers({
     store: {
       resolveWorkspaceRoot: async () => "/workspace",
@@ -36,14 +36,14 @@ test("worker creation requires both a supported provider and a prepared executio
 test("worker launch preserves deferred prompt and tool-finalization options", async () => {
   const f = fixture();
   await f.launchers.createProviderProjectSession({
-    providerId: "known", taskId: "task", assigneeAgentId: "agent",
+    providerId: "known", workerSessionId: "task", assigneeAgentId: "agent",
     workingDirectory: "/workspace", prompt: "Start", deferInitialPromptUntilBound: true,
     deferToolHostFinalization: true
   });
   assert.equal(f.calls[0][1], "test-provider");
   assert.equal(f.calls[0][2].prompt, "");
   assert.equal(f.calls[0][2].sessionKind, "worker");
-  assert.equal(f.calls[0][3].taskId, "task");
+  assert.equal(f.calls[0][3].workerSessionId, "task");
   assert.equal(f.calls[0][3].deferToolHostFinalization, true);
 });
 
@@ -62,12 +62,12 @@ test("project chat rejects outside contributors and includes context for provide
 
 test('worker launch awaits the Task record before deriving its prompt and propagates read failures',async()=>{
   const f=fixture();
-  f.projectService.getTask=async()=>({title:'Verified_task'});
-  await f.launchers.createProviderProjectSession({providerId:'known',taskId:'task',assigneeAgentId:'agent',workingDirectory:'/workspace'});
+  f.projectService.getWorkerSession=async()=>({title:'Verified_task'});
+  await f.launchers.createProviderProjectSession({providerId:'known',workerSessionId:'task',assigneeAgentId:'agent',workingDirectory:'/workspace'});
   assert.match(f.calls[0][2].prompt,/Verified_task/);
   f.calls.length=0;
-  f.projectService.getTask=async()=>{throw Object.assign(new Error('read deadline'),{code:'STORE_READ_TIMEOUT'});};
-  await assert.rejects(f.launchers.createProviderProjectSession({providerId:'known',taskId:'task',workingDirectory:'/workspace'}),{code:'STORE_READ_TIMEOUT'});
+  f.projectService.getWorkerSession=async()=>{throw Object.assign(new Error('read deadline'),{code:'STORE_READ_TIMEOUT'});};
+  await assert.rejects(f.launchers.createProviderProjectSession({providerId:'known',workerSessionId:'task',workingDirectory:'/workspace'}),{code:'STORE_READ_TIMEOUT'});
   assert.deepEqual(f.calls,[]);
 });
 

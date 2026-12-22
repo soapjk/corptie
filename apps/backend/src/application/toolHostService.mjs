@@ -235,18 +235,18 @@ export class ToolHostService {
     }
     input.signal?.throwIfAborted();
     if (firstRunGuide) {
-      const { sessionId, sessionKind, projectId, taskId } = input.metadata ?? {};
+      const { sessionId, sessionKind, projectId, workerSessionId } = input.metadata ?? {};
       // This operation is advertised only in the marked Session's Turn context.
       // Keeping it out of the shared catalog avoids a global refresh or new materialization records.
       if (!current || !allowsPlatformCatalog(input.metadata) || !isFirstRunAssistantCandidate({
-        id: sessionId, sessionKind, projectId, taskId, agentId: current.actorId
+        id: sessionId, sessionKind, projectId, workerSessionId, agentId: current.actorId
       }) || !isFirstRunGreeting(sessionId, await this.readSessionItem?.(sessionId, firstRunGreetingId(sessionId)))) {
         throw toolError("SESSION_TOOL_FORBIDDEN", "The product guide requires the first-run Assistant Session.", 403);
       }
       input.signal?.throwIfAborted();
       return lookupFirstRunProductGuide(input.arguments.arguments);
     }
-    if (canonical === "corptie_collaboration_tasks_delete_child" && this.requestRetiredChildDiscard) {
+    if (canonical === "corptie_collaboration_worker_sessions_delete_child" && this.requestRetiredChildDiscard) {
       const scope = exactScope(input);
       return this.requestRetiredChildDiscard({ ...input, scope,
         arguments: input.tool === TOOL_RESTRICTED_GATEWAY ? input.arguments?.arguments ?? {} : input.arguments ?? {} });

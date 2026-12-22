@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { normalizeNewSessionDefaults, resolveTaskCreationDefaults, shadowCreationDefaults, taskCreationScene } from "../src/utils/newSessionDefaults.mjs";
 import { TaskCreationSettingsService } from "../src/application/taskCreationSettingsService.mjs";
-import { createTaskAndSession } from "../src/application/taskCreationApplicationService.mjs";
+import { createAndStartWorkerSession } from "../src/application/taskCreationApplicationService.mjs";
 import { AGENT_PROVIDER_CAPABILITIES as C } from "../src/agent-provider/contracts.mjs";
 
 function fixture() {
@@ -54,7 +54,7 @@ test("scene defaults round trip independently, redact tiers and fetch each catal
   }
   assert.equal(resolveTaskCreationDefaults({}, defaults, null, "projectChat").providerId, "provider:fixed");
   assert.equal(resolveTaskCreationDefaults({}, defaults, null, "temporaryProcessing").serviceTier, "default");
-  assert.equal(taskCreationScene({ parentTaskId: "one" }), "childTask");
+  assert.equal(taskCreationScene({ parentWorkerSessionId: "one" }), "childTask");
   assert.equal(taskCreationScene({ processing_source: "child_reclamation" }), "temporaryProcessing");
   const owner = { currentModel: fast.model, currentReasoningLevel: fast.reasoningLevel, currentServiceTier: "priority" };
   assert.deepEqual(shadowCreationDefaults(defaults, fast.providerId, owner), other);
@@ -145,34 +145,34 @@ test("common Task creation applies configured runtime for every Provider without
     let task = null, command = null;
     const saved = { providerId, model: "chosen-model", reasoningLevel: "high" };
     const store = { settings: () => ({ newSessionDefaults: { taskCreation: saved } }),
-      getTask: () => task, getSession: id => ({ id, taskId: task.id, projectId: task.projectId }),
-      markTaskCreationPending(id, target) {
+      getWorkerSession: () => task, getSession: id => ({ id, workerSessionId: task.id, logicalSessionId: task.id, projectId: task.projectId }),
+      markWorkerSessionCreationPending(id, target) {
         assert.equal(id, task.id);
         assert.equal(target.requestedTitle, task.title);
         return Object.assign(task, { creation_state: "pending" });
       },
-      readTaskCreationPair(id, sessionId) {
+      readWorkerSessionCreationPair(id, sessionId) {
         assert.equal(id, task.id);
-        assert.equal(sessionId, task.current_session_id);
+        assert.equal(sessionId, task.legacy_session_id);
         return { task, session: store.getSession(sessionId) };
       },
-      commitTaskCreationReady(id, sessionId) {
-        const pair = store.readTaskCreationPair(id, sessionId);
+      commitWorkerSessionCreationReady(id, sessionId) {
+        const pair = store.readWorkerSessionCreationPair(id, sessionId);
         const changed = task.creation_state !== "ready";
         task.creation_state = "ready";
         return { ...pair, changed };
       },
-      recordTaskCreationFailure: (_id, { code }) => assert.fail(`Unexpected creation failure: ${code}`) };
-    const projectService = { store, createTask: input => (task = { ...input, project_id: input.projectId, main_agent_id: input.mainAgentId, resource_version: 1 }), getTask: () => task };
+      recordWorkerSessionCreationFailure: (_id, { code }) => assert.fail(`Unexpected creation failure: ${code}`) };
+    const projectService = { store, createWorkerSession: input => (task = { ...input, project_id: input.projectId, role_id: input.mainAgentId, ownership_revision: 1 }), getWorkerSession: () => task };
     const options = { projectService, settings: store.settings, taskInput: { projectId: "work:one", title: "New", mainAgentId: "agent:one" }, sourceSessionId: "session:source",
-      idempotencyKey: "test", startProjectSession: async input => { command = input; task.current_session_id = "session:new"; return { status: "ready", session: { id: "session:new" } }; } };
-    await createTaskAndSession(options);
+      idempotencyKey: "test", startProjectSession: async input => { command = input; task.legacy_session_id = input.workerSessionId; return { status: "ready", session: store.getSession(task.legacy_session_id) }; } };
+    await createAndStartWorkerSession(options);
     assert.equal(command.providerId, saved.providerId);
     assert.equal(command.model, saved.model);
     assert.equal(command.reasoningLevel, saved.reasoningLevel);
-    task.current_session_id = "session:existing";
+    task.legacy_session_id = "session:existing";
     command = null;
-    await createTaskAndSession(options);
+    await createAndStartWorkerSession(options);
     assert.equal(command, null);
   }
 });

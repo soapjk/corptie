@@ -1,9 +1,9 @@
 import { parseAcceptanceAssessment } from "./taskAcceptance.mjs";
 
 // These tools use the authenticated route. They never build a client projection.
-export function createSessionTaskCommands({store, projectService}) {
-  async function reportTaskAcceptanceForAgent(agentId, input = {}, metadata = {}) {
-    const { sessionId, task, expectedExecution } = await resolveBoundTaskForAgent(agentId, metadata);
+export function createWorkerSessionCommands({store, projectService}) {
+  async function reportWorkerSessionAcceptanceForAgent(agentId, input = {}, metadata = {}) {
+    const { sessionId, task, expectedExecution } = await resolveBoundWorkerSessionForAgent(agentId, metadata);
     const updated = await projectService.recordAcceptanceAssessment(task.id, {
       sourceSessionId: sessionId,
       expectedExecution,
@@ -14,35 +14,35 @@ export function createSessionTaskCommands({store, projectService}) {
       acceptanceAssessment: parseAcceptanceAssessment(updated.acceptance_assessment_json) };
   }
 
-  async function getBoundTaskForAgent(agentId, _input = {}, metadata = {}) {
-    const { task, expectedExecution } = await resolveBoundTaskForAgent(agentId, metadata, true);
+  async function getBoundWorkerSessionForAgent(agentId, _input = {}, metadata = {}) {
+    const { task, expectedExecution } = await resolveBoundWorkerSessionForAgent(agentId, metadata, true);
     return {
       logicalSessionId: expectedExecution.logicalSessionId,
-      resourceId: task.id, parentResourceId: task.parent_task_id ?? null,
+      workerSessionId: task.id, parentWorkerSessionId: task.parent_logical_session_id ?? null,
       projectId: task.project_id, title: task.title,
-      revision: task.revision, resourceVersion: task.resource_version,
+      revision: task.revision, ownershipRevision: task.ownership_revision,
       hierarchyRevision: task.hierarchy_revision, bindingRevision: task.delivery_revision ?? null,
       acceptanceAssessment: parseAcceptanceAssessment(task.acceptance_assessment_json)
     };
   }
 
-  async function captureTaskIntegrationForAgent(agentId,input={},metadata={}) {
-    const {task,sessionId,expectedExecution}=await resolveBoundTaskForAgent(agentId,metadata);
+  async function captureWorkerSessionIntegrationForAgent(agentId,input={},metadata={}) {
+    const {task,sessionId,expectedExecution}=await resolveBoundWorkerSessionForAgent(agentId,metadata);
     return projectService.integrationAcceptance.captureSnapshot(task.id,input,{revalidate:async()=>{
-      const current=await resolveBoundTaskForAgent(agentId,metadata);
+      const current=await resolveBoundWorkerSessionForAgent(agentId,metadata);
       if(current.task.id!==task.id || current.sessionId!==sessionId || current.expectedExecution.bindingId!==expectedExecution.bindingId || current.expectedExecution.routingVersion!==expectedExecution.routingVersion) {
         throw Object.assign(new Error("Session binding changed during integration snapshot capture."),{code:"TASK_SESSION_MISMATCH",statusCode:403});
       }
     }});
   }
 
-  function resolveBoundTaskForAgent(agentId, metadata = {}, includeDeliveryRevision = false) {
-    const scope = Object.fromEntries(["sessionId", "logicalSessionId", "providerBindingId", "bindingId", "routingVersion", "taskId"].map(key => [key, metadata[key] ?? null]));
-    return store.readBoundTaskForActor(agentId, scope, includeDeliveryRevision);
+  function resolveBoundWorkerSessionForAgent(agentId, metadata = {}, includeDeliveryRevision = false) {
+    const scope = Object.fromEntries(["sessionId", "logicalSessionId", "providerBindingId", "bindingId", "routingVersion", "workerSessionId"].map(key => [key, metadata[key] ?? null]));
+    return store.readBoundWorkerSessionForActor(agentId, scope, includeDeliveryRevision);
   }
 
   return {
-    reportTaskAcceptanceForAgent, getBoundTaskForAgent,
-    captureTaskIntegrationForAgent
+    reportWorkerSessionAcceptanceForAgent, getBoundWorkerSessionForAgent,
+    captureWorkerSessionIntegrationForAgent
   };
 }

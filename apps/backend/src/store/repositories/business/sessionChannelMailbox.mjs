@@ -22,7 +22,7 @@ export function createSessionChannelMailboxRecords(store) {
       return store.selectAll(`SELECT b.batch_id, b.operation_id, e.outbox_id
         FROM event_outbox e JOIN session_collaboration_batches b
           ON b.batch_id=json_extract(e.payload_json,'$.input.batchId')
-        JOIN agent_operations op ON op.task_id=b.operation_id
+        JOIN agent_operations op ON op.operation_id=b.operation_id
         WHERE e.topic='coordination-effects:v1' AND e.event_type='channel.delivery'
           AND e.status='failed' AND e.last_error='MESSAGE_DELIVERY_NOT_FOUND'
           AND json_extract(e.payload_json,'$.phase')='unknown'
@@ -45,7 +45,7 @@ export function createSessionChannelMailboxRecords(store) {
     markExecutionRejected(operation_id) {
       return store.db.run(`UPDATE agent_operations SET execution_evidence_json=json_set(
           COALESCE(execution_evidence_json,'{}'),'$.restartRecovery.state','not_sent'),
-          source_json=json_remove(source_json,'$.dispatchBlock') WHERE task_id=?`, [operation_id]);
+          source_json=json_remove(source_json,'$.dispatchBlock') WHERE operation_id=?`, [operation_id]);
     },
 
     unknownBatches() {
@@ -81,12 +81,12 @@ export function createSessionChannelMailboxRecords(store) {
     },
 
     queuedOperation(sessionId, channelId, senderSessionId) {
-      return store.selectOne(`SELECT task_id FROM agent_operations
+      return store.selectOne(`SELECT operation_id FROM agent_operations
       WHERE session_id=? AND kind='collaboration' AND status='queued'
       AND json_extract(source_json,'$.type')='session_channel'
       AND json_extract(source_json,'$.channelId')=?
       AND json_extract(source_json,'$.senderSessionId')=?
-      AND json_extract(source_json,'$.batchId') IS NULL ORDER BY created_at,task_id LIMIT 1`, [sessionId, channelId, senderSessionId]);
+      AND json_extract(source_json,'$.batchId') IS NULL ORDER BY created_at,operation_id LIMIT 1`, [sessionId, channelId, senderSessionId]);
     },
 
     batchForDelivery(deliveryId) {
@@ -99,11 +99,11 @@ export function createSessionChannelMailboxRecords(store) {
       WHERE batch_id=? ORDER BY batch_order`, [batchId]);
     },
 
-    cutoff(operationId, taskId) {
+    cutoff(operationId, candidateOperationId) {
       return store.selectOne(`SELECT MIN(created_at) AS cutoff FROM agent_operations
-      WHERE session_id=(SELECT session_id FROM agent_operations WHERE task_id=?)
+      WHERE session_id=(SELECT session_id FROM agent_operations WHERE operation_id=?)
       AND status='queued' AND kind!='collaboration'
-      AND created_at >= (SELECT created_at FROM agent_operations WHERE task_id=?)`, [operationId, taskId]);
+      AND created_at >= (SELECT created_at FROM agent_operations WHERE operation_id=?)`, [operationId, candidateOperationId]);
     },
 
     messageOrder(messageId) {
@@ -117,7 +117,7 @@ export function createSessionChannelMailboxRecords(store) {
     },
 
     operationForDelivery(deliveryId) {
-      return store.selectOne("SELECT task_id FROM agent_operations WHERE channel_delivery_id=?", [deliveryId]);
+      return store.selectOne("SELECT operation_id FROM agent_operations WHERE channel_delivery_id=?", [deliveryId]);
     },
 
     insertBatchItem(batchId, deliveryId, batchOrder) {
@@ -130,7 +130,7 @@ export function createSessionChannelMailboxRecords(store) {
 
     relatedMessages(recipientId, messageIds) {
       return store.selectAll(`SELECT mm.* FROM session_mailbox_messages mm
-        JOIN agent_operations op ON op.task_id=mm.operation_id
+        JOIN agent_operations op ON op.operation_id=mm.operation_id
         WHERE mm.recipient_session_id=? AND mm.disposition='pending' AND op.status='queued'
         AND json_extract(mm.authorization_json,'$.purpose') IN ('parent_report','shadow_report')
         AND NOT EXISTS(SELECT 1 FROM agent_operations user_op WHERE user_op.session_id=op.session_id

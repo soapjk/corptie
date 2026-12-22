@@ -20,7 +20,7 @@ export function associateChecklistFailure(item, sessionId, selectOne) {
   if (item.type==="system" && item.turnId?.startsWith("coordination:") && item.id===item.turnId+":failure") {
     // Keep the Turn audit intact. A superseded continuation must not look
     // like a second, still actionable failure of the same instruction.
-    const row=selectOne(`SELECT r.state,r.operation_id,r.generation,a.task_id,
+    const row=selectOne(`SELECT r.state,r.operation_id,r.generation,a.operation_id AS work_operation_id,
       json_extract(a.source_json,'$.checklistContinuation.generation') AS generation_at_start,
       json_extract(t.failure_json,'$.code') AS code
       FROM agent_operations a JOIN session_turns t ON t.session_id=a.session_id AND t.turn_id=a.target_turn_id
@@ -29,7 +29,7 @@ export function associateChecklistFailure(item, sessionId, selectOne) {
       ORDER BY t.started_at DESC LIMIT 1`,[sessionId,item.turnId,item.bindingId??null,item.bindingId??null]);
     if(row && (row.code==='CHECKLIST_CONTINUATION_RETIRED' || row.state==='completed' ||
         row.generation>row.generation_at_start && row.generation_at_start!=null ||
-        row.operation_id && row.operation_id!==row.task_id && row.generation_at_start!=null))return null;
+        row.operation_id && row.operation_id!==row.work_operation_id && row.generation_at_start!=null))return null;
     return item;
   }
   if (!item.id?.startsWith("checklist-notice:")) return item;
@@ -39,8 +39,8 @@ export function associateChecklistFailure(item, sessionId, selectOne) {
   const owner = selectOne(`SELECT r.status AS requestStatus,runtime.state,runtime.generation, COALESCE(
       r.message_id,
       (SELECT s.id FROM agent_operations op JOIN session_items s ON s.session_id=op.session_id
-         AND s.id=COALESCE(json_extract(op.source_json,'$.messageId'),op.task_id) AND s.type='userMessage'
-         WHERE op.session_id=? AND op.task_id=json_extract(runtime.body_json,'$.sourceOperationId')),
+         AND s.id=COALESCE(json_extract(op.source_json,'$.messageId'),op.operation_id) AND s.type='userMessage'
+         WHERE op.session_id=? AND op.operation_id=json_extract(runtime.body_json,'$.sourceOperationId')),
       (SELECT s.id FROM session_items s WHERE s.session_id=? AND s.type='userMessage'
          AND s.turn_id=json_extract(p.body_json,'$.anchorTurnId')
          AND s.binding_id=json_extract(p.body_json,'$.anchorBindingId') ORDER BY s.created_at LIMIT 1)
@@ -81,7 +81,7 @@ export function normalizeStoredItem(item, provider, readOperation = null) {
     const rowTerminal=['failed','cancelled'].includes(item.status);
     const declaresActive=ACTIVE_USER_MESSAGE_STATUSES.includes(restored.userMessageStatus ?? restored.turnStatus)
       ||ACTIVE_USER_MESSAGE_STATUSES.includes(item.status);
-    const operation=(rowTerminal||declaresActive)&&readOperation?readOperation(restored.taskId ?? restored.id):null;
+    const operation=(rowTerminal||declaresActive)&&readOperation?readOperation(restored.operationId ?? restored.id):null;
     // Historical delivery projections can lose the client ID when their
     // status changes. The original operation still owns both identities.
     if (!metadata?.clientMessageId && operation?.source?.messageId === item.id
@@ -104,7 +104,7 @@ export function normalizeStoredItem(item, provider, readOperation = null) {
       automationEventOccurredAt: restored.createdAt };
   }
   const subagentActivity = subagentActivityForItem(restored);
-  return presentChildTaskResult(subagentActivity ? { ...restored, subagentActivity } : restored);
+  return presentChildWorkerSessionResult(subagentActivity ? { ...restored, subagentActivity } : restored);
 }
 
 export function normalizeStoredText(text = "", provider = "") {
@@ -113,7 +113,7 @@ export function normalizeStoredText(text = "", provider = "") {
 
 // Display-only normalization of the product-owned mailbox report format. This
 // covers historical rows without queue lookups, migrations or new writes.
-function presentChildTaskResult(item) {
+function presentChildWorkerSessionResult(item) {
   if (item.type !== "userMessage" || item.presentationRole
       || item.sourceChannel !== "mailbox_event"
       || !item.id?.startsWith("mailbox-event:")

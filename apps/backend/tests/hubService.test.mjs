@@ -16,33 +16,33 @@ async function createStore() {
   return { store, directory };
 }
 
-function createStartedTask(store) {
+function createStartedWorkerSession(store) {
   const agent = store.createAgent({ id: "a1", name: "Agent", role: "independentContributor" });
   store.createProject({ id: "o1", name: "Project", contributorAgentIds: [agent.agentId] });
-  store.createTask({ id: "wi1", projectId: "o1", title: "Task" });
+  store.createWorkerSession({ id: "wi1", projectId: "o1", title: "Task" });
   store.createSession({
     id: "s1", title: "Worker", provider: "codex-app-server", status: "running",
-    projectId: "o1", taskId: "wi1", agentId: "a1"
+    projectId: "o1", workerSessionId: "wi1", agentId: "a1"
   });
 }
 
 test("retrieveMemory 按作用域聚合 + 关键词匹配", async () => {
   const { store, directory } = await createStore();
   try {
-    createStartedTask(store);
+    createStartedWorkerSession(store);
     store.createMemory({
-      ownerType: "task",
+      ownerType: "workerSession",
       ownerId: "wi1",
-      taskId: "wi1",
+      workerSessionId: "wi1",
       sourceSessionId: "s1",
       kind: "lesson",
       content: "SQLite 外键要手动开",
       confidence: 0.9
     });
     store.createMemory({
-      ownerType: "task",
+      ownerType: "workerSession",
       ownerId: "wi1",
-      taskId: "wi1",
+      workerSessionId: "wi1",
       sourceSessionId: "s1",
       kind: "fact",
       content: "无关内容",
@@ -57,11 +57,11 @@ test("retrieveMemory 按作用域聚合 + 关键词匹配", async () => {
     });
 
     const hub = new HubService({ store });
-    const results = await hub.retrieveMemory("SQLite 外键", { taskId: "wi1", agentId: "a1" });
+    const results = await hub.retrieveMemory("SQLite 外键", { workerSessionId: "wi1", agentId: "a1" });
     assert.equal(results.length, 1);
     assert.equal(results[0].content, "SQLite 外键要手动开");
 
-    const agentResults = await hub.retrieveMemory("发布流程", { taskId: "wi1", agentId: "a1" });
+    const agentResults = await hub.retrieveMemory("发布流程", { workerSessionId: "wi1", agentId: "a1" });
     assert.equal(agentResults[0].owner_type, "agent");
   } finally {
     await store.close();
@@ -79,7 +79,7 @@ test("search 去抖缓存：第二次命中 cached", async () => {
       content: "git commit 流程"
     });
     const hub = new HubService({ store });
-    const scope = { agentId: "a1", sessionId: "s1", projectId: "o1", taskId: "wi1" };
+    const scope = { agentId: "a1", sessionId: "s1", projectId: "o1", workerSessionId: "wi1" };
 
     const first = hub.search("git commit", scope);
     assert.equal(first.cached, false);
@@ -119,7 +119,7 @@ test("缓存 key 含 agentId：同 task 不同 agent 不误命中", async () => 
     // a1 有 procedure 记忆，a2 没有
     store.createMemory({ ownerType: "agent", ownerId: "a1", kind: "procedure", content: "git commit 流程" });
     const hub = new HubService({ store });
-    const shared = { projectId: "o1", taskId: "wi1", sessionId: "s1" };
+    const shared = { projectId: "o1", workerSessionId: "wi1", sessionId: "s1" };
 
     const first = hub.search("git commit", { ...shared, agentId: "a1" });
     assert.equal(first.cached, false);

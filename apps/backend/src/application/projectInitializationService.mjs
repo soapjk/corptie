@@ -249,7 +249,7 @@ export class ProjectInitializationService {
       const opened = await this.discussionService.open({ projectId, agentId, providerId });
       const session = (await this.store.getProjectChatSession(projectId));
       const logical = session && (await this.store.getLogicalSessionByLegacySessionId(session.id));
-      if (!session || session.id !== opened.session?.id || session.projectId !== projectId || session.taskId
+      if (!session || session.id !== opened.session?.id || session.projectId !== projectId || session.workerSessionId
         || session.sessionKind !== "projectChat" || !logical?.logicalSessionId
         || logical.activeBinding?.state !== "active" || logical.activeBinding?.providerId !== providerId
         || logical.activeBinding?.boundCwd !== root) throw fail("PROJECT_CHAT_INITIALIZATION_INCOMPLETE", "Project Chat must have a persisted logical Session bound to the new Project, Provider and directory.");

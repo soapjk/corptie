@@ -1,37 +1,40 @@
+import { activeWorkerSessionSQL } from "./workerSessionScope.mjs";
 import {isMainThread} from "node:worker_threads";
 import {deviceError} from "../application/clientDeviceAuthority.mjs";
 const projectors = {
   // `hasAvatar` is the only avatar signal; bytes travel through `projectAvatar()` and the path never leaves the host.
   projects: row => ({ id: row.id, name: row.name, ...(row.maintenanceBranch && { maintenanceBranch: row.maintenanceBranch }), status: row.status, hasAvatar: typeof row.avatar_path === "string" && row.avatar_path.length > 0,
     updatedAt: row.updated_at }),
-  tasks: (row, store, context) => {
+  workerSessions: (row, store, context) => {
     let boundSession = null;
-    if (row.current_session_id) {
-      const session = store.getSession(row.current_session_id);
-      if (session && session.archived !== true) {
+    if (row.legacy_session_id) {
+      const session = store.getSession(row.legacy_session_id);
+      if (session && !session.archived && !session.deletedAt && session.sessionKind === "worker"
+          && session.workerSessionId === row.id && session.projectId === row.project_id
+          && session.sessionPurpose !== "coordinationShadow") {
         boundSession = session;
       }
     }
     const executionStatus = boundSession?.executionStatus ?? row.execution_status;
     const hierarchy = context.hierarchySummaries?.get(row.id) ?? null;
     return {
-      id: row.id,
+      id: row.id, workerSessionId: row.id,
       title: row.title,
       projectId: row.project_id,
       sessionPurpose: row.processing_source ? "temporaryProcessing" : "ordinary",
       processingSource: row.processing_source ?? null,
-      parentTaskId: row.parent_task_id ?? null,
-      resourceVersion: row.resource_version,
+      parentWorkerSessionId: row.parent_logical_session_id ?? null,
+      ownershipRevision: row.ownership_revision,
       hierarchy,
-      ...(hierarchy?.logicalSessionId ? { logicalSessionId: hierarchy.logicalSessionId,
-        parentLogicalSessionId: hierarchy.parentLogicalSessionId ?? null } : {}),
+      logicalSessionId: row.logical_session_id,
+      parentLogicalSessionId: row.parent_logical_session_id ?? null,
       lifecycleState: row.lifecycle_state,
       executionStatus,
-      currentSessionId: boundSession ? row.current_session_id : null,
+      currentSessionId: boundSession ? row.legacy_session_id : null,
       // Presentation-only flags mirrored from the macOS outline (ConsoleScheduledWakeIcon / deleting spinner).
-      hasPendingScheduledWake: context.pendingWakeTaskIds.has(row.id),
+      hasPendingScheduledWake: context.pendingWakeWorkerSessionIds.has(row.id),
       deletionStatus: ["deleting", "delete_failed"].includes(row.deletion_status) ? row.deletion_status : null,
-      // The desktop outline hides archived Tasks; the device needs the flag to apply the same filter.
+      // The desktop outline hides archived workers; the device needs the flag to apply the same filter.
       archived: Boolean(row.archived),
       updatedAt: row.updated_at
     };
@@ -44,7 +47,7 @@ const projectors = {
       && typeof row.superAgentEnabled === "boolean" && Number.isSafeInteger(row.superAgentRevision)
       ? { superAgentEnabled: row.superAgentEnabled, superAgentRevision: row.superAgentRevision } : {}),
     ...(row.archived === true ? { archived: true } : {}),
-    sessionPurpose: row.sessionPurpose, processingSource: row.processingSource ?? null, taskId: row.taskId ?? null, sessionKind: row.sessionKind, executionStatus: row.executionStatus ?? row.status, executionTurn: row.executionTurn ?? null, verificationPause: context.readVerificationPause?.(row.logicalSessionId ?? row.external?.logicalSessionId ?? row.id) ?? context.readVerificationPause?.(row.id) ?? null,
+    sessionPurpose: row.sessionPurpose, processingSource: row.processingSource ?? null, workerSessionId: row.workerSessionId ?? null, sessionKind: row.sessionKind, executionStatus: row.executionStatus ?? row.status, executionTurn: row.executionTurn ?? null, verificationPause: context.readVerificationPause?.(row.logicalSessionId ?? row.external?.logicalSessionId ?? row.id) ?? context.readVerificationPause?.(row.id) ?? null,
     runningRequestShadowCount: row.runningRequestShadowCount,
     activeScheduledTaskCount: context.schedules.get(row.id)?.activeScheduledTaskCount ?? 0,
     hasRunningRequestShadow: row.hasRunningRequestShadow === true,
@@ -83,11 +86,11 @@ export class ClientInventoryDatabase {
         cursor = value.position;
         if ((value.archived ?? false) !== archived || value.kind !== kind || value.version !== 1 || typeof cursor?.id !== "string" || cursor.id.length > 512
           || typeof cursor.updatedAt !== "string" || cursor.updatedAt.length > 64
-          || (kind === "tasks" && ![0, 1].includes(cursor.completionRank))) throw new Error();
+          || (kind === "workerSessions" && ![0, 1].includes(cursor.completionRank))) throw new Error();
       } catch { throw deviceError("INVALID_CURSOR", 400); }
     }
     const page = kind === "projects" ? this.store.listClientProjectPage({ limit, cursor })
-      : kind === "tasks" ? this.store.listTaskPage({ limit, cursor, includeCompleted: true })
+      : kind === "workerSessions" ? this.store.listWorkerSessionPage({ limit, cursor, includeCompleted: true })
         : this.store.listSessionPage({ limit, cursor, archived });
     return { schemaVersion: 1, items: this.projectRows(kind, page.items), hasMore: page.hasMore,
       nextCursor: page.nextCursor ? Buffer.from(JSON.stringify({ version: 1, kind, archived, position: page.nextCursor })).toString("base64url") : null };
@@ -95,11 +98,11 @@ export class ClientInventoryDatabase {
 
   projectRows(kind, rows) {
     // One wake / read-cursor query per page instead of one per row.
-    const context = { readVerificationPause:this.readVerificationPause,pendingWakeTaskIds: new Set(), messageCursors: new Map(), messageTimes: new Map() };
-    if (kind === "tasks") context.hierarchySummaries = this.store.hierarchySummaries?.(rows.map(row => row.id));
+    const context = { readVerificationPause:this.readVerificationPause,pendingWakeWorkerSessionIds: new Set(), messageCursors: new Map(), messageTimes: new Map() };
+    if (kind === "workerSessions") context.hierarchySummaries = this.store.hierarchySummaries?.(rows.map(row => row.id));
     if (kind === "sessions") context.schedules = this.store.sessionScheduleIndicators({ sessionIds: rows.map(row => row.id) });
-    if (kind === "tasks" && rows.length > 0 && typeof this.store.listTaskIdsWithPendingScheduledWake === "function") {
-      context.pendingWakeTaskIds = new Set(this.store.listTaskIdsWithPendingScheduledWake());
+    if (kind === "workerSessions" && rows.length > 0 && typeof this.store.listWorkerSessionIdsWithPendingScheduledWake === "function") {
+      context.pendingWakeWorkerSessionIds = new Set(this.store.listWorkerSessionIdsWithPendingScheduledWake());
     }
     if (kind === "sessions" && rows.length > 0 && typeof this.store.listSessionMessageCursors === "function") {
       context.messageCursors = this.store.listSessionMessageCursors(rows.map(row => row.id));
@@ -120,7 +123,7 @@ export class ClientInventoryDatabase {
 
   changes(after) {
     const revision = this.store.stateRevision();
-    const empty = () => ({projects: [], tasks: [], sessions: []});
+    const empty = () => ({projects: [], workerSessions: [], sessions: []});
     const result = {revision, baseRevision: after, reset: false, upserts: empty(), deletes: empty()};
     if (after !== null && after === revision) return result;
     const initialPage = () => {
@@ -135,8 +138,8 @@ export class ClientInventoryDatabase {
     };
     if (after === null || after > revision || after < this.store.oldestStateChangeRevision() - 1) return initialPage();
     const changes = this.store.stateChangesAfter(after);
-    const kinds = {project: "projects", task: "tasks", session: "sessions"};
-    const ids = {projects: new Set(), tasks: new Set(), sessions: new Set()};
+    const kinds = {project: "projects", workerSession: "workerSessions", session: "sessions"};
+    const ids = {projects: new Set(), workerSessions: new Set(), sessions: new Set()};
     for (const row of changes) {
       if (row.entityType === "protocol") return initialPage();
       const kind = kinds[row.entityType];
@@ -151,17 +154,18 @@ export class ClientInventoryDatabase {
     result.upserts.sessions = this.projectRows("sessions", result.upserts.sessions);
     if (ids.sessions.size) {
       const placeholders = [...ids.sessions].map(() => "?").join(",");
-      for (const row of this.store.selectAll(`SELECT id FROM tasks WHERE current_session_id IN (${placeholders})`, [...ids.sessions])) ids.tasks.add(row.id);
+      for (const row of this.store.selectAll(`SELECT l.logical_session_id AS id FROM logical_sessions l WHERE ${activeWorkerSessionSQL} AND l.legacy_session_id IN (${placeholders})`, [...ids.sessions])) ids.workerSessions.add(row.id);
     }
-    for (const kind of ["tasks", "projects"]) {
+    for (const kind of ["workerSessions", "projects"]) {
       if (!ids[kind].size) continue;
       const placeholders = [...ids[kind]].map(() => "?").join(",");
       const query = kind === "projects"
         ? `SELECT id,name,status,avatar_path,updated_at,
           (SELECT substr(maintenance_ref,12) FROM project_git_bindings WHERE project_id=projects.id) AS maintenanceBranch
           FROM projects WHERE status='active'`
-        : "SELECT * FROM task_presentation WHERE creation_state='ready' AND COALESCE(deletion_status,'') <> 'deleted'";
-      const rows = this.store.selectAll(`${query} AND id IN (${placeholders})`, [...ids[kind]]);
+        : `SELECT l.*,l.logical_session_id AS id FROM logical_sessions l WHERE ${activeWorkerSessionSQL}
+            AND l.creation_state='ready' AND COALESCE(l.deletion_status,'') <> 'deleted'`;
+      const rows = this.store.selectAll(`${query} AND ${kind === "projects" ? "id" : "l.logical_session_id"} IN (${placeholders})`, [...ids[kind]]);
       result.upserts[kind] = this.projectRows(kind, rows);
       const visible = new Set(rows.map(row => row.id));
       result.deletes[kind] = [...ids[kind]].filter(id => !visible.has(id));
@@ -188,7 +192,7 @@ export class ClientInventoryDatabase {
       schemaVersion: 2,
       revision: this.store.stateRevision(),
       projects: collect("projects"),
-      tasks: collect("tasks"),
+      workerSessions: collect("workerSessions"),
       sessions: collect("sessions")
     };
   }

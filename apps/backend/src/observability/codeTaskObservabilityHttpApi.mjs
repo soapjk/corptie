@@ -27,7 +27,7 @@ export async function handleCodeTaskObservabilityHttpRequest({ request, response
 function requestContext(request) {
   const logicalSessionId = boundedHeader(request, "x-corptie-session-id");
   if (!logicalSessionId) return { kind: "local_user" };
-  return { kind: "session", logicalSessionId, taskId: boundedHeader(request, "x-corptie-task-id"),
+  return { kind: "session", logicalSessionId, workerSessionId: boundedHeader(request, "x-corptie-task-id"),
     canReadRelatedObservability: boundedHeader(request, "x-corptie-observability-related") === "true",
     canReadRawObservability: boundedHeader(request, "x-corptie-observability-raw") === "true" };
 }

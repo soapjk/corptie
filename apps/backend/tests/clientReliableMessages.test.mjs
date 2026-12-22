@@ -593,7 +593,7 @@ test("a sync receipt lookup can identify completed work after expiry without ext
   await assert.rejects(api.reliableMessage(identity, sessionId, { ...body, createdAt: "2020-01-01T00:00:00Z" }),
     { code: "MESSAGE_EXPIRED" });
   assert.equal(f.store.selectOne("SELECT COUNT(*) AS n FROM client_message_receipts").n, 0);
-  f.store.db.run("UPDATE agent_operations SET source_json=json_set(source_json,'$.syncCommandId','other') WHERE task_id=?", [first.messageId]);
+  f.store.db.run("UPDATE agent_operations SET source_json=json_set(source_json,'$.syncCommandId','other') WHERE operation_id=?", [first.messageId]);
   await assert.rejects(lookup(), { code: "COMMAND_NOT_FOUND" });
 });
 
@@ -605,8 +605,8 @@ test("only a matching manual retry reopens the original binding-rejected deliver
   const sync = {clientMessageId:"desktop:original", commandId:body.requestId, createdAt:body.createdAt};
   const first = await f.api.reliableMessage(identity, sessionId, body, undefined, sync);
   const task = f.store.getAgentTask(first.messageId);
-  const deliveryId = "delivery:" + task.taskId;
-  f.store.updateAgentTask(task.taskId, {status:"failed", source:{...task.source, liveDispatchReserved:true,
+  const deliveryId = "delivery:" + task.operationId;
+  f.store.updateAgentTask(task.operationId, {status:"failed", source:{...task.source, liveDispatchReserved:true,
     runtimeDispatchAttempted:true, dispatchBlock:{code:"SESSION_BINDING_CHANGED"}}});
   f.store.updateMessageDelivery(deliveryId, {status:"failed", attemptCount:1});
   const receipt = () => messageDomainHandlers.readReliableMessageIntent(f.store, identity.deviceId, body.requestId, true).receipt;
@@ -618,9 +618,9 @@ test("only a matching manual retry reopens the original binding-rejected deliver
   const accepted = await f.api.reliableMessage(identity, sessionId, body, undefined, retry);
   assert.equal(accepted.messageId, first.messageId);
   assert.equal(f.store.getMessageDelivery(deliveryId).status, "queued");
-  const queued = f.store.getAgentTask(task.taskId).source;
+  const queued = f.store.getAgentTask(task.operationId).source;
   for (const key of ["liveDispatchReserved","runtimeDispatchAttempted","dispatchBlock"]) assert.ok(!(key in queued));
-  assert.deepEqual(f.store.listQueuedAgentTasksForSession(sessionId).map(row => row.taskId), [task.taskId]);
+  assert.deepEqual(f.store.listQueuedAgentTasksForSession(sessionId).map(row => row.operationId), [task.operationId]);
   const claimed = messageDomainHandlers.beginMessageDispatch(f.store, {sessionId, deliveryId, reference:binding,
     startedAt:new Date().toISOString(), auditRecords:[]});
   assert.equal(claimed.allowed, true);

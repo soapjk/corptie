@@ -73,8 +73,8 @@ export class BenchmarkControlPlane {
 
   scope(logicalSessionId) {
     const binding = this.store.assertLogicalProjectSessionBinding(logicalSessionId);
-    if (!binding.projectId || !binding.taskId) throw benchmarkError("BENCHMARK_PROJECT_SESSION_REQUIRED", "Benchmark writes require a bound Worker Session.", "authorization", { statusCode: 403 });
-    return { logicalSessionId: binding.logicalSessionId, projectId: binding.projectId, taskId: binding.taskId };
+    if (!binding.projectId || !binding.workerSessionId) throw benchmarkError("BENCHMARK_PROJECT_SESSION_REQUIRED", "Benchmark writes require a bound Worker Session.", "authorization", { statusCode: 403 });
+    return { logicalSessionId: binding.logicalSessionId, projectId: binding.projectId, workerSessionId: binding.workerSessionId };
   }
 }
 
