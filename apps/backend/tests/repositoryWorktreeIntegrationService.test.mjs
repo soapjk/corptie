@@ -21,39 +21,39 @@ function fixture() {
   };
   const tasks = [
     {
-      id: "task:1", project_id: project.id, title: "First",
-      current_session_id: "session:1", execution_status: "completed", status: "in_progress",
+      id: "session:worker-1", project_id: project.id, title: "First",
+      legacy_session_id: "session:1", execution_status: "completed", status: "in_progress",
       updated_at: "2026-08-18T01:00:00.000Z"
     },
     {
-      id: "task:2", project_id: project.id, title: "Second",
-      current_session_id: "session:2", execution_status: "completed", status: "in_progress",
+      id: "session:worker-2", project_id: project.id, title: "Second",
+      legacy_session_id: "session:2", execution_status: "completed", status: "in_progress",
       updated_at: "2026-08-18T02:00:00.000Z"
     }
   ];
   const sessions = new Map([
-    ["session:1", { id: "session:1", taskId: "task:1", status: "complete" }],
-    ["session:2", { id: "session:2", taskId: "task:2", status: "complete" }]
+    ["session:1", { id: "session:1", projectId:project.id, workerSessionId: "session:worker-1", status: "complete" }],
+    ["session:2", { id: "session:2", projectId:project.id, workerSessionId: "session:worker-2", status: "complete" }]
   ]);
   const runs = new Map();
   const store = {
     readIntegrationProjectChatAuthority: async id => { assert.equal(id, project.id); return "logical:project-chat"; },
     getProject: (id) => id === project.id ? project : null,
     getGitRepositoryForWorkspace: (id) => id === project.workspaceId ? { id: "repository:1" } : null,
-    listTasksByProject: (id) => id === project.id ? tasks : [],
+    listWorkerSessionsByProject: (id) => id === project.id ? tasks : [],
     getSession: (id) => sessions.get(id) ?? null,
     getLogicalSessionByLegacySessionId: (id) => sessions.has(id)
-      ? { logicalSessionId: `logical:${id}`, archived: false, activeBinding: { state: "active" } }
+      ? { logicalSessionId: sessions.get(id).workerSessionId, legacySessionId:id, archived: false, activeBinding: { state: "active" } }
       : null,
     getAgent: (id) => id === "agent:1"
       ? { agentId: id, name: "Integrator", provider: "codex", role: "independentContributor" }
       : null,
-    getTask: (id) => tasks.find((item) => item.id === id) ?? null,
+    getWorkerSession: (id) => tasks.find((item) => item.id === id) ?? null,
     createRepositoryIntegrationRun(input) {
       const run = {
         id: "integration:1", repositoryId: input.repositoryId, projectId: input.projectId,
         status: "running", mainHeadBefore: input.mainHeadBefore, mainHeadAfter: null,
-        conflictTaskId: null, conflictSessionId: null,
+        conflictWorkerSessionId: null, conflictSessionId: null,
         integrationWorktreeId: null, integrationWorktreePath: null, integrationBranch: null,
         items: input.items.map((item) => ({
           runId: "integration:1", ...item, status: "pending", conflictFiles: [],
@@ -111,11 +111,11 @@ test("integration run presenter supplies the complete client wire contract", () 
   const presented = presentRepositoryIntegrationRun({
     id: "integration:1",
     items: [
-      { taskId: "task:1", status: "integrated" },
-      { taskId: "task:missing", status: "conflict" }
+      { workerSessionId: "session:worker-1", status: "integrated" },
+      { workerSessionId: "session:worker-missing", status: "conflict" }
     ]
   }, {
-    resolveTask: (id) => id === "task:1" ? { title: "Resolved title" } : null
+    resolveTask: (id) => id === "session:worker-1" ? { title: "Resolved title" } : null
   });
 
   assert.deepEqual(presented.counts, {
@@ -127,7 +127,7 @@ test("integration run presenter supplies the complete client wire contract", () 
   });
   assert.deepEqual(
     presented.items.map((item) => item.taskTitle),
-    ["Resolved title", "task:missing"]
+    ["Resolved title", "session:worker-missing"]
   );
 });
 
@@ -154,7 +154,7 @@ test("one-click integration filters other owners and children, and retires an ol
   const target = { worktreeId: binding.worktreeId, branchName: binding.branchName, path: "/release",
     headOid: "release:1", isMain: false, availability: "available", sessions: [] };
   state.worktrees.push(target, { ...state.worktrees[1], worktreeId: "foreign", branchName: "other" });
-  tasks[1].parent_task_id = tasks[0].id;
+  tasks[1].parent_logical_session_id = tasks[0].id;
   const persisted = new Map();
   Object.assign(store, {
     getProjectGitBinding: () => binding,
@@ -323,13 +323,15 @@ test("conflict resolution creates one Project Task in a dedicated Integration Wo
       launches += 1;
       launchInput = input;
       const task = {
-        id: "task:resolution",
+        id: "session:worker-resolution",
         project_id: "work:1",
+        legacy_session_id:"session:resolution", processing_job_id:input.integrationRunId,
+        processing_source:"worktree_management", active_workspace_id:input.workspace.worktreeId,
         title: input.title
       };
       const session = {
-        id: "session:resolution",
-        taskId: task.id,
+        id: "session:resolution",projectId:task.project_id,
+        workerSessionId: task.id,
         status: "running"
       };
       tasks.push(task);
@@ -339,13 +341,13 @@ test("conflict resolution creates one Project Task in a dedicated Integration Wo
   });
   const integrated = await service.integrateCompleted("repository:1", "work:1");
 
-  const created = await service.createConflictTask(
+  const created = await service.createConflictWorkerSession(
     "repository:1",
     "work:1",
     integrated.latestRun.id,
     { agentId: "agent:1" }
   );
-  const reused = await service.createConflictTask(
+  const reused = await service.createConflictWorkerSession(
     "repository:1",
     "work:1",
     integrated.latestRun.id,
@@ -358,7 +360,7 @@ test("conflict resolution creates one Project Task in a dedicated Integration Wo
   assert.equal(reused.reused, true);
   assert.equal(created.run.status, "conflict_resolution_running");
   assert.equal(created.run.integrationWorktreePath, "/repo-integration");
-  assert.equal(created.run.conflictTaskId, "task:resolution");
+  assert.equal(created.run.conflictWorkerSessionId, "session:worker-resolution");
   assert.equal(launchInput.project.id, "work:1");
   assert.equal(launchInput.agent.agentId, "agent:1");
   assert.equal(launchInput.workspace.path, "/repo-integration");
@@ -391,7 +393,7 @@ test("Integration Runs and per-Worktree results persist in the Corptie store", a
       mainHeadBefore: "main:1",
       items: [{
         worktreeId: "wt:1",
-        taskId: "task:1",
+        workerSessionId: "session:worker-1",
         branchName: "feature/one",
         sourceHeadOid: "head:1"
       }]

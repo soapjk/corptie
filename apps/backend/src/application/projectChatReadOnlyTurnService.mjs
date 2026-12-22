@@ -7,7 +7,7 @@ import { redactInlineSecrets } from '../utils/providerRawMetadata.mjs';
 
 export function projectChatReadOnlyRestriction(store, reference, operation, options) {
   const session = store.getSession(reference.sessionId ?? reference.legacySessionId);
-  if (!session || !(isUserConversation(operation) || (!operation?.source && session.sessionKind === 'projectChat' && !session.taskId))) return null;
+  if (!session || !(isUserConversation(operation) || (!operation?.source && session.sessionKind === 'projectChat' && !session.workerSessionId))) return null;
   return worktreeDispatchBlocker(store, reference, {...options, userTurn:true});
 }
 export function supportsReadOnlyDiscussion(registry, providerId) {
@@ -21,7 +21,7 @@ export function conversationWorktreeBlocker(store, registry, reference, operatio
   if (!['WORKTREE_CONFLICT_OR_RECOVERY', 'WORKTREE_INTEGRATION_IN_PROGRESS'].includes(blocker?.reason)) return blocker;
   const session = store.getSession(reference.sessionId ?? reference.legacySessionId);
   const providerId = reference.providerId ?? session?.external?.provider ?? session?.provider;
-  if (session?.taskId) {
+  if (session?.workerSessionId) {
     const logical = store.getLogicalSessionByLegacySessionId(session.id);
     const delegate = logical && coordinationDelegation(store, logical.logicalSessionId);
     if (!delegate) return blocker;

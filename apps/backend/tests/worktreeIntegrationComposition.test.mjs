@@ -8,10 +8,12 @@ function fixture(overrides = {}) {
   const calls = [];
   const store = {
     resolveWorkspacePath: () => "/main",
-    listTasks: () => [],
-    getTask: () => ({ id: "task", project_id: "project", title: "Conflict", main_agent_id: "agent" }),
-    setTaskCreationState: (...args) => calls.push(["creation-state", ...args]),
-    getSession: () => ({ id: "session", title: "Session", cwd: "/integration" }),
+    listWorkerSessions: () => [],
+    getWorkerSession: (id="task") => id==="task" ? { id, project_id: "project", title: "Conflict", role_id: "agent",
+      legacy_session_id:"session", processing_source:"worktree_management", processing_job_id:"worktree_integration:plan" } : null,
+    getWorkerSessionDeliveryBinding: () => ({worktree_id:"source"}),
+    setWorkerSessionCreationState: (...args) => calls.push(["creation-state", ...args]),
+    getSession: () => ({ id: "session", workerSessionId:"task", projectId:"project",title: "Session", cwd: "/integration" }),
     getWorktreeIntegrationJobByIdempotencyKey: () => null,
     selectOne: () => null,
     createWorktreeIntegrationJobIdempotently: (input) => input,
@@ -22,8 +24,15 @@ function fixture(overrides = {}) {
     assert.equal(projectId, "project");
     return "logical:project-chat";
   };
-  store.canResumeUnstartedIntegrationTask = async () => false;
-  store.readTaskHierarchyDecoration=async()=>({rows:[],parents:[],byTaskId:[],byParentTaskId:[]});
+  store.canResumeUnstartedIntegrationWorkerSession = async () => false;
+  store.readWorkerSessionHierarchyDecoration=async()=>({rows:[],parents:[],byWorkerSessionId:[],byParentWorkerSessionId:[]});
+  store.readIntegrationWorkerSession = (jobId,recordedId) => {
+    const rows = recordedId ? [store.getWorkerSession(recordedId)] : store.listWorkerSessions();
+    const owners = rows.filter(row => row?.processing_job_id===jobId);
+    return projectWorkspaceDataHandlers.readIntegrationWorkerSession({
+      selectAll:()=>owners, getWorkerSession:id=>owners.find(row=>row.id===id)
+    },jobId,recordedId);
+  };
   store.readRecoverableIntegrationStartup=async(...args)=>store.selectOne(...args);
   store.readConflictResolutionAgentContext=async items=>projectWorkspaceDataHandlers.readConflictResolutionAgentContext(store,items);
   const dependencies = {
@@ -39,9 +48,9 @@ function fixture(overrides = {}) {
     },
     gitHubPushes: {}, gitCommitProtection: {},
     projectService: {
-      createTask: (input, options) => { validateEntityName(input.title, "title", "Task"); calls.push(["create", input, options]); return { ...input, id: input.id ?? "created" }; },
-      deleteTask: (id) => calls.push(["delete", id]),
-      updateTask: (...args) => calls.push(["update", ...args])
+      createWorkerSession: (input, options) => { validateEntityName(input.title, "title", "Task"); calls.push(["create", input, options]); return { ...input, id: input.id ?? "created" }; },
+      deleteWorkerSession: (id) => calls.push(["delete", id]),
+      updateWorkerSession: (...args) => calls.push(["update", ...args])
     },
     agentProviderRegistry: {
       defaultProviderId: "test-provider",
@@ -60,7 +69,7 @@ function fixture(overrides = {}) {
 function conflictInput() {
   return {
     job: { id: "worktree_integration:plan", plan: { targetBranchName: "parent", mainPath: "/parent", items: [] },
-      conflictAutomation: { taskId: "task", sessionId: "session", agentId: "agent" } },
+      conflictAutomation: { workerSessionId: "task", sessionId: "session", agentId: "agent" } },
     item: { worktreeId: "source", conflictFiles: ["source.swift"] },
     workspace: { path: "/integration" }, sourceHead: "source-head", expectedMainHead: "main-head"
   };
@@ -129,7 +138,7 @@ test("one Session receives every remaining commit and permission to fast-forward
   Object.assign(input.job.plan, { targetBranchName: "main", mainPath: "/main" });
   const other = { worktreeId: "two", branchName: "feature/two", path: "/two", commitHead: "two-head", sourceHeadBefore: "stale" };
   input.remainingSources = [{ ...input.item, sourceHeadBefore: input.sourceHead }, other];
-  store.listTasks = () => assert.fail("a recorded Session needs no Task scan");
+  store.listWorkerSessions = () => assert.fail("a recorded Session needs no Task scan");
   const first = await jobs.launchConflictResolution(input);
   const prompt = calls.at(-1)[2];
   assertConflictVerificationPolicy(prompt);
@@ -169,7 +178,7 @@ test("a new plan Session atomically starts with exactly one conflict prompt", as
     worktreeId: "source",
     branchName: "feature/source",
     conflictFiles: ["source.swift"],
-    associations: [{ taskId: "task" }]
+    associations: [{ workerSessionId: "task" }]
   };
   const result = await jobs.launchConflictResolution({
     job: { id: "worktree_integration:new-plan", plan: { items: [item] } },
@@ -240,7 +249,7 @@ test("primary Agent fallback requires an unowned selection and an available proj
 
 test("a plan can open its Session before a merge instruction is ready", async () => {
   const { worktreeIntegrationJobService: jobs, calls } = fixture();
-  const item = { ...conflictInput().item, associations: [{ taskId: "task" }] };
+  const item = { ...conflictInput().item, associations: [{ workerSessionId: "task" }] };
   const result = await jobs.launchConflictResolution({
     ...conflictInput(), item, job: { id: "worktree_integration:new-plan", idempotencyKey:"child-delivery:operation:one:merge:abc123", plan: { items: [item] } }, createOnly: true
   });
@@ -253,19 +262,19 @@ test("a plan can open its Session before a merge instruction is ready", async ()
 
 test("a new conflict plan inherits the source Task Session Provider", async () => {
   const { worktreeIntegrationJobService: jobs, store, calls } = fixture();
-  store.getTask = () => ({
-    id: "task", project_id: "project", title: "Conflict", main_agent_id: "agent",
-    current_session_id: "source-session"
+  store.getWorkerSession = () => ({
+    id: "task", project_id: "project", title: "Conflict", role_id: "agent",
+    legacy_session_id: "source-session", active_workspace_id:"source"
   });
   store.getSession = (id) => id === "source-session"
-    ? { id, external: { provider: "source-provider-alias" } }
+    ? { id,workerSessionId:"task",projectId:"project",external: { provider: "source-provider-alias" } }
     : null;
   store.getLogicalSessionByLegacySessionId = () => ({ logicalSessionId: "logical:source" });
   const item = {
     worktreeId: "source",
     branchName: "feature/source",
     conflictFiles: ["source.swift"],
-    associations: [{ taskId: "task" }]
+    associations: [{ workerSessionId: "task" }]
   };
 
   await jobs.launchConflictResolution({
@@ -283,21 +292,21 @@ test("a new conflict plan inherits the source Task Session Provider", async () =
 
 test("retry recovers the original unstarted conflict Task and dedicated Worktree claim", async () => {
   const { worktreeIntegrationJobService: jobs, store, calls } = fixture();
-  const helper = { processing_job_id: "worktree_integration:plan", id: "task:integration_conflicts:plan", project_id: "project", main_agent_id: "agent",
+  const helper = { processing_job_id: "worktree_integration:plan", id: "session:opaque", processing_source:"worktree_management",project_id: "project", role_id: "agent",
     creation_state: "failed", creation_error_code: "TASK_OUTSIDE_PROJECT" };
-  const source = store.getTask();
-  store.listTasks = () => [helper];
-  store.getTask = id => id === helper.id ? helper : source;
-  store.canResumeUnstartedIntegrationTask = async id => id === helper.id;
+  const source = store.getWorkerSession();
+  store.listWorkerSessions = () => [helper];
+  store.getWorkerSession = id => id === helper.id ? helper : source;
+  store.canResumeUnstartedIntegrationWorkerSession = async id => id === helper.id;
   const input = conflictInput();
   input.job.conflictAutomation = { status: "blocked" };
-  input.item.associations = [{ taskId: source.id }];
+  input.item.associations = [{ workerSessionId: source.id }];
   await jobs.launchConflictResolution(input);
   assert.deepEqual(calls.map(([kind]) => kind), ["start"]);
   const command = calls[0][1];
-  assert.equal(command.taskId, helper.id);
+  assert.equal(command.workerSessionId, helper.id);
   assert.equal(command.sourceSessionId, "logical:project-chat");
-  assert.equal(command.idempotencyKey, "integration-plan:worktree_integration:plan:start");
+  assert.equal(command.idempotencyKey, "integration-plan:worktree_integration:plan:start:"+helper.id);
   assert.equal(command.workspace.path, "/integration");
   assert.match(command.initialPrompt, /目标分支 parent，基线 main-head/);
   assertConflictVerificationPolicy(command.initialPrompt);
@@ -308,7 +317,7 @@ test("missing Project Chat fails before creating the conflict Task", async () =>
   store.readIntegrationProjectChatAuthority = async () => { throw Object.assign(new Error(), {code:"INTEGRATION_PROJECT_CHAT_REQUIRED"}); };
   const input = conflictInput();
   delete input.job.conflictAutomation;
-  input.item.associations = [{ taskId: "task" }];
+  input.item.associations = [{ workerSessionId: "task" }];
   await assert.rejects(jobs.launchConflictResolution(input), {code:"INTEGRATION_PROJECT_CHAT_REQUIRED"});
   assert.deepEqual(calls, []);
 });
@@ -323,24 +332,24 @@ test("a recorded plan with a missing Session never creates a duplicate Task", as
 test("an explicitly deleted conflict plan can be replaced without reusing its startup identity", async () => {
   const { worktreeIntegrationJobService: jobs, store, calls } = fixture();
   const deletedTask = {
-    id: "task", project_id: "project", title: "Deleted conflict plan", main_agent_id: "agent",
+    id: "task", project_id: "project", title: "Deleted conflict plan", role_id: "agent", processing_job_id:"worktree_integration:plan",
     deletion_status: "deleted"
   };
   const sourceTask = {
-    id: "source-task", project_id: "project", title: "Source task", main_agent_id: "agent"
+    id: "source-task", project_id: "project", title: "Source task", role_id: "agent"
   };
-  store.listTasks = () => [deletedTask];
-  store.getTask = (id) => id === "task" ? deletedTask : (id === "source-task" ? sourceTask : null);
+  store.listWorkerSessions = () => [deletedTask];
+  store.getWorkerSession = (id) => id === "task" ? deletedTask : (id === "source-task" ? sourceTask : null);
   store.getSession = (id) => id === "session" ? { id, status: "deleted" } : null;
   const item = {
     worktreeId: "source", branchName: "feature/source", conflictFiles: ["source.swift"],
-    associations: [{ taskId: "source-task" }]
+    associations: [{ workerSessionId: "source-task" }]
   };
 
   const result = await jobs.launchConflictResolution({
     job: {
       id: "worktree_integration:plan",
-      conflictAutomation: { taskId: "task", sessionId: "session", agentId: "agent" },
+      conflictAutomation: { workerSessionId: "task", sessionId: "session", agentId: "agent" },
       plan: { items: [item] }
     },
     item,
@@ -351,16 +360,16 @@ test("an explicitly deleted conflict plan can be replaced without reusing its st
 
   assert.equal(result.reused, false);
   assert.equal(calls[0][0], "create");
-  assert.equal(calls[0][1].id, "task:integration_conflicts:plan:replacement-1");
+  assert.equal(Object.hasOwn(calls[0][1],"id"),false);
   assert.equal(calls[1][0], "start");
   assert.equal(calls[1][1].idempotencyKey,
-    "integration-plan:worktree_integration:plan:start:replacement-1");
+    "integration-plan:worktree_integration:plan:start:created");
 });
 
 test("a plan startup whose first Turn failed resumes the same Task and startup operation", async () => {
   const { worktreeIntegrationJobService: jobs, store, calls } = fixture();
   store.getSession = () => null;
-  store.selectOne = () => ({ source_session_id: "logical:source", provider_id: "persisted-provider" });
+  store.selectOne = () => ({ source_session_id: "logical:source", provider_id: "persisted-provider", idempotency_key:"integration-plan:worktree_integration:plan:start" });
   const item = {
     worktreeId: "source",
     branchName: "feature/source",
@@ -369,7 +378,7 @@ test("a plan startup whose first Turn failed resumes the same Task and startup o
   const result = await jobs.launchConflictResolution({
     job: {
       id: "worktree_integration:plan",
-      conflictAutomation: { taskId: "task", sessionId: "missing", agentId: "agent" },
+      conflictAutomation: { workerSessionId: "task", sessionId: "missing", agentId: "agent" },
       plan: { items: [item] }
     },
     item,
@@ -377,7 +386,7 @@ test("a plan startup whose first Turn failed resumes the same Task and startup o
     sourceHead: "source-head",
     expectedMainHead: "main-head"
   });
-  assert.equal(result.taskId, "task");
+  assert.equal(result.workerSessionId, "task");
   assert.equal(result.sessionId, "created-session");
   assert.equal(result.reused, true);
   assert.deepEqual(calls.map(([kind]) => kind), ["start"]);
@@ -390,14 +399,15 @@ test("a plan startup whose first Turn failed resumes the same Task and startup o
 
 test("conflict plan recovery uses Task identity without a description", async () => {
   const { worktreeIntegrationJobService: jobs, store, calls } = fixture();
-  const planTask = { processing_job_id: "worktree_integration:plan", id: "task:integration_conflicts:plan", project_id: "project", title: "Conflict",
-    main_agent_id: "agent", current_session_id: "session" };
-  store.listTasks = () => [{ ...planTask, id: "task:integration_conflicts:plan-other", current_session_id: "wrong" }, planTask];
+  const planTask = { processing_job_id: "worktree_integration:plan", id: "session:opaque", processing_source:"worktree_management",project_id: "project", title: "Conflict",
+    role_id: "agent", legacy_session_id: "session" };
+  store.listWorkerSessions = () => [{ ...planTask, id: "session:another", processing_job_id:"other",legacy_session_id: "wrong" }, planTask];
+  store.getSession = id=>({id,workerSessionId:planTask.id,projectId:"project",cwd:"/integration"});
   const input = conflictInput();
   delete input.job.conflictAutomation;
   const result = await jobs.launchConflictResolution(input);
   assert.equal(result.reused, true);
-  assert.equal(result.taskId, planTask.id);
+  assert.equal(result.workerSessionId, planTask.id);
   assert.equal(result.sessionId, "session");
   assert.deepEqual(calls.map(([kind]) => kind), ["update", "admit"]);
   assertConflictVerificationPolicy(calls[1][2]);
@@ -405,20 +415,19 @@ test("conflict plan recovery uses Task identity without a description", async ()
 
 test("deleted conflict replacements advance their identity without retired fields or contiguous history", async () => {
   const { worktreeIntegrationJobService: jobs, store, calls } = fixture();
-  const base = "task:integration_conflicts:plan";
-  const deleted = { processing_job_id: "worktree_integration:plan", id: `${base}:replacement-7`, project_id: "project", title: "Deleted",
-    main_agent_id: "agent", deletion_status: "deleted" };
-  const source = { id: "source-task", project_id: "project", title: "Source", main_agent_id: "agent" };
-  store.listTasks = () => [deleted, { ...deleted, id: "task:integration_conflicts:plan-other:replacement-99" }];
-  store.getTask = id => id === deleted.id ? deleted : source;
+  const deleted = { processing_job_id: "worktree_integration:plan", id:"session:retired", project_id: "project", title: "Deleted",
+    role_id: "agent", deletion_status: "deleted" };
+  const source = { id: "source-task", project_id: "project", title: "Source", role_id: "agent" };
+  store.listWorkerSessions = () => [deleted, { ...deleted, id:"session:other",processing_job_id:"worktree_integration:another" }];
+  store.getWorkerSession = id => id === deleted.id ? deleted : source;
   store.getSession = () => null;
   const input = conflictInput();
-  input.job.conflictAutomation.taskId = deleted.id;
-  input.item.associations = [{ taskId: source.id }];
+  input.job.conflictAutomation.workerSessionId = deleted.id;
+  input.item.associations = [{ workerSessionId: source.id }];
   await jobs.launchConflictResolution(input);
   assert.equal(calls[0][0], "create");
-  assert.equal(calls[0][1].id, `${base}:replacement-8`);
-  assert.equal(calls[1][1].idempotencyKey, "integration-plan:worktree_integration:plan:start:replacement-8");
+  assert.equal(Object.hasOwn(calls[0][1],"id"),false);
+  assert.equal(calls[1][1].idempotencyKey, "integration-plan:worktree_integration:plan:start:created");
   for (const field of ["description", "acceptanceCriteria", "verificationCriteria"]) {
     assert.equal(Object.hasOwn(calls[0][1], field), false);
   }
@@ -426,7 +435,7 @@ test("deleted conflict replacements advance their identity without retired field
 
 test("a plan Session bound to a different worktree is rejected before mutation", async () => {
   const { worktreeIntegrationJobService: jobs, store, calls } = fixture();
-  store.getSession = () => ({ id: "session", cwd: "/different" });
+  store.getSession = () => ({ id: "session", workerSessionId:"task",projectId:"project",cwd: "/different" });
   await assert.rejects(jobs.launchConflictResolution(conflictInput()), { code: "CONFLICT_PLAN_SESSION_WORKSPACE_CHANGED" });
   assert.deepEqual(calls, []);
 });
@@ -463,4 +472,15 @@ test("integration wiring requests real source commits and preserves protection c
   assert.equal(received.jobId, "reviewed-job");
   assert.equal(result.headOid, "branch-head");
   assert.deepEqual(protection, [["/child", { decision: "include", neverRemind: false }]]);
+});
+
+test("an ambiguous or missing recorded owner cannot create a replacement conflict worker",async()=>{
+  const { worktreeIntegrationJobService:jobs,store,calls }=fixture();
+  const input=conflictInput();
+  input.job.conflictAutomation.workerSessionId="session:missing";
+  await assert.rejects(jobs.launchConflictResolution(input),{code:"CONFLICT_PLAN_SESSION_UNAVAILABLE"});
+  delete input.job.conflictAutomation;
+  store.listWorkerSessions=()=>[store.getWorkerSession(),{...store.getWorkerSession(),id:"session:duplicate"}];
+  await assert.rejects(jobs.launchConflictResolution(input),{code:"CONFLICT_PLAN_SESSION_UNAVAILABLE"});
+  assert.deepEqual(calls,[]);
 });

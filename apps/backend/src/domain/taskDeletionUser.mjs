@@ -11,6 +11,6 @@ export function canInspectInterruptedDeletion(operation) {
       || operation.stage === "outcome_unknown" && operation.errorCode === "TASK_DELETE_RECEIPT_MISSING")
     && isTaskDeletionUser(actor) && deleteWorktree === true && !deleteAssociatedTasks
     && !resumeCleanup && !operation.result?.cleanup && target?.version === 1
-    && target.taskId === operation.taskId && !!target.worktreeId && !!target.repositoryId
+    && target.workerSessionId === operation.workerSessionId && !!target.worktreeId && !!target.repositoryId
     && !!target.path && !!target.branchName && !!target.headOid && Array.isArray(target.sessionIds) && target.sessionIds.length > 0;
 }

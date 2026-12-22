@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { validateTaskSummaryOutput } from "../src/application/taskSummaryContract.mjs";
 
-const context = { allowedSources: new Set(["task:definition:2", "message:1"]) };
+const context = { allowedSources: new Set(["task-definition:session:worker:2", "message:1"]) };
 const example = { focus: "调整消息卡片", progress: "已实现边界约束，待用户查看。",
   intervention: "required", reason: "需要人工确认布局。", nextAction: "检查消息是否仍越界。", sourceRefs: ["message:1"] };
 
@@ -16,7 +16,7 @@ test("latest reply classification is bound to its cited message", () => {
 });
 
 test("without an agent reply the result remains unknown", () => {
-  const output = { ...example, messageSummary: "", targetMessageId: "", sourceRefs: ["task:definition:2"] };
+  const output = { ...example, messageSummary: "", targetMessageId: "", sourceRefs: ["task-definition:session:worker:2"] };
   const result = validateTaskSummaryOutput(JSON.stringify(output), { ...context, targetMessageId: null });
   assert.equal(result.intervention, "unknown");
   assert.equal(result.nextAction, "");

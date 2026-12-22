@@ -15,7 +15,7 @@ test("integration run and items roll back together on invalid items and enclosin
     await store.initialize({ resolveDataPath: false });
     let notifications = 0;
     store.setStateDirtyListener(() => { notifications += 1; });
-    const item = { worktreeId: "worktree:test", taskId: "task:test", sourceHeadOid: "abc" };
+    const item = { worktreeId: "worktree:test", workerSessionId: "session:worker-test", sourceHeadOid: "abc" };
     const input = { id: "integration:test", repositoryId: "repository:test", projectId: "project:test",
       mainHeadBefore: "def", items: [item] };
     const revision = store.stateRevision();

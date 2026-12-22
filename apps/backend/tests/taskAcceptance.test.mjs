@@ -40,7 +40,7 @@ test("invalid acceptance objects are rejected without changing the canonical Tas
   assert.equal(parseAcceptanceAssessment("{}"), null);
   assert.equal(parseAcceptanceAssessment({}), null);
   const presented = presentTaskAcceptance({
-    id: "task:canonical",
+    id: "session:worker-canonical",
     project_id: "work:1",
     title: "Canonical Task",
     description: "Description",
@@ -48,22 +48,24 @@ test("invalid acceptance objects are rejected without changing the canonical Tas
     verification_criteria: "Verification",
     priority: 3,
     lifecycle_state: "in_progress",
-    main_agent_id: "agent:1",
-    current_session_id: "session:1",
+    role_id: "agent:1",
+    legacy_session_id: "session:1",
     execution_status: "running",
     acceptance_assessment_json: "{}",
     current_snapshot_id: "snapshot:1",
     revision: 2,
-    resource_version: 4,
+    ownership_revision: 4,
     created_at: "2026-09-01T00:00:00.000Z",
     updated_at: "2026-09-01T01:00:00.000Z"
   });
   assert.deepEqual(presented, {
-    id: "task:canonical",
+    id: "session:worker-canonical",
     projectId: "work:1",
     sessionPurpose: "ordinary",
     processingSource: null,
-    parentTaskId: null,
+    parentWorkerSessionId: null,
+    logicalSessionId: "session:worker-canonical",
+    parentLogicalSessionId:null,
     title: "Canonical Task",
 
     priority: 3,
@@ -210,14 +212,14 @@ test("provider-neutral Task tool reports evidence as the authenticated Agent", a
   }, {
     actorId: "agent-one",
     tool: "corptie_session_report_acceptance",
-    metadata: { sessionId: "session-one", taskId: "task-one" },
+    metadata: { sessionId: "session-one", workerSessionId: "task-one" },
     arguments: { results: passingInput.results }
   });
   assert.equal(result.completionSuggestion.recommended, true);
   assert.deepEqual(calls, [{
     actorId: "agent-one",
     input: { results: passingInput.results },
-    metadata: { sessionId: "session-one", taskId: "task-one" }
+    metadata: { sessionId: "session-one", workerSessionId: "task-one" }
   }]);
 });
 
@@ -228,24 +230,24 @@ test("provider-neutral bound Task recovery tool accepts no target id and returns
   assert.deepEqual(definition.inputSchema.properties, {});
   const calls = [];
   const result = await callTaskAcceptanceDynamicTool({
-    getBoundTask(actorId, input, metadata) {
+    getBoundWorkerSession(actorId, input, metadata) {
       calls.push({ actorId, input, metadata });
-      return { id: metadata.taskId, title: "Current bound Task" };
+      return { id: metadata.workerSessionId, title: "Current bound Task" };
     }
   }, {
     actorId: "agent:one", tool: "corptie_session_get_bound", arguments: {},
-    metadata: { sessionId: "session:one", taskId: "task:one" }
+    metadata: { sessionId: "session:one", workerSessionId: "session:worker-one" }
   });
   assert.equal(result.title, "Current bound Task");
   assert.deepEqual(calls, [{
-    actorId: "agent:one", input: {}, metadata: { sessionId: "session:one", taskId: "task:one" }
+    actorId: "agent:one", input: {}, metadata: { sessionId: "session:one", workerSessionId: "session:worker-one" }
   }]);
 });
 
 test("cached completion and revision invocations cannot reach any handler", async () => {
   for (const tool of ["corptie_task_complete", "corptie_task_revise"]) {
     assert.equal(taskAcceptanceDynamicTools.some(definition => definition.name === tool), false);
-    await assert.rejects(callTaskAcceptanceDynamicTool({completeTask:assert.fail,reviseTask:assert.fail},
+    await assert.rejects(callTaskAcceptanceDynamicTool({completeWorkerSession:assert.fail,reviseWorkerSession:assert.fail},
       {tool, actorId:"agent:one"}), {code:"HOST_TOOL_UNSUPPORTED"});
   }
 });
@@ -259,3 +261,10 @@ test("cached completion and revision invocations cannot reach any handler", asyn
   }
   assert.equal(completionSuggestionForTask({...task,acceptanceAssessment:{...assessment,taskRevision:undefined}}),null);
  });
+
+test("a role alone cannot report acceptance on behalf of a session", async () => {
+  for (const identity of [{agentId:"agent:one",metadata:{sessionId:"session:one"}},{actorId:"agent:one"}]) {
+    await assert.rejects(callTaskAcceptanceDynamicTool(assert.fail,{...identity,tool:"corptie_session_report_acceptance"}),
+      {code:"SESSION_REQUIRED"});
+  }
+});

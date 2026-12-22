@@ -37,8 +37,8 @@ export async function logicalProjectId(store, logical) {
   if (logical.projectId) return logical.projectId;
   const session = logical.legacySessionId && await store.getSession?.(logical.legacySessionId);
   if (session?.projectId) return session.projectId;
-  const taskId = logical.taskId ?? session?.taskId;
-  return taskId ? (await store.getTask?.(taskId))?.project_id : null;
+  const workerSessionId = logical.workerSessionId ?? session?.workerSessionId;
+  return workerSessionId ? (await store.getWorkerSession?.(workerSessionId))?.project_id : null;
 }
 
 export async function sourceGitBinding(store, repositoryId, worktreeIds, projectId, expected) {
@@ -62,6 +62,7 @@ export function maintenanceBinding(bindings, tree) {
 }
 
 export async function assertTaskWorktree(store, repositoryId, tree, projectId = null) {
+  if (tree.repositoryId && tree.repositoryId !== repositoryId) throw gitTargetError("PROJECT_GIT_SCOPE_MISMATCH");
   const bindings = await store.listProjectGitBindings?.(repositoryId) ?? [];
   if (maintenanceBinding(bindings, tree)) throw gitTargetError("PROJECT_MAINTENANCE_WORKTREE");
   if (projectId && tree.worktreeId) {

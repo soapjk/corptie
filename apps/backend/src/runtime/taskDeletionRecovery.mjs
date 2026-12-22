@@ -1,5 +1,7 @@
-import { lstat, realpath } from 'node:fs/promises';
-import { basename, dirname, resolve } from 'node:path';
+import { lstat, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { isTaskDeletionUser } from '../domain/taskDeletionUser.mjs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { loadNativeSafeDeletion } from '../runIsolation/nativeSafeDeletion.mjs';
 import { assertGitBindingCurrent, assertTaskWorktree, maintenancePath } from './projectGitTarget.mjs';
 
@@ -19,8 +21,8 @@ export async function deletionDirectoryIdentity(path) {
 export async function inspectTaskDeletionRecovery(manager, operation) {
   const target = operation?.input?.target;
   if (!target?.path || !target.worktreeId || !['running', 'failed', 'queued'].includes(operation.state)) return null;
-  if(operation.taskId!==target.taskId)fail('TASK_DELETE_SCOPE_INVALID','Deletion receipt targets another Task.');
-  const {source,main,sessions}=await manager.store.readTaskDeletionRecoveryScope(target);
+  if(!operation.workerSessionId || operation.workerSessionId!==target.workerSessionId)fail('TASK_DELETE_SCOPE_INVALID','Deletion receipt targets another Task.');
+  const {source,main,sessions}=await manager.store.readWorkerSessionDeletionRecoveryScope(target);
   await assertTaskWorktree(manager.store, target.repositoryId, target);
   await assertGitBindingCurrent(manager.store, target.projectGitBinding);
   const mainPath = target.projectGitBinding ? await maintenancePath(manager.store, target.projectGitBinding) : main.path;
@@ -62,16 +64,48 @@ export async function inspectTaskDeletionRecovery(manager, operation) {
     registrationPresent: Boolean(registered), mainPath };
 }
 
+// Git removal can leave a partial tree without a .git link. A matching
+// inode cannot prove that the remaining files are still disposable. Compare
+// against the frozen commit using a private index, never the parent's index.
+async function assertResidualFilesSafe(manager, mainPath, target) {
+  const directory = await mkdtemp(join(tmpdir(), 'corptie-recovery-'));
+  try {
+    const env = { ...process.env, GIT_INDEX_FILE: join(directory, 'index'), GIT_OPTIONAL_LOCKS: '0' };
+    const git = args => manager.execFile('git', ['-C', mainPath, '--work-tree', target.path,
+      '-c', 'core.fsmonitor=false', '-c', 'core.sparseCheckout=false', ...args], { env, encoding: 'utf8' });
+    await git(['read-tree', target.headOid]);
+    const { stdout } = await git(['status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all',
+      '--ignored', '--ignore-submodules=none']);
+    // X is the difference from the maintenance branch. Y compares this
+    // checkout with the deletion target. Only missing files are expected.
+    for (const entry of stdout.split('\0')) {
+      if (entry && entry[1] !== ' ' && entry[1] !== 'D')
+        fail('TASK_DELETE_USER_CONFIRMATION_REQUIRED', '残留目录中有新增或修改的文件，已保留现场。');
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
 export async function resumeTaskDeletionCleanup(manager, operation, recovery) {
   const target = operation.input.target;
   const cleanup = recovery.pendingCleanup;
-  await manager.store.updateTaskDeletionOperation(operation.operationId, { stage: 'worktree_recovery', result: { ...operation.result, cleanup } });
-  await manager.store.readTaskDeletionRecoveryScope(target);
+  if (!operation.workerSessionId || operation.workerSessionId!==target?.workerSessionId
+      || !cleanup?.recoveryRequired || cleanup.sourceWorktreeId!==target.worktreeId
+      || cleanup.sourcePath!==target.path || cleanup.sourceBranch!==target.branchName
+      || cleanup.sourceHead!==target.headOid) fail('TASK_DELETE_SCOPE_INVALID','清理回执不属于原会话或工作区。');
+  await manager.store.updateWorkerSessionDeletionOperation(operation.operationId, { stage: 'worktree_recovery', result: { ...operation.result, cleanup } });
+  await manager.store.readWorkerSessionDeletionRecoveryScope(target);
   await assertTaskWorktree(manager.store, target.repositoryId, { ...target, branchName: cleanup.sourceBranch });
   await assertGitBindingCurrent(manager.store, target.projectGitBinding);
   const current = await deletionDirectoryIdentity(target.path);
   if (current) {
     if (!cleanup.directoryIdentity || !identityKeys.every(key => current[key] === cleanup.directoryIdentity[key])) fail('TASK_DELETE_SCOPE_INVALID', '清理前目录身份发生变化。');
+    const input = operation.input;
+    if (!(isTaskDeletionUser(input.actor) && input.mode === 'force' && input.acknowledgeDataLoss === true))
+      await assertResidualFilesSafe(manager, recovery.mainPath, target);
+    const git = await lstat(`${target.path}/.git`).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    if (git) fail('TASK_DELETE_SCOPE_INVALID','清理前出现新的 Git 元数据。');
     // Existing native openat/O_NOFOLLOW implementation rejects link/mount races.
     const safety = manager.taskDeletionNativeSafety ?? loadNativeSafeDeletion();
     safety.delete(dirname(target.path), basename(target.path), cleanup.directoryIdentity);
@@ -80,7 +114,7 @@ export async function resumeTaskDeletionCleanup(manager, operation, recovery) {
     await manager.runGit(recovery.mainPath, ['worktree', 'remove', '--force', '--force', target.path]);
   }
   const removed = { ...cleanup, worktreeRemoved: true };
-  await manager.store.updateTaskDeletionOperation(operation.operationId, { stage: 'branch_cleanup', result: { ...operation.result, cleanup: removed } });
+  await manager.store.updateWorkerSessionDeletionOperation(operation.operationId, { stage: 'branch_cleanup', result: { ...operation.result, cleanup: removed } });
   if (await manager.gitOptionalOutput(recovery.mainPath, ['rev-parse', '--verify', `refs/heads/${cleanup.sourceBranch}`])) {
     await assertTaskWorktree(manager.store, target.repositoryId, { ...target, branchName: cleanup.sourceBranch });
     await manager.runGit(recovery.mainPath, ['update-ref', '-d', `refs/heads/${cleanup.sourceBranch}`, cleanup.sourceHead]);

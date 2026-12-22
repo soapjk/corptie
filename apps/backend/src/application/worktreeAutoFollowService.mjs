@@ -1,7 +1,7 @@
 import { assertGitBindingCurrent, sameGitBinding, sourceGitBinding } from "../runtime/projectGitTarget.mjs";
 
 const STATE_KEY = "worktree:auto-follow:v1";
-const sameScope = (left, right) => (left?.rootTaskId ?? null) === (right?.rootTaskId ?? null)
+const sameScope = (left, right) => (left?.rootWorkerSessionId ?? null) === (right?.rootWorkerSessionId ?? null)
   && (left?.action ?? null) === (right?.action ?? null);
 function presentState(entry) {
   return { enabled: entry?.enabled === true, status: entry?.status ?? "off", reason: entry?.reason ?? null, jobId: entry?.jobId ?? null };
@@ -18,7 +18,7 @@ export class WorktreeAutoFollowService {
       if(h?.role!=="child") return detail;
       return {...detail,mainWorktreeId:h.comparison.worktreeId,mainBranch:h.comparison.branchName,
         worktree:{...detail.worktree,behindMain:h.comparison.behind},
-        taskScope:{version:1,rootTaskId:h.parentTaskId ?? h.rootTaskId,action:"sync_children",expectedHierarchyRevision:h.hierarchyRevision,expectedBindingRevision:h.bindingRevision,acceptanceReceiptId:null}};
+        taskScope:{version:1,rootWorkerSessionId:h.parentWorkerSessionId ?? h.rootWorkerSessionId,action:"sync_children",expectedHierarchyRevision:h.hierarchyRevision,expectedBindingRevision:h.bindingRevision,acceptanceReceiptId:null}};
     };
     this.timer = null;
     this.running = null;
@@ -160,8 +160,10 @@ export class WorktreeAutoFollowService {
         || !logical.activeBinding?.boundCwd || !session || session.archived) {
       await this.save(id, { status: "paused", reason: "WORKTREE_BINDING_CHANGED" }, entry.revision); return;
     }
-    const task = session.taskId ? await this.store.getTask(session.taskId) : null;
-    if (task?.deletion_status || task?.archived || task?.lifecycle_state === "done") {
+    const task = session.workerSessionId ? await this.store.getWorkerSession(session.workerSessionId) : null;
+    if (task?.deletion_status || task?.archived || task?.lifecycle_state === "done"
+        || session.workerSessionId && (!task || task.id!==logical.logicalSessionId || task.legacy_session_id!==session.id
+          || task.project_id!==session.projectId || entry.taskScope && task.parent_logical_session_id!==entry.taskScope.rootWorkerSessionId)) {
       await this.save(id, { status: "paused", reason: "SESSION_UNAVAILABLE" }, entry.revision); return;
     }
     const projectId = task?.project_id ?? session.projectId ?? logical.projectId;

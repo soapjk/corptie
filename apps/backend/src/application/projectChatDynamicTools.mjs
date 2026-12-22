@@ -12,7 +12,7 @@ function tool(name, description, properties = {}, required = []) {
 
 const id = (description) => ({ type: "string", minLength: 1, description });
 export const projectChatDynamicTools = Object.freeze([
-  tool("corptie_project_context", "Read the current Project Chat scope. Mutating Task operations use the strict corptie_collaboration_tasks_* Session-scoped tools."),
+  tool("corptie_project_context", "Read the current Project Chat scope and its task sessions. Use only authorized Session tools for changes."),
   tool("corptie_project_agents_list", "List contributor Roles in this Project (legacy agents wire name). Roles are configuration resources, never actors; discover actual receiving Sessions before routing collaboration.")
 ]);
 
@@ -27,7 +27,7 @@ export class ProjectChatOperationService {
     Object.assign(this,{store,contextService,projectSessionStartApplicationService});
   }
   async execute(input={}) {
-    const metadata=Object.fromEntries(Object.entries(input.metadata??{}).filter(([key,value])=>['sessionId','logicalSessionId','providerBindingId','projectId'].includes(key)&&value!=null));
+    const metadata=Object.fromEntries(Object.entries(input.metadata??{}).filter(([key,value])=>['sessionId','logicalSessionId','providerBindingId','routingVersion','projectId'].includes(key)&&value!=null));
     const args=input.arguments??{},tool=input.tool;
     if(tool==='corptie_project_update'||tool==='corptie_project_tasks_manage'&&['update','delete'].includes(args.action))
       return knowledgeCommand(this.store,'mutateProjectChatOperation',[metadata,tool,args]);

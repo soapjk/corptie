@@ -9,12 +9,12 @@ const fields = (value, names) => value && typeof value === "object" && !Array.is
 
 export function safePlanReason(plan) {
   if (plan.blockers.length || plan.risks.length) return plan.blockers[0]?.code ?? plan.risks[0]?.code ?? "INSPECTION_FAILED";
-  if (plan.associatedSessionCount !== 1 || plan.childTaskIds?.length || plan.associatedTaskIds?.length) return "RELATED_SESSIONS";
+  if (plan.associatedSessionCount !== 1 || plan.childWorkerSessionIds?.length || plan.associatedWorkerSessionIds?.length) return "RELATED_SESSIONS";
   if (plan.artifacts.length) return "ARTIFACT_ATTACHED";
   if (plan.recoveryAvailable || plan.status !== "safe") return "RESOURCE_BUSY";
   const tree = plan.inspection?.worktree;
   if (!tree) return ["none","retired","removed"].includes(plan.inspection?.status) ? null : "WORKTREE_UNAVAILABLE";
-  if (plan.parentTaskId && tree.deliveryComparison?.delivered !== true) return "NOT_DELIVERED_TO_PARENT";
+  if (plan.parentWorkerSessionId && tree.deliveryComparison?.delivered !== true) return "NOT_DELIVERED_TO_PARENT";
   if (plan.inspection.status !== "available" || tree.isMain || tree.isDetached || tree.isLocked || tree.isPrunable
       || !tree.headOid || !tree.branchName || !tree.worktreeId || !tree.path || tree.dirty
       || !(tree.deliveryComparison?.delivered ?? tree.mergedIntoMain)) return "WORKSPACE_CHANGED";
@@ -23,10 +23,10 @@ export function safePlanReason(plan) {
 
 function receipt(requestId, rows) {
   if (!rows.length) fail("CLEANUP_NOT_FOUND",404);
-  const items = rows.map(({logicalSessionId,taskId,reason,operationState,operationId,errorCode,stage}) => {
+  const items = rows.map(({logicalSessionId,workerSessionId,reason,operationState,operationId,errorCode,stage}) => {
     const state = reason || stage === "retained" ? "retained" : operationState === "succeeded" ? "deleted"
       : operationState === "failed" || errorCode || (operationId && !operationState) ? "attention" : "pending";
-    return {logicalSessionId,taskId,state,reason:reason || errorCode || null};
+    return {logicalSessionId,workerSessionId,state,reason:reason || errorCode || null};
   });
   return { schemaVersion:1, requestId, items, finished: items.every(item => item.state !== "pending") };
 }
@@ -58,17 +58,17 @@ export class SessionCleanup {
       fail("CLEANUP_INVALID_SCOPE");
     if (!(preview && targets === undefined)) {
       if (!Array.isArray(targets) || !targets.length || targets.length > 500
-        || targets.some(t => !fields(t, preview ? ["taskId","logicalSessionId"] : ["taskId","logicalSessionId","stamp"])
-          || !validId(t.taskId) || !validId(t.logicalSessionId) || !/^(logical|session):\S+$/.test(t.logicalSessionId)
+        || targets.some(t => !fields(t, preview ? ["workerSessionId","logicalSessionId"] : ["workerSessionId","logicalSessionId","stamp"])
+          || t.workerSessionId !== t.logicalSessionId || !validId(t.logicalSessionId) || !/^(logical|session):\S+$/.test(t.logicalSessionId)
           || (!preview && (typeof t.stamp !== "string" || !/^[a-f0-9]{64}$/.test(t.stamp))))
-        || new Set(targets.map(t=>t.taskId)).size !== targets.length
+        || new Set(targets.map(t=>t.workerSessionId)).size !== targets.length
         || new Set(targets.map(t=>t.logicalSessionId)).size !== targets.length) fail("CLEANUP_INVALID_SCOPE");
     }
     if (preview) {
       const rows = await this.store.readSessionCleanupCandidates(projectId,targets ?? null,cursor ?? "");
-      const next = !targets && rows.length > 100 ? rows[99].taskId : null;
+      const next = !targets && rows.length > 100 ? rows[99].workerSessionId : null;
       if (next) rows.length = 100;
-      const byId = new Map(rows.map(row => [row.taskId,row]));
+      const byId = new Map(rows.map(row => [row.workerSessionId,row]));
       const items = [];
       const selectedRows = targets ?? rows;
       const processPreview = verify ? worktreeProcessPreview() : null;
@@ -77,10 +77,10 @@ export class SessionCleanup {
         while (position < selectedRows.length) {
           const index = position++;
           const target = selectedRows[index];
-          const {taskId,logicalSessionId} = target;
-          const row = byId.get(taskId);
+          const {workerSessionId,logicalSessionId} = target;
+          const row = byId.get(workerSessionId);
           if (!row || row.logicalSessionId !== logicalSessionId) {
-            items[index] = {taskId,logicalSessionId,state:"retained",reason:"CLEANUP_SCOPE_CHANGED"};
+            items[index] = {workerSessionId,logicalSessionId,state:"retained",reason:"CLEANUP_SCOPE_CHANGED"};
             continue;
           }
           let reason = row.reason;
@@ -89,13 +89,13 @@ export class SessionCleanup {
           if (verify && !reason) {
             authenticate();
             try {
-              const plan = await this.deletion.inspect(taskId,selected(actor,row,projectId),null,true,processPreview);
+              const plan = await this.deletion.inspect(workerSessionId,selected(actor,row,projectId),null,true,processPreview);
               reason = safePlanReason(plan);
               if (!reason && !await this.deletion.canEraseSession?.(row.sessionId,row.providers)) reason = "PROVIDER_UNAVAILABLE";
             }
             catch (error) { reason = error.code === "IGNORED_FILES_PRESENT" ? error.code : "INSPECTION_FAILED"; }
           }
-          items[index] = {taskId,logicalSessionId,sessionId:row.sessionId,title:row.title,pinned:!!row.pinned,
+          items[index] = {workerSessionId,logicalSessionId,sessionId:row.sessionId,title:row.title,pinned:!!row.pinned,
             reason,stamp:reason ? null : row.stamp,state:reason ? "retained" : "eligible"};
         }
       };
@@ -122,7 +122,7 @@ export class SessionCleanup {
   enqueue(actor, requestId, rows, authenticate) {
     for (const row of rows) {
       if (row.operationId || row.reason) continue;
-      const key = JSON.stringify([actor.id, requestId, row.taskId]);
+      const key = JSON.stringify([actor.id, requestId, row.workerSessionId]);
       if (!this.pending.has(key)) this.pending.set(key,{actor,requestId,row,authenticate,started:false});
     }
     this.pump();
@@ -165,14 +165,14 @@ export class SessionCleanup {
       const [item] = await this.store.readSessionCleanupCandidates(row.projectId,[row]);
       if (!item || item.logicalSessionId !== row.logicalSessionId || item.stamp !== row.stamp || item.reason)
         fail(item?.reason ?? "CLEANUP_SCOPE_CHANGED",409);
-      const plan = await this.deletion.inspect(item.taskId,selected(actor,item,row.projectId));
+      const plan = await this.deletion.inspect(item.workerSessionId,selected(actor,item,row.projectId));
       const reason = safePlanReason(plan);
       if (reason) fail(reason,409);
       await this.start(actor,requestId,item,plan,authenticate);
     } catch (error) {
       // Once claimed, only the persisted deletion operation can report its
       // outcome. This conditional write cannot turn a lost ACK into a retry.
-      await this.store.retainSessionCleanupItem(actor.id,requestId,row.taskId,error.code ?? "INSPECTION_FAILED");
+      await this.store.retainSessionCleanupItem(actor.id,requestId,row.workerSessionId,error.code ?? "INSPECTION_FAILED");
     }
   }
 }

@@ -34,7 +34,7 @@ export function presentTaskSummary(task) {
   const current = basis && summary.content.schemaVersion === TASK_SUMMARY_SCHEMA_VERSION
     && basis.promptVersion === TASK_SUMMARY_PROMPT_VERSION
     && basis.taskRevision === Number(task.revision ?? 1)
-    && basis.sessionID === task.current_session_id
+    && basis.workerSessionId === task.id && !!task.legacy_session_id && basis.sessionID === task.legacy_session_id
     && basis.lifecycleState === task.lifecycle_state
     && !task.archived && !["deleting", "deleted"].includes(task.deletion_status)
     && !["running", "processing", "starting", "queued"].includes(task.execution_status)
