@@ -2,14 +2,21 @@ import { sessionAttention } from "../../utils/sessionAttention.mjs";
 import { inferSessionKind } from "../../utils/sessionKinds.mjs";
 import { resolveSessionArchiveState } from "../../domain/sessionArchivePolicy.mjs";
 import { parseJson } from "../storedJson.mjs";
-import { sessionProjectionSelectSQL, sessionPresentationTitle, effectiveSessionArchivedSQL, normalizedExecutionStatus, normalizedProviderConnectionStatus, parseActiveChoicePrompt, normalizedStoredProviderCapabilities, modelFromArgs, reasoningFromArgs } from "../storedSessionProjection.mjs";
+import { sessionProjectionSelectSQL, projectedWorkerSessionIdSQL, ordinarySessionSQL, sessionPresentationTitle, effectiveSessionArchivedSQL, normalizedExecutionStatus, normalizedProviderConnectionStatus, parseActiveChoicePrompt, normalizedStoredProviderCapabilities, modelFromArgs, reasoningFromArgs } from "../storedSessionProjection.mjs";
 
-// The desktop outline groups active shadows by their logical owner. Other
-// consumers (including archive and task pickers) retain ordinary sessions only.
+// Chats may have a projection before Provider bootstrap. A worker must
+// always have a matching logical owner, including during startup.
+function liveProjectionSQL(owner = "projection_logical") {
+  return `sessions.deleted_at IS NULL AND ${owner}.deleted_at IS NULL AND ${owner}.deletion_status IS NOT 'deleted'
+    AND ((${owner}.logical_session_id IS NULL AND sessions.session_kind IS NOT 'worker')
+      OR (${owner}.project_id IS sessions.project_id AND ${owner}.session_kind=sessions.session_kind))`;
+}
+
+// The desktop outline can include shadows. Other consumers see only the
+// interactive actor, including after a shadow request has been retired.
 function visibleSessionScope(options) {
   if (options.includeCoordinationShadows && !options.archived && !options.includeArchived) return "";
-  return `AND NOT EXISTS (SELECT 1 FROM coordination_shadow_sessions sh JOIN logical_sessions sl ON sl.logical_session_id=sh.shadow_session_id WHERE sl.legacy_session_id=sessions.id)
-      AND NOT EXISTS (SELECT 1 FROM coordination_requests rq JOIN logical_sessions rl ON rl.logical_session_id=rq.shadow_session_id WHERE rl.legacy_session_id=sessions.id)`;
+  return "AND projection_summary.shadow_session_id IS NULL AND projection_request.shadow_session_id IS NULL";
 }
 
 // Read projections only; database and transaction lifecycles remain owned by Store.
@@ -53,29 +60,27 @@ export class SessionReadRepository {
 
   hasVisibleProvider(providerId) {
     return Boolean(this.selectOne(
-      `SELECT 1 FROM (${sessionProjectionSelectSQL()} WHERE sessions.deleted_at IS NULL
-         AND NOT EXISTS (SELECT 1 FROM coordination_shadow_sessions sh JOIN logical_sessions sl ON sl.logical_session_id=sh.shadow_session_id WHERE sl.legacy_session_id=sessions.id)
-      AND NOT EXISTS (SELECT 1 FROM coordination_requests rq JOIN logical_sessions rl ON rl.logical_session_id=rq.shadow_session_id WHERE rl.legacy_session_id=sessions.id)
+      `SELECT 1 FROM (${sessionProjectionSelectSQL()} WHERE ${liveProjectionSQL()}
+         ${visibleSessionScope({})}
          AND ${effectiveSessionArchivedSQL()} = ?)
        WHERE COALESCE(projection_provider_id, provider) = ? LIMIT 1`, [0, providerId]));
   }
 
   visibleSessionIdsForProviders(names) {
     return this.selectAll(`SELECT sessions.id FROM sessions
-      LEFT JOIN logical_sessions l ON l.legacy_session_id=sessions.id AND l.deleted_at IS NULL
+      LEFT JOIN logical_sessions l ON l.legacy_session_id=sessions.id
       LEFT JOIN provider_thread_bindings b ON b.provider_thread_id=l.active_thread_id
         AND b.logical_session_id=l.logical_session_id AND b.state='active'
-      WHERE sessions.deleted_at IS NULL AND ${effectiveSessionArchivedSQL()}=0
+      WHERE ${liveProjectionSQL("l")} AND ${effectiveSessionArchivedSQL("l")}=0
         AND lower(COALESCE(b.provider_id,sessions.provider)) IN (SELECT value FROM json_each(?))
-        AND NOT EXISTS (SELECT 1 FROM coordination_shadow_sessions sh JOIN logical_sessions sl ON sl.logical_session_id=sh.shadow_session_id WHERE sl.legacy_session_id=sessions.id)
-        AND NOT EXISTS (SELECT 1 FROM coordination_requests rq JOIN logical_sessions rl ON rl.logical_session_id=rq.shadow_session_id WHERE rl.legacy_session_id=sessions.id)`, [JSON.stringify(names)]);
+        AND ${ordinarySessionSQL("l")}`, [JSON.stringify(names)]);
   }
 
   listSessions(options = {}) {
     const archived = options.archived === true ? 1 : 0;
     const rows = this.selectAll(
       `${sessionProjectionSelectSQL()}
-       WHERE sessions.deleted_at IS NULL
+       WHERE ${liveProjectionSQL()}
          ${visibleSessionScope(options)}
          AND ${effectiveSessionArchivedSQL()} = ?
        ORDER BY sessions.pinned DESC, sessions.sort_order ASC, sessions.updated_at DESC`,
@@ -85,8 +90,9 @@ export class SessionReadRepository {
   }
 
   listSessionTitleIdentities() {
-    return this.selectAll(`${sessionProjectionSelectSQL()} WHERE sessions.deleted_at IS NULL`)
-      .map((row) => ({ id: row.id, title: sessionPresentationTitle(row) }))
+    return this.selectAll(`SELECT sessions.id, COALESCE(l.title,sessions.title) AS title
+      FROM sessions LEFT JOIN logical_sessions l ON l.legacy_session_id=sessions.id
+      WHERE ${liveProjectionSQL("l")}`)
       .sort((left, right) => left.title.localeCompare(right.title) || left.id.localeCompare(right.id));
   }
 
@@ -101,7 +107,7 @@ export class SessionReadRepository {
       ? options.sessionId
       : null;
     const projectId = typeof options.projectId === "string" && options.projectId ? options.projectId : null;
-    const taskId = typeof options.taskId === "string" && options.taskId ? options.taskId : null;
+    const workerSessionId = typeof options.workerSessionId === "string" && options.workerSessionId ? options.workerSessionId : null;
     const includeArchived = options.includeArchived === true;
     const queryTerms = typeof options.query === "string"
       ? options.query.trim().split(/\s+/u).filter(Boolean).slice(0, 8)
@@ -109,13 +115,13 @@ export class SessionReadRepository {
     const hasCursor = typeof cursor?.updatedAt === "string" && typeof cursor?.id === "string";
     const rows = this.selectAll(
       `${sessionProjectionSelectSQL()}
-       WHERE sessions.deleted_at IS NULL
+       WHERE ${liveProjectionSQL()}
          ${visibleSessionScope(options)}
          ${includeArchived ? "" : `AND ${effectiveSessionArchivedSQL()} = ?`}
          ${sessionId ? "AND sessions.id = ?" : ""}
          ${projectId ? "AND sessions.project_id = ?" : ""}
-         ${taskId ? "AND sessions.task_id = ?" : ""}
-         ${queryTerms.length ? `AND (${queryTerms.map(() => "sessions.title LIKE ? ESCAPE '\\' OR sessions.summary LIKE ? ESCAPE '\\'").join(" OR ")})` : ""}
+         ${workerSessionId ? `AND ${projectedWorkerSessionIdSQL} = ?` : ""}
+         ${queryTerms.length ? `AND (${queryTerms.map(() => "COALESCE(projection_logical.title,sessions.title) LIKE ? ESCAPE '\\' OR sessions.summary LIKE ? ESCAPE '\\'").join(" OR ")})` : ""}
          ${sessionKind ? "AND sessions.session_kind = ?" : ""}
          ${hasCursor ? `AND (
            sessions.updated_at < ?
@@ -127,7 +133,7 @@ export class SessionReadRepository {
         ...(includeArchived ? [] : [archived]),
         ...(sessionId ? [sessionId] : []),
         ...(projectId ? [projectId] : []),
-        ...(taskId ? [taskId] : []),
+        ...(workerSessionId ? [workerSessionId] : []),
         ...queryTerms.flatMap((term) => [term, term]),
         ...(sessionKind ? [sessionKind] : []),
         ...(hasCursor ? [cursor.updatedAt, cursor.updatedAt, cursor.id] : []),
@@ -147,28 +153,33 @@ export class SessionReadRepository {
   }
 
   hasLiveSession(id) {
-    return Boolean(this.selectOne("SELECT 1 FROM sessions WHERE id=? AND deleted_at IS NULL", [id]));
+    return Boolean(this.selectOne(`SELECT 1 FROM sessions LEFT JOIN logical_sessions l ON l.legacy_session_id=sessions.id
+      WHERE sessions.id=? AND ${liveProjectionSQL("l")}`, [id]));
   }
 
   getSession(id) {
     const row = this.selectOne(
-      `${sessionProjectionSelectSQL()} WHERE sessions.id = ? AND sessions.deleted_at IS NULL`,
+      `${sessionProjectionSelectSQL()} WHERE sessions.id = ? AND ${liveProjectionSQL()}`,
       [id]
     );
     return row ? this.rowToSession(row) : null;
   }
 
-  listSessionsByTask(taskId) {
+  listSessionsByWorkerSession(workerSessionId) {
     const rows = this.selectAll(
-      `${sessionProjectionSelectSQL()} WHERE sessions.task_id = ? AND sessions.deleted_at IS NULL ORDER BY sessions.created_at ASC`,
-      [taskId]
+      `${sessionProjectionSelectSQL()} WHERE sessions.id IN (
+        SELECT legacy_session_id FROM logical_sessions WHERE logical_session_id IN (
+          SELECT ? UNION ALL SELECT shadow_session_id FROM coordination_shadow_sessions WHERE main_session_id=?
+          UNION ALL SELECT shadow_session_id FROM coordination_requests WHERE main_session_id=?))
+        AND ${projectedWorkerSessionIdSQL} = ? AND ${liveProjectionSQL()} ORDER BY sessions.created_at ASC`,
+      [workerSessionId, workerSessionId, workerSessionId, workerSessionId]
     );
     return rows.map((row) => this.rowToSession(row));
   }
 
   listSessionsByProject(projectId) {
     const rows = this.selectAll(
-      `${sessionProjectionSelectSQL()} WHERE sessions.project_id = ? AND sessions.deleted_at IS NULL ORDER BY sessions.created_at ASC`,
+      `${sessionProjectionSelectSQL()} WHERE sessions.project_id = ? AND ${liveProjectionSQL()} ORDER BY sessions.created_at ASC`,
       [projectId]
     );
     return rows.map((row) => this.rowToSession(row));
@@ -177,7 +188,7 @@ export class SessionReadRepository {
   getProjectChatSession(projectId) {
     const row = this.selectOne(
       `${sessionProjectionSelectSQL()}
-       WHERE sessions.project_id = ? AND sessions.session_kind = 'projectChat' AND sessions.deleted_at IS NULL
+       WHERE sessions.project_id = ? AND sessions.session_kind = 'projectChat' AND ${liveProjectionSQL()}
        ORDER BY sessions.created_at ASC, sessions.id ASC LIMIT 1`,
       [projectId]
     );
@@ -187,7 +198,7 @@ export class SessionReadRepository {
   listSessionsByAgent(agentId) {
     const rows = this.selectAll(
       `${sessionProjectionSelectSQL()}
-       WHERE sessions.deleted_at IS NULL AND (sessions.agent_id = ? OR EXISTS (
+       WHERE ${liveProjectionSQL()} AND (sessions.agent_id = ? OR EXISTS (
          SELECT 1 FROM agent_sessions bindings
          WHERE bindings.session_id = sessions.id AND bindings.agent_id = ?
        ))
@@ -197,28 +208,29 @@ export class SessionReadRepository {
     return rows.map((row) => this.rowToSession(row));
   }
 
-  listArchivedSessionsPendingRuntimeRelease({ taskId = null, limit = 100 } = {}) {
+  listArchivedSessionsPendingRuntimeRelease({ workerSessionId = null, limit = 100 } = {}) {
     const boundedLimit = Math.max(1, Math.min(500, Number(limit) || 100));
     return this.selectAll(
       `${sessionProjectionSelectSQL()}
-       WHERE sessions.archived = 1
-         AND sessions.deleted_at IS NULL
+       WHERE ${effectiveSessionArchivedSQL()} = 1
+         AND ${liveProjectionSQL()}
          AND NOT EXISTS (
            SELECT 1 FROM session_runtime_release_receipts receipt
            WHERE receipt.session_id = sessions.id
          )
-         ${taskId ? "AND sessions.task_id = ?" : ""}
+         ${workerSessionId ? `AND ${projectedWorkerSessionIdSQL} = ?` : ""}
        ORDER BY sessions.pinned DESC, sessions.sort_order ASC, sessions.id ASC
        LIMIT ?`,
-      taskId ? [taskId, boundedLimit] : [boundedLimit]
+      workerSessionId ? [workerSessionId, boundedLimit] : [boundedLimit]
     ).map((row) => this.rowToSession(row));
   }
 
   rowToSession(row) {
-    if (row.projection_owner_lifecycle != null) {
-      row = { ...row, project_id: row.projection_owner_project_id, task_id: row.projection_historical_task_id ?? row.task_id,
+    if (!Object.hasOwn(row, "projection_logical_session_id")) return this.getSession(row.id);
+    if (row.projection_owner_kind != null) {
+      row = { ...row, project_id: row.projection_owner_project_id, archived: row.projection_owner_archived,
         title: row.projection_owner_title ?? row.title, session_kind: row.projection_owner_kind,
-        super_agent_enabled: row.projection_owner_coordination, mode_owner_session_id: row.id,
+        super_agent_enabled: row.projection_owner_coordination,
         agent_id: row.projection_owner_role_id ?? row.agent_id };
     }
     const rawStatus = parseJson(row.raw_json, {});
@@ -245,26 +257,19 @@ export class SessionReadRepository {
     const syncHealth = row.projection_sync_health ?? "healthy";
     const activeChoicePrompt = parseActiveChoicePrompt(row.active_choice_json);
     const suggestedOptions = activeChoicePrompt?.options ?? null;
-    const logicalIdentity = Object.hasOwn(row, "projection_logical_session_id")
-      ? {
-          logical_session_id: row.projection_logical_session_id,
-          transition_state: row.projection_transition_state,
-          routing_version: row.projection_routing_version,
-          active_workspace_id: row.projection_active_workspace_id,
-          repository_id: row.projection_repository_id
-        }
-      : this.selectOne(
-        `SELECT logical_session_id, transition_state, routing_version,
-                active_workspace_id, repository_id
-         FROM logical_sessions WHERE legacy_session_id = ? AND deleted_at IS NULL`,
-        [row.id]
-      );
-    const routingVersion = logicalIdentity?.routing_version == null
+    const logicalIdentity = {
+      logical_session_id: row.projection_logical_session_id,
+      transition_state: row.projection_transition_state,
+      routing_version: row.projection_routing_version,
+      active_workspace_id: row.projection_active_workspace_id,
+      repository_id: row.projection_repository_id
+    };
+    const routingVersion = logicalIdentity.routing_version == null
       ? Number(rawStatus.routingVersion ?? 0)
       : Number(logicalIdentity.routing_version);
     const activeCwd = row.projection_bound_cwd ?? row.cwd;
-    const repositoryId = logicalIdentity?.repository_id ?? null;
-    const worktreeId = logicalIdentity?.active_workspace_id ?? null;
+    const repositoryId = logicalIdentity.repository_id ?? null;
+    const worktreeId = logicalIdentity.active_workspace_id ?? null;
     const savedWorkspace = rawStatus.workspace;
     const sameWorkspace = savedWorkspace?.id === worktreeId && savedWorkspace?.repositoryId === repositoryId;
     const workspace = repositoryId || worktreeId ? {
@@ -273,18 +278,10 @@ export class SessionReadRepository {
       repositoryId,
       path: row.projection_bound_cwd ?? (sameWorkspace ? savedWorkspace.path : null) ?? null
     } : null;
-    const agentIdentity = Object.hasOwn(row, "projection_binding_agent_id")
-      ? { agent_id: row.projection_binding_agent_id }
-      : this.selectOne(
-        `SELECT bindings.agent_id
-         FROM agent_sessions bindings
-         WHERE bindings.session_id = ? AND bindings.unbound_at IS NULL LIMIT 1`,
-        [row.id]
-      );
     const sessionKind = inferSessionKind({
       sessionKind: row.session_kind,
       projectId: row.project_id,
-      taskId: row.task_id
+      workerSessionId: row.projection_worker_session_id
     });
     const archiveState = resolveSessionArchiveState(
       { sessionKind, archived: Boolean(row.archived) }
@@ -293,21 +290,20 @@ export class SessionReadRepository {
       id: publicId,
       title: sessionPresentationTitle(row),
       sessionName: sessionPresentationTitle(row),
-      logicalSessionId: logicalIdentity?.logical_session_id ?? null,
+      logicalSessionId: logicalIdentity.logical_session_id ?? null,
       lifecycleState: row.projection_owner_lifecycle ?? null,
       parentLogicalSessionId: row.projection_owner_parent_id ?? null,
-      transitionState: logicalIdentity?.transition_state ?? null,
+      transitionState: logicalIdentity.transition_state ?? null,
       agent: row.agent,
-      agentId: row.agent_id ?? agentIdentity?.agent_id ?? null,
+      agentId: row.agent_id ?? row.projection_binding_agent_id ?? null,
       sessionKind,
       superAgentEnabled: sessionKind === "worker" && row.super_agent_enabled === 1,
-      ...(sessionKind === "worker" ? {superAgentRevision: row.projection_owner_lifecycle != null
-        ? row.projection_owner_revision : row.projection_task_revision} : {}),
-      modeOwnerSessionId: row.mode_owner_session_id ?? null,
+      ...(sessionKind === "worker" ? {superAgentRevision: row.projection_owner_revision} : {}),
+      modeOwnerSessionId: row.projection_worker_session_id && row.projection_worker_session_id === logicalIdentity.logical_session_id ? row.id : null,
       hasRunningRequestShadow: Boolean(row.running_request_shadow_count),
       runningRequestShadowCount: row.running_request_shadow_count ?? 0,
       superAgentRole: row.projection_request_owner ? "request" : row.projection_summary_owner ? "summary" : "ordinary",
-      shadowOwnerSessionId: row.projection_summary_owner ?? row.projection_request_owner ?? null,
+      shadowOwnerSessionId: (row.projection_summary_owner || row.projection_request_owner) ? row.projection_worker_session_id ?? null : null,
       sessionPurpose: (row.projection_summary_owner || row.projection_request_owner) ? "coordinationShadow" : row.processing_source ? "temporaryProcessing" : "ordinary",
       processingSource: row.processing_source ?? null,
       ...(row.deletion_status === "deleting" && { deleting: true }),
@@ -323,8 +319,8 @@ export class SessionReadRepository {
       progress: displayStatus === "running" || displayStatus === "blocked" ? Number(row.progress) : 1,
       summary: row.summary,
       awaitingStartupBinding: rawStatus.awaitingStartupBinding === true,
-      canSend: rawStatus.awaitingStartupBinding || logicalIdentity?.transition_state === "sessionRecovery" ? false : undefined,
-      sendUnavailableReason: logicalIdentity?.transition_state === "sessionRecovery"
+      canSend: rawStatus.awaitingStartupBinding || logicalIdentity.transition_state === "sessionRecovery" ? false : undefined,
+      sendUnavailableReason: logicalIdentity.transition_state === "sessionRecovery"
         ? "Session recovery is in progress. Sending messages is temporarily unavailable."
         : rawStatus.sendUnavailableReason ?? null,
       activityStatus: rawStatus.activityStatus ?? null,
@@ -341,10 +337,10 @@ export class SessionReadRepository {
       pinned: Boolean(row.pinned),
       sortOrder: Number(row.sort_order ?? 0),
       projectId: row.project_id ?? null,
-      taskId: row.task_id ?? null,
+      workerSessionId: row.projection_worker_session_id ?? null,
       capabilities: {
         ...normalizedStoredProviderCapabilities(projectedProvider, displayStatus, rawStatus.capabilities),
-        ...(rawStatus.awaitingStartupBinding || logicalIdentity?.transition_state === "sessionRecovery" ? { canSend: false } : {})
+        ...(rawStatus.awaitingStartupBinding || logicalIdentity.transition_state === "sessionRecovery" ? { canSend: false } : {})
       },
       rawStatus,
       external: {
@@ -355,7 +351,7 @@ export class SessionReadRepository {
         lastSettledTurnId: rawStatus.lastSettledTurnId ?? null,
         sandbox: rawStatus.sandbox ?? rawStatus.sandboxMode ?? null,
         approvalPolicy: rawStatus.approvalPolicy ?? null,
-        logicalSessionId: logicalIdentity?.logical_session_id ?? rawStatus.logicalSessionId ?? null,
+        logicalSessionId: logicalIdentity.logical_session_id ?? null,
         workspace,
         routingVersion,
         agentSessionId: rawStatus.agentSessionId ?? rawStatus.resume?.agentSessionId ?? null,

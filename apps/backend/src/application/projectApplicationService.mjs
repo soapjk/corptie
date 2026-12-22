@@ -33,36 +33,38 @@ export class ProjectApplicationService {
     this.emit("ProjectChanged",{id:args[0]},"deleted");
     return result;
   }
-  async createTask(input, options = {}) {
-    const { entity, notify } = await this.#call("projectTaskCreateTask", input, { ...options, includeCreationStatus: true });
-    if (notify) this.emit("TaskChanged", entity, "created");
+  async createWorkerSession(input, options = {}) {
+    const { entity, notify } = await this.#call("projectTaskCreateWorkerSession", input, { ...options, includeCreationStatus: true });
+    if (notify) this.emit("WorkerSessionChanged", entity, "created");
     return entity;
   }
-  async listTasks(...args) {
-    let result=await this.#call("projectTaskListTasks",...args);
+  async listWorkerSessions(...args) {
+    let result=await this.#call("projectTaskListWorkerSessions",...args);
     return result;
   }
-  async listTasksByProject(...args) {
-    let result=await this.#call("projectTaskListTasksByProject",...args);
+  async listWorkerSessionsByProject(...args) {
+    let result=await this.#call("projectTaskListWorkerSessionsByProject",...args);
     return result;
   }
-  async getTask(...args) {
-    let result=await this.#call("projectTaskGetTask",...args);
+  async getWorkerSession(...args) {
+    let result=await this.#call("projectTaskGetWorkerSession",...args);
     return result;
   }
   #modeSelections = new Map();
-  async updateTask(id, patch, knownTask) {
-    if (typeof patch?.coordinationEnabled !== "boolean") return this.#saveTask(id, patch);
+  async updateWorkerSession(id, patch, knownWorkerSession) {
+    if (typeof patch?.coordinationEnabled !== "boolean") return this.#saveWorkerSession(id, patch);
     // Sequence selection/validation, not persistence: a slow write cannot hold
     // the Session's mode lock or delay dispatch after a selection is admitted.
     const select = async () => {
-      let task = knownTask;
+      if (knownWorkerSession && knownWorkerSession.id !== id)
+        throw Object.assign(new Error("Coordination Session changed."), {code:"COORDINATION_SESSION_REQUIRED",statusCode:409});
+      let workerSession = knownWorkerSession;
       if (patch.coordinationEnabled && this.assertCoordinationCanEnable) {
-        task ??= await this.getTask(id);
-        if (!task.coordination_enabled) await this.assertCoordinationCanEnable(task);
+        workerSession ??= await this.getWorkerSession(id);
+        if (!workerSession.coordination_enabled) await this.assertCoordinationCanEnable(workerSession);
       }
-      const finishMode = this.setSessionMode?.(id, task?.current_session_id, patch.coordinationEnabled);
-      return { saving: this.#saveTask(id, patch, finishMode, task?.current_session_id) };
+      const finishMode = this.setSessionMode?.(id, workerSession?.legacy_session_id, patch.coordinationEnabled);
+      return { saving: this.#saveWorkerSession(id, patch, finishMode, workerSession?.legacy_session_id) };
     };
     const previous = this.#modeSelections.get(id);
     const selection = previous ? previous.catch(() => {}).then(select) : select();
@@ -74,11 +76,11 @@ export class ProjectApplicationService {
       if (this.#modeSelections.get(id) === selection) this.#modeSelections.delete(id);
     }
   }
-  async #saveTask(id, patch, finishMode, modeSessionId) {
+  async #saveWorkerSession(id, patch, finishMode, modeSessionId) {
     let result;
     try {
-      result = modeSessionId ? await this.#call("projectTaskUpdateTask", id, patch, modeSessionId)
-        : await this.#call("projectTaskUpdateTask", id, patch);
+      result = modeSessionId ? await this.#call("projectTaskUpdateWorkerSession", id, patch, modeSessionId)
+        : await this.#call("projectTaskUpdateWorkerSession", id, patch);
       if (result.refusal) throw Object.assign(new Error(result.refusal.message), result.refusal);
     } catch (error) {
       if (error.outcome !== "unknown") finishMode?.(false);
@@ -86,52 +88,52 @@ export class ProjectApplicationService {
     }
     finishMode?.(true);
     if (result.coordinationChanged) await this.onCoordinationChanged?.(result.value.id);
-    if (!result.unchanged) this.emit("TaskChanged", result.value, "updated");
+    if (!result.unchanged) this.emit("WorkerSessionChanged", result.value, "updated");
     return result.value;
   }
-  async reviseTask(...args) {
-    let result=await this.#call("projectTaskReviseTask",...args);
-    this.emit("TaskChanged",result.task,"revised");
+  async reviseWorkerSession(...args) {
+    let result=await this.#call("projectTaskReviseWorkerSession",...args);
+    this.emit("WorkerSessionChanged",result.workerSession,"revised");
     return result;
   }
-  async listTaskSnapshots(...args) {
-    let result=await this.#call("projectTaskListTaskSnapshots",...args);
+  async listWorkerSessionSnapshots(...args) {
+    let result=await this.#call("projectTaskListWorkerSessionSnapshots",...args);
     return result;
   }
-  async rejectTaskAcceptance(...args) {
-    let result=await this.#call("projectTaskRejectTaskAcceptance",...args);
-    this.emit("TaskChanged",result,"acceptance-rejected-by-user");
+  async rejectWorkerSessionAcceptance(...args) {
+    let result=await this.#call("projectTaskRejectWorkerSessionAcceptance",...args);
+    this.emit("WorkerSessionChanged",result,"acceptance-rejected-by-user");
     return result;
   }
   async recordAcceptanceAssessment(id,input={}) {
-    const task=await this.getTask(id);
-    const snapshot=await this.integrationAcceptance.validateSnapshotForAssessment(task,input);
+    const workerSession=await this.getWorkerSession(id);
+    const snapshot=await this.integrationAcceptance.validateSnapshotForAssessment(workerSession,input);
     const {expectedExecution,...assessmentInput}=input;
-    const result=await this.#call("projectTaskRecordAcceptanceAssessment",id,assessmentInput,{task,snapshot,expectedExecution});
-    return this.emit("TaskChanged",result,parseAcceptanceAssessment(result.acceptance_assessment_json)?.status==='passed'?'acceptance-passed':'acceptance-not-proven');
+    const result=await this.#call("projectTaskRecordAcceptanceAssessment",id,assessmentInput,{workerSession,snapshot,expectedExecution});
+    return this.emit("WorkerSessionChanged",result,parseAcceptanceAssessment(result.acceptance_assessment_json)?.status==='passed'?'acceptance-passed':'acceptance-not-proven');
   }
-  async deleteTask(...args) {
-    let result=await this.#call("projectTaskDeleteTask",...args);
-    this.emit("TaskChanged",{id:args[0]},"deleted");
+  async deleteWorkerSession(...args) {
+    let result=await this.#call("projectTaskDeleteWorkerSession",...args);
+    this.emit("WorkerSessionChanged",{id:args[0]},"deleted");
     return result;
   }
   async bindSession(...args) {
     let result=await this.#call("projectTaskBindSession",...args);
-    this.emit("TaskChanged",await this.getTask(args[1]),"session-bound");
+    this.emit("WorkerSessionChanged",await this.getWorkerSession(args[1]),"session-bound");
     return result;
   }
-  async listSessionsByTask(...args) {
-    let result=await this.#call("projectTaskListSessionsByTask",...args);
+  async listSessionsByWorkerSession(...args) {
+    let result=await this.#call("projectTaskListSessionsByWorkerSession",...args);
     return result;
   }
   async addDependency(...args) {
     let result=await this.#call("projectTaskAddDependency",...args);
-    this.emit("TaskChanged",result,"dependency-added");
+    this.emit("WorkerSessionChanged",result,"dependency-added");
     return result;
   }
   async removeDependency(...args) {
     let result=await this.#call("projectTaskRemoveDependency",...args);
-    this.emit("TaskChanged",{id:args[0],targetTaskId:args[1]},"dependency-removed");
+    this.emit("WorkerSessionChanged",{id:args[0],targetWorkerSessionId:args[1]},"dependency-removed");
     return result;
   }
   async listDependencies(...args) {

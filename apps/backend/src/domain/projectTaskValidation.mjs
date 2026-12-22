@@ -9,19 +9,19 @@ const PROJECT_UPDATE_FIELDS = PROJECT_CREATE_FIELDS.filter(
   (field) => field !== "id"
 );
 
-const TASK_CREATE_FIELDS = [
-  "id", "projectId", "title", "priority", "lifecycleState", "mainAgentId", "autoTitleEnabled", "parentTaskId"
+const WORKER_SESSION_CREATE_FIELDS = [
+  "id", "projectId", "title", "priority", "lifecycleState", "mainAgentId", "autoTitleEnabled", "parentWorkerSessionId"
 ];
 
-const TASK_UPDATE_FIELDS = [...TASK_CREATE_FIELDS.filter(
-  (field) => field !== "id" && field !== "projectId" && field !== "parentTaskId"
+const WORKER_SESSION_UPDATE_FIELDS = [...WORKER_SESSION_CREATE_FIELDS.filter(
+  (field) => field !== "id" && field !== "projectId" && field !== "parentWorkerSessionId"
 ), "coordinationEnabled", "titleSessionId"];
 
 export const ENTITY_FIELD_ALLOWLISTS = Object.freeze({
   projectCreate: Object.freeze(PROJECT_CREATE_FIELDS),
   projectUpdate: Object.freeze(PROJECT_UPDATE_FIELDS),
-  taskCreate: Object.freeze(TASK_CREATE_FIELDS),
-  taskUpdate: Object.freeze(TASK_UPDATE_FIELDS)
+  workerSessionCreate: Object.freeze(WORKER_SESSION_CREATE_FIELDS),
+  workerSessionUpdate: Object.freeze(WORKER_SESSION_UPDATE_FIELDS)
 });
 
 export class EntityValidationError extends TypeError {
@@ -93,7 +93,7 @@ export function validateProjectInput(input, operation = "create", { generatedNam
   return normalized;
 }
 
-export function validateTaskInput(input, operation = "create") {
+export function validateWorkerSessionInput(input, operation = "create") {
   if (operation === "create" && input && Object.hasOwn(input, "workId")) {
     const { workId, ...fields } = input;
     if (Object.hasOwn(fields, "projectId") && fields.projectId !== workId) {
@@ -101,29 +101,32 @@ export function validateTaskInput(input, operation = "create") {
     }
     input = { ...fields, projectId: workId };
   }
-  if (operation === "update" && input && has(input, "parentTaskId")) {
-    throw new EntityValidationError("TASK_REPARENT_UNSUPPORTED", "parentTaskId", "immutable parent", input.parentTaskId);
+  if (operation === "update" && input && has(input, "parentWorkerSessionId")) {
+    throw new EntityValidationError("TASK_REPARENT_UNSUPPORTED", "parentWorkerSessionId", "immutable parent", input.parentWorkerSessionId);
   }
   const allowed = operation === "update"
-    ? ENTITY_FIELD_ALLOWLISTS.taskUpdate
-    : ENTITY_FIELD_ALLOWLISTS.taskCreate;
+    ? ENTITY_FIELD_ALLOWLISTS.workerSessionUpdate
+    : ENTITY_FIELD_ALLOWLISTS.workerSessionCreate;
   assertRecord(input, operation === "update" ? "patch" : "input");
   assertKnownFields(input, allowed, operation);
 
   const normalized = { ...input };
   if (has(input, "id")) normalized.id = string(input.id, "id", { nonEmpty: true });
+  if (has(input, "id") && !/^session:\S{1,504}$/u.test(normalized.id)) {
+    throw new EntityValidationError("INVALID_SESSION_ID", "id", "session:<identifier>", input.id);
+  }
   if (has(input, "projectId")) normalized.projectId = string(input.projectId, "projectId", { nonEmpty: true, trim: true });
   if (has(input, "titleSessionId")) {
     if (!has(input, "title")) throw new EntityValidationError("TITLE_REQUIRED", "title", "Session title", input.title);
     normalized.titleSessionId = string(input.titleSessionId, "titleSessionId", { nonEmpty: true, trim: true });
   }
-  if (has(input, "parentTaskId")) {
-    normalized.parentTaskId = optionalString(input.parentTaskId, "parentTaskId", { trim: true });
-    if (normalized.parentTaskId && !/^task:[^\s]+$/u.test(normalized.parentTaskId)) {
-      throw new EntityValidationError("TASK_PARENT_INVALID", "parentTaskId", "Task ID", input.parentTaskId);
+  if (has(input, "parentWorkerSessionId")) {
+    normalized.parentWorkerSessionId = optionalString(input.parentWorkerSessionId, "parentWorkerSessionId", { trim: true });
+    if (normalized.parentWorkerSessionId && !/^(?:logical|session):\S{1,504}$/u.test(normalized.parentWorkerSessionId)) {
+      throw new EntityValidationError("TASK_PARENT_INVALID", "parentWorkerSessionId", "Worker logical Session ID", input.parentWorkerSessionId);
     }
   }
-  if (has(input, "title")) normalized.title = validateEntityName(input.title, "title", "Task");
+  if (has(input, "title")) normalized.title = validateEntityName(input.title, "title", "Worker Session");
   if (has(input, "priority")) normalized.priority = string(input.priority, "priority", { nonEmpty: true, trim: true });
   if (has(input, "lifecycleState")) normalized.lifecycleState = string(input.lifecycleState, "lifecycleState", { nonEmpty: true, trim: true });
   if (has(input, "priority") && !TASK_PRIORITIES.includes(normalized.priority)) {
@@ -145,10 +148,10 @@ export function validateTaskInput(input, operation = "create") {
   }
 
   if (operation === "create" && !has(input, "projectId")) {
-    throw new EntityValidationError("INVALID_FIELD_TYPE", "projectId", "non-empty string", undefined, "Task projectId is required.");
+    throw new EntityValidationError("INVALID_FIELD_TYPE", "projectId", "non-empty string", undefined, "Worker Session projectId is required.");
   }
   if (operation === "create" && !has(input, "title")) {
-    throw new EntityValidationError("INVALID_FIELD_TYPE", "title", "non-empty string", undefined, "Task title is required.");
+    throw new EntityValidationError("INVALID_FIELD_TYPE", "title", "non-empty string", undefined, "Worker Session title is required.");
   }
   return normalized;
 }

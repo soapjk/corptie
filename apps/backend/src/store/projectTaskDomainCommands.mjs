@@ -1,13 +1,13 @@
 import { projectGitHandlers } from "./projectGitDomain.mjs";
 import {CollaborationCore} from "../collaboration/collaborationCore.mjs";
-// 实体层应用服务：Project / Task / 依赖 DAG（15 Phase 1，净新增）
+// 项目、任务会话与依赖关系的数据库命令。
 //
 // 职责：封装业务规则（字段校验、Project 存在性、依赖环检测），
 // 数据访问全部委托给 store（corptieStore.mjs 的 CRUD 方法）。
 
 import {
   validateProjectInput,
-  validateTaskInput
+  validateWorkerSessionInput
 } from "../domain/projectTaskValidation.mjs";
 import {
   buildAcceptanceAssessment,
@@ -22,7 +22,7 @@ import { ProjectNotFoundError, TaskNotFoundError, SessionNotFoundError, EntityCr
 class ProjectTaskDatabaseService {
   constructor({ store, onEntityChanged = null }) {
     this.store = store;
-    if(isMainThread) throw new Error("Project/Task database reducers require the database Worker.");
+    if(isMainThread) throw new Error("Project/WorkerSession database reducers require the database Worker.");
     this.onEntityChanged = onEntityChanged;
   }
 
@@ -81,42 +81,45 @@ class ProjectTaskDatabaseService {
     return deleted;
   }
 
-  // ---- Task ----
+  // ---- WorkerSession ----
 
-  createTask(input = {}, options = {}) {
-    const normalized = validateTaskInput(input, "create");
+  createWorkerSession(input = {}, options = {}) {
+    const normalized = validateWorkerSessionInput(input, "create");
     if (normalized.id) {
-      const existing = this.store.getTask(normalized.id);
+      const existing = this.store.getWorkerSession(normalized.id);
       if (existing) {
-        if (!taskCreationMatches(existing, normalized) || (existing.processing_job_id ?? null) !== (options.processingJobId ?? null)) {
-          throw new EntityCreationConflictError("Task", normalized.id);
+        if (!workerSessionCreationMatches(existing, normalized)
+            || (existing.processing_source ?? null) !== (options.processingSource ?? null)
+            || (existing.processing_job_id ?? null) !== (options.processingJobId ?? null)
+            || !creationOriginMatches(this.store.getWorkerSessionCreationOrigin(existing.id), options.creationOrigin)) {
+          throw new EntityCreationConflictError("WorkerSession", normalized.id);
         }
         return existing;
       }
     }
-    const task = this.store.createTask(normalized, options.creationOrigin ?? {}, {
+    const workerSession = this.store.createWorkerSession(normalized, options.creationOrigin ?? {}, {
       processingSource: options.processingSource, processingJobId: options.processingJobId,
       creationPending: options.creationPending === true
     });
-    return options.creationPending ? task : this.emit("TaskChanged", task, "created");
+    return options.creationPending ? workerSession : this.emit("WorkerSessionChanged", workerSession, "created");
   }
 
-  listTasks() {
-    return this.store.listTasks();
+  listWorkerSessions(options) {
+    return this.store.listWorkerSessions(options);
   }
 
-  listTasksByProject(projectId) {
-    return this.store.listTasksByProject(projectId);
+  listWorkerSessionsByProject(projectId) {
+    return this.store.listWorkerSessionsByProject(projectId);
   }
 
-  getTask(id) {
-    const task = this.store.getTask(id);
-    if (!task) throw new TaskNotFoundError(id);
-    return task;
+  getWorkerSession(id) {
+    const workerSession = this.store.getWorkerSession(id);
+    if (!workerSession) throw new TaskNotFoundError(id);
+    return workerSession;
   }
 
-  updateTask(id, patch = {}) {
-    const current = this.getTask(id);
+  updateWorkerSession(id, patch = {}) {
+    const current = this.getWorkerSession(id);
     if (Object.prototype.hasOwnProperty.call(patch, "acceptanceAssessment")
       || Object.prototype.hasOwnProperty.call(patch, "executionStatus")) {
       throw new TaskAcceptanceError(
@@ -124,32 +127,31 @@ class ProjectTaskDatabaseService {
         "acceptanceAssessment and executionStatus are managed by their dedicated workflows."
       );
     }
-    const normalized = validateTaskInput(patch, "update");
+    const normalized = validateWorkerSessionInput(patch, "update");
     if (normalized.coordinationEnabled === true) {
-      if(!current.current_session_id) throw Object.assign(new Error("Coordination requires an active Session."),{code:"COORDINATION_SESSION_REQUIRED",statusCode:409});
-      const route=this.store.getLogicalSessionByLegacySessionId(current.current_session_id);
-      if(!route?.activeBinding || route.activeBinding.state!=="active" || route.transitionState || route.archived)
+      if(!current.legacy_session_id) throw Object.assign(new Error("Coordination requires an active Session."),{code:"COORDINATION_SESSION_REQUIRED",statusCode:409});
+      const route=this.store.getLogicalSessionByLegacySessionId(current.legacy_session_id);
+      if(route?.logicalSessionId !== id || route.projectId !== current.project_id || !route.activeBinding || route.activeBinding.state!=="active" || route.transitionState || route.archived)
         throw Object.assign(new Error("Coordination route changed."),{code:"COORDINATION_SWITCH_BUSY",statusCode:409});
     }
-    const nextPatch = { ...normalized };
-    const updated = this.store.updateTask(id, nextPatch);
-    return this.emit("TaskChanged", updated, "updated");
+    const updated = this.store.updateWorkerSession(id, normalized);
+    return this.emit("WorkerSessionChanged", updated, "updated");
   }
 
-  reviseTask(id, input = {}) {
-    this.getTask(id);
-    const result = this.store.reviseTask(id, input);
-    this.emit("TaskChanged", result.task, "revised");
+  reviseWorkerSession(id, input = {}) {
+    this.getWorkerSession(id);
+    const result = this.store.reviseWorkerSession(id, input);
+    this.emit("WorkerSessionChanged", result.workerSession, "revised");
     return result;
   }
 
-  listTaskSnapshots(id) {
-    this.getTask(id);
-    return this.store.listTaskSnapshots(id);
+  listWorkerSessionSnapshots(id) {
+    this.getWorkerSession(id);
+    return this.store.listWorkerSessionSnapshots(id);
   }
 
-  rejectTaskAcceptance(id, input = {}) {
-    const current = this.getTask(id);
+  rejectWorkerSessionAcceptance(id, input = {}) {
+    const current = this.getWorkerSession(id);
     if (input.rejected !== true) {
       throw new TaskAcceptanceError(
         "USER_REJECTION_REQUIRED",
@@ -164,7 +166,7 @@ class ProjectTaskDatabaseService {
     if (!suggestion) {
       throw new TaskAcceptanceError(
         "ACCEPTANCE_NOT_PASSED",
-        "This Task does not have a current passing automated acceptance result."
+        "This WorkerSession does not have a current passing automated acceptance result."
       );
     }
     const assessment = {
@@ -174,8 +176,8 @@ class ProjectTaskDatabaseService {
     };
     delete assessment.recommended;
     return this.emit(
-      "TaskChanged",
-      this.store.updateTask(id, {
+      "WorkerSessionChanged",
+      this.store.updateWorkerSession(id, {
         acceptanceAssessment: assessment,
         lifecycleState: current.lifecycle_state
       }),
@@ -184,82 +186,87 @@ class ProjectTaskDatabaseService {
   }
 
   recordAcceptanceAssessment(id,input={},evidence) {
-    const current=this.getTask(id);
+    const current=this.getWorkerSession(id);
     const sourceSessionId=String(input.sourceSessionId??"").trim();
     const session=this.store.getSession(sourceSessionId);
     if(!session) throw new SessionNotFoundError(sourceSessionId);
-    if(session.taskId!==id) throw new TaskAcceptanceError("ACCEPTANCE_SOURCE_MISMATCH","The acceptance source Session is not bound to this Task.");
+    if(session.workerSessionId!==id || session.projectId!==current.project_id)
+      throw new TaskAcceptanceError("ACCEPTANCE_SOURCE_MISMATCH","The acceptance source Session is not bound to this WorkerSession.");
     const expected=evidence?.expectedExecution;
+    if (session.logicalSessionId !== id && (!expected || session.superAgentRole !== "summary"
+        || this.store.assertLogicalProjectSessionBinding(session.logicalSessionId).workerSessionId !== id)) {
+      throw new TaskAcceptanceError("ACCEPTANCE_SOURCE_MISMATCH","An active summary delegation is required.");
+    }
     if(expected){
       const logical=this.store.getLogicalSession(expected.logicalSessionId);
       const agent=new CollaborationCore(this.store,{initialize:false}).getAgentForSession(session.id);
       if(expected.sessionId!==session.id||logical?.legacySessionId!==session.id||logical.routingVersion!==expected.routingVersion||logical.activeBinding?.bindingId!==expected.bindingId||agent?.agentId!==expected.agentId)
         throw new TaskAcceptanceError('ACCEPTANCE_SOURCE_STALE','The authenticated Session route or Agent binding changed.');
     }
-    if(!evidence?.task || current.revision!==evidence.task.revision || current.hierarchy_revision!==evidence.task.hierarchy_revision)
-      throw new TaskAcceptanceError("ACCEPTANCE_SOURCE_STALE","Task changed while validating acceptance.");
+    if(evidence?.workerSession?.id!==id || current.revision!==evidence.workerSession.revision || current.hierarchy_revision!==evidence.workerSession.hierarchy_revision)
+      throw new TaskAcceptanceError("ACCEPTANCE_SOURCE_STALE","WorkerSession changed while validating acceptance.");
     const assessment=bindIntegrationAssessment(this.store,evidence.snapshot,buildAcceptanceAssessment(current,input));
-    return this.store.updateTask(id,{acceptanceAssessment:assessment,lifecycleState:current.lifecycle_state});
+    return this.store.updateWorkerSession(id,{acceptanceAssessment:assessment,lifecycleState:current.lifecycle_state});
   }
 
-  deleteTask(id) {
-    const task = this.getTask(id);
-    if (task.parent_task_id || this.store.hasTaskChildren?.(id)) {
-      throw Object.assign(new Error("Task delivery has parent/child dependencies."), {code:"TASK_HIERARCHY_DEPENDENCY",statusCode:409});
+  deleteWorkerSession(id) {
+    const workerSession = this.getWorkerSession(id);
+    if (workerSession.parent_logical_session_id || this.store.hasWorkerSessionChildren(id)) {
+      throw Object.assign(new Error("WorkerSession delivery has parent/child dependencies."), {code:"TASK_HIERARCHY_DEPENDENCY",statusCode:409});
     }
-    const deleted = this.store.deleteTask(id);
-    this.emit("TaskChanged", { id }, "deleted");
+    const deleted = this.store.deleteWorkerSession(id);
+    this.emit("WorkerSessionChanged", { id }, "deleted");
     return deleted;
   }
 
-  // ---- Session 归属（打通 Project → Task → Session 最后一环）----
+  // ---- 任务会话的运行投影 ----
 
-  // 把一个已存在的 Session 归属到某个 Task，自动带上其 Project。
-  // 返回更新后的 Session（含 projectId / taskId）。
-  bindSession(sessionId, taskId) {
-    const task = this.getTask(taskId);
+  // 只允许绑定尚无逻辑归属的运行投影。
+  // 返回更新后的 Session（含 projectId / workerSessionId）。
+  bindSession(sessionId, workerSessionId) {
+    const workerSession = this.getWorkerSession(workerSessionId);
     const existingSession = this.store.getSession(sessionId);
     if (!existingSession) throw new SessionNotFoundError(sessionId);
-    const session = this.store.bindSessionToTask(sessionId, taskId, task.project_id);
-    this.emit("TaskChanged", this.store.getTask(taskId), "session-bound");
+    const session = this.store.bindSessionToWorkerSession(sessionId, workerSessionId, workerSession.project_id);
+    this.emit("WorkerSessionChanged", this.store.getWorkerSession(workerSessionId), "session-bound");
     return session;
   }
 
-  // 列出某 Task 名下所有 Session（按创建时间升序）。
-  listSessionsByTask(taskId) {
-    return this.store.listSessionsByTask(taskId);
+  // 按创建时间列出主会话及明确委托的影子运行投影。
+  listSessionsByWorkerSession(workerSessionId) {
+    return this.store.listSessionsByWorkerSession(workerSessionId);
   }
 
   // ---- 依赖编排 + 环检测 ----
 
-  addDependency(taskId, targetTaskId, type = "depends_on") {
-    this.getTask(taskId);
-    this.getTask(targetTaskId);
-    if (taskId === targetTaskId) {
-      throw new DependencyCycleError(taskId, targetTaskId);
+  addDependency(workerSessionId, targetWorkerSessionId, type = "depends_on") {
+    this.getWorkerSession(workerSessionId);
+    this.getWorkerSession(targetWorkerSessionId);
+    if (workerSessionId === targetWorkerSessionId) {
+      throw new DependencyCycleError(workerSessionId, targetWorkerSessionId);
     }
-    if (this.wouldCreateCycle(taskId, targetTaskId)) {
-      throw new DependencyCycleError(taskId, targetTaskId);
+    if (this.wouldCreateCycle(workerSessionId, targetWorkerSessionId)) {
+      throw new DependencyCycleError(workerSessionId, targetWorkerSessionId);
     }
     return this.emit(
-      "TaskChanged",
-      this.store.addTaskDependency(taskId, targetTaskId, type),
+      "WorkerSessionChanged",
+      this.store.addWorkerSessionDependency(workerSessionId, targetWorkerSessionId, type),
       "dependency-added"
     );
   }
 
-  removeDependency(taskId, targetTaskId) {
-    const removed = this.store.removeTaskDependency(taskId, targetTaskId);
-    this.emit("TaskChanged", { id: taskId, targetTaskId }, "dependency-removed");
+  removeDependency(workerSessionId, targetWorkerSessionId) {
+    const removed = this.store.removeWorkerSessionDependency(workerSessionId, targetWorkerSessionId);
+    this.emit("WorkerSessionChanged", { id: workerSessionId, targetWorkerSessionId }, "dependency-removed");
     return removed;
   }
 
-  listDependencies(taskId) {
-    return this.store.listTaskDependencies(taskId);
+  listDependencies(workerSessionId) {
+    return this.store.listWorkerSessionDependencies(workerSessionId);
   }
 
-  listDependents(targetTaskId) {
-    return this.store.listTaskDependents(targetTaskId);
+  listDependents(targetWorkerSessionId) {
+    return this.store.listWorkerSessionDependents(targetWorkerSessionId);
   }
 
   // 从 target 出发，沿「依赖」边 DFS，看能否到达 from；能则加 from→target 会成环。
@@ -271,8 +278,8 @@ class ProjectTaskDatabaseService {
       if (current === fromId) return true;
       if (visited.has(current)) continue;
       visited.add(current);
-      for (const dep of this.store.listTaskDependencies(current)) {
-        stack.push(dep.target_task_id);
+      for (const dep of this.store.listWorkerSessionDependencies(current)) {
+        stack.push(dep.target_worker_session_id);
       }
     }
     return false;
@@ -303,28 +310,20 @@ export function projectCreationMatches(existing, input) {
   return JSON.stringify(actual) === JSON.stringify(expected);
 }
 
-function taskCreationMatches(existing, input) {
-  const expected = {
-    projectId: input.projectId,
-    title: input.title,
+function workerSessionCreationMatches(existing, input) {
+  return existing.project_id === input.projectId && existing.title === input.title
+    && existing.priority === (input.priority ?? "medium")
+    && existing.lifecycle_state === (input.lifecycleState ?? "todo")
+    && existing.auto_title_enabled === Number(input.autoTitleEnabled !== false)
+    && existing.role_id === (input.mainAgentId ?? null)
+    && existing.parent_logical_session_id === (input.parentWorkerSessionId ?? null)
+    && !existing.deletion_status;
+}
 
-    priority: input.priority ?? "medium",
-
-    lifecycleState: input.lifecycleState ?? "todo",
-    mainAgentId: input.mainAgentId ?? null,
-    parentTaskId: input.parentTaskId ?? null
-  };
-  const actual = {
-    projectId: existing.project_id,
-    title: existing.title,
-
-    priority: existing.priority ?? "medium",
-
-    lifecycleState: existing.lifecycle_state ?? "todo",
-    mainAgentId: existing.main_agent_id ?? null,
-    parentTaskId: existing.parent_task_id ?? null
-  };
-  return JSON.stringify(actual) === JSON.stringify(expected);
+function creationOriginMatches(existing, input = {}) {
+  if (!existing || existing.originType !== (input.originType ?? "system")) return false;
+  return ["creatorSessionId", "creationContextWorkerSessionId", "creationContextMessageId", "operationId"]
+    .every(key => existing[key] === (input[key] ?? null));
 }
 
 function sortedStrings(values) {
@@ -348,40 +347,40 @@ export const projectTaskDomainHandlers=Object.freeze({
   projectTaskGetProject(store,...args) { return new ProjectTaskDatabaseService({store}).getProject(...args); },
   projectTaskUpdateProject(store,...args) { return new ProjectTaskDatabaseService({store}).updateProject(...args); },
   projectTaskDeleteProject(store,...args) { return new ProjectTaskDatabaseService({store}).deleteProject(...args); },
-  projectTaskCreateTask(store, input, options = {}) {
+  projectTaskCreateWorkerSession(store, input, options = {}) {
     let notify = false;
     const service = new ProjectTaskDatabaseService({ store, onEntityChanged: () => { notify = true; } });
-    const entity = service.createTask(input, options);
+    const entity = service.createWorkerSession(input, options);
     return options.includeCreationStatus ? { entity, notify } : entity;
   },
-  projectTaskListTasks(store,...args) { return new ProjectTaskDatabaseService({store}).listTasks(...args); },
-  projectTaskListTasksByProject(store,...args) { return new ProjectTaskDatabaseService({store}).listTasksByProject(...args); },
-  projectTaskGetTask(store,...args) { return new ProjectTaskDatabaseService({store}).getTask(...args); },
-  projectTaskUpdateTask(store,...args) {
+  projectTaskListWorkerSessions(store,...args) { return new ProjectTaskDatabaseService({store}).listWorkerSessions(...args); },
+  projectTaskListWorkerSessionsByProject(store,...args) { return new ProjectTaskDatabaseService({store}).listWorkerSessionsByProject(...args); },
+  projectTaskGetWorkerSession(store,...args) { return new ProjectTaskDatabaseService({store}).getWorkerSession(...args); },
+  projectTaskUpdateWorkerSession(store,...args) {
     try {
       const service = new ProjectTaskDatabaseService({store});
       const [id, patch, modeSessionId] = args;
       const hasSetting = typeof patch?.coordinationEnabled === "boolean";
-      const before = hasSetting ? service.getTask(id) : null;
-      if (hasSetting && modeSessionId && (before.current_session_id !== modeSessionId || before.archived || before.deletion_status)) {
+      const before = hasSetting ? service.getWorkerSession(id) : null;
+      if (hasSetting && modeSessionId && (before.legacy_session_id !== modeSessionId || before.archived || before.deletion_status)) {
         throw Object.assign(new Error("Coordination Session changed."), {code:"COORDINATION_SESSION_REQUIRED",statusCode:409});
       }
       if (hasSetting && Object.keys(patch).length === 1 && before.coordination_enabled === Number(patch.coordinationEnabled)) {
         return { value: before, unchanged: true };
       }
-      const value = service.updateTask(...args);
+      const value = service.updateWorkerSession(...args);
       return { value, coordinationChanged: hasSetting && before.coordination_enabled !== value.coordination_enabled };
     }
     catch(error) { if(error.code!=="TASK_COMPLETION_INTENT_REQUIRED") throw error;
       return {refusal:{code:error.code,message:error.message,statusCode:error.statusCode??403}}; }
   },
-  projectTaskReviseTask(store,...args) { return new ProjectTaskDatabaseService({store}).reviseTask(...args); },
-  projectTaskListTaskSnapshots(store,...args) { return new ProjectTaskDatabaseService({store}).listTaskSnapshots(...args); },
-  projectTaskRejectTaskAcceptance(store,...args) { return new ProjectTaskDatabaseService({store}).rejectTaskAcceptance(...args); },
+  projectTaskReviseWorkerSession(store,...args) { return new ProjectTaskDatabaseService({store}).reviseWorkerSession(...args); },
+  projectTaskListWorkerSessionSnapshots(store,...args) { return new ProjectTaskDatabaseService({store}).listWorkerSessionSnapshots(...args); },
+  projectTaskRejectWorkerSessionAcceptance(store,...args) { return new ProjectTaskDatabaseService({store}).rejectWorkerSessionAcceptance(...args); },
   projectTaskRecordAcceptanceAssessment(store,...args) { return new ProjectTaskDatabaseService({store}).recordAcceptanceAssessment(...args); },
-  projectTaskDeleteTask(store,...args) { return new ProjectTaskDatabaseService({store}).deleteTask(...args); },
+  projectTaskDeleteWorkerSession(store,...args) { return new ProjectTaskDatabaseService({store}).deleteWorkerSession(...args); },
   projectTaskBindSession(store,...args) { return new ProjectTaskDatabaseService({store}).bindSession(...args); },
-  projectTaskListSessionsByTask(store,...args) { return new ProjectTaskDatabaseService({store}).listSessionsByTask(...args); },
+  projectTaskListSessionsByWorkerSession(store,...args) { return new ProjectTaskDatabaseService({store}).listSessionsByWorkerSession(...args); },
   projectTaskAddDependency(store,...args) { return new ProjectTaskDatabaseService({store}).addDependency(...args); },
   projectTaskRemoveDependency(store,...args) { return new ProjectTaskDatabaseService({store}).removeDependency(...args); },
   projectTaskListDependencies(store,...args) { return new ProjectTaskDatabaseService({store}).listDependencies(...args); },
