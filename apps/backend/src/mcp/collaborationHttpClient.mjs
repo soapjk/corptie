@@ -45,7 +45,7 @@ export class CollaborationHttpClient {
           ...(this.sessionScope.sessionId ? { "x-corptie-session-id": this.sessionScope.sessionId } : {}),
           ...(this.sessionScope.providerBindingId ? { "x-corptie-provider-binding-id": this.sessionScope.providerBindingId } : {}),
           ...(this.sessionScope.projectId ? { "x-corptie-project-id": this.sessionScope.projectId } : {}),
-          ...(this.sessionScope.taskId ? { "x-corptie-task-id": this.sessionScope.taskId } : {})
+          ...(this.sessionScope.workerSessionId ? { "x-corptie-worker-session-id": this.sessionScope.workerSessionId } : {})
         }
       });
     } catch (error) {

@@ -13,9 +13,9 @@ test("shadow output is constrained to this plan's eligible steps without mutatin
     decisionRequest:null,continuationPlans:[],verificationRequired:false};
   const decision = stepIds => ({...base,decisionRequest:{category:"business",question:"Proceed?",topicKey:"scope",
     existingDecisionId:null,recommendation:null,impact:null,stepIds,allowsText:true,options:[]}});
-  const dispatch = (planId, stepId) => ({...base,kind:"dispatch",items:[{action:"send",taskId:"child",title:"",text:"Work",
+  const dispatch = (planId, stepId) => ({...base,kind:"dispatch",items:[{action:"send",workerSessionId:"child",title:"",text:"Work",
     agentId:"role",evidence:null,closeoutMode:null,reviewCriteria:null,afterDeliveryOf:null,checklistBinding:{planId,stepId}}]});
-  const wait = {...base,continuationPlans:[{stepId:"current",action:"wait",resourceKind:"dispatch",resourceId:"d",dependencyPlanId:null,taskId:null}]};
+  const wait = {...base,continuationPlans:[{stepId:"current",action:"wait",resourceKind:"dispatch",resourceId:"d",dependencyPlanId:null,workerSessionId:null}]};
   const ajv = new Ajv({strict:false});
   for (const context of [null, {plan:{...plan,lifecycle:"completed"}}]) {
     const validate = ajv.compile(shadowPlanSchema(context));
@@ -47,16 +47,16 @@ test("strict coordination output permits unused fields without inventing evidenc
   const validate = new Ajv({ strict: false }).compile(COORDINATION_PLAN_SCHEMA);
   const base = { decisionRequest:null,continuationPlans:[],verificationRequired:false,kind: "discussion", reply: "回答", requestRelation: null, progressUpdates: [], focus: "", items: [], queries: [] };
   assert.ok(validate(base), JSON.stringify(validate.errors));
-  const query = { tool: "list_children", taskId: null, sessionId: null, query: null, cursor: null,
+  const query = { tool: "list_children", workerSessionId: null, sessionId: null, query: null, cursor: null,
     messageId: null, offset: 0, limit: 6, targetType: null, targetId: null, section: null };
   assert.ok(validate({ ...base, kind: "read", queries: [query] }), JSON.stringify(validate.errors));
-  const item = { action: "create", taskId: null, title: "测试", text: "执行", agentId: "role:test", evidence: null, closeoutMode:null, reviewCriteria:null,checklistBinding:null,afterDeliveryOf:null };
+  const item = { action: "create", workerSessionId: null, title: "测试", text: "执行", agentId: "role:test", evidence: null, closeoutMode:null, reviewCriteria:null,checklistBinding:null,afterDeliveryOf:null };
   assert.ok(validate({ ...base, kind: "dispatch", items: [item] }), JSON.stringify(validate.errors));
-  assert.ok(validate({...base,kind:"dispatch",items:[{...item,afterDeliveryOf:"task:prerequisite"}]}));
+  assert.ok(validate({...base,kind:"dispatch",items:[{...item,afterDeliveryOf:"session:prerequisite"}]}));
   assert.equal(validate({...base,kind:"dispatch",items:[{...item,afterDeliveryOf:""}]}),false);
-  assert.equal(validate({ ...base, kind: "cleanup", items: [{ ...item, action: "delete", taskId: "task:child" }] }), false);
-  assert.equal(validate({ ...base, kind: "dispatch", items: [{ ...item, action: "delete", taskId: "task:child" }] }), false);
-  assert.ok(validate({ ...base, kind: "deliver", items: [{ ...item, action: "deliver", taskId: "task:child", evidence: ["message:final"] }] }), JSON.stringify(validate.errors));
+  assert.equal(validate({ ...base, kind: "cleanup", items: [{ ...item, action: "delete", workerSessionId: "session:child" }] }), false);
+  assert.equal(validate({ ...base, kind: "dispatch", items: [{ ...item, action: "delete", workerSessionId: "session:child" }] }), false);
+  assert.ok(validate({ ...base, kind: "deliver", items: [{ ...item, action: "deliver", workerSessionId: "session:child", evidence: ["message:final"] }] }), JSON.stringify(validate.errors));
   assert.equal(validate({ ...base, kind: "shadow_reply" }), false);
   assert.equal(validate({ ...base, decisionReportId: "report:question" }), false);
   assert.equal(validate({ ...base, items: [{ ...item, evidence: 123 }] }), false);

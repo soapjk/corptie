@@ -15,11 +15,11 @@ export class CoordinationDecisionDatabaseService {
     if(!meaningful(candidate.question)||candidate.category==='engineering')return null;
     const delegation=this.shadow.assertDelegate(shadowId,'publish_reports');
     if(delegation.main_session_id!==mainId)fail('SHADOW_DECISION_SCOPE_INVALID','问题不属于当前汇总会话。');
-    if(planId&&!this.store.selectOne('SELECT plan_id FROM execution_checklist_plans WHERE plan_id=? AND task_id=?',[planId,delegation.parent_task_id]))fail('SHADOW_DECISION_SCOPE_INVALID','问题不属于当前执行计划。');
+    if(planId&&!this.store.selectOne('SELECT plan_id FROM execution_checklist_plans WHERE plan_id=? AND worker_session_id=?',[planId,delegation.parent_worker_session_id]))fail('SHADOW_DECISION_SCOPE_INVALID','问题不属于当前执行计划。');
     this.repairExisting(mainId);
     let old=candidate.existingDecisionId&&this.get(candidate.existingDecisionId);
     if(old&&!this.store.selectOne("SELECT 1 FROM coordination_decisions WHERE decision_id=? AND main_session_id=? AND status='pending' AND plan_id IS ?",[old.id,mainId,planId]))old=null;
-    let topicKey=decisionIdentity(planId??delegation.parent_task_id,candidate);
+    let topicKey=decisionIdentity(planId??delegation.parent_worker_session_id,candidate);
     old??=this.get(this.store.selectOne('SELECT decision_id FROM coordination_decisions WHERE main_session_id=? AND topic_key=?',[mainId,topicKey])?.decision_id);
     if(old?.status==='answered')return old;
     if(old)topicKey=old.topicKey;
@@ -107,11 +107,11 @@ export class CoordinationDecisionDatabaseService {
         if(!meaningful(value.question)){
           if(value.status==='pending'){this.retire(value,null,'invalid_question');affected.add(value.id);}continue;
         }
-        const taskId=main&&this.store.getSession(main.legacySessionId)?.taskId;
-        if(!taskId)continue;
+        const workerSessionId=main&&this.store.getSession(main.legacySessionId)?.workerSessionId;
+        if(!workerSessionId)continue;
         let oldKey;try{oldKey=JSON.parse(row.topic_key);}catch{continue;}
         const candidate={...value,topicKey:oldKey.length===2?oldKey[1]:value.identityTopic??value.question};
-        const key=decisionIdentity(value.planId??taskId,candidate),group=JSON.stringify([row.main_session_id,key]);
+        const key=decisionIdentity(value.planId??workerSessionId,candidate),group=JSON.stringify([row.main_session_id,key]);
         const entries=groups.get(group)??[];entries.push({row,value,key,candidate});groups.set(group,entries);
       }
       for(const entries of groups.values()){
@@ -138,7 +138,7 @@ export class CoordinationDecisionDatabaseService {
     const main=this.store.getLogicalSession(value.mainId);
     if(main)this.store.removeItem(main.legacySessionId,value.id);
     // Timeline deletion is authoritative; do not leave a disabled duplicate card.
-    if(main)this.emitEvent('TaskChanged',{taskId:this.store.getSession(main.legacySessionId)?.taskId,action:'decision-repair'},{sessionId:main.legacySessionId});
+    if(main)this.emitEvent('WorkerSessionChanged',{workerSessionId:this.store.getSession(main.legacySessionId)?.workerSessionId,action:'decision-repair'},{sessionId:main.legacySessionId});
   }
   recoverLegacyPage(mainId=null,after=''){
     if(!after)this.repairExisting(mainId);

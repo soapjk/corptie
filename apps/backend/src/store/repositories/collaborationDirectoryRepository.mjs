@@ -69,7 +69,7 @@ export class CollaborationDirectoryRepository {
     const id = input.id ?? `collab:${randomUUID()}`;
     this.db.run(
       `INSERT INTO collaboration_sessions (
-        id, requester_session_id, requester_project_id, requester_task_id,
+        id, requester_session_id, requester_project_id, requester_worker_session_id,
         mode, request_json, candidate_entry_type, candidate_entry_id,
         status, result_json, created_at, closed_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -77,7 +77,7 @@ export class CollaborationDirectoryRepository {
         id,
         input.requesterSessionId ?? null,
         input.requesterProjectId ?? null,
-        input.requesterTaskId ?? null,
+        input.requesterWorkerSessionId ?? null,
         input.mode,
         JSON.stringify(input.request ?? {}),
         input.candidateEntryType ?? null,

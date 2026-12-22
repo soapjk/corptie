@@ -19,5 +19,5 @@ export function assertChildManagementAllowed(task) {
 export function authorizeCollaborationTool({ tool, metadata } = {}) {
   // Tool visibility is Session-wide. The service validates the concrete Project,
   // Task, endpoint and operation scope at execution time.
-  return Boolean(metadata?.sessionId) && !(childCreationForbidden({parent_task_id:metadata.parentTaskId}) && childManagementTools.has(tool));
+  return Boolean(metadata?.sessionId) && !(childCreationForbidden({parent_logical_session_id:metadata.parentWorkerSessionId}) && childManagementTools.has(tool));
 }

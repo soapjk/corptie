@@ -3,8 +3,7 @@ import {
   COLLABORATION_RELATION_TYPES,
   sessionIdSchema,
   projectIdSchema,
-  taskFieldsSchema,
-  taskIdSchema
+  taskFieldsSchema
 } from "../domain/taskToolSchema.mjs";
 
 const artifactRelations = [
@@ -13,7 +12,7 @@ const artifactRelations = [
 ];
 const artifactReferenceSchema = {
   type: "object",
-  description: "Optional existing Artifact to authorize for the new Task. The authenticated Session must already be able to read it, and it must belong to the same Project.",
+  description: "Optional existing Artifact to authorize for the new TaskSession. The authenticated Session must already be able to read it, and it must belong to the same Project.",
   properties: {
     artifact_id: { type: "string", pattern: "^artifact:", description: "Existing Project Artifact identity." },
     relation: { type: "string", enum: artifactRelations },
@@ -26,7 +25,7 @@ const artifactReferenceSchema = {
 };
 const fileReferenceSchema = {
   type: "object",
-  description: "Optional readable regular file inside the authenticated Session's active Workspace to reference from the new Task. The file is not copied.",
+  description: "Optional readable regular file inside the authenticated Session's active Workspace to reference from the new TaskSession. The file is not copied.",
   properties: {
     path: { type: "string", minLength: 1, description: "Absolute path inside the active Session Workspace." },
     relation: { type: "string", enum: artifactRelations },
@@ -60,74 +59,74 @@ const requestKeySchema = { type: "string", minLength: 1, maxLength: 200 };
 const conflictJobSchema = { type: "string", minLength: 1, description: "Related paused merge delegated to this child." };
 
 export const collaborationDynamicTools = Object.freeze([
-  readTool("corptie_collaboration_capabilities", "Read collaboration actions authorized for this exact authenticated Session. Session is the only actor and routing principal; Agent, Project, and Task are resources bound to it."),
-  readTool("corptie_sessions_discover", "Discover collaboration-receiving Sessions only after a direct recipient_session_name lookup returns RECIPIENT_SESSION_NOT_FOUND or RECIPIENT_SESSION_ALIAS_AMBIGUOUS. Results include Sessions across Projects. Filter by project_id, task_id, agent_id or session_kind.", {
+  readTool("corptie_collaboration_capabilities", "Read collaboration actions authorized for this exact authenticated Session. Each Session acts under its own identity and permissions."),
+  readTool("corptie_sessions_discover", "Discover collaboration-receiving Sessions only after a direct recipient_session_name lookup returns RECIPIENT_SESSION_NOT_FOUND or RECIPIENT_SESSION_ALIAS_AMBIGUOUS. Results include Sessions across Projects. Filter by project_id, worker_session_id, agent_id or session_kind.", {
     agent_id: agentIdSchema,
     project_id: projectIdSchema,
-    task_id: taskIdSchema,
+    worker_session_id: sessionIdSchema,
     session_kind: { type: "string", enum: ["projectChat", "worker", "assistantChat", "legacy"] }
   }),
   readTool("corptie_sessions_get", "Read one visible logical Session without assuming that Sessions owned by the same Agent share context. Includes its bound Workspace and routing information.", {
     session_id: sessionIdSchema
   }, ["session_id"]),
-  readTool("corptie_collaboration_tasks_list", "List Tasks across Projects for the authenticated Session."),
-  readTool("corptie_collaboration_tasks_get", "Read one Task visible to this Session.", {
-    task_id: taskIdSchema
-  }, ["task_id"]),
-  coordinationTool("corptie_child_create", "Create child Tasks under the bound parent and submit each first instruction. Returns a per-child admission receipt.", {
+  readTool("corptie_collaboration_tasks_list", "List TaskSessions across Projects for the authenticated Session."),
+  readTool("corptie_collaboration_tasks_get", "Read one TaskSession visible to this Session.", {
+    worker_session_id: sessionIdSchema
+  }, ["worker_session_id"]),
+  coordinationTool("corptie_child_create", "Create child TaskSessions under the bound parent and submit each first instruction. Returns a per-child admission receipt.", {
     items: { type: "array", minItems: 1, maxItems: 100, items: {
       type: "object", additionalProperties: false,
       properties: {
-        title: { type: "string", minLength: 1 }, role_id: { ...agentIdSchema, description: "Optional contributor Role. Defaults to the parent Task role." },
+        title: { type: "string", minLength: 1 }, role_id: { ...agentIdSchema, description: "Optional contributor Role. Defaults to the parent TaskSession role." },
         text: instructionSchema, idempotency_key: requestKeySchema,
         priority: taskFieldsSchema.priority, provider_id: { type: "string", minLength: 1 },
         artifact_reference: artifactReferenceSchema, file_reference: fileReferenceSchema,
         conflict_job_id: conflictJobSchema,
-        after_delivery_of: { ...taskIdSchema, description: "Direct sibling Task ID whose result must reach this parent before creating the child worktree. A final reply alone does not release it." },
+        after_delivery_of: { ...sessionIdSchema, description: "Direct sibling TaskSession ID whose result must reach this parent before creating the child worktree. A final reply alone does not release it." },
         closeout_mode: { type: "string", enum: ["host_on_result","model_review","user_signoff"] },
         review_criteria: { type: "string", maxLength: 2000 }
       }, required: ["title","text","idempotency_key"]
     } }
   }, ["items"]),
-  coordinationTool("corptie_child_instruct", "Submit one follow-up instruction for an existing child Task through its scoped mailbox. Use interrupt_running only when this instruction supersedes the ongoing work. Admission does not indicate execution has finished.", {
-    task_id: taskIdSchema, text: instructionSchema, idempotency_key: requestKeySchema, conflict_job_id: conflictJobSchema, interrupt_running: { type: "boolean" }
-  }, ["task_id","text","idempotency_key"]),
-  coordinationTool("corptie_child_deliver", "Deliver a direct child or your own bound child Task to its immediate parent. For self-delivery pass your own task_id, then finish your turn so delivery can proceed. Queued does not mean merged. Retains the child, Session and worktree.", {
-    task_id: taskIdSchema, request_key: requestKeySchema
-  }, ["task_id", "request_key"]),
+  coordinationTool("corptie_child_instruct", "Submit one follow-up instruction for an existing child TaskSession through its scoped mailbox. Use interrupt_running only when this instruction supersedes the ongoing work. Admission does not indicate execution has finished.", {
+    worker_session_id: sessionIdSchema, text: instructionSchema, idempotency_key: requestKeySchema, conflict_job_id: conflictJobSchema, interrupt_running: { type: "boolean" }
+  }, ["worker_session_id","text","idempotency_key"]),
+  coordinationTool("corptie_child_deliver", "Deliver a direct child or your own bound child TaskSession to its immediate parent. For self-delivery pass your own worker_session_id, then finish your turn so delivery can proceed. Queued does not mean merged. Retains the child and its worktree.", {
+    worker_session_id: sessionIdSchema, request_key: requestKeySchema
+  }, ["worker_session_id", "request_key"]),
   coordinationTool("corptie_child_reclaim", "Deliver outstanding results and clean up selected direct children or explicitly all direct children. Inspect per-child progress for completion.", {
-    task_ids: { type: "array", minItems: 1, maxItems: 100, uniqueItems: true, items: taskIdSchema },
+    worker_session_ids: { type: "array", minItems: 1, maxItems: 100, uniqueItems: true, items: sessionIdSchema },
     all: { const: true }, request_key: { type: "string", minLength: 1, maxLength: 100 }
-  }, ["request_key"], { oneOf: [{ required: ["task_ids"] }, { required: ["all"] }] }),
+  }, ["request_key"], { oneOf: [{ required: ["worker_session_ids"] }, { required: ["all"] }] }),
   coordinationTool("corptie_child_auto_reclaim_set","Explicitly change a descendant's persistent automatic reclamation setting.",{
-    task_id:taskIdSchema, enabled:{type:"boolean"}, request_key:{type:"string",minLength:1,maxLength:200}
-  },["task_id","enabled","request_key"]),
-  tool("corptie_collaboration_tasks_create", "Create an independent Task with authoritative current direct-user turn evidence.", {
+    worker_session_id:sessionIdSchema, enabled:{type:"boolean"}, request_key:{type:"string",minLength:1,maxLength:200}
+  },["worker_session_id","enabled","request_key"]),
+  tool("corptie_collaboration_tasks_create", "Create an independent TaskSession with authoritative current direct-user turn evidence.", {
     title: { type: "string", minLength: 1 },
     priority: taskFieldsSchema.priority,
     agent_id: agentIdSchema,
-    provider_id: { type: "string", minLength: 1, description: "Optional explicit Provider override. Omit to use the user's Task creation defaults, including configured model and reasoning. Do not infer this from the calling Session's Provider." },
+    provider_id: { type: "string", minLength: 1, description: "Optional explicit Provider override. Omit to use the user's TaskSession creation defaults, including configured model and reasoning. Do not infer this from the calling Session's Provider." },
     artifact_reference: artifactReferenceSchema,
     file_reference: fileReferenceSchema,
-    logical_session_id: { type: "string", minLength: 1, description: "Required only for independent Tasks: authoritative logical Session, not a Provider Session id." },
-    user_message_event_id: { type: "string", minLength: 1, description: "Required only for independent Tasks: authoritative direct-user message event id." },
-    user_message_sequence: { type: "integer", minimum: 1, description: "Required only for independent Tasks: direct-user message sequence." },
-    turn_id: { type: "string", minLength: 1, description: "Required only for independent Tasks: authoritative current delivery/turn id." },
+    logical_session_id: { type: "string", minLength: 1, description: "Required only for independent TaskSessions: authoritative logical Session, not a Provider Session id." },
+    user_message_event_id: { type: "string", minLength: 1, description: "Required only for independent TaskSessions: authoritative direct-user message event id." },
+    user_message_sequence: { type: "integer", minimum: 1, description: "Required only for independent TaskSessions: direct-user message sequence." },
+    turn_id: { type: "string", minLength: 1, description: "Required only for independent TaskSessions: authoritative current delivery/turn id." },
     idempotency_key: { type: "string", minLength: 1 }
   }, ["title", "agent_id", "idempotency_key", "logical_session_id", "user_message_event_id", "user_message_sequence", "turn_id"]),
-  tool("corptie_collaboration_tasks_relate", "Establish an allowed source/parent/dependency relation inside the authenticated Project; Worker relations must include its bound Task.", {
-    task_id: taskIdSchema,
-    target_task_id: taskIdSchema,
+  tool("corptie_collaboration_tasks_relate", "Establish an allowed source/parent/dependency relation inside the authenticated Project; Worker relations must include its bound TaskSession.", {
+    worker_session_id: sessionIdSchema,
+    target_worker_session_id: sessionIdSchema,
     relationship: { type: "string", enum: [...COLLABORATION_RELATION_TYPES] }
-  }, ["task_id", "target_task_id", "relationship"]),
-  tool("corptie_collaboration_tasks_share_artifact", "Grant one same-Project, explicitly related Task read-only access to an Artifact. Worker Sessions may share only Artifacts owned by their current Task; recipients cannot re-share received Artifacts.", {
-    task_id: taskIdSchema,
-    artifact_id: { type: "string", pattern: "^artifact:", description: "Artifact owned by the sharing Task, or any same-Project Artifact when called by Project Chat." },
+  }, ["worker_session_id", "target_worker_session_id", "relationship"]),
+  tool("corptie_collaboration_tasks_share_artifact", "Grant one same-Project, explicitly related TaskSession read-only access to an Artifact. A TaskSession may share only its own Artifacts. Recipients cannot re-share them.", {
+    worker_session_id: sessionIdSchema,
+    artifact_id: { type: "string", pattern: "^artifact:", description: "Artifact owned by the sharing TaskSession, or any same-Project Artifact when called by Project Chat." },
     relation: { type: "string", enum: artifactRelations },
     required: { type: "boolean" },
     version_policy: { type: "string", enum: ["fixed", "latest_approved"] },
     version: { type: "integer", minimum: 1 }
-  }, ["task_id", "artifact_id"]),
+  }, ["worker_session_id", "artifact_id"]),
   readTool("corptie_agents_discover", "Discover registered peer Agents and their capabilities. Do not use this tool to resolve an @Session name for Channel messaging.", {
     status: { type: "string", enum: ["available", "unavailable"] }
   }),
@@ -146,8 +145,8 @@ export const collaborationDynamicTools = Object.freeze([
     recipient_session_id: sessionIdSchema,
     session_agent_id: { ...agentIdSchema, description: "Agent resource used only when Corptie must create the target Worker Session." },
     target_project_id: projectIdSchema,
-    task_id: taskIdSchema,
-    title: { type: "string", description: "Optional new Task title. Omit to derive a title from body. Corptie normalizes it before confirmation." },
+    worker_session_id: sessionIdSchema,
+    title: { type: "string", description: "Optional new TaskSession title. Omit to derive a title from body. Corptie normalizes it before confirmation." },
     body: { type: "string", minLength: 1 },
     message_kind: { type: "string", enum: ["message", "question", "update"] },
     delivery_intent: { type: "string", enum: ["action_required", "response_required", "notification", "acknowledgement"], description: "Default action_required. Use action_required/response_required for requests. Notifications and acknowledgements are saved but do not wake the recipient; no routine receipt reply is needed." },
@@ -179,8 +178,8 @@ export const collaborationDynamicTools = Object.freeze([
 
 export async function callCollaborationDynamicTool(client, name, input = {}) {
   // Compatibility trap only: deliberately absent from discovery and catalog.
-  if (name === "corptie_collaboration_tasks_delete_child") return client.post("/internal/collaboration/tasks/delete-child", {
-    childTaskId: input.child_task_id, idempotencyKey: input.idempotency_key, inspectOnly: input.inspect_only,
+  if (name === "corptie_collaboration_tasks_delete_child") return client.post("/internal/collaboration/worker-sessions/delete-child", {
+    childWorkerSessionId: input.child_worker_session_id, idempotencyKey: input.idempotency_key, inspectOnly: input.inspect_only,
     artifactDisposition: input.artifact_disposition, stopRunning: input.stop_running, cancelStartup: input.cancel_startup,
     deleteAssociatedTasks: input.delete_associated_tasks, cancelIntegration: input.cancel_integration
   });
@@ -188,12 +187,12 @@ export async function callCollaborationDynamicTool(client, name, input = {}) {
     corptie_collaboration_capabilities: () => client.get("/internal/collaboration/session-capabilities"),
     corptie_sessions_discover: () => client.get("/internal/collaboration/sessions", {
       agentId: input.agent_id, projectId: input.project_id,
-      taskId: input.task_id, sessionKind: input.session_kind
+      workerSessionId: input.worker_session_id, sessionKind: input.session_kind
     }),
     corptie_sessions_get: () => client.get(`/internal/collaboration/sessions/${encodeURIComponent(input.session_id)}`),
-    corptie_collaboration_tasks_list: () => client.get("/internal/collaboration/tasks"),
-    corptie_collaboration_tasks_get: () => client.get(`/internal/collaboration/tasks/${encodeURIComponent(input.task_id)}`),
-    corptie_child_create: () => client.post("/internal/collaboration/tasks/children/create", { items: input.items.map(item => {
+    corptie_collaboration_tasks_list: () => client.get("/internal/collaboration/worker-sessions"),
+    corptie_collaboration_tasks_get: () => client.get(`/internal/collaboration/worker-sessions/${encodeURIComponent(input.worker_session_id)}`),
+    corptie_child_create: () => client.post("/internal/collaboration/worker-sessions/children/create", { items: input.items.map(item => {
       const { title, priority, provider_id, artifact_reference, file_reference } = item;
       return compact({
         text: item.text, idempotencyKey: item.idempotency_key,
@@ -201,22 +200,22 @@ export async function callCollaborationDynamicTool(client, name, input = {}) {
         afterDeliveryOf: item.after_delivery_of, closeoutMode: item.closeout_mode, reviewCriteria: item.review_criteria, conflictJobId: item.conflict_job_id
       });
     }) }),
-    corptie_child_instruct: () => client.post("/internal/collaboration/tasks/children/instruct", compact({
-      taskId: input.task_id, text: input.text, interruptRunning: input.interrupt_running, conflictJobId: input.conflict_job_id, idempotencyKey: input.idempotency_key
+    corptie_child_instruct: () => client.post("/internal/collaboration/worker-sessions/children/instruct", compact({
+      workerSessionId: input.worker_session_id, text: input.text, interruptRunning: input.interrupt_running, conflictJobId: input.conflict_job_id, idempotencyKey: input.idempotency_key
     })),
-    corptie_child_deliver: () => client.post("/internal/collaboration/tasks/children/deliver", { taskId: input.task_id, requestKey: input.request_key }),
-    corptie_child_reclaim: () => client.post("/internal/collaboration/tasks/reclaim", compact({
-      requestKey: input.request_key, taskIds: input.task_ids, all: input.all
+    corptie_child_deliver: () => client.post("/internal/collaboration/worker-sessions/children/deliver", { workerSessionId: input.worker_session_id, requestKey: input.request_key }),
+    corptie_child_reclaim: () => client.post("/internal/collaboration/worker-sessions/reclaim", compact({
+      requestKey: input.request_key, workerSessionIds: input.worker_session_ids, all: input.all
     })),
-    corptie_child_auto_reclaim_set: () => client.post("/internal/collaboration/tasks/auto-reclaim",{taskId:input.task_id,enabled:input.enabled,requestKey:input.request_key}),
-    corptie_collaboration_tasks_create: () => client.post("/internal/collaboration/tasks", taskCreationBody(input)),
+    corptie_child_auto_reclaim_set: () => client.post("/internal/collaboration/worker-sessions/auto-reclaim",{workerSessionId:input.worker_session_id,enabled:input.enabled,requestKey:input.request_key}),
+    corptie_collaboration_tasks_create: () => client.post("/internal/collaboration/worker-sessions", taskCreationBody(input)),
     corptie_collaboration_tasks_relate: () => client.post("/internal/collaboration/task-relations", {
-      taskId: input.task_id,
-      targetTaskId: input.target_task_id,
+      workerSessionId: input.worker_session_id,
+      targetWorkerSessionId: input.target_worker_session_id,
       relationship: input.relationship
     }),
     corptie_collaboration_tasks_share_artifact: () => client.post("/internal/collaboration/task-artifact-references", compact({
-      taskId: input.task_id,
+      workerSessionId: input.worker_session_id,
       artifactId: input.artifact_id,
       relation: input.relation,
       required: input.required,
@@ -235,7 +234,7 @@ export async function callCollaborationDynamicTool(client, name, input = {}) {
       recipientSessionName: input.recipient_session_name,
       recipientSessionId: input.recipient_session_id,
       targetProjectId: input.target_project_id,
-      taskId: input.task_id,
+      workerSessionId: input.worker_session_id,
       title: input.title,
       body: input.body,
       messageKind: input.message_kind, deliveryIntent: input.delivery_intent,
@@ -270,7 +269,7 @@ export async function callCollaborationDynamicTool(client, name, input = {}) {
       batchId: value.batchId,
       accepted: value.accepted,
       children: (value.dispatches ?? []).map(item => ({
-        taskId: item.targetTaskId,
+        workerSessionId: item.targetWorkerSessionId,
         ...(item.reclamation ?? { state: item.errorCode ? "failed" : "queued",
           errorCode: item.errorCode, errorMessage: item.errorMessage })
       })),

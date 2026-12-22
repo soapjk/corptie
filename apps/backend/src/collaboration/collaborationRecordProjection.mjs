@@ -23,7 +23,7 @@ export function agentFromRow(row, store, sessionReference = null) {
     capabilities: parseJson(row.capabilities_json, []),
     currentSessionId: row.current_session_id || null,
     currentProjectId: currentSession?.projectId ?? null,
-    currentTaskId: currentSession?.taskId ?? null,
+    currentWorkerSessionId: currentSession?.workerSessionId ?? null,
     projectIds,
     createdAt: row.created_at,
     updatedAt: row.updated_at

@@ -44,7 +44,7 @@ export function collaborationMcpEnvironment({
     ...(metadata.sessionId ? { CORPTIE_SESSION_ID: metadata.sessionId } : {}),
     CORPTIE_SESSION_KIND: metadata?.sessionKind ?? "",
     CORPTIE_PROJECT_ID: metadata?.projectId ?? "",
-    CORPTIE_TASK_ID: metadata?.taskId ?? "",
+    CORPTIE_WORKER_SESSION_ID: metadata?.workerSessionId ?? "",
     ...(metadata?.sessionKind === "projectChat" && metadata?.projectId
       ? {
           CORPTIE_PROJECT_CHAT_ID: metadata.projectId,

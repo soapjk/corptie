@@ -31,15 +31,15 @@ async function fixture() {
     id: "work:channel", name: "Channel", contributorAgentIds: ["agent:a", "agent:b"]
   });
   for (const endpoint of [
-    { provider: "provider:a", logical: "session:a", agent: "agent:a", item: "task:a" },
-    { provider: "provider:b", logical: "session:b", agent: "agent:b", item: "task:b" }
+    { provider: "provider:a", logical: "session:a", agent: "agent:a", item: "session:a" },
+    { provider: "provider:b", logical: "session:b", agent: "agent:b", item: "session:b" }
   ]) {
-    store.createTask({
+    store.createWorkerSession({
       id: endpoint.item, projectId: project.id, title: endpoint.item.replaceAll(":","_"), mainAgentId: endpoint.agent
     }, { originType: "direct_user" });
     store.createSession({
       id: endpoint.provider, title: endpoint.provider, agentId: endpoint.agent,
-      sessionKind: "worker", projectId: project.id, taskId: endpoint.item, cwd: directory
+      sessionKind: "worker", projectId: project.id, logicalSessionId: endpoint.logical, workerSessionId: endpoint.item, cwd: directory
     });
     store.createLogicalSessionRoute({
       logicalSessionId: endpoint.logical,
@@ -65,16 +65,16 @@ async function fixture() {
 async function childFixture(t) {
   const f = await fixture();
   t.after(async () => { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); });
-  f.store.createTask({ id: "task:child", projectId: "work:channel", title: "Child", parentTaskId: "task:a" }, {},
-    { expectedParentResourceVersion: f.store.getTask("task:a").resource_version });
+  f.store.createWorkerSession({ id: "session:child", projectId: "work:channel", title: "Child", parentWorkerSessionId: "session:a" }, {},
+    { expectedParentResourceVersion: f.store.getWorkerSession("session:a").ownership_revision });
   f.store.createSession({ id: "provider:child", title: "Child", agentId: "agent:b", sessionKind: "worker",
-    projectId: "work:channel", taskId: "task:child", cwd: f.directory });
+    projectId: "work:channel", workerSessionId: "session:child", cwd: f.directory });
   f.store.createLogicalSessionRoute({ logicalSessionId: "session:child", legacySessionId: "provider:child",
     providerThreadId: "provider:child", providerSessionId: "provider:child", providerId: "another-provider",
     boundCwd: f.directory, sessionName: "Child" });
   f.service.collaborationCore.bindSession({ agentId: "agent:b", sessionId: "provider:child" });
-  f.store.db.run("UPDATE tasks SET current_session_id='provider:a' WHERE id='task:a'");
-  f.store.db.run("UPDATE tasks SET current_session_id='provider:child' WHERE id='task:child'");
+  f.store.db.run("UPDATE logical_sessions SET legacy_session_id='provider:a' WHERE session_kind='worker' AND logical_session_id='session:a'");
+  f.store.db.run("UPDATE logical_sessions SET legacy_session_id='provider:child' WHERE session_kind='worker' AND logical_session_id='session:child'");
   f.input = { requestingSessionId: "session:child", recipientSessionId: "session:a", body: "需要确定接口约定",
     deliveryIntent: "response_required", messageKind: "question", idempotencyKey: "child-first" };
   return f;
@@ -84,18 +84,29 @@ function addRequestShadow(f, name, requestId) {
   const id = "provider:" + name;
   const logicalSessionId = "session:" + name;
   f.store.createSession({ id, title: name, agentId: "agent:a", sessionKind: "worker",
-    projectId: "work:channel", taskId: "task:a", cwd: f.directory, deferTaskProjection: true });
-  f.store.createLogicalSessionRoute({ logicalSessionId, legacySessionId: id, providerThreadId: id,
+    projectId: "work:channel", logicalSessionId, workerSessionId: logicalSessionId, cwd: f.directory, deferWorkerSessionProjection: true });
+  f.store.createLogicalSessionRoute({ logicalSessionId, legacySessionId: id, sessionKind: "worker", projectId: "work:channel", providerThreadId: id,
     providerSessionId: id, providerId: "test-provider", boundCwd: f.directory, sessionName: name });
   f.service.collaborationCore.bindSession({ agentId: "agent:a", sessionId: id });
-  f.store.db.run(`INSERT INTO coordination_requests (request_id, main_session_id, parent_task_id, message_id,
-    shadow_session_id, status, created_at, updated_at) VALUES (?, 'session:a', 'task:a', ?, ?, 'running',
+  f.store.db.run(`INSERT INTO coordination_requests (request_id, main_session_id, parent_worker_session_id, message_id,
+    shadow_session_id, status, created_at, updated_at) VALUES (?, 'session:a', 'session:a', ?, ?, 'running',
     CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) ON CONFLICT(request_id) DO UPDATE SET shadow_session_id=excluded.shadow_session_id`,
     [requestId, "message:" + requestId, logicalSessionId]);
   return { requestingSessionId: logicalSessionId, recipientSessionId: "session:b",
     providerBindingId: f.store.getLogicalSession(logicalSessionId).activeBinding.bindingId,
     body: "review", idempotencyKey: "shared-key" };
 }
+
+test("parent and child cannot fall back to direct delivery without a summary router", async t => {
+  const f = await childFixture(t);
+  const sent = f.service.requestChannel(f.input);
+  const reply = f.service.sendMessage({channelId:sent.channel.channelId, senderSessionId:"session:a",
+    body:"answer", idempotencyKey:"parent-reply"});
+  for (const delivery of [sent.delivery, reply.delivery]) {
+    assert.throws(() => f.service.resolveDeliveryRoute(delivery.deliveryId), {code:"SHADOW_OWNER_UNAVAILABLE"});
+  }
+  assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM agent_operations WHERE channel_delivery_id IS NOT NULL").n, 0);
+});
 
 test("a replacement request shadow reuses the same send and retired executors cannot send again", async t => {
   const f = await childFixture(t);
@@ -175,6 +186,8 @@ test("existing endpoints send once despite legacy preferences and respect revoca
   const f = await childFixture(t);
   f.store.config.collaboration = { requireFirstMessageConfirmation: true };
   const input = { requestingSessionId: "session:a", recipientSessionId: "session:b", body: "协作消息", idempotencyKey: "first" };
+  assert.throws(() => f.service.requestChannel({ ...input, workerSessionId: "session:child" }),
+    { code: "CHANNEL_TARGET_RESOURCE_MISMATCH" });
   const sent = f.service.requestChannel(input);
   assert.equal(sent.status, "sent");
   assert.equal(sent.routeAuthorization, "direct_session");
@@ -271,14 +284,14 @@ test("either current parent or child can initiate a fresh cross-Provider Channel
 test("siblings reuse a Channel, cross-Project Sessions send directly and archived senders fail", async t => {
   const f = await childFixture(t);
   assert.equal(f.service.requestChannel({ ...f.input, recipientSessionId: "session:b", idempotencyKey: "unrelated" }).status, "sent");
-  f.store.createTask({ id: "task:sibling", projectId: "work:channel", title: "Sibling", parentTaskId: "task:a" }, {},
-    { expectedParentResourceVersion: f.store.getTask("task:a").resource_version });
+  f.store.createWorkerSession({ id: "session:sibling", projectId: "work:channel", title: "Sibling", parentWorkerSessionId: "session:a" }, {},
+    { expectedParentResourceVersion: f.store.getWorkerSession("session:a").ownership_revision });
   f.store.createSession({ id: "provider:sibling", title: "Sibling", agentId: "agent:b", sessionKind: "worker",
-    projectId: "work:channel", taskId: "task:sibling", cwd: f.directory });
+    projectId: "work:channel", workerSessionId: "session:sibling", cwd: f.directory });
   f.store.createLogicalSessionRoute({ logicalSessionId: "session:sibling", legacySessionId: "provider:sibling",
     providerThreadId: "provider:sibling", providerSessionId: "provider:sibling", providerId: "another-provider",
     boundCwd: f.directory, sessionName: "Sibling" });
-  f.store.db.run("UPDATE tasks SET current_session_id='provider:sibling' WHERE id='task:sibling'");
+  f.store.db.run("UPDATE logical_sessions SET legacy_session_id='provider:sibling' WHERE session_kind='worker' AND logical_session_id='session:sibling'");
   const siblings = { ...f.input, recipientSessionId: "session:sibling", idempotencyKey: "siblings" };
   // Seed a persisted channel from before sibling messaging was restricted.
   f.store.db.run(`INSERT INTO session_collaboration_channels
@@ -294,13 +307,13 @@ test("siblings reuse a Channel, cross-Project Sessions send directly and archive
     body: "reply", inReplyToMessageId: "message:old", idempotencyKey: "old-channel-reply" }).message.messageId);
   assert.equal(f.service.resolveDeliveryRoute("delivery:old").sessionId, "session:sibling");
   assert.equal(f.service.requestChannel(siblings).channel.channelId, "channel:old");
-  f.store.db.run("UPDATE tasks SET current_session_id=NULL WHERE id='task:a'");
+  f.store.db.run("UPDATE logical_sessions SET legacy_session_id=NULL WHERE session_kind='worker' AND logical_session_id='session:a'");
   assert.equal(f.service.requestChannel(f.input).status, "sent");
-  f.store.db.run("UPDATE tasks SET current_session_id='provider:a' WHERE id='task:a'");
+  f.store.db.run("UPDATE logical_sessions SET legacy_session_id='provider:a' WHERE session_kind='worker' AND logical_session_id='session:a'");
   f.store.createProject({ id: "work:other", name: "Other", contributorAgentIds: ["agent:b"] });
-  f.store.createTask({ id: "task:other", projectId: "work:other", title: "Other", mainAgentId: "agent:b" });
+  f.store.createWorkerSession({ id: "session:other", projectId: "work:other", title: "Other", mainAgentId: "agent:b" });
   f.store.createSession({ id: "provider:other", title: "Other", agentId: "agent:b", sessionKind: "worker",
-    projectId: "work:other", taskId: "task:other", cwd: f.directory });
+    projectId: "work:other", workerSessionId: "session:other", cwd: f.directory });
   f.store.createLogicalSessionRoute({ logicalSessionId: "session:other", legacySessionId: "provider:other",
     providerThreadId: "provider:other", providerSessionId: "provider:other", providerId: "another-provider",
     boundCwd: f.directory, sessionName: "Other" });
@@ -329,7 +342,7 @@ test("HTTP tool sends once without staging a confirmation or duplicating a wake 
   const client = { post: async (path, body) => {
     const response = await fetch(`http://127.0.0.1:${server.address().port}${path}`, { method: "POST",
       headers: { "content-type": "application/json", "x-corptie-agent-id": "agent:b", "x-corptie-session-id": "session:child",
-        "x-corptie-task-id": "task:child", "x-corptie-work-id": "work:channel" }, body: JSON.stringify(body) });
+        "x-corptie-worker-session-id": "session:child", "x-corptie-work-id": "work:channel" }, body: JSON.stringify(body) });
     const value = await response.json(); assert.equal(response.status, 201, JSON.stringify(value)); return value;
   } };
   const input = { recipient_session_id: "session:a", body: f.input.body, message_kind: "question",
@@ -451,7 +464,7 @@ test("a Session Channel delivery uses its own Agent queue foreign key", async ()
     assert.equal(queued.deliveryId, delivery.deliveryId);
     assert.equal(value.store.getAgentTaskForDelivery(delivery.deliveryId)?.taskId, queued.taskId);
     const stored = value.store.selectOne(
-      "SELECT delivery_id, channel_delivery_id FROM agent_operations WHERE task_id=?",
+      "SELECT delivery_id, channel_delivery_id FROM agent_operations WHERE operation_id=?",
       [queued.taskId]
     );
     assert.equal(stored.delivery_id, null);
@@ -465,25 +478,25 @@ test("a Session Channel delivery uses its own Agent queue foreign key", async ()
 test("Task creation origin is immutable provenance and does not create hierarchy", async () => {
   const value = await fixture();
   try {
-    const item = value.store.createTask({
-      id: "task:independent",
+    const item = value.store.createWorkerSession({
+      id: "session:independent",
       projectId: "work:channel",
       title: "Independent"
     }, {
       originType: "session",
       creatorSessionId: "session:a",
-      creationContextTaskId: "task:a",
+      creationContextWorkerSessionId: "session:a",
       operationId: "create:independent"
     });
-    const origin = value.store.getTaskCreationOrigin(item.id);
+    const origin = value.store.getWorkerSessionCreationOrigin(item.id);
     assert.equal(origin.originType, "session");
     assert.equal(origin.creatorSessionId, "session:a");
-    assert.equal(origin.creationContextTaskId, "task:a");
-    const stored = value.store.getTask(item.id);
-    assert.equal(stored.source_task_id, null);
-    assert.equal(stored.parent_task_id, null);
+    assert.equal(origin.creationContextWorkerSessionId, "session:a");
+    const stored = value.store.getWorkerSession(item.id);
+    assert.equal(stored.source_worker_session_id, null);
+    assert.equal(stored.parent_logical_session_id, null);
     assert.equal(stored.collaboration_relation, null);
-    assert.deepEqual(value.store.listTaskDependencies(item.id), []);
+    assert.deepEqual(value.store.listWorkerSessionDependencies(item.id), []);
   } finally {
     value.store.close();
     await rm(value.directory, { recursive: true, force: true });
@@ -501,21 +514,21 @@ test("one authorization can provision the missing Task and Session before activa
       collaborationCore: value.service.collaborationCore,
       defaultProviderId: "test-provider",
       projectSessionStartApplicationService: { start: async (command) => {
-        const task = value.store.getTask(command.taskId);
+        const task = value.store.getWorkerSession(command.workerSessionId);
         const agent = value.store.getAgent(command.assigneeAgentId);
-        launches.push({ taskId: task.id, agentId: agent.agentId });
+        launches.push({ workerSessionId: task.id, agentId: agent.agentId });
         value.store.createSession({
           id: "provider:created", title: command.title, agentId: agent.agentId,
-          sessionKind: "worker", projectId: task.project_id, taskId: task.id,
+          sessionKind: "worker", projectId: task.project_id, workerSessionId: task.id,
           cwd: value.directory
         });
         value.store.createLogicalSessionRoute({
-          logicalSessionId: "session:created", legacySessionId: "provider:created",
+          logicalSessionId: command.workerSessionId, legacySessionId: "provider:created",
           providerThreadId: "provider:created", providerSessionId: "provider:created",
           providerId: "test-provider", boundCwd: value.directory, sessionName: command.title
         });
         value.service.collaborationCore.bindSession({ agentId: agent.agentId, sessionId: "provider:created" });
-        value.store.bindSessionToTask("provider:created", task.id, task.project_id);
+        value.store.bindSessionToWorkerSession("provider:created", task.id, task.project_id);
         return { status: "ready", session: value.store.getSession("provider:created") };
       } }
     });
@@ -527,21 +540,28 @@ test("one authorization can provision the missing Task and Session before activa
       idempotencyKey: "provision:1"
     });
     assert.equal(pending.requestedRecipientSessionId, null);
-    assert.equal(value.store.getTask(`task:channel:${pending.requestId}`), null);
+    assert.equal(pending.request.reservedWorkerSessionId, undefined);
+    assert.equal(launches.length, 0);
 
     const target = await provisioning.prepareChannelRequestTarget(pending);
-    assert.equal(target.recipientSessionId, "session:created");
+    assert.match(target.workerSessionId, /^session:[0-9a-f-]{36}$/);
+    assert.equal(target.recipientSessionId, target.workerSessionId);
+    assert.equal(value.service.getRequest(pending.requestId).request.reservedWorkerSessionId, target.workerSessionId);
+    assert.equal((await provisioning.prepareChannelRequestTarget(pending)).recipientSessionId, target.workerSessionId);
+    assert.throws(() => value.service.confirmRequest(pending.requestId, {recipientSessionId:"session:b"}, {type:"direct_user"}),
+      {code:"CHANNEL_TARGET_RESOURCE_MISMATCH"});
+    assert.equal(value.service.getRequest(pending.requestId).status, "pending");
     assert.equal(target.created, true);
     assert.equal(launches.length, 1);
-    const origin = value.store.getTaskCreationOrigin(target.taskId);
+    const origin = value.store.getWorkerSessionCreationOrigin(target.workerSessionId);
     assert.equal(origin.creatorSessionId, "session:a");
-    assert.equal(origin.creationContextTaskId, "task:a");
-    const provisioned = value.store.getTask(target.taskId);
+    assert.equal(origin.creationContextWorkerSessionId, "session:a");
+    const provisioned = value.store.getWorkerSession(target.workerSessionId);
     assert.equal(provisioned.title, "Please_join_this_Channel_");
     assert.equal(provisioned.title, pending.request.title);
     assert.equal(provisioned.auto_title_enabled, 1);
-    assert.equal(provisioned.parent_task_id, null);
-    assert.equal(provisioned.source_task_id, null);
+    assert.equal(provisioned.parent_logical_session_id, null);
+    assert.equal(provisioned.source_worker_session_id, null);
 
     const confirmed = value.service.confirmRequest(pending.requestId, target, { type: "direct_user" });
     assert.equal(confirmed.status, "confirmed");
@@ -813,8 +833,9 @@ test("a large Channel backlog cannot hide another mailbox or monopolize its reci
   try {
     for (let i = 0; i < 505; i++) f.send(`backlog ${i}`);
     const core = f.service.collaborationCore;
+    f.store.createWorkerSession({ id: "session:c", projectId: "work:channel", title: "Session_c", mainAgentId: "agent:a" });
     f.store.createSession({ id: "provider:c", title: "Session_c", agentId: "agent:a", sessionKind: "worker",
-      projectId: "work:channel", taskId: "task:a", cwd: f.directory });
+      projectId: "work:channel", workerSessionId: "session:c", cwd: f.directory });
     f.store.createLogicalSessionRoute({ logicalSessionId: "session:c", legacySessionId: "provider:c",
       providerThreadId: "provider:c", providerSessionId: "provider:c", providerId: "another-provider",
       boundCwd: f.directory, sessionName: "Session_c" });
@@ -1061,7 +1082,8 @@ test('restart registers paused mailbox work so it can report reasons, and pages 
 test("one idle mailbox batch accepts multiple authorized senders and preserves every source", async () => {
   const f = await mailboxFixture();
   try {
-    f.store.createSession({ id:"provider:c",title:"Session_c",agentId:"agent:a",sessionKind:"worker",projectId:"work:channel",taskId:"task:a",cwd:f.directory });
+    f.store.createWorkerSession({ id: "session:c", projectId: "work:channel", title: "Session_c", mainAgentId: "agent:a" });
+    f.store.createSession({ id:"provider:c",title:"Session_c",agentId:"agent:a",sessionKind:"worker",projectId:"work:channel",workerSessionId:"session:c",cwd:f.directory });
     f.store.createLogicalSessionRoute({logicalSessionId:"session:c",legacySessionId:"provider:c",providerThreadId:"provider:c",providerSessionId:"provider:c",providerId:"another-provider",boundCwd:f.directory,sessionName:"Session_c"});
     f.service.collaborationCore.bindSession({agentId:"agent:a",sessionId:"provider:c"});
     const request=f.service.requestChannel({requestingSessionId:"session:c",recipientSessionId:"session:b",body:"second independent result",idempotencyKey:"multi-source"});

@@ -9,7 +9,7 @@ const delivery = new Set([
   "MessageDeliveryChanged", "ArtifactChanged", "GitWorktreeChanged", "WorkspaceChanged"
 ]);
 const coordination = new Set([
-  "TaskChanged", "WorktreeIntegrationJobChanged", "GitWorktreeChanged", "WorkspaceChanged",
+  "WorkerSessionChanged", "WorktreeIntegrationJobChanged", "GitWorktreeChanged", "WorkspaceChanged",
   "TaskBlocked", "SessionApprovalRequested", "AgentWorkDispatchBlocked", "AgentWorkCompleted",
   "AgentWorkFailed", "SessionTurnCompleted", "SessionTurnFailed", "SessionRunCompleted",
   "SessionRunFailed", "SessionRunInterrupted", "TurnCompleted", "AgentTurnCompleted",
@@ -19,5 +19,5 @@ export const acceptsBudgetEvent = type => budget.has(type);
 export const acceptsChildDeliveryEvent = type => delivery.has(type);
 export const acceptsCoordinationEvent = (type, payload) => Boolean(payload?.task) || coordination.has(type);
 export const acceptsChecklistEvent = (type, payload) => type.startsWith("ChildTaskDelivery") ||
-  ["TaskChanged", "SessionCoordinationCompleted", "AgentWorkFailed", "AgentWorkCompleted", "VerificationBudgetChanged"].includes(type) ||
+  ["WorkerSessionChanged", "SessionCoordinationCompleted", "AgentWorkFailed", "AgentWorkCompleted", "VerificationBudgetChanged"].includes(type) ||
   (type === "SessionCoordinationRequestChanged" && payload?.status === "cancelled");
