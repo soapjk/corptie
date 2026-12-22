@@ -8,6 +8,20 @@ const hash = (value) => createHash("sha256").update(value).digest("hex");
 const validToken = (value) => typeof value === "string" && /^[A-Za-z0-9_-]{43}$/.test(value);
 export const deviceError = (code, status = 401) => Object.assign(new Error(code), { code, status });
 
+// Apply the previous deadline once when loading stored authorizations.
+// Never reactivate a key that had already expired before the upgrade.
+export function restoreWorkspaceGrants(state, now = Date.now) {
+  for (const grant of state.hostReadGrants ?? []) {
+    if (grant.scope !== "workspace" || !Object.hasOwn(grant, "expires")) continue;
+    if (grant.expires !== null && !(grant.expires > now())) delete grant.keyHash;
+    delete grant.expires;
+  }
+}
+
+export function validHostGrant(grant, now = Date.now) {
+  return grant.scope === "workspace" || grant.expires > now();
+}
+
 function verifyDeviceKey(proof, purpose, serverId, challenge) {
   if (!proof || typeof proof.key !== "string" || typeof proof.signature !== "string"
       || !/^[A-Za-z0-9+/]{43}=$/.test(proof.key) || !/^[A-Za-z0-9+/]{86}==$/.test(proof.signature)) {
@@ -48,6 +62,13 @@ export class ClientDeviceAuthority {
       this.state = JSON.parse(await readFile(file, "utf8"));
       if (![1, 2].includes(this.state.version) || typeof this.state.serverId !== "string" || !Array.isArray(this.state.devices)) {
         throw deviceError("INVALID_AUTH_STORE", 500);
+      }
+      restoreWorkspaceGrants(this.state, this.now);
+      // Older timed routes can have a stale key after a rejected enrollment.
+      // Keep their SSH identity pinned, but obtain fresh credentials on open.
+      for (const share of this.state.hostShares ?? []) {
+        if (share.scope === "workspace" && Number.isFinite(share.expires)) delete share.principalId;
+        if (share.scope === "workspace") delete share.expires;
       }
       if (this.state.version === 1) {
         // An old grant for one target never implies access to all workspaces.
@@ -101,9 +122,9 @@ export class ClientDeviceAuthority {
           || next.devices.some(d => d.id === share.deviceId && d.remoteAccess && !d.revoked));
       }
       const previous = this.state.hostShares ?? [];
-      const outstanding = (next.pendingHostReleases ?? []).filter(s => s.expires === null || s.expires > this.now());
+      const outstanding = (next.pendingHostReleases ?? []).filter(s => validHostGrant(s, this.now));
       for (const share of previous) {
-        if ((share.expires === null || share.expires > this.now()) && !next.hostShares?.some(s => s.key === share.key)
+        if (validHostGrant(share, this.now) && !next.hostShares?.some(s => s.key === share.key)
             && !outstanding.some(s => s.key === share.key)) outstanding.push(share);
       }
       if (outstanding.length || next.pendingHostReleases) next.pendingHostReleases = outstanding;
@@ -383,7 +404,7 @@ export class ClientDeviceAuthority {
   messageGrantRevision(deviceId) {
     const delegated = this.state.hostReadGrants?.find(g => g.principalId === deviceId && g.scope === "workspace");
     if (delegated) {
-      if (!delegated.keyHash || delegated.expires <= this.now()) throw deviceError("DEVICE_REVOKED", 403);
+      if (!delegated.keyHash) throw deviceError("DEVICE_REVOKED", 403);
       return delegated.revision;
     }
     if (deviceId === "desktop-session-sync") return 0;

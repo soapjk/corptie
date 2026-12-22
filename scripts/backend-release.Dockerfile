@@ -1,5 +1,5 @@
-FROM node:24.22.2-bookworm-slim AS node
-FROM rust:1.96.0-bookworm
+FROM registry-1.docker.io/library/node:24.22.2-bookworm-slim AS node
+FROM registry-1.docker.io/library/rust:1.96.0-bookworm
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm

@@ -286,7 +286,12 @@ BACKEND_DEST="${APP_DIR}/Contents/Resources/backend"
 )
 mkdir -p "${BACKEND_DEST}"
 cp -R "${BACKEND_SOURCE}/package.json" "${BACKEND_SOURCE}/package-lock.json" "${BACKEND_SOURCE}/src" "${BACKEND_SOURCE}/scripts" "${BACKEND_SOURCE}/resources" "${BACKEND_DEST}/"
-node "${ROOT}/scripts/package-backend-release.mjs" stamp "${APP_VERSION}" "${BACKEND_DEST}" "${CORPTIE_RELEASE_COMMIT:-}"
+if [[ "${CORPTIE_BUNDLE_LINUX_X64:-0}" == 1 && "${SIGN_UPDATE}" == false ]]; then
+  echo "Building signed Linux x64 backend for offline SSH upgrades..."
+  node "${ROOT}/scripts/package-backend-release.mjs" bundle "${APP_VERSION}" "${BACKEND_DEST}" "${CORPTIE_RELEASE_COMMIT:-}"
+else
+  node "${ROOT}/scripts/package-backend-release.mjs" stamp "${APP_VERSION}" "${BACKEND_DEST}" "${CORPTIE_RELEASE_COMMIT:-}"
+fi
 mkdir -p "${BACKEND_DEST}/native"
 cp "${BACKEND_SOURCE}/native/corptie_native.node" "${BACKEND_DEST}/native/"
 # Cargo embeds the build directory as LC_ID_DYLIB. Give the packaged copy a

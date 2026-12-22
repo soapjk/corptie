@@ -81,6 +81,8 @@ function Install-CorptieHost {
         "src/application/hostWorkspaceRelay.mjs", "src/runtime/windowsHostDirectories.mjs",
         "src/runtime/windowsHostProcess.mjs", "src/runtime/windowsHostProtocol.mjs",
         "src/runtime/windowsHostWorker.mjs", "src/store/clientInventoryDatabase.mjs",
+        "src/store/repositories/projectRepository.mjs", "src/utils/timestamps.mjs",
+        "src/domain/projectTaskValidation.mjs", "src/domain/entityTitlePolicy.mjs", "src/domain/taskToolSchema.mjs",
         "src/store/workerSessionScope.mjs", "src/store/storedSessionProjection.mjs", "src/store/storedJson.mjs",
         "src/store/nativeDatabase.mjs", "src/store/queryCache.mjs", "src/store/queryCachePolicy.mjs",
         "src/store/queryObservability.mjs", "src/store/schemaVersion.mjs", "src/store/windowsHostAuthority.mjs",

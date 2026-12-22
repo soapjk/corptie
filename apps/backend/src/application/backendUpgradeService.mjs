@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { constants, createReadStream } from "node:fs";
+import { lstat, readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { compareBackendRelease, currentBuild, isRelease, releaseSource } from "./backendBuildInfo.mjs";
 import { archiveName, verifyManifest } from "../runtime/backendUpgradeRunner.mjs";
 
@@ -42,9 +44,24 @@ async function fetchAsset(fetcher, url, options) {
 
 async function signedRelease(fetcher, source, build, arch) {
   if (!source || !isRelease(build)) fail("release_unavailable");
+  const name = archiveName(build.buildId, arch);
+  if (source.directory) {
+    const file = join(source.directory, name);
+    try {
+      const manifest = file + ".json";
+      const info = await lstat(manifest);
+      if (!info.isFile() || info.size > 24576) fail("invalid_signature");
+      const { payload, signature } = JSON.parse(await readFile(manifest, "utf8"));
+      const envelope = { payload, signature };
+      const metadata = verifyManifest(envelope, source.publicKey, build, arch);
+      const archive = await lstat(file);
+      if (!archive.isFile() || archive.size !== metadata.size) fail("invalid_archive");
+      return { file, envelope, metadata };
+    } catch (error) { fail(error.upgradeCode ?? "release_unavailable"); }
+  }
   const base = new URL(source.baseURL);
   if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) fail("release_unavailable");
-  const url = base.href.replace(/\/$/u, "") + "/" + archiveName(build.buildId, arch);
+  const url = base.href.replace(/\/$/u, "") + "/" + name;
   let envelope;
   try {
     const response = await fetchAsset(fetcher, url + ".json", { signal: AbortSignal.timeout(12000) });
@@ -61,10 +78,10 @@ async function signedRelease(fetcher, source, build, arch) {
   return { url, envelope, metadata: verifyManifest(envelope, source.publicKey, build, arch) };
 }
 
-async function* transfer(response, metadata, report) {
+async function* transfer(body, metadata, report) {
   let bytes = 0, last = 0;
   const hash = createHash("sha256");
-  for await (const chunk of response.body) {
+  for await (const chunk of body) {
     bytes += chunk.byteLength;
     if (bytes > metadata.size) fail("invalid_archive");
     hash.update(chunk);
@@ -221,15 +238,20 @@ export class BackendUpgradeService {
     let supplied = false, transferError, response;
     try {
       report({ state: "transferring", progress: 0 });
-      response = await fetchAsset(this.fetcher, release.url, {
-        signal: AbortSignal.any([signal, AbortSignal.timeout(600000)]),
-        headers: { "accept-encoding": "identity" }
-      }).catch(() => fail("release_unavailable"));
-      if (response.status !== 200 || !response.body) fail("release_unavailable");
-      const length = response.headers.get("content-length");
-      if (length !== null && Number(length) !== release.metadata.size) fail("invalid_archive");
+      if (!release.file) {
+        response = await fetchAsset(this.fetcher, release.url, {
+          signal: AbortSignal.any([signal, AbortSignal.timeout(600000)]),
+          headers: { "accept-encoding": "identity" }
+        }).catch(() => fail("release_unavailable"));
+        if (response.status !== 200 || !response.body) fail("release_unavailable");
+        const length = response.headers.get("content-length");
+        if (length !== null && Number(length) !== release.metadata.size) fail("invalid_archive");
+      }
       const stream = (async function* () {
-        try { yield* transfer(response, release.metadata, report); supplied = true; }
+        const body = release.file
+          ? createReadStream(release.file, { signal, flags: constants.O_RDONLY | constants.O_NOFOLLOW })
+          : response.body;
+        try { yield* transfer(body, release.metadata, report); supplied = true; }
         catch (error) { transferError = error.upgradeCode ?? "release_unavailable"; throw error; }
       })();
       const staged = await this.#remote(host, { ...input, action: "stage" }, { signal, stream });

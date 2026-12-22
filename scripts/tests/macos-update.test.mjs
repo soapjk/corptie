@@ -308,6 +308,22 @@ test('real Sparkle signer and public-only prepublish verification reject mismatc
     assert.throws(validate, /appcast.xml/);
   });
 
+test('local production embeds Linux before signing while the public publisher uses its external assets', () => {
+  const production = readFileSync(join(root, 'scripts/rebuild-install-restart-production.sh'), 'utf8');
+  assert.match(production, /CORPTIE_BUNDLE_LINUX_X64=1 .*package-macos-installer\.sh/);
+  const branch = packaging.match(/^if \[\[ [^\n]*CORPTIE_BUNDLE_LINUX_X64.*?^fi$/ms)?.[0];
+  assert.ok(branch);
+  assert.ok(packaging.indexOf(branch) < packaging.indexOf('codesign "${SIGN_FLAGS'));
+  for (const [bundle, signed, expected] of [['1', 'false', 'bundle'], ['1', 'true', 'stamp'], ['0', 'false', 'stamp']]) {
+    const result = spawnSync('/bin/bash', ['-euc', 'node() { echo "$2 $3 $4"; }\n' + branch], {
+      env: { ROOT: root, CORPTIE_BUNDLE_LINUX_X64: bundle, SIGN_UPDATE: signed, APP_VERSION: '1.2.3', BACKEND_DEST: '/staged backend' },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim().split('\n').at(-1), expected + ' 1.2.3 /staged backend');
+  }
+});
+
 test('release entry point requires advancing versions and verified assets before promoting a draft', () => {
   const code = publishing.match(/node - .*<<'JS'\n([\s\S]*?)\nJS\n/)[1];
   const compare = version => spawnSync(process.execPath, ['-', 'v1.2.3', version], { input: code }).status;

@@ -1,4 +1,5 @@
 import { createRequire } from "node:module";
+import { resolve } from "node:path";
 import { EXPECTED_SCHEMA_VERSION } from "../store/schemaVersion.mjs";
 
 const backend = createRequire(import.meta.url)("../../package.json");
@@ -28,7 +29,16 @@ export function backendBuildInfo(metadata, platform = process.platform, arch = p
 }
 
 export const currentBuild = backendBuildInfo(backend.corptieRelease);
-export const releaseSource = backend.corptieBackendUpdates ? Object.freeze({ ...backend.corptieBackendUpdates }) : null;
+export function backendReleaseSource(updates, backendDir = resolve(import.meta.dirname, "../..")) {
+  if (!updates) return null;
+  // The packaged application owns the location. Neither the client nor the
+  // remote device supplies a filesystem path.
+  return Object.freeze(updates.bundled === true
+    ? { directory: resolve(backendDir, "releases"), publicKey: updates.publicKey }
+    : { baseURL: updates.baseURL, publicKey: updates.publicKey });
+}
+
+export const releaseSource = backendReleaseSource(backend.corptieBackendUpdates);
 
 export function compareBackendRelease(current, target, supersedes = []) {
   if (!isRelease(current)) return "requires_adoption";
