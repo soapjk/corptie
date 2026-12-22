@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { requireSessionOwner } from "./clientSessionOwnershipCommands.mjs";
 import { deviceError, pairedDeviceActor } from "./clientDeviceAuthority.mjs";
-import { validateEntityName, validateTaskInput } from "../domain/projectTaskValidation.mjs";
+import { validateWorkerSessionInput } from "../domain/projectTaskValidation.mjs";
 import { TASK_PRIORITIES } from "../domain/taskToolSchema.mjs";
 import { taskHierarchyCapabilities } from "./taskHierarchyService.mjs";
 import { normalizeSelection } from "../utils/newSessionDefaults.mjs";
@@ -12,20 +12,19 @@ const providerFields = ["providerId", "model", "reasoningLevel"];
 const legacyFields = ["requestId", ...legacyTaskFields, ...providerFields];
 const fields = [...legacyFields, "parentLogicalSessionId"];
 
-// Resource allocation precedes the worker route. Never accept a second
-// independently supplied parent resource from a desktop or paired client.
+// Resolve the public parent once. Only its current worker can own the child.
 export async function resolveCreationParent(store, input) {
   const { parentLogicalSessionId, ...task } = input;
-  if (Object.hasOwn(task, "parentTaskId")) throw deviceError("INVALID_TASK_CREATION", 400);
+  if (Object.hasOwn(task, "parentWorkerSessionId")) throw deviceError("INVALID_TASK_CREATION", 400);
   if (parentLogicalSessionId == null) return task;
   const parent = await requireSessionOwner(store, parentLogicalSessionId, { creationParent: true });
-  if (!parent.taskId || parent.projectId !== task.projectId || !parent.isCurrentWorker)
+  if (parent.logicalSessionId !== parentLogicalSessionId || parent.projectId !== task.projectId || !parent.isCurrentWorker)
     throw deviceError("SESSION_PARENT_SCOPE_MISMATCH", 403);
-  return { ...task, parentTaskId: parent.taskId };
+  return { ...task, parentWorkerSessionId: parent.logicalSessionId };
 }
 
 /** Read-only, Project-scoped choices; never expose configuration, paths, or Provider envelopes. */
-export async function clientTaskCreationCatalog(api, identity, sourceID, query, projectID = null) {
+export async function clientWorkerSessionCreationCatalog(api, identity, sourceID, query, projectID = null) {
   if ([...query.keys()].some(key => key !== "providerId") || query.getAll("providerId").length > 1) {
     throw deviceError("INVALID_QUERY", 400);
   }
@@ -84,12 +83,12 @@ export async function clientTaskCreationCatalog(api, identity, sourceID, query, 
 }
 
 /** Device boundary only; creation and Provider operations remain in the shared application service. */
-export async function createClientTask(api, identity, sourceID, input, revalidateIdentity = null, projectID = null) {
+export async function createClientWorkerSession(api, identity, sourceID, input, revalidateIdentity = null, projectID = null) {
   // Only the authenticated Project route supplies projectID. A direct user has
   // no source Session. Keep that absence explicit in the receipt and journal.
   const direct = projectID !== null;
   if (direct && (!projectID || projectID !== input?.projectId)) throw deviceError("TASK_OUTSIDE_PROJECT", 403);
-  if (direct && (identity?.kind === "local_user" || !/^[A-Za-z0-9_:-]{1,128}$/.test(identity?.deviceId ?? "")))
+  if (identity?.kind === "local_user" || typeof identity?.deviceId !== "string" || !/^[A-Za-z0-9_:-]{1,128}$/.test(identity.deviceId))
     throw deviceError("INVALID_CREDENTIAL", 401);
   if (!input || typeof input !== "object" || Array.isArray(input)
       || Object.keys(input).some(key => !fields.includes(key))
@@ -113,9 +112,9 @@ export async function createClientTask(api, identity, sourceID, input, revalidat
     if (existing.payload_hash !== fingerprint) throw deviceError("IDEMPOTENCY_CONFLICT", 409);
     return api.receipt(identity, input.requestId);
   }
-  const taskInput = validateTaskInput(await resolveCreationParent(api.store, Object.fromEntries(taskFields.filter(key => input[key] !== undefined)
-    .map(key => [key, input[key]]))));
-  validateEntityName(taskInput.title, "title", "Task");
+  const creationFields = Object.fromEntries(taskFields.filter(key => input[key] !== undefined)
+    .map(key => [key, input[key]]));
+  const taskInput = validateWorkerSessionInput(await resolveCreationParent(api.store, creationFields), "create");
   if (!api.taskCreation) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
   const source = direct ? null : await api.session(sourceID);
   const sessionId = source?.sessionId ?? "";
@@ -158,23 +157,29 @@ export async function createClientTask(api, identity, sourceID, input, revalidat
       ...(direct ? { actor, revalidate: () => {
         if (revalidateIdentity && revalidateIdentity().deviceId !== identity.deviceId) throw deviceError("INVALID_CREDENTIAL", 401);
       } } : {}) });
-    if (typeof result?.task?.id !== "string" || typeof result?.session?.id !== "string"
-        || (direct && !/^(logical|session):\S{1,504}$/.test(result.logicalSessionId ?? ""))) {
-      throw new Error("Creation result is not a complete Task/Session binding");
+    const session = result?.session;
+    const workerSessionId = session?.workerSessionId;
+    if (typeof workerSessionId !== "string" || !/^(logical|session):\S{1,504}$/.test(workerSessionId)
+        || !session.id || typeof session.id !== "string" || session.sessionKind !== "worker"
+        || session.logicalSessionId !== workerSessionId || session.awaitingStartupBinding
+        || session.projectId !== taskInput.projectId || session.agentId !== taskInput.mainAgentId
+        || (session.parentLogicalSessionId ?? null) !== (taskInput.parentWorkerSessionId ?? null)
+        || (direct && result.logicalSessionId !== workerSessionId)) {
+      throw new Error("Worker Session creation returned a different or incomplete binding");
     }
     await api.update(identity.deviceId, input.requestId, "completed", null,
-      { taskId: result.task.id, sessionId: result.session.id, projectId: taskInput.projectId,
-        ...(direct ? { logicalSessionId: result.logicalSessionId } : {}) });
+      { workerSessionId, sessionId: session.id, projectId: taskInput.projectId,
+        ...(direct ? { logicalSessionId: workerSessionId } : {}) });
   } catch (error) {
     // The Task may already exist even if companion Session startup failed.
     // Never represent a partial write as a pre-dispatch rejection or auto-replay it.
-    const saved = error.taskId ? await api.store.getTask(error.taskId) : null;
+    const saved = error.workerSessionId ? await api.store.getWorkerSession(error.workerSessionId) : null;
     if (saved?.project_id === taskInput.projectId && error.startupOperationId && !error.creationPending) {
       await api.update(identity.deviceId, input.requestId, "failed", error.code,
-        { taskId: saved.id, projectId: saved.project_id, sessionId: "", startupOperationId: error.startupOperationId });
+        { workerSessionId: saved.id, projectId: saved.project_id, sessionId: "", startupOperationId: error.startupOperationId });
     } else if (error.taskCreationRejectedBeforePersistence === true || error.creationRecovery?.status === "failed") {
       await api.update(identity.deviceId, input.requestId, "rejected", error.code ?? "TASK_CREATION_REJECTED");
-    } else await api.update(identity.deviceId, input.requestId, "unknown", "TASK_CREATION_OUTCOME_UNCERTAIN");
+    } else await api.update(identity.deviceId, input.requestId, "failed", "TASK_CREATION_OUTCOME_UNCERTAIN");
   } finally { api.inFlight.delete(key); }
   return api.receipt(identity, input.requestId);
 }

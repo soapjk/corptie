@@ -5,8 +5,9 @@ export const providerSessionLifecycleDomainHandlers = Object.freeze({
   readSessionExecutionContext(store, input = {}) {
     assertWorker();
     const session = store.getSession(input.sessionId);
-    const logicalSession = (input.logicalSessionId ? store.getLogicalSession(input.logicalSessionId) : null)
-      ?? store.getLogicalSessionByLegacySessionId(input.sessionId);
+    const logicalSession = input.logicalSessionId ? store.getLogicalSession(input.logicalSessionId)
+      : store.getLogicalSessionByLegacySessionId(input.sessionId);
+    if (input.logicalSessionId && logicalSession?.logicalSessionId !== input.logicalSessionId) throw routeError();
     assertSessionRoute(session, logicalSession);
     return { session, logicalSession };
   },

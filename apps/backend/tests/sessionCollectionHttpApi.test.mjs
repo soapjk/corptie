@@ -27,11 +27,11 @@ function fixture() {
     unifiedErrorStatus: () => 400,
     sessionTitleErrorPayload: (error) => ({ error: error.message, suggestedTitle: error.suggestedTitle })
   };
-  function dispatch(path, method = "GET", body = {}) {
+  function dispatch(path, method = "GET", body = {}, headers = {}, remoteAddress = "127.0.0.1") {
     let resolve;
     const result = new Promise((done) => { resolve = done; });
     const handled = handleSessionCollectionHttpRequest({ ...dependencies,
-      request: { method, body }, response: { resolve }, url: new URL(path, "http://localhost") });
+      request: { method, body, headers, socket: { remoteAddress } }, response: { resolve }, url: new URL(path, "http://localhost") });
     return { handled, result };
   }
   return { calls, cursor, dependencies, dispatch };
@@ -80,9 +80,22 @@ test("creation preserves provider selection and structured title failures", asyn
 test("fork preview and creation remain separate and unsupported methods fall through", async () => {
   const f = fixture();
   assert.equal((await f.dispatch("/sessions/public%2Fid/fork?itemId=item").result).status, 200);
-  assert.deepEqual(f.calls[0], ["preview", "public/id", "item"]);
+  assert.deepEqual(f.calls[0], ["preview", "public/id", "item", { actorId: "user:local-macos" }]);
   assert.equal((await f.dispatch("/sessions/public%2Fid/fork", "POST", { itemId: "item" }).result).status, 201);
-  assert.deepEqual(f.calls[1], ["fork", "public/id", { itemId: "item" }]);
+  assert.deepEqual(f.calls[1], ["fork", "public/id", { itemId: "item" }, { actorId: "user:local-macos" }]);
   assert.equal(f.dispatch("/sessions", "DELETE").handled, false);
   assert.equal(f.dispatch("/sessions/public/fork", "PATCH").handled, false);
+});
+
+test("desktop fork rejects remote requests, browser origins and Session credentials", async () => {
+  const f = fixture();
+  for (const method of ["GET", "POST"]) {
+    for (const [headers, address] of [[{}, "192.0.2.1"], [{ origin: "https://invalid.example" }],
+      [{ "x-corptie-logical-session-id": "session:one" }], [{ "x-corptie-role-id": "agent:one" }]]) {
+      const result = await f.dispatch("/sessions/a/fork?itemId=i", method, {}, headers, address).result;
+      assert.equal(result.status, 403);
+      assert.equal(result.body.code, "LOCAL_USER_REQUIRED");
+    }
+  }
+  assert.deepEqual(f.calls, []);
 });

@@ -1,3 +1,4 @@
+import { canonicalJson, verifyStartupReceipt } from "../contracts/projectSessionStartupReceipt.mjs";
 import { AsyncResource } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
@@ -72,8 +73,8 @@ export class ProjectSessionStartupCoordinator {
     return promise;
   }
 
-  async cancelForTaskDeletion(taskId) {
-    const operations = await this.#database("listActiveTaskStartups",taskId);
+  async cancelForWorkerSessionDeletion(workerSessionId) {
+    const operations = await this.#database("listActiveWorkerSessionStartups",workerSessionId);
     for (const row of operations) {
       const running = this.inFlight.get(row.startup_operation_id);
       if (running) await running.catch(() => {});
@@ -114,8 +115,8 @@ export class ProjectSessionStartupCoordinator {
 
   async #cleanupFailedChild(operation) {
     if (!this.requestFailedChildCleanup || !TERMINAL_FAILURE_STATES.has(operation.state)) return;
-    const task = await this.store.getTask(operation.task_id);
-    if (!task?.parent_task_id || task.creation_state !== "failed" || task.deletion_status === "deleted" ||
+    const task = await this.store.getWorkerSession(operation.worker_session_id);
+    if (!task?.parent_logical_session_id || task.creation_state !== "failed" || task.deletion_status === "deleted" ||
         operation.initial_turn_state === "accepted") return;
     try {
       await this.requestFailedChildCleanup(operation);
@@ -140,14 +141,12 @@ export class ProjectSessionStartupCoordinator {
     return result;
   }
   verifyReceipt(receipt) {
-    if (!receipt || receipt.schemaVersion !== 2 || receipt.status !== "ready") return false;
-    const { receiptHash, ...unsigned } = receipt;
-    return sha256(canonicalJson(unsigned)) === receiptHash;
+    return verifyStartupReceipt(receipt);
   }
 
   async #drive(operationId, authorization = null) {
     const operation = (await this.#operation(operationId));
-    const timing = createStartupTiming({ startupOperationId: operationId, taskId: operation?.task_id,
+    const timing = createStartupTiming({ startupOperationId: operationId, workerSessionId: operation?.worker_session_id,
       providerId: operation?.provider_id, attempt: operation?.attempt });
     return timing.measure("startup.total", span => this.#driveMeasured(operationId, span, authorization));
   }
@@ -178,7 +177,7 @@ export class ProjectSessionStartupCoordinator {
           }
           operation=await this.#database("reconcileAbandonedStartupEffect",operation,effect,recovered);
           if(TERMINAL_FAILURE_STATES.has(operation.state)) {
-            this.onChanged("TaskChanged",{action:"startup-failed",entity:await this.store.getTask(operation.task_id)});
+            this.onChanged("WorkerSessionChanged",{action:"startup-failed",entity:await this.store.getWorkerSession(operation.worker_session_id)});
             await this.#cleanupFailedChild(operation);
             return this.#failureView(operation);
           }
@@ -209,7 +208,7 @@ export class ProjectSessionStartupCoordinator {
           });
           const [prepared] = await Promise.allSettled([timing.measure("startup.worktree.prepare", span => this.prepareWorktree({
             startupOperationId: operationId,
-            taskId: operation.task_id,
+            workerSessionId: operation.worker_session_id,
             repositoryId: operation.repository_id,
             idempotencyKey: operation.idempotency_key,
             startupTiming: span, sessionContext, onDirectoryReady
@@ -223,7 +222,7 @@ export class ProjectSessionStartupCoordinator {
         } catch (error) {
           throw phaseFailure(error, "START_WORKTREE_PREPARATION_FAILED", "worktree_preparation");
         }
-      } else if (allocation && !(await this.store.getTask(operation.task_id))?.parent_task_id) {
+      } else if (allocation && !(await this.store.getWorkerSession(operation.worker_session_id))?.parent_logical_session_id) {
         allocation = await timing.measure("startup.worktree.reverify", span => this.#verifiedAllocation(operation, allocation, span));
       }
 
@@ -288,9 +287,9 @@ export class ProjectSessionStartupCoordinator {
         }
         (await this.#assertNotDeleting(operation));
         const ready = (await this.#commitReady(operation, allocation));
-        await this.providerProjectSessionPort.sessionReady?.({ startupOperationId: operationId, session, providerBindingId: ready.activeProviderBindingId, taskId: operation.task_id }).catch(error =>
+        await this.providerProjectSessionPort.sessionReady?.({ startupOperationId: operationId, session, providerBindingId: ready.activeProviderBindingId, workerSessionId: operation.worker_session_id }).catch(error =>
           console.warn("[task-start] Tool attachment failed", error.code, error.message));
-        this.onChanged("TaskChanged",{action:"startup-ready",entity:ready.task});
+        this.onChanged("WorkerSessionChanged",{action:"startup-ready",entity:ready.task});
         this.#notifyReady(ready);
         return this.#finishReady((await this.#operation(operationId)), ready.idempotentReplay);
       }
@@ -372,8 +371,8 @@ export class ProjectSessionStartupCoordinator {
       schemaVersion: 2,
       startupOperationId: operation.startup_operation_id,
       projectId: operation.project_id,
-      taskId: operation.task_id,
-      logicalSessionId: operation.logical_session_id ?? null,
+      workerSessionId: operation.worker_session_id,
+      logicalSessionId: operation.worker_session_id,
       repositoryId: allocation.repositoryId,
       worktreeId: allocation.worktreeId,
       canonicalWorktreePath: allocation.canonicalWorktreePath,
@@ -446,8 +445,10 @@ export class ProjectSessionStartupCoordinator {
       }
       // The external effect returned but its evidence did not commit (or its
       // ACK was lost). Preserve the claim even for a local CAS conflict.
-      error.outcome="unknown";
-      throw error;
+      if (unknownOutcome(error)) throw error;
+      throw Object.assign(new Error("Startup effect requires reconciliation.", { cause: error }), {
+        code: "START_EFFECT_OUTCOME_UNKNOWN", statusCode: 409, retryable: false
+      });
     }
   }
   async #failAndCompensate(operation, error) {
@@ -491,7 +492,7 @@ export class ProjectSessionStartupCoordinator {
     }
     completedSteps.push("task_claim_released");
     await this.#database("completeProjectSessionCompensation",current,{status:manualRequired?'manual_required':'completed',completedSteps,failedStep},errorCode);
-    this.onChanged("TaskChanged",{action:"startup-failed",entity:await this.store.getTask(current.task_id)});
+    this.onChanged("WorkerSessionChanged",{action:"startup-failed",entity:await this.store.getWorkerSession(current.worker_session_id)});
   }
   async #recordInitialTurnFailure(operation, error) { return this.#database("recordProjectSessionInitialTurnFailure", operation, errorDTO(error)); }
   async #takeLease(operation) { return this.#database("takeProjectSessionStartupLease", operation); }
@@ -572,7 +573,7 @@ export class ProjectSessionStartupCoordinator {
   #operationView(operation) {
     return {
       startupOperationId: operation.startup_operation_id,
-      taskId: operation.task_id,
+      workerSessionId: operation.worker_session_id,
       state: operation.state,
       resourceVersion: operation.resource_version,
       bindingGeneration: operation.binding_generation ?? null
@@ -581,7 +582,7 @@ export class ProjectSessionStartupCoordinator {
 
   #inputFor(operation) {
     return {
-      taskId: operation.task_id,
+      workerSessionId: operation.worker_session_id,
       assigneeAgentId: operation.assignee_agent_id,
 
       providerId: operation.provider_id,
@@ -677,16 +678,6 @@ function phaseForState(state) {
   })[state] ?? "startup";
 }
 
-function canonicalJson(value) {
-  return JSON.stringify(sortValue(value));
-}
-
-function sortValue(value) {
-  if (Array.isArray(value)) return value.map(sortValue);
-  if (!value || typeof value !== "object") return value;
-  return Object.fromEntries(Object.keys(value).sort().map((key) => [key, sortValue(value[key])]));
-}
-
 function sha256(value) {
   return createHash("sha256").update(value).digest("hex");
 }
@@ -766,5 +757,5 @@ function coded(code, message, statusCode = 409, retryable = false, extra = {}) {
 }
 
 
-function unknownOutcome(error) { return error?.outcome==='unknown' || error?.committed === true || error?.code==='START_EFFECT_OUTCOME_UNKNOWN' || ['ETIMEDOUT','ECONNRESET','ABORT_ERR'].includes(error?.code); }
+function unknownOutcome(error) { return error?.outcome==='unknown' || error?.committed === true || ['START_EFFECT_OUTCOME_UNKNOWN','WORKSPACE_EFFECT_OUTCOME_UNKNOWN','ETIMEDOUT','ECONNRESET','ABORT_ERR'].includes(error?.code); }
 function errorDTO(error) { return {code:error?.code,message:error?.message,statusCode:error?.statusCode,retryable:error?.retryable,stage:error?.stage,causeCode:error?.causeCode}; }

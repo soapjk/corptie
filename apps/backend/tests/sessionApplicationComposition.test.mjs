@@ -13,9 +13,40 @@ import { buildProjectSessionContext } from "../src/application/projectSessionCon
 import { EXECUTION_CHECKLIST_INSTRUCTIONS } from "../src/application/executionChecklistInstructions.mjs";
 import { FIRST_RUN_GUIDE_TOOL } from "../src/application/firstRunProductGuide.mjs";
 
+test("worker startup binds only the reserved logical identity and preserves the native Provider thread", async () => {
+  const context = { source: "entity", workerSessionId: "session:worker", reservedSessionId: "session:projection",
+    actorId: "agent:one", projectId: "work:one" };
+  const input = { providerId: "test", session: { id: "native:one" }, input: { sessionKind: "worker" }, context };
+  const binding = { state: "active", bindingId: "binding:one", providerId: "test", providerSessionId: "native:one" };
+  const route = { logicalSessionId: context.workerSessionId, legacySessionId: context.reservedSessionId, activeBinding: binding };
+  let current, commits = 0;
+  const service = createProductionComposition({
+    agentProviderRegistry: {},
+    store: {
+      persistCreatedProviderSession: ({ session }) => {
+        assert.equal(session.id, context.reservedSessionId);
+        assert.equal(session.external.sessionId, "native:one");
+        return { ...session, workerSessionId: context.workerSessionId, projectId: context.projectId, sessionKind: "worker" };
+      },
+      commitCreatedSessionReservation: reference => { commits++; return reference; }
+    },
+    ensureLogicalRouteForProviderSession: async () => current
+  });
+  for (current of [null, { ...route, logicalSessionId: "session:other" }, { ...route, legacySessionId: "session:other" },
+    { ...route, activeBinding: null }, { ...route, activeBinding: { ...binding, state: "invalid" } }]) {
+    await assert.rejects(service.bindCreatedSession(input), { code: "SESSION_BINDING_CHANGED" });
+  }
+  assert.equal(commits, 0);
+  current = route;
+  const result = await service.bindCreatedSession(input);
+  assert.equal(result.logicalSessionId, context.workerSessionId);
+  assert.equal(result.sessionId, context.reservedSessionId);
+  assert.equal(commits, 1);
+});
+
 function verificationToolHost() {
   return new ToolHostService({ registry: {}, resolveInvocation: input => input, catalog: new HostToolCatalog([
-    { id: "verification", tools: verificationBudgetDynamicTools, authorize: ({ metadata }) => Boolean(metadata?.taskId), execute: () => null }
+    { id: "verification", tools: verificationBudgetDynamicTools, authorize: ({ metadata }) => Boolean(metadata?.workerSessionId), execute: () => null }
   ]) });
 }
 
@@ -68,9 +99,9 @@ for (const providerId of ["codex-app-server", "claude-sdk", "openclacky"]) {
 
 for (const providerId of ["codex-app-server", "claude-code", "openclacky"]) {
   test(`${providerId}: custom startup and subsequent Worker messages both receive automatic checklist guidance`, async () => {
-    const session = { id: "session:existing", sessionKind: "worker", taskId: "task:one", projectId: "work:one", status: "complete" };
-    const task = { id: "task:one", project_id: "work:one", title: "Project", revision: 1, resource_version: 1, lifecycle_state: "in_progress" };
-    const reference = { sessionId: session.id, logicalSessionId: "logical:existing", providerId,
+    const session = { id: "session:existing", sessionKind: "worker", workerSessionId: "session:one", projectId: "work:one", status: "complete" };
+    const task = { id: "session:one", project_id: "work:one", title: "Project", revision: 1, ownership_revision: 1, lifecycle_state: "in_progress" };
+    const reference = { sessionId: session.id, logicalSessionId: session.workerSessionId, providerId,
       providerSessionId: "native:existing", bindingId: "binding:existing", metadata: { session } };
     const sent = [];let remaining=1;
     const registry = new AgentProviderRegistry([new CallbackAgentProvider({ id: providerId, displayName: providerId,
@@ -81,8 +112,8 @@ for (const providerId of ["codex-app-server", "claude-code", "openclacky"]) {
       }
     })]);
     const service = createSessionApplicationComposition({
-      store: { selectAll: () => [], getSession: () => session, assertLogicalProjectSessionBinding: () => ({ taskId: task.id }),
-        getTask: () => task, getProject: () => ({ id: "work:one", name: "Project" }), selectOne: () => null,
+      store: { selectAll: () => [], getSession: () => session, assertLogicalProjectSessionBinding: () => ({ workerSessionId: task.id }),
+        getWorkerSession: () => task, getProject: () => ({ id: "work:one", name: "Project" }), selectOne: () => null,
         getSessionToolCatalogMaterialization: () => null },
       agentProviderRegistry: registry, sessionBindingRepository: { resolve: () => reference },
       toolHostService: verificationToolHost(),
@@ -275,16 +306,16 @@ test("deletion delegates the exact binding to one durable command", async () => 
 });
 
 test("Worker message context injects bounded selected references after the Session scope", async () => {
-  const session = { id: "session:worker", sessionKind: "worker", taskId: "task:one", projectId: "work:one" };
-  const task = { id: "task:one", project_id: "work:one", title: "Task one", description: "Build it",
-    acceptance_criteria: "Verified", verification_criteria: "Run tests", revision: 1, resource_version: 1 };
-  const reference = { sessionId: session.id, logicalSessionId: "logical:one", bindingId: "binding:one" };
+  const session = { id: "session:worker", sessionKind: "worker", workerSessionId: "session:one", projectId: "work:one" };
+  const task = { id: "session:one", project_id: "work:one", title: "Task one", description: "Build it",
+    acceptance_criteria: "Verified", verification_criteria: "Run tests", revision: 1, ownership_revision: 1 };
+  const reference = { sessionId: session.id, logicalSessionId: session.workerSessionId, bindingId: "binding:one" };
   const calls = [];
   const service = createSessionApplicationComposition({
     store: { selectAll: () => [],
       getSession: () => session,
-      assertLogicalProjectSessionBinding: () => ({ taskId: task.id }),
-      getTask: () => task,
+      assertLogicalProjectSessionBinding: () => ({ workerSessionId: task.id }),
+      getWorkerSession: () => task,
       getProject: () => ({ id: "work:one", name: "Project one" }),
       selectOne: () => null,
       getSessionToolCatalogMaterialization: () => null
@@ -313,18 +344,18 @@ test("Worker message context injects bounded selected references after the Sessi
 });
 
 test("Worker message context retains user-saved Global preferences independently of optional recall", async () => {
-  const session = { id: "session:worker", sessionKind: "worker", taskId: "task:one",
+  const session = { id: "session:worker", sessionKind: "worker", workerSessionId: "session:one",
     projectId: "work:one", agentId: "agent:one" };
-  const task = { id: "task:one", project_id: "work:one", title: "Task one",
-    description: "Build it", revision: 1, resource_version: 1 };
-  const reference = { sessionId: session.id, logicalSessionId: "logical:one", bindingId: "binding:one" };
+  const task = { id: "session:one", project_id: "work:one", title: "Task one",
+    description: "Build it", revision: 1, ownership_revision: 1 };
+  const reference = { sessionId: session.id, logicalSessionId: session.workerSessionId, bindingId: "binding:one" };
   const statuses = [];
   const globalRecall = { id: "recall:global", mode: "always_on",
     memories: [{ id: "memory:global", content: "Run one combined test pass after development." }] };
   const service = createSessionApplicationComposition({
     store: { selectAll: () => [], getSession: () => session,
-      assertLogicalProjectSessionBinding: () => ({ taskId: task.id }),
-      getTask: () => task, getProject: () => ({ id: "work:one", name: "Project one" }),
+      assertLogicalProjectSessionBinding: () => ({ workerSessionId: task.id }),
+      getWorkerSession: () => task, getProject: () => ({ id: "work:one", name: "Project one" }),
       selectOne: () => null, getSessionToolCatalogMaterialization: () => null },
     agentProviderRegistry: {}, sessionBindingRepository: { resolve: () => reference },
     artifactService: { indexForSession: () => assert.fail("ordinary messages must not build Artifact directories") },
@@ -413,16 +444,16 @@ for (const providerId of ['codex-app-server', 'claude-code', 'openclacky']) {
     test(`${providerId}/${sessionKind}: optional classification cannot delay or replace the real send`, async () => {
       const { MemoryTopicService } = await import('../src/application/memoryTopicService.mjs');
       const session = { id: 'session:fast', title: 'Fast', sessionKind, status: 'complete',
-        agentId: 'agent:one', projectId: 'work:one', taskId: 'task:one' };
+        agentId: 'agent:one', projectId: 'work:one', workerSessionId: sessionKind === 'worker' ? 'session:one' : null };
       const reference = { sessionId: session.id, providerId, providerSessionId: 'thread:one',
-        logicalSessionId: 'logical:fast', bindingId: 'binding:fast', metadata: { session } };
-      const task = { id: session.taskId, title: 'Required task', description: 'Keep required scope',
-        project_id: session.projectId, revision: 1, resource_version: 1, lifecycle_state: 'in_progress' };
+        logicalSessionId: session.workerSessionId ?? 'logical:fast', bindingId: 'binding:fast', metadata: { session } };
+      const task = { id: session.workerSessionId, title: 'Required task', description: 'Keep required scope',
+        project_id: session.projectId, revision: 1, ownership_revision: 1, lifecycle_state: 'in_progress' };
       let classificationCalls = 0, sends = 0;
       const store = { selectAll: () => [], getSession: () => session, getSessionMemoryTopics: () => null,
         getLogicalSessionByLegacySessionId: () => null, getRuntimeState: () => null,
-        assertLogicalProjectSessionBinding: () => ({ taskId: task.id }),
-        getTask: () => task, getProject: () => ({ id: session.projectId, name: 'Required Project' }),
+        assertLogicalProjectSessionBinding: () => ({ workerSessionId: task.id }),
+        getWorkerSession: () => task, getProject: () => ({ id: session.projectId, name: 'Required Project' }),
         selectOne: () => null, getSessionToolCatalogMaterialization: () => null };
       const topics = new MemoryTopicService({ store,
         classify: () => { classificationCalls++; return new Promise(() => {}); } });
@@ -498,7 +529,7 @@ function createSessionApplicationComposition(options) {
     assertSessionMessageDispatchAllowed: (...args) => seed.assertSessionMessageDispatchAllowed?.(...args),
     readSessionDispatchContext: async ({ reference }) => {
       const session = seed.getSession(reference.sessionId);
-      const task = session.taskId ? seed.getTask?.(session.taskId) : null;
+      const task = session.workerSessionId ? seed.getWorkerSession?.(session.workerSessionId) : null;
       const baseContext = session.sessionKind === 'worker'
         ? buildProjectSessionContext({ session, task, project: seed.getProject?.(session.projectId), artifactReferences: [] })
         : session.sessionKind === 'projectChat' ? await options.projectChatContextService.build(session.projectId, session) : null;

@@ -95,6 +95,9 @@ export class SessionApplicationService {
 
   // Keep process-local objects out of the Tool Host, policy and Store contracts.
   async createSession(providerId, input = {}, { startupTiming, runtimeWarmup, ...context } = {}) {
+    if (context.forkSource && context.forkSource.reference?.providerId !== providerId) {
+      throw new TypeError("A conversation fork must retain its Provider.");
+    }
     // Rebinding/recovery reuses an existing product title; it is not a rename.
     if (context.deferSessionBinding !== true && input.title !== undefined) {
       validateEntityName(input.title, "title", "Chat");
@@ -140,15 +143,18 @@ export class SessionApplicationService {
           }))
         : null;
     const forkSource = context.forkSource ?? null;
-    if (forkSource && forkSource.reference?.providerId !== providerId) {
-      throw new TypeError("A conversation fork must retain its Provider.");
-    }
     const session = await measureStartup(startupTiming, forkSource ? "session.provider.fork" : "session.provider.create", () => this.registry.invoke(
       providerId,
       forkSource ? AGENT_PROVIDER_CAPABILITIES.SESSION_FORK : AGENT_PROVIDER_CAPABILITIES.SESSION_CREATE,
       toolHost ? { ...preparedInput, toolHost } : preparedInput,
       runtimeWarmup && !forkSource ? { ...context, runtimeWarmup } : context
     ));
+    // A broken adapter may return the source itself. Never bind or run
+    // creation rollback (which deletes the native thread) against that source.
+    if (forkSource && [session.id, session.external?.threadId, session.external?.sessionId].some(
+      id => id && [forkSource.reference.providerSessionId, forkSource.reference.sessionId].includes(id))) {
+      throw Object.assign(new Error("The Provider did not create an independent thread."), { code: "FORK_IDENTITY_UNVERIFIED" });
+    }
     let reference = null;
     try {
       reference = this.bindCreatedSession && context.deferSessionBinding !== true
@@ -285,7 +291,7 @@ export class SessionApplicationService {
     const reference = context.resolvedReference
       ? normalizeSessionReference(context.resolvedReference, sessionId)
       : await this.referenceFor(sessionId);
-    assertTaskNotArchived(reference);
+    assertWorkerSessionNotArchived(reference);
     assertExpectedBinding(reference, context);
     const executionPolicy = await this.resolveExecutionPolicy({ reference, context });
     const storedSession = reference.metadata?.session ?? context.before ?? null;
@@ -316,7 +322,7 @@ export class SessionApplicationService {
       logicalSessionId: reference.logicalSessionId ?? null,
       sessionKind: storedSession?.sessionKind ?? context.sessionKind ?? "legacy",
       projectId: normalizedText(storedSession?.projectId) ?? normalizedText(context.projectId),
-      taskId: normalizedText(storedSession?.taskId) ?? normalizedText(context.taskId),
+      workerSessionId: normalizedText(storedSession?.workerSessionId) ?? normalizedText(context.workerSessionId),
       ...(reference.bindingId ? { providerBindingId: reference.bindingId } : {})
     });
     const attachesToolHost = Boolean(this.toolHostService
@@ -332,7 +338,7 @@ export class SessionApplicationService {
       reference.routingVersion ?? "unversioned",
       normalizedText(readinessContext.actorId) ?? "actorless",
       normalizedText(readinessContext.projectId) ?? "workless",
-      normalizedText(readinessContext.taskId) ?? "taskless",
+      normalizedText(readinessContext.workerSessionId) ?? "taskless",
       readinessContext.activeTurn === true ? "active-turn" : "idle-turn",
       readinessContext.sessionKind,
       context.forceProviderResume === true ? "forced-resume" : "readiness",
@@ -444,7 +450,7 @@ export class SessionApplicationService {
       sessionKind: storedSession?.sessionKind ?? context.sessionKind ?? "legacy",
       sessionPurpose: storedSession?.sessionPurpose,
       projectId: storedSession?.projectId ?? context.projectId ?? null,
-      taskId: storedSession?.taskId ?? context.taskId ?? null,
+      workerSessionId: storedSession?.workerSessionId ?? context.workerSessionId ?? null,
       sessionId: reference.sessionId,
       logicalSessionId: reference.logicalSessionId ?? null,
       ...(reference.bindingId ?? reference.providerBindingId
@@ -503,7 +509,7 @@ export class SessionApplicationService {
     return this.#deleteSession(sessionId, context, false);
   }
 
-  async deleteSessionForTaskDeletion(sessionId, context = {}) {
+  async deleteSessionForWorkerSessionDeletion(sessionId, context = {}) {
     return this.deleteSession(sessionId, context);
   }
 
@@ -602,7 +608,7 @@ export class SessionApplicationService {
   async restartSession(sessionId, context = {}) {
     this.invalidateSessionContext(sessionId);
     const reference = await this.referenceFor(sessionId);
-    assertTaskNotArchived(reference);
+    assertWorkerSessionNotArchived(reference);
     const audit = restartAudit(reference, context);
     this.observeLifecycle({ type: "SessionRestartRequested", ...audit });
     try {
@@ -679,7 +685,7 @@ export class SessionApplicationService {
 
   async listConversationCommands(sessionId) {
     const reference = await this.referenceFor(sessionId);
-    assertTaskNotArchived(reference);
+    assertWorkerSessionNotArchived(reference);
     const provider = this.registry.get(reference.providerId).descriptor;
     return SESSION_COMMAND_CATALOG.map(descriptor => ({
       name: descriptor.name, usage: descriptor.usage, summary: descriptor.summary,
@@ -693,7 +699,7 @@ export class SessionApplicationService {
   async validateConversationCommand(sessionId, command) {
     const descriptor = validateSessionCommand(command);
     const reference = await this.referenceFor(sessionId);
-    assertTaskNotArchived(reference);
+    assertWorkerSessionNotArchived(reference);
     if (!sessionCommandAvailability(descriptor, this.registry.get(reference.providerId).descriptor, command)) {
       throw sessionCommandError("CAPABILITY_UNSUPPORTED", "当前会话不支持此命令。", 409);
     }
@@ -705,7 +711,7 @@ export class SessionApplicationService {
     if ((await this.coordinationTurns?.enabled(reference) || this.coordinationTurns?.active?.has(reference.sessionId)) && !["help", "model", "reasoning", "rename", "stop"].includes(command.name)) {
       throw Object.assign(new Error("协调模式禁止通过原生命令执行开发，请派发给子任务。"), { code: "COORDINATION_COMMAND_DENIED" });
     }
-    assertTaskNotArchived(reference);
+    assertWorkerSessionNotArchived(reference);
     validateSessionCommand(command);
     await this.assertMessageDispatchAllowed?.(reference, context);
     const args = command.arguments;
@@ -781,7 +787,7 @@ export class SessionApplicationService {
     let reference;
     try {
       reference = resolvedReference ? normalizeSessionReference(resolvedReference, sessionId) : await this.referenceFor(sessionId);
-      assertTaskNotArchived(reference);
+      assertWorkerSessionNotArchived(reference);
       if (!preparedPolicy) {
         await this.assertMessageDispatchAllowed?.(reference, context, preparedPolicy);
       }
@@ -798,7 +804,7 @@ export class SessionApplicationService {
       executionPolicy = preparedPolicy ? preparedPolicy.executionPolicy : await this.resolveExecutionPolicy({ reference, context });
       if (agentTask?.source?.coordinationContinuation) {
         await this.coordinationTurns?.continuationFor?.(reference, { options: { agentTask: {
-          taskId: agentTask.taskId, source: { coordinationContinuation: agentTask.source.coordinationContinuation }
+          operationId: agentTask.operationId, source: { coordinationContinuation: agentTask.source.coordinationContinuation }
         } } });
       }
       const admission = await this.coordinationTurns?.admitMessage(reference, source, context.superAgentEnabled);
@@ -841,7 +847,7 @@ export class SessionApplicationService {
         : null;
       logSessionMessageLatency(context.latencyTrace, "context_assembly_completed", { durationMs: Date.now() - assemblyStartedAt });
       dispatchReference = ordinary ? reference : await this.referenceFor(reference.requestedSessionId);
-      assertTaskNotArchived(dispatchReference);
+      assertWorkerSessionNotArchived(dispatchReference);
       assertSameBinding(reference, dispatchReference);
       assertSameToolScope(reference, dispatchReference);
       if (ordinary) context.assertDispatchCurrent();
@@ -874,7 +880,7 @@ export class SessionApplicationService {
       console.info(`[worker-context-dispatch] ${JSON.stringify({
         sessionId: dispatchReference.sessionId,
         providerId: dispatchReference.providerId,
-        taskId: sessionContext.contextIntegrity.taskId,
+        workerSessionId: sessionContext.contextIntegrity.workerSessionId,
         taskRevision: sessionContext.contextIntegrity.taskRevision,
         taskDefinitionSha256: sessionContext.contextIntegrity.taskDefinitionSha256,
         corePromptSha256: sessionContext.contextIntegrity.corePromptSha256,
@@ -981,7 +987,7 @@ export class SessionApplicationService {
           purpose: "conversation-tool-advisory", activeTurn: true, allowPendingProviderObservation: true,
           actorId: session.agentId, sessionId: current.sessionId,
           logicalSessionId: current.logicalSessionId, providerBindingId: current.bindingId,
-          sessionKind: session.sessionKind, projectId: session.projectId, taskId: session.taskId
+          sessionKind: session.sessionKind, projectId: session.projectId, workerSessionId: session.workerSessionId
         });
         await this.#ensureDomains(context, context.desiredToolDomains);
       } catch (error) {
@@ -1154,7 +1160,7 @@ export class SessionApplicationService {
   async switchServiceTier(sessionId, tier, context = {}) {
     const reference = await this.referenceFor(sessionId);
     assertExpectedBinding(reference, context);
-    assertTaskNotArchived(reference);
+    assertWorkerSessionNotArchived(reference);
     if (!providerSupports(this.registry.get(reference.providerId), AGENT_PROVIDER_CAPABILITIES.SERVICE_TIER_SWITCH)) {
       throw new AgentProviderCapabilityError(reference.providerId, AGENT_PROVIDER_CAPABILITIES.SERVICE_TIER_SWITCH);
     }
@@ -1308,7 +1314,7 @@ function assertSameBinding(expected, current) {
 function assertSameToolScope(expected, current) {
   const expectedSession = expected.metadata?.session ?? null;
   const currentSession = current.metadata?.session ?? null;
-  const fields = ["agentId", "projectId", "taskId", "sessionKind"];
+  const fields = ["agentId", "projectId", "workerSessionId", "sessionKind"];
   if (fields.every((field) => (
     normalizedText(currentSession?.[field]) === normalizedText(expectedSession?.[field])
   ))) return;
@@ -1350,7 +1356,7 @@ function restartAudit(reference, context) {
     providerBindingId: reference.bindingId,
     providerSessionId: reference.providerSessionId,
     routingVersion: reference.routingVersion,
-    source: normalizedText(context.source) ?? "unknown",
+    source: normalizedText(context.source) ?? "application",
     actorId: normalizedText(context.actorId),
     actorSessionId: normalizedText(context.actorSessionId),
     idempotencyKey: normalizedText(context.idempotencyKey)
@@ -1361,7 +1367,7 @@ function normalizedText(value) {
   return typeof value === "string" && value.trim() ? value.trim() : null;
 }
 
-function assertTaskNotArchived(reference) {
+function assertWorkerSessionNotArchived(reference) {
   if (reference.metadata?.session?.archiveReason !== "taskArchived") return;
   const error = new Error("请先恢复归档 Task，再继续执行。");
   Object.assign(error, { code: "TASK_ARCHIVED", statusCode: 409 });

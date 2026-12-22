@@ -53,6 +53,10 @@ export function persistedProviderWorkspaceProof(store, input) {
   const startupBinding = store.records.providerWorkspaceBinding.startupBinding(providerBindingId);
   if (!logical || !active || actualCwd !== expectedCwd
     || !startupBinding
+    || startupBinding.worker_session_id !== logical.logicalSessionId
+    || input.trustedContext?.workerSessionId !== logical.logicalSessionId
+    || input.trustedContext?.logicalSessionId !== logical.logicalSessionId
+    || (input.legacySessionId && input.legacySessionId !== logical.legacySessionId)
     || startupBinding.logical_session_id !== logical.logicalSessionId
     || startupBinding.binding_generation !== bindingGeneration
     || startupBinding.provider_id !== active.providerId

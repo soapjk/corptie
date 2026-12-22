@@ -2,11 +2,12 @@
 export const DESKTOP_TASK_CREATOR = "user:local-macos";
 
 export function isDirectTaskCreator(source) {
-  return source === DESKTOP_TASK_CREATOR || /^user:paired-device:[A-Za-z0-9_:-]{1,128}$/.test(source);
+  return source === DESKTOP_TASK_CREATOR || (typeof source === "string"
+    && /^user:paired-device:[A-Za-z0-9_:-]{1,128}$/.test(source));
 }
 
 export const PROJECT_SESSION_START_FIELDS = Object.freeze([
-  "taskId", "assigneeAgentId", "providerId", "title",
+  "workerSessionId", "assigneeAgentId", "providerId", "title",
   "idempotencyKey", "sourceSessionId", "dispatchInitialTurn", "initialPrompt", "model", "reasoningLevel", "serviceTier"
 ]);
 
@@ -36,12 +37,10 @@ export function decodeProjectSessionStartCommand(input = {}) {
       { fields: unknown.sort() }
     );
   }
-  const taskId = namespaced(input.taskId, "task:", "TASK_NOT_FOUND", "taskId");
+  const workerSessionId = sessionIdentity(input.workerSessionId, "TASK_NOT_FOUND", "workerSessionId");
   const assigneeAgentId = decodeTaskAssigneeId(input.assigneeAgentId);
   const sourceSessionId = text(input.sourceSessionId);
-  if (!sourceSessionId || (!sourceSessionId.startsWith("session:") && !sourceSessionId.startsWith("logical:") && !isDirectTaskCreator(sourceSessionId))) {
-    throw startContractError("SOURCE_SESSION_NOT_FOUND", "sourceSessionId must identify an authenticated logical Session.");
-  }
+  if (!isDirectTaskCreator(sourceSessionId)) sessionIdentity(sourceSessionId, "SOURCE_SESSION_NOT_FOUND", "sourceSessionId");
   if (input.dispatchInitialTurn != null && typeof input.dispatchInitialTurn !== "boolean") {
     throw startContractError("INVALID_INPUT", "dispatchInitialTurn must be a boolean.");
   }
@@ -56,7 +55,7 @@ export function decodeProjectSessionStartCommand(input = {}) {
     );
   }
   return Object.freeze({
-    taskId,
+    workerSessionId,
     assigneeAgentId,
 
     providerId: requiredText(input.providerId, "PROVIDER_CAPABILITY_UNAVAILABLE", "providerId"),
@@ -104,10 +103,10 @@ export function startContractError(code, message, details = undefined) {
   return error;
 }
 
-function namespaced(value, prefix, code, field) {
+function sessionIdentity(value, code, field) {
   const normalized = text(value);
-  if (!normalized || !normalized.startsWith(prefix)) {
-    throw startContractError(code, `${field} must use the ${prefix} namespace.`);
+  if (!/^(session|logical):\S{1,504}$/.test(normalized)) {
+    throw startContractError(code, `${field} must identify a logical Session.`);
   }
   return normalized;
 }

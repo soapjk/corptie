@@ -39,7 +39,7 @@ test("a task in host coordination keeps handling the user message during a works
   const resolve = service.resolveSessionReference;
   service.resolveSessionReference = async (...args) => {
     const reference = await resolve(...args);
-    return {...reference, metadata:{...reference.metadata,session:{...reference.metadata?.session,taskId:"parent"}}};
+    return {...reference, metadata:{...reference.metadata,session:{...reference.metadata?.session,workerSessionId:"parent"}}};
   };
   service.resolveExecutionPolicy = () => "delegated-session";
   const receipt={turnId:"coordination:one",delivery:"accepted"};
@@ -580,7 +580,7 @@ test("new Session finalizes Tool Host with the authoritative binding before retu
     {
       actorId: "agent:one",
       projectId: "work:one",
-      taskId: "task:one",
+      workerSessionId: "session:one",
       sessionKind: "worker"
     }
   );
@@ -603,7 +603,7 @@ test("new Session finalizes Tool Host with the authoritative binding before retu
     providerId: "tool-host-provider",
     actorId: "agent:one",
     projectId: "work:one",
-    taskId: "task:one",
+    workerSessionId: "session:one",
     sessionKind: "worker",
     desiredToolDomains: ["artifacts"],
     purpose: "session-create-finalization",
@@ -641,7 +641,7 @@ test("existing Worker Session checks required domains after message admission", 
           sessionKind: "worker",
           agentId: "agent:worker",
           projectId: "work:one",
-          taskId: "task:one"
+          workerSessionId: "session:one"
         }
       }
     }),
@@ -1325,13 +1325,13 @@ test("Task deletion propagates an unconfirmed Provider deletion", async () => {
         reference.sessionId,
         providerError.code,
         context.source,
-        context.taskId
+        context.workerSessionId
       ]);
     }
   });
 
-  await assert.rejects(service.deleteSessionForTaskDeletion("logical:task-owned", {
-    source: "task-deletion", taskId: "task:owned"
+  await assert.rejects(service.deleteSessionForWorkerSessionDeletion("logical:task-owned", {
+    source: "task-deletion", workerSessionId: "session:owned"
   }), {code:"PROVIDER_REQUEST_TIMEOUT"});
   assert.deepEqual(calls,[]);
 
@@ -1379,7 +1379,7 @@ test("explicit Provider refusal preserves ordinary Sessions while Task deletion 
   await assert.rejects(service.deleteSession("logical:refusal"), error => error === outcome);
   assert.equal(removed.length, 0);
   outcome = false;
-  await assert.rejects(service.deleteSessionForTaskDeletion("logical:refusal"), {code:"PROVIDER_SESSION_DELETE_REJECTED"});
+  await assert.rejects(service.deleteSessionForWorkerSessionDeletion("logical:refusal"), {code:"PROVIDER_SESSION_DELETE_REJECTED"});
   assert.equal(removed.length,0);
 });
 
@@ -1861,4 +1861,22 @@ test("concurrent creations attach to distinct binding IDs reserved before Provid
     });
   }));
   assert.equal(reservations.size, 100);
+});
+
+test("a fork cannot switch Providers or bind or delete the source returned by a broken adapter", async () => {
+  const calls = [];
+  const forkSource = { reference: { sessionId: "session:source", providerId: "neutral", providerSessionId: "native:source" } };
+  const registry = new AgentProviderRegistry([new CallbackAgentProvider({
+    id: "neutral", displayName: "Neutral", transport: "test",
+    capabilities: [AGENT_PROVIDER_CAPABILITIES.SESSION_FORK, AGENT_PROVIDER_CAPABILITIES.SESSION_DELETE]
+  }, {
+    forkSession: () => { calls.push("fork"); return { id: "wrapper", external: { threadId: "native:source" } }; },
+    deleteSession: () => calls.push("delete")
+  })]);
+  const service = new SessionApplicationService({ registry, resolveSessionReference: () => null,
+    bindCreatedSession: () => calls.push("bind") });
+  await assert.rejects(service.createSession("other", {}, { forkSource }), /retain its Provider/);
+  assert.deepEqual(calls, []);
+  await assert.rejects(service.createSession("neutral", {}, { forkSource }), { code: "FORK_IDENTITY_UNVERIFIED" });
+  assert.deepEqual(calls, ["fork"]);
 });
