@@ -1,5 +1,5 @@
 import { usesFixedToolGateway } from "../agent-provider/toolSchemaCapabilities.mjs";
-import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "./projectWorkspaceOutcome.mjs";
+import { isWorkspaceOutcomeUnknown } from "./projectWorkspaceOutcome.mjs";
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 import { ProjectSessionStartupCoordinator } from "./projectSessionStartupCoordinator.mjs";
@@ -16,12 +16,12 @@ import { measureStartup } from "../utils/startupTiming.mjs";
 // Provider port returns proofs; only the coordinator commits readiness.
 export function createProjectSessionStartupComposition({
   store, readDataRoot, projectService, agentProviderRegistry, sessionApplicationService,
-  forkContextForTask, prepareConversationForkWorkspace, ensureTaskWorkspace,
+  forkContextForWorkerSession, prepareConversationForkWorkspace, ensureWorkerSessionWorkspace,
   createProviderProjectSession, requiredWorkspaceInstructionSources, knownGlobalInstructionSources,
   admitReliableSessionMessage, repositoryApplicationService, gitWorkspaces,
   projectCodeApplicationService, resolveSessionProviderId, emitEvent, taskDeletionService
 }) {
-  async function admitInitialTurn({ session, taskId, initialPrompt, startupOperationId }) {
+  async function admitInitialTurn({ session, workerSessionId, initialPrompt, startupOperationId }) {
     const initialMessageId = `startup-initial:${createHash("sha256")
       .update(String(startupOperationId ?? session.id))
       .digest("hex")
@@ -29,7 +29,7 @@ export function createProjectSessionStartupComposition({
     try {
       await admitReliableSessionMessage(
         session.id,
-        initialPrompt ?? taskExecutionPrompt(await projectService.getTask(taskId)),
+        initialPrompt ?? taskExecutionPrompt(await projectService.getWorkerSession(workerSessionId)),
         {
           type: "session-initialization",
           origin: initialPrompt ? "project-session-start" : "task-start",
@@ -48,9 +48,9 @@ export function createProjectSessionStartupComposition({
   const startupWorktreePreparer = new WorktreeStartupPreparer({
     store,
     ensureWorkspace: async (input) => {
-      if (input.task.parent_task_id) return ensureTaskWorkspace(input);
-      const source = input.sessionContext ? (await input.sessionContext).forkSource : await measureStartup(input.startupTiming, "workspace.resolve-fork-context", () => forkContextForTask(input.task.id));
-      return source ? prepareConversationForkWorkspace(source, input.task.id) : ensureTaskWorkspace(input);
+      if (input.task.parent_logical_session_id) return ensureWorkerSessionWorkspace(input);
+      const source = input.sessionContext ? (await input.sessionContext).forkSource : await measureStartup(input.startupTiming, "workspace.resolve-fork-context", () => forkContextForWorkerSession(input.task.id));
+      return source ? prepareConversationForkWorkspace(source, input.task.id) : ensureWorkerSessionWorkspace(input);
     }
   });
   const providerWorkspaceBindingService = new ProviderWorkspaceBindingService({
@@ -67,22 +67,25 @@ export function createProjectSessionStartupComposition({
         return agentProviderRegistry.invoke(providerId, capability, defaults.input);
       };
     },
-    prepareSessionContext: async ({ taskId, assigneeAgentId, projectId, taskTitle, startupTiming }) => {
+    prepareSessionContext: async ({ workerSessionId, assigneeAgentId, projectId, taskTitle, startupTiming, idempotencyKey }) => {
       const [task, agent, forkSource] = await Promise.all([
-        projectId && taskTitle ? { project_id: projectId, title: taskTitle } : projectService.getTask(taskId),
+        projectId && taskTitle ? { project_id: projectId, title: taskTitle } : projectService.getWorkerSession(workerSessionId),
         store.getAgent(assigneeAgentId),
-        measureStartup(startupTiming, "session.resolve-fork-context", () => forkContextForTask(taskId))
+        measureStartup(startupTiming, "session.resolve-fork-context", () => forkContextForWorkerSession(workerSessionId))
       ]);
+      if (idempotencyKey?.startsWith("fork:") && !forkSource) {
+        throw Object.assign(new Error("分支来源不可用。"), { code: "FORK_SOURCE_CHANGED" });
+      }
       return { task, agent, forkSource };
     },
     createSession: async input => {
-      const { taskId, assigneeAgentId, providerId, title, model, reasoningLevel, workspace, startupTiming } = input;
+      const { workerSessionId, assigneeAgentId, providerId, title, model, reasoningLevel, workspace, startupTiming } = input;
       const { task, agent, forkSource } = await (input.sessionContext ?? providerProjectSessionPort.prepareSessionContext(input));
       return createProviderProjectSession({
         reservedSessionId: input.reservedSessionId,
         assigneeAgentId,
         assigneeName: agent?.name,
-        taskId,
+        workerSessionId,
         taskTitle: task.title,
         projectId: task.project_id,
         providerId,
@@ -92,6 +95,11 @@ export function createProjectSessionStartupComposition({
         serviceTier: input.serviceTier,
         creationScene: input.creationScene,
         forkSource,
+        ...(forkSource && {
+          runtimeWorkspaceRoots: [workspace.canonicalWorktreePath],
+          ...(forkSource.scope?.sandbox && { sandbox: forkSource.scope.sandbox }),
+          ...(forkSource.scope?.approvalPolicy && { approvalPolicy: forkSource.scope.approvalPolicy })
+        }),
         runtimeWarmup: input.runtimeWarmup,
         ...(startupTiming ? { startupTiming } : {}),
         workingDirectory: workspace.canonicalExecutionPath ?? workspace.canonicalWorktreePath,
@@ -101,11 +109,16 @@ export function createProjectSessionStartupComposition({
       });
     },
     activateSession: async ({
-      session, taskId, assigneeAgentId, workingDirectory, dispatchInitialTurn,
+      session, workerSessionId, assigneeAgentId, workingDirectory, dispatchInitialTurn,
       initialPrompt, startupOperationId, activationProof, startupTiming
     }) => {
       if (dispatchInitialTurn && activationProof) {
-        await admitInitialTurn({ session, taskId, initialPrompt, startupOperationId });
+        if (!workerSessionId || session?.workerSessionId !== workerSessionId || session.logicalSessionId !== workerSessionId
+            || session.awaitingStartupBinding) {
+          throw Object.assign(new Error("Initial Turn ownership does not match the activated Session."),
+            { code: "START_PROVIDER_BINDING_FAILED", stage: "provider_activation" });
+        }
+        await admitInitialTurn({ session, workerSessionId, initialPrompt, startupOperationId });
         return activationProof;
       }
       try {
@@ -122,7 +135,11 @@ export function createProjectSessionStartupComposition({
         }
         const actualCwd = resolve(actualCwdValue);
         const expectedCwd = resolve(expectedWorkingDirectory);
-        if (!activeBinding?.providerSessionId || actualCwd !== expectedCwd) {
+        if (!workerSessionId || logical?.logicalSessionId !== workerSessionId || logical.legacySessionId !== session.id
+            || current?.workerSessionId !== workerSessionId || current.awaitingStartupBinding
+            || (assigneeAgentId && current.agentId !== assigneeAgentId)
+            || activeBinding?.state !== "active" || !activeBinding.providerSessionId
+            || activeBinding.routingVersion !== logical.routingVersion || actualCwd !== expectedCwd) {
           const error = new Error("Provider Session activation did not prove its route in the bound ExecutionSpace.");
           error.code = "START_PROVIDER_BINDING_FAILED";
           throw error;
@@ -138,7 +155,7 @@ export function createProjectSessionStartupComposition({
           instructionSourcesHash: createHash("sha256").update(JSON.stringify(instructionSources)).digest("hex")
         };
         if (dispatchInitialTurn === true) {
-          await admitInitialTurn({session, taskId, initialPrompt, startupOperationId});
+          await admitInitialTurn({session, workerSessionId, initialPrompt, startupOperationId});
         }
         return proof;
       } catch (error) {
@@ -151,16 +168,18 @@ export function createProjectSessionStartupComposition({
         throw error;
       }
     },
-    sessionReady: async ({ startupOperationId, session, providerBindingId, taskId }) => {
+    sessionReady: async ({ startupOperationId, session, providerBindingId, workerSessionId }) => {
       const logical = await store.getLogicalSessionByLegacySessionId(session.id);
-      if (!providerBindingId || logical?.activeBinding?.bindingId !== providerBindingId) {
+      if (!providerBindingId || !workerSessionId || logical?.logicalSessionId !== workerSessionId
+          || logical.legacySessionId !== session.id || logical.activeBinding?.state !== "active"
+          || logical.activeBinding.bindingId !== providerBindingId) {
         throw Object.assign(new Error(`Tool attachment lost the active route for ${session.id} (${startupOperationId}).`),
           { code: "STARTUP_GATEWAY_ROUTE_CHANGED" });
       }
       if (usesFixedToolGateway(agentProviderRegistry, logical.activeBinding.providerId)
           || logical.activeBinding.providerMetadata?.toolDelivery === "restricted_gateway") return;
       void sessionApplicationService.resumeSession(session.id, {
-        source: "task-start", purpose: "session-create-finalization", taskId, sessionKind: "worker"
+        source: "task-start", purpose: "session-create-finalization", workerSessionId, sessionKind: "worker"
       }).catch(error => console.warn("[task-start] Tool refresh failed", session.id, error.code, error.message));
     },
     compensateSession: async ({ sessionId, reservedSessionId, startupOperationId, errorCode }) => {
@@ -195,8 +214,8 @@ export function createProjectSessionStartupComposition({
       }
       const repository = await repositoryApplicationService.requireRepository(allocation.repositoryId);
       try {
-        const task = operation.task_id && await store.getTask(operation.task_id);
-        const initialBranch = task?.parent_task_id && operation.initial_turn_state !== "accepted" &&
+        const task = operation.worker_session_id && await store.getWorkerSession(operation.worker_session_id);
+        const initialBranch = task?.parent_logical_session_id && operation.initial_turn_state !== "accepted" &&
           allocation.createdByStartupOperationId === operation.startup_operation_id && allocation.reused === false
           ? allocation : null;
         await gitWorkspaces.removeWorktreeForRepository({

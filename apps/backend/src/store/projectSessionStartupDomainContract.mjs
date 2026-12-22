@@ -6,7 +6,7 @@ export const projectSessionStartupDomainOperations = Object.freeze({
   readProjectSessionStartupReceipt: Object.freeze({method:"readProjectSessionStartupReceipt",kind:"read"}),
   readProjectSessionStartupSessionBinding: Object.freeze({method:"readProjectSessionStartupSessionBinding",kind:"read"}),
   readProjectSessionStartupReady: Object.freeze({method:"readProjectSessionStartupReady",kind:"read"}),
-  listActiveTaskStartups: Object.freeze({method:"listActiveTaskStartups",kind:"read"}),
+  listActiveWorkerSessionStartups: Object.freeze({method:"listActiveWorkerSessionStartups",kind:"read"}),
   listRecoverableProjectSessionStartups: Object.freeze({method:"listRecoverableProjectSessionStartups",kind:"read"}),
   assertProjectSessionStartupActive: Object.freeze({method:"assertProjectSessionStartupActive",kind:"read"}),
   verifyProjectSessionStartupSession: Object.freeze({method:"verifyProjectSessionStartupSession",kind:"read"}),
@@ -28,5 +28,5 @@ export const projectSessionStartupDomainOperations = Object.freeze({
   releaseProjectSessionCompensationSession: Object.freeze({method:"releaseProjectSessionCompensationSession",kind:"write"}),
   completeProjectSessionCompensation: Object.freeze({method:"completeProjectSessionCompensation",kind:"write"}),
   authorizeProjectSessionStartup: Object.freeze({method:"authorizeProjectSessionStartup",kind:"read"}),
-  readTaskStartupRecoveryScope: Object.freeze({method:"readTaskStartupRecoveryScope",kind:"read"}),
+  readWorkerSessionStartupRecoveryScope: Object.freeze({method:"readWorkerSessionStartupRecoveryScope",kind:"read"}),
 });

@@ -28,27 +28,28 @@ const TREE = "b".repeat(40);
 
 async function failBeforeAllocation(f, providerId = "codex-app-server") {
   const store = projectWorkspaceTestStore(f.store);
-  await store.markTaskCreationPending(f.task.id, {
-    projectId: f.task.project_id, parentTaskId: null, agentId: f.task.main_agent_id
+  await store.markWorkerSessionCreationPending(f.task.id, {
+    projectId: f.task.project_id, parentWorkerSessionId: null, agentId: f.task.role_id
   });
   const prepare = f.service.prepareWorktree;
   f.service.prepareWorktree = async () => { throw new Error("git rev-parse timed out"); };
   await assert.rejects(f.service.start({ ...input(), sourceSessionId: "user:paired-device:test",
     providerId, dispatchInitialTurn: false }), { code: "START_WORKTREE_PREPARATION_FAILED" });
   f.service.prepareWorktree = prepare;
-  const [session] = await store.listSessionsByTask(f.task.id);
+  const [session] = await store.listSessionsByWorkerSession(f.task.id);
   assert.equal(session.awaitingStartupBinding, true);
   assert.equal(session.status, "failed");
-  assert.equal(session.logicalSessionId, null);
+  assert.equal(session.logicalSessionId, f.task.id);
+  assert.equal(session.id, f.task.id);
   const reservation = await store.readStartupReservation(session.id);
-  assert.equal(reservation.taskId, f.task.id);
+  assert.equal(reservation.workerSessionId, f.task.id);
   return { store, session, reservation };
 }
 
 function failedStartupDeletion(store) {
   const { inspectTaskWorktree } = createTaskWorktreeOperations({ store });
   const deletion = new TaskDeletionService({ store,
-    authorize: ({ actor, task }) => store.readTaskDeletionAuthorization(actor, task.id),
+    authorize: ({ actor, task }) => store.readWorkerSessionDeletionAuthorization(actor, task.id),
     inspectWorktree: inspectTaskWorktree,
     removeWorktree: async () => assert.fail("No Git deletion"),
     deleteSession: async () => assert.fail("No Provider deletion"),
@@ -79,12 +80,12 @@ test("deleting a failed reservation retires only the empty task without touching
     assert.equal(await store.readStartupReservation(session.id), null);
     assert.ok(await store.getSession("provider:source"));
     assert.deepEqual(f.store.getGitWorktree("worktree:one"), inventory);
-    assert.equal(f.store.selectOne("SELECT deletion_status FROM tasks WHERE id=?", [f.task.id]).deletion_status, "deleted");
-    const operation = f.store.selectOne("SELECT state,input_json FROM task_deletion_operations WHERE task_id=?", [f.task.id]);
+    assert.equal(f.store.selectOne("SELECT deletion_status FROM logical_sessions WHERE session_kind='worker' AND logical_session_id=?", [f.task.id]).deletion_status, "deleted");
+    const operation = f.store.selectOne("SELECT state,input_json FROM session_deletion_operations WHERE worker_session_id=?", [f.task.id]);
     assert.equal(operation.state, "succeeded");
     assert.equal(JSON.parse(operation.input_json).deleteWorktree, false);
     assert.equal(f.store.selectOne("SELECT 1 FROM sessions WHERE id=?", [session.id]), null);
-    assert.equal(f.store.selectOne("SELECT 1 FROM task_start_sessions WHERE session_id=?", [session.id]), null);
+    assert.equal(f.store.selectOne("SELECT 1 FROM logical_sessions WHERE session_kind='worker' AND legacy_session_id=?", [session.id]), null);
     assert.equal(f.store.selectOne("SELECT 1 FROM project_session_startup_operations WHERE reserved_session_id=?", [session.id]), null);
   } finally { await cleanup(f); }
 });
@@ -99,7 +100,7 @@ test("an interrupted reservation deletion resumes the same operation after the e
     await assert.rejects(remove(session.id), { code: "TEST_INTERRUPTED" });
     assert.equal(await store.getSession(session.id), null);
     assert.equal(await store.readStartupReservation(session.id), null);
-    const first = await store.readFailedTaskDeletion(f.task.id);
+    const first = await store.readFailedWorkerSessionDeletion(f.task.id);
     deletion.handleArtifacts = finish;
     const { operation } = await deletion.request(f.task.id, {
       deleteWorktree: false, deleteAssociatedTasks: false, artifactDisposition: "retain"
@@ -125,18 +126,18 @@ test("startup deletion rechecks the reservation when the writer claims it", asyn
     assert.deepEqual(plan.inspection.reservation, reservation);
     const original = f.service.prepareWorktree;
     f.service.prepareWorktree = async args => {
-      await assert.rejects(store.beginAuthorizedTaskDeletion(f.task.id, {
+      await assert.rejects(store.beginAuthorizedWorkerSessionDeletion(f.task.id, {
         actor, reservation, deleteWorktree: false, artifactDisposition: "retain"
       }, "stale-delete"), { code: "TASK_DELETE_SCOPE_INVALID" });
       return original(args);
     };
     const ready = await f.service.start({ ...input("second"), dispatchInitialTurn: false });
     assert.equal(ready.session.id, session.id);
-    assert.equal(f.store.selectOne("SELECT COUNT(*) AS n FROM task_deletion_operations").n, 0);
+    assert.equal(f.store.selectOne("SELECT COUNT(*) AS n FROM session_deletion_operations").n, 0);
   } finally { await cleanup(f); }
 });
 
-test("a second worker or an unverified allocation prevents placeholder-only deletion", async () => {
+test("message history or an unverified allocation prevents placeholder-only deletion", async () => {
   const f = await fixture();
   try {
     const { store, session, reservation } = await failBeforeAllocation(f);
@@ -145,11 +146,11 @@ test("a second worker or an unverified allocation prevents placeholder-only dele
       [reservation.startupOperationId]);
     await assert.rejects(remove(session.id), { code: "TASK_DELETE_SCOPE_INVALID" });
     f.store.db.run("UPDATE git_worktrees SET created_by_startup_operation_id=NULL WHERE worktree_id='worktree:one'");
-    f.store.createSession({ id: "session:other", sessionKind: "worker", provider: "claude-sdk", title: "Other",
-      agentId: f.task.main_agent_id, projectId: f.task.project_id, taskId: f.task.id, deferTaskProjection: true });
+    f.store.upsertTimelineItemProjection(f.task.id, { id: "message:keep", type: "userMessage", text: "Keep",
+      status: "completed", createdAt: "2026-09-01T00:00:00Z" });
     await assert.rejects(remove(session.id), { code: "TASK_DELETE_SCOPE_INVALID" });
-    assert.equal(f.store.listSessionsByTask(f.task.id).length, 2);
-    assert.equal(f.store.getTask(f.task.id).deletion_status, null);
+    assert.equal(f.store.getSessionItem(f.task.id, "message:keep").text, "Keep");
+    assert.equal(f.store.getWorkerSession(f.task.id).deletion_status, null);
   } finally { await cleanup(f); }
 });
 
@@ -167,7 +168,7 @@ for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
           url: new URL(`http://localhost/sessions/${encodeURIComponent(session.id)}/startup-recovery`),
           response: { writeHead(status) { this.status = status; }, end(json) { resolve({ status: this.status, body: JSON.parse(json) }); } },
           projectService: new ProjectApplicationService({ store }),
-          taskStartupRecovery: (args, retry) => retry ? service.retryTaskStartup(args) : service.taskStartup(args)
+          workerSessionStartupRecovery: (args, retry) => retry ? service.retryWorkerSessionStartup(args) : service.workerSessionStartup(args)
         });
       });
       assert.equal((await request("POST", { "x-corptie-logical-session-id": "session:source" })).status, 403);
@@ -184,7 +185,7 @@ for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
       assert.equal(f.calls.prepare, 1);
       assert.equal(f.calls.create, 1);
       assert.equal(f.calls.activate, 0);
-      assert.equal((await store.listSessionsByTask(f.task.id)).length, 1);
+      assert.equal((await store.listSessionsByWorkerSession(f.task.id)).length, 1);
       assert.equal((await store.getSession(session.id)).awaitingStartupBinding, false);
       assert.equal(await store.readStartupReservation(session.id), null);
       await assert.rejects(failedStartupDeletion(store).remove(session.id), {code:"SESSION_NOT_READY"});
@@ -201,18 +202,18 @@ test("desktop retries a failed role task once and leaves the initial message to 
       store, coordinator: f.service, providerRegistry: { supports: () => true }
     });
     // A previous desktop request persisted the Task before the old decoder failed.
-    await store.markTaskCreationPending(f.task.id, {
-      projectId: f.task.project_id, parentTaskId: null, agentId: f.task.main_agent_id
+    await store.markWorkerSessionCreationPending(f.task.id, {
+      projectId: f.task.project_id, parentWorkerSessionId: null, agentId: f.task.role_id
     });
-    await store.recordTaskCreationFailure(f.task.id, { pending: false, code: "INVALID_AGENT_ID" });
-    assert.equal(f.store.getTask(f.task.id).creation_state, "failed");
+    await store.recordWorkerSessionCreationFailure(f.task.id, { pending: false, code: "INVALID_AGENT_ID" });
+    assert.equal(f.store.getWorkerSession(f.task.id).creation_state, "failed");
     const body = { id: f.task.id, projectId: f.task.project_id, title: f.task.title,
-      mainAgentId: f.task.main_agent_id, providerId: "codex-app-server", idempotencyKey: f.task.id };
+      mainAgentId: f.task.role_id, providerId: "codex-app-server", idempotencyKey: f.task.id };
     const retry = () => new Promise(resolve => {
       handleEntityHttpRequest({
         request: { method: "POST", headers: {}, socket: { remoteAddress: "127.0.0.1" },
           async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(body)); } },
-        url: new URL("http://localhost/desktop/tasks/create"),
+        url: new URL("http://localhost/desktop/worker-sessions/create"),
         response: { writeHead(status) { this.status = status; }, end(json) { resolve({ status: this.status, body: JSON.parse(json) }); } },
         readSettings: () => ({}), projectService,
         startProjectSession: command => application.start(command)
@@ -223,21 +224,21 @@ test("desktop retries a failed role task once and leaves the initial message to 
     const replay = await retry();
     assert.equal(replay.status, 200, replay.body.error);
     assert.equal(replay.body.session.id, first.body.session.id);
-    const task = f.store.getTask(f.task.id);
+    const task = f.store.getWorkerSession(f.task.id);
     assert.equal(task.creation_state, "ready");
-    assert.equal(task.current_session_id, first.body.session.id);
-    assert.equal(task.main_agent_id, f.task.main_agent_id);
-    assert.equal(f.store.listSessionsByTask(task.id).length, 1);
-    assert.equal(f.store.getSession(task.current_session_id).sessionKind, "worker");
-    assert.equal(f.store.sessionHasCapability(task.current_session_id, "platform.manage"), false);
+    assert.equal(task.legacy_session_id, first.body.session.id);
+    assert.equal(task.role_id, f.task.role_id);
+    assert.equal(f.store.listSessionsByWorkerSession(task.id).length, 1);
+    assert.equal(f.store.getSession(task.legacy_session_id).sessionKind, "worker");
+    assert.equal(f.store.sessionHasCapability(task.legacy_session_id, "platform.manage"), false);
     assert.equal(f.calls.prepare, 1);
     assert.equal(f.calls.create, 1);
     assert.equal(f.calls.activate, 0);
 
-    const sessionId = task.current_session_id;
+    const sessionId = task.legacy_session_id;
     const binding = f.store.getLogicalSessionByLegacySessionId(sessionId).activeBinding;
     const images = [{ managedPath: "chat-resources/sessions/worker/images/example.png" }];
-    const message = { sessionId, binding, agentId: task.main_agent_id, messageId: "message:first",
+    const message = { sessionId, binding, agentId: task.role_id, messageId: "message:first",
       deliveryId: "delivery:first", text: "Check layout", content: { text: "Check layout", images },
       source: { type: "desktop" } };
     assert.equal(f.store.createUserMessageDelivery(message).inserted, true);
@@ -253,7 +254,8 @@ for (const providerId of ["codex-app-server", "claude-sdk", "openclacky"]) {
       f.service.inspectWorktree = async () => assert.fail("Child startup must never inspect or compare inventory");
       const result = await f.service.start({ ...input(), providerId, dispatchInitialTurn: false });
       assert.equal(result.status, "ready");
-      assert.equal(f.store.getLogicalSession("session:worker:1").parentLogicalSessionId, "logical:startup-parent");
+      assert.equal(f.store.getLogicalSession(f.task.id).parentLogicalSessionId, f.task.parent_logical_session_id);
+      assert.ok(f.task.parent_logical_session_id);
       assert.equal(f.calls.prepare, 1);
       assert.equal(f.calls.inspectWorktree, 0);
       assert.equal(f.calls.create, 1);
@@ -267,17 +269,18 @@ test("Worker remains the same visible Session when a worktree finishes preparing
     const prepare = f.service.prepareWorktree;
     let pendingID;
     f.service.prepareWorktree = async args => {
-      const [pending] = f.store.listSessionsByTask(f.task.id);
+      const [pending] = f.store.listSessionsByWorkerSession(f.task.id);
       assert.ok(pending.awaitingStartupBinding);
       pendingID = pending.id;
-      assert.equal(f.store.getTask(f.task.id).current_session_id, null);
-      f.store.updateTask(f.task.id, {titleSessionId:pendingID, title:"准备期间改名"});
+      assert.equal(f.store.getWorkerSession(f.task.id).legacy_session_id, pendingID);
+      assert.equal(pendingID, f.task.id);
+      f.store.updateWorkerSession(f.task.id, {titleSessionId:pendingID, title:"准备期间改名"});
       return prepare(args);
     };
     const result = await f.service.start({ ...input(), dispatchInitialTurn: false });
     assert.equal(result.status, "ready");
-    assert.equal(f.store.getTask(f.task.id).current_session_id, pendingID);
-    assert.deepEqual(f.store.listSessionsByTask(f.task.id).map(s => [s.id,s.title]), [[pendingID,"准备期间改名"]]);
+    assert.equal(f.store.getWorkerSession(f.task.id).legacy_session_id, pendingID);
+    assert.deepEqual(f.store.listSessionsByWorkerSession(f.task.id).map(s => [s.id,s.title]), [[pendingID,"准备期间改名"]]);
     assert.equal(f.store.getLogicalSessionByLegacySessionId(pendingID).activeBinding.providerSessionId,"provider:worker:1");
   } finally { await cleanup(f); }
 });
@@ -307,18 +310,18 @@ async function fixture(overrides = {}) {
     id: "work:one", name: "Project", contributorAgentIds: [agent.agentId],
     workspaceId: "workspace:one"
   }));
-  const parent = overrides.child ? (await projectService.createTask({ projectId: project.id, title: "Parent", mainAgentId: agent.agentId })) : null;
+  const parent = overrides.child ? (await projectService.createWorkerSession({ projectId: project.id, title: "Parent", mainAgentId: agent.agentId })) : null;
   if (overrides.parentRoute) {
     store.createSession({ id:"provider:parent", agentId:agent.agentId, title:"Parent", provider:"codex-app-server",
-      sessionKind:"worker", projectId:project.id, taskId:parent.id, cwd:directory });
-    store.createLogicalSessionRoute({ logicalSessionId:"logical:startup-parent", legacySessionId:"provider:parent",
+      sessionKind:"worker", projectId:project.id, workerSessionId:parent.id, cwd:directory });
+    store.createLogicalSessionRoute({ logicalSessionId:parent.id, legacySessionId:"provider:parent",
       providerThreadId:"thread:parent", providerId:"codex-app-server", sessionKind:"worker", projectId:project.id, boundCwd:directory });
   }
-  const task = (await projectService.createTask({
-    ...(parent ? { parentTaskId: parent.id } : {}),
-    id: "task:one", projectId: project.id, title: "Authoritative_startup",
+  const task = (await projectService.createWorkerSession({
+    ...(parent ? { parentWorkerSessionId: parent.id } : {}),
+    id: "session:one", projectId: project.id, title: "Authoritative_startup",
     mainAgentId: agent.agentId
-  }, overrides.desktop ? { creationPending: true, creationOrigin: { originType: "direct_user", operationId: "task:one" } } : {}));
+  }, overrides.desktop ? { creationPending: true, creationOrigin: { originType: "direct_user", operationId: "session:one" } } : {}));
   store.createSession({
     id: "provider:source", title: "Source", provider: "codex-app-server",
     agentId: agent.agentId, sessionKind: "projectChat", projectId: project.id,
@@ -344,14 +347,15 @@ async function fixture(overrides = {}) {
     overrides.observeSettings?.({ model, reasoningLevel, ...(serviceTier && { serviceTier }) });
     calls.create += 1;
     const nativeID = `provider:worker:${calls.create}`;
-    const id = reservedSessionId ?? nativeID;
+    assert.equal(reservedSessionId, task.id);
+    const id = reservedSessionId;
     store.upsertSession({
-      id, status: "completed", title: task.title, provider: providerId, agentId: assigneeAgentId,
-      sessionKind: "worker", projectId: project.id, taskId: task.id,
-      cwd: workspace.canonicalWorktreePath, deferTaskProjection: true
+      id, status: "completed", title: store.getWorkerSession(task.id).title, provider: providerId, agentId: assigneeAgentId,
+      sessionKind: "worker", projectId: project.id, workerSessionId: task.id,
+      cwd: workspace.canonicalWorktreePath, deferWorkerSessionProjection: true
     });
     store.createLogicalSessionRoute({
-      logicalSessionId: `session:worker:${calls.create}`, legacySessionId: id,
+      logicalSessionId: task.id, legacySessionId: id,
       providerThreadId: `thread:${calls.create}`, providerSessionId: nativeID,
       ...(overrides.attachWorktree ? { worktreeId: allocation.worktreeId, repositoryId: allocation.repositoryId } : {}),
       providerId, boundCwd: workspace.canonicalWorktreePath, sessionName: task.title,
@@ -429,7 +433,14 @@ async function fixture(overrides = {}) {
           instructionSourcesHash: "d".repeat(64)
         };
       },
-      compensateSession: overrides.compensateSession ?? (async () => {})
+      compensateSession: overrides.compensateSession ?? (async ({ sessionId, errorCode }) => {
+        const logical = store.getLogicalSessionByLegacySessionId(sessionId);
+        if (store.getWorkerSession(task.id)?.lifecycle_state === "todo" && logical?.activeBinding) {
+          await projectWorkspaceTestStore(store).resetStartupSessionBinding({
+            ...logical.activeBinding, sessionId, logicalSessionId: logical.logicalSessionId
+          }, errorCode);
+        }
+      })
     },
     compensateWorktree: overrides.compensateWorktree
       ?? (async () => { calls.compensate += 1; return { removed: true }; }),
@@ -440,7 +451,7 @@ async function fixture(overrides = {}) {
 
 function input(key = "start:one") {
   return {
-    taskId: "task:one", assigneeAgentId: "agent:worker",
+    workerSessionId: "session:one", assigneeAgentId: "agent:worker",
     providerId: "codex-app-server", idempotencyKey: key, sourceSessionId: "session:source"
   };
 }
@@ -457,7 +468,7 @@ test("upgrading v44 adds the missing service tier before starting a project sess
     const result = await f.service.start({ ...input(), serviceTier: "priority" });
     assert.equal(result.status, "ready");
     assert.equal(f.store.selectOne(
-      "SELECT requested_service_tier FROM project_session_startup_operations WHERE task_id=?", [f.task.id]
+      "SELECT requested_service_tier FROM project_session_startup_operations WHERE worker_session_id=?", [f.task.id]
     ).requested_service_tier, "priority");
   } finally { await cleanup(f); }
 });
@@ -472,7 +483,7 @@ test("upgrading v44 preserves service tiers already recorded by fresh installs",
 
     assert.equal(f.store.migrate(), true);
     assert.equal(f.store.selectOne(
-      "SELECT requested_service_tier FROM project_session_startup_operations WHERE task_id=?", [f.task.id]
+      "SELECT requested_service_tier FROM project_session_startup_operations WHERE worker_session_id=?", [f.task.id]
     ).requested_service_tier, "priority");
     assert.equal((await f.service.start(command)).status, "ready");
     assert.equal(f.calls.create, 1);
@@ -526,7 +537,7 @@ test("startup recovery returns the rejected cleanup step without exposing the ex
   try {
     await assert.rejects(() => f.service.start(input()));
     const application = new ProjectSessionStartApplicationService({ store: projectWorkspaceTestStore(f.store), coordinator: f.service, providerRegistry: { supports: () => true } });
-    const status = await application.taskStartup({ taskId: f.task.id, sourceSessionId: "session:source" });
+    const status = await application.workerSessionStartup({ workerSessionId: f.task.id, sourceSessionId: "session:source" });
     assert.deepEqual(status.cleanupFailure, { phase: "compensate_worktree", code: "NOT_MERGED_INTO_MAIN" });
     assert.equal(JSON.stringify(status).includes("private workspace path"), false);
   } finally { await cleanup(f); }
@@ -545,25 +556,25 @@ test("user recovery keeps the same Task and frozen runtime, deduplicates clicks 
       failed = cause.startup; return cause.code === "PARENT_WORKTREE_DIRTY";
     });
     assert.equal(failed.error.code, "PARENT_WORKTREE_DIRTY");
-    const source = { taskId: f.task.id, sourceSessionId: "session:source" };
-    const status = (await application.taskStartup(source));
+    const source = { workerSessionId: f.task.id, sourceSessionId: "session:source" };
+    const status = (await application.workerSessionStartup(source));
     assert.equal(status.status, "failed");
     assert.equal(status.canRetry, true);
     assert.deepEqual(status.error, { code: "PARENT_WORKTREE_DIRTY", retryable: true });
     assert.equal(JSON.stringify(status).includes("parent is dirty"), false);
     f.service.prepareWorktree = original;
-    const requests = Array.from({ length: 5 }, () => application.retryTaskStartup({ ...source, startupOperationId: failed.startupOperationId }));
+    const requests = Array.from({ length: 5 }, () => application.retryWorkerSessionStartup({ ...source, startupOperationId: failed.startupOperationId }));
     await Promise.all(requests);
-    const ready = (await application.taskStartup(source));
+    const ready = (await application.workerSessionStartup(source));
     assert.equal(ready.status, "ready");
-    assert.equal(ready.taskId, f.task.id);
+    assert.equal(ready.workerSessionId, f.task.id);
     assert.equal(f.calls.create, 1);
     assert.deepEqual(observed, [{ model: "frozen-model", reasoningLevel: "high", serviceTier: "priority" }]);
     assert.equal(f.store.selectOne("SELECT COUNT(*) count FROM project_session_startup_operations").count, 2);
-    await application.retryTaskStartup({ ...source, startupOperationId: failed.startupOperationId });
+    await application.retryWorkerSessionStartup({ ...source, startupOperationId: failed.startupOperationId });
     assert.equal(f.store.selectOne("SELECT COUNT(*) count FROM project_session_startup_operations").count, 2);
     assert.equal(f.calls.activate, 0, "Recovery never dispatches an initial prompt");
-    (await assert.rejects(async () => (await application.taskStartup({ ...source, sourceSessionId: "missing" })), { code: "SOURCE_SESSION_NOT_FOUND" }));
+    (await assert.rejects(async () => (await application.workerSessionStartup({ ...source, sourceSessionId: "missing" })), { code: "SOURCE_SESSION_NOT_FOUND" }));
   } finally { await cleanup(f); }
 });
 
@@ -641,7 +652,7 @@ test("deletion state rejects startup before any Worktree or Provider side effect
   for (const deletionStatus of ["deleting", "delete_failed"]) {
     const f = await fixture();
     try {
-      f.store.markTaskDeletion("task:one", deletionStatus, deletionStatus === "delete_failed" ? "cleanup failed" : null);
+      f.store.markWorkerSessionDeletion("session:one", deletionStatus, deletionStatus === "delete_failed" ? "cleanup failed" : null);
       await assert.rejects(
         f.service.start(input(`start:${deletionStatus}`)),
         { code: "START_TASK_DELETION_IN_PROGRESS" }
@@ -660,7 +671,7 @@ test("an existing Worker Session rejects a second startup before side effects", 
     f.store.createSession({
       id: "provider:existing", title: "Existing", provider: "codex-app-server",
       agentId: "agent:worker", sessionKind: "worker", projectId: "work:one",
-      taskId: "task:one", cwd: f.directory
+      workerSessionId: "session:one", cwd: f.directory
     });
     await assert.rejects(
       f.service.start(input("start:duplicate")),
@@ -680,7 +691,7 @@ test("commits a hash-verifiable StartupBindingReceipt before admitting the first
     assert.equal(result.receipt.schemaVersion, 2);
     assert.equal(result.receipt.status, "ready");
     assert.equal(result.receipt.projectId, "work:one");
-    assert.equal(result.receipt.logicalSessionId, "session:worker:1");
+    assert.equal(result.receipt.logicalSessionId, "session:one");
     assert.equal(result.receipt.repositoryId, "repository:one");
     assert.equal(result.receipt.worktreeId, "worktree:one");
     assert.equal(result.receipt.sourceCommitOid, COMMIT);
@@ -721,7 +732,7 @@ test("Store exposes only the Revision 2 startup authority and no legacy start ta
   const f = await fixture();
   try {
     assert.equal(f.store.selectOne(
-      "SELECT name FROM sqlite_master WHERE type='table' AND name='task_start_operations'"
+      "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('task_start_operations','task_start_sessions','task_start_title_inputs','tasks','task_presentation')"
     ), null);
     assert.ok(f.store.selectOne(
       "SELECT name FROM sqlite_master WHERE type='table' AND name='project_session_startup_operations'"
@@ -740,7 +751,7 @@ test("Store exposes only the Revision 2 startup authority and no legacy start ta
       "start_worktree_branch"
     ]);
     assert.deepEqual(
-      f.store.selectAll("PRAGMA table_info(tasks)")
+      f.store.selectAll("PRAGMA table_info(logical_sessions)")
         .map((column) => column.name)
         .filter((name) => legacyColumns.has(name)),
       []
@@ -770,6 +781,19 @@ test("same idempotency key replays one operation, resource set, and receipt hash
     const replay = await f.service.start(input());
     assert.equal(replay.idempotentReplay, true);
     assert.equal(replay.receipt.receiptHash, first.receipt.receiptHash);
+  } finally { await cleanup(f); }
+});
+
+test("a persisted ready receipt cannot replay after the active Provider route is lost", async () => {
+  const f = await fixture();
+  try {
+    const command = { ...input(), dispatchInitialTurn: false };
+    const first = await f.service.start(command);
+    f.store.db.run("UPDATE provider_thread_bindings SET state='invalid' WHERE logical_session_id=? AND state='active'",
+      [first.receipt.logicalSessionId]);
+    await assert.rejects(f.service.start(command), { code: "START_READY_COMMIT_CONFLICT" });
+    assert.equal(f.calls.create, 1);
+    assert.equal(f.calls.bind, 1);
   } finally { await cleanup(f); }
 });
 
@@ -831,7 +855,7 @@ test("initial Turn failure is explicit and the same idempotency key retries with
       code: "START_INITIAL_TURN_FAILED",
       stage: "initial_turn"
     });
-    assert.equal(f.store.getTask("task:one").execution_status, "idle");
+    assert.equal(f.store.getWorkerSession("session:one").execution_status, "idle");
     assert.equal(
       f.store.selectOne("SELECT state FROM project_session_startup_operations").state,
       "ready"
@@ -853,7 +877,7 @@ test("Task creation can persist a ready Session without dispatching an initial T
     assert.equal(ready.status, "ready");
     assert.deepEqual(ready.turnDispatch, { status: "deferred", errorCode: null });
     assert.equal(f.calls.activate, 0);
-    assert.equal(f.store.getTask("task:one").execution_status, "idle");
+    assert.equal(f.store.getWorkerSession("session:one").execution_status, "idle");
     assert.equal(
       f.store.selectOne("SELECT dispatch_initial_turn FROM project_session_startup_operations").dispatch_initial_turn,
       0
@@ -945,13 +969,14 @@ test("a Provider proof mismatch never reports ready and compensates owned resour
   });
   try {
     await assert.rejects(() => f.service.start(input()), { code: "START_PROVIDER_CWD_MISMATCH" });
-    const operation = f.store.selectOne("SELECT * FROM project_session_startup_operations WHERE task_id='task:one'");
+    const operation = f.store.selectOne("SELECT * FROM project_session_startup_operations WHERE worker_session_id='session:one'");
     assert.equal(operation.state, "failed_compensated");
     assert.equal(f.store.selectOne("SELECT COUNT(*) AS count FROM project_session_startup_receipts").count, 0);
     assert.equal(f.calls.compensate, 1);
-    assert.equal(f.store.getTask("task:one").execution_status, "idle");
-    assert.equal(f.store.getTask("task:one").lifecycle_state, "todo");
-    assert.equal(f.store.getTask("task:one").current_session_id, null);
+    assert.equal(f.store.getWorkerSession("session:one").execution_status, "idle");
+    assert.equal(f.store.getWorkerSession("session:one").lifecycle_state, "todo");
+    assert.equal(f.store.getWorkerSession("session:one").legacy_session_id, f.task.id);
+    assert.equal(f.store.getLogicalSession(f.task.id).activeBinding, null);
   } finally { await cleanup(f); }
 });
 
@@ -980,17 +1005,17 @@ test("ready CAS failure compensates temporary resources without overwriting a co
     f.service.providerProjectSessionPort.bindWorkspace = async (binding, options) => {
       const proofValue = await bindWorkspace(binding, options);
       f.store.db.run(
-        `UPDATE tasks SET lifecycle_state='in_progress', execution_status='blocked',
-         resource_version=resource_version+1, updated_at=? WHERE id='task:one'`,
+        `UPDATE logical_sessions SET lifecycle_state='in_progress', execution_status='blocked',
+         ownership_revision=ownership_revision+1, updated_at=? WHERE logical_session_id='session:one' AND session_kind='worker'`,
         [new Date().toISOString()]
       );
       return proofValue;
     };
     await assert.rejects(() => f.service.start(input()), { code: "START_READY_COMMIT_CONFLICT" });
-    const task = f.store.getTask("task:one");
+    const task = f.store.getWorkerSession("session:one");
     assert.equal(task.lifecycle_state, "in_progress");
     assert.equal(task.execution_status, "blocked");
-    assert.equal(task.current_session_id, null);
+    assert.equal(task.legacy_session_id, task.id);
     assert.equal(f.store.selectOne("SELECT state FROM project_session_startup_operations").state, "failed_compensated");
   } finally { await cleanup(f); }
 });
@@ -1097,17 +1122,20 @@ test("backend reopen recovers an expired worktree_prepared lease without duplica
   const f = await fixture();
   try {
     const operationId = "startup:crashed";
+    f.store.createSession({ id: f.task.id, title: f.task.title, provider: "codex-app-server",
+      agentId: "agent:worker", sessionKind: "worker", projectId: "work:one", workerSessionId: f.task.id,
+      status: "blocked", raw: { awaitingStartupBinding: true } });
     const now = "2026-08-30T00:00:00.000Z";
     const allocation = { ...f.allocation, createdByStartupOperationId: operationId };
     f.store.db.run(
       `INSERT INTO project_session_startup_operations (
-        startup_operation_id, project_id, task_id, assignee_agent_id, provider_id,
+        startup_operation_id, project_id, worker_session_id, assignee_agent_id, provider_id,
         repository_id, source_session_id, idempotency_key, request_fingerprint, source, state, worktree_id,
         allocation_json, lease_owner, lease_expires_at, correlation_id, allocated_at,
-        worktree_prepared_at, updated_at, resource_version
-      ) VALUES (?, 'work:one', 'task:one', 'agent:worker', 'codex-app-server',
+        worktree_prepared_at, updated_at, resource_version, reserved_session_id
+      ) VALUES (?, 'work:one', 'session:one', 'agent:worker', 'codex-app-server',
         'repository:one', 'session:source', 'start:crashed', 'fingerprint', 'test', 'worktree_prepared',
-        'worktree:one', ?, 'dead-process', '2026-08-30T00:00:00.001Z', 'correlation:crash', ?, ?, ?, 2)`,
+        'worktree:one', ?, 'dead-process', '2026-08-30T00:00:00.001Z', 'correlation:crash', ?, ?, ?, 2, 'session:one')`,
       [operationId, JSON.stringify(allocation), now, now, now]
     );
     await f.store.close();
@@ -1131,18 +1159,18 @@ test("backend reopen recovers an expired worktree_prepared lease without duplica
       providerProjectSessionPort: {
         createSession: async ({ providerId, workspace }) => {
           created += 1;
-          reopened.createSession({
-            id: "provider:recovered", title: "Recovered", provider: providerId,
+          reopened.upsertSession({
+            id: f.task.id, status: "completed", title: "Recovered", provider: providerId,
             agentId: "agent:worker", sessionKind: "worker", projectId: "work:one",
-            taskId: "task:one", cwd: workspace.canonicalWorktreePath, deferTaskProjection: true
+            workerSessionId: "session:one", cwd: workspace.canonicalWorktreePath, deferWorkerSessionProjection: true
           });
           reopened.createLogicalSessionRoute({
-            logicalSessionId: "session:recovered", legacySessionId: "provider:recovered",
+            logicalSessionId: f.task.id, legacySessionId: f.task.id, sessionKind: "worker", projectId: "work:one",
             providerThreadId: "thread:recovered", providerSessionId: "provider:recovered",
             providerId, boundCwd: workspace.canonicalWorktreePath, sessionName: "Recovered"
           });
-          core.bindSession({ agentId: "agent:worker", sessionId: "provider:recovered" });
-          return reopened.getSession("provider:recovered");
+          core.bindSession({ agentId: "agent:worker", sessionId: f.task.id });
+          return reopened.getSession(f.task.id);
         },
         bindWorkspace: async (value) => proof(value, "resource:recovered"),
         inspectBinding: async () => null,
@@ -1177,12 +1205,12 @@ test("deletion interrupts startup before activation and waits for compensation",
     const start=f.service.start(input("start:delete"));
     const rejected=assert.rejects(start,error=>error.code==="START_CANCELLED_FOR_DELETION");
     await waiting;
-    f.store.markTaskDeletion(f.task.id,"deleting",null);
-    const cancelled=f.service.cancelForTaskDeletion(f.task.id);
+    f.store.markWorkerSessionDeletion(f.task.id,"deleting",null);
+    const cancelled=f.service.cancelForWorkerSessionDeletion(f.task.id);
     release();
     await Promise.all([rejected,cancelled]);
     assert.equal(f.calls.activate,0);
-    assert.equal(f.store.selectOne("SELECT state FROM project_session_startup_operations WHERE task_id=?",[f.task.id]).state,"failed_compensated");
+    assert.equal(f.store.selectOne("SELECT state FROM project_session_startup_operations WHERE worker_session_id=?",[f.task.id]).state,"failed_compensated");
   }finally{await cleanup(f);}
 });
 
@@ -1228,7 +1256,8 @@ test("slow workspace and Provider preparation retain one creation identity witho
     assert.equal(await warm.promise, f.allocation.canonicalWorktreePath);
     duplicate = f.service.start(command);
     assert.equal(f.calls.create, 0);
-    assert.equal(f.store.getTask("task:one").current_session_id, null);
+    assert.equal(f.store.getWorkerSession("session:one").legacy_session_id, f.task.id);
+    assert.equal(f.store.getLogicalSession(f.task.id).activeBinding, null);
     await new Promise(resolve => setTimeout(resolve, 60));
     releaseWorkspace();
     await providerEntered;
@@ -1259,11 +1288,11 @@ test("failed child resumes the same deletion after a changed worktree is restore
     compensateWorktree: async () => ({ manualRequired: true })
   });
   try {
-    f.store.db.run("UPDATE tasks SET creation_state='pending' WHERE id=?", [f.task.id]);
+    f.store.db.run("UPDATE logical_sessions SET creation_state='pending' WHERE logical_session_id=? AND session_kind='worker'", [f.task.id]);
     let changed = true, removals = 0, receipt;
     const port = projectWorkspaceTestStore(f.store);
     const deletion = new TaskDeletionService({ store:port,
-      authorize: ({actor,task}) => port.readTaskDeletionAuthorization(actor,task.id),
+      authorize: ({actor,task}) => port.readWorkerSessionDeletionAuthorization(actor,task.id),
       inspectWorktree: async () => ({status:"available",repositoryId:"repository:one",unchangedStartupBranch:!changed,
         worktree:{ worktreeId:"worktree:one",canonicalPath:f.allocation.canonicalWorktreePath,
           branchName:"task/one",headOid:COMMIT,dirty:changed,mergedIntoMain:false }}),
@@ -1280,16 +1309,16 @@ test("failed child resumes the same deletion after a changed worktree is restore
     assert.equal(removals,0);
     changed = false;
     const application = new ProjectSessionStartApplicationService({store:port,coordinator:f.service,providerRegistry:{supports:()=>true}});
-    const source = {taskId:f.task.id,sourceSessionId:"session:source"};
-    const status = await application.taskStartup(source);
+    const source = {workerSessionId:f.task.id,sourceSessionId:"session:source"};
+    const status = await application.workerSessionStartup(source);
     assert.equal(status.cleanup.operationId,id);
     assert.equal(status.cleanup.errorCode,"STARTUP_WORKTREE_CHANGED");
-    await application.retryTaskStartup({...source,startupOperationId:id});
+    await application.retryWorkerSessionStartup({...source,startupOperationId:id});
     await deletion.inFlight.get(id);
     assert.equal(receipt.operation.operationId,id);
     assert.equal((await deletion.getOperation(id)).state,"succeeded");
     assert.equal(removals,1);
-    assert.equal(f.store.selectOne("SELECT deletion_status FROM tasks WHERE id=?",[f.task.id]).deletion_status,"deleted");
+    assert.equal(f.store.selectOne("SELECT deletion_status FROM logical_sessions WHERE session_kind='worker' AND logical_session_id=?",[f.task.id]).deletion_status,"deleted");
   } finally { await cleanup(f); }
 });
 
@@ -1365,14 +1394,14 @@ function desktopCreation(f, { supported = true } = {}) {
       url: new URL(path, "http://localhost"),
       response: { writeHead(status) { this.status = status; }, end(json) { resolve({ status: this.status, body: JSON.parse(json) }); } },
       projectService, startProjectSession: command => startup.start(command),
-      taskStartupRecovery: (input, retry) => retry ? startup.retryTaskStartup(input) : startup.taskStartup(input),
+      workerSessionStartupRecovery: (input, retry) => retry ? startup.retryWorkerSessionStartup(input) : startup.workerSessionStartup(input),
       deleteFailedStartupSession: (...args) => deletion.deleteFailedStartupSession(...args)
     });
   });
   return {
-    create: (providerId = "codex-app-server") => call("/desktop/tasks/create", {
+    create: (providerId = "codex-app-server") => call("/desktop/worker-sessions/create", {
       id: f.task.id, projectId: f.task.project_id, title: f.task.title, idempotencyKey: f.task.id,
-      mainAgentId: f.task.main_agent_id, providerId
+      mainAgentId: f.task.role_id, providerId
     }),
     operation: (body, headers) => call("/desktop/creation-operations/" + f.task.id, body, headers),
     deletion
@@ -1389,7 +1418,7 @@ test("desktop failure before admission can return to the editor with no deletion
     const { body } = await operation();
     assert.equal(body.unstarted, true, JSON.stringify(body));
     assert.equal(body.canDiscard, false);
-    assert.deepEqual(f.store.listSessionsByTask(f.task.id), []);
+    assert.deepEqual(f.store.listSessionsByWorkerSession(f.task.id), []);
     assert.equal((await operation({ action: "discard", projectId: f.task.project_id })).status, 409);
   } finally { await cleanup(f); }
 });
@@ -1402,12 +1431,12 @@ for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
       f.service.prepareWorktree = async () => { throw new Error("private workspace failure"); };
       const failure = await create(provider);
       assert.equal(failure.body.creationState, "failed", JSON.stringify(failure.body));
-      assert.equal(failure.body.taskId, f.task.id);
+      assert.equal(failure.body.workerSessionId, f.task.id);
       const { body: status } = await operation();
       assert.equal(status.canDiscard, true, JSON.stringify(status));
       assert.equal(status.status, "failed");
       assert.equal(status.startupOperationId, failure.body.startupOperationId);
-      const [reserved] = f.store.listSessionsByTask(f.task.id);
+      const [reserved] = f.store.listSessionsByWorkerSession(f.task.id);
       assert.equal(status.reservedSessionId, reserved.id);
       assert.equal(reserved.awaitingStartupBinding, true);
       const discard = { action: "discard", projectId: status.projectId,
@@ -1417,15 +1446,15 @@ for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
       }
       assert.equal((await operation(discard, { "x-corptie-session-id": "session:source" })).status, 403);
       assert.equal((await operation(discard, { origin: "https://example.org" })).status, 403);
-      assert.equal(f.store.listSessionsByTask(f.task.id).length, 1);
+      assert.equal(f.store.listSessionsByWorkerSession(f.task.id).length, 1);
       const deleted = await operation(discard);
       assert.equal(deleted.body.deleted, true, JSON.stringify(deleted));
       assert.equal(deleted.body.reservedSessionId, reserved.id);
-      assert.deepEqual(f.store.listSessionsByTask(f.task.id), []);
-      assert.ok(!f.store.getTask(f.task.id));
+      assert.deepEqual(f.store.listSessionsByWorkerSession(f.task.id), []);
+      assert.ok(!f.store.getWorkerSession(f.task.id));
       assert.ok(f.store.getSession("provider:source"));
       assert.deepEqual(await operation(discard), deleted, "lost acknowledgement replays the same deletion");
-      assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM task_deletion_operations").n, 1);
+      assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM session_deletion_operations").n, 1);
     } finally { await cleanup(f); }
   });
 }
@@ -1451,13 +1480,13 @@ test("a retry that binds the reservation during inspection wins over stale disca
     const result = await operation({ ...retry, action: "discard", reservedSessionId: status.reservedSessionId });
     assert.equal(result.body.code, "TASK_DELETE_SCOPE_INVALID", JSON.stringify(result));
     assert.equal((await operation(retry)).body.status, "ready");
-    assert.equal(f.store.getTask(f.task.id).current_session_id, status.reservedSessionId);
+    assert.equal(f.store.getWorkerSession(f.task.id).legacy_session_id, status.reservedSessionId);
     assert.equal(f.calls.create, 1);
-    assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM task_deletion_operations").n, 0);
+    assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM session_deletion_operations").n, 0);
   } finally { await cleanup(f); }
 });
 
-for (const other of [true, false]) test("desktop discard preserves a remaining worktree, extra session=" + other, async () => {
+for (const other of [true, false]) test("desktop discard preserves a remaining worktree, message history=" + other, async () => {
   const f = await fixture({ desktop: true, createSession: async () => { throw new Error("provider refused"); },
     compensateWorktree: async () => ({ manualRequired: true, dirty: true }) });
   try {
@@ -1476,12 +1505,12 @@ for (const other of [true, false]) test("desktop discard preserves a remaining w
       assert.deepEqual(f.store.getGitWorktree("worktree:one"), retained);
       return;
     }
-    f.store.createSession({ id: "session:other", projectId: f.task.project_id, taskId: f.task.id,
-      sessionKind: "worker", provider: "codex-app-server", title: "Other", agentId: f.task.main_agent_id, deferTaskProjection: true });
+    f.store.upsertTimelineItemProjection(f.task.id, { id: "message:keep", type: "userMessage", text: "Keep",
+      status: "completed", createdAt: "2026-09-01T00:00:00Z" });
     assert.equal((await operation()).body.canDiscard, false);
     const result = await operation(discard);
     assert.equal(result.status, 409);
-    assert.equal(f.store.listSessionsByTask(f.task.id).length, 2);
+    assert.equal(f.store.getSessionItem(f.task.id, "message:keep").text, "Keep");
   } finally { await cleanup(f); }
 });
 
@@ -1490,7 +1519,7 @@ test("worktree retirement queues native erasure and releases the startup reserva
   try {
     await f.service.start({ ...input(), dispatchInitialTurn: false });
     const store = projectWorkspaceTestStore(f.store);
-    const logicalSessionId = "session:worker:1";
+    const logicalSessionId = "session:one";
     const sessionId = f.store.getLogicalSession(logicalSessionId).legacySessionId;
     const targets = [{ sessionId, logicalSessionId }];
     await assert.rejects(store.retireRepositoryWorktreeSessions("another", targets, "worktreeOperation"),
@@ -1501,7 +1530,7 @@ test("worktree retirement queues native erasure and releases the startup reserva
     while (job.historyPage != null) job = await store.drainSessionErasurePage(sessionId);
     assert.equal(f.store.selectOne("SELECT 1 FROM sessions WHERE id=?", [sessionId]), null);
     assert.equal(f.store.selectOne("SELECT 1 FROM logical_sessions WHERE logical_session_id=?", [logicalSessionId]), null);
-    assert.equal(f.store.selectOne("SELECT 1 FROM task_start_sessions WHERE session_id=?", [sessionId]), null);
+    assert.equal(f.store.selectOne("SELECT 1 FROM logical_sessions WHERE session_kind='worker' AND legacy_session_id=?", [sessionId]), null);
     assert.ok(f.store.getSession("provider:source"));
   } finally { await cleanup(f); }
 });

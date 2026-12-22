@@ -100,3 +100,20 @@ test("binding repository resolves a historical binding without Provider-specific
   assert.equal(reference.providerSessionId, "native-before-fork");
   assert.equal(reference.metadata.historical, true);
 });
+
+test("a reservation has no runtime route until its exact worker binding is active", () => {
+  const id = "session:reservation";
+  const logical = { logicalSessionId: id, legacySessionId: null, sessionKind: "worker", activeBinding: null };
+  const session = { id, workerSessionId: id, awaitingStartupBinding: true, external: { provider: "test", sessionId: "stale" } };
+  const repository = new SessionBindingRepository({ store: {
+    getLogicalSession: () => logical,
+    getSession: () => session
+  } });
+  assert.equal(repository.resolve(id), null);
+  logical.legacySessionId = session.id;
+  assert.equal(repository.resolve(id), null);
+  session.awaitingStartupBinding = false;
+  assert.equal(repository.resolve(id), null);
+  logical.activeBinding = { bindingId: "binding:one", providerId: "test", providerSessionId: "native:one" };
+  assert.equal(repository.resolve(id).providerSessionId, "native:one");
+});

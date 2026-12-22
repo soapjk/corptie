@@ -36,6 +36,8 @@ test("real domain Worker returns coherent lifecycle route, checkpoint and turn c
     assert.equal(changes.items[0].id, "file-change:one");
     await assert.rejects(store.readSessionExecutionContext({ sessionId: "session:one", logicalSessionId: "logical:two" }),
       { code: "STALE_WORKSPACE_ROUTE" });
+    await assert.rejects(store.readSessionExecutionContext({ sessionId: "session:one", logicalSessionId: "logical:missing" }),
+      { code: "STALE_WORKSPACE_ROUTE" });
     await assert.rejects(store.readSessionTurnChangesContext({ sessionId: "session:one", providerThreadId: "provider-session:two",
       bindingId: "binding:two", providerId: "test-provider", turnId: "turn:complete" }), { code: "STALE_WORKSPACE_ROUTE" });
     assert.equal((await store.readSessionExecutionContext({ sessionId: "session:one" })).session.id, "session:one",

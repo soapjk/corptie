@@ -5,13 +5,15 @@ import { createProjectSessionStartupComposition } from "../src/application/proje
 
 function fixture(provider = {}) {
   const calls = [];
-  const session = { id: "session:1", external: { cwd: "/workspace" } };
+  const session = { id: "session:1", logicalSessionId: "session:1", workerSessionId: "session:1",
+    agentId: "agent:1", sessionKind: "worker", external: { cwd: "/workspace" } };
   const store = {
     dataRoot: "/unused",
     getAgent: (id) => ({ id, name: "Worker" }),
     getSession: () => session,
     getLogicalSessionByLegacySessionId: () => ({
-      logicalSessionId: "logical:1", activeBinding: {
+      logicalSessionId: session.logicalSessionId, legacySessionId: session.id, routingVersion: 1, activeBinding: {
+        state: "active", routingVersion: 1,
         providerId: "test", bindingId: "binding:1", providerSessionId: "native:1", boundCwd: "/workspace"
       }
     }),
@@ -21,15 +23,19 @@ function fixture(provider = {}) {
     getGitWorktree: () => null
   };
   const options = {
-    store, projectService: { getTask: () => ({ id: "task:1", title: "Task", project_id: "project:1" }) },
+    store, projectService: { getWorkerSession: () => ({ id: "session:1", title: "Task", project_id: "project:1" }) },
     agentProviderRegistry: { get: () => provider },
     sessionApplicationService: {
       resumeSession: async (...args) => calls.push(["resume", ...args]),
       deleteSession: async (...args) => calls.push(["delete", ...args])
     },
-    forkContextForTask: async (id) => ({ taskId: id }),
+    forkContextForWorkerSession: async id => {
+      assert.equal(id, session.workerSessionId);
+      return { reference: { logicalSessionId: "session:history", providerId: "test" },
+        session: { id: "session:source", agentId: "agent:1", projectId: "project:1" } };
+    },
     prepareConversationForkWorkspace: async () => {},
-    ensureTaskWorkspace: async () => {},
+    ensureWorkerSessionWorkspace: async () => {},
     createProviderProjectSession: async (input) => { calls.push(["create", input]); return session; },
     requiredWorkspaceInstructionSources: async () => ["workspace"],
     knownGlobalInstructionSources: async () => ["global"],
@@ -47,7 +53,8 @@ function fixture(provider = {}) {
 test("startup creation uses the assigned Agent and defers both initial dispatch and Tool finalization", async () => {
   const f = fixture();
   await f.port.createSession({
-    taskId: "task:1", assigneeAgentId: "agent:1", providerId: "test",
+    reservedSessionId: "session:1", idempotencyKey: "fork:request-123", dispatchInitialTurn: false,
+    workerSessionId: "session:1", assigneeAgentId: "agent:1", providerId: "test",
     workspace: { canonicalExecutionPath: "/execution", canonicalWorktreePath: "/worktree" }
   });
   const input = f.calls[0][1];
@@ -55,14 +62,18 @@ test("startup creation uses the assigned Agent and defers both initial dispatch 
   assert.equal(input.workingDirectory, "/execution");
   assert.equal(input.deferInitialPromptUntilBound, true);
   assert.equal(input.deferToolHostFinalization, true);
-  assert.deepEqual(input.forkSource, { taskId: "task:1" });
+  assert.equal(input.workerSessionId, "session:1");
+  assert.equal(input.reservedSessionId, input.workerSessionId);
+  assert.equal(input.forkSource.reference.logicalSessionId, "session:history");
+  assert.equal(input.parentWorkerSessionId, undefined);
+  assert.deepEqual(input.runtimeWorkspaceRoots, ["/worktree"]);
   assert.equal(f.calls.some(([kind]) => kind === "admit"), false);
 });
 
 test("activation returns exact workspace, Tool and instruction proofs without sending an initial Turn", async () => {
   const f = fixture();
   const proof = await f.port.activateSession({
-    session: f.session, taskId: "task:1", assigneeAgentId: "agent:1",
+    session: f.session, workerSessionId: "session:1", assigneeAgentId: "agent:1",
     workingDirectory: "/workspace", dispatchInitialTurn: false
   });
   assert.deepEqual(proof, {
@@ -73,11 +84,22 @@ test("activation returns exact workspace, Tool and instruction proofs without se
   assert.deepEqual(f.calls, []);
 });
 
+test("activation and tool attachment reject another worker even at the same path and binding ID", async () => {
+  const f = fixture();
+  const args = { session: f.session, workerSessionId: "session:other", workingDirectory: "/workspace",
+    dispatchInitialTurn: true, providerBindingId: "binding:1", startupOperationId: "startup:wrong" };
+  await assert.rejects(f.port.activateSession(args), { code: "START_PROVIDER_BINDING_FAILED" });
+  await assert.rejects(f.port.activateSession({ ...args, activationProof: { providerResourceId: "native:1" } }),
+    { code: "START_PROVIDER_BINDING_FAILED" });
+  await assert.rejects(f.port.sessionReady(args), { code: "STARTUP_GATEWAY_ROUTE_CHANGED" });
+  assert.deepEqual(f.calls, []);
+});
+
 test("activation durably admits one deterministic custom initial Turn before returning proofs", async () => {
   const f = fixture();
   const proof = await f.port.activateSession({
     session: f.session,
-    taskId: "task:1",
+    workerSessionId: "session:1",
     assigneeAgentId: "agent:1",
     workingDirectory: "/workspace",
     startupOperationId: "startup:one",
@@ -95,7 +117,7 @@ test("activation durably admits one deterministic custom initial Turn before ret
 test("initial Turn admission succeeds with no Tool receipt", async () => {
   const f = fixture();
   f.store.getSessionToolCatalogMaterialization = () => null;
-  const proof = await f.port.activateSession({ session: f.session, taskId: "task:1",
+  const proof = await f.port.activateSession({ session: f.session, workerSessionId: "session:1",
     workingDirectory: "/workspace", dispatchInitialTurn: true });
   assert.equal(proof.toolContractHash, null);
   assert.deepEqual(f.calls.map(([kind]) => kind), ["admit"]);
@@ -118,9 +140,9 @@ test("compensation refuses to remove a Worktree whose inventory identity is miss
 
 test("ready validates the committed route and needs no exchange or refresh on fixed gateways", async () => {
   const f = fixture({ descriptor: { metadata: { toolSchemaCapabilities: { restrictedGateway: true } } } });
-  const args = { startupOperationId: "op:handoff", session: f.session, providerBindingId: "binding:1", taskId: "task:1" };
-  await f.port.createSession({ ...args, assigneeAgentId: "agent:1", providerId: "test",
-    workspace: { canonicalExecutionPath: "/workspace" } });
+  const args = { startupOperationId: "op:handoff", session: f.session, providerBindingId: "binding:1", workerSessionId: "session:1" };
+  await f.port.createSession({ ...args, reservedSessionId: "session:1", assigneeAgentId: "agent:1", providerId: "test",
+    workspace: { canonicalExecutionPath: "/workspace", canonicalWorktreePath: "/workspace" } });
   assert.equal(f.calls[0][1].startupGatewayTicket, undefined);
   await assert.rejects(f.port.sessionReady({ ...args, providerBindingId: "other" }),
     { code: "STARTUP_GATEWAY_ROUTE_CHANGED" });

@@ -38,8 +38,8 @@ async function fixture() {
     id: "work:one", name: "One", contributorAgentIds: [worker.agentId],
     workspaceId: "workspace:one"
   }));
-  const task = (await projectService.createTask({
-    id: "task:one", projectId: project.id, title: "Task"
+  const task = (await projectService.createWorkerSession({
+    id: "session:one", projectId: project.id, title: "Task"
   }));
   store.createSession({
     id: "provider:source", title: "Source", provider: "codex-app-server",
@@ -48,7 +48,7 @@ async function fixture() {
   store.createLogicalSessionRoute({
     logicalSessionId: "session:source", legacySessionId: "provider:source",
     providerThreadId: "thread:source", providerSessionId: "provider:source",
-    providerId: "codex-app-server", boundCwd: directory, sessionName: "Source"
+    sessionKind: "projectChat", projectId: project.id, providerId: "codex-app-server", boundCwd: directory, sessionName: "Source"
   });
   const calls = [];
   const coordinator = {
@@ -63,7 +63,7 @@ async function fixture() {
 
 function command(patch = {}) {
   return {
-    taskId: "task:one",
+    workerSessionId: "session:one",
     assigneeAgentId: "agent:worker",
 
     providerId: "codex-app-server",
@@ -222,10 +222,10 @@ test("desktop manual startup and recovery use the target Task without a selected
   const f = await fixture();
   try {
     await f.service.start(command({ sourceSessionId: "user:local-macos", dispatchInitialTurn: false }));
-    const result = await f.service.taskStartup({ taskId: f.task.id, sourceSessionId: "user:local-macos" });
+    const result = await f.service.workerSessionStartup({ workerSessionId: f.task.id, sourceSessionId: "user:local-macos" });
     assert.equal(result.projectId, f.project.id);
-    assert.equal(result.parentTaskId, null);
-    assert.equal(f.calls[0].taskId, f.task.id);
+    assert.equal(result.parentWorkerSessionId, null);
+    assert.equal(f.calls[0].workerSessionId, f.task.id);
     assert.equal(f.calls[0].dispatchInitialTurn, false);
   } finally { await cleanup(f); }
 });
@@ -234,7 +234,7 @@ test("desktop create retries the same failed root Task without a Session header"
   const { handleEntityHttpRequest } = await import("../src/application/entityHttpApi.mjs");
   const f = await fixture();
   try {
-    const id = "task:desktop-retry";
+    const id = "session:desktop-retry";
     let starts = 0;
     const post = (headers = {}) => new Promise(resolve => {
       const body = { id, projectId: f.project.id, title: "Manual", mainAgentId: f.worker.agentId,
@@ -242,26 +242,27 @@ test("desktop create retries the same failed root Task without a Session header"
       handleEntityHttpRequest({
         request: { method: "POST", headers, socket: { remoteAddress: "127.0.0.1" },
           async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(body)); } },
-        url: new URL("http://localhost/desktop/tasks/create"),
+        url: new URL("http://localhost/desktop/worker-sessions/create"),
         response: { writeHead(status) { this.status = status; }, end(json) { resolve({ status: this.status, body: JSON.parse(json) }); } },
         readSettings: () => ({}), projectService: f.projectService,
         startProjectSession: async command => {
           await f.service.authorize(command);
           if (++starts === 1) throw Object.assign(new Error("Simulated startup failure"), { code: "START_FAILED" });
-          const session = f.store.createSession({ id: "provider:manual", title: "Manual", provider: command.providerId,
-            agentId: f.worker.agentId, sessionKind: "worker", projectId: f.project.id, taskId: id });
-          f.store.bindSessionToTask(session.id, id, f.project.id);
+          const session = f.store.createSession({ id, title: "Manual", provider: command.providerId,
+            agentId: f.worker.agentId, sessionKind: "worker", projectId: f.project.id, workerSessionId: id });
+          f.store.createLogicalSessionRoute({ logicalSessionId: id, legacySessionId: id, sessionKind: "worker",
+            projectId: f.project.id, providerId: command.providerId, providerThreadId: "thread:manual", boundCwd: f.directory });
           return { status: "ready", session };
         }
       });
     });
     assert.equal((await post({ origin: "https://example.invalid" })).status, 403);
     assert.equal((await post()).body.code, "START_FAILED");
-    assert.equal(f.store.getTask(id).creation_state, "failed");
+    assert.equal(f.store.getWorkerSession(id).creation_state, "failed");
     assert.equal((await post()).status, 200);
     assert.equal((await post()).status, 200);
     assert.equal(starts, 2);
-    assert.equal(f.store.getTask(id).parent_task_id, null);
-    assert.equal(f.store.listSessionsByTask(id).length, 1);
+    assert.equal(f.store.getWorkerSession(id).parent_logical_session_id, null);
+    assert.equal(f.store.listSessionsByWorkerSession(id).length, 1);
   } finally { await cleanup(f); }
 });

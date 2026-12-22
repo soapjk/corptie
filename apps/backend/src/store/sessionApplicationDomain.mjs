@@ -1,8 +1,6 @@
-import { readTaskResource } from "./repositories/sessionOwnershipRepository.mjs";
 import { sessionForkDomainHandlers } from "./sessionForkDomain.mjs";
 import { migrationComplete } from "./historyReadSources.mjs";
 import { eraseSessionRowsPage, eventErasurePredicates, fenceErasedBindings, removeSessionReceipts } from "./sessionErasure.mjs";
-import { childCreationSource } from "./childCreationSource.mjs";
 import { assignedConflictTargets } from "../application/worktreeExecutionBarrier.mjs";
 import { isMainThread } from "node:worker_threads";
 import { coordinationCreationPolicy, coordinationExecutionPolicy, delegatedWorktreePaths } from "../domain/coordinationDelegation.mjs";
@@ -52,7 +50,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
     bindExistingManagedSessionAgent(managed.id, preferredAgentId);
     return managed;
   }
-  function readBoundTaskForActor(agentId, metadata = {}, includeDeliveryRevision = false) {
+  function readBoundWorkerSessionForActor(agentId, metadata = {}, includeDeliveryRevision = false) {
     const requested = String(metadata.sessionId ?? "").trim();
     if (!requested) fail("SESSION_SCOPE_REQUIRED");
     const logical = store.getLogicalSession(requested) ?? store.getLogicalSessionByLegacySessionId(requested);
@@ -63,12 +61,19 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       || (metadata.providerBindingId && metadata.providerBindingId !== binding.bindingId)
       || (metadata.bindingId && metadata.bindingId !== binding.bindingId)
       || (metadata.routingVersion != null && metadata.routingVersion !== binding.routingVersion)) fail("SESSION_BINDING_CHANGED");
-    if (!session.taskId) fail("TASK_REQUIRED");
-    if (metadata.taskId && metadata.taskId !== session.taskId) fail("TASK_SESSION_MISMATCH");
-    const task = includeDeliveryRevision
-      ? readTaskResource(store.selectOne.bind(store), session.taskId, {includeDeliveryRevision:true})
-      : store.getTask(session.taskId);
+    if (session.sessionKind !== "worker") fail("TASK_REQUIRED");
+    let delegation;
+    coordinationExecutionPolicy(store, logical.logicalSessionId, value => { delegation = value; });
+    const workerSessionId = delegation?.workerSessionId ?? logical.logicalSessionId;
+    if (metadata.workerSessionId && metadata.workerSessionId !== workerSessionId) fail("TASK_SESSION_MISMATCH");
+    const task = store.getWorkerSession(workerSessionId);
     if (!task) fail("TASK_NOT_FOUND");
+    if (task.project_id !== session.projectId || task.project_id !== logical.projectId
+        || session.workerSessionId !== task.id || logical.agentId !== agentId || session.agentId !== agentId
+        || (delegation ? delegation.mainSessionId !== task.id
+          : task.legacy_session_id !== session.id || task.role_id !== agentId)) fail("TASK_SESSION_MISMATCH");
+    if (includeDeliveryRevision) task.delivery_revision = store.selectOne(
+      "SELECT binding_revision FROM session_delivery_worktrees WHERE worker_session_id=?", [task.id])?.binding_revision ?? null;
     return { sessionId: session.id, task, expectedExecution: { sessionId: session.id,
       logicalSessionId: logical.logicalSessionId, bindingId: binding.bindingId,
       routingVersion: binding.routingVersion, agentId } };
@@ -101,9 +106,15 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
     let baseContext = session.sessionKind === "projectChat" && session.projectId ? projectChat.build(session.projectId, session) : null;
     let delegation;
     if (ownership) coordinationExecutionPolicy(store, reference.logicalSessionId, value => { delegation = value; });
-    const taskId = delegation?.taskId ?? ownership?.taskId;
-    const task = taskId ? store.getTask(taskId) : null;
-    if (taskId && !task) fail("TASK_NOT_FOUND");
+    const workerSessionId = delegation?.workerSessionId ?? ownership?.logicalSessionId;
+    if (ownership && !workerSessionId) fail("TASK_SESSION_MISMATCH");
+    const task = workerSessionId ? store.getWorkerSession(workerSessionId) : null;
+    if (workerSessionId && !task) fail("TASK_NOT_FOUND");
+    if (task && (task.project_id !== session.projectId || session.workerSessionId !== task.id
+        || (delegation ? delegation.mainSessionId !== task.id
+          : task.legacy_session_id !== session.id || task.role_id !== session.agentId))) {
+      fail("TASK_SESSION_MISMATCH");
+    }
     let projectProfile = baseContext?.projectProfile;
     if (task) {
       const project = task?.project_id ? store.getProject(task.project_id) : null;
@@ -124,23 +135,33 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
           assignedConflicts,
           delegatedWorktrees: delegation
             ? delegatedWorktreePaths(store,task,session.external?.cwd ?? session.cwd) : undefined,
-          children: store.selectAll(`SELECT ${childCreationSource} AS createdBySessionId,id,substr(title,1,120) AS title,current_session_id AS sessionId,lifecycle_state AS state,execution_status AS executionStatus FROM task_presentation AS tasks WHERE parent_task_id=? AND COALESCE(deletion_status,'')<>'deleted' ORDER BY updated_at DESC LIMIT 20`, [task.id]),
+          children: store.selectAll(`SELECT
+              (SELECT d.source_session_id FROM session_coordination_dispatches d
+               WHERE d.parent_worker_session_id=child.parent_logical_session_id AND d.target_worker_session_id=child.logical_session_id
+                 AND json_extract(d.request_json,'$.action')='create' ORDER BY d.created_at,d.dispatch_id LIMIT 1) AS createdBySessionId,
+              child.logical_session_id AS id,substr(child.title,1,120) AS title,child.legacy_session_id AS sessionId,
+              child.lifecycle_state AS state,child.execution_status AS executionStatus
+            FROM logical_sessions child WHERE child.parent_logical_session_id=? AND child.project_id=?
+              AND child.session_kind='worker' AND child.deleted_at IS NULL AND child.deletion_status IS NOT 'deleted'
+              AND NOT EXISTS(SELECT 1 FROM coordination_shadow_sessions WHERE shadow_session_id=child.logical_session_id)
+              AND NOT EXISTS(SELECT 1 FROM coordination_requests WHERE shadow_session_id=child.logical_session_id)
+            ORDER BY child.updated_at DESC LIMIT 20`, [task.id, task.project_id]),
           dispatches: delegation?.kind === "request-shadow"
-            ? store.selectAll(`SELECT d.dispatch_id AS dispatchId, d.target_task_id AS taskId,
+            ? store.selectAll(`SELECT d.dispatch_id AS dispatchId, d.target_worker_session_id AS workerSessionId,
                 d.status, d.error_code AS errorCode, r.message_id AS messageId, r.request_id AS requestId
-              FROM task_coordination_dispatches d LEFT JOIN coordination_requests r
-                ON r.shadow_session_id=d.executor_session_id AND r.main_session_id=? AND r.parent_task_id=d.parent_task_id
-              WHERE d.parent_task_id=? ORDER BY d.created_at DESC LIMIT 20`, [delegation.mainSessionId, task.id])
-            : store.selectAll("SELECT dispatch_id AS dispatchId,target_task_id AS taskId,status,error_code AS errorCode FROM task_coordination_dispatches WHERE parent_task_id=? ORDER BY created_at DESC LIMIT 20", [task.id])
+              FROM session_coordination_dispatches d LEFT JOIN coordination_requests r
+                ON r.shadow_session_id=d.executor_session_id AND r.main_session_id=? AND r.parent_worker_session_id=d.parent_worker_session_id
+              WHERE d.parent_worker_session_id=? ORDER BY d.created_at DESC LIMIT 20`, [delegation.mainSessionId, task.id])
+            : store.selectAll("SELECT dispatch_id AS dispatchId,target_worker_session_id AS workerSessionId,status,error_code AS errorCode FROM session_coordination_dispatches WHERE parent_worker_session_id=? ORDER BY created_at DESC LIMIT 20", [task.id])
         } : null,
-        artifactReferences: [...store.listArtifactReferences({ taskId: task.id, requiredOnly: true }),
-          ...store.listArtifactReferences({ sessionId: session.id, requiredOnly: true })]
+        artifactReferences: [...new Set([task.legacy_session_id, session.id])]
+          .flatMap(sessionId => store.listArtifactReferences({ sessionId, requiredOnly: true }))
           .filter((ref, index, all) => ref.required && ref.projectId === task.project_id && all.findIndex(item => item.referenceId === ref.referenceId) === index)
           .map(ref => ({ artifactId: ref.artifactId, pinnedVersion: ref.pinnedVersion, contentHash: ref.pinnedHash, relation: ref.relation })),
         startupReceipt: startupReceiptRow ? JSON.parse(startupReceiptRow.receipt_json) : null,
         toolDomains });
       if (delegation) {
-        const owner = store.getSession(task.current_session_id);
+        const owner = store.getSession(task.legacy_session_id);
         baseContext.delegatedPermissions = {
           sandbox: owner.external?.sandbox ?? owner.sandbox,
           approvalPolicy: owner.external?.approvalPolicy ?? owner.approvalPolicy
@@ -161,9 +182,9 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
   function preparePermanentDeletion(reference, logical, providerDeleted = false, cleanupOperationId = null) {
     const session = store.getSession(reference.sessionId);
     if (cleanupOperationId) {
-      const op = store.getTaskDeletionOperation(cleanupOperationId);
+      const op = store.getWorkerSessionDeletionOperation(cleanupOperationId);
       if (op?.state !== "running" || op.stage !== "session_cleanup" || !op.input.quickCleanup
-          || op.taskId !== session?.taskId || op.input.expected.projectId !== session.projectId
+          || op.workerSessionId !== session?.workerSessionId || op.input.expected.projectId !== session.projectId
           || op.input.expected.logicalSessionId !== logical?.logicalSessionId
           || op.input.target.sessionIds.length !== 1 || op.input.target.sessionIds[0] !== reference.sessionId)
         fail("CLEANUP_SCOPE_CHANGED");
@@ -191,7 +212,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       hadConversation:reference.bindingId ? store.hasSessionTurnForBinding(reference.sessionId,reference.bindingId) : Boolean(store.selectOne("SELECT 1 FROM session_items WHERE session_id=? LIMIT 1",[reference.sessionId])),
       cwd:session?.external?.cwd ?? null, agentSessionId:session?.external?.agentSessionId ?? null});
     const job = {sessionId:reference.sessionId,logicalSessionId:logical?.logicalSessionId ?? null,
-      taskId:session?.taskId ?? null,projectId:session?.projectId ?? null,threads:[...threads.values()]};
+      workerSessionId:session?.workerSessionId ?? null,projectId:session?.projectId ?? null,threads:[...threads.values()]};
     if (cleanupOperationId) job.cleanupOperationId = cleanupOperationId;
     if (store.selectOne("SELECT 1 FROM sqlite_master WHERE name='observation_turn_executions'")) {
       store.db.run(`INSERT OR IGNORE INTO session_erasure_observations SELECT ?,turn_execution_id FROM observation_turn_executions
@@ -205,7 +226,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
     store.db.run("DELETE FROM execution_checklist_plans WHERE owner_session_id IN (?,?)", ids);
     store.db.run("DELETE FROM execution_checklists WHERE session_id IN (?,?)", ids);
     job.historyPage = 0;
-    store.db.run("INSERT INTO session_erasure_jobs VALUES(?,?,?,?)",[job.sessionId,job.logicalSessionId,job.taskId,JSON.stringify(job)]);
+    store.db.run("INSERT INTO session_erasure_jobs VALUES(?,?,?,?)",[job.sessionId,job.logicalSessionId,job.workerSessionId,JSON.stringify(job)]);
     for (const id of new Set(ids)) store.db.run("INSERT OR IGNORE INTO erased_session_ids VALUES(?)",[id]);
     store.deleteSession(job.sessionId,{deferItems:true});
     return job;
@@ -223,7 +244,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
         external: { ...previous.external, activeTurnId: null } }, logical);
       return upsertManagedProviderSession(session);
     },
-    readBoundTaskForActor,
+    readBoundWorkerSessionForActor,
     readSessionExecutionPolicy: executionPolicy,
     readContextMentionTargets() {
       return store.selectAll(`SELECT 'session' AS targetType, COALESCE(l.logical_session_id,s.id) AS targetId,
@@ -276,15 +297,42 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
         return existing;
       }
       if (existing && existing.logicalSessionId !== routeInput.logicalSessionId) fail("SESSION_BINDING_CHANGED");
-      if (!store.getSession(routeInput.legacySessionId)) fail("SESSION_NOT_FOUND");
+      const session = store.getSession(routeInput.legacySessionId);
+      if (!session) fail("SESSION_NOT_FOUND");
+      if (session.sessionKind === "worker" && session.workerSessionId && !session.shadowOwnerSessionId) {
+        if (session.workerSessionId !== routeInput.logicalSessionId || !existing
+            || existing.projectId !== session.projectId || existing.sessionKind !== "worker"
+            || routeInput.projectId !== existing.projectId || routeInput.sessionKind !== "worker"
+            || (routeInput.parentLogicalSessionId != null && routeInput.parentLogicalSessionId !== existing.parentLogicalSessionId)) {
+          fail("SESSION_BINDING_CHANGED");
+        }
+        routeInput = { ...routeInput, parentLogicalSessionId: existing.parentLogicalSessionId ?? null };
+      }
       if (snapshot) store.upsertGitWorkspaceSnapshot(snapshot);
       return store.createLogicalSessionRoute(routeInput);
     },
     persistCreatedProviderSession({ providerId, session, input, context }) {
       coordinationCreationPolicy(store, context);
-      const agentId = input.actorId ?? context.actorId ?? null;
-      const value = persistProviderSessionProjection(store, session, { providerId, agentId,
-        sessionKind: input.sessionKind, projectId: context.projectId ?? null, taskId: context.taskId ?? null });
+      const agentId = context.actorId ?? input.actorId ?? null;
+      const shadow = ["coordination-request", "coordination-shadow"].includes(context.source);
+      const sessionKind = input.sessionKind ?? session.sessionKind;
+      if (input.actorId && input.actorId !== agentId) fail("SESSION_ACTOR_MISMATCH");
+      if (sessionKind === "worker" && !shadow) {
+        const worker = context.workerSessionId && store.getWorkerSession(context.workerSessionId);
+        if (!worker || worker.legacy_session_id !== session.id || worker.role_id !== agentId
+            || worker.project_id !== context.projectId || worker.active_thread_id || worker.deletion_status
+            || worker.archived || !store.getSession(session.id)?.awaitingStartupBinding) fail("SESSION_BINDING_CHANGED");
+      }
+      if (shadow && (session.id === context.shadowOwnerSessionId || session.id === context.workerSessionId)) {
+        fail("COORDINATION_RESERVATION_INVALID");
+      }
+      // Provider output cannot assign the owner, attach a parent or replace
+      // the shadow's delegation. Only the trusted creation context can do so.
+      const workerSessionId = sessionKind === "worker" && !shadow ? context.workerSessionId : null;
+      const projectId = context.projectId ?? null;
+      const value = persistProviderSessionProjection(store, { ...session, projectId, workerSessionId }, {
+        providerId, agentId, sessionKind, projectId, workerSessionId
+      });
       if (agentId) {
         if (!core.getAgent(agentId)) fail("AGENT_NOT_FOUND");
         core.bindSession({ agentId, sessionId: value.id });
@@ -296,15 +344,19 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       if (!["coordination-request", "coordination-shadow"].includes(context.source)) return store.getSession(reference.sessionId);
       coordinationCreationPolicy(store, context);
       const owner = store.getLogicalSession(context.shadowOwnerSessionId);
-      if (context.expectedOwnerBindingId && owner?.activeBinding?.bindingId !== context.expectedOwnerBindingId) fail("COORDINATION_RESERVATION_INVALID");
+      if (!owner || owner.logicalSessionId === logical.logicalSessionId || owner.legacySessionId === reference.sessionId
+          || logical.parentLogicalSessionId || logical.projectId !== owner.projectId
+          || (context.expectedOwnerBindingId && owner.activeBinding?.bindingId !== context.expectedOwnerBindingId)) {
+        fail("COORDINATION_RESERVATION_INVALID");
+      }
       if (context.source === "coordination-request") {
         const request = store.selectOne("SELECT * FROM coordination_requests WHERE request_id=?", [context.requestId]);
-        if (!request || request.main_session_id !== context.shadowOwnerSessionId || request.parent_task_id !== context.taskId || request.shadow_session_id) fail("REQUEST_RESERVATION_CHANGED");
+        if (!request || request.main_session_id !== context.shadowOwnerSessionId || request.parent_worker_session_id !== context.workerSessionId || request.shadow_session_id) fail("REQUEST_RESERVATION_CHANGED");
         store.db.run("UPDATE coordination_requests SET shadow_session_id=?,updated_at=? WHERE request_id=? AND shadow_session_id IS NULL",
           [logical.logicalSessionId, new Date().toISOString(), context.requestId]);
       } else {
         const delegation = store.selectOne("SELECT * FROM coordination_shadow_sessions WHERE main_session_id=?", [context.shadowOwnerSessionId]);
-        if (!delegation || delegation.parent_task_id !== context.taskId || delegation.shadow_session_id !== (context.previousShadowId ?? null)
+        if (!delegation || delegation.parent_worker_session_id !== context.workerSessionId || delegation.shadow_session_id !== (context.previousShadowId ?? null)
           || context.expectedRequirementRevision != null && delegation.requirement_revision !== context.expectedRequirementRevision) fail("SHADOW_RESERVATION_CHANGED");
         // Ready belongs to the owning shadow command, after its original
         // binding and requirement revision have been revalidated.
@@ -359,23 +411,23 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       if (job) return JSON.parse(job.targets_json);
       return store.selectOne("SELECT id FROM erased_session_ids WHERE id=?", [id]) ? {completed:true} : null;
     },
-    listSessionErasures(taskId = null, {independentOnly = false} = {}) {
+    listSessionErasures(workerSessionId = null, {independentOnly = false} = {}) {
       if (independentOnly) {
         // Active task cleanup and delivery runners own their checkpoints.
         // Failed operations can still use normal Provider retry handling.
         return store.selectAll(`SELECT j.session_id FROM session_erasure_jobs j
-          WHERE NOT EXISTS (SELECT 1 FROM task_deletion_operations active
+          WHERE NOT EXISTS (SELECT 1 FROM session_deletion_operations active
             WHERE active.operation_id=json_extract(j.targets_json,'$.cleanupOperationId')
-              AND active.task_id=j.task_id AND active.state='running')
-          AND NOT EXISTS (SELECT 1 FROM child_task_delivery_operations d
-            JOIN task_deletion_operations o ON o.operation_id=json_extract(d.progress_json,'$.deletionOperationId')
-            WHERE d.child_task_id=j.task_id AND o.task_id=j.task_id AND d.phase='cleanup'
+              AND active.worker_session_id=j.worker_session_id AND active.state='running')
+          AND NOT EXISTS (SELECT 1 FROM child_session_delivery_operations d
+            JOIN session_deletion_operations o ON o.operation_id=json_extract(d.progress_json,'$.deletionOperationId')
+            WHERE d.child_worker_session_id=j.worker_session_id AND o.worker_session_id=j.worker_session_id AND d.phase='cleanup'
               AND (d.state IN ('running','waiting','queued') OR (d.state='blocked' AND d.error_code='CHILD_DELIVERY_RECEIPT_MISSING')) AND o.state IN ('running','queued','failed')
               AND json_extract(o.input_json,'$.actor.type')='child_delivery'
               AND json_extract(o.input_json,'$.actor.id')=d.operation_id)
           ORDER BY j.session_id`);
       }
-      return taskId ? store.selectAll("SELECT session_id FROM session_erasure_jobs WHERE task_id=?", [taskId])
+      return workerSessionId ? store.selectAll("SELECT session_id FROM session_erasure_jobs WHERE worker_session_id=?", [workerSessionId])
         : store.selectAll("SELECT session_id FROM session_erasure_jobs ORDER BY session_id");
     },
     drainSessionErasurePage(sessionId, limit = 128) {
@@ -446,10 +498,10 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
           if (job.historyPage != null) fail("SESSION_HISTORY_CLEANUP_PENDING");
           // Commit the handoff in the very transaction that retires the job.
           // A later sweep for a failed operation must not revive that operation.
-          store.db.run(`UPDATE task_deletion_operations SET stage='finalizing',
+          store.db.run(`UPDATE session_deletion_operations SET stage='finalizing',
               result_json=json_patch(COALESCE(result_json,'{}'),'{"sessionErased":true}'), updated_at=?
-            WHERE operation_id=? AND task_id=? AND state='running' AND stage='session_cleanup'`,
-            [new Date().toISOString(),job.cleanupOperationId,job.taskId]);
+            WHERE operation_id=? AND worker_session_id=? AND state='running' AND stage='session_cleanup'`,
+            [new Date().toISOString(),job.cleanupOperationId,job.workerSessionId]);
         }
         const ids = [sessionId, job.logicalSessionId ?? sessionId];
         removeSessionReceipts(store, ids);
@@ -472,13 +524,32 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
     resetStartupSessionBinding(reference, reason) {
       return store.runInTransaction(() => {
         const {sessionId} = reference;
-        if (!store.selectOne("SELECT 1 FROM task_start_sessions WHERE session_id=?", [sessionId])) fail("SESSION_BINDING_CHANGED");
-        const logical = currentRoute(reference, {allowMissing:true});
-        if (logical) {
-          // Compensation released the startup's route. Only its unbound
-          // placeholder is reusable on the next attempt.
-          store.db.run("DELETE FROM logical_sessions WHERE logical_session_id=? AND legacy_session_id=?",
-            [logical.logicalSessionId, sessionId]);
+        const logical = store.getLogicalSessionByLegacySessionId(sessionId);
+        if (!logical || (reference.logicalSessionId && reference.logicalSessionId !== logical.logicalSessionId)
+            || (logical.activeBinding && (logical.activeBinding.providerId !== reference.providerId
+              || logical.activeBinding.providerSessionId !== reference.providerSessionId
+              || (reference.routingVersion && reference.routingVersion !== logical.routingVersion)))) fail("SESSION_BINDING_CHANGED");
+        const id = logical.logicalSessionId;
+        const worker = store.getWorkerSession(id);
+        if (!worker || worker.legacy_session_id !== sessionId || worker.lifecycle_state !== "todo"
+            || !store.selectOne(`SELECT 1 FROM project_session_startup_operations
+                WHERE worker_session_id=? AND reserved_session_id=? AND state IN ('worktree_prepared','compensating')
+              UNION ALL SELECT 1 FROM execution_spaces WHERE worker_session_id=? AND reserved_session_id=?
+                AND strategy='managedSandbox' AND status IN ('preparing','binding') LIMIT 1`,
+              [id, sessionId, id, sessionId])) fail("SESSION_BINDING_CHANGED");
+        // Release only the failed native route. The logical worker, its parent
+        // and the visible reservation survive compensation and retry.
+        if (logical.activeBinding) {
+          const binding = logical.activeBinding;
+          if (reference.bindingId && binding.bindingId !== reference.bindingId) fail("SESSION_BINDING_CHANGED");
+          store.db.run(`UPDATE logical_sessions SET active_thread_id=NULL,active_workspace_id=NULL,
+              repository_id=NULL,routing_version=routing_version+1
+            WHERE logical_session_id=? AND legacy_session_id=? AND session_kind='worker' AND active_thread_id=?`,
+            [id, sessionId, binding.providerThreadId]);
+          if (store.db.getRowsModified() !== 1) fail("SESSION_BINDING_CHANGED");
+          store.db.run("DELETE FROM provider_thread_bindings WHERE logical_session_id=? AND binding_id=? AND state='active'",
+            [id, binding.bindingId]);
+          if (store.db.getRowsModified() !== 1) fail("SESSION_BINDING_CHANGED");
         }
         core.detachSession(sessionId);
         store.db.run("UPDATE sessions SET status='failed',summary=?,cwd=NULL,raw_json=? WHERE id=? AND deleted_at IS NULL",

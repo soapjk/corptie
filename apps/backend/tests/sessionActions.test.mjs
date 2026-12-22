@@ -103,6 +103,8 @@ test("completed-turn branching stays available during a running source only when
     assert.equal(withSessionActions(session, { capabilities: [fork, whileBusy] }).actions.fork.available, true);
     assert.equal(withSessionActions(session, { capabilities: [fork] }).actions.fork.reason, "SESSION_BUSY");
   }
+  assert.equal(withSessionActions({ sessionKind: "worker", status: "blocked", awaitingStartupBinding: true },
+    { capabilities: [fork, whileBusy] }).actions.fork.reason, "SESSION_BUSY");
   assert.equal(withSessionActions({ sessionKind: "worker", status: "running", archived: true },
     { capabilities: [fork, whileBusy] }).actions.fork.reason, "SESSION_BUSY");
 });
@@ -134,4 +136,13 @@ test("manual disconnect availability is driven only by the Provider capability",
   assert.equal(supported.actions.disconnect.available, true);
   assert.equal(unsupported.actions.disconnect.available, false);
   assert.equal(unsupported.actions.disconnect.reason, "CAPABILITY_UNSUPPORTED");
+});
+
+test("coordination shadows do not advertise the user fork action", () => {
+  const descriptor = { capabilities: [AGENT_PROVIDER_CAPABILITIES.SESSION_FORK] };
+  for (const shadow of [{ sessionPurpose: "coordinationShadow" }, { sessionPurpose: "temporaryProcessing" },
+    { logicalSessionId: "session:shadow", workerSessionId: "session:owner" }]) {
+    const session = { sessionKind: "worker", status: "idle", ...shadow };
+    assert.equal(withSessionActions(session, descriptor).actions.fork.reason, "SESSION_KIND_UNSUPPORTED");
+  }
 });

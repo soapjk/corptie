@@ -14,6 +14,7 @@ export class SessionBindingRepository {
     if (!requested) return null;
     const logical = this.store.getLogicalSession(requested)
       ?? this.store.getLogicalSessionByLegacySessionId(requested);
+    if (logical && !logical.legacySessionId) return null;
     const legacySessionId = logical?.legacySessionId ?? requested;
     // Binding resolution is on every command and Timeline request path. It is
     // an indexed point read; constructing the complete Session collection here
@@ -21,6 +22,8 @@ export class SessionBindingRepository {
     const session = this.store.getSession(legacySessionId);
     if (!session || session.awaitingStartupBinding) return null;
     const binding = logical?.activeBinding ?? null;
+    if ((session.sessionKind === "worker" || logical?.sessionKind === "worker")
+        && (!binding?.providerId || !binding.providerSessionId)) return null;
     const providerId = binding?.providerId ?? providerIdForLegacySession(session, this.resolveProviderId);
     const providerSessionId = binding?.providerSessionId
       ?? session.external?.threadId

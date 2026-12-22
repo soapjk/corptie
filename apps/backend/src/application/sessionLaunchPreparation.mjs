@@ -1,3 +1,4 @@
+import { verifyStartupReceipt } from "../contracts/projectSessionStartupReceipt.mjs";
 
 export function prepareCodexProviderSessionInput(input = {}, {
   defaults, normalizeSandbox, normalizeApprovalPolicy
@@ -29,13 +30,23 @@ export function prepareClaudeProviderSessionInput(input = {}, {
 // The startup coordinator supplies an already verified ExecutionSpace.
 // This port checks inventory ownership; it does not create or switch a Workspace.
 export async function startPreparedProjectSession({
-  taskId, assigneeAgentId, providerId, title, workspace, idempotencyKey, sourceSessionId,
+  workerSessionId, assigneeAgentId, providerId, title, workspace, idempotencyKey, sourceSessionId,
   dispatchInitialTurn = true, initialPrompt
-}, { store, projectService, projectSessionStartApplicationService }) {
+}, { store, projectSessionStartApplicationService }) {
   const command = await store.command("claimPreparedProjectSessionLaunch", [{
-    taskId, assigneeAgentId, providerId, title, workspace, idempotencyKey, sourceSessionId,
+    workerSessionId, assigneeAgentId, providerId, title, workspace, idempotencyKey, sourceSessionId,
     dispatchInitialTurn, initialPrompt
   }]);
   const started = await projectSessionStartApplicationService.start(command);
-  return started.session;
+  const { receipt, session } = started ?? {};
+  if (started?.status !== "ready" || !verifyStartupReceipt(receipt)
+      || receipt.workerSessionId !== workerSessionId || receipt.logicalSessionId !== workerSessionId
+      || !receipt.providerBindingId || receipt.worktreeId !== workspace.worktreeId
+      || !session?.id || session.workerSessionId !== workerSessionId || session.logicalSessionId !== workerSessionId
+      || session.agentId !== assigneeAgentId || session.awaitingStartupBinding) {
+    throw Object.assign(new Error(started?.error?.message ?? "Prepared Session has no matching startup receipt and binding."), {
+      code: started?.error?.code ?? "START_NOT_READY", statusCode: 409, retryable: started?.status === "pending"
+    });
+  }
+  return session;
 }
