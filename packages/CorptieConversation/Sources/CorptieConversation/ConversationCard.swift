@@ -14,7 +14,8 @@ private struct CardBody<Content: View>: View {
         #if os(iOS)
         if surface == .modelPicker {
             content
-                .modifier(ConversationContentSurface(cornerRadius: 32, isMessage: true))
+                .environment(\.colorScheme, .light)
+                .background(Color.white)
                 .clipShape(RoundedRectangle(cornerRadius: 32, style: .continuous))
         } else {
             opaqueCard
