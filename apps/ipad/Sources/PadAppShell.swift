@@ -1486,7 +1486,6 @@ private struct PadDeviceDetails: View {
     @Binding var listFeedback: String
     @State private var cloudRevocation: CloudDevice?
     @State private var sharedDirectory: ClientSharedHost?
-    @State private var removingShare: ClientSharedHost?
     @State private var feedback = ""
 
     var body: some View {
@@ -1573,22 +1572,6 @@ private struct PadDeviceDetails: View {
         }
         .onChange(of: connection.sharedHosts) { _, hosts in
             if let sharedDirectory, !hosts.contains(where: sharedDirectory.sameRoute) { self.sharedDirectory = nil }
-            if let removingShare, !hosts.contains(where: removingShare.sameRoute) { self.removingShare = nil }
-        }
-        .alert("移除本设备的转接路径？", isPresented: Binding(get: { removingShare != nil },
-            set: { if !$0 { removingShare = nil } }), presenting: removingShare) { host in
-            Button("取消", role: .cancel) { }
-            Button("移除", role: .destructive) {
-                Task {
-                    guard connection.sharedHosts.contains(where: host.sameRoute) else { return }
-                    do {
-                        try await connection.removeSharedHost(host)
-                        dismiss()
-                    } catch { feedback = PadConnection.explain(error) }
-                }
-            }
-        } message: { host in
-            Text("移除后，如需再次经此网关访问 \(host.name)，请在网关上重新共享。")
         }
         .alert("移除 Cloud 设备？", isPresented: Binding(
             get: { cloudRevocation != nil }, set: { if !$0 { cloudRevocation = nil } }
@@ -1618,7 +1601,6 @@ private struct PadDeviceDetails: View {
         if connection.sharedHosts.contains(where: host.sameRoute) {
             Section("转接") {
                 Button("经网关浏览目录") { sharedDirectory = host }.buttonStyle(.corptieRow)
-                Button("移除转接路径…", role: .destructive) { removingShare = host }.buttonStyle(.corptieRow)
             }
         }
     }
@@ -1626,7 +1608,6 @@ private struct PadDeviceDetails: View {
     private func cloudSection(_ registration: CloudDevice) -> some View {
         Section("Cloud") {
             LabeledContent("设备编号", value: registration.id.uuidString)
-            LabeledContent("注册时间", value: registration.createdAt.formatted(date: .abbreviated, time: .shortened))
             if !device.isLocal, registration.id != connection.cloudCurrentDeviceID {
                 if registration.kind == .mac, connection.canSelectCloudMac,
                    registration.id != connection.connectedCloudMacID || !workspace.realtimeConnected {

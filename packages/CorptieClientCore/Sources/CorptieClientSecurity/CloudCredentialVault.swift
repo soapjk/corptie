@@ -21,10 +21,12 @@ public struct CloudDeviceIdentity: Codable, Equatable, Sendable {
     /// Match only against the newly authenticated account. A failed directory
     /// read or renewal must never turn into a second registration.
     public static func forSignIn(kind: CloudDevice.Kind, displayName: String,
-                                 previous: Self?, client: CloudDeviceClient) async throws -> Self {
-        guard let previous, previous.kind == kind,
-              let device = try await client.list().first(where: { $0.id == previous.id }),
-              device.revokedAt == nil else {
+                                 previous: Self?, remembered: Self? = nil, client: CloudDeviceClient) async throws -> Self {
+        let candidates = [previous, remembered].compactMap { $0 }.filter { $0.kind == kind }
+        let devices = candidates.isEmpty ? [] : try await client.list()
+        guard let previous = candidates.first(where: { candidate in
+            devices.contains { $0.id == candidate.id && $0.revokedAt == nil }
+        }), let device = devices.first(where: { $0.id == previous.id }) else {
             return try Self(kind: kind, displayName: displayName, privateKey: CloudRelayDeviceKey().privateKeyData)
         }
         let key = try CloudRelayDeviceKey(rawRepresentation: previous.privateKey)
@@ -104,9 +106,12 @@ public actor CloudCredentialVault {
     }
 
     public func save(_ credential: CloudCredential, configuration: CloudOAuthConfiguration) throws {
-        let query = try query(configuration)
+        try store(JSONEncoder().encode(credential), query: query(configuration))
+    }
+
+    private func store(_ data: Data, query: [String: Any]) throws {
         let attributes: [String: Any] = [
-            kSecValueData as String: try JSONEncoder().encode(credential),
+            kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         ]
         let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
@@ -119,7 +124,32 @@ public actor CloudCredentialVault {
     }
 
     public func load(configuration: CloudOAuthConfiguration) throws -> CloudCredential? {
+        guard let data = try read(query(configuration)) else { return nil }
+        let credential = try JSONDecoder().decode(CloudCredential.self, from: data)
+        guard credential.identity.privateKey.count == 32 else { throw CredentialVaultError.invalidIdentity }
+        return credential
+    }
+
+    // This device-only item contains no session token and cannot sign in on its own.
+    private func identityQuery(_ configuration: CloudOAuthConfiguration, subject: String) throws -> [String: Any] {
+        guard !subject.isEmpty else { throw CredentialVaultError.invalidIdentity }
         var request = try query(configuration)
+        let account = Data(SHA256.hash(data: Data(subject.utf8))).base64EncodedString()
+        request[kSecAttrService as String] = service + ".device." + account
+        return request
+    }
+
+    public func identity(configuration: CloudOAuthConfiguration, subject: String) throws -> CloudDeviceIdentity? {
+        guard let data = try read(identityQuery(configuration, subject: subject)) else { return nil }
+        return try JSONDecoder().decode(CloudDeviceIdentity.self, from: data)
+    }
+
+    public func remember(_ identity: CloudDeviceIdentity, configuration: CloudOAuthConfiguration, subject: String) throws {
+        try store(JSONEncoder().encode(identity), query: identityQuery(configuration, subject: subject))
+    }
+
+    private func read(_ query: [String: Any]) throws -> Data? {
+        var request = query
         request[kSecReturnData as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
@@ -128,9 +158,7 @@ public actor CloudCredentialVault {
         guard status == errSecSuccess, let data = result as? Data else {
             throw status == errSecSuccess ? CredentialVaultError.invalidIdentity : CredentialVaultError.keychain(status)
         }
-        let credential = try JSONDecoder().decode(CloudCredential.self, from: data)
-        guard credential.identity.privateKey.count == 32 else { throw CredentialVaultError.invalidIdentity }
-        return credential
+        return data
     }
 
     public func remove(configuration: CloudOAuthConfiguration) throws {

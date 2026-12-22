@@ -156,8 +156,7 @@ final class ConversationNavigationTests: XCTestCase {
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         let group = app.descendants(matching: .any).matching(
             NSPredicate(format: "label CONTAINS %@", "2 条同名登记")).firstMatch
-        XCTAssertTrue(group.exists)
-        group.tap()
+        XCTAssertFalse(group.exists)
         let records = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "管理设备 Mac mini · "))
         XCTAssertTrue(records.firstMatch.waitForExistence(timeout: 5))
         XCTAssertEqual(records.count, 2)

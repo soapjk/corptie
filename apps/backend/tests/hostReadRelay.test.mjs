@@ -86,7 +86,7 @@ test("cancelling or revoking access while SSH opens releases the channel before 
   for (const [, signal] of await Promise.all(exits)) assert.equal(signal, "SIGTERM");
 });
 
-test("Cloud peer uses read and workspace grants through SSH, with target-side revocation", async t => {
+test("one device switch grants only live SSH workspaces and disconnects active streams", async t => {
   async function host(options) {
     const dir = await mkdtemp(join(tmpdir(), "corptie-relay-test-"));
     t.after(() => rm(dir, { recursive: true, force: true }));
@@ -111,7 +111,7 @@ test("Cloud peer uses read and workspace grants through SSH, with target-side re
         { method: body === undefined ? "GET" : "POST", headers, body: JSON.stringify(body) });
       return { status: response.status, body: await response.json() };
     }
-    return { authority, port, call };
+    return { authority, port, call, relay: gateway.hostRelay };
   }
   const root = await realpath(await mkdtemp(join(tmpdir(), "relay-projects-")));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -179,44 +179,44 @@ test("Cloud peer uses read and workspace grants through SSH, with target-side re
   const { deviceId } = await mac.authority.registerCloudRelayPeer({ cloudDeviceId: phone, name: "Phone", deviceIcon: "iphone" });
   assert.equal(mac.authority.list().devices.find(d => d.id === deviceId).deviceIcon, "iphone");
   await mac.authority.registerCloudRelayPeer({ cloudDeviceId: other, name: "Other" });
-  const { code } = (await a.call("/internal/client-devices/host-read-invite", {})).body;
-  const share = { connectionId: "saved", deviceId, code };
-  const shared = await mac.call("/internal/client-devices/share-host", share);
-  assert.equal(shared.status, 200);
   const hostId = a.authority.state.serverId;
-  assert.equal(shared.body.hostId, hostId);
-  assert.equal((await mac.call("/internal/client-devices/share-host", share)).status, 200);
-  const directory = (await mac.call("/client/v1/hosts", undefined, phone)).body;
-  assert.equal(directory.deviceIcon, await localDeviceIcon);
-  assert.deepEqual(directory.hosts, [{ hostId, name: "A", deviceIcon: await localDeviceIcon }]);
-  assert.equal(mac.authority.state.hostShares[0].deviceIcon, undefined);
-  assert.deepEqual((await mac.call("/client/v1/hosts", undefined, other)).body.hosts, []);
   const path = "/client/v1/hosts/" + hostId + "/api/client/v1/projects";
-  assert.deepEqual((await mac.call(path + "?cursor=next", undefined, phone)).body, { items: ["A"], cursor: "next" });
+  const access = (enabled, actor = "desktop") => mac.call("/internal/client-devices/remote-access", { deviceId, enabled }, actor);
+  const list = async (peer = phone) => (await mac.call("/client/v1/hosts", undefined, peer)).body.hosts;
+  assert.equal((await mac.call("/internal/client-devices/host-read-invite", {})).status, 404);
+  assert.equal((await mac.call("/internal/client-devices/share-host", { deviceId, connectionId: "saved" })).status, 404);
+  assert.equal((await access(true, phone)).status, 403);
+  assert.equal((await access(true, null)).status, 403);
+  assert.equal((await access(true)).status, 200);
+  assert.deepEqual(await list(), []);
+  const desktop = await mac.call("/internal/client-devices/open-desktop-host", { connectionId: "saved" }, "desktop");
+  assert.deepEqual(desktop, { status: 200, body: { hostId } });
+  const desktopHosts = await list("desktop");
+  const principal = desktopHosts[0].principalId;
+  assert.deepEqual(await list(), [], "saving a credential does not publish the host");
+  assert.equal((await mac.call(path, undefined, phone)).status, 403);
+  const publish = async () => {
+    const session = new AbortController();
+    const stream = await fetch("http://127.0.0.1:" + mac.port + "/internal/client-devices/connected-host", {
+      method: "POST", headers: { authorization: "Bearer " + mac.authority.adminToken,
+        "content-type": "application/json", "x-corptie-local-client": "desktop" },
+      body: JSON.stringify({ hostId, principalId: principal }), signal: session.signal
+    });
+    assert.equal(stream.status, 200);
+    return async () => {
+      const closed = once(mac.relay.connected.get(hostId).response, "close");
+      session.abort();
+      await closed;
+    };
+  };
+  const disconnect = await publish();
+  assert.deepEqual(await list(other), []);
   assert.equal((await mac.call(path, undefined, other)).status, 403);
-  assert.equal((await mac.call(path, {}, phone)).status, 405);
-  assert.equal((await mac.call(path + "/browse-directory", {}, phone)).body.path, root);
-  assert.equal((await mac.call(path + "/browse-directory", { path: "/" }, phone)).status, 403);
-  assert.notEqual((await mac.call(path+"/git/switch",{},phone)).status,200);
-  reachable = false;
-  assert.equal((await mac.call("/internal/client-devices/unshare-host", { deviceId, hostId })).body.targetConfirmed, false);
+  assert.equal((await list()).length, 1);
+  await disconnect();
+  assert.deepEqual(await list(), []);
   assert.equal((await mac.call(path, undefined, phone)).status, 403);
-  assert.equal(mac.authority.state.pendingHostReleases.length, 1);
-  reachable = true;
-  assert.equal((await mac.call("/internal/client-devices/unshare-host", { deviceId, hostId })).body.targetConfirmed, true);
-  assert.equal(mac.authority.state.pendingHostReleases.length, 0);
-  assert.equal((await mac.call(path, undefined, phone)).status, 403);
-  assert.equal((await mac.call("/internal/client-devices/share-host", share)).status, 403);
-  const newInvite = (await a.call("/internal/client-devices/host-read-invite", {})).body;
-  assert.equal((await mac.call("/internal/client-devices/share-host", { ...share, code: newInvite.code })).status, 200);
-  const grants = (await a.call("/internal/client-devices")).body.incomingHostGrants;
-  assert.equal(grants.length, 1);
-  assert.equal(grants[0].deviceId, deviceId);
-  await a.call("/internal/client-devices/revoke-incoming-host", { gatewayId: grants[0].gatewayId, deviceId });
-  assert.equal((await mac.call(path, undefined, phone)).status, 403);
-  assert.equal((await mac.call("/internal/client-devices/share-host", { ...share, code: newInvite.code })).status, 403);
-  const approved = await mac.call("/internal/client-devices/share-host", { deviceId, connectionId: "saved", scope: "workspace" });
-  assert.equal(approved.status, 200, JSON.stringify(approved.body));
+  const finish = await publish();
   const [workspace] = (await mac.call("/client/v1/hosts", undefined, phone)).body.hosts;
   assert.equal(workspace.scope, "workspace");
   assert.equal(workspace.deviceIcon, await localDeviceIcon);
@@ -224,12 +224,13 @@ test("Cloud peer uses read and workspace grants through SSH, with target-side re
   const created = await mac.call(path + "/create", { name: "on A" }, phone);
   assert.deepEqual(created, { status: 202, body: { project: "on A", principal: workspace.principalId } });
   assert.ok((await mac.call(path + "/create", { name: "other" }, other)).status >= 400);
-  const desktop = await mac.call("/internal/client-devices/open-desktop-host", { connectionId: "saved" });
-  assert.deepEqual(desktop, { status: 200, body: { hostId } });
-  const desktopHosts = (await mac.call("/client/v1/hosts", undefined, "desktop")).body.hosts;
   assert.equal(desktopHosts[0].hostId, hostId);
-  assert.notEqual(desktopHosts[0].principalId, workspace.principalId);
-  const principal = desktopHosts[0].principalId;
+  assert.notEqual(principal, workspace.principalId);
+  assert.equal(workspace.connectionId, undefined);
+  assert.equal((await mac.call(path, undefined, phone, principal)).status, 403);
+  assert.equal((await mac.call(path + "/browse-directory", { path: "/" }, phone)).status, 200);
+  assert.equal((await mac.call(path + "/git/options", { maintenance: { branch: "develop" } }, phone)).status, 200);
+  assert.equal((await mac.call(path + "/git/unknown", {}, phone)).status, 403);
   const owner = "logical:one";
   const sessionURL = "/client/v1/hosts/" + hostId + "/api/client/v1/sessions/" + owner;
   assert.deepEqual(await mac.call(sessionURL + "/capabilities", undefined, "desktop", principal,
@@ -291,16 +292,25 @@ test("Cloud peer uses read and workspace grants through SSH, with target-side re
   const reader = events.body.getReader();
   assert.match(Buffer.from((await reader.read()).value).toString(), /event: reset/);
   const closed = once(ws, "close");
-  await a.call("/internal/client-devices/revoke-incoming-host", { gatewayId: grants[0].gatewayId, deviceId });
+  reachable = false;
+  assert.equal((await access(false)).status, 200);
   await closed;
+  assert.deepEqual(await list(), []);
   assert.equal((await mac.call(path + "/create", { name: "revoked" }, phone)).status, 403);
-  const remove = peer => fetch("http://127.0.0.1:" + mac.port + "/client/v1/hosts/" + hostId + "/access", {
-    method: "DELETE", headers: { authorization: "Bearer " + mac.authority.adminToken, "x-corptie-relay-cloud-device-id": peer }
-  });
-  assert.equal((await remove(other)).status, 200);
-  assert.equal((await mac.call("/client/v1/hosts", undefined, phone)).body.hosts.length, 1);
-  assert.equal((await remove(phone)).status, 200);
-  assert.deepEqual((await mac.call("/client/v1/hosts", undefined, phone)).body.hosts, []);
+  assert.equal((await list("desktop")).length, 1);
+  await mac.relay.retryReleases();
+  assert.equal(mac.authority.state.pendingHostReleases.length, 1);
+  reachable = true;
+  await mac.relay.retryReleases();
+  assert.equal(mac.authority.state.pendingHostReleases.length, 0);
+  assert.equal((await access(true)).status, 200);
+  assert.equal((await list())[0].principalId, workspace.principalId);
+  const grants = (await a.call("/internal/client-devices")).body.incomingHostGrants;
+  const grant = grants.find(g => g.deviceId === deviceId);
+  assert.equal(grant.expires, null);
+  await a.call("/internal/client-devices/revoke-incoming-host", { gatewayId: grant.gatewayId, deviceId });
+  assert.equal((await mac.call(path + "/create", { name: "revoked" }, phone)).status, 403);
+  await finish();
 });
 
 test("the workspace relay permits the scoped conversation surface only", () => {

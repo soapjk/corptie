@@ -33,12 +33,14 @@ struct MacAppCredentialStoreTests {
         let store = MacAppCredentialStore(directory: root, environmentId: "test")
         let configuration = try configuration(), credential = try credential()
         #expect(try await store.state(configuration: configuration).generation == nil)
-        let generation = try await store.save(credential, configuration: configuration, expectedGeneration: nil)
+        let generation = try await store.save(credential, configuration: configuration, expectedGeneration: nil, subject: "one")
         let key = try await store.cacheKey(purpose: "detail-action-recovery", legacyDirectories: [])
         let reopened = MacAppCredentialStore(directory: root, environmentId: "test")
         #expect(try await reopened.state(configuration: configuration).credential == credential)
         try await reopened.remove(configuration: configuration)
         #expect(try await reopened.state(configuration: configuration).credential == nil)
+        #expect(try await reopened.identity(configuration: configuration, subject: "one") == credential.identity)
+        #expect(try await reopened.identity(configuration: configuration, subject: "two") == nil)
         await #expect(throws: LocalCredentialError.self) {
             try await store.save(credential, configuration: configuration, expectedGeneration: generation)
         }

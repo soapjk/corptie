@@ -2,7 +2,6 @@
 "已授权" = "Authorized";
 "我的设备" = "My Devices";
 "允许 %@ 通过本机访问 %@" = "Allow %@ to access %@ through this Mac";
-"账号登记与管理" = "Account Registrations";
 "管理访问" = "Manage Access";
 "已手动断开" = "Disconnected Manually";
 "设备详情" = "Device Details";
@@ -26,7 +25,6 @@
 "设备接入暂不可用" = "Device access unavailable";
 "Cloud 共享" = "Cloud sharing";
 "正在恢复账号…" = "Restoring account…";
-"管理这台 Mac 的共享" = "Manage sharing for this Mac";
 "让同账号设备访问本机" = "Share this Mac with your devices";
 "先登录 Corptie Cloud" = "Sign in to Corptie Cloud first";
 
@@ -2899,7 +2897,6 @@
 "删除 角色" = "Delete role";
 "删除后该 角色 的历史会话会解绑保留，但此操作不可撤销。" = "Existing sessions will be kept and unlinked from this role. You cannot undo deletion.";
 "删除失败；资源状态已保留，可修复后安全重试。" = "Deletion failed. Resource state was preserved. Fix the issue and retry.";
-"删除已撤销的设备？" = "Delete revoked device?";
 "删除此账号？" = "Delete this account?";
 "删除目标已变更，请重新选择任务。" = "The deletion target changed. Select the task again.";
 "删除记录…" = "Delete record…";
@@ -2993,7 +2990,6 @@
 "已固定展示" = "Pinned";
 "已执行" = "Executed";
 "已授权的转接设备" = "Authorized relay devices";
-"已撤销的设备" = "Revoked devices";
 "已收起" = "Collapsed";
 "已确认" = "Confirmed";
 "已禁用" = "Disabled";
@@ -3125,7 +3121,6 @@
 "本地包绝对路径" = "Absolute path to local package";
 "本地文件…" = "Local file…";
 "本地程序会在 Corptie 后端进程中启动，安装时只读取工具列表。" = "The local program runs in the Corptie backend. Installation reads only its tool list.";
-"本机共享" = "Local sharing";
 "本机已有登录 · 点按使用" = "Signed in locally · Tap to use";
 "本机已有登录 · 点按直接使用" = "Signed in locally · Tap to use now";
 "来源 Session" = "Source session";
@@ -3179,7 +3174,6 @@
 "版本管理" = "Manage versions";
 "环境变量名" = "Environment variable name";
 "环境变量（存入 macOS Keychain）" = "Environment variables (stored in macOS Keychain)";
-"生成本机只读转接授权码" = "Generate local read-only relay code";
 "用于 Task 摘要、帮我写及提交说明等后台文本能力，不改变普通会话模型或任务修改权限。" = "Used for background text features such as task summaries, writing assistance and commit messages. Regular session models and task edit permissions stay unchanged.";
 "用户创建" = "Created by user";
 "由原生环境管理" = "Managed by native environment";
@@ -3188,7 +3182,6 @@
 "留空则为此 角色 自动生成独立目录" = "Leave blank to create a separate directory for this role";
 "登录已失效，前往我的账号" = "Sign-in expired. Go to my account.";
 "目标 Task" = "Target task";
-"目标主机签发的只读授权码" = "Read-only code issued by target host";
 "目标项目" = "Target project";
 "直接使用，不启用 Git" = "Use without Git";
 "直接连接" = "Direct connection";
@@ -3284,7 +3277,6 @@
 "选择角色" = "Choose role";
 "选择项目使用的文件夹" = "Choose project folder";
 "选择项目角色" = "Choose project roles";
-"通过 Corptie Cloud 共享" = "Share via Corptie Cloud";
 "通过互联网访问这台 Mac" = "Access this Mac over the internet";
 "配对新设备" = "Pair new device";
 "重新检查文件" = "Recheck file";
@@ -3305,7 +3297,6 @@
 "错过时间策略" = "Missed run policy";
 "间隔秒数" = "Interval in seconds";
 "附加图片 %lld" = "Attached image %lld";
-"隐藏授权码" = "Hide authorization code";
 "需手动连接" = "Manual connection required";
 "需要更新凭证" = "Credentials need updating";
 "项目" = "Project";
@@ -3337,3 +3328,12 @@
 "当前生效" = "Active now";
 "待保存" = "Unsaved";
 "底层能力模型" = "Background model";
+"操作其他设备" = "Control other devices";
+"允许 %@ 操作其他设备" = "Allow %@ to control other devices";
+"开启“操作其他设备”后，该设备可按这台 Mac 的权限读写当前和以后连接的远程主机，直到你关闭开关。" = "This device can read and write on remote hosts connected to this Mac, including future connections, with the same permissions as this Mac until you turn off “Control other devices”.";
+"关闭局域网接入" = "Turn off LAN access";
+"撤销局域网访问…" = "Revoke LAN access…";
+"撤销 Cloud 访问…" = "Revoke Cloud access…";
+"移除账号设备…" = "Remove from account…";
+"经由 %@" = "Via %@";
+"远程连接在线" = "Remote access online";

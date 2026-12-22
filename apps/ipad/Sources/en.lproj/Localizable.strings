@@ -21,7 +21,7 @@
 "%lld 个 Worktree" = "Worktrees — %lld";
 "%lld 个" = "%lld total";
 "%lld 个待合并 Worktree" = "Worktrees pending merge — %lld";
-"%lld 条登记" = "Registrations — %lld";
+"%lld 台设备" = "Devices — %lld";
 "%lld 项" = "Items — %lld";
 "Artifact 处理" = "Artifact handling";
 "Basic Operation Notifications" = "Basic Operation Notifications";
@@ -750,13 +750,10 @@
 "移入项目层级" = "Move to Project level";
 "移除 Cloud 设备？" = "Remove Cloud device?";
 "移除" = "Remove";
-"移除后，如需再次经此网关访问 %@，请在网关上重新共享。" = "To access %@ through this gateway after removal, share it again on the gateway.";
 "移除引用" = "Remove reference";
 "移除引用？" = "Remove reference?";
-"移除本设备的转接路径？" = "Remove this device's relay route?";
 "移除此会话的引用" = "Remove reference from this session";
 "移除设备" = "Remove device";
-"移除转接路径…" = "Remove relay route…";
 "等待主机批准，批准后将自动连接。" = "Waiting for host approval. Corptie will connect automatically.";
 "等待分支更新" = "Waiting for branch updates";
 "等待回复" = "Awaiting reply";

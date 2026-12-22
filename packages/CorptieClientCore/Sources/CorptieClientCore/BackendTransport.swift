@@ -81,7 +81,7 @@ public struct BackendByteStream: AsyncSequence, Sendable {
         }
     }
 
-    private let native: NativeOwner?
+    fileprivate let native: NativeOwner?
     private let bytes: AsyncThrowingStream<UInt8, Error>?
     private let chunks: AsyncThrowingStream<Data, Error>?
 
@@ -355,6 +355,19 @@ public final class BackendTransport: Sendable {
         }
     }
 
+    /// Keep a local stream alive until cancellation. Cancel the URL task
+    /// immediately, even when no heartbeat is arriving.
+    public func holdConnection(for request: URLRequest) async throws {
+        let (stream, _) = try await bytes(for: request)
+        guard let native = stream.native else { throw ClientConnectionError.invalidResponse }
+        defer { withExtendedLifetime(self) {} }
+        try await withTaskCancellationHandler {
+            for try await _ in stream { try Task.checkCancellation() }
+        } onCancel: {
+            native.bytes.task.cancel()
+        }
+    }
+
     /// Images retain relay chunks and native URLSession AsyncBytes directly.
     /// Do not pass a multi-megabyte body through the SSE per-byte stream adapter.
     public func imageData(for request: URLRequest, transfer: ClientImageTransfer? = nil, preview: Bool = false,
@@ -510,12 +523,6 @@ extension BackendTransport {
         let directory = try JSONDecoder().decode(Directory.self, from: data)
         guard directory.schemaVersion == 1 else { throw ClientConnectionError.invalidResponse }
         return (directory.deviceIcon, directory.hosts)
-    }
-
-    public func removeSharedHost(_ host: ClientSharedHost) async throws {
-        var request = try endpoint.request(path: ["client", "v1", "hosts", host.id.uuidString.lowercased(), "access"])
-        request.httpMethod = "DELETE"
-        _ = try await data(for: request)
     }
 
     public func workspaceTransport(to host: ClientSharedHost) throws -> BackendTransport {

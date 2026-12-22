@@ -140,15 +140,15 @@ struct GlobalDeviceSelectorTests {
             return try JSONDecoder().decode(CloudDevice.self, from: Data(json.utf8))
         }
         let directory = AccountDeviceDirectory.prepare(devices, current: devices[4].id, preferred: devices[3].id)
-        #expect(directory.preview.first?.primary.deviceIcon == .macMini)
-        #expect(directory.preview.map(\.primary) == [devices[4], devices[3], devices[0]])
-        #expect(directory.groups.prefix(3).map(\.id) == directory.preview.map(\.id))
+        #expect(directory.preview.first?.device.deviceIcon == .macMini)
+        #expect(directory.preview.map(\.device) == [devices[4], devices[3], devices[0]])
+        #expect(directory.entries.prefix(3).map(\.id) == directory.preview.map(\.id))
         let same = AccountDeviceDirectory.prepare(devices, current: devices[1].id, preferred: devices[1].id)
-        #expect(same.preview.map(\.primary) == [devices[1], devices[0], devices[2]])
+        #expect(same.preview.map(\.device) == [devices[1], devices[0], devices[2]])
         #expect(AccountDeviceDirectory.empty.preview.isEmpty)
     }
 
-    @Test func sameNameIsOneDisplayGroupButEachLiveAuthorizationStaysAddressable() throws {
+    @Test func oneRowPerActiveIdentityEvenWhenNamesMatch() throws {
         func make(_ kind: String = "mac", name: String = "Mac mini", revoked: Bool = false) throws -> CloudDevice {
             let json = """
             {"id":"\(UUID())","kind":"\(kind)","displayName":"\(name)","publicKeyAlgorithm":"X25519",
@@ -160,22 +160,13 @@ struct GlobalDeviceSelectorTests {
         let older = try make(), current = try make(), revoked = try make(revoked: true)
         let phone = try make("mobile"), studio = try make(name: "Studio")
         let devices = [revoked, older, phone, current, older, studio]
-        let groups = CloudRegistrationGroup.groups(devices, current: current.id, connected: nil)
-        #expect(groups.map(\.primary) == [current, phone, studio])
-        #expect(groups[0].registrations == [current, older])
-        #expect(groups[0].status(current: current.id, connected: nil) == "本机 · 2 条同名登记")
-        #expect(groups[1].registrations == [phone])
         let directory = AccountDeviceDirectory.prepare(devices, current: phone.id, preferred: current.id)
-        #expect(directory.registrationCount == 4)
-        #expect(directory.groups.count == 3)
-        #expect(directory.preview.map(\.id) == [phone.id, current.id, studio.id])
-        #expect(directory.groups[1].registrations == [current, older])
-        let remote = CloudRegistrationGroup.groups(devices, current: phone.id, connected: current.id)
-        #expect(remote[0].registrations == [current, older])
-        #expect(remote[0].status(current: phone.id, connected: current.id) == "当前连接 · 2 条同名登记")
-        #expect(CloudRegistrationGroup.groups([revoked], current: nil, connected: nil).isEmpty)
-        let retained = CloudRegistrationGroup.groups([revoked, current], current: nil, connected: nil)
-        #expect(retained.first?.registrations == [current])
+        #expect(directory.deviceCount == 4)
+        #expect(directory.entries.map(\.device) == [phone, current, older, studio])
+        #expect(directory.preview.map(\.id) == [phone.id, current.id, older.id])
+        #expect(directory.entries[1].name != directory.entries[2].name)
+        #expect(directory.entries.last?.name == "Studio")
+        #expect(AccountDeviceDirectory.prepare([revoked], current: nil, preferred: nil).deviceCount == 0)
     }
 
     @Test func activeRouteMatchesOnlyTheVerifiedRegistration() throws {
@@ -191,7 +182,7 @@ struct GlobalDeviceSelectorTests {
         let paused = AccountHostPresentation(name: "Mac", registrationID: id, route: nil, state: .offline)
         #expect(directory.includes(lan) && !directory.includes(other))
         #expect(!AccountDeviceDirectory.empty.includes(lan))
-        #expect(directory.groups[0].status(current: nil, connected: lan.connectedID, route: lan.route) == "当前连接 · 局域网")
+        #expect(directory.entries[0].id == lan.connectedID && lan.status == "当前连接 · 局域网")
         #expect(paused.connectedID == nil)
         #expect(AccountDirectoryState.unavailable.message(hasRecords: true)?.contains("上次") == true)
         #expect(AccountDirectoryState.ready.message(hasRecords: false) != nil)

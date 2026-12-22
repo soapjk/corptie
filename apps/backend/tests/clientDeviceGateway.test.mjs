@@ -37,7 +37,17 @@ test("verified mobile identity groups Cloud with LAN while repeated pairing pres
   assert.equal((await pair()).deviceId, first.deviceId);
   const peer = await a.registerCloudRelayPeer({ cloudDeviceId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", name: "iPhone" });
   assert.equal(a.sameActiveDevice(peer.deviceId, first.deviceId), false);
+  assert.throws(() => a.setRemoteAccess({ deviceId: first.deviceId, enabled: "true" }), { code: "INVALID_REMOTE_ACCESS" });
+  assert.throws(() => a.setRemoteAccess({ deviceId: first.deviceId, enabled: true, code: "old" }), { code: "INVALID_REMOTE_ACCESS" });
+  await a.setRemoteAccess({ deviceId: first.deviceId, enabled: true });
+  assert.equal(a.list().devices.find(d => d.id === peer.deviceId).remoteAccess, false);
   await a.bindDeviceKey(peer.deviceId, proof("bind", peer.deviceId));
+  assert.ok(a.list().devices.every(d => d.remoteAccess));
+  const reopened = new ClientDeviceAuthority(join(f.dir, "auth"));
+  await reopened.initialize();
+  assert.ok(reopened.list().devices.every(d => d.remoteAccess));
+  await a.setRemoteAccess({ deviceId: peer.deviceId, enabled: false });
+  assert.ok(a.list().devices.every(d => !d.remoteAccess));
   assert.notEqual(peer.deviceId, first.deviceId);
   assert.equal(a.sameActiveDevice(peer.deviceId, first.deviceId), true);
   assert.equal(a.list().devices.find(d => d.id === peer.deviceId).cloudDeviceId, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
@@ -46,7 +56,9 @@ test("verified mobile identity groups Cloud with LAN while repeated pairing pres
   assert.throws(() => a.claim({ ...invite, name: "iPhone", deviceProof: proof("pair", "another-invite") }), { code: "INVALID_DEVICE_PROOF" });
   await a.revoke(first.deviceId);
   assert.equal(a.sameActiveDevice(peer.deviceId, first.deviceId), false);
+  await assert.rejects(a.setRemoteAccess({ deviceId: first.deviceId, enabled: true }), { code: "DEVICE_REVOKED" });
   assert.notEqual((await pair()).deviceId, first.deviceId);
+  assert.equal(a.list().devices.filter(d => d.authSource === "local_pairing").length, 1);
 });
 
 test("only revoked device records can be deleted; persisted deletion never restores credentials", async () => {
@@ -151,10 +163,19 @@ test("legacy per-feature grants are removed and never exposed after restart", as
     const creds = await a.exchange(claim);
     const file = join(f.dir, "auth", "devices.json");
     const state = JSON.parse(await readFile(file, "utf8"));
+    state.version = 1;
     state.devices[0].permissions = ["messages.read"];
+    state.hostShares = [
+      { deviceId: creds.deviceId, key: "legacy", expires: Date.now() + 60000 },
+      { deviceId: state.serverId, scope: "workspace", key: "desktop", expires: Date.now() + 60000 }
+    ];
     await writeFile(file, JSON.stringify(state));
     const restored = new ClientDeviceAuthority(join(f.dir, "auth"));
     await restored.initialize();
+    assert.equal(restored.state.version, 2);
+    assert.equal(restored.list().devices[0].remoteAccess, false);
+    assert.deepEqual(restored.state.hostShares.map(s => s.key), ["desktop"]);
+    assert.deepEqual(restored.state.pendingHostReleases.map(s => s.key), ["legacy"]);
     assert.equal(restored.list().devices[0].permissions, undefined);
     assert.equal(JSON.parse(await readFile(file, "utf8")).devices[0].permissions, undefined);
     assert.equal(restored.authenticate(creds.accessToken).deviceId, creds.deviceId);
