@@ -244,6 +244,8 @@ case "${command}" in
     trap 'rm -rf "${staging}"' EXIT HUP INT TERM
     git -C "${PROJECT_ROOT}" archive "${resolved}" services/cloud | tar -x -C "${staging}"
     (cd "${staging}/services/cloud" && managed_npm ci && managed_npm run build && managed_npm test && managed_npm prune --omit=dev)
+    # The selected revision's own tests may predate native account editing.
+    "${MANAGED_NODE}" "${SCRIPT_DIR}/verify-native-profile.mjs" "${staging}/services/cloud"
     printf '3\n' > "${staging}/services/cloud/schema-version"
     printf '%s\n' "${resolved}" > "${staging}/services/cloud/revision"
     chmod -R go-w "${staging}/services/cloud"

@@ -95,6 +95,23 @@ struct AccountProfileStoreTests {
     }
 
     #if os(macOS)
+    @Test func editorFitsLongNamesWithoutLoadingAnotherProfile() throws {
+        _ = NSApplication.shared
+        for (name, scheme) in [("", ColorScheme.light), (String(repeating: "林", count: 100), .dark)] {
+            let original = try account("a", name: name)
+            let store = AccountProfileStore { _ in
+                Issue.record("Laying out the editor must not trigger profile reads")
+                return original
+            }
+            let view = AccountProfileEditor(store: store, profile: original)
+                .environment(\.colorScheme, scheme)
+            let host = NSHostingView(rootView: view)
+            let size = host.fittingSize
+            #expect(size.width == 420)
+            #expect(size.height > 200 && size.height < 480)
+        }
+    }
+
     @Test func accountLayoutUsesTheLoadedProfileAcrossWidthsAndAppearances() async throws {
         _ = NSApplication.shared
         let user = try JSONDecoder().decode(CloudAccountProfile.self, from: Data(
@@ -289,22 +306,127 @@ struct AccountProfileStoreTests {
         #expect(store.profile == b && store.phase == .ready)
     }
 
+    @Test func legacyCloudKeepsTheDraftUsableAcrossTokenRenewalAndRetry() async throws {
+        let original = try account("a")
+        let updated = try account("a", name: "Grace")
+        let responses = ProfileResponses([.success(original), .success(updated)])
+        let store = AccountProfileStore { _ in try await responses.next() }
+        let session = UUID(), device = UUID()
+        store.connect(client: try client("first"), deviceID: device, authorizationID: session)
+        await store.refresh()?.value
+        let generation = store.generation
+        let change = try AccountProfileEdit(profile: original, name: "Grace", picture: "")
+        var attempts = 0
+        do {
+            try await store.save(change, generation: generation) { _, _ in
+                attempts += 1
+                throw ClientServiceFailure(statusCode: 403, code: "AUTHORIZATION_DENIED",
+                                           message: "Interactive login required")
+            }
+            Issue.record("Older Cloud cannot save a native profile")
+        } catch let error as AccountEditError { #expect(error == .upgrade) }
+        #expect(store.phase == .ready && store.profile == original && !store.requiresProfileLogin)
+        #expect(attempts == 1)
+        #expect(await responses.count == 1)
+        let rotated = try client("rotated")
+        store.connect(client: rotated, deviceID: device, authorizationID: session)
+        #expect(store.generation == generation && store.profile == original)
+        try await store.save(change, generation: generation) { client, edit in
+            #expect(client.sharesAuthorization(with: rotated))
+            #expect(edit == change)
+            return nil
+        }
+        #expect(store.profile == updated && store.phase == .ready)
+        #expect(await responses.count == 2)
+    }
+
+    @Test func accountMismatchRetiresDraftEvenOnSameDevice() async throws {
+        let original = try account("a")
+        let store = AccountProfileStore { _ in original }
+        let device = UUID()
+        store.connect(client: try client("first"), deviceID: device, authorizationID: UUID())
+        await store.refresh()?.value
+        let owner = store.generation
+        let change = try AccountProfileEdit(profile: original, name: "Grace", picture: "")
+        do {
+            try await store.save(change, generation: owner) { _, _ in
+                throw ClientServiceFailure(statusCode: 403, code: "ACCOUNT_SUBJECT_MISMATCH")
+            }
+            Issue.record("Expected an account change")
+        } catch let error as AccountEditError { #expect(error == .accountChanged) }
+        #expect(store.generation != owner && store.profile == nil && store.requiresProfileLogin)
+    }
+
+    @Test func replacingTheLoginOnOneDeviceCannotCarryOverADraft() async throws {
+        let first = try account("a"), second = try account("b")
+        let responses = ProfileResponses([.success(first), .success(second)])
+        let store = AccountProfileStore { _ in try await responses.next() }
+        let device = UUID()
+        store.connect(client: try client("first"), deviceID: device, authorizationID: UUID())
+        await store.refresh()?.value
+        let owner = store.generation
+        let edit = try AccountProfileEdit(profile: first, name: "Old draft", picture: "")
+        store.connect(client: try client("second"), deviceID: device, authorizationID: UUID())
+        #expect(store.generation != owner && store.profile == nil)
+        await store.refresh()?.value
+        #expect(store.profile == second)
+        do {
+            try await store.save(edit, generation: owner) { _, _ in
+                Issue.record("A draft crossed login boundaries")
+                return nil
+            }
+            Issue.record("Old draft reported success")
+        } catch let error as AccountEditError { #expect(error == .accountChanged) }
+    }
+
     @Test func deniedEditKeepsTheProfileButAnExpiredLoginClearsIt() async throws {
         let original = try account("a")
         let store = AccountProfileStore { _ in original }
         store.connect(client: try client("active"), deviceID: UUID())
         await store.refresh()?.value
         let change = try AccountProfileEdit(profile: original, name: "Grace", picture: "")
-        do {
-            try await store.save(change, generation: store.generation) { _, _ in throw ClientConnectionError.httpStatus(403) }
-            Issue.record("Expected permission denial")
-        } catch let error as AccountEditError { #expect(error == .restricted) }
-        #expect(store.profile == original && store.phase == .ready)
+        let cases: [(Error, AccountEditError)] = [
+            (ClientConnectionError.httpStatus(403), .denied),
+            (ClientServiceFailure(statusCode: 403, code: "AUTHORIZATION_DENIED",
+                                  message: "Invalid account request"), .denied),
+            (ClientServiceFailure(statusCode: 403, code: "PROFILE_WRITE_FORBIDDEN"), .restricted),
+            (ClientServiceFailure(statusCode: 403, code: "AUTHORIZATION_DENIED",
+                                  message: "Profile editing not allowed"), .restricted),
+            (ClientServiceFailure(statusCode: 403, code: "RECENT_AUTHENTICATION_REQUIRED"), .upgrade),
+            (ClientConnectionError.httpStatus(404), .upgrade),
+            (ClientConnectionError.httpStatus(400), .rejected),
+            (URLError(.notConnectedToInternet), .offline)
+        ]
+        for (failure, expected) in cases {
+            do {
+                try await store.save(change, generation: store.generation) { _, _ in throw failure }
+                Issue.record("Expected save to be rejected")
+            } catch let error as AccountEditError { #expect(error == expected) }
+            #expect(store.profile == original && store.phase == .ready)
+        }
         do {
             try await store.save(change, generation: store.generation) { _, _ in throw ClientConnectionError.httpStatus(401) }
             Issue.record("Expired login reported success")
         } catch is CancellationError {}
         #expect(store.requiresProfileLogin && store.profile == nil)
+    }
+
+    @Test func lostWriteReplyRequiresReadingBeforeAnotherSubmission() async throws {
+        let original = try account("a")
+        let updated = try account("a", name: "Grace")
+        let responses = ProfileResponses([.success(original), .success(updated)])
+        let store = AccountProfileStore { _ in try await responses.next() }
+        store.connect(client: try client("current"), deviceID: UUID())
+        await store.refresh()?.value
+        let change = try AccountProfileEdit(profile: original, name: "Grace", picture: "")
+        do {
+            try await store.save(change, generation: store.generation) { _, _ in throw URLError(.timedOut) }
+            Issue.record("Expected a missing write receipt")
+        } catch let error as AccountEditError { #expect(error == .unconfirmed) }
+        #expect(store.profile == original && store.phase == .unconfirmed)
+        await store.refresh()?.value
+        #expect(store.profile == updated && store.phase == .ready)
+        #expect(!AccountDisplayName("Grace").hasValidChange(from: updated, picture: ""))
     }
 
     @Test func failedReadBackRequiresRefreshAndRevokedAccessClearsTheProfile() async throws {
@@ -384,6 +506,24 @@ struct AccountProfileStoreTests {
         for address in ["file:///a", "http://example.test/a", "https://user:pass@example.test/a"] {
             #expect(throws: AccountEditError.invalidPicture) {
                 try AccountProfileEdit(profile: profile, name: "Ada", picture: address)
+            }
+        }
+    }
+
+    @Test func displayNameAndSaveUseTheSameNormalizedScalarLimit() throws {
+        let profile = try account("a")
+        let boundary = String(repeating: "😀", count: 100)
+        let displayName = AccountDisplayName("  \(boundary)  ")
+        #expect(displayName.count == 100 && displayName.hasValidChange(from: profile, picture: ""))
+        #expect(try AccountProfileEdit(profile: profile, name: " \(boundary) ", picture: "").name == boundary)
+        #expect(!AccountDisplayName("  Ada ").hasValidChange(from: profile, picture: ""))
+        #expect(AccountDisplayName("Ada").hasValidChange(from: profile, picture: "new"))
+        #expect(AccountDisplayName("🧑‍💻").count == 3)
+        #expect(AccountDisplayName("🧑‍💻").problem == nil)
+        for value in ["   ", boundary + "a", "A\u{2028}B", "A\u{2029}B", "A\tB", "A\nB"] {
+            #expect(!AccountDisplayName(value).hasValidChange(from: profile, picture: "new"))
+            #expect(throws: AccountEditError.invalidName) {
+                try AccountProfileEdit(profile: profile, name: value, picture: "")
             }
         }
     }

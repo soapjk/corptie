@@ -47,7 +47,7 @@ async function thumbnail(url: string) {
 
 export async function updateProfile(db: DatabaseSync, principal: CloudPrincipal, body: unknown, now: Date) {
   const input = edit.parse(body);
-  if (input.subject !== principal.accountId) throw new AuthorizationError("Account changed");
+  if (input.subject !== principal.accountId) throw new AuthorizationError("Account changed", "ACCOUNT_SUBJECT_MISMATCH");
   const jpeg = input.picture ? await thumbnail(input.picture) : null;
   const stamp = now.toISOString();
   db.exec("BEGIN IMMEDIATE");

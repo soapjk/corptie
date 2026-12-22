@@ -234,7 +234,7 @@ async function dispatch(
     // read or a third-party OAuth client must never acquire write access.
     if (bearer && (!isFirstPartyClient(principal.oauthClientId) ||
         !CLOUD_NATIVE_SCOPES.every(scope => principal.scopes.has(scope)))) {
-      throw new AuthorizationError("Profile editing not allowed");
+      throw new AuthorizationError("Profile editing not allowed", "PROFILE_WRITE_FORBIDDEN");
     }
     const body: unknown = await request.json().catch(() => null);
     return json(200, await updateProfile(dependencies.database, principal, body, dependencies.now?.() ?? new Date()));

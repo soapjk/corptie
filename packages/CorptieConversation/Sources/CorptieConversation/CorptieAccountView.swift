@@ -5,6 +5,7 @@ struct AccountAvatar: View {
     let profile: CloudAccountProfile?
     let image: CGImage?
     let size: CGFloat
+    var draftName: String? = nil
 
     var body: some View {
         Group {
@@ -12,7 +13,7 @@ struct AccountAvatar: View {
                 if let image {
                     Image(decorative: image, scale: 1).resizable().scaledToFill()
                 } else {
-                    ObjectiveAvatarView(objectiveID: profile.id, name: profile.name ?? "Corptie",
+                    ObjectiveAvatarView(objectiveID: profile.id, name: draftName ?? profile.name ?? "Corptie",
                                         size: size, style: .projectCircle)
                 }
             } else {
@@ -265,8 +266,11 @@ public struct CorptieAccountView: View {
         .sheet(isPresented: $presentingScope) { AccountScopeSheet() }
         .sheet(isPresented: $editing) {
             if let profile {
-                AccountProfileEditor(store: store, profile: profile)
+                AccountProfileEditor(store: store, profile: profile, refreshProfile: refreshProfile)
             }
+        }
+        .onChange(of: store.profile?.id) { _, id in
+            if id == nil { editing = false }
         }
         .onChange(of: store.generation) { _, _ in
             presentingScope = false
@@ -391,7 +395,7 @@ public struct CorptieAccountView: View {
             if profile != nil { return strings("刷新失败，当前显示上次读取的资料。请刷新后再编辑。") }
             return strings(store.phase == .offline ? "请检查网络后重试。" : "请稍后重试。")
         case .restricted: return strings("请重新登录并允许读取个人资料。")
-        case .unconfirmed: return AccountEditError.unconfirmed.errorDescription
+        case .unconfirmed: return strings(AccountEditError.unconfirmed.message)
         default: return nil
         }
     }

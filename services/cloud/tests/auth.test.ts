@@ -232,9 +232,21 @@ test("native OAuth preserves profile scopes and separates account edits from dev
       assert.equal(callback.pathname, "/callback");
       const issued = await exchange(callback, client);
       assert.ok(issued.refresh_token);
-      assert.equal((await fetch(baseUrl + "/v1/account", {
-        headers: { authorization: "Bearer " + issued.access_token }
-      })).status, 200);
+      // Exercise the exact app path without a website session or a second login.
+      const nativeHeaders = { authorization: "Bearer " + issued.access_token };
+      const url = baseUrl + "/v1/account";
+      const current = await fetch(url, { headers: nativeHeaders });
+      assert.equal(current.status, 200);
+      const { sub } = await current.json() as { sub: string };
+      const saved = await fetch(url, {
+        method: "POST", headers: { ...nativeHeaders, "content-type": "application/json" },
+        body: JSON.stringify({ subject: sub, name: client })
+      });
+      assert.equal(saved.status, 200, client);
+      const receipt = await saved.json() as { sub: string; name: string };
+      assert.equal(receipt.sub, sub);
+      assert.equal(receipt.name, client);
+      assert.deepEqual(await (await fetch(url, { headers: nativeHeaders })).json(), receipt);
     }
     const { access_token: accessToken, refresh_token: refreshToken } = await authorize(fullGrant);
     assert.ok(refreshToken);
@@ -286,12 +298,17 @@ test("native OAuth preserves profile scopes and separates account edits from dev
     });
     const otherApp = await authorize(fullGrant, "other-app");
     const readOnly = await authorize("openid profile email devices:read");
-    assert.equal((await editAsApp(otherApp.access_token, {})).status, 403);
-    assert.equal((await editAsApp(readOnly.access_token, {})).status, 403);
-    assert.equal((await editAsApp(accessToken, { subject: "other" })).status, 403);
-    assert.equal((await change({}, authHeaders)).status, 403);
+    async function assertDenied(result: Response, code: string) {
+      assert.equal(result.status, 403);
+      assert.equal((await result.json() as { code: string }).code, code);
+    }
+    await assertDenied(await editAsApp(otherApp.access_token, {}), "PROFILE_WRITE_FORBIDDEN");
+    await assertDenied(await editAsApp(readOnly.access_token, {}), "PROFILE_WRITE_FORBIDDEN");
+    await assertDenied(await editAsApp(accessToken, { subject: "other" }), "ACCOUNT_SUBJECT_MISMATCH");
+    await assertDenied(await change({}, authHeaders), "AUTHORIZATION_DENIED");
     assert.equal((await change({ subject: "other" })).status, 403);
     assert.equal((await change({}, { origin: "https://other.example.test" })).status, 403);
+    assert.deepEqual(await (await fetch(accountUrl, { headers: authHeaders })).json(), info);
     for (const invalid of [{ email: "change@example.test" }, { name: "a\nb" }, { name: "  " }, { name: "a".repeat(101) },
       { picture: "data:image/jpeg;base64,/9j/2Q==" }, { picture: "https://attacker.example.test/image" }]) {
       assert.equal((await change(invalid)).status, 400);
