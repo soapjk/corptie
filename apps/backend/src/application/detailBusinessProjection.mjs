@@ -30,12 +30,12 @@ export const DETAIL_BUSINESS_MODULES = Object.freeze({
     project: data => data.summary.trim() ? [card("session-summary", text("detail.sessionSummary", "会话摘要"), "summary",
       [column(["summary"]), field("summary", "summary", "markdown")], data)] : []
   },
-  task: {
-    dependencies: ["session", "sessionMetadata", "task"],
+  workerSession: {
+    dependencies: ["session", "sessionMetadata", "workerSession"],
     select: scope => scope.session.sessionKind === "worker" && scope.task ? {
-      taskId: scope.task.id, title: bounded(scope.task.title)
+      workerSessionId: scope.task.id, title: bounded(scope.task.title)
     } : null,
-    project: data => data ? [card("task-information", text("detail.taskInformation", "Task 信息"), "information", [
+    project: data => data ? [card("task-information", text("detail.taskInformation", "任务会话信息"), "information", [
       column(["title"]), field("title", "title")
     ], data)] : []
   },

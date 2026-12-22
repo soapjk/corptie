@@ -38,7 +38,7 @@ test("product event executor rejects the HTTP thread before opening or reading S
 test("live Automation events write one creation receipt and update one stable card per run", async t => {
   const { store } = await fixture(t);
   const record = input => store.command("recordProductEvent", [input]);
-  const task = { taskId: "automation", name: "Original plan", timezone: "Asia/Shanghai",
+  const task = { automationId: "automation", name: "Original plan", timezone: "Asia/Shanghai",
     message: { text: "Original instruction" }, expiresAt: "2026-12-12T22:05:00Z" };
   const created = event("ScheduledSessionTaskCreated", { task }, "created");
   await record(created);
@@ -104,7 +104,7 @@ const crashAfterCommit = { createWorker: workerData =>
 
 test("Automation recovery preserves the original card when the Worker exits before acknowledging the write", async t => {
   const { store, open } = await fixture(t, crashAfterCommit);
-  const task = { taskId: "a", message: { text: "Only run once" }, expiresAt: "2026-12-12T22:05:00Z" };
+  const task = { automationId: "a", message: { text: "Only run once" }, expiresAt: "2026-12-12T22:05:00Z" };
   const input = event("ScheduledSessionTaskCreated", { task }, "stable:receipt");
   const result = await store.command("recordProductEvent", [input]);
   assert.equal(result.eventId, input.eventId);

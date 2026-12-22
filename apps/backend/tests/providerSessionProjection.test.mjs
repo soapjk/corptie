@@ -23,14 +23,14 @@ test("Claude failed Turn preserves explicit retry capability without bypassing a
 
 test("model selection persists for every Provider without rewriting execution or ownership", () => {
   for (const provider of ["claude-sdk", "codex-app-server", "openclacky"]) {
-    let row = { id: "session:one", provider, status: "failed", taskId: "task:one",
+    let row = { id: "session:one", provider, status: "failed", workerSessionId: "session:one",
       capabilities: { canSend: true }, external: { currentModel: "old", activeTurnId: null } };
     const store = { getSession: () => row, upsertSession: (next) => { row = next; } };
     persistSessionModelSelection(store, { reference: { sessionId: row.id }, modelId: "new", providerSession: {} });
     assert.equal(row.currentModel, "new");
     assert.equal(row.external.currentModel, "new");
     assert.equal(row.status, "failed");
-    assert.equal(row.taskId, "task:one");
+    assert.equal(row.workerSessionId, "session:one");
     assert.equal(row.capabilities.canSend, true);
   }
 });
@@ -89,8 +89,8 @@ test("a newly created Provider Session persists provider-neutral entity ownershi
       name: "Project",
       contributorAgentIds: [agent.agentId]
     });
-    const task = store.createTask({
-      id: "task:one",
+    const task = store.createWorkerSession({
+      id: "session:one",
       projectId: project.id,
       title: "Project-Item",
       mainAgentId: agent.agentId
@@ -105,19 +105,19 @@ test("a newly created Provider Session persists provider-neutral entity ownershi
       agentId: agent.agentId,
       sessionKind: "worker",
       projectId: project.id,
-      taskId: task.id
+      workerSessionId: task.id
     });
 
     const stored = store.getSession("codex:created");
     assert.equal(stored.agentId, agent.agentId);
     assert.equal(stored.sessionKind, "worker");
     assert.equal(stored.projectId, project.id);
-    assert.equal(stored.taskId, task.id);
+    assert.equal(stored.workerSessionId, task.id);
     persistSessionModelSelection(store, {
       reference: { sessionId: stored.id }, modelId: "recovery-model", providerSession: {}
     });
     assert.equal(store.getSession(stored.id).external.currentModel, "recovery-model");
-    assert.equal(store.getSession(stored.id).taskId, task.id);
+    assert.equal(store.getSession(stored.id).workerSessionId, task.id);
   } finally {
     await store.close();
     await rm(directory, { recursive: true, force: true });

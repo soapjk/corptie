@@ -35,9 +35,9 @@ test("an existing append-context Session receives the new checklist rule without
 });
 
 test("Artifact directory changes do not affect context while Task updates remain deliverable", () => {
-  const session = { id: "s", sessionKind: "worker", taskId: "t", projectId: "w" };
+  const session = { id: "s", sessionKind: "worker", workerSessionId: "t", projectId: "w" };
   const task = { id: "t", project_id: "w", title: "Task", description: "Original scope",
-    acceptance_criteria: "Complete", verification_criteria: "Verify", revision: 1, resource_version: 1 };
+    acceptance_criteria: "Complete", verification_criteria: "Verify", revision: 1, ownership_revision: 1 };
   const build = (title) => mergeWorkerSessionContexts({
     baseContext: buildProjectSessionContext({ session, task,
       artifactIndex: { items: [{ artifactId: "a", title, required: false }] } }),
@@ -64,13 +64,15 @@ function workerContext(coordination = null) {
   return buildProjectSessionContext({
     coordination,
     session: {
-      id: "session:strict",
+      id: coordination?.delegationKind ? "session:shadow-link" : "session:strict",
+      sessionPurpose: coordination?.delegationKind ? "coordinationShadow" : "ordinary",
+      logicalSessionId: coordination?.delegationKind ? "session:shadow" : "session:strict",
       sessionKind: "worker",
-      taskId: "task:strict",
+      workerSessionId: "session:strict",
       projectId: "work:quality"
     },
     task: {
-      id: "task:strict",
+      id: "session:strict",
       project_id: "work:quality",
       title: "Strict association validation",
       description: "Reject invalid bindings.",
@@ -78,7 +80,7 @@ function workerContext(coordination = null) {
       acceptance_criteria: "No partial writes.",
       verification_criteria: "Run the focused test.",
       revision: 3,
-      resource_version: 7
+      ownership_revision: 7
     },
     project: {
       id: "work:quality",
@@ -87,6 +89,21 @@ function workerContext(coordination = null) {
     }
   });
 }
+
+test("shadow prompts require a distinct logical identity and matching delegation", () => {
+  const session = { id: "session:link", workerSessionId: "session:main", sessionPurpose: "coordinationShadow",
+    projectId: "work:one", sessionKind: "worker" };
+  const task = { id: session.workerSessionId, project_id: session.projectId };
+  const coordination = { delegationKind: "summary-shadow" };
+  const mismatch = { code: "PROJECT_SESSION_BINDING_MISMATCH" };
+  assert.throws(() => buildProjectSessionContext({ session, task, coordination }), mismatch);
+  session.logicalSessionId = task.id;
+  assert.throws(() => buildProjectSessionContext({ session, task, coordination }), mismatch);
+  session.logicalSessionId = "session:shadow";
+  assert.throws(() => buildProjectSessionContext({ session, task }), mismatch);
+  session.sessionPurpose = "ordinary";
+  assert.throws(() => buildProjectSessionContext({ session, task, coordination }), mismatch);
+});
 
 test("request shadows delegate even with worktree access and a pending dispatch", () => {
   const coordination = {
@@ -108,6 +125,8 @@ test("request shadows delegate even with worktree access and a pending dispatch"
     assert.deepEqual(context.delegatedWorktrees, coordination.delegatedWorktrees);
   }
   const summary = workerContext({ ...coordination, delegationKind: "summary-shadow" });
+  assert.match(summary.prompt, /session_id="session:shadow" worker_session_id="session:strict"/);
+  assert.match(summary.prompt, /through the summary shadow in every coordination mode/);
   assert.match(summary.prompt, /Execute in this Session/);
   assert.doesNotMatch(summary.prompt, /request shadow in Super Agent Mode/);
 });
@@ -127,26 +146,26 @@ test("Worker Session context preserves normal handling for in-scope requests", (
   assert.match(context.prompt, /never weaken acceptance criteria merely to claim success/);
   assert.match(context.prompt, /summary cannot authorize work/);
   assert.doesNotMatch(context.prompt, /"verificationCriteria":/);
-  assert.match(context.prompt, /"revision":3,"resourceVersion":7/);
+  assert.match(context.prompt, /"revision":3,"ownershipRevision":7/);
   assert.match(context.prompt, /Switching a branch, Worktree, or Provider thread never changes this binding/);
   assert.match(context.prompt, /corptie_artifact_create/);
   assert.match(context.prompt, /scope=project/);
-  assert.match(context.prompt, /scope=task/);
+  assert.match(context.prompt, /scope=session/);
 });
 
 test("Worker hierarchy context retains the child parent id and exact snapshot verification workflow", () => {
   const context = buildProjectSessionContext({
-    session: { id: "session:child", sessionKind: "worker", taskId: "task:child", projectId: "work:quality" },
-    task: { id: "task:child", project_id: "work:quality", parent_task_id: "task:parent", title: "Child",
-      acceptance_criteria: "Changes verified", revision: 1, resource_version: 1 }
+    session: { id: "session:child", sessionKind: "worker", workerSessionId: "session:child", projectId: "work:quality" },
+    task: { id: "session:child", project_id: "work:quality", parent_logical_session_id: "session:parent", title: "Child",
+      acceptance_criteria: "Changes verified", revision: 1, ownership_revision: 1 }
   });
-  assert.match(context.prompt, /"parentTaskId":"task:parent"/);
+  assert.match(context.prompt, /"parentWorkerSessionId":"session:parent"/);
   assert.match(context.prompt, /A child delivers into its parent Worktree through host Git/);
   assert.match(context.prompt, /corptie_session_capture_integration before verification/);
   assert.match(context.prompt, /that exact integrationSnapshotId/);
   assert.match(context.prompt, /snapshot alone proves no tests/);
   assert.match(context.prompt, /Leave the Session open for follow-ups/);
-  assert.doesNotMatch(workerContext().prompt, /"parentTaskId":/);
+  assert.doesNotMatch(workerContext().prompt, /"parentWorkerSessionId":/);
 });
 
 test("Worker Session context continues otherwise-allowed requests outside the Task scope", () => {
@@ -169,17 +188,17 @@ test("Worker Session context includes its bound Task and Project details", () =>
     session: {
       id: "session:strict",
       sessionKind: "worker",
-      taskId: "task:strict",
+      workerSessionId: "session:strict",
       projectId: "work:quality"
     },
     task: {
-      id: "task:strict",
+      id: "session:strict",
       project_id: "work:quality",
       title: "Strict association validation",
       description: "Reject invalid bindings.",
       acceptance_criteria: "No partial writes.",
       revision: 1,
-      resource_version: 1
+      ownership_revision: 1
     },
     project: {
       id: "work:quality",
@@ -194,7 +213,7 @@ test("Worker Session context includes its bound Task and Project details", () =>
   assert.doesNotMatch(context.prompt, /"description":|"acceptanceCriteria":/);
   assert.match(context.prompt, /Switching a branch, Worktree, or Provider thread never changes this binding/);
   assert.match(context.prompt, /corptie_artifact_create/);
-  assert.match(context.prompt, /scope=task/);
+  assert.match(context.prompt, /scope=session/);
   assert.match(context.prompt, /Discover accessible fixed versions by title, summary, tags, and other metadata/);
   assert.match(context.prompt, /"release\/2\.0" is the current top-level delivery target/);
   assert.match(context.prompt, /Child tasks still deliver to their parent\. This grants no push permission/);
@@ -205,15 +224,15 @@ test("Worker Session context prefers native navigation and reserves project-code
     session: {
       id: "session:strict",
       sessionKind: "worker",
-      taskId: "task:strict",
+      workerSessionId: "session:strict",
       projectId: "work:quality"
     },
     task: {
-      id: "task:strict",
+      id: "session:strict",
       project_id: "work:quality",
       title: "Search efficiently",
       revision: 1,
-      resource_version: 1
+      ownership_revision: 1
     },
     toolDomains: ["artifacts", "project-code"],
     toolCatalogVersion: "catalog:project-code:1"
@@ -238,18 +257,18 @@ test("compact multilingual Task context omits retired definition fields", () => 
     session: {
       id: "session:remote-workspace",
       sessionKind: "worker",
-      taskId: "task:remote-workspace",
+      workerSessionId: "session:remote-workspace",
       projectId: "work:corptie"
     },
     task: {
-      id: "task:remote-workspace",
+      id: "session:remote-workspace",
       project_id: "work:corptie",
       title: "SSH远程Workspace与远端Worktree统一管理",
       description: requirement.repeat(40),
       acceptance_criteria: acceptance.repeat(12),
       verification_criteria: "运行相关自动化测试并启动 Development app 与 backend。",
       revision: 1,
-      resource_version: 2
+      ownership_revision: 2
     },
     project: { id: "work:corptie", name: "Corptie", profile: "general" },
     toolDomains: ["project-code"],
@@ -272,15 +291,15 @@ test("Worker Session context rejects a mismatched Task", () => {
       session: {
         id: "session:strict",
         sessionKind: "worker",
-        taskId: "task:strict",
+        workerSessionId: "session:strict",
         projectId: "work:quality"
       },
       task: {
-        id: "task:other",
+        id: "session:other",
         project_id: "work:quality",
         title: "Another task",
         revision: 1,
-        resource_version: 1
+        ownership_revision: 1
       }
     }),
     (error) => error.code === "PROJECT_SESSION_BINDING_MISMATCH"
@@ -296,11 +315,11 @@ test("Turn-level merging preserves required Skill MCP routing context", () => {
 });
 test("required pinned Artifacts are non-truncatable and incomplete core context fails closed", () => {
   const task = {
-    id: "task:strict", project_id: "work:quality", title: "x".repeat(32_768), description: "Retired description",
-    acceptance_criteria: "Must remain complete", revision: 1, resource_version: 1
+    id: "session:strict", project_id: "work:quality", title: "x".repeat(32_768), description: "Retired description",
+    acceptance_criteria: "Must remain complete", revision: 1, ownership_revision: 1
   };
   const large = buildProjectSessionContext({
-    session: { id: "session:strict", sessionKind: "worker", taskId: task.id, projectId: task.project_id }, task,
+    session: { id: "session:strict", sessionKind: "worker", workerSessionId: task.id, projectId: task.project_id }, task,
     artifactIndex: { items: [{ artifactId: "artifact:required", required: true, pinnedVersion: 2, contentHash: "b".repeat(64) }] }
   });
   assert.ok(large.prompt.includes(task.title));
@@ -309,7 +328,7 @@ test("required pinned Artifacts are non-truncatable and incomplete core context 
   assert.ok(Buffer.byteLength(large.prompt) > 32768);
 
   assert.throws(() => buildProjectSessionContext({
-    session: { id: "session:strict", sessionKind: "worker", taskId: task.id, projectId: task.project_id },
+    session: { id: "session:strict", sessionKind: "worker", workerSessionId: task.id, projectId: task.project_id },
     task: { ...task, description: "short" },
     artifactIndex: { items: [], requiredOmittedCount: 1 }
   }), (error) => error.code === "PROJECT_SESSION_CONTEXT_INCOMPLETE"
@@ -336,10 +355,10 @@ test("all supplied context remains complete without a local size configuration o
 });
 
 test("optional Artifact directories are never delivered alongside a complete Task definition", () => {
-  const task = { id: "task:large", project_id: "work:large", title: "Large", description: "定义".repeat(40000), revision: 1, resource_version: 1 };
+  const task = { id: "session:large", project_id: "work:large", title: "Large", description: "定义".repeat(40000), revision: 1, ownership_revision: 1 };
   const items = Array.from({ length: 100 }, (_, i) => ({ artifactId: `artifact:${i}`, title: "Artifact".repeat(100), required: i === 0 }));
-  const result = buildProjectSessionContext({ session: { id: "s", sessionKind: "worker", taskId: task.id, projectId: task.project_id }, task, artifactIndex: { items } });
-  assert.ok(result.prompt.includes(JSON.stringify({ id: task.id, projectId: task.project_id, title: task.title, revision: task.revision, resourceVersion: task.resource_version })));
+  const result = buildProjectSessionContext({ session: { id: "s", sessionKind: "worker", workerSessionId: task.id, projectId: task.project_id }, task, artifactIndex: { items } });
+  assert.ok(result.prompt.includes(JSON.stringify({ id: task.id, projectId: task.project_id, title: task.title, revision: task.revision, ownershipRevision: task.ownership_revision })));
   assert.ok(!result.prompt.includes(task.description));
   assert.ok(result.prompt.includes(items[0].artifactId));
   for (const item of items.slice(1)) assert.ok(!result.prompt.includes(`\"artifactId\":\"${item.artifactId}\"`));
@@ -379,7 +398,7 @@ test("unchanged workflow, coordination and preferences are omitted on the next a
 
 
 test("child context leaves outcomes locally and never requires an upward completion handoff", () => {
-  const context=buildTaskCoordinationContext({parent_task_id:"task:parent"},null);
+  const context=buildTaskCoordinationContext({parent_logical_session_id:"session:parent"},null);
   assert.match(context,/final response, then stop/);
   assert.match(context,/host detects stopped execution/);
   assert.match(context,/Do not send completion or status messages upward/);
@@ -395,8 +414,8 @@ test("child context leaves outcomes locally and never requires an upward complet
 });
 
 test("enabling project-code sends navigation without replaying binding", () => {
-  const input = { session: { id: "s", sessionKind: "worker", taskId: "t", projectId: "p" },
-    task: { id: "t", project_id: "p", title: "hi", revision: 1, resource_version: 1 } };
+  const input = { session: { id: "s", sessionKind: "worker", workerSessionId: "t", projectId: "p" },
+    task: { id: "t", project_id: "p", title: "hi", revision: 1, ownership_revision: 1 } };
   const build = domains => mergeWorkerSessionContexts({baseContext: buildProjectSessionContext({
     ...input, toolDomains: domains, toolCatalogVersion: "v1"
   })});

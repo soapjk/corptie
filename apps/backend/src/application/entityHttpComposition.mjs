@@ -6,8 +6,8 @@ export function createEntityHttpRoutes({
   memoryLifecycleService, assistantService, projectSessionStartApplicationService,
   agentProviderRegistry, launchAgentSession, projectDiscussionService, ensureProjectChatSession, projectInitializationService,
   requestedProviderId, createSessionThroughApplication, backgroundAgentService,
-  skillRegistryService, inspectTaskWorktree, reclaimTaskWorktree, taskDeletionService,
-  restartTaskForEntityRoutes, setTaskArchivedForEntityRoutes, taskExecutionOrchestrator,
+  skillRegistryService, inspectWorkerSessionWorktree, reclaimWorkerSessionWorktree, taskDeletionService,
+  restartWorkerSessionForEntityRoutes, setWorkerSessionArchivedForEntityRoutes, taskExecutionOrchestrator,
   childDeliveryApprovalService, sessionTitleReservations, emitEvent
 }) {
   return function handleEntityRoutes({ request, response, url }) {
@@ -27,9 +27,9 @@ export function createEntityHttpRoutes({
     assistantService,
     startProjectSession: (input) => projectSessionStartApplicationService.start(input),
     defaultSessionProviderId: agentProviderRegistry.defaultProviderId,
-    getTaskStartup: (input) => projectSessionStartApplicationService.getReceipt(input),
-    taskStartupRecovery: (input, retry) => retry
-      ? projectSessionStartApplicationService.retryTaskStartup(input) : projectSessionStartApplicationService.taskStartup(input),
+    getWorkerSessionStartup: (input) => projectSessionStartApplicationService.getReceipt(input),
+    sessionStartupRecovery: (input, retry) => retry
+      ? projectSessionStartApplicationService.retryWorkerSessionStartup(input) : projectSessionStartApplicationService.workerSessionStartup(input),
     getSessionStartupBinding: (logicalSessionId) => projectSessionStartApplicationService.getSessionBinding(logicalSessionId),
     launchAgentSession,
     projectDiscussionService,
@@ -40,22 +40,22 @@ export function createEntityHttpRoutes({
     },
     backgroundAgentService,
     skillRegistryService,
-    inspectTaskWorktree,
-    reclaimTaskWorktree,
+    inspectWorkerSessionWorktree,
+    reclaimWorkerSessionWorktree,
     sessionCleanup: taskDeletionService?.quick,
-    inspectTaskDeletion: (taskId, actor) => taskDeletionService.inspect(taskId, actor),
-    deleteTaskSafely: (taskId, input, actor) => taskDeletionService.request(taskId, input, actor),
+    inspectWorkerSessionDeletion: (workerSessionId, actor) => taskDeletionService.inspect(workerSessionId, actor),
+    deleteWorkerSessionSafely: (workerSessionId, input, actor) => taskDeletionService.request(workerSessionId, input, actor),
     deleteFailedStartupSession: (...args) => taskDeletionService.deleteFailedStartupSession(...args),
-    getTaskDeletionOperation: (operationId) => taskDeletionService.getOperation(operationId),
-    restartTask: restartTaskForEntityRoutes,
-    setTaskArchived: setTaskArchivedForEntityRoutes,
-    restoreTaskExecution: (taskId) => taskExecutionOrchestrator.restore(taskId),
+    getWorkerSessionDeletionOperation: (operationId) => taskDeletionService.getOperation(operationId),
+    restartWorkerSession: restartWorkerSessionForEntityRoutes,
+    setWorkerSessionArchived: setWorkerSessionArchivedForEntityRoutes,
+    restoreWorkerSessionExecution: (workerSessionId) => taskExecutionOrchestrator.restore(workerSessionId),
     childDeliveryApprovalService,
     resolveAgentAvailability: (agent) => {
       return { status: "available", reason: null };
     },
     suggestAgentSessionTitle: (agent) => sessionTitleReservations.availableAgentTitle(agent.name),
-    observeTaskPerformance: (measurement) => {
+    observeWorkerSessionPerformance: (measurement) => {
       console.info(`[task-performance] ${JSON.stringify(measurement)}`);
     },
     observeFormAssistPerformance: (measurement) => {

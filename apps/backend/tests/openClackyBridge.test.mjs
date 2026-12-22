@@ -105,7 +105,7 @@ test("OpenClacky bridge installs Session-scoped tools and executes calls with tr
     },
     WebSocket: FakeSocket,
     issueToolHostToken: () => "opaque-session-token",
-    onToolCall: async (input) => { toolCalls.push(input); return { taskId: "scheduled_task:one" }; }
+    onToolCall: async (input) => { toolCalls.push(input); return { automationId: "scheduled_task:one" }; }
   });
   const toolHost = {
     actorId: "agent:owner",
@@ -143,7 +143,7 @@ test("OpenClacky bridge installs Session-scoped tools and executes calls with tr
     session_id: "clacky-tools",
     call_id: "call:one",
     success: true,
-    result: { taskId: "scheduled_task:one" }
+    result: { automationId: "scheduled_task:one" }
   });
 
   manager.handleSocketEvent("clacky-tools", JSON.stringify({

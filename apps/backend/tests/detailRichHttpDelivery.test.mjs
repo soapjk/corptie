@@ -18,10 +18,10 @@ const reply = (response, status, body) => {
   response.writeHead(status, { "content-type": "application/json" }); response.end(JSON.stringify(body));
 };
 function setup(enabled = true, referenceRead = () => []) {
-  const session = { id: "session", taskId: "task", sessionKind: "worker", summary: "Summary" };
-  const task = { id: "task", title: "Task", description: "Definition" };
+  const session = { id: "session", workerSessionId: "session", sessionKind: "worker", summary: "Summary" };
+  const task = { id: "session", legacy_session_id: "session", title: "Task", description: "Definition" };
   const store = { getLogicalSession: () => null, getSession: id => id === session.id ? session : null,
-    getTask: () => task, getProject: () => null };
+    getWorkerSession: () => task, getProject: () => null };
   const service = detailServiceFor(store, { richReadEnabled: enabled }); service.v2Events.coalesceMs = 1;
   const makePorts = () => createDetailBusinessReadPorts({ store: { listMemoryRecallAudit: () => [] },
     references: { list: referenceRead }, artifacts: {}, schedules: { list: () => [] },

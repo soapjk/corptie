@@ -49,12 +49,12 @@ class SessionWorkspaceDatabase {
     this.store.db.run(
       `INSERT INTO workspace_creation_requests (
         operation_id, idempotency_key, input_fingerprint, source_role_id,
-        source_session_id, logical_session_id, project_id, task_id,
+        source_session_id, logical_session_id, project_id, worker_session_id,
         repository_id, target_path, status, failure_stage, request_json, result_json,
         error_code, error_message, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'workspace_creation', ?, NULL, NULL, NULL, ?, ?)`,
       [operationId, idempotencyKey, fingerprint, scope.session.agentId ?? null, scope.session.id,
-        scope.logical.logicalSessionId, scope.session.projectId, scope.session.taskId ?? null,
+        scope.logical.logicalSessionId, scope.session.projectId, scope.session.workerSessionId ?? null,
         scope.logical.repositoryId, targetPath, JSON.stringify(input), timestamp, timestamp]
     );
     this.store.scheduleSave();
@@ -95,7 +95,7 @@ class SessionWorkspaceDatabase {
         "context_validation"
       );
     }
-    if (session.taskId && metadata?.taskId !== session.taskId) {
+    if (session.workerSessionId && metadata?.workerSessionId !== session.workerSessionId) {
       throw coded(
         "WORKSPACE_TASK_CONTEXT_MISMATCH",
         `Request Task context does not match source Session ${logical.logicalSessionId}.`,
@@ -108,7 +108,7 @@ class SessionWorkspaceDatabase {
       || session.archived || logical.archived) {
       throw coded("WORKSPACE_SESSION_ROUTE_STALE", "Workspace access requires the current Session binding.", 409, "route_validation");
     }
-    if (session.sessionKind === "worker" && (binding.taskSessionAuthorization !== "current" || this.store.getTask(session.taskId)?.project_id !== projectId)) {
+    if (session.sessionKind === "worker" && (binding.taskSessionAuthorization !== "current" || this.store.getWorkerSession(session.workerSessionId)?.project_id !== projectId)) {
       throw coded("WORKSPACE_SESSION_FORBIDDEN", "The Worker Session has no current Task authorization.", 403, "authorization");
     }
     const project = this.store.getProject(projectId);
@@ -133,7 +133,7 @@ function context(scope) {
     sourceSessionId: scope.logical.logicalSessionId,
     providerSessionId: scope.session.id,
     projectId: scope.session.projectId,
-    taskId: scope.session.taskId ?? null,
+    workerSessionId: scope.session.workerSessionId ?? null,
     repositoryId: scope.logical.repositoryId
   };
 }

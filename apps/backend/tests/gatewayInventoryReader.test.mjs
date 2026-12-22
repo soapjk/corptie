@@ -13,9 +13,9 @@ function fixture() {
     store: {
       readClientSessionList: async ({ archived = false }) => rows.filter(row => row.archived === archived && row.sessionKind !== "legacy"),
       readClientGatewayWorkspaceCandidates: async () => rows.filter(row => row.sessionKind !== "legacy").map(row => ({...row,cwd:row.external.cwd})),
-      readClientGatewaySessionDescription: async () => ({agentName:"Agent",taskTitle:"Task",taskStatus:"active"}),
+      readClientGatewaySessionDescription: async () => ({agentName:"Agent",taskTitle:"Task",workerSessionStatus:"active"}),
       readClientSessionPage: () => ({ items: [rows[0]], hasMore: true, nextCursor: "cursor" }),
-      getTask: () => ({ title: "Task", status: "active", main_agent_id: "agent" }),
+      getWorkerSession: () => ({ title: "Task", status: "active", role_id: "agent" }),
       getAgent: () => ({ name: "Agent" })
     },
     settings: () => ({gateway:{trustedWorkspaces:["/favorite","relative"]}}),
@@ -47,7 +47,7 @@ test("workspaces deduplicate canonical paths and retain favorites and latest his
 });
 
 test("session description resolves its task and assigned agent", async () => {
-  assert.deepEqual((await fixture().describeGatewaySession({ id: "active", taskId: "task" })), {
-    agentName: "Agent", taskTitle: "Task", taskStatus: "active"
+  assert.deepEqual((await fixture().describeGatewaySession({ id: "active", workerSessionId: "task" })), {
+    agentName: "Agent", taskTitle: "Task", workerSessionStatus: "active"
   });
 });

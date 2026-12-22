@@ -44,7 +44,7 @@ test("quick-message invalidations are identifier-only and opt-in, including on-d
       backgroundTimelineLimit: 0, quickMessageNotifications: true
     });
     await new Promise(resolve => setImmediate(resolve));
-    const change = { schemaVersion: 1, sessionId: "s", taskId: "t" };
+    const change = { schemaVersion: 1, sessionId: "s", workerSessionId: "t" };
     hub.publishQuickMessages(change);
     assert.equal(oldClient.frames.filter(f => f.includes("event: quick-messages-changed")).length, 0);
     const frames = newClient.frames.filter(f => f.includes("event: quick-messages-changed"));
@@ -217,7 +217,7 @@ test("sessionIds batch parameter records all session aliases for device notifica
 test("v2 pushes authoritative payloads and receipts without legacy invalidations", async () => {
   let stateRevision = 7, timelineRevision = 3;
   const hub = new ClientEventStream({
-    stateSnapshot: async (_identity, after) => ({ schemaVersion: 2, revision: stateRevision, after, projects: [], tasks: [], sessions: [] }),
+    stateSnapshot: async (_identity, after) => ({ schemaVersion: 2, revision: stateRevision, after, projects: [], workerSessions: [], sessions: [] }),
     controlSnapshot: async () => ({ schemaVersion: 2, automations: [], repositories: [], agents: [], skills: [] }),
     timeline: async (_identity, sessionId, after) => ({ schemaVersion: 2, kind: after === 0 ? "snapshot" : "delta",
       sessionId, revision: timelineRevision, baseRevision: after, currentRevision: timelineRevision,
@@ -293,7 +293,7 @@ test("v2 connect and reconnect proactively warm the active resident Timeline set
   const timelineReads = [];
   const sessions = ["session:selected", "session:recent-a", "session:recent-b"];
   const hub = new ClientEventStream({
-    stateSnapshot: async () => ({ schemaVersion: 2, revision: 4, projects: [], tasks: [],
+    stateSnapshot: async () => ({ schemaVersion: 2, revision: 4, projects: [], workerSessions: [],
       sessions: sessions.map(id => ({ id })) }),
     timeline: async (_identity, sessionId, after) => {
       timelineReads.push({ sessionId, after });
@@ -324,7 +324,7 @@ test("v2 bounds background bootstrap residency while preserving newest inventory
   const hub = new ClientEventStream({
     backgroundTimelineLimit: 3,
     backgroundTimelineBatchSize: 3,
-    stateSnapshot: async () => ({ schemaVersion: 2, revision: 1, projects: [], tasks: [],
+    stateSnapshot: async () => ({ schemaVersion: 2, revision: 1, projects: [], workerSessions: [],
       sessions: sessions.map(id => ({ id })) }),
     timeline: async (_identity, sessionId, _after, options) => {
       timelineReads.push({ sessionId, includeDetail: options.includeDetail });

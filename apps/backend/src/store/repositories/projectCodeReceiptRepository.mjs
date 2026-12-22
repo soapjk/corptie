@@ -20,10 +20,10 @@ export class ProjectCodeReceiptRepository {
     if (existing && existing.receipt_hash !== receipt.receiptHash) throw new Error("PROJECT_CODE_RECEIPT_IMMUTABLE");
     if (!existing) this.db.run(
       `INSERT INTO project_code_receipts (
-        receipt_id, receipt_type, logical_session_id, project_id, task_id,
+        receipt_id, receipt_type, logical_session_id, project_id, worker_session_id,
         repository_id, worktree_id, source_fingerprint, receipt_hash, receipt_json, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [input.receiptId, input.receiptType, input.logicalSessionId, input.projectId, input.taskId,
+      [input.receiptId, input.receiptType, input.logicalSessionId, input.projectId, input.workerSessionId,
         input.repositoryId, input.worktreeId, input.sourceFingerprint, input.receiptHash,
         JSON.stringify(receipt), input.createdAt]
     );
@@ -69,7 +69,7 @@ export class ProjectCodeReceiptRepository {
       receiptType: row.receipt_type,
       logicalSessionId: row.logical_session_id,
       projectId: row.project_id,
-      taskId: row.task_id,
+      workerSessionId: row.worker_session_id,
       repositoryId: row.repository_id,
       worktreeId: row.worktree_id,
       sourceFingerprint: row.source_fingerprint,

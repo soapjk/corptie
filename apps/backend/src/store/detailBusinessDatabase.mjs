@@ -13,7 +13,7 @@ function summary(task) {
   const value = presentTaskSummary(task), content = value?.content;
   return { state: string(value?.state, 64), focus: string(content?.focus), progress: string(content?.progress),
     current: value?.state === "ready" && content?.basis?.taskRevision === task.revision,
-    messageSummary: string(content?.messageSummary), intervention: value?.state === "ready" ? string(content?.intervention, 64) : "unknown",
+    messageSummary: string(content?.messageSummary), intervention: value?.state === "ready" ? string(content?.intervention, 64) : "unavailable",
     reason: string(content?.reason), nextAction: value?.state === "ready" ? string(content?.nextAction) : "",
     generatedAt: date(content?.generatedAt) };
 }
@@ -27,19 +27,19 @@ function memory(row, { fullContent = false } = {}) {
     tags: value.tags.slice(0, 16).map(value => string(value, 128)) };
 }
 
-export function focusTasks(store, scope) {
+export function focusWorkerSessions(store, scope) {
   if (scope.session.sessionKind !== "projectChat" || !scope.project) return page([]);
-  const rows = store.listTasksByProject(scope.project.id).filter(row => !row.archived && !row.deletion_status && row.lifecycle_state !== "done")
+  const rows = store.listWorkerSessionsByProject(scope.project.id).filter(row => !row.archived && !row.deletion_status && row.lifecycle_state !== "done")
     .map(row => ({ row, summary: summary(row) })).sort((a, b) =>
       Number(b.summary.intervention === "required") - Number(a.summary.intervention === "required")
       || String(b.row.updated_at).localeCompare(String(a.row.updated_at)) || a.row.id.localeCompare(b.row.id));
   return page(rows.slice(0, 3).map(({ row, summary }) => {
-    const logical = row.current_session_id ? (store.getLogicalSession?.(row.current_session_id)
-      ?? store.getLogicalSessionByLegacySessionId?.(row.current_session_id)) : null;
-    const session = row.current_session_id ? store.getSession(logical?.legacySessionId ?? row.current_session_id) : null;
-    const target = session && !session.archived && !logical?.archived && session.taskId === row.id
-      ? ref("session", logical?.logicalSessionId ?? session.id) : null;
-    return { resource: ref("task", row.id), title: string(row.title, 512), sessionTarget: target, summary };
+    const projection = row.legacy_session_id ? store.getSession(row.legacy_session_id) : null;
+    const target = projection?.id === row.legacy_session_id && projection?.sessionKind === "worker"
+      && projection.workerSessionId === row.id && projection.projectId === scope.project.id
+      && !projection.archived && !projection.deletedAt && projection.sessionPurpose !== "coordinationShadow"
+      ? ref("session", row.id) : null;
+    return { resource: ref("workerSession", row.id), title: string(row.title, 512), sessionTarget: target, summary };
   }));
 }
 
@@ -61,7 +61,7 @@ export function memoryHits(store, scope, cursor, limit) {
 }
 
 export function memoryPage(store, scope, cursor, limit, options) {
-  const ownerType = scope.task ? "task" : "project", ownerId = scope.task?.id ?? scope.project?.id;
+  const ownerType = scope.task ? "workerSession" : "project", ownerId = scope.task?.id ?? scope.project?.id;
   if (!ownerId) return { items: [], hasMore: false, sourceCursor: null };
   const continuation = decodeMemoryContinuation(cursor);
   const result = store.listMemoryPage({ ownerType, ownerId, includeRevoked: true, limit, ...(continuation !== null ? { cursor: continuation } : {}) });

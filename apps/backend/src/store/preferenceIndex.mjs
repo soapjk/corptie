@@ -3,7 +3,7 @@ import { preferenceRule } from "../application/preferenceSelection.mjs";
 export function writePreferenceIndex(db, row) {
   if (row.kind !== "preference") return;
   db.run("DELETE FROM memory_preference_rules WHERE id=?", [row.id]);
-  if (!["global", "project", "task", "agent"].includes(row.owner_type)) return;
+  if (!["global", "project", "workerSession", "agent"].includes(row.owner_type)) return;
   const rule = preferenceRule(row.content, row.source_type, row.auto_applied, row.delivery_mode,
     row.structured_json, row.keywords_json);
   db.run("INSERT INTO memory_preference_rules VALUES(?,?)", [row.id, JSON.stringify(rule)]);
@@ -21,7 +21,7 @@ export function installPreferenceIndex(db) {
 }
 
 export function readPreferenceCandidates(store, scope, query) {
-  const owners = [["global","user:local"],["project",scope.projectId],["task",scope.taskId],["agent",scope.agentId]].filter(([,id])=>id);
+  const owners = [["global","user:local"],["project",scope.projectId],["workerSession",scope.workerSessionId],["agent",scope.agentId]].filter(([,id])=>id);
   return store.selectAll(`WITH hits AS (
     SELECT DISTINCT t.id FROM json_each(?) o CROSS JOIN json_each(?) k CROSS JOIN memory_preference_terms t
     WHERE t.owner_type=json_extract(o.value,'$[0]') AND t.owner_id=json_extract(o.value,'$[1]') AND t.term=k.value)

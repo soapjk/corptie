@@ -267,7 +267,7 @@ export function handleRepositoryWorkspaceHttpRequest({
     const projectId = decodeURIComponent(repositoryProjectIntegrationConflictMatch[2]);
     const runId = decodeURIComponent(repositoryProjectIntegrationConflictMatch[3]);
     readJson(request)
-      .then((input) => repositoryWorktreeIntegrationService.createConflictTask(
+      .then((input) => repositoryWorktreeIntegrationService.createConflictWorkerSession(
         repositoryId,
         projectId,
         runId,
@@ -361,7 +361,7 @@ export function worktreeErrorBody(error) {
     ...(error.commitPolicyBlocker ? {commitPolicyBlocker:error.commitPolicyBlocker} : {}),
     ...(error.commitReviewId ? {commitReviewId:error.commitReviewId} : {}),
     ...(error.diagnosis ? {diagnosis:Object.fromEntries(
-      ["taskId","parentTaskId","worktreeId","taskTitle","sessionId","reason","recovery"]
+      ["workerSessionId","parentWorkerSessionId","worktreeId","taskTitle","sessionId","reason","recovery"]
         .filter(key=>typeof error.diagnosis[key]==="string" || error.diagnosis[key]===null)
         .map(key=>[key,error.diagnosis[key]]))} : {}),
     ...(typeof error.retryable === "boolean" ? { retryable: error.retryable } : {}),

@@ -21,14 +21,14 @@ export function startClientDeviceGateway({
   store, storeSettings = store, messageStore, verificationBudgetService, executionChecklistService, sessionForkService, environmentName, developmentPreview, worktreeIntegrationJobService, repositoryApplicationService, emitEvent,
   readSessionTimelineWindow, getTimelineReadPool, requireAsyncSessionReference, sessionContextReferenceService,
   artifactService, scheduledSessionTaskService, turnObservability, agentProviderRegistry,
-  switchSessionProvider, projectService, projectInitializationService, inspectTaskWorktree, reclaimTaskWorktree, readSessionWorktree, setWorktreeAutoFollow,
+  switchSessionProvider, projectService, projectInitializationService, inspectWorkerSessionWorktree, reclaimWorkerSessionWorktree, readSessionWorktree, setWorktreeAutoFollow,
   sendUnifiedSessionMessage, admitReliableMessage, captureActiveMessageBinding, interruptUnifiedSession, holdLiveInterrupt, cancelQueuedUserMessage, setMessageQueuePaused, deleteUserMessage, respondUnifiedSessionApproval,
   respondUnifiedSessionUserInput, resolveSessionChannelRequest,
   publishStateChangesIfNeeded, projectDiscussionService,
   sessionApplicationService, projectSessionStartApplicationService, chatResourceService, launchAgentSession,
-  decorateSessionForClient, readSessionUsage, getGatewayUsage, setTaskArchivedForEntityRoutes,
-  restartTaskForEntityRoutes, taskDeletionService, clearProjectAvatarFile,
-  createTaskAndSession, getClientDeviceGateway, onReady,
+  decorateSessionForClient, readSessionUsage, getGatewayUsage, setWorkerSessionArchivedForEntityRoutes,
+  restartWorkerSessionForEntityRoutes, taskDeletionService, clearProjectAvatarFile,
+  createAndStartWorkerSession, getClientDeviceGateway, onReady,
   warmMessageSession = null, liveToolItems = null, sessionPreparations = null, detailActionService = null, detailWritesAllowed = false, sessionAbilityPreferences = null
 }) {
   const startDeviceAccess = process.env.CORPTIE_REMOTE_ACCESS === "1" ? startConfiguredDeviceGateway : createDeviceSetup;
@@ -95,8 +95,8 @@ export function startClientDeviceGateway({
         providers: () => agentProviderRegistry.descriptors().map(descriptor => ({ id: descriptor.id, name: descriptor.displayName,
           available: [AGENT_PROVIDER_CAPABILITIES.SESSION_CREATE, AGENT_PROVIDER_CAPABILITIES.SESSION_RESUME,
             AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND].every(capability => agentProviderRegistry.supports(descriptor.id, capability)) })),
-        switchProvider: switchSessionProvider, updateTask: (id, fields, task) => projectService.updateTask(id, fields, task),
-        inspectTaskWorktree, reclaimTaskWorktree, readSessionWorktree, setWorktreeAutoFollow,
+        switchProvider: switchSessionProvider, updateWorkerSession: (id, fields, task) => projectService.updateWorkerSession(id, fields, task),
+        inspectWorkerSessionWorktree, reclaimWorkerSessionWorktree, readSessionWorktree, setWorktreeAutoFollow,
         importFile: inspectorFileImporter({ store, references: sessionContextReferenceService, artifacts: artifactService }) }),
       send: sendUnifiedSessionMessage, admitReliableMessage, captureActiveMessageBinding, stop: interruptUnifiedSession, holdLiveInterrupt,
       respondToApproval: respondUnifiedSessionApproval,
@@ -134,10 +134,10 @@ export function startClientDeviceGateway({
         open: input => projectDiscussionService.open(input)
       },
       taskCreation: {
-        startup: async (sourceSessionId, taskId, startupOperationId = null) => {
-          const input = { sourceSessionId: (await requireAsyncSessionReference(sourceSessionId)).logicalSessionId, taskId, startupOperationId };
-          return startupOperationId == null ? projectSessionStartApplicationService.taskStartup(input)
-            : projectSessionStartApplicationService.retryTaskStartup(input);
+        startup: async (sourceSessionId, workerSessionId, startupOperationId = null) => {
+          const input = { sourceSessionId: (await requireAsyncSessionReference(sourceSessionId)).logicalSessionId, workerSessionId, startupOperationId };
+          return startupOperationId == null ? projectSessionStartApplicationService.workerSessionStartup(input)
+            : projectSessionStartApplicationService.retryWorkerSessionStartup(input);
         },
         options: async (_id, selectedProviderId) => {
           const providers = projectProviders();
@@ -175,7 +175,7 @@ export function startClientDeviceGateway({
         },
         create: async (id, { taskInput, providerId, model, reasoningLevel, operationID, actor, revalidate }) => {
           const sourceSessionId = actor?.id ?? (await requireAsyncSessionReference(id)).logicalSessionId;
-          const result = await createTaskAndSession({ projectService, revalidate, settings: () => storeSettings.settings(),
+          const result = await createAndStartWorkerSession({ projectService, revalidate, settings: () => storeSettings.settings(),
             startProjectSession: input => projectSessionStartApplicationService.start(input),
             taskInput, sourceSessionId, providerId, model, reasoningLevel, idempotencyKey: operationID,
             creationOrigin: actor ? { originType: "direct_user", operationId: operationID }
@@ -273,17 +273,17 @@ export function startClientDeviceGateway({
         createProject: (input, options) => projectInitializationService.createForClient(input, options),
         inspectProjectLocalState: projectId => projectInitializationService.localState(projectId),
         repairProjectLocalState: projectId => projectInitializationService.localState(projectId, { repair: true }),
-        updateTask: (taskId, patch, task) => projectService.updateTask(taskId, patch, task),
+        updateWorkerSession: (workerSessionId, patch, task) => projectService.updateWorkerSession(workerSessionId, patch, task),
         assertCoordinationCanEnable: task => projectService.assertCoordinationCanEnable(task),
-        setTaskArchived: async (taskId, archived, expected) => {
-          const task = await setTaskArchivedForEntityRoutes(taskId, archived, expected);
-          projectService.emit("TaskChanged", task, archived ? "archived" : "unarchived");
+        setWorkerSessionArchived: async (workerSessionId, archived, expected) => {
+          const task = await setWorkerSessionArchivedForEntityRoutes(workerSessionId, archived, expected);
+          projectService.emit("WorkerSessionChanged", task, archived ? "archived" : "unarchived");
           return task;
         },
-        restartTask: (taskId, context) => restartTaskForEntityRoutes(taskId, context),
+        restartWorkerSession: (workerSessionId, context) => restartWorkerSessionForEntityRoutes(workerSessionId, context),
         sessionCleanup: taskDeletionService?.quick,
-        inspectTaskDeletion: (taskId, actor) => taskDeletionService.inspect(taskId, actor),
-        deleteTask: (taskId, input, actor) => taskDeletionService.request(taskId, input, actor),
+        inspectWorkerSessionDeletion: (workerSessionId, actor) => taskDeletionService.inspect(workerSessionId, actor),
+        deleteWorkerSession: (workerSessionId, input, actor) => taskDeletionService.request(workerSessionId, input, actor),
         updateProject: (projectId, patch) => projectService.updateProject(projectId, patch),
         deleteProject: async projectId => {
           await clearProjectAvatarFile(projectId, { environmentName });

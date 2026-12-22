@@ -120,8 +120,8 @@ import { ProviderSettingsService } from "./application/providerSettingsService.m
 import { createCodexQuotaOverview } from "./adapters/codexQuotaOverview.mjs";
 import { createAccountQuotaMonitor } from "./application/accountQuotaMonitor.mjs";
 import { createSessionUsageReader } from "./application/sessionUsageReader.mjs";
-import { createTaskExecutionComposition } from "./application/taskExecutionComposition.mjs";
-import { TaskWorkspaceService } from "./application/taskWorkspaceService.mjs";
+import { createWorkerSessionExecutionComposition } from "./application/taskExecutionComposition.mjs";
+import { WorkerSessionWorkspaceService } from "./application/taskWorkspaceService.mjs";
 import { createProjectSessionStartupComposition } from "./application/projectSessionStartupComposition.mjs";
 import { WorkspaceContinuationCoordinator } from "./application/workspaceContinuationCoordinator.mjs";
 import { AsyncArtifactService } from "./application/asyncArtifactService.mjs";
@@ -168,7 +168,7 @@ import { handleFeishuHttpRequest } from "./feishu/feishuHttpApi.mjs";
 import { createSessionChannelDeliveryOperation } from "./application/sessionChannelDeliveryOperation.mjs";
 import { createCollaborationHttpRoutes } from "./application/collaborationHttpComposition.mjs";
 import { ProjectApplicationService } from "./application/projectApplicationService.mjs";
-import { createTaskAndSession } from "./application/taskCreationApplicationService.mjs";
+import { createAndStartWorkerSession } from "./application/taskCreationApplicationService.mjs";
 import { ChildDeliveryApprovalService } from "./application/childDeliveryApprovalService.mjs";
 import { ChildTaskDeliveryService } from "./application/childTaskDeliveryService.mjs";
 let childTaskDeliveryService = null;
@@ -301,7 +301,7 @@ import { deleteSessionWithOptionalMerge } from "./application/sessionDeletionOpe
 import { handleSessionRecoveryHttpRequest, handleSessionExecutionHttpRequest } from "./application/sessionExecutionHttpApi.mjs";
 import { createControlPlaneProjection } from "./application/controlPlaneProjection.mjs";
 import { createSessionTitleReservations } from "./application/sessionTitleReservations.mjs";
-import { createSessionTaskCommands } from "./application/sessionTaskCommands.mjs";
+import { createWorkerSessionCommands } from "./application/sessionTaskCommands.mjs";
 import { createTaskSessionProjection } from "./application/taskSessionProjection.mjs";
 import { createProviderEventPublisher } from "./application/providerEventPublisher.mjs";
 import { createTimelineChangeDispatcher } from "./application/timelineChangeDispatcher.mjs";
@@ -599,9 +599,9 @@ const projectService = new ProjectApplicationService({
 const projectDiscussionService = new ProjectDiscussionApplicationService({ projectService, launch: (input) => launchProjectChatSession(input) });
 let sessionRuntimeReleaseService = null;
 const {
-  reportTaskAcceptanceForAgent, getBoundTaskForAgent,
-  captureTaskIntegrationForAgent
-} = createSessionTaskCommands({store: domainStore, projectService});
+  reportWorkerSessionAcceptanceForAgent, getBoundWorkerSessionForAgent,
+  captureWorkerSessionIntegrationForAgent
+} = createWorkerSessionCommands({store: domainStore, projectService});
 const cleanupRepositoryArtifactCommitHook = path => cleanupArtifactCommitHook(path);
 const artifactService = new AsyncArtifactService({ store: domainStore,
   contentRootResolver: () => dataLocation.layout.artifactsDirectory });
@@ -620,6 +620,7 @@ const dataRootMigrationCoordinator = new DataRootMigrationCoordinator({
   resume: resumePersistentRuntime,
   migrateRoot: options => migrateDataRoot({
     ...options,
+    keyTables: ["projects", "logical_sessions", "sessions", "artifact_versions"],
     beforeCommit: ({ stagingLayout }) => rebaseCodexStoragePaths({ ...options, stagingLayout })
   })
 });
@@ -686,7 +687,7 @@ const taskSessionProjection = createTaskSessionProjection({
   store: domainStore, memoryScheduler: memoryExtractionScheduler,
   emitEvent, sessionWithLogicalWorkspace
 });
-const { settleEntityTaskFromSession, settleTaskForWorkspaceContinuation, reconcileEntityTasksAtStartup } = taskSessionProjection;
+const { settleEntityWorkerSessionFromSession, settleWorkerSessionForWorkspaceContinuation, reconcileEntityWorkerSessionsAtStartup } = taskSessionProjection;
 let settleMcpTurn = () => {};
 const handleCommittedProviderTerminalLifecycle = createProviderTerminalLifecycle({
   store: domainStore,
@@ -866,25 +867,25 @@ const scheduledSessionTaskService = new ScheduledSessionTaskService({
     emitEvent("AutomationSessionActivationRequested", payload, { sessionId: payload.sessionId });
     const owner = await sessionMailbox.logical(payload.sessionId);
     await sessionMailbox.receiveEvent({ recipientSessionId: owner.logicalSessionId, sourceType: "system",
-      sourceId: payload.taskId ?? payload.runId, body: "自动化请求激活此会话。", intent: "notification",
+      sourceId: payload.automationId ?? payload.runId, body: "自动化请求激活此会话。", intent: "notification",
       idempotencyKey: `${payload.runId}:activation`,
-      authorization: { ownerLogicalSessionId: owner.logicalSessionId, sourceId: payload.taskId ?? payload.runId } });
+      authorization: { ownerLogicalSessionId: owner.logicalSessionId, sourceId: payload.automationId ?? payload.runId } });
     return { delivered: true };
   },
   notify: async (payload) => {
     emitEvent("AutomationLocalNotificationRequested", payload, { sessionId: payload.sessionId });
     const owner = await sessionMailbox.logical(payload.sessionId);
     await sessionMailbox.receiveEvent({ recipientSessionId: owner.logicalSessionId, sourceType: "system",
-      sourceId: payload.taskId ?? payload.runId, body: payload.body ?? payload.message ?? payload.title ?? "自动化通知。", intent: "notification",
+      sourceId: payload.automationId ?? payload.runId, body: payload.body ?? payload.message ?? payload.title ?? "自动化通知。", intent: "notification",
       idempotencyKey: `${payload.runId}:notification`,
-      authorization: { ownerLogicalSessionId: owner.logicalSessionId, sourceId: payload.taskId ?? payload.runId } });
+      authorization: { ownerLogicalSessionId: owner.logicalSessionId, sourceId: payload.automationId ?? payload.runId } });
     return { delivered: true };
   },
   onEvent: async (type, payload) => emitEvent(type, payload, {
     sessionId: payload.task?.logicalSessionId
       ? (await domainStore.getLogicalSession(payload.task.logicalSessionId))?.legacySessionId ?? null
       : null,
-    source: { type: "scheduled_session_task", taskId: payload.task?.taskId ?? null }
+    source: { type: "scheduled_session_task", automationId: payload.task?.automationId ?? null }
   })
 });
 let platformOperationService = null;
@@ -900,8 +901,8 @@ const hostToolCatalog = createHostToolCatalog({
   memoryOperationService, artifactService, callWorkspaceDynamicTool,
   getProjectCodeApplicationService: () => projectCodeApplicationService,
   sessionCollaborationV2Enabled, port, skillRegistryService,
-  scheduledSessionTaskService, getBoundTaskForAgent,
-  reportTaskAcceptanceForAgent, captureTaskIntegrationForAgent, sceneService,
+  scheduledSessionTaskService, getBoundWorkerSessionForAgent,
+  reportWorkerSessionAcceptanceForAgent, captureWorkerSessionIntegrationForAgent, sceneService,
   getToolMaterializationPort: () => toolMaterializationPort,
   getPlatformOperationService: () => platformOperationService,
   getSessionMailboxService: () => sessionMailbox,
@@ -999,7 +1000,7 @@ const workspaceContinuationCoordinator = new WorkspaceContinuationCoordinator({
   store: domainStore,
   resolveAgent: async (sessionId) => await collaborationCore.getAgentForSession(sessionId)
     ?? await ensureCollaborationAgentForSession(await domainStore.getSession(sessionId)),
-  registerQueuedWork: task => registerRuntimeQueuedWork(task.sessionId, task.taskId),
+  registerQueuedWork: task => registerRuntimeQueuedWork(task.sessionId, task.operationId),
   scheduleDrain: (sessionId) => scheduleAgentWorkDrain(sessionId),
   onEvent: (type, payload) => {
     const sessionId = payload.logicalSession?.legacySessionId ?? payload.task?.sessionId ?? null;
@@ -1008,7 +1009,7 @@ const workspaceContinuationCoordinator = new WorkspaceContinuationCoordinator({
       source: { type: "workspace-continuation" }
     });
     const transitionId = payload.transitionId ?? payload.transition?.transitionId ?? null;
-    if (transitionId) settleTaskForWorkspaceContinuation(transitionId);
+    if (transitionId) settleWorkerSessionForWorkspaceContinuation(transitionId);
   }
 });
 const compressWorkspaceHandoff = input => compressSessionRecoveryHandoff(
@@ -1516,9 +1517,9 @@ toolHostService = new ToolHostService({
   recordRuntimeEvent: event => domainStore.recordSkillRuntimeEvent(event),
   requestRetiredChildDiscard: input => sessionCollaborationService.requestChildDiscard({ sessionId: input.scope.logicalSessionId,
     providerBindingId: input.scope.providerBindingId }, input.actorId, {
-    childTaskId: input.arguments.child_task_id, idempotencyKey: input.arguments.idempotency_key,
+    childWorkerSessionId: input.arguments.child_worker_session_id, idempotencyKey: input.arguments.idempotency_key,
     artifactDisposition: input.arguments.artifact_disposition, stopRunning: input.arguments.stop_running,
-    cancelStartup: input.arguments.cancel_startup, deleteAssociatedTasks: input.arguments.delete_associated_tasks,
+    cancelStartup: input.arguments.cancel_startup, deleteAssociatedWorkerSessions: input.arguments.delete_associated_worker_sessions,
     cancelIntegration: input.arguments.cancel_integration, inspectOnly: input.arguments.inspect_only
   })
 });
@@ -1547,7 +1548,7 @@ async function applyOpenClackyToolPlanAtTurnBoundary(binding, plan, request) {
     sessionId: binding.sessionId,
     sessionKind: binding.sessionKind,
     projectId: binding.projectId,
-    taskId: binding.taskId
+    workerSessionId: binding.workerSessionId
   };
   const providerAttachment = openClackyToolHostAttachment({
     actorId: binding.agentId,
@@ -1889,7 +1890,7 @@ const repositoryApplicationService = new RepositoryApplicationService({
   performDevelopmentServiceAction: performRepositoryDevelopmentServiceAction,
   performWorkspaceAction: performRepositoryWorkspaceAction
 });
-const { controlPlaneSnapshot, readControlPlaneEntity, presentTaskForClient, readControlPlaneSnapshotEnvelope, readControlPlaneChanges } = createControlPlaneProjection({
+const { controlPlaneSnapshot, readControlPlaneEntity, presentWorkerSessionForClient, readControlPlaneSnapshotEnvelope, readControlPlaneChanges } = createControlPlaneProjection({
   store: domainStore, environmentName, decorateSessionForClient
 });
 const codexQuotaMonitor = createAccountQuotaMonitor({
@@ -1909,14 +1910,14 @@ const { readSessionUsage, getGatewayUsage } = createSessionUsageReader({
 const { sessionDeletionPlan, sessionWorkspaceRecoveryStatus } = createSessionWorkspaceInspection({
   store: domainStore, gitWorkspaces, assertWorkspaceRouteUsable, createGitWorkspaceSnapshot
 });
-const taskWorkspaceService = new TaskWorkspaceService({
+const taskWorkspaceService = new WorkerSessionWorkspaceService({
   store: domainStore,
   requireRepository: (repositoryId) => repositoryApplicationService.requireRepository(repositoryId),
   inspectRepository: (mainPath, repositoryId, options) => gitWorkspaces.repositoryStatusForPath(mainPath, repositoryId, options),
-  ensureWorktree: (input) => gitWorkspaces.ensureTaskWorktreeForRepository(input),
+  ensureWorktree: (input) => gitWorkspaces.ensureWorkerSessionWorktreeForRepository(input),
   restoreMissingWorktree: (input) => gitWorkspaces.restoreMissingWorktree(input)
 });
-const { inspectTaskWorktree, removeTaskDeletionWorktree, reclaimTaskWorktree } = createTaskWorktreeOperations({
+const { inspectWorkerSessionWorktree, removeWorkerSessionDeletionWorktree, reclaimWorkerSessionWorktree } = createTaskWorktreeOperations({
   store: domainStore, gitWorkspaces, repositoryApplicationService, emitEvent
 });
 const {
@@ -1942,24 +1943,24 @@ const { completeRepositoryWorktree, operateRepositoryWorktree } = createReposito
   rebuildAndRestartRepositoryService, emitEvent
 });
 const {
-  taskDeletionService, taskExecutionOrchestrator: composedTaskExecutionOrchestrator,
-  restartTaskForEntityRoutes, setTaskArchivedForEntityRoutes
-} = createTaskExecutionComposition({
-  store: domainStore, inspectTaskWorktree, removeTaskDeletionWorktree,
+  taskDeletionService, taskExecutionOrchestrator: composedWorkerSessionExecutionOrchestrator,
+  restartWorkerSessionForEntityRoutes, setWorkerSessionArchivedForEntityRoutes
+} = createWorkerSessionExecutionComposition({
+  store: domainStore, inspectWorkerSessionWorktree, removeWorkerSessionDeletionWorktree,
   sessionApplicationService, artifactService, emitEvent,
   projectService, sessionRuntimeReleaseService, sessionWorktrees,
-  ensureTaskWorkspace,
-  cancelTaskStartup: taskId => projectSessionStartApplicationService.cancelForTaskDeletion(taskId),
-  cleanupTaskExecutionSpaces: taskId => projectSessionStartApplicationService.managedSandboxCoordinator?.cleanupForTaskDeletion(taskId),
-  cancelTaskIntegration: async (jobId, { actor, taskId }) => {
+  ensureWorkerSessionWorkspace,
+  cancelWorkerSessionStartup: workerSessionId => projectSessionStartApplicationService.cancelForWorkerSessionDeletion(workerSessionId),
+  cleanupWorkerSessionExecutionSpaces: workerSessionId => projectSessionStartApplicationService.managedSandboxCoordinator?.cleanupForWorkerSessionDeletion(workerSessionId),
+  cancelWorkerSessionIntegration: async (jobId, { actor, workerSessionId }) => {
     const job = await domainStore.getWorktreeIntegrationJob(jobId);
     if (!job) return;
-    const task = await domainStore.getTask(taskId);
+    const task = await domainStore.getWorkerSession(workerSessionId);
     if (actor?.type === "parent_session" && job.projectId && job.projectId !== task?.project_id) throw Object.assign(new Error("集成作业不在当前项目。"), { code: "TASK_DELETE_FORBIDDEN" });
     return worktreeIntegrationJobService.cancel(jobId);
   }
 });
-taskExecutionOrchestrator = composedTaskExecutionOrchestrator;
+taskExecutionOrchestrator = composedWorkerSessionExecutionOrchestrator;
 const shadowSessionService = new ShadowSessionService({ store: domainStore,
   createSession: (...args) => createSessionThroughApplication(...args),
   deleteSession: id => sessionApplicationService.deleteSession(id, { source: "coordination-shadow-reclamation" }),
@@ -2026,11 +2027,11 @@ projectService.recoverCoordinationShadow = async mainId => {
 };
 projectService.setSessionMode = (...args) => sessionApplicationService.coordinationTurns.setSessionMode(...args);
 projectService.assertCoordinationCanEnable = task => sessionApplicationService.coordinationTurns.assertCanEnable(task);
-projectService.onCoordinationChanged = async taskId => {
-  await sessionApplicationService.coordinationTurns.policyChanged(taskId);
-  await taskCoordinationService.handleModeChanged(taskId);
-  const task = await domainStore.getTask(taskId);
-  const main = task?.current_session_id && await domainStore.getLogicalSessionByLegacySessionId(task.current_session_id);
+projectService.onCoordinationChanged = async workerSessionId => {
+  await sessionApplicationService.coordinationTurns.policyChanged(workerSessionId);
+  await taskCoordinationService.handleModeChanged(workerSessionId);
+  const task = await domainStore.getWorkerSession(workerSessionId);
+  const main = task?.legacy_session_id && await domainStore.getLogicalSessionByLegacySessionId(task.legacy_session_id);
   if (main) await coordinationRequestService.migrateQueued(main.logicalSessionId);
 };
 toolHostService.assertExecutionAllowed = async input => {
@@ -2043,9 +2044,9 @@ toolHostService.assertExecutionAllowed = async input => {
 };
 ({ projectSessionStartupCoordinator, projectSessionStartApplicationService } = createProjectSessionStartupComposition({
   store: domainStore, readDataRoot: () => dataLocation.dataRoot, projectService, agentProviderRegistry, sessionApplicationService,
-  forkContextForTask: (taskId) => sessionForkService.contextForTask(taskId),
+  forkContextForWorkerSession: (workerSessionId) => sessionForkService.contextForWorkerSession(workerSessionId),
   prepareConversationForkWorkspace: (...args) => prepareConversationForkWorkspace(...args),
-  ensureTaskWorkspace,
+  ensureWorkerSessionWorkspace,
   createProviderProjectSession: (input) => createProviderProjectSession(input),
   requiredWorkspaceInstructionSources, knownGlobalInstructionSources,
   admitReliableSessionMessage: (...args) => sessionMessageOperation.admitReliableMessage(...args),
@@ -2063,9 +2064,9 @@ const { repositoryWorktreeIntegrationService, worktreeIntegrationJobService } = 
   store: domainStore, settings: () => storeSettings.settings(), repositoryApplicationService, gitWorkspaces, gitHubPushes, gitCommitProtection,
   projectService, artifactService, agentProviderRegistry, startPreparedProjectSession,
   admitReliableSessionMessage: (...args) => sessionMessageOperation.admitReliableMessage(...args),
-  reclaimConflictTask: job => taskDeletionService.requestConflictCleanup(job),
-  stopConflictTask: job => taskDeletionService.stopIntegrationConflictSession(job),
-  emitEvent, presentTaskForClient,
+  reclaimConflictWorkerSession: job => taskDeletionService.requestConflictCleanup(job),
+  stopConflictWorkerSession: job => taskDeletionService.stopIntegrationConflictSession(job),
+  emitEvent, presentWorkerSessionForClient,
   authorizeAutomaticFollow: job => worktreeAutoFollowService?.authorizes(job) ?? false
 });
 worktreeAutoFollowService = new WorktreeAutoFollowService({
@@ -2085,10 +2086,10 @@ childTaskDeliveryService = new ChildTaskDeliveryService({ store: domainStore, gi
 });
 const childDeliveryApprovalService = new ChildDeliveryApprovalService({store:domainStore,childDelivery:childTaskDeliveryService});
 projectService.childTaskDeliveryService = childTaskDeliveryService;
-shadowSessionService.deliverChild = taskId => childTaskDeliveryService.requestShadowDelivery(taskId);
+shadowSessionService.deliverChild = workerSessionId => childTaskDeliveryService.requestShadowDelivery(workerSessionId);
 const childTaskReclamationService = new ChildTaskReclamationService({ store: domainStore,
   artifacts: artifactService, resources: chatResourceService,
-  beforePurge: taskId => checklistContinuationService.recordDeliveredChild(taskId) });
+  beforePurge: workerSessionId => checklistContinuationService.recordDeliveredChild(workerSessionId) });
 worktreeIntegrationJobService.authorizeShadowDelivery = async id => {
   try { await childTaskDeliveryService.assertAuthority(id); return true; }
   catch { return false; }
@@ -2138,7 +2139,7 @@ function makeCoordinationEffectDispatcher() {
         if (operation?.state === "blocked" && (updatedAt ? operation.updatedAt === updatedAt : operation.revision === revision)) await shadowSessionService.deliveryBlocked(operation, sessionMailbox);
       },
       "child.reclaim": input => childTaskReclamationService.executeEffect(input),
-      "child.purge_page": ({ taskId }) => childTaskReclamationService.purgePage(taskId)
+      "child.purge_page": ({ workerSessionId }) => childTaskReclamationService.purgePage(workerSessionId)
     }
   });
 }
@@ -2239,30 +2240,30 @@ const {
   scheduleAgentWorkDrain, dispatchSessionChannelDelivery, sendUnifiedSessionMessage,
   syncSessionChannelDeliveriesIntoAgentWorkQueue
 });
-async function cancelQueuedUserMessage(sessionId, taskId, endReceiptWait = false) {
-  if (endReceiptWait) return cancelStoredUserMessage(sessionId, taskId, true);
+async function cancelQueuedUserMessage(sessionId, operationId, endReceiptWait = false) {
+  if (endReceiptWait) return cancelStoredUserMessage(sessionId, operationId, true);
   const routed = sessionBindingReadinessProbe.activeReference(sessionId)?.sessionId ?? sessionId;
-  return withLiveQueueRemoval(routed, taskId, () => cancelStoredUserMessage(sessionId, taskId, false));
+  return withLiveQueueRemoval(routed, operationId, () => cancelStoredUserMessage(sessionId, operationId, false));
 }
 
-async function cancelStoredUserMessage(sessionId, taskId, endReceiptWait) {
+async function cancelStoredUserMessage(sessionId, operationId, endReceiptWait) {
   const reference = await requireAsyncSessionReference(sessionId);
-  const request = !endReceiptWait && await domainStore.getCoordinationRequestForUserOperation(taskId);
+  const request = !endReceiptWait && await domainStore.getCoordinationRequestForUserOperation(operationId);
   if (request) {
     if (request.main_session_id !== reference.logicalSessionId)
       throw Object.assign(new Error("Message is no longer queued."), {code:"SESSION_BUSY"});
     return coordinationRequestService.cancel(reference.logicalSessionId, request.request_id, true);
   }
   const routedSessionId = reference.sessionId;
-  const command = { sessionId: routedSessionId, taskId };
+  const command = { sessionId: routedSessionId, operationId };
   const task = endReceiptWait ? await domainStore.endMessageReceiptWait(command) : await domainStore.cancelQueuedUserMessage(command);
   if (!task) {
     const error = new Error(endReceiptWait ? "消息状态已变化，或会话中仍有执行，请刷新后查看。" : "This message is no longer queued.");
     error.code = "SESSION_BUSY";
     throw error;
   }
-  if (endReceiptWait) releaseLiveReceiptWait(routedSessionId, taskId);
-  forgetRuntimeQueuedWork(routedSessionId, taskId);
+  if (endReceiptWait) releaseLiveReceiptWait(routedSessionId, operationId);
+  forgetRuntimeQueuedWork(routedSessionId, operationId);
   if (!endReceiptWait) emitEvent("AgentWorkCompleted", { sessionId: routedSessionId, task }, {
     sessionId: routedSessionId, source: task.source
   });
@@ -2373,7 +2374,7 @@ function getProductEventPublisher() {
     getClientDeviceGateway: () => clientDeviceGateway,
     invalidateDetail: (type, payload, sessionId) => detailServiceFor(domainStore, detailMigration).invalidateProductEvent(type, payload, sessionId),
     scheduleStateSyncPublish: () => scheduleStateSyncPublish(),
-    requestTaskSummary: (taskId) => taskSummaryService.request(taskId),
+    requestWorkerSessionSummary: (workerSessionId) => taskSummaryService.request(workerSessionId),
     notifySessionEventListeners: (event) => notifySessionEventListeners(event),
     publishDshSessionEvent: (event) => dshLivePublisher.publishSessionEvent(event),
     handleScheduledWorkEvent: (type, task) => scheduledSessionTaskService.handleAgentWorkEvent(type, task),
@@ -2594,7 +2595,7 @@ const sessionMessageOperation = createSessionMessageOperation({
   ensureCollaborationAgentForSession, admitActiveUserMessage, registerRuntimeQueuedWork,
   runtimeQueuePosition, publishProviderEventOutbox, scheduleAgentWorkDrain,
   stopChildren: createParentChildStop({store:domainStore, readOnly:developmentPreview, interrupt:interruptUnifiedSession,
-    notifyChild: child => emitEvent("TaskChanged",{action:"child-paused-by-user",entity:child})}),
+    notifyChild: child => emitEvent("WorkerSessionChanged",{action:"child-paused-by-user",entity:child})}),
   scheduleMemoryExtraction: (sessionId, reason) => memoryExtractionScheduler.request(sessionId, reason)
 });
 
@@ -2618,8 +2619,8 @@ function assertSessionRecoveryMessageBoundary(reference) {
 }
 
 
-function scheduleAgentWorkDrain(sessionId, latencyTrace = null, taskId = null) {
-  if (taskId) registerRuntimeQueuedWork(sessionId, taskId);
+function scheduleAgentWorkDrain(sessionId, latencyTrace = null, operationId = null) {
+  if (operationId) registerRuntimeQueuedWork(sessionId, operationId);
   queueMicrotask(() => {
     logSessionMessageLatency(latencyTrace, "queue_drain_dispatched");
     drainAgentWork(sessionId).catch((error) => {
@@ -2727,7 +2728,7 @@ async function repositoryWorktreeStatus(sessionId, options) {
   return repositoryWorktreeStatusReader.repositoryWorktreeStatus(sessionId, options);
 }
 
-async function ensureTaskWorkspace(input) {
+async function ensureWorkerSessionWorkspace(input) {
   return taskWorkspaceService.ensure(input);
 }
 
@@ -2768,7 +2769,7 @@ const handleCollaborationRoutes = createCollaborationHttpRoutes({
   collaborationCore, sessionCollaborationV2Enabled, sessionCollaborationService,
   sessionChannelService, emitEvent, resolveSessionChannelRequest,
   notifyChannelRecipient: id => sessionMailbox.notify(id), syncSessionChannelDeliveriesIntoAgentWorkQueue,
-  sessionWorkspaceOperations, memoryOperationService, skillRegistryService, reportTaskAcceptanceForAgent,
+  sessionWorkspaceOperations, memoryOperationService, skillRegistryService, reportWorkerSessionAcceptanceForAgent,
   sessionContextReferenceService, scheduledSessionTaskService,
   scheduledSessionHttpActor, scheduledSessionHttpLogicalSessionId
 });
@@ -2780,8 +2781,8 @@ const handleEntityRoutes = createEntityHttpRoutes({
   memoryLifecycleService, assistantService, projectSessionStartApplicationService,
   agentProviderRegistry, launchAgentSession, projectDiscussionService, ensureProjectChatSession,
   requestedProviderId, createSessionThroughApplication, backgroundAgentService,
-  skillRegistryService, inspectTaskWorktree, reclaimTaskWorktree, taskDeletionService,
-  restartTaskForEntityRoutes, setTaskArchivedForEntityRoutes, taskExecutionOrchestrator,
+  skillRegistryService, inspectWorkerSessionWorktree, reclaimWorkerSessionWorktree, taskDeletionService,
+  restartWorkerSessionForEntityRoutes, setWorkerSessionArchivedForEntityRoutes, taskExecutionOrchestrator,
   childDeliveryApprovalService, sessionTitleReservations, emitEvent
 });
 
@@ -2804,7 +2805,7 @@ const backendHttpPorts = Object.freeze({
   get storeSettings() { return storeSettings; },
   get dataLocation() { return dataLocation; },
   get dshDatabase() { return domainStore; },
-  get readTaskCollaborationEdges() { return () => domainStore.readTaskCollaborationEdges(); },
+  get readWorkerSessionCollaborationEdges() { return () => domainStore.readWorkerSessionCollaborationEdges(); },
   get foundationModelSettings() { return foundationModelSettings; },
   get rejectDevelopmentPreviewWrite() { return rejectDevelopmentPreviewWrite; },
   get memoryExtractionScheduler() { return memoryExtractionScheduler; },
@@ -3296,7 +3297,7 @@ function startBackendRuntime() {
     emitEvent, readSessionTimelineWindow, getTimelineReadPool, requireAsyncSessionReference,
     sessionContextReferenceService, artifactService, scheduledSessionTaskService,
     turnObservability, agentProviderRegistry, switchSessionProvider, projectService,
-    inspectTaskWorktree, reclaimTaskWorktree, sendUnifiedSessionMessage,
+    inspectWorkerSessionWorktree, reclaimWorkerSessionWorktree, sendUnifiedSessionMessage,
     readSessionWorktree: id => repositoryWorktreeStatusReader.worktreeDetail(id),
     setWorktreeAutoFollow: (id, input) => worktreeAutoFollowService.set(id, input),
     admitReliableMessage: sessionMessageOperation.admitReliableMessage,
@@ -3305,8 +3306,8 @@ function startBackendRuntime() {
     resolveSessionChannelRequest,
     publishStateChangesIfNeeded, projectDiscussionService, sessionApplicationService,
     projectSessionStartApplicationService, chatResourceService, launchAgentSession, decorateSessionForClient,
-    readSessionUsage, getGatewayUsage, setTaskArchivedForEntityRoutes, restartTaskForEntityRoutes,
-    taskDeletionService, clearProjectAvatarFile, createTaskAndSession,
+    readSessionUsage, getGatewayUsage, setWorkerSessionArchivedForEntityRoutes, restartWorkerSessionForEntityRoutes,
+    taskDeletionService, clearProjectAvatarFile, createAndStartWorkerSession,
     getClientDeviceGateway: () => clientDeviceGateway,
     onReady: gateway => {
       if (gateway) {
@@ -3326,7 +3327,7 @@ function startBackendRuntime() {
   });
   firstScreenMaintenance.run(() => scheduleBackendStartupMaintenance({
     taskDeletionService, trackStartupMaintenance, runProviderStartupMaintenance,
-    readMovedWorktrees: () => domainStore.prepareStartupSessionInventory(), worktreeIntegrationJobService, reconcileEntityTasksAtStartup,
+    readMovedWorktrees: () => domainStore.prepareStartupSessionInventory(), worktreeIntegrationJobService, reconcileEntityWorkerSessionsAtStartup,
     reconcileProjectChatsAtStartup, scheduledSessionTaskService, runtimeActivity,
     tickAgentWorkQueue, emitEvent, artifactService, feishuGateway,
     skillRegistryService, legacySessionHistoryRepairService, childTaskDeliveryService, taskCoordinationService

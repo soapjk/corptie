@@ -40,7 +40,7 @@ test("Automation Session 事件按原始 envelope、类型和时间戳可检索"
     store.upsertSession({ id: "s1", title: "t", agent: "a", provider: "codex-app-server", status: "complete" });
     const envelope = {
       task: {
-        taskId: "scheduled_task:b2",
+        automationId: "scheduled_task:b2",
         name: "Shadow exit monitor",
         trigger: { type: "processExit" },
         lastRunId: null,
@@ -52,7 +52,7 @@ test("Automation Session 事件按原始 envelope、类型和时间戳可检索"
       eventId: "automation-created",
       sessionId: "s1",
       type: "ScheduledSessionTaskCreated",
-      source: { type: "scheduled_session_task", taskId: "scheduled_task:b2" },
+      source: { type: "scheduled_session_task", automationId: "scheduled_task:b2" },
       payload: envelope,
       createdAt: "2026-08-24T00:56:04.649Z"
     });
@@ -68,7 +68,7 @@ test("Automation Session 事件按原始 envelope、类型和时间戳可检索"
     assert.equal(event.type, "ScheduledSessionTaskCreated");
     assert.equal(event.createdAt, "2026-08-24T00:56:04.649Z");
     assert.deepEqual(event.payload, envelope);
-    assert.deepEqual(event.source, { type: "scheduled_session_task", taskId: "scheduled_task:b2" });
+    assert.deepEqual(event.source, { type: "scheduled_session_task", automationId: "scheduled_task:b2" });
   } finally {
     await store.close();
     await rm(directory, { recursive: true, force: true });
@@ -494,7 +494,7 @@ test("deleting a Session retains an inert tombstone and audit events without all
   }
 });
 
-test("deleting a Worker Session clears its active Task pointer but retains audit identity", async () => {
+test("deleting a Worker Session keeps its logical identity on the tombstone", async () => {
   const { store, directory } = await createStore();
   try {
     store.upsertSession({
@@ -508,23 +508,23 @@ test("deleting a Worker Session clears its active Task pointer but retains audit
     store.createProject({
       id: "work:worker", name: "Project", contributorAgentIds: [agent.agentId]
     });
-    store.createTask({
-      id: "task:worker",
+    store.createWorkerSession({
+      id: "session:worker",
       projectId: "work:worker",
       title: "Project-item"
     });
-    store.bindSessionToTask("session:worker", "task:worker", "work:worker");
-    assert.equal(store.getTask("task:worker").current_session_id, "session:worker");
+    store.bindSessionToWorkerSession("session:worker", "session:worker", "work:worker");
+    assert.equal(store.getWorkerSession("session:worker").legacy_session_id, "session:worker");
 
     store.deleteSession("session:worker");
 
-    assert.equal(store.getTask("task:worker").current_session_id, null);
     const tombstone = store.selectOne(
-      "SELECT project_id, task_id FROM sessions WHERE id = ?",
+      "SELECT project_id, logical_session_id, deleted_at FROM logical_sessions WHERE logical_session_id = ?",
       ["session:worker"]
     );
     assert.equal(tombstone.project_id, "work:worker");
-    assert.equal(tombstone.task_id, "task:worker");
+    assert.equal(tombstone.logical_session_id, "session:worker");
+    assert.ok(tombstone.deleted_at);
     assert.deepEqual(store.sessionAssociationIssues(), []);
   } finally {
     await store.close();

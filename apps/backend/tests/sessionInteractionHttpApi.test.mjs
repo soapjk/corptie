@@ -17,7 +17,7 @@ function fixture() {
       removeUnsentImage: record("remove", { removed: true })
     },
     interruptUnifiedSession: record("interrupt", { id: "stored" }),
-    cancelQueuedUserMessage: record("cancel", { taskId: "work:one", status: "cancelled" }),
+    cancelQueuedUserMessage: record("cancel", { operationId: "work:one", status: "cancelled" }),
     withdrawUserMessage: record("withdraw", { schemaVersion: 1, messageId: "message:one", status: "withdrawn" }),
     deleteUserMessage: record("delete", { schemaVersion: 1, messageId: "message:one", status: "deleted" }),
     respondUnifiedSessionApproval: record("approval", { id: "stored" }),
@@ -60,7 +60,7 @@ test("message dispatch retains source, trace and accepted response", async () =>
 test("queued message cancellation targets the exact Session and work item", async () => {
   const f = fixture();
   assert.deepEqual(await f.dispatch("/sessions/public%2Fid/queued-messages/work%3Aone/cancel").result,
-    { status: 200, body: { task: { taskId: "work:one", status: "cancelled" } } });
+    { status: 200, body: { task: { operationId: "work:one", status: "cancelled" } } });
   assert.deepEqual(f.calls, [["cancel", "public/id", "work:one", false]]);
   await f.dispatch("/sessions/public%2Fid/queued-messages/work%3Aone/end-receipt-wait").result;
   assert.deepEqual(f.calls[1], ["cancel", "public/id", "work:one", true]);

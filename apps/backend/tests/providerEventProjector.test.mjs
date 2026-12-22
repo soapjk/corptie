@@ -120,25 +120,25 @@ test("a collaboration prompt is claimed by its Provider turn and remains one can
   const { directory, store, projector } = await fixture();
   try {
     const { task } = store.enqueueAgentTaskWithResult({
-      taskId: "agent-work:one",
+      operationId: "agent-work:one",
       agentId: "agent:one",
       sessionId: binding.sessionId,
       kind: "collaboration",
       priority: 100,
       text: "Handle this collaboration once",
-      source: { type: "collaboration", taskId: "task:one" },
+      source: { type: "collaboration", workerSessionId: "logical:one" },
       localVisibility: "status_only"
     });
-    const running = store.claimAgentTask(task.taskId);
+    const running = store.claimAgentTask(task.operationId);
     store.upsertTimelineItemProjection(binding.sessionId, {
-      id: `work:${task.taskId}`,
-      turnId: `work:${task.taskId}`,
+      id: `work:${task.operationId}`,
+      turnId: `work:${task.operationId}`,
       type: "userMessage",
       title: "Agent Collaboration",
       text: task.text,
       status: "running",
       presentationRole: "collaboration",
-      rawMetadataJSON: JSON.stringify({ taskId: task.taskId, presentationRole: "collaboration" })
+      rawMetadataJSON: JSON.stringify({ operationId: task.operationId, presentationRole: "collaboration" })
     });
 
     projector.project({ event: event("turn.started"), binding });
@@ -160,12 +160,12 @@ test("a collaboration prompt is claimed by its Provider turn and remains one can
     });
 
     const userItems = store.getItems(binding.sessionId).filter((item) => item.type === "userMessage");
-    assert.deepEqual(userItems.map((item) => item.id), [`work:${task.taskId}`]);
+    assert.deepEqual(userItems.map((item) => item.id), [`work:${task.operationId}`]);
     assert.equal(userItems[0].turnId, "turn:one");
     assert.equal(userItems[0].title, "Agent Collaboration");
     assert.equal(userItems[0].presentationRole, "collaboration");
-    assert.equal(userItems[0].taskId, task.taskId);
-    assert.equal(store.getAgentTask(task.taskId).targetTurnId, "turn:one");
+    assert.equal(userItems[0].operationId, task.operationId);
+    assert.equal(store.getAgentTask(task.operationId).targetTurnId, "turn:one");
   } finally {
     await store.close();
     await rm(directory, { recursive: true, force: true });

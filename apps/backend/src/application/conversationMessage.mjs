@@ -10,7 +10,7 @@ export const MAX_CONVERSATION_IMAGES = 8;
 
 export function isUserConversation(operation) {
   const source = operation?.source;
-  if (operation?.kind !== "user" || !source || source.mailboxMessageId || source.automationId || source.scheduledTaskId) return false;
+  if (operation?.kind !== "user" || !source || source.mailboxMessageId || source.automationId) return false;
   return isDirectUserOperation(operation) || isDirectUserMessageSource(source.type) || source.type === "dsh";
 }
 

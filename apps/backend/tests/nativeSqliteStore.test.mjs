@@ -172,7 +172,7 @@ test("deleting a Logical Session tombstones its route when startup audit retains
       id: "project:delete-audit", name: "Delete-audit",
       contributorAgentIds: [agent.agentId]
     });
-    store.createTask({
+    store.createWorkerSession({
       id: "task:delete-audit", projectId: "project:delete-audit",
       title: "Delete-audit", mainAgentId: agent.agentId
     });
@@ -187,7 +187,7 @@ test("deleting a Logical Session tombstones its route when startup audit retains
     );
     store.db.run(
       `INSERT INTO project_session_startup_operations (
-        startup_operation_id, project_id, task_id, assignee_agent_id,
+        startup_operation_id, project_id, worker_session_id, assignee_agent_id,
         provider_id, repository_id, source_session_id, idempotency_key,
         request_fingerprint, state, logical_session_id, legacy_session_id,
         correlation_id, allocated_at, ready_at, updated_at
@@ -918,7 +918,7 @@ test("startup reconciliation preserves unknown execution evidence and never-atte
       agentId: "agent:restart",
       text: "running"
     });
-    store.updateAgentTask(first.task.taskId, {
+    store.updateAgentTask(first.task.operationId, {
       status: "running",
       startedAt: "2026-08-31T00:00:00.000Z",
       targetTurnId: "turn:restart"
@@ -948,14 +948,14 @@ test("startup reconciliation preserves unknown execution evidence and never-atte
 
     const result = store.reconcileInterruptedSessionExecutionAtStartup("2026-08-31T01:00:00.000Z");
     assert.deepEqual(result, {
-      tasks: 1,
+      workerSessions: 1,
       deliveries: 0,
       collaborationDeliveries: 0,
       sessionCollaborationDeliveries: 0,
       turns: 0
     });
-    assert.equal(store.getAgentTask(first.task.taskId).status, "running");
-    assert.equal(store.getAgentTask(second.task.taskId).status, "queued");
+    assert.equal(store.getAgentTask(first.task.operationId).status, "running");
+    assert.equal(store.getAgentTask(second.task.operationId).status, "queued");
     assert.equal(store.getMessageDelivery(first.delivery.deliveryId).status, "processing");
     assert.equal(store.getMessageDelivery(second.delivery.deliveryId).status, "queued");
     assert.equal(
@@ -1272,8 +1272,8 @@ test("conflict-resolution launch finalizes all visible bindings in one transacti
     store.createProject({
       id: "project:conflict", name: "Resolve-conflict", contributorAgentIds: [agent.agentId]
     });
-    store.createTask({
-      id: "task:conflict",
+    store.createWorkerSession({
+      id: "session:conflict",
       projectId: "project:conflict",
       title: "Resolve-merge-conflict"
     });
@@ -1295,14 +1295,14 @@ test("conflict-resolution launch finalizes all visible bindings in one transacti
     const before = store.stateRevision();
     const finalized = store.finalizeConflictResolutionLaunch({
       sessionId: "session:conflict",
-      taskId: "task:conflict",
+      workerSessionId: "session:conflict",
       projectId: "project:conflict",
       agentId: "agent:conflict",
       integrationRunId: "integration:conflict"
     });
-    assert.equal(finalized.session.taskId, "task:conflict");
+    assert.equal(finalized.session.workerSessionId, "session:conflict");
     assert.equal(finalized.session.projectId, "project:conflict");
-    assert.equal(finalized.task.current_session_id, "session:conflict");
+    assert.equal(finalized.task.legacy_session_id, "session:conflict");
     assert.equal(finalized.integrationRun.conflictSessionId, "session:conflict");
     assert.deepEqual(store.stateConsistencyIssues(), []);
     assert.deepEqual(
@@ -1379,18 +1379,18 @@ test("Session kind persists explicitly and Task binding classifies worker sessio
     });
     const agent = store.createAgent({ id: "agent:session-kind", name: "Session Kind" });
     store.createProject({ id: "project:1", name: "Project", contributorAgentIds: [agent.agentId] });
-    store.createTask({ id: "task:1", projectId: "project:1", title: "Project-item" });
-    store.bindSessionToTask("worker-session", "task:1", "project:1");
+    store.createWorkerSession({ id: "task:1", projectId: "project:1", title: "Project-item" });
+    store.bindSessionToWorkerSession("worker-session", "task:1", "project:1");
     const worker = store.getSession("worker-session");
     assert.equal(worker.sessionKind, "worker");
-    assert.equal(worker.taskId, "task:1");
-    assert.equal(store.getTask("task:1").current_session_id, "worker-session");
+    assert.equal(worker.workerSessionId, "task:1");
+    assert.equal(store.getWorkerSession("task:1").legacy_session_id, "worker-session");
 
     assert.throws(
-      () => store.bindSessionToTask("missing-session", "task:1", "project:1"),
+      () => store.bindSessionToWorkerSession("missing-session", "task:1", "project:1"),
       (error) => error?.code === "SESSION_NOT_FOUND"
     );
-    assert.equal(store.getTask("task:1").current_session_id, "worker-session");
+    assert.equal(store.getWorkerSession("task:1").legacy_session_id, "worker-session");
   } finally {
     await store.close();
     await rm(directory, { recursive: true, force: true });
@@ -1414,8 +1414,8 @@ test("workspace route replacement preserves the stable Project Session and Task 
     });
     const agent = store.createAgent({ id: "agent:route-replacement", name: "Route Replacement" });
     store.createProject({ id: "project:one", name: "Project", contributorAgentIds: [agent.agentId] });
-    store.createTask({ id: "task:one", projectId: "project:one", title: "Project-item" });
-    store.bindSessionToTask("worker-session", "task:one", "project:one");
+    store.createWorkerSession({ id: "logical:worker", projectId: "project:one", title: "Project-item" });
+    store.bindSessionToWorkerSession("worker-session", "logical:worker", "project:one");
     store.createLogicalSessionRoute({
       logicalSessionId: "logical:worker",
       legacySessionId: "worker-session",
@@ -1426,7 +1426,7 @@ test("workspace route replacement preserves the stable Project Session and Task 
       title: "Worker"
     });
 
-    assert.equal(store.assertLogicalProjectSessionBinding("logical:worker").taskId, "task:one");
+    assert.equal(store.assertLogicalProjectSessionBinding("logical:worker").workerSessionId, "logical:worker");
     store.beginWorkspaceTransition({
       transitionId: "transition:worker",
       logicalSessionId: "logical:worker",
@@ -1453,10 +1453,10 @@ test("workspace route replacement preserves the stable Project Session and Task 
     });
 
     assert.equal(store.getLogicalSession("logical:worker").legacySessionId, "worker-session");
-    assert.equal(store.getTask("task:one").current_session_id, "worker-session");
-    assert.equal(store.getSession("worker-session").taskId, "task:one");
+    assert.equal(store.getWorkerSession("logical:worker").legacy_session_id, "worker-session");
+    assert.equal(store.getSession("worker-session").workerSessionId, "logical:worker");
 
-    store.db.run("UPDATE tasks SET current_session_id = 'worker-session:replacement' WHERE id = 'task:one'");
+    store.db.run("UPDATE logical_sessions SET legacy_session_id = 'worker-session:replacement' WHERE session_kind='worker' AND logical_session_id = 'logical:worker'");
     assert.throws(
       () => store.beginWorkspaceTransition({
         transitionId: "transition:stale-worker",
@@ -1492,12 +1492,12 @@ test("retiring a Worktree preserves the Project Session while making its workspa
     });
     const agent = store.createAgent({ id: "agent:retired", name: "Retired" });
     store.createProject({ id: "project:retired", name: "Project", contributorAgentIds: [agent.agentId] });
-    store.createTask({
-      id: "task:retired",
+    store.createWorkerSession({
+      id: "logical:retired",
       projectId: "project:retired",
       title: "Completed-item"
     });
-    store.bindSessionToTask("worker-session:retired", "task:retired", "project:retired");
+    store.bindSessionToWorkerSession("worker-session:retired", "logical:retired", "project:retired");
     store.createLogicalSessionRoute({
       logicalSessionId: "logical:retired",
       legacySessionId: "worker-session:retired",
@@ -1514,16 +1514,16 @@ test("retiring a Worktree preserves the Project Session while making its workspa
     assert.equal(retired.archived, true);
 
     const session = store.getSession("worker-session:retired");
-    assert.equal(session.taskId, "task:retired");
+    assert.equal(session.workerSessionId, "logical:retired");
     assert.equal(session.archived, true);
     assert.equal(session.status, "complete");
     assert.equal(session.rawStatus.capabilities.canSend, false);
     assert.equal(session.rawStatus.capabilities.canInterrupt, false);
     assert.equal(session.rawStatus.capabilities.canReconnect, false);
     assert.equal(session.rawStatus.workspaceRetired.worktreeId, "worktree:feature");
-    assert.equal(store.getTask("task:retired").archived, 1);
-    assert.throws(() => store.setTaskArchived("task:retired",false), {code:"WORKSPACE_RETIRED"});
-    assert.equal(store.getTask("task:retired").current_session_id, "worker-session:retired");
+    assert.equal(store.getWorkerSession("logical:retired").archived, 1);
+    assert.throws(() => store.setWorkerSessionArchived("logical:retired",false), {code:"WORKSPACE_RETIRED"});
+    assert.equal(store.getWorkerSession("logical:retired").legacy_session_id, "worker-session:retired");
     assert.equal(store.assertLogicalSessionRoute("logical:retired"), true);
 
     store.beginWorkspaceTransition({
@@ -1557,7 +1557,7 @@ test("retiring a Worktree preserves the Project Session while making its workspa
     assert.equal(restored.activeWorkspaceId, "worktree:feature");
     assert.equal(store.getSession("worker-session:retired").archived, false);
     assert.equal(store.getSession("worker-session:retired").rawStatus.workspaceRetired, undefined);
-    assert.equal(store.getTask("task:retired").archived, 0);
+    assert.equal(store.getWorkerSession("logical:retired").archived, 0);
   } finally {
     await store.close();
     await rm(directory, { recursive: true, force: true });
@@ -1721,14 +1721,14 @@ test("Worker and Task share a title while Project Chat keeps its name across Pro
     store.createProject({
       id: "project:derived", name: "InitialProject", contributorAgentIds: [agent.agentId]
     });
-    store.createTask({
-      id: "task:derived", projectId: "project:derived", title: "InitialTask", mainAgentId: agent.agentId
+    store.createWorkerSession({
+      id: "logical:worker-derived", projectId: "project:derived", title: "InitialWorkerSession", mainAgentId: agent.agentId
     });
     store.upsertSession({
       id: "session:worker-derived", title: "stale-worker-copy", agent: "Codex",
       provider: "codex-app-server", status: "complete"
     });
-    store.bindSessionToTask("session:worker-derived", "task:derived", "project:derived");
+    store.bindSessionToWorkerSession("session:worker-derived", "logical:worker-derived", "project:derived");
     store.createLogicalSessionRoute({
       logicalSessionId: "logical:worker-derived",
       legacySessionId: "session:worker-derived",
@@ -1745,12 +1745,13 @@ test("Worker and Task share a title while Project Chat keeps its name across Pro
 
     store.renameSession("logical:worker-derived", "IndependentName");
     store.renameSession("session:project-chat-derived", "Discussion");
-    store.updateTask("task:derived", { title: "RenamedTask" });
+    store.updateWorkerSession("logical:worker-derived", { title: "RenamedTask" });
     store.updateProject("project:derived", { name: "RenamedProject" });
     store.upsertSession({id:"session:worker-derived", title:"Old provider title", provider:"codex-app-server", status:"complete"});
     assert.equal(store.getSession("session:worker-derived").title, "RenamedTask");
-    assert.equal(store.getTask("task:derived").title, "RenamedTask");
-    assert.ok(!store.selectAll("PRAGMA table_info(tasks)").some(column => column.name === "title"));
+    assert.equal(store.getWorkerSession("logical:worker-derived").title, "RenamedTask");
+    assert.ok(store.selectAll("PRAGMA table_info(logical_sessions)").some(column => column.name === "title"));
+    assert.equal(store.selectOne("SELECT COUNT(*) AS n FROM sqlite_master WHERE name IN ('tasks','task_presentation')").n, 0);
     assert.equal(store.getLogicalSessionByName("RenamedTask").logicalSessionId, "logical:worker-derived");
     assert.equal(store.getLogicalSessionByName("IndependentName"), null);
     assert.equal(store.getSession("session:project-chat-derived").title, "Discussion");
@@ -1981,7 +1982,7 @@ test("a recreated Worktree releases ownership held by a terminal startup operati
       id: "project:one", name: "One",
       workspaceId: registeredRepository.workspaceId, contributorAgentIds: [agent.agentId]
     });
-    store.createTask({
+    store.createWorkerSession({
       id: "task:one", projectId: "project:one", title: "One",
       mainAgentId: agent.agentId
     });
@@ -1990,7 +1991,7 @@ test("a recreated Worktree releases ownership held by a terminal startup operati
     );
     store.db.run(
       `INSERT INTO project_session_startup_operations (
-        startup_operation_id, project_id, task_id, assignee_agent_id, provider_id,
+        startup_operation_id, project_id, worker_session_id, assignee_agent_id, provider_id,
         repository_id, source_session_id, idempotency_key, request_fingerprint, state, worktree_id,
         correlation_id, allocated_at, failed_at, updated_at
       ) VALUES ('startup:failed','project:one','task:one','agent:worker','test-provider',
@@ -2026,7 +2027,7 @@ test("unchanged Git workspace snapshots skip SQLite writes, audit, and dirty not
     let dirtyCount = 0;
     let auditCount = 0;
     store.setStateDirtyListener(() => { dirtyCount += 1; });
-    store.auditProjectTaskAssociations = () => { auditCount += 1; };
+    store.auditProjectWorkerSessionAssociations = () => { auditCount += 1; };
     const repeated = {
       ...snapshot,
       observedAt: "2099-01-01T00:00:00.000Z",

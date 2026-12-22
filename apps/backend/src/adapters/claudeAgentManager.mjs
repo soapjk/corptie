@@ -782,7 +782,7 @@ export class ClaudeAgentManager {
   async ensureQueryStarted(session) {
     if (session.query) return session.query;
     if (session.queryStartTask) return session.queryStartTask;
-    const startTask = (async () => {
+    const startWorkerSession = (async () => {
       const { additionalDirectories, mcpServers, systemPrompt, ...runtime } = await this.runtimeOptionsFor(session);
       const instructions = typeof systemPrompt === "string" ? systemPrompt : systemPrompt?.append;
       let conversation;
@@ -815,9 +815,9 @@ export class ClaudeAgentManager {
         throw error;
       }
     })();
-    session.queryStartTask = startTask;
+    session.queryStartTask = startWorkerSession;
     try {
-      const startedQuery = await startTask;
+      const startedQuery = await startWorkerSession;
       console.log("[claude-acp] query startup", JSON.stringify({
         sessionId: session.id, agentSessionId: session.agentSessionId ?? null, status: "started"
       }));
@@ -829,7 +829,7 @@ export class ClaudeAgentManager {
       }));
       throw error;
     } finally {
-      if (session.queryStartTask === startTask) session.queryStartTask = null;
+      if (session.queryStartTask === startWorkerSession) session.queryStartTask = null;
     }
   }
 

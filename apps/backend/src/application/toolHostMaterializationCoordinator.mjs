@@ -771,7 +771,7 @@ export class ToolHostMaterializationCoordinator {
       throw toolError("SESSION_BINDING_TOMBSTONED", "The Session binding is no longer active.", 410);
     }
     if (binding.sessionKind === "worker") {
-      if (!binding.sessionId || !binding.projectId || !binding.taskId) {
+      if (!binding.sessionId || !binding.projectId || !binding.workerSessionId) {
         throw toolError("ACTOR_NOT_BOUND", "Worker Session binding is incomplete.", 403);
       }
       const authorizedByStartup = binding.taskSessionAuthorization === "startup"
@@ -779,9 +779,12 @@ export class ToolHostMaterializationCoordinator {
         && (binding.startupOperationId.startsWith("startup:")
           || binding.startupOperationId.startsWith("execution-space:"));
       const delegated = binding.delegation?.executionPolicy === "delegated-session"
-        && binding.delegation.taskId === binding.taskId;
-      if (binding.currentTaskSessionId !== binding.sessionId && !authorizedByStartup && !delegated) {
-        throw toolError("ACTOR_NOT_BOUND", "Worker Session is not the Task current Session.", 403);
+        && binding.delegation.mainSessionId !== logicalSessionId
+        && binding.delegation.mainSessionId === binding.workerSessionId
+        && binding.delegation.workerSessionId === binding.workerSessionId;
+      if (!delegated && (binding.workerSessionId !== logicalSessionId
+        || (binding.currentTaskSessionId !== binding.sessionId && !authorizedByStartup))) {
+        throw toolError("ACTOR_NOT_BOUND", "TaskSession execution binding changed.", 403);
       }
     }
     return binding;
@@ -866,8 +869,8 @@ export function authorizationScopeFingerprint(binding) {
     sessionId: binding.sessionId ?? null,
     sessionKind: binding.sessionKind,
     projectId: binding.projectId ?? null,
-    parentTaskId: binding.parentTaskId ?? null,
-    taskId: binding.taskId ?? null,
+    parentWorkerSessionId: binding.parentWorkerSessionId ?? null,
+    workerSessionId: binding.workerSessionId ?? null,
     currentTaskSessionId: binding.currentTaskSessionId ?? null,
     taskSessionAuthorization: binding.taskSessionAuthorization ?? null,
     startupOperationId: binding.startupOperationId ?? null,
@@ -982,8 +985,8 @@ function catalogContext(binding) {
       sessionId: binding.sessionId ?? null,
       sessionKind: binding.sessionKind,
       projectId: binding.projectId ?? null,
-      parentTaskId: binding.parentTaskId ?? null,
-      taskId: binding.taskId ?? null,
+      parentWorkerSessionId: binding.parentWorkerSessionId ?? null,
+      workerSessionId: binding.workerSessionId ?? null,
       providerBindingId: binding.providerBindingId
     }
   };

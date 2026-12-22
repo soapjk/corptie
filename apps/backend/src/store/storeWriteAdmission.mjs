@@ -79,12 +79,12 @@ export const writeProbes = Object.freeze({
     const result = handlers.probeTaskSessionExecution(id);
     if (result) return done(result);
   },
-  settleTaskWorkspaceContinuation(store, [id], handlers) {
-    const result = handlers.probeTaskWorkspaceContinuation(id);
+  settleWorkerSessionWorkspaceContinuation(store, [id], handlers) {
+    const result = handlers.probeWorkerSessionWorkspaceContinuation(id);
     if (result) return done(result);
   },
-  reconcileTaskExecutionPage(store, [page], handlers) {
-    const result = handlers.probeTaskExecutionPage(page);
+  reconcileWorkerSessionExecutionPage(store, [page], handlers) {
+    const result = handlers.probeWorkerSessionExecutionPage(page);
     if (result) return done(result);
   },
   recoverProviderTerminalEffects(store) {
@@ -179,8 +179,8 @@ export const writeProbes = Object.freeze({
   acknowledgeKnowledgeEffect(store, [id]) {
     if (!store.selectOne("SELECT 1 FROM event_outbox WHERE outbox_id=? AND topic='knowledge-effects' AND json_extract(payload_json,'$.owner')='knowledge'", [id])) return done(true);
   },
-  resolveTaskDeliveryProof(store, args, handlers) {
-    if (store.getTaskDeliveryBinding(args[0])) return done(handlers.resolveTaskDeliveryProof(...args));
+  resolveWorkerSessionDeliveryProof(store, args, handlers) {
+    if (store.getWorkerSessionDeliveryBinding(args[0])) return done(handlers.resolveWorkerSessionDeliveryProof(...args));
   },
   markProductEventPublished(store, [id]) {
     if (typeof id === "string" && id.startsWith("product-event:") &&
@@ -248,8 +248,8 @@ export const writeProbes = Object.freeze({
   sessionMailboxReportDispatchBlock(store, [operation]) {
     if (operation?.status !== "failed") return done(undefined);
   },
-  releaseLiveQueuedMessage(store, [sessionId, taskId]) {
-    const task = store.getAgentTask(taskId);
+  releaseLiveQueuedMessage(store, [sessionId, operationId]) {
+    const task = store.getAgentTask(operationId);
     if (task?.sessionId !== sessionId || task.status !== "queued" || !task.source.liveDispatchReserved) return done(false);
   },
   claimCoordinationEffect(store, [id], handlers) {

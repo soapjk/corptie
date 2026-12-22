@@ -23,7 +23,7 @@ test("production composition invokes and persists one authoritative current-Work
     assertLogicalProjectSessionBinding: () => ({ ...fixture.sessionContext, sessionId: "session:test" }),
     getLogicalSession: () => logical,
     getSession: () => ({ id: "session:test", sessionKind: "worker" }),
-    getTask: () => ({ id: fixture.sessionContext.taskId }),
+    getWorkerSession: () => ({ id: fixture.sessionContext.workerSessionId }),
     putProjectCodeReceipt: (record) => persisted.push(structuredClone(record))
   };
   const service = new ProjectCodeSnapshotApplicationService({

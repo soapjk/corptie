@@ -54,13 +54,13 @@ const RUN_REF_FIELDS = ["receiptId", "receiptHash", "schemaVersion", "resourceVe
 const ERROR_FIELDS = ["code", "message", "retryable", "details"];
 const ERROR_DETAILS_FIELDS = ["actionId", "assertionId", "phase"];
 const RECEIPT_FIELDS = ["receiptId", "receiptHash", "schemaVersion", "resourceVersion", "artifactRef", "identity", "snapshotRef", "toolsetVersion", "validationPlanIdentity", "validationCacheKey", "actionReceipts", "assertionReceipts", "cacheDisposition", "outcome", "startedAt", "finishedAt", "expiresAt", "error"];
-const IDENTITY_FIELDS = ["logicalSessionId", "projectId", "taskId", "repositoryId", "worktreeId", "startupBindingRef"];
+const IDENTITY_FIELDS = ["logicalSessionId", "projectId", "workerSessionId", "repositoryId", "worktreeId", "startupBindingRef"];
 const STARTUP_REF_FIELDS = ["artifactId", "artifactVersion", "artifactContentHash", "startupOperationId", "startupReceiptHash"];
 const ARTIFACT_REF_FIELDS = ["artifactId", "version", "contentHash", "relation", "receiptType", "schemaVersion"];
 const ACTION_FIELDS = ["id", "kind", "ordinal", "executionDisposition", "outcome", "runReceiptRef", "cleanupReceiptRef", "startedAt", "finishedAt", "evidenceHash", "error"];
 const ASSERTION_FIELDS = ["id", "actionId", "assertionType", "outcome", "startedAt", "finishedAt", "evidenceHash", "error"];
-const RUN_RECEIPT_FIELDS = ["schemaVersion", "receiptId", "receiptHash", "runId", "mode", "logicalSessionId", "taskId", "repositoryId", "worktreeId", "sourceFingerprint", "startupBindingReceiptRef", "repositorySourceSnapshotReceiptRef", "toolsetValidationReceiptPointer", "state", "outcome", "runContextHash", "dataRootBindingId", "processLeaseRefs", "portLeaseRefs", "dataLeaseRef", "credentialLeaseRefs", "fencingToken", "resourceVersion", "eventRefs", "metricsRef", "readyAt", "startedAt", "stoppedAt", "completedAt", "error"];
-const CLEANUP_RECEIPT_FIELDS = ["schemaVersion", "receiptId", "receiptHash", "cleanupOperationId", "runId", "runReceiptRef", "logicalSessionId", "taskId", "repositoryId", "worktreeId", "sourceFingerprint", "outcome", "policy", "ownerSessionId", "retentionReason", "retentionPolicyVersion", "retainUntil", "quotaBytes", "observedBytes", "fencingToken", "resourceVersion", "dataRootBindingId", "sourceIdentityHash", "trashIdentityHash", "safetyChecks", "processReconciliation", "bytesReclaimed", "filesRemoved", "eventRefs", "startedAt", "finishedAt", "error"];
+const RUN_RECEIPT_FIELDS = ["schemaVersion", "receiptId", "receiptHash", "runId", "mode", "logicalSessionId", "workerSessionId", "repositoryId", "worktreeId", "sourceFingerprint", "startupBindingReceiptRef", "repositorySourceSnapshotReceiptRef", "toolsetValidationReceiptPointer", "state", "outcome", "runContextHash", "dataRootBindingId", "processLeaseRefs", "portLeaseRefs", "dataLeaseRef", "credentialLeaseRefs", "fencingToken", "resourceVersion", "eventRefs", "metricsRef", "readyAt", "startedAt", "stoppedAt", "completedAt", "error"];
+const CLEANUP_RECEIPT_FIELDS = ["schemaVersion", "receiptId", "receiptHash", "cleanupOperationId", "runId", "runReceiptRef", "logicalSessionId", "workerSessionId", "repositoryId", "worktreeId", "sourceFingerprint", "outcome", "policy", "ownerSessionId", "retentionReason", "retentionPolicyVersion", "retainUntil", "quotaBytes", "observedBytes", "fencingToken", "resourceVersion", "dataRootBindingId", "sourceIdentityHash", "trashIdentityHash", "safetyChecks", "processReconciliation", "bytesReclaimed", "filesRemoved", "eventRefs", "startedAt", "finishedAt", "error"];
 const CLEANUP_SAFETY_CHECKS = ["canonicalRoot", "runMarker", "identity", "leaseOwner", "fence", "noSymlink", "noHardlinkEscape", "noMountCrossing", "noActiveProcess", "noActivePort", "noActiveDataLease", "noActiveCredentialLease", "serverHandleClosed", "targetBoundary"];
 
 export function validateDependencyManifest(manifest) {
@@ -81,7 +81,7 @@ export function validateStartupBindingReceipt(receipt, expected, ref) {
   if (!plain(receipt) || receipt.schemaVersion !== 2 || receipt.status !== "ready"
     || receipt.startupOperationId !== ref.startupOperationId || receipt.receiptHash !== ref.startupReceiptHash
     || receipt.logicalSessionId !== expected.logicalSessionId || receipt.projectId !== expected.projectId
-    || receipt.taskId !== expected.taskId || receipt.repositoryId !== expected.repositoryId
+    || receipt.workerSessionId !== expected.workerSessionId || receipt.repositoryId !== expected.repositoryId
     || receipt.worktreeId !== expected.worktreeId) fail("STARTUP_BINDING_INVALID");
   if (Object.hasOwn(receipt, "receiptId") || Object.hasOwn(receipt, "artifactRef")) fail("STARTUP_BINDING_INVALID");
   return receipt;
@@ -179,7 +179,7 @@ export function resolvedRunReceiptRef(receipt, type) {
 export function toolsetValidationReceiptPointer(receipt, expectedIdentity = null) {
   validateToolsetReceiptShape(receipt);
   if (validationReceiptHash(receipt) !== receipt.receiptHash || receipt.outcome !== "passed") fail("RECEIPT_INVALID");
-  if (expectedIdentity) for (const key of ["logicalSessionId", "taskId", "repositoryId", "worktreeId"]) if (receipt.identity[key] !== expectedIdentity[key]) fail("RECEIPT_INVALID");
+  if (expectedIdentity) for (const key of ["logicalSessionId", "workerSessionId", "repositoryId", "worktreeId"]) if (receipt.identity[key] !== expectedIdentity[key]) fail("RECEIPT_INVALID");
   return Object.freeze({ receiptId: receipt.receiptId, receiptHash: receipt.receiptHash, resourceVersion: receipt.resourceVersion, toolsetVersion: receipt.toolsetVersion, validationPlanIdentity: receipt.validationPlanIdentity, sourceFingerprint: receipt.snapshotRef.sourceFingerprint });
 }
 
@@ -191,7 +191,7 @@ export function validateToolsetReceiptShape(receipt) {
   validateContractArtifactRef(receipt.artifactRef, "ToolsetValidationReceipt", 3, TOOLSET_RECEIPT_SCHEMA);
   const identity = receipt.identity;
   requireClosedObject(identity, IDENTITY_FIELDS, "identity");
-  for (const name of ["logicalSessionId", "projectId", "taskId", "repositoryId", "worktreeId"]) boundedString(identity[name], 512, name);
+  for (const name of ["logicalSessionId", "projectId", "workerSessionId", "repositoryId", "worktreeId"]) boundedString(identity[name], 512, name);
   validateStartupBindingRef(receipt.identity.startupBindingRef);
   validateSnapshotRef(receipt.snapshotRef);
   requirePrefixedHash(receipt.toolsetVersion, "ptv1", "toolsetVersion");
@@ -213,7 +213,7 @@ export function validateToolsetReceiptShape(receipt) {
 export async function validateToolsetReceipt(receipt, context, ports) {
   validateToolsetReceiptShape(receipt);
   if (validationReceiptHash(receipt) !== receipt.receiptHash) fail("RECEIPT_INVALID");
-  for (const key of ["logicalSessionId", "projectId", "taskId", "repositoryId", "worktreeId"]) {
+  for (const key of ["logicalSessionId", "projectId", "workerSessionId", "repositoryId", "worktreeId"]) {
     if (receipt.identity[key] !== context[key]) fail("SOURCE_FINGERPRINT_MISMATCH");
   }
   if (receipt.snapshotRef.receiptHash !== context.snapshotRef.receiptHash
@@ -297,7 +297,7 @@ function validateToolsetPointerShape(value, context) {
 function validateResolvedReceipt(receipt, context, type) {
   boundedString(receipt.receiptId, 128, "receiptId"); boundedString(receipt.runId, 128, "runId"); requireHash(receipt.receiptHash, "receiptHash"); requireHash(receipt.sourceFingerprint, "sourceFingerprint");
   if (validationReceiptHash(receipt) !== receipt.receiptHash) fail("RECEIPT_INVALID");
-  for (const key of ["logicalSessionId", "taskId", "repositoryId", "worktreeId"]) if (receipt[key] !== context[key]) fail("RECEIPT_INVALID");
+  for (const key of ["logicalSessionId", "workerSessionId", "repositoryId", "worktreeId"]) if (receipt[key] !== context[key]) fail("RECEIPT_INVALID");
   if (receipt.sourceFingerprint !== context.snapshotRef.sourceFingerprint) fail("SOURCE_FINGERPRINT_MISMATCH");
   if (type === "CleanupReceipt" && receipt.ownerSessionId !== context.logicalSessionId) fail("RECEIPT_INVALID");
 }

@@ -163,8 +163,8 @@ export class ProjectToolsetManager {
     // They are not a bound Run and must not materialize new execution files.
     let toolsetSnapshot = options.toolsetSnapshot ?? null;
     if (toolsetSnapshot || !readOnlyProbe || options.prepareSnapshot !== false) {
-      toolsetSnapshot ??= await pinToolsetExecution(state, executionIdentity, source, options.runIsolation?.session?.taskId);
-      const fixed = await verifyToolsetExecution(toolsetSnapshot, executionIdentity, source, options.runIsolation?.session?.taskId);
+      toolsetSnapshot ??= await pinToolsetExecution(state, executionIdentity, source, options.runIsolation?.session?.workerSessionId);
+      const fixed = await verifyToolsetExecution(toolsetSnapshot, executionIdentity, source, options.runIsolation?.session?.workerSessionId);
       state = { ...state, manifest: fixed.manifest, selectedProfile: selectedProfile(fixed.manifest), toolsetPath: fixed.root };
       script = { path: join(fixed.root, "scripts", action) };
     }
@@ -234,7 +234,7 @@ export class ProjectToolsetManager {
     const source = await this.sourceIdentity(executionRoot, state.runtimePath);
     const identity = await inspectGitWorkspace(executionRoot);
     if (identity.repositoryId !== state.repositoryId) throw new Error("The requested service worktree belongs to a different Git repository.");
-    const toolsetSnapshot = await pinToolsetExecution(state, identity, source, options.runIsolation?.session?.taskId);
+    const toolsetSnapshot = await pinToolsetExecution(state, identity, source, options.runIsolation?.session?.workerSessionId);
     const build = await this.run(workingDirectory, "build", {
       toolsetSnapshot,
       executionRoot,

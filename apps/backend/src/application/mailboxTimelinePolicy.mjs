@@ -23,13 +23,13 @@ export function isMailboxTimelineInput(item, facts) {
   // Internal child correspondence belongs to the mailbox, never the main chat.
   if (data.collaborationDirection === "outbound") {
     if (!facts) return false;
-    const sender = data.collaborationSourceTaskId, recipient = data.collaborationTargetTaskId;
+    const sender = data.collaborationSourceWorkerSessionId, recipient = data.collaborationTargetWorkerSessionId;
     return Boolean(sender && recipient && facts.areParentAndChild(sender, recipient));
   }
   if (data.mailboxMessageId || data.messageOrigin === "scheduled_task"
     || ["scheduled_session_task", "mailbox_event"].includes(data.sourceChannel)
     || (data.sourceChannel === "session_channel" && data.collaborationDirection === "inbound")) return true;
-  const operationId = data.taskId ?? data.id;
+  const operationId = data.operationId ?? data.id;
   if (!operationId || !facts) return false;
   const operation = facts.operationById(operationId);
   if (!operation || operation.sessionId !== data.sessionId) return false;

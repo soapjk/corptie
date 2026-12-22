@@ -46,8 +46,8 @@ export function initializeQuickMessageIndex(store, { schedule = true } = {}) {
     CREATE TRIGGER IF NOT EXISTS quick_message_item_delete_v1 AFTER DELETE ON session_items WHEN old.type='userMessage' BEGIN
       DELETE FROM quick_message_contributions_v1 WHERE source_row=old.rowid;
     END;
-    CREATE TRIGGER IF NOT EXISTS quick_message_session_scope_v1 AFTER UPDATE OF task_id,deleted_at ON sessions
-      WHEN old.task_id IS NOT new.task_id OR old.deleted_at IS NOT new.deleted_at BEGIN
+    CREATE TRIGGER IF NOT EXISTS quick_message_session_scope_v2 AFTER UPDATE OF deleted_at ON sessions
+      WHEN old.deleted_at IS NOT new.deleted_at BEGIN
       INSERT INTO quick_message_revisions_v1 VALUES(new.id,1)
         ON CONFLICT(session_id) DO UPDATE SET revision=revision+1;
       UPDATE quick_message_build_v1 SET common_revision=common_revision+1

@@ -12,14 +12,14 @@ export function createCodeTaskObservabilityRecords(store) {
       return store.selectOne("SELECT canonical_fingerprint FROM observation_correlation_index WHERE observation_id=?", [observationId]);
     },
 
-    saveSummary({ turnExecutionId, logicalSessionId, turnId, taskId, projectId, repositoryId, worktreeId, finalized, endedAt, analysisVersion, summaryHash, summaryJson, computedAt }) {
+    saveSummary({ turnExecutionId, logicalSessionId, turnId, workerSessionId, projectId, repositoryId, worktreeId, finalized, endedAt, analysisVersion, summaryHash, summaryJson, computedAt }) {
       return store.db.run(`INSERT INTO observation_turn_summaries (
-        turn_execution_id,logical_session_id,turn_id,task_id,project_id,repository_id,worktree_id,
+        turn_execution_id,logical_session_id,turn_id,worker_session_id,project_id,repository_id,worktree_id,
         finalized,ended_at,analysis_version,summary_hash,summary_json,computed_at
       ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
       ON CONFLICT(turn_execution_id) DO UPDATE SET finalized=excluded.finalized,ended_at=excluded.ended_at,
         analysis_version=excluded.analysis_version,summary_hash=excluded.summary_hash,summary_json=excluded.summary_json,
-        computed_at=excluded.computed_at`, [turnExecutionId, logicalSessionId, turnId, taskId, projectId, repositoryId, worktreeId, finalized, endedAt, analysisVersion, summaryHash, summaryJson, computedAt]);
+        computed_at=excluded.computed_at`, [turnExecutionId, logicalSessionId, turnId, workerSessionId, projectId, repositoryId, worktreeId, finalized, endedAt, analysisVersion, summaryHash, summaryJson, computedAt]);
     },
 
     settleExecution(projectionState, status, now, executionId) {
@@ -111,7 +111,7 @@ export function createCodeTaskObservabilityRecords(store) {
       return store.db.run(`
       CREATE TABLE IF NOT EXISTS observation_turn_executions (
         turn_execution_id TEXT PRIMARY KEY, logical_session_id TEXT NOT NULL, turn_id TEXT NOT NULL,
-        project_id TEXT, task_id TEXT, provider_binding_id TEXT NOT NULL, binding_generation INTEGER NOT NULL,
+        project_id TEXT, worker_session_id TEXT, provider_binding_id TEXT NOT NULL, binding_generation INTEGER NOT NULL,
         repository_id TEXT, worktree_id TEXT, source_commit_oid TEXT, source_tree_oid TEXT,
         status TEXT NOT NULL DEFAULT 'running', projection_state TEXT NOT NULL DEFAULT 'partial',
         observation_count INTEGER NOT NULL DEFAULT 0, dropped_event_count INTEGER NOT NULL DEFAULT 0,
@@ -136,7 +136,7 @@ export function createCodeTaskObservabilityRecords(store) {
         ON observation_correlation_index(turn_execution_id,observed_at_unix_nano,producer_sequence,observation_id);
       CREATE TABLE IF NOT EXISTS observation_turn_summaries (
         turn_execution_id TEXT PRIMARY KEY, logical_session_id TEXT NOT NULL, turn_id TEXT NOT NULL,
-        task_id TEXT, project_id TEXT, repository_id TEXT, worktree_id TEXT, finalized INTEGER NOT NULL,
+        worker_session_id TEXT, project_id TEXT, repository_id TEXT, worktree_id TEXT, finalized INTEGER NOT NULL,
         ended_at TEXT, analysis_version TEXT NOT NULL, summary_hash TEXT NOT NULL, summary_json TEXT NOT NULL,
         computed_at TEXT NOT NULL,
         FOREIGN KEY(turn_execution_id) REFERENCES observation_turn_executions(turn_execution_id) ON DELETE CASCADE
@@ -144,7 +144,7 @@ export function createCodeTaskObservabilityRecords(store) {
       CREATE INDEX IF NOT EXISTS idx_observation_summaries_expiry
         ON observation_turn_summaries(computed_at, turn_execution_id);
       CREATE INDEX IF NOT EXISTS idx_observation_summary_session ON observation_turn_summaries(logical_session_id,ended_at);
-      CREATE INDEX IF NOT EXISTS idx_observation_summary_task ON observation_turn_summaries(task_id,ended_at);
+      CREATE INDEX IF NOT EXISTS idx_observation_summary_task ON observation_turn_summaries(worker_session_id,ended_at);
       CREATE TABLE IF NOT EXISTS observation_schema_migrations (
         migration_id TEXT PRIMARY KEY, state TEXT NOT NULL CHECK (state IN ('ready','completed')),
         proof_turn_execution_id TEXT, started_at TEXT NOT NULL, completed_at TEXT, updated_at TEXT NOT NULL
@@ -171,11 +171,11 @@ export function createCodeTaskObservabilityRecords(store) {
       return store.selectOne("SELECT * FROM observation_turn_executions WHERE turn_execution_id=?", [turnExecutionId]);
     },
 
-    insertExecution({ turnExecutionId, logicalSessionId, turnId, projectId, taskId, providerBindingId, bindingGeneration, repositoryId, worktreeId, sourceCommitOid, sourceTreeOid, createdAt, updatedAt }) {
+    insertExecution({ turnExecutionId, logicalSessionId, turnId, projectId, workerSessionId, providerBindingId, bindingGeneration, repositoryId, worktreeId, sourceCommitOid, sourceTreeOid, createdAt, updatedAt }) {
       return store.db.run(`INSERT INTO observation_turn_executions (
-        turn_execution_id,logical_session_id,turn_id,project_id,task_id,provider_binding_id,binding_generation,
+        turn_execution_id,logical_session_id,turn_id,project_id,worker_session_id,provider_binding_id,binding_generation,
         repository_id,worktree_id,source_commit_oid,source_tree_oid,created_at,updated_at
-      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, [turnExecutionId, logicalSessionId, turnId, projectId, taskId, providerBindingId, bindingGeneration, repositoryId, worktreeId, sourceCommitOid, sourceTreeOid, createdAt, updatedAt]);
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, [turnExecutionId, logicalSessionId, turnId, projectId, workerSessionId, providerBindingId, bindingGeneration, repositoryId, worktreeId, sourceCommitOid, sourceTreeOid, createdAt, updatedAt]);
     },
 
     dropReasons(turnExecutionId) {

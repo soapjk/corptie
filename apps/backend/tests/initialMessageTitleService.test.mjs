@@ -7,10 +7,10 @@ import { tmpdir } from 'node:os';
 import { InitialMessageTitleService } from '../src/application/initialMessageTitleService.mjs';
 import { CorptieStore } from '../src/store/corptieStore.mjs';
 import { AsyncCorptieStore } from '../src/store/asyncCorptieStore.mjs';
-const envelope = { sessionId: 's', messageId: 'm' };
+const envelope = { sessionId: 'session:title', messageId: 'm' };
 function fixture(run = async () => ({ text: '修复消息布局' })) {
-  let session = { id: 's', title: '新任务_abc123', taskId: 't' };
-  let task = { id: 't', title: session.title, auto_title_enabled: 1 };
+  let session = { id: 'session:title', title: '新任务_abc123', workerSessionId: 'session:title' };
+  let task = { id: 'session:title', title: session.title, auto_title_enabled: 1 };
   const events = [], calls = [], reads = [];
   let version = 1, committed = false;
   const service = new InitialMessageTitleService({
@@ -39,7 +39,7 @@ test('title generation is hidden, no-tools and updates matching temporary task a
   assert.deepEqual(f.calls[0].allowedRoots, []);
   assert.equal(f.session().title, '修复消息布局');
   assert.equal(f.task().title, f.session().title);
-  assert.deepEqual(f.events.map(([type]) => type), ['TaskChanged', 'SessionRenamed']);
+  assert.deepEqual(f.events.map(([type]) => type), ['WorkerSessionChanged', 'SessionRenamed']);
 });
 test('manual rename during generation wins, and a failed Provider has a local fallback', async () => {
   let release;
@@ -73,14 +73,14 @@ async function workerFixture(t, { rejectProjection = false, fault = false, stand
   await seed.initialize();
   seed.createAgent({ id: 'agent:title', name: 'Title', role: 'independentContributor' });
   seed.createProject({ id: 'work:title', name: 'Title', contributorAgentIds: ['agent:title'] });
-  seed.createTask({ id: 't', projectId: 'work:title', title: '新任务_abc123', mainAgentId: 'agent:title' });
-  seed.createSession({ id: 's', title: standalone ? '新对话_abc123' : '新任务_abc123',
+  if (!standalone) seed.createWorkerSession({ id: 'session:title', projectId: 'work:title', title: '新任务_abc123', mainAgentId: 'agent:title' });
+  seed.createSession({ id: 'session:title', title: standalone ? '新对话_abc123' : '新任务_abc123',
     provider: 'provider:test', agentId: 'agent:title', sessionKind: standalone ? 'assistantChat' : 'worker',
-    ...(standalone ? {} : { projectId: 'work:title', taskId: 't' }) });
-  const route = seed.createLogicalSessionRoute({ logicalSessionId: 'logical:title', legacySessionId: 's',
+    ...(standalone ? {} : { projectId: 'work:title', workerSessionId: 'session:title' }) });
+  const route = seed.createLogicalSessionRoute({ logicalSessionId: 'session:title', legacySessionId: 'session:title',
     providerId: 'provider:test', providerThreadId: 'native:title', providerSessionId: 'native:title',
     boundCwd: directory, sessionName: standalone ? '新对话_abc123' : '新任务_abc123' });
-  seed.createUserMessageDelivery({ deliveryId: 'delivery:m', messageId: 'm', sessionId: 's', binding: route.activeBinding,
+  seed.createUserMessageDelivery({ deliveryId: 'delivery:m', messageId: 'm', sessionId: 'session:title', binding: route.activeBinding,
     agentId: 'agent:title', text: '请修复消息布局', content: { text: '请修复消息布局', images: [] }, source: { type: 'desktop' } });
   if (rejectProjection) seed.db.run(`CREATE TRIGGER reject_initial_title BEFORE UPDATE OF title ON sessions
     BEGIN SELECT RAISE(ABORT, 'title projection fault'); END;`);
@@ -101,39 +101,39 @@ test('the real writer commits derived Task, Session and route titles together', 
   const service = new InitialMessageTitleService({ store: f.store,
     backgroundAgent: { run: async () => ({ text: '修复消息布局' }) }, emitEvent: (...args) => events.push(args) });
   await service.generate(envelope);
-  assert.equal((await f.store.getTask('t')).title, '修复消息布局');
-  assert.equal((await f.store.getSession('s')).title, '修复消息布局');
-  assert.equal((await f.store.getLogicalSession('logical:title')).sessionName, '修复消息布局');
-  assert.deepEqual(events.map(([type]) => type), ['TaskChanged', 'SessionRenamed']);
+  assert.equal((await f.store.getWorkerSession('session:title')).title, '修复消息布局');
+  assert.equal((await f.store.getSession('session:title')).title, '修复消息布局');
+  assert.equal((await f.store.getLogicalSession('session:title')).sessionName, '修复消息布局');
+  assert.deepEqual(events.map(([type]) => type), ['WorkerSessionChanged', 'SessionRenamed']);
   assert.equal(await f.store.readInitialMessageTitleSnapshot(envelope), null);
 });
 
 test('a priority change allows the pending title to be applied', { timeout: 40000 }, async t => {
   const f = await workerFixture(t);
   const before = await f.store.readInitialMessageTitleSnapshot(envelope);
-  await f.store.projectTaskUpdateTask('t', { priority: 'low' });
+  await f.store.projectTaskUpdateWorkerSession('session:title', { priority: 'low' });
   assert.equal((await f.store.commitInitialMessageTitle(before.expected, '生成标题')).applied, true);
-  assert.equal((await f.store.getTask('t')).title, '生成标题');
-  assert.equal((await f.store.getLogicalSession('logical:title')).sessionName, '生成标题');
+  assert.equal((await f.store.getWorkerSession('session:title')).title, '生成标题');
+  assert.equal((await f.store.getLogicalSession('session:title')).sessionName, '生成标题');
 });
 
 test('a manual Session rename wins the real writer CAS while background generation is in flight', { timeout: 40000 }, async t => {
   const f = await workerFixture(t, { standalone: true });
   const before = await f.store.readInitialMessageTitleSnapshot(envelope);
-  await f.store.renameSession('s', '用户标题');
+  await f.store.renameSession('session:title', '用户标题');
   assert.equal((await f.store.commitInitialMessageTitle(before.expected, '过期标题')).applied, false);
-  assert.equal((await f.store.getSession('s')).title, '用户标题');
+  assert.equal((await f.store.getSession('session:title')).title, '用户标题');
 });
 
 test('a late Session title write failure rolls back Task and Session title changes and publishes no success', { timeout: 40000 }, async t => {
   const f = await workerFixture(t, { rejectProjection: true }), events = [];
-  const before = await f.store.getTask('t');
+  const before = await f.store.getWorkerSession('session:title');
   const service = new InitialMessageTitleService({ store: f.store,
     backgroundAgent: { run: async () => ({ text: '不能部分保存' }) }, emitEvent: (...args) => events.push(args) });
   await service.generate(envelope);
-  assert.equal((await f.store.getTask('t')).resource_version, before.resource_version);
-  assert.equal((await f.store.getSession('s')).title, before.title);
-  assert.equal((await f.store.getLogicalSession('logical:title')).sessionName, before.title);
+  assert.equal((await f.store.getWorkerSession('session:title')).ownership_revision, before.ownership_revision);
+  assert.equal((await f.store.getSession('session:title')).title, before.title);
+  assert.equal((await f.store.getLogicalSession('session:title')).sessionName, before.title);
   const remaining = await f.store.readInitialMessageTitleSnapshot(envelope);
   assert.ok(remaining, 'a rolled-back write has no success receipt');
   assert.equal(remaining.expected.storedTitle, before.title, 'the stored Session row also rolls back');
@@ -147,13 +147,13 @@ test('a lost title acknowledgement is recovered from its commit receipt and publ
     backgroundAgent: { run: async () => { generations++; return { text: '已持久保存' }; } },
     emitEvent: (...args) => events.push(args) });
   await service.generate(envelope);
-  assert.equal((await f.store.getTask('t')).title, '已持久保存');
-  assert.equal((await f.store.getSession('s')).title, '已持久保存');
-  assert.deepEqual(events.map(([type]) => type), ['TaskChanged', 'SessionRenamed']);
-  const version = (await f.store.getTask('t')).resource_version;
+  assert.equal((await f.store.getWorkerSession('session:title')).title, '已持久保存');
+  assert.equal((await f.store.getSession('session:title')).title, '已持久保存');
+  assert.deepEqual(events.map(([type]) => type), ['WorkerSessionChanged', 'SessionRenamed']);
+  const version = (await f.store.getWorkerSession('session:title')).ownership_revision;
   service.store = await f.reopen();
   await service.generate(envelope);
   assert.equal(generations, 1);
-  assert.equal((await f.store.getTask('t')).resource_version, version);
-  assert.deepEqual(events.map(([type]) => type), ['TaskChanged', 'SessionRenamed']);
+  assert.equal((await f.store.getWorkerSession('session:title')).ownership_revision, version);
+  assert.deepEqual(events.map(([type]) => type), ['WorkerSessionChanged', 'SessionRenamed']);
 });

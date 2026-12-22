@@ -18,6 +18,6 @@ test("Provider failure never replaces a Task Session outside explicit Recovery",
   assert.doesNotMatch(source, /selfRepairTaskSession/);
   assert.doesNotMatch(source, /repairBrokenTaskSessionsAtStartup/);
   assert.doesNotMatch(source, /source:\s*["']self-repair["']/);
-  assert.doesNotMatch(source, /createSession|replaceSession|bindSessionToTask/);
+  assert.doesNotMatch(source, /createSession|replaceSession|bindSessionToWorkerSession/);
   assert.match(source, /export function historicalProviderSessionUnavailable/);
 });

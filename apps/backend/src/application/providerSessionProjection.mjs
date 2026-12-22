@@ -9,7 +9,7 @@ export function persistProviderSessionProjection(store, session, {
   agentId = null,
   sessionKind = null,
   projectId = null,
-  taskId = null
+  workerSessionId = null
 } = {}) {
   if (!store?.storageOpen || !session?.id) return null;
   const suppliedSessionKind = sessionKind ?? session.sessionKind;
@@ -19,7 +19,7 @@ export function persistProviderSessionProjection(store, session, {
   const resolvedSessionKind = inferSessionKind({
     sessionKind: suppliedSessionKind,
     projectId: projectId ?? session.projectId,
-    taskId: taskId ?? session.taskId
+    workerSessionId: workerSessionId ?? session.workerSessionId
   });
   if (!isProductSessionKind(resolvedSessionKind)) {
     const error = new TypeError(`Provider Session ${session.id} has no valid product classification.`);
@@ -35,7 +35,7 @@ export function persistProviderSessionProjection(store, session, {
     agentId: agentId ?? session.agentId ?? null,
     sessionKind: resolvedSessionKind,
     projectId: projectId ?? session.projectId ?? null,
-    taskId: taskId ?? session.taskId ?? null
+    workerSessionId: workerSessionId ?? session.workerSessionId ?? null
   });
   return store.getSession(session.id);
 }

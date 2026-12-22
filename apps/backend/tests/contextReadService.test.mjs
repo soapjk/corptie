@@ -17,16 +17,16 @@ async function fixture() {
   store.createProject({ id: "work:a", name: "Source", contributorAgentIds: [agent.agentId] });
   store.createProject({ id: "work:b", name: "llmay", description: "Public relay design",
     contributorAgentIds: [agent.agentId] });
-  store.createTask({ id: "task:b", projectId: "work:b", title: "Relay_forwarding"});
+  store.createWorkerSession({ id: "session:b", projectId: "work:b", title: "Relay_forwarding"});
   store.createSession({ id: "session:assistant", title: "Assistant", sessionKind: "assistantChat",
     agentId: agent.agentId });
   store.createSession({ id: "session:project", title: "Source chat", sessionKind: "projectChat",
     projectId: "work:a", agentId: agent.agentId });
-  store.createTask({ id: "task:a", projectId: "work:a", title: "Read_reference" });
+  store.createWorkerSession({ id: "session:a", projectId: "work:a", title: "Read_reference" });
   store.createSession({ id: "session:worker", title: "Worker", sessionKind: "worker",
-    projectId: "work:a", taskId: "task:a", agentId: agent.agentId });
+    projectId: "work:a", workerSessionId: "session:a", agentId: agent.agentId });
   store.createSession({ id: "session:target", title: "Relay discussion", sessionKind: "worker",
-    projectId: "work:b", taskId: "task:b", agentId: agent.agentId, archived: true });
+    projectId: "work:b", workerSessionId: "session:b", agentId: agent.agentId, archived: true });
   store.upsertTimelineItemProjection("session:target", {
     id: "msg:1", turnId: "turn:1", turnStatus: "completed", type: "userMessage",
     title: "User", text: "Use TLS relay", status: "completed", createdAt: "2026-10-01T00:00:00Z"
@@ -56,17 +56,17 @@ test("all authenticated Session kinds discover and read another Project without 
   const f = await fixture();
   try {
     for (const sessionId of ["session:assistant", "session:project", "session:worker"]) {
-      const metadata = { sessionId, projectId: "work:b", taskId: "task:b" };
+      const metadata = { sessionId, projectId: "work:b", workerSessionId: "session:b" };
       assert.ok(f.catalog.domains({ metadata }).has("context-read"));
       const before = f.store.getSession(sessionId);
       const result = await f.catalog.execute({ tool: "corptie_context_search", metadata,
         arguments: { target_project_id: "work:b", query: "Relay" } });
       assert.equal(result.project.resourceId, "work:b");
-      assert.ok(result.items.some((item) => item.resourceId === "task:b"));
+      assert.ok(result.items.some((item) => item.resourceId === "session:b"));
       assert.ok(result.items.some((item) => item.resourceId === "artifact:relay"));
       const after = f.store.getSession(sessionId);
       assert.equal(after.projectId, before.projectId);
-      assert.equal(after.taskId, before.taskId);
+      assert.equal(after.workerSessionId, before.workerSessionId);
     }
     const session = await f.catalog.execute({ tool: "corptie_context_read",
       metadata: { sessionId: "session:project" },
@@ -98,15 +98,15 @@ test("all authenticated Session kinds discover and read another Project without 
     assert.equal(artifact.item.bodyLocator.content_hash, artifact.item.contentHash);
     for (const section of ["deliveries","verification","checklist"]) {
       const page = await f.catalog.execute({tool:"corptie_context_read",metadata:{sessionId:"session:worker"},
-        arguments:{target_type:"task",target_id:"task:b",section}});
+        arguments:{target_type:"workerSession",target_id:"session:b",section}});
       assert.deepEqual(page.items,[]);
     }
     const definition = await f.catalog.execute({ tool: "corptie_context_read",
       metadata: { sessionId: "session:assistant" },
-      arguments: { target_type: "task", target_id: "task:b", section: "definition" } });
+      arguments: { target_type: "workerSession", target_id: "session:b", section: "definition" } });
     assert.equal(definition.item.field, "title");
-    assert.equal(definition.item.resourceId, "task:b");
-    assert.equal(definition.item.text, "Relay discussion"); // task_presentation uses the current Session title.
+    assert.equal(definition.item.resourceId, "session:b");
+    assert.equal(definition.item.text, "Relay discussion"); // The worker owns its title.
     assert.equal(definition.nextCursor, null);
     assert.equal(JSON.stringify(definition).includes("acceptanceCriteria"), false);
   } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
@@ -188,17 +188,17 @@ test("large Project results stay page-bounded and continue without loading the w
   const f = await fixture();
   try {
     for (let index = 0; index < 35; index += 1) {
-      f.store.createTask({ id: `task:bulk-${index}`, projectId: "work:b",
+      f.store.createWorkerSession({ id: `session:bulk-${index}`, projectId: "work:b",
         title: `Forwarding_${index}`});
     }
     const metadata = { sessionId: "session:assistant" };
     const first = await f.catalog.execute({ tool: "corptie_context_search", metadata,
-      arguments: { target_project_id: "work:b", resource_types: ["task"], limit: 10 } });
+      arguments: { target_project_id: "work:b", resource_types: ["workerSession"], limit: 10 } });
     assert.equal(first.items.length, 10);
     assert.ok(Buffer.byteLength(JSON.stringify(first)) <= 24_000);
     assert.ok(first.nextCursor);
     const second = await f.catalog.execute({ tool: "corptie_context_search", metadata,
-      arguments: { target_project_id: "work:b", resource_types: ["task"], limit: 10,
+      arguments: { target_project_id: "work:b", resource_types: ["workerSession"], limit: 10,
         cursor: first.nextCursor } });
     assert.equal(second.items.length, 10);
     assert.notEqual(second.items[0].resourceId, first.items[0].resourceId);

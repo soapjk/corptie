@@ -18,7 +18,7 @@ test("production initialize/update composes authoritative Startup, Snapshot, Too
   await mkdir(externalRoot, { recursive: true });
   const source = await createProjectCodeFixture({ parent: externalRoot, files: swiftPackageFiles() });
   t.after(() => rm(source.directory, { recursive: true, force: true }));
-  const sessionContext = { projectId, taskId: "task:test", logicalSessionId: "logical:test" };
+  const sessionContext = { projectId, workerSessionId: "logical:test", logicalSessionId: "logical:test" };
   const startupReceipt = startupReceiptFor({
     identity: source.identity, commitOid: source.commitOid, treeOid: source.treeOid,
     sessionContext, binding: source.binding
@@ -41,7 +41,7 @@ test("production initialize/update composes authoritative Startup, Snapshot, Too
   });
   t.after(() => composition.toolsetStore.close());
 
-  const authenticatedSession = { logicalSessionId: sessionContext.logicalSessionId, taskId: sessionContext.taskId };
+  const authenticatedSession = { logicalSessionId: sessionContext.logicalSessionId, workerSessionId: sessionContext.workerSessionId };
   const initialized = await composition.service.initialize(source.directory, { authenticatedSession, idempotencyKey: "toolset-production:init" });
   assert.equal(initialized.state, "ready", JSON.stringify({ initialized, operation: await composition.toolsetStore.get(initialized.operationId) })); assert.equal(initialized.outcome, "passed");
   assert.deepEqual(initialized.receipt.actionReceipts.map((item) => item.kind), ["build", "test"]);
@@ -51,7 +51,7 @@ test("production initialize/update composes authoritative Startup, Snapshot, Too
   assert.equal(runtime.toolsetValidationReceiptPointer.receiptHash, initialized.receipt.receiptHash);
   assert.equal(runtime.snapshot.sourceFingerprint, initialized.receipt.snapshotRef.sourceFingerprint);
   const resolved = await composition.runAuthorityResolver.resolve({
-    logicalSessionId: runtime.logicalSessionId, taskId: runtime.taskId,
+    logicalSessionId: runtime.logicalSessionId, workerSessionId: runtime.workerSessionId,
     repositoryId: runtime.repositoryId, worktreeId: runtime.worktreeId,
     action: "build", bindingId: runtime.bindingId, bindingGeneration: runtime.bindingGeneration
   });
@@ -59,7 +59,7 @@ test("production initialize/update composes authoritative Startup, Snapshot, Too
   assert.equal(resolved.repositorySourceSnapshotReceiptRef.sourceFingerprint, initialized.receipt.snapshotRef.sourceFingerprint);
 
   const runSession = {
-    logicalSessionId: runtime.logicalSessionId, taskId: runtime.taskId,
+    logicalSessionId: runtime.logicalSessionId, workerSessionId: runtime.workerSessionId,
     repositoryId: runtime.repositoryId, worktreeId: runtime.worktreeId
   };
   const prepare = {
@@ -81,7 +81,7 @@ test("production initialize/update composes authoritative Startup, Snapshot, Too
   }, runSession, { toolsetReceiptResolver: receiptResolver }), (error) => error.code === "RUN_TOOLSET_RECEIPT_UNRESOLVED");
 
   await assert.rejects(() => composition.runAuthorityResolver.resolve({
-    logicalSessionId: runtime.logicalSessionId, taskId: runtime.taskId,
+    logicalSessionId: runtime.logicalSessionId, workerSessionId: runtime.workerSessionId,
     repositoryId: runtime.repositoryId, worktreeId: runtime.worktreeId,
     action: "build", bindingId: runtime.bindingId, bindingGeneration: runtime.bindingGeneration + 1
   }), (error) => error.code === "STARTUP_BINDING_STALE");
@@ -91,7 +91,7 @@ test("production authority fails closed for stale source and active receipt hash
   await mkdir(externalRoot, { recursive: true });
   const source = await createProjectCodeFixture({ parent: externalRoot, files: swiftPackageFiles() });
   t.after(() => rm(source.directory, { recursive: true, force: true }));
-  const sessionContext = { projectId, taskId: "task:test", logicalSessionId: "logical:test" };
+  const sessionContext = { projectId, workerSessionId: "logical:test", logicalSessionId: "logical:test" };
   const startupReceipt = startupReceiptFor({ identity: source.identity, commitOid: source.commitOid, treeOid: source.treeOid, sessionContext, binding: source.binding });
   const store = productionStore({ source, sessionContext, startupReceipt });
   const startupReceipts = new ProjectCodeStartupReceiptRepository({ store });
@@ -105,7 +105,7 @@ test("production authority fails closed for stale source and active receipt hash
     dataRoot: join(runService.dataRoot, "toolset-control-negative"), environment: "test"
   });
   t.after(() => composition.toolsetStore.close());
-  const authenticatedSession = { logicalSessionId: sessionContext.logicalSessionId, taskId: sessionContext.taskId };
+  const authenticatedSession = { logicalSessionId: sessionContext.logicalSessionId, workerSessionId: sessionContext.workerSessionId };
   const initialized = await composition.service.initialize(source.directory, { authenticatedSession, idempotencyKey: "toolset-production:negative" });
   assert.equal(initialized.state, "ready", JSON.stringify({ initialized, operation: await composition.toolsetStore.get(initialized.operationId) }));
 
@@ -146,8 +146,8 @@ function productionStore({ source, sessionContext, startupReceipt }) {
       return { ...sessionContext, sessionId: "session:test", agentId: "agent:test" };
     },
     getLogicalSession: () => logical,
-    getSession: () => ({ id: "session:test", sessionKind: "worker", taskId: sessionContext.taskId, projectId: sessionContext.projectId }),
-    getTask: () => ({ id: sessionContext.taskId, project_id: sessionContext.projectId }),
+    getSession: () => ({ id: "session:test", sessionKind: "worker", workerSessionId: sessionContext.workerSessionId, projectId: sessionContext.projectId }),
+    getWorkerSession: () => ({ id: sessionContext.workerSessionId, project_id: sessionContext.projectId }),
     putProjectCodeReceipt(record) { receipts.set(record.receiptId, structuredClone(record)); return record; },
     getProjectCodeReceiptById(receiptId) {
       const value = receipts.get(receiptId); return value ? { ...structuredClone(value), logicalSessionId: value.logicalSessionId } : null;

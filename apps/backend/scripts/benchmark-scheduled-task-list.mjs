@@ -10,7 +10,7 @@ const taskCount = Math.max(1, Number(
   process.argv.find((argument) => argument.startsWith("--task-count="))?.split("=")[1] ?? 6
 ));
 const tasks = Array.from({ length: taskCount }, (_, index) => ({
-  taskId: `scheduled_task:${index + 1}`,
+  automationId: `automation:${index + 1}`,
   logicalSessionId: "logical:benchmark",
   runs: [{ runId: `scheduled_run:${index + 1}` }]
 }));
@@ -22,10 +22,10 @@ const service = {
     blockEventLoop(delayMilliseconds);
     return options.includeRuns ? tasks : tasks.map(({ runs: _runs, ...task }) => task);
   },
-  get(taskId) {
+  get(automationId) {
     detailRequests += 1;
     blockEventLoop(delayMilliseconds);
-    return tasks.find((task) => task.taskId === taskId);
+    return tasks.find((task) => task.automationId === automationId);
   }
 };
 const server = http.createServer((request, response) => {
@@ -43,9 +43,9 @@ const baseURL = `http://127.0.0.1:${server.address().port}`;
 
 try {
   const legacyStartedAt = performance.now();
-  const legacySummaries = (await getJson(`${baseURL}/scheduled-session-tasks`)).tasks;
+  const legacySummaries = (await getJson(`${baseURL}/automations`)).tasks;
   const legacyTasks = await Promise.all(legacySummaries.map((task) =>
-    getJson(`${baseURL}/scheduled-session-tasks/${encodeURIComponent(task.taskId)}`)
+    getJson(`${baseURL}/automations/${encodeURIComponent(task.automationId)}`)
   ));
   const legacyMilliseconds = performance.now() - legacyStartedAt;
   const legacyRequestCount = listRequests + detailRequests;
@@ -54,7 +54,7 @@ try {
   detailRequests = 0;
   const optimizedStartedAt = performance.now();
   const optimizedTasks = (await getJson(
-    `${baseURL}/scheduled-session-tasks?logicalSessionId=logical%3Abenchmark&includeRuns=true`
+    `${baseURL}/automations?logicalSessionId=logical%3Abenchmark&includeRuns=true`
   )).tasks;
   const optimizedMilliseconds = performance.now() - optimizedStartedAt;
   const optimizedRequestCount = listRequests + detailRequests;

@@ -31,7 +31,7 @@ export function createSessionRecoveryComposition({
           logicalSessionId: attempt.logicalSessionId,
           sessionKind: storedSession?.sessionKind ?? "legacy",
           projectId: attempt.projectId,
-          taskId: attempt.taskId,
+          workerSessionId: attempt.workerSessionId,
           desiredToolDomains: desiredToolDomainIds(attempt.toolCatalog)
         };
         const bindingId = `binding:${randomUUID()}`;
@@ -86,7 +86,7 @@ export function createSessionRecoveryComposition({
           logicalSessionId: attempt.logicalSessionId,
           sessionKind: storedSession?.sessionKind ?? "legacy",
           projectId: attempt.projectId,
-          taskId: attempt.taskId,
+          workerSessionId: attempt.workerSessionId,
           desiredToolDomains: desiredToolDomainIds(attempt.toolCatalog)
         };
         const preparedToolHost = await toolHostService.prepareSession(attempt.providerId, recoveryToolContext, {
@@ -172,7 +172,7 @@ export function createSessionRecoveryComposition({
           logicalSessionId: attempt.logicalSessionId,
           sessionKind: storedSession?.sessionKind ?? "legacy",
           projectId: attempt.projectId,
-          taskId: attempt.taskId,
+          workerSessionId: attempt.workerSessionId,
           desiredToolDomains: desiredToolDomainIds(attempt.toolCatalog)
         };
         const preparedToolHost = await toolHostService.prepareSession(attempt.providerId, recoveryToolContext, {
@@ -209,7 +209,7 @@ export function createSessionRecoveryComposition({
           logicalSessionId: attempt.logicalSessionId,
           sessionKind: storedSession?.sessionKind ?? "legacy",
           projectId: attempt.projectId,
-          taskId: attempt.taskId,
+          workerSessionId: attempt.workerSessionId,
           desiredToolDomains: desiredToolDomainIds(attempt.toolCatalog)
         };
         const preparedToolHost = await toolHostService.prepareSession(attempt.providerId, recoveryToolContext, {

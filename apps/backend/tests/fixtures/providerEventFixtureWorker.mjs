@@ -10,9 +10,9 @@ try {
     const core = new CollaborationCore(store);
     const agent = store.createAgent({ id: "agent:events", name: "Events", role: "independentContributor" });
     store.createProject({ id: "work:one", name: "Events", contributorAgentIds: [agent.agentId], primaryAgentId: agent.agentId });
-    store.createTask({ id: "task:one", projectId: "work:one", title: "Execution", mainAgentId: agent.agentId });
+    store.createWorkerSession({ id: "logical:one", projectId: "work:one", title: "Execution", mainAgentId: agent.agentId });
     store.createSession({ id: "session:one", title: "Events", provider: "test-provider", status: "running", agentId: agent.agentId });
-    store.bindSessionToTask("session:one", "task:one", "work:one");
+    store.bindSessionToWorkerSession("session:one", "logical:one", "work:one");
     const route = store.createLogicalSessionRoute({ logicalSessionId: "logical:one", legacySessionId: "session:one",
       providerId: "test-provider", providerThreadId: "thread:one", providerSessionId: "native:one", bindingId: "binding:one",
       boundCwd: workerData.paths.dataRoot, sessionName: "Events" });
@@ -50,33 +50,33 @@ try {
       binding: route.activeBinding, agentId: "agent:events", text: "queued work", source: { type: "desktop" } });
     value = store.getAgentTask("message:queue");
   } else if (["retiredContinuation", "restartRetired", "restartAttempted"].includes(workerData.action)) {
-    const messageId = "mailbox:retired", taskId = "work:retired";
+    const messageId = "mailbox:retired", operationId = "work:retired";
     const link = { planId: "plan:replaced", generation: 1, stepIds: ["step:old"] };
     const time = new Date().toISOString();
-    store.createUserMessageDelivery({ deliveryId: messageId, messageId: taskId, sessionId: "session:one",
+    store.createUserMessageDelivery({ deliveryId: messageId, messageId: operationId, sessionId: "session:one",
       binding: store.getLogicalSession("logical:one").activeBinding, agentId: "agent:events", text: "retired",
       source: { type: "mailbox_event", mailboxMessageId: messageId, checklistContinuation: link } });
     store.db.run(`INSERT INTO session_mailbox_messages(message_id,recipient_session_id,operation_id,source_type,source_id,
       authorization_json,created_at,updated_at) VALUES(?,'logical:one',?,'system',?,?,?,?)`,
-      [messageId,taskId,taskId,JSON.stringify({purpose:"checklist_continuation",...link}),time,time]);
-    store.db.run("UPDATE agent_operations SET priority=1000 WHERE task_id=?", [taskId]);
+      [messageId,operationId,operationId,JSON.stringify({purpose:"checklist_continuation",...link}),time,time]);
+    store.db.run("UPDATE agent_operations SET priority=1000 WHERE operation_id=?", [operationId]);
     if (workerData.action !== "retiredContinuation") {
-      store.claimAgentTask(taskId);
-      store.db.run("UPDATE agent_operations SET execution_evidence_json=? WHERE task_id=?", [
-        JSON.stringify({restartRecovery:{state:"awaiting_provider_receipt"}}),taskId]);
+      store.claimAgentTask(operationId);
+      store.db.run("UPDATE agent_operations SET execution_evidence_json=? WHERE operation_id=?", [
+        JSON.stringify({restartRecovery:{state:"awaiting_provider_receipt"}}),operationId]);
       store.updateMessageDelivery(messageId, {status:"failed",lastError:"PROVIDER_RECEIPT_MISSING",
         attemptCount:workerData.action === "restartAttempted" ? 1 : 0});
     }
-    value = store.getAgentTask(taskId);
+    value = store.getAgentTask(operationId);
   } else if (workerData.action === "attachDispatch") {
     const work = store.getAgentTask("message:queue");
-    store.updateAgentTask(work.taskId, {source:{...work.source, coordinationDispatchId:"dispatch:test"}});
-    const parent = store.createTask({id:"task:parent", projectId:"work:one", title:"Parent", mainAgentId:"agent:events"});
-    store.db.run(`INSERT INTO task_coordination_dispatches(dispatch_id,source_session_id,parent_task_id,source_role_id,
-      idempotency_key,request_json,runtime_json,mode_at_admission,target_task_id,operation_id,status,created_at,updated_at)
-      VALUES('dispatch:test','logical:parent',?,'agent:events','once','{}','{}',0,'task:one',?,'queued',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`,
-      [parent.id,work.taskId]);
-    value = store.getAgentTask(work.taskId);
+    store.updateAgentTask(work.operationId, {source:{...work.source, coordinationDispatchId:"dispatch:test"}});
+    const parent = store.createWorkerSession({id:"logical:parent", projectId:"work:one", title:"Parent", mainAgentId:"agent:events"});
+    store.db.run(`INSERT INTO session_coordination_dispatches(dispatch_id,source_session_id,parent_worker_session_id,source_role_id,
+      idempotency_key,request_json,runtime_json,mode_at_admission,target_worker_session_id,operation_id,status,created_at,updated_at)
+      VALUES('dispatch:test','logical:parent',?,'agent:events','once','{}','{}',0,'logical:one',?,'queued',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`,
+      [parent.id,work.operationId]);
+    value = store.getAgentTask(work.operationId);
   } else if (workerData.action === "queueTerminal") {
     store.upsertSessionTurn({ sessionId: "session:one", bindingId: "binding:one", routingVersion: 1,
       turnId: "turn:queue", executionStatus: "completed", startedAt: new Date().toISOString(), endedAt: new Date().toISOString() });
@@ -85,7 +85,7 @@ try {
     store.updateWorktreeIntegrationJob("merge:chat",{status:"running",phase:"merging"});
   } else if (workerData.action === "queueAutonomous") {
     const task = store.getAgentTask("message:queue");
-    value = store.updateAgentTask(task.taskId, { source: { ...task.source, type: "scheduled_session_task" } });
+    value = store.updateAgentTask(task.operationId, { source: { ...task.source, type: "scheduled_session_task" } });
   } else if (workerData.action === "rejectTerminal") {
     store.db.run(`CREATE TRIGGER reject_terminal BEFORE INSERT ON provider_terminal_outbox WHEN NEW.topic='provider-terminal-effects:v1'
       BEGIN SELECT RAISE(ABORT, 'terminal outbox fault'); END;`);
@@ -97,7 +97,7 @@ try {
       (SELECT COUNT(*) FROM store_write_receipts WHERE method='saveProviderToolResults') AS receipts,
       (SELECT MAX(length(result_json)) FROM store_write_receipts WHERE method='saveProviderToolResults') AS bytes`);
   } else if (workerData.action === "snapshot") {
-    value = { task: store.getTask("task:one"), work: store.getAgentTask("message:one"),
+    value = { task: store.getWorkerSession("logical:one"), work: store.getAgentTask("message:one"),
       turn: store.getSessionTurn("session:one", "binding:one", "turn:one"),
       inbox: store.providerInboxEvent("test-provider", "native:one", "terminal:one"),
       effects: store.selectAll("SELECT * FROM event_outbox WHERE topic='provider-terminal-effects:v1'"),

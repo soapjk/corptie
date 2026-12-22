@@ -134,7 +134,7 @@ export class DetailDocumentService {
       };
     }
   }
-  get nativeTaskSettingsEnabled() { return this.#richNativeEditorsEnabled; }
+  get nativeWorkerSessionSettingsEnabled() { return this.#richNativeEditorsEnabled; }
   async prepareNativeBusiness(id, authenticate, { invalidatedOnly = false } = {}) {
     if (!this.#richReadEnabled) throw failure("DETAIL_CATALOG_UNSUPPORTED", 409);
     const identity = trustedIdentity(authenticate(), true), scope = this.scope(id), reader = this.businessReader,
@@ -507,7 +507,7 @@ export class DetailDocumentService {
       const ids = [...events.clients].filter(client => {
         const scope = client.detailResourceScope;
         if (change.sessionId && ![client.sessionId, scope?.session?.id, scope?.logicalSessionId].includes(change.sessionId)) return false;
-        if (change.taskId && scope?.task?.id !== change.taskId) return false;
+        if (change.workerSessionId && scope?.task?.id !== change.workerSessionId) return false;
         if (change.projectId && scope?.project?.id !== change.projectId) return false;
         return true;
       }).map(client => client.sessionId);
@@ -517,7 +517,7 @@ export class DetailDocumentService {
   markDirty(change) {
     for (const entry of this.nativeEntries?.values() ?? []) {
       if (change?.sessionId && ![entry.authority.sessionId, entry.resources.session.id].includes(change.sessionId)) continue;
-      if (change?.taskId && entry.resources?.task?.id !== change.taskId) continue;
+      if (change?.workerSessionId && entry.resources?.task?.id !== change.workerSessionId) continue;
       if (change?.projectId && entry.resources?.project?.id !== change.projectId) continue;
       entry.state = null;
       for (const name of [...entry.contexts.keys()]) {
@@ -529,7 +529,7 @@ export class DetailDocumentService {
     this.businessReader?.invalidate(change);
     for (const journal of this.v2Journals.values()) {
       if (change?.sessionId && ![journal.detailCacheScope.sessionId, journal.detailResourceScope?.session?.id].includes(change.sessionId)) continue;
-      if (change?.taskId && journal.detailResourceScope?.task?.id !== change.taskId) continue;
+      if (change?.workerSessionId && journal.detailResourceScope?.task?.id !== change.workerSessionId) continue;
       if (change?.projectId && journal.detailResourceScope?.project?.id !== change.projectId) continue;
       for (const name of journal.detailPageContexts?.keys() ?? []) {
         if (!knownDependencies.has(change?.resourceType) || this.businessReader?.ports[name]?.dependencies.includes(change.resourceType)) {
@@ -542,7 +542,7 @@ export class DetailDocumentService {
     // Provider. Unknown/global hints conservatively invalidate every module.
     for (const entry of this.cache.values()) {
       if (change?.sessionId && ![entry.scope.session.id, entry.scope.logicalSessionId].includes(change.sessionId)) continue;
-      if (change?.taskId && entry.scope.task?.id !== change.taskId) continue;
+      if (change?.workerSessionId && entry.scope.task?.id !== change.workerSessionId) continue;
       if (change?.projectId && entry.scope.project?.id !== change.projectId) continue;
       for (const name of this.modules) {
         if (!knownDependencies.has(change?.resourceType) || DETAIL_BUSINESS_MODULES[name].dependencies.includes(change.resourceType)) entry.dirty.add(name);
@@ -634,7 +634,7 @@ export class DetailDocumentService {
           };
           for (const row of results.memories?.data?.items ?? []) {
             const target = { resourceType: "memory", id: row.resource.id }, resource = this.store.readClientInspectorMemory
-              ? await this.store.readClientInspectorMemory({ sessionId: scope.session.id, taskId: scope.task?.id ?? null,
+              ? await this.store.readClientInspectorMemory({ sessionId: scope.session.id, workerSessionId: scope.task?.id ?? null,
                 projectId: scope.project?.id ?? null, actorId: identity.principalId ?? identity.deviceId }, target.id)
               : this.store.getMemory?.(target.id);
             if (!resource || resource.revoked_at || typeof resource.content !== "string" || resource.content.length > 16000) continue;

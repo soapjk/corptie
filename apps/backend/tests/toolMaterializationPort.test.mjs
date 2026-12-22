@@ -41,7 +41,7 @@ async function fixture(options = {}) {
     providerId: "fake", providerSessionId: "thread:one", routingVersion: 1,
     state: "active", isCurrent: true, tombstoned: false,
     sessionId: "session:one", sessionKind: "projectChat", projectId: "work:one",
-    taskId: null, currentTaskSessionId: null, authorizationRevision: 1
+    workerSessionId: null, currentTaskSessionId: null, authorizationRevision: 1
   };
   let applyCount = 0;
   const capability = options.capability ?? {
@@ -160,7 +160,7 @@ test("public ToolMaterializationPort resolves the current binding and returns on
 test("an async catalog read reuses the current Worker's receipt without bypassing lost authority", async (t) => {
   const value = await fixture();
   try {
-    Object.assign(value.binding, { sessionKind: "worker", taskId: "task:one", currentTaskSessionId: "session:one" });
+    Object.assign(value.binding, { sessionKind: "worker", workerSessionId: "logical:one", currentTaskSessionId: "session:one" });
     const applied = await value.port.ensureDomainsApplied("logical:one", ["artifacts"]);
     const read = t.mock.fn(async (...args) => value.store.getSessionToolCatalogMaterialization(...args));
     value.coordinator.store = { getSessionToolCatalogMaterialization: read };

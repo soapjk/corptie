@@ -117,6 +117,6 @@ test("verification controls use the shared user command service and reject forei
 test('coordination field preparation awaits an asynchronous policy refusal', async () => {
   const refusal = Object.assign(new Error('policy changed'), { code: 'COORDINATION_POLICY_CHANGED' });
   const inspector = { assertCoordinationCanEnable: async () => { await Promise.resolve(); throw refusal; } };
-  const port = createDetailBusinessActionPorts({ inspector })['task.coordination.update'];
+  const port = createDetailBusinessActionPorts({ inspector })['workerSession.coordination.update'];
   await assert.rejects(port.validateFields({}, {}, { coordinationEnabled: true }, { id: 'task' }), error => error === refusal);
 });

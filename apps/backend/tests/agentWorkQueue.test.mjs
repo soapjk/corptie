@@ -74,12 +74,12 @@ async function fixture() {
 
 function enqueue(store, overrides) {
   return store.enqueueAgentTask({
-    taskId: overrides.taskId,
+    operationId: overrides.operationId,
     agentId: "agent-b",
     sessionId: overrides.sessionId ?? "codex:thread-b",
     kind: overrides.kind,
     priority: overrides.priority,
-    text: overrides.text ?? overrides.taskId,
+    text: overrides.text ?? overrides.operationId,
     source: { type: overrides.kind },
     localVisibility: overrides.kind === "collaboration" ? "status_only" : "normal",
     createdAt: overrides.createdAt
@@ -187,20 +187,20 @@ test("user instructions are selected before older collaboration work", async () 
   const { directory, store } = await fixture();
   try {
     enqueue(store, {
-      taskId: "collaboration-1",
+      operationId: "collaboration-1",
       kind: "collaboration",
       priority: 50,
       createdAt: "2026-07-17T00:00:00.000Z"
     });
     enqueue(store, {
-      taskId: "user-1",
+      operationId: "user-1",
       kind: "user",
       priority: 100,
       createdAt: "2026-07-17T00:00:01.000Z"
     });
 
     assert.deepEqual(
-      store.listQueuedAgentTasks("agent-b").map((item) => item.taskId),
+      store.listQueuedAgentTasks("agent-b").map((item) => item.operationId),
       ["user-1", "collaboration-1"]
     );
   } finally {
@@ -212,10 +212,10 @@ test("user instructions are selected before older collaboration work", async () 
 test("one Session stays serial while two Sessions sharing an Agent run concurrently", async () => {
   const { directory, store } = await fixture();
   try {
-    enqueue(store, { taskId: "user-1", kind: "user", priority: 100 });
-    enqueue(store, { taskId: "user-2", kind: "user", priority: 100 });
+    enqueue(store, { operationId: "user-1", kind: "user", priority: 100 });
+    enqueue(store, { operationId: "user-2", kind: "user", priority: 100 });
     enqueue(store, {
-      taskId: "user-3",
+      operationId: "user-3",
       kind: "user",
       priority: 100,
       sessionId: "codex:thread-c"
@@ -229,8 +229,8 @@ test("one Session stays serial while two Sessions sharing an Agent run concurren
     assert.equal(store.selectOne(
       "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_agent_operations_one_running'"
     ), null);
-    assert.equal(store.getRunningAgentTaskForSession("codex:thread-b")?.taskId, "user-1");
-    assert.equal(store.getRunningAgentTaskForSession("codex:thread-c")?.taskId, "user-3");
+    assert.equal(store.getRunningAgentTaskForSession("codex:thread-b")?.operationId, "user-1");
+    assert.equal(store.getRunningAgentTaskForSession("codex:thread-c")?.operationId, "user-3");
     store.updateAgentTask("user-1", { status: "completed" });
     assert.equal(store.claimAgentTask("user-2")?.status, "running");
   } finally {
@@ -243,7 +243,7 @@ test("a lone running work item remains discoverable for restart recovery", async
   const { directory, store } = await fixture();
   try {
     enqueue(store, {
-      taskId: "only-running",
+      operationId: "only-running",
       kind: "user",
       priority: 100,
       createdAt: "2026-07-17T00:00:00.000Z"
@@ -298,7 +298,7 @@ test("clearing or deleting a Session cancels every unsettled queued message", as
       updatedAt: "2026-07-17T00:00:00.000Z",
       accent: "cyan"
     });
-    enqueue(store, { taskId: "queued-before-clear", kind: "user", priority: 100 });
+    enqueue(store, { operationId: "queued-before-clear", kind: "user", priority: 100 });
 
     store.deleteSession("codex:thread-b");
 
@@ -325,7 +325,7 @@ test("a running work item without dispatch proof stays quarantined after restart
   const { directory, dbPath, store } = await fixture();
   let reopened = null;
   try {
-    enqueue(store, { taskId: "user-1", kind: "user", priority: 100 });
+    enqueue(store, { operationId: "user-1", kind: "user", priority: 100 });
     store.claimAgentTask("user-1");
     if (store.saveTimer) {
       clearTimeout(store.saveTimer);
@@ -352,7 +352,7 @@ test("restart reconciliation quarantines dispatched collaboration work without r
   let reopened = null;
   try {
     enqueue(store, {
-      taskId: "collaboration-dispatched",
+      operationId: "collaboration-dispatched",
       kind: "collaboration",
       priority: 50
     });
@@ -397,7 +397,7 @@ test("restart reconciliation does not resend user work that reached a Provider t
         activeTurnId: "interrupted-turn"
       }
     });
-    enqueue(store, { taskId: "install-browser", kind: "user", priority: 100 });
+    enqueue(store, { operationId: "install-browser", kind: "user", priority: 100 });
     store.claimAgentTask("install-browser");
     store.updateAgentTask("install-browser", { targetTurnId: "interrupted-turn" });
     if (store.saveTimer) {
@@ -422,7 +422,7 @@ test("restart reconciliation does not resend user work that reached a Provider t
       "complete"
     );
     assert.equal(sessionHasActiveRun(reconciledSession), false);
-    assert.equal(reopened.claimAgentTask(recoveredProject.taskId), null);
+    assert.equal(reopened.claimAgentTask(recoveredProject.operationId), null);
   } finally {
     if (store.saveTimer) clearTimeout(store.saveTimer);
     if (reopened?.saveTimer) clearTimeout(reopened.saveTimer);
