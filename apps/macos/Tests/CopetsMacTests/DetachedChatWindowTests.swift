@@ -171,6 +171,46 @@ struct DetachedChatWindowTests {
     }
 
     @Test @MainActor
+    func detachedPanelResizesVerticallyWithinItsOwnLimits() throws {
+        _ = NSApplication.shared
+        let id = "test:\(UUID().uuidString)"
+        let controller = DetachedChatWindowController(sessionID: id, cascadeIndex: 0, close: { _ in })
+        defer {
+            controller.close()
+            NSWindow.removeFrame(usingName: DetachedChatWindowFrameStore.name(for: id))
+        }
+        let panel = controller.panel
+        // AppKit finalizes the size limits when the window is ordered in.
+        panel.alphaValue = 0
+        panel.ignoresMouseEvents = true
+        panel.orderBack(nil)
+        panel.layoutIfNeeded()
+        let content = try #require(panel.contentView)
+        let host = try #require(content.subviews.first)
+        let visibleFrame = try #require(panel.screen).visibleFrame
+        #expect(panel.styleMask.contains(.resizable))
+        let minimum = DetachedChatWindowGeometry.minimumSize
+        #expect(panel.minSize == minimum)
+        #expect(panel.maxSize.height >= 820)
+
+        // Unlike setContentSize, an accessibility resize goes through AppKit's
+        // user-facing size limits. Keep the width fixed across the 700 pt mark.
+        let tallHeight = min(820, floor(visibleFrame.height))
+        for size in [NSSize(width: 560, height: 520), NSSize(width: 560, height: tallHeight),
+                     NSSize(width: 560, height: 450), NSSize(width: 720, height: 450),
+                     NSSize(width: minimum.width - 20, height: minimum.height - 20)] {
+            // AppKit limits downward growth to the space below the window's top edge.
+            panel.setFrameTopLeftPoint(NSPoint(x: visibleFrame.minX, y: visibleFrame.maxY))
+            panel.setAccessibilityFrame(NSRect(origin: panel.accessibilityFrame().origin, size: size))
+            host.invalidateIntrinsicContentSize()
+            panel.layoutIfNeeded()
+            let expected = NSSize(width: max(size.width, minimum.width), height: max(size.height, minimum.height))
+            #expect(panel.frame.size == expected)
+            #expect(host.bounds.size == expected)
+        }
+    }
+
+    @Test @MainActor
     func appKitPersistsDetachedWindowPositionAndSize() {
         let name = DetachedChatWindowFrameStore.name(for: "test:\(UUID().uuidString)")
         defer { NSWindow.removeFrame(usingName: name) }

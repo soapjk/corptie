@@ -93,11 +93,11 @@ struct DetachedChatWindowMenuButton: View {
 }
 
 @MainActor
-private final class DetachedChatWindowController: NSObject, NSWindowDelegate {
+final class DetachedChatWindowController: NSObject, NSWindowDelegate {
     private static let initialSize = NSSize(width: 560, height: 640)
 
     private let sessionID: String
-    private let panel: DetachedChatPanel
+    let panel: NSPanel
     private let closeHandler: (String) -> Void
 
     init(sessionID: String, cascadeIndex: Int, close: @escaping (String) -> Void) {
@@ -144,7 +144,7 @@ private final class DetachedChatWindowController: NSObject, NSWindowDelegate {
             panel.setFrame(restoredFrame, display: false)
         }
         panel.setFrameAutosaveName(frameName)
-        panel.contentView = DetachedChatHostingView(
+        let host = DetachedChatHostingView(
             rootView: DetachedChatWindowView(
                 sessionID: sessionID,
                 close: { DetachedChatWindowManager.shared.close(sessionID: sessionID) },
@@ -156,6 +156,15 @@ private final class DetachedChatWindowController: NSObject, NSWindowDelegate {
                 }
             )
         )
+        // As a window's contentView, NSHostingView replaces the panel's size
+        // limits with the page's measurements (including its 700 pt fallback).
+        // Let AppKit size the panel and have the page follow both axes.
+        let container = NSView()
+        panel.contentView = container
+        host.sizingOptions = []
+        host.frame = container.bounds
+        host.autoresizingMask = [.width, .height]
+        container.addSubview(host)
     }
 
     func show() {
