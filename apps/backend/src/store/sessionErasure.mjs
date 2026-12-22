@@ -29,11 +29,18 @@ export function retireSessionProjection(db, sessionId, { erasing = false } = {})
     [Number(detach),owner.deleted_at,owner.deleted_at,owner.logical_session_id,sessionId]);
 }
 
-export function removeSessionReceipts(store, ids) {
-  deleteOwnedWriteReceipts(store, ids);
+// The rows still carrying the two owned keys are the durable cursor. A page
+// may commit without retiring the job or releasing the late-write fence.
+export function removeSessionReceipts(store, ids, limit = -1) {
+  deleteOwnedWriteReceipts(store, ids, limit);
+  if (limit > 0 && store.db.getRowsModified() === limit) return false;
   // Preserve the revision sequence so an older cursor refreshes its inventory.
-  store.db.run("UPDATE session_sync_summary_changes SET session_id='' WHERE session_id IN (?,?)", ids);
-  store.db.run("UPDATE state_change_log SET entity_type='protocol',entity_id='' WHERE entity_type='session' AND entity_id IN (?,?)", ids);
+  store.db.run(`UPDATE session_sync_summary_changes SET session_id='' WHERE (project_id,revision) IN (
+    SELECT project_id,revision FROM session_sync_summary_changes WHERE session_id IN (?,?) LIMIT ?)`, [...ids,limit]);
+  if (limit > 0 && store.db.getRowsModified() === limit) return false;
+  store.db.run(`UPDATE state_change_log SET entity_type='protocol',entity_id='' WHERE revision IN (
+    SELECT revision FROM state_change_log WHERE entity_type='session' AND entity_id IN (?,?) LIMIT ?)`, [...ids,limit]);
+  return limit < 0 || store.db.getRowsModified() < limit;
 }
 
 // These IDs protect an unfinished deletion across worker restarts.

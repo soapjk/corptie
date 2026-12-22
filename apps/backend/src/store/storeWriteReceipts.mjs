@@ -63,10 +63,11 @@ export function encodeStoreWriteResult(value, owners) {
   });
 }
 
-export function deleteOwnedWriteReceipts(target, ids) {
+export function deleteOwnedWriteReceipts(target, ids, limit = -1) {
   runStatement(target, `DELETE FROM store_write_receipts WHERE request_id IN (
-    SELECT request_id FROM store_write_receipt_owners WHERE owner_id IN (SELECT value FROM json_each(?))
-  )`, [JSON.stringify(ids)]);
+    SELECT DISTINCT request_id FROM store_write_receipt_owners
+    WHERE owner_id IN (SELECT value FROM json_each(?)) LIMIT ?
+  )`, [JSON.stringify(ids), limit]);
 }
 
 // `encodedResult` is the exact JSON payload the Worker would have returned, so a

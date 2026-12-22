@@ -1,7 +1,21 @@
 import { createHash } from "node:crypto";
 import { readdir, readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { AGENT_PROVIDER_CAPABILITIES } from "../agent-provider/contracts.mjs";
+
+// Retry only a database checkpoint whose outcome is known. Never replay
+// Provider deletion, filesystem reclamation or an unacknowledged commit.
+async function checkpoint(write) {
+  for (let attempt = 0; ; attempt++) {
+    try { return await write(); }
+    catch (error) {
+      const notQueued = error.outcome === "not_submitted" && ["STORE_QUEUE_TIMEOUT","STORE_QUEUE_FULL"].includes(error.code);
+      if (attempt >= 3 || !(notQueued || error.code === "STORE_WRITE_NOT_COMMITTED")) throw error;
+      await delay(100 * 2 ** attempt);
+    }
+  }
+}
 
 export function createSessionErasure({store, registry, resources, observations, directory}) {
   const flights = new Map();
@@ -18,7 +32,7 @@ export function createSessionErasure({store, registry, resources, observations, 
       try {
         const background = policy === cleanup;
         const started = performance.now();
-        const result = await store.drainSessionErasurePage(sessionId, policy.pageSize, background);
+        const result = await checkpoint(() => store.drainSessionErasurePage(sessionId, policy.pageSize, background));
         const elapsed = performance.now() - started;
         // Include writer contention and commit cost. Adapt only between commits.
         if (background && elapsed > 20) {
@@ -84,7 +98,7 @@ export function createSessionErasure({store, registry, resources, observations, 
       for (const [id, provider] of blockedForks) {
         if (provider === thread.providerId) blockedForks.delete(id);
       }
-      await store.advanceSessionErasure(job.sessionId,thread);
+      await checkpoint(() => store.advanceSessionErasure(job.sessionId,thread));
     }
     if (job.hasRawObservations) await observations.eraseSessionFiles(job.sessionId);
     await resources?.reclaimSession(job);
@@ -92,7 +106,9 @@ export function createSessionErasure({store, registry, resources, observations, 
       const name = createHash("sha256").update(job.sessionId).digest("hex") + ".json";
       await unlink(join(directory(), name)).catch(error => { if (error.code !== "ENOENT") throw error; });
     }
-    await store.advanceSessionErasure(job.sessionId,"complete");
+    while ((await checkpoint(() => store.advanceSessionErasure(job.sessionId,"complete")))?.pendingReceipts) {
+      await delay(1);
+    }
     return {ok:true,deleted:true,sessionId:job.sessionId,logicalSessionId:job.logicalSessionId,providerDeleted:true};
   }
   async function drain(job, context) {

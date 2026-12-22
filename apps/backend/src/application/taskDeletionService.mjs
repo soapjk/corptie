@@ -670,9 +670,13 @@ export class TaskDeletionService {
       if (input.reservation && ids.size || [...ids].some(id => !input.target.sessionIds.includes(id))) throw scopeChanged();
       // The artifact binding is the public projection. Dispose it while that
       // projection still exists, before erasure detaches its session references.
+      const task = input.quickCleanup ? null : await this.store.getWorkerSession(workerSessionId);
+      // A delegated session derives its authority from the live primary
+      // projection. Retire that projection last, including on a resumed pass.
+      if (task?.legacy_session_id && ids.delete(task.legacy_session_id)) ids.add(task.legacy_session_id);
       if (operationId && !input.quickCleanup) await this.store.updateWorkerSessionDeletionOperation(operationId, { stage: "artifact_cleanup" });
       const artifactCleanup = input.quickCleanup ? {disposition:"retain",preserved:true} : await this.handleArtifacts({
-        task: await this.store.getWorkerSession(workerSessionId), artifacts: plan.artifacts,
+        task, artifacts: plan.artifacts,
         disposition: artifactDisposition, operationId, actor
       });
       if (operationId && !resumeStage) await this.store.updateWorkerSessionDeletionOperation(operationId, { stage: "session_cleanup" });

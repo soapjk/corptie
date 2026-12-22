@@ -171,15 +171,15 @@ test("competing workers recheck leases under the writer and preserve poll versio
 test("mailbox redirection starts with the task recipients, including deleted sessions, and ignores started mail", () => {
   const db = new DatabaseSync(":memory:");
   try {
-    db.exec(`CREATE TABLE sessions(id PRIMARY KEY,deleted_at);
-      CREATE TABLE logical_sessions(logical_session_id PRIMARY KEY,legacy_session_id UNIQUE);
+    db.exec(`CREATE TABLE sessions(id PRIMARY KEY,deleted_at,session_kind,project_id);
+      CREATE TABLE logical_sessions(logical_session_id PRIMARY KEY,legacy_session_id UNIQUE,deleted_at,session_kind,project_id);
       CREATE TABLE session_mailbox_messages(sequence INTEGER PRIMARY KEY,message_id,recipient_session_id,operation_id,
         disposition DEFAULT 'pending',channel_delivery_id,adopted_turn_id,intent,authorization_json DEFAULT '{"purpose":"shadow_report"}');
       CREATE INDEX idx_session_mailbox_pending ON session_mailbox_messages(recipient_session_id,disposition,intent,sequence);
-      CREATE TABLE agent_operations(operation_id PRIMARY KEY,status,target_turn_id,started_at,source_json DEFAULT '{}',execution_evidence_json DEFAULT '{}');
-      INSERT INTO sessions VALUES('s','deleted'),('peer',NULL);
-      INSERT INTO logical_sessions VALUES('owner','s'),('outside','peer');
-      INSERT INTO agent_operations(operation_id,status,started_at) VALUES('a','cancelled',NULL),('b','queued',1),('c','queued',NULL);
+      CREATE TABLE agent_operations(operation_id PRIMARY KEY,session_id,status,target_turn_id,started_at,source_json DEFAULT '{}',execution_evidence_json DEFAULT '{}');
+      INSERT INTO sessions VALUES('s','deleted','worker','p'),('peer',NULL,'worker','p');
+      INSERT INTO logical_sessions VALUES('owner',NULL,'deleted','worker','p'),('outside','peer',NULL,'worker','p');
+      INSERT INTO agent_operations(operation_id,session_id,status,started_at) VALUES('a','s','cancelled',NULL),('b','s','queued',1),('c','peer','queued',NULL);
       INSERT INTO session_mailbox_messages(message_id,recipient_session_id,operation_id) VALUES('one','owner','a'),('two','owner','b'),('three','outside','c');`);
     const moved = [];
     const store = { selectAll(sql, args) {
@@ -189,7 +189,7 @@ test("mailbox redirection starts with the task recipients, including deleted ses
     } };
     const context = { store, owner: () => ({ task: { id: "owner" } }), resolveRecipient: () => ({ status: "ready", sessionId: "new" }) };
     const mailbox = { retargetUnstarted(id) { moved.push(id); return true; } };
-    const run = probe => CoordinationShadowDatabaseService.prototype.reconcileMailbox.call(context, mailbox, "main", probe);
+    const run = probe => CoordinationShadowDatabaseService.prototype.reconcileMailbox.call(context, mailbox, "main", probe, "owner");
     assert.equal(run(true), true);
     assert.deepEqual(moved, []);
     run(false);

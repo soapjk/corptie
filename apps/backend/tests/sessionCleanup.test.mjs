@@ -126,6 +126,36 @@ test("erasure refuses a different worker before touching provider or coordinatio
   }),{code:"CLEANUP_SCOPE_CHANGED"});
 });
 
+test("a rolled-back checkpoint retries only the write, never the Provider or resource deletion", async()=>{
+  const job={sessionId:"one",historyPage:0,threads:[{providerId:"test",providerSessionId:"native"}]};
+  let pages=0,provider=0,threads=0,reclaim=0,finishes=0;
+  const rollback=()=>{throw Object.assign(new Error("rolled back"),{code:"STORE_WRITE_NOT_COMMITTED"});};
+  const store={
+    drainSessionErasurePage(){if(!pages++)rollback();return {...job,historyPage:null};},
+    advanceSessionErasure(id,target){
+      assert.equal(id,job.sessionId);
+      if(target!=="complete"){if(!threads++)rollback();return;}
+      if(!finishes++)rollback();
+      if(finishes===2)return {pendingReceipts:true};
+    }
+  };
+  const service=createSessionErasure({store,registry:{invoke(){provider++;}},
+    resources:{reclaimSession(){reclaim++;}}});
+  assert.equal((await service.drain(job)).deleted,true);
+  assert.deepEqual({pages,provider,threads,reclaim,finishes},{pages:2,provider:1,threads:2,reclaim:1,finishes:3});
+});
+
+test("uncertain or permanently failing checkpoints stop before reporting deletion success", async()=>{
+  for (const [code,expected] of [["STORE_WRITE_TIMEOUT",1],["STORE_WRITE_NOT_COMMITTED",4]]) {
+    let calls=0;
+    const service=createSessionErasure({store:{advanceSessionErasure(){
+      calls++;throw Object.assign(new Error(code),{code});
+    }}});
+    await assert.rejects(service.drain({sessionId:"one",threads:[]}),{code});
+    assert.equal(calls,expected);
+  }
+});
+
 test("a changed erasure owner stops the resumed job before provider deletion", async () => {
   const job={sessionId:"public",logicalSessionId:"session:owner",workerSessionId:"session:owner",historyPage:1};
   const store={drainSessionErasurePage:()=>({...job,logicalSessionId:"session:other",historyPage:null,threads:[]})};

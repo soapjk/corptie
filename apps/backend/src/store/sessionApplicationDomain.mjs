@@ -509,8 +509,10 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       const job = JSON.parse(row.targets_json);
       if (target === "complete") {
         if (job.threads.length) fail("SESSION_PROVIDER_CLEANUP_PENDING");
+        if (job.historyPage != null) fail("SESSION_HISTORY_CLEANUP_PENDING");
+        const ids = [sessionId, job.logicalSessionId ?? sessionId];
+        if (!removeSessionReceipts(store, ids, 64)) return { pendingReceipts: true };
         if (job.cleanupOperationId) {
-          if (job.historyPage != null) fail("SESSION_HISTORY_CLEANUP_PENDING");
           // Commit the handoff in the very transaction that retires the job.
           // A later sweep for a failed operation must not revive that operation.
           store.db.run(`UPDATE session_deletion_operations SET stage='finalizing',
@@ -518,8 +520,6 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
             WHERE operation_id=? AND worker_session_id=? AND state='running' AND stage='session_cleanup'`,
             [new Date().toISOString(),job.cleanupOperationId,job.workerSessionId]);
         }
-        const ids = [sessionId, job.logicalSessionId ?? sessionId];
-        removeSessionReceipts(store, ids);
         store.db.run("DELETE FROM session_erasure_observations WHERE session_id=?", [sessionId]);
         store.db.run("DELETE FROM erased_session_ids WHERE id IN (?,?)", ids);
         store.db.run("DELETE FROM session_erasure_jobs WHERE session_id=?", [sessionId]);

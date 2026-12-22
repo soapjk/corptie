@@ -58,10 +58,25 @@ async function fixture(t,{lostAcknowledgement=false,providerFailures=0,worker=fa
   restart:async()=>{await store.close();store=new AsyncCorptieStore({...paths,readConcurrency:1,startupTimeoutMs:10000});await store.initialize();core=new AsyncCollaborationCore({store});}};
 }
 
-test("ordinary worker deletion finishes after erasing its runtime session without a sandbox", async t=>{
+for (const delegated of [false,true]) test("worker deletion keeps the primary route until its delegates retire (delegated="+delegated+")", async t=>{
   const f=await fixture(t,{worker:true});
   const workerId=f.input.workerSessionId;
   f.seed.closeSession(f.input.id);
+  const shadowId="session:shadow";
+  if (delegated) {
+    const projectId=f.input.projectId, agentId=f.agent.agentId;
+    f.seed.createWorkerSession({id:shadowId,title:"Delegate",projectId,mainAgentId:agentId});
+    f.seed.createSession({id:shadowId,workerSessionId:shadowId,sessionKind:"worker",projectId,agentId,
+      title:"Delegate",provider:"test",status:"complete"});
+    f.seed.createLogicalSessionRoute({logicalSessionId:shadowId,legacySessionId:shadowId,sessionKind:"worker",projectId,
+      providerThreadId:"native:shadow",providerSessionId:"native:shadow",providerId:"test",bindingId:"binding:shadow",
+      boundCwd:f.directory,sessionName:"Delegate"});
+    f.seed.db.run(`INSERT INTO coordination_shadow_sessions
+      (main_session_id,parent_worker_session_id,shadow_session_id,state,scope_json,created_at,updated_at)
+      VALUES(?,?,?,'ready','{}','now','now')`,[workerId,workerId,shadowId]);
+    f.seed.upsertTimelineItemProjection(shadowId,{id:"shadow:item",type:"agentMessage",text:"Delegate message"});
+    assert.deepEqual((await f.store.listSessionsByWorkerSession(workerId)).map(s=>s.id),[workerId,shadowId]);
+  }
   const app=f.application();
   const sandbox=new ManagedSandboxStartupCoordinator({store:f.store,providerProjectSessionPort:{},root:join(f.directory,"spaces")});
   f.seed.upsertTimelineItemProjection("session:unrelated",{id:"item:other",type:"agentMessage",text:"Stay"});
@@ -78,11 +93,48 @@ test("ordinary worker deletion finishes after erasing its runtime session withou
   await deletion.inFlight.get(operation.operationId);
   const settled=await deletion.getOperation(operation.operationId);
   assert.equal(settled.state,"succeeded",settled.errorMessage);
-  assert.deepEqual(settled.result.resources.deletedSessionIds,[f.input.id]);
+  assert.deepEqual(settled.result.resources.deletedSessionIds,delegated?[shadowId,f.input.id]:[f.input.id]);
   assert.equal((await deletion.request(workerId,input,actor)).idempotentReplay,true);
-  assert.deepEqual(f.calls,["native:delete"]);
+  assert.deepEqual(f.calls,delegated?["native:shadow","native:delete"]:["native:delete"]);
+  assert.equal(f.seed.selectOne("SELECT 1 FROM sessions WHERE id IN (?,?)",[workerId,shadowId]),null);
+  assert.equal(f.seed.selectOne("SELECT 1 FROM session_items WHERE session_id IN (?,?)",[workerId,shadowId]),null);
+  assert.equal(f.seed.selectOne("SELECT 1 FROM coordination_shadow_sessions WHERE main_session_id=?",[workerId]),null);
   assert.equal(f.seed.selectOne("SELECT deletion_status FROM logical_sessions WHERE logical_session_id=?",[workerId]).deletion_status,"deleted");
   assert.equal(f.seed.selectOne("SELECT text FROM session_items WHERE session_id='session:unrelated'").text,"Stay");
+});
+
+test("receipt pages survive restart and leave unrelated history and sync revisions intact", async t=>{
+  const f=await fixture(t), {seed,input}=f;
+  const ref=await f.resolve(input.id);
+  await f.store.removeSessionApplicationBinding(ref,{providerDeleted:true});
+  await assert.rejects(f.store.advanceSessionErasure(input.id,"complete"),{code:"SESSION_HISTORY_CLEANUP_PENDING"});
+  while ((await f.store.drainSessionErasurePage(input.id))?.historyPage!=null) {}
+  seed.runInTransaction(()=>{
+    for(let i=0;i<350;i++){
+      const owner=i===349?"session:unrelated":i%2?input.id:ref.logicalSessionId;
+      seed.db.run("INSERT INTO store_write_receipts VALUES(?,?,?,?)",["bulk:"+i,"test","{}","now"]);
+      seed.db.run("INSERT INTO store_write_receipt_owners VALUES(?,?)",[owner,"bulk:"+i]);
+      seed.db.run("INSERT INTO session_sync_summary_changes VALUES(?,?,?)",["scope",i,owner]);
+      seed.db.run("INSERT INTO state_change_log VALUES(?,'session',?,'upsert','now')",[100000+i,owner]);
+    }
+  });
+  const count=()=>seed.selectOne("SELECT count(*) n FROM store_write_receipt_owners WHERE owner_id IN (?,?)",
+    [input.id,ref.logicalSessionId]).n;
+  const before=count();
+  assert.deepEqual(await f.store.advanceSessionErasure(input.id,"complete"),{pendingReceipts:true});
+  assert.ok(count()<before && count()>=before-128);
+  assert.ok(seed.selectOne("SELECT 1 FROM erased_session_ids WHERE id=?",[input.id]));
+  assert.ok(await f.store.readSessionErasure(input.id));
+  await f.restart();
+  await f.application().deleteSession(input.id);
+  assert.equal(count(),0);
+  assert.equal(await f.store.readSessionErasure(input.id),null);
+  assert.equal(seed.selectOne("SELECT count(*) n FROM session_sync_summary_changes WHERE project_id='scope' AND session_id=''").n,349);
+  assert.equal(seed.selectOne("SELECT count(*) n FROM state_change_log WHERE revision>=100000 AND entity_type='protocol' AND entity_id=''").n,349);
+  assert.ok(seed.selectOne("SELECT 1 FROM store_write_receipts WHERE request_id='bulk:349'"));
+  assert.ok(seed.selectOne("SELECT 1 FROM state_change_log WHERE revision=100349 AND entity_id='session:unrelated'"));
+  assert.ok(seed.selectOne("SELECT 1 FROM session_sync_summary_changes WHERE revision=349 AND session_id='session:unrelated'"));
+  assert.deepEqual(f.calls,[]);
 });
 
 async function cleanupFixture(t) {

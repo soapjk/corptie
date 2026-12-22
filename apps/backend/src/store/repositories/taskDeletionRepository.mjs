@@ -259,6 +259,10 @@ export class TaskDeletionRepository {
           [item.deletion_worktree_removed_at,id,item.project_id,item.deletion_worktree_removed_at,id]);
       }
       this.db.run("UPDATE repository_integration_runs SET conflict_worker_session_id=NULL WHERE conflict_worker_session_id=?", [id]);
+      this.db.run(`DELETE FROM coordination_shadow_sessions
+        WHERE main_session_id=? AND parent_worker_session_id=?
+          AND NOT EXISTS (SELECT 1 FROM logical_sessions l
+            WHERE l.logical_session_id=coordination_shadow_sessions.shadow_session_id)`, [id,id]);
       this.db.run("DELETE FROM session_delivery_worktrees WHERE worker_session_id=?", [id]);
       this.db.run("DELETE FROM session_summary_jobs WHERE worker_session_id=?", [id]);
       this.db.run("DELETE FROM session_summary_versions WHERE worker_session_id=?", [id]);
