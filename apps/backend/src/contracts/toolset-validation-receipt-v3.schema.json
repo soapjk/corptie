@@ -64,7 +64,7 @@
       "required": [
         "logicalSessionId",
         "workId",
-        "workerSessionId",
+        "taskId",
         "repositoryId",
         "worktreeId",
         "startupBindingRef"
@@ -79,7 +79,7 @@
           "type": "string",
           "pattern": "^work:[0-9a-f-]+$"
         },
-        "workerSessionId": {
+        "taskId": {
           "type": "string",
           "minLength": 1,
           "maxLength": 512

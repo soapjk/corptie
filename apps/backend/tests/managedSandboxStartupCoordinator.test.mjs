@@ -34,14 +34,14 @@ for (const { dispatchInitialTurn, refuse } of [
       id: "work:plain", name: "Plain", workspaceId: "workspace:plain",
       contributorAgentIds: [agent.agentId]
     }));
-    const task = (await projectService.createTask({
-      id: "task:plain", projectId: project.id, title: "Write_docs", mainAgentId: agent.agentId
-    }, refuse ? { creationPending: true, creationOrigin: { originType: "direct_user", operationId: "task:plain" } } : {}));
+    const task = (await projectService.createWorkerSession({
+      id: "session:plain", projectId: project.id, title: "Write_docs", mainAgentId: agent.agentId
+    }, refuse ? { creationPending: true, creationOrigin: { originType: "direct_user", operationId: "session:plain" } } : {}));
     store.createSession({ id: "session:source", provider: "codex-app-server", title: "Project discussion",
       sessionKind: "projectChat", projectId: project.id, agentId: agent.agentId, cwd: source });
     store.createLogicalSessionRoute({ logicalSessionId: "logical:source", legacySessionId: "session:source",
       providerId: "codex-app-server", providerSessionId: "sandbox-source", providerThreadId: "sandbox-source",
-      boundCwd: source, sessionName: "Project discussion" });
+      sessionKind: "projectChat", projectId: project.id, boundCwd: source, sessionName: "Project discussion" });
     let createdCwd = null;
     const sessionStarted = Promise.withResolvers();
     const port = projectWorkspaceTestStore(store);
@@ -61,24 +61,25 @@ for (const { dispatchInitialTurn, refuse } of [
         assert.equal(await readFile(join(createdCwd, "AGENTS.md"), "utf8"), "test instructions");
         sessionStarted.resolve();
         if (refuse) throw new Error("provider refused");
-        store.createSession({
-          id: "codex:sandbox", title: "Write docs", provider: "codex-app-server",
+        assert.equal(input.reservedSessionId, task.id);
+        store.upsertSession({
+          id: task.id, status: "idle", title: "Write docs", provider: "codex-app-server",
           agentId: agent.agentId, sessionKind: "worker", projectId: project.id,
-          taskId: task.id, cwd: createdCwd, external: {
+          workerSessionId: task.id, cwd: createdCwd, external: {
             provider: "codex-app-server", threadId: "sandbox-thread", cwd: createdCwd
-          }, deferTaskProjection: true
+          }, deferWorkerSessionProjection: true
         });
         store.createLogicalSessionRoute({
-          logicalSessionId: "logical:sandbox", legacySessionId: "codex:sandbox",
+          logicalSessionId: task.id, legacySessionId: task.id,
           providerThreadId: "sandbox-thread", providerSessionId: "sandbox-thread",
-          providerId: "codex-app-server", boundCwd: createdCwd, sessionName: "Write docs"
+          sessionKind: "worker", projectId: project.id, providerId: "codex-app-server", boundCwd: createdCwd, sessionName: "Write docs"
         });
-        return store.getSession("codex:sandbox");
+        return store.getSession(task.id);
       },
       async activateSession(input) {
         if (input.dispatchInitialTurn) {
           dispatches++;
-          assert.equal(store.getTask(task.id).current_session_id, "codex:sandbox");
+          assert.equal(store.getWorkerSession(task.id).legacy_session_id, task.id);
           assert.equal(input.initialPrompt, "Start here");
         }
         assert.equal(filesReady, true);
@@ -95,7 +96,7 @@ for (const { dispatchInitialTurn, refuse } of [
       store:startupStore, providerProjectSessionPort, root: join(dataRoot, "execution-spaces")
     });
     const command = {
-      taskId: task.id, assigneeAgentId: agent.agentId,
+      workerSessionId: task.id, assigneeAgentId: agent.agentId,
       providerId: "codex-app-server", idempotencyKey: "plain-start",
       sourceSessionId: "logical:source", dispatchInitialTurn, ...(dispatchInitialTurn ? { initialPrompt: "Start here" } : {})
     };
@@ -112,16 +113,16 @@ for (const { dispatchInitialTurn, refuse } of [
       const { inspectTaskWorktree } = createTaskWorktreeOperations({ store: port });
       const deletion = new TaskDeletionService({
         store: port, inspectWorktree: inspectTaskWorktree,
-        authorize: ({ actor, task }) => port.readTaskDeletionAuthorization(actor, task.id),
+        authorize: ({ actor, task }) => port.readWorkerSessionDeletionAuthorization(actor, task.id),
         removeWorktree: async () => assert.fail("no Git access"),
         deleteSession: async () => assert.fail("no Provider session"),
         handleArtifacts: async ({ artifacts }) => assert.deepEqual(artifacts, []),
-        cleanupExecutionSpaces: id => coordinator.cleanupForTaskDeletion(id)
+        cleanupExecutionSpaces: id => coordinator.cleanupForWorkerSessionDeletion(id)
       });
       const result = await deletion.deleteFailedStartupSession(status.reservedSessionId,
         { type: "user", id: "user:local-macos" }, status);
       assert.equal(result.deleted, true);
-      assert.deepEqual(store.listSessionsByTask(task.id), []);
+      assert.deepEqual(store.listSessionsByWorkerSession(task.id), []);
       assert.equal(store.selectOne("SELECT 1 FROM sessions WHERE id=?", [status.reservedSessionId]), null);
       assert.equal(store.selectOne("SELECT 1 FROM execution_spaces WHERE reserved_session_id=?", [status.reservedSessionId]), null);
       await assert.rejects(access(createdCwd), {code: "ENOENT"});
@@ -136,18 +137,23 @@ for (const { dispatchInitialTurn, refuse } of [
     assert.equal(await readFile(join(createdCwd, "brief.md"), "utf8"), "original");
     await writeFile(join(createdCwd, "brief.md"), "sandbox change");
     assert.equal(await readFile(join(source, "brief.md"), "utf8"), "original");
-    const execution = store.selectOne("SELECT * FROM execution_spaces WHERE task_id=?", [task.id]);
+    const execution = store.selectOne("SELECT * FROM execution_spaces WHERE worker_session_id=?", [task.id]);
     assert.equal(execution.status, "ready");
     assert.equal(execution.strategy, "managedSandbox");
-    assert.equal(store.getTask(task.id).current_session_id, "codex:sandbox");
+    assert.equal(store.getWorkerSession(task.id).legacy_session_id, task.id);
     assert.equal((await coordinator.start(command, authorization)).idempotentReplay, true);
     assert.equal(dispatches, dispatchInitialTurn ? 1 : 0);
     assert.equal(started.turnDispatch.status, dispatchInitialTurn ? "accepted" : "deferred");
-    store.markTaskDeletion(task.id, "deleting", null);
-    await coordinator.cleanupForTaskDeletion(task.id);
+    store.db.run("UPDATE execution_spaces SET receipt_json=json_set(receipt_json,'$.providerResourceId','other') WHERE execution_space_id=?",
+      [execution.execution_space_id]);
+    await assert.rejects(coordinator.start(command, authorization), { code: "START_READY_COMMIT_CONFLICT" });
+    store.db.run("UPDATE execution_spaces SET receipt_json=? WHERE execution_space_id=?", [execution.receipt_json, execution.execution_space_id]);
+    assert.equal(dispatches, dispatchInitialTurn ? 1 : 0);
+    store.markWorkerSessionDeletion(task.id, "deleting", null);
+    await coordinator.cleanupForWorkerSessionDeletion(task.id);
     await assert.rejects(access(createdCwd));
     assert.equal(await readFile(join(source, "brief.md"), "utf8"), "original");
-    assert.equal(store.selectOne("SELECT status FROM execution_spaces WHERE task_id=?", [task.id]).status, "released");
+    assert.equal(store.selectOne("SELECT status FROM execution_spaces WHERE worker_session_id=?", [task.id]).status, "released");
   } finally {
     await store.close();
     await rm(directory, { recursive: true, force: true });

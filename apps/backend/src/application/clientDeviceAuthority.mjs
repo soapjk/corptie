@@ -77,8 +77,16 @@ export class ClientDeviceAuthority {
     await rename(file, join(this.directory, "devices.json"));
   }
 
+  // Order a short publication transaction with grant changes. Never hold
+  // this queue while starting a Provider or copying a conversation.
+  withStableDeviceGrants(action) {
+    const operation = this.tail.then(() => action());
+    this.tail = operation.then(() => {}, () => {});
+    return operation;
+  }
+
   change(action) {
-    const operation = this.tail.then(async () => {
+    return this.withStableDeviceGrants(async () => {
       const next = structuredClone(this.state);
       const result = action(next);
       if (next.hostShares) {
@@ -98,8 +106,6 @@ export class ClientDeviceAuthority {
       if (outstanding.length) this.onHostReleasePending?.();
       return result;
     });
-    this.tail = operation.catch(() => {});
-    return operation;
   }
 
   checkAdmin(value) {

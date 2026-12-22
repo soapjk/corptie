@@ -91,7 +91,7 @@ test("Dynamic Tool and real HTTP wiring create one deferred bound Worker Session
     };
 
     let applicationService;
-    let workerSessionId;
+    let workerProjectionId;
     const calls = { create: 0, bind: 0, activate: 0 };
     const coordinator = new ProjectSessionStartupCoordinator({
       store: port,
@@ -106,17 +106,18 @@ test("Dynamic Tool and real HTTP wiring create one deferred bound Worker Session
       }),
       inspectWorktree: async ({ allocation }) => allocation,
       providerProjectSessionPort: {
-        createSession: async ({ taskId, assigneeAgentId, providerId, workspace, reservedSessionId, taskTitle }) => {
+        createSession: async ({ workerSessionId, assigneeAgentId, providerId, workspace, reservedSessionId, taskTitle }) => {
           calls.create += 1;
           assert.ok(reservedSessionId);
-          workerSessionId = reservedSessionId;
+          workerProjectionId = reservedSessionId;
+          assert.equal(workerSessionId, reservedSessionId);
           store.upsertSession({
             id: reservedSessionId, title: taskTitle, status: "completed", provider: providerId,
             agentId: assigneeAgentId, sessionKind: "worker", projectId: project.id,
-            taskId, cwd: workspace.canonicalWorktreePath, deferTaskProjection: true
+            workerSessionId, cwd: workspace.canonicalWorktreePath, deferWorkerSessionProjection: true
           });
           store.createLogicalSessionRoute({
-            logicalSessionId: "session:worker", legacySessionId: reservedSessionId,
+            logicalSessionId: workerSessionId, legacySessionId: reservedSessionId,
             providerThreadId: "thread:worker", providerSessionId: "provider:worker",
             providerId, boundCwd: workspace.canonicalWorktreePath, sessionName: taskTitle,
             sessionKind: "worker", projectId: project.id
@@ -150,7 +151,7 @@ test("Dynamic Tool and real HTTP wiring create one deferred bound Worker Session
             [receipt.startupOperationId]
           ).state, "ready");
           store.appendSessionEvent({
-            eventId: "event:initial-turn", sessionId: workerSessionId, type: "SessionUserMessageCreated",
+            eventId: "event:initial-turn", sessionId: workerProjectionId, type: "SessionUserMessageCreated",
             producer: "corptie", surface: true, payload: { text: "Initial Turn" }
           });
         },
@@ -192,17 +193,17 @@ test("Dynamic Tool and real HTTP wiring create one deferred bound Worker Session
     });
 
     assert.equal(started.executionStatus, "idle");
-    assert.equal(started.session.sessionId, "session:worker");
+    assert.equal(started.session.sessionId, started.task.id);
     assert.deepEqual(calls, { create: 1, bind: 1, activate: 0 });
-    const task = store.getTask(started.task.id);
-    assert.equal(task.main_agent_id, agent.agentId);
-    const worker = store.getLogicalSession("session:worker");
-    assert.equal(worker.legacySessionId, workerSessionId);
-    assert.equal(task.current_session_id, worker.legacySessionId);
+    const task = store.getWorkerSession(started.task.id);
+    assert.equal(task.role_id, agent.agentId);
+    const worker = store.getLogicalSession(started.task.id);
+    assert.equal(worker.legacySessionId, workerProjectionId);
+    assert.equal(task.legacy_session_id, worker.legacySessionId);
     assert.equal(worker.activeBinding.providerSessionId, "provider:worker");
     assert.equal(task.lifecycle_state, "in_progress");
     assert.equal(task.execution_status, "idle");
-    assert.equal(store.listSessionEvents(task.current_session_id).some(
+    assert.equal(store.listSessionEvents(task.legacy_session_id).some(
       (event) => event.payload?.text === "Initial Turn"
     ), false);
 

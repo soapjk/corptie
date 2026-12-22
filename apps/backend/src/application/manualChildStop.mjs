@@ -16,7 +16,7 @@ export function recordManualChildStop(store, sessionId, turnId, source) {
   if (!operation) return;
   const evidence = { ...operation.executionEvidence,
     manualChildStop: { actor: "user", turnId: turnId ?? operation.targetTurnId ?? null, occurredAt: new Date().toISOString() } };
-  store.records.manualChildStop.saveExecutionEvidence(JSON.stringify(evidence), operation.taskId);
+  store.records.manualChildStop.saveExecutionEvidence(JSON.stringify(evidence), operation.operationId);
   store.scheduleSave();
   return true;
 }

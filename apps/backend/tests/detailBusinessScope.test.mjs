@@ -165,8 +165,9 @@ test("service await-time revocation clears scoped journals and never advances a 
 
 test("detail scope binds public links to one live worker and rejects stale or delegated owners", () => {
   const logical = { logicalSessionId: "logical:worker", legacySessionId: "session:link", sessionKind: "worker", projectId: "p" };
-  const session = { id: logical.legacySessionId, workerSessionId: logical.logicalSessionId, sessionKind: "worker", projectId: "p" };
-  const worker = { id: logical.logicalSessionId, legacy_session_id: session.id, project_id: "p", parent_logical_session_id: "logical:parent" };
+  const session = { id: logical.legacySessionId, workerSessionId: logical.logicalSessionId, sessionKind: "worker", projectId: "p", agentId: "role" };
+  const worker = { id: logical.logicalSessionId, logical_session_id: logical.logicalSessionId, session_kind: "worker",
+    legacy_session_id: session.id, project_id: "p", role_id: session.agentId, parent_logical_session_id: "logical:parent" };
   const parent = { id: "logical:parent", legacy_session_id: "session:parent", project_id: "p" };
   const store = {
     getLogicalSession: id => id === logical.logicalSessionId ? logical : null,
@@ -179,7 +180,8 @@ test("detail scope binds public links to one live worker and rejects stale or de
   assert.equal(readDetailDocumentScope(store, logical.logicalSessionId).parentSessionId, parent.id);
   parent.project_id = "another";
   assert.equal(readDetailDocumentScope(store, session.id).parentSessionId, null);
-  for (const overrides of [{ project_id: "another" }, { legacy_session_id: "another" }, { deleted_at: "now" }]) {
+  for (const overrides of [{ project_id: "another" }, { legacy_session_id: "another" }, { deleted_at: "now" },
+    { role_id: "another" }, { logical_session_id: "another" }, { deletion_status: "deleting" }]) {
     const stale = { ...store, getWorkerSession: () => ({ ...worker, ...overrides }) };
     assert.throws(() => readDetailDocumentScope(stale, session.id, null, true), { code: "DETAIL_SCOPE_CHANGED" });
   }

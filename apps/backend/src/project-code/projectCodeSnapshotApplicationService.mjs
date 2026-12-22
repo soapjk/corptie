@@ -1,3 +1,4 @@
+import { startupReceiptWorkerId } from "../contracts/projectSessionStartupReceipt.mjs";
 import { contractError, validateProjectCodeReceipt } from "./projectCodeContracts.mjs";
 
 export class ProjectCodeSnapshotApplicationService {
@@ -41,7 +42,7 @@ export class ProjectCodeSnapshotApplicationService {
       || startupReceipt.worktreeId !== logical.activeBinding.worktreeId
       || startupReceipt.canonicalWorktreePath !== logical.activeBinding.boundCwd
       || startupReceipt.projectId !== ownership.projectId
-      || startupReceipt.workerSessionId !== ownership.workerSessionId) {
+      || startupReceiptWorkerId(startupReceipt) !== ownership.workerSessionId) {
       throw contractError("STARTUP_BINDING_STALE", "Snapshot request does not match the active authoritative Worker Session route.");
     }
     return {

@@ -24,6 +24,11 @@ test("same Agent parallel Workers read project Artifacts but mutate only exact S
         projectId: "work:parallel", workerSessionId: `session:${suffix}`
       });
       store.bindSessionToWorkerSession(`session:${suffix}`, `session:${suffix}`, "work:parallel");
+      store.createLogicalSessionRoute({
+        logicalSessionId: `session:${suffix}`, legacySessionId: `session:${suffix}`,
+        providerId: "codex-app-server", providerThreadId: `thread:${suffix}`,
+        providerSessionId: `native:${suffix}`, boundCwd: directory, sessionName: suffix
+      });
     }
     const service = new ArtifactService({ store, contentRoot: join(directory, "artifacts") });
     await service.initialize();
@@ -66,12 +71,14 @@ test("same Agent parallel Workers read project Artifacts but mutate only exact S
     store.updateAgent(agent.agentId, { currentSessionId: "session:b" });
     assert.equal((await service.get(context("a"), artifactA.artifactId, pinned(artifactA))).content, "a");
     assert.equal((await service.get(context("b"), artifactB.artifactId, pinned(artifactB))).content, "b");
-    store.db.run("UPDATE logical_sessions SET legacy_session_id = NULL WHERE session_kind='worker' AND logical_session_id = ?", ["session:a"]);
+    assert.throws(() => store.db.run("UPDATE logical_sessions SET legacy_session_id = NULL WHERE logical_session_id = 'session:a'"),
+      /WORKER_SESSION_PROJECTION_IMMUTABLE/);
+    store.db.run("UPDATE logical_sessions SET routing_version=routing_version+1 WHERE logical_session_id='session:a'");
     await assert.rejects(() => service.get(context("a"), artifactA.artifactId, pinned(artifactA)), {
       code: "ARTIFACT_SESSION_BINDING_INVALID"
     });
   } finally {
-    store.close();
+    await store.close();
     await rm(directory, { recursive: true, force: true });
   }
 });

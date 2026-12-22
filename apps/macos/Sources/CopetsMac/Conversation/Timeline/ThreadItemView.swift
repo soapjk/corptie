@@ -80,7 +80,7 @@ struct ThreadItemView: View {
                 Divider()
                     .overlay(CorptiePalette.collaborationBorder.opacity(0.42))
                 if collaborationConfirmationStatus == "pending" {
-                    Text(L10n("确认后将创建新任务和会话，并发送这条消息。"))
+                    Text(L10n("确认后将创建新会话，并发送这条消息。"))
                         .font(.caption).foregroundStyle(CorptiePalette.secondaryText).padding(10)
                 }
 
@@ -113,7 +113,7 @@ struct ThreadItemView: View {
                             collaborationConfirmationField(
                                 icon: "person.badge.plus",
                                 label: L10n("目标 Session"),
-                                value: L10n("确认后创建目标 CorptieTask 与 Session")
+                                value: L10n("将创建新会话")
                             )
                         }
                         if let sourceProject = collaborationProject(

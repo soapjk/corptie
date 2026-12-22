@@ -1,3 +1,4 @@
+import { startupReceiptWorkerId } from "../contracts/projectSessionStartupReceipt.mjs";
 import {
   canonicalJson, contractError, dependencyManifestIdentity,
   requireClosedObject,
@@ -81,7 +82,7 @@ export function validateStartupBindingReceipt(receipt, expected, ref) {
   if (!plain(receipt) || receipt.schemaVersion !== 2 || receipt.status !== "ready"
     || receipt.startupOperationId !== ref.startupOperationId || receipt.receiptHash !== ref.startupReceiptHash
     || receipt.logicalSessionId !== expected.logicalSessionId || receipt.projectId !== expected.projectId
-    || receipt.workerSessionId !== expected.workerSessionId || receipt.repositoryId !== expected.repositoryId
+    || !expected.workerSessionId || startupReceiptWorkerId(receipt) !== expected.workerSessionId || receipt.repositoryId !== expected.repositoryId
     || receipt.worktreeId !== expected.worktreeId) fail("STARTUP_BINDING_INVALID");
   if (Object.hasOwn(receipt, "receiptId") || Object.hasOwn(receipt, "artifactRef")) fail("STARTUP_BINDING_INVALID");
   return receipt;

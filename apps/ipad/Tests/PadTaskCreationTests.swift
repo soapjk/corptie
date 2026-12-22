@@ -338,6 +338,79 @@ struct PadTaskCreationTests {
         #expect(!encoded.contains("task:old"))
     }
 
+    @Test func unresolvedLegacyParentStaysLocalAcrossReconnectAndPushedReceipts() async throws {
+        let (state, connection, defaults, name) = try await fixture()
+        defer { defaults.removePersistentDomain(forName: name) }
+        state.flush()
+        let key = try #require(defaults.dictionaryRepresentation().keys.first { $0.hasPrefix("taskCreation:") })
+        let original = Data(#"""
+        {"draft":{"title":"Draft","roleID":"role","providerID":"engine","model":"","reasoning":"","priority":"medium",
+                  "parentTaskId":"task:old"},
+         "pending":{"sourceSessionID":"","input":{"requestId":"request_saved","projectId":"project:a",
+             "title":"Saved","mainAgentId":"role","providerId":"engine","parentTaskId":"task:old"}}}
+        """#.utf8)
+        defaults.set(original, forKey: key)
+        let restored = PadTaskCreationState(projectID: "project:a", sourceSessionID: "session:other",
+            connection: connection, defaults: defaults)
+        #expect(restored.recoveryBlocked && !restored.canSubmit)
+        await restored.reconcile(connection)
+        await restored.submit(connection)
+        let pushed = Data(#"""
+        {"schemaVersion":1,"requestId":"request_saved","kind":"create_task","sessionId":"",
+         "status":"completed","updatedAt":"now","taskResult":{"projectId":"project:a",
+         "workerSessionId":"session:other","sessionId":"session:runtime"}}
+        """#.utf8)
+        restored.acceptPushed(try JSONDecoder().decode(ClientCommandReceipt.self, from: pushed))
+        restored.flush()
+        #expect(restored.result == nil && restored.pending?.input.requestId == "request_saved")
+        #expect(restored.draft.title == "Draft" && defaults.data(forKey: key) == original)
+        #expect(CreationProtocol.posts == 0 && CreationProtocol.reads == 0)
+    }
+
+    @Test func legacyRuntimeRowAllowsNavigationButCannotTargetTheFirstMessage() async throws {
+        let (state, connection, defaults, name) = try await fixture()
+        defer { defaults.removePersistentDomain(forName: name) }
+        state.flush()
+        let key = try #require(defaults.dictionaryRepresentation().keys.first { $0.hasPrefix("taskCreation:") })
+        let original = Data(#"""
+        {"draft":{"title":"Draft","roleID":"role","providerID":"engine","model":"","reasoning":"","priority":"medium"},
+         "pending":{"sourceSessionID":"","input":{"requestId":"request_saved","projectId":"project:a",
+             "title":"Saved","mainAgentId":"role","providerId":"engine"}},
+         "result":{"taskId":"task:old","sessionId":"session:runtime","projectId":"project:a"}}
+        """#.utf8)
+        defaults.set(original, forKey: key)
+        let restored = PadTaskCreationState(projectID: "project:a", sourceSessionID: "",
+            connection: connection, defaults: defaults, forConversation: true)
+        #expect(restored.result?.sessionId == "session:runtime")
+        #expect(PadConversationCreationReceipt(task: restored) == nil)
+        restored.flush()
+        #expect(defaults.data(forKey: key) == original)
+        #expect(CreationProtocol.posts == 0 && CreationProtocol.reads == 0)
+    }
+
+    @Test func conflictingOfflineParentsPreserveTheOriginalRecordAndBlockResubmission() async throws {
+        let (state, connection, defaults, name) = try await fixture()
+        defer { defaults.removePersistentDomain(forName: name) }
+        state.flush()
+        let key = try #require(defaults.dictionaryRepresentation().keys.first { $0.hasPrefix("taskCreation:") })
+        for fields in [#""parentWorkerSessionId":"session:first","parentLogicalSessionId":"session:second""#,
+                       #""parentTaskId":"session:spoofed""#] {
+            let original = Data(#"""
+            {"draft":{"title":"Draft","roleID":"role","providerID":"engine","model":"","reasoning":"","priority":"medium"},
+             "pending":{"sourceSessionID":"session:a","input":{"requestId":"request_saved","projectId":"project:a",
+             "title":"Saved","mainAgentId":"role","providerId":"engine",\#(fields)}}}
+            """#.utf8)
+            defaults.set(original, forKey: key)
+            let restored = PadTaskCreationState(projectID: "project:a", sourceSessionID: "session:other",
+                                                connection: connection, defaults: defaults)
+            #expect(restored.recoveryBlocked && !restored.canSubmit)
+            await restored.submit(connection)
+            restored.flush()
+            #expect(defaults.data(forKey: key) == original)
+            #expect(CreationProtocol.posts == 0)
+        }
+    }
+
     @Test func savedFailureStaysOnOriginalTaskAndRecoveryIsDurableWithoutAnotherCreate() async throws {
         let (state, connection, defaults, name) = try await fixture()
         defer { defaults.removePersistentDomain(forName: name) }
@@ -561,9 +634,12 @@ private final class CreationProtocol: URLProtocol, @unchecked Sendable {
         }
         let reply: @Sendable () -> Void = { [self] in
             let id = mode == "mismatch" ? "other-request" : Self.lock.withLock { Self.requestID }
-            respond(200, ["schemaVersion": 1, "requestId": id, "sessionId": direct || mode == "directReceipt" ? "" : "session:a", "kind": "create_task",
+            let recovered = mode == "directReceipt"
+            let resultKey = recovered ? "workerSessionResult" : "taskResult"
+            respond(200, ["schemaVersion": 1, "requestId": id, "sessionId": direct || recovered ? "" : "session:a",
+                "kind": recovered ? "create_worker_session" : "create_task",
                 "status": mode == "unknown" ? "unknown" : "completed", "updatedAt": "now",
-                "taskResult": ["workerSessionId": "logical:new", "sessionId": "session:new", "projectId": "project:a", "logicalSessionId": "logical:new"]])
+                resultKey: ["workerSessionId": "logical:new", "sessionId": "session:new", "projectId": "project:a", "logicalSessionId": "logical:new"]])
         }
         if mode == "delayed" { DispatchQueue.global().asyncAfter(deadline: .now() + 0.15, execute: reply) }
         else { reply() }

@@ -275,12 +275,12 @@ export class TaskDeletionService {
     return operations.length;
   }
 
-  async resumeChildDeliveryDeletion(operationId, deliveryId) {
+  async resumeChildDeliveryDeletion(operationId, deliveryId, { retryFailed = false } = {}) {
     const operation = (await this.getOperation(operationId));
     if (operation.input?.actor?.type !== "child_delivery" || operation.input.actor.id !== deliveryId) {
       throw coded("TASK_DELETE_FORBIDDEN", "Deletion is not owned by this delivery.", 403);
     }
-    if (operation.state === "failed" && operation.retryable) {
+    if (retryFailed && operation.state === "failed" && operation.retryable) {
       const replay = await this.#admit(operation.workerSessionId, {...operation.input, idempotencyKey:operation.idempotencyKey}, operation.input.actor);
       if (replay.operation.operationId !== operationId) throw coded("TASK_DELETE_STATE_CONFLICT", "清理作业已变化。", 409);
     }
@@ -707,7 +707,8 @@ export class TaskDeletionService {
   }
 
   #assertDeletionAllowed(plan, input, preparing = false) {
-    if (input.reservation && (plan.associatedSessionCount || plan.childWorkerSessionIds?.length || plan.artifacts.length || plan.worktree)) {
+    if (input.reservation && (plan.associatedSessionCount || plan.childWorkerSessionIds?.length || plan.artifacts.length
+        || (plan.worktree && input.actor?.type !== "startup_cleanup"))) {
       throw coded("TASK_DELETE_SCOPE_INVALID", "清理范围已变化，请刷新启动状态。", 409);
     }
     if (!ARTIFACT_DISPOSITIONS.has(input.artifactDisposition ?? "delete")) throw coded("TASK_ARTIFACT_DISPOSITION_INVALID", "无效的 Artifact 处理方式。", 400);

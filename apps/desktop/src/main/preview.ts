@@ -89,7 +89,7 @@ export class Preview implements Source {
   constructor(private stress = false) {
     this.all.push({ id: 'chat', title: '随手记', projectId: null, sessionKind: 'assistantChat' },
       { id: 'discussion', title: '项目讨论', projectId: 'corptie', sessionKind: 'projectChat' })
-    if (stress) this.all.push({ id: 'stress', title: '离线性能回放', projectId: 'corptie', parentLogicalSessionId: 'corptie-1' })
+    if (stress) this.all.push({ id: 'stress', title: '离线性能回放', projectId: 'corptie', parentLogicalSessionId: 'session:corptie-1' })
   }
   private rows(key: string) {
     const session = this.all.find(s => s.id === key)

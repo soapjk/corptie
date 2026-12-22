@@ -1,3 +1,4 @@
+import { startupReceiptWorkerId } from "../contracts/projectSessionStartupReceipt.mjs";
 import { requireAccess } from "../domain/sessionAuthorization.mjs";
 import { randomUUID } from "node:crypto";
 import { contractError, validateProjectCodeReceipt, validateToolsetValidationReceipt } from "./projectCodeContracts.mjs";
@@ -157,7 +158,7 @@ export class ProjectCodeSearchApplicationService {
       || startupReceipt.worktreeId !== logical.activeBinding.worktreeId
       || startupReceipt.canonicalWorktreePath !== logical.activeBinding.boundCwd
       || startupReceipt.projectId !== ownership.projectId
-      || startupReceipt.workerSessionId !== ownership.workerSessionId) {
+      || startupReceiptWorkerId(startupReceipt) !== ownership.workerSessionId) {
       throw contractError("STARTUP_BINDING_STALE", "Project-code request does not match the active Project Session route.");
     }
     const sessionContext = Object.freeze({

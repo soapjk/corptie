@@ -38,10 +38,11 @@ async function fixture({ memories = [], bindWorker = false, extraMessages = [], 
           sessionKind: "worker", agentId: agent.agentId, providerId: "test-provider" });
       }
     } else {
-      seed.createWorkerSession({ id: "session:knowledge", projectId: "work:one", title: "One", mainAgentId: agent.agentId });
+      seed.createWorkerSession({ id: "session:knowledge", projectId: "work:one", title: "Knowledge", mainAgentId: agent.agentId });
       seed.upsertSession({ id: "session:knowledge", title: "Knowledge", provider: "test-provider", sessionKind: "worker",
         status: "idle", agentId: agent.agentId, projectId: "work:one", workerSessionId: "session:knowledge" });
-      seed.bindSessionToWorkerSession("session:knowledge", "session:knowledge", "work:one");
+      seed.createLogicalSessionRoute({ logicalSessionId: "session:knowledge", legacySessionId: "session:knowledge",
+        providerId: "test-provider", providerThreadId: "knowledge", boundCwd: directory });
       if (bindWorker) new CollaborationCore(seed).bindSession({ agentId: agent.agentId, sessionId: "session:knowledge" });
       for (const memory of memories) seed.createMemory(memory);
       seed.upsertSession({ id: "session:chat", title: "Chat", provider: "test-provider", sessionKind: "assistantChat", status: "idle", agentId: agent.agentId });

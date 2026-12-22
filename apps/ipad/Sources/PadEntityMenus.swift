@@ -599,7 +599,7 @@ struct PadRenameTaskSheet: View {
                         commandNotice = nil
                         Task {
                             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-                            let receipt = await commands.run(connection, target: .task(task.id), kind: "task_update", label: "重命名会话") { api, requestID in
+                            let receipt = await commands.run(connection, target: .task(task.logicalSessionId ?? task.id), kind: "task_update", label: "重命名会话") { api, requestID in
                                 var req = ClientWorkerSessionUpdate(requestId: requestID)
                                 if title != (session?.title ?? task.title) { req.title = trimmed; req.titleSessionId = task.logicalSessionId }
                                 req.autoTitleEnabled = autoTitleEnabled
@@ -701,7 +701,7 @@ struct PadEditTaskSheet: View {
                         commandNotice = nil
                         Task {
                             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-                            let receipt = await commands.run(connection, target: .task(task.id), kind: "task_update", label: "编辑会话") { api, requestID in
+                            let receipt = await commands.run(connection, target: .task(task.logicalSessionId ?? task.id), kind: "task_update", label: "编辑会话") { api, requestID in
                                 if let detailScope, let detailSessionID {
                                     guard try connection.detailActionScope(sessionID: detailSessionID, negotiation: .legacy) == detailScope else {
                                         throw ClientServiceFailure(statusCode: 401, code: "INVALID_CREDENTIAL")
@@ -992,7 +992,7 @@ struct PadDeleteTaskSheet: View {
         submitting = true
         deleteNotice = nil
         Task {
-            let receipt = await commands.run(connection, target: .task(task.id), kind: "task_delete", label: "删除会话") { api, requestID in
+            let receipt = await commands.run(connection, target: .task(task.logicalSessionId ?? task.id), kind: "task_delete", label: "删除会话") { api, requestID in
                 var request = ClientWorkerSessionDeletion(requestId: requestID)
                 request.mode = force ? "force" : "safe"
                 request.deleteWorktree = deleteWorktree

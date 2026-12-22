@@ -646,7 +646,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
 
 extension ClientInspectorValue {
     var inspectorID: String {
-        for key in ["referenceId", "artifactId", "id", "taskId", "workerSessionId"] { if let value = self[key].text { return value } }
+        for key in ["referenceId", "artifactId", "id", "automationId", "workerSessionId"] { if let value = self[key].text { return value } }
         return "unknown"
     }
 }

@@ -113,9 +113,13 @@ export function migrateSceneDomain(store) {
       ON scene_session_bindings(instance_id) WHERE is_default=1;
   `);
 
+  seedSceneTemplates(store.db);
+}
+
+export function seedSceneTemplates(db) {
   const seededAt = new Date(0).toISOString();
   for (const template of BUILTIN_SCENE_TEMPLATES) {
-    store.db.run(
+    db.run(
       `INSERT OR IGNORE INTO scene_template_versions (
          template_id, version, title, description, definition_json, created_at
        ) VALUES (?, ?, ?, ?, ?, ?)`,

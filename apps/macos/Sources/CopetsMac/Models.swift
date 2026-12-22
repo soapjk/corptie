@@ -316,9 +316,9 @@ extension TaskSession {
         sessionKind = try values.decodeIfPresent(SessionKind.self, forKey: .sessionKind)
         projectId = try values.decodeIfPresent(String.self, forKey: .projectId)
         workerSessionId = try values.decodeIfPresent(String.self, forKey: .workerSessionId)
-        logicalSessionId = sessionKind == .worker && sessionPurpose != .coordinationShadow && shadowOwnerSessionId == nil
-            ? try ClientSessionOwnershipContract.workerOwner(id: workerSessionId, logicalSessionID: owner)
-            : owner
+        logicalSessionId = try ClientSessionOwnershipContract.runtimeOwner(isWorker: sessionKind == .worker,
+            logicalSessionID: owner, workerSessionID: workerSessionId,
+            isShadow: sessionPurpose == .coordinationShadow, shadowOwnerID: shadowOwnerSessionId)
         status = try values.decode(TaskStatus.self, forKey: .status)
         executionTurn = try values.decodeIfPresent(ConversationExecutionTurn.self, forKey: .executionTurn)
         executionStatus = try values.decodeIfPresent(String.self, forKey: .executionStatus)

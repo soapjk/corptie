@@ -25,14 +25,14 @@ export class SessionChannelMailboxService {
       else if (batch.status === "prepared") {
         // Membership is frozen, but dispatch has not started. This is the one
         // crash window in which replay is proven safe.
-        if (operation?.status === "running") this.store.updateAgentTask(operation.taskId, {
+        if (operation?.status === "running") this.store.updateAgentTask(operation.operationId, {
           status: "queued", startedAt: null, completedAt: null, lastError: null
         });
       } else {
         const error = "Backend restarted without a Provider turn receipt; batch was not resent.";
         this.mark(batch.batch_id, "unknown", { error });
         if (operation && ["queued", "running"].includes(operation.status)) {
-          this.store.updateAgentTask(operation.taskId, { status: "failed", lastError: error });
+          this.store.updateAgentTask(operation.operationId, { status: "failed", lastError: error });
         }
       }
     }
@@ -64,7 +64,7 @@ export class SessionChannelMailboxService {
       const turnStatus = turn?.execution_status ?? turn?.status;
       const terminal = ["completed", "failed", "cancelled"].includes(turnStatus);
       const otherRunning = this.store.getRunningAgentTaskForSession(operation.sessionId);
-      this.store.updateAgentTask(operation.taskId, {
+      this.store.updateAgentTask(operation.operationId, {
         targetTurnId: receipt.providerTurnId,
         ...(terminal ? { status: turnStatus } : !otherRunning ? { status: "running" } : {}),
         lastError: terminal && turnStatus !== "completed" ? operation.lastError : null
@@ -175,8 +175,8 @@ export class SessionChannelMailboxService {
         const oldRow = this.store.records.sessionChannelMailbox.operationForDelivery(item.delivery.deliveryId);
         const old = oldRow ? this.store.getAgentTask(oldRow.operation_id) : null;
         this.store.records.sessionChannelMailbox.insertBatchItem(batchId, item.delivery.deliveryId, index);
-        if (old && old.taskId !== operationId && old.status === "queued") {
-          this.store.updateAgentTask(old.taskId, { status: "cancelled", source: { ...old.source, batchedInto: batchId } });
+        if (old && old.operationId !== operationId && old.status === "queued") {
+          this.store.updateAgentTask(old.operationId, { status: "cancelled", source: { ...old.source, batchedInto: batchId } });
         }
       });
       const operation = this.store.getAgentTask(operationId);
@@ -208,9 +208,9 @@ export class SessionChannelMailboxService {
       for(const row of reports){if(Buffer.byteLength(text+selected.map(r=>r.body).join("")+row.body)>this.maxBytes-2048)break;selected.push(row);}
       reports=selected;
       this.store.runInTransaction(()=>{
-        this.store.updateAgentTask(operation.taskId,{source:{...operation.source,mixedMailboxMessageIds:reports.map(row=>row.message_id)}});
+        this.store.updateAgentTask(operation.operationId,{source:{...operation.source,mixedMailboxMessageIds:reports.map(row=>row.message_id)}});
         for(const row of reports){const old=this.store.getAgentTask(row.operation_id);
-          this.store.updateAgentTask(old.taskId,{status:"cancelled",cancellation:{actor:"mailbox_batch",reason:"BATCHED_INTO_EXISTING_TURN"},source:{...old.source,batchedInto:batch.batch_id}});}
+          this.store.updateAgentTask(old.operationId,{status:"cancelled",cancellation:{actor:"mailbox_batch",reason:"BATCHED_INTO_EXISTING_TURN"},source:{...old.source,batchedInto:batch.batch_id}});}
       });
     }
     for(const row of reports){
@@ -238,7 +238,7 @@ export class SessionChannelMailboxService {
           message_id: row.message_id
         });
         if(status==="failed" && row.disposition==="pending") {const old=this.store.getAgentTask(row.operation_id);const source={...old.source};delete source.batchedInto;
-          this.store.updateAgentTask(old.taskId,{status:"queued",source});}
+          this.store.updateAgentTask(old.operationId,{status:"queued",source});}
       }
       for (const item of this.getItems(batchId)) {
         this.service.updateDelivery(item.delivery.deliveryId, {

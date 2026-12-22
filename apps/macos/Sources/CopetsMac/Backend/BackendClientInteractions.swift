@@ -15,12 +15,12 @@ extension BackendClient {
 
     func cancelQueuedMessage(sessionID: String, taskID: String) async throws {
         let route = try await sessionAPI(sessionID)
-        try await route.api.cancelQueuedMessage(sessionId: route.owner, taskId: taskID)
+        try await route.api.cancelQueuedMessage(sessionId: route.owner, operationId: taskID)
     }
 
     func endReceiptWait(sessionID: String, taskID: String) async throws {
         let route = try await sessionAPI(sessionID)
-        try await route.api.cancelQueuedMessage(sessionId: route.owner, taskId: taskID, endReceiptWait: true)
+        try await route.api.cancelQueuedMessage(sessionId: route.owner, operationId: taskID, endReceiptWait: true)
     }
 
     func withdrawMessage(sessionID: String, messageID: String) async throws {

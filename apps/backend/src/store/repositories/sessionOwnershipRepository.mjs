@@ -21,7 +21,7 @@ export function assertWorkerSessionScope(worker, { sessionId, projectId, agentId
   }
   if ((agentId != null && worker.role_id != null && worker.role_id !== agentId)
       || (parentLogicalSessionId !== undefined && worker.parent_logical_session_id !== parentLogicalSessionId)
-      || (worker.legacy_session_id != null && worker.legacy_session_id !== sessionId)
+      || (worker.legacy_session_id ?? worker.logical_session_id) !== sessionId
       || worker.archived || worker.deleted_at || worker.deletion_status || worker.transition_state
       || worker.lifecycle_state === "done" || worker.creation_state === "failed") {
     throw storeDomainError("SESSION_BINDING_CHANGED", "Worker Session reservation changed.", 409);

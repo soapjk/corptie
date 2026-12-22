@@ -1,3 +1,4 @@
+import { assertDeliveryGrants } from "../src/application/childArtifactSelection.mjs";
 import {testWorkerAt} from "./helpers/testWorkerAt.mjs";
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -10,11 +11,11 @@ test('blocked child recovery is bounded, rejects excess work and never falls bac
   let beats = 0;
   const timer = setInterval(() => beats++, 10);
   try {
-    const first = pool.readChildArtifacts({ taskId: 'one' });
-    assert.equal(pool.readChildArtifacts({ taskId: 'one' }), first, 'duplicate recovery must share a request');
+    const first = pool.readChildArtifacts({ workerSessionId: 'one' });
+    assert.equal(pool.readChildArtifacts({ workerSessionId: 'one' }), first, 'duplicate recovery must share a request');
     // Scheduling and request completion remain asynchronous even for a wedged reader.
-    const results = await Promise.allSettled([first, pool.readChildArtifacts({ taskId: 'two' }),
-      pool.readChildArtifacts({ taskId: 'three' })]);
+    const results = await Promise.allSettled([first, pool.readChildArtifacts({ workerSessionId: 'two' }),
+      pool.readChildArtifacts({ workerSessionId: 'three' })]);
     assert.ok(beats >= 3);
     assert.ok(results.every(result => result.status === 'rejected'));
     assert.ok(results.some(result => result.reason.code === 'TIMELINE_READ_OVERLOADED'));
@@ -23,5 +24,20 @@ test('blocked child recovery is bounded, rejects excess work and never falls bac
     clearInterval(timer);
     await pool.close();
   }
-  await assert.rejects(pool.readChildArtifacts({ taskId: 'closed' }), { code: 'TIMELINE_READ_POOL_CLOSED' });
+  await assert.rejects(pool.readChildArtifacts({ workerSessionId: 'closed' }), { code: 'TIMELINE_READ_POOL_CLOSED' });
+});
+
+test("a fixed child delivery cannot substitute a sibling, newer version or alternative grant", () => {
+  const owner = { id: "session:worker", legacy_session_id: "session:run", project_id: "p" };
+  const artifact = { artifactId: "artifact:a", scope: "session", boundSessionId: "session:other" };
+  const active = { artifactId: artifact.artifactId, referenceId: "exact", projectId: "p",
+    sessionId: "session:run", pinnedVersion: 1 };
+  const pins = [{ version: 1, referenceIds: ["exact"] }];
+  assertDeliveryGrants(owner, artifact, pins, [active]);
+  for (const changes of [{ revokedAt: "now" }, { pinnedVersion: 2 }, { sessionId: owner.id },
+    { projectId: "other" }, { artifactId: "artifact:b" }]) {
+    assert.throws(() => assertDeliveryGrants(owner, artifact, pins,
+      [{ ...active, ...changes }, { ...active, referenceId: "other" }]),
+    { code: "CHILD_ARTIFACT_VERSION_UNAVAILABLE" });
+  }
 });

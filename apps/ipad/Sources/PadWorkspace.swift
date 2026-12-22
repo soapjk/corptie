@@ -1018,7 +1018,7 @@ final class PadWorkspace {
     func acceptSuperMode(_ outcome: PadEntityCommandState.Outcome, connection: PadConnection) {
         guard outcome.pending.kind == ClientWorkerSessionCommand.update.kind, outcome.status == "completed",
               let result = outcome.result, let receipt = ClientSessionSuperMode(result: result),
-              outcome.pending.target == .task(receipt.workerSessionID ?? receipt.sessionID),
+              outcome.pending.target == .task(receipt.ownerID),
               let session = sessionsByID[receipt.sessionID] else { return }
         let scope = connection.businessDisplayScope(sessionID: session.id, workerSessionID: session.workerSessionId, projectID: session.projectId)
         guard let current = superMode(for: session, scope: scope), receipt.supersedes(current) else { return }
@@ -1255,8 +1255,8 @@ final class PadWorkspace {
     func cancelQueuedMessage(_ connection: PadConnection, sessionID: String, messageID: String) async {
         guard selection == sessionID, capabilities?.cancelQueuedMessage == true,
               let message = messages.first(where: { $0.id == messageID }),
-              let taskID = message.receiptWaitTaskId ?? message.cancellableQueuedMessageTaskID else { return }
-        let key = connection.serverID + "|" + sessionID + "|" + taskID
+              let operationID = message.receiptWaitOperationId ?? message.cancellableQueuedMessageOperationID else { return }
+        let key = connection.serverID + "|" + sessionID + "|" + operationID
         guard cancellingQueuedMessages.insert(key).inserted else { return }
         defer { cancellingQueuedMessages.remove(key) }
         let server = connection.serverID
@@ -1264,9 +1264,9 @@ final class PadWorkspace {
         let revision = lastTimelineRevision
         do {
             let api = ClientSessionAPI(transport: try await connection.transport())
-            try await api.cancelQueuedMessage(sessionId: routedID, taskId: taskID, endReceiptWait: message.receiptWaitTaskId != nil)
+            try await api.cancelQueuedMessage(sessionId: routedID, operationId: operationID, endReceiptWait: message.receiptWaitOperationId != nil)
             guard selection == sessionID, connection.serverID == server else { return }
-            status = message.receiptWaitTaskId != nil ? "已结束等待。" : "已取消排队。"
+            status = message.receiptWaitOperationId != nil ? "已结束等待。" : "已取消排队。"
             await waitForRealtimeTimelineOrFallback(connection, after: revision)
         } catch {
             guard selection == sessionID, connection.serverID == server else { return }

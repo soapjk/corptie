@@ -1,4 +1,6 @@
 import { sortSessionsForList } from "./sessionListPresentation.mjs";
+import { desktopUserIdentity } from "./desktopChatCreationHttp.mjs";
+import { DESKTOP_TASK_CREATOR } from "../contracts/projectSessionStartCommand.mjs";
 
 export function handleSessionCollectionHttpRequest({
   request, response, url, sessions, store, agentProviderRegistry,
@@ -36,7 +38,8 @@ export function handleSessionCollectionHttpRequest({
     const providerPage = await listGatewaySessionPage({ archived, cursor, limit, sessionKind, sessionId });
     const providerSessions = providerPage.items;
     const providerCounts = providerSessions.reduce((counts, session) => {
-      const providerId = session.external?.provider ?? "unknown";
+      const providerId = session.external?.provider;
+      if (!providerId) return counts;
       counts[providerId] = (counts[providerId] ?? 0) + 1;
       return counts;
     }, {});
@@ -79,10 +82,14 @@ export function handleSessionCollectionHttpRequest({
 
   const sessionForkMatch = url.pathname.match(/^\/sessions\/([^/]+)\/fork$/);
   if (sessionForkMatch && ["GET", "POST"].includes(request.method)) {
-    const sessionId = decodeURIComponent(sessionForkMatch[1]);
-    const operation = request.method === "GET"
-      ? sessionForkService.preview(sessionId, url.searchParams.get("itemId"))
-      : readJson(request).then(input => sessionForkService.create(sessionId, input));
+    const operation = (async () => {
+      desktopUserIdentity(request);
+      const sessionId = decodeURIComponent(sessionForkMatch[1]);
+      const actor = { actorId: DESKTOP_TASK_CREATOR };
+      return request.method === "GET"
+        ? sessionForkService.preview(sessionId, url.searchParams.get("itemId"), actor)
+        : sessionForkService.create(sessionId, await readJson(request), actor);
+    })();
     operation.then(result => sendJson(response, request.method === "POST" ? 201 : 200, result))
       .catch(error => sendJson(response, errorStatus(error, 409), { error: error.message, code: error.code ?? "FORK_FAILED" }));
     return true;

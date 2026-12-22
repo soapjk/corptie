@@ -32,6 +32,17 @@ struct SessionAPITests {
         let result = try #require(receipt.completedWorkerSession(in: "p"))
         #expect(result.deliverySessionID == "session:1")
         #expect(result.sessionId == "thread")
+        let current = raw.replacingOccurrences(of: "create_task", with: "create_worker_session")
+            .replacingOccurrences(of: "taskResult", with: "workerSessionResult")
+        let recovered = try JSONDecoder().decode(ClientCommandReceipt.self, from: Data(current.utf8))
+        #expect(recovered.matchesWorkerSessionCreation(input, sourceSessionID: "source"))
+        #expect(recovered.completedWorkerSession(in: "p") == result)
+        #expect(!recovered.matchesWorkerSessionCreation(input, sourceSessionID: "other"))
+        let mixed = current.replacingOccurrences(of: #""workerSessionResult":"#,
+            with: #""taskResult":{"workerSessionId":"logical:other","projectId":"p","sessionId":"other"},"workerSessionResult":"#)
+        let conflict = try JSONDecoder().decode(ClientCommandReceipt.self, from: Data(mixed.utf8))
+        #expect(!conflict.matchesWorkerSessionCreation(input, sourceSessionID: "source"))
+        #expect(conflict.completedWorkerSession(in: "p") == nil)
         let legacy = try JSONDecoder().decode(ClientWorkerSessionCreationResult.self,
             from: Data(#"{"taskId":"task:old","sessionId":"thread","projectId":"p"}"#.utf8))
         #expect(legacy.workerSessionId == nil)
@@ -73,9 +84,67 @@ struct SessionAPITests {
         let delegated = try runtime(#","logicalSessionId":"session:delegated","shadowOwnerSessionId":"logical:owner""#)
         #expect(delegated.sessionPurpose == .coordinationShadow)
         #expect(delegated.logicalSessionId == "session:delegated")
+        let partial = try runtime(#","sessionPurpose":"coordinationShadow""#)
+        #expect(partial.logicalSessionId == nil)
+        #expect(throws: ClientConnectionError.self) {
+            try runtime(#","logicalSessionId":"logical:owner","sessionPurpose":"coordinationShadow""#)
+        }
+        #expect(throws: ClientConnectionError.self) {
+            try runtime(#","logicalSessionId":"session:shadow","shadowOwnerSessionId":"logical:other""#)
+        }
         let child = try runtime(#","parentWorkerSessionId":"session:parent""#)
         #expect(child.parentLogicalSessionId == "session:parent")
         #expect(throws: ClientConnectionError.self) { try runtime(#","logicalSessionId":"session:other""#) }
+    }
+
+    @Test func pairedForkBindsPreviewToTheSelectedMessageAndSendsOnlyTheConfirmedFields() async throws {
+        let selection = SessionForkSelection(sessionID: "session:public", itemID: "item:1")
+        let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://localhost")!), data: { request in
+            let url = try #require(request.url)
+            #expect(url.path == "/client/v1/sessions/session:public/fork")
+            let response: String
+            if request.httpMethod == "GET" {
+                let item = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first)
+                #expect(item.name == "itemId")
+                response = #"""
+                {"schemaVersion":1,"sourceSessionId":"session:public","sourceItemId":"item:1","sourceBindingId":"binding:1",
+                 "kind":"worker","suggestedTitle":"Branch","providerName":"Test","sourceSessionTitle":"Parent",
+                 "sourceTurnNumber":1,"sourceExcerpt":"Answer","priority":"high","hasWorktree":true}
+                """#
+            } else {
+                #expect(request.httpMethod == "POST")
+                let fields = try JSONDecoder().decode([String: String].self, from: #require(request.httpBody))
+                #expect(fields == ["requestId":"request-123","itemId":"item:1","sourceBindingId":"binding:1",
+                                   "title":"Branch","priority":"high"])
+                response = #"{"sessionID":"session:fork"}"#
+            }
+            return (Data(response.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }, bytes: { _ in throw CancellationError() })
+        let api = ClientSessionForkAPI(transport: transport, route: .pairedDevice)
+        await #expect(throws: ClientConnectionError.self) {
+            try await api.preview(.init(sessionID: selection.sessionID, itemID: "item:stale"))
+        }
+        let preview = try await api.preview(selection)
+        let receipt = try await api.create(selection, requestID: "request-123", sourceBindingID: preview.sourceBindingId,
+            title: preview.suggestedTitle, priority: preview.priority, returning: ClientSessionForkAPI.Created.self)
+        #expect(receipt.sessionID == "session:fork")
+    }
+
+    @Test func pairedForkRejectsAnUnrelatedPreviewAndASourceEcho() async throws {
+        let selection = SessionForkSelection(sessionID: "session:source", itemID: "item:1")
+        let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://localhost")!), data: { request in
+            let url = try #require(request.url)
+            let reply = request.httpMethod == "GET"
+                ? #"{"schemaVersion":1,"sourceSessionId":"session:other","sourceItemId":"item:1","sourceBindingId":"binding","kind":"worker","suggestedTitle":"Branch","providerName":"Test","sourceSessionTitle":"Parent","sourceTurnNumber":1,"sourceExcerpt":"Answer","priority":"medium","hasWorktree":true}"#
+                : #"{"sessionID":"session:source"}"#
+            return (Data(reply.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }, bytes: { _ in throw CancellationError() })
+        let api = ClientSessionForkAPI(transport: transport, route: .pairedDevice)
+        await #expect(throws: ClientConnectionError.self) { try await api.preview(selection) }
+        await #expect(throws: ClientConnectionError.self) {
+            try await api.create(selection, requestID: "request-123", sourceBindingID: "binding",
+                                 title: "Branch", priority: "medium", returning: ClientSessionForkAPI.Created.self)
+        }
     }
 
     @Test func creationAcceptsOriginalAndSharedRepliesAtTheSameEndpoint() async throws {
@@ -421,6 +490,7 @@ struct SessionAPITests {
         }
         let management = try await api.workerSessionManagement(logicalSessionID: "logical:one")
         #expect(management.task.id == "logical:one")
+        #expect(management.task.logicalSessionId == "logical:one")
         #expect(management.task.title == "Task")
         #expect(management.task.archived == false)
         #expect(management.actions.restart == ClientEntityAction(available: false, reason: "PROVIDER_INITIALIZING"))
@@ -502,12 +572,12 @@ struct SessionAPITests {
     }
 
     @Test func withdrawalAndExecutionBlockSurviveMessageRoundTrip() throws {
-        let data = Data(#"{"id":"paused","type":"userMessage","text":"pending","withdrawn":true,"userMessageStatus":"paused","queuedMessageTaskId":"task:queued","executionBlock":{"code":"verification_budget_exhausted","kind":"verification","message":"Budget exhausted","instructionId":"instruction:one","sessionId":"session:one"}}"#.utf8)
+        let data = Data(#"{"id":"paused","type":"userMessage","text":"pending","withdrawn":true,"userMessageStatus":"paused","queuedMessageOperationId":"task:queued","executionBlock":{"code":"verification_budget_exhausted","kind":"verification","message":"Budget exhausted","instructionId":"instruction:one","sessionId":"session:one"}}"#.utf8)
         let decoder = JSONDecoder()
         let message = try decoder.decode(ClientMessage.self, from: data)
         #expect(message.withdrawn == true)
         #expect(message.executionBlock?.code == "verification_budget_exhausted")
-        #expect(message.cancellableQueuedMessageTaskID == "task:queued")
+        #expect(message.cancellableQueuedMessageOperationID == "task:queued")
         let restored = try decoder.decode(ClientMessage.self, from: JSONEncoder().encode(message))
         #expect(restored.withdrawn == message.withdrawn)
         #expect(restored.executionBlock == message.executionBlock)

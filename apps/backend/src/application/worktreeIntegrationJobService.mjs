@@ -3753,7 +3753,7 @@ export class WorktreeIntegrationJobService {
     }));
     const operations = (await this.store.listAgentTasksForSession?.(resolution.sessionId)) ?? [];
     let instruction = resolution.instructionId
-      ? operations.find(operation => operation.taskId === resolution.instructionId)
+      ? operations.find(operation => operation.operationId === resolution.instructionId)
       : operations.filter(operation => ["session-initialization", "worktree-integration"].includes(operation.source?.type)).at(-1);
     // Answering an async question can interrupt its original Provider turn.
     // Only a reply tied to that turn may supply the replacement execution evidence.
@@ -3761,7 +3761,7 @@ export class WorktreeIntegrationJobService {
       if (instruction?.targetTurnId && operation.source?.userInputItemId &&
           operation.source.userInputTurnId === instruction.targetTurnId) instruction = operation;
     }
-    const wait = await this.store.readConflictDecisionWait?.(resolution.workerSessionId, resolution.sessionId, instruction?.taskId ?? resolution.instructionId);
+    const wait = await this.store.readConflictDecisionWait?.(resolution.workerSessionId, resolution.sessionId, instruction?.operationId ?? resolution.instructionId);
     if (wait?.answering) return job;
     if (instruction && ["failed", "cancelled"].includes(instruction.status)) {
       return (await this.#rejectConflictResolution(job, item, resolution, {

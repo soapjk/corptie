@@ -16,7 +16,7 @@ export function authenticatedArtifactInvocation(input, invocation) {
   });
   if (!metadata?.logicalSessionId && !metadata?.sessionId) throw changed();
   const value = { ...input, requireLogicalBinding: true };
-  for (const field of ["logicalSessionId", "sessionId", "providerBindingId", "routingVersion", "projectId"]) {
+  for (const field of ["logicalSessionId", "sessionId", "providerBindingId", "routingVersion", "projectId", "workerSessionId"]) {
     if (metadata[field] == null) continue;
     if (input[field] != null && metadata[field] !== input[field]) throw changed();
     value[field] = metadata[field];

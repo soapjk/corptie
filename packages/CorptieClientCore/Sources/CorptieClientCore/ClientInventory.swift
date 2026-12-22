@@ -198,9 +198,9 @@ public struct ClientSession: Decodable, Sendable, Identifiable, Equatable {
             throw DecodingError.dataCorruptedError(forKey: .sessionKind, in: container, debugDescription: "Obsolete session kind workChat. Expected projectChat.")
         }
         sessionKind = kind
-        logicalSessionId = kind == "worker" && sessionPurpose != .coordinationShadow
-            ? try ClientSessionOwnershipContract.workerOwner(id: workerSessionId, logicalSessionID: owner)
-            : owner
+        logicalSessionId = try ClientSessionOwnershipContract.runtimeOwner(isWorker: kind == "worker",
+            logicalSessionID: owner, workerSessionID: workerSessionId,
+            isShadow: sessionPurpose == .coordinationShadow, shadowOwnerID: shadowOwner)
         summary = try container.decodeIfPresent(String.self, forKey: .summary)
         executionStatus = try container.decode(String.self, forKey: .executionStatus)
         activityStatus = try container.decodeIfPresent(String.self, forKey: .activityStatus)

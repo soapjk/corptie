@@ -1,4 +1,5 @@
-import { EXPECTED_SCHEMA_VERSION, LEGACY_BASE_VERSION, readSchemaVersion } from "../schemaVersion.mjs";
+import { EXPECTED_SCHEMA_VERSION, readSchemaVersion } from "../schemaVersion.mjs";
+import { SESSION_IDENTITY_VERSION } from "./versionRules.mjs";
 import { startupAllocationSql } from "../startupAllocationSql.mjs";
 
 export function schemaError(code, message, cause) {
@@ -31,7 +32,7 @@ export function verifyStartupSchema(db, version) {
   // adds fields that the current INSERT cannot reference until the last step.
   if (version < EXPECTED_SCHEMA_VERSION) return;
   try {
-    if (version >= 49) {
+    if (version >= SESSION_IDENTITY_VERSION) {
       if (db.get(`SELECT 1 FROM sqlite_schema WHERE name IN ('tasks','task_presentation','task_start_sessions',
           'task_start_title_inputs','legacy_session_resolution','scheduled_session_tasks') LIMIT 1`))
         throw new Error("Obsolete owner schema");
@@ -42,21 +43,5 @@ export function verifyStartupSchema(db, version) {
     db.get("EXPLAIN " + startupAllocationSql);
   } catch (cause) {
     throw schemaError("SCHEMA_INVALID", `Database v${version} cannot compile the startup allocation: ${cause.message}`, cause);
-  }
-}
-
-export function verifyHistory(db, version, entries) {
-  const count = Math.max(0, version - LEGACY_BASE_VERSION);
-  const exists = db.get("SELECT 1 FROM sqlite_schema WHERE name='schema_migration_history' AND type='table'");
-  if (!count && !exists) return;
-  const rows = exists ? db.all("SELECT version, migration_id, sha256 FROM schema_migration_history ORDER BY version") : [];
-  if (rows.length !== count) {
-    throw schemaError("SCHEMA_HISTORY_MISMATCH", `Database v${version} expected ${count} migration records, got ${rows.length}`);
-  }
-  for (const [i, row] of rows.entries()) {
-    const entry = entries[i];
-    if (!entry || row.version !== entry.version || row.migration_id !== entry.id || row.sha256 !== entry.sha256) {
-      throw schemaError("SCHEMA_HISTORY_MISMATCH", `Migration identity or checksum mismatch at v${row.version} (${row.migration_id})`);
-    }
   }
 }

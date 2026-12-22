@@ -89,8 +89,7 @@ public struct ClientSessionStartupAPI: Sendable {
         let request = try transport.endpoint.request(path: path(workerSessionId, operation: "child-delivery"))
         let (data, _) = try await transport.data(for: request)
         let result = try JSONDecoder().decode(ClientChildDeliveryStatus.self, from: data)
-        guard result.workerSessionId == workerSessionId else { throw ClientConnectionError.invalidResponse }
-        return result
+        return try result.checked(for: workerSessionId)
     }
     public func requestReclamation(workerSessionId: String, preserving startup: (id: String, operation: String)? = nil) async throws -> String {
         var request = try transport.endpoint.request(path: path(workerSessionId, operation: "child-delivery"))

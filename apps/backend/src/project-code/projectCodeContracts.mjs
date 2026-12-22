@@ -162,7 +162,7 @@ export async function loadRunIsolationReceiptSchema(receiptType) {
   }
   const schema = JSON.parse(bytes.toString("utf8"));
   assertClosedObjectSchemas(schema);
-  runIsolationSchemas.set(receiptType, Object.freeze(schema));
+  runIsolationSchemas.set(receiptType, Object.freeze(projectIdentitySchema(schema)));
   return runIsolationSchemas.get(receiptType);
 }
 

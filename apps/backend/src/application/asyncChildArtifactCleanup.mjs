@@ -9,7 +9,7 @@ export class AsyncChildArtifactCleanup {
   }
   start() { this.schedule(); }
   stage(operation) { return knowledgeCommand(this.store, "stageChildArtifactCleanup", [operation]); }
-  pending(taskId) { return this.store.readChildArtifactCleanupPending(taskId); }
+  pending(workerSessionId) { return this.store.readChildArtifactCleanupPending(workerSessionId); }
   schedule(delay = 0) {
     if (this.closed || this.paused || this.timer) return;
     this.timer = setTimeout(() => {
@@ -18,15 +18,15 @@ export class AsyncChildArtifactCleanup {
     }, delay);
     this.timer.unref?.();
   }
-  drain(taskId = null) {
+  drain(workerSessionId = null) {
     if (this.closed || this.paused) return Promise.resolve({ releasedFiles: 0, releasedBytes: 0 });
-    const next = this.tail.then(() => this.sweep(taskId));
+    const next = this.tail.then(() => this.sweep(workerSessionId));
     this.tail = next.catch(() => {}); return next;
   }
-  async sweep(taskId) {
+  async sweep(workerSessionId) {
     const metrics = { releasedFiles: 0, releasedBytes: 0 };
     if (process.env.CORPTIE_CHILD_ARTIFACT_CLEANUP_PAUSED === "1") {
-      if (taskId && await this.pending(taskId)) throw Object.assign(new Error("宿主已暂停物理回收"), { code: "CHILD_ARTIFACT_CLEANUP_PAUSED" });
+      if (workerSessionId && await this.pending(workerSessionId)) throw Object.assign(new Error("宿主已暂停物理回收"), { code: "CHILD_ARTIFACT_CLEANUP_PAUSED" });
       return metrics;
     }
     let error;
@@ -35,12 +35,12 @@ export class AsyncChildArtifactCleanup {
     for (let pass = 0; pass < 8 && !this.closed && !this.paused; pass++) {
       let after = "", found = false;
       for (let page = 0; page < 16; page++) {
-        const rows = await this.store.readChildArtifactCleanupPage({ taskId, after });
+        const rows = await this.store.readChildArtifactCleanupPage({ workerSessionId, after });
         for (const row of rows) {
           found = true; after = row.artifact_id;
           try {
             const result = await knowledgeCommand(this.store, "collectChildArtifactCleanup", [row]);
-            if (result.relocate) await this.relocate(row.artifact_id, result.row.retired_task_id);
+            if (result.relocate) await this.relocate(row.artifact_id, result.row.retired_worker_session_id);
           } catch (cause) { error ??= cause; await this.failure({ artifactId: after, code: cause.code }); }
         }
         if (rows.length < 64 || this.closed || this.paused) break;
@@ -49,7 +49,7 @@ export class AsyncChildArtifactCleanup {
     }
     let after = "";
     for (let page = 0; page < 16; page++) {
-      const files = await this.store.readChildArtifactCleanupFiles({ taskId, after });
+      const files = await this.store.readChildArtifactCleanupFiles({ workerSessionId, after });
       for (const file of files) {
         after = file.storage_key;
         try {
@@ -65,7 +65,7 @@ export class AsyncChildArtifactCleanup {
       if (files.length < 64 || this.closed || this.paused) break;
     }
     if (error) throw error;
-    if (taskId && await this.pending(taskId)) throw Object.assign(new Error("Artifact cleanup remains pending."), { code: "CHILD_ARTIFACT_CLEANUP_PENDING" });
+    if (workerSessionId && await this.pending(workerSessionId)) throw Object.assign(new Error("Artifact cleanup remains pending."), { code: "CHILD_ARTIFACT_CLEANUP_PENDING" });
     return metrics;
   }
   async failure(input) { try { await knowledgeCommand(this.store, "recordChildArtifactCleanupFailure", [input]); } catch { /* Original queue row remains durable. */ } }

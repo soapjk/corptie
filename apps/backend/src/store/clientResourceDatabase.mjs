@@ -1,4 +1,5 @@
-import { activeWorkerSessionSQL } from "./workerSessionScope.mjs";
+import { attachmentWorkerCurrent, attachmentWorkerJoin, catalogArtifact } from "./repositories/business/artifact.mjs";
+import { hasArtifactAccess } from "../application/artifactAuthorization.mjs";
 import { createHash } from "node:crypto";
 import { deviceError } from "../application/clientDeviceAuthority.mjs";
 
@@ -11,7 +12,7 @@ export class ClientResourceDatabase {
   }
   row(id) {
     const row = this.store.getArtifact(id);
-    if (!row || row.status === "revoked") throw deviceError("RESOURCE_NOT_FOUND", 404);
+    if (!row || !hasArtifactAccess({ kind: "local_user", projectId: row.projectId }, row)) throw deviceError("RESOURCE_NOT_FOUND", 404);
     return row;
   }
   projects(params) {
@@ -57,7 +58,7 @@ export class ClientResourceDatabase {
         COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM artifact_consumer_pins p
           WHERE p.artifact_id=a.artifact_id AND p.kind='keep')) AS kept
       FROM artifacts a LEFT JOIN artifact_versions v ON v.artifact_id=a.artifact_id AND v.version=a.current_version
-      WHERE a.status<>'revoked'${projectId ? " AND a.project_id=?" : ""}`, projectId ? [projectId] : []);
+      WHERE a.status<>'revoked' AND ${catalogArtifact}${projectId ? " AND a.project_id=?" : ""}`, projectId ? [projectId] : []);
   }
   list(params) {
     const allowed = ["projectId", "query", "status", "sort", "cursor", "limit", "sourceSessionId"];
@@ -65,9 +66,10 @@ export class ClientResourceDatabase {
     const projectId = params.get("projectId") || null, query = params.get("query") ?? "", status = params.get("status") ?? "all", sort = params.get("sort") ?? "updated";
     const limit = Number(params.get("limit") ?? 50);
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || query.length > 256 || !["all", "draft", "approved", "delivered", "kept"].includes(status) || !["updated", "created"].includes(sort)) throw deviceError("INVALID_QUERY", 400);
-    const sourceSessionId = params.get("sourceSessionId") || null;
-    const source = sourceSessionId?.startsWith("logical:") ? this.store.getSessionOwnership(sourceSessionId)
-      : sourceSessionId ? this.store.getSession(sourceSessionId) : null;
+    const sourceSessionId = params.get("sourceSessionId");
+    if (sourceSessionId !== null && !sourceSessionId.trim()) throw deviceError("INVALID_QUERY", 400);
+    const source = sourceSessionId && (this.store.getLogicalSession(sourceSessionId)
+      ?? this.store.getLogicalSessionByLegacySessionId(sourceSessionId));
     if (sourceSessionId && (!source || source.deletedAt)) throw deviceError("SESSION_NOT_FOUND", 404);
     const filter = createHash("sha256").update(JSON.stringify([projectId, query, status, sort, sourceSessionId])).digest("hex");
     let after = null;
@@ -80,7 +82,10 @@ export class ClientResourceDatabase {
         after = cursor;
       } catch { throw deviceError("INVALID_CURSOR", 400); }
     }
-    const rows = this.store.resourceArtifactPage({ projectId, query, status, sort, after, sourceSessionId: source?.historicalSessionId ?? sourceSessionId, limit: limit + 1 });
+    const rows = this.store.resourceArtifactPage({ projectId: projectId ?? source?.projectId ?? null,
+      query, status, sort, after, catalog: true, sourceSessionId: source?.legacySessionId ?? null,
+      sourceOwner: source?.logicalSessionId ?? null,
+      workerSessionId: source?.sessionKind === "worker" ? source.logicalSessionId : null, limit: limit + 1 });
     const items = rows.slice(0, limit).map(row => this.summary(row));
     const last = items.at(-1), hasMore = rows.length > limit;
     return { schemaVersion: 1, items, capabilities: ["artifactRetention", ...(this.writesAllowed ? ["create"] : [])],
@@ -97,17 +102,17 @@ export class ClientResourceDatabase {
     }
     const kept = new Set(this.store.selectAll("SELECT version FROM artifact_consumer_pins WHERE kind='keep' AND artifact_id=?", [id]).map(pin => pin.version));
     const current = versions.find(v => v.version === row.currentVersion);
-    // Keep the requested pin in the bounded result even when there are over 100 references.
+    // Rank the requested pin first and retain its original physical audience
+    // even when the projection is no longer attached.
     const references = this.store.selectAll(`WITH selected AS MATERIALIZED (
         SELECT reference_id,session_id,project_id,pinned_version,version_policy,required,authorized_at,
           reference_id=? AS requested
         FROM artifact_references
         WHERE artifact_id=? AND revoked_at IS NULL AND project_id IS ?
-          AND (session_id IS NOT NULL OR reference_id=?)
+          AND (session_id IS NOT NULL OR (reference_id=? AND authorized_by_actor_id='system:work-scope-read'))
         ORDER BY requested DESC,required DESC,authorized_at DESC,reference_id LIMIT 101
       )
-      SELECT r.reference_id AS id,
-        r.session_id AS sessionId,l.logical_session_id AS logicalSessionId,
+      SELECT r.reference_id AS id,r.session_id AS sessionId,l.logical_session_id AS logicalSessionId,
         r.pinned_version AS version,r.version_policy AS policy
       FROM selected r LEFT JOIN logical_sessions l ON l.deleted_at IS NULL AND l.project_id IS r.project_id
         AND l.legacy_session_id=r.session_id
@@ -121,11 +126,12 @@ export class ClientResourceDatabase {
       versions: versions.map(({ version, contentHash, byteLength, mimeType, approvalStatus, createdAt }) => ({ version, contentHash, byteLength, mimeType, approvalStatus, createdAt, isKept: kept.has(version) })),
       versionsTruncated: row.currentVersion > 100, referencesTruncated: references.length > 100,
       references: references.slice(0, 100),
-      targets: this.store.selectAll(`SELECT s.id,s.title,l.logical_session_id AS logicalSessionId FROM sessions s
-        LEFT JOIN logical_sessions l ON l.legacy_session_id=s.id AND l.project_id IS s.project_id
+      targets: this.store.selectAll(`SELECT s.id,s.title,l.logical_session_id AS logicalSessionId,
+          CASE WHEN l.session_kind='worker' THEN l.logical_session_id END AS workerSessionId
+        FROM sessions s JOIN logical_sessions l ON l.legacy_session_id=s.id ${attachmentWorkerJoin}
         WHERE s.project_id IS ? AND s.deleted_at IS NULL AND s.archived=0 AND l.deleted_at IS NULL
-          AND (s.session_kind<>'worker' OR (${activeWorkerSessionSQL}))
-          AND COALESCE(l.archived,0)=0 ORDER BY s.updated_at DESC LIMIT 100`, [row.projectId ?? null])
-        .map(s => ({ id: s.id, title: bounded(s.title), logicalSessionId: s.logicalSessionId ?? null })) };
+          AND l.archived=0 AND l.transition_state IS NULL AND ${attachmentWorkerCurrent}
+        ORDER BY s.updated_at DESC LIMIT 100`, [row.projectId ?? null])
+        .map(s => ({ ...s, title: bounded(s.title) })) };
   }
 }

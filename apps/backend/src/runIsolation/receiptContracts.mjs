@@ -18,16 +18,13 @@ export const CLEANUP_RECEIPT_CONTRACT = Object.freeze({
   schemaVersion: 4
 });
 
-const resourceDirectory = new URL("../../resources/run-isolation/", import.meta.url);
-export const runReceiptSchema = loadSchema("RunReceipt.schema.json");
-export const cleanupReceiptSchema = loadSchema("CleanupReceipt.schema.json");
-// The approved ed9 v3 contract is shared with project-code. Loading the stale
-// legacy resource copy here allowed the two subsystems to validate different
-// identity fields for the same fixed Artifact.
-export const toolsetValidationReceiptSchema = JSON.parse(readFileSync(
-  fileURLToPath(new URL("../contracts/toolset-validation-receipt-v3.schema.json", import.meta.url)), "utf8"
-));
-export const searchSnapshotReceiptSchema = loadSchema("SearchSnapshotReceipt.schema.json");
+// Share the fixed contract bytes and identity projection with project-code.
+const resourceDirectory = new URL("../contracts/", import.meta.url);
+export const runReceiptSchema = Object.freeze(projectIdentitySchema(loadSchema("run-receipt-v6.schema.json")));
+export const cleanupReceiptSchema = Object.freeze(projectIdentitySchema(loadSchema("cleanup-receipt-v4.schema.json")));
+export const toolsetValidationReceiptSchema = loadSchema("toolset-validation-receipt-v3.schema.json");
+export const searchSnapshotReceiptSchema = loadSchema("project-code-search-receipts.schema.json");
+searchSnapshotReceiptSchema.$defs.RepositorySourceSnapshotReceipt = projectIdentitySchema(searchSnapshotReceiptSchema.$defs.RepositorySourceSnapshotReceipt);
 toolsetValidationReceiptSchema.properties.identity = projectIdentitySchema(toolsetValidationReceiptSchema.properties.identity, { namespaced: true });
 const ajv = new Ajv2020({ allErrors: true, strict: false });
 addFormats(ajv);

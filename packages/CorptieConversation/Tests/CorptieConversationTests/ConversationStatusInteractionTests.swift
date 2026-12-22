@@ -6,6 +6,39 @@ import AppKit
 #endif
 @testable import CorptieConversation
 
+#if os(macOS)
+// SwiftUI can vend elements that implement AppKit's selectors without
+// declaring conformance to the full NSAccessibilityProtocol.
+@MainActor struct ConversationTestControl {
+    let element: NSObject
+
+    func attribute(_ selector: Selector) -> AnyObject? {
+        guard element.responds(to: selector) else { return nil }
+        return element.perform(selector)?.takeUnretainedValue()
+    }
+
+    var role: NSAccessibility.Role? {
+        (attribute(#selector(NSAccessibilityProtocol.accessibilityRole)) as? String)
+            .map(NSAccessibility.Role.init(rawValue:))
+    }
+
+    var text: String {
+        [#selector(NSAccessibilityProtocol.accessibilityLabel), #selector(NSAccessibilityProtocol.accessibilityTitle),
+         #selector(NSAccessibilityProtocol.accessibilityValue)].compactMap { attribute($0) as? String }.joined(separator: " ")
+    }
+
+    var help: String? { attribute(#selector(NSAccessibilityProtocol.accessibilityHelp)) as? String }
+    var identifier: String? { attribute(#selector(NSAccessibilityProtocol.accessibilityIdentifier)) as? String }
+}
+
+@MainActor func conversationTestControls(_ node: NSObject) -> [ConversationTestControl] {
+    let control = ConversationTestControl(element: node)
+    if control.role == .button || control.role == .staticText { return [control] }
+    let children = control.attribute(#selector(NSAccessibilityProtocol.accessibilityChildren)) as? [NSObject] ?? []
+    return children.flatMap { conversationTestControls($0) }
+}
+#endif
+
 @MainActor @Suite(.serialized)
 struct ConversationStatusInteractionTests {
     private func status(_ state: SessionExecutionState?, _ activity: String?,
@@ -72,35 +105,8 @@ struct ConversationStatusInteractionTests {
         return window
     }
 
-    // SwiftUI can vend elements that implement AppKit's selectors without
-    // declaring conformance to the full NSAccessibilityProtocol.
-    @MainActor private struct Control {
-        let element: NSObject
-
-        func attribute(_ selector: Selector) -> AnyObject? {
-            guard element.responds(to: selector) else { return nil }
-            return element.perform(selector)?.takeUnretainedValue()
-        }
-
-        var role: NSAccessibility.Role? {
-            (attribute(#selector(NSAccessibilityProtocol.accessibilityRole)) as? String)
-                .map(NSAccessibility.Role.init(rawValue:))
-        }
-
-        var text: String {
-            [#selector(NSAccessibilityProtocol.accessibilityLabel), #selector(NSAccessibilityProtocol.accessibilityTitle),
-             #selector(NSAccessibilityProtocol.accessibilityValue)].compactMap { attribute($0) as? String }.joined(separator: " ")
-        }
-
-        var help: String? { attribute(#selector(NSAccessibilityProtocol.accessibilityHelp)) as? String }
-        var identifier: String? { attribute(#selector(NSAccessibilityProtocol.accessibilityIdentifier)) as? String }
-    }
-
-    private func controls(_ node: NSObject) -> [Control] {
-        let control = Control(element: node)
-        if control.role == .button || control.role == .staticText { return [control] }
-        let children = control.attribute(#selector(NSAccessibilityProtocol.accessibilityChildren)) as? [NSObject] ?? []
-        return children.flatMap { controls($0) }
+    private func controls(_ node: NSObject) -> [ConversationTestControl] {
+        conversationTestControls(node)
     }
 
     private func scroll(_ view: NSView) -> NSScrollView? {
@@ -134,7 +140,7 @@ struct ConversationStatusInteractionTests {
             case ("GET", "message-queue"):
                 reads += 1
                 body = ["schemaVersion": 1, "revision": revision, "generation": generation, "paused": paused,
-                        "count": ids.count, "items": ids.map { ["taskId": $0, "text": "preview-\($0)",
+                        "count": ids.count, "items": ids.map { ["operationId": $0, "text": "preview-\($0)",
                             "createdAt": "now", "imageCount": 0] as [String: Any] }]
             case ("POST", "message-queue"):
                 let control = try JSONDecoder().decode(ClientInspectorValue.self, from: #require(request.httpBody))
@@ -146,7 +152,7 @@ struct ConversationStatusInteractionTests {
                 body = ["schemaVersion": 1, "revision": revision, "generation": generation, "paused": paused, "count": ids.count]
             case ("POST", "cancel-queued-message"):
                 let cancel = try JSONDecoder().decode([String: String].self, from: #require(request.httpBody))
-                try #require(!ids.isEmpty && cancel["taskId"] == ids.first)
+                try #require(!ids.isEmpty && cancel["operationId"] == ids.first)
                 ids.removeFirst()
                 revision += 1
                 body = ["schemaVersion": 1, "status": "cancelled"]
@@ -288,6 +294,7 @@ struct ConversationStatusInteractionTests {
                 }
                 .frame(width: 320, height: 320, alignment: .bottomLeading)
                 .environment(\.layoutDirection, .leftToRight).environment(\.accessibilityEnabled, true)
+                .transaction { $0.disablesAnimations = true }
         }
         _ = NSApplication.shared
         let host = NSHostingView(rootView: bar(1))
@@ -310,7 +317,10 @@ struct ConversationStatusInteractionTests {
         let area = try #require(scroll(host))
         let document = try #require(area.documentView)
         let bounds = area.documentVisibleRect
-        try click(document, in: window, point: .init(x: 24, y: bounds.midY))
+        // The first row is top-aligned even when the viewport is taller than its contents.
+        let offset = min(12, bounds.height / 2)
+        try click(document, in: window, point: .init(x: 24,
+            y: document.isFlipped ? bounds.minY + offset : bounds.maxY - offset))
         try await settle(host)
         #expect(opened == "scheduled:1")
         #expect(scroll(host) == nil)
@@ -540,7 +550,7 @@ struct ConversationStatusInteractionTests {
         let window = mount(host)
         defer { window.contentView = nil; window.close() }
         window.setContentSize(.init(width: 280, height: 44))
-        func button(_ id: String) throws -> Control {
+        func button(_ id: String) throws -> ConversationTestControl {
             try #require(controls(host).first { $0.identifier == id })
         }
         try await settle(host)

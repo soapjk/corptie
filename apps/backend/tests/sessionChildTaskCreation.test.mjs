@@ -30,12 +30,13 @@ async function fixture(t, providerId = "codex-app-server") {
   const project = await projectService.createProject({ name: "Child_test", contributorAgentIds: [agent.agentId] });
   const root = store.createWorkerSession({ id: "session:source", projectId: project.id, title: "Parent", mainAgentId: agent.agentId });
   const open = (id, workerSessionId, kind = "worker") => {
-    store.createSession({ id: `provider:${id}`, agentId: agent.agentId, title: id, provider: providerId,
+    const sessionId = workerSessionId ?? `provider:${id}`;
+    store.createSession({ id: sessionId, agentId: agent.agentId, title: id, provider: providerId,
       projectId: project.id, workerSessionId, sessionKind: kind });
-    store.createLogicalSessionRoute({ logicalSessionId: workerSessionId ?? `session:${id}`, legacySessionId: `provider:${id}`,
+    store.createLogicalSessionRoute({ logicalSessionId: workerSessionId ?? `session:${id}`, legacySessionId: sessionId,
       providerThreadId: id, providerSessionId: `provider:${id}`, providerId, boundCwd: "/tmp", sessionName: id });
-    core.bindSession({ agentId: agent.agentId, sessionId: `provider:${id}` });
-    return { sessionId: `provider:${id}` };
+    core.bindSession({ agentId: agent.agentId, sessionId });
+    return { sessionId };
   };
   const source = open("source", root.id);
   let sequence = 0;
@@ -161,7 +162,7 @@ test("production collaboration composition fails closed on invalid proofs and re
     let recovery;
     await assert.rejects(f.service.createWorkerSessionAndSession(f.source, f.agent.agentId, input), error => {
       recovery = error.creationRecovery;
-      return error.code === (invalid === "missing" ? "START_READY_COMMIT_CONFLICT" : "START_REFERENCE_INVALID") && Boolean(recovery?.workerSessionId);
+      return error.code === (invalid === "pending" ? "START_REFERENCE_INVALID" : "START_READY_COMMIT_CONFLICT") && Boolean(recovery?.workerSessionId);
     });
     const task = f.store.getWorkerSession(recovery.workerSessionId), sessionId = task.legacy_session_id;
     assert.ok(sessionId);
@@ -227,7 +228,8 @@ test("failed startup retains the original Task, recovery details and frozen defa
   const created = await f.service.createWorkerSessionAndSession(f.source, f.agent.agentId, input);
   assert.equal(created.task.id, workerSessionId);
   const projected = f.store.getWorkerSession(workerSessionId);
-  assert.equal(projected.legacy_session_id, "provider:child-1");
+  assert.equal(projected.legacy_session_id, workerSessionId);
+  assert.equal(f.store.getLogicalSession(workerSessionId).activeBinding.providerSessionId, "provider:child-1");
   assert.equal(f.store.getLogicalSessionByLegacySessionId(projected.legacy_session_id).logicalSessionId, workerSessionId);
   assert.equal(f.store.getSession(projected.legacy_session_id).workerSessionId, workerSessionId);
   assert.equal(f.store.listWorkerSessions().length, 2);
@@ -270,7 +272,7 @@ test("ordinary Session discovers the child-capable tool but not platform adminis
   assert.ok(names.includes("corptie_child_create"));
   assert.equal(names.some(name => name.startsWith("corptie_platform_")), false);
   platform.canAccess = () => true;
-  assert.ok(catalog.definitions({ actorId: f.agent.agentId, metadata: f.source }).some(tool => tool.name === "corptie_platform_tasks_manage"));
+  assert.ok(catalog.definitions({ actorId: f.agent.agentId, metadata: f.source }).some(tool => tool.name === "corptie_platform_worker_sessions_manage"));
   assert.equal((await f.service.capabilities(f.source, f.agent.agentId)).actions.includes("tasks.create_child"), true);
 });
 

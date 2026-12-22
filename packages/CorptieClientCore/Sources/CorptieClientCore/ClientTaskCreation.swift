@@ -11,6 +11,16 @@ public struct ClientWorkerSessionCreation: Codable, Sendable {
     public var reasoningLevel: String?
     public var parentWorkerSessionId: String?
 
+    public static func restoredParent(worker: String?, logical: String?, legacy: String?) throws -> String? {
+        if let worker, let logical, worker != logical { throw ClientConnectionError.invalidResponse }
+        if let current = worker ?? logical { return current }
+        // A historical key cannot authorize a write even if the text looks like a Session ID.
+        if let legacy, (try? ClientSessionOwnershipContract.requireLogicalID(legacy)) != nil {
+            throw ClientConnectionError.invalidResponse
+        }
+        return legacy
+    }
+
     // Decode legacy requests, but new requests never use the parent's general
     // resource revision as a creation precondition.
     public func encode(to encoder: Encoder) throws {
@@ -147,9 +157,10 @@ extension ClientWorkerSessionCreation {
         priority = try values.decodeIfPresent(String.self, forKey: .priority)
         model = try values.decodeIfPresent(String.self, forKey: .model)
         reasoningLevel = try values.decodeIfPresent(String.self, forKey: .reasoningLevel)
-        parentWorkerSessionId = try values.decodeIfPresent(String.self, forKey: .parentWorkerSessionId)
-            ?? values.decodeIfPresent(String.self, forKey: .parentLogicalSessionId)
-            ?? values.decodeIfPresent(String.self, forKey: .parentTaskId)
+        parentWorkerSessionId = try Self.restoredParent(
+            worker: values.decodeIfPresent(String.self, forKey: .parentWorkerSessionId),
+            logical: values.decodeIfPresent(String.self, forKey: .parentLogicalSessionId),
+            legacy: values.decodeIfPresent(String.self, forKey: .parentTaskId))
     }
 }
 

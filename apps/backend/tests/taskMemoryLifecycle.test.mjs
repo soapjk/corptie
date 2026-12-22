@@ -17,24 +17,26 @@ async function fixture() {
   store.createProject({
     id: "work:memory", name: "Memory_lifecycle", contributorAgentIds: [agent.agentId]
   });
-  for (const taskId of ["task:one", "task:two"]) {
-    store.createTask({
-      id: taskId,
+  for (const workerSessionId of ["session:one", "session:two"]) {
+    store.createWorkerSession({
+      id: workerSessionId,
       projectId: "work:memory",
-      title: taskId.replace(":", "_")
+      mainAgentId: agent.agentId,
+      title: workerSessionId.replace(":", "_")
     });
   }
   return { directory, dbPath, configPath, store };
 }
 
-function start(store, taskId, sessionId) {
+function start(store, sessionId) {
   return store.createSession({
     id: sessionId,
     title: sessionId,
+    sessionKind: "worker",
     provider: "codex-app-server",
     status: "running",
     projectId: "work:memory",
-    taskId,
+    workerSessionId: sessionId,
     agentId: "agent:memory"
   });
 }
@@ -42,12 +44,12 @@ function start(store, taskId, sessionId) {
 test("Task memory lifecycle starts empty, upserts from execution context, reloads, and stays isolated", async () => {
   const f = await fixture();
   try {
-    assert.deepEqual(f.store.listMemoriesByOwner("task", "task:one"), []);
+    assert.deepEqual(f.store.listMemoriesByOwner("workerSession", "session:one"), []);
     assert.throws(
       () => f.store.createMemory({
-        ownerType: "task",
-        ownerId: "task:one",
-        taskId: "task:one",
+        ownerType: "workerSession",
+        ownerId: "session:one",
+        workerSessionId: "session:one",
         sourceSessionId: "session:not-started",
         kind: "fact",
         content: "placeholder"
@@ -55,8 +57,8 @@ test("Task memory lifecycle starts empty, upserts from execution context, reload
       { code: "TASK_NOT_STARTED" }
     );
 
-    start(f.store, "task:one", "session:one");
-    start(f.store, "task:two", "session:two");
+    start(f.store, "session:one");
+    start(f.store, "session:two");
     f.store.upsertTimelineItemProjection("session:one", { id: "event:one", type: "userMessage", text: "记住 Initial implementation context" });
     f.store.appendSessionEvent({
       eventId: "event:one",
@@ -70,12 +72,14 @@ test("Task memory lifecycle starts empty, upserts from execution context, reload
       classifyMany: async (events) => [{ eventSequence: events[0].sequence,
         retention: { basis: "explicit_memory", evidenceIndex: 0 },
         evidence: events[0].text, content: "Initial implementation context", kind: "fact",
-        scope: "task", scopeRationale: "Task context", rationale: "Durable context",
+        scope: "workerSession", scopeRationale: "Task context", rationale: "Durable context",
         confidence: 0.8, conflict: false, primaryTopic: "programming" }]
     });
     const created = await extractor.extractFromSession("session:one");
     assert.equal(created.length, 1);
-    assert.equal(created[0].task_id, "task:one");
+    assert.equal(created[0].owner_type, "workerSession");
+    assert.equal(created[0].owner_id, "session:one");
+    assert.equal(created[0].worker_session_id, "session:one");
     assert.equal(created[0].source_session_id, "session:one");
     assert.equal(created[0].source_event_sequence, 1);
 
@@ -83,19 +87,19 @@ test("Task memory lifecycle starts empty, upserts from execution context, reload
     assert.equal(updated.length, 0);
     assert.equal(f.store.getMemory(created[0].id).content, "Initial implementation context");
     assert.equal(f.store.getMemory(created[0].id).version, 1);
-    assert.equal(f.store.listMemoriesByOwner("task", "task:one").length, 1);
-    assert.deepEqual(f.store.listMemoriesByOwner("task", "task:two"), []);
+    assert.equal(f.store.listMemoriesByOwner("workerSession", "session:one").length, 1);
+    assert.deepEqual(f.store.listMemoriesByOwner("workerSession", "session:two"), []);
     assert.deepEqual(
       (await new HubService({ store: f.store }).retrieveMemory("verification", {
-        taskId: "task:two"
+        workerSessionId: "session:two"
       }, { touch: false })).map((memory) => memory.id),
       []
     );
     assert.throws(
       () => f.store.createMemory({
-        ownerType: "task",
-        ownerId: "task:two",
-        taskId: "task:two",
+        ownerType: "workerSession",
+        ownerId: "session:two",
+        workerSessionId: "session:two",
         sourceSessionId: "session:one",
         kind: "fact",
         content: "cross-task leak"
@@ -106,11 +110,15 @@ test("Task memory lifecycle starts empty, upserts from execution context, reload
     await f.store.close();
     f.store = new CorptieStore({ dbPath: f.dbPath, configPath: f.configPath });
     await f.store.initialize();
-    const reloaded = f.store.listMemoriesByOwner("task", "task:one");
+    const reloaded = f.store.listMemoriesByOwner("workerSession", "session:one");
     assert.equal(reloaded.length, 1);
+    assert.equal(reloaded[0].owner_type, "workerSession");
     assert.equal(reloaded[0].content, "Initial implementation context");
-    assert.equal(reloaded[0].task_id, "task:one");
-    assert.deepEqual(f.store.listMemoriesByOwner("task", "task:two"), []);
+    assert.equal(reloaded[0].worker_session_id, "session:one");
+    assert.deepEqual(f.store.listMemoryPage({ sourceSessionId: "session:one", sourceItemId: "event:one" })
+      .items.map(item => item.id), [created[0].id]);
+    assert.deepEqual(f.store.listActiveMemoryMarkers("session:one", ["event:one"]).markers.map(item => item.count), [1]);
+    assert.deepEqual(f.store.listMemoriesByOwner("workerSession", "session:two"), []);
     assert.deepEqual(
       f.store.stateConsistencyIssues().filter((issue) => issue.code.startsWith("memory_")),
       []
@@ -124,9 +132,13 @@ test("Task memory lifecycle starts empty, upserts from execution context, reload
 test("association migration quarantines legacy placeholder and orphan Task memories", async () => {
   const f = await fixture();
   try {
-    f.store.db.run("DROP TRIGGER memories_task_insert_guard");
-    f.store.db.run("DROP TRIGGER memories_task_update_guard");
-    f.store.db.run("DELETE FROM data_migrations WHERE migration_id = 'task-memory-association-v1'");
+    // Isolate the pre-unification migration from the active Session schema.
+    f.store.db.run("CREATE TEMP TABLE memories AS SELECT *, worker_session_id AS task_id FROM main.memories WHERE 0");
+    f.store.db.run("CREATE TEMP TABLE tasks(id TEXT, current_session_id TEXT, project_id TEXT)");
+    f.store.db.run("INSERT INTO tasks VALUES ('task:one',NULL,'work:memory')");
+    f.store.db.run("CREATE TEMP TABLE sessions(id TEXT, task_id TEXT, project_id TEXT)");
+    f.store.db.run("CREATE TEMP TABLE data_migrations(migration_id TEXT, applied_at TEXT)");
+    f.store.db.run("CREATE TEMP TABLE quarantined_task_memories AS SELECT * FROM main.quarantined_session_memories WHERE 0");
     const timestamp = "2026-08-22T00:00:00.000Z";
     f.store.db.run(
       `INSERT INTO memories (

@@ -1,7 +1,7 @@
 import { preferencePrompt } from "./preferenceSelection.mjs";
 import { memoryMessageProfile } from "./memoryMessageProfile.mjs";
 import { isDirectUserMessageSource } from "./directUserTaskCreationAuthorization.mjs";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { logSessionMessageLatency } from "../utils/sessionMessageLatency.mjs";
 import { createSessionErasure } from "./sessionErasureService.mjs";
 import { renderProviderSwitchHistory } from "./sessionRecovery.mjs";
@@ -102,7 +102,7 @@ export function createSessionApplicationComposition({
         providerBindingId: recoveredReference.bindingId,
         sessionKind: recoveredSession?.sessionKind ?? "legacy",
         projectId: recoveredSession?.projectId ?? null,
-        taskId: recoveredSession?.taskId ?? null,
+        workerSessionId: recoveredSession?.workerSessionId ?? null,
         desiredToolDomains: desiredToolDomainIds(attempt.toolCatalog)
       });
       if (recoveryKind === "message") {
@@ -151,7 +151,7 @@ export function createSessionApplicationComposition({
         sessionId: session.id,
         agentId: session.agentId ?? null,
         projectId: session.projectId ?? null,
-        taskId: session.taskId ?? null
+        workerSessionId: session.workerSessionId ?? null
       } : null;
       const needsReferences = (snapshot.hasEnabledReferences !== false || messageContext.preparingOrdinary && publishedContexts) && (session?.sessionKind === "worker"
         || session?.sessionKind === "assistantChat" || (session?.sessionKind === "projectChat" && session.projectId));
@@ -161,7 +161,7 @@ export function createSessionApplicationComposition({
       const toolContext = {
         actorId: session?.agentId,
         metadata: { purpose: "session", sessionKind: session?.sessionKind ?? "legacy",
-          sessionId: session?.id, projectId: session?.projectId ?? null, taskId: session?.taskId ?? null,
+          sessionId: session?.id, projectId: session?.projectId ?? null, workerSessionId: session?.workerSessionId ?? null,
           logicalSessionId: reference.logicalSessionId, providerId: reference.providerId,
           providerBindingId: reference.bindingId }
       };
@@ -214,7 +214,7 @@ export function createSessionApplicationComposition({
         const currentMessage = conversationMessageText(messageContext.message);
         const source = messageContext.source;
         const personalChat = session?.sessionKind === "assistantChat" && isDirectUserMessageSource(source?.type)
-          && !source.taskId && !source.automationId && !source.scheduledTaskId && !source.mailboxMessageId;
+          && !source.workerSessionId && !source.automationId && !source.operationId && !source.mailboxMessageId;
         // Published contexts can serve many sends between rebuilds. Read the
         // latest completed profile and resolve the current intent at send time.
         const topicProfile = memoryMessageProfile(currentMessage,
@@ -328,28 +328,47 @@ export function createSessionApplicationComposition({
     } : null,
     observeMemoryDispatch: async (recall, status) => await memoryRecallService.markInjection?.(recall, status),
     bindCreatedSession: async ({ providerId, session, input, context }) => {
-      const productSession = context.reservedSessionId ? {
-        ...session, id: context.reservedSessionId,
+      const shadow = ["coordination-request", "coordination-shadow"].includes(context.source);
+      if (shadow && (input.sessionKind !== "worker" || (input.toolHost?.actorId && input.toolHost.actorId !== context.actorId))) {
+        throw Object.assign(new Error("Coordination actor does not match the reservation."), { code: "COORDINATION_RESERVATION_INVALID" });
+      }
+      const productId = shadow ? `session:${randomUUID()}` : context.reservedSessionId;
+      const productSession = productId ? {
+        ...session, id: productId,
         external: { ...session.external, sessionId: session.external?.sessionId ?? session.external?.threadId ?? session.id }
       } : session;
-      const created = await store.persistCreatedProviderSession({ providerId, session: productSession,
+      const created = shadow ? { projectId: context.projectId, sessionKind: "worker", workerSessionId: null }
+        : await store.persistCreatedProviderSession({ providerId, session: productSession,
         input: { actorId: input.toolHost?.actorId ?? context.actorId ?? null, sessionKind: input.sessionKind },
         context: creationScope(context) });
       const logical = await ensureLogicalRouteForProviderSession({ ...productSession,
-        projectId: created.projectId, sessionKind: created.sessionKind }, providerId, {
+        projectId: created.projectId, sessionKind: created.sessionKind, workerSessionId: created.workerSessionId }, providerId, {
+        ...(shadow && { shadowCreation: creationScope(context) }),
         ...(context.reservedBindingId ? { bindingId: context.reservedBindingId,
           providerMetadata: { toolDelivery: "restricted_gateway" } } : {}),
-        parentLogicalSessionId: context.parentLogicalSessionId ?? null,
+        parentLogicalSessionId: context.shadowOwnerSessionId ? null : context.parentLogicalSessionId ?? null,
         instructionSources: input.instructionSources,
         runtimeWorkspaceRoots: input.runtimeWorkspaceRoots,
         approvalPolicy: input.approvalPolicy,
         sandbox: input.sandbox
       });
+      if (context.reservedSessionId && !context.shadowOwnerSessionId && input.sessionKind === "worker"
+          && (logical?.logicalSessionId !== context.workerSessionId || logical?.legacySessionId !== context.reservedSessionId
+            || logical.activeBinding?.state !== "active" || !logical.activeBinding.bindingId || logical.activeBinding.providerId !== providerId
+            || !logical.activeBinding.providerSessionId)) {
+        throw Object.assign(new Error("The Provider did not bind the reserved Worker Session."), {
+          code: "SESSION_BINDING_CHANGED", statusCode: 409
+        });
+      }
       if (!logical) return null;
       const reference = { sessionId: logical.legacySessionId, logicalSessionId: logical.logicalSessionId,
         bindingId: logical.activeBinding?.bindingId ?? null, routingVersion: logical.routingVersion,
         providerId, providerSessionId: logical.activeBinding?.providerSessionId ?? null };
-      const bound = await store.commitCreatedSessionReservation(reference, creationScope(context));
+      const bound = shadow ? logical.shadowSession : await store.commitCreatedSessionReservation(reference, creationScope(context));
+      if (shadow && (!bound || bound.id !== productId || bound.workerSessionId !== context.workerSessionId
+          || logical.logicalSessionId !== productId || bound.sessionPurpose !== "coordinationShadow")) {
+        throw Object.assign(new Error("Invalid coordination Session binding."), { code: "COORDINATION_RESERVATION_INVALID" });
+      }
       return { ...reference, session: bound ?? created };
     },
     resolveRenameReference: id => requireSessionReference(id, { storedRead: true }),
@@ -372,7 +391,7 @@ function referenceIdentity(reference) {
   return Object.fromEntries(["sessionId", "logicalSessionId", "bindingId", "routingVersion", "providerId", "providerSessionId"].map(key => [key, reference[key] ?? null]));
 }
 function creationScope(context = {}) {
-  return Object.fromEntries(["source", "actorId", "projectId", "taskId", "shadowOwnerSessionId", "requestId", "previousShadowId", "expectedOwnerBindingId", "expectedRequirementRevision"].map(key => [key, context[key] ?? null]));
+  return Object.fromEntries(["source", "actorId", "projectId", "workerSessionId", "shadowOwnerSessionId", "requestId", "previousShadowId", "expectedOwnerBindingId", "expectedRequirementRevision"].map(key => [key, context[key] ?? null]));
 }
 
 function memorySectionId(prefix, memory) {

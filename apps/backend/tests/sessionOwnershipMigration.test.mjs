@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createHash } from "node:crypto";
+import { canonicalJson, verifyStartupReceipt } from "../src/contracts/projectSessionStartupReceipt.mjs";
+import { buildProjectSessionContext } from "../src/application/projectSessionContext.mjs";
+import { startupAllocationSql } from "../src/store/startupAllocationSql.mjs";
 import { loadMigrationSteps } from "../src/store/migrations/runVersionedMigrations.mjs";
 import { inspectSessionOwnershipCutover } from "../src/store/sessionOwnershipCutover.mjs";
 import { SessionMutationRepository } from "../src/store/repositories/sessionMutationRepository.mjs";
@@ -12,6 +16,11 @@ function assertFinalSchema(db) {
   assert.equal(db.get("PRAGMA foreign_keys").foreign_keys,1);
   assert.equal(db.get("PRAGMA integrity_check").integrity_check,"ok");
   assert.deepEqual(db.all("PRAGMA foreign_key_check"),[]);
+  assert.deepEqual(db.all(`SELECT s.name, f.[table] FROM sqlite_schema s, pragma_foreign_key_list(s.name) f
+    WHERE s.type='table' AND (f.[table] IN ('tasks','child_task_delivery_operations','legacy_session_resolution')
+      OR f.[table] GLOB 'task_*' OR f.[table] GLOB 'v48_*')`), []);
+  assert.deepEqual(db.all(`SELECT name FROM sqlite_schema WHERE type IN ('trigger','view')
+    AND (sql GLOB '*v48_*' OR sql GLOB '*child_task_delivery_operations*' OR sql GLOB '*legacy_session_resolution*')`), []);
   assert.deepEqual(db.all(`SELECT name FROM sqlite_schema WHERE name IN
     ('tasks','task_presentation','legacy_session_resolution','session_ownership_migration','session_ownership_state',
      'scheduled_session_tasks','project_task_association_audit','quarantined_task_memories','child_task_delivery_operations')
@@ -26,7 +35,12 @@ function assertFinalSchema(db) {
   assert.ok(columns("session_automations").includes("automation_id"));
   assert.ok(columns("scheduled_session_runs").includes("agent_operation_id"));
   assert.ok(columns("session_fork_operations").includes("target_session_id"));
-  assert.equal(db.get("SELECT count(*) AS n FROM schema_migration_history").n,4);
+  assert.deepEqual(db.get(`SELECT type, [notnull] AS required, hidden
+    FROM pragma_table_xinfo('project_session_startup_operations') WHERE name='worker_session_id'`),
+    { type: "TEXT", required: 1, hidden: 0 });
+  assert.deepEqual(db.get(`SELECT [table], [to] FROM pragma_foreign_key_list('project_session_startup_operations')
+    WHERE [from]='worker_session_id'`), { table: "logical_sessions", to: "logical_session_id" });
+  assert.equal(db.get("SELECT 1 FROM sqlite_schema WHERE name='schema_migration_history'"),null);
 }
 
 test("empty installation creates only final schema and reserves a single worker identity", t => {
@@ -34,7 +48,7 @@ test("empty installation creates only final schema and reserves a single worker 
   const sql = [], run = db.run.bind(db);
   db.run = (s, ...args) => { sql.push(s); return run(s,...args); };
   assert.equal(upgrade(db),true);
-  assert.doesNotMatch(sql.join("\n"),/CREATE (?:TABLE|VIEW) (?:IF NOT EXISTS )?"?(?:tasks|task_\w+|scheduled_session_tasks)\b/i);
+  assert.doesNotMatch(sql.join("\n"),/CREATE (?:TABLE|VIEW) (?:IF NOT EXISTS )?"?(?:tasks|task_\w+|scheduled_session_tasks|schema_migration_history)\b/i);
   assertFinalSchema(db);
   db.run(projectSeed);
   const project = `INSERT INTO sessions(id,title,agent,agent_id,provider,status,project_id,session_kind,created_at,updated_at)
@@ -65,9 +79,70 @@ test("empty installation creates only final schema and reserves a single worker 
   assert.deepEqual(db.get("PRAGMA schema_version"),before);
 });
 
+test("a failed fresh install rolls back the schema and user_version together before retry", t => {
+  const db = emptyDatabase(t);
+  const run = db.run.bind(db);
+  db.run = (sql, ...args) => {
+    const result = run(sql, ...args);
+    if (sql === "PRAGMA user_version = 49") throw new Error("interrupted after setting v49");
+    return result;
+  };
+  assert.throws(() => upgrade(db), /interrupted after setting v49/);
+  db.run = run;
+  assert.equal(db.get("PRAGMA user_version").user_version, 0);
+  assert.equal(db.get("SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' LIMIT 1"), null);
+  assert.equal(upgrade(db), true);
+  assertFinalSchema(db);
+});
+
+test("v48 signed sandbox receipt survives cutover and only its logical owner can allocate startup", async t => {
+  const db = await v48(t);
+  db.run(`INSERT INTO tasks(id,project_id,main_agent_id,created_at,updated_at) VALUES('old','p','agent:1','then','now');
+    INSERT INTO git_repositories(repository_id,workspace_id,common_git_dir,discovered_at,last_validated_at)
+      VALUES('repo','ws','/repo/.git','then','now')`);
+  addWorker(db, "old", "public:one", "logical:one");
+  const sign = body => ({ ...body, receiptHash: createHash("sha256").update(canonicalJson(body)).digest("hex") });
+  const body = { schemaVersion: 2, status: "ready", executionStrategy: "managedSandbox",
+    executionSpaceId: "sandbox", startupOperationId: "sandbox", projectId: "p", taskId: "old",
+    logicalSessionId: "logical:one", canonicalWorkingDirectory: "/sandbox" };
+  db.run(`INSERT INTO execution_spaces(execution_space_id,project_id,task_id,session_id,logical_session_id,
+    workspace_id,strategy,status,root_path,idempotency_key,request_fingerprint,receipt_json,created_at,updated_at)
+    VALUES('sandbox','p','old','public:one','logical:one','ws','managedSandbox','ready','/sandbox',
+      'key','fingerprint',?,'then','now')`, [JSON.stringify(sign({ ...body, taskId: "foreign" }))]);
+  assert.throws(() => upgrade(db), /STARTUP_SCOPE/);
+  assert.equal(db.get("PRAGMA user_version").user_version,48);
+  const bytes = JSON.stringify(sign(body));
+  db.run("UPDATE execution_spaces SET receipt_json=?", [bytes]);
+  upgrade(db);
+  assertFinalSchema(db);
+  const row = db.get("SELECT worker_session_id,session_id,receipt_json FROM execution_spaces");
+  assert.deepEqual(row, { worker_session_id: "logical:one", session_id: "public:one", receipt_json: bytes });
+  const task = db.get("SELECT *,logical_session_id AS id FROM logical_sessions WHERE logical_session_id='logical:one'");
+  const session = { id: row.session_id, sessionKind: "worker", projectId: "p",
+    workerSessionId: task.id, logicalSessionId: task.id, external: { cwd: "/sandbox" } };
+  const context = startupReceipt => buildProjectSessionContext({ task, session, startupReceipt });
+  const receipt = JSON.parse(row.receipt_json);
+  assert.ok(verifyStartupReceipt(receipt));
+  assert.match(context(receipt).prompt, /worker_session_id="logical:one"/);
+  for (const invalid of [{ ...receipt, taskId: "tampered" }, sign({ ...body, workerSessionId: task.id }),
+    sign({ ...body, logicalSessionId: row.session_id }), sign({ ...body, canonicalWorkingDirectory: "/foreign" })]) {
+    assert.throws(() => context(invalid), { code: "PROJECT_SESSION_STARTUP_RECEIPT_MISMATCH" });
+  }
+  const allocate = id => db.run(startupAllocationSql, ["op", "p", id, "agent:1", "test", "repo",
+    "user:local-macos", "startup", "hash", "Title", "model", "high", "priority", "prompt", 1,
+    "lease", "later", "correlation", "then", "now"]);
+  for (const wrong of ["old", row.session_id]) assert.throws(() => allocate(wrong), /FOREIGN KEY/i);
+  allocate(task.id);
+  assert.deepEqual(db.get(`SELECT worker_session_id,requested_service_tier,source_session_id,initial_prompt,state
+    FROM project_session_startup_operations`), { worker_session_id: task.id, requested_service_tier: "priority",
+    source_session_id: "user:local-macos", initial_prompt: "prompt", state: "allocated" });
+  assert.equal(upgrade(db), false);
+  assert.equal(db.get("SELECT receipt_json FROM execution_spaces").receipt_json, bytes);
+});
+
 test("v48 inventory preserves 342 owners, 283 reservations, three main/shadow pairs and unlinked history", async t => {
   const db = await v48(t);
-  const prior = db.all("SELECT * FROM schema_migration_history ORDER BY version");
+  const prior = db.all("SELECT * FROM data_migrations ORDER BY migration_id");
   db.run(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<342)
     INSERT INTO tasks(id,project_id,main_agent_id,created_at,updated_at,current_session_id,resource_version,
       parent_task_id,source_task_id,archived,priority,auto_reclaim_on_completion)
@@ -96,7 +171,8 @@ test("v48 inventory preserves 342 owners, 283 reservations, three main/shadow pa
     UPDATE logical_sessions SET active_thread_id='thread' WHERE logical_session_id='l1';
     INSERT INTO session_items(rowid,id,session_id,turn_id,turn_status,type,title,text,created_at)
       VALUES(17,'same','s1','turn','completed','userMessage','','original','then'),
-      (20001,'same','shadow1','turn','completed','userMessage','','private','then');
+      (20001,'same','shadow1','turn','completed','userMessage','','private','then'),
+      (32005,'answer','s1','turn','completed','agentMessage','','response','then');
     INSERT INTO session_events(id,event_id,session_id,sequence,type,payload_json,created_at)
       VALUES(37,'event','s1',11,'test','{"taskId":"unchanged"}','then'),
       (92,'orphan','removed',1,'test','{}','then');
@@ -109,6 +185,9 @@ test("v48 inventory preserves 342 owners, 283 reservations, three main/shadow pa
     INSERT INTO execution_spaces(execution_space_id,project_id,task_id,workspace_id,strategy,status,
       idempotency_key,request_fingerprint,created_at,updated_at)
       VALUES('space','p','t60','ws','managedSandbox','prepareFailed','key','original','then','now');
+    INSERT INTO task_delivery_worktrees(task_id,repository_id,worktree_id,startup_operation_id,binding_revision,
+      base_worktree_id,base_commit_oid,base_tree_oid,created_at,updated_at)
+      VALUES('t62','repo','occupied','allocation',7,'main','commit','tree','then','now');
     INSERT INTO coordination_progress_batches(batch_id,parent_task_id,source_session_id,source_turn_id,created_at,snapshot_json)
       VALUES('batch','t1','l1','turn','now','{"children":[{"taskId":"t60"}]}');
     INSERT INTO task_creation_origins(task_id,origin_type,creator_session_id,creation_context_task_id,created_at)
@@ -125,17 +204,23 @@ test("v48 inventory preserves 342 owners, 283 reservations, three main/shadow pa
       VALUES('instruction','t1','l1',3,'then');
     INSERT INTO verification_budget_charges(instruction_id,execution_id,status,created_at,executor_task_id)
       VALUES('instruction','run','completed','then','t60');`);
+  const sessions = () => db.all("SELECT id FROM sessions ORDER BY id");
+  const existingIds = sessions();
   const revisions = db.all("SELECT * FROM session_timeline_revisions ORDER BY session_id");
   assert.equal(upgrade(db),true);
   assertFinalSchema(db);
-  assert.deepEqual(db.all("SELECT * FROM schema_migration_history WHERE version<=48 ORDER BY version"),prior);
+  assert.deepEqual(sessions(), existingIds);
+  assert.deepEqual(db.all("SELECT * FROM data_migrations ORDER BY migration_id"),prior);
   assert.equal(db.get("SELECT count(*) n FROM logical_sessions WHERE session_kind='worker'").n,345);
   assert.equal(db.get("SELECT count(*) n FROM logical_sessions WHERE legacy_session_id IS NULL").n,283);
   const root = db.get("SELECT * FROM logical_sessions WHERE logical_session_id='l1'");
   assert.deepEqual([root.legacy_session_id,root.title,root.role_id,root.ownership_revision,root.priority,root.archived,
     root.active_thread_id],["s1","Owner title","agent:2",12,"low",1,"thread"]);
   assert.equal(db.get("SELECT provider_session_id FROM provider_thread_bindings").provider_session_id,"native");
-  assert.equal(db.get("SELECT project_id FROM logical_sessions WHERE logical_session_id='lh'").project_id,"removed-project");
+  assert.deepEqual(db.get("SELECT project_id,legacy_session_id,session_kind FROM logical_sessions WHERE logical_session_id='lh'"),
+    {project_id:"removed-project",legacy_session_id:"history",session_kind:"legacy"});
+  assert.equal(db.get("SELECT 1 FROM projects WHERE id='removed-project'"), null);
+  assert.throws(() => db.run("UPDATE sessions SET project_id='p' WHERE id='history'"), /SESSION_OWNER_CHANGED/);
   assert.equal(db.get("SELECT parent_logical_session_id FROM logical_sessions WHERE logical_session_id='l2'").parent_logical_session_id,"l1");
   assert.equal(db.get("SELECT count(*) n FROM logical_sessions WHERE logical_session_id GLOB 'delegate*' AND parent_logical_session_id IS NOT NULL").n,0);
   assert.equal(db.get("SELECT parent_worker_session_id FROM coordination_shadow_sessions WHERE shadow_session_id='delegate1'").parent_worker_session_id,"l1");
@@ -147,6 +232,16 @@ test("v48 inventory preserves 342 owners, 283 reservations, three main/shadow pa
   assert.deepEqual([reserved.parent_logical_session_id,reserved.source_worker_session_id,reserved.ownership_revision,
     reserved.role_id,reserved.auto_reclaim_on_completion,reserved.priority],["l1","l2",9,"agent:1",1,"high"]);
   assert.equal(db.get("SELECT archived FROM logical_sessions WHERE title='Reserved t61'").archived,1);
+  const occupied = () => db.get(`SELECT w.*,l.title,l.legacy_session_id FROM session_delivery_worktrees w
+    JOIN logical_sessions l ON l.logical_session_id=w.worker_session_id WHERE w.worktree_id='occupied'`);
+  const allocation = occupied();
+  assert.match(allocation.worker_session_id, /^session:/);
+  assert.deepEqual(allocation, {worker_session_id:allocation.worker_session_id, title:"Reserved t62", legacy_session_id:null,
+    repository_id:"repo",worktree_id:"occupied",startup_operation_id:"allocation",binding_revision:7,
+    base_worktree_id:"main",base_commit_oid:"commit",base_tree_oid:"tree",created_at:"then",updated_at:"now"});
+  assert.throws(() => db.run(`INSERT INTO session_delivery_worktrees
+    (worker_session_id,repository_id,worktree_id,startup_operation_id,created_at,updated_at)
+    VALUES('l2','repo','occupied','other','now','now')`), /UNIQUE constraint failed.*worktree_id/);
   const id = reserved.logical_session_id;
   assert.deepEqual(db.get("SELECT worker_session_id,target_worker_session_id FROM session_dependencies"),
     {worker_session_id:id,target_worker_session_id:"l2"});
@@ -166,7 +261,9 @@ test("v48 inventory preserves 342 owners, 283 reservations, three main/shadow pa
     {workerSessionId:"l1",steps:[{assignment:{workerSessionId:id}}]});
   assert.deepEqual(db.all("SELECT rowid,id,logical_session_id,text FROM session_items ORDER BY rowid"),[
     {rowid:17,id:"same",logical_session_id:"l1",text:"original"},
-    {rowid:20001,id:"same",logical_session_id:"delegate1",text:"private"}]);
+    {rowid:20001,id:"same",logical_session_id:"delegate1",text:"private"},
+    {rowid:32005,id:"answer",logical_session_id:"l1",text:"response"}]);
+  assert.deepEqual(db.all("SELECT id FROM session_items WHERE session_id='s1' AND rowid>? ORDER BY rowid", [17]), [{id:"answer"}]);
   assert.deepEqual(db.all("SELECT * FROM session_timeline_revisions ORDER BY session_id"),revisions);
   assert.deepEqual(db.all("SELECT id,sequence,logical_session_id,payload_json FROM session_events ORDER BY id"),[
     {id:37,sequence:11,logical_session_id:"l1",payload_json:'{"taskId":"unchanged"}'},
@@ -176,6 +273,8 @@ test("v48 inventory preserves 342 owners, 283 reservations, three main/shadow pa
   upgrade(fresh);
   assert.deepEqual(schemaDifferences(snapshotSchema(fresh.database),snapshotSchema(db.database)),[]);
   assert.equal(upgrade(db),false);
+  assert.deepEqual(occupied(), allocation);
+  assert.deepEqual(sessions(), existingIds);
 });
 
 test("reservation, agent operations and automations retain distinct meanings even with identical old keys", async t => {
@@ -187,6 +286,10 @@ test("reservation, agent operations and automations retain distinct meanings eve
       VALUES('shared','agent:1','session:pending','user',10,'pending','now','now',
         '{"type":"scheduled_session_task","taskId":"shared","scheduledTaskId":"shared"}');
     INSERT INTO agent_operation_claims VALUES('shared','claim','now');
+    INSERT INTO event_outbox(outbox_id,topic,event_type,payload_json,created_at)
+      VALUES('wake:shared','coordination-effects:v1','runtime.work_event',
+        '{"phase":"pending","input":{"type":"AgentWorkCompleted","work":{"taskId":"shared","sessionId":"session:pending",
+          "source":{"type":"scheduled_session_task","taskId":"shared"},"text":"taskId:shared"}}}','now');
     INSERT INTO session_items(id,session_id,turn_id,turn_status,type,title,text,created_at,queue_visibility)
       VALUES('shared','session:pending','turn','started','userMessage','','pending','now',1);
     INSERT INTO scheduled_session_tasks(task_id,logical_session_id,message_json,schedule_type,timezone,
@@ -208,6 +311,9 @@ test("reservation, agent operations and automations retain distinct meanings eve
   assert.equal(db.get("SELECT agent_operation_id FROM scheduled_session_runs").agent_operation_id,"shared");
   assert.deepEqual(JSON.parse(db.get("SELECT source_json FROM agent_operations").source_json),
     {type:"scheduled_session_task",automationId:"shared"});
+  const effect = db.get("SELECT payload_json FROM coordination_effect_queue WHERE outbox_id='wake:shared'");
+  assert.deepEqual(JSON.parse(effect.payload_json).input.work, { operationId: "shared", sessionId: "session:pending",
+    source: { type: "scheduled_session_task", automationId: "shared" }, text: "taskId:shared" });
   assert.equal(db.get("SELECT worker_session_id FROM observation_turn_executions").worker_session_id,"session:pending");
   db.run("UPDATE agent_operations SET status='failed' WHERE operation_id='shared'");
   assert.equal(db.get("SELECT * FROM pending_user_messages"),null);
@@ -309,7 +415,24 @@ test("a current pointer cannot disambiguate two ordinary owners, even when one h
   assert.equal(db.get("PRAGMA foreign_keys").foreign_keys,1);
 });
 
-test("an inconsistent item claim rolls back DDL, temporary maps, receipts and connection settings", async t => {
+test("a missing historical project or conflicting owner cannot redirect a projection to the current project", async t => {
+  const db = await v48(t);
+  db.run(`INSERT INTO tasks(id,project_id,created_at,updated_at)
+    VALUES('first','p','then','now'),('second','p','then','now')`);
+  addWorker(db,"first","public:worker","logical:worker");
+  for (const [project, owner, reason] of [["removed","first",/PROJECT_CONFLICT/], ["p","second",/OWNER_CONFLICT/]]) {
+    db.run("UPDATE logical_sessions SET project_id=?,historical_task_id=? WHERE logical_session_id='logical:worker'",[project,owner]);
+    assert.throws(() => upgrade(db),reason);
+    assert.equal(db.get("PRAGMA user_version").user_version,48);
+    assert.deepEqual(db.get("SELECT project_id,task_id FROM sessions WHERE id='public:worker'"),
+      {project_id:"p",task_id:"first"});
+    assert.deepEqual(db.get("SELECT project_id,historical_task_id FROM logical_sessions WHERE logical_session_id='logical:worker'"),
+      {project_id:project,historical_task_id:owner});
+    assert.equal(db.get("SELECT 1 FROM projects WHERE id='removed'"),null);
+  }
+});
+
+test("an inconsistent item claim rolls back DDL, temporary maps and connection settings", async t => {
   const db = await v48(t);
   db.run("INSERT INTO tasks(id,project_id,created_at,updated_at) VALUES('t','p','then','now')");
   addWorker(db,"t","s","logical:s");
@@ -317,13 +440,12 @@ test("an inconsistent item claim rolls back DDL, temporary maps, receipts and co
     VALUES(45,'item','s','turn','completed','userMessage','','keep','now','wrong');
     INSERT INTO task_summary_jobs(task_id,requested_at) VALUES('t','now');
     PRAGMA legacy_alter_table=OFF`);
-  const before = snapshotSchema(db.database), history = db.all("SELECT * FROM schema_migration_history");
+  const before = snapshotSchema(db.database);
   assert.throws(()=>upgrade(db),/TIMELINE_CONFLICT/);
   assert.equal(db.get("PRAGMA user_version").user_version,48);
   assert.equal(db.get("PRAGMA foreign_keys").foreign_keys,1);
   assert.equal(db.get("PRAGMA legacy_alter_table").legacy_alter_table,0);
   assert.deepEqual(schemaDifferences(before,snapshotSchema(db.database)),[]);
-  assert.deepEqual(db.all("SELECT * FROM schema_migration_history"),history);
   assert.equal(db.get("SELECT task_id FROM task_summary_jobs").task_id,"t");
   assert.equal(db.get("SELECT rowid FROM session_items WHERE logical_session_id='wrong'").rowid,45);
   assert.deepEqual(db.all("SELECT name FROM sqlite_temp_schema WHERE name GLOB 'v49_*'"),[]);
@@ -332,8 +454,12 @@ test("an inconsistent item claim rolls back DDL, temporary maps, receipts and co
   assertFinalSchema(db);
 });
 
-test("a late foreign key violation aborts before committing the v49 receipt", async t => {
+test("v49 retires legacy history atomically and retries from user_version after a late foreign key failure", async t => {
   const db = await v48(t);
+  // Even incomplete bookkeeping left by older builds is irrelevant to the upgrade.
+  db.run(`CREATE TABLE schema_migration_history(
+    version INTEGER PRIMARY KEY, migration_id TEXT NOT NULL UNIQUE, sha256 TEXT NOT NULL, applied_at TEXT NOT NULL);
+    INSERT INTO schema_migration_history VALUES(48,'session-cleanup','legacy','then')`);
   const entries = loadMigrationSteps().map(step => step.version !== 49 ? step : {
     ...step, apply(connection, progress) {
       step.apply(connection, progress);
@@ -343,9 +469,11 @@ test("a late foreign key violation aborts before committing the v49 receipt", as
   assert.throws(()=>upgrade(db,entries),/FOREIGN_KEY/);
   assert.equal(db.get("PRAGMA user_version").user_version,48);
   assert.equal(db.get("PRAGMA foreign_keys").foreign_keys,1);
-  assert.equal(db.get("SELECT 1 FROM schema_migration_history WHERE version=49"),null);
+  assert.deepEqual(db.all("SELECT * FROM schema_migration_history"),
+    [{version:48,migration_id:"session-cleanup",sha256:"legacy",applied_at:"then"}]);
   assert.ok(db.get("SELECT 1 FROM sqlite_schema WHERE name='tasks'"));
   assert.equal(upgrade(db),true);
+  assertFinalSchema(db);
 });
 
 test("a retired startup placeholder preserves its failed deletion and the worktree needed for retry",async t=>{

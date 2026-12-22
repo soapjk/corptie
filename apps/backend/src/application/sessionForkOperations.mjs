@@ -5,17 +5,18 @@ import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { SessionForkService } from "./sessionForkService.mjs";
 
-// Composition of Task and assistant-chat forks with the same source binding
+// Composition of TaskSession and assistant-chat forks with the same source binding
 // validation and workspace inventory contract.
 export function createSessionForkOperations({
-  store, layout, agentProviderRegistry, sessionApplicationService, projectService,
+  store, layout, agentProviderRegistry, sessionApplicationService,
   projectSessionStartApplicationService, chatResourceService, collaborationCore,
   createSessionThroughApplication, emitEvent, createForkWorktree,
   cleanupArtifactCommitHook, createScopedGitWorkspaceSnapshot = readScopedWorkspace
 }) {
 const sessionForkService = new SessionForkService({
-  store, registry: agentProviderRegistry, sessionService: sessionApplicationService, projectService,
-  startProjectSession: (command) => projectSessionStartApplicationService.start(command),
+  store, registry: agentProviderRegistry, sessionService: sessionApplicationService,
+  startProjectSession: (command, authorizeFork) => projectSessionStartApplicationService.start(command, authorizeFork),
+  onWorkerPublished: ready => projectSessionStartApplicationService.notifyPublishedStartup(ready),
   copyMetadata: (...args) => chatResourceService.copyForkMetadata(...args),
   createChat: async ({ source, input }) => {
     const logical = await store.getLogicalSessionByLegacySessionId(source.session.id);
@@ -26,6 +27,8 @@ const sessionForkService = new SessionForkService({
         title: input.title, cwd: workspace?.path ?? source.session.external?.cwd,
         sessionKind: "assistantChat", model: source.session.external?.currentModel,
         reasoningLevel: source.session.external?.currentReasoningLevel,
+        ...(source.scope?.sandbox && { sandbox: source.scope.sandbox }),
+        ...(source.scope?.approvalPolicy && { approvalPolicy: source.scope.approvalPolicy }),
         ...(workspace ? { runtimeWorkspaceRoots: [workspace.path] } : {})
       }, { source: "conversation-fork", actorId: source.session.agentId,
         sessionKind: "assistantChat", forkSource: source, forkRequestId: input.requestId });
@@ -58,7 +61,9 @@ async function prepareConversationForkWorkspace(source, targetId) {
     if (snapshot.repository.id !== logical.repositoryId) throw new Error("Fork Repository identity changed.");
     await store.upsertGitWorkspaceSnapshot(snapshot);
     const worktree = snapshot.worktrees.find(row => resolve(row.canonicalPath || row.path) === targetPath);
-    if (!worktree) throw new Error("Fork Worktree was not inventoried.");
+    if (!worktree || worktree.worktreeId === logical.activeWorkspaceId || resolve(sourcePath) === targetPath) {
+      throw Object.assign(new Error("分支工作树未隔离。"), { code: "FORK_WORKSPACE_UNAVAILABLE" });
+    }
     await cleanupArtifactCommitHook(targetPath);
     return { ...created, worktreeId: worktree.worktreeId, reused: false };
   } catch (error) {

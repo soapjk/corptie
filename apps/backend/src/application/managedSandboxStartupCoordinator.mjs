@@ -1,3 +1,4 @@
+import { canonicalJson } from "../contracts/projectSessionStartupReceipt.mjs";
 import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "./projectWorkspaceOutcome.mjs";
 import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -35,31 +36,31 @@ export class ManagedSandboxStartupCoordinator {
 
   async start(input = {}, authorization = {}) {
     const command = decodeProjectSessionStartCommand(input);
-    const operationId = managedOperationId(command.taskId, command.idempotencyKey);
+    const operationId = managedOperationId(command.workerSessionId, command.idempotencyKey);
     const running = this.inFlight.get(operationId);
     if (running) return running;
     const root = this.root;
-    this.startingTasks.set(operationId, command.taskId);
-    const timing = createStartupTiming({ startupOperationId: operationId, taskId: command.taskId, providerId: authorization.providerId });
+    this.startingTasks.set(operationId, command.workerSessionId);
+    const timing = createStartupTiming({ startupOperationId: operationId, workerSessionId: command.workerSessionId, providerId: authorization.providerId });
     const operation = this.rootContext.run(root, () => timing.measure("startup.total", span => this.#drive(operationId, command, authorization, span)))
       .finally(() => { this.inFlight.delete(operationId); this.startingTasks.delete(operationId); });
     this.inFlight.set(operationId, operation);
     return operation;
   }
 
-  async cancelForTaskDeletion(taskId) {
-    const rows = await this.store.listTaskManagedSandboxStartups(taskId);
-    const ids = new Set([...rows.map(row => row.execution_space_id), ...[...this.startingTasks].filter(([, id]) => id === taskId).map(([id]) => id)]);
+  async cancelForWorkerSessionDeletion(workerSessionId) {
+    const rows = await this.store.listWorkerSessionManagedSandboxStartups(workerSessionId);
+    const ids = new Set([...rows.map(row => row.execution_space_id), ...[...this.startingTasks].filter(([, id]) => id === workerSessionId).map(([id]) => id)]);
     for (const id of ids) await this.inFlight.get(id)?.catch(() => {});
   }
 
-  async cleanupForTaskDeletion(taskId) {
-    return this.rootContext.run(this.root, () => this.#cleanupForTaskDeletion(taskId));
+  async cleanupForWorkerSessionDeletion(workerSessionId) {
+    return this.rootContext.run(this.root, () => this.#cleanupForWorkerSessionDeletion(workerSessionId));
   }
 
-  async #cleanupForTaskDeletion(taskId) {
-    if ((await this.store.getTask(taskId))?.deletion_status !== "deleting") throw coded("TASK_DELETE_FORBIDDEN", "ExecutionSpace 清理需要正在执行的删除作业。", 403);
-    for (const row of await this.store.listTaskManagedSandboxResources(taskId)) {
+  async #cleanupForWorkerSessionDeletion(workerSessionId) {
+    if ((await this.store.getWorkerSession(workerSessionId))?.deletion_status !== "deleting") throw coded("TASK_DELETE_FORBIDDEN", "ExecutionSpace 清理需要正在执行的删除作业。", 403);
+    for (const row of await this.store.listWorkerSessionManagedSandboxResources(workerSessionId)) {
       const root = resolve(row.root_path);
       assertOwnedPath(this.root, root);
       await rm(root, { recursive: true, force: true });
@@ -67,20 +68,21 @@ export class ManagedSandboxStartupCoordinator {
     }
   }
 
-  async #assertNotDeleting(taskId) {
-    const task = await this.store.getTask(taskId);
+  async #assertNotDeleting(workerSessionId) {
+    const task = await this.store.getWorkerSession(workerSessionId);
     if (!task || task.deletion_status === "deleting") throw coded("START_CANCELLED_FOR_DELETION", "启动已因删除任务而中断。", 409);
   }
 
   async getReceipt(input) {return (await this.#database("readManagedSandboxReceipt",input));}
   async getSessionBinding(id) {return (await this.#database("readManagedSandboxSessionBinding",id));}
   async #drive(operationId, command, authorization, timing) {
-    const task = (await this.store.getTask(command.taskId));
+    const task = (await this.store.getWorkerSession(command.workerSessionId));
     if (!task) throw coded("TASK_NOT_FOUND", "Task was not found.", 404);
     const sourcePath = await canonicalDirectory(authorization.workspaceRootPath);
     const workspaceId = required(authorization.workspaceId, "workspaceId");
     const fingerprint = digest(JSON.stringify({
-      taskId: command.taskId,
+      workerSessionId: command.workerSessionId,
+      sourceSessionId: command.sourceSessionId,
       projectId: authorization.projectId,
       workspaceId,
       sourcePath,
@@ -102,7 +104,7 @@ export class ManagedSandboxStartupCoordinator {
     assertOwnedPath(this.root, rootPath);
     let session = row.session_id ? (await this.store.getSession(row.session_id)) : null;
     try {
-      (await this.#assertNotDeleting(command.taskId));
+      (await this.#assertNotDeleting(command.workerSessionId));
       if (!session) {
         const create = span => this.providerProjectSessionPort.createSession({
           ...command, reservedSessionId: row.reserved_session_id, startupOperationId: operationId, startupTiming: span,
@@ -139,7 +141,7 @@ export class ManagedSandboxStartupCoordinator {
         row = (await this.#row(operationId));
       }
 
-      (await this.#assertNotDeleting(command.taskId));
+      (await this.#assertNotDeleting(command.workerSessionId));
       const activationClaim=await this.#database('claimManagedSandboxEffect',operationId,'activate-session');
       let activation;
       try { activation=await timing.measure("session.activate", span => this.providerProjectSessionPort.activateSession({
@@ -153,7 +155,7 @@ export class ManagedSandboxStartupCoordinator {
         startupOperationId: operationId,
         dispatchInitialTurn: false
       })); } catch(error) { if(isWorkspaceOutcomeUnknown(error))throw error;await this.#database('settleManagedSandboxEffect',activationClaim,{rejected:true,code:error.code});throw error; }
-      (await this.#assertNotDeleting(command.taskId));
+      (await this.#assertNotDeleting(command.workerSessionId));
       const logical = (await this.store.getLogicalSessionByLegacySessionId(session.id));
       const now = this.clock();
       const unsignedReceipt = {
@@ -163,7 +165,7 @@ export class ManagedSandboxStartupCoordinator {
         executionSpaceId: operationId,
         executionStrategy: "managedSandbox",
         projectId: authorization.projectId,
-        taskId: command.taskId,
+        workerSessionId: command.workerSessionId,
         workspaceId,
         logicalSessionId: logical.logicalSessionId,
         canonicalWorkingDirectory: rootPath,
@@ -175,12 +177,12 @@ export class ManagedSandboxStartupCoordinator {
         initialTurnState: command.dispatchInitialTurn === false ? "deferred" : "pending",
         readyAt: now
       };
-      const receipt = { ...unsignedReceipt, receiptHash: digest(stableJson(unsignedReceipt)) };
+      const receipt = { ...unsignedReceipt, receiptHash: digest(canonicalJson(unsignedReceipt)) };
       try{await this.#database('commitManagedSandboxReady',operationId,command,receipt,session.id,activationClaim);}
       catch(error){throw workspaceOutcomeUnknown('Sandbox activation completed but ready commit is unconfirmed.',error);}
-      await this.providerProjectSessionPort.sessionReady?.({ startupOperationId: operationId, session, providerBindingId: receipt.providerBindingId, taskId: command.taskId }).catch(error =>
+      await this.providerProjectSessionPort.sessionReady?.({ startupOperationId: operationId, session, providerBindingId: receipt.providerBindingId, workerSessionId: command.workerSessionId }).catch(error =>
         console.warn("[task-start] Tool attachment failed", error.code, error.message));
-      this.onChanged("TaskChanged", { action: "startup-ready", entity: (await this.store.getTask(command.taskId)) });
+      this.onChanged("WorkerSessionChanged", { action: "startup-ready", entity: (await this.store.getWorkerSession(command.workerSessionId)) });
       return this.#finishReady(await this.#row(operationId), false);
     } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
@@ -199,7 +201,7 @@ export class ManagedSandboxStartupCoordinator {
     const intent = await this.#database("readManagedSandboxTurnPrompt", id);
     if (!intent) throw coded("START_INITIAL_TURN_INTENT_MISSING", "Sandbox startup message intent is missing.", 409);
     try {
-      await this.providerProjectSessionPort.activateSession({ session: view.session, taskId: row.task_id,
+      await this.providerProjectSessionPort.activateSession({ session: view.session, workerSessionId: row.worker_session_id,
         activationProof: view.receipt, startupOperationId: id, dispatchInitialTurn: true, initialPrompt: intent.prompt });
     } catch (error) {
       if (isWorkspaceOutcomeUnknown(error)) throw error;
@@ -264,16 +266,11 @@ async function copyEntries(source, target, entries) {
   }
 }
 
-function managedOperationId(taskId, idempotencyKey) {
-  return `execution-space:${digest(`${taskId}\0${idempotencyKey}`).slice(0, 32)}`;
+function managedOperationId(workerSessionId, idempotencyKey) {
+  return `execution-space:${digest(`${workerSessionId}\0${idempotencyKey}`).slice(0, 32)}`;
 }
 
 function digest(value) { return createHash("sha256").update(String(value)).digest("hex"); }
-function stableJson(value) {
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
-  if (!value || typeof value !== "object") return JSON.stringify(value);
-  return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(",")}}`;
-}
 function required(value, field) {
   const text = typeof value === "string" ? value.trim() : "";
   if (!text) throw coded("START_REFERENCE_INVALID", `${field} is required.`, 400);

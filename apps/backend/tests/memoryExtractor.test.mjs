@@ -15,12 +15,22 @@ async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), "corptie-memory-model-"));
   const store = new CorptieStore({ dbPath: join(directory, "store.sqlite"),
     configPath: join(directory, "config.json") });
+  try {
+    return await setup(store, directory);
+  } catch (error) {
+    await store.close();
+    await rm(directory, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+async function setup(store, directory) {
   await store.initialize();
   store.createAgent({ id: "agent:a", name: "A", role: "independentContributor" });
   store.createProject({ id: "work:a", name: "A", contributorAgentIds: ["agent:a"] });
-  store.createTask({ id: "task:a", projectId: "work:a", title: "A" });
+  store.createWorkerSession({ id: "session:a", projectId: "work:a", title: "A", mainAgentId: "agent:a" });
   store.createSession({ id: "session:a", title: "A", provider: "test-provider", status: "running",
-    sessionKind: "worker", agentId: "agent:a", projectId: "work:a", taskId: "task:a" });
+    sessionKind: "worker", agentId: "agent:a", projectId: "work:a", workerSessionId: "session:a" });
   return { store, directory, close: async () => {
     await store.close(); await rm(directory, { recursive: true, force: true });
   } };
@@ -75,10 +85,10 @@ test("empty decisions advance the cursor and a grounded decision applies without
     assert.equal(f.store.getMemoryExtractionProgress("session:a"), 1);
     userEvent(f.store, "second", "I prefer concise replies.");
     const review = new MemoryExtractor({ store: f.store, classifyMany: async (events) => [
-      proposal(events.find((event) => !event.contextOnly), { scope: "task", confidence: 0.8 })
+      proposal(events.find((event) => !event.contextOnly), { scope: "workerSession", confidence: 0.8 })
     ] });
     const [candidate] = await review.extractFromSession("session:a");
-    assert.equal(candidate.owner_type, "task");
+    assert.equal(candidate.owner_type, "workerSession");
     assert.equal(candidate.promotion_status, "active");
     assert.equal(candidate.trust_level, "trusted");
   } finally { await f.close(); }
@@ -112,8 +122,8 @@ test("one user message can yield separate atomic memories with the same evidence
 });
 
 test("explicit scope is independent of kind and Global is available without a Project", () => {
-  assert.deepEqual(ownerForKind("procedure", { taskId: "task:a" }, "task"),
-    { ownerType: "task", ownerId: "task:a" });
+  assert.deepEqual(ownerForKind("procedure", { workerSessionId: "session:a" }, "workerSession"),
+    { ownerType: "workerSession", ownerId: "session:a" });
   assert.deepEqual(ownerForKind("fact", {}, "global"),
     { ownerType: "global", ownerId: "user:local" });
   assert.equal(ownerForKind("preference", {}, "project"), null);
@@ -154,11 +164,11 @@ test("model extraction uses the selected background Provider instead of the sour
       }
     }, cwd: "/tmp" });
     assert.deepEqual(await classify([{ sequence: 1, role: "user", text: "Preference" }], {
-      scope: { providerId: "test-provider", taskId: "task:a" },
+      scope: { providerId: "test-provider", workerSessionId: "session:a" },
       existing: [
-        { id: "memory:active", owner_type: "task", kind: "preference", content: "List view", promotion_status: "active",
+        { id: "memory:active", owner_type: "workerSession", kind: "preference", content: "List view", promotion_status: "active",
           independentChoice: "I choose the list view." },
-        { id: "memory:revoked", owner_type: "task", kind: "fact", content: "Old fact", revoked_at: "now" }
+        { id: "memory:revoked", owner_type: "workerSession", kind: "fact", content: "Old fact", revoked_at: "now" }
       ]
     }), []);
     assert.equal(requests.length, 1);
@@ -274,7 +284,7 @@ test("legacy topic classification cannot make a quoted feature request an always
   } finally { await f.close(); }
 });
 
-test("a repeated choice needs a still-visible user source in a different Task even across Sessions", async () => {
+test("a repeated choice needs a still-visible user source in a different TaskSession", async () => {
   const f = await fixture(), s = f.store;
   try {
     const choice = "我选列表视图。";
@@ -285,10 +295,11 @@ test("a repeated choice needs a still-visible user source in a different Task ev
         eventSequence: first.sequence, role: "user", evidenceRanges: [
           { eventSequence: first.sequence, start: 0, end: choice.length, quote: choice }
         ] } } });
-    s.createTask({ id: "task:b", projectId: "work:a", title: "B" });
-    const run = async (sessionId, taskId, { offered, withdraw = false }) => {
-      s.createSession({ id: sessionId, title: sessionId, provider: "test-provider", sessionKind: "worker",
-        projectId: "work:a", taskId, agentId: "agent:a" });
+    s.createWorkerSession({ id: "session:edited", projectId: "work:a", title: "B", mainAgentId: "agent:a" });
+    s.createWorkerSession({ id: "session:other-worker", projectId: "work:a", title: "C", mainAgentId: "agent:a" });
+    const run = async (sessionId, { offered, withdraw = false }) => {
+      if (!s.getSession(sessionId)) s.createSession({ id: sessionId, title: sessionId, provider: "test-provider", sessionKind: "worker",
+        projectId: "work:a", workerSessionId: sessionId, agentId: "agent:a" });
       userEvent(s, "source-" + sessionId, "我也选列表视图。", sessionId);
       return new MemoryExtractor({ store: s, classifyMany: async ([event], { existing }) => {
         assert.equal(existing.find(m => m.id === memory.id)?.independentChoice, offered ? choice : undefined);
@@ -297,12 +308,12 @@ test("a repeated choice needs a still-visible user source in a different Task ev
           retention: { basis: "repeated_choice", evidenceIndex: 0 } })];
       } }).extractFromSession(sessionId);
     };
-    assert.deepEqual(await run("session:same-task", "task:a", { offered: false }), []);
-    assert.deepEqual(await run("session:edited", "task:b", { offered: true, withdraw: true }), []);
+    assert.deepEqual(await run("session:a", { offered: false }), []);
+    assert.deepEqual(await run("session:edited", { offered: true, withdraw: true }), []);
     assert.equal(s.getMemory(memory.id).promotion_status, "candidate");
     assert.equal(s.listSourceItemsForMemories([memory.id]).length, 0);
     s.upsertTimelineItemProjection("session:a", { id: "choice-a", type: "userMessage", text: choice });
-    const [promoted] = await run("session:other-task", "task:b", { offered: true });
+    const [promoted] = await run("session:other-worker", { offered: true });
     assert.equal(promoted.id, memory.id);
     assert.equal(promoted.promotion_status, "active");
     assert.equal(s.listSourceItemsForMemories([memory.id]).length, 1);
@@ -586,7 +597,7 @@ test("auto-activated Global Memory is recalled in a different Project Session", 
 test("migration quarantines old extracted candidates and keeps a rollback audit", async () => {
   const f = await fixture();
   try {
-    const old = f.store.createMemory({ ownerType: "task", ownerId: "task:a", taskId: "task:a",
+    const old = f.store.createMemory({ ownerType: "workerSession", ownerId: "session:a", workerSessionId: "session:a",
       kind: "fact", content: "Old heuristic claim", sourceType: "extracted",
       sourceSessionId: "session:a", promotionStatus: "candidate", trustLevel: "untrusted" });
     f.store.db.run("DELETE FROM data_migrations WHERE migration_id = ?",

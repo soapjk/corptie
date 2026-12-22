@@ -7,7 +7,8 @@ import { NativeDatabase } from "../nativeDatabase.mjs";
 import { configureStoreDatabase } from "../storeDatabaseConnection.mjs";
 import { EXPECTED_SCHEMA_VERSION, readSchemaVersion } from "../schemaVersion.mjs";
 import { loadMigrationSteps } from "./runVersionedMigrations.mjs";
-import { inspectSchemaSource, schemaError, verifyHistory } from "./verifySchema.mjs";
+import { inspectSchemaSource, schemaError } from "./verifySchema.mjs";
+import { requiresIdentityBackup } from "./versionRules.mjs";
 
 export function checkUpgradeSpace(bytes, source, destination) {
   // Reserve one complete SQLite snapshot plus room for a table rebuild
@@ -36,7 +37,7 @@ async function volume(path) {
 export async function withSchemaBackup({ dbPath }, migrate, report) {
   // Reject a changed implementation before opening the database or recording
   // an upgrade attempt. The migration then runs these same verified steps.
-  const migrations = loadMigrationSteps();
+  loadMigrationSteps();
   const file = await stat(dbPath).catch(error => {
     if (error.code !== "ENOENT") throw error;
   });
@@ -49,8 +50,7 @@ export async function withSchemaBackup({ dbPath }, migrate, report) {
   try {
     configureStoreDatabase(db, { readOnly: true });
     const { version, populated } = inspectSchemaSource(db);
-    verifyHistory(db, version, migrations);
-    if (populated && version < EXPECTED_SCHEMA_VERSION) {
+    if (populated && requiresIdentityBackup(version, EXPECTED_SCHEMA_VERSION)) {
       const operationId = randomUUID();
       // Keep production, development and explicitly isolated paths separate.
       const parent = dirname(dbPath);

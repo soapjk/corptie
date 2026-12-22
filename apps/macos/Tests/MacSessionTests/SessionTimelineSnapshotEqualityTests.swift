@@ -52,7 +52,7 @@ struct SessionTimelineSnapshotEqualityTests {
             createdAt: item.createdAt, rawMetadataJSON: item.rawMetadataJSON,
             processStartedAt: item.processStartedAt, processEndedAt: item.processEndedAt,
             sourceType: item.sourceType, localVisibility: item.localVisibility,
-            workerSessionId: item.workerSessionId, collaborationWorkerSessionId: item.collaborationWorkerSessionId,
+            taskId: item.taskId, collaborationWorkerSessionId: item.collaborationWorkerSessionId,
             presentationRole: item.presentationRole, presentationText: item.presentationText,
             collaborationDirection: item.collaborationDirection,
             collaborationSenderAgentId: item.collaborationSenderAgentId,

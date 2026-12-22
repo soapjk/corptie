@@ -381,11 +381,12 @@ async function activate(input) {
   const replacement = replaceRelease(source, target.buildId);
   const { dataRootDatabaseOperation: database, closeDataRootDatabaseWorkers: close } =
     await import("./dataRootDatabasePort.mjs");
+  const { requiresIdentityBackup } = await import("../store/migrations/versionRules.mjs");
   let stopped = false, launched = false, moved = false;
   await record("draining");
   try {
     if (await lstat(destination).then(() => true, e => e.code === "ENOENT" ? false : Promise.reject(e))) fail("release_exists");
-    if (!info.current.schemaVersion || info.current.schemaVersion < target.schemaVersion) {
+    if (Number.isSafeInteger(info.current.schemaVersion) && requiresIdentityBackup(info.current.schemaVersion, target.schemaVersion)) {
       await ensureCapacity(dataRoot, (await stat(db)).size * 3);
     }
     if (info.pid) {
@@ -396,30 +397,31 @@ async function activate(input) {
     const { schemaVersion, blockers } = await database("upgradeCheck", { sourcePath: db, checkIdle: true });
     if (blockers.length) fail("busy");
     if (!Number.isSafeInteger(schemaVersion) || schemaVersion < 1 || schemaVersion > target.schemaVersion) fail("schema_conflict");
-    const schemaChanged = schemaVersion < target.schemaVersion;
-    // The candidate migration worker holds data-root ownership through
-    // backup, verification and upgrade, including on direct restarts.
-    const sourceFile = await stat(db);
-    if (schemaChanged) await ensureCapacity(dataRoot, sourceFile.size * 3);
+    // The stopped database is authoritative, even if the previous release
+    // advertised a different version. Match the candidate migration worker.
+    const backupRequired = requiresIdentityBackup(schemaVersion, target.schemaVersion);
+    const sourceFile = backupRequired ? await stat(db) : null;
+    if (backupRequired) await ensureCapacity(dataRoot, sourceFile.size * 3);
     await close();
     if (await readFile(launcher, "utf8") !== source || await optional(ownerFile) || await health()) fail("inspection_changed");
     await record("switching");
     await rename(next, destination);
     moved = true;
     await atomic(launcher, replacement, originalMode);
-    await record(schemaChanged ? "backing_up" : "starting");
+    await record(backupRequired ? "backing_up" : schemaVersion < target.schemaVersion ? "migrating" : "starting");
     // systemctl may time out after accepting the start. A local spawn
     // failure before the spawn event, on the other hand, started no process.
     launched = info.manager === "systemd";
     await start(info.manager);
     launched = true;
-    control.serverId = await waitReady(target, info.serverId || expectedServerId, false, async id => {
+    const onBackup = async id => {
       if (control.schemaUpgradeId === id) return;
       control.schemaUpgradeId = id;
       control.backup = join(dataRoot, "backups", "schema-upgrades", id, "before.sqlite");
       await record("migrating");
-    });
-    if (schemaChanged) {
+    };
+    control.serverId = await waitReady(target, info.serverId || expectedServerId, false, backupRequired ? onBackup : undefined);
+    if (backupRequired) {
       if (!control.schemaUpgradeId) fail("backup_failed");
       const backup = await privatePath(control.backup);
       const operation = JSON.parse(await readFile(join(dirname(control.backup), "operation.json"), "utf8"));

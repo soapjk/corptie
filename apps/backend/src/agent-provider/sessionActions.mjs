@@ -69,8 +69,10 @@ export function sessionActionAvailability(action, session, providerOrDescriptor,
   }
   const legacy = session.capabilities ?? {};
   if (action === "fork") {
-    if (!["worker", "assistantChat"].includes(session.sessionKind)) return unavailable("SESSION_KIND_UNSUPPORTED", false);
-    if (session.archived || (["running", "blocked"].includes(session.status)
+    if (!["worker", "assistantChat"].includes(session.sessionKind) || ["coordinationShadow", "temporaryProcessing"].includes(session.sessionPurpose)
+      || (session.sessionKind === "worker" && session.logicalSessionId && session.workerSessionId
+        && session.logicalSessionId !== session.workerSessionId)) return unavailable("SESSION_KIND_UNSUPPORTED", false);
+    if (session.awaitingStartupBinding || session.archived || (["running", "blocked"].includes(session.status)
       && !providerSupports(providerOrDescriptor, AGENT_PROVIDER_CAPABILITIES.SESSION_FORK_WHILE_BUSY))) {
       return unavailable("SESSION_BUSY", true);
     }

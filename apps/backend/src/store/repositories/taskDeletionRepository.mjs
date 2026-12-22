@@ -61,12 +61,19 @@ export class TaskDeletionRepository {
       }
       // The selected row can move while the worktree is being inspected.
       // Validate its mapping again in the transaction that freezes deletion.
-      const reservation = existing ? parseJson(existing.input_json, {}).reservation : input.reservation;
-      if (reservation || input.reservation) {
-        const current = reservation && emptyFailedStartup(this, id, reservation.sessionId, { retired: !!existing });
-        if (!current || current.sessionId !== input.reservation?.sessionId || current.projectId !== reservation.projectId
-            || current.startupOperationId !== reservation.startupOperationId
-            || input.deleteWorktree !== false || input.deleteAssociatedTasks || input.artifactDisposition !== "retain") {
+      let reservation = existing ? parseJson(existing.input_json, {}).reservation : input.reservation;
+      const childStartupId = input.actor?.type === "startup_cleanup" ? input.actor.id : null;
+      if (reservation || input.reservation || (childStartupId && task.legacy_session_id)) {
+        const current = emptyFailedStartup(this, id, task.legacy_session_id, { retired: !!existing, childStartupId });
+        // A failed child can own a dedicated worktree but never a live Provider
+        // route. Freeze its empty placeholder with the original cleanup claim.
+        if (childStartupId && !existing && !reservation && current) {
+          reservation = current;
+          input = { ...input, reservation };
+        }
+        if (!current || !reservation || current.sessionId !== reservation.sessionId || current.sessionId !== input.reservation?.sessionId
+            || current.projectId !== reservation.projectId || current.startupOperationId !== reservation.startupOperationId
+            || (!childStartupId && input.deleteWorktree !== false) || input.deleteAssociatedTasks || input.artifactDisposition !== "retain") {
           throw Object.assign(new Error("启动状态已变化，请重新检查会话。"), { code: "TASK_DELETE_SCOPE_INVALID", statusCode: 409 });
         }
       }

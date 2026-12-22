@@ -437,7 +437,7 @@ export function createWorktreeIntegrationServices({
         agentId: agent.agentId,
         agentName: agent.name,
         instructionId: (await store.listAgentTasksForSession?.(session.id))
-          ?.find(operation => operation.source?.type === "session-initialization")?.taskId ?? null,
+          ?.find(operation => operation.source?.type === "session-initialization")?.operationId ?? null,
         reused: false
       };
     },

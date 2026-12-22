@@ -99,6 +99,7 @@ test("a Provider without workspace.bind fails explicitly instead of falling back
 test("persisted Provider adapter proof validates Store identity and trusted-context bytes", () => {
   const trustedContext = {
     schemaVersion: 2,
+    workerSessionId: "session:one",
     startupOperationId: "startup:one",
     logicalSessionId: "session:one",
     providerBindingId: "startup-binding:one",
@@ -115,6 +116,7 @@ test("persisted Provider adapter proof validates Store identity and trusted-cont
       }
     }),
     records: { providerWorkspaceBinding: { startupBinding: () => ({
+      worker_session_id: "session:one",
       logical_session_id: "session:one",
       binding_generation: 1,
       provider_id: "codex-app-server",
@@ -125,6 +127,9 @@ test("persisted Provider adapter proof validates Store identity and trusted-cont
   const input = { ...binding, providerId: "codex-app-server", trustedContext, trustedContextHash };
   const proof = persistedProviderWorkspaceProof(store, input);
   assert.equal(proof.trustedContextHash, trustedContextHash);
+  assert.throws(() => persistedProviderWorkspaceProof(store, {
+    ...input, trustedContext: { ...trustedContext, workerSessionId: "session:other" }
+  }), { code: "START_PROVIDER_CWD_MISMATCH" });
   assert.throws(
     () => persistedProviderWorkspaceProof(store, { ...input, trustedContext: { ...trustedContext, bindingGeneration: 2 } }),
     { code: "START_PROVIDER_CONTEXT_MISMATCH" }

@@ -242,6 +242,10 @@ extension PadWorkspace {
                 projectReliableMessage(message, title: "已停止重试；不代表撤回")
                 continue
             }
+            guard message.hasSessionTarget else {
+                projectReliableMessage(message, title: "无法确认目标会话，消息已留在本机")
+                continue
+            }
             if message.state == .rejected || message.state == .blocked {
                 projectReliableMessage(message, title: "发送失败")
                 continue

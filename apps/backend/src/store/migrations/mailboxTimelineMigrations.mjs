@@ -41,12 +41,21 @@ export function migrateDispatchResponses({ db, selectAll, selectOne, runDataMigr
   runDataMigrationOnce("request-dispatch-response-v2", () => {
     const timeline = new TimelineMutationRepository({getDatabase:()=>db,selectAll,selectOne,scheduleSave(){},notifyTimelineDirty(){}});
     const projection = {
-      records: { coordinationDispatchResponse: createCoordinationDispatchResponseRecords(timeline) },
+      // These rows are repaired before v49 renames the ownership columns.
+      records: { coordinationDispatchResponse: {
+        ...createCoordinationDispatchResponseRecords(timeline),
+        batchPlan(batchId, sourceId, parentId) {
+          return selectOne(`SELECT b.source_turn_id,p.plan_id,p.instruction_id
+            FROM coordination_progress_batches b LEFT JOIN execution_plan_batches link USING(batch_id)
+            LEFT JOIN execution_checklist_plans p ON p.plan_id=link.plan_id AND p.task_id=b.parent_task_id
+            WHERE b.batch_id=? AND b.source_session_id=? AND b.parent_task_id=?`, [batchId, sourceId, parentId]);
+        }
+      } },
       upsertTimelineItemProjection: timeline.upsertTimelineItemProjection.bind(timeline)
     };
     let cursor = 0;
     for (;;) {
-      const rows = selectAll(`SELECT r.rowid AS cursor,r.*,l.legacy_session_id FROM coordination_requests r
+      const rows = selectAll(`SELECT r.rowid AS cursor,r.*,r.parent_task_id AS parent_worker_session_id,l.legacy_session_id FROM coordination_requests r
         JOIN logical_sessions l ON l.logical_session_id=r.main_session_id
         JOIN sessions s ON s.id=l.legacy_session_id AND s.task_id=r.parent_task_id AND s.deleted_at IS NULL
         JOIN session_items input ON input.session_id=s.id AND input.id=r.message_id AND input.type='userMessage'

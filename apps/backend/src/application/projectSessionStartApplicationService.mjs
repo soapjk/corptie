@@ -21,7 +21,7 @@ export class ProjectSessionStartApplicationService {
     }
   }
 
-  async start(input) {
+  async start(input, authorizeFork) {
     const command = decodeProjectSessionStartCommand(input);
     const authorized = await this.authorize(command);
     if (authorized.executionStrategy === "managedSandbox") {
@@ -33,12 +33,16 @@ export class ProjectSessionStartApplicationService {
       }
       return this.managedSandboxCoordinator.start(command, authorized);
     }
-    return this.coordinator.start({ ...command, providerId: authorized.providerId }, authorized);
+    return this.coordinator.start({ ...command, providerId: authorized.providerId }, authorized, authorizeFork);
   }
 
-  async cancelForTaskDeletion(taskId) {
-    await this.coordinator.cancelForTaskDeletion(taskId);
-    await this.managedSandboxCoordinator?.cancelForTaskDeletion(taskId);
+  notifyPublishedStartup(ready) {
+    return this.coordinator.notifyPublishedStartup(ready);
+  }
+
+  async cancelForWorkerSessionDeletion(workerSessionId) {
+    await this.coordinator.cancelForWorkerSessionDeletion(workerSessionId);
+    await this.managedSandboxCoordinator?.cancelForWorkerSessionDeletion(workerSessionId);
   }
 
   async getReceipt(input) {
@@ -48,46 +52,46 @@ export class ProjectSessionStartApplicationService {
     return this.coordinator.getReceipt(input);
   }
 
-  async taskStartup({ taskId, sourceSessionId }) {
-    const { task, operation, cleanupFailure } = await this.#recoveryScope(taskId, sourceSessionId);
-    if (!operation) return { taskId, projectId: task.project_id, parentTaskId: task.parent_task_id ?? null,
-      status: "unavailable", startupOperationId: null, sessionId: task.current_session_id ?? null, canRetry: false, error: null };
-    const deletion = task.parent_task_id && task.creation_state === "failed"
-      ? await this.store.getTaskDeletionOperationByKey(task.id,operation.startup_operation_id) : null;
-    const view = await this.coordinator.getReceipt({ taskId, startupOperationId: operation.startup_operation_id });
-    return { taskId, projectId: task.project_id, parentTaskId: task.parent_task_id ?? null,
+  async workerSessionStartup({ workerSessionId, sourceSessionId }) {
+    const { task, operation, cleanupFailure, canResumeReservation } = await this.#recoveryScope(workerSessionId, sourceSessionId);
+    if (!operation) return { workerSessionId, projectId: task.project_id, parentWorkerSessionId: task.parent_logical_session_id ?? null,
+      status: "unavailable", startupOperationId: null, sessionId: task.legacy_session_id ?? null, canRetry: false, error: null };
+    const deletion = task.parent_logical_session_id && task.creation_state === "failed"
+      ? await this.store.getWorkerSessionDeletionOperationByKey(task.id,operation.startup_operation_id) : null;
+    const view = await this.coordinator.getReceipt({ workerSessionId, startupOperationId: operation.startup_operation_id });
+    return { workerSessionId, projectId: task.project_id, parentWorkerSessionId: task.parent_logical_session_id ?? null,
       status: view.status, phase: operation.state, startupOperationId: operation.startup_operation_id,
       sessionId: operation.state === "ready" ? operation.legacy_session_id : null,
       ...(deletion && {cleanup: {operationId:deletion.operationId,state:deletion.state,
         errorCode:deletion.errorCode,retryable:deletion.retryable}}),
       canRetry: !deletion && operation.state === "failed_compensated" && operation.compensation_state === "completed"
         && Boolean(operation.error_retryable) && !task.archived && task.lifecycle_state !== "done"
-        && task.main_agent_id === operation.assignee_agent_id
-        && !task.deletion_status && !task.current_session_id,
+        && task.role_id === operation.assignee_agent_id
+        && !task.deletion_status && canResumeReservation,
       // Do not expose host paths, Provider errors or configuration to paired clients.
       ...(cleanupFailure ? { cleanupFailure } : {}),
       error: view.error ? { code: view.error.code, retryable: view.error.retryable } : null };
   }
 
-  async retryTaskStartup({ taskId, sourceSessionId, startupOperationId }) {
-    const { task, operation } = await this.#recoveryScope(taskId, sourceSessionId);
+  async retryWorkerSessionStartup({ workerSessionId, sourceSessionId, startupOperationId }) {
+    const { task, operation } = await this.#recoveryScope(workerSessionId, sourceSessionId);
     if (typeof startupOperationId !== "string" || !startupOperationId || startupOperationId.length > 200) {
       throw startContractError("START_REFERENCE_INVALID", "An exact failed startup operation is required.");
     }
     // A lost response or a concurrent click only reads the successor. It must
     // never advance a second attempt without a new authorized retry request.
-    if (startupOperationId.startsWith("task-deletion:") && operation && task.parent_task_id) {
-      const deletion = await this.store.getTaskDeletionOperationByKey(task.id,operation.startup_operation_id);
+    if ((startupOperationId.startsWith("task-deletion:") || startupOperationId.startsWith("session-deletion:")) && operation && task.parent_logical_session_id) {
+      const deletion = await this.store.getWorkerSessionDeletionOperationByKey(task.id,operation.startup_operation_id);
       if (deletion?.operationId !== startupOperationId) throw startContractError("START_REFERENCE_INVALID","清理作业与当前记录不符。");
       if (deletion.state === "failed" && deletion.retryable) await this.coordinator.requestFailedChildCleanup(operation);
-      return this.taskStartup({taskId,sourceSessionId});
+      return this.workerSessionStartup({workerSessionId,sourceSessionId});
     }
-    if (operation?.startup_operation_id !== startupOperationId) return this.taskStartup({ taskId, sourceSessionId });
-    if (!(await this.taskStartup({ taskId, sourceSessionId })).canRetry) {
+    if (operation?.startup_operation_id !== startupOperationId) return this.workerSessionStartup({ workerSessionId, sourceSessionId });
+    if (!(await this.workerSessionStartup({ workerSessionId, sourceSessionId })).canRetry) {
       throw startContractError("START_RETRY_UNAVAILABLE", "Startup is not safely recoverable; inspect its current state first.");
     }
     try {
-      await this.start({ taskId, sourceSessionId, assigneeAgentId: operation.assignee_agent_id,
+      await this.start({ workerSessionId, sourceSessionId, assigneeAgentId: operation.assignee_agent_id,
         providerId: operation.provider_id,
         idempotencyKey: `retry:${startupOperationId}`, title: task.title,
         ...(operation.requested_model != null ? { model: operation.requested_model } : {}),
@@ -98,23 +102,23 @@ export class ProjectSessionStartApplicationService {
     } catch (error) {
       if (error.code !== "START_ALREADY_IN_PROGRESS" && error.startup?.status !== "failed") throw error;
     }
-    return this.taskStartup({ taskId, sourceSessionId });
+    return this.workerSessionStartup({ workerSessionId, sourceSessionId });
   }
 
-  async resumeTaskStartup({ taskId, sourceSessionId, retryStartupOperationId }) {
+  async resumeWorkerSessionStartup({ workerSessionId, sourceSessionId, retryStartupOperationId }) {
     // The dispatch persists the exact failed attempt it was asked to retry.
     // Replaying that request after a restart may resume its successor, but
     // cannot silently allocate another successor if that attempt also failed.
-    const current = await this.taskStartup({ taskId, sourceSessionId });
+    const current = await this.workerSessionStartup({ workerSessionId, sourceSessionId });
     if (current.startupOperationId === retryStartupOperationId && current.canRetry) {
-      await this.retryTaskStartup({ taskId, sourceSessionId, startupOperationId: retryStartupOperationId });
+      await this.retryWorkerSessionStartup({ workerSessionId, sourceSessionId, startupOperationId: retryStartupOperationId });
     }
-    const { operation } = await this.#recoveryScope(taskId, sourceSessionId);
+    const { operation } = await this.#recoveryScope(workerSessionId, sourceSessionId);
     if (!operation) throw startContractError("START_REFERENCE_INVALID", "Startup operation was not found.");
     return this.coordinator.recover(operation.startup_operation_id);
   }
 
-  async #recoveryScope(taskId,sourceSessionId) { return this.store.readTaskStartupRecoveryScope(taskId,sourceSessionId); }
+  async #recoveryScope(workerSessionId,sourceSessionId) { return this.store.readWorkerSessionStartupRecoveryScope(workerSessionId,sourceSessionId); }
 
   async getSessionBinding(logicalSessionId) {
     try {
@@ -130,10 +134,11 @@ export class ProjectSessionStartApplicationService {
     const authorized=await this.store.authorizeProjectSessionStartup(command);
     const {executionStrategy}=authorized;
     const providerId = this.resolveProviderId(command.providerId);
-    if (!providerId) {
+    if (!providerId || (authorized.forkRequestId && providerId !== command.providerId)) {
       throw startContractError("PROVIDER_CAPABILITY_UNAVAILABLE", "Agent Provider was not found.");
     }
     const requiredCapabilities = [
+      ...(authorized.forkRequestId ? [AGENT_PROVIDER_CAPABILITIES.SESSION_FORK] : []),
       AGENT_PROVIDER_CAPABILITIES.SESSION_CREATE,
       AGENT_PROVIDER_CAPABILITIES.SESSION_RESUME,
       AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND

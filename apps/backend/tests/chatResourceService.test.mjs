@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -156,7 +156,7 @@ test("device uploads use generated owned paths and never retain a source path", 
   await assert.rejects(service.readImage({ sessionId: "session:two" }, image.managedPath), { code: "CHAT_IMAGE_FORBIDDEN" });
 });
 
-test("imports a task image into its logical Session resource directory", async () => {
+test("imports a TaskSession image into its logical Session resource directory", async () => {
   const root = await mkdtemp(join(os.tmpdir(), "corptie-chat-resource-"));
   const source = join(root, "selected.png");
   await writeFile(source, PNG);
@@ -165,16 +165,41 @@ test("imports a task image into its logical Session resource directory", async (
   const reference = {
     sessionId: "provider:one",
     logicalSessionId: "logical:one",
-    metadata: { session: { taskId: "task:one", projectId: "work:one" } }
+    metadata: { session: { workerSessionId: "logical:one", projectId: "work:one" } }
   };
 
   const imported = await service.importImage(reference, { sourcePath: source });
   assert.equal(
     imported.managedPath,
-    "chat-resources/tasks/task_one/logical_one/images/image-one.png"
+    "chat-resources/tasks/logical_one/logical_one/images/image-one.png"
   );
   assert.equal(imported.originalPath, await realpath(source));
   assert.deepEqual((await service.readImage(reference, imported.managedPath)).data, PNG);
+});
+
+test("an existing image keeps its exact logical directory after unification", async t => {
+  const root = await mkdtemp(join(os.tmpdir(), "corptie-chat-legacy-image-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const service = new ChatResourceService({ environmentRoot: root });
+  await service.initialize();
+  const reference = { sessionId: "session:run", logicalSessionId: "session:owner",
+    metadata: { session: { workerSessionId: "session:owner" } } };
+  const directory = "chat-resources/tasks/task_old/session_owner/images";
+  const path = directory + "/existing.png";
+  await mkdir(join(root, directory), { recursive: true });
+  await writeFile(join(root, path), PNG);
+  assert.equal(await service.exists(reference, path), true);
+  assert.deepEqual((await service.readImage(reference, path)).data, PNG);
+  const alias = directory + "/alias.png";
+  await symlink(join(root, path), join(root, alias));
+  assert.equal(await service.exists(reference, alias), false);
+  await assert.rejects(service.readImage(reference, alias), { code: "CHAT_IMAGE_FORBIDDEN" });
+  for (const other of [{ ...reference, logicalSessionId: "session:peer" },
+    { ...reference, metadata: { session: {} } }]) {
+    await assert.rejects(service.readImage(other, path), { code: "CHAT_IMAGE_FORBIDDEN" });
+  }
+  await assert.rejects(service.removeUnsentImage(reference, path), { code: "CHAT_IMAGE_FORBIDDEN" });
+  assert.deepEqual(await readFile(join(root, path)), PNG);
 });
 
 test("clipboard imports omit the temporary source path", async () => {
@@ -214,12 +239,29 @@ test("a Session cannot read another Session's managed image", async () => {
   const reference = {
     sessionId: "provider:one",
     logicalSessionId: "logical:one",
-    metadata: { session: { taskId: "task:one" } }
+    metadata: { session: { workerSessionId: "logical:one" } }
   };
   await assert.rejects(
     service.readImage(reference, "chat-resources/tasks/task_two/logical_two/images/x.png"),
     { code: "CHAT_IMAGE_FORBIDDEN" }
   );
+});
+
+test("a delivered image requires the exact projection of the logical Session", async t => {
+  const { messageResourceTestStore } = await import("./helpers/messageResourceTestStore.mjs");
+  const f = await messageResourceTestStore(t);
+  const destination = `artifact:picture?version=1&hash=${sha256(PNG)}`;
+  f.setItem("reply", { type: "agentMessage", text: `![image](${destination})` });
+  const reads = [];
+  const service = new ChatResourceService({ store: f.store, artifacts: {
+    async readMessageImage(input) { reads.push(input.sessionId); return { data: PNG }; }
+  } });
+  const read = reference => service.readMessageResource(reference, "reply", destination);
+  const { sessionId, logicalSessionId } = f;
+  await assert.rejects(read({ sessionId: logicalSessionId, logicalSessionId }), { code: "MESSAGE_IMAGE_UNAVAILABLE" });
+  await assert.rejects(read({ sessionId: logicalSessionId }), { code: "MESSAGE_IMAGE_UNAVAILABLE" });
+  assert.deepEqual((await read({ sessionId, logicalSessionId })).data, PNG);
+  assert.deepEqual(reads, [sessionId]);
 });
 
 test("delivered image loads coalesce and queue instead of failing a normal multi-image gallery", async () => {
@@ -248,15 +290,15 @@ test('deleted child cleanup uses the real database scope and retains resources f
  const {messageResourceTestStore}=await import('./helpers/messageResourceTestStore.mjs');
  const f=await messageResourceTestStore(t);
  const agent=f.seed.createAgent({name:'Contributor',role:'independentContributor'});
- const project=f.seed.createProject({name:'Cleanup',contributorAgentIds:[agent.agentId]}),parent=f.seed.createTask({projectId:project.id,title:'Parent',mainAgentId:agent.agentId}),child=f.seed.createTask({projectId:project.id,title:'Child',parentTaskId:parent.id,mainAgentId:agent.agentId});
+ const project=f.seed.createProject({name:'Cleanup',contributorAgentIds:[agent.agentId]}),parent=f.seed.createWorkerSession({projectId:project.id,title:'Parent',mainAgentId:agent.agentId}),child=f.seed.createWorkerSession({projectId:project.id,title:'Child',parentWorkerSessionId:parent.id,mainAgentId:agent.agentId});
  const service=new ChatResourceService({store:f.store,environmentRoot:f.directory});await service.initialize();
- const reference={sessionId:'cleanup',metadata:{session:{taskId:child.id}}};
+ const reference={sessionId:'cleanup',metadata:{session:{workerSessionId:child.id}}};
  const image=await service.importImageData(reference,PNG,'image.png');
- await assert.rejects(service.reclaimDeletedTask(child.id),{code:'CHAT_RESOURCE_RECLAMATION_SCOPE_INVALID'});
+ await assert.rejects(service.reclaimDeletedWorkerSession(child.id),{code:'CHAT_RESOURCE_RECLAMATION_SCOPE_INVALID'});
  assert.equal(await service.exists(reference,image.managedPath),true);
- f.seed.db.run("UPDATE tasks SET deletion_status='deleting' WHERE id=?",[child.id]);
- f.seed.db.run("UPDATE tasks SET deletion_status='deleted' WHERE id=?",[child.id]);
- await service.reclaimDeletedTask(child.id);
+ f.seed.db.run("UPDATE logical_sessions SET deletion_status='deleting' WHERE logical_session_id=?",[child.id]);
+ f.seed.db.run("UPDATE logical_sessions SET deletion_status='deleted' WHERE logical_session_id=?",[child.id]);
+ await service.reclaimDeletedWorkerSession(child.id);
  assert.equal(await service.exists(reference,image.managedPath),false);
 });
 

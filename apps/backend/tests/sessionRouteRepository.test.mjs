@@ -187,7 +187,7 @@ async function workerRoutes(t) {
   const reserve=(name,parent=null)=>{
     const worker=store.createWorkerSession({id:"session:"+name,projectId:project.id,title:name,
       parentWorkerSessionId:parent?.logicalSessionId ?? null,mainAgentId:agent.agentId});
-    const projection=store.createSession({id:"public:"+name,workerSessionId:worker.id,
+    const projection=store.createSession({id:worker.id,workerSessionId:worker.id,
       projectId:project.id,agentId:agent.agentId,provider:"test",status:"idle"});
     return {logicalSessionId:worker.id,legacySessionId:projection.id,providerThreadId:"native:"+name,
       projectId:project.id,sessionKind:"worker",providerId:"test",boundCwd:"/workspace"};

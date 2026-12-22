@@ -2,10 +2,11 @@ import { executeClientCommand, clientWorkerSessionCommand } from './clientEntity
 import { deviceError } from './clientDeviceAuthority.mjs';
 import { sessionOwnershipDTO } from './sessionOwnershipDTO.mjs';
 
-export async function requireSessionOwner(store, id, options = {}) {
+export async function requireSessionOwner(store, id, { workerOnly = false, ...options } = {}) {
   if (typeof id !== 'string' || !/^(logical|session):\S{1,504}$/.test(id)) throw deviceError('LOGICAL_SESSION_ID_REQUIRED',400);
   const session = await store.getSessionOwnership(id, options);
-  if (!session || session.deletedAt) throw deviceError('SESSION_NOT_FOUND',404);
+  if (!session || session.deletedAt || (workerOnly && (session.sessionKind !== 'worker' || session.workerSessionId !== id)))
+    throw deviceError('SESSION_NOT_FOUND',404);
   if (session.logicalSessionId !== id || session.sessionPurpose === 'coordinationShadow'
     || (session.sessionKind === 'worker' ? session.workerSessionId !== id : session.workerSessionId != null)) {
     throw deviceError(options.mode ? 'COORDINATION_SESSION_REQUIRED' : 'SESSION_RESOURCE_BINDING_CHANGED',409);

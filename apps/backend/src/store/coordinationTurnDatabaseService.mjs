@@ -62,7 +62,7 @@ export class CoordinationTurnDatabaseService {
       return null;
     }
     const original=runtime?.sourceOperationId&&this.store.getAgentTask(runtime.sourceOperationId);
-    return {plan:this.checklists.display(plan),runtime,originalInstruction:original?{operationId:original.taskId,text:original.text}:null,
+    return {plan:this.checklists.display(plan),runtime,originalInstruction:original?{operationId:original.operationId,text:original.text}:null,
       verification:this.dispatch.verificationBudget?.stateForOperation(runtime?.sourceOperationId)??null,
       manualChildWaits:this.continuations?.manualChildWaits?.(plan)??[],
       coverage:this.continuations?.coverage(plan,runtime??{})??[],waits:repository.waits(plan.planId)};
@@ -97,7 +97,7 @@ export class CoordinationTurnDatabaseService {
     const owner=this.store.getLogicalSession(ownerId),latest=this.checklists.read(task.id);
     const steps=work.map(item=>({text:(item.title||this.store.getWorkerSession(item.workerSessionId)?.title||item.text).slice(0,120),condition:item.text.slice(0,2000),phase:'implementation'}));
     if(output.verificationRequired)steps.push({text:'集中集成验证与交付',condition:'全部开发完成后统一验证，复用仍有效的通过结果，并完成交付。',phase:'verification'});
-    const sourceOperationId=request?.operation_id??this.store.getRunningAgentTaskForSession(reference.sessionId)?.taskId??null;
+    const sourceOperationId=request?.operation_id??this.store.getRunningAgentTaskForSession(reference.sessionId)?.operationId??null;
     const created = this.checklists.mutate(task.id,{action:'create',operationId:`${turnId}:execution-plan`,expectedRevision:latest?.revision??0,steps},
       {model:true,logicalSessionId:reference.logicalSessionId,ownerLogicalSessionId:ownerId,instructionId:request?.message_id??sourceOperationId??turnId,
         sourceOperationId,turnId,bindingId:owner.activeBinding.bindingId}).checklist;
@@ -222,8 +222,8 @@ export class CoordinationTurnDatabaseService {
     for(const row of this.store.selectAll("SELECT operation_id FROM agent_operations WHERE status='queued' AND json_extract(source_json,'$.coordinationContinuation.workerSessionId')=?",[workerSessionId])){
       const operation=this.store.getAgentTask(row.operation_id),logical=this.store.getLogicalSessionByLegacySessionId(operation.sessionId);
       if(this.dispatch.shadow?.forShadow(logical?.logicalSessionId))continue;
-      this.store.updateAgentTask(operation.taskId,{status:'cancelled',lastError:'COORDINATION_POLICY_CHANGED'});
-      this.store.db.run("UPDATE session_mailbox_messages SET disposition='ignored',updated_at=? WHERE operation_id=?",[new Date().toISOString(),operation.taskId]);
+      this.store.updateAgentTask(operation.operationId,{status:'cancelled',lastError:'COORDINATION_POLICY_CHANGED'});
+      this.store.db.run("UPDATE session_mailbox_messages SET disposition='ignored',updated_at=? WHERE operation_id=?",[new Date().toISOString(),operation.operationId]);
     }
   }
   continuationFor(reference, context) {
@@ -231,7 +231,7 @@ export class CoordinationTurnDatabaseService {
     if (!supplied?.source?.coordinationContinuation) return null;
     // Resume only the server-owned queue record, never a cursor supplied in a
     // chat message or a stale copy of an operation from another Session.
-    const operation = this.store.getAgentTask(supplied.taskId);
+    const operation = this.store.getAgentTask(supplied.operationId);
     const checkpoint = operation?.source?.coordinationContinuation;
     const task = this.taskFor(reference);
     if (!checkpoint || checkpoint.version !== 1 || operation.sessionId !== reference.sessionId
@@ -247,7 +247,7 @@ export class CoordinationTurnDatabaseService {
     const operationId = `${checkpoint.rootTurnId}:continue:${checkpoint.segment + 1}`;
     const session = this.store.getSession(reference.sessionId);
     const next = { ...checkpoint, segment: checkpoint.segment + 1, phase: "reading" };
-    const result = this.dispatch.mailbox.enqueueExternalOperation({ taskId: operationId,
+    const result = this.dispatch.mailbox.enqueueExternalOperation({ operationId,
       sessionId: reference.sessionId, agentId: session.agentId, kind: "user", priority: 10,
       localVisibility: "status_only", text: checkpoint.originalSource?.coordinationPurpose === "shadow_report"
         ? "继续核对子任务执行结果" : "继续处理已保存的协调查询", source: {
@@ -258,21 +258,21 @@ export class CoordinationTurnDatabaseService {
     // New messages are woken by attachPendingOperation after commit.
     // Only reuse an existing job if there is proof it was never dispatched.
     if(!result.inserted && result.task.status==='queued' && this.isUnsentContinuation(result.task))
-      this.effect("queue.wake",{sessionId:result.task.sessionId,operationId:result.task.taskId});
+      this.effect("queue.wake",{sessionId:result.task.sessionId,operationId:result.task.operationId});
     return result.task;
   }
   isUnsentContinuation(operation) {
-    const { source, taskId } = operation;
+    const { source, operationId } = operation;
     const saved = source.coordinationContinuation;
     if (source.type !== "mailbox_event" || saved?.version !== 1 || saved.phase !== "reading"
-      || !Number.isInteger(saved.segment) || saved.segment < 1 || taskId !== `${saved.rootTurnId}:continue:${saved.segment}`
+      || !Number.isInteger(saved.segment) || saved.segment < 1 || operationId !== `${saved.rootTurnId}:continue:${saved.segment}`
       || operation.startedAt || operation.targetTurnId || source.mailboxDispatchAttempted
       || source.deleted || source.withdrawnMessage || operation.executionEvidence?.cancellation) return false;
     return Boolean(this.store.selectOne(`SELECT 1 FROM session_mailbox_messages
       WHERE operation_id=? AND message_id=? AND recipient_session_id=? AND source_type='system' AND source_id=?
         AND disposition='pending' AND adopted_turn_id IS NULL AND json_extract(authorization_json,'$.purpose')='coordination_continuation'
         AND json_extract(authorization_json,'$.ownerLogicalSessionId')=recipient_session_id
-        AND json_extract(authorization_json,'$.sourceId')=source_id`, [taskId, source.mailboxMessageId, saved.logicalSessionId, taskId]));
+        AND json_extract(authorization_json,'$.sourceId')=source_id`, [operationId, source.mailboxMessageId, saved.logicalSessionId, operationId]));
   }
   shadowReviewReference(operation, saved) {
     const root = this.store.getSessionTurn(operation.sessionId, saved.rootBindingId, saved.rootTurnId);
@@ -342,12 +342,12 @@ export class CoordinationTurnDatabaseService {
       let next;
       if (operation) {
         const { dispatchBlock, ...source } = operation.source;
-        next = this.store.updateAgentTask(operation.taskId, { status: "queued", source, lastError: null });
+        next = this.store.updateAgentTask(operation.operationId, { status: "queued", source, lastError: null });
       } else {
         next = this.queueContinuation(reference, saved);
       }
-      if (operation) register(next.sessionId,next.taskId);
-      else onQueued?.(next.sessionId,next.taskId);
+      if (operation) register(next.sessionId,next.operationId);
+      else onQueued?.(next.sessionId,next.operationId);
       count++;
     }
     return count;
@@ -369,7 +369,7 @@ export class CoordinationTurnDatabaseService {
         reference = this.resolveReference(operation.sessionId);
         resume = this.continuationFor(reference, { options: { agentTask: operation } });
       } catch {
-        this.store.updateAgentTask(operation.taskId, { status: "cancelled", lastError: "COORDINATION_CONTINUATION_RETIRED" });
+        this.store.updateAgentTask(operation.operationId, { status: "cancelled", lastError: "COORDINATION_CONTINUATION_RETIRED" });
         continue;
       }
       if (operation.status === "queued") {
@@ -377,7 +377,7 @@ export class CoordinationTurnDatabaseService {
         const saved = resume.checkpoint;
         if (["shadow_report", "shadow_delivery_blocked"].includes(saved.originalSource?.coordinationPurpose)
           && !this.shadowReviewReference(operation, saved)) continue;
-        register(operation.sessionId, operation.taskId);
+        register(operation.sessionId, operation.operationId);
         continue;
       }
       // Only host-mediated reads can be replayed after interruption. Once
@@ -398,16 +398,16 @@ export class CoordinationTurnDatabaseService {
           status: "complete", progress: 1, activityStatus: null,
           external: { ...session.external, activeTurnId: null, lastSettledTurnId: operation.targetTurnId }
         });
-        this.store.updateAgentTask(operation.taskId, { status: "cancelled", lastError: "COORDINATION_READ_INTERRUPTED" });
+        this.store.updateAgentTask(operation.operationId, { status: "cancelled", lastError: "COORDINATION_READ_INTERRUPTED" });
         const original = resume.checkpoint.originalSource;
         // The successor still needs the original child-result receipt to be pending.
         if (operation.source.mailboxMessageId !== original?.mailboxMessageId
           || !["shadow_report", "shadow_delivery_blocked"].includes(original?.coordinationPurpose)) {
           this.store.db.run("UPDATE session_mailbox_messages SET disposition='adopted',read_at=?,updated_at=? WHERE operation_id=?",
-            [new Date().toISOString(), new Date().toISOString(), operation.taskId]);
+            [new Date().toISOString(), new Date().toISOString(), operation.operationId]);
         }
       });
-      onQueued?.(next.sessionId,next.taskId);
+      onQueued?.(next.sessionId,next.operationId);
     }
     return rows.length + this.recoverPendingShadowReviews(null,onQueued);
   }
@@ -437,7 +437,7 @@ export class CoordinationTurnDatabaseService {
     const current=this.resolveReference(reference.logicalSessionId??reference.sessionId);
     if(current.sessionId!==reference.sessionId||current.bindingId!==reference.bindingId||current.routingVersion!==reference.routingVersion)throw failure('STALE_SESSION_ROUTE','协调会话绑定已变化。');
     reference=current;
-    const operationId=context.options?.agentTask?.taskId;
+    const operationId=context.options?.agentTask?.operationId;
     if(operationId){const operation=this.store.getAgentTask(operationId);if(!operation||operation.sessionId!==reference.sessionId||!['queued','running'].includes(operation.status))throw failure('COORDINATION_OPERATION_CHANGED','原执行所属会话或状态已变化。');}
 
     const request = this.requests?.forShadow(reference.logicalSessionId);
@@ -471,7 +471,7 @@ export class CoordinationTurnDatabaseService {
 
     const execution={reference,message,context,turnId,startedAt,rootTurnId,request,shadow,ownerId,resumed,saved,task,receipt,originalSource,resultReview,revisedReview,reportBatchId,isProgressReport};
       this.saveTurn(execution,"running");
-        if (context.options?.agentTask?.taskId) this.store.updateAgentTask(context.options.agentTask.taskId, { targetTurnId: turnId });
+        if (context.options?.agentTask?.operationId) this.store.updateAgentTask(context.options.agentTask.operationId, { targetTurnId: turnId });
         // The no-tools planner does not emit ordinary Provider turn events.
         // Correlate this exact Delivery at host Turn admission, rather than
         // leaving its visible message dispatching until the planner returns.
@@ -484,11 +484,11 @@ export class CoordinationTurnDatabaseService {
             status: "processing", providerTurnId: turnId, providerAcknowledgedAt: startedAt, lastError: null
           });
         }
-      if (context.options?.agentTask?.taskId) {
+      if (context.options?.agentTask?.operationId) {
         // Publish only after Turn, Task and Delivery admission have committed.
         // Queued collaboration messages also need the ordinary running projection.
         this.emitEvent("AgentWorkStarted", {
-          sessionId: reference.sessionId, task: this.store.getAgentTask(context.options.agentTask.taskId)
+          sessionId: reference.sessionId, task: this.store.getAgentTask(context.options.agentTask.operationId)
         }, { sessionId: reference.sessionId, source: context.source });
       }
       this.emitEvent("SessionCoordinationStarted", { turnId }, { sessionId: reference.sessionId });
@@ -534,7 +534,7 @@ export class CoordinationTurnDatabaseService {
     const {request,resumed,context,reference}=execution,phase=checkpoint.phase;
     if(checkpoint.workerSessionId!==execution.task.id||checkpoint.logicalSessionId!==reference.logicalSessionId||checkpoint.rootTurnId!==execution.rootTurnId)throw failure('COORDINATION_CHECKPOINT_INVALID','续作范围不匹配。');
     if(request&&!['failed','cancelled'].includes(phase))this.requests.update(request.request_id,{phase});
-    const operationId=resumed?.operation.taskId??context.options?.agentTask?.taskId;
+    const operationId=resumed?.operation.operationId??context.options?.agentTask?.operationId;
     if(!operationId)return;
     const operation=this.store.getAgentTask(operationId);
     if(!operation||operation.sessionId!==reference.sessionId)throw failure('COORDINATION_OPERATION_CHANGED','执行所属会话已变化。');
@@ -798,8 +798,8 @@ export class CoordinationTurnDatabaseService {
     if(continuation){
       this.live(execution);const next=this.queueContinuation(reference,{...checkpoint,phase:'reading'});
       this.saveCheckpoint(execution,{...checkpoint,phase:'settled'});this.saveTurn(execution,'completed');
-      this.emitEvent('SessionCoordinationCompleted',{turnId,hasAgentMessage:false,continuationOperationId:next.taskId,continuationStatus:'queued',label},{sessionId:reference.sessionId});
-      return {...receipt,continuation:{operationId:next.taskId,status:'queued'}};
+      this.emitEvent('SessionCoordinationCompleted',{turnId,hasAgentMessage:false,continuationOperationId:next.operationId,continuationStatus:'queued',label},{sessionId:reference.sessionId});
+      return {...receipt,continuation:{operationId:next.operationId,status:'queued'}};
     }
     // Retirement is allowed to settle its own existing turn, but cannot mutate
     // another binding's Session or create any new work.

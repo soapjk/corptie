@@ -9,7 +9,7 @@ import CorptieConversation
 struct PadEntityCommandTests {
     private func modeWorkspace(_ defaults: UserDefaults) throws -> PadWorkspace {
         let workspace = PadWorkspace(defaults: defaults)
-        let data = #"{"id":"session:a","logicalSessionId":"logical:a","workerSessionId":"task:a","sessionKind":"worker","title":"T","executionStatus":"idle","superAgentEnabled":false,"superAgentRevision":2,"updatedAt":"now"}"#
+        let data = #"{"id":"session:a","logicalSessionId":"logical:a","workerSessionId":"logical:a","sessionKind":"worker","title":"T","executionStatus":"idle","superAgentEnabled":false,"superAgentRevision":2,"updatedAt":"now"}"#
         workspace.sessions = [try JSONDecoder().decode(ClientSession.self, from: Data(data.utf8))]
         workspace.rebuildGroups()
         workspace.selection = "session:a"
@@ -73,6 +73,7 @@ struct PadEntityCommandTests {
         EntityProtocol.mode = "drop"
         _ = await setting.setMode(true, setting.ownerID)
         #expect(state.isBusy)
+        #expect(state.pending?.target == .task(setting.ownerID))
         _ = await setting.setMode(true, setting.ownerID)
         #expect(PadSuperMode.setting(connection: connection, workspace: workspace, commands: state, sessionID: "session:a")?.enabled == false)
         EntityProtocol.mode = "mode-on"
@@ -135,9 +136,54 @@ struct PadEntityCommandTests {
     }
 
     private func archive(_ state: PadEntityCommandState, _ connection: PadConnection) async -> ClientCommandReceipt? {
-        await state.run(connection, target: .task("task:a"), kind: "task_archive", label: "归档 Task") { api, requestID in
+        await state.run(connection, target: .task("logical:a"), kind: "task_archive", label: "归档 Task") { api, requestID in
             try await api.workerSessionCommand(logicalSessionID: "logical:a", command: .archive, body: ClientWorkerSessionArchive(requestId: requestID, archived: true))
         }
+    }
+
+    @Test func offlineTaskKeyCannotRetargetAnOperationToTheSelectedSession() async throws {
+        let (state, connection, defaults, name) = try fixture()
+        defer { defaults.removePersistentDomain(forName: name) }
+        EntityProtocol.mode = "drop"
+        _ = await archive(state, connection)
+        let key = try #require(defaults.dictionaryRepresentation().keys.first { $0.hasPrefix("entityCommand:") })
+        let original = Data(#"{"requestID":"saved","kind":"task_archive","target":{"task":{"_0":"task:old"}},"label":"归档会话"}"#.utf8)
+        defaults.set(original, forKey: key)
+        EntityProtocol.reset()
+        let restored = PadEntityCommandState(connection: connection, defaults: defaults)
+        #expect(restored.recoveryBlocked && restored.pending?.target == .task("task:old"))
+        await restored.reconcile(connection)
+        _ = await archive(restored, connection)
+        restored.acceptPushed(try JSONDecoder().decode(ClientCommandReceipt.self, from: Data(#"""
+        {"schemaVersion":1,"requestId":"saved","kind":"task_archive","sessionId":"logical:a",
+         "status":"completed","updatedAt":"now"}
+        """#.utf8)))
+        #expect(EntityProtocol.posts == 0 && EntityProtocol.reads == 0)
+        #expect(restored.outcome == nil && restored.pending?.requestID == "saved")
+        #expect(defaults.data(forKey: key) == original)
+    }
+
+    @Test func restoredWorkerCommandRequiresTheRecordedLogicalOwner() async throws {
+        let (state, connection, defaults, name) = try fixture()
+        defer { defaults.removePersistentDomain(forName: name) }
+        EntityProtocol.mode = "drop"
+        _ = await archive(state, connection)
+        let pending = try #require(state.pending)
+        let restored = PadEntityCommandState(connection: connection, defaults: defaults)
+        func completion(_ owner: String) throws -> ClientCommandReceipt {
+            let data = try JSONSerialization.data(withJSONObject: [
+                "schemaVersion": 1, "requestId": pending.requestID, "kind": "worker_session_archive",
+                "sessionId": "", "status": "completed", "updatedAt": "now",
+                "entityResult": ["logicalSessionId": owner, "workerSessionId": owner, "sessionId": "session:runtime", "archived": true]
+            ])
+            return try JSONDecoder().decode(ClientCommandReceipt.self, from: data)
+        }
+        restored.acceptPushed(try completion("logical:other"))
+        #expect(restored.pending == pending && restored.outcome == nil)
+        #expect(PadEntityCommandState(connection: connection, defaults: defaults).pending == pending)
+        restored.acceptPushed(try completion("logical:a"))
+        #expect(restored.pending == nil && restored.outcome?.result?.archived == true)
+        #expect(EntityProtocol.posts == 1 && EntityProtocol.reads == 0)
     }
 
     @Test func completedReceiptClearsPendingAndReportsTheEntityResult() async throws {
@@ -291,13 +337,14 @@ private final class EntityProtocol: URLProtocol, @unchecked Sendable {
                 value["errorCode"] = "CHAT_CREATION_UNCERTAIN"
             }
             if mode == "busy" { value["errorCode"] = "TASK_ARCHIVE_BUSY" }
-            if mode == "completed" { value["entityResult"] = ["workerSessionId": "task:a", "archived": true] }
+            if mode == "completed" { value["entityResult"] = ["workerSessionId": "logical:a", "archived": true] }
             if mode == "chat-completed" { value["entityResult"] = ["sessionId": "session:new", "title": "Chat"] }
             if mode.hasPrefix("mode-") {
                 value["kind"] = "task_update"
                 value["status"] = "completed"
-                value["entityResult"] = ["sessionId": "session:a", "workerSessionId": "task:a",
-                    "logicalSessionId": mode == "mode-wrong-owner" ? "logical:b" : "logical:a",
+                let owner = mode == "mode-wrong-owner" ? "logical:b" : "logical:a"
+                value["entityResult"] = ["sessionId": "session:a", "workerSessionId": owner,
+                    "logicalSessionId": owner,
                     "coordinationEnabled": mode != "mode-off", "resourceVersion": mode == "mode-off" ? 4 : 3] as [String: Any]
             }
             respond(200, value)

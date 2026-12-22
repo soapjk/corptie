@@ -1,8 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { baselineSql } from '../../../scripts/database-upgrades/baselines.mjs';
-import { addWorker, projectSeed, upgrade } from './helpers/sessionIdentityFixture.mjs';
-import { loadMigrationSteps } from '../src/store/migrations/runVersionedMigrations.mjs';
+import { addWorker, installV48 } from './helpers/sessionIdentityFixture.mjs';
 import { CorptieStore } from '../src/store/corptieStore.mjs';
 import { readWorkerSession } from '../src/store/repositories/sessionOwnershipRepository.mjs';
 import { clientProjectionFixture } from './helpers/clientProjectionFixture.mjs';
@@ -42,10 +40,7 @@ async function fixture(t, historicalRoot = null) {
   await store.initialize({resolveDataPath:false, performMigrations:!historicalRoot, initializeRuntimeIndexes:!historicalRoot});
   // Only migrated workers may have a public key distinct from the logical ID.
   if (historicalRoot) {
-    store.db.run(baselineSql());
-    store.db.run("PRAGMA user_version=45");
-    upgrade(store.db, loadMigrationSteps().filter(step => step.version <= 48));
-    store.db.run(projectSeed);
+    installV48(store.db);
     store.db.run("INSERT INTO tasks(id,project_id,main_agent_id,created_at,updated_at) VALUES('t:root','p','agent:1','then','now')");
     addWorker(store.db, "t:root", "public:"+historicalRoot, "session:"+historicalRoot, historicalRoot);
     store.migrate();

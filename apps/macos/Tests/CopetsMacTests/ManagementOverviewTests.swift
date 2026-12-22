@@ -38,7 +38,7 @@ struct ManagementOverviewTests {
 
     private func automation(_ id: String, status: ScheduledSessionTaskStatus,
                             lastRun: ScheduledSessionRunStatus? = nil) -> ScheduledSessionTask {
-        ScheduledSessionTask(taskId: id, logicalSessionId: "session:a", message: "Check state",
+        ScheduledSessionTask(automationId: id, logicalSessionId: "session:a", message: "Check state",
                              scheduleType: .interval, runAt: nil, nextRunAt: nil, intervalSeconds: 3600,
                              timezone: "Asia/Shanghai", status: status, missedPolicy: .coalesceOnce,
                              lastRunStatus: lastRun, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z")

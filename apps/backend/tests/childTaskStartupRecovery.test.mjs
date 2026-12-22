@@ -51,13 +51,19 @@ async function fixture(t, providerId = "codex-app-server") {
     workspaceId: store.getGitRepository(repositoryId).workspaceId });
   const parent = store.createWorkerSession({ projectId: project.id, title: "Parent", mainAgentId: role.agentId });
   let sessions = 0;
-  const open = (name, workerSessionId, cwd = main) => {
-    const id = `provider:${name}`;
-    store.createSession({ id, title: name, agentId: role.agentId, provider: providerId, projectId: project.id,
-      workerSessionId, sessionKind: workerSessionId ? "worker" : "projectChat", cwd, deferWorkerSessionProjection: true });
+  const open = (name, workerSessionId, workspace) => {
+    const cwd = workspace?.canonicalWorktreePath ?? main;
+    const id = workerSessionId ?? `provider:${name}`;
+    const projection = { id, title: name, agentId: role.agentId, provider: providerId, projectId: project.id,
+      workerSessionId, sessionKind: workerSessionId ? "worker" : "projectChat", cwd, status: "idle" };
+    if (workerSessionId) {
+      assert.equal(store.getSession(id).awaitingStartupBinding, true);
+      store.upsertSession(projection, { allowCreate: false });
+    } else store.createSession(projection);
     store.createLogicalSessionRoute({ logicalSessionId: workerSessionId ?? `logical:${name}`, legacySessionId: id,
       sessionKind: workerSessionId ? "worker" : "projectChat", projectId: project.id,
-      providerThreadId: name, providerSessionId: id, providerId, boundCwd: cwd, sessionName: name });
+      worktreeId: workspace?.worktreeId, repositoryId: workspace?.repositoryId,
+      providerThreadId: name, providerSessionId: `provider:${name}`, providerId, boundCwd: cwd, sessionName: name });
     core.bindSession({ agentId: role.agentId, sessionId: id });
     return store.getSession(id);
   };
@@ -71,7 +77,7 @@ async function fixture(t, providerId = "codex-app-server") {
     inspectWorktree: input => preparer.inspect(input),
     onChanged: (type, payload) => dispatch?.onRuntimeEvent(type, payload),
     providerProjectSessionPort: {
-      createSession: async ({ workerSessionId, workspace }) => open(`worker${++sessions}`, workerSessionId, workspace.canonicalWorktreePath),
+      createSession: async ({ workerSessionId, workspace }) => open(`worker${++sessions}`, workerSessionId, workspace),
       bindWorkspace: async binding => ({ providerBindingId: binding.providerBindingId,
         bindingGeneration: binding.bindingGeneration, providerResourceId: `resource:${binding.providerBindingId}`,
         canonicalWorkingDirectory: binding.workingDirectory, trustedContextHash: binding.trustedContextHash,
@@ -143,7 +149,7 @@ for (const invalid of ["missing_proof", "ambiguous_proof", "unavailable_inventor
     // test database so the Worker reads the same missing or inconsistent proof.
     if (invalid === "missing_proof") f.store.db.run("DELETE FROM project_session_startup_receipts");
     if (invalid === "ambiguous_proof") {
-      f.store.db.run("DROP INDEX idx_project_session_startup_ready_task");
+      f.store.db.run("DROP INDEX idx_project_session_startup_ready_worker");
       for (const table of ["project_session_startup_operations","project_session_startup_receipts"]) {
         const proof = f.store.selectOne(`SELECT * FROM ${table} LIMIT 1`);
         const duplicate = { ...proof, startup_operation_id:"startup:duplicate" };
@@ -173,8 +179,10 @@ for (const providerId of ["codex-app-server", "claude-sdk", "openclacky"]) {
     assert.equal((await f.dispatch.get(id)).status, "failed");
     assert.equal((await f.dispatch.get(id)).target_worker_session_id, null);
     const child = f.store.selectOne("SELECT *,logical_session_id AS id FROM logical_sessions WHERE session_kind='worker' AND parent_logical_session_id=?", [f.parent.id]);
-    const old = await f.application.taskStartup({ workerSessionId: child.id, sourceSessionId: f.metadata.sessionId });
+    const old = await f.application.workerSessionStartup({ workerSessionId: child.id, sourceSessionId: f.metadata.sessionId });
     assert.equal(old.canRetry, true, JSON.stringify(old));
+    assert.equal(f.store.getSession(child.legacy_session_id).awaitingStartupBinding, true);
+    assert.equal(child.active_thread_id, null);
     const progress = await f.dispatch.progress.refresh(admission.batchId);
     assert.equal(progress.items[0].state, "blocked");
     assert.match(progress.items[0].reason, /^创建失败，尚未执行/);
@@ -192,6 +200,10 @@ for (const providerId of ["codex-app-server", "claude-sdk", "openclacky"]) {
     assert.equal(attempts[1].idempotency_key, `retry:${old.startupOperationId}`);
     assert.equal(attempts[1].state, "ready");
     assert.equal(attempts[1].provider_id, attempts[0].provider_id);
+    assert.equal(attempts[0].reserved_session_id, child.legacy_session_id);
+    assert.equal(attempts[1].reserved_session_id, child.legacy_session_id);
+    assert.equal(f.store.getSession(child.legacy_session_id).awaitingStartupBinding, false);
+    assert.equal(f.store.getLogicalSession(child.id).activeBinding.state, "active");
     assert.equal(f.store.getWorkerSessionDeliveryBinding(f.parent.id).worktree_id, f.parentTree.worktreeId);
     assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM session_mailbox_messages").n, 1);
     assert.equal(f.store.selectOne("SELECT body FROM session_mailbox_messages").body, "Perform the original instruction once");
@@ -225,7 +237,7 @@ test("a restored parent resource permits an explicit retry of its actionable pre
   await f.dispatch.runDispatch(id);
   assert.equal((await f.dispatch.get(id)).error_code, "PARENT_WORKTREE_REQUIRED");
   const child = f.store.selectOne("SELECT logical_session_id AS id FROM logical_sessions WHERE session_kind='worker' AND parent_logical_session_id=?", [f.parent.id]);
-  assert.equal((await f.application.taskStartup({ workerSessionId: child.id, sourceSessionId: f.metadata.sessionId })).canRetry, true);
+  assert.equal((await f.application.workerSessionStartup({ workerSessionId: child.id, sourceSessionId: f.metadata.sessionId })).canRetry, true);
   f.store.db.run("UPDATE git_worktrees SET availability='available' WHERE worktree_id=?", [f.parentTree.worktreeId]);
   await f.retry(id); await f.dispatch.runDispatch(id);
   assert.equal((await f.dispatch.get(id)).status, "queued", (await f.dispatch.get(id)).error_message);

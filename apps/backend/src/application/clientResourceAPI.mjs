@@ -1,3 +1,4 @@
+import { hasArtifactAccess } from "./artifactAuthorization.mjs";
 import { createHash } from "node:crypto";
 import { deviceError } from "./clientDeviceAuthority.mjs";
 
@@ -22,7 +23,7 @@ export class ClientResourceAPI {
   }
   async row(id) {
     const row = await this.store.getArtifact(id);
-    if (!row || row.status === "revoked") throw deviceError("RESOURCE_NOT_FOUND", 404);
+    if (!row || !hasArtifactAccess({ kind: "local_user", projectId: row.projectId }, row)) throw deviceError("RESOURCE_NOT_FOUND", 404);
     return row;
   }
   async create(identity, input) {

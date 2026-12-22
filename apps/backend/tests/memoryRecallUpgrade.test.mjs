@@ -19,10 +19,10 @@ test("Schema upgrade moves stored recall snapshots into the entries table", asyn
   await store.initialize();
   store.createAgent({ id: "agent:upgrade", name: "Upgrade" });
   store.createProject({ id: "work:upgrade", name: "Upgrade", contributorAgentIds: ["agent:upgrade"] });
-  store.createTask({ id: "task:upgrade", projectId: "work:upgrade", title: "Upgrade" });
+  store.createWorkerSession({ id: "session:upgrade", projectId: "work:upgrade", title: "Upgrade", mainAgentId: "agent:upgrade" });
   store.createSession({ id: "session:upgrade", title: "Upgrade", provider: "codex-app-server",
     status: "running", sessionKind: "worker", agentId: "agent:upgrade",
-    projectId: "work:upgrade", taskId: "task:upgrade" });
+    projectId: "work:upgrade", workerSessionId: "session:upgrade" });
   for (const id of ["m1", "m2"]) {
     store.createMemory({ id: `memory:${id}`, ownerType: "global", ownerId: "user:local",
       kind: "preference", content: `current ${id}` });
@@ -37,6 +37,8 @@ test("Schema upgrade moves stored recall snapshots into the entries table", asyn
   });
   // Rewind the audit to the pre-migration shape and step the schema back so the
   // next initialize() really runs the upgrade instead of skipping it.
+  // Restore the old definitions before removing the snapshot triggers they install.
+  prepareLegacySchemaFixture(store.db);
   store.db.run(`DROP TRIGGER memory_hit_audit_insert;
     DROP TRIGGER memory_hit_audit_change;
     DROP TRIGGER memory_hit_audit_delete;
@@ -52,7 +54,6 @@ test("Schema upgrade moves stored recall snapshots into the entries table", asyn
     candidateEntries: [], selectedEntries: [{ id: "memory:m1", content: "snapshot m1", snapshotAtRecall: true },
       { id: "memory:m2", content: "snapshot m2", snapshotAtRecall: true }] })]);
   store.db.run("DELETE FROM data_migrations WHERE migration_id = 'memory-recall-deltas-v1'");
-  prepareLegacySchemaFixture(store.db);
   store.db.run("PRAGMA user_version = 4");
   await store.close();
 

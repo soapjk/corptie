@@ -1,3 +1,5 @@
+import { MEMORY_OWNER_TYPES } from "./memoryTaxonomy.mjs";
+
 function tool(name, description, properties = {}, required = []) {
   return Object.freeze({
     type: "function",
@@ -15,8 +17,8 @@ function tool(name, description, properties = {}, required = []) {
 
 const scope = {
   type: "string",
-  enum: ["global", "agent", "project", "task"],
-  description: "Memory scope. Global applies to the local user across all Projects and Tasks. Owner identity is derived from the authenticated current Session. When omitted for remember, the narrowest bound scope is used: Task, then Project, then Agent."
+  enum: MEMORY_OWNER_TYPES,
+  description: "Memory scope. Global applies to the local user across all Projects and Sessions. Owner identity is derived from the authenticated current Session. When omitted for remember, remember selects the current TaskSession, then Project, then Agent."
 };
 const classification = {
   primary_topic: { type: "string", enum: ["personal", "life", "fitness_health", "work_project",
@@ -35,7 +37,7 @@ const classification = {
 export const memoryDynamicTools = Object.freeze([
   tool(
     "corptie_memory_search",
-    "Search active, non-revoked memories visible to the current Session's Agent, Project, and Task. Provide a concrete intent; an empty intent returns no ordinary memories.",
+    "Search active, non-revoked memories visible to the current Session's Agent, Project, and TaskSession. Provide a concrete intent. An empty intent returns no ordinary memories.",
     {
       intent: {
         type: "string",

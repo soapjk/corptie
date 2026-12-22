@@ -161,7 +161,7 @@ export const projectWorkspaceDataHandlers={
  commitWorkerSessionCreationReady(store,workerSessionId,sessionId){const pair=verifiedTaskCreationPair(store,workerSessionId,sessionId);const changed=pair.task.creation_state!=='ready';const task=store.setWorkerSessionCreationState(workerSessionId,'ready');return {...pair,task,changed};},
  recordWorkerSessionCreationFailure(store,workerSessionId,{code,pending}){const task=store.getWorkerSession(workerSessionId);if(!task)return {task:null,status:'missing'};try{const pair=verifiedTaskCreationPair(store,workerSessionId,task.legacy_session_id);return {...pair,status:'binding_ready'};}catch(error){if(error.code!=='TASK_SESSION_BINDING_INCOMPLETE')throw error;}return {task:store.setWorkerSessionCreationState(workerSessionId,pending?'pending':'failed',code),status:pending?'pending':'failed'};},
  readWorkerSessionDeletionAutomations(store,workerSessionId){return store.listSessionsByWorkerSession(workerSessionId).flatMap(session=>{const logical=store.getLogicalSessionByLegacySessionId(session.id);return logical?store.listScheduledSessionTasks({environment:store.environmentName,logicalSessionId:logical.logicalSessionId}):[];});},
- cancelWorkerSessionDeletionWakeups(store,workerSessionId){let count=0;for(const task of projectWorkspaceDataHandlers.readWorkerSessionDeletionAutomations(store,workerSessionId)){if(!['active','paused','error'].includes(task.status))continue;store.updateScheduledSessionTask(task.taskId,{status:'cancelled',cancelledAt:new Date().toISOString(),nextRunAt:null,pendingScheduledFor:null},task.resourceVersion);count++;}return {count};},
+ cancelWorkerSessionDeletionWakeups(store,workerSessionId){let count=0;for(const task of projectWorkspaceDataHandlers.readWorkerSessionDeletionAutomations(store,workerSessionId)){if(!['active','paused','error'].includes(task.status))continue;store.updateScheduledSessionTask(task.automationId,{status:'cancelled',cancelledAt:new Date().toISOString(),nextRunAt:null,pendingScheduledFor:null},task.resourceVersion);count++;}return {count};},
 
  readWorktreeIntegrationAncestors(store,ids){if(!Array.isArray(ids)||ids.length>500)fail('INVALID_WORKTREE_IDS');if(!ids.length)return[];
   return store.selectAll(`WITH RECURSIVE ancestors(id,parent_id,project_id) AS (
@@ -474,8 +474,10 @@ export const projectWorkspaceDataHandlers={
   const task=store.getWorkerSession(workerSessionId);if(!task)return false;
   if(actor?.type==='user')return isTaskDeletionUser(actor);
   if (actor?.type === "startup_cleanup") {
-    const latest = store.selectOne("SELECT startup_operation_id,state,initial_turn_state FROM project_session_startup_operations WHERE worker_session_id=? ORDER BY rowid DESC LIMIT 1",[workerSessionId]);
-    return Boolean(task.parent_logical_session_id && task.creation_state === "failed" && !task.legacy_session_id &&
+    const latest = store.selectOne(`SELECT startup_operation_id,state,initial_turn_state,reserved_session_id,project_id
+      FROM project_session_startup_operations WHERE worker_session_id=? ORDER BY rowid DESC LIMIT 1`, [workerSessionId]);
+    return Boolean(task.parent_logical_session_id && task.creation_state === "failed" && !task.active_thread_id &&
+      latest?.project_id === task.project_id && (!task.legacy_session_id || task.legacy_session_id === latest.reserved_session_id) &&
       latest?.startup_operation_id === actor.id && latest.initial_turn_state !== "accepted" &&
       ["failed_compensated","failed_manual_cleanup"].includes(latest.state) &&
       !store.selectOne(`SELECT 1 FROM logical_sessions t WHERE t.parent_logical_session_id=? AND ${primaryWorker} AND t.deletion_status IS NOT 'deleted' LIMIT 1`,[workerSessionId]));
@@ -508,7 +510,7 @@ export const projectWorkspaceDataHandlers={
           AND origin.session_id=a.session_id AND json_extract(origin.source_json,'$.type') IN ('session-initialization','worktree-integration'))
         WHEN 'scheduled_session_task' THEN NOT EXISTS (
           SELECT 1 FROM session_automations t JOIN logical_sessions l ON l.logical_session_id=t.logical_session_id
-          WHERE t.automation_id=json_extract(a.source_json,'$.scheduledTaskId') AND l.legacy_session_id=a.session_id
+          WHERE t.automation_id=json_extract(a.source_json,'$.automationId') AND l.legacy_session_id=a.session_id
           AND t.source_type='session' AND t.source_id=t.logical_session_id AND t.schedule_type='process' AND t.status='completed')
         ELSE NOT EXISTS (
           SELECT 1 FROM session_items i WHERE i.id=json_extract(a.source_json,'$.userInputItemId')
@@ -561,7 +563,7 @@ export const projectWorkspaceDataHandlers={
     || route.projectId!==session.projectId) fail('STALE_WORKSPACE_ROUTE');
   const deliveries=store.selectAll("SELECT delivery_id,status,provider_turn_id FROM message_deliveries WHERE session_id=? AND status IN ('queued','dispatching','accepted','processing')",[sessionId]);
   for(const row of deliveries)if(row.status==='queued')store.updateMessageDelivery(row.delivery_id,{status:'cancelled'});
-  for(const task of store.listAgentTasksForSession(sessionId,{statuses:['queued']}))store.updateAgentTask(task.taskId,{status:'cancelled',cancellation:{actor:'task_deletion',reason:'TASK_DELETED'}});
+  for(const task of store.listAgentTasksForSession(sessionId,{statuses:['queued']}))store.updateAgentTask(task.operationId,{status:'cancelled',cancellation:{actor:'task_deletion',reason:'TASK_DELETED'}});
   const running=store.listAgentTasksForSession(sessionId,{statuses:['running']});
   const turns=store.listUnsettledSessionTurns(sessionId);
   const active=['running','blocked'].includes(session?.status)||turns.length>0;
@@ -587,10 +589,10 @@ export const projectWorkspaceDataHandlers={
     store.updateMessageDelivery(previous.delivery_id,{status:turn.execution_status});
    }else store.updateMessageDelivery(previous.delivery_id,{status:'cancelled'});
   }
-  for(const previous of scope.running){const current=store.getAgentTask(previous.taskId);
+  for(const previous of scope.running){const current=store.getAgentTask(previous.operationId);
    if(!current||current.status!=='running')continue;
    if(current.sessionId!==scope.sessionId||current.startedAt!==previous.startedAt||current.targetTurnId!==previous.targetTurnId)fail('SESSION_EXECUTION_CHANGED');
-   store.updateAgentTask(previous.taskId,{status:'cancelled',cancellation:{actor:'task_deletion',reason:'TASK_DELETED'}});
+   store.updateAgentTask(previous.operationId,{status:'cancelled',cancellation:{actor:'task_deletion',reason:'TASK_DELETED'}});
   }
   return {stopped:true};
  },

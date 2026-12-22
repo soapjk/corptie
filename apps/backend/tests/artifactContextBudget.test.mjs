@@ -12,17 +12,20 @@ async function fixture() {
   await store.initialize();
   const agent = store.createAgent({ name: "Budget Worker", provider: "codex-app-server" });
   store.createProject({ id: "work:budget", name: "Budget", contributorAgentIds: [agent.agentId] });
-  store.createTask({ id: "task:budget", projectId: "work:budget", title: "Budget", mainAgentId: agent.agentId });
+  store.createWorkerSession({ id: "session:owner-budget", projectId: "work:budget", title: "Budget", mainAgentId: agent.agentId });
   store.upsertSession({
     id: "session:budget", title: "Budget", provider: "codex-app-server", status: "running",
-    sessionKind: "worker", agentId: agent.agentId, projectId: "work:budget", taskId: "task:budget"
+    sessionKind: "worker", agentId: agent.agentId, projectId: "work:budget", workerSessionId: "session:owner-budget"
   });
-  store.bindSessionToTask("session:budget", "task:budget", "work:budget");
+  store.bindSessionToWorkerSession("session:budget", "session:owner-budget", "work:budget");
+  store.createLogicalSessionRoute({ logicalSessionId: "session:owner-budget", legacySessionId: "session:budget",
+    providerId: "codex-app-server", bindingId: "binding:budget", providerThreadId: "thread:budget",
+    providerSessionId: "native:budget", sessionName: "Budget", boundCwd: directory });
   const service = new ArtifactService({ store, contentRoot: join(directory, "artifacts") });
   await service.initialize();
   const context = {
     actorId: agent.agentId, sessionId: "session:budget", projectId: "work:budget",
-    taskId: "task:budget", providerBindingId: "binding:budget", turnId: "turn:one"
+    workerSessionId: "session:owner-budget", providerBindingId: "binding:budget", turnId: "turn:one"
   };
   return { directory, store, service, context };
 }
@@ -49,7 +52,7 @@ test("Artifact context retains every authorized item and complete summary", asyn
   }
 });
 
-test("pinned Worker reads ignore legacy hash hints and enforce per-Turn unique page budget with dedupe", async () => {
+test("pinned Worker reads validate hashes on cache hits and enforce per-Turn unique page budget with dedupe", async () => {
   const value = await fixture();
   try {
     const body = "x".repeat(200_000);
@@ -63,9 +66,9 @@ test("pinned Worker reads ignore legacy hash hints and enforce per-Turn unique p
     };
     assert.equal((await value.service.get(value.context, artifact.artifactId, options)).content.length, 8192);
     assert.equal((await value.service.get(value.context, artifact.artifactId, options)).content.length, 8192);
-    assert.equal((await value.service.get(value.context, artifact.artifactId, {
+    await assert.rejects(() => value.service.get(value.context, artifact.artifactId, {
       ...options, contentHash: "0".repeat(64)
-    })).content.length, 8192);
+    }), { code: "ARTIFACT_VERSION_HASH_MISMATCH" });
     for (let page = 1; page < 16; page += 1) {
       await value.service.get(value.context, artifact.artifactId, { ...options, offset: page * 8192 });
     }

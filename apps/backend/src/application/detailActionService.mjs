@@ -41,7 +41,9 @@ export class DetailActionService {
       return value;
     } };
   }
-  row(identity, requestId) {
+  async row(identity, requestId) {
+    // The first paired request can race the message Worker's schema initialization.
+    await this.commandAPI.schemaReady;
     return this.commandAPI.messageStore.readClientCommandReceipt(clientCommandPrincipalKey(identity), requestId);
   }
   async receipt(identity, sessionId, requestId, authenticate) {

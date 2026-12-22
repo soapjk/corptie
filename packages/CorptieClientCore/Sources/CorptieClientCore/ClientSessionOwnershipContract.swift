@@ -12,6 +12,22 @@ public enum ClientSessionOwnershipContract {
         return id
     }
 
+    /// Runtime rows for a delegate have a separate logical identity. Never
+    /// infer it from the owner, including when restoring an incomplete row.
+    public static func runtimeOwner(isWorker: Bool, logicalSessionID: String?, workerSessionID: String?,
+                                    isShadow: Bool, shadowOwnerID: String?) throws -> String? {
+        if isShadow || shadowOwnerID != nil {
+            if let shadowOwnerID, let workerSessionID, shadowOwnerID != workerSessionID {
+                throw ClientConnectionError.invalidResponse
+            }
+            if let logicalSessionID, logicalSessionID == (shadowOwnerID ?? workerSessionID) {
+                throw ClientConnectionError.invalidResponse
+            }
+            return logicalSessionID
+        }
+        return isWorker ? try workerOwner(id: workerSessionID, logicalSessionID: logicalSessionID) : logicalSessionID
+    }
+
     public static func requireLogicalID(_ value: String?) throws -> String {
         guard let value, (value.hasPrefix("logical:") || value.hasPrefix("session:")), value.count > 8 else {
             throw ClientServiceFailure(statusCode: 409, code: "SESSION_OWNERSHIP_UPGRADE_REQUIRED",
@@ -50,7 +66,7 @@ extension ClientSessionOwnershipContract {
     }
     public static let endpoints: [Endpoint] = [
         .init(method: "GET", route: "sessions/:logicalSessionId/management", requestFields: [],
-              responseFields: ["schemaVersion", "logicalSessionId", "routingVersion", "task", "agents", "priorities", "actions"],
+              responseFields: ["schemaVersion", "logicalSessionId", "routingVersion", "workerSession", "agents", "priorities", "actions"],
               consumers: ["ClientSessionAPI.workerSessionManagement", "PadEntityMenus"]),
         .init(method: "PATCH", route: "sessions/:logicalSessionId/management",
               requestFields: ["title", "priority", "mainAgentId", "autoTitleEnabled", "coordinationEnabled"],
@@ -221,7 +237,7 @@ extension ClientSessionOwnershipContract {
               consumers: ["ClientDesktopCreationAPI"]),
         .init(method: "POST", route: "existing creation routes (desktop/worker-sessions/create, projects/:projectId/worker-sessions, sessions/:source/worker-sessions, worker-sessions)",
               requestFields: ["parentWorkerSessionId (logical parent)", "original creation fields, requestId/idempotencyKey"],
-              responseFields: ["taskResult.workerSessionId", "taskResult.sessionId", "session.workerSessionId", "session.id", "original receipt"],
+              responseFields: ["workerSessionResult.workerSessionId", "workerSessionResult.sessionId", "session.workerSessionId", "session.id", "original receipt"],
               consumers: ["UnifiedCreationService", "ClientWorkerSessionCreation", "EntityAPIClient.createWorkerSession"]),
         .init(method: "POST", route: "projects/:projectId/artifacts",
               requestFields: ["logicalSessionId", "idempotencyKey", "title", "summary", "content", "importPath", "visibility",

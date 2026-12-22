@@ -73,7 +73,7 @@ export class ProjectChatReadOnlyTurnService {
     try {
       admission = await this.store.beginProjectChatReadOnlyTurn({ reference: identity(reference), turnId,
         operation: operation(context), beforeId: context.source?.messageId ?? context.options?.agentTask?.source?.messageId ?? null,
-        taskId: context.options?.agentTask?.taskId ?? null,
+        operationId: context.options?.agentTask?.operationId ?? null,
         operationClaim: context.options?.agentTask ? { sessionId: context.options.agentTask.sessionId, startedAt: context.options.agentTask.startedAt ?? null } : null,
         deliveryId: context.source?.deliveryId ?? context.options?.agentTask?.source?.deliveryId ?? context.idempotencyKey ?? null });
     } catch (error) { this.active.delete(reference.sessionId); throw error; }

@@ -251,7 +251,7 @@ test("self delivery commits a dirty child and merges into its parent ahead of a 
     artifactService:{verifyRepositoryPromotion:async()=>false},deletionService:{},prepareProtection:async()=>{}});
   jobs.authorizeShadowDelivery = async id => Boolean(await service.assertAuthority(id));
   jobs.onEvent = (type,payload)=>service.onRuntimeEvent(type,payload);
-  const sessionId = "session:worker", logicalSessionId = child.id;
+  const sessionId = child.id, logicalSessionId = sessionId;
   const agent = f.store.createAgent({name:"Followup",role:"independentContributor"});
   f.store.upsertSession({id:sessionId,title:"Worker",status:"complete",provider:"provider:test",
     sessionKind:"worker",projectId:child.project_id,workerSessionId:child.id,agentId:agent.agentId});
@@ -510,11 +510,11 @@ test("only bound-session evidence grants fresh acceptance and child changes inva
   const f = await fixture(t);
   await f.commit(f.children[0], "one.txt"); await f.commit(f.children[1], "two.txt"); await f.integrate();
   const snapshot = await f.capture("snapshot:acceptance");
-  f.store.upsertSession({ id: "session:parent-verifier", title: "Verifier", provider: "provider:test", status: "complete", projectId:f.parent.project_id, workerSessionId: f.parent.id });
-  f.store.upsertSession({ id: "session:child-verifier", title: "Child", provider: "provider:test", status: "complete", projectId:f.parent.project_id, workerSessionId: f.children[0].id });
-  const input = { sourceSessionId: "session:parent-verifier", integrationSnapshotId: snapshot.snapshotId,
+  f.store.upsertSession({ id: f.parent.id, title: "Verifier", provider: "provider:test", status: "complete", projectId:f.parent.project_id, workerSessionId: f.parent.id });
+  f.store.upsertSession({ id: f.children[0].id, title: "Child", provider: "provider:test", status: "complete", projectId:f.parent.project_id, workerSessionId: f.children[0].id });
+  const input = { sourceSessionId: f.parent.id, integrationSnapshotId: snapshot.snapshotId,
     results: [{ criterion: "Combined changes pass", verdict: "passed", evidence: [{ summary: "Integration verification passed", reference: `commit:${snapshot.parentHeadOid}` }] }] };
-  await assert.rejects(() => f.entities.recordAcceptanceAssessment(f.parent.id, { ...input, sourceSessionId: "session:child-verifier" }), { code: "ACCEPTANCE_SOURCE_MISMATCH" });
+  await assert.rejects(() => f.entities.recordAcceptanceAssessment(f.parent.id, { ...input, sourceSessionId: f.children[0].id }), { code: "ACCEPTANCE_SOURCE_MISMATCH" });
   await f.entities.recordAcceptanceAssessment(f.parent.id, input);
   const passed = await f.acceptance.readStatus(f.parent.id);
   assert.equal(passed.state, "passed"); assert.equal(passed.testedHeadOid, snapshot.parentHeadOid);
@@ -791,7 +791,7 @@ for (const mode of ["direct", "continue", "interrupted", "stalled"]) test("one c
   jobs.store = Object.create(jobs.store, {
     getSession: { value: id => ({ id, status: "complete" }) },
     listAgentTasksForSession: { value: (_, options) => options?.statuses ? [] : turns.map(({ instructionId }) => ({
-      taskId: instructionId, status: "completed", targetTurnId: instructionId, source: { deliveryId: instructionId }
+      operationId: instructionId, status: "completed", targetTurnId: instructionId, source: { deliveryId: instructionId }
     })) },
     getMessageDelivery: { value: () => ({ bindingId: "binding:resolve" }) },
     getSessionTurn: { value: () => ({ execution_status: "completed" }) }

@@ -142,7 +142,7 @@ export class CoordinationTurnService extends AsyncCoordinationPort {
     const turnId=`coordination:${context.idempotencyKey??randomUUID()}`;
     controller.turnId=turnId;
     const safeContext={idempotencyKey:context.idempotencyKey??null,source:context.source??null,requestId:context.requestId??null,
-      options:{agentTask:context.options?.agentTask?{taskId:context.options.agentTask.taskId,source:context.options.agentTask.source??null}:null}};
+      options:{agentTask:context.options?.agentTask?{operationId:context.options.agentTask.operationId,source:context.options.agentTask.source??null}:null}};
     let execution;
     try{execution=await this.admit({reference,message,context:safeContext,turnId,startedAt:new Date().toISOString()});}
     catch(error){this.active.delete(reference.sessionId);throw error;}

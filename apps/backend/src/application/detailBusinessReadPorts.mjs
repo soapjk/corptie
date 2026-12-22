@@ -14,9 +14,7 @@ function safeReference(row) {
     snapshotAt: date(row.snapshotAt), contentHash: string(row.contentHash, 64) };
 }
 function artifact(row, scope) {
-  const references = (row.references ?? []).filter(value => !value.revokedAt
-    && (value.sessionId || value.logicalSessionId)
-    && (!value.sessionId || value.sessionId === scope.session.id)
+  const references = (row.references ?? []).filter(value => !value.revokedAt && value.sessionId === scope.session.id
     && (!value.logicalSessionId || value.logicalSessionId === scope.logicalSessionId));
   const pinned = references.find(value => value.versionPolicy === "fixed" && value.pinnedVersion)
     ?? references.find(value => value.pinnedVersion);
@@ -50,7 +48,18 @@ export function createDetailBusinessReadPorts({ databaseStore, references, artif
   providerRegistry, readWorktree, verificationBudgetService = null, localScheduleActor = { type: "user", id: "user:local-macos" } }) {
   const context = (scope, identity) => ({ kind: "local_user", actorId: identity.principalId
     ?? (identity.deviceId ? `client-device:${identity.deviceId}` : "local-user"), projectId: scope.project?.id });
-  const binding = scope => ({ sessionId: scope.session.id, workerSessionId: scope.task?.id ?? null, projectId: scope.project?.id ?? null });
+  const binding = scope => ({ sessionId: scope.session.id, logicalSessionId: scope.logicalSessionId,
+    workerSessionId: scope.session.workerSessionId ?? null, projectId: scope.project?.id ?? null });
+  const artifactRows = (scope, identity, offset, limit) => {
+    const { session, logicalSessionId } = scope;
+    if (!session.id) return [];
+    const options = { limit, offset, currentProjectOnly: true, logicalSessionId };
+    if (session.sessionKind === "worker" || !scope.project) {
+      if (!artifacts.listForSession) return [];
+      return artifacts.listForSession(context(scope, identity), session.id, session.workerSessionId ?? null, options);
+    }
+    return artifacts.list(context(scope, identity), options);
+  };
   const ports = {
     focusTasks: { dependencies: ["workerSession", "project", "sessionMetadata"], read: scope =>
       scope.session.sessionKind === "projectChat" && scope.project ? databaseStore.readDetailFocusWorkerSessions(binding(scope)) : page([]) },
@@ -59,10 +68,7 @@ export function createDetailBusinessReadPorts({ databaseStore, references, artif
       return page(rows.slice(0, 20).map(safeReference), rows.length > 20);
     } },
     artifacts: { dependencies: ["artifact", "workerSession", "project"], read: async (scope, identity) => {
-      if (!scope.project && !artifacts.listForSession) return page([]);
-      const options = { limit: 21, offset: 0, currentProjectOnly: true, logicalSessionId: scope.logicalSessionId };
-      const rows = (scope.task || scope.session.sessionKind === "worker" || !scope.project) && artifacts.listForSession ? await artifacts.listForSession(context(scope, identity), scope.session.id, scope.task?.id ?? null, options)
-        : scope.task || scope.session.sessionKind === "worker" ? [] : await artifacts.list(context(scope, identity), options);
+      const rows = await artifactRows(scope, identity, 0, 21);
       return page(rows.slice(0, 20).map(row => artifact(row, scope)), rows.length > 20);
     } },
     // These authorities have mutation paths outside the state log. Until all
@@ -132,10 +138,7 @@ export function createDetailBusinessReadPorts({ databaseStore, references, artif
   };
   ports.artifacts.readPage = async (scope, identity, cursor = null, limit = 20) => {
     bounds(cursor, limit); const start = offset(cursor);
-    if (!scope.project && !artifacts.listForSession) return { items: [], hasMore: false, sourceCursor: null };
-    const options = { limit: limit + 1, offset: start, currentProjectOnly: true, logicalSessionId: scope.logicalSessionId };
-    const rows = (scope.task || scope.session.sessionKind === "worker" || !scope.project) && artifacts.listForSession ? await artifacts.listForSession(context(scope, identity), scope.session.id, scope.task?.id ?? null, options)
-      : scope.task || scope.session.sessionKind === "worker" ? [] : await artifacts.list(context(scope, identity), options);
+    const rows = await artifactRows(scope, identity, start, limit + 1);
     return { items: rows.slice(0, limit).map(row => artifact(row, scope)), hasMore: rows.length > limit,
       sourceCursor: rows.length > limit ? String(start + limit) : null };
   };

@@ -16,12 +16,13 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
     public var withdrawalAvailable: Bool? = nil
     public var withdrawn: Bool? = nil
     public private(set) var audio: [ClientVoiceAttachment]? = nil
-    public var receiptWaitTaskId: String? = nil
-    public let queuedMessageTaskId: String?
-    public var cancellableQueuedMessageTaskID: String? {
+    public var receiptWaitOperationId: String? = nil
+    public private(set) var queuedMessageOperationId: String? = nil
+    private enum CachedQueueKeys: CodingKey { case queuedMessageTaskId, receiptWaitTaskId }
+    public var cancellableQueuedMessageOperationID: String? {
         guard type == "userMessage", ["queued","paused"].contains(userMessageStatus ?? ""),
-              let queuedMessageTaskId, !queuedMessageTaskId.isEmpty else { return nil }
-        return queuedMessageTaskId
+              let queuedMessageOperationId, !queuedMessageOperationId.isEmpty else { return nil }
+        return queuedMessageOperationId
     }
     /// Additive timeline presentation fields. Older backends may omit them.
     public internal(set) var turnStatus: String?
@@ -97,7 +98,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case clientMessageId, withdrawn, executionBlock, audio
-        case id, turnId, type, text, status, createdAt, userMessageStatus, queuePosition, receiptWaitTaskId, queuedMessageTaskId, deletionAvailable, withdrawalAvailable
+        case id, turnId, type, text, status, createdAt, userMessageStatus, queuePosition, receiptWaitOperationId, queuedMessageOperationId, deletionAvailable, withdrawalAvailable
         case turnStatus, title, presentationRole, presentationText, sourceType, localVisibility, processingError
         case collaborationDirection, collaborationSenderAgentId, collaborationSenderName
         case collaborationRecipientAgentId, collaborationRecipientName
@@ -139,8 +140,16 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
             if let clips = try? container.decode([ClientVoiceAttachment].self, forKey: .audio),
                (1...8).contains(clips.count) { audio = clips }
         }
-        receiptWaitTaskId = try container.decodeIfPresent(String.self, forKey: .receiptWaitTaskId)
-        queuedMessageTaskId = try container.decodeIfPresent(String.self, forKey: .queuedMessageTaskId)
+        receiptWaitOperationId = try container.decodeIfPresent(String.self, forKey: .receiptWaitOperationId)
+        queuedMessageOperationId = try container.decodeIfPresent(String.self, forKey: .queuedMessageOperationId)
+        // Historical message caches predate the queue rename. An explicit
+        // null in a live projection must always retire the cached action.
+        if type == "userMessage", !container.contains(.queuedMessageOperationId),
+           !container.contains(.receiptWaitOperationId) {
+            let cached = try decoder.container(keyedBy: CachedQueueKeys.self)
+            queuedMessageOperationId = try cached.decodeIfPresent(String.self, forKey: .queuedMessageTaskId)
+            receiptWaitOperationId = try cached.decodeIfPresent(String.self, forKey: .receiptWaitTaskId)
+        }
         turnStatus = try container.decodeIfPresent(String.self, forKey: .turnStatus)
         title = try container.decodeIfPresent(String.self, forKey: .title)
         presentationRole = try container.decodeIfPresent(String.self, forKey: .presentationRole)
@@ -226,7 +235,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
         case .cancelled: userMessageStatus = "cancelled"
         case nil: userMessageStatus = nil
         }
-        queuedMessageTaskId = nil; deletionAvailable = nil
+        queuedMessageOperationId = nil; deletionAvailable = nil
         turnStatus = nil; title = nil; presentationRole = nil; presentationText = nil
         sourceType = submissionState == .sending ? "local_submission" : nil; localVisibility = nil; self.processingError = processingError
         collaborationDirection = nil; collaborationSenderAgentId = nil; collaborationSenderName = nil
@@ -245,7 +254,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
     public init(commandMessageID: String, result: ClientConversationCommandResult) {
         id = commandMessageID; text = result.text; type = "commandExecution"
         turnId = commandMessageID; status = "completed"; createdAt = nil
-        userMessageStatus = nil; queuePosition = nil; queuedMessageTaskId = nil; deletionAvailable = nil
+        userMessageStatus = nil; queuePosition = nil; queuedMessageOperationId = nil; deletionAvailable = nil
         turnStatus = nil; title = nil; presentationRole = nil; presentationText = nil
         sourceType = nil; localVisibility = nil; processingError = nil
         collaborationDirection = nil; collaborationSenderAgentId = nil; collaborationSenderName = nil
@@ -343,12 +352,30 @@ public struct ClientCommandReceipt: Decodable, Sendable {
     public var confirmation: SessionChannelConfirmationReceipt? = nil
     public let commandResult: ClientConversationCommandResult?
     public let taskResult: ClientWorkerSessionCreationResult?
-    /// Present for `task_*` / `project_*` management commands.
+    public let workerSessionResult: ClientWorkerSessionCreationResult?
     public let entityResult: ClientEntityCommandResult?
+
+    /// Match the original wire envelope. An ambiguous receipt cannot supply a delivery target.
+    public var creationResult: ClientWorkerSessionCreationResult? {
+        switch kind {
+        case "create_worker_session" where taskResult == nil: return workerSessionResult
+        case "create_task" where workerSessionResult == nil: return taskResult
+        default: return nil
+        }
+    }
+
+    /// Pending management commands retain their original local journal keys.
+    public var journalKind: String {
+        let prefix = "worker_session_"
+        guard kind.hasPrefix(prefix),
+              let command = ClientWorkerSessionCommand(rawValue: String(kind.dropFirst(prefix.count))) else { return kind }
+        return command.kind
+    }
 
     public func matchesWorkerSessionCreation(_ input: ClientWorkerSessionCreation, sourceSessionID: String) -> Bool {
         guard schemaVersion == 1, requestId == input.requestId, sessionId == sourceSessionID,
-              kind == "create_task" else { return false }
+              kind == "create_task" || kind == "create_worker_session" else { return false }
+        if (taskResult != nil || workerSessionResult != nil) && creationResult == nil { return false }
         // A direct project receipt may arrive via POST, a later lookup, or a pushed event.
         if sourceSessionID.isEmpty, status == "completed" {
             return completedWorkerSession(in: input.projectId) != nil
@@ -357,7 +384,7 @@ public struct ClientCommandReceipt: Decodable, Sendable {
     }
 
     public func completedWorkerSession(in projectID: String) -> ClientWorkerSessionCreationResult? {
-        guard status == "completed", let taskResult, taskResult.projectId == projectID,
+        guard status == "completed", let taskResult = creationResult, taskResult.projectId == projectID,
               (try? ClientSessionOwnershipContract.requireLogicalID(taskResult.workerSessionId)) != nil,
               !taskResult.sessionId.isEmpty else { return nil }
         return taskResult
@@ -781,12 +808,12 @@ public struct ClientSessionAPI: Sendable {
         return try result.validated()
     }
 
-    public func cancelQueuedMessage(sessionId: String, taskId: String, endReceiptWait: Bool = false) async throws {
+    public func cancelQueuedMessage(sessionId: String, operationId: String, endReceiptWait: Bool = false) async throws {
         struct Result: Decodable { let schemaVersion: Int; let status: String }
         var request = try transport.endpoint.request(path: ["client", "v1", "sessions", sessionId, "cancel-queued-message"])
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(endReceiptWait ? ["taskId": taskId, "action": "end-receipt-wait"] : ["taskId": taskId])
+        request.httpBody = try JSONEncoder().encode(endReceiptWait ? ["operationId": operationId, "action": "end-receipt-wait"] : ["operationId": operationId])
         let result: Result = try await read(request)
         guard result.status == (endReceiptWait ? "wait-ended" : "cancelled") else { throw ClientConnectionError.invalidResponse }
     }
@@ -1091,7 +1118,7 @@ public struct ClientSessionAPI: Sendable {
                 guard let acceptedID = receipt.messageID, !acceptedID.isEmpty else { throw ClientConnectionError.invalidResponse }
                 return ClientCommandReceipt(schemaVersion: 1, requestId: commandID, sessionId: sessionID, kind: "send",
                     status: "accepted", errorCode: nil, updatedAt: createdAt, messageId: acceptedID,
-                    confirmation: receipt.confirmation, commandResult: nil, taskResult: nil, entityResult: nil)
+                    confirmation: receipt.confirmation, commandResult: nil, taskResult: nil, workerSessionResult: nil, entityResult: nil)
             }
             let error = receipt.error
             throw ClientServiceFailure(statusCode: error?.retryable == true ? 503 : 409,

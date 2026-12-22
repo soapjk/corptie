@@ -79,7 +79,7 @@ function check(args = [], expectedExit = 0) {
 
 test("checkout migrates all independent snapshots and can reopen and allocate sessions", () => {
   const result = check();
-  for (const label of ["fresh", "v43", "v44 missing tier", "v44 with tier", "v45"]) {
+  for (const label of ["fresh", "v43", "v44 missing tier", "v44 with tier", "v45", "v48"]) {
     assert.ok(result.includes(`PASS ${label} -> v${EXPECTED_SCHEMA_VERSION}`), result);
   }
 });
@@ -209,18 +209,30 @@ test("a generated migration reaches fresh, legacy and current stores and detects
   const captured = spawnSync(process.execPath, [capture, stage, snapshot], { encoding: "utf8", timeout: 30000 });
   assert.equal(captured.status, 0, captured.stderr);
   const exported = gunzipSync(await readFile(snapshot)).toString();
-  assert.ok(exported.includes(`VALUES(${target}, 'example', '${expected.sha256}'`));
-  for (const baseline of [null, ...baselines]) {
+  assert.doesNotMatch(exported, /schema_migration_history/);
+  assert.match(exported, /CREATE TABLE sample\b/);
+  assert.match(exported, /INSERT INTO data_migrations/);
+  // Use the unmodified backend to create a current store, then upgrade it
+  // with the staged ordinary migration. Only pre-cutover stores need a copy.
+  const current = { version: EXPECTED_SCHEMA_VERSION };
+  for (const baseline of [null, current, ...baselines]) {
     await withSandbox(async paths => {
-      if (baseline) await restoreBaseline(paths, baseline);
+      if (baseline === current) assert.equal((await migrate(backend, paths)).schemaVersion, current.version);
+      else if (baseline) await restoreBaseline(paths, baseline);
       const first = await migrate(stage, paths);
       assert.equal(first.schemaVersion, target);
       const again = await migrate(stage, paths);
       assert.equal(again.operationId, undefined);
+      if (baseline && baseline.version < 49) {
+        assert.ok(first.operationId);
+        assert.deepEqual(await readdir(join(paths.dataRoot, "backups/schema-upgrades")), [first.operationId]);
+      } else {
+        assert.equal(first.operationId, undefined);
+        await assert.rejects(readdir(join(paths.dataRoot, "backups/schema-upgrades")), { code: "ENOENT" });
+      }
       withDatabase(paths, true, db => {
-        const row = db.prepare("SELECT * FROM schema_migration_history WHERE version=?").get(target);
-        assert.equal(row.migration_id, "example");
-        assert.equal(row.sha256, expected.sha256);
+        assert.equal(db.prepare("PRAGMA user_version").get().user_version, target);
+        assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='schema_migration_history'").get(), undefined);
         assert.ok(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='sample'").get());
       });
     });

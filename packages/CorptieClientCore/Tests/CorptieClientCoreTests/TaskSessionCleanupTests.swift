@@ -193,15 +193,21 @@ struct TaskSessionCleanupTests {
     }
 
     @Test func cancelledPreviewReturningLateCannotSubmit() async throws {
-        let cleanup = TaskSessionCleanup(grace: .milliseconds(10))
+        let cleanup = TaskSessionCleanup()
         let host = CleanupHost()
-        cleanup.begin(projectId: "p", selected: [item("one")], open: {
-            try? await Task.sleep(for: .milliseconds(50))
+        let returned = AsyncStream<Void>.makeStream()
+        let began = cleanup.begin(projectId: "p", selected: [item("one")], open: {
+            defer { returned.continuation.finish() }
+            let window = try #require(cleanup.undoWindow(workerSessionID: "one", sessionID: "session:one"))
+            cleanup.undo(window)
+            await Task.yield()
+            #expect(Task.isCancelled)
             return host.client
         }, protected: { _ in [] }, completed: { _ in Issue.record("late result") })
-        await Task.yield()
-        cleanup.undo(try #require(cleanup.undoWindow(workerSessionID: "one", sessionID: "session:one")))
-        try await Task.sleep(for: .milliseconds(60))
+        try #require(began)
+        for await _ in returned.stream {}
+        #expect(cleanup.notices.isEmpty)
+        #expect(await host.previews == 0)
         #expect(cleanup.hiddenWorkerSessionIDs.isEmpty)
         #expect(await host.submits.isEmpty)
     }

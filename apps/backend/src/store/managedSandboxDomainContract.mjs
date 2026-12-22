@@ -14,6 +14,6 @@ recordManagedSandboxFailure:Object.freeze({method:"recordManagedSandboxFailure",
 claimManagedSandboxEffect:Object.freeze({method:"claimManagedSandboxEffect",kind:"write"}),
 settleManagedSandboxEffect:Object.freeze({method:"settleManagedSandboxEffect",kind:"write"}),
 commitManagedSandboxReady:Object.freeze({method:"commitManagedSandboxReady",kind:"write"}),
-listTaskManagedSandboxStartups:Object.freeze({method:"listTaskManagedSandboxStartups",kind:"read"}),
-listTaskManagedSandboxResources:Object.freeze({method:"listTaskManagedSandboxResources",kind:"read"}),
+listWorkerSessionManagedSandboxStartups:Object.freeze({method:"listWorkerSessionManagedSandboxStartups",kind:"read"}),
+listWorkerSessionManagedSandboxResources:Object.freeze({method:"listWorkerSessionManagedSandboxResources",kind:"read"}),
 });

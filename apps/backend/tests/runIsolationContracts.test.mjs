@@ -1,10 +1,30 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { validateStartupBindingReceipt as validateToolsetStartup } from "../src/runtime/projectToolsetContracts.mjs";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
-import { canonicalizeJson, cleanupReceiptSchema, receiptHash, runReceiptSchema, SAFETY_CHECKS, SAFETY_ERROR_CODES, signReceipt, toolsetValidationReceiptSchema, validateReceipt } from "../src/runIsolation/receiptContracts.mjs";
+import { loadProjectCodeReceiptSchema, loadRunIsolationReceiptSchema } from "../src/project-code/projectCodeContracts.mjs";
+import { canonicalizeJson, cleanupReceiptSchema, receiptHash, runReceiptSchema, searchSnapshotReceiptSchema, SAFETY_CHECKS, SAFETY_ERROR_CODES, signReceipt, toolsetValidationReceiptSchema, validateReceipt } from "../src/runIsolation/receiptContracts.mjs";
 import { DEPENDENCY_CONTRACT_MANIFEST, projectToolsetValidationReceiptPointer, resolveToolsetValidationReceiptPointer, validateDependencyManifest, validateStageOwnership, validateStartupBindingReceipt, validateToolsetValidationReceiptPointer } from "../src/runIsolation/dependencyContractManifest.mjs";
 import { fixture, prepareInput, session, startupRef } from "./runIsolationTestHelpers.mjs";
+
+test("run isolation and project code enforce the same closed session identity", async () => {
+  assert.deepEqual(runReceiptSchema, await loadRunIsolationReceiptSchema("RunReceipt"));
+  assert.deepEqual(cleanupReceiptSchema, await loadRunIsolationReceiptSchema("CleanupReceipt"));
+  assert.deepEqual(searchSnapshotReceiptSchema, await loadProjectCodeReceiptSchema());
+  const snapshot = searchSnapshotReceiptSchema.$defs.RepositorySourceSnapshotReceipt;
+  const toolset = toolsetValidationReceiptSchema.properties.identity;
+  for (const schema of [runReceiptSchema, cleanupReceiptSchema, snapshot, toolset]) {
+    assert.equal(schema.additionalProperties, false);
+    assert.ok(schema.required.includes("workerSessionId"));
+    assert.equal(schema.properties.workerSessionId.minLength, 1);
+    assert.equal(Object.hasOwn(schema.properties, "taskId"), false);
+  }
+  for (const schema of [snapshot, toolset]) {
+    assert.ok(schema.required.includes("projectId"));
+    assert.equal(Object.hasOwn(schema.properties, "workId"), false);
+  }
+});
 
 test("approved RunReceipt v6, CleanupReceipt v4 and ToolsetValidationReceipt v3 compile as JSON Schema 2020-12",()=>{const ajv=new Ajv2020({strict:false,allErrors:true});addFormats(ajv);for(const schema of [runReceiptSchema,cleanupReceiptSchema,toolsetValidationReceiptSchema]){assert.equal(ajv.validateSchema(schema),true);assert.equal(typeof ajv.compile(schema),"function");assert.equal(schema.additionalProperties,false)}assert.equal(runReceiptSchema.properties.schemaVersion.const,6);assert.equal(cleanupReceiptSchema.properties.schemaVersion.const,4);assert.equal(toolsetValidationReceiptSchema.properties.schemaVersion.const,3)});
 test("RFC8785 canonicalization has deterministic golden vectors",()=>{assert.equal(canonicalizeJson({b:[true,null,1e30],a:"€"}),'{"a":"€","b":[true,null,1e+30]}');assert.equal(receiptHash({receiptHash:"f".repeat(64),b:2,a:1}),"43258cff783fe7036d8a43033f830adfc60ec037382473548ac742b888292777")});
@@ -25,6 +45,40 @@ test("all RunReceipt state branches are generated and validated",async t=>{const
 ];for(const value of fixtures)validateReceipt(signReceipt({...value,receiptId:`${value.state}:receipt`,receiptHash:"0".repeat(64)},"run"),"run")});
 test("each of 14 SafetyChecks independently prevents cleaned",async t=>{const {service}=await fixture(t);const {context}=await service.prepareRun(prepareInput({idempotencyKey:"prepare-proof-contract"}),session);const run=(await service.store.getRun(context.runId));const cleaned=await service.cleanup({runId:run.runId,policy:"success_default",expectedResourceVersion:run.resourceVersion,fencingToken:run.fencingToken,idempotencyKey:"cleanup-proof-contract"},session);for(const name of SAFETY_CHECKS){const invalid=structuredClone(cleaned);invalid.safetyChecks[name]={status:"failed",errorCode:SAFETY_ERROR_CODES[name],evidenceHash:"b".repeat(64)};invalid.receiptHash="0".repeat(64);assert.throws(()=>signReceipt(invalid,"cleanup"),{code:"RECEIPT_SCHEMA_INVALID"},name)}});
 test("Startup/Snapshot/Toolset/Run ownership boundaries reject later-stage IDs",()=>{for(const [stage,field] of [["startup","sourceFingerprint"],["startup","runId"],["startup","observationId"],["snapshot","runId"],["snapshot","observationId"],["run_isolation","observationId"]])assert.throws(()=>validateStageOwnership(stage,{[field]:"early"}),{code:"DEPENDENCY_STAGE_OWNERSHIP_CONFLICT"});assert.equal(validateStageOwnership("observability",{observationId:"observation:1"}),true)});
-test("StartupBinding port compares fixed identity, binding generation, inventory and canonical hash",()=>{const base={schemaVersion:2,status:"ready",startupOperationId:"startup:1",projectId:"work:1",workerSessionId:"logical:1",logicalSessionId:"logical:1",repositoryId:"repository:1",worktreeId:"worktree:1",canonicalWorktreePath:"/Volumes/T9/worktree",headIdentity:{kind:"branch",branch:"main"},providerBindingId:"binding:1",bindingGeneration:2,sourceCommitOid:"1".repeat(40),sourceTreeOid:"2".repeat(40),baseRef:"main",repositoryInventoryVersion:"inventory:1",workspaceResourceVersion:3,resourceVersion:4,providerContextHash:"c".repeat(64),toolContractHash:"d".repeat(64),instructionSourcesHash:"e".repeat(64),phaseTimestamps:{readyAt:"2026-08-30T00:00:00Z"},compensation:{status:"not_required"},error:null,receiptHash:"0".repeat(64)};base.receiptHash=receiptHash(base);const ref={...startupRef,startupOperationId:base.startupOperationId,receiptHash:base.receiptHash,resourceVersion:base.resourceVersion};const authority={projectId:base.projectId,workerSessionId:base.workerSessionId,logicalSessionId:base.logicalSessionId,repositoryId:base.repositoryId,worktreeId:base.worktreeId,providerBindingId:base.providerBindingId,bindingGeneration:2,repositoryInventoryVersion:base.repositoryInventoryVersion,workspaceResourceVersion:3,resourceVersion:4};assert.equal(validateStartupBindingReceipt(base,ref,authority),base);assert.throws(()=>validateStartupBindingReceipt({...base,bindingGeneration:1},ref,authority),{code:"DEPENDENCY_CONTRACT_HASH_MISMATCH"});assert.throws(()=>validateStartupBindingReceipt({...base,observationId:"early"},ref,authority),{code:"STARTUP_BINDING_IDENTITY_MISMATCH"})});
+test("StartupBinding port compares fixed identity, binding generation, inventory and canonical hash", () => {
+  const base = {
+    schemaVersion: 2, status: "ready", startupOperationId: "startup:1", projectId: "work:1",
+    workerSessionId: "logical:1", logicalSessionId: "logical:1", repositoryId: "repository:1", worktreeId: "worktree:1",
+    canonicalWorktreePath: "/Volumes/T9/worktree", headIdentity: {kind:"branch",branch:"main"},
+    providerBindingId: "binding:1", bindingGeneration: 2, sourceCommitOid: "1".repeat(40), sourceTreeOid: "2".repeat(40),
+    baseRef: "main", repositoryInventoryVersion: "inventory:1", workspaceResourceVersion: 3, resourceVersion: 4,
+    providerContextHash: "c".repeat(64), toolContractHash: "d".repeat(64), instructionSourcesHash: "e".repeat(64),
+    phaseTimestamps: {readyAt:"2026-08-30T00:00:00Z"}, compensation: {status:"not_required"}, error: null
+  };
+  base.receiptHash = receiptHash(base);
+  const ref = { ...startupRef, startupOperationId: base.startupOperationId, receiptHash: base.receiptHash, resourceVersion: base.resourceVersion };
+  const authority = { projectId: base.projectId, workerSessionId: base.workerSessionId, logicalSessionId: base.logicalSessionId,
+    repositoryId: base.repositoryId, worktreeId: base.worktreeId, providerBindingId: base.providerBindingId, bindingGeneration: 2,
+    repositoryInventoryVersion: base.repositoryInventoryVersion, workspaceResourceVersion: 3, resourceVersion: 4 };
+  assert.equal(validateStartupBindingReceipt(base, ref, authority), base);
+  assert.throws(() => validateStartupBindingReceipt({ ...base, bindingGeneration: 1 }, ref, authority), {code:"DEPENDENCY_CONTRACT_HASH_MISMATCH"});
+  assert.throws(() => validateStartupBindingReceipt({ ...base, observationId: "early" }, ref, authority), {code:"STARTUP_BINDING_IDENTITY_MISMATCH"});
+
+  const { workerSessionId, ...original } = base;
+  const old = { ...original, taskId: "task:retired" };
+  old.receiptHash = receiptHash(old);
+  const oldRef = { ...ref, receiptHash: old.receiptHash };
+  const toolRef = { startupOperationId: old.startupOperationId, startupReceiptHash: old.receiptHash };
+  assert.equal(validateStartupBindingReceipt(old, oldRef, authority), old);
+  assert.equal(validateToolsetStartup(old, authority, toolRef), old);
+  assert.equal(Object.hasOwn(old, "workerSessionId"), false);
+  assert.throws(() => validateStartupBindingReceipt({ ...old, taskId: "changed" }, oldRef, authority),
+    { code: "DEPENDENCY_CONTRACT_HASH_MISMATCH" });
+  assert.throws(() => validateStartupBindingReceipt(old, oldRef, { ...authority, workerSessionId: old.taskId }),
+    { code: "STARTUP_BINDING_STALE" });
+  assert.throws(() => validateStartupBindingReceipt({ ...old, workerSessionId }, oldRef, authority),
+    { code: "STARTUP_BINDING_IDENTITY_MISMATCH" });
+  assert.throws(() => validateToolsetStartup({ ...old, workerSessionId }, authority, toolRef), { code: "STARTUP_BINDING_INVALID" });
+});
 
 function contractRef(contract){return {artifactId:contract.artifactId,version:contract.version,contentHash:contract.contentHash,relation:"implementation_spec",receiptType:contract.receiptType,schemaVersion:contract.schemaVersion}}

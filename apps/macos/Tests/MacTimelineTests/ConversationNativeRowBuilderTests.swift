@@ -715,7 +715,7 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
                 XCTAssertNil(row.collaborationRoute)
                 XCTAssertTrue(row.actions.isEmpty)
                 XCTAssertEqual(row.copyText, "Historic collaboration")
-                XCTAssertFalse(row.nativeText.contains(L10n("将创建新的 CorptieTask")))
+                XCTAssertFalse(row.nativeText.contains(L10n("确认后将创建新会话，并发送这条消息。")))
             }
         }
         let retired = try item(["type": "collaborationConfirmation", "presentationRole": "collaboration_confirmation",

@@ -38,7 +38,7 @@ test("user work preserves canonical message identity, queue and error metadata",
   const { api } = fixture();
   assert.equal(api.agentWorkTimelineItem(null, "recipient"), null);
   const item = api.agentWorkTimelineItem({
-    taskId: "work", kind: "user", status: "failed", text: "hello", lastError: "offline",
+    operationId: "work", kind: "user", status: "failed", text: "hello", lastError: "offline",
     source: { type: "feishu", messageId: "message", messageContent: { images: ["image"] } }
   }, "recipient", "2");
   assert.equal(item.id, "message");
@@ -53,7 +53,7 @@ test("user work preserves canonical message identity, queue and error metadata",
 
 test("unverified collaboration and channel deliveries remain diagnostic system events", () => {
   const { api } = fixture();
-  const base = { taskId: "work", kind: "collaboration", status: "queued", text: "untrusted" };
+  const base = { operationId: "work", kind: "collaboration", status: "queued", text: "untrusted" };
   const channel = api.agentWorkTimelineItem({ ...base, source: { type: "session_channel" } }, "recipient");
   assert.equal(channel, null);
   const legacy = api.agentWorkTimelineItem({ ...base, source: { type: "collaboration" } }, "recipient");
@@ -71,7 +71,7 @@ test("channel inbound input stays in the mailbox instead of becoming a user mess
   });
   logical.get("sender").sessionName = "Updated";
   const item = api.agentWorkTimelineItem({
-    taskId: "work", kind: "collaboration", status: "running", deliveryId: "delivery",
+    operationId: "work", kind: "collaboration", status: "running", deliveryId: "delivery",
     source: { type: "session_channel" }
   }, "recipient");
   assert.equal(item, null);
@@ -112,7 +112,7 @@ test("confirmation projections retain distinct authorization contracts and fallb
 
 test("budget dispatch pause is structured and terminal failure takes precedence",()=>{
   const {api}=fixture();
-  const task={taskId:'m',kind:'user',text:'继续',status:'queued',source:{type:'desktop',dispatchBlock:{code:'VERIFICATION_BUDGET_EXHAUSTED',kind:'paused',message:'预算用尽',instructionId:'i',sessionId:'logical:p'}}};
+  const task={operationId:'m',kind:'user',text:'继续',status:'queued',source:{type:'desktop',dispatchBlock:{code:'VERIFICATION_BUDGET_EXHAUSTED',kind:'paused',message:'预算用尽',instructionId:'i',sessionId:'logical:p'}}};
   const paused=api.agentWorkTimelineItem(task,'recipient',2);
   assert.equal(paused.userMessageStatus,'paused');assert.equal(paused.queuePosition,null);
   assert.equal(paused.executionBlock.instructionId,'i');

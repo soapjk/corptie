@@ -8,11 +8,11 @@ function fixture({ known = true, reused = false, foreign = false } = {}) {
   const calls = [];
   const start = 'Fri Nov 13 14:00:00 2026';
   const store = { listSessionsByWorkerSession: () => [{ id: 'session' }], getLogicalSessionByLegacySessionId: () => ({ logicalSessionId: 'logical' }),
-    listScheduledSessionTasks: () => [{ taskId: 'automation', status: 'active', resourceVersion: 1,
+    listScheduledSessionTasks: () => [{ automationId: 'automation', status: 'active', resourceVersion: 1,
       processSpec: { pid: 100, expectedStartTime: known ? new Date(start).toISOString() : null } }],
     updateScheduledSessionTask: (...args) => calls.push(args) };
   store.readWorkerSessionDeletionAutomations=async()=>store.listScheduledSessionTasks();
-  store.cancelWorkerSessionDeletionWakeups=async()=>{for(const task of store.listScheduledSessionTasks())store.updateScheduledSessionTask(task.taskId,{status:'cancelled'},task.resourceVersion);};
+  store.cancelWorkerSessionDeletionWakeups=async()=>{for(const task of store.listScheduledSessionTasks())store.updateScheduledSessionTask(task.automationId,{status:'cancelled'},task.resourceVersion);};
   const service = createTaskDeletionBackgroundWork({ store, processOwner: async () => false, probe: async () => processes, groups: async () => new Map([[100,100],[101,100],[200,200]]),
     supervisor: { identity: async () => ({ pid: 100, kernelStartTime: reused ? 'Fri Nov 13 15:00:00 2026' : start, executableRealpathHash: 'hash' }),
       terminate: async identity => { calls.push(identity); processes = []; return { status: 'matchedExited' }; } } });

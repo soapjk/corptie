@@ -1,5 +1,9 @@
+import { canonicalJson, startupReceiptWorkerId, verifyStartupReceipt } from "../contracts/projectSessionStartupReceipt.mjs";
+import { parseJson } from "./storedJson.mjs";
+import { authorizeForkStartup } from "./sessionForkDomain.mjs";
+import { coordinationExecutionPolicy } from "../domain/coordinationDelegation.mjs";
 import { startupAllocationSql } from "./startupAllocationSql.mjs";
-import { reserveStartupSession, failReservedSession, readStartupReservation } from "./startupSessionIdentity.mjs";
+import { reserveStartupSession, failReservedSession, readStartupReservation, publishStartupWorker } from "./startupSessionIdentity.mjs";
 import { taskCreationScene } from "../utils/newSessionDefaults.mjs";
 import { childReclamationActive } from "./childReclamationActive.mjs";
 import { createHash, randomUUID } from "node:crypto";
@@ -54,12 +58,15 @@ class ProjectSessionStartupDatabase {
     if(result.accepted) this.resolveEffect(effect,{providerBindingId:proof.providerBindingId});
     return result;
   }
-  listActive(taskId) { return this.store.selectAll("SELECT startup_operation_id FROM project_session_startup_operations WHERE task_id=? AND state IN ('allocated','worktree_prepared','session_bound','provider_bound','compensating')",[taskId]); }
-  listRecoverable() { return this.store.selectAll(`SELECT startup_operation_id,lease_expires_at FROM project_session_startup_operations WHERE state IN ('allocated','worktree_prepared','session_bound','provider_bound','compensating') OR (state='ready' AND dispatch_initial_turn=1 AND initial_turn_state='pending')
+  listActive(workerSessionId) { return this.store.selectAll("SELECT startup_operation_id FROM project_session_startup_operations WHERE worker_session_id=? AND state IN ('allocated','worktree_prepared','session_bound','provider_bound','compensating')",[workerSessionId]); }
+  listRecoverable() { return this.store.selectAll(`SELECT startup_operation_id,lease_expires_at FROM project_session_startup_operations
+    WHERE state='compensating' OR (idempotency_key NOT GLOB 'fork:*' AND state IN ('allocated','worktree_prepared','session_bound','provider_bound'))
+    OR (state='ready' AND dispatch_initial_turn=1 AND initial_turn_state='pending')
     OR (state IN ('failed_manual_cleanup','failed_compensated') AND initial_turn_state<>'accepted'
-        AND EXISTS (SELECT 1 FROM tasks t WHERE t.id=project_session_startup_operations.task_id
-          AND t.parent_task_id IS NOT NULL AND t.creation_state='failed' AND COALESCE(t.deletion_status,'')='')
-        AND NOT EXISTS (SELECT 1 FROM project_session_startup_operations newer WHERE newer.task_id=project_session_startup_operations.task_id AND newer.rowid>project_session_startup_operations.rowid))
+        AND EXISTS (SELECT 1 FROM logical_sessions t WHERE t.logical_session_id=project_session_startup_operations.worker_session_id
+          AND t.session_kind='worker' AND t.deleted_at IS NULL
+          AND t.parent_logical_session_id IS NOT NULL AND t.creation_state='failed' AND COALESCE(t.deletion_status,'')='')
+        AND NOT EXISTS (SELECT 1 FROM project_session_startup_operations newer WHERE newer.worker_session_id=project_session_startup_operations.worker_session_id AND newer.rowid>project_session_startup_operations.rowid))
     ORDER BY allocated_at`,[]); }
   #current(expected) {
     const current=this.#operation(expected?.startup_operation_id);
@@ -96,8 +103,13 @@ class ProjectSessionStartupDatabase {
     const states={prepare_worktree:'allocated',create_session:'worktree_prepared',bind_provider:'session_bound',activate_provider:'provider_bound',dispatch_initial_turn:'ready',compensate_session:'compensating',compensate_worktree:'compensating'};
     const current=this.#current(operation);
     if(states[phase]!==current.state) throw coded("START_EFFECT_PHASE_INVALID","External operation does not match startup state.",409,false);
+    if (phase === "create_session" && current.idempotency_key.startsWith("fork:")) {
+      const worker = this.store.getWorkerSession(current.worker_session_id);
+      if (!worker) throw coded("FORK_TARGET_CHANGED", "分支会话已移除。", 409, false);
+      authorizeForkStartup(this.store, worker, this.#inputFor(current));
+    }
     if(this.pendingEffect(current)) throw coded("START_EFFECT_PENDING","Startup effect is still pending.",409,true);
-    if(!phase.startsWith('compensate_') && this.store.selectOne('SELECT 1 FROM child_reclamation_receipts WHERE task_id=?',[current.task_id]))
+    if(!phase.startsWith('compensate_') && this.store.selectOne('SELECT 1 FROM child_reclamation_receipts WHERE worker_session_id=?',[current.worker_session_id]))
       throw coded('CHILD_RECLAMATION_ACTIVE','父会话已发起回收，启动已停止。',409,false);
     const effect={...(phase==='prepare_worktree'?{allocationIntentVersion:1}:{}),startupOperationId:current.startup_operation_id,phase,attempt:current.attempt,claimId:`startup-effect:${randomUUID()}`,owner:this.leaseOwner};
     this.#insertAudit(current,'startup.effect_claimed',current.resource_version,current.resource_version,effect);
@@ -169,22 +181,27 @@ class ProjectSessionStartupDatabase {
     const manualRequired=result.status==='manual_required';
     this.store.db.run(`UPDATE project_session_startup_operations SET state=?,error_code=?,compensation_state=?,compensation_result_json=?,failed_at=?,resource_version=?,lease_owner=NULL,lease_expires_at=NULL,updated_at=? WHERE startup_operation_id=? AND state='compensating' AND resource_version=?`,[manualRequired?'failed_manual_cleanup':'failed_compensated',errorCode,result.status,canonicalJson(result),now,nextVersion,now,operation.startup_operation_id,latest.resource_version]);
     requireSingleRowChange(this.store,"Startup compensation result lost its claim.");
-    this.store.db.run(`UPDATE tasks SET creation_error_code=CASE WHEN creation_state='pending' THEN ? ELSE creation_error_code END,creation_state=CASE WHEN creation_state='pending' THEN 'failed' ELSE creation_state END,execution_status=CASE WHEN current_session_id=? THEN 'idle' ELSE execution_status END,lifecycle_state=CASE WHEN current_session_id=? THEN 'todo' ELSE lifecycle_state END,updated_at=?,current_session_id=CASE WHEN current_session_id=? THEN NULL ELSE current_session_id END,main_agent_id=CASE WHEN current_session_id=? THEN NULL ELSE main_agent_id END WHERE id=?`,[errorCode,operation.legacy_session_id,operation.legacy_session_id,now,operation.legacy_session_id,operation.legacy_session_id,operation.task_id]);
+    // The placeholder is the worker's own projection. Keep it and its Role
+    // for retry. A concurrent lifecycle change must survive compensation.
+    this.store.db.run(`UPDATE logical_sessions SET creation_error_code=?, creation_state='failed', updated_at=?
+      WHERE logical_session_id=? AND session_kind='worker' AND project_id=? AND legacy_session_id=?
+        AND creation_state='pending' AND lifecycle_state='todo' AND deleted_at IS NULL`,
+      [errorCode, now, latest.worker_session_id, latest.project_id, latest.reserved_session_id]);
     failReservedSession(this.store, latest.reserved_session_id, errorCode);
     this.#insertAudit(latest,manualRequired?'startup.compensation_failed':'startup.compensation_completed',latest.resource_version,nextVersion,result);
     return this.#operation(operation.startup_operation_id);
   }
   #assertNotDeleting(operation) {
-    const task = this.store.getTask(operation.task_id);
-    if (!task || task.deletion_status === "deleting" || childReclamationActive(this.store, operation.task_id)) throw coded("START_CANCELLED_FOR_DELETION", "启动已因删除任务而中断。", 409, false);
+    const task = this.store.getWorkerSession(operation.worker_session_id);
+    if (!task || task.deletion_status === "deleting" || childReclamationActive(this.store, operation.worker_session_id)) throw coded("START_CANCELLED_FOR_DELETION", "启动已因删除任务而中断。", 409, false);
   }
 
-  getReceipt({ startupOperationId, taskId = null } = {}) {
+  getReceipt({ startupOperationId, workerSessionId = null } = {}) {
     const operation = this.#operation(requiredText(startupOperationId, "startupOperationId"));
-    if (!operation || (taskId && operation.task_id !== taskId)) {
+    if (!operation || (workerSessionId && operation.worker_session_id !== workerSessionId)) {
       throw coded("START_REFERENCE_INVALID", "Startup operation was not found in the requested Task.", 404, false);
     }
-    if (operation.state === "ready") return this.#readyView(operation, true);
+    if (operation.state === "ready") return this.#publishedReadyView(operation);
     if (TERMINAL_FAILURE_STATES.has(operation.state)) return this.#failureView(operation);
     return this.#pendingView(operation);
   }
@@ -203,7 +220,17 @@ class ProjectSessionStartupDatabase {
       [id]
     );
     if (!operation) throw coded("START_REFERENCE_INVALID", "No ready startup binding exists for this logical Session.", 404, false);
-    return this.#readyView(operation, true);
+    return this.#publishedReadyView(operation);
+  }
+
+  #publishedReadyView(operation) {
+    const ready = this.#readyView(operation, true);
+    // Published workers remain usable after erasure of the fork source. A
+    // migrated worker can also have distinct public and logical identifiers.
+    if (operation.idempotency_key.startsWith("fork:") && ready.task?.creation_state !== "ready") {
+      throw coded("FORK_NOT_READY", "分支历史尚未提交。", 409, false);
+    }
+    return ready;
   }
 
   acceptProviderProof(proof) {
@@ -250,19 +277,17 @@ class ProjectSessionStartupDatabase {
   }
 
   verifyReceipt(receipt) {
-    if (!receipt || receipt.schemaVersion !== 2 || receipt.status !== "ready") return false;
-    const { receiptHash, ...unsigned } = receipt;
-    return sha256(canonicalJson(unsigned)) === receiptHash;
+    return verifyStartupReceipt(receipt);
   }
 
   #allocate(input) {
     const command = decodeProjectSessionStartCommand(input);
-    const { taskId, assigneeAgentId, idempotencyKey, sourceSessionId } = command;
-    const task = this.store.getTask(taskId);
+    const { workerSessionId, assigneeAgentId, idempotencyKey, sourceSessionId } = command;
+    const task = this.store.getWorkerSession(workerSessionId);
     if (!task) throw coded("START_REFERENCE_INVALID", "Task was not found.", 404, false);
     const projectId = namespaced(task.project_id, "project:", "projectId");
     const repositoryId = namespaced(
-      this.store.getTaskWorkspaceContext(task)?.repository?.id,
+      this.store.getWorkerSessionWorkspaceContext(task)?.repository?.id,
       "repository:",
       "repositoryId"
     );
@@ -272,7 +297,7 @@ class ProjectSessionStartupDatabase {
     const normalized = {
       sourceSessionId,
       projectId,
-      taskId,
+      workerSessionId,
       assigneeAgentId,
 
       providerId,
@@ -287,10 +312,10 @@ class ProjectSessionStartupDatabase {
       ...(dispatchInitialTurn ? {} : { dispatchInitialTurn: false })
     };
     const fingerprint = sha256(canonicalJson(normalized));
-    const operationId = `startup:${sha256(`${taskId}\0${idempotencyKey}`).slice(0, 32)}`;
+    const operationId = `startup:${sha256(`${workerSessionId}\0${idempotencyKey}`).slice(0, 32)}`;
     let result;
     this.store.runInTransaction(() => {
-      const currentTask = this.store.selectOne("SELECT * FROM task_presentation WHERE id=?", [taskId]);
+      const currentTask = this.store.getWorkerSession(workerSessionId);
       if (!currentTask || currentTask.deletion_status === "deleted") {
         throw coded("START_REFERENCE_INVALID", "Task was not found.", 404, false);
       }
@@ -305,8 +330,8 @@ class ProjectSessionStartupDatabase {
         );
       }
       const existing = this.store.selectOne(
-        "SELECT * FROM project_session_startup_operations WHERE task_id=? AND idempotency_key=?",
-        [taskId, idempotencyKey]
+        "SELECT * FROM project_session_startup_operations WHERE worker_session_id=? AND idempotency_key=?",
+        [workerSessionId, idempotencyKey]
       );
       if (existing) {
         const sameRequest = existing.project_id === projectId && existing.repository_id === repositoryId
@@ -319,33 +344,30 @@ class ProjectSessionStartupDatabase {
         if (!sameRequest) {
           throw coded("START_IDEMPOTENCY_CONFLICT", "The startup idempotency key is already associated with different input.", 409, false);
         }
+        if (idempotencyKey.startsWith("fork:")) authorizeStartupDatabase(this.store, command);
         result = existing;
         return;
       }
       authorizeStartupDatabase(this.store, command);
-      const existingSession = this.store.selectOne(
-        `SELECT id FROM sessions
-         WHERE id=? AND task_id=? AND session_kind='worker' AND deleted_at IS NULL`,
-        [currentTask.current_session_id, taskId]
-      );
+      const existingSession = currentTask.legacy_session_id && this.store.getSession(currentTask.legacy_session_id);
       const readyStartup = this.store.selectOne(
         `SELECT legacy_session_id FROM project_session_startup_operations
-         WHERE task_id=? AND state='ready' LIMIT 1`,
-        [taskId]
+         WHERE worker_session_id=? AND state='ready' LIMIT 1`,
+        [workerSessionId]
       );
-      if (existingSession || readyStartup) {
+      if ((existingSession && !existingSession.awaitingStartupBinding) || currentTask.active_thread_id || readyStartup) {
         throw coded(
           "START_TASK_SESSION_ALREADY_EXISTS",
           "Task already has an active Worker Session.",
           409,
           false,
-          { sessionId: existingSession?.id ?? readyStartup.legacy_session_id }
+          { sessionId: existingSession?.id ?? readyStartup?.legacy_session_id }
         );
       }
       const active = this.store.selectOne(
         `SELECT startup_operation_id FROM project_session_startup_operations
-         WHERE task_id=? AND state IN ('allocated','worktree_prepared','session_bound','provider_bound','compensating') LIMIT 1`,
-        [taskId]
+         WHERE worker_session_id=? AND state IN ('allocated','worktree_prepared','session_bound','provider_bound','compensating') LIMIT 1`,
+        [workerSessionId]
       );
       if (active) {
         throw coded("START_ALREADY_IN_PROGRESS", "Another startup operation already owns this Task.", 409, true, {
@@ -359,7 +381,7 @@ class ProjectSessionStartupDatabase {
       const correlationId = `startup-correlation:${randomUUID()}`;
       this.store.db.run(
         startupAllocationSql,
-        [operationId, projectId, taskId, assigneeAgentId, providerId,
+        [operationId, projectId, workerSessionId, assigneeAgentId, providerId,
           repositoryId, sourceSessionId, idempotencyKey, fingerprint,
           normalized.title, command.model ?? null, command.reasoningLevel ?? null, command.serviceTier ?? null,
           initialPrompt, dispatchInitialTurn ? 1 : 0, this.leaseOwner,
@@ -385,9 +407,14 @@ class ProjectSessionStartupDatabase {
     const logical = this.store.getLogicalSessionByLegacySessionId(session.id);
     const boundCwd = logical?.activeBinding?.boundCwd ? canonicalPath(logical.activeBinding.boundCwd) : null;
     if (!persisted || persisted.projectId !== operation.project_id
-      || persisted.taskId !== operation.task_id || persisted.sessionKind !== "worker"
-      || !logical?.logicalSessionId || boundCwd !== allocation.canonicalWorktreePath) {
-      throw coded("START_SESSION_BIND_FAILED", "Persisted logical Session does not match the authoritative Task/Worktree identity.", 409, true);
+      || persisted.workerSessionId !== operation.worker_session_id || persisted.sessionKind !== "worker"
+      || persisted.id !== operation.reserved_session_id || persisted.agentId !== operation.assignee_agent_id
+      || persisted.awaitingStartupBinding || logical?.logicalSessionId !== operation.worker_session_id
+      || logical.projectId !== operation.project_id || logical.legacySessionId !== session.id
+      || logical.activeBinding?.state !== "active" || logical.activeBinding.providerId !== operation.provider_id
+      || logical.activeBinding.routingVersion !== logical.routingVersion
+      || boundCwd !== allocation.canonicalWorktreePath) {
+      throw coded("START_SESSION_BIND_FAILED", "Persisted logical Session does not match the authoritative TaskSession/Worktree identity.", 409, true);
     }
     return logical;
   }
@@ -409,13 +436,13 @@ class ProjectSessionStartupDatabase {
       const now = this.clock();
       this.store.db.run(
         `INSERT INTO project_session_startup_bindings (
-          provider_binding_id, startup_operation_id, project_id, task_id, logical_session_id,
+          provider_binding_id, startup_operation_id, project_id, worker_session_id, logical_session_id,
           repository_id, worktree_id, canonical_worktree_path, head_kind, branch,
           detached_commit_oid, base_ref, source_commit_oid, source_tree_oid,
           repository_inventory_version, workspace_resource_version, binding_generation, status,
           provider_id, provider_context_hash, created_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'binding', ?, ?, ?)`,
-        [providerBindingId, operation.startup_operation_id, operation.project_id, operation.task_id,
+        [providerBindingId, operation.startup_operation_id, operation.project_id, operation.worker_session_id,
           operation.logical_session_id, allocation.repositoryId, allocation.worktreeId,
           allocation.canonicalWorktreePath, allocation.headIdentity.kind,
           allocation.headIdentity.kind === "branch" ? allocation.headIdentity.branch : null,
@@ -466,8 +493,8 @@ class ProjectSessionStartupDatabase {
       schemaVersion: 2,
       startupOperationId: operation.startup_operation_id,
       projectId: operation.project_id,
-      taskId: operation.task_id,
-      logicalSessionId: operation.logical_session_id ?? null,
+      workerSessionId: operation.worker_session_id,
+      logicalSessionId: operation.worker_session_id,
       repositoryId: allocation.repositoryId,
       worktreeId: allocation.worktreeId,
       canonicalWorktreePath: allocation.canonicalWorktreePath,
@@ -500,10 +527,11 @@ class ProjectSessionStartupDatabase {
     const binding = this.#binding(operation.startup_operation_id);
     const session = this.store.getSession(operation.legacy_session_id);
     const logical = this.#verifiedLogicalSession(operation, session, allocation);
-    const task = this.store.getTask(operation.task_id);
+    const task = this.store.getWorkerSession(operation.worker_session_id);
     const inventory = this.store.getGitWorktree(allocation.worktreeId);
     if (!task || task.project_id !== operation.project_id
-      || this.store.getTaskWorkspaceContext(task)?.repository?.id !== allocation.repositoryId
+      || task.role_id !== operation.assignee_agent_id || task.legacy_session_id !== session.id
+      || this.store.getWorkerSessionWorkspaceContext(task)?.repository?.id !== allocation.repositoryId
       || !inventory || inventory.repositoryId !== allocation.repositoryId
       || canonicalPath(inventory.canonicalPath || inventory.path) !== allocation.canonicalWorktreePath
       || binding.status !== "binding" || binding.binding_generation !== operation.binding_generation
@@ -512,6 +540,7 @@ class ProjectSessionStartupDatabase {
       || !binding.instruction_sources_hash || !binding.activation_proof_json) {
       throw coded("START_READY_COMMIT_CONFLICT", "Authoritative identity changed before ready commit.", 409, true);
     }
+    const forkRequestId = authorizeForkStartup(this.store, task, this.#inputFor(operation), { allocation, session, binding: logical.activeBinding });
     const now = this.clock();
     const nextVersion = operation.resource_version + 1;
     const compensation = compensationFor(operation);
@@ -520,7 +549,7 @@ class ProjectSessionStartupDatabase {
       status: "ready",
       startupOperationId: operation.startup_operation_id,
       projectId: operation.project_id,
-      taskId: operation.task_id,
+      workerSessionId: operation.worker_session_id,
       logicalSessionId: logical.logicalSessionId,
       repositoryId: allocation.repositoryId,
       worktreeId: allocation.worktreeId,
@@ -574,22 +603,21 @@ class ProjectSessionStartupDatabase {
         [now, nextVersion, now, operation.startup_operation_id, operation.resource_version]
       );
       requireSingleRowChange(this.store, "Startup operation changed before ready commit.");
-      this.store.db.run(
-        `UPDATE tasks SET current_session_id=?, lifecycle_state='in_progress', execution_status=?, creation_state='ready', creation_error_code=NULL,
-         main_agent_id=?, acceptance_assessment_json='{}',
-         resource_version=resource_version+1, updated_at=?
-         WHERE id=? AND archived=0 AND lifecycle_state='todo'
-           AND current_session_id IS NULL
-           AND COALESCE(deletion_status, '')=''`,
-        [session.id, operation.initial_turn_state === "accepted" ? "running" : "idle",
-          operation.assignee_agent_id, now, operation.task_id]
-      );
-      requireSingleRowChange(this.store, "Task ownership or lifecycle changed before ready commit.");
-      this.store.bindTaskDeliveryWorktree?.({ taskId:operation.task_id,repositoryId:allocation.repositoryId,
+      // A fork can resume from this receipt, but only its history commit publishes the worker.
+      if (forkRequestId) {
+        // Pin the exact runtime route with the receipt, even if this reply is lost
+        // before the first history page. The startup binding has a different ID.
+        this.store.db.run(`UPDATE session_fork_operations SET state='finalizing',
+          input_json=json_set(input_json,'$.targetBindingId',?,'$.targetRoutingVersion',?)
+          WHERE request_id=? AND target_session_id=? AND state='creating'`,
+          [logical.activeBinding.bindingId, logical.routingVersion, forkRequestId, operation.worker_session_id]);
+        requireSingleRowChange(this.store, "Fork target changed before ready commit.");
+      } else publishStartupWorker(this.store, {
+        workerSessionId: operation.worker_session_id, sessionId: session.id, projectId: operation.project_id,
+        agentId: operation.assignee_agent_id, now, running: operation.initial_turn_state === "accepted"
+      });
+      this.store.bindWorkerSessionDeliveryWorktree?.({ workerSessionId:operation.worker_session_id,repositoryId:allocation.repositoryId,
         worktreeId:allocation.worktreeId,startupOperationId:operation.startup_operation_id,baseContext:allocation.baseContext ?? null });
-      this.store.db.run("UPDATE agents SET current_session_id=?, updated_at=? WHERE agent_id=?", [
-        session.id, now, operation.assignee_agent_id
-      ]);
       this.#insertAudit(operation, "startup.ready", operation.resource_version, nextVersion, {
         receiptHash: receipt.receiptHash,
         bindingGeneration: binding.binding_generation
@@ -709,19 +737,37 @@ class ProjectSessionStartupDatabase {
 
   #readyView(operation, idempotentReplay) {
     const row = this.store.selectOne(
-      "SELECT receipt_json FROM project_session_startup_receipts WHERE startup_operation_id=?",
-      [operation.startup_operation_id]
+      `SELECT r.receipt_json, r.receipt_hash FROM project_session_startup_receipts r
+       JOIN project_session_startup_bindings b ON b.startup_operation_id=r.startup_operation_id
+         AND b.provider_binding_id=r.provider_binding_id AND b.binding_generation=r.binding_generation
+       JOIN logical_sessions l ON l.logical_session_id=b.logical_session_id AND l.session_kind='worker'
+         AND l.logical_session_id=b.worker_session_id AND l.project_id=b.project_id AND l.deleted_at IS NULL
+       JOIN provider_thread_bindings p ON p.logical_session_id=l.logical_session_id AND p.provider_thread_id=l.active_thread_id
+         AND p.state='active' AND p.routing_version=l.routing_version AND p.provider_session_id IS NOT NULL
+       WHERE r.startup_operation_id=? AND b.status='ready' AND b.retired_at IS NULL
+         AND b.provider_binding_id=? AND l.logical_session_id=? AND l.legacy_session_id=?`,
+      [operation.startup_operation_id, operation.provider_binding_id, operation.worker_session_id, operation.legacy_session_id]
     );
-    if (!row) throw coded("START_READY_COMMIT_CONFLICT", "Ready startup has no persisted receipt.", 500, true);
-    const receipt = JSON.parse(row.receipt_json);
-    if (!this.verifyReceipt(receipt)) throw coded("START_READY_COMMIT_CONFLICT", "Persisted startup receipt hash is invalid.", 500, false);
+    if (!row) throw coded("START_READY_COMMIT_CONFLICT", "Startup receipt or active binding is missing.", 409, false);
+    const receipt = parseJson(row.receipt_json, null);
+    if (!this.verifyReceipt(receipt) || receipt.receiptHash !== row.receipt_hash
+        || receipt.startupOperationId !== operation.startup_operation_id || receipt.providerBindingId !== operation.provider_binding_id
+        || receipt.bindingGeneration !== operation.binding_generation || receipt.worktreeId !== operation.worktree_id
+        || startupReceiptWorkerId(receipt) !== operation.worker_session_id || receipt.logicalSessionId !== operation.worker_session_id
+        || receipt.projectId !== operation.project_id) {
+      throw coded("START_READY_COMMIT_CONFLICT", "Persisted startup receipt does not match the operation.", 409, false);
+    }
+    const session = this.store.getSession(operation.legacy_session_id);
+    if (!session || session.awaitingStartupBinding || session.workerSessionId !== operation.worker_session_id) {
+      throw coded("START_SESSION_BIND_FAILED", "The startup projection is no longer bound.", 409, false);
+    }
     return {
       status: "ready",
       idempotentReplay,
       receipt,
       operation: this.#operationView(operation),
-      session: this.store.getSession(operation.legacy_session_id),
-      task: this.store.getTask(operation.task_id)
+      session,
+      task: this.store.getWorkerSession(operation.worker_session_id)
     };
   }
 
@@ -760,7 +806,7 @@ class ProjectSessionStartupDatabase {
   #operationView(operation) {
     return {
       startupOperationId: operation.startup_operation_id,
-      taskId: operation.task_id,
+      workerSessionId: operation.worker_session_id,
       state: operation.state,
       resourceVersion: operation.resource_version,
       bindingGeneration: operation.binding_generation ?? null
@@ -769,7 +815,7 @@ class ProjectSessionStartupDatabase {
 
   #inputFor(operation) {
     return {
-      taskId: operation.task_id,
+      workerSessionId: operation.worker_session_id,
       assigneeAgentId: operation.assignee_agent_id,
 
       providerId: operation.provider_id,
@@ -806,15 +852,17 @@ class ProjectSessionStartupDatabase {
   }
 
   #insertAudit(operation, event, previousResourceVersion, resourceVersion, details) {
+    const actorId = operation.source_session_id;
+    const directUser = isDirectTaskCreator(actorId);
     this.store.db.run(
       `INSERT INTO project_session_startup_audit (
         audit_id, startup_operation_id, event, actor_logical_session_id, correlation_id,
         previous_resource_version, resource_version, binding_generation, details_json, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [`startup-audit:${randomUUID()}`, operation.startup_operation_id, event,
-        operation.source_session_id ?? null, operation.correlation_id,
+        directUser ? null : actorId ?? null, operation.correlation_id,
         previousResourceVersion, resourceVersion, operation.binding_generation ?? null,
-        canonicalJson(details ?? {}), this.clock()]
+        canonicalJson(directUser ? { ...details, actorId } : details ?? {}), this.clock()]
     );
   }
 
@@ -885,16 +933,6 @@ function phaseForState(state) {
     provider_bound: "ready_commit",
     compensating: "compensation"
   })[state] ?? "startup";
-}
-
-function canonicalJson(value) {
-  return JSON.stringify(sortValue(value));
-}
-
-function sortValue(value) {
-  if (Array.isArray(value)) return value.map(sortValue);
-  if (!value || typeof value !== "object") return value;
-  return Object.fromEntries(Object.keys(value).sort().map((key) => [key, sortValue(value[key])]));
 }
 
 function sha256(value) {
@@ -987,7 +1025,7 @@ export const projectSessionStartupDomainHandlers = Object.freeze({
   readProjectSessionStartupReceipt(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).getReceipt(...args); },
   readProjectSessionStartupSessionBinding(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).getSessionBinding(...args); },
   readProjectSessionStartupReady(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).readyView(...args); },
-  listActiveTaskStartups(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).listActive(...args); },
+  listActiveWorkerSessionStartups(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).listActive(...args); },
   listRecoverableProjectSessionStartups(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).listRecoverable(...args); },
   assertProjectSessionStartupActive(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).assertActive(...args); },
   verifyProjectSessionStartupSession(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).verifiedSession(...args); },
@@ -1009,19 +1047,29 @@ export const projectSessionStartupDomainHandlers = Object.freeze({
   releaseProjectSessionCompensationSession(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).releaseCompensationSession(...args); },
   completeProjectSessionCompensation(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).completeCompensation(...args); },
   authorizeProjectSessionStartup: (store, input) => authorizeStartupDatabase(store,input),
-  readTaskStartupRecoveryScope: (store, taskId, sourceSessionId) => readRecoveryScope(store,taskId,sourceSessionId)
+  readWorkerSessionStartupRecoveryScope: (store, workerSessionId, sourceSessionId) => readRecoveryScope(store,workerSessionId,sourceSessionId)
 });
 
 export function authorizeStartupDatabase(store,input) {
     const command = decodeProjectSessionStartCommand(input);
-    const task = store.getTask(command.taskId);
+    const task = store.getWorkerSession(command.workerSessionId);
     if (!task) throw startContractError("TASK_NOT_FOUND", "Task was not found.");
-    authorizeTaskSource(store, task, command.sourceSessionId);
+    authorizeWorkerSessionSource(store, task, command.sourceSessionId);
     const project = store.getProject(task.project_id);
-    if (!project) throw startContractError("TASK_OUTSIDE_PROJECT", "Task Project was not found.");
-    const agent = store.getAgent(command.assigneeAgentId);
-    if (!agent) throw startContractError("AGENT_NOT_FOUND", "Assignee Agent was not found.");
-    const workspaceContext = store.getTaskWorkspaceContext(task);
+    if (!project || project.status !== "active") throw startContractError("TASK_OUTSIDE_PROJECT", "Worker Project is unavailable.");
+    if (task.archived || task.deleted_at || task.session_kind !== "worker" || task.lifecycle_state === "done"
+        || task.id !== command.workerSessionId || store.records.coordinationDelegation.hasShadow(task.id)
+        || store.records.coordinationDelegation.hasRequest(task.id)) {
+      throw startContractError("START_TASK_STATE_CHANGED", "Worker Session is unavailable.");
+    }
+    if (!store.selectOne("SELECT 1 FROM agents WHERE agent_id=? AND status<>'inactive'", [command.assigneeAgentId])) {
+      throw startContractError("AGENT_NOT_FOUND", "Assignee Role is unavailable.");
+    }
+    if (task.role_id && task.role_id !== command.assigneeAgentId) {
+      throw startContractError("START_TASK_STATE_CHANGED", "Worker Session Role changed.");
+    }
+    const forkRequestId = authorizeForkStartup(store, task, command);
+    const workspaceContext = store.getWorkerSessionWorkspaceContext(task);
     const repositoryId = workspaceContext?.repository?.id;
     if (!workspaceContext?.workspace) {
       throw startContractError("WORKSPACE_NOT_FOUND", "Project Workspace was not found.");
@@ -1030,41 +1078,48 @@ export function authorizeStartupDatabase(store,input) {
       ?? workspaceContext.workspace.rootPath
       ?? null;
     const executionStrategy = repositoryId ? "gitWorktree" : "managedSandbox";
+    if (forkRequestId && !repositoryId) throw startContractError("FORK_WORKSPACE_UNSUPPORTED", "Worker Session forks require a Git Worktree.");
     if (!repositoryId && (!workspaceRootPath || workspaceContext.workspace.status !== "ready")) {
       throw startContractError("WORKSPACE_UNAVAILABLE", "Non-Git Workspace is not ready for managed Sandbox execution.");
     }
     return { ...command, projectId:task.project_id, repositoryId, workspaceId:workspaceContext.workspace.workspaceId,
       workspaceRootPath, workspaceUpdatedAt:workspaceContext.workspace.updatedAt, executionStrategy, taskTitle:task.title,
-      creationScene: taskCreationScene(task) };
+      ...(forkRequestId && { forkRequestId }), creationScene: taskCreationScene(task) };
 }
-function resolveSourceSession(store, sourceSessionId) {
-  const logical = store.getLogicalSession(sourceSessionId)
-    ?? store.getLogicalSessionByLegacySessionId(sourceSessionId);
-  const session = logical?.legacySessionId
-    ? store.getSession(logical.legacySessionId)
-    : store.getSession(sourceSessionId);
-  const resolvedLogical = logical ?? (session ? store.getLogicalSessionByLegacySessionId(session.id) : null);
-  return session && resolvedLogical ? { session, logical: resolvedLogical } : null;
+// The direct user is supplied by a trusted transport. A source Session
+// acquires scope only through its own binding or an exact coordination record.
+function authorizeWorkerSessionSource(store, task, sourceSessionId) {
+  if (isDirectTaskCreator(sourceSessionId)) return;
+  const logical = store.getLogicalSession(sourceSessionId) ?? store.getLogicalSessionByLegacySessionId(sourceSessionId);
+  const session = logical?.legacySessionId && store.getSession(logical.legacySessionId);
+  const binding = logical?.activeBinding;
+  if (!session || logical.archived || logical.transitionState || session.archived || session.deletedAt
+      || binding?.state !== "active" || binding.routingVersion !== logical.routingVersion) {
+    throw startContractError("SOURCE_SESSION_NOT_FOUND", "The source Session is not active.");
+  }
+  if (task.project_id !== session.projectId || task.project_id !== logical.projectId
+      || logical.sessionKind !== session.sessionKind || logical.agentId !== session.agentId) {
+    throw startContractError("TASK_OUTSIDE_PROJECT", "Worker Session is outside the source Session scope.");
+  }
+  if (session.sessionKind === "projectChat") return;
+  let delegation;
+  coordinationExecutionPolicy(store, logical.logicalSessionId, value => { delegation = value; });
+  const ownerId = delegation?.workerSessionId ?? logical.logicalSessionId;
+  const owner = session.sessionKind === "worker" && store.getWorkerSession(ownerId);
+  if (!owner || owner.archived || owner.deletion_status || owner.project_id !== task.project_id
+      || session.workerSessionId !== ownerId || owner.role_id !== session.agentId
+      || (delegation ? delegation.mainSessionId !== ownerId : owner.legacy_session_id !== session.id)
+      || (ownerId !== task.id && ownerId !== task.parent_logical_session_id)) {
+    throw startContractError("TASK_OUTSIDE_PROJECT", "Worker Session is outside the source Session scope.");
+  }
 }
 
-function authorizeTaskSource(store, task, sourceSessionId) {
-    if (isDirectTaskCreator(sourceSessionId)) return;
-    const source = resolveSourceSession(store, sourceSessionId);
-    if (!source || source.logical.archived || source.logical.activeBinding?.state !== "active") {
-      throw startContractError("SOURCE_SESSION_NOT_FOUND", "The source Session is not active.");
-    }
-    if (task.project_id !== source.session.projectId
-      || source.session.sessionKind === "worker" && ![task.id, task.parent_task_id].includes(source.session.taskId)) {
-      throw startContractError("TASK_OUTSIDE_PROJECT", "Task is outside the source Session scope.");
-    }
-}
-
-function readRecoveryScope(store, taskId, sourceSessionId) {
-    const task = store.getTask(taskId);
+function readRecoveryScope(store, workerSessionId, sourceSessionId) {
+    const task = store.getWorkerSession(workerSessionId);
     if (!task) throw startContractError("TASK_NOT_FOUND", "Task was not found.");
-    authorizeTaskSource(store, task, sourceSessionId);
+    authorizeWorkerSessionSource(store, task, sourceSessionId);
     const operation = store.selectOne(`SELECT * FROM project_session_startup_operations
-      WHERE task_id=? ORDER BY rowid DESC LIMIT 1`, [taskId]);
+      WHERE worker_session_id=? ORDER BY rowid DESC LIMIT 1`, [workerSessionId]);
     let cleanupFailure = null;
     if (operation?.state === "failed_manual_cleanup") {
       const result = jsonObject(operation.compensation_result_json);
@@ -1080,5 +1135,8 @@ function readRecoveryScope(store, taskId, sourceSessionId) {
         cleanupFailure = { phase, code };
       }
     }
-    return { task, operation, cleanupFailure };
+    const reservation = task.legacy_session_id && readStartupReservation(store, task.legacy_session_id);
+    return { task, operation, cleanupFailure, canResumeReservation: Boolean(reservation
+      && reservation.startupOperationId === operation?.startup_operation_id
+      && !store.selectOne("SELECT 1 FROM session_fork_operations WHERE target_session_id=?", [task.id])) };
   }

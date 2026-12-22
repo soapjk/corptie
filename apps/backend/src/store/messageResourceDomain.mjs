@@ -8,18 +8,18 @@ const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('h
 const identity=reference=>({sessionId:reference?.sessionId,logicalSessionId:reference?.logicalSessionId,bindingId:reference?.bindingId??reference?.providerBindingId,routingVersion:reference?.routingVersion});
 function authority(store,reference,itemId,code){
   if(typeof itemId!=='string'||!itemId||itemId.length>512)fail(code);
-  const id=reference?.sessionId??reference?.logicalSessionId;
-  const logical=reference?.logicalSessionId ? store.getLogicalSession(reference.logicalSessionId)
-    : store.getLogicalSession(id)??store.getLogicalSessionByLegacySessionId(id);
-  if(reference?.sessionId && reference?.logicalSessionId && reference.sessionId!==logical?.legacySessionId
-      && reference.sessionId!==logical?.logicalSessionId)fail(code);
-  const session=store.getSession(logical?.legacySessionId??id),binding=logical?.activeBinding;
-  if(!session||session.deletedAt||reference?.logicalSessionId&&logical?.logicalSessionId!==reference.logicalSessionId
+  if(!reference?.sessionId&&!reference?.logicalSessionId)fail(code);
+  const logical=reference.logicalSessionId ? store.getLogicalSession(reference.logicalSessionId)
+    : store.getLogicalSessionByLegacySessionId(reference.sessionId);
+  if(!logical?.legacySessionId||logical.deletedAt||reference.sessionId&&reference.sessionId!==logical.legacySessionId)fail(code);
+  const session=store.getSession(logical.legacySessionId),binding=logical.activeBinding;
+  if(!session||session.deletedAt||logical.legacySessionId!==session.id
+    ||logical.sessionKind!==session.sessionKind||(logical.projectId??null)!==(session.projectId??null)
     ||(reference?.bindingId??reference?.providerBindingId)&&binding?.bindingId!==(reference.bindingId??reference.providerBindingId)
     ||reference?.routingVersion!=null&&logical?.routingVersion!==reference.routingVersion)fail(code);
   const item=store.getSessionItem(session.id,itemId);
   if(!item)fail(code);
-  return {session,item,route:logical?{logicalSessionId:logical.logicalSessionId,bindingId:binding?.bindingId??null,routingVersion:logical.routingVersion}:null};
+  return {session,item,route:{logicalSessionId:logical.logicalSessionId,bindingId:binding?.bindingId??null,routingVersion:logical.routingVersion}};
 }
 function absolute(value,cwd,code){
   let path;
@@ -38,7 +38,7 @@ export function createMessageResourceDomain(store){
       if(!['agentMessage','userMessage','imageView'].includes(item.type))fail(code);
       const requested=absolute(path,session.cwd,code),links=item.type==='imageView'?[String(item.text??'').trim()]:messageResourceLinks(item.text);
       if(!links.some(link=>{try{return absolute(link,session.cwd,code)===requested;}catch{return false;}}))fail(code);
-      return checked({requested,cwd:session.cwd??null,session:{id:session.id,taskId:session.taskId??null,projectId:session.projectId??null},route,
+      return checked({requested,cwd:session.cwd??null,session:{id:session.id,workerSessionId:session.workerSessionId??null,projectId:session.projectId??null},route,
         messageDigest:digest([item.type,item.text,item.createdAt]),reference:identity(reference)},expected,code);
     },
     readDeliveredImageAuthority(reference,itemId,destination,expected=null){
@@ -46,7 +46,7 @@ export function createMessageResourceDomain(store){
       if(typeof destination!=='string'||!destination||destination.length>4096)fail(code);
       const {session,item,route}=authority(store,reference,itemId,code);
       if(!['agentMessage','userMessage'].includes(item.type)||!messageResourceLinks(item.text).includes(destination))fail(code);
-      const base={session:{id:session.id,projectId:session.projectId??null,taskId:session.taskId??null,sessionKind:session.sessionKind??null,agentId:session.agentId??null,cwd:session.cwd??null},sessionId:session.id,route,messageCreatedAt:item.createdAt??null,messageDigest:digest([item.type,item.text,item.createdAt]),reference:identity(reference)};
+      const base={session:{id:session.id,projectId:session.projectId??null,workerSessionId:session.workerSessionId??null,sessionKind:session.sessionKind??null,agentId:session.agentId??null,cwd:session.cwd??null},sessionId:session.id,route,messageCreatedAt:item.createdAt??null,messageDigest:digest([item.type,item.text,item.createdAt]),reference:identity(reference)};
       if(destination.startsWith('corptie-image:')){
         const source=store.getSessionItem(session.id,destination.slice('corptie-image:'.length));let metadata;
         try{metadata=JSON.parse(source?.rawMetadataJSON??'{}');}catch{fail(code);}
@@ -57,10 +57,13 @@ export function createMessageResourceDomain(store){
       const pin=parseArtifactDestination(destination);if(!pin)fail(code);
       return checked({...base,kind:'artifact',...pin},expected,code);
     },
-    readDeletedChildChatResourceScope(taskId,expected=null){
+    readDeletedChildChatResourceScope(workerSessionId,expected=null){
       const code='CHAT_RESOURCE_RECLAMATION_SCOPE_INVALID';
-      const task=store.selectOne('SELECT id,parent_task_id,deletion_status FROM tasks WHERE id=?',[taskId]);
-      if(!task||task.deletion_status!=='deleted'||!task.parent_task_id)fail(code);
+      const task=store.selectOne(`SELECT logical_session_id AS id,parent_logical_session_id,deletion_status
+        FROM logical_sessions l WHERE logical_session_id=? AND session_kind='worker'
+          AND NOT EXISTS(SELECT 1 FROM coordination_shadow_sessions sh WHERE sh.shadow_session_id=l.logical_session_id)
+          AND NOT EXISTS(SELECT 1 FROM coordination_requests rq WHERE rq.shadow_session_id=l.logical_session_id)`,[workerSessionId]);
+      if(!task||task.deletion_status!=='deleted'||!task.parent_logical_session_id)fail(code);
       return checked(task,expected,code);
     }
   };

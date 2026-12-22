@@ -15,8 +15,12 @@ function liveProjectionSQL(owner = "projection_logical") {
 // The desktop outline can include shadows. Other consumers see only the
 // interactive actor, including after a shadow request has been retired.
 function visibleSessionScope(options) {
-  if (options.includeCoordinationShadows && !options.archived && !options.includeArchived) return "";
-  return "AND projection_summary.shadow_session_id IS NULL AND projection_request.shadow_session_id IS NULL";
+  // A fork's Provider route can exist before the history transaction publishes it.
+  // Only pending reservations need the indexed fork check.
+  const published = `AND (projection_logical.creation_state IS NOT 'pending' OR NOT EXISTS (
+    SELECT 1 FROM session_fork_operations f WHERE f.target_session_id=sessions.id))`;
+  if (options.includeCoordinationShadows && !options.archived && !options.includeArchived) return published;
+  return `${published} AND projection_summary.shadow_session_id IS NULL AND projection_request.shadow_session_id IS NULL`;
 }
 
 // Read projections only; database and transaction lifecycles remain owned by Store.

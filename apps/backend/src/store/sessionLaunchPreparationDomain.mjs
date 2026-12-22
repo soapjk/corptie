@@ -8,21 +8,22 @@ const fail=(code,message)=>{throw Object.assign(new Error(message),{code,statusC
 export function createSessionLaunchPreparationDomain(store){
   if(isMainThread)throw new Error('Prepared Worktree claims require the central database Worker.');
   return {
-    claimPreparedProjectSessionLaunch({taskId,assigneeAgentId,providerId,title,workspace,idempotencyKey,sourceSessionId,
+    claimPreparedProjectSessionLaunch({workerSessionId,assigneeAgentId,providerId,title,workspace,idempotencyKey,sourceSessionId,
       dispatchInitialTurn=true,initialPrompt}){
-      const task=store.getTask(taskId);
-      if(!task||task.archived||task.deletion_status||task.main_agent_id!==assigneeAgentId)
+      const task=store.getWorkerSession(workerSessionId);
+      if(!task||task.archived||task.deletion_status||task.role_id!==assigneeAgentId)
         fail('START_TASK_STATE_CHANGED','Task ownership changed before prepared Worktree admission.');
       if(typeof idempotencyKey!=='string'||!idempotencyKey.trim())fail('IDEMPOTENCY_KEY_REQUIRED','A stable prepared startup identity is required.');
-      const repositoryId=store.getTaskWorkspaceContext(task)?.repository?.id;
+      const repositoryId=store.getWorkerSessionWorkspaceContext(task)?.repository?.id;
       const inventory=workspace?.worktreeId?store.getGitWorktree(workspace.worktreeId):null;
       if(!inventory||inventory.repositoryId!==repositoryId||inventory.isMain===true||inventory.availability!=='available'
         ||store.selectOne("SELECT 1 FROM project_git_bindings WHERE worktree_id=?",[inventory.worktreeId])
         ||resolve(inventory.canonicalPath||inventory.path)!==resolve(workspace?.path??''))
         fail('START_WORKTREE_INVENTORY_MISMATCH','Prepared Integration Worktree does not match the Task Repository inventory.');
-      const command = {taskId:task.id,assigneeAgentId,providerId,title,
+      const command = {workerSessionId:task.id,assigneeAgentId,providerId,title,
         idempotencyKey,sourceSessionId,dispatchInitialTurn,...(initialPrompt?{initialPrompt}:{})};
-      authorizeStartupDatabase(store, command);
+      if (authorizeStartupDatabase(store, command).forkRequestId)
+        fail('FORK_START_FORBIDDEN','A fork must prepare its own isolated Worktree.');
       const startupOperationId=`startup:${createHash('sha256').update(`${task.id}\0${idempotencyKey}`).digest('hex').slice(0,32)}`;
       store.db.run(`UPDATE git_worktrees SET dedicated=1,created_by_startup_operation_id=?
         WHERE worktree_id=? AND repository_id=? AND (created_by_startup_operation_id IS NULL OR created_by_startup_operation_id=?)`,

@@ -6,12 +6,13 @@ import Testing
 @Suite(.serialized)
 @MainActor
 struct SessionForkAPITests {
-    @Test func taskFieldsAreSentInTheConfirmedForkRequest() async throws {
+    @Test func onlyConfirmedFieldsAreSentForAnIndependentWorkerFork() async throws {
         SessionForkURLProtocol.handler = { request in
             #expect(request.httpMethod == "POST")
             #expect(request.url?.path == "/sessions/source/fork")
             let body = try requestBody(request)
             let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: String])
+            #expect(Set(json.keys) == Set(["requestId", "itemId", "sourceBindingId", "title", "priority"]))
             #expect(json["requestId"] == "request-123")
             #expect(json["itemId"] == "answer")
             #expect(json["sourceBindingId"] == "binding")
@@ -20,7 +21,7 @@ struct SessionForkAPITests {
             #expect(json["acceptanceCriteria"] == nil)
             #expect(json["verificationCriteria"] == nil)
             #expect(json["priority"] == "high")
-            return (200, #"{"session":{"id":"target","title":"Branch","agent":"Agent","status":"complete","progress":0,"summary":"","suggestedOptions":null,"suggestedPrompt":null,"activityStatus":null,"updatedAt":"2026-09-28T00:00:00Z","accent":"cyan"},"workerSessionId":"task:target"}"#)
+            return (200, #"{"schemaVersion":1,"sourceSessionId":"source","sourceItemId":"answer","session":{"id":"session:target","sessionKind":"worker","logicalSessionId":"session:target","workerSessionId":"session:target","title":"Branch","agent":"Agent","status":"complete","progress":0,"summary":"","suggestedOptions":null,"suggestedPrompt":null,"activityStatus":null,"updatedAt":"2026-09-28T00:00:00Z","accent":"cyan"},"workerSessionId":"session:target"}"#)
         }
         let transport = try BackendTransport(endpoint: BackendEndpoint(URL(string: "http://127.0.0.1:9999")!),
                                               configuration: makeSession().configuration)
@@ -29,8 +30,10 @@ struct SessionForkAPITests {
             sourceBindingID: "binding", title: "Branch",
              priority: "high"
         )
-        #expect(result.session.id == "target")
-        #expect(result.workerSessionId == "task:target")
+        #expect(result.session.id == "session:target")
+        #expect(result.workerSessionId == "session:target")
+        #expect(result.session.logicalSessionId == result.workerSessionId)
+        #expect(result.session.parentLogicalSessionId == nil)
     }
 
     private func makeSession() -> URLSession {

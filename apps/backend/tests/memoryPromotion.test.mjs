@@ -81,10 +81,10 @@ test("listPromotionCandidates 只返回满足置信度/用量阈值的能力类�
   try {
     const agent = store.createAgent({ id: "a1", name: "Agent", role: "independentContributor" });
     store.createProject({ id: "o", name: "Project", contributorAgentIds: [agent.agentId] });
-    store.createTask({ id: "w", projectId: "o", title: "Task" });
+    store.createWorkerSession({ id: "w", projectId: "o", title: "Task", mainAgentId: agent.agentId });
     store.createSession({
       id: "s", title: "Worker", provider: "codex-app-server", status: "running",
-      projectId: "o", taskId: "w", agentId: "a1"
+      sessionKind: "worker", projectId: "o", workerSessionId: "w", agentId: "a1"
     });
     // 合格：agent + skill + 高置信 + 高用量
     store.createMemory({ ownerType: "agent", ownerId: "a1", kind: "skill", content: "x", confidence: 0.9, usageCount: 6 });
@@ -94,7 +94,7 @@ test("listPromotionCandidates 只返回满足置信度/用量阈值的能力类�
     store.createMemory({ ownerType: "agent", ownerId: "a1", kind: "fact", content: "z", confidence: 0.9, usageCount: 6 });
     // 非 agent owner
     store.createMemory({
-      ownerType: "task", ownerId: "w", taskId: "w", sourceSessionId: "s",
+      ownerType: "workerSession", ownerId: "w", workerSessionId: "w", sourceSessionId: "s",
       kind: "skill", content: "w", confidence: 0.9, usageCount: 6
     });
     // 已晋升

@@ -912,6 +912,7 @@ export class ClientDeviceGateway {
           if (typeof deviceId !== "string" || !deviceId) throw deviceError("DEVICE_AUTH_CHANGED", 403);
           const actor = { actorId: `user:paired-device:${deviceId}` };
           const revalidate = () => {
+            if (!this.resourceWritesAllowed) throw deviceError("CAPABILITY_UNAVAILABLE", 403);
             if (this.authenticateRequest(request).deviceId !== deviceId) throw deviceError("DEVICE_AUTH_CHANGED", 403);
           };
           const resolved = await this.sessionAPI.session(sessionId);
@@ -927,7 +928,9 @@ export class ClientDeviceGateway {
           if (input && (Object.hasOwn(input, "actor") || Object.hasOwn(input, "actorId") || Object.hasOwn(input, "deviceId")))
             throw deviceError("INVALID_FORK_INPUT", 400);
           revalidate();
-          const result = await this.sessionAPI.fork.create(resolved.sessionId, input, actor);
+          const result = await this.sessionAPI.fork.create(resolved.sessionId, input, actor, {
+            revalidate, publish: action => this.authority.withStableDeviceGrants(action)
+          });
           revalidate();
           return reply(response, 201, { sessionID: result.session.id });
         }

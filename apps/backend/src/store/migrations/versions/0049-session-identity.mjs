@@ -289,6 +289,18 @@ function validateOwnership(db) {
           AND EXISTS(SELECT 1 FROM sessions WHERE id=op.reserved_session_id)) LIMIT 1`);
     if (conflict) reject("STARTUP_SCOPE", conflict.id);
   }
+  // Check the old owner while it still exists. The receipt bytes (including
+  // the old field name) must remain identical to the original hash input.
+  const mismatch = db.get(`WITH receipts(id,owner,logical,body) AS (
+      SELECT o.startup_operation_id,o.task_id,o.logical_session_id,r.receipt_json
+      FROM project_session_startup_operations o JOIN project_session_startup_receipts r USING(startup_operation_id)
+      UNION ALL SELECT execution_space_id,task_id,logical_session_id,receipt_json FROM execution_spaces
+        WHERE strategy='managedSandbox' AND status='ready'
+    ) SELECT id FROM receipts WHERE json_type(body,'$.taskId') IS NOT NULL AND (
+      json_extract(body,'$.taskId') IS NOT owner OR json_type(body,'$.workerSessionId') IS NOT NULL
+      OR json_extract(body,'$.logicalSessionId') IS NOT logical
+      OR json_extract(body,'$.startupOperationId') IS NOT id) LIMIT 1`);
+  if (mismatch) reject("STARTUP_SCOPE", mismatch.id);
   const invalid = db.get(`SELECT id FROM memories WHERE
     (owner_type='task' AND (task_id IS NULL OR owner_id IS NOT task_id))
     OR (owner_type<>'task' AND task_id IS NOT NULL) LIMIT 1`);
@@ -410,8 +422,14 @@ function copyTable(db, from, to, ...keys) {
     fields.unshift("r.rowid");
   }
   const join = from === "sessions" ? "JOIN logical_sessions l ON l.legacy_session_id=r.id" : "";
-  db.run(`INSERT INTO ${to}(${columns.join(",")}) SELECT ${fields.join(",")} FROM ${input} r ${join}`);
-  if (db.get("SELECT changes() AS n").n !== db.get(`SELECT COUNT(*) AS n FROM ${input}`).n)
+  // A v48 private file could reserve both a task directory and a nested
+  // session directory. Keep the session reservation. Version paths are immutable.
+  const filter = from === "artifact_storage_directories" ? `WHERE r.entity_kind <> 'task' OR (
+    NOT EXISTS (SELECT 1 FROM ${input} s WHERE s.entity_kind='session' AND s.entity_id=${publicId("entity_id")})
+    AND NOT EXISTS (SELECT 1 FROM ${input} s WHERE s.entity_kind='session' AND s.directory_key=r.directory_key)
+  )` : "";
+  db.run(`INSERT INTO ${to}(${columns.join(",")}) SELECT ${fields.join(",")} FROM ${input} r ${join} ${filter}`);
+  if (db.get("SELECT changes() AS n").n !== db.get(`SELECT COUNT(*) AS n FROM ${input} r ${filter}`).n)
     reject("ROW_COUNT", input);
   db.run(`DROP TABLE ${input}`);
 }
@@ -475,13 +493,17 @@ function deliveryPin(pin, workers) {
   return result;
 }
 
-function convertBody(value, workers, table) {
+function convertBody(value, workers, table, agentOperation = false) {
   if (Array.isArray(value)) return value.map(item => convertBody(item, workers, table));
   if (!value || typeof value !== "object") return value;
   const converted = Object.create(null);
   for (const [name, field] of Object.entries(value)) {
     let key = name, item = field;
-    if (name === "taskId" && value.type === "scheduled_session_task") key = "automationId";
+    if (agentOperation && name === "taskId") key = "operationId";
+    else if (name === "work" && table === "coordination_effect_queue"
+      && ["AgentWorkStarted","AgentWorkCompleted","AgentWorkFailed"].includes(value.type))
+      item = convertBody(field, workers, table, true);
+    else if (name === "taskId" && value.type === "scheduled_session_task") key = "automationId";
     else if (/^(?:task|[a-z]\w*Task)Ids?$/.test(name) && !["agentTaskId","scheduledTaskId"].includes(name)) {
       key = name.replace(/^taskId/, "workerSessionId").replace(/TaskId/, "WorkerSessionId");
       const translate = id => {
@@ -584,7 +606,6 @@ function migrateLiveState(db, workers) {
     ["execution_checklist_waits", ["body_json"]],
     ["verification_budgets", ["pause_targets_json"]],
     ["project_session_startup_operations", ["worktree_base_context_json","allocation_json"]],
-    ["execution_spaces", ["receipt_json"]],
     ["workspace_creation_requests", ["request_json","result_json"]],
     ["worktree_integration_jobs", ["details_json"]],
     ["agent_operations", ["source_json"], "status IN ('queued','running')"],
@@ -634,6 +655,7 @@ export function apply(db, progress) {
     DROP TABLE IF EXISTS legacy_session_resolution;
     DROP TABLE IF EXISTS session_ownership_migration;
     DROP TABLE IF EXISTS session_ownership_state;
+    DROP TABLE IF EXISTS schema_migration_history;
     ALTER TABLE logical_sessions RENAME TO v48_logical_sessions`);
   for (const [input, destination] of transfers) {
     if (input === destination) db.run(`ALTER TABLE ${input} RENAME TO v48_${input}`);
@@ -662,7 +684,7 @@ export function install(db) {
 export function verify(db) {
   const stale = db.get(`SELECT name FROM sqlite_schema WHERE name IN
       ('tasks','task_presentation','legacy_session_resolution','session_ownership_migration','session_ownership_state',
-       'scheduled_session_tasks','child_task_delivery_operations','project_task_association_audit','quarantined_task_memories')
+       'schema_migration_history','scheduled_session_tasks','child_task_delivery_operations','project_task_association_audit','quarantined_task_memories')
       OR name GLOB 'task_*' OR name GLOB 'v48_*' LIMIT 1`);
   if (stale) reject("OBSOLETE_OBJECT", stale.name);
   const column = db.get(`SELECT s.name AS tbl,c.name FROM sqlite_schema s JOIN pragma_table_info(s.name) c

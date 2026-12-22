@@ -40,7 +40,7 @@ export class MemoryTopicService {
     const old = this.pending.get(session.id);
     if (old?.text === text && this.#sameRoute(old.route, route)
       && (requestId ? old.requestId === requestId : !old.requestId && !this.inFlight.has(session.id))
-      && ["agentId", "projectId", "taskId", "sessionKind"].every(key => old.session[key] === session[key])) return;
+      && ["agentId", "projectId", "workerSessionId", "sessionKind"].every(key => old.session[key] === session[key])) return;
     old?.resolve(null);
     this.inFlight.get(session.id)?.controller.abort();
     if (!old && this.pending.size >= this.pendingLimit) {
@@ -102,7 +102,7 @@ export class MemoryTopicService {
     if (this.closed) return false;
     const current = this.store.getSession ? this.store.getSession(job.session.id) : job.session;
     return !this.closed && this.pending.get(job.session.id) === job && current && current.archived !== true
-      && ["agentId", "projectId", "taskId", "sessionKind"].every(key => current[key] === job.session[key])
+      && ["agentId", "projectId", "workerSessionId", "sessionKind"].every(key => current[key] === job.session[key])
       && this.#sameRoute(job.route, this.#route(job.session.id));
   }
 
@@ -153,7 +153,7 @@ export class MemoryTopicService {
     let classification;
     try {
       classification = await this.classify({ message: job.text, previous,
-        taskTitle: job.session.taskId ? this.store.getTask(job.session.taskId)?.title ?? "" : "",
+        taskTitle: job.session.workerSessionId ? this.store.getWorkerSession(job.session.workerSessionId)?.title ?? "" : "",
         projectName: job.session.projectId ? this.store.getProject(job.session.projectId)?.name ?? "" : "" },
       { signal: job.controller.signal });
     } catch { /* Optional enrichment cannot fail an ordinary message. */ }

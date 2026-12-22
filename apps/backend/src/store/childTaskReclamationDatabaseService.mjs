@@ -18,8 +18,14 @@ export class ChildTaskReclamationDatabaseService {
     if(!prepared)return null;
     // Purge this child and its own executors only. A parent's review of the
     // child does not grant permission to purge the parent's summary Session.
-    const sessions=this.store.selectAll(`SELECT l.legacy_session_id AS id,l.logical_session_id
-      FROM logical_sessions l WHERE l.session_kind='worker' AND l.project_id=? AND l.logical_session_id IN (
+    // Finalization detaches the projection before reclamation. A same-ID
+    // tombstone is still ours only within this project and with no other owner.
+    const sessions=this.store.selectAll(`SELECT COALESCE(l.legacy_session_id,retired.id) AS id,l.logical_session_id
+      FROM logical_sessions l LEFT JOIN sessions retired ON l.legacy_session_id IS NULL
+        AND retired.id=l.logical_session_id AND retired.project_id=l.project_id
+        AND retired.session_kind='worker' AND retired.deleted_at IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM logical_sessions other WHERE other.legacy_session_id=retired.id)
+      WHERE l.session_kind='worker' AND l.project_id=? AND l.logical_session_id IN (
         SELECT ? UNION SELECT shadow_session_id FROM coordination_shadow_sessions
           WHERE main_session_id=? AND parent_worker_session_id=main_session_id
         UNION SELECT shadow_session_id FROM coordination_requests

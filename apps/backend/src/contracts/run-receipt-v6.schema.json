@@ -32,7 +32,7 @@
       "minLength": 1,
       "maxLength": 512
     },
-    "workerSessionId": {
+    "taskId": {
       "type": "string",
       "minLength": 1,
       "maxLength": 512
@@ -239,7 +239,7 @@
     "runId",
     "mode",
     "logicalSessionId",
-    "workerSessionId",
+    "taskId",
     "repositoryId",
     "worktreeId",
     "sourceFingerprint",

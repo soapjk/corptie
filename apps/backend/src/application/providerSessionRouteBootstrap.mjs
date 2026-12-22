@@ -11,7 +11,7 @@ export function createProviderSessionRouteBootstrap({
     const providerThreadId = session.external?.threadId
       || session.external?.sessionId
       || normalizeSessionId(session.id);
-    const existing = await store.getLogicalSessionByLegacySessionId(session.id);
+    const existing = options.shadowCreation ? null : await store.getLogicalSessionByLegacySessionId(session.id);
     if (existing?.activeBinding) {
       if (existing.activeBinding?.providerId !== providerId || existing.activeBinding?.providerSessionId !== providerThreadId) {
         throw Object.assign(new Error("The Session route now belongs to another Provider binding."), { code: "SESSION_BINDING_CHANGED" });
@@ -38,8 +38,8 @@ export function createProviderSessionRouteBootstrap({
           sandbox: session.external?.sandbox ?? options.sandbox ?? null
         };
     try {
-      return await store.commitProviderSessionRoute({ snapshot, routeInput: {
-        logicalSessionId: existing?.logicalSessionId ?? `logical:${randomUUID()}`,
+      const routeInput = {
+        logicalSessionId: options.shadowCreation ? session.id : existing?.logicalSessionId ?? `logical:${randomUUID()}`,
         legacySessionId: session.id,
         ...(options.bindingId ? { bindingId: options.bindingId } : {}),
         providerThreadId,
@@ -62,8 +62,13 @@ export function createProviderSessionRouteBootstrap({
         parentLogicalSessionId: options.parentLogicalSessionId ?? null,
         pinned: session.pinned,
         archived: session.archived
-      } });
+      };
+      if (options.shadowCreation) {
+        return await store.commitCreatedSessionReservation({ routeInput, snapshot, session }, options.shadowCreation);
+      }
+      return await store.commitProviderSessionRoute({ snapshot, routeInput });
     } catch (error) {
+      if (options.shadowCreation) throw error;
       const raced = await store.getLogicalSessionByLegacySessionId(session.id);
       if (raced?.activeBinding?.providerId === providerId && raced.activeBinding.providerSessionId === providerThreadId) return raced;
       throw error;

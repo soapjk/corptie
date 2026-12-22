@@ -1,3 +1,4 @@
+import { migrateWorkerFixture } from "./helpers/sessionIdentityFixture.mjs";
 import { prepareLegacySchemaFixture } from "./helpers/legacySchemaFixture.mjs";
 import { sessionToolTestContext } from "./helpers/sessionToolTestAuthority.mjs";
 import test from "node:test";
@@ -23,20 +24,26 @@ import { ClientDeviceGateway } from "../src/application/clientDeviceGateway.mjs"
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
-async function fixture(t, { provider = "codex-app-server", dbPath = ":memory:", run } = {}) {
+async function fixture(t, { provider = "codex-app-server", dbPath = ":memory:", run, migrated = false } = {}) {
   const directory = dbPath === ":memory:" ? await mkdtemp(join(tmpdir(), "corptie-verification-worker-")) : null;
   dbPath = directory ? join(directory, "db.sqlite") : dbPath;
   const store = new CorptieStore({ dbPath, configPath: join(dirname(dbPath), "config.json"), dataRoot: dirname(dbPath), manageProcessEnvironment: false });
-  await store.initialize({ resolveDataPath: false, initializeRuntimeIndexes: false });
   t.after(async () => { await store.close(); if (directory) await rm(directory, { recursive: true, force: true }); });
+  await store.initialize({ resolveDataPath: false, initializeRuntimeIndexes: false, performMigrations: !migrated });
   const namedStore = projectWorkspaceTestStore(store);
-  const agent = store.createAgent({ name: "BudgetWorker" });
-  const project = await new ProjectApplicationService({ store: namedStore }).createProject({ name: "Budget", contributorAgentIds: [agent.agentId] });
-  const task = store.createWorkerSession({ projectId: project.id, title: "Budget_task", mainAgentId: agent.agentId });
-  const sessionId = "provider:budget";
-  store.createSession({ id: sessionId, agentId: agent.agentId, title: "Budget", provider, projectId: project.id,
-    workerSessionId: task.id, raw: { activeTurnId: "turn:1" }, sessionKind: "worker" });
-  store.createLogicalSessionRoute({ logicalSessionId: task.id, legacySessionId: sessionId, providerThreadId: "budget", providerSessionId: sessionId,
+  let agent, project, task, sessionId;
+  if (migrated) {
+    sessionId = "public:budget";
+    ({ agent, project, task } = migrateWorkerFixture(store, { sessionId, provider, turnId: "turn:1" }));
+  } else {
+    agent = store.createAgent({ name: "BudgetWorker" });
+    project = await new ProjectApplicationService({ store: namedStore }).createProject({ name: "Budget", contributorAgentIds: [agent.agentId] });
+    task = store.createWorkerSession({ projectId: project.id, title: "Budget_task", mainAgentId: agent.agentId });
+    sessionId = task.id;
+    store.createSession({ id: sessionId, agentId: agent.agentId, title: "Budget", provider, projectId: project.id,
+      workerSessionId: task.id, raw: { activeTurnId: "turn:1" }, sessionKind: "worker" });
+  }
+  store.createLogicalSessionRoute({ logicalSessionId: task.id, legacySessionId: sessionId, providerThreadId: "budget", providerSessionId: "provider:budget",
     providerId: provider, boundCwd: "/tmp", sessionName: "Budget" });
   const logical = store.getLogicalSessionByLegacySessionId(sessionId);
   store.enqueueAgentTask({ operationId: "instruction:1", agentId: agent.agentId, sessionId, kind: "user", priority: 0,
@@ -58,7 +65,7 @@ async function fixture(t, { provider = "codex-app-server", dbPath = ":memory:", 
 }
 
 test("one batch charges once and retries never rerun or duplicate outputs", async t => {
-  const f = await fixture(t);
+  const f = await fixture(t, { migrated: true });
   const first = await f.service.execute(f.metadata, f.input("run:1"));
   assert.equal(first.results[0].stdout, "passed"); assert.equal(first.budget.used, 1);
   assert.equal(first.budget.workerSessionId,f.task.id);
@@ -538,9 +545,9 @@ test("a child session has its own policy, balance and receipts", async t => {
   await f.service.execute(f.metadata, f.input("shared-id"));
   const child = f.store.createWorkerSession({ projectId: f.project.id, title: "Child", mainAgentId: f.agent.agentId, parentWorkerSessionId: f.task.id });
   const childId = child.id;
-  f.store.createSession({ id: "provider:child-budget", agentId: f.agent.agentId, provider: "codex-app-server",
+  f.store.createSession({ id: childId, agentId: f.agent.agentId, provider: "codex-app-server",
     projectId: f.project.id, workerSessionId: child.id, sessionKind: "worker" });
-  f.store.createLogicalSessionRoute({ logicalSessionId: childId, legacySessionId: "provider:child-budget",
+  f.store.createLogicalSessionRoute({ logicalSessionId: childId, legacySessionId: childId,
     providerId: "codex-app-server", providerThreadId: "child-budget", providerSessionId: "provider:child-budget", boundCwd: "/tmp", sessionName: "Child" });
   const childContext = sessionToolTestContext(f.store, { sessionId: childId, providerBindingId: f.store.getLogicalSession(childId).activeBinding.bindingId });
   const childReceipt = await f.service.inspect(childContext, { executionId: "shared-id" });

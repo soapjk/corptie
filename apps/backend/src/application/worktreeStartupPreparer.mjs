@@ -22,12 +22,12 @@ export class WorktreeStartupPreparer {
   }
 
   async prepare(input) {
-    const task = input?.task ?? (await this.store.getTask(input?.taskId));
-    if (!task || task.id !== input.taskId) {
+    const task = input?.task ?? (await this.store.getWorkerSession(input?.workerSessionId));
+    if (!task || task.id !== input.workerSessionId) {
       throw coded("START_REFERENCE_INVALID", "Task Repository binding changed before Worktree preparation.", false);
     }
     const timing = input.startupTiming;
-    if (task.parent_task_id) {
+    if (task.parent_logical_session_id) {
       const workspace = await this.ensureWorkspace({ task, session: null, startupTiming: timing, startupOperationId: input.startupOperationId });
       if (!workspace?.worktreeId || !workspace.path || !workspace.branchName) {
         throw coded("START_WORKTREE_INVENTORY_MISMATCH", "子任务工作区未准备完成，尚未开始执行；可重试原派发。", true);
@@ -41,7 +41,7 @@ export class WorktreeStartupPreparer {
         createdByStartupOperationId: input.startupOperationId, reused: workspace.reused === true,
         baseContext: workspace.baseContext };
     }
-    const context = await this.store.getTaskWorkspaceContext(task);
+    const context = await this.store.getWorkerSessionWorkspaceContext(task);
     const binding = await projectGitBinding(this.store, input.repositoryId, task.project_id ?? task.projectId);
     if ((context?.repository?.id ?? binding?.repositoryId) !== input.repositoryId) {
       throw coded("START_REFERENCE_INVALID", "Task Repository binding changed before Worktree preparation.", false);

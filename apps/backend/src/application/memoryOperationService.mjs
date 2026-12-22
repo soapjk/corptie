@@ -1,11 +1,11 @@
+import { isWorkerMemorySource } from "./memorySourceSession.mjs";
 import { validatedPreferenceScope } from "./preferenceSelection.mjs";
 import { createHash, randomUUID } from "node:crypto";
-import { validateMemoryClassification, parseMemoryClassification } from "./memoryTaxonomy.mjs";
+import { MEMORY_OWNER_TYPES, validateMemoryClassification, parseMemoryClassification } from "./memoryTaxonomy.mjs";
 
 const MEMORY_KINDS = new Set([
   "skill", "procedure", "dev_experience", "fact", "lesson", "preference", "feedback", "episodic"
 ]);
-const SCOPES = new Set(["global", "agent", "project", "task"]);
 
 export class MemoryOperationService {
   constructor(options = {}) {
@@ -158,7 +158,8 @@ export class MemoryOperationService {
         }
         const replay = this.store.getMemory(prior.memory_id);
         if (!replay || replay.source_session_id !== context.session.id
-          || replay.owner_type !== owner.ownerType || replay.owner_id !== owner.ownerId) {
+          || replay.owner_type !== owner.ownerType || replay.owner_id !== owner.ownerId
+          || replay.owner_type === "workerSession" && replay.worker_session_id !== owner.ownerId) {
           throw operationError(
             "MEMORY_IDEMPOTENCY_RECORD_INVALID",
             "The prior Memory request no longer resolves to its authenticated Session scope.",
@@ -176,13 +177,14 @@ export class MemoryOperationService {
           memoryId: id,
           ownerType: owner.ownerType,
           ownerId: owner.ownerId,
-          taskId: owner.ownerType === "task" ? owner.ownerId : null,
+          workerSessionId: owner.ownerType === "workerSession" ? owner.ownerId : null,
           kind
         });
         const created = this.store.createMemory({
           id,
           ownerType: owner.ownerType,
           ownerId: owner.ownerId,
+          workerSessionId: owner.ownerType === "workerSession" ? owner.ownerId : null,
           kind,
           content,
           tags,
@@ -320,10 +322,12 @@ export class MemoryOperationService {
     const actorId = requiredText(actorValue, "actorId");
     const agent = this.store.getAgent(actorId);
     if (!agent) throw operationError("AGENT_NOT_FOUND", `Agent not found: ${actorId}`);
-    const requestedSessionId = optionalText(metadata?.sessionId);
-    const sessionId = requestedSessionId ?? optionalText(agent.currentSessionId);
+    const sessionId = optionalText(metadata?.sessionId);
     const session = sessionId ? this.store.getSession(sessionId) : null;
-    if (!session) throw operationError("MEMORY_SESSION_SCOPE_REQUIRED", "Memory tools require the authenticated Agent's current bound Session.");
+    if (!session || session.deletedAt || session.archived || session.shadowOwnerSessionId || session.sessionPurpose === "coordinationShadow"
+        || (metadata.logicalSessionId != null && metadata.logicalSessionId !== (session.logicalSessionId
+          ?? session.workerSessionId ?? this.store.getLogicalSessionByLegacySessionId(session.id)?.logicalSessionId)))
+      throw operationError("MEMORY_SESSION_SCOPE_REQUIRED", "Memory tools require an authenticated active Session.");
     const hasBindingResolver = typeof this.resolveAgentForSession === "function";
     const boundAgent = hasBindingResolver
       ? this.resolveAgentForSession(session.id)
@@ -332,28 +336,27 @@ export class MemoryOperationService {
       throw operationError("MEMORY_SESSION_SCOPE_REQUIRED", "The requested Session is not bound to the authenticated Agent.");
     }
     const claimedProjectId = optionalText(metadata?.projectId);
-    const claimedTaskId = optionalText(metadata?.taskId);
+    const claimedWorkerSessionId = optionalText(metadata?.workerSessionId);
     if (claimedProjectId && claimedProjectId !== session.projectId) {
       throw operationError("MEMORY_SESSION_SCOPE_REQUIRED", "Project scope does not match the current Session binding.");
     }
-    if (claimedTaskId && claimedTaskId !== session.taskId) {
-      throw operationError("MEMORY_SESSION_SCOPE_REQUIRED", "Task scope does not match the current Session binding.");
+    if (claimedWorkerSessionId && claimedWorkerSessionId !== session.workerSessionId) {
+      throw operationError("MEMORY_SESSION_SCOPE_REQUIRED", "Worker Session scope does not match the current Session binding.");
     }
     const project = session.projectId ? this.store.getProject(session.projectId) : null;
     if (session.projectId && !project) {
       throw operationError("MEMORY_SESSION_SCOPE_REQUIRED", "The current Session references a missing Project.");
     }
-    const task = session.taskId ? this.store.getTask(session.taskId) : null;
-    if (session.taskId && (!task || task.project_id !== session.projectId
-      || task.current_session_id !== session.id)) {
-      throw operationError("MEMORY_SESSION_SCOPE_REQUIRED", "The current Session references an invalid Task binding.");
+    const task = session.workerSessionId ? this.store.getWorkerSession(session.workerSessionId) : null;
+    if ((session.sessionKind === "worker" || session.workerSessionId) && (!isWorkerMemorySource(task, session) || task.archived)) {
+      throw operationError("MEMORY_SESSION_SCOPE_REQUIRED", "The current Session references an invalid Worker Session binding.");
     }
     const owners = new Map([
       ["global", { ownerType: "global", ownerId: "user:local" }],
       ["agent", { ownerType: "agent", ownerId: actorId }]
     ]);
     if (session.projectId) owners.set("project", { ownerType: "project", ownerId: session.projectId });
-    if (session.taskId) owners.set("task", { ownerType: "task", ownerId: session.taskId });
+    if (session.workerSessionId) owners.set("workerSession", { ownerType: "workerSession", ownerId: session.workerSessionId });
     return {
       actorId,
       agent,
@@ -363,7 +366,7 @@ export class MemoryOperationService {
         sessionId: session.id,
         agentId: actorId,
         projectId: session.projectId ?? null,
-        taskId: session.taskId ?? null
+        workerSessionId: session.workerSessionId ?? null
       }
     };
   }
@@ -381,7 +384,7 @@ export class MemoryOperationService {
     const memory = this.store.getMemory(memoryId);
     if (!memory) throw operationError("MEMORY_NOT_FOUND", `Memory not found: ${memoryId}`);
     const owner = context.owners.get(memory.owner_type);
-    if (!owner || owner.ownerId !== memory.owner_id) {
+    if (!owner || owner.ownerId !== memory.owner_id || memory.owner_type === "workerSession" && memory.worker_session_id !== owner.ownerId) {
       throw operationError("MEMORY_SCOPE_FORBIDDEN", "The memory is outside the authenticated current Session scope.");
     }
     return memory;
@@ -409,7 +412,7 @@ export class MemoryOperationService {
 }
 
 function mostSpecificScope(context) {
-  if (context.owners.has("task")) return "task";
+  if (context.owners.has("workerSession")) return "workerSession";
   if (context.owners.has("project")) return "project";
   return "agent";
 }
@@ -418,7 +421,7 @@ export function createUserMemory(store, input, actorId) {
   const classification = validateMemoryClassification(input);
   const preferenceScope = toolPreferenceScope(input.kind, input.content, input.preferenceScope);
   const memory = store.createMemory({ ...input, ...classification,
-    ...(preferenceScope && { structuredJson: { ...input.structuredJson, preferenceScope } }), taskId: input.ownerType === "task" ? input.ownerId : null,
+    ...(preferenceScope && { structuredJson: { ...input.structuredJson, preferenceScope } }), workerSessionId: input.ownerType === "workerSession" ? input.ownerId : null,
     sourceType: "user", sourceSessionId: input.sourceSessionId ?? null, trustLevel: "trusted" });
   store.createMemoryAudit({ memoryId: memory.id, action: "remember", actorType: "user", actorId, after: memory });
   return memory;
@@ -479,7 +482,7 @@ export function presentMemory(memory) {
     id: memory.id,
     ownerType: memory.owner_type,
     ownerId: memory.owner_id,
-    taskId: memory.task_id ?? null,
+    workerSessionId: memory.worker_session_id ?? null,
     kind: memory.kind,
     content: memory.content,
     structured: safeJson(memory.structured_json, {}),
@@ -524,7 +527,7 @@ function optionalText(value) {
 function optionalScope(value) {
   const normalized = optionalText(value);
   if (!normalized) return null;
-  if (!SCOPES.has(normalized)) throw operationError("INVALID_MEMORY_SCOPE", `Unsupported memory scope: ${normalized}`);
+  if (!MEMORY_OWNER_TYPES.includes(normalized)) throw operationError("INVALID_MEMORY_SCOPE", `Unsupported memory scope: ${normalized}`);
   return normalized;
 }
 
@@ -553,7 +556,7 @@ function digest(value) {
 }
 
 function locateRememberError(error, context, metadata, failureStage) {
-  const sessionId = context?.session?.id ?? optionalText(metadata?.sessionId) ?? "unknown";
+  const sessionId = context?.session?.id ?? optionalText(metadata?.sessionId) ?? "unbound";
   const projectId = context?.session?.projectId ?? optionalText(metadata?.projectId) ?? "none";
   if (!String(error.message).includes("[memory context:")) {
     error.message = `${error.message} [memory context: sessionId=${sessionId}, projectId=${projectId}, stage=${failureStage}]`;

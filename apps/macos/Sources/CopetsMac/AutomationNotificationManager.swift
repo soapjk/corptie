@@ -25,7 +25,7 @@ struct AutomationTerminalNotificationEvent: Equatable, Sendable {
               let object = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
               let payload = object["payload"] as? [String: Any],
               let task = payload["task"] as? [String: Any],
-              let automationID = nonEmpty(task["taskId"] as? String),
+              let automationID = nonEmpty(task["automationId"] as? String),
               let logicalSessionID = nonEmpty(task["logicalSessionId"] as? String) else { return nil }
         let kind: AutomationTerminalNotificationKind
         switch eventName {

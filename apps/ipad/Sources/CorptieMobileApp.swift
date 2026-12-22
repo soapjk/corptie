@@ -1123,7 +1123,7 @@ struct ConversationView: View {
                                         Task { await workspace.deleteUnreceivedMessage(connection,
                                             sessionID: sessionID, messageID: message.id) }
                                     } : nil, cancelQueued: workspace.capabilities?.cancelQueuedMessage == true
-                                        && (message.cancellableQueuedMessageTaskID != nil || message.receiptWaitTaskId != nil) ? {
+                                        && (message.cancellableQueuedMessageOperationID != nil || message.receiptWaitOperationId != nil) ? {
                                         Task { await workspace.cancelQueuedMessage(connection,
                                             sessionID: sessionID, messageID: message.id) }
                                     } : nil)
@@ -2554,7 +2554,7 @@ struct MobileMessageBubble: View {
                         copyTitle: "复制消息", selectTextTitle: "选择文本",
                         canCopy: !copyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                         delete: fromUser ? delete : nil, cancelQueued: fromUser ? cancelQueued : nil,
-                        cancelTitle: message.receiptWaitTaskId == nil ? "取消排队" : "结束等待",
+                        cancelTitle: message.receiptWaitOperationId == nil ? "取消排队" : "结束等待",
                         fork: canFork && ClientSessionForkAPI.isForkPoint(type: message.type,
                             role: message.presentationRole, turnStatus: message.turnStatus) ? {
                                 forkSelection = SessionForkSelection(sessionID: sessionID, itemID: message.id)

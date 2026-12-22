@@ -10,6 +10,10 @@ public struct ReliableOutgoingMessage: Codable, Sendable, Identifiable {
     public let deviceID: String
     public let sessionID: String
     public let displaySessionID: String
+    // Older runtime IDs are opaque. A retired Task key alone is never a delivery
+    // address, even if the display row is still present in the current inventory.
+    static func isSessionTarget(_ id: String) -> Bool { !id.isEmpty && !id.hasPrefix("task:") }
+    public var hasSessionTarget: Bool { Self.isSessionTarget(sessionID) }
     /// Only a pause observed at submission can be resumed by this message's receipt.
     public let resumeQueueGeneration: Int?
     public let createdAt: String
@@ -204,7 +208,7 @@ public actor ReliableMessageOutbox {
                                     messageID: String) throws -> ReliableOutgoingMessage? {
         guard var message = try pendingRecords(serverID: serverID, deviceID: deviceID).first(where: {
             $0.displaySessionID == sessionID && $0.messageID == messageID
-        }), message.state == .rejected || message.state == .blocked else { return nil }
+        }), message.hasSessionTarget, message.state == .rejected || message.state == .blocked else { return nil }
         message.state = .waiting
         message.errorCode = nil
         message.failureDetail = nil

@@ -1,29 +1,40 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {join,resolve} from 'node:path';
 import {isMainThread} from 'node:worker_threads';
-import { reserveStartupSession, failReservedSession } from './startupSessionIdentity.mjs';
+import { reserveStartupSession, failReservedSession, publishStartupWorker } from './startupSessionIdentity.mjs';
 import {authorizeStartupDatabase} from './projectSessionStartupDomain.mjs';
+import {canonicalJson, startupReceiptWorkerId, verifyStartupReceipt} from '../contracts/projectSessionStartupReceipt.mjs';
+import {parseJson} from './storedJson.mjs';
 class ManagedSandboxDatabase {
  constructor(store,{root,now}){if(isMainThread)throw new Error('Sandbox data requires database Worker.');this.store=store;this.root=root;this.clock=()=>now;}
- allocate(input){authorizeStartupDatabase(this.store,input.command);return this.#allocate(input);}
+ allocate(input) {
+   const authorization = authorizeStartupDatabase(this.store, input.command);
+   if (authorization.executionStrategy !== 'managedSandbox' || authorization.projectId !== input.authorization.projectId
+       || authorization.workspaceId !== input.workspaceId || authorization.workspaceRootPath !== input.authorization.workspaceRootPath) {
+     throw coded('START_TASK_STATE_CHANGED', 'Sandbox source Workspace changed.', 409);
+   }
+   return this.#allocate({ ...input, authorization });
+ }
  row(id){return this.#row(id);}
  view(row,replay){return this.#view(this.#row(row.execution_space_id),replay);}
- prepared(id){const current=this.#row(id);this.#assertNotDeleting(current.task_id);if(!['preparing','prepareFailed'].includes(current.status))throw coded('START_READY_COMMIT_CONFLICT','Sandbox phase changed.',409);return this.#update(id,{status:'preparing',preparedAt:this.clock(),errorCode:null,errorMessage:null});}
- bound(id,sessionId,effect){const row=this.#row(id),session=this.store.getSession(sessionId),logical=this.store.getLogicalSessionByLegacySessionId(sessionId);this.#assertNotDeleting(row.task_id);
-  if(row.status!=='preparing'||!session||session.taskId!==row.task_id||session.projectId!==row.project_id||resolve(logical?.activeBinding?.boundCwd??'')!==row.root_path)throw coded('START_SESSION_BIND_FAILED','Sandbox Session binding changed.',409);
+ prepared(id){const current=this.#row(id);this.#assertNotDeleting(current.worker_session_id);if(!['preparing','prepareFailed'].includes(current.status))throw coded('START_READY_COMMIT_CONFLICT','Sandbox phase changed.',409);return this.#update(id,{status:'preparing',preparedAt:this.clock(),errorCode:null,errorMessage:null});}
+ bound(id,sessionId,effect){const row=this.#row(id),session=this.store.getSession(sessionId),logical=this.store.getLogicalSessionByLegacySessionId(sessionId);this.#assertNotDeleting(row.worker_session_id);
+  if(row.status!=='preparing'||!session||session.awaitingStartupBinding||sessionId!==row.reserved_session_id
+    ||logical?.logicalSessionId!==row.worker_session_id||logical.activeBinding?.state!=='active'
+    ||session.sessionKind!=='worker'||session.workerSessionId!==row.worker_session_id||session.projectId!==row.project_id||resolve(logical?.activeBinding?.boundCwd??'')!==row.root_path)throw coded('START_SESSION_BIND_FAILED','Sandbox Session binding changed.',409);
   const result=this.#update(id,{status:'binding',sessionId,logicalSessionId:logical.logicalSessionId});this.settle(effect,{sessionId});return result;
  }
- released(id){const row=this.#row(id);if(this.store.getTask(row.task_id)?.deletion_status!=='deleting')throw coded('TASK_DELETE_FORBIDDEN','Task must be deleting.',403);return this.#update(id,{status:'released'});}
+ released(id){const row=this.#row(id);if(this.store.getWorkerSession(row.worker_session_id)?.deletion_status!=='deleting')throw coded('TASK_DELETE_FORBIDDEN','Task must be deleting.',403);return this.#update(id,{status:'released'});}
  failure(id,error){const row=this.#row(id);if(row.status==='ready')return row;
-  if(this.pendingEffect(id))throw Object.assign(coded('WORKSPACE_EFFECT_OUTCOME_UNKNOWN','Sandbox has an unresolved external effect.',409),{outcome:'unknown'});
+  if(this.pendingEffect(id))throw coded('WORKSPACE_EFFECT_OUTCOME_UNKNOWN','Sandbox has an unresolved external effect.',409);
   failReservedSession(this.store,row.reserved_session_id,error.message);
-  this.store.db.run("UPDATE tasks SET creation_state='failed',creation_error_code=? WHERE id=? AND creation_state='pending'",[error.code,row.task_id]);return this.#update(id,{status:'prepareFailed',errorCode:error.code,errorMessage:error.message});
+  this.store.db.run("UPDATE logical_sessions SET creation_state='failed',creation_error_code=? WHERE logical_session_id=? AND session_kind='worker' AND creation_state='pending' AND deleted_at IS NULL",[error.code,row.worker_session_id]);return this.#update(id,{status:'prepareFailed',errorCode:error.code,errorMessage:error.message});
  }
  pendingEffect(id){return this.store.selectOne("SELECT outbox_id FROM host_effect_outbox WHERE topic='sandbox-startup-effects' AND json_extract(payload_json,'$.owner')=? AND status='pending' LIMIT 1",[id]);}
  claim(id,phase){if(!['create-session','activate-session','compensate-session'].includes(phase))throw coded('START_EFFECT_PHASE_INVALID','Unknown sandbox phase.',409);
   const row=this.#row(id);if(!row||row.status==='ready'||row.status==='released')throw coded('START_READY_COMMIT_CONFLICT','Sandbox changed.',409);
-  if(phase==='create-session')this.#assertNotDeleting(row.task_id);
-  if(this.pendingEffect(id))throw Object.assign(coded('WORKSPACE_EFFECT_OUTCOME_UNKNOWN','A previous Sandbox effect has no receipt.',409),{outcome:'unknown'});
+  if(phase==='create-session')this.#assertNotDeleting(row.worker_session_id);
+  if(this.pendingEffect(id))throw coded('WORKSPACE_EFFECT_OUTCOME_UNKNOWN','A previous Sandbox effect has no receipt.',409);
   const effect={effectId:`sandbox-effect:${randomUUID()}`,claimId:randomUUID(),owner:id,phase};
   this.store.enqueueEventOutbox({outboxId:effect.effectId,topic:'sandbox-startup-effects',eventType:phase,createdAt:this.clock(),payload:{...effect,outcome:'executing'}});return effect;
  }
@@ -33,16 +44,20 @@ class ManagedSandboxDatabase {
  }
  ready(operationId,command,receipt,sessionId,effect){
   const row=this.#row(operationId),session=this.store.getSession(sessionId),logical=this.store.getLogicalSessionByLegacySessionId(sessionId);
-  this.#assertNotDeleting(command.taskId);
-  if(!row||row.task_id!==command.taskId||row.session_id!==sessionId||row.logical_session_id!==receipt.logicalSessionId||row.root_path!==receipt.canonicalWorkingDirectory||logical?.activeBinding?.bindingId!==receipt.providerBindingId||!session||session.taskId!==row.task_id)throw coded('START_READY_COMMIT_CONFLICT','Sandbox binding changed before ready.',409);
+  this.#assertNotDeleting(command.workerSessionId);
+  if(!row||row.worker_session_id!==command.workerSessionId||row.session_id!==sessionId||row.reserved_session_id!==sessionId
+    ||row.logical_session_id!==row.worker_session_id||row.logical_session_id!==logical?.logicalSessionId
+    ||row.logical_session_id!==receipt.logicalSessionId||row.project_id!==session?.projectId||session?.agentId!==command.assigneeAgentId
+    ||logical.activeBinding?.providerId!==command.providerId||logical.activeBinding?.state!=='active'||row.root_path!==receipt.canonicalWorkingDirectory||logical?.activeBinding?.bindingId!==receipt.providerBindingId||!session||session.workerSessionId!==row.worker_session_id)throw coded('START_READY_COMMIT_CONFLICT','Sandbox binding changed before ready.',409);
   const now=this.clock();
-  this.store.db.run("UPDATE execution_spaces SET status='ready',receipt_json=?,ready_at=?,updated_at=?,resource_version=resource_version+1 WHERE execution_space_id=? AND status='binding'",[stableJson(receipt),now,now,operationId]);requireSingleChange(this.store,'Sandbox ready claim changed.');
-  this.store.db.run("UPDATE tasks SET current_session_id=?,lifecycle_state='in_progress',execution_status=?,creation_state='ready',creation_error_code=NULL,main_agent_id=?,acceptance_assessment_json='{}',resource_version=resource_version+1,updated_at=? WHERE id=? AND archived=0 AND lifecycle_state='todo' AND current_session_id IS NULL AND COALESCE(deletion_status,'')=''",[sessionId,'idle',command.assigneeAgentId,now,command.taskId]);requireSingleChange(this.store,'Sandbox Task claim changed.');
+  this.store.db.run("UPDATE execution_spaces SET status='ready',receipt_json=?,ready_at=?,updated_at=?,resource_version=resource_version+1 WHERE execution_space_id=? AND status='binding'",[canonicalJson(receipt),now,now,operationId]);requireSingleChange(this.store,'Sandbox ready claim changed.');
+  publishStartupWorker(this.store, { workerSessionId: command.workerSessionId, sessionId,
+    projectId: row.project_id, agentId: command.assigneeAgentId, now });
   if (command.dispatchInitialTurn !== false) {
     this.store.enqueueEventOutbox({ outboxId: operationId, topic: "sandbox-initial-turn", sessionId,
       eventType: "dispatch", payload: { initialPrompt: command.initialPrompt ?? null }, createdAt: now });
   }
-  this.store.db.run('UPDATE agents SET current_session_id=?,updated_at=? WHERE agent_id=?',[sessionId,now,command.assigneeAgentId]);this.settle(effect,{ready:true});return this.#view(this.#row(operationId),false);
+  this.settle(effect,{ready:true});return this.#view(this.#row(operationId),false);
  }
   pendingTurns() {
     return this.store.selectAll("SELECT outbox_id AS id FROM event_outbox WHERE topic='sandbox-initial-turn' AND status='pending'");
@@ -51,13 +66,14 @@ class ManagedSandboxDatabase {
     this.store.db.run("UPDATE event_outbox SET status=?, last_error=?, published_at=? WHERE outbox_id=? AND topic='sandbox-initial-turn' AND status!='published'",
       [errorCode ? 'failed' : 'published', errorCode, this.clock(), id]);
   }
-  #assertNotDeleting(taskId) {
-    if (!this.store.getTask(taskId) || this.store.getTask(taskId).deletion_status === "deleting") throw coded("START_CANCELLED_FOR_DELETION", "启动已因删除任务而中断。", 409);
+  #assertNotDeleting(workerSessionId) {
+    const worker = this.store.getWorkerSession(workerSessionId);
+    if (!worker || worker.deletion_status) throw coded("START_CANCELLED_FOR_DELETION", "启动已因删除任务而中断。", 409);
   }
 
-  getReceipt({ startupOperationId, taskId = null } = {}) {
+  getReceipt({ startupOperationId, workerSessionId = null } = {}) {
     const row = this.#row(startupOperationId);
-    if (!row || (taskId && row.task_id !== taskId)) throw coded("START_REFERENCE_INVALID", "Managed Sandbox startup was not found.", 404);
+    if (!row || (workerSessionId && row.worker_session_id !== workerSessionId)) throw coded("START_REFERENCE_INVALID", "Managed Sandbox startup was not found.", 404);
     return this.#view(row, true);
   }
 
@@ -74,20 +90,24 @@ class ManagedSandboxDatabase {
   #allocate({ operationId, command, authorization, sourcePath, workspaceId, fingerprint }) {
     let row = this.#row(operationId);
     if (row) return row;
+    const worker = this.store.getWorkerSession(command.workerSessionId);
+    if (worker.active_thread_id || worker.deletion_status || worker.lifecycle_state !== "todo"
+        || this.store.selectOne("SELECT 1 FROM execution_spaces WHERE worker_session_id=? AND status IN ('preparing','binding','ready')", [worker.id]))
+      throw coded("START_ALREADY_IN_PROGRESS", "The Worker Session already owns an execution space.", 409);
     const rootPath = join(this.root, digest(operationId).slice(0, 32));
     const now = this.clock();
     const revision = digest(`${workspaceId}\0${authorization.workspaceUpdatedAt ?? ""}\0${sourcePath}`);
     this.store.db.run(
       `INSERT INTO execution_spaces (
-        execution_space_id, project_id, task_id, session_id, logical_session_id, workspace_id,
+        execution_space_id, project_id, worker_session_id, session_id, logical_session_id, workspace_id,
         strategy, status, root_path, source_workspace_path, base_workspace_revision,
         idempotency_key, request_fingerprint, receipt_json, error_code, error_message,
         resource_version, created_at, updated_at, prepared_at, ready_at, released_at
       ) VALUES (?, ?, ?, NULL, NULL, ?, 'managedSandbox', 'preparing', ?, ?, ?, ?, ?, NULL, NULL, NULL, 1, ?, ?, NULL, NULL, NULL)`,
-      [operationId, authorization.projectId, command.taskId, workspaceId, rootPath, sourcePath,
+      [operationId, authorization.projectId, command.workerSessionId, workspaceId, rootPath, sourcePath,
         revision, command.idempotencyKey, fingerprint, now, now]
     );
-    const reserved = reserveStartupSession(this.store, { task: this.store.getTask(command.taskId),
+    const reserved = reserveStartupSession(this.store, { task: worker,
       projectId: authorization.projectId, agentId: command.assigneeAgentId, providerId: command.providerId, title: command.title });
     this.store.db.run("UPDATE execution_spaces SET reserved_session_id=? WHERE execution_space_id=?", [reserved, operationId]);
     this.store.scheduleSave();
@@ -126,7 +146,20 @@ class ManagedSandboxDatabase {
         error: row.error_code ? { code: row.error_code, message: row.error_message } : null
       };
     }
-    const receipt = JSON.parse(row.receipt_json);
+    const receipt = parseJson(row.receipt_json, null);
+    if (!verifyStartupReceipt(receipt) || receipt.startupOperationId !== row.execution_space_id
+        || startupReceiptWorkerId(receipt) !== row.worker_session_id || receipt.logicalSessionId !== row.worker_session_id
+        || receipt.projectId !== row.project_id || receipt.canonicalWorkingDirectory !== row.root_path) {
+      throw coded("START_READY_COMMIT_CONFLICT", "Managed Sandbox receipt does not match its startup.", 409);
+    }
+    const session = this.store.getSession(row.session_id);
+    const logical = this.store.getLogicalSession(row.worker_session_id);
+    const binding = logical?.activeBinding;
+    if (!session || session.awaitingStartupBinding || session.workerSessionId !== row.worker_session_id
+        || logical?.legacySessionId !== session.id || binding?.state !== "active"
+        || binding.routingVersion !== logical.routingVersion || !binding.providerSessionId) {
+      throw coded("START_SESSION_BIND_FAILED", "Managed Sandbox no longer has an active route.", 409);
+    }
     const intent = receipt.initialTurnState === "pending" && this.store.selectOne(
       "SELECT status,last_error FROM event_outbox WHERE outbox_id=? AND topic='sandbox-initial-turn'", [row.execution_space_id]);
     return {
@@ -135,12 +168,12 @@ class ManagedSandboxDatabase {
       receipt,
       operation: {
         startupOperationId: row.execution_space_id,
-        taskId: row.task_id,
+        workerSessionId: row.worker_session_id,
         state: row.status,
         resourceVersion: row.resource_version
       },
-      session: this.store.getSession(row.session_id),
-      task: this.store.getTask(row.task_id),
+      session,
+      task: this.store.getWorkerSession(row.worker_session_id),
       turnDispatch: {
         status: intent ? (intent.status === "published" ? "accepted" : intent.status) : receipt.initialTurnState,
         errorCode: intent?.last_error ?? null
@@ -150,11 +183,6 @@ class ManagedSandboxDatabase {
 
 }
 function digest(value) { return createHash("sha256").update(String(value)).digest("hex"); }
-function stableJson(value) {
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
-  if (!value || typeof value !== "object") return JSON.stringify(value);
-  return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(",")}}`;
-}
 function required(value, field) {
   const text = typeof value === "string" ? value.trim() : "";
   if (!text) throw coded("START_REFERENCE_INVALID", `${field} is required.`, 400);
@@ -181,6 +209,6 @@ recordManagedSandboxFailure:(store,context,...args)=>new ManagedSandboxDatabase(
 claimManagedSandboxEffect:(store,context,...args)=>new ManagedSandboxDatabase(store,context).claim(...args),
 settleManagedSandboxEffect:(store,context,...args)=>new ManagedSandboxDatabase(store,context).settle(...args),
 commitManagedSandboxReady:(store,context,...args)=>new ManagedSandboxDatabase(store,context).ready(...args),
-listTaskManagedSandboxStartups:(store,taskId)=>store.selectAll("SELECT execution_space_id FROM execution_spaces WHERE task_id=? AND status IN ('preparing','binding')",[taskId]),
-listTaskManagedSandboxResources:(store,taskId)=>store.selectAll("SELECT execution_space_id,root_path FROM execution_spaces WHERE task_id=? AND strategy='managedSandbox' AND status<>'released'",[taskId])
+listWorkerSessionManagedSandboxStartups:(store,workerSessionId)=>store.selectAll("SELECT execution_space_id FROM execution_spaces WHERE worker_session_id=? AND status IN ('preparing','binding')",[workerSessionId]),
+listWorkerSessionManagedSandboxResources:(store,workerSessionId)=>store.selectAll("SELECT execution_space_id,root_path FROM execution_spaces WHERE worker_session_id=? AND strategy='managedSandbox' AND status<>'released'",[workerSessionId])
 });

@@ -20,7 +20,9 @@ struct ConversationInspectorTests {
         #expect(desktop.contains("if hasPendingScheduledWake {"))
         #expect(desktop.contains("ConsoleScheduledWakeIcon(isActive: scenePhase == .active && isPresentationActive)"))
         #expect(mobile.contains("let task = workspace.tasks.first(where: { $0.id == session?.workerSessionId })"))
-        #expect(mobile.contains("if task?.hasPendingScheduledWake == true {"))
+        #expect(mobile.contains("return (title, session, task?.hasPendingScheduledWake == true)"))
+        #expect(mobile.contains("let (title, _, scheduled) = headerInfo"))
+        #expect(mobile.contains("if scheduled {"))
         #expect(mobile.contains("ScheduledWakeIcon(isActive: scenePhase == .active)"))
         for source in [desktop, mobile] {
             #expect(source.contains(".accessibilityIdentifier(\"conversation-task-scheduled-wake\")"))
@@ -35,7 +37,8 @@ struct ConversationInspectorTests {
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/CorptieConversation/ConversationWorktreeCard.swift")
         let source = try String(contentsOf: sourceURL, encoding: .utf8)
-        #expect(source.contains("Toggle(localize(tree.hierarchy == nil ? \"自动同步主分支\" : \"自动跟随父分支\")"))
+        #expect(source.contains(#"private var targetBranch: String { detail?.targetBranch ?? "—" }"#))
+        #expect(source.contains(#"Toggle(localize("自动跟随") + " " + targetBranch, isOn: Binding("#))
         #expect(source.contains("detail?.autoFollow?.enabled == true"))
         #expect(source.contains("if !tree.isMain, tree.hierarchy?.role != \"parent\", detail?.autoFollow != nil"))
         #expect(source.contains("setAutoFollow(sessionID: sessionID, worktreeID: worktreeID, enabled: enabled)"))
@@ -155,7 +158,7 @@ struct ConversationInspectorTests {
         #expect(source.contains("Button { isExpanded.toggle() } label:"))
         #expect(source.contains("header.frame(maxWidth: .infinity, alignment: .leading)"))
         #expect(source.contains(".contentShape(Rectangle())"))
-        #expect(source.contains(".accessibilityValue(isExpanded ? \"已展开\" : \"已收起\")"))
+        #expect(source.contains(#".accessibilityValue(isExpanded ? strings("已展开") : strings("已收起"))"#))
     }
 
     @Test func taskSummaryUsesRevisionAndInterventionConsistently() {

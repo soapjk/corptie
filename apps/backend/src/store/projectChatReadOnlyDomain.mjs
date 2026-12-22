@@ -42,7 +42,7 @@ export function createProjectChatReadOnlyDomain(store, { terminal }) {
       const blocker = projectChatReadOnlyRestriction(store, reference, operation, {inspectOwnedConflict});
       return includeBlocker ? blocker : Boolean(blocker);
     },
-    beginProjectChatReadOnlyTurn({ reference, turnId, taskId = null, operationClaim = null, deliveryId = null, operation = null, beforeId = null }) {
+    beginProjectChatReadOnlyTurn({ reference, turnId, operationId = null, operationClaim = null, deliveryId = null, operation = null, beforeId = null }) {
       const session = current(reference);
       const previous = store.getSessionTurn(reference.sessionId, reference.bindingId, turnId);
       if (terminalStatuses.has(previous?.execution_status)) return { replay: true };
@@ -53,11 +53,11 @@ export function createProjectChatReadOnlyDomain(store, { terminal }) {
       const receiptKey = `projectchat-readonly:${reference.bindingId}:${turnId}`;
       store.setRuntimeState(receiptKey, { claimId, phase: "running", startedAt, sessionId: session.id });
       save(reference, turnId, "running", startedAt);
-      if (taskId) {
-        const task = store.getAgentTask(taskId);
+      if (operationId) {
+        const task = store.getAgentTask(operationId);
         if (task?.sessionId !== session.id || task.status !== "running" || !operationClaim
           || operationClaim.sessionId !== task.sessionId || operationClaim.startedAt !== (task.startedAt ?? null)) fail("SESSION_BINDING_CHANGED");
-        store.updateAgentTask(taskId, { targetTurnId: turnId });
+        store.updateAgentTask(operationId, { targetTurnId: turnId });
       }
       const delivery = deliveryId ? store.getMessageDelivery(deliveryId) : null;
       if (delivery?.status === "dispatching" && delivery.sessionId === session.id

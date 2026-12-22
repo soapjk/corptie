@@ -374,6 +374,7 @@ public struct ClientEntityRequest: Codable, Sendable, Equatable {
 public struct ClientEntityCommandResult: Codable, Sendable, Equatable {
     public let logicalSessionId: String?
     public let coordinationEnabled: Bool?
+    public let ownershipRevision: Int?
     public let resourceVersion: Int?
     public let sessionId: String?
     public let workerSessionId: String?
@@ -386,7 +387,7 @@ public struct ClientEntityCommandResult: Codable, Sendable, Equatable {
     public let state: String?
 }
 
-/// A mode belongs to a logical Session. A Task can outlive its current Session.
+/// A mode belongs to the logical session and its current binding.
 public struct ClientSessionSuperMode: Equatable, Sendable {
     public let ownerID: String
     public let sessionID: String
@@ -420,7 +421,7 @@ public struct ClientSessionSuperMode: Equatable, Sendable {
     public init?(result: ClientEntityCommandResult) {
         guard let owner = try? ClientSessionOwnershipContract.requireLogicalID(result.logicalSessionId),
               let id = result.sessionId, !id.isEmpty, let value = result.coordinationEnabled,
-              let version = result.resourceVersion, version >= 0 else { return nil }
+              let version = result.ownershipRevision ?? result.resourceVersion, version >= 0 else { return nil }
         ownerID = owner
         sessionID = id
         workerSessionID = result.workerSessionId
@@ -435,7 +436,7 @@ public struct ClientSessionSuperMode: Equatable, Sendable {
 
     public func confirms(_ receipt: ClientCommandReceipt, requestID: String, enabled target: Bool) -> Bool {
         guard receipt.schemaVersion == 1, receipt.requestId == requestID,
-              receipt.kind == ClientWorkerSessionCommand.update.kind, receipt.status == "completed",
+              receipt.journalKind == ClientWorkerSessionCommand.update.kind, receipt.status == "completed",
               let result = receipt.entityResult, let updated = Self(result: result) else { return false }
         return updated.enabled == target && updated.supersedes(self)
     }
@@ -473,6 +474,7 @@ extension ClientWorkerSessionManagement.WorkerSessionDetail {
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decode(String.self, forKey: .id)
+        logicalSessionId = try values.decodeIfPresent(String.self, forKey: .logicalSessionId)
         projectId = try values.decode(String.self, forKey: .projectId)
         title = try values.decode(String.self, forKey: .title)
         priority = try values.decode(String.self, forKey: .priority)
@@ -498,7 +500,7 @@ extension ClientProjectManagement {
 
 extension ClientEntityCommandResult {
     private enum CodingKeys: String, CodingKey {
-        case logicalSessionId, coordinationEnabled, resourceVersion
+        case logicalSessionId, coordinationEnabled, ownershipRevision, resourceVersion
         case sessionId, workerSessionId, projectId, title, name, archived
         case status, operationId, state
     }
@@ -507,6 +509,7 @@ extension ClientEntityCommandResult {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         logicalSessionId = try values.decodeIfPresent(String.self, forKey: .logicalSessionId)
         coordinationEnabled = try values.decodeIfPresent(Bool.self, forKey: .coordinationEnabled)
+        ownershipRevision = try values.decodeIfPresent(Int.self, forKey: .ownershipRevision)
         resourceVersion = try values.decodeIfPresent(Int.self, forKey: .resourceVersion)
         sessionId = try values.decodeIfPresent(String.self, forKey: .sessionId)
         workerSessionId = try values.decodeIfPresent(String.self, forKey: .workerSessionId)

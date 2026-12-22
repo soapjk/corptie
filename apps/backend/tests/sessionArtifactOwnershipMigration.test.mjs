@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { addWorker, upgrade, v48 } from "./helpers/sessionIdentityFixture.mjs";
+import { addWorker, installV48, upgrade, v48 } from "./helpers/sessionIdentityFixture.mjs";
+import { CorptieStore } from "../src/store/corptieStore.mjs";
+import { ArtifactService } from "../src/application/artifactService.mjs";
 import { inspectSessionOwnershipCutover } from "../src/store/sessionOwnershipCutover.mjs";
 
 function artifact(db, owner, id) {
@@ -14,6 +16,29 @@ function artifact(db, owner, id) {
       revocation_reason,resource_version)
     VALUES(?,?,'p',?,'handoff',1,'fixed',1,'user','then','later','admin','withdrawn',5)`, ["ref:"+id,id,owner]);
 }
+
+test("session directories take precedence over redundant v48 parent directories without moving files", async t => {
+  const db = await v48(t);
+  db.run(`INSERT INTO tasks(id,project_id,main_agent_id,created_at,updated_at) VALUES
+    ('first','p','agent:1','then','now'),('second','p','agent:1','then','now')`);
+  addWorker(db, "first", "session:public", "logical:first");
+  addWorker(db, "second", "session:another", "logical:second");
+  artifact(db, "first", "one");
+  artifact(db, "second", "two");
+  db.run(`INSERT INTO artifact_storage_directories VALUES
+    ('task','first','abcd','First--t_abcd'),
+    ('task','second','same','Second--t_same'),
+    ('session','session:public','same','Public--s_same')`);
+  const versions = db.all("SELECT * FROM artifact_versions ORDER BY artifact_id");
+  upgrade(db);
+  assert.deepEqual(db.all("SELECT * FROM artifact_storage_directories"), [
+    { entity_kind: "session", entity_id: "session:public", directory_key: "same", directory_name: "Public--s_same" }
+  ]);
+  assert.deepEqual(db.all("SELECT * FROM artifact_versions ORDER BY artifact_id"), versions);
+  assert.deepEqual(db.all("SELECT bound_session_id FROM artifacts ORDER BY artifact_id").map(r => r.bound_session_id),
+    ["session:public", "session:another"]);
+  assert.deepEqual(db.all("PRAGMA foreign_key_check"), []);
+});
 
 test("private artifacts stay private for unstarted, deleted, delegated and failed-delete workers", async t => {
   const db = await v48(t);
@@ -84,6 +109,51 @@ test("private artifacts stay private for unstarted, deleted, delegated and faile
   assert.equal(inspectSessionOwnershipCutover(db.database).ready,true);
   assert.throws(()=>db.run("DELETE FROM logical_sessions WHERE logical_session_id=?",[ids.new]),/ARTIFACT_DEPENDENCY/);
   assert.deepEqual(db.all("PRAGMA foreign_key_check"),[]);
+});
+
+test("a deleted v48 owner leaves only its explicit recipient authorized until that grant is revoked", async t => {
+  const store = new CorptieStore({ dbPath:":memory:", configPath:"/unused-ownership-config", manageProcessEnvironment:false });
+  t.after(() => store.close());
+  await store.initialize({ resolveDataPath:false, performMigrations:false, initializeRuntimeIndexes:false });
+  const db = store.db;
+  installV48(db);
+  db.run(`INSERT INTO tasks(id,project_id,main_agent_id,created_at,updated_at,deletion_status)
+    VALUES ('gone','p','agent:1','then','now','deleted'),('peer','p','agent:1','then','now',NULL),
+      ('sibling','p','agent:1','then','now',NULL)`);
+  for (const name of ["peer","sibling"]) addWorker(db, name, "session:"+name, "logical:"+name);
+  artifact(db,"gone","artifact:private");
+  db.run(`INSERT INTO artifact_references(reference_id,artifact_id,project_id,task_id,relation,required,
+      version_policy,pinned_version,authorized_by_actor_id,authorized_at,resource_version)
+    VALUES ('artifact_reference:peer','artifact:private','p','peer','test_plan',1,'fixed',1,'user','then',3)`);
+  store.migrate();
+  const service = new ArtifactService({store});
+  function actor(name) {
+    const sessionId = "session:"+name, logicalSessionId = "logical:"+name;
+    const route = store.createLogicalSessionRoute({logicalSessionId,legacySessionId:sessionId,providerId:"test",
+      providerThreadId:"thread:"+name,sessionKind:"worker",projectId:"p",boundCwd:"/fixture"});
+    return {sessionId,logicalSessionId,providerBindingId:route.activeBinding.bindingId};
+  }
+  const peer = actor("peer"), sibling = actor("sibling");
+  const retired = db.get("SELECT logical_session_id FROM logical_sessions WHERE deletion_status='deleted'").logical_session_id;
+  const pin = {referenceId:"artifact_reference:peer",version:1,turnExecutionId:"turn:read"};
+  const read = (context, changes) => service.prepareReadDatabase(context,"artifact:private",{...pin,...changes});
+  const original = store.getArtifact("artifact:private");
+  assert.equal(original.boundSessionId,retired);
+  assert.equal(original.visibility,"session_private");
+  assert.equal(store.getWorkerSession(retired),null);
+  assert.equal(read(peer).authorized.reference.sessionId,peer.sessionId);
+  assert.throws(() => read(peer,{version:2}), {code:"ARTIFACT_VERSION_NOT_PINNED"});
+  assert.throws(() => read(sibling), {code:"ARTIFACT_NOT_FOUND_OR_FORBIDDEN"});
+  assert.throws(() => read({logicalSessionId:retired}), {code:"ARTIFACT_SESSION_BINDING_INVALID"});
+  assert.throws(() => service.revokeReference(sibling,pin.referenceId,"forged"), {code:"ARTIFACT_REFERENCE_READ_ONLY"});
+  const grant = service.revokeReference({kind:"local_user",actorId:"admin",projectId:"p"},pin.referenceId,"withdrawn");
+  assert.equal(grant.pinnedVersion,1);
+  assert.equal(grant.revokedByActorId,"admin");
+  assert.throws(() => read(peer), {code:"ARTIFACT_NOT_FOUND_OR_FORBIDDEN"});
+  assert.deepEqual(store.getArtifact(original.artifactId),original);
+  assert.equal(store.getArtifactReference("ref:artifact:private").revokedAt,"later");
+  assert.equal(upgrade(db),false);
+  assert.deepEqual(store.getArtifactReference(pin.referenceId), grant);
 });
 
 for (const [table,column] of [["artifacts","bound_session_id"],["artifact_references","session_id"]]) {

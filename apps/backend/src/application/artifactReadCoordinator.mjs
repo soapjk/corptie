@@ -240,8 +240,10 @@ export function artifactPageKey(input = {}) {
 // own continuation proof, validated against its current authorization revision.
 export function artifactReceiptForGrant(store, pageId, input) {
   const first = store.getArtifactReadReceipt?.(pageId);
-  const separate = first && first.referenceId !== input.referenceId;
-  const readReceiptId = separate ? pageId + ":grant:" + input.referenceId : pageId;
+  // A surviving pin may be reauthorized after ownership changes. Keep its
+  // current proof separate while charging the same immutable page only once.
+  const separate = first && (first.referenceId !== input.referenceId || first.authorizationRevision !== input.authorizationRevision);
+  const readReceiptId = separate ? pageId + ":grant:" + input.authorizationRevision : pageId;
   const receipt = separate ? store.getArtifactReadReceipt(readReceiptId) : first;
   if (receipt && !receiptMatchesInput(receipt, input)) {
     throw artifactError("ARTIFACT_READ_RECEIPT_INVALID", "Artifact receipt does not match the authorized page.", 409);

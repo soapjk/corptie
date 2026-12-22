@@ -76,6 +76,7 @@ import { createCodexTurnDispatcher } from "./adapters/codexTurnDispatcher.mjs";
 import { createCodexSessionCreator } from "./adapters/codexSessionCreator.mjs";
 import { parseChoiceStageWithConfiguredParser } from "./adapters/choiceParser.mjs";
 import { createCodexChoiceProjection } from "./adapters/codexChoiceProjection.mjs";
+import { resolveActiveSessionReference, resolveHistoricalSessionReference } from "./agent-provider/sessionBindingRepository.mjs";
 import { createSessionApplicationComposition } from "./application/sessionApplicationComposition.mjs";
 import { createSessionForkOperations } from "./application/sessionForkOperations.mjs";
 import { createForkWorktree } from "./runtime/forkWorktree.mjs";
@@ -171,6 +172,7 @@ import { ProjectApplicationService } from "./application/projectApplicationServi
 import { createAndStartWorkerSession } from "./application/taskCreationApplicationService.mjs";
 import { ChildDeliveryApprovalService } from "./application/childDeliveryApprovalService.mjs";
 import { ChildTaskDeliveryService } from "./application/childTaskDeliveryService.mjs";
+import { waitingForConflictRepair } from "./domain/childDeliveryJob.mjs";
 let childTaskDeliveryService = null;
 let taskCoordinationService = null;
 import { SessionRuntimeReleaseService } from "./application/sessionRuntimeReleaseService.mjs";
@@ -2137,7 +2139,10 @@ function makeCoordinationEffectDispatcher() {
       "integration.answer": input => worktreeIntegrationJobService.resumeConflictAnswer(input),
       "child.shadow_blocked": async ({ operationId, revision, updatedAt }) => {
         const operation = await childTaskDeliveryService.repository.getOperation(operationId);
-        if (operation?.state === "blocked" && (updatedAt ? operation.updatedAt === updatedAt : operation.revision === revision)) await shadowSessionService.deliveryBlocked(operation, sessionMailbox);
+        if ((operation?.state === "blocked" || waitingForConflictRepair(operation)) &&
+            (updatedAt ? operation.updatedAt === updatedAt : operation.revision === revision)) {
+          await shadowSessionService.deliveryBlocked(operation, sessionMailbox);
+        }
       },
       "child.reclaim": input => childTaskReclamationService.executeEffect(input),
       "child.purge_page": ({ workerSessionId }) => childTaskReclamationService.purgePage(workerSessionId)
@@ -2539,38 +2544,12 @@ async function getUnifiedSessionSnapshot(sessionId) {
 }
 
 
-async function requireAsyncSessionReference(sessionId, { storedRead = false, includeLogicalRoute = false, includeReadinessContract = false, prepareMessage = false } = {}) {
-  const data = await domainStore.getSessionReferenceData(sessionId, { includeReadinessContract, prepareMessage });
-  if (!data) throw Object.assign(new Error("Session not found."), { code: "SESSION_NOT_FOUND", statusCode: 404 });
-  const { session, logical } = data;
-  if (session.awaitingStartupBinding) {
-    if (!storedRead) throw Object.assign(new Error(session.sendUnavailableReason), { code: "SESSION_NOT_READY", statusCode: 409 });
-    return { sessionId: data.sessionId, logicalSessionId: null, providerSessionId: null,
-      providerId: session.external?.provider, metadata: { session } };
-  }
-  const binding = logical?.activeBinding;
-  const providerId = binding?.providerId ?? agentProviderRegistry.resolveId(session.external?.provider, { useDefault: true });
-  const providerSessionId = binding?.providerSessionId ?? session.external?.threadId ?? session.external?.sessionId ?? data.sessionId;
-  if (!providerId || !providerSessionId) throw Object.assign(new Error("Session not found."), { code: "SESSION_NOT_FOUND", statusCode: 404 });
-  return { ...(includeReadinessContract && { readinessContractRevision: data.readinessContractRevision }),
-    ...(prepareMessage && { preparedMessagePolicy: data.preparedMessagePolicy }),
-    sessionId: data.sessionId, logicalSessionId: logical?.logicalSessionId ?? null,
-    requestedSessionId: data.requestedSessionId, bindingId: binding?.bindingId ?? null,
-    providerId, providerSessionId, routingVersion: logical?.routingVersion ?? null,
-    metadata: { session, ...(includeLogicalRoute && {logicalRoute: logical}), providerMetadata: binding?.providerMetadata ?? {}, legacySessionId: data.sessionId } };
+async function requireAsyncSessionReference(sessionId, options) {
+  return resolveActiveSessionReference(domainStore, agentProviderRegistry, sessionId, options);
 }
 
-
-
 async function requireAsyncSessionBinding(sessionId, bindingId) {
-  const data = await domainStore.getHistoricalSessionReferenceData(sessionId, bindingId);
-  if (!data) return null;
-  const { session, logical, binding } = data;
-  return { sessionId: data.sessionId, requestedSessionId: data.requestedSessionId,
-    logicalSessionId: logical.logicalSessionId, bindingId: binding.bindingId, providerId: binding.providerId,
-    providerSessionId: binding.providerSessionId, routingVersion: binding.routingVersion,
-    metadata: { session, providerMetadata: binding.providerMetadata ?? {}, legacySessionId: data.sessionId,
-      binding, historical: binding.state !== "active" } };
+  return resolveHistoricalSessionReference(domainStore, sessionId, bindingId);
 }
 
 // Turn-change review/undo is Provider-neutral orchestration. Only the stored

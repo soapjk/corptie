@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createHostToolCatalog } from "../src/application/hostToolCatalogComposition.mjs";
-import { createSessionTaskCommands } from "../src/application/sessionTaskCommands.mjs";
+import { createWorkerSessionCommands } from "../src/application/sessionTaskCommands.mjs";
 import { createAsyncSessionToolContextResolver } from "../src/application/sessionToolScope.mjs";
 import { ToolHostService } from "../src/application/toolHostService.mjs";
 import { CollaborationCore } from "../src/collaboration/collaborationCore.mjs";
@@ -34,6 +34,16 @@ async function fixture({ child = true } = {}) {
   const dbPath = join(directory, "db.sqlite");
   const configPath = join(directory, "config.json");
   const store = new CorptieStore({ dbPath, configPath });
+  try {
+    return await initializeFixture(store, directory, dbPath, configPath, child);
+  } catch (error) {
+    await store.close();
+    await rm(directory, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+async function initializeFixture(store, directory, dbPath, configPath, child) {
   await store.initialize();
   const entities = new ProjectApplicationService({ store:projectWorkspaceTestStore(store) });
   const agent = store.createAgent({
@@ -84,7 +94,7 @@ test("macOS direct intent is target-bound, one-time, audited, and idempotently r
     assert.equal(f.store.listWorkerSessionCompletionOperations(f.task.id).length, 1);
     assert.throws(
       () => f.store.db.run("UPDATE session_completion_operations SET result='rejected' WHERE operation_id=?", [first.operation.operationId]),
-      /TASK_COMPLETION_AUDIT_IMMUTABLE/
+      /WORKER_SESSION_COMPLETION_AUDIT_IMMUTABLE/
     );
   } finally {
     await f.store.close();
@@ -277,7 +287,7 @@ async function sessionFixture(t) {
     await f.store.close();
     await rm(f.directory, { recursive: true, force: true });
   });
-  const sessionId = "provider-session:completion";
+  const sessionId = f.task.id;
   const logicalSessionId = f.task.id;
   const agentId = f.agent.agentId;
   f.store.createSession({
@@ -302,7 +312,7 @@ async function sessionFixture(t) {
 test("a stale tool call at turn end leaves the next user instruction queued and the binding available", async t => {
   const f = await sessionFixture(t);
   const store = projectWorkspaceTestStore(f.store);
-  const commands = createSessionTaskCommands({
+  const commands = createWorkerSessionCommands({
     store, childDeliveryApprovalService: f.service, presentTaskForClient: presentTaskAcceptance
   });
   const host = new ToolHostService({
@@ -314,7 +324,7 @@ test("a stale tool call at turn end leaves the next user instruction queued and 
     tool: "corptie_tool_call", arguments: { tool: "corptie_task_complete", arguments: f.input }
   });
   const {sessionId, logicalSessionId} = f.metadata;
-  f.store.enqueueAgentTask({taskId:"next",agentId:f.agent.agentId,sessionId,kind:"user",
+  f.store.enqueueAgentTask({operationId:"next",agentId:f.agent.agentId,sessionId,kind:"user",
     text:"中英文",source:{type:"desktop"},priority:100});
   await assert.rejects(invoke(), { code: "SESSION_TOOL_FORBIDDEN" });
   assert.equal(f.service.completeFromSession,undefined);
