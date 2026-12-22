@@ -366,7 +366,7 @@ test('legacy page four resumes indexed inbox cleanup through all three ownership
 });
 
 test('the background sweep resumes old RESTRICT jobs, removing publish receipts and preserving artifacts', async t => {
-  const { store, seed, input, agent } = await fixture(t);
+  const { store, seed, input, agent, resolve } = await fixture(t);
   const { logicalSessionCleanupStage } = await import('../src/store/sessionErasure.mjs');
   const project = seed.createProject({ name: 'Deletion_project', contributorAgentIds: [agent.agentId] });
   const logical = 'logical:delete';
@@ -383,12 +383,18 @@ test('the background sweep resumes old RESTRICT jobs, removing publish receipts 
     seed.db.run(`INSERT INTO artifact_read_receipts VALUES (?, 'other', 'binding', 'turn', 'a', 1, 0, 1, 'text', ?, 'rev', 'ts')`,[id,id]);
   }
   seed.db.run("INSERT INTO child_progress_resolved_notices VALUES('notice',?,'ts')",[input.id]);
-  const job = { sessionId: input.id, logicalSessionId: logical, historyPage: 99, cleanupStage: logicalSessionCleanupStage - 1 };
-  seed.db.run("INSERT INTO session_erasure_jobs VALUES (?,?,?,?)", [input.id, logical, null, JSON.stringify(job)]);
+  // A suspended job has already retired its binding. Simulate only the old cursor.
+  const job = await store.removeSessionApplicationBinding(await resolve(input.id));
+  assert.equal(job.logicalSessionId, logical);
+  assert.equal(seed.getSession(input.id), null);
+  seed.db.run(`UPDATE session_erasure_jobs
+    SET targets_json=json_set(targets_json, '$.historyPage', 99, '$.cleanupStage', ?)
+    WHERE session_id=? AND logical_id=?`, [logicalSessionCleanupStage - 1, input.id, logical]);
   const available = () => store.listSessionErasures(null, { independentOnly: true });
   assert.deepEqual(await available(), [{ session_id: input.id }]);
   assert.equal((await store.drainSessionErasurePage(input.id)).cleanupStage, logicalSessionCleanupStage);
   assert.deepEqual(await available(), [{ session_id: input.id }]);
+  assert.equal(seed.selectOne("SELECT COUNT(*) n FROM artifact_session_publish_operations").n, 1);
   while ((await store.drainSessionErasurePage(input.id))?.historyPage != null) {}
   assert.equal(seed.selectOne("SELECT COUNT(*) n FROM artifact_session_publish_operations").n, 0);
   assert.equal(seed.selectOne("SELECT COUNT(*) n FROM artifact_versions WHERE artifact_id='a'").n, 1);
