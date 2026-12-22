@@ -9,5 +9,5 @@ export const migrations = Object.freeze([
   Object.freeze({ version: 48, id: "session-cleanup", file: "./versions/0048-session-cleanup.mjs",
     sha256: "bb7c7f8388324535c310837c10ff4269ce5b21ee1edf58af0b5bcbcd56fe8801", load: () => require("./versions/0048-session-cleanup.mjs") }),
   Object.freeze({ version: 49, id: "session-identity", file: "./versions/0049-session-identity.mjs",
-    sha256: "4e8485c5e2a2380d6949366b4c466ce32aaf7914a6519ceda133932628ea1888", load: () => require("./versions/0049-session-identity.mjs") }),
+    sha256: "f9d7eeb685fa1c263e2a435fe86c2b2815660f65970c2c6db5fbdd32a2dac816", load: () => require("./versions/0049-session-identity.mjs") }),
 ]);
