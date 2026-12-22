@@ -70,7 +70,7 @@ export function createProjectCodeHostNamespace(options = {}) {
   }
   const authorize = ({ tool, metadata }) => Boolean(metadata?.logicalSessionId)
     && (tool === "corptie_project_code_read"
-      || Boolean(metadata.sessionKind === "worker" && metadata.taskId && metadata.projectId));
+      || Boolean(metadata.sessionKind === "worker" && metadata.workerSessionId && metadata.projectId));
   return Object.freeze({
     id: "project-code",
     tools: projectCodeDynamicTools,

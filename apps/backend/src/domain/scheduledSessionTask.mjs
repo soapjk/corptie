@@ -5,7 +5,7 @@ const ACTION_TYPES = new Set(["queueSessionMessage", "activateSession", "localNo
 export function validateScheduledSessionTaskInput(input = {}, options = {}) {
   const now = options.now instanceof Date ? options.now : new Date(options.now ?? Date.now());
   rejectUnknown(input, new Set([
-    "taskId", "automationId", "name", "logicalSessionId", "message", "scheduleType", "trigger",
+    "automationId", "name", "logicalSessionId", "message", "scheduleType", "trigger",
     "runAt", "delaySeconds", "intervalSeconds", "timezone", "missedPolicy", "misfirePolicy",
     "expiresAt", "expiresAfterSeconds",
     "condition", "conditions", "process", "actions", "maxRetries", "maxConcurrentRuns",

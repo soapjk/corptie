@@ -31,6 +31,14 @@ export function verifyStartupSchema(db, version) {
   // adds fields that the current INSERT cannot reference until the last step.
   if (version < EXPECTED_SCHEMA_VERSION) return;
   try {
+    if (version >= 49) {
+      if (db.get(`SELECT 1 FROM sqlite_schema WHERE name IN ('tasks','task_presentation','task_start_sessions',
+          'task_start_title_inputs','legacy_session_resolution','scheduled_session_tasks') LIMIT 1`))
+        throw new Error("Obsolete owner schema");
+      db.get(`EXPLAIN SELECT l.legacy_session_id,l.role_id,l.ownership_revision,l.parent_logical_session_id,
+          l.source_worker_session_id,o.operation_id,a.automation_id
+        FROM logical_sessions l,agent_operations o,session_automations a WHERE 0`);
+    }
     db.get("EXPLAIN " + startupAllocationSql);
   } catch (cause) {
     throw schemaError("SCHEMA_INVALID", `Database v${version} cannot compile the startup allocation: ${cause.message}`, cause);

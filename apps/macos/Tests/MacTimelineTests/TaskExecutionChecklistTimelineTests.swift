@@ -14,7 +14,7 @@ final class TaskExecutionChecklistTimelineTests: XCTestCase {
         }
         let fields: [String: Any] = ["id": "checklist:timeline-test:\(count)", "turnId": "turn:one",
             "turnStatus": "completed", "type": "executionChecklist", "title": "执行清单", "text": "执行清单", "status": "completed",
-            "executionPlan": ["schemaVersion": 1, "planId": "checklist:timeline-test:\(count)", "taskId": "task:one",
+            "executionPlan": ["schemaVersion": 1, "planId": "checklist:timeline-test:\(count)", "workerSessionId": "session:one",
                 "revision": revision, "closed": closed, "lifecycle": "active", "completedCount": 0,
                 "updatedAt": "2026-11-04T00:00:00Z", "steps": steps]]
         return try JSONDecoder().decode(CodexThreadItem.self, from: JSONSerialization.data(withJSONObject: fields))
@@ -211,15 +211,31 @@ final class TaskExecutionChecklistTimelineTests: XCTestCase {
     private var builder: ConversationNativeRowBuilder {
         .init(sessionTitle: "Session", workingDirectory: nil, allowsFork: false, forkUnavailableReason: nil, imageURL: { _ in nil })
     }
-    func testCloseEventDeliversTheClosedBatchToCardOwnersImmediately() async throws {
-        let plan = try XCTUnwrap(item(count: 8, closed: true).executionPlan)
-        let payload = try JSONSerialization.jsonObject(with: JSONEncoder().encode(plan))
-        let data = try JSONSerialization.data(withJSONObject: ["payload": ["taskId": "task:one", "checklist": payload]])
-        let router = BackendEventRouter(ports: .init(channelMessage: { _ in }, loadSettings: {},
+    private func makeEventRouter() -> BackendEventRouter {
+        BackendEventRouter(ports: .init(channelMessage: { _ in }, loadSettings: {},
             syncNewSessionDefaults: {}, loadProviders: {}, loadAutomations: {},
             selectedSession: { nil }, loadScheduledTasks: { _ in }, repositoryStatus: { _ in }, terminalAutomation: { _ in },
             automationRefresh: { _ in }, workspaceSwitched: { _ in }, workspaceSwitchFailed: { _ in },
             usageEvent: { _ in }, inventoryEvent: { _ in }, timelineChanged: { _ in }, sessionCleared: { _ in }))
+    }
+
+    func testWorkerSessionChangedRefreshesTheWorkerAndItsParent() async {
+        let router = makeEventRouter()
+        var targets: [String] = []
+        let token = NotificationCenter.default.publisher(for: .executionChecklistAssignmentChanged).sink { event in
+            if let id = event.object as? String { targets.append(id) }
+        }
+        defer { token.cancel() }
+        await router.handle("WorkerSessionChanged", data: #"{"payload":{"workerSessionId":"session:child","parentWorkerSessionId":"logical:parent"}}"#)
+        await router.handle("WorkerSessionChanged", data: #"{"payload":{"entity":{"logical_session_id":"logical:next","parent_logical_session_id":"session:child"}}}"#)
+        XCTAssertEqual(targets, ["session:child", "logical:parent", "logical:next", "session:child"])
+    }
+
+    func testCloseEventDeliversTheClosedBatchToCardOwnersImmediately() async throws {
+        let plan = try XCTUnwrap(item(count: 8, closed: true).executionPlan)
+        let payload = try JSONSerialization.jsonObject(with: JSONEncoder().encode(plan))
+        let data = try JSONSerialization.data(withJSONObject: ["payload": ["workerSessionId": "session:one", "checklist": payload]])
+        let router = makeEventRouter()
         var received: ConversationExecutionPlan?
         let subscription = NotificationCenter.default.publisher(for: .executionChecklistChanged).sink { note in
             received = note.userInfo?["checklist"] as? ConversationExecutionPlan

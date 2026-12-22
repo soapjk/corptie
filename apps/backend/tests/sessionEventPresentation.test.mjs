@@ -11,7 +11,7 @@ test("the public receipt keeps the actual deadline, full literal instructions an
   const text = "只运行一次，06:05 起跳过。\n" + "keep line breaks\n".repeat(700) + "最后一行 **原文**";
   const payload = { detail: "raw ".repeat(2400), nested: { api_key: "credential" } };
   const task = {
-    taskId: "task", automationId: "task", name: "Reminder", timezone: "Asia/Shanghai",
+    automationId: "task", name: "Reminder", timezone: "Asia/Shanghai",
     runAt: "2026-12-12T22:00:00.000Z", expiresAt: "2026-12-12T22:05:00.000Z", status: "active",
     policySpec: { misfire: "skip", executionOwner: "private-owner" }, maxRetries: 0, timeoutSeconds: 60,
     triggerSpec: { type: "at", at: "2026-12-12T22:00:00.000Z" }, leaseOwner: "private-owner",
@@ -42,7 +42,7 @@ test("the public receipt keeps the actual deadline, full literal instructions an
 });
 
 test("receipts preserve indefinite notification-only schedules without synthesizing a trigger message", () => {
-  const task = { taskId: "t", trigger: { type: "interval", intervalSeconds: 90 }, intervalSeconds: 90,
+  const task = { automationId: "t", trigger: { type: "interval", intervalSeconds: 90 }, intervalSeconds: 90,
     message: { text: "Automation triggered" }, actions: [{ type: "notify", title: "Alert", body: "Actual notification" }] };
   const [item] = automationTimelineItems([{ eventId: "c", type: "ScheduledSessionTaskCreated", payload: { task } }]);
   const { plan } = publicClientMessage(item).automationReceipt;
@@ -57,7 +57,7 @@ test("receipts preserve indefinite notification-only schedules without synthesiz
 });
 
 test("receipt actions project display text only and never repeat the main message", () => {
-  const task = { taskId: "actions", actions: [
+  const task = { automationId: "actions", actions: [
     { type: "queueSessionMessage", message: { text: "Main" } },
     { type: "activateSession" },
     { type: "localNotification", title: "Check", body: "Line one\nLine two" },
@@ -88,7 +88,7 @@ test("condition labels use only known file tests and never expose script text or
     ['test -f "$WORKDIR/verify.done"', "custom"],
     ["echo ok", "custom"]
   ]) {
-    const task = { taskId: "watch", trigger: { type: "condition", condition: { script, checkIntervalSeconds: 8 } } };
+    const task = { automationId: "watch", trigger: { type: "condition", condition: { script, checkIntervalSeconds: 8 } } };
     const [item] = automationTimelineItems([{ eventId: "c", type: "ScheduledSessionTaskCreated", payload: { task } }]);
     const message = publicClientMessage(item);
     const { original, ...display } = message.automationReceipt.plan;
@@ -106,7 +106,7 @@ test("condition labels use only known file tests and never expose script text or
 });
 
 test("run receipts carry raw condition, stage, failure and retry information without routing metadata", () => {
-  const task = { taskId: "t", name: "Watch", trigger: { type: "condition", condition: { script: "echo ok" } },
+  const task = { automationId: "t", name: "Watch", trigger: { type: "condition", condition: { script: "echo ok" } },
     message: { text: "Do this" } };
   const run = { runId: "r", status: "failed", errorCode: "DENIED", errorMessage: "First line\nSecond line",
     conditionResult: { state: "matched", message: "Actual trigger", stdout: "raw output", exitCode: 0 },
@@ -128,7 +128,7 @@ test("run receipts carry raw condition, stage, failure and retry information wit
 });
 
 test("expiry and observer errors get explicit receipts even when no run was allocated", () => {
-  const task = { taskId: "t", status: "expired" };
+  const task = { automationId: "t", status: "expired" };
   const [expired, observer] = automationTimelineItems([
     { eventId: "e", type: "ScheduledSessionTaskExpired", createdAt: "end", payload: { task } },
     { eventId: "o", type: "ScheduledSessionRunFailed", payload: { task: { ...task, status: "error" },
@@ -142,7 +142,7 @@ test("expiry and observer errors get explicit receipts even when no run was allo
 
 test("unnamed automation leaves localization to clients without changing an explicit Automation title", () => {
   const make = name => automationTimelineItems([{type: "ScheduledSessionTaskCreated", eventId: "e",
-    payload: {task: {taskId: "task", ...(name === undefined ? {} : {name})}}}])[0];
+    payload: {task: {automationId: "task", ...(name === undefined ? {} : {name})}}}])[0];
   assert.equal(make(undefined).automationName, null);
   assert.equal(make("Automation").automationName, "Automation");
 });
@@ -153,9 +153,8 @@ test("Automation creation projects a user-facing card without internal event or 
     sequence: 21,
     type: "ScheduledSessionTaskCreated",
     createdAt: "2026-08-24T00:56:04.649Z",
-    source: { type: "scheduled_session_task", taskId: "scheduled_task:b2" },
+    source: { type: "scheduled_session_task", automationId: "scheduled_task:b2" },
     payload: { task: {
-      taskId: "scheduled_task:b2",
       automationId: "scheduled_task:b2",
       name: "Shadow exit monitor",
       status: "active",
@@ -189,10 +188,10 @@ test("Automation queued cards carry stable run identity and state", () => {
     sequence: 22,
     type: "ScheduledSessionRunQueued",
     createdAt: "2026-08-24T01:56:05.000Z",
-    source: { type: "scheduled_session_task", taskId: "scheduled_task:3662" },
+    source: { type: "scheduled_session_task", automationId: "scheduled_task:3662" },
     payload: {
       task: {
-        taskId: "scheduled_task:3662", name: "One-hour review", trigger: { type: "after", delaySeconds: 3600 },
+        automationId: "scheduled_task:3662", name: "One-hour review", trigger: { type: "after", delaySeconds: 3600 },
         scheduleType: "once", runAt: "2026-08-24T01:56:04.000Z", expiresAt: "2026-08-25T01:56:04.000Z"
       },
       run: { runId: "scheduled_run:one", triggerKind: "scheduled", status: "queued", queuedAt: "2026-08-24T01:56:04.500Z" }
@@ -216,7 +215,7 @@ test("unlinked legacy events only retain the existing created, due and queued ca
   ];
   const items = automationTimelineItems(eventTypes.map((type, index) => ({
     eventId: `event:${index}`, type, createdAt: "2026-08-24T00:00:00.000Z",
-    payload: { task: { taskId: "scheduled_task:one", name: "One", message: { text: "Run it" } } }
+    payload: { task: { automationId: "scheduled_task:one", name: "One", message: { text: "Run it" } } }
   })));
   assert.deepEqual(items.map((item) => item.automationEventType), [
     "ScheduledSessionTaskCreated", "ScheduledSessionTaskDue", "ScheduledSessionRunQueued"
@@ -224,25 +223,25 @@ test("unlinked legacy events only retain the existing created, due and queued ca
 });
 
 test("every lifecycle event updates one run identity without duplicating instruction text", () => {
-  const states = [["TaskDue", "pending"], ["RunQueued", "queued"], ["RunStarted", "running"],
+  const states = [["WorkerSessionDue", "pending"], ["RunQueued", "queued"], ["RunStarted", "running"],
     ["RunCompleted", "completed"], ["RunFailed", "failed"], ["RunCancelled", "cancelled"]];
   const items = states.map(([event, status], i) => automationTimelineItems([{
     eventId: `e:${i}`, type: `ScheduledSession${event}`, createdAt: `event:${i}`,
-    payload: {task: {taskId: "task", name: "Keep name", message: {text: "private instruction"}},
+    payload: {task: {automationId: "task", name: "Keep name", message: {text: "private instruction"}},
       run: {runId: "run", status, createdAt: "original"}}
   }])[0]);
   assert.deepEqual(new Set(items.map(item => item.id)), new Set(["automation-run:run"]));
   assert.ok(items.every(item => item.text === "" && item.presentationText === "" && item.createdAt === "original"));
   assert.deepEqual(items.map(item => item.automationRunStatus), states.map(([, status]) => status));
   const [resolved] = automationTimelineItems([{eventId: "old", type: "ScheduledSessionRunQueued",
-    payload: {task: {taskId: "task"}, run: {runId: "run", status: "queued"}}}],
+    payload: {task: {automationId: "task"}, run: {runId: "run", status: "queued"}}}],
     {resolveRun: () => ({runId: "run", status: "completed", createdAt: "original"})});
   assert.equal(resolved.automationRunStatus, "completed");
 });
 
 test("mailbox child results receive a read-only special-card projection on every Provider", () => {
   const text = `${CHILD_TASK_RESULT_NOTICE_PREFIX}请读取权威状态。\n${JSON.stringify([
-    {dispatchId: "dispatch:one", targetTaskId: "task:one", status: "completed", resultExcerpt: "实现完成"},
+    {dispatchId: "dispatch:one", targetWorkerSessionId: "task:one", status: "completed", resultExcerpt: "实现完成"},
     {dispatchId: "dispatch:two", status: "failed", errorMessage: "检查失败"}
   ])}`;
   for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {

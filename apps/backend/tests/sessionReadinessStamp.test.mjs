@@ -11,7 +11,7 @@ test("readiness stamps cover route/options/permissions/catalog but exclude unrel
   const stamp = sessionReadinessStamp(reference);
   assert.equal(sessionReadinessStamp({ ...reference, metadata: { session: { ...reference.metadata.session,
     title: "changed title", credential: "secret" } } }), stamp);
-  for (const field of ["agentId", "projectId", "taskId", "sessionKind", "archived", "deletedAt"]) {
+  for (const field of ["agentId", "projectId", "workerSessionId", "sessionKind", "archived", "deletedAt"]) {
     assert.notEqual(sessionReadinessStamp({ ...reference, metadata: { session: {
       ...reference.metadata.session, [field]: "changed" } } }), stamp);
   }

@@ -12,8 +12,10 @@ import { isUserConversation } from "../application/conversationMessage.mjs";
 import { voiceLabel } from "../application/voiceClip.mjs";
 // Live dispatch already has a claim. Archive state belongs to this Session.
 function liveDispatchSession(store, sessionId) {
-  return store.selectOne(`SELECT s.status, s.archived, t.deletion_status='deleting' AS deleting
-    FROM sessions s LEFT JOIN tasks t ON t.id=s.task_id WHERE s.id=? AND s.deleted_at IS NULL`, [sessionId]);
+  return store.selectOne(`SELECT s.status, (s.archived OR COALESCE(t.archived,0)) AS archived, t.deletion_status='deleting' AS deleting
+    FROM sessions s LEFT JOIN logical_sessions t ON t.legacy_session_id=s.id AND t.session_kind='worker'
+    AND t.project_id=s.project_id WHERE s.id=? AND s.deleted_at IS NULL AND t.deleted_at IS NULL
+    AND (s.session_kind IS NOT 'worker' OR t.logical_session_id IS NOT NULL)`, [sessionId]);
 }
 
 export function sessionDispatchBusy(store, session, sessionId, deliveryId) {
@@ -36,7 +38,7 @@ function reconcileLegacyTimeout(store, delivery, task, reference, turn) {
       || turn.routing_version !== routingVersion || turn.turn_id === placeholder?.turn_id
       || ["sessionId", "bindingId", "routingVersion", "providerId", "providerSessionId"].some(key => reference[key] !== delivery[key])
       || delivery.attemptCount !== 1 || delivery.providerAcknowledgedAt || delivery.pendingProviderTurnId
-      || task?.sessionId !== sessionId || task.taskId !== messageId || task.source?.deliveryId !== deliveryId
+      || task?.sessionId !== sessionId || task.operationId !== messageId || task.source?.deliveryId !== deliveryId
       || task.status !== "failed" || task.targetTurnId || !task.lastError?.startsWith("PROVIDER_DISPATCH_TIMEOUT:")
       || placeholder?.execution_status !== "failed" || placeholder.routing_version !== routingVersion
       || placeholder.native_turn_id || placeholder.final_item_id
@@ -99,6 +101,9 @@ export const messageDomainHandlers = Object.freeze({
     return store.selectOne("SELECT * FROM client_command_receipts WHERE device_id=? AND request_id=?", [principal, requestId]);
   },
   claimClientCommandReceipt(store, {principal, requestId, sessionId, kind, fingerprint, requestHash = null, strictSessionScope = false}) {
+    // The device creation adapter keeps its original request fingerprint. Store
+    // only the command kind used by ownership recovery and device receipts.
+    if (kind === "create_task") kind = "create_worker_session";
     const existing = messageDomainHandlers.readClientCommandReceipt(store, principal, requestId);
     if (existing) {
       if (strictSessionScope && existing.session_id !== sessionId) fail("COMMAND_NOT_FOUND", "Command not found.", 404);
@@ -126,8 +131,8 @@ export const messageDomainHandlers = Object.freeze({
           AND json_extract(op.source_json,'$.dispatchBlock.code')='SESSION_BINDING_CHANGED'
           AND d.status='failed' AND d.provider_turn_id IS NULL AND d.provider_acknowledged_at IS NULL
           THEN d.updated_at END AS rejectedAt
-      FROM client_message_receipts r LEFT JOIN agent_operations op ON op.task_id=? AND op.session_id=r.session_id
-      LEFT JOIN message_deliveries d ON d.message_id=op.task_id AND d.session_id=op.session_id
+      FROM client_message_receipts r LEFT JOIN agent_operations op ON op.operation_id=? AND op.session_id=r.session_id
+      LEFT JOIN message_deliveries d ON d.message_id=op.operation_id AND d.session_id=op.session_id
       WHERE r.device_id=? AND r.request_id=?`, [messageId, deviceId, requestId])
       : store.selectOne("SELECT * FROM client_message_receipts WHERE device_id=? AND request_id=?", [deviceId, requestId]);
     const deleted = Boolean(record && store.selectOne("SELECT 1 FROM deleted_user_messages WHERE session_id=? AND message_id=?", [record.session_id, messageId]));
@@ -138,12 +143,12 @@ export const messageDomainHandlers = Object.freeze({
     if (syncTarget && reconcileCompleted && !record && !commandConflict) {
       const completed = store.selectOne(`SELECT op.created_at, json_extract(op.source_json,'$.syncSessionId') AS owner,
           json_extract(op.source_json,'$.syncCommandId') AS commandId
-        FROM agent_operations op JOIN message_deliveries d ON d.message_id=op.task_id AND d.session_id=op.session_id
+        FROM agent_operations op JOIN message_deliveries d ON d.message_id=op.operation_id AND d.session_id=op.session_id
         JOIN sessions s ON s.id=op.session_id AND s.deleted_at IS NULL AND s.status!='deleted'
-        WHERE op.task_id=? AND op.kind='user' AND op.status='completed' AND d.status='completed'
-          AND d.provider_turn_id=op.target_turn_id AND json_extract(op.source_json,'$.messageId')=op.task_id
+        WHERE op.operation_id=? AND op.kind='user' AND op.status='completed' AND d.status='completed'
+          AND d.provider_turn_id=op.target_turn_id AND json_extract(op.source_json,'$.messageId')=op.operation_id
           AND NOT COALESCE(json_extract(op.source_json,'$.deleted'),0)
-          AND NOT EXISTS (SELECT 1 FROM deleted_user_messages x WHERE x.session_id=op.session_id AND x.message_id=op.task_id)`,
+          AND NOT EXISTS (SELECT 1 FROM deleted_user_messages x WHERE x.session_id=op.session_id AND x.message_id=op.operation_id)`,
         [messageId]);
       if (completed?.owner && completed.commandId && sessionSyncRequestId(completed.commandId) === requestId) {
         return { record, deleted, commandConflict, receipt: { schemaVersion: 1, requestId, sessionId: completed.owner,
@@ -189,14 +194,14 @@ export const messageDomainHandlers = Object.freeze({
             if (pin.deleted || pin.denied) fail("MESSAGE_IMAGE_UNAVAILABLE", "Attachment is unavailable.", 404);
           }
           const {dispatchBlock, liveDispatchReserved, runtimeDispatchAttempted, ...source} = task.source;
-          const queued = store.updateAgentTask(task.taskId, {status:"queued", startedAt:null, completedAt:null, lastError:null, source});
+          const queued = store.updateAgentTask(task.operationId, {status:"queued", startedAt:null, completedAt:null, lastError:null, source});
           // This failure occurred before Provider submission. Release the old
           // dispatch claim so the ordinary dispatcher can claim this same row.
           const reopened = store.updateMessageDelivery(delivery.deliveryId,
             {status:"queued", attemptCount:0, lastAttemptAt:null, lastError:null}, {manualBindingRetry:true});
           if (isUserConversation(queued)) {
             store.db.run("UPDATE session_items SET queue_visibility=1 WHERE session_id=? AND id=? AND queue_visibility=0",
-              [queued.sessionId, queued.taskId]);
+              [queued.sessionId, queued.operationId]);
             store.notifyTimelineDirty(queued.sessionId);
           }
           return {inserted:true, delivery:reopened, task:queued, outbox:null};
@@ -219,9 +224,9 @@ export const messageDomainHandlers = Object.freeze({
     const slot = store.selectOne(`SELECT
       EXISTS(SELECT 1 FROM agent_operations WHERE session_id=? AND status='running') AS busy,
       1 + (SELECT count(*) FROM agent_operations WHERE session_id=? AND status='queued'
-        AND (priority > ? OR (priority = ? AND (created_at, task_id) < (?, ?)))
+        AND (priority > ? OR (priority = ? AND (created_at, operation_id) < (?, ?)))
         AND json_extract(source_json, '$.coordinationPurpose') IS NOT 'parent_report') AS position`,
-      [input.sessionId, input.sessionId, created.task.priority, created.task.priority, created.task.createdAt, created.task.taskId]);
+      [input.sessionId, input.sessionId, created.task.priority, created.task.priority, created.task.createdAt, created.task.operationId]);
     return { ...created, hasRunningTask: Boolean(slot.busy), queuePosition: slot.position };
   },
   stageActiveMessageAudits(store, { sessionId, deliveryId, startedAt, auditRecords }) {
@@ -267,7 +272,7 @@ export const messageDomainHandlers = Object.freeze({
       }
       // Legacy send/recovery paths can reach this boundary without the
       // runtime dispatch claim. Only an unclaimed user input may be parked.
-      if (store.selectOne("SELECT 1 FROM pending_user_messages WHERE session_id=? AND task_id=?",
+      if (store.selectOne("SELECT 1 FROM pending_user_messages WHERE session_id=? AND operation_id=?",
           [sessionId, delivery.messageId])) {
         const operation = store.getAgentTask(delivery.messageId);
         const code = queueBlock(store, operation, route?.logicalSessionId);
@@ -306,8 +311,8 @@ export const messageDomainHandlers = Object.freeze({
     const binding = bindingId ? store.getAgentSessionBinding(bindingId) : null;
     const accepted = result.delivery === "accepted";
     let turn = bindingId ? store.getSessionTurn(sessionId, bindingId, result.turnId) : null;
-    const taskId = operation?.taskId ?? current?.messageId;
-    const task = taskId ? store.getAgentTask(taskId) : null;
+    const operationId = operation?.operationId ?? current?.messageId;
+    const task = operationId ? store.getAgentTask(operationId) : null;
     const legacyTimeout = current?.status === "failed" && !current.providerTurnId
       && current.lastError?.startsWith("PROVIDER_DISPATCH_TIMEOUT:");
     if (legacyTimeout) {
@@ -336,7 +341,7 @@ export const messageDomainHandlers = Object.freeze({
     }
     if (endedWait && (accepted || turn)) {
       const terminal = ["completed", "failed", "cancelled"].includes(turn?.execution_status);
-      store.updateAgentTask(taskId, { targetTurnId: result.turnId,
+      store.updateAgentTask(operationId, { targetTurnId: result.turnId,
         ...(terminal ? { status: turn.execution_status, lastError: delivery?.lastError ?? null } : {}) });
     }
     let operationBound = false;
@@ -348,7 +353,7 @@ export const messageDomainHandlers = Object.freeze({
         && (!task.targetTurnId || task.targetTurnId === result.turnId)
         && (accepted || provenTurns.has(turn?.execution_status))) {
       const terminal = ["completed", "failed", "cancelled"].includes(turn?.execution_status);
-      store.updateAgentTask(taskId, { targetTurnId: result.turnId,
+      store.updateAgentTask(operationId, { targetTurnId: result.turnId,
         ...(terminal ? {status: turn.execution_status, lastError: delivery?.lastError ?? null} : {}) });
       operationBound = true;
     }
@@ -371,14 +376,14 @@ export const messageDomainHandlers = Object.freeze({
     if (deliveryId) store.updateMessageDelivery(deliveryId, { status: "completed", lastError: null });
     return { published, delivery: deliveryId ? store.getMessageDelivery(deliveryId) : null };
   },
-  cancelQueuedUserMessage(store, { sessionId, taskId }) {
-    const current = store.getAgentTask(taskId);
+  cancelQueuedUserMessage(store, { sessionId, operationId }) {
+    const current = store.getAgentTask(operationId);
     if (!current || current.sessionId !== sessionId || !isUserConversation(current) || current.status !== "queued" || current.startedAt || current.targetTurnId
         || current.source?.runtimeDispatchAttempted || awaitingDispatchReceipt(current)) return null;
     const delivery = current.source?.deliveryId ? store.getMessageDelivery(current.source.deliveryId) : null;
     if (delivery && (delivery.sessionId !== sessionId || delivery.status !== "queued" || delivery.attemptCount !== 0
         || delivery.providerTurnId || delivery.providerAcknowledgedAt || delivery.lastAttemptAt)) return null;
-    const task = store.cancelQueuedUserAgentTask(sessionId, taskId);
+    const task = store.cancelQueuedUserAgentTask(sessionId, operationId);
     if (task?.source?.deliveryId) store.updateMessageDelivery(task.source.deliveryId, { status: "cancelled" });
     return task;
   },
@@ -416,7 +421,7 @@ function withdrawalEligibility(store, sessionId, messageId) {
     return { available: false, reason: "MESSAGE_MAY_HAVE_BEEN_RECEIVED" };
   }
   const tasks = store.selectAll(`SELECT * FROM agent_operations WHERE session_id=?
-    AND (task_id=? OR json_extract(source_json, '$.messageId')=?)`, [sessionId, messageId, messageId]);
+    AND (operation_id=? OR json_extract(source_json, '$.messageId')=?)`, [sessionId, messageId, messageId]);
   if (!tasks.length || tasks.some(task => task.kind !== "user" || !["queued", "failed", "cancelled"].includes(task.status)
       || task.started_at || task.target_turn_id)) return { available: false, reason: "MESSAGE_MAY_HAVE_BEEN_RECEIVED" };
   return { available: true, item, delivery, tasks };
@@ -437,8 +442,8 @@ function withdrawCommand(store, sessionId, messageId) {
     for (const task of tasks) {
       const source = { ...parseJson(task.source_json, {}), withdrawnMessage };
       store.db.run(`UPDATE agent_operations SET status='cancelled', text='', source_json=?,
-        last_error=NULL, completed_at=?, updated_at=? WHERE session_id=? AND task_id=?`,
-      [JSON.stringify(source), now, now, sessionId, task.task_id]);
+        last_error=NULL, completed_at=?, updated_at=? WHERE session_id=? AND operation_id=?`,
+      [JSON.stringify(source), now, now, sessionId, task.operation_id]);
     }
     store.db.run("UPDATE message_deliveries SET status='cancelled', last_error=NULL WHERE delivery_id=?", [delivery.deliveryId]);
     store.db.run(`UPDATE event_outbox SET status='published', last_error=NULL
@@ -469,7 +474,7 @@ function deletionEligibility(store, sessionId, messageId) {
     return { available: false, reason: "MESSAGE_MAY_HAVE_BEEN_RECEIVED" };
   }
   const tasks = store.selectAll(`SELECT * FROM agent_operations WHERE session_id=?
-    AND (task_id=? OR json_extract(source_json, '$.messageId')=?)`, [sessionId, messageId, messageId]);
+    AND (operation_id=? OR json_extract(source_json, '$.messageId')=?)`, [sessionId, messageId, messageId]);
   if (!tasks.length || tasks.some(task => task.kind !== "user" || !["failed", "cancelled"].includes(task.status)
       || task.started_at || task.target_turn_id)) return { available: false, reason: "MESSAGE_MAY_HAVE_BEEN_RECEIVED" };
   return { available: true, delivery, tasks };
@@ -483,12 +488,12 @@ function deleteCommand(store, sessionId, messageId) {
     if (eligibility.deleted) return { schemaVersion: 1, messageId, status: "deleted" };
     const { delivery, tasks } = eligibility;
     const now = new Date().toISOString();
-    store.db.run("INSERT INTO deleted_user_messages VALUES (?, ?, ?, ?)", [sessionId, messageId, tasks[0].task_id, now]);
+    store.db.run("INSERT INTO deleted_user_messages VALUES (?, ?, ?, ?)", [sessionId, messageId, tasks[0].operation_id, now]);
     // Retain terminal operation/delivery identity for at-most-once admission,
     // but remove all message content and attachment references from these rows.
     for (const task of tasks) {
-      store.db.run("UPDATE agent_operations SET text='', source_json=?, last_error=NULL, status='cancelled' WHERE task_id=? AND session_id=?",
-        [JSON.stringify({ messageId, deliveryId: delivery.deliveryId, deleted: true }), task.task_id, sessionId]);
+      store.db.run("UPDATE agent_operations SET text='', source_json=?, last_error=NULL, status='cancelled' WHERE operation_id=? AND session_id=?",
+        [JSON.stringify({ messageId, deliveryId: delivery.deliveryId, deleted: true }), task.operation_id, sessionId]);
     }
     store.db.run("UPDATE message_deliveries SET status='cancelled', source_json='{}', last_error=NULL WHERE delivery_id=?",
       [delivery.deliveryId]);

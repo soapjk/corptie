@@ -227,8 +227,8 @@ private func detailSourceItemSignature(_ item: CodexThreadItem) -> String {
             item.collaborationRecipientSessionId ?? "",
             item.collaborationRecipientSessionTitle ?? "",
             item.collaborationTaskTitle ?? "",
-            item.collaborationSourceCorptieTaskId ?? "",
-            item.collaborationTargetCorptieTaskId ?? "",
+            item.collaborationSourceWorkerSessionId ?? "",
+            item.collaborationTargetWorkerSessionId ?? "",
             item.collaborationRelation ?? "",
             item.collaborationRouteStatus ?? "",
             item.collaborationRoutingVersion.map(String.init) ?? "",
@@ -488,7 +488,7 @@ func nativeCollaborationCardPresentation(
         ?? L10n("协作消息正文不可用")
     let targetCorptieTask = readableName(
         item.collaborationTaskTitle,
-        id: item.collaborationTargetCorptieTaskId,
+        id: item.collaborationTargetWorkerSessionId,
         fallback: L10n("目标 Task")
     )
     var lines = ["**\(L10n("消息"))**", message]
@@ -597,13 +597,13 @@ func nativeSystemEventCardPresentation(for item: CodexThreadItem) -> NativeSpeci
             metadata: nativeEventTimestamp(item.createdAt), bodyMarkdown: body, messageText: body)
     }
     let source = words.source(item.systemEventSource)
-    let taskID = nonEmptyPresentationValue(item.collaborationTaskId)
+    let workerSessionID = nonEmptyPresentationValue(item.collaborationWorkerSessionId)
     var lines = [
         "**\(L10n("事件类型"))**  \(words.systemKind(item.systemEventKind))",
         "**\(L10n("事件来源"))**  \(source)",
         "**\(words.reasonLabel)**  \(words.reason(reason))"
     ]
-    if let taskID { lines.append("**\(words.text("任务 ID", "Task ID"))**  \(taskID)") }
+    if let workerSessionID { lines.append("**\(words.text("任务 ID", "Task ID"))**  \(workerSessionID)") }
     lines.append("\n\(words.systemNotice)")
     return NativeSpecialEventCardPresentation(
         title: words.systemKind(item.systemEventKind),
@@ -684,8 +684,8 @@ func detailItemSignature(_ item: CodexThreadItem) -> String {
     collaborationParts.append(item.collaborationRecipientSessionId ?? "")
     collaborationParts.append(item.collaborationRecipientSessionTitle ?? "")
     collaborationParts.append(item.collaborationTaskTitle ?? "")
-    collaborationParts.append(item.collaborationSourceCorptieTaskId ?? "")
-    collaborationParts.append(item.collaborationTargetCorptieTaskId ?? "")
+    collaborationParts.append(item.collaborationSourceWorkerSessionId ?? "")
+    collaborationParts.append(item.collaborationTargetWorkerSessionId ?? "")
     collaborationParts.append(item.collaborationRelation ?? "")
     collaborationParts.append(item.collaborationRouteStatus ?? "")
     collaborationParts.append(item.collaborationRoutingVersion.map(String.init) ?? "")

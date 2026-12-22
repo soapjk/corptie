@@ -23,24 +23,24 @@ function pausedReviewTarget(job) {
 
 // A parent can delegate only its paused merge target. Derive the path from
 // the recorded Git job, rechecking it on every turn of the assigned child.
-export function ownedPausedConflictTarget(store, taskId, job) {
+export function ownedPausedConflictTarget(store, workerSessionId, job) {
   const target = pausedReviewTarget(job);
   if (!target ||
       job.details.conflictResolution?.status === "running") return null;
-  const owned = job.details.plan.taskScope?.rootTaskId === taskId
-    || store.getTaskDeliveryBinding?.(taskId)?.worktree_id === target
-    || store.records?.worktreeExecutionBarrier.blockedParentDelivery(taskId, job.id);
+  const owned = job.details.plan.taskScope?.rootWorkerSessionId === workerSessionId
+    || store.getWorkerSessionDeliveryBinding?.(workerSessionId)?.worktree_id === target
+    || store.records?.worktreeExecutionBarrier.blockedParentDelivery(workerSessionId, job.id);
   if (owned) return target;
-  const task = store.getTask?.(taskId);
+  const task = store.getWorkerSession?.(workerSessionId);
   return task && store.records?.coordinationDelegation && relatedTaskWorktrees(store,task).some(tree => tree.id === target) ? target : null;
 }
 
 export function assignedConflictTargets(store, task, sessionId) {
   if (task.processing_source === "worktree_management" && task.processing_job_id &&
-      sessionId && task.current_session_id === sessionId) {
+      sessionId && task.legacy_session_id === sessionId) {
     const job = store.getWorktreeIntegrationJob(task.processing_job_id);
     const { plan, conflictAutomation: owner, conflictResolution: resolution } = job?.details ?? {};
-    if (!resolution?.mergeRemaining || job.details.commitPolicyBlocker || owner?.status !== "running" || owner.taskId !== task.id ||
+    if (!resolution?.mergeRemaining || job.details.commitPolicyBlocker || owner?.status !== "running" || owner.workerSessionId !== task.id ||
         owner.sessionId !== sessionId || !["paused", "running"].includes(job.status) ||
         !["preparing", "running", "ready"].includes(resolution.status) ||
         plan.taskScope || plan.orchestration?.mainWorktreeId !== plan.mainWorktreeId) return [];
@@ -48,13 +48,15 @@ export function assignedConflictTargets(store, task, sessionId) {
     return tree?.availability === "available" && tree.repositoryId === job.repositoryId && tree.path === plan.mainPath && plan.targetBranchName
       ? [{ jobId:job.id, path:tree.path, branchName:plan.targetBranchName, fastForwardOnly:true }] : [];
   }
-  if (!task.parent_task_id) return [];
-  const rows = store.records.worktreeExecutionBarrier.conflictDispatches(task.parent_task_id, task.id);
+  if (!task.parent_logical_session_id || task.legacy_session_id!==sessionId || !sessionId) return [];
+  const parent = store.getWorkerSession(task.parent_logical_session_id);
+  if (!parent || parent.project_id!==task.project_id || parent.deletion_status || parent.archived) return [];
+  const rows = store.records.worktreeExecutionBarrier.conflictDispatches(task.parent_logical_session_id, task.id);
   return rows.flatMap(({id}) => {
     const job = store.getWorktreeIntegrationJob(id);
-    const target = ownedPausedConflictTarget(store, task.parent_task_id, job);
+    const target = ownedPausedConflictTarget(store, task.parent_logical_session_id, job);
     const tree = target && store.getGitWorktree(target);
-    return tree?.availability === "available" ? [{jobId:id,path:tree.path}] : [];
+    return tree?.availability === "available" && tree.repositoryId===job.repositoryId ? [{jobId:id,path:tree.path}] : [];
   });
 }
 
@@ -64,11 +66,11 @@ export function assignedConflictTargets(store, task, sessionId) {
 export function worktreeDispatchBlocker(store, reference, {inspectOwnedConflict = false, userTurn = false} = {}) {
   const logical = reference.logicalSession ?? (reference.logicalSessionId ? store.getLogicalSession?.(reference.logicalSessionId) : null)
     ?? store.getLogicalSessionByLegacySessionId?.(reference.sessionId);
-  const taskId = logical?.taskId ?? store.getSession?.(logical?.legacySessionId ?? reference.sessionId)?.taskId;
-  if(taskId && store.records?.worktreeExecutionBarrier.pendingChildDelivery(taskId)) {
+  const workerSessionId = logical?.workerSessionId ?? store.getSession?.(logical?.legacySessionId ?? reference.sessionId)?.workerSessionId;
+  if(workerSessionId && store.records?.worktreeExecutionBarrier.pendingChildDelivery(workerSessionId)) {
     return {reason:"CHILD_DELIVERY_IN_PROGRESS",worktreeId:logical?.activeWorkspaceId ?? null,message:"子任务已验收，正在自动交付和清理。"};
   }
-  if (taskId && ["deleting", "delete_failed"].includes(store.getTask?.(taskId)?.deletion_status)) return {
+  if (workerSessionId && ["deleting", "delete_failed"].includes(store.getWorkerSession?.(workerSessionId)?.deletion_status)) return {
     reason: "TASK_DELETION_IN_PROGRESS", worktreeId: logical?.activeWorkspaceId ?? null,
     message: "任务正在删除或等待删除恢复，暂不启动新的执行。"
   };
@@ -86,8 +88,8 @@ export function worktreeDispatchBlocker(store, reference, {inspectOwnedConflict 
 function integrationDispatchBlocker(store,logical,workspaceId,job,inspectOwnedConflict,userTurn) {
   const plan = job.details?.plan;
   if (!inspectOwnedConflict && pausedReviewTarget(job) === workspaceId && job.details.conflictResolution?.status !== "running") {
-    const owner = logical.taskId ?? store.getSession?.(logical.legacySessionId)?.taskId;
-    const current = owner && store.getTask?.(owner)?.current_session_id;
+    const owner = logical.workerSessionId ?? store.getSession?.(logical.legacySessionId)?.workerSessionId;
+    const current = owner && store.getWorkerSession?.(owner)?.legacy_session_id;
     const authorized = current && (current === logical.legacySessionId ? userTurn
       : coordinationDelegation(store, logical.logicalSessionId));
     if (authorized && ownedPausedConflictTarget(store, owner, job) === workspaceId) return null;
@@ -121,7 +123,7 @@ function integrationDispatchBlocker(store,logical,workspaceId,job,inspectOwnedCo
         step.targetWorktreeId !== workspaceId && step.sourceWorktreeIds?.includes(workspaceId)) return null;
     if (job.status === "paused" && ["awaiting_integration_acceptance", "recovery_required"].includes(job.phase)
       && step?.kind === "acceptance" && workspaceId === step.targetWorktreeId
-      && (logical.taskId ?? store.getSession?.(logical.legacySessionId)?.taskId) === step.rootTaskId) return null;
+      && (logical.workerSessionId ?? store.getSession?.(logical.legacySessionId)?.workerSessionId) === step.rootWorkerSessionId) return null;
     if (job.status === "paused"
       && safetyCurrent && safety?.safeWorktrees?.some(tree => tree.worktreeId === workspaceId)) return null;
     return plan.reservedWorktreeIds?.includes(workspaceId) ? blocked("WORKTREE_INTEGRATION_IN_PROGRESS") : null;

@@ -84,7 +84,7 @@ test("Recall port is explicitly an eight-entry recent preview, not a complete hi
 test("Schedule read display preserves timezone and bounded truncation; it does not imply command availability", async () => {
   let actor;
   const ports = createDetailBusinessReadPorts({ schedules: { list: (_, who) => { actor = who; return Array.from({ length: 45 }, (_, i) => ({
-    taskId: `schedule-${i}`, name: "Schedule", status: "active", scheduleType: "once", nextRunAt: "2026-11-01T01:30:00-08:00",
+    automationId: `schedule-${i}`, name: "Schedule", status: "active", scheduleType: "once", nextRunAt: "2026-11-01T01:30:00-08:00",
     timezone: "America/Los_Angeles", message: "do-not-export", resourceVersion: 2 })); } } });
   const data = await ports.schedules.read(scope, identity);
   assert.equal(data.items.length, contract.modules.schedules.maximumRows); assert.equal(data.hasMore, true);

@@ -23,7 +23,7 @@ export class ProjectCodeSnapshotApplicationService {
       receiptType: "RepositorySourceSnapshotReceipt",
       logicalSessionId: context.sessionContext.logicalSessionId,
       projectId: context.sessionContext.projectId,
-      taskId: context.sessionContext.taskId,
+      workerSessionId: context.sessionContext.workerSessionId,
       repositoryId: snapshot.receipt.repositoryId,
       worktreeId: snapshot.receipt.worktreeId,
       sourceFingerprint: snapshot.receipt.sourceFingerprint,
@@ -41,12 +41,12 @@ export class ProjectCodeSnapshotApplicationService {
       || startupReceipt.worktreeId !== logical.activeBinding.worktreeId
       || startupReceipt.canonicalWorktreePath !== logical.activeBinding.boundCwd
       || startupReceipt.projectId !== ownership.projectId
-      || startupReceipt.taskId !== ownership.taskId) {
+      || startupReceipt.workerSessionId !== ownership.workerSessionId) {
       throw contractError("STARTUP_BINDING_STALE", "Snapshot request does not match the active authoritative Worker Session route.");
     }
     return {
       startupReceipt,
-      sessionContext: { projectId: ownership.projectId, taskId: ownership.taskId, logicalSessionId: id },
+      sessionContext: { projectId: ownership.projectId, workerSessionId: ownership.workerSessionId, logicalSessionId: id },
       binding: {
         repositoryId: startupReceipt.repositoryId,
         worktreeId: startupReceipt.worktreeId,

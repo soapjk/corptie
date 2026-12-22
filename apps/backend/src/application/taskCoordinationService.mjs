@@ -36,7 +36,7 @@ export class TaskCoordinationService extends AsyncCoordinationPort {
       const result = await this.store.command("failCoordinationDispatchExecution", [id, {
         code: error.code ?? "DISPATCH_FAILED", message: String(error.message), outcome: error.outcome ?? null, committed:error.committed === true,
         creationPending: error.creationPending === true,
-        creationRecovery: error.creationRecovery?.taskId ? { taskId: error.creationRecovery.taskId } : null
+        creationRecovery: error.creationRecovery?.workerSessionId ? { workerSessionId: error.creationRecovery.workerSessionId } : null
       }]);
       if (error.committed === true || error.outcome === "unknown") throw error;
       return result;
@@ -53,12 +53,12 @@ export class TaskCoordinationService extends AsyncCoordinationPort {
     }
     return receipt;
   }
-  async createDispatchTask(row, request, metadata = null, attempt = null) {
+  async createDispatchWorkerSession(row, request, metadata = null, attempt = null) {
     const runtime = JSON.parse(row.runtime_json);
     metadata ??= (await this.sourceContext(row)).metadata;
     const { roleId, ...creation } = request.creation;
-    return this.collaboration.createTaskAndSession({ ...metadata, coordinationDispatchId: row.dispatch_id }, null, {
-      ...creation, agentId: roleId, parentTaskId: row.parent_task_id, providerId: runtime.providerId,
+    return this.collaboration.createWorkerSessionAndSession({ ...metadata, coordinationDispatchId: row.dispatch_id }, null, {
+      ...creation, agentId: roleId, parentWorkerSessionId: row.parent_worker_session_id, providerId: runtime.providerId,
       idempotencyKey: attempt?.key ?? `coordination:${row.dispatch_id}`
     }, { runtimeConfiguration: runtime, retryStartupOperationId: attempt ? attempt.retryId : request.retryStartupOperationId });
   }
@@ -67,13 +67,13 @@ export class TaskCoordinationService extends AsyncCoordinationPort {
     if (!prepared) return;
     let created = null;
     if (prepared.mode === "create") {
-      const parentId = prepared.row.parent_task_id;
+      const parentId = prepared.row.parent_worker_session_id;
       const prior = this.creationChains.get(parentId) ?? Promise.resolve();
       const pending = prior.catch(() => {}).then(async () => {
         prepared = await this.store.command("prepareCoordinationDispatchExecution", [id]);
         if (!prepared) return null;
-        if (prepared.mode !== "create") return { task: { id: prepared.row.target_task_id } };
-        return this.createDispatchTask(prepared.row, prepared.request, prepared.metadata, prepared.creationAttempt);
+        if (prepared.mode !== "create") return { task: { id: prepared.row.target_worker_session_id } };
+        return this.createDispatchWorkerSession(prepared.row, prepared.request, prepared.metadata, prepared.creationAttempt);
       });
       this.creationChains.set(parentId, pending);
       const cleanup = () => { if (this.creationChains.get(parentId) === pending) this.creationChains.delete(parentId); };
@@ -82,7 +82,7 @@ export class TaskCoordinationService extends AsyncCoordinationPort {
       if (!created) return;
     }
     return this.store.command("commitCoordinationDispatchExecution", [id, {
-      expectedSourceBindingId: prepared.expectedSourceBindingId, targetTaskId: created?.task?.id ?? null
+      expectedSourceBindingId: prepared.expectedSourceBindingId, targetWorkerSessionId: created?.task?.id ?? null
     }]);
   }
 }

@@ -14,16 +14,16 @@ export function createTaskDeletionBackgroundWork({ store, managedProcesses = asy
     try { return await supervisor.identity(pid, { runToken }); }
     catch { return null; } // Keep details visible, but never authorize a signal.
   }
-  async function inspect(taskId, path, { details = true, preview } = {}) {
+  async function inspect(workerSessionId, path, { details = true, preview } = {}) {
     let processes = await (preview ?? probe)(path);
     if (!processes.length) return { processes: [], owners: [], canStop: false };
-    const managed = new Set(await managedProcesses(taskId, path, false));
+    const managed = new Set(await managedProcesses(workerSessionId, path, false));
     processes = processes.filter(p => !managed.has(p.pid));
     if (!processes.length) return { processes, owners: [], canStop: false };
     if (preview) return { processes, owners: [], canStop: false };
     const processGroups = await groups();
     const owners = [];
-    for (const automation of await store.readTaskDeletionAutomations(taskId)) {
+    for (const automation of await store.readWorkerSessionDeletionAutomations(workerSessionId)) {
       const spec = automation.processSpec;
       const expectedStart = spec?.expectedStartTime ?? automation.processState?.lastObservation?.startedAt;
       if (!spec?.pid || !expectedStart || !processes.some(p => p.pid === spec.pid)) continue;
@@ -38,7 +38,7 @@ export function createTaskDeletionBackgroundWork({ store, managedProcesses = asy
     for (const candidate of processes) {
       if (owners.some(owner => owner.pid === candidate.pid || owner.pgid && processGroups.get(candidate.pid) === owner.pgid)) continue;
       if (!await processOwner(candidate.pid)) continue;
-      const observed = await identity(candidate.pid, `task-deletion:${taskId}`);
+      const observed = await identity(candidate.pid, `task-deletion:${workerSessionId}`);
       if (!observed) continue;
       if (!await processOwner(candidate.pid) || !(await probe(path, candidate.pid)).some(p => p.pid === candidate.pid && p.path === candidate.path)) continue;
       owners.push({ pid: observed.pid, pgid: null, kernelStartTime: observed.kernelStartTime,
@@ -59,9 +59,9 @@ export function createTaskDeletionBackgroundWork({ store, managedProcesses = asy
   }
   return {
     inspect,
-    releaseManaged: (taskId, path) => managedProcesses(taskId, path, true),
-    async stop(taskId, path) {
-      const state = await inspect(taskId, path, { details: false });
+    releaseManaged: (workerSessionId, path) => managedProcesses(workerSessionId, path, true),
+    async stop(workerSessionId, path) {
+      const state = await inspect(workerSessionId, path, { details: false });
       if (!state.processes.length) return;
       if (!state.canStop) throw error('TASK_BACKGROUND_IDENTITY_UNPROVEN', '后台进程归属尚未确认，请等待退出后继续清理。');
       for (const owner of state.owners) {
@@ -78,7 +78,7 @@ export function createTaskDeletionBackgroundWork({ store, managedProcesses = asy
       }
       if ((await probe(path)).length) throw error('TASK_BACKGROUND_STOP_INCOMPLETE', '仍有后台工作使用该目录，请等待退出。');
     },
-    cancelWakeups(taskId) { return store.cancelTaskDeletionWakeups(taskId); }
+    cancelWakeups(workerSessionId) { return store.cancelWorkerSessionDeletionWakeups(workerSessionId); }
   };
 }
 

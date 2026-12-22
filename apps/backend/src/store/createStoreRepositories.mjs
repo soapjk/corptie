@@ -7,10 +7,10 @@ import { SessionReadRepository } from "./repositories/sessionReadRepository.mjs"
 import { ProjectCodeReceiptRepository } from "./repositories/projectCodeReceiptRepository.mjs";
 import { StateSyncRepository } from "./repositories/stateSyncRepository.mjs";
 import { RoleRepository } from "./repositories/roleRepository.mjs";
-import { TaskRepository } from "./repositories/taskRepository.mjs";
-import { TaskHierarchyRepository } from "./repositories/taskHierarchyRepository.mjs";
-import { TaskCompletionRepository } from "./repositories/taskCompletionRepository.mjs";
-import { TaskDeletionRepository } from "./repositories/taskDeletionRepository.mjs";
+import { TaskRepository as WorkerSessionRepository } from "./repositories/taskRepository.mjs";
+import { TaskHierarchyRepository as WorkerSessionHierarchyRepository } from "./repositories/taskHierarchyRepository.mjs";
+import { TaskCompletionRepository as WorkerSessionCompletionRepository } from "./repositories/taskCompletionRepository.mjs";
+import { TaskDeletionRepository as WorkerSessionDeletionRepository } from "./repositories/taskDeletionRepository.mjs";
 import { ProjectRepository } from "./repositories/projectRepository.mjs";
 import { TimelineMutationRepository } from "./repositories/timelineMutationRepository.mjs";
 import { SessionEventRepository } from "./repositories/sessionEventRepository.mjs";
@@ -57,7 +57,7 @@ export function createStoreRepositories({ getDatabase, getSshWorkspaces, environ
       selectOne: (...args) => ports.selectOne(...args),
       selectAll: (...args) => ports.selectAll(...args),
       getSession: (...args) => ports.getSession(...args),
-      getTask: (...args) => ports.getTask(...args),
+      getWorkerSession: (...args) => ports.getWorkerSession(...args),
       getProject: (...args) => ports.getProject(...args),
       getAgent: (...args) => ports.getAgent(...args),
       getRepositoryIntegrationRun: (...args) => ports.getRepositoryIntegrationRun(...args),
@@ -72,7 +72,7 @@ export function createStoreRepositories({ getDatabase, getSshWorkspaces, environ
       listProjects: (...args) => ports.listProjects(...args),
       getWorkspace: (...args) => ports.getWorkspace(...args),
       getAgent: (...args) => ports.getAgent(...args),
-      listTasks: (...args) => ports.listTasks(...args),
+      listWorkerSessions: (...args) => ports.listWorkerSessions(...args),
       getProject: (...args) => ports.getProject(...args),
     });
     const sessionMutationRepository = new SessionMutationRepository({
@@ -114,15 +114,14 @@ export function createStoreRepositories({ getDatabase, getSshWorkspaces, environ
       listRegistrySkillIdsForAgent: (...args) => ports.listRegistrySkillIdsForAgent(...args),
       recordSkillRuntimeEvent: (...args) => ports.recordSkillRuntimeEvent(...args),
     });
-    const taskHierarchyRepository = new TaskHierarchyRepository({
+    const workerSessionHierarchyRepository = new WorkerSessionHierarchyRepository({
       listGitWorktrees: (...args) => ports.listGitWorktrees(...args),
       getDatabase, selectOne: (...args) => ports.selectOne(...args), selectAll: (...args) => ports.selectAll(...args),
-      getTask: (...args) => ports.getTask(...args), getProject: (...args) => ports.getProject(...args),
-      getTaskWorkspaceContext: (...args) => taskRepository.getTaskWorkspaceContext(...args), scheduleSave: (...args) => ports.scheduleSave(...args)
+      getWorkerSession: (...args) => ports.getWorkerSession(...args), getProject: (...args) => ports.getProject(...args),
+      getWorkerSessionWorkspaceContext: (...args) => workerSessionRepository.getWorkerSessionWorkspaceContext(...args), scheduleSave: (...args) => ports.scheduleSave(...args)
     });
-    const taskRepository = new TaskRepository({
-      hierarchy: taskHierarchyRepository,
-      renameSession: (id, title) => sessionMutationRepository.renameSession(id, title),
+    const workerSessionRepository = new WorkerSessionRepository({
+      hierarchy: workerSessionHierarchyRepository,
       getDatabase: () => getDatabase(),
       selectOne: (...args) => ports.selectOne(...args),
       selectAll: (...args) => ports.selectAll(...args),
@@ -131,27 +130,27 @@ export function createStoreRepositories({ getDatabase, getSshWorkspaces, environ
       getProject: (...args) => ports.getProject(...args),
       getWorkspace: (...args) => ports.getWorkspace(...args),
       getGitRepositoryForWorkspace: (...args) => ports.getGitRepositoryForWorkspace(...args),
-      hasPendingScheduledWakeForTask: (...args) => ports.hasPendingScheduledWakeForTask(...args),
-      recordRejectedTaskCompletionBypass: (...args) => ports.recordRejectedTaskCompletionBypass(...args),
+      hasPendingScheduledWakeForWorkerSession: (...args) => ports.hasPendingScheduledWakeForWorkerSession(...args),
+      recordRejectedWorkerSessionCompletionBypass: (...args) => ports.recordRejectedWorkerSessionCompletionBypass(...args),
       getSession: (...args) => ports.getSession(...args),
       getSessionEvent: (...args) => ports.getSessionEvent(...args),
       assertAssignableAgent: (...args) => ports.assertAssignableAgent(...args),
     });
-    const taskCompletionRepository = new TaskCompletionRepository({
+    const workerSessionCompletionRepository = new WorkerSessionCompletionRepository({
       getDatabase: () => getDatabase(),
       selectOne: (...args) => ports.selectOne(...args),
       selectAll: (...args) => ports.selectAll(...args),
       runInTransaction: (...args) => ports.runInTransaction(...args),
-      getTask: (...args) => ports.getTask(...args),
+      getWorkerSession: (...args) => ports.getWorkerSession(...args),
       scheduleSave: (...args) => ports.scheduleSave(...args)
     });
-    const taskDeletionRepository = new TaskDeletionRepository({
+    const workerSessionDeletionRepository = new WorkerSessionDeletionRepository({
       getDatabase: () => getDatabase(),
       selectOne: (...args) => ports.selectOne(...args),
       selectAll: (...args) => ports.selectAll(...args),
       scheduleSave: (...args) => ports.scheduleSave(...args),
       runInTransaction: (...args) => ports.runInTransaction(...args),
-      getTask: (...args) => ports.getTask(...args)
+      getWorkerSession: (...args) => ports.getWorkerSession(...args)
     });
     const projectRepository = new ProjectRepository({
       getDatabase: () => getDatabase(),
@@ -162,7 +161,7 @@ export function createStoreRepositories({ getDatabase, getSshWorkspaces, environ
       createWorkspace: (...args) => ports.createWorkspace(...args),
       runInTransaction: (...args) => ports.runInTransaction(...args),
       scheduleSave: (...args) => ports.scheduleSave(...args),
-      listTasksByProject: (...args) => ports.listTasksByProject(...args)
+      listWorkerSessionsByProject: (...args) => ports.listWorkerSessionsByProject(...args)
     });
     const timelineMutationRepository = new TimelineMutationRepository({
       runInTransaction: operation => ports.runInTransaction(operation),
@@ -210,7 +209,7 @@ export function createStoreRepositories({ getDatabase, getSshWorkspaces, environ
     });
     const sessionOwnershipRepository = new SessionOwnershipRepository({
       getDatabase,
-      hierarchySummaries: ids => taskHierarchyRepository.hierarchySummaries(ids),
+      hierarchySummaries: ids => workerSessionHierarchyRepository.hierarchySummaries(ids),
       ensureSessionLog: (...args) => ports.ensureSessionLog(...args),
       selectOne: (...args) => ports.selectOne(...args),
       selectAll: (...args) => ports.selectAll(...args),
@@ -227,7 +226,7 @@ export function createStoreRepositories({ getDatabase, getSshWorkspaces, environ
       selectAll: (...args) => ports.selectAll(...args),
       runInTransaction: (...args) => ports.runInTransaction(...args),
       getGitWorktree: (...args) => ports.getGitWorktree(...args),
-      getTask: (...args) => ports.getTask(...args)
+      getWorkerSession: (...args) => ports.getWorkerSession(...args)
     });
     const workspaceTransitionRepository = new WorkspaceTransitionRepository({
       runInTransaction: (...args) => ports.runInTransaction(...args),
@@ -305,7 +304,7 @@ export function createStoreRepositories({ getDatabase, getSshWorkspaces, environ
       selectOne: bound.selectOne,
       scheduleSave: bound.scheduleSave,
       runInTransaction: (...args) => ports.runInTransaction(...args),
-      getTask: bound.getTask,
+      getWorkerSession: bound.getWorkerSession,
       getSession: bound.getSession
     });
     const providerEventRepository = new ProviderEventRepository({
@@ -358,10 +357,10 @@ export function createStoreRepositories({ getDatabase, getSshWorkspaces, environ
     projectCodeReceiptRepository,
     stateSyncRepository,
     agentRepository,
-    taskRepository,
-    taskHierarchyRepository,
-    taskCompletionRepository,
-    taskDeletionRepository,
+    workerSessionRepository,
+    workerSessionHierarchyRepository,
+    workerSessionCompletionRepository,
+    workerSessionDeletionRepository,
     projectRepository,
     timelineMutationRepository,
     sessionEventRepository,

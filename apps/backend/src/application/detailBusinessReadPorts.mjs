@@ -54,18 +54,20 @@ export function createDetailBusinessReadPorts({ databaseStore, references, artif
     const { session, logicalSessionId } = scope;
     if (!session.id) return [];
     const options = { limit, offset, currentProjectOnly: true, logicalSessionId };
-    if (session.sessionKind === "worker" || !scope.project)
+    if (session.sessionKind === "worker" || !scope.project) {
+      if (!artifacts.listForSession) return [];
       return artifacts.listForSession(context(scope, identity), session.id, session.workerSessionId ?? null, options);
+    }
     return artifacts.list(context(scope, identity), options);
   };
   const ports = {
-    focusTasks: { dependencies: ["task", "project", "sessionMetadata"], read: scope =>
-      scope.session.sessionKind === "projectChat" && scope.project ? databaseStore.readDetailFocusTasks(binding(scope)) : page([]) },
+    focusTasks: { dependencies: ["workerSession", "project", "sessionMetadata"], read: scope =>
+      scope.session.sessionKind === "projectChat" && scope.project ? databaseStore.readDetailFocusWorkerSessions(binding(scope)) : page([]) },
     references: { dependencies: ["reference"], read: async scope => {
       const rows = await references.list(scope.session.id);
       return page(rows.slice(0, 20).map(safeReference), rows.length > 20);
     } },
-    artifacts: { dependencies: ["artifact", "task", "project"], read: async (scope, identity) => {
+    artifacts: { dependencies: ["artifact", "workerSession", "project"], read: async (scope, identity) => {
       const rows = await artifactRows(scope, identity, 0, 21);
       return page(rows.slice(0, 20).map(row => artifact(row, scope)), rows.length > 20);
     } },
@@ -78,7 +80,7 @@ export function createDetailBusinessReadPorts({ databaseStore, references, artif
     recalls: { cacheable: false, dependencies: ["memory", "recall"], read: scope => databaseStore.readDetailRecentRecalls(binding(scope)) },
     schedules: { dependencies: ["schedule"], read: async (scope, identity) => {
       const rows = await schedules.list({ logicalSessionId: scope.logicalSessionId, status: "active" }, identity.deviceId ? pairedDeviceActor(identity) : localScheduleActor);
-      return page(rows.slice(0, 20).map(row => ({ resource: ref("automation", row.taskId), name: string(row.name, 512),
+      return page(rows.slice(0, 20).map(row => ({ resource: ref("automation", row.automationId), name: string(row.name, 512),
         scheduleType: string(row.scheduleType, 64), status: string(row.status, 64), runAt: date(row.runAt), nextRunAt: date(row.nextRunAt),
         scheduleTimezone: string(row.timezone, 128), resourceVersion: integer(row.resourceVersion) })), rows.length > 20);
     } },
@@ -152,7 +154,7 @@ export function createDetailBusinessReadPorts({ databaseStore, references, artif
     bounds(cursor, limit); const start = offset(cursor);
     const rows = await schedules.list({ logicalSessionId: scope.logicalSessionId, status: "active" }, identity.deviceId ? pairedDeviceActor(identity) : localScheduleActor);
     const hasMore = start + limit < rows.length;
-    return { items: rows.slice(start, start + limit).map(row => ({ resource: ref("automation", row.taskId), name: string(row.name, 512),
+    return { items: rows.slice(start, start + limit).map(row => ({ resource: ref("automation", row.automationId), name: string(row.name, 512),
       scheduleType: string(row.scheduleType, 64), status: string(row.status, 64), runAt: date(row.runAt), nextRunAt: date(row.nextRunAt),
       scheduleTimezone: string(row.timezone, 128), resourceVersion: integer(row.resourceVersion) })),
       hasMore, sourceCursor: hasMore ? String(start + limit) : null };

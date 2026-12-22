@@ -57,11 +57,11 @@ final class CollaborationProtocolModelTests: XCTestCase {
           "initiatorSessionId": "logical:source",
           "initiatorSessionTitle": "Snapshot repair",
           "initiatorSessionKind": "worker",
-          "initiatorCorptieTaskId": "task:source",
+          "initiatorWorkerSessionId": "task:source",
           "recipientSessionId": "logical:target",
           "recipientSessionTitle": "One-hour shadow",
           "recipientSessionKind": "worker",
-          "recipientCorptieTaskId": "task:target",
+          "recipientWorkerSessionId": "task:target",
           "routeStatus": "active",
           "routingVersion": 3,
           "taskTitle": "Run shadow",
@@ -75,7 +75,7 @@ final class CollaborationProtocolModelTests: XCTestCase {
         XCTAssertEqual(confirmation.targetProjectName, "PolyMarket 实时套利")
         XCTAssertEqual(confirmation.recipientSessionTitle, "One-hour shadow")
         XCTAssertEqual(confirmation.recipientSessionKind, "worker")
-        XCTAssertEqual(confirmation.recipientCorptieTaskId, "task:target")
+        XCTAssertEqual(confirmation.recipientWorkerSessionId, "task:target")
         XCTAssertEqual(confirmation.routingVersion, 3)
     }
 

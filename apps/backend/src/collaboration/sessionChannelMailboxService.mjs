@@ -87,7 +87,7 @@ export class SessionChannelMailboxService {
   findQueuedHead(envelope, sessionId) {
     if (this.store.records.sessionChannelMailbox.manualRequest(envelope.delivery.deliveryId)?.manual_requested) return null;
     const row = this.store.records.sessionChannelMailbox.queuedOperation(sessionId, envelope.channel.channelId, envelope.message.senderSessionId);
-    return row ? this.store.getAgentTask(row.task_id) : null;
+    return row ? this.store.getAgentTask(row.operation_id) : null;
   }
 
   shouldWake(deliveryId) {
@@ -173,7 +173,7 @@ export class SessionChannelMailboxService {
       });
       selected.forEach((item, index) => {
         const oldRow = this.store.records.sessionChannelMailbox.operationForDelivery(item.delivery.deliveryId);
-        const old = oldRow ? this.store.getAgentTask(oldRow.task_id) : null;
+        const old = oldRow ? this.store.getAgentTask(oldRow.operation_id) : null;
         this.store.records.sessionChannelMailbox.insertBatchItem(batchId, item.delivery.deliveryId, index);
         if (old && old.taskId !== operationId && old.status === "queued") {
           this.store.updateAgentTask(old.taskId, { status: "cancelled", source: { ...old.source, batchedInto: batchId } });
@@ -263,5 +263,5 @@ export function batchPresentation(items) {
 }
 
 function sameRecipientContext(left = {}, right = {}) {
-  return ["projectId", "taskId", "routingVersion"].every(key => (left[key] ?? null) === (right[key] ?? null));
+  return ["projectId", "workerSessionId", "routingVersion"].every(key => (left[key] ?? null) === (right[key] ?? null));
 }

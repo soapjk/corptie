@@ -98,9 +98,9 @@ test("Rebinding a Work from a plain folder to Git preserves Work identity and un
     await mkdir(target);
     const registered = await registerWorkspace({ dirPath: target, initializeGit: true, store: projectWorkspaceTestStore(f.store) });
     const other = await f.service.createProject({ name: "Other", contributorAgentIds: [f.agent.agentId] });
-    const task = f.store.createTask({ projectId: work.id, title: "Pending", mainAgentId: f.agent.agentId });
+    const task = f.store.createWorkerSession({ projectId: work.id, title: "Pending", mainAgentId: f.agent.agentId });
     f.store.db.run(
-      `INSERT INTO execution_spaces (execution_space_id, project_id, task_id, workspace_id, strategy, status,
+      `INSERT INTO execution_spaces (execution_space_id, project_id, worker_session_id, workspace_id, strategy, status,
         idempotency_key, request_fingerprint, created_at, updated_at)
        VALUES ('sandbox-test', ?, ?, ?, 'managedSandbox', 'running', 'test', 'test', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
       [work.id, task.id, workspace.workspaceId]
@@ -111,7 +111,7 @@ test("Rebinding a Work from a plain folder to Git preserves Work identity and un
     f.store.db.run("UPDATE execution_spaces SET status='released' WHERE execution_space_id='sandbox-test'");
     const changed = await f.service.updateProject(work.id, { workspaceId: registered.workspace.workspaceId });
     assert.equal(changed.id, work.id);
-    assert.equal(f.store.getTaskWorkspaceContext(task).repository.id, registered.repository.id);
+    assert.equal(f.store.getWorkerSessionWorkspaceContext(task).repository.id, registered.repository.id);
     await assert.rejects(f.service.updateProject(other.id, { workspaceId: changed.workspaceId }),
       { code: "WORKSPACE_ALREADY_BOUND" });
     assert.equal((await f.service.updateProject(other.id, { workspaceId: workspace.workspaceId })).workspaceId, workspace.workspaceId);

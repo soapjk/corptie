@@ -19,8 +19,8 @@ struct CorptieTaskMemoryPresentationTests {
         {
           "id": "memory:one",
           "owner_type": "task",
-          "owner_id": "task:one",
-          "task_id": "task:one",
+          "owner_id": "logical:one",
+          "worker_session_id": "logical:one",
           "kind": "fact",
           "content": "Actual execution context",
           "source_type": "extracted",
@@ -28,8 +28,8 @@ struct CorptieTaskMemoryPresentationTests {
         }
         """.utf8))
 
-        #expect(memory.ownerId == "task:one")
-        #expect(memory.taskId == "task:one")
+        #expect(memory.ownerId == "logical:one")
+        #expect(memory.workerSessionId == "logical:one")
     }
 
     @MainActor
@@ -38,7 +38,7 @@ struct CorptieTaskMemoryPresentationTests {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let memory = try decoder.decode(MemoryItem.self, from: Data("""
         {
-          "id":"memory:audit","ownerType":"agent","ownerId":"agent:one","taskId":null,
+          "id":"memory:audit","ownerType":"agent","ownerId":"agent:one","workerSessionId":null,
           "kind":"procedure","content":"Use the shared contract","sourceType":"user",
           "sourceSessionId":"session:one","sourceEventSeqs":[3],"tags":["provider-neutral"],
           "confidence":0.91,"usageCount":4,"lastAccessedAt":"2026-08-23T01:00:00Z",

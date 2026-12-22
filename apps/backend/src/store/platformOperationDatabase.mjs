@@ -1,6 +1,6 @@
 import { resolvePlatformAdminSession } from "../utils/platformAdminSession.mjs";
 import { authorizeDirectUserTaskCreation } from "../application/directUserTaskCreationAuthorization.mjs";
-function sessionDescriptor(store, session) { const logical = store.getLogicalSessionByLegacySessionId(session.id); return { sessionId: logical?.logicalSessionId ?? session.id, providerSessionId: session.id, agentId: session.agentId ?? null, projectId: session.projectId ?? null, taskId: session.taskId ?? null, sessionKind: session.sessionKind, status: session.status, activeBinding: logical?.activeBinding ?? null }; }
+function sessionDescriptor(store, session) { const logical = store.getLogicalSessionByLegacySessionId(session.id); return { sessionId: logical?.logicalSessionId ?? session.id, providerSessionId: session.id, agentId: session.agentId ?? null, projectId: session.projectId ?? null, workerSessionId: session.workerSessionId ?? null, sessionKind: session.sessionKind, status: session.status, activeBinding: logical?.activeBinding ?? null }; }
 function resolveSession(store, id) { return store.getSession(id) ?? store.getSession(store.getLogicalSession(id)?.legacySessionId); }
 export function readPlatformStoredSession(store, sessionId) { const summary = found(resolveSession(store, sessionId), "SESSION_NOT_FOUND"); const detail = store.getDetail?.(summary.id) ?? {}; return { ...detail, ...summary, id: summary.id, items: detail.items ?? store.getItems?.(summary.id) ?? [] }; }
 export function readPlatformStoredUsage(store, sessionId) { const session = found(resolveSession(store, sessionId), "SESSION_NOT_FOUND"); const logical = store.getLogicalSessionByLegacySessionId?.(session.id); const providerId = logical?.activeBinding?.providerId ?? session.external?.provider ?? "unknown"; const model = session.external?.currentModel ?? null; const context = store.getSessionContextUsage?.(session.id); const account = store.getProviderModelUsage?.(providerId, model); return { account: account?.account ?? { available: false, provider: providerId, model }, context: context?.providerId === providerId ? context.context : null }; }
@@ -11,7 +11,7 @@ function found(value, code) {
 export function createPlatformOperationDatabase(store) {
   return {
     readPlatformAdminSession: input => resolvePlatformAdminSession(store, input),
-    authorizePlatformTaskCreation: input => authorizeDirectUserTaskCreation({...input, store}),
+    authorizePlatformWorkerSessionCreation: input => authorizeDirectUserTaskCreation({...input, store}),
     resolvePlatformSession: id => resolveSession(store, id),
     readPlatformStoredSession: id => readPlatformStoredSession(store, id),
     readPlatformStoredUsage: id => readPlatformStoredUsage(store, id),

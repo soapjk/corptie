@@ -78,7 +78,7 @@ export class ClientResourceAPI {
       return { schemaVersion: 1, deleted: true };
     } else if (input.action === "reference") {
       const target = input.logicalSessionId ?? input.sessionId;
-      if (input.logicalSessionId != null && input.sessionId != null || input.workerSessionId != null || input.taskId != null || typeof target !== "string" || !target.trim()
+      if (input.logicalSessionId != null && input.sessionId != null || input.taskId != null || input.workerSessionId != null || typeof target !== "string" || !target.trim()
           || !Number.isSafeInteger(input.version) || input.version < 1) throw deviceError("REFERENCE_TARGET_INVALID", 400);
       const logical = input.logicalSessionId != null || target?.startsWith?.("logical:");
       // Resolve the target and immutable version once, inside createReference.

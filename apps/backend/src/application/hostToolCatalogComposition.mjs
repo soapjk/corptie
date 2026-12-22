@@ -18,23 +18,23 @@ import { sceneDynamicTools, callSceneDynamicTool } from "../scenes/sceneDynamicT
 import { contextReadDynamicTools, callContextReadDynamicTool } from "./contextReadDynamicTools.mjs";
 import { integrationRegistryDynamicTools, callIntegrationRegistryDynamicTool } from "./integrationRegistryDynamicTools.mjs";
 
-const hasBoundTask = ({ metadata }) => Boolean(metadata?.sessionId && metadata.taskId);
+const hasBoundWorkerSession = ({ metadata }) => Boolean(metadata?.sessionId && metadata.workerSessionId);
 
 export function createHostToolCatalog({
   executionChecklistService, verificationBudgetService, memoryOperationService, artifactService, callWorkspaceDynamicTool,
   getProjectCodeApplicationService,
   sessionCollaborationV2Enabled, port, skillRegistryService,
-  scheduledSessionTaskService, getBoundTaskForAgent,
-  reportTaskAcceptanceForAgent, captureTaskIntegrationForAgent, sceneService,
+  scheduledSessionTaskService, getBoundWorkerSessionForAgent,
+  reportWorkerSessionAcceptanceForAgent, captureWorkerSessionIntegrationForAgent, sceneService,
   getToolMaterializationPort, getPlatformOperationService,
   getProjectChatOperationService, getSessionMailboxService, contextReadService, mcpRegistryService, onIntegrationChanged
 }) {
   return new HostToolCatalog([
     ...(verificationBudgetService ? [{ id: "verification", tools: verificationBudgetDynamicTools,
-      authorizeDiscover: hasBoundTask, authorize: hasBoundTask,
+      authorizeDiscover: hasBoundWorkerSession, authorize: hasBoundWorkerSession,
       execute: input => callVerificationBudgetTool(verificationBudgetService, input) }] : []),
     { id: "execution-checklist", tools: executionChecklistDynamicTools,
-      authorizeDiscover: hasBoundTask, authorize: hasBoundTask,
+      authorizeDiscover: hasBoundWorkerSession, authorize: hasBoundWorkerSession,
       execute: input => callExecutionChecklistTool(executionChecklistService, input) },
     { id: "mailbox", tools: sessionMailboxDynamicTools,
       authorize: ({ actorId, metadata }) => Boolean(actorId && metadata?.sessionId),
@@ -74,7 +74,7 @@ export function createHostToolCatalog({
       tools: sessionCollaborationV2Enabled
         ? collaborationDynamicTools
         : collaborationDynamicTools.filter((tool) => !tool.name.startsWith("corptie_sessions_")
-          && !tool.name.startsWith("corptie_collaboration_tasks_")
+          && !tool.name.startsWith("corptie_collaboration_worker_sessions_")
           && tool.name !== "corptie_collaboration_capabilities"),
       authorizeDiscover: authorizeCollaborationTool, authorize: authorizeCollaborationTool,
       execute: (input) => {
@@ -85,7 +85,7 @@ export function createHostToolCatalog({
             sessionId: input.metadata?.sessionId,
             providerBindingId: input.metadata?.providerBindingId,
             projectId: input.metadata?.projectId,
-            taskId: input.metadata?.taskId
+            workerSessionId: input.metadata?.workerSessionId
           }
         });
         return callCollaborationDynamicTool(client, input.tool, input.arguments);
@@ -106,11 +106,11 @@ export function createHostToolCatalog({
       id: "task-acceptance",
       domainRevision: "3",
       tools: taskAcceptanceDynamicTools,
-      authorizeDiscover: hasBoundTask, authorize: hasBoundTask,
+      authorizeDiscover: hasBoundWorkerSession, authorize: hasBoundWorkerSession,
       execute: (input) => callTaskAcceptanceDynamicTool({
-        getBoundTask: getBoundTaskForAgent,
-        reportAcceptance: reportTaskAcceptanceForAgent,
-        captureIntegration: captureTaskIntegrationForAgent
+        getBoundWorkerSession: getBoundWorkerSessionForAgent,
+        reportAcceptance: reportWorkerSessionAcceptanceForAgent,
+        captureIntegration: captureWorkerSessionIntegrationForAgent
       }, input)
     },
     {

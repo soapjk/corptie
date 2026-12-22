@@ -14,7 +14,9 @@ import { generatedEntityTitle } from "../domain/entityTitlePolicy.mjs";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 
 async function providerIdForSourceTask(store, registry, task) {
-  const session = task?.current_session_id ? await store.getSession(task.current_session_id) : null;
+  const session = task?.legacy_session_id ? await store.getSession(task.legacy_session_id) : null;
+  if (session && (session.workerSessionId!==task.id || session.id!==task.legacy_session_id || session.projectId!==task.project_id))
+    throw Object.assign(new Error("来源会话归属已改变。"),{code:"CONFLICT_PLAN_SESSION_UNAVAILABLE"});
   const identity = session?.external?.provider ?? session?.providerId ?? session?.provider ?? null;
   return (identity && registry.resolveId?.(identity)) ?? registry.defaultProviderId;
 }
@@ -33,10 +35,6 @@ async function conflictAgentContext(store, plan, item) {
   if (!project?.primaryAgentId || !project.contributorAgentIds?.includes(project.primaryAgentId)) return null;
   const agent = await store.getAgent(project.primaryAgentId);
   return agent?.status === "available" ? { project, agent } : null;
-}
-
-function isDeletedTask(task) {
-  return task?.deletion_status === "deleted" || task?.deletionStatus === "deleted";
 }
 
 function isDeletedSession(session) {
@@ -87,7 +85,7 @@ export function createWorktreeIntegrationServices({
       project, repositoryId, agent, workspace, title, prompt,
       integrationRunId, sourceSessionId
     }) => {
-      const task = await projectService.createTask({
+      const task = await projectService.createWorkerSession({
         projectId: project.id,
         title,
         priority: "high",
@@ -97,7 +95,7 @@ export function createWorktreeIntegrationServices({
       try {
         session = await startPreparedProjectSession({
           assigneeAgentId: agent.agentId,
-          taskId: task.id,
+          workerSessionId: task.id,
           providerId: creationSelection(settings().newSessionDefaults, "temporaryProcessing").providerId ?? agentProviderRegistry.defaultProviderId,
           title,
           workspace,
@@ -106,19 +104,19 @@ export function createWorktreeIntegrationServices({
         });
       } catch (error) {
         if(isWorkspaceOutcomeUnknown(error))throw error;
-        if (!(await store.getTask(task.id))?.current_session_id) (await store.setTaskCreationState(task.id, "failed", error.code ?? "START_FAILED"));
+        if (!(await store.getWorkerSession(task.id))?.legacy_session_id) (await store.setWorkerSessionCreationState(task.id, "failed", error.code ?? "START_FAILED"));
         throw error;
       }
       const finalized = (await store.finalizeConflictResolutionLaunch({
         sessionId: session.id,
-        taskId: task.id,
+        workerSessionId: task.id,
         projectId: project.id,
         agentId: agent.agentId,
         integrationRunId
       }));
-      emitEvent("TaskChanged", {
+      emitEvent("WorkerSessionChanged", {
         action: "integration-conflict-resolution-started",
-        entity: (await store.getTask(task.id))
+        entity: (await store.getWorkerSession(task.id))
       });
       return {
         task: await presentTaskForClient(finalized.task),
@@ -245,50 +243,27 @@ export function createWorktreeIntegrationServices({
       remainingSources, continuation = false, createOnly = false }) => {
       const planIdentity = job.id.replace(/^worktree_integration:/, "");
       const planLabel = planIdentity.slice(0, 8);
-      const basePlanTaskId = `task:integration_conflicts:${planIdentity}`;
-      const planGeneration = (task) => {
-        if (task.id === basePlanTaskId) return 0;
-        const prefix = `${basePlanTaskId}:replacement-`;
-        if (!task.id?.startsWith(prefix)) return null;
-        const suffix = task.id.slice(prefix.length);
-        const generation = Number(suffix);
-        return /^[1-9]\d*$/.test(suffix) && Number.isSafeInteger(generation) ? generation : null;
-      };
-      const existingAutomation = job.conflictAutomation ?? null;
-      const recordedTask = existingAutomation?.taskId
-        ? (await store.getTask(existingAutomation.taskId))
-        : null;
-      const recordedSession = existingAutomation?.sessionId
-        ? (await store.getSession(existingAutomation.sessionId))
-        : null;
-      const recordedPlanWasDeleted = isDeletedTask(recordedTask) || isDeletedSession(recordedSession);
-      const planTasks = recordedTask && !recordedPlanWasDeleted ? [recordedTask]
-        : (await store.listTasks()).filter(candidate => candidate.processing_job_id === job.id && planGeneration(candidate) !== null);
-      const legacyPlanTask = existingAutomation?.taskId ? null : planTasks
-        .filter((candidate) => !isDeletedTask(candidate))
-        .sort((left, right) => String(left.created_at ?? "").localeCompare(String(right.created_at ?? "")))[0] ?? null;
-      const existingTask = existingAutomation?.taskId && !recordedPlanWasDeleted
-        ? recordedTask
-        : legacyPlanTask;
-      const existingSessionId = existingAutomation?.sessionId ?? existingTask?.current_session_id ?? null;
-      const existingSessionCandidate = existingSessionId === existingAutomation?.sessionId
-        ? recordedSession : existingSessionId ? (await store.getSession(existingSessionId)) : null;
-      const existingSession = isDeletedSession(existingSessionCandidate) ? null : existingSessionCandidate;
-      const existingAgent = existingAutomation?.agentId
-        ? (await store.getAgent(existingAutomation.agentId))
-        : (existingTask?.main_agent_id ? (await store.getAgent(existingTask.main_agent_id)) : null);
-      const hasRecordedPlanSession = !recordedPlanWasDeleted && Boolean(existingAutomation?.taskId
-        || existingAutomation?.sessionId || legacyPlanTask);
-      const hasExistingPlanSession = Boolean(existingTask && existingSession && existingAgent);
-      const startupKeyFor = task => {
-        const generation = planGeneration(task);
-        return `integration-plan:${job.id}:start${generation ? `:replacement-${generation}` : ""}`;
-      };
-      const recoverableStartup = existingTask && !existingSession && existingAgent
-        ? await store.readRecoverableIntegrationStartup(existingTask.id, startupKeyFor(existingTask))
-        : null;
+      const recorded = job.conflictAutomation;
+      const { worker: existingTask, replaced } = await store.readIntegrationWorkerSession(job.id, recorded?.workerSessionId ?? null);
+      const existingAutomation = replaced ? null : recorded;
+      const existingSessionId = existingTask?.legacy_session_id ?? null;
+      const existingSession = existingSessionId ? await store.getSession(existingSessionId) : null;
+      const existingAgent = existingTask?.role_id ? await store.getAgent(existingTask.role_id) : null;
+      const hasRecordedPlanSession = Boolean(existingTask || existingAutomation?.workerSessionId || existingAutomation?.sessionId);
+      const recoverableStartup = existingTask && existingAgent && existingTask.creation_state !== "ready"
+        ? await store.readRecoverableIntegrationStartup(existingTask.id) : null;
+      const hasExistingPlanSession = Boolean(existingSession && existingAgent && !recoverableStartup);
       const resumeUnstarted = existingTask && existingAgent && !existingSessionId && !recoverableStartup
-        && planGeneration(existingTask) !== null && await store.canResumeUnstartedIntegrationTask(existingTask.id);
+        && await store.canResumeUnstartedIntegrationWorkerSession(existingTask.id);
+      if (existingTask && (existingTask.processing_job_id !== job.id || existingTask.parent_logical_session_id
+          || existingAutomation?.agentId && existingAutomation.agentId !== existingTask.role_id
+          || existingAutomation?.workerSessionId && existingAutomation.workerSessionId !== existingTask.id
+          || existingAutomation?.sessionId && existingAutomation.sessionId !== existingSessionId && !recoverableStartup
+          || existingSession && (existingSession.id !== existingSessionId || existingSession.workerSessionId !== existingTask.id
+            || existingSession.projectId !== existingTask.project_id || existingSession.archived || isDeletedSession(existingSession))
+          || existingTask.active_workspace_id && existingTask.active_workspace_id !== workspace.worktreeId)) {
+        throw Object.assign(new Error("冲突处理会话的项目、工作树或运行绑定已变化。"), { code: "CONFLICT_PLAN_SESSION_UNAVAILABLE" });
+      }
       if (!hasExistingPlanSession && (continuation || (hasRecordedPlanSession && !recoverableStartup && !resumeUnstarted))) {
         const error = new Error(
           "The integration plan's conflict Task or Session is no longer available. Restore that plan Session or generate a fresh plan; Corptie will not create a duplicate Task."
@@ -306,22 +281,18 @@ export function createWorktreeIntegrationServices({
         error.code = "CONFLICT_AGENT_UNAVAILABLE";
         throw error;
       }
-      if (resumeUnstarted && (existingTask.project_id !== context.project.id || existingTask.main_agent_id !== context.agent.agentId)) {
+      if (resumeUnstarted && (existingTask.project_id !== context.project.id || existingTask.role_id !== context.agent.agentId)) {
         throw Object.assign(new Error("Conflict Task ownership has changed."), { code: "CONFLICT_PLAN_SESSION_UNAVAILABLE" });
       }
       const sourceTask = context?.sourceTask ?? existingTask;
       const project = hasExistingPlanSession || recoverableStartup
         ? (await store.getProject(existingTask.project_id))
         : context.project;
-      if (job.plan.projectGitBinding && job.plan.projectGitBinding.projectId !== project.id) {
+      if (!project || job.plan.projectGitBinding && job.plan.projectGitBinding.projectId !== project.id) {
         throw gitTargetError("PROJECT_GIT_SCOPE_MISMATCH");
       }
       await assertGitBindingCurrent(store, job.plan.projectGitBinding);
       const agent = existingAgent ?? context.agent;
-      const nextPlanGeneration = planTasks.reduce((latest, candidate) => Math.max(latest, planGeneration(candidate)), 0) + 1;
-      const replacementSuffix = recordedPlanWasDeleted ? `:replacement-${nextPlanGeneration}` : "";
-      const planTaskId = `${basePlanTaskId}${replacementSuffix}`;
-      const startupIdempotencyKey = existingTask ? startupKeyFor(existingTask) : `integration-plan:${job.id}:start${replacementSuffix}`;
       const branchLabel = item.branchName ?? item.worktreeId;
       const title = generatedEntityTitle(`合并冲突处理-${planLabel}`);
       const conflictFiles = item.conflictFiles.length > 0 ? item.conflictFiles.join(", ") : "请通过 Git 状态确认";
@@ -362,17 +333,17 @@ export function createWorktreeIntegrationServices({
       if (recoverableStartup) {
         const recoveredSession = await startPreparedProjectSession({
           assigneeAgentId: existingAgent.agentId,
-          taskId: existingTask.id,
+          workerSessionId: existingTask.id,
           providerId: recoverableStartup.provider_id,
           title,
           workspace,
-          idempotencyKey: startupIdempotencyKey,
+          idempotencyKey: recoverableStartup.idempotency_key,
           sourceSessionId: recoverableStartup.source_session_id,
           dispatchInitialTurn: !createOnly,
           ...(!createOnly && { initialPrompt: prompt })
         });
         return {
-          taskId: existingTask.id,
+          workerSessionId: existingTask.id,
           sessionId: recoveredSession.id,
           sessionName: recoveredSession.title,
           agentId: existingAgent.agentId,
@@ -398,9 +369,9 @@ export function createWorktreeIntegrationServices({
           error.code = "CONFLICT_PLAN_SESSION_WORKSPACE_CHANGED";
           throw error;
         }
-        if (createOnly) return { taskId: existingTask.id, sessionId: existingSession.id,
+        if (createOnly) return { workerSessionId: existingTask.id, sessionId: existingSession.id,
           sessionName: existingSession.title, agentId: agent.agentId, agentName: agent.name, reused: true };
-        if (!continuation) await projectService.updateTask(existingTask.id, {
+        if (!continuation) await projectService.updateWorkerSession(existingTask.id, {
           title,
           lifecycleState: "in_progress",
           mainAgentId: agent.agentId
@@ -421,7 +392,7 @@ export function createWorktreeIntegrationServices({
           }
         );
         return {
-          taskId: existingTask.id,
+          workerSessionId: existingTask.id,
           sessionId: existingSession.id,
           sessionName: existingSession.title,
           agentId: agent.agentId,
@@ -431,8 +402,7 @@ export function createWorktreeIntegrationServices({
         };
       }
       const sourceSessionId = await store.readIntegrationProjectChatAuthority(project.id);
-      const task = resumeUnstarted ? existingTask : await projectService.createTask({
-        id: planTaskId,
+      const task = resumeUnstarted ? existingTask : await projectService.createWorkerSession({
         projectId: project.id,
         title,
         autoTitleEnabled: false,
@@ -446,22 +416,22 @@ export function createWorktreeIntegrationServices({
           ?? await providerIdForSourceTask(store, agentProviderRegistry, sourceTask);
         session = await startPreparedProjectSession({
           assigneeAgentId: agent.agentId,
-          taskId: task.id,
+          workerSessionId: task.id,
           providerId,
           title,
           workspace,
-          idempotencyKey: startupIdempotencyKey,
+          idempotencyKey: `integration-plan:${job.id}:start:${task.id}`,
           sourceSessionId,
           dispatchInitialTurn: !createOnly,
           ...(!createOnly && { initialPrompt: prompt })
         });
       } catch (error) {
         if(isWorkspaceOutcomeUnknown(error))throw error;
-        if (!(await store.getTask(task.id))?.current_session_id) (await store.setTaskCreationState(task.id, "failed", error.code ?? "START_FAILED"));
+        if (!(await store.getWorkerSession(task.id))?.legacy_session_id) (await store.setWorkerSessionCreationState(task.id, "failed", error.code ?? "START_FAILED"));
         throw error;
       }
       return {
-        taskId: task.id,
+        workerSessionId: task.id,
         sessionId: session.id,
         sessionName: session.title,
         agentId: agent.agentId,

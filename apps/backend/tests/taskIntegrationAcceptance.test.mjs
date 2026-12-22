@@ -25,9 +25,23 @@ const git = async (path, args) => (await exec("git", ["-C", path, ...args], {
   encoding: "utf8", timeout: 15000, env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_OPTIONAL_LOCKS: "0" }
 })).stdout.trim();
 
+test("delivery rejects a shadow identity, a changed parent or a replaced binding before Git", async () => {
+  const hierarchy = new TaskWorktreeHierarchyService({store: {}, execGit: assert.fail});
+  const id = "session:worker";
+  const scope = {rootWorkerSessionId:id, rootLogicalSessionId:id, expectedBindingRevision:3, expectedHierarchyRevision:7};
+  const root = {task:{id, legacy_session_id:"session:public", hierarchy_revision:7}, binding:{binding_revision:3}};
+  hierarchy.resolveWorkerSessionDelivery = async () => root;
+  assert.equal(await hierarchy.resolveScopedDelivery(scope), root);
+  for (const change of [{rootLogicalSessionId:"session:shadow"}, {expectedBindingRevision:2}, {expectedHierarchyRevision:6}]) {
+    await assert.rejects(hierarchy.resolveScopedDelivery({...scope, ...change}), {code:"TASK_HIERARCHY_CHANGED"});
+  }
+  root.task.id = "session:other";
+  await assert.rejects(hierarchy.resolveScopedDelivery(scope), {code:"TASK_HIERARCHY_CHANGED"});
+});
+
 async function freezeFixtureBases(f) {
   const tree=await git(f.mainPath,["rev-parse",`${f.baseHead}^{tree}`]);
-  for(const child of f.children) f.store.db.run("UPDATE task_delivery_worktrees SET base_commit_oid=?,base_tree_oid=? WHERE task_id=?",[f.baseHead,tree,child.id]);
+  for(const child of f.children) f.store.db.run("UPDATE session_delivery_worktrees SET base_commit_oid=?,base_tree_oid=? WHERE worker_session_id=?",[f.baseHead,tree,child.id]);
 }
 
 async function fixture(t) {
@@ -56,9 +70,9 @@ async function fixture(t) {
     VALUES (?,?,?,?,?,?,?,?,1)`, [mainWorktreeId,repositoryId,mainPath,mainPath,"available","fixture:1",now,"main"]);
   const agent = store.createAgent({ name: "Integration", role: "independentContributor" });
   const project = store.createProject({ name: "Integration", workspaceId: "workspace:integration", contributorAgentIds: [agent.agentId] });
-  const parent = store.createTask({ projectId: project.id, title: "Parent"});
-  const children = ["Child_one", "Child_two"].map(title => store.createTask({ projectId: project.id, title, parentTaskId: parent.id }, {}, {
-    expectedParentResourceVersion: store.getTask(parent.id).resource_version
+  const parent = store.createWorkerSession({ projectId: project.id, title: "Parent"});
+  const children = ["Child_one", "Child_two"].map(title => store.createWorkerSession({ projectId: project.id, title, parentWorkerSessionId: parent.id }, {}, {
+    expectedParentResourceVersion: store.getWorkerSession(parent.id).ownership_revision
   }));
   const trees = new Map();
   for (const [index, task] of [parent, ...children].entries()) {
@@ -68,8 +82,8 @@ async function fixture(t) {
     // Startup allocation proof is a separate tested boundary. This fixture binds
     // proven allocations directly so these tests exercise real Git freshness,
     // immutable acceptance storage, and operation direction without a Provider.
-    store.db.run(`INSERT INTO task_delivery_worktrees
-      (task_id,repository_id,worktree_id,startup_operation_id,created_at,updated_at) VALUES (?,?,?,?,?,?)`,
+    store.db.run(`INSERT INTO session_delivery_worktrees
+      (worker_session_id,repository_id,worktree_id,startup_operation_id,created_at,updated_at) VALUES (?,?,?,?,?,?)`,
     [task.id, repositoryId, worktreeId, `startup:${index}`, now, now]);
     store.db.run(`INSERT INTO git_worktrees
       (worktree_id,repository_id,path,canonical_path,availability,inventory_version,observed_at,branch_name)
@@ -77,16 +91,16 @@ async function fixture(t) {
     trees.set(task.id, { worktreeId, repositoryId, path, canonicalPath: path,
       branchName, availability: "available", isMain: false, isDetached: false });
   }
-  const resolve = taskId => ({ task: store.getTask(taskId), binding: store.getTaskDeliveryBinding(taskId), inventory: trees.get(taskId) });
+  const resolve = workerSessionId => ({ task: store.getWorkerSession(workerSessionId), binding: store.getWorkerSessionDeliveryBinding(workerSessionId), inventory: trees.get(workerSessionId) });
   const acceptance = new TaskIntegrationAcceptanceService({ store:projectWorkspaceTestStore(store), execGit: git });
-  acceptance.delivery.resolveTaskDelivery = resolve;
+  acceptance.delivery.resolveWorkerSessionDelivery = resolve;
   const entities = new ProjectApplicationService({ store: projectWorkspaceTestStore(store) });
   entities.integrationAcceptance = acceptance;
   const hierarchy = new TaskWorktreeHierarchyService({ store:projectWorkspaceTestStore(store), execGit: git });
-  hierarchy.resolveTaskDelivery = resolve;
+  hierarchy.resolveWorkerSessionDelivery = resolve;
   const parentTree = trees.get(parent.id);
-  const scope = action => ({ version: 1, rootTaskId: parent.id, action,
-    expectedHierarchyRevision: store.getTask(parent.id).hierarchy_revision, expectedBindingRevision: 1 });
+  const scope = action => ({ version: 1, rootWorkerSessionId: parent.id, action,
+    expectedHierarchyRevision: store.getWorkerSession(parent.id).hierarchy_revision, expectedBindingRevision: 1 });
   const inspect = async () => ({ repositoryId, worktrees: [
     { worktreeId: mainWorktreeId, path: mainPath, branchName: "main", isMain: true, headOid: await git(mainPath, ["rev-parse", "HEAD"]) },
     ...await Promise.all([...trees.values()].map(async tree => ({ ...tree, dirty: Boolean(await git(tree.path, ["status", "--porcelain"])), headOid: await git(tree.path, ["rev-parse", "HEAD"]) })))
@@ -101,7 +115,7 @@ async function fixture(t) {
     for (const child of children) await git(parentTree.path, ["merge", "--no-ff", "--no-edit", await git(trees.get(child.id).path, ["rev-parse", "HEAD"])]);
   };
   const capture = requestId => acceptance.captureSnapshot(parent.id, { requestId,
-    expectedHierarchyRevision: store.getTask(parent.id).hierarchy_revision, expectedBindingRevision: 1 });
+    expectedHierarchyRevision: store.getWorkerSession(parent.id).hierarchy_revision, expectedBindingRevision: 1 });
   return { store, repositoryId, mainWorktreeId, entities, parent, children, trees, mainPath, baseHead, parentTree, acceptance, hierarchy, scope, inspect, commit, integrate, capture };
 }
 
@@ -163,7 +177,7 @@ async function startGraph(f, jobs, sources, targetWorktreeId = f.mainWorktreeId)
 
 async function acceptWaitingParent(f) {
   const snapshot = await f.capture(`snapshot:graph-acceptance:${await git(f.parentTree.path, ["rev-parse", "HEAD"])}`);
-  f.store.upsertSession({ id: "session:graph-verifier", title: "Verifier", provider: "provider:test", status: "complete", projectId: f.parent.project_id, taskId: f.parent.id });
+  f.store.upsertSession({ id: "session:graph-verifier", title: "Verifier", provider: "provider:test", status: "complete", projectId: f.parent.project_id, workerSessionId: f.parent.id });
   await f.entities.recordAcceptanceAssessment(f.parent.id, { sourceSessionId: "session:graph-verifier", integrationSnapshotId: snapshot.snapshotId,
     results: [{ criterion: "Combined changes pass", verdict: "passed", evidence: [{ summary: "Exact integrated code verified", reference: `commit:${snapshot.parentHeadOid}` }] }] });
   return snapshot;
@@ -210,7 +224,7 @@ test("accepted child delivery uses a real scoped Git Job, never main or a siblin
   jobs.onEvent=(type,payload)=>service.onRuntimeEvent(type,payload);
   const completion=new ChildDeliveryApprovalService({store:projectWorkspaceTestStore(f.store)});completion.childDelivery=service;
   const receipt=await completion.issueMacOSIntent(child.id,{requestId:"real:child",interactionId:"real:click",uiSurface:"child_delivery_confirmation",
-    displayedTaskId:child.id,displayedTaskTitle:child.title},{type:"user",id:"user:local-macos"});
+    displayedWorkerSessionId:child.id,displayedTaskTitle:child.title},{type:"user",id:"user:local-macos"});
   const result=await completion.approveFromMacOS(child.id,{requestId:receipt.requestId,intentToken:receipt.intentToken,idempotencyKey:"real:accept"});
   const id=result.childDelivery.operationId;
   for(let attempt=0;attempt<100;attempt++) {
@@ -237,10 +251,10 @@ test("self delivery commits a dirty child and merges into its parent ahead of a 
     artifactService:{verifyRepositoryPromotion:async()=>false},deletionService:{},prepareProtection:async()=>{}});
   jobs.authorizeShadowDelivery = async id => Boolean(await service.assertAuthority(id));
   jobs.onEvent = (type,payload)=>service.onRuntimeEvent(type,payload);
-  const sessionId = "session:worker", logicalSessionId = "logical:worker";
+  const sessionId = "session:worker", logicalSessionId = child.id;
   const agent = f.store.createAgent({name:"Followup",role:"independentContributor"});
   f.store.upsertSession({id:sessionId,title:"Worker",status:"complete",provider:"provider:test",
-    sessionKind:"worker",projectId:child.project_id,taskId:child.id,agentId:agent.agentId});
+    sessionKind:"worker",projectId:child.project_id,workerSessionId:child.id,agentId:agent.agentId});
   const route = f.store.createLogicalSessionRoute({logicalSessionId,legacySessionId:sessionId,sessionKind:"worker",
     providerId:"provider:test",providerThreadId:"thread:worker",bindingId:"binding:worker",projectId:child.project_id,
     boundCwd:tree.path,worktreeId:tree.worktreeId,repositoryId:f.repositoryId,sessionName:"Worker"});
@@ -256,7 +270,7 @@ test("self delivery commits a dirty child and merges into its parent ahead of a 
   await writeFile(join(tree.path,"base.txt"),"updated\n");
   await writeFile(join(tree.path,"recovery.js"),"export const recovery = true;\n");
   const {operationId} = new ChildTaskDeliveryRepository(f.store).createFromApproval({operationId:"self:deliver"},
-    {version:2,taskId:child.id,parentTaskId:f.parent.id,projectId:child.project_id,sessionIds:[],git:null,artifacts:[]},
+    {version:2,workerSessionId:child.id,parentWorkerSessionId:f.parent.id,projectId:child.project_id,sessionIds:[],git:null,artifacts:[]},
     {type:"child_session",id:logicalSessionId},"deliver_only");
   await service.wake(operationId);
   let op;
@@ -344,9 +358,9 @@ test("rollback can restore completed graph targets while source-only Worktrees r
       writeWorktreeIds: [f.mainWorktreeId],
       items: [{ worktreeId: f.mainWorktreeId, path: f.mainPath, branchName: "main", sourceHeadBefore: f.baseHead, isMain: true },
         { ...f.parentTree, sourceHeadBefore: parentResult, mergeStatus: "conflict" }],
-      orchestration: { version: 1, groups: [{ rootTaskId: f.parent.id,
-        bindings: [f.parent, ...f.children].map(task => ({ taskId: task.id,
-          worktreeId: f.trees.get(task.id).worktreeId, parentTaskId: task.parent_task_id ?? null })) }] }
+      orchestration: { version: 1, groups: [{ rootWorkerSessionId: f.parent.id,
+        bindings: [f.parent, ...f.children].map(task => ({ workerSessionId: task.id,
+          worktreeId: f.trees.get(task.id).worktreeId, parentWorkerSessionId: task.parent_logical_session_id ?? null })) }] }
     }, graphExecution: { phase: "steps", steps: [{ targetWorktreeId: f.parentTree.worktreeId, items: parentItems }] } } });
   assert.throws(() => f.store.assertStandaloneWorktreeMutation({ paths: [f.parentTree.path], jobId: job.id }),
     { code: "TASK_HIERARCHY_SCOPE_REQUIRED" });
@@ -442,19 +456,19 @@ test("manual approval is exact-version, user-only, idempotent, never fabricates 
   const f=await fixture(t); await freezeFixtureBases(f);
   await f.commit(f.children[0],"manual.txt"); await f.integrate();
   const user={type:"user",id:"user:local-macos"};
-  const request={requestId:"manual-prepare-1",expectedHierarchyRevision:f.store.getTask(f.parent.id).hierarchy_revision,expectedBindingRevision:1};
+  const request={requestId:"manual-prepare-1",expectedHierarchyRevision:f.store.getWorkerSession(f.parent.id).hierarchy_revision,expectedBindingRevision:1};
   await assert.rejects(()=>f.acceptance.prepareUserApproval(f.parent.id,request,{type:"session",id:"session:agent"}),{code:"DIRECT_USER_INTENT_REQUIRED"});
   const intent=await f.acceptance.prepareUserApproval(f.parent.id,request,user);
   assert.equal((await f.acceptance.prepareUserApproval(f.parent.id,request,user)).confirmationToken,intent.confirmationToken);
   const input={requestId:"manual-confirm-1",snapshotId:intent.snapshotId,confirmationToken:intent.confirmationToken,acknowledgedAutomatedFailure:false};
   await assert.rejects(()=>f.acceptance.confirmUserApproval(f.parent.id,input,{type:"user",id:"user:device:other"}),{code:"USER_APPROVAL_INTENT_INVALID"});
-  const before=f.store.getTask(f.parent.id);
+  const before=f.store.getWorkerSession(f.parent.id);
   const results=await Promise.all([f.acceptance.confirmUserApproval(f.parent.id,input,user),f.acceptance.confirmUserApproval(f.parent.id,input,user)]);
   assert.equal(results[0].receiptId,results[1].receiptId);
   assert.equal(results[0].approvalSource,"manual_user"); assert.equal(results[0].testedHeadOid,null);
   assert.equal(results[0].canPromote,true);
-  assert.equal(f.store.getTask(f.parent.id).acceptance_assessment_json,before.acceptance_assessment_json);
-  assert.equal(f.store.getTask(f.parent.id).lifecycle_state,before.lifecycle_state);
+  assert.equal(f.store.getWorkerSession(f.parent.id).acceptance_assessment_json,before.acceptance_assessment_json);
+  assert.equal(f.store.getWorkerSession(f.parent.id).lifecycle_state,before.lifecycle_state);
   assert.equal(await git(f.mainPath,["rev-parse","HEAD"]),f.baseHead);
   await f.commit(f.parent,"changed-after-approval.txt");
   assert.equal((await f.acceptance.readStatus(f.parent.id)).state,"stale");
@@ -464,9 +478,9 @@ test("manual approval is exact-version, user-only, idempotent, never fabricates 
 test("manual confirmation rejects a changed version, expired intent, revoked device and unacknowledged automated failure",async t=>{
   const f=await fixture(t); await freezeFixtureBases(f);
   await f.commit(f.children[0],"failure.txt"); await f.integrate();
-  f.store.db.run("UPDATE tasks SET acceptance_assessment_json=? WHERE id=?",[JSON.stringify({status:"failed",results:[{verdict:"failed"}]}),f.parent.id]);
+  f.store.db.run("UPDATE logical_sessions SET acceptance_assessment_json=? WHERE logical_session_id=?",[JSON.stringify({status:"failed",results:[{verdict:"failed"}]}),f.parent.id]);
   const user={type:"user",id:"user:device:paired"};
-  const intent=await f.acceptance.prepareUserApproval(f.parent.id,{requestId:"manual-failure-1",expectedHierarchyRevision:f.store.getTask(f.parent.id).hierarchy_revision,expectedBindingRevision:1},user);
+  const intent=await f.acceptance.prepareUserApproval(f.parent.id,{requestId:"manual-failure-1",expectedHierarchyRevision:f.store.getWorkerSession(f.parent.id).hierarchy_revision,expectedBindingRevision:1},user);
   const input={requestId:"manual-failure-confirm",snapshotId:intent.snapshotId,confirmationToken:intent.confirmationToken};
   await assert.rejects(()=>f.acceptance.confirmUserApproval(f.parent.id,input,user),{code:"AUTOMATED_FAILURE_ACKNOWLEDGEMENT_REQUIRED"});
   await assert.rejects(()=>f.acceptance.confirmUserApproval(f.parent.id,{...input,acknowledgedAutomatedFailure:true},user,{revalidate:()=>{throw Object.assign(new Error("revoked"),{code:"DEVICE_REVOKED"});}}),{code:"DEVICE_REVOKED"});
@@ -488,7 +502,7 @@ test("snapshots include pending children and remain immutable independent of Git
   assert.ok(snapshot.children.every(child => child.includedInParent));
   assert.deepEqual(await f.capture("snapshot:after-merge"), snapshot);
   assert.equal((await f.acceptance.readStatus(f.parent.id)).canPromote, true);
-  assert.throws(() => f.store.db.run("UPDATE task_integration_snapshots SET scope_hash='forged' WHERE snapshot_id=?", [snapshot.snapshotId]), /IMMUTABLE/);
+  assert.throws(() => f.store.db.run("UPDATE session_integration_snapshots SET scope_hash='forged' WHERE snapshot_id=?", [snapshot.snapshotId]), /IMMUTABLE/);
   assert.equal(await git(f.mainPath, ["rev-parse", "HEAD"]), f.baseHead);
 });
 
@@ -496,15 +510,15 @@ test("only bound-session evidence grants fresh acceptance and child changes inva
   const f = await fixture(t);
   await f.commit(f.children[0], "one.txt"); await f.commit(f.children[1], "two.txt"); await f.integrate();
   const snapshot = await f.capture("snapshot:acceptance");
-  f.store.upsertSession({ id: "session:parent-verifier", title: "Verifier", provider: "provider:test", status: "complete", projectId:f.parent.project_id, taskId: f.parent.id });
-  f.store.upsertSession({ id: "session:child-verifier", title: "Child", provider: "provider:test", status: "complete", projectId:f.parent.project_id, taskId: f.children[0].id });
+  f.store.upsertSession({ id: "session:parent-verifier", title: "Verifier", provider: "provider:test", status: "complete", projectId:f.parent.project_id, workerSessionId: f.parent.id });
+  f.store.upsertSession({ id: "session:child-verifier", title: "Child", provider: "provider:test", status: "complete", projectId:f.parent.project_id, workerSessionId: f.children[0].id });
   const input = { sourceSessionId: "session:parent-verifier", integrationSnapshotId: snapshot.snapshotId,
     results: [{ criterion: "Combined changes pass", verdict: "passed", evidence: [{ summary: "Integration verification passed", reference: `commit:${snapshot.parentHeadOid}` }] }] };
   await assert.rejects(() => f.entities.recordAcceptanceAssessment(f.parent.id, { ...input, sourceSessionId: "session:child-verifier" }), { code: "ACCEPTANCE_SOURCE_MISMATCH" });
   await f.entities.recordAcceptanceAssessment(f.parent.id, input);
   const passed = await f.acceptance.readStatus(f.parent.id);
   assert.equal(passed.state, "passed"); assert.equal(passed.testedHeadOid, snapshot.parentHeadOid);
-  assert.equal(f.store.getTask(f.parent.id).archived, 0);
+  assert.equal(f.store.getWorkerSession(f.parent.id).archived, 0);
   const job = f.store.createWorktreeIntegrationJob({ repositoryId: f.repositoryId, status: "running", planFingerprint: "fixture:promotion",
     details: { plan: { taskScope: { ...f.scope("promote_parent"), acceptanceReceiptId: passed.receiptId },
       reservedWorktreeIds: [f.mainWorktreeId, ...[...f.trees.values()].map(tree => tree.worktreeId)], writeWorktreeIds: [f.mainWorktreeId] } } });
@@ -518,7 +532,7 @@ test("only bound-session evidence grants fresh acceptance and child changes inva
   const unintegrated = await f.acceptance.readStatus(f.parent.id);
   assert.equal(unintegrated.canPromote, true);
   assert.equal(unintegrated.hasUnintegratedChildren, true);
-  assert.equal((await f.acceptance.validateSnapshotForAssessment(f.store.getTask(f.parent.id),input)).snapshotId,snapshot.snapshotId);
+  assert.equal((await f.acceptance.validateSnapshotForAssessment(f.store.getWorkerSession(f.parent.id),input)).snapshotId,snapshot.snapshotId);
   await f.commit(f.parent, "parent-later.txt");
   await f.integrate();
   assert.equal((await f.acceptance.readStatus(f.parent.id)).state, "stale");
@@ -567,7 +581,7 @@ test("old reviewed versions refresh automatically before execution and Task hier
   const plan=await jobs.preflight(f.repositoryId,{operationType:"batch_merge",sourceWorktreeIds:[tree.worktreeId],
     targetWorktreeId:f.parentTree.worktreeId,taskScope:f.scope("merge_children")});
   const head=await f.commit(child,"new-after-preview.js");
-  f.store.createTask({projectId:f.parent.project_id,title:"Another_child",parentTaskId:f.parent.id});
+  f.store.createWorkerSession({projectId:f.parent.project_id,title:"Another_child",parentWorkerSessionId:f.parent.id});
   await jobs.confirm(plan.id,{confirmed:true,planFingerprint:plan.planFingerprint});
   const completed=await waitForTerminal(jobs,plan.id);assert.equal(completed.status,"completed",completed.error);
   await git(f.parentTree.path,["merge-base","--is-ancestor",head,"HEAD"]);
@@ -590,7 +604,7 @@ test("canceling a real conflict preserves earlier merged child code and does not
 
 test("unverified integration keeps the Session open and source authority scoped",async t=>{
   const f=await fixture(t);await f.commit(f.children[0],"pending.js");
-  assert.equal(f.store.getTask(f.parent.id).archived, 0);
+  assert.equal(f.store.getWorkerSession(f.parent.id).archived, 0);
   const status=await f.acceptance.readStatus(f.parent.id);assert.equal(status.canPromote,true);
   assert.equal(status.state,"not_recorded");assert.equal(status.hasUnintegratedChildren,true);
   const ids=f.children.map(child=>f.trees.get(child.id).worktreeId),input={operationType:"merge",sourceWorktreeIds:ids,
@@ -625,26 +639,26 @@ test("new committed code after human approval is delivered under the same operat
     resumeChildDeliveryDeletion:async()=>{},getOperation:()=>({state:"succeeded"})}});
   jobs.onEvent=(type,payload)=>service.onRuntimeEvent(type,payload);
   const completion=new ChildDeliveryApprovalService({store:projectWorkspaceTestStore(f.store)});completion.childDelivery=service;
-  const intent=await completion.issueMacOSIntent(child.id,{requestId:"approve-before-late",interactionId:"click-late",uiSurface:"child_delivery_confirmation",displayedTaskId:child.id,displayedTaskTitle:child.title},{type:"user",id:"user:local-macos"});
+  const intent=await completion.issueMacOSIntent(child.id,{requestId:"approve-before-late",interactionId:"click-late",uiSurface:"child_delivery_confirmation",displayedWorkerSessionId:child.id,displayedTaskTitle:child.title},{type:"user",id:"user:local-macos"});
   const result=await completion.approveFromMacOS(child.id,{requestId:intent.requestId,intentToken:intent.intentToken,idempotencyKey:"approve-before-late"});
   const opId=result.childDelivery.operationId,approvalId=(await service.repository.getOperation(opId)).approvalOperationId;
-  const original=JSON.stringify(f.store.getTaskCompletionOperation(approvalId));
+  const original=JSON.stringify(f.store.getWorkerSessionCompletionOperation(approvalId));
   const latest=await f.commit(child,"after-approval.js");
   await service.wake(opId);
   for(let i=0;i<100;i++){await drainChildEffects(service);await service.inFlight.get(opId);if(["completed","blocked"].includes((await service.repository.getOperation(opId)).state))break;await new Promise(resolve=>setTimeout(resolve,20));}
   const final=(await service.repository.getOperation(opId));assert.equal(final.state,"completed",final.errorMessage ?? JSON.stringify(final.progress));assert.equal(cleaned,1);
   await git(f.parentTree.path,["merge-base","--is-ancestor",latest,"HEAD"]);
-  assert.equal(JSON.stringify(f.store.getTaskCompletionOperation(approvalId)),original);
+  assert.equal(JSON.stringify(f.store.getWorkerSessionCompletionOperation(approvalId)),original);
   assert.equal(final.snapshot.git.headOid,latest);
 });
 
 test("a grandchild publishes through each immediate parent and leaves unrelated siblings unmerged",async t=>{
   const f=await fixture(t),parent=f.children[0];
-  const grandchild=f.store.createTask({projectId:f.parent.project_id,title:"Grandchild",parentTaskId:parent.id});
+  const grandchild=f.store.createWorkerSession({projectId:f.parent.project_id,title:"Grandchild",parentWorkerSessionId:parent.id});
   const path=join(f.mainPath,"..","grandchild"),branch="grandchild",now=new Date().toISOString();
   await git(f.mainPath,["worktree","add","-b",branch,path,await git(f.trees.get(parent.id).path,["rev-parse","HEAD"])]);
   const { worktreeId } = await inspectGitWorkspace(path);
-  f.store.db.run(`INSERT INTO task_delivery_worktrees(task_id,repository_id,worktree_id,startup_operation_id,created_at,updated_at) VALUES (?,?,?,?,?,?)`,[grandchild.id,f.repositoryId,worktreeId,"startup:grandchild",now,now]);
+  f.store.db.run(`INSERT INTO session_delivery_worktrees(worker_session_id,repository_id,worktree_id,startup_operation_id,created_at,updated_at) VALUES (?,?,?,?,?,?)`,[grandchild.id,f.repositoryId,worktreeId,"startup:grandchild",now,now]);
   f.store.db.run(`INSERT INTO git_worktrees(worktree_id,repository_id,path,canonical_path,availability,inventory_version,observed_at,branch_name) VALUES (?,?,?,?,?,?,?,?)`,[worktreeId,f.repositoryId,path,path,"available","fixture:1",now,branch]);
   f.trees.set(grandchild.id,{worktreeId,repositoryId:f.repositoryId,path,canonicalPath:path,branchName:branch,availability:"available",isMain:false,isDetached:false});
   const head=await f.commit(grandchild,"grandchild.js");await f.commit(f.children[1],"sibling-pending.js");
@@ -772,7 +786,7 @@ for (const mode of ["direct", "continue", "interrupted", "stalled"]) test("one c
   jobs.launchConflictResolution = async ({ workspace, remainingSources, continuation }) => {
     const instructionId = "resolve:" + turns.length;
     turns.push({ workspace, remainingSources, continuation, instructionId });
-    return { sessionId, taskId: "task:resolve", instructionId };
+    return { sessionId, workerSessionId: "session:worker-resolve", instructionId };
   };
   jobs.store = Object.create(jobs.store, {
     getSession: { value: id => ({ id, status: "complete" }) },
@@ -904,7 +918,7 @@ test("one-click merge delivers to the selected parent and leaves main untouched"
 test("reclamation merge skips child queue and hierarchy rereads across job phases", async () => {
   const checked = [];
   const hierarchy = new TaskWorktreeHierarchyService({store:{
-    assertTaskWorktreesIdle:async ids=>checked.push(ids)
+    assertWorkerSessionWorktreesIdle:async ids=>checked.push(ids)
   }});
   const plan = {operationType:"merge", taskScope:{action:"merge_children"},
     targetWorktreeId:"parent",sourceWorktreeIds:["child"]};

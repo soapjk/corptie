@@ -12,17 +12,17 @@ function fixture() {
   const tree = { worktreeId: "tree:one", repositoryId: "repo:one", isMain: false,
     canonicalPath: "/task/one", branchName: "task/one", availability: "available",
     dirty: false, mergedIntoMain: true, sessions: [] };
-  const session = { id: "session:orphan", taskId: "task:one", status: "complete" };
+  const session = { id: "session:orphan", workerSessionId: "logical:one", status: "complete" };
   const state = { operations: [operation], otherOwner: null, session, tree };
-  const input = { task: { id: "task:one" }, session,
+  const input = { task: { id: "logical:one" }, session,
     store: {
       readFailedStartupAllocation(task, session) { return readFailedStartupAllocation(this, task, session); },
-      listSessionsByTask() { return state.session ? [state.session] : []; },
+      listSessionsByWorkerSession() { return state.session ? [state.session] : []; },
       selectAll: () => state.operations, selectOne: sql => sql.includes("project_git_bindings") ? state.maintenance : state.otherOwner,
-      getTaskWorkspaceContext: () => ({ repository: { id: "repo:one" } }),
+      getWorkerSessionWorkspaceContext: () => ({ repository: { id: "repo:one" } }),
       getGitWorktree: () => tree, getSession: () => state.bound
     },
-    gitWorkspaces: { taskDeletionStatusForWorktree: async () => ({ worktrees: [tree] }) },
+    gitWorkspaces: { workerSessionDeletionStatusForWorktree: async () => ({ worktrees: [tree] }) },
     isBusy: session => session.status === "running"
   };
   return { state, input, operation, allocation, tree, session };
@@ -48,8 +48,8 @@ for (const [name, change, code] of [
   ["branch mismatch", f => { f.tree.branchName = "main"; }, "NO_WORKSPACE_ROUTE"],
   ["linked project maintenance worktree", f => { f.state.maintenance = {project_id:"p"}; }, "MAIN_WORKTREE"],
   ["main worktree", f => { f.tree.isMain = true; }, "MAIN_WORKTREE"],
-  ["another Task allocation", f => { f.state.otherOwner = { task_id: "other" }; }, "SHARED_WITH_ACTIVE_TASK"],
-  ["foreign Session", f => { f.tree.sessions = [{ sessionId: "foreign" }]; f.state.bound = { taskId: "other" }; }, "SHARED_WITH_ACTIVE_TASK"],
+  ["another Task allocation", f => { f.state.otherOwner = { worker_session_id: "other" }; }, "SHARED_WITH_ACTIVE_TASK"],
+  ["foreign Session", f => { f.tree.sessions = [{ sessionId: "foreign" }]; f.state.bound = { workerSessionId: "other" }; }, "SHARED_WITH_ACTIVE_TASK"],
   ["busy orphan", f => { f.session.status = "running"; }, "SESSION_BUSY"],
   ["unavailable directory", f => { f.tree.availability = "unavailable"; }, "WORKTREE_UNAVAILABLE"],
   ["uncommitted content", f => { f.tree.dirty = true; }, "UNCOMMITTED_CHANGES"],

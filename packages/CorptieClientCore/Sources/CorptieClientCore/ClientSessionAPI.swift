@@ -46,8 +46,8 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
     public let collaborationSourceProjectName: String?
     public let collaborationTargetProjectId: String?
     public let collaborationTargetProjectName: String?
-    public let collaborationSourceTaskId: String?
-    public let collaborationTargetTaskId: String?
+    public let collaborationSourceWorkerSessionId: String?
+    public let collaborationTargetWorkerSessionId: String?
     public let collaborationRelation: String?
     public let collaborationRouteStatus: String?
     public let collaborationRoutingVersion: Int?
@@ -104,7 +104,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
         case collaborationInitiatorSessionId, collaborationInitiatorSessionTitle, collaborationInitiatorSessionKind
         case collaborationRecipientSessionId, collaborationRecipientSessionTitle, collaborationRecipientSessionKind
         case collaborationSourceProjectId, collaborationSourceProjectName, collaborationTargetProjectId, collaborationTargetProjectName
-        case collaborationSourceTaskId, collaborationTargetTaskId, collaborationRelation, collaborationRouteStatus
+        case collaborationSourceWorkerSessionId, collaborationTargetWorkerSessionId, collaborationRelation, collaborationRouteStatus
         case collaborationRoutingVersion, collaborationRequestTitle, collaborationMessageKind
         case collaborationProcessingStatus, collaborationConfirmationId, collaborationConfirmationStatus
         case collaborationAuthorizationKind, collaborationChannelId
@@ -163,8 +163,8 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
         collaborationSourceProjectName = try container.decodeIfPresent(String.self, forKey: .collaborationSourceProjectName)
         collaborationTargetProjectId = try container.decodeIfPresent(String.self, forKey: .collaborationTargetProjectId)
         collaborationTargetProjectName = try container.decodeIfPresent(String.self, forKey: .collaborationTargetProjectName)
-        collaborationSourceTaskId = try container.decodeIfPresent(String.self, forKey: .collaborationSourceTaskId)
-        collaborationTargetTaskId = try container.decodeIfPresent(String.self, forKey: .collaborationTargetTaskId)
+        collaborationSourceWorkerSessionId = try container.decodeIfPresent(String.self, forKey: .collaborationSourceWorkerSessionId)
+        collaborationTargetWorkerSessionId = try container.decodeIfPresent(String.self, forKey: .collaborationTargetWorkerSessionId)
         collaborationRelation = try container.decodeIfPresent(String.self, forKey: .collaborationRelation)
         collaborationRouteStatus = try container.decodeIfPresent(String.self, forKey: .collaborationRouteStatus)
         collaborationRoutingVersion = try container.decodeIfPresent(Int.self, forKey: .collaborationRoutingVersion)
@@ -234,7 +234,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
         collaborationInitiatorSessionId = nil; collaborationInitiatorSessionTitle = nil; collaborationInitiatorSessionKind = nil
         collaborationRecipientSessionId = nil; collaborationRecipientSessionTitle = nil; collaborationRecipientSessionKind = nil
         collaborationSourceProjectId = nil; collaborationSourceProjectName = nil; collaborationTargetProjectId = nil; collaborationTargetProjectName = nil
-        collaborationSourceTaskId = nil; collaborationTargetTaskId = nil; collaborationRelation = nil; collaborationRouteStatus = nil
+        collaborationSourceWorkerSessionId = nil; collaborationTargetWorkerSessionId = nil; collaborationRelation = nil; collaborationRouteStatus = nil
         collaborationRoutingVersion = nil; collaborationRequestTitle = nil; collaborationMessageKind = nil
         collaborationProcessingStatus = nil; collaborationConfirmationId = nil; collaborationConfirmationStatus = nil
         collaborationAuthorizationKind = nil; collaborationChannelId = nil
@@ -253,7 +253,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
         collaborationInitiatorSessionId = nil; collaborationInitiatorSessionTitle = nil; collaborationInitiatorSessionKind = nil
         collaborationRecipientSessionId = nil; collaborationRecipientSessionTitle = nil; collaborationRecipientSessionKind = nil
         collaborationSourceProjectId = nil; collaborationSourceProjectName = nil; collaborationTargetProjectId = nil; collaborationTargetProjectName = nil
-        collaborationSourceTaskId = nil; collaborationTargetTaskId = nil; collaborationRelation = nil; collaborationRouteStatus = nil
+        collaborationSourceWorkerSessionId = nil; collaborationTargetWorkerSessionId = nil; collaborationRelation = nil; collaborationRouteStatus = nil
         collaborationRoutingVersion = nil; collaborationRequestTitle = nil; collaborationMessageKind = nil
         collaborationProcessingStatus = nil; collaborationConfirmationId = nil; collaborationConfirmationStatus = nil
         collaborationAuthorizationKind = nil; collaborationChannelId = nil
@@ -342,24 +342,24 @@ public struct ClientCommandReceipt: Decodable, Sendable {
     public let messageId: String?
     public var confirmation: SessionChannelConfirmationReceipt? = nil
     public let commandResult: ClientConversationCommandResult?
-    public let taskResult: ClientTaskCreationResult?
+    public let taskResult: ClientWorkerSessionCreationResult?
     /// Present for `task_*` / `project_*` management commands.
     public let entityResult: ClientEntityCommandResult?
 
-    public func matchesTaskCreation(_ input: ClientTaskCreation, sourceSessionID: String) -> Bool {
+    public func matchesWorkerSessionCreation(_ input: ClientWorkerSessionCreation, sourceSessionID: String) -> Bool {
         guard schemaVersion == 1, requestId == input.requestId, sessionId == sourceSessionID,
               kind == "create_task" else { return false }
         // A direct project receipt may arrive via POST, a later lookup, or a pushed event.
         if sourceSessionID.isEmpty, status == "completed" {
-            guard let task = completedTask(in: input.projectId) else { return false }
-            return (try? ClientSessionOwnershipContract.requireLogicalID(task.logicalSessionId)) != nil
+            return completedWorkerSession(in: input.projectId) != nil
         }
         return true
     }
 
-    public func completedTask(in projectID: String) -> ClientTaskCreationResult? {
+    public func completedWorkerSession(in projectID: String) -> ClientWorkerSessionCreationResult? {
         guard status == "completed", let taskResult, taskResult.projectId == projectID,
-              !taskResult.taskId.isEmpty, !taskResult.sessionId.isEmpty else { return nil }
+              (try? ClientSessionOwnershipContract.requireLogicalID(taskResult.workerSessionId)) != nil,
+              !taskResult.sessionId.isEmpty else { return nil }
         return taskResult
     }
 
@@ -413,7 +413,7 @@ public struct ClientSessionCapabilities: Decodable, Sendable {
         public let updatePermissions: Action
         public let sandbox: String?
         public let approvalPolicy: String?
-        public let taskId: String?
+        public let workerSessionId: String?
         public let superAgentEnabled: Bool?
         public let superAgentRevision: Int?
     }
@@ -1233,10 +1233,10 @@ public struct ClientSessionAPI: Sendable {
         }
     }
     /// Direct UI creation. There is no Session actor or preliminary discussion.
-    public func projectTaskOptions(projectID: String, providerID: String? = nil) async throws -> ClientTaskCreationOptions {
+    public func projectWorkerSessionOptions(projectID: String, providerID: String? = nil) async throws -> ClientWorkerSessionCreationOptions {
         let query = providerID.map { [URLQueryItem(name: "providerId", value: $0)] } ?? []
-        let result: ClientTaskCreationOptions = try await read(transport.endpoint.request(
-            path: ["client", "v1", "projects", projectID, "tasks"], query: query))
+        let result: ClientWorkerSessionCreationOptions = try await read(transport.endpoint.request(
+            path: ["client", "v1", "projects", projectID, "worker-sessions"], query: query))
         guard result.schemaVersion == 1, result.project.id == projectID, result.sourceSessionId.isEmpty,
               result.providerId == providerID else {
             throw ClientConnectionError.invalidResponse
@@ -1244,20 +1244,20 @@ public struct ClientSessionAPI: Sendable {
         return result
     }
 
-    public func createProjectTask(_ input: ClientTaskCreation) async throws -> ClientCommandReceipt {
-        let result = try await post(path: ["client", "v1", "projects", input.projectId, "tasks"], body: input)
-        guard result.matchesTaskCreation(input, sourceSessionID: "") else {
+    public func createProjectWorkerSession(_ input: ClientWorkerSessionCreation) async throws -> ClientCommandReceipt {
+        let result = try await post(path: ["client", "v1", "projects", input.projectId, "worker-sessions"], body: input)
+        guard result.matchesWorkerSessionCreation(input, sourceSessionID: "") else {
             throw ClientConnectionError.invalidResponse
         }
         return result
     }
 
-    public func createTask(sourceSessionId: String, input: ClientTaskCreation) async throws -> ClientCommandReceipt {
-        try await command(sessionId: sourceSessionId, route: "tasks", body: input)
+    public func createWorkerSession(sourceSessionId: String, input: ClientWorkerSessionCreation) async throws -> ClientCommandReceipt {
+        try await command(sessionId: sourceSessionId, route: "worker-sessions", body: input)
     }
-    public func taskCreationOptions(sourceSessionId: String, providerId: String? = nil) async throws -> ClientTaskCreationOptions {
+    public func workerSessionCreationOptions(sourceSessionId: String, providerId: String? = nil) async throws -> ClientWorkerSessionCreationOptions {
         let query = providerId.map { [URLQueryItem(name: "providerId", value: $0)] } ?? []
-        return try await read(transport.endpoint.request(path: ["client", "v1", "sessions", sourceSessionId, "tasks"], query: query))
+        return try await read(transport.endpoint.request(path: ["client", "v1", "sessions", sourceSessionId, "worker-sessions"], query: query))
     }
     public func taskCreationSettings(providerId: String? = nil) async throws -> TaskCreationSettings {
         try await ClientTaskDefaultsAPI(transport: transport, paired: true).readTaskDefaults(providerId: providerId)
@@ -1266,31 +1266,42 @@ public struct ClientSessionAPI: Sendable {
         try await ClientTaskDefaultsAPI(transport: transport, paired: true).saveTaskDefaults(body)
     }
     // MARK: Project / Task management (macOS outline context menus)
-    public func taskManagement(logicalSessionID: String?) async throws -> ClientTaskManagement {
-        try await read(transport.endpoint.request(path: ClientSessionOwnershipContract.path(logicalSessionID, operation: "management", paired: true)))
+    public func workerSessionManagement(logicalSessionID: String?) async throws -> ClientWorkerSessionManagement {
+        let result: ClientWorkerSessionManagement = try await read(transport.endpoint.request(
+            path: ClientSessionOwnershipContract.path(logicalSessionID, operation: "management", paired: true)))
+        guard result.task.id == logicalSessionID,
+              result.logicalSessionId == nil || result.logicalSessionId == logicalSessionID,
+              result.task.logicalSessionId == nil || result.task.logicalSessionId == logicalSessionID
+        else { throw ClientConnectionError.invalidResponse }
+        return result
     }
-    public func taskDeletionPlan(logicalSessionID: String?) async throws -> ClientTaskDeletionPlan {
-        try await read(transport.endpoint.request(path: ClientSessionOwnershipContract.path(logicalSessionID, operation: "deletion", paired: true)))
+    public func workerSessionDeletionPlan(logicalSessionID: String?) async throws -> ClientWorkerSessionDeletionPlan {
+        let plan: ClientWorkerSessionDeletionPlan = try await read(transport.endpoint.request(
+            path: ClientSessionOwnershipContract.path(logicalSessionID, operation: "deletion", paired: true)))
+        guard plan.workerSessionId == logicalSessionID else { throw ClientConnectionError.invalidResponse }
+        return plan
     }
-    public func taskCommand<Body: Encodable>(logicalSessionID: String?, command: ClientTaskCommand, body: Body) async throws -> ClientCommandReceipt {
+    public func workerSessionCommand<Body: Encodable>(logicalSessionID: String?, command: ClientWorkerSessionCommand, body: Body) async throws -> ClientCommandReceipt {
         try await post(path: ClientSessionOwnershipContract.path(logicalSessionID, operation: command.rawValue, paired: true), body: body)
     }
     public func setSuperMode(_ enabled: Bool, for mode: ClientSessionSuperMode) async throws -> ClientSessionSuperMode {
         let requestID = UUID().uuidString
-        var input = ClientTaskUpdate(requestId: requestID)
+        var input = ClientWorkerSessionUpdate(requestId: requestID)
         input.coordinationEnabled = enabled
-        let receipt = try await taskCommand(logicalSessionID: mode.ownerID, command: .update, body: input)
+        let receipt = try await workerSessionCommand(logicalSessionID: mode.ownerID, command: .update, body: input)
         if let code = receipt.errorCode { throw ClientServiceFailure(statusCode: 409, code: code) }
         guard mode.confirms(receipt, requestID: requestID, enabled: enabled),
               let result = receipt.entityResult, let changed = ClientSessionSuperMode(result: result)
         else { throw ClientConnectionError.invalidResponse }
         return changed
     }
-    public func historicalTaskSession(taskID: String, paired: Bool = true) async throws -> ClientHistoricalTaskSession {
-        let value: ClientHistoricalTaskSession = try await read(transport.endpoint.request(path:
-            ClientSessionOwnershipContract.historicalTaskPath(taskID, paired: paired)))
-        guard value.schemaVersion == 1, value.taskId == taskID, value.historicalSessionId?.isEmpty != true,
-              value.historicalSessionId != taskID else { throw ClientConnectionError.invalidResponse }
+    public func historicalWorkerSession(workerSessionID: String, paired: Bool = true) async throws -> ClientHistoricalWorkerSession {
+        let value: ClientHistoricalWorkerSession = try await read(transport.endpoint.request(path:
+            ClientSessionOwnershipContract.historicalWorkerSessionPath(workerSessionID, paired: paired)))
+        guard value.schemaVersion == 1, value.workerSessionId == workerSessionID,
+              value.logicalSessionId == workerSessionID, value.historicalSessionId?.isEmpty != true else {
+            throw ClientConnectionError.invalidResponse
+        }
         _ = try ClientSessionOwnershipContract.requireLogicalID(value.logicalSessionId)
         return value
     }
@@ -1305,11 +1316,11 @@ public struct ClientSessionAPI: Sendable {
     }
     public func projectDiscussionOptions(projectId: String) async throws -> ClientChatCreationOptions {
         struct Catalog: Decodable {
-            let project: ClientTaskCreationOptions.Resource
+            let project: ClientWorkerSessionCreationOptions.Resource
             let options: ClientChatCreationOptions
             init(from decoder: Decoder) throws {
                 enum Key: CodingKey { case project }
-                project = try decoder.container(keyedBy: Key.self).decode(ClientTaskCreationOptions.Resource.self, forKey: .project)
+                project = try decoder.container(keyedBy: Key.self).decode(ClientWorkerSessionCreationOptions.Resource.self, forKey: .project)
                 options = try ClientChatCreationOptions(from: decoder)
             }
         }
@@ -1407,8 +1418,9 @@ public struct ClientSessionAPI: Sendable {
         return settings.roots
     }
     private struct ProjectDirectorySettings: Codable { let roots: [String] }
-    public func taskCommand<Body: Encodable>(taskId: String, command: ClientTaskCommand, body: Body) async throws -> ClientCommandReceipt {
-        try await post(path: ["client", "v1", "tasks", taskId, command.rawValue], body: body)
+    public func workerSessionCommand<Body: Encodable>(workerSessionId: String, command: ClientWorkerSessionCommand, body: Body) async throws -> ClientCommandReceipt {
+        let owner = try ClientSessionOwnershipContract.requireLogicalID(workerSessionId)
+        return try await post(path: ["client", "v1", "worker-sessions", owner, command.rawValue], body: body)
     }
     public func projectCommand<Body: Encodable>(projectId: String, command: ClientProjectCommand, body: Body) async throws -> ClientCommandReceipt {
         try await post(path: ["client", "v1", "projects", projectId, command.rawValue], body: body)

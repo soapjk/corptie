@@ -7,23 +7,23 @@ import { createSessionErasure } from "../src/application/sessionErasureService.m
 const actor = {type:"user",id:"user:local-macos"};
 const projectId = "project";
 const requestId = "test-batch";
-const row = (i) => ({projectId,taskId:"task:"+i,logicalSessionId:"logical:"+i,sessionId:"session:"+i,stamp:"b".repeat(64)});
-const target = ({taskId,logicalSessionId,stamp}) => ({taskId,logicalSessionId,stamp});
+const row = (i) => ({projectId,workerSessionId:"logical:"+i,logicalSessionId:"logical:"+i,sessionId:"session:"+i,stamp:"b".repeat(64)});
+const target = ({workerSessionId,logicalSessionId,stamp}) => ({workerSessionId,logicalSessionId,stamp});
 const safe = {status:"safe",artifacts:[],associatedSessionCount:1,risks:[],blockers:[],inspection:{status:"none"}};
 
 test("quick cleanup refuses extra options, duplicated targets and indirect callers", async () => {
   const api = new SessionCleanup({store:{}});
   const input = {projectId,requestId,targets:[target(row(1))]};
   for (const change of [{force:true},{stopRunning:true},{deleteAssociatedTasks:true},{artifactDisposition:"delete"},
-      {targets:[]},{targets:[...input.targets,...input.targets]},{targets:[{...input.targets[0],path:"/tmp"}]}]) {
+      {targets:[{...input.targets[0],logicalSessionId:"session:other"}]},{targets:[]},{targets:[...input.targets,...input.targets]},{targets:[{...input.targets[0],path:"/tmp"}]}]) {
     await assert.rejects(api.handle("submit",{...input,...change},actor),{code:"CLEANUP_INVALID_SCOPE"});
   }
   await assert.rejects(api.handle("submit",input,{type:"parent_session",id:"logical:parent"}),{code:"TASK_DELETE_FORBIDDEN"});
   assert.equal(safePlanReason({...safe,artifacts:[{}]}),"ARTIFACT_ATTACHED");
-  assert.equal(safePlanReason({...safe,childTaskIds:["child"]}),"RELATED_SESSIONS");
+  assert.equal(safePlanReason({...safe,childWorkerSessionIds:["child"]}),"RELATED_SESSIONS");
   assert.equal(safePlanReason({...safe,associatedSessionCount:2}),"RELATED_SESSIONS");
   assert.equal(safePlanReason({...safe,inspection:{status:"unavailable"}}),"WORKTREE_UNAVAILABLE");
-  assert.equal(safePlanReason({...safe,parentTaskId:"parent",inspection:{status:"available",worktree:{mergedIntoMain:true}}}),
+  assert.equal(safePlanReason({...safe,parentWorkerSessionId:"parent",inspection:{status:"available",worktree:{mergedIntoMain:true}}}),
     "NOT_DELIVERED_TO_PARENT");
 });
 
@@ -32,16 +32,16 @@ test("mixed batch is fixed, bounded and independent; a changing task is retained
   const store = {
     enqueueSessionCleanup: () => rows, readSessionCleanupBatch: () => rows,
     readSessionCleanupCandidates: (_, [item]) => [item === rows[19] ? {...item,stamp:"changed"} : item],
-    retainSessionCleanupItem: (_,__,id,reason) => { rows.find(row => row.taskId === id).reason=reason; }
+    retainSessionCleanupItem: (_,__,id,reason) => { rows.find(row => row.workerSessionId === id).reason=reason; }
   };
   let concurrent=0,peak=0;
   const api = new SessionCleanup({store, inspect:async id => {
     peak=Math.max(peak,++concurrent);
     await delay(1);
     concurrent--;
-    return ["task:17","task:18"].includes(id) ? {...safe,risks:[{code:"NOT_MERGED_INTO_MAIN"}]} : safe;
+    return ["logical:17","logical:18"].includes(id) ? {...safe,risks:[{code:"NOT_MERGED_INTO_MAIN"}]} : safe;
   }, startCleanSession:async (_actor,_request,item) => {
-    item.operationId=item.taskId;
+    item.operationId=item.workerSessionId;
     item.operationState="succeeded";
   }});
   const input = {projectId,requestId,targets:rows.map(target)};
@@ -65,7 +65,7 @@ test("restart resumes only local unclaimed requests and rechecks device permissi
     retainSessionCleanupItem: (...args)=>retained.push(args)
   }});
   await api.resume();
-  assert.deepEqual(retained,[[paired,requestId,"task:1","DEVICE_AUTH_CHANGED"]]);
+  assert.deepEqual(retained,[[paired,requestId,"logical:1","DEVICE_AUTH_CHANGED"]]);
 });
 
 test("idle waits for quick cleanup do not block conversation clear or creation rollback", {timeout:3000},async()=>{
@@ -116,4 +116,18 @@ test("erasure serializes pages across sessions and reduces the next page after a
   await Promise.all([erasure.erase("a"),erasure.erase("b")]);
   assert.deepEqual(calls.map(c=>c[0]),["a","b","a","b"]);
   assert.deepEqual(calls.slice(0,2),[["a",32],["b",16]]);
+});
+
+test("erasure refuses a different worker before touching provider or coordination state", async () => {
+  const store={readSessionErasure:()=>null,getSession:()=>({workerSessionId:"session:other",logicalSessionId:"session:other"})};
+  const erasure=createSessionErasure({store});
+  await assert.rejects(erasure.erase("public",{workerSessionId:"session:owner"},{
+    referenceFor:()=>({sessionId:"public",logicalSessionId:"session:other"}),coordinationRequests:{cancelForMain:assert.fail}
+  }),{code:"CLEANUP_SCOPE_CHANGED"});
+});
+
+test("a changed erasure owner stops the resumed job before provider deletion", async () => {
+  const job={sessionId:"public",logicalSessionId:"session:owner",workerSessionId:"session:owner",historyPage:1};
+  const store={drainSessionErasurePage:()=>({...job,logicalSessionId:"session:other",historyPage:null,threads:[]})};
+  await assert.rejects(createSessionErasure({store}).drain(job),{code:"CLEANUP_SCOPE_CHANGED"});
 });

@@ -13,7 +13,7 @@ extension NotificationCenter {
 
 extension Notification.Name {
     /// 请求在主悬浮窗（液态玻璃）打开某个 session 的对话，userInfo["sessionId"] 传 session id。
-    /// 控制台 CorptieTask 详情「打开对话」用，桥接新版控制台与旧版 session 对话视图。
+    /// 控制台 CorptieWorkerSession 详情「打开对话」用，桥接新版控制台与旧版 session 对话视图。
     static let openSessionConversation = Notification.Name("openSessionConversation")
     static let openSessionOverview = Notification.Name("openSessionOverview")
     static let showAgentOrb = Notification.Name("showAgentOrb")
@@ -683,7 +683,7 @@ final class BackendClient: ObservableObject {
            let change = try? ClientQuickMessageInvalidation.decodeEnvelope(bytes) {
             if change.commonChanged == true { Self.quickMessageCache.commonChanged(host: baseURL.absoluteString) }
             Self.quickMessageCache.invalidate(host: baseURL.absoluteString,
-                taskID: change.taskId, sessionID: change.sessionId)
+                workerSessionID: change.workerSessionId, sessionID: change.sessionId)
             return
         }
         await eventRouter.handle(eventName, data: data)

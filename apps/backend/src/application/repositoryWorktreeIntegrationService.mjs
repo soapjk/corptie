@@ -85,7 +85,7 @@ export class RepositoryWorktreeIntegrationService {
         mainHeadBefore: initial.mainHeadOid,
         items: candidates.eligible.map((candidate, ordinal) => ({
           worktreeId: candidate.worktreeId,
-          taskId: candidate.taskId,
+          workerSessionId: candidate.workerSessionId,
           branchName: candidate.branchName,
           sourceHeadOid: candidate.headOid,
           ordinal
@@ -132,6 +132,12 @@ export class RepositoryWorktreeIntegrationService {
             }));
             continue;
           }
+          const owner=await this.store.getWorkerSession(item.workerSessionId);
+          if (!owner || owner.project_id!==scope.project.id || owner.parent_logical_session_id || owner.deletion_status
+            || owner.execution_status!=="completed" || !owner.legacy_session_id
+            || !worktree.sessions?.some(session=>session.sessionId===owner.legacy_session_id)
+            || owner.active_workspace_id && owner.active_workspace_id!==item.worktreeId)
+            throw new RepositoryWorktreeIntegrationError("TASK_DELIVERY_BINDING_CHANGED","工作区归属已变化。",409);
           const result = await this.mergeWorktree({
             repositoryId: scope.repositoryId,
             ...(scope.binding ? { projectGitBinding: scope.binding } : {}),
@@ -181,7 +187,7 @@ export class RepositoryWorktreeIntegrationService {
     }
   }
 
-  async createConflictTask(repositoryId, projectId, runId, input = {}) {
+  async createConflictWorkerSession(repositoryId, projectId, runId, input = {}) {
     const conflictRunKey = String(runId);
     if (this.activeConflictRuns.has(conflictRunKey)) {
       throw new RepositoryWorktreeIntegrationError(
@@ -205,21 +211,26 @@ export class RepositoryWorktreeIntegrationService {
         "This Integration Run has no merge conflicts."
       );
     }
-    if (run.conflictTaskId) {
-      const existingTask = (await this.store.getTask(run.conflictTaskId));
+    if (run.conflictWorkerSessionId) {
+      const existingTask = (await this.store.getWorkerSession(run.conflictWorkerSessionId));
       if (existingTask) {
+        const session=run.conflictSessionId && await this.store.getSession(run.conflictSessionId);
+        if (existingTask.project_id!==projectId || existingTask.processing_job_id!==run.id
+          || !session || session.workerSessionId!==existingTask.id || session.id!==existingTask.legacy_session_id
+          || session.projectId!==projectId || session.deletedAt || existingTask.deletion_status)
+          throw new RepositoryWorktreeIntegrationError("CONFLICT_PLAN_SESSION_UNAVAILABLE","冲突处理会话的绑定已变化。",409);
         const inspection = await this.#inspect(scope);
         const presented = (await this.#present(scope, inspection, (await this.#candidates(scope, inspection)), run));
         return {
           run: presented.latestRun,
           task: await this.presentTask(existingTask),
-          session: run.conflictSessionId ? (await this.store.getSession(run.conflictSessionId)) : null,
+          session,
           reused: true
         };
       }
       run = (await this.store.updateRepositoryIntegrationRun(run.id, {
         status: "conflicts_detected",
-        conflictTaskId: null,
+        conflictWorkerSessionId: null,
         conflictSessionId: null
       }));
     }
@@ -261,12 +272,12 @@ export class RepositoryWorktreeIntegrationService {
       }));
     }
     const tasks = new Map(
-      (await this.store.listTasksByProject(scope.project.id)).map((item) => [item.id, item])
+      (await this.store.listWorkerSessionsByProject(scope.project.id)).map((item) => [item.id, item])
     );
     const sourceLines = conflicts.map((item) => {
-      const task = tasks.get(item.taskId);
+      const task = tasks.get(item.workerSessionId);
       const files = item.conflictFiles.length > 0 ? `；冲突文件：${item.conflictFiles.join(", ")}` : "";
-      return `- ${item.branchName ?? item.worktreeId} — ${task?.title ?? item.taskId}${files}`;
+      return `- ${item.branchName ?? item.worktreeId} — ${task?.title ?? item.workerSessionId}${files}`;
     });
     const title = input.title || `处理${conflicts.length}个Worktree集成冲突`;
     const targetBranch = scope.binding?.branchName ?? "main";
@@ -317,7 +328,7 @@ export class RepositoryWorktreeIntegrationService {
       integrationWorktreeId: workspace.worktreeId,
       integrationWorktreePath: workspace.path,
       integrationBranch: workspace.branchName,
-      conflictTaskId: created.task.id,
+      conflictWorkerSessionId: created.task.id,
       conflictSessionId: created.session.id
     }));
     this.onEvent("RepositoryWorktreeConflictResolutionStarted", {
@@ -368,11 +379,8 @@ export class RepositoryWorktreeIntegrationService {
   }
 
   async #candidates(scope, inspection) {
-    const tasks = (await this.store.listTasksByProject(scope.project.id));
+    const tasks = (await this.store.listWorkerSessionsByProject(scope.project.id));
     const tasksById = new Map(tasks.map((item) => [item.id, item]));
-    const tasksBySessionId = new Map(
-      tasks.filter((item) => item.current_session_id).map((item) => [item.current_session_id, item])
-    );
     const eligible = [];
     const excluded = [];
     for (const worktree of inspection.worktrees ?? []) {
@@ -380,20 +388,23 @@ export class RepositoryWorktreeIntegrationService {
       if (scope.binding && await this.store.getWorktreeProjectId(worktree.worktreeId) !== scope.project.id) continue;
       const sessions = (await asyncMap(worktree.sessions ?? [],async (binding) => binding.sessionId ? (await this.store.getSession(binding.sessionId)) : null))
         .filter(Boolean);
-      const task = sessions.map((session) => (
-        tasksById.get(session.taskId) ?? tasksBySessionId.get(session.id)
-      )).find(Boolean);
+      const task = tasksById.get(sessions[0]?.workerSessionId);
+      const exact = task && task.project_id===scope.project.id && sessions.length === worktree.sessions.length
+        && sessions.some(session => session.id===task.legacy_session_id)
+        && sessions.every(session => session.workerSessionId === task.id && session.projectId === scope.project.id)
+        && (!task.active_workspace_id || task.active_workspace_id === worktree.worktreeId)
+        && !task.deletion_status;
       const candidate = {
         worktreeId: worktree.worktreeId,
         path: worktree.path,
         branchName: worktree.branchName,
         headOid: worktree.headOid,
-        taskId: task?.id ?? null,
+        workerSessionId: task?.id ?? null,
         taskTitle: task?.title ?? null
       };
       let reason = null;
-      if (!task) reason = "not_bound_to_project_task";
-      else if (task.parent_task_id) reason = "child_requires_parent_delivery";
+      if (!exact) reason = "not_bound_to_project_task";
+      else if (task.parent_logical_session_id) reason = "child_requires_parent_delivery";
       else if (worktree.availability !== "available") reason = "worktree_unavailable";
       else if (worktree.operationState) reason = "git_operation_in_progress";
       else if (worktree.dirty) reason = "worktree_dirty";
@@ -404,8 +415,8 @@ export class RepositoryWorktreeIntegrationService {
       (reason ? excluded : eligible).push(reason ? { ...candidate, reason } : candidate);
     }
     eligible.sort((left, right) => {
-      const leftItem = tasksById.get(left.taskId);
-      const rightItem = tasksById.get(right.taskId);
+      const leftItem = tasksById.get(left.workerSessionId);
+      const rightItem = tasksById.get(right.workerSessionId);
       return String(leftItem?.updated_at ?? "").localeCompare(String(rightItem?.updated_at ?? ""));
     });
     return { eligible, excluded };
@@ -413,7 +424,7 @@ export class RepositoryWorktreeIntegrationService {
 
   async #present(scope, inspection, candidates, run) {
     const tasks = new Map(
-      (await this.store.listTasksByProject(scope.project.id)).map((item) => [item.id, item])
+      (await this.store.listWorkerSessionsByProject(scope.project.id)).map((item) => [item.id, item])
     );
     const agents = (await asyncMap(scope.project.contributorAgentIds ?? [],async (agentId) => (await this.store.getAgent(agentId))))
       .filter(Boolean)
@@ -422,7 +433,7 @@ export class RepositoryWorktreeIntegrationService {
         name: agent.name
       }));
     const presentedRun = presentRepositoryIntegrationRun(run, {
-      resolveTask: (taskId) => tasks.get(taskId)
+      resolveTask: (workerSessionId) => tasks.get(workerSessionId)
     });
     return {
       repositoryId: scope.repositoryId,
@@ -494,9 +505,9 @@ export function presentRepositoryIntegrationRun(run, options = {}) {
   const resolveTask = options.resolveTask ?? (() => null);
   const items = (run.items ?? []).map((item) => ({
     ...item,
-    taskTitle: resolveTask(item.taskId)?.title
+    taskTitle: resolveTask(item.workerSessionId)?.title
       ?? item.taskTitle
-      ?? item.taskId
+      ?? item.workerSessionId
   }));
   return {
     ...run,

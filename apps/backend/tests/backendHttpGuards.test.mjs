@@ -15,18 +15,18 @@ function check(guard, path, method = "GET", overrides = {}) {
 }
 
 test("child delivery preview reads never permit acceptance or retry writes",()=>{
-  for(const path of ["/tasks/id/child-delivery","/tasks/id/child-deliveries?limit=5","/child-deliveries/id"]) {
+  for(const path of ["/worker-sessions/id/child-delivery","/worker-sessions/id/child-deliveries?limit=5","/child-deliveries/id"]) {
     assert.equal(check(rejectDevelopmentPreviewWrite,path).blocked,false);
     assert.equal(check(rejectDevelopmentPreviewWrite,path,"POST").blocked,true);
   }
-  for(const path of ["/tasks/id/completion-intents","/tasks/id/confirm-completion","/child-deliveries/id/retry"]) {
+  for(const path of ["/worker-sessions/id/completion-intents","/worker-sessions/id/confirm-completion","/child-deliveries/id/retry"]) {
     assert.equal(check(rejectDevelopmentPreviewWrite,path,"POST").blocked,true);
   }
 });
 
 test("startup recovery status is preview-readable while retries remain forbidden", () => {
-  assert.equal(check(rejectDevelopmentPreviewWrite, "/tasks/task:one/startup-recovery", "GET").blocked, false);
-  assert.equal(check(rejectDevelopmentPreviewWrite, "/tasks/task:one/startup-recovery", "POST").blocked, true);
+  assert.equal(check(rejectDevelopmentPreviewWrite, "/worker-sessions/task:one/startup-recovery", "GET").blocked, false);
+  assert.equal(check(rejectDevelopmentPreviewWrite, "/worker-sessions/task:one/startup-recovery", "POST").blocked, true);
 });
 
 test("local directory diagnosis is preview-readable but repairs remain forbidden", () => {
@@ -36,11 +36,11 @@ test("local directory diagnosis is preview-readable but repairs remain forbidden
 
 test("preview permits only the existing read surfaces and denies writes even on readable paths", () => {
   for (const path of ["/health", "/settings", "/settings/task-creation", "/first-run", "/events", "/sessions", "/search", "/state/snapshot", "/state/changes", "/state/events",
-    "/session-timelines/revisions", "/provider-model-usage?provider=fixture&model=model-a", "/projects", "/tasks", "/agents", "/workspaces", "/repositories", "/worktree-management/repositories", "/worktree-management/repositories/id", "/worktree-management/repositories/id/branches", "/artifacts", "/memories",
+    "/session-timelines/revisions", "/provider-model-usage?provider=fixture&model=model-a", "/projects", "/worker-sessions", "/agents", "/workspaces", "/repositories", "/worktree-management/repositories", "/worktree-management/repositories/id", "/worktree-management/repositories/id/branches", "/artifacts", "/memories",
     "/automations", "/scheduled-tasks", "/scheduled-session-tasks", "/scene-templates", "/scenes",
     "/sessions/id/stored-snapshot", "/sessions/id/timeline/window", "/sessions/id/fork", "/sessions/id/images", "/sessions/id/quick-messages",
     "/sessions/id/detail", "/sessions/id/detail/events", "/sessions/id/detail/capabilities", "/sessions/id/detail/receipts/request-1234",
-    "/projects/id/tasks", "/projects/id/task-hierarchy?limit=1", "/tasks/id/snapshots", "/artifacts/id", "/scenes/id/views/view", "/scenes/id/changes"]) {
+    "/projects/id/worker-sessions", "/projects/id/worker-session-hierarchy?limit=1", "/worker-sessions/id/snapshots", "/artifacts/id", "/scenes/id/views/view", "/scenes/id/changes"]) {
     assert.equal(check(rejectDevelopmentPreviewWrite, path).blocked, false, path);
     for (const method of ["POST", "PUT", "PATCH", "DELETE", "HEAD"]) {
       const result = check(rejectDevelopmentPreviewWrite, path, method);

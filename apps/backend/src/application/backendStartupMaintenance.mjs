@@ -65,7 +65,7 @@ export async function reconcileStartupQueue(location, registerQueuedWork, onComm
 
 export function scheduleBackendStartupMaintenance({
   taskDeletionService, trackStartupMaintenance, runProviderStartupMaintenance,
-  readMovedWorktrees, worktreeIntegrationJobService, reconcileEntityTasksAtStartup,
+  readMovedWorktrees, worktreeIntegrationJobService, reconcileEntityWorkerSessionsAtStartup,
   reconcileProjectChatsAtStartup, scheduledSessionTaskService, runtimeActivity,
   tickAgentWorkQueue, emitEvent, artifactService, feishuGateway,
   skillRegistryService, legacySessionHistoryRepairService, childTaskDeliveryService, taskCoordinationService
@@ -75,12 +75,12 @@ export function scheduleBackendStartupMaintenance({
   // capabilities: start them only after the frontend can connect, and contain
   // every failure inside the affected background capability.
   setImmediate(() => {
-    trackStartupMaintenance(taskDeletionService.recoverInterruptedDeletions().then(recoveredTaskDeletions => {
-      if (recoveredTaskDeletions > 0) console.warn(`[task-deletion-recovery] ${JSON.stringify({recoveredTaskDeletions})}`);
+    trackStartupMaintenance(taskDeletionService.recoverInterruptedDeletions().then(recoveredWorkerSessionDeletions => {
+      if (recoveredWorkerSessionDeletions > 0) console.warn(`[task-deletion-recovery] ${JSON.stringify({recoveredWorkerSessionDeletions})}`);
     }));
     if (taskCoordinationService) trackStartupMaintenance(taskCoordinationService.recover());
     trackStartupMaintenance(runProviderStartupMaintenance(readMovedWorktrees));
-    trackStartupMaintenance(reconcileEntityTasksAtStartup());
+    trackStartupMaintenance(reconcileEntityWorkerSessionsAtStartup());
     trackStartupMaintenance(reconcileProjectChatsAtStartup());
     scheduledSessionTaskService.start();
     runtimeActivity.startQueueTimer();

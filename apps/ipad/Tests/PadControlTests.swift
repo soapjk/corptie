@@ -259,7 +259,7 @@ struct PadControlTests {
 
     @Test func phoneChildProgressPreservesDecisionsAndReclamationWarnings() throws {
         var hierarchy = try JSONDecoder().decode(TaskHierarchySummary.self, from: Data("""
-        {"version":1,"rootTaskId":"parent","depth":0,"revision":1,"childCount":3,"completedChildCount":1,
+        {"version":1,"rootWorkerSessionId":"parent","depth":0,"revision":1,"childCount":3,"completedChildCount":1,
          "activeChildCount":2,"runningChildCount":2,"actions":{"createChild":{"available":true}},
          "acceptance":{"state":"pending"}}
         """.utf8))
@@ -500,8 +500,8 @@ struct PadControlTests {
         """.utf8))
         func sessions(_ latest: String, progressUpdate: String = "2026-10-01") throws -> [ClientSession] {
             try JSONDecoder().decode([ClientSession].self, from: Data("""
-            [{"id":"a1","title":"A","projectId":"a","taskId":"task:a","executionStatus":"complete","lastMessageAt":"2026-09-02","updatedAt":"\(progressUpdate)"},
-             {"id":"b1","title":"B","projectId":"b","taskId":"task:b","executionStatus":"complete","lastMessageAt":"2026-09-01","updatedAt":"2026-09-01"},
+            [{"id":"a1","title":"A","projectId":"a","workerSessionId":"task:a","executionStatus":"complete","lastMessageAt":"2026-09-02","updatedAt":"\(progressUpdate)"},
+             {"id":"b1","title":"B","projectId":"b","workerSessionId":"task:b","executionStatus":"complete","lastMessageAt":"2026-09-01","updatedAt":"2026-09-01"},
              {"id":"b2","title":"Discussion","projectId":"b","sessionKind":"projectChat","executionStatus":"complete","lastMessageAt":"\(latest)","updatedAt":"2026-10-01"},
              {"id":"chat","title":"Chat","executionStatus":"complete","updatedAt":"2026-10-01"}]
             """.utf8))
@@ -532,7 +532,7 @@ struct PadControlTests {
         #expect(PadOutlineSort.standard.projects(projects).map(\.id) == ["b", "a", "c"])
         #expect(PadOutlineSort.updated.projects(projects).map(\.id) == ["c", "a", "b"])
         #expect(PadOutlineSort.name.projects(projects).map(\.id) == ["a", "b", "c"])
-        let tasks = try JSONDecoder().decode([ClientTask].self, from: Data("""
+        let tasks = try JSONDecoder().decode([ClientWorkerSession].self, from: Data("""
         [{"id":"b","title":"B","projectId":"w","lifecycleState":"todo","executionStatus":"idle","updatedAt":"2026-01-01"},
          {"id":"a","title":"A","projectId":"w","lifecycleState":"todo","executionStatus":"idle","updatedAt":"2026-01-02"},
          {"id":"c","title":"C","projectId":"w","lifecycleState":"todo","executionStatus":"idle","updatedAt":"2026-01-03","archived":true}]

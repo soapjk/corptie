@@ -53,7 +53,7 @@ export function createCollaborationTimelinePresentation({ store, sessionChannelS
         automationRunId: task.source.scheduledRunId,
         automationName: task.source.automationName ?? null
       } : {}),
-      collaborationRequestId: task.source?.taskId ?? null,
+      collaborationRequestId: task.source?.workerSessionId ?? null,
       ...presentation
     };
   }
@@ -98,8 +98,8 @@ export function createCollaborationTimelinePresentation({ store, sessionChannelS
       collaborationRecipientSessionTitle: recipientLogical?.sessionName ?? recipientSession?.title ?? request.title ?? null,
       collaborationRecipientSessionKind: recipientSession?.sessionKind ?? null,
       ...projectPresentation,
-      collaborationSourceTaskId: sourceSession?.taskId ?? request.sourceContext?.taskId ?? null,
-      collaborationTargetTaskId: recipientSession?.taskId ?? request.taskId ?? null,
+      collaborationSourceWorkerSessionId: sourceSession?.workerSessionId ?? request.sourceContext?.workerSessionId ?? null,
+      collaborationTargetWorkerSessionId: recipientSession?.workerSessionId ?? request.workerSessionId ?? null,
       collaborationMessageKind: request.messageKind ?? "message",
       collaborationConfirmationStatus: status,
       collaborationChannelId: channelRequest.channelId ?? null,
@@ -150,8 +150,8 @@ export function createCollaborationTimelinePresentation({ store, sessionChannelS
       collaborationRecipientSessionTitle: recipientLogical?.sessionName ?? recipientSession?.title ?? null,
       collaborationRecipientSessionKind: recipientSession?.sessionKind ?? null,
       ...projectPresentation,
-      collaborationSourceTaskId: resources.sender?.taskId ?? senderSession?.taskId ?? null,
-      collaborationTargetTaskId: resources.recipient?.taskId ?? recipientSession?.taskId ?? null,
+      collaborationSourceWorkerSessionId: resources.sender?.workerSessionId ?? senderSession?.workerSessionId ?? null,
+      collaborationTargetWorkerSessionId: resources.recipient?.workerSessionId ?? recipientSession?.workerSessionId ?? null,
       collaborationMessageKind: message.messageKind ?? "message",
       collaborationProcessingStatus: "sent",
       collaborationChannelId: channel.channelId,
@@ -196,8 +196,8 @@ export function createCollaborationTimelinePresentation({ store, sessionChannelS
         collaborationRecipientSessionTitle: recipientSession?.title ?? null,
         collaborationRecipientSessionKind: recipientSession?.sessionKind ?? null,
         ...projectPresentation,
-        collaborationSourceTaskId: resources.sender?.taskId ?? null,
-        collaborationTargetTaskId: resources.recipient?.taskId ?? null,
+        collaborationSourceWorkerSessionId: resources.sender?.workerSessionId ?? null,
+        collaborationTargetWorkerSessionId: resources.recipient?.workerSessionId ?? null,
         collaborationMessageKind: envelope.message.messageKind,
         collaborationProcessingStatus: task.status,
         collaborationChannelId: envelope.channel.channelId

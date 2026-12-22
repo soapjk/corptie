@@ -35,11 +35,11 @@ struct TaskUserSummary: Codable, Hashable {
         let timelineRevision: Int
     }
 
-    func isCurrent(for task: CorptieTask) -> Bool {
+    func isCurrent(for task: CorptieWorkerSession) -> Bool {
         state == "ready" && content?.schemaVersion == 1 && content?.basis.taskRevision == task.revision
     }
 
-    func stateLabel(for task: CorptieTask) -> String {
+    func stateLabel(for task: CorptieWorkerSession) -> String {
         switch state {
         case "generating": return "摘要更新中"
         case "blocked", "failed":
@@ -58,7 +58,7 @@ struct TaskUserSummary: Codable, Hashable {
     }
 }
 
-extension CorptieTask {
+extension CorptieWorkerSession {
     var summaryNeedsIntervention: Bool {
         userSummary?.isCurrent(for: self) == true && userSummary?.content?.intervention == "required"
     }
@@ -80,7 +80,7 @@ extension CorptieTask {
 /// Same persisted projection for the compact card and the information rail.
 /// No network request, transcript access, polling, or per-card observation.
 struct TaskSummaryView: View {
-    let task: CorptieTask
+    let task: CorptieWorkerSession
     var compact = false
     var expandsWidth = true
 

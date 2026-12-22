@@ -52,7 +52,7 @@ test("platform operations depend on the session grant, even with the same role",
     const onEntityChanged = (type, payload) => entityEvents.push({ type, payload });
     const projectService = new ProjectApplicationService({ store:projectWorkspaceTestStore(store), onEntityChanged });
     const sessionCalls = [];
-    const taskCreateCalls = [];
+    const workerSessionCreateCalls = [];
     let providerReadCount = 0;
     const service = new PlatformOperationService({
       store: projectWorkspaceTestStore(store),
@@ -64,11 +64,11 @@ test("platform operations depend on the session grant, even with the same role",
       },
       collaborationCore: {},
       createSession: async (input) => ({ id: "session-1", ...input }),
-      createTask: async (input) => {
-        taskCreateCalls.push(input);
+      createWorkerSession: async (input) => {
+        workerSessionCreateCalls.push(input);
         return {
-          task: await projectService.createTask(input.taskInput),
-          session: { id: `session:task-created:${taskCreateCalls.length}` },
+          task: await projectService.createWorkerSession(input.taskInput),
+          session: { id: `session:task-created:${workerSessionCreateCalls.length}` },
           start: { status: "ready" }
         };
       },
@@ -105,7 +105,7 @@ test("platform operations depend on the session grant, even with the same role",
     await assert.rejects(
       service.execute({
         actorId: userAgent.agentId, sessionId: "session:assistant",
-        tool: "corptie_platform_tasks_manage",
+        tool: "corptie_platform_worker_sessions_manage",
         arguments: {
           action: "create", project_id: project.result.id, title: "擅自创建",
           agent_id: created.result.agentId, idempotency_key: "platform-task:unauthorized"
@@ -113,30 +113,30 @@ test("platform operations depend on the session grant, even with the same role",
       }),
       (error) => error.code === "INVALID_INPUT" && /logical_session_id/.test(error.message)
     );
-    assert.equal(taskCreateCalls.length, 0);
+    assert.equal(workerSessionCreateCalls.length, 0);
     const task = await service.execute({
       actorId: userAgent.agentId, sessionId: "session:assistant",
-      tool: "corptie_platform_tasks_manage",
+      tool: "corptie_platform_worker_sessions_manage",
       arguments: {
         action: "create", project_id: project.result.id, title: "平台事件任务",
         agent_id: created.result.agentId, ...creationEvidence,
         idempotency_key: "platform-task:create"
       }
     });
-    const collaborationTask = await service.execute({
+    const collaborationWorkerSession = await service.execute({
       actorId: userAgent.agentId, sessionId: "session:assistant",
       tool: "corptie_platform_collaboration_manage",
       arguments: {
-        action: "create_task", project_id: project.result.id, title: "平台协作任务",
+        action: "create_worker_session", project_id: project.result.id, title: "平台协作任务",
         agent_id: created.result.agentId, provider_id: "provider:test",
         ...creationEvidence,
         idempotency_key: "platform-collaboration-task:create"
       }
     });
-    assert.equal(taskCreateCalls.length, 2);
-    assert.equal(taskCreateCalls[1].sourceSessionId, "logical:assistant");
-    assert.equal(taskCreateCalls[1].creationContextMessageId, creationEvent.eventId);
-    assert.equal(collaborationTask.result.session.id, "session:task-created:2");
+    assert.equal(workerSessionCreateCalls.length, 2);
+    assert.equal(workerSessionCreateCalls[1].sourceSessionId, "logical:assistant");
+    assert.equal(workerSessionCreateCalls[1].creationContextMessageId, creationEvent.eventId);
+    assert.equal(collaborationWorkerSession.result.session.id, "session:task-created:2");
 
     await assert.rejects(
       service.execute({
@@ -149,15 +149,15 @@ test("platform operations depend on the session grant, even with the same role",
     await assert.rejects(
       service.execute({
         actorId: userAgent.agentId, sessionId: "session:assistant",
-        tool: "corptie_platform_tasks_manage",
-        arguments: { action: "update", task_id: task.result.id, patch: { assigneeAgentId: "agent:missing" } }
+        tool: "corptie_platform_worker_sessions_manage",
+        arguments: { action: "update", worker_session_id: task.result.id, patch: { assigneeAgentId: "agent:missing" } }
       }),
       { code: "UNKNOWN_PATCH_FIELD", field: "assigneeAgentId" }
     );
     await assert.rejects(
       service.execute({
         actorId: userAgent.agentId, sessionId: "session:assistant",
-        tool: "corptie_platform_tasks_manage",
+        tool: "corptie_platform_worker_sessions_manage",
         arguments: {
           action: "create", project_id: project.result.id, title: "Bad",
           agent_id: created.result.agentId, ...creationEvidence,
@@ -169,7 +169,7 @@ test("platform operations depend on the session grant, even with the same role",
     );
     assert.deepEqual(
       entityEvents.map((event) => event.type),
-      ["AgentChanged", "ProjectChanged", "TaskChanged", "TaskChanged"]
+      ["AgentChanged", "ProjectChanged", "WorkerSessionChanged", "WorkerSessionChanged"]
     );
 
     store.upsertSession({
@@ -195,7 +195,7 @@ test("platform operations depend on the session grant, even with the same role",
 
 test("platform Project and Task tool patch schemas reject additional properties", () => {
   const projectSchema = platformDynamicTools.find((tool) => tool.name === "corptie_platform_projects_manage").inputSchema.properties.patch;
-  const taskSchema = platformDynamicTools.find((tool) => tool.name === "corptie_platform_tasks_manage").inputSchema.properties.patch;
+  const taskSchema = platformDynamicTools.find((tool) => tool.name === "corptie_platform_worker_sessions_manage").inputSchema.properties.patch;
   assert.equal(projectSchema.additionalProperties, false);
   assert.equal(Object.hasOwn(projectSchema.properties, "idealState"), false);
   assert.equal(Object.hasOwn(projectSchema.properties, "acceptanceCriteria"), false);
@@ -203,9 +203,9 @@ test("platform Project and Task tool patch schemas reject additional properties"
   assert.equal(Object.hasOwn(taskSchema.properties, "acceptanceCriteria"), false);
   for (const schema of [projectSchema, taskSchema]) {
     assert.equal(Object.hasOwn(schema.properties, "workspacePath"), false);
-    assert.equal(Object.hasOwn(schema.properties, "main_agent_id"), false);
+    assert.equal(Object.hasOwn(schema.properties, "role_id"), false);
   }
-  const manageSchema = platformDynamicTools.find((tool) => tool.name === "corptie_platform_tasks_manage").inputSchema;
+  const manageSchema = platformDynamicTools.find((tool) => tool.name === "corptie_platform_worker_sessions_manage").inputSchema;
   assert.equal(manageSchema.additionalProperties, false);
   assert.deepEqual(
     manageSchema.allOf.map((rule) => ({
@@ -213,12 +213,12 @@ test("platform Project and Task tool patch schemas reject additional properties"
       required: rule.then.required
     })),
     [
-      { action: "get", required: ["task_id"] },
+      { action: "get", required: ["worker_session_id"] },
       { action: "create", required: ["project_id", "title", "agent_id", "logical_session_id", "user_message_event_id", "user_message_sequence", "turn_id", "idempotency_key"] },
-      { action: "update", required: ["task_id", "patch"] },
-      { action: "delete", required: ["task_id"] },
-      { action: "dependencies", required: ["task_id"] },
-      { action: ["add_dependency", "remove_dependency"], required: ["task_id", "target_task_id"] }
+      { action: "update", required: ["worker_session_id", "patch"] },
+      { action: "delete", required: ["worker_session_id"] },
+      { action: "dependencies", required: ["worker_session_id"] },
+      { action: ["add_dependency", "remove_dependency"], required: ["worker_session_id", "target_worker_session_id"] }
     ]
   );
 });

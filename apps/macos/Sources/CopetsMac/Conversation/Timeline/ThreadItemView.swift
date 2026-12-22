@@ -94,7 +94,7 @@ struct ThreadItemView: View {
                                     title: item.collaborationInitiatorSessionTitle,
                                     id: sourceSession,
                                     kind: item.collaborationInitiatorSessionKind,
-                                    taskId: item.collaborationSourceCorptieTaskId
+                                    workerSessionId: item.collaborationSourceWorkerSessionId
                                 )
                             )
                         }
@@ -106,7 +106,7 @@ struct ThreadItemView: View {
                                     title: item.collaborationRecipientSessionTitle,
                                     id: recipientSession,
                                     kind: item.collaborationRecipientSessionKind,
-                                    taskId: item.collaborationTargetCorptieTaskId
+                                    workerSessionId: item.collaborationTargetWorkerSessionId
                                 )
                             )
                         } else {
@@ -215,7 +215,7 @@ struct ThreadItemView: View {
         return name
     }
 
-    private func collaborationSessionIdentity(title: String?, id: String, kind: String?, taskId: String?) -> String {
+    private func collaborationSessionIdentity(title: String?, id: String, kind: String?, workerSessionId: String?) -> String {
         guard let title = nonEmpty(title), title != id, !looksLikeTechnicalID(title) else { return L10n("会话") }
         return title
     }
@@ -435,7 +435,7 @@ struct ThreadItemView: View {
             title: item.collaborationInitiatorSessionTitle,
             id: item.collaborationInitiatorSessionId ?? "",
             kind: item.collaborationInitiatorSessionKind,
-            taskId: item.collaborationSourceCorptieTaskId
+            workerSessionId: item.collaborationSourceWorkerSessionId
         )
     }
 
@@ -444,7 +444,7 @@ struct ThreadItemView: View {
             title: item.collaborationRecipientSessionTitle ?? backendClient.selectedSession?.title,
             id: item.collaborationRecipientSessionId ?? "",
             kind: item.collaborationRecipientSessionKind,
-            taskId: item.collaborationTargetCorptieTaskId
+            workerSessionId: item.collaborationTargetWorkerSessionId
         )
     }
 

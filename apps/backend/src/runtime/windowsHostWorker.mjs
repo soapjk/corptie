@@ -39,7 +39,7 @@ async function workspace(relay, { method, path, headers, input }) {
   } else if (method === "GET" && path === "/client/v1/capabilities") {
     result = { schemaVersion: 1, service: "corptie", deviceAuthentication: true, businessAPI: true,
       readOnly: true, inventoryLists: true, messages: false, controlRead: false, controlWrite: false,
-      projectCreation: false, taskManagement: false, projectManagement: false, chatCreation: false,
+      projectCreation: false, workerSessionManagement: false, projectManagement: false, chatCreation: false,
       projectDiscussion: false, eventStream: false, remoteFileAccess: false };
   } else if (method === "GET" && /^\/client\/v1\/projects(?:\?|$)/.test(path)) {
     result = relay.readAPI.list("projects", new URLSearchParams(path.split("?")[1]));

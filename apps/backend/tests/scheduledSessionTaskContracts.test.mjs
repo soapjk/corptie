@@ -11,7 +11,7 @@ import {
 test("Host Tool contract injects the runtime actor and never accepts an actor from model arguments", async () => {
   const calls = [];
   const service = {
-    create(input, actor) { calls.push({ input, actor }); return { taskId: "task:one" }; },
+    create(input, actor) { calls.push({ input, actor }); return { automationId: "automation:one" }; },
     update(id, patch) { return { id, patch }; }
   };
   const catalog = new HostToolCatalog([{
@@ -82,6 +82,10 @@ test("Host Tool contract injects the runtime actor and never accepts an actor fr
     metadata: { sessionId: "session:runtime", logicalSessionId: "logical:runtime", providerBindingId: "binding:runtime" }
   };
   const create = { name: "Repeat", schedule_type: "interval", interval_seconds: 60, message: "tick" };
+  for (const args of [{}, { task_id: "old" }, { operation_id: "queued" }, { worker_session_id: "session:one" }]) {
+    await assert.rejects(catalog.execute({ ...runtime, tool: definition.name, arguments: { action: "get", ...args } }),
+      { code: "TOOL_ARGUMENT_SCHEMA_INVALID" });
+  }
   const conflict = { expires_at: "2030-01-01T00:00:00Z", expires_after_seconds: 60 };
   for (const [tool, args] of [
     [definition.name, { action: "create", ...create }],
@@ -94,8 +98,8 @@ test("Host Tool contract injects the runtime actor and never accepts an actor fr
       { code: "TOOL_ARGUMENT_SCHEMA_INVALID" });
   }
   for (const [tool, args] of [
-    [definition.name, { action: "update", task_id: "task:one" }],
-    ["corptie_automations_update", { automation_id: "task:one" }]
+    [definition.name, { action: "update", automation_id: "automation:one" }],
+    ["corptie_automations_update", { automation_id: "automation:one" }]
   ]) {
     const update = patch => catalog.execute({
       ...runtime, tool, arguments: { ...args, resource_version: 2, ...patch }
@@ -115,10 +119,10 @@ test("Host Tool contract injects the runtime actor and never accepts an actor fr
 test("provider-neutral Automation aliases dispatch with the finalized logical Session scope", async () => {
   const calls = [];
   const service = {
-    create(input, actor) { calls.push(["create", input, actor]); return { taskId: "task:one" }; },
+    create(input, actor) { calls.push(["create", input, actor]); return { automationId: "automation:one" }; },
     list(input, actor) { calls.push(["list", input, actor]); return []; },
-    get(id, actor) { calls.push(["get", id, actor]); return { taskId: id }; },
-    update(id, input, actor) { calls.push(["update", id, input, actor]); return { taskId: id }; },
+    get(id, actor) { calls.push(["get", id, actor]); return { automationId: id }; },
+    update(id, input, actor) { calls.push(["update", id, input, actor]); return { automationId: id }; },
     pause(id, actor) { calls.push(["pause", id, actor]); },
     resume(id, actor) { calls.push(["resume", id, actor]); },
     cancel(id, actor) { calls.push(["cancel", id, actor]); },
@@ -162,14 +166,14 @@ test("provider-neutral Automation aliases dispatch with the finalized logical Se
   await callScheduledSessionTaskDynamicTool(service, {
     ...runtime,
     tool: "corptie_automations_run_now",
-    arguments: { automation_id: "task:one" }
+    arguments: { automation_id: "automation:one" }
   });
 
   assert.equal(calls[0][1].logicalSessionId, "logical:runtime");
   assert.equal(Object.hasOwn(calls[0][1], "message"), false);
   assert.deepEqual(calls[0][2], { type: "session", id: "logical:runtime", providerBindingId: "binding:runtime" });
   assert.deepEqual(calls[1][1], { logicalSessionId: "logical:runtime", status: undefined });
-  assert.deepEqual(calls[2], ["run", "task:one", { type: "session", id: "logical:runtime", providerBindingId: "binding:runtime" }]);
+  assert.deepEqual(calls[2], ["run", "automation:one", { type: "session", id: "logical:runtime", providerBindingId: "binding:runtime" }]);
 });
 
 test("canonical Automation schema uses message as the only Session-delivery parameter", async () => {
@@ -221,14 +225,17 @@ test("HTTP contract exposes create, list, detail, update, lifecycle actions, and
   const calls = [];
   const performance = [];
   const service = {
-    create(input, actor) { calls.push(["create", input, actor]); return { taskId: "task:one" }; },
-    list(input, actor) { calls.push(["list", input, actor]); return [{ taskId: "task:one" }]; },
-    get(id, actor) { calls.push(["get", id, actor]); return { taskId: id, runs: [], events: [] }; },
-    update(id, input, actor) { calls.push(["update", id, input, actor]); return { taskId: id }; },
-    pause(id, actor) { calls.push(["pause", id, actor]); return { taskId: id, status: "paused" }; },
-    resume(id, actor) { calls.push(["resume", id, actor]); return { taskId: id, status: "active" }; },
-    cancel(id, actor) { calls.push(["cancel", id, actor]); return { taskId: id, status: "cancelled" }; },
-    async runNow(id, actor) { calls.push(["run", id, actor]); return { runId: "run:one" }; }
+    create(input, actor) { calls.push(["create", input, actor]); return { automationId: "automation:one" }; },
+    list(input, actor) { calls.push(["list", input, actor]); return [{ automationId: "automation:one" }]; },
+    get(id, actor) { calls.push(["get", id, actor]); return { automationId: id, runs: [], events: [] }; },
+    update(id, input, actor) { calls.push(["update", id, input, actor]); return { automationId: id }; },
+    pause(id, actor) { calls.push(["pause", id, actor]); return { automationId: id, status: "paused" }; },
+    resume(id, actor) { calls.push(["resume", id, actor]); return { automationId: id, status: "active" }; },
+    cancel(id, actor) { calls.push(["cancel", id, actor]); return { automationId: id, status: "cancelled" }; },
+    async runNow(id, actor) {
+      calls.push(["run", id, actor]);
+      return { automationId: id, runId: "run:one", agentOperationId: "operation:one" };
+    }
   };
   const server = http.createServer((request, response) => {
     const url = new URL(request.url, `http://${request.headers.host}`);
@@ -253,7 +260,7 @@ test("HTTP contract exposes create, list, detail, update, lifecycle actions, and
       body: JSON.stringify({ logicalSessionId: "logical:one", scheduleType: "once", message: "wake" })
     });
     assert.equal(create.status, 201);
-    assert.equal((await create.json()).task.taskId, "task:one");
+    assert.equal((await create.json()).task.automationId, "automation:one");
     const enrichedList = await fetch(
       `${base}/scheduled-tasks?logicalSessionId=logical%3Aone&includeRuns=true`
     );
@@ -263,15 +270,19 @@ test("HTTP contract exposes create, list, detail, update, lifecycle actions, and
     assert.equal(calls.at(-1)[1].includeRuns, true);
     assert.equal(performance.at(-1).includeRuns, true);
     assert.equal(performance.at(-1).taskCount, 1);
-    assert.equal((await fetch(`${base}/scheduled-tasks/task%3Aone`)).status, 200);
-    assert.equal((await fetch(`${base}/scheduled-tasks/task%3Aone`, {
+    assert.equal((await fetch(`${base}/scheduled-tasks/automation%3Aone`)).status, 200);
+    assert.equal((await fetch(`${base}/scheduled-tasks/automation%3Aone`, {
       method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ timezone: "UTC" })
     })).status, 200);
     for (const action of ["pause", "resume", "cancel", "run"]) {
-      assert.equal((await fetch(`${base}/scheduled-tasks/task%3Aone/${action}`, { method: "POST" })).status, 200);
+      assert.equal((await fetch(`${base}/scheduled-tasks/automation%3Aone/${action}`, { method: "POST" })).status, 200);
     }
     assert.equal((await fetch(`${base}/scheduled-session-tasks`)).status, 200);
     assert.equal((await fetch(`${base}/automations`)).status, 200);
+    const triggered = await fetch(`${base}/automations/automation%3Aone/run`, { method: "POST" });
+    assert.deepEqual((await triggered.json()).run, {
+      automationId: "automation:one", runId: "run:one", agentOperationId: "operation:one"
+    });
     const currentCreate = await fetch(`${base}/automations`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-corptie-session-id": "session:current" },

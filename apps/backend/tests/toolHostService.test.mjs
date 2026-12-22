@@ -24,8 +24,8 @@ test("coordination catalog distinguishes child dispatch, resource reads and inde
   const {collaborationDynamicTools}=await import("../src/collaboration/collaborationDynamicTools.mjs");
   const catalog=new HostToolCatalog([{id:"collaboration",tools:collaborationDynamicTools,execute:()=>null}]);
   assert.equal(catalog.entry("corptie_child_create").executionEffect,"coordination");
-  assert.equal(catalog.entry("corptie_collaboration_tasks_list").executionEffect,"read");
-  assert.equal(catalog.entry("corptie_collaboration_tasks_create").executionEffect,"write");
+  assert.equal(catalog.entry("corptie_collaboration_worker_sessions_list").executionEffect,"read");
+  assert.equal(catalog.entry("corptie_collaboration_worker_sessions_create").executionEffect,"write");
 });
 
 test("Claude tools/list never eagerly connects or exposes assigned MCP schemas", async () => {
@@ -603,7 +603,7 @@ test("Artifact Host Tool authorization exposes provider-neutral scoped managemen
     actorId: "agent:worker",
     metadata: {
       sessionKind: "worker", sessionId: "session:worker",
-      projectId: "work:one", taskId: "task:one"
+      projectId: "work:one", workerSessionId: "session:worker"
     }
   };
   assert.deepEqual(catalog.definitions(worker).map((tool) => tool.name), artifactDynamicTools.map((tool) => tool.name));
@@ -897,7 +897,7 @@ test("Codex, Claude, and OpenClacky receive one provider-neutral Task read and c
     await service.prepareSession(id, {
       actorId: "agent:worker", sessionId: "provider-session:worker",
       logicalSessionId: "session:worker", sessionKind: "worker",
-      projectId: "work:one", taskId: "task:one"
+      projectId: "work:one", workerSessionId: "session:worker"
     });
   }
   const expected = attachments.get(ids[0]).tools;
@@ -982,14 +982,14 @@ test("retired deletion calls stage user confirmation through the fixed gateway w
     requestRetiredChildDiscard: async input => { calls.push(input); return { accepted: false, requiresUserConfirmation: true }; } });
   const metadata = { logicalSessionId: "logical:parent", providerBindingId: "binding:parent" };
   for (const input of [
-    { tool: "corptie_collaboration_tasks_delete_child", arguments: { child_task_id: "task:child" } },
-    { tool: "corptie_tool_call", arguments: { tool: "corptie_collaboration_tasks_delete_child", arguments: { child_task_id: "task:child" } } }
+    { tool: "corptie_collaboration_worker_sessions_delete_child", arguments: { child_worker_session_id: "task:child" } },
+    { tool: "corptie_tool_call", arguments: { tool: "corptie_collaboration_worker_sessions_delete_child", arguments: { child_worker_session_id: "task:child" } } }
   ]) {
     const result = await host.execute({ ...input, actorId: "agent:parent", metadata });
     assert.equal(result.requiresUserConfirmation, true);
   }
   assert.equal(calls.length, 2);
-  assert.equal(calls[1].arguments.child_task_id, "task:child");
+  assert.equal(calls[1].arguments.child_worker_session_id, "task:child");
   assert.equal(calls[1].scope.providerBindingId, "binding:parent");
 });
 

@@ -17,8 +17,16 @@ struct ProjectArtifact: Identifiable, Codable, Hashable, Sendable {
     let title: String
     let summary: String
     let visibility: ArtifactVisibility
-    let boundTaskId: String?
     let boundSessionId: String?
+
+    /// A migrated attachment keeps the public runtime row as its binding.
+    /// The same reference must also identify the requested logical owner.
+    func isBound(to owner: String, through reference: ArtifactReference) -> Bool {
+        guard let boundSessionId, !boundSessionId.isEmpty,
+              (reference.logicalSessionId ?? reference.sessionId) == owner else { return false }
+        return boundSessionId == (reference.sessionId ?? owner)
+    }
+
     let repositoryLocator: String?
     let currentVersion: Int
     let approvedVersion: Int?
@@ -39,7 +47,7 @@ struct ProjectArtifact: Identifiable, Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case artifactId, projectId, title, summary, visibility
-        case boundTaskId, boundSessionId, repositoryLocator, currentVersion, approvedVersion
+        case boundSessionId, repositoryLocator, currentVersion, approvedVersion
         case status, sourceSessionId, sourceEventId, createdByActorId, createdAt
         case updatedAt, resourceVersion, versions, references, audit
         case availableActions, referenceId, version, contentHash
@@ -55,7 +63,6 @@ extension ProjectArtifact {
         title = try values.decode(String.self, forKey: .title)
         summary = try values.decode(String.self, forKey: .summary)
         visibility = try values.decode(ArtifactVisibility.self, forKey: .visibility)
-        boundTaskId = try values.decodeIfPresent(String.self, forKey: .boundTaskId)
         boundSessionId = try values.decodeIfPresent(String.self, forKey: .boundSessionId)
         repositoryLocator = try values.decodeIfPresent(String.self, forKey: .repositoryLocator)
         currentVersion = try values.decode(Int.self, forKey: .currentVersion)
@@ -113,7 +120,6 @@ struct ArtifactReference: Identifiable, Codable, Hashable, Sendable {
     let referenceId: String
     let artifactId: String
     let projectId: String
-    let taskId: String?
     let sessionId: String?
     var logicalSessionId: String? = nil
     let relation: String
@@ -131,7 +137,7 @@ struct ArtifactReference: Identifiable, Codable, Hashable, Sendable {
     let resourceVersion: Int
 
     private enum CodingKeys: String, CodingKey {
-        case referenceId, artifactId, projectId, taskId, sessionId, logicalSessionId
+        case referenceId, artifactId, projectId, sessionId, logicalSessionId
         case relation, required, versionPolicy, pinnedVersion, pinnedHash
         case pendingVersion, pendingHash, authorizedByActorId, authorizedAt, revokedAt
         case revokedByActorId, revocationReason, resourceVersion
@@ -145,7 +151,6 @@ extension ArtifactReference {
         referenceId = try values.decode(String.self, forKey: .referenceId)
         artifactId = try values.decode(String.self, forKey: .artifactId)
         projectId = try values.decode(String.self, forKey: .projectId)
-        taskId = try values.decodeIfPresent(String.self, forKey: .taskId)
         sessionId = try values.decodeIfPresent(String.self, forKey: .sessionId)
         logicalSessionId = try values.decodeIfPresent(String.self, forKey: .logicalSessionId)
         relation = try values.decode(String.self, forKey: .relation)
@@ -172,14 +177,14 @@ struct ArtifactAuditEvent: Identifiable, Codable, Hashable, Sendable {
     let action: String
     let actorId: String
     let sessionId: String?
-    let taskId: String?
+    let workerSessionId: String?
     let fromVersion: Int?
     let toVersion: Int?
     let createdAt: String
 
     private enum CodingKeys: String, CodingKey {
         case auditId, artifactId, projectId, action, actorId
-        case sessionId, taskId, fromVersion, toVersion, createdAt
+        case sessionId, workerSessionId, fromVersion, toVersion, createdAt
     }
 
 }
@@ -193,7 +198,7 @@ extension ArtifactAuditEvent {
         action = try values.decode(String.self, forKey: .action)
         actorId = try values.decode(String.self, forKey: .actorId)
         sessionId = try values.decodeIfPresent(String.self, forKey: .sessionId)
-        taskId = try values.decodeIfPresent(String.self, forKey: .taskId)
+        workerSessionId = try values.decodeIfPresent(String.self, forKey: .workerSessionId)
         fromVersion = try values.decodeIfPresent(Int.self, forKey: .fromVersion)
         toVersion = try values.decodeIfPresent(Int.self, forKey: .toVersion)
         createdAt = try values.decode(String.self, forKey: .createdAt)

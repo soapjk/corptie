@@ -146,13 +146,13 @@ public struct ConversationTaskInformationCard<Actions: View>: View {
     public let autoTitleUpdating: Bool
     private let coordinationEnabled: Bool?
     private let coordinationUpdating: Bool
-    private let coordinationDispatches: [ClientTaskCoordinationDispatch]
+    private let coordinationDispatches: [ClientWorkerSessionCoordinationDispatch]
     private let onCoordinationChange: ((Bool) -> Void)?
     public let hierarchy: TaskHierarchySummary?
-    private let deliveryTaskID: String?
+    private let deliveryWorkerSessionID: String?
     private let deliveryLogicalSessionID: String?
     private let deliveryRefreshID: String
-    private let deliveryAPI: (@MainActor () async throws -> ClientTaskHierarchyAPI)?
+    private let deliveryAPI: (@MainActor () async throws -> ClientWorkerSessionHierarchyAPI)?
     private let openDeliveryArtifact: ((ClientResourceFocus) -> Void)?
     private let onAutoTitleChange: ((Bool) -> Void)?
     private let actions: Actions
@@ -165,11 +165,11 @@ public struct ConversationTaskInformationCard<Actions: View>: View {
                 autoTitleEnabled: Bool? = nil, autoTitleLabel: String = "自动更新会话标题",
                 autoTitleUpdating: Bool = false, onAutoTitleChange: ((Bool) -> Void)? = nil,
                 coordinationEnabled: Bool? = nil, coordinationUpdating: Bool = false,
-                coordinationDispatches: [ClientTaskCoordinationDispatch] = [],
+                coordinationDispatches: [ClientWorkerSessionCoordinationDispatch] = [],
                 onCoordinationChange: ((Bool) -> Void)? = nil,
                 hierarchy: TaskHierarchySummary? = nil,
-                deliveryTaskID: String? = nil, deliveryLogicalSessionID: String? = nil, deliveryRefreshID: String = "",
-                deliveryAPI: (@MainActor () async throws -> ClientTaskHierarchyAPI)? = nil,
+                deliveryWorkerSessionID: String? = nil, deliveryLogicalSessionID: String? = nil, deliveryRefreshID: String = "",
+                deliveryAPI: (@MainActor () async throws -> ClientWorkerSessionHierarchyAPI)? = nil,
                 openDeliveryArtifact: ((ClientResourceFocus) -> Void)? = nil,
                 @ViewBuilder actions: () -> Actions) {
         self.summary = summary
@@ -187,7 +187,7 @@ public struct ConversationTaskInformationCard<Actions: View>: View {
         self.coordinationDispatches = coordinationDispatches
         self.onCoordinationChange = onCoordinationChange
         self.hierarchy = hierarchy
-        self.deliveryTaskID=deliveryTaskID; self.deliveryLogicalSessionID=deliveryLogicalSessionID; self.deliveryRefreshID=deliveryRefreshID; self.deliveryAPI=deliveryAPI
+        self.deliveryWorkerSessionID=deliveryWorkerSessionID; self.deliveryLogicalSessionID=deliveryLogicalSessionID; self.deliveryRefreshID=deliveryRefreshID; self.deliveryAPI=deliveryAPI
         self.openDeliveryArtifact = openDeliveryArtifact
         self.actions = actions()
     }
@@ -205,9 +205,9 @@ public struct ConversationTaskInformationCard<Actions: View>: View {
                         ConversationTaskCoordinationControl(enabled: coordinationEnabled,
                             updating: coordinationUpdating, dispatches: coordinationDispatches, onChange: onCoordinationChange)
                     }
-                    if let deliveryTaskID, let deliveryAPI {
-                        ConversationChildDelivery(taskID:deliveryTaskID,logicalSessionID:deliveryLogicalSessionID,refreshID:deliveryRefreshID,api:deliveryAPI,openArtifact:openDeliveryArtifact)
-                            .id(deliveryTaskID)
+                    if let deliveryWorkerSessionID, let deliveryAPI {
+                        ConversationChildDelivery(workerSessionID:deliveryWorkerSessionID,logicalSessionID:deliveryLogicalSessionID,refreshID:deliveryRefreshID,api:deliveryAPI,openArtifact:openDeliveryArtifact)
+                            .id(deliveryWorkerSessionID)
                     }
                     if isExpanded {
                         if let autoTitleEnabled, let onAutoTitleChange {

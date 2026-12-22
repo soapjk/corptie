@@ -86,7 +86,7 @@ for (const ordering of ["events-first", "receipt-first", "terminal-before-receip
       assert.equal(store.getSessionItem("session", "message").status, "completed");
       assert.equal(store.getSessionItem("session", "message").turnId, nativeTurnId);
       assert.equal(store.listUnsettledSessionTurns("session").length, 0);
-      store.updateAgentTask(admitted.task.taskId, { status: "completed" });
+      store.updateAgentTask(admitted.task.operationId, { status: "completed" });
       assert.equal(store.hasUnsettledSessionRuntimeWork("session"), false);
     } finally {
       await store.close();

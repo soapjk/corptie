@@ -8,7 +8,7 @@ export function createCollaborationHttpRoutes({
   collaborationCore, sessionCollaborationV2Enabled, sessionCollaborationService,
   sessionChannelService, emitEvent, resolveSessionChannelRequest,
   notifyChannelRecipient, syncSessionChannelDeliveriesIntoAgentWorkQueue,
-  sessionWorkspaceOperations, memoryOperationService, skillRegistryService, reportTaskAcceptanceForAgent,
+  sessionWorkspaceOperations, memoryOperationService, skillRegistryService, reportWorkerSessionAcceptanceForAgent,
   sessionContextReferenceService, scheduledSessionTaskService,
   scheduledSessionHttpActor, scheduledSessionHttpLogicalSessionId
 }) {
@@ -43,7 +43,7 @@ export function createCollaborationHttpRoutes({
       }),
       onSearchSkills: (agentId, intent, metadata) => skillRegistryService.searchForAgent(agentId, intent, metadata?.sessionId),
       onLoadSkill: (agentId, skillId, metadata) => skillRegistryService.loadForAgent(agentId, skillId, metadata?.sessionId),
-      onReportTaskAcceptance: reportTaskAcceptanceForAgent
+      onReportWorkerSessionAcceptance: reportWorkerSessionAcceptanceForAgent
     })) {
       return true;
     }

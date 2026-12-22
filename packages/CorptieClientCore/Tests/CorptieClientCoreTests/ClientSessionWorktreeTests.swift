@@ -9,7 +9,7 @@ struct ClientSessionWorktreeTests {
             {"attached":true,"projectId":"project","repositoryId":"repo","mainBranch":"main","mainWorktreeId":"main-tree",
              "maintenanceBranch":"release/2","worktree":{"worktreeId":"task-tree","path":"/tree","isMain":false,
              "availability":"available","dirty":false,"changedFiles":[],"conflictFiles":[],
-             "hierarchy":{"version":1,"role":"\(role)","taskId":"a","rootTaskId":"r","parentWorktreeId":"parent-tree",
+             "hierarchy":{"version":1,"role":"\(role)","workerSessionId":"a","rootWorkerSessionId":"r","parentWorktreeId":"parent-tree",
                "hierarchyRevision":2,"bindingRevision":3,"childCount":0,
                "comparison":{"kind":"main","worktreeId":"\(comparison)","branchName":"\(name)"},
                "actions":{"createChild":{"available":true},"mergeChildren":{"available":true},"syncChildren":{"available":true},
@@ -44,7 +44,7 @@ struct ClientSessionWorktreeTests {
             worktreeID: "child-tree") { $0 == "a" ? ["grandchild"] : [] }
         #expect(own.targetWorktreeId == "child-tree")
         #expect(own.sourceWorktreeIds == ["grandchild"])
-        #expect(own.taskScope?.rootTaskId == "a" && own.taskScope?.action == "merge_children")
+        #expect(own.taskScope?.rootWorkerSessionId == "a" && own.taskScope?.action == "merge_children")
         let stale = try detail(role: "child", comparison: "release-tree", name: "release/2")
         #expect(stale.worktree?.hierarchy?.integrationTarget(for: "merge_children", worktreeID: "child-tree") == nil)
         let changed = try #require(stale.worktree?.hierarchy)

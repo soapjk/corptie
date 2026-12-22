@@ -1,10 +1,10 @@
 // Actual SQLite dependencies cover all named commands. These families refine
 // Session-scoped timelines and support Workers without dependency metadata.
 const families = {
-  sessionOwnership: ["getSessionOwnership", "resolveHistoricalSessionOwner", "listOwnedSessionChildren", "readOwnedSessionHierarchyPage"],
+  sessionOwnership: ["getSessionOwnership", "listOwnedSessionChildren", "readOwnedSessionHierarchyPage"],
   runtime: ["getRuntimeState"],
   projects: ["getProject", "listProjects", "listClientProjectPage"],
-  tasks: ["getTask", "listTasks", "listTasksByProject"],
+  workerSessions: ["getWorkerSession", "listWorkerSessions", "listWorkerSessionsByProject"],
   checklist: ["readExecutionChecklistTool"],
   artifacts: ["getArtifact", "getArtifactVersion", "getArtifactAuthorizationRecords", "getArtifactReference", "searchArtifactDocuments"],
   timeline: ["getItems", "getItemsForTurn", "timelineWindow", "timelineHistoryPage", "timelineChanges", "storedTimelineSnapshot", "quickMessages"]
@@ -17,14 +17,14 @@ const writes = {
   tombstoneOwnedSession: ["sessionOwnership", "projects", "allTimelines"],
   // User admission and receipt projection update session content and the active
   // instruction. Checklist selection can depend on that instruction.
-  admitUserMessage: ["timeline", "checklist", "tasks", "artifacts"],
-  recordMessageDispatchReceipt: ["timeline", "checklist", "tasks", "artifacts"],
+  admitUserMessage: ["timeline", "checklist", "workerSessions", "artifacts"],
+  recordMessageDispatchReceipt: ["timeline", "checklist", "workerSessions", "artifacts"],
   claimClientCommandReceipt: [], settleClientCommandReceipt: [], pruneExpiredReliableMessageReceipts: [],
   acknowledgeProviderOutbox: [], markProductEventPublished: [],
   quickMessageIndexChanged: ["allTimelines"],
   setRuntimeState: ["runtime"],
   markSessionMessagesRead: ["timeline"],
-  upsertTimelineItemProjection: ["timeline", "checklist", "tasks", "artifacts"],
+  upsertTimelineItemProjection: ["timeline", "checklist", "workerSessions", "artifacts"],
   projectLiveMessageStart: ["timeline", "checklist"], projectLiveMessageEnd: ["timeline", "checklist"],
   indexArtifactMetadata: ["artifacts"],
   drainArtifactIndex: ["artifacts"], drainArtifactIndexJobs: ["artifacts"]
@@ -41,11 +41,11 @@ const freshReads = new Set([
   "readArtifactMessageImage",
   // The work can become due without another SQL mutation.
   "readPendingCoordinationEffects", "executionChecklistContinuationPrepareEvent",
-  "readStoreWriteReceipt", "authorizePlatformTaskCreation", "readPlatformOperationReceipt", "readBenchmarkSearchReceipt",
+  "readStoreWriteReceipt", "authorizePlatformWorkerSessionCreation", "readPlatformOperationReceipt", "readBenchmarkSearchReceipt",
   "requireProjectCodeStartupReceipt", "readProjectStartupReceiptByReference", "getProjectCodeReceipt", "getProjectCodeReceiptById",
   "readClientCommandReceipt", "readProviderIngressContext", "readProviderEventReceipt", "taskCoordinationReceipt",
   "coordinationReadDiagnostics", "childDeliveryAuthorizesCleanup", "authorizeWorktreeAutoFollow", "readGitArtifactPromotionReceipts",
-  "readTaskDeletionAuthorization", "readProjectSessionStartupReceipt", "authorizeProjectSessionStartup", "readManagedSandboxReceipt",
+  "readWorkerSessionDeletionAuthorization", "readProjectSessionStartupReceipt", "authorizeProjectSessionStartup", "readManagedSandboxReceipt",
   "readKnowledgeOperationReceipt", "readClientDatabaseQueryMetrics", "readClientStateDiagnostics", "readClientReadinessSnapshots",
   "readMessageQueue", "readRuntimeQueueSnapshot", "readOrdinaryMessageScope", "readReliableMessageIntent", "readClientIntentKeys",
   "readSessionInterruptTarget"

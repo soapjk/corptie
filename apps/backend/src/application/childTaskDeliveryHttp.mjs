@@ -8,23 +8,23 @@ export async function handleChildTaskDeliveryHttp({request,response,url,prefix="
     sendJson(response,200,{notices:await service.store.readChildDiscardNotices()});
     return true;
   }
-  const status=path.match(/^\/tasks\/([^/]+)\/child-delivery$/);
-  const page=path.match(/^\/tasks\/([^/]+)\/child-deliveries$/);
+  const status=path.match(/^\/worker-sessions\/([^/]+)\/child-delivery$/);
+  const page=path.match(/^\/worker-sessions\/([^/]+)\/child-deliveries$/);
   const operation=path.match(/^\/child-deliveries\/([^/]+)(\/(?:retry|withdraw))?$/);
-  const acceptance=path.match(/^\/tasks\/([^/]+)\/(child-acceptance-intents|child-acceptance-confirmations)$/);
+  const acceptance=path.match(/^\/worker-sessions\/([^/]+)\/(child-acceptance-intents|child-acceptance-confirmations)$/);
   if(!status && !page && !operation && !acceptance) return false;
   if(!writesAllowed && request.method!=="GET") throw error("DEVELOPMENT_PREVIEW_READ_ONLY","Preview delivery records are read-only.",403);
   if(!service || !completion) throw error("CAPABILITY_UNAVAILABLE","Child delivery is unavailable.",503);
   await revalidate();
   if(request.method==="GET" && status) {
-    const task=await service.store.getTask(decodeURIComponent(status[1]));
+    const task=await service.store.getWorkerSession(decodeURIComponent(status[1]));
     if(!task) throw error("TASK_NOT_FOUND","Task not found.",404);
     if (url.searchParams.get("preview") === "artifacts") {
-      if (!task.parent_task_id) throw error("CHILD_DELIVERY_SCOPE_INVALID","只有子任务可以预览交付。",409);
+      if (!task.parent_logical_session_id) throw error("CHILD_DELIVERY_SCOPE_INVALID","只有子任务可以预览交付。",409);
       sendJson(response,200,await service.previewArtifacts(task));
       return true;
     }
-    sendJson(response,200,await service.store.query('readChildDeliveryTaskStatus',[task.id]));
+    sendJson(response,200,await service.store.query('readChildDeliveryWorkerSessionStatus',[task.id]));
   } else if(request.method==="POST" && status) {
     const input=await readJson(request);
     if(input?.action==="retry_review" && typeof input.dispatchId==="string" && Object.keys(input).length===2){
@@ -34,10 +34,10 @@ export async function handleChildTaskDeliveryHttp({request,response,url,prefix="
     }
     const preserve=input?.action==='preserve_worktrees' && typeof input.startupId==='string' && input.startupId.length>0
       && typeof input.operationId==='string' && input.operationId.length>0 && Object.keys(input).length===3;
-    const history=input?.action==="request_reclamation" && typeof input.parentTaskId==="string" && input.parentTaskId.length>0 && Object.keys(input).length===2;
+    const history=input?.action==="request_reclamation" && typeof input.parentWorkerSessionId==="string" && input.parentWorkerSessionId.length>0 && Object.keys(input).length===2;
     if(!preserve && !history && (!input || input.action!=='request_reclamation' || Object.keys(input).length!==1))throw error('INVALID_INPUT','需要明确的回收操作。',400);
     await revalidate();
-    const receipt=await service.store.command('requestNativeChildReclamation',[decodeURIComponent(status[1]),actor,...(preserve?[{startupId:input.startupId,operationId:input.operationId}]:history?[null,input.parentTaskId]:[])]);
+    const receipt=await service.store.command('requestNativeChildReclamation',[decodeURIComponent(status[1]),actor,...(preserve?[{startupId:input.startupId,operationId:input.operationId}]:history?[null,input.parentWorkerSessionId]:[])]);
     sendJson(response,202,receipt);
   } else if(request.method==="POST" && page) {
     const input=await readJson(request);
@@ -70,14 +70,14 @@ export async function handleChildTaskDeliveryHttp({request,response,url,prefix="
   } else if(operation?.[2] && request.method==="POST") {
     await revalidate(); sendJson(response,200,await service.retry(decodeURIComponent(operation[1])));
   } else if(acceptance && request.method==="POST") {
-    const input=await readJson(request),taskId=decodeURIComponent(acceptance[1]);
+    const input=await readJson(request),workerSessionId=decodeURIComponent(acceptance[1]);
     const allowed=acceptance[2]==="child-acceptance-intents"
-      ? ["requestId","interactionId","uiSurface","displayedTaskId","displayedTaskTitle","displayedAcceptanceStatus"]
+      ? ["requestId","interactionId","uiSurface","displayedWorkerSessionId","displayedTaskTitle","displayedAcceptanceStatus"]
       : ["intentToken","requestId","idempotencyKey"];
     if(Object.keys(input).some(key=>!allowed.includes(key))) throw error("INVALID_INPUT","Unknown completion field.",400);
     const result=acceptance[2]==="child-acceptance-intents"
-      ? await completion.issueUserIntent(taskId,input,actor,{revalidate})
-      : await completion.approveFromUser(taskId,input,actor,{revalidate});
+      ? await completion.issueUserIntent(workerSessionId,input,actor,{revalidate})
+      : await completion.approveFromUser(workerSessionId,input,actor,{revalidate});
     sendJson(response,200,result);
   } else throw error("METHOD_NOT_ALLOWED","Method not allowed.",405);
   return true;

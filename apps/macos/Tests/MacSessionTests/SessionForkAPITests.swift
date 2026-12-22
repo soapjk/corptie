@@ -20,7 +20,7 @@ struct SessionForkAPITests {
             #expect(json["acceptanceCriteria"] == nil)
             #expect(json["verificationCriteria"] == nil)
             #expect(json["priority"] == "high")
-            return (200, #"{"session":{"id":"target","title":"Branch","agent":"Agent","status":"complete","progress":0,"summary":"","suggestedOptions":null,"suggestedPrompt":null,"activityStatus":null,"updatedAt":"2026-09-28T00:00:00Z","accent":"cyan"},"taskId":"task:target"}"#)
+            return (200, #"{"session":{"id":"target","title":"Branch","agent":"Agent","status":"complete","progress":0,"summary":"","suggestedOptions":null,"suggestedPrompt":null,"activityStatus":null,"updatedAt":"2026-09-28T00:00:00Z","accent":"cyan"},"workerSessionId":"task:target"}"#)
         }
         let transport = try BackendTransport(endpoint: BackendEndpoint(URL(string: "http://127.0.0.1:9999")!),
                                               configuration: makeSession().configuration)
@@ -30,7 +30,7 @@ struct SessionForkAPITests {
              priority: "high"
         )
         #expect(result.session.id == "target")
-        #expect(result.taskId == "task:target")
+        #expect(result.workerSessionId == "task:target")
     }
 
     private func makeSession() -> URLSession {

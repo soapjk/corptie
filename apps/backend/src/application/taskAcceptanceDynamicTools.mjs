@@ -69,16 +69,16 @@ export async function callTaskAcceptanceDynamicTool(handlers, input = {}) {
     error.code = "HOST_TOOL_UNSUPPORTED";
     throw error;
   }
-  const actorId = String(input.actorId ?? input.agentId ?? "").trim();
-  if (!actorId) {
-    const error = new Error("The Task acceptance tool requires an authenticated Agent identity.");
-    error.code = "AGENT_REQUIRED";
+  const actorId = String(input.actorId ?? "").trim();
+  if (!actorId || !input.metadata?.sessionId) {
+    const error = new Error("The Task acceptance tool requires an authenticated Session binding.");
+    error.code = "SESSION_REQUIRED";
     throw error;
   }
   const reportAcceptance = typeof handlers === "function" ? handlers : handlers?.reportAcceptance;
-  const getBoundTask = typeof handlers === "object" ? handlers?.getBoundTask : null;
+  const getBoundWorkerSession = typeof handlers === "object" ? handlers?.getBoundWorkerSession : null;
   const operation = input.tool === "corptie_session_capture_integration" ? handlers?.captureIntegration
-    : input.tool === "corptie_session_get_bound" ? getBoundTask : reportAcceptance;
+    : input.tool === "corptie_session_get_bound" ? getBoundWorkerSession : reportAcceptance;
   if (typeof operation !== "function") {
     const error = new Error("Session acceptance reporting is unavailable.");
     error.code = "TASK_ACCEPTANCE_UNAVAILABLE";

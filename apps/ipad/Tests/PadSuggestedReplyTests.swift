@@ -38,7 +38,7 @@ struct PadSuggestedReplyTests {
         workspace.draftImages["session:a"] = [ClientDraftImage(fileName: "draft.png", data: Data([1]))]
 
         await workspace.sendSuggestedReply(connection, sessionID: "session:a", text: "Continue")
-        let scope = ClientQuickMessageCache.scope(host: connection.serverID, taskID: nil, sessionID: "session:a")
+        let scope = ClientQuickMessageCache.scope(host: connection.serverID, workerSessionID: nil, sessionID: "session:a")
         let beforeAcceptance = recommendations.revision(for: scope)
         #expect(beforeAcceptance == 0) // Saving a local intent is not delivery.
         #expect(try await outbox.all().first?.text == "Continue")

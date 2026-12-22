@@ -1,7 +1,7 @@
+import { primaryWorker } from "./projectWorkspaceDataOwnership.mjs";
 import { deleteOwnedWriteReceipts } from "./storeWriteReceipts.mjs";
 
 export function releaseStartupReservation(db, sessionId) {
-  db.run("DELETE FROM task_start_sessions WHERE session_id=?", [sessionId]);
   db.run("UPDATE project_session_startup_operations SET reserved_session_id=NULL WHERE reserved_session_id=?", [sessionId]);
   db.run("UPDATE execution_spaces SET reserved_session_id=NULL WHERE reserved_session_id=?", [sessionId]);
 }
@@ -75,9 +75,11 @@ export function fenceErasedBindings(store, ids) {
 function cleanupPages(job) {
   const ids = [job.sessionId, job.logicalSessionId ?? job.sessionId];
   const owned = "IN (?,?)";
-  const operations = "SELECT task_id FROM agent_operations WHERE session_id IN (?,?)";
+  const operations = "SELECT operation_id FROM agent_operations WHERE session_id IN (?,?)";
   const batches = `SELECT batch_id FROM session_collaboration_batches WHERE operation_id IN (${operations})`;
-  const startups = "SELECT startup_operation_id FROM project_session_startup_operations WHERE legacy_session_id IN (?,?) OR logical_session_id IN (?,?)";
+  const logicalId = job.logicalSessionId ?? null;
+  const startups = `SELECT startup_operation_id FROM project_session_startup_operations
+    WHERE logical_session_id=? OR (logical_session_id IS NULL AND legacy_session_id=?)`;
   const pages = [];
   function add(table, predicate, args = ids, update = null, optional = false) {
     pages.push({ table, predicate, args, update, optional });
@@ -94,34 +96,54 @@ function cleanupPages(job) {
     (recipient_session_id IN (?,?) OR (sender_session_id IN (?,?) AND NOT EXISTS
     (SELECT 1 FROM session_collaboration_deliveries d WHERE d.message_id=session_collaboration_messages.message_id AND d.status='delivered')))`,
     [...ids,...ids], "body='',resource_context_json='{}'");
-  for (const table of ["tasks","agents"]) add(table, "current_session_id IN (?,?)", ids, "current_session_id=NULL");
+  // Keep both persisted cursor positions. Detach only the exact runtime
+  // projection, retaining the worker for the deletion and audit receipts.
+  add("logical_sessions","logical_session_id=? AND legacy_session_id=?", [logicalId,job.sessionId], "legacy_session_id=NULL");
+  add("agents","current_session_id=?", [job.sessionId], "current_session_id=NULL");
   add("memories","source_session_id IN (?,?)",ids,"source_session_id=NULL,source_event_sequence=NULL,source_event_seqs_json='[]'");
   for (const table of ["project_session_startup_receipts","project_session_startup_audit","project_session_startup_bindings","project_session_startup_operations"])
-    add(table,`startup_operation_id IN (${startups})`,[...ids,...ids]);
+    add(table,`startup_operation_id IN (${startups})`,[logicalId,job.sessionId]);
   add("observation_turn_executions","logical_session_id IN (?,?)",ids,null,true);
-  for (const table of ["session_recovery_binding_audit","session_recovery_attempts","workspace_transitions","scheduled_session_tasks",
+  for (const table of ["session_recovery_binding_audit","session_recovery_attempts","workspace_transitions","session_automations",
     "session_ability_preferences","session_ability_activations","session_ability_preference_receipts","mcp_runtime_events"]) add(table,"logical_session_id IN (?,?)");
   add("session_collaboration_channel_requests","(request_json!='{}' OR failure_json IS NOT NULL) AND (requesting_session_id IN (?,?) OR requested_recipient_session_id IN (?,?))",
     [...ids,...ids],"request_json='{}',failure_json=NULL");
   add("provider_thread_lineage","parent_thread_id IN (SELECT provider_thread_id FROM provider_thread_bindings WHERE logical_session_id IN (?,?))");
   for (const table of ["agent_sessions","agent_operations","session_events","session_items","session_logs","session_item_archive_v1","memory_recall_audit","session_association_repair_audit","hub_intent_cache","deleted_user_messages","quick_message_stats_v1","quick_message_revisions_v1","session_active_tools","skill_runtime_events","feishu_session_assignments"]) add(table,"session_id IN (?,?)");
   add("client_image_chunks","(device_id,upload_id) IN (SELECT device_id,upload_id FROM client_image_uploads WHERE session_id IN (?,?))",ids,null,true);
-  for (const [table,column] of [["memory_message_sources","session_id"],["quarantined_task_memories","source_session_id"],["session_mailbox_settings","recipient_session_id"],["session_fork_operations","source_session_id"],["scene_command_previews","session_id"],["artifact_read_receipts","logical_session_id"],["artifact_turn_read_usage","logical_session_id"]]) add(table,`${column} ${owned}`);
+  for (const [table,column] of [["memory_message_sources","session_id"],["quarantined_session_memories","source_session_id"],["session_mailbox_settings","recipient_session_id"],["session_fork_operations","source_session_id"],["scene_command_previews","session_id"],["artifact_read_receipts","logical_session_id"],["artifact_turn_read_usage","logical_session_id"]]) add(table,`${column} ${owned}`);
   for (const table of ["client_command_receipts","client_message_receipts","client_image_uploads"]) add(table,"session_id IN (?,?)",ids,null,true);
   for (const table of ["platform_admin_operations","platform_admin_confirmations"]) add(table,"actor_session_id IN (?,?)");
-  add("logical_sessions","logical_session_id IN (?,?)");
-  add("sessions","id=?",[job.sessionId]);
+  add("logical_sessions","logical_session_id=?", [logicalId]);
+  add("sessions","id=? AND deleted_at IS NOT NULL",[job.sessionId]);
   add("history_tool_candidates","session_id IN (?,?)",ids,null,true);
   return pages;
 }
 
 // Derive the stage from the same ordered plan used by resumable cleanups.
 // The stage index is persisted. Old jobs must resume at exactly this point.
-export const logicalSessionCleanupStage = cleanupPages({}).findIndex(page => page.table === "logical_sessions");
+export const logicalSessionCleanupStage = cleanupPages({}).findIndex(page => page.table === "logical_sessions" && !page.update);
 
 // Each invocation owns one writer transaction. Persist the stage with the job.
 export function eraseSessionRowsPage(store, job, limit = 128) {
   const pages = cleanupPages(job);
+  const logicalId = job.logicalSessionId ?? null;
+  // A public ID may differ from the logical ID. An unbound public projection
+  // cannot stand in for a logical owner, even when their strings match.
+  const invalid = () => { throw Object.assign(new Error("会话销毁目标已重新绑定。"), {code:"CLEANUP_SCOPE_CHANGED"}); };
+  if (!job.sessionId) invalid();
+  if (job.workerSessionId && logicalId && job.workerSessionId!==logicalId
+      && !store.selectOne(`SELECT 1 FROM coordination_shadow_sessions WHERE shadow_session_id=? AND main_session_id=?
+        UNION ALL SELECT 1 FROM coordination_requests WHERE shadow_session_id=? AND main_session_id=? LIMIT 1`,
+        [logicalId,job.workerSessionId,logicalId,job.workerSessionId])) invalid();
+  // Never resume a persisted cursor against a newly attached projection.
+  if (store.selectOne(`SELECT 1 FROM logical_sessions WHERE
+        (legacy_session_id=? AND logical_session_id IS NOT ?) OR
+        (logical_session_id=? AND legacy_session_id IS NOT NULL AND legacy_session_id<>?) OR
+        (logical_session_id=? AND logical_session_id IS NOT ?) OR
+        (legacy_session_id=? AND logical_session_id<>?)
+       UNION ALL SELECT 1 FROM sessions WHERE id IN (?,?) AND deleted_at IS NULL LIMIT 1`,
+    [job.sessionId,logicalId,logicalId,job.sessionId,job.sessionId,logicalId,logicalId,logicalId,job.sessionId,logicalId])) invalid();
   // Sparse sessions used to commit a cursor and a receipt for each empty
   // table. Only fold consecutive empty steps into one short transaction.
   // Checkpoint before deleting the logical session (RESTRICT may reject it).
@@ -180,12 +202,29 @@ function erasePage(store, job, page, limit) {
     // A reader can be a different session. Retire the receipt for this
     // grant without deleting the reader, its other grants or the artifact.
     store.db.run(`DELETE FROM artifact_read_receipts WHERE reference_id IN
-      (SELECT reference_id FROM artifact_references WHERE session_id IN (?,?))`, ids);
-    store.db.run("DELETE FROM artifact_references WHERE session_id IN (?,?)", ids);
+      (SELECT reference_id FROM artifact_references WHERE session_id=?)`, [job.sessionId]);
+    store.db.run("DELETE FROM artifact_references WHERE session_id=?", [job.sessionId]);
     store.db.run("DELETE FROM artifact_storage_directories WHERE entity_kind='session' AND entity_id IN (?,?)", ids);
-    store.db.run("UPDATE artifacts SET bound_session_id=NULL WHERE bound_session_id IN (?,?)", ids);
+    store.db.run("UPDATE artifacts SET bound_session_id=NULL WHERE bound_session_id=?", [job.sessionId]);
     for (const table of ["artifacts", "artifact_versions"]) {
       store.db.run(`UPDATE ${table} SET source_session_id=NULL,source_event_id=NULL WHERE source_session_id IN (?,?)`, ids);
+    }
+    const logicalId=job.logicalSessionId ?? null;
+    const worker=store.selectOne(`SELECT deletion_status FROM logical_sessions t
+      WHERE logical_session_id=? AND ${primaryWorker}`, [logicalId]);
+    if (worker) {
+      if (job.workerSessionId && job.workerSessionId!==logicalId)
+        throw Object.assign(new Error("任务会话归属已变化。"), {code:"CLEANUP_SCOPE_CHANGED"});
+      // Deleting this row would cascade through other work and invalidate
+      // immutable delivery receipts. Remove only its own runtime state.
+      store.db.run("DELETE FROM provider_thread_bindings WHERE logical_session_id=?", [logicalId]);
+      store.db.run("DELETE FROM session_tool_catalog_materializations WHERE logical_session_id=?", [logicalId]);
+      store.db.run("DELETE FROM session_summary_jobs WHERE worker_session_id=?", [logicalId]);
+      store.db.run("DELETE FROM session_summary_versions WHERE worker_session_id=?", [logicalId]);
+      store.db.run(`UPDATE logical_sessions SET active_thread_id=NULL,active_workspace_id=NULL,
+        legacy_session_id=NULL,transition_state=NULL,user_summary_json=NULL WHERE logical_session_id=?`,[logicalId]);
+      job.cleanupStage=index+1;
+      return true;
     }
   }
   if (page.table === "sessions") {

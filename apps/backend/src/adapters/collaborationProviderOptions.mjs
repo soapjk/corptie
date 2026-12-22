@@ -46,7 +46,7 @@ export function createCollaborationProviderOptions({
       scope: {
         sessionId: metadata?.sessionId ?? null,
         projectId: metadata?.projectId ?? null,
-        taskId: metadata?.taskId ?? null
+        workerSessionId: metadata?.workerSessionId ?? null
       }
     });
     return context?.instructions ?? "";

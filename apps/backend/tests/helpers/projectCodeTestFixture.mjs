@@ -37,7 +37,7 @@ export async function createProjectCodeFixture(options = {}) {
     git(directory, ["rev-parse", "HEAD"]), git(directory, ["rev-parse", "HEAD^{tree}"])
   ]);
   const sessionContext = {
-    projectId: "work:11111111-1111-1111-1111-111111111111", taskId: "task:test", logicalSessionId: "logical:test"
+    projectId: "work:11111111-1111-1111-1111-111111111111", workerSessionId: "logical:test", logicalSessionId: "logical:test"
   };
   const binding = {
     repositoryId: identity.repositoryId,
@@ -98,7 +98,7 @@ export function toolsetReceiptFor(snapshot, overrides = {}) {
     identity: {
       logicalSessionId: "logical:test",
       projectId: snapshot.receipt.projectId,
-      taskId: "task:test",
+      workerSessionId: "logical:test",
       repositoryId: snapshot.receipt.repositoryId,
       worktreeId: snapshot.receipt.worktreeId,
       startupBindingRef: startupBindingRef(snapshot.startupReceipt)
@@ -125,7 +125,7 @@ export function formalRunIsolationPort(snapshot, sessionContext, options = {}) {
   const context = {
     runId,
     logicalSessionId: sessionContext.logicalSessionId,
-    taskId: sessionContext.taskId,
+    workerSessionId: sessionContext.workerSessionId,
     repositoryId: snapshot.receipt.repositoryId,
     worktreeId: snapshot.receipt.worktreeId,
     sourceFingerprint: snapshot.receipt.sourceFingerprint,
@@ -169,7 +169,7 @@ export function formalRunIsolationPort(snapshot, sessionContext, options = {}) {
         runId,
         mode: "test",
         logicalSessionId: sessionContext.logicalSessionId,
-        taskId: sessionContext.taskId,
+        workerSessionId: sessionContext.workerSessionId,
         repositoryId: snapshot.receipt.repositoryId,
         worktreeId: snapshot.receipt.worktreeId,
         sourceFingerprint: snapshot.receipt.sourceFingerprint,
@@ -220,7 +220,7 @@ export function formalRunIsolationPort(snapshot, sessionContext, options = {}) {
           }
         },
         logicalSessionId: sessionContext.logicalSessionId,
-        taskId: sessionContext.taskId,
+        workerSessionId: sessionContext.workerSessionId,
         repositoryId: snapshot.receipt.repositoryId,
         worktreeId: snapshot.receipt.worktreeId,
         sourceFingerprint: snapshot.receipt.sourceFingerprint,

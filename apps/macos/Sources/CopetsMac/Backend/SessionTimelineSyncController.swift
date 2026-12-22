@@ -339,7 +339,7 @@ extension CodexThreadItem {
         systemEventKind = m.systemEventKind
         systemEventReason = m.systemEventReason
         systemEventSource = m.systemEventSource
-        collaborationSourceCorptieTaskId = m.collaborationSourceTaskId
-        collaborationTargetCorptieTaskId = m.collaborationTargetTaskId
+        collaborationSourceWorkerSessionId = m.collaborationSourceWorkerSessionId
+        collaborationTargetWorkerSessionId = m.collaborationTargetWorkerSessionId
     }
 }

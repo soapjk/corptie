@@ -1223,10 +1223,10 @@ private struct DetachedCollaborationConfirmationCard: View {
     private var pendingTargetCorptieTask: String {
         let title = readableName(
             confirmation.taskTitle,
-            id: confirmation.recipientCorptieTaskId,
+            id: confirmation.recipientWorkerSessionId,
             fallback: L10n("目标 Task")
         )
-        guard confirmation.recipientCorptieTaskId == nil else { return title }
+        guard confirmation.recipientWorkerSessionId == nil else { return title }
         return "\(title) · \(L10n("确认后在目标 Project 下新建"))"
     }
 }

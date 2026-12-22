@@ -5,14 +5,14 @@ import { validateNativeBusinessDocument } from "../src/application/detailNativeB
 
 const action = available => ({ available, reason: available ? null : "TASK_MAX_DEPTH_EXCEEDED" });
 const summary = {
-  version: 1, rootTaskId: "task:parent", depth: 1, revision: 4, childCount: 0,
+  version: 1, rootWorkerSessionId: "logical:parent", depth: 1, revision: 4, childCount: 0,
   completedChildCount: 0, activeChildCount: 0, deliveryWorktreeId: "worktree:child", bindingRevision: 1,
   actions: { createChild: action(false) },
   acceptance: { state: "not_applicable", receiptId: null, testedHeadOid: null, reason: null }
 };
 const hierarchy = {
-  version: 1, role: "child", taskId: "task:child", rootTaskId: "task:parent",
-  parentTaskId: "task:parent", parentWorktreeId: "worktree:parent", hierarchyRevision: 4, bindingRevision: 1,
+  version: 1, role: "child", workerSessionId: "logical:child", rootWorkerSessionId: "logical:parent",
+  parentWorkerSessionId: "logical:parent", parentWorktreeId: "worktree:parent", hierarchyRevision: 4, bindingRevision: 1,
   comparison: { kind: "parent", worktreeId: "worktree:parent", branchName: "delivery-parent", headOid: "a".repeat(40), ahead: 2, behind: 1, merged: false },
   childCount: 0, integratedChildCount: null,
   actions: { createChild: action(false), mergeChildren: action(false), syncChildren: action(false),
@@ -22,7 +22,7 @@ const hierarchy = {
 test("session, project and task details omit provider cards and editors even with old results", () => {
   for (const sessionKind of ["assistantChat", "projectChat", "worker"]) {
     const scope = { session: { sessionKind }, logicalSessionId: "logical:test",
-      project: { id: "project:test", name: "Project" }, task: { id: "task:test", title: "Task", revision: 1 } };
+      project: { id: "project:test", name: "Project" }, task: { id: "logical:test", title: "Task", revision: 1 } };
     const results = { provider: { state: "ready", data: { currentProviderId: "engine" } } };
     const document = projectNativeBusinessDocument(scope, results, "test-generation", { editors: true });
     assert.ok(document.cards.some(card => card.kind === "contextReferences"));
@@ -34,9 +34,9 @@ test("session, project and task details omit provider cards and editors even wit
 
 test("Task detail accepts nullable dispatch reasons and preserves strict validation", () => {
   const scope = { session: { sessionKind: "worker" }, logicalSessionId: "logical:parent",
-    task: { id: "task:parent", title: "Parent", revision: 1, coordinationDispatches: [] } };
+    task: { id: "logical:parent", title: "Parent", revision: 1, coordinationDispatches: [] } };
   for (const errorMessage of [undefined, null, "接收会话正忙，指令已排队"]) {
-    scope.task.coordinationDispatches = [{ dispatchId: "dispatch:one", taskId: "task:child", title: "Child",
+    scope.task.coordinationDispatches = [{ dispatchId: "dispatch:one", workerSessionId: "logical:child", title: "Child",
       status: errorMessage ? "waiting_dispatch" : "completed", errorCode: errorMessage ? "SESSION_BUSY" : null,
       ...(errorMessage === undefined ? {} : { errorMessage }) }];
     const document = projectNativeBusinessDocument(scope, {}, "dispatch-contract");
@@ -52,12 +52,12 @@ test("Task detail accepts nullable dispatch reasons and preserves strict validat
 
 test("native Task card retains hierarchy and navigation to the actual parent Session", () => {
   const scope = { session: { sessionKind: "worker" }, logicalSessionId: "logical:child",
-    task: { id: "task:child", title: "Child", parent_task_id: "task:parent", revision: 1 },
+    task: { id: "logical:child", title: "Child", parent_logical_session_id: "logical:parent", revision: 1 },
     taskHierarchy: summary, parentSessionId: "logical:parent" };
   const document = projectNativeBusinessDocument(scope, {}, "test-generation");
   const card = document.cards.find(card => card.kind === "taskInfo");
   assert.deepEqual(card.data.hierarchy, summary);
-  assert.equal(card.data.parentTaskId, "task:parent");
+  assert.equal(card.data.parentWorkerSessionId, "logical:parent");
   assert.equal(card.data.parentSessionId, "logical:parent");
   assert.ok(card.actions.some(action => action.operation === "resource.open" && action.target.id === "logical:parent" && action.target.resourceType === "session"));
   const invalid = structuredClone(document);
@@ -90,24 +90,24 @@ test("shared worktree contract carries additive code-delivery classification wit
 test('native detail carries the same bounded progress snapshot as the chat card',async()=>{
  const {projectCoordinationProgress}=await import('../src/application/coordinationProgressProjection.mjs');
  const progress=projectCoordinationProgress({batchId:'progress:one',parentSessionId:'logical:parent',revision:1,updatedAt:'2026-11-04T00:00:00Z',
-  assignments:[{assignmentId:'one',taskId:'task:child',title:'Child',dispatchState:'completed',updatedAt:'2026-11-04T00:00:00Z'}]});
+  assignments:[{assignmentId:'one',workerSessionId:'logical:child',title:'Child',dispatchState:'completed',updatedAt:'2026-11-04T00:00:00Z'}]});
  const doc=projectNativeBusinessDocument({session:{sessionKind:'worker'},logicalSessionId:'logical:parent',
-  task:{id:'task:parent',title:'Parent',revision:1,coordinationProgress:progress}},{},'progress-generation');
+  task:{id:'logical:parent',title:'Parent',revision:1,coordinationProgress:progress}},{},'progress-generation');
  const card=doc.cards.find(card=>card.kind==='coordinationProgress');assert.deepEqual(card.data,progress);
  assert.equal(card.revision,'1');assert.equal(validateNativeBusinessDocument(doc),doc);
 });
 
 test('coordination progress accepts dispatched assignments whose child Task does not exist yet',async()=>{
  const {projectCoordinationProgress}=await import('../src/application/coordinationProgressProjection.mjs');
- // A pending dispatch has no target Task yet: both rows carry taskId null. Row
+ // A pending dispatch has no target Task yet: both rows carry workerSessionId null. Row
  // identity must not fall back to the shared `undefined` key here, otherwise two
  // unrelated dispatches look like duplicates and the whole detail snapshot 500s.
  const progress=projectCoordinationProgress({batchId:'progress:pending',parentSessionId:'logical:parent',revision:1,
   updatedAt:'2026-11-24T00:00:00Z',assignments:[
-   {assignmentId:'dispatch:one',taskId:null,sessionId:null,title:'派发一',dispatchState:'queued',updatedAt:'2026-11-24T00:00:00Z'},
-   {assignmentId:'dispatch:two',taskId:null,sessionId:null,title:'派发二',dispatchState:'queued',updatedAt:'2026-11-24T00:00:00Z'}]});
+   {assignmentId:'dispatch:one',workerSessionId:null,sessionId:null,title:'派发一',dispatchState:'queued',updatedAt:'2026-11-24T00:00:00Z'},
+   {assignmentId:'dispatch:two',workerSessionId:null,sessionId:null,title:'派发二',dispatchState:'queued',updatedAt:'2026-11-24T00:00:00Z'}]});
  const doc=projectNativeBusinessDocument({session:{sessionKind:'worker'},logicalSessionId:'logical:parent',
-  task:{id:'task:parent',title:'Parent',revision:1,coordinationProgress:progress}},{},'pending-dispatch');
+  task:{id:'logical:parent',title:'Parent',revision:1,coordinationProgress:progress}},{},'pending-dispatch');
  const card=doc.cards.find(card=>card.kind==='coordinationProgress');
  assert.equal(card.data.items.length,2);
  assert.equal(validateNativeBusinessDocument(doc),doc);

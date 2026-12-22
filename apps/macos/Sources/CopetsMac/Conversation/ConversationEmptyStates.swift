@@ -116,8 +116,8 @@ struct SessionNotReadyComposerSurface: View {
                 .foregroundStyle(.orange)
 
             if session.awaitingStartupBinding {
-                if session.status == .failed, let taskId = session.taskId {
-                    Text(L10n(ClientTaskStartup.failureReasonKey(reason.message)))
+                if session.status == .failed, let workerSessionId = session.workerSessionId {
+                    Text(L10n(ClientSessionStartup.failureReasonKey(reason.message)))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -133,9 +133,10 @@ struct SessionNotReadyComposerSurface: View {
                         .controlSize(.small)
                         .disabled(!allowsActions)
                         .sheet(isPresented: $showingStartupRecovery) {
-                            ConversationTaskStartupRecovery(taskId: taskId, api: {
+                            ConversationTaskStartupRecovery(workerSessionId: workerSessionId, api: {
                                 let transport = try BackendTransport(endpoint: BackendEndpoint(backendClient.baseURL))
-                                return ClientTaskStartupAPI(transport: transport, route: .desktop, logicalSessionID: session.id)
+                                return ClientSessionStartupAPI(transport: transport, route: .desktop,
+                                    logicalSessionID: session.logicalSessionId ?? session.external?.logicalSessionId)
                             }, openSession: { _ in
                                 // The reservation keeps its ID. Updating the snapshot
                                 // also preserves selection if the user moved elsewhere.

@@ -25,20 +25,21 @@ test("references and Artifact metadata never expose paths/URLs/content; fixed pe
   assert.equal(artifacts.items[0].readAvailable, true);
 });
 test("focus task navigation only targets its exact non-archived associated Session", () => {
-  const tasks = [{ id: "a", title: "A", current_session_id: "session-a" }, { id: "b", title: "B", current_session_id: "session-b" }];
-  const ports = createDetailBusinessReadPorts({ store: { listTasksByProject: () => tasks,
-    getSession: value => ({ id: value, taskId: "a" }),
+  const tasks = [{ id: "a", title: "A", legacy_session_id: "session-a" }, { id: "b", title: "B", legacy_session_id: "session-b" }];
+  const ports = createDetailBusinessReadPorts({ store: { listWorkerSessionsByProject: () => tasks,
+    getSession: value => ({ id: value, workerSessionId: "a", sessionKind: "worker", projectId: "project" }),
     getLogicalSessionByLegacySessionId: value => ({ logicalSessionId: `logical:${value}`, legacySessionId: value }) } });
   const result = ports.focusTasks.read({ ...scope, task: null, session: { ...scope.session, sessionKind: "projectChat", workerSessionId: null } });
-  assert.deepEqual(result.items[0].sessionTarget, { resourceType: "session", id: "logical:session-a" });
+  assert.deepEqual(result.items[0].sessionTarget, { resourceType: "session", id: "a" });
   assert.equal(result.items[1].sessionTarget, null);
 });
 test("bounded reads preserve ISO timezone, use paired user authorization and perform no implicit Git/URL reads", async () => {
   let actor;
   const ports = createDetailBusinessReadPorts({ schedules: { list: (_, value) => { actor = value;
-    return Array.from({ length: 25 }, (_, i) => ({ taskId: `schedule:${i}`, nextRunAt: "2026-10-11T12:00:00+08:00", timezone: "Asia/Shanghai", message: "secret" })); } } });
+    return Array.from({ length: 25 }, (_, i) => ({ automationId: `schedule:${i}`, nextRunAt: "2026-10-11T12:00:00+08:00", timezone: "Asia/Shanghai", message: "secret" })); } } });
   const result = await ports.schedules.read(scope, identity);
   assert.equal(result.items.length, 20); assert.equal(result.hasMore, true);
+  assert.equal(result.items[0].resource.id, "schedule:0");
   assert.equal(result.items[0].nextRunAt, "2026-10-11T12:00:00+08:00");
   assert.equal(actor.id, "user:paired-device:a");
   assert.doesNotMatch(JSON.stringify(result), /secret/);
@@ -64,7 +65,7 @@ test("singleflight reads retain unaffected cached modules and invalidation rejec
   const a = cache.read(scope, "memories", identity), b = cache.read(scope, "memories", identity);
   await Promise.resolve(); finish({ items: [{ id: "memory" }] });
   assert.deepEqual(await a, await b); assert.equal(calls, 1);
-  cache.invalidate({ resourceType: "task", taskId: "different-task" });
+  cache.invalidate({ resourceType: "workerSession", workerSessionId: "different-task" });
   await cache.read(scope, "memories", identity, { force: false }); assert.equal(calls, 1);
   const late = cache.read(scope, "memories", identity);
   await Promise.resolve(); cache.clear({ principalId: identity.principalId }); finish({ items: [{ id: "late" }] });
@@ -84,7 +85,7 @@ test("performance budget is visible before the first observed turn",async ()=>{
   assert.deepEqual(await ports.turn.read({logicalSessionId:'logical:s'}),{verification});
 });
 
-test("native worker without Task keeps the selected grant on both initial and subsequent pages", async () => {
+test("native worker keeps the selected grant on both initial and subsequent pages", async () => {
   const hash = "e".repeat(64);
   const current = { ...scope, task: null };
   const ports = createDetailBusinessReadPorts({ artifacts: {
@@ -95,6 +96,7 @@ test("native worker without Task keeps the selected grant on both initial and su
       assert.equal(options.logicalSessionId, current.logicalSessionId);
       return [{ artifactId: "artifact:png", currentVersion: 3, versions: [{ version: 1, contentHash: hash }],
         references: [
+          { logicalSessionId: current.logicalSessionId, referenceId: "no-projection", versionPolicy: "fixed", pinnedVersion: 3 },
           { logicalSessionId: "logical:different", sessionId, referenceId: "foreign", versionPolicy: "fixed", pinnedVersion: 3 },
           { logicalSessionId: current.logicalSessionId, sessionId: "wrong", referenceId: "wrong", versionPolicy: "fixed", pinnedVersion: 3 },
           { sessionId, referenceId: "withdrawn", revokedAt: "now", versionPolicy: "fixed", pinnedVersion: 3 },
@@ -111,10 +113,16 @@ test("native worker without Task keeps the selected grant on both initial and su
   assert.equal(first.references.at(-1).resource.id, "selected");
   assert.equal(first.contentHash, hash);
   assert.equal(first.readAvailable, true);
-  assert.doesNotMatch(JSON.stringify(first), /foreign|wrong|withdrawn/);
+  assert.doesNotMatch(JSON.stringify(first), /no-projection|foreign|wrong|withdrawn/);
   const conflict = (await ports.artifacts.readPage(current, identity, "20", 20)).items[0];
   assert.equal(conflict.readAvailable, false);
   assert.equal(conflict.contentHash, undefined);
+});
+
+test("worker pages never widen to the project when session listing is unavailable", async () => {
+  const ports = createDetailBusinessReadPorts({ artifacts: { list() { assert.fail("unexpected project read"); } } });
+  assert.deepEqual(await ports.artifacts.read(scope, identity), { items: [], hasMore: false });
+  assert.deepEqual(await ports.artifacts.readPage(scope, identity, "20", 20), { items: [], hasMore: false, sourceCursor: null });
 });
 
 test("detail reads use the message projection for files and logical ownership for worker memories", async () => {

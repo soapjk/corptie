@@ -9,7 +9,6 @@ import { migrateSessionOwnedTaskTitles } from "./sessionOwnedTaskTitles.mjs";
 import { installLatestMemoryHits } from "./latestMemoryHits.mjs";
 import { partitionEventOutbox } from "./partitionEventOutbox.mjs";
 import { currentIntegrationJob } from "../../domain/worktreeIntegrationOccupancy.mjs";
-import { outstandingConflictCleanup } from "../repositories/repositoryIntegrationRepository.mjs";
 import { installSessionErasure } from "../sessionErasure.mjs";
 import { migrateProjectIdentity } from "./projectIdentityMigration.mjs";
 import { repairStartupReceiptHashes } from "./startupReceiptRepair.mjs";
@@ -428,6 +427,11 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
       }
     });
     runDataMigrationOnce("worktree-integration-current-slot-v1", () => {
+      // This cleanup runs before v49 converts task IDs and integration job payloads.
+      const outstandingConflictCleanup = `status='completed'
+        AND COALESCE(json_extract(details_json,'$.conflictAutomation.cleanup.state'),'')<>'completed'
+        AND EXISTS (SELECT 1 FROM tasks t WHERE t.id=json_extract(details_json,'$.conflictAutomation.taskId')
+          AND t.processing_job_id=worktree_integration_jobs.id)`;
       // Preserve the slot last shown in the UI, prioritizing execution that may need recovery.
       db.run(`DROP INDEX IF EXISTS idx_worktree_integration_jobs_active;
         DELETE FROM worktree_integration_jobs

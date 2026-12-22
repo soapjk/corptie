@@ -185,15 +185,17 @@ test('filtered project, session, archive and search projections never collide ac
   const host = (name: string): Device => ({ name, id: randomUUID(), scope: randomUUID(), kind: 'workspace',
     chat: true, tasks: true, demo: false, online: true })
   const a = host('A'), b = host('B')
-  const record = { id: 'session:s', projectId: 'work:p', logicalSessionId: 'logical:s', title: 'Repeated' }
+  const record = { id: 'session:s', projectId: 'work:p', workerSessionId: 'logical:s', logicalSessionId: 'logical:s', title: 'Repeated' }
   const projects = [a,b].map(d => projectRow(d, { id: 'work:p', name: 'Repeated' }))
   const sessions = [a,b].map(d => sessionRow(d, record))
-  const child = sessionRow(b, { ...record, id: 'session:t', logicalSessionId: 'logical:t', parentLogicalSessionId: record.logicalSessionId })
+  const child = sessionRow(b, { ...record, id: 'session:t', workerSessionId: 'logical:t', logicalSessionId: 'logical:t', parentLogicalSessionId: record.logicalSessionId })
   const index = outline(projects, [...sessions,child], 'standard', [])
   assert.equal(index.groups.length, 2)
   assert.equal(index.parents.get(child.id), sessions[1].id)
   assert.equal(scopeOf(child.id), b.scope)
   assert.equal(rawID(child.id), 'session:t')
+  assert.equal(child.workerSessionId, scoped(b.scope, 'logical:t'))
+  assert.notEqual(sessions[0].workerSessionId, sessions[1].workerSessionId)
   assert.notEqual(sessions[0].id, sessions[1].id)
   assert.equal(combine(sessions, [child,sessions[0]]).length, 3)
   assert.equal(sessionRow(a, record, true).summaryOnly, true)

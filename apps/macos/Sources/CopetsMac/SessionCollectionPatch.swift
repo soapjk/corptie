@@ -149,7 +149,9 @@ enum SessionCollectionDiffer {
             || previous.runningRequestShadowCount != next.runningRequestShadowCount
             || previous.shadowOwnerSessionId != next.shadowOwnerSessionId
             || previous.sessionPurpose != next.sessionPurpose
-            || previous.taskId != next.taskId
+            || previous.processingSource != next.processingSource
+            || previous.awaitingStartupBinding != next.awaitingStartupBinding
+            || previous.workerSessionId != next.workerSessionId
             || previous.lastAgentMessageSequence != next.lastAgentMessageSequence
             || previous.lastReadMessageSequence != next.lastReadMessageSequence
             || previous.timelineRevision != next.timelineRevision {

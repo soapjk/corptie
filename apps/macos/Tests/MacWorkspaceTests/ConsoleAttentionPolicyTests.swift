@@ -60,7 +60,7 @@ struct ConsoleAttentionPolicyTests {
         #expect(!ConsoleAttentionPolicy.shouldShow(.init(selected: true, deferred: true)))
         #expect(!ConsoleAttentionPolicy.shouldShow(.init(selected: false, deferred: true)))
         #expect(!ConsoleSelectionRefreshPolicy.permitsAutomaticDefaultSelection(
-            selectedTaskID: nil, selectedSessionID: nil, explicitlyCleared: true))
+            selectedWorkerSessionID: nil, selectedSessionID: nil, explicitlyCleared: true))
     }
     @Test func deferralReturnsThroughExplicitClickHistory() {
         var history = TaskCardClickHistory()

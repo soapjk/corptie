@@ -13,12 +13,12 @@ import Observation
 final class ConsoleNavigationSelectionState {
     var category: SessionCategory = .worker
     var projectID: String?
-    var taskID: String?
+    var workerSessionID: String?
 
-    func commit(category: SessionCategory, projectID: String?, taskID: String?) {
+    func commit(category: SessionCategory, projectID: String?, workerSessionID: String?) {
         if self.category != category { self.category = category }
         if self.projectID != projectID { self.projectID = projectID }
-        if self.taskID != taskID { self.taskID = taskID }
+        if self.workerSessionID != workerSessionID { self.workerSessionID = workerSessionID }
     }
 }
 
@@ -59,18 +59,18 @@ struct UnifiedConsoleView: View {
         get { navigationSelection.projectID }
         nonmutating set { if navigationSelection.projectID != newValue { navigationSelection.projectID = newValue } }
     }
-    var selectedTaskId: String? {
-        get { navigationSelection.taskID }
-        nonmutating set { if navigationSelection.taskID != newValue { navigationSelection.taskID = newValue } }
+    var selectedWorkerSessionId: String? {
+        get { navigationSelection.workerSessionID }
+        nonmutating set { if navigationSelection.workerSessionID != newValue { navigationSelection.workerSessionID = newValue } }
     }
     @State var projectPendingEdit: Project?
     @State var projectPendingDeletion: Project?
     @State var projectDeletionError: String?
     @State var taskArchiveError: String?
-    @State var taskPendingEdit: CorptieTask?
-    @State var taskPendingRename: CorptieTask?
+    @State var taskPendingEdit: CorptieWorkerSession?
+    @State var taskPendingRename: CorptieWorkerSession?
     @State var sessionPendingRename: TaskSession?
-    @State var taskDeletionPresentation: CorptieTask?
+    @State var taskDeletionPresentation: CorptieWorkerSession?
     @State var taskDeletionReason: String?
     @State var cleanupScope: TaskSessionCleanupScope?
     @State var taskDeletionError: String?
@@ -95,17 +95,14 @@ struct UnifiedConsoleView: View {
     struct TaskCreationTarget: Identifiable {
         let id = UUID()
         let projectID: String?
-        var parentTaskId: String? = nil
+        var parentWorkerSessionId: String? = nil
     }
     @State var taskCreationTarget: TaskCreationTarget?
     struct StartupRecoveryTarget: Identifiable {
         let id: String
-        let parentTaskId: String?
-        let projectId: String
-        var reservedSessionId: String? = nil
     }
     @State var taskStartupRecoveryTarget: StartupRecoveryTarget?
-    @State var expandedParentTaskIDs: Set<String> = []
+    @State var expandedParentWorkerSessionIDs: Set<String> = []
     /// 已收起的子分类分组 key 集合（仅内存态，跟随当前页面生命周期）。
     @State var collapsedGroupKeys: Set<String> = []
     @State var entityGroupingRevision: UInt64 = 0
@@ -258,7 +255,7 @@ struct UnifiedConsoleView: View {
         }
         .sheet(item: $cleanupScope) { scope in
             TaskSessionCleanupSheet(scope: scope, cleanup: taskSessionCleanup, open: openCleanupClient,
-                                    protected: ComposerDraftRepository.shared.protectedTaskIDs) { selected in
+                                    protected: ComposerDraftRepository.shared.protectedWorkerSessionIDs) { selected in
                 beginCleanup(projectId: scope.projectId, items: selected)
             }
         }
@@ -277,27 +274,18 @@ struct UnifiedConsoleView: View {
         }
         .onChange(of: taskCreationTarget?.id) { _, _ in
             guard let target = taskCreationTarget else { return }
-            beginCreation(.resolve(session: backendClient.selectedSession, projectID: target.projectID), parentTaskID: target.parentTaskId)
+            beginCreation(.resolve(session: backendClient.selectedSession, projectID: target.projectID), parentWorkerSessionID: target.parentWorkerSessionId)
             taskCreationTarget = nil
         }
         .sheet(item: $taskPendingEdit) { task in
             CorptieTaskEditView(task: task) {}
         }
         .sheet(item: $taskStartupRecoveryTarget) { task in
-            ConversationTaskStartupRecovery(taskId: task.id, api: {
-                if let reserved = task.reservedSessionId {
-                    return ClientTaskStartupAPI(transport: try BackendTransport(endpoint: BackendEndpoint(backendClient.baseURL)),
-                        route: .desktop, logicalSessionID: reserved)
-                }
-                let preferred = backendClient.sessions.first { $0.projectId == task.projectId && $0.sessionKind == .projectChat }
-                    ?? backendClient.sessions.first { $0.projectId == task.projectId && $0.taskId == (task.parentTaskId ?? task.id) }
-                guard let source = CorptieTaskSessionSourcePolicy.resolve(projectId: task.projectId,
-                    preferred: preferred, sessions: backendClient.sessions),
-                      let sourceId = CorptieTaskSessionSourcePolicy.sourceSessionId(for: source) else {
-                    throw ClientConnectionError.invalidResponse
-                }
-                return ClientTaskStartupAPI(transport: try BackendTransport(endpoint: BackendEndpoint(CorptieAppEnvironment.backendBaseURL)),
-                    route: .desktop, sourceSessionId: sourceId, logicalSessionID: entityClient.task(task.id)?.logicalSessionId)
+            ConversationTaskStartupRecovery(workerSessionId: task.id, api: {
+                // Local recovery is a desktop user operation. It is valid
+                // before a runtime row or a project discussion exists.
+                ClientSessionStartupAPI(transport: try BackendTransport(endpoint: BackendEndpoint(backendClient.baseURL)),
+                    route: .desktop, logicalSessionID: task.id)
             }, openSession: { sessionId in
                 router.pendingSessionId = sessionId
             }, openParent: { parentId in
@@ -329,7 +317,7 @@ struct UnifiedConsoleView: View {
                     onMergeFirst: {
                         taskDeletionPresentation = nil
                         taskDeletionError = L10nFormat(
-                            plan.parentTaskId == nil
+                            plan.parentWorkerSessionId == nil
                                 ? "CorptieTask 未删除。请先在项目 Worktree 管理中将分支 %@ 合并到目标主分支，确认无待提交文件后再重试删除。"
                                 : "子任务未删除。可在 Worktree 管理中将分支 %@ 合并到父分支，或重新选择强制删除。",
                             plan.worktree?.branchName ?? ""
@@ -523,7 +511,7 @@ struct UnifiedConsoleView: View {
                     + deviceProjects.tasks.values.filter { deviceProjects.includes($0.id) } : [],
                 sessionIndex: sessionIndexStore, entityRevision: entityGroupingRevision, deviceRevision: deviceProjects.revision,
                 sessionRevision: navigationMode == .taskCards ? sessionIndexStore.contentRevision : 0,
-                selectedTaskID: selectedTaskId,
+                selectedWorkerSessionID: selectedWorkerSessionId,
                 selectedSessionID: selectionController.presentationSessionID, query: searchText,
                 sortMode: outlineSort, showsArchive: isShowingWorkerArchive,
                 attentionCount: $cardAttentionCount,
@@ -534,7 +522,7 @@ struct UnifiedConsoleView: View {
                         Task { @MainActor in
                             var hydrated = await AppStateSyncController.shared.hydrateSession(id)
                             if hydrated == nil { hydrated = await backendClient.loadArchivedSession(id: id) }
-                            guard selectedTaskId == task.id, let hydrated else { return }
+                            guard selectedWorkerSessionId == task.id, let hydrated else { return }
                             // A delayed history load may open the explicitly
                             // selected Task, but must not steal a newer focus.
                             openSessionFromUserSelection(hydrated)
@@ -544,7 +532,7 @@ struct UnifiedConsoleView: View {
                     cardSelectionExplicitlyCleared = true
                     pendingSelectionTask?.cancel()
                     pendingSelectionTask = nil
-                    selectedTaskId = nil
+                    selectedWorkerSessionId = nil
                     backendClient.closeDetail()
                 }, discuss: { project in
                     if let session = projectChatSession(for: project.id) { openProjectChat(for: project, session: session) }
@@ -595,7 +583,7 @@ struct UnifiedConsoleView: View {
 
     func selectAssistantSpace() {
         selectedProjectId = nil
-        selectedTaskId = nil
+        selectedWorkerSessionId = nil
         selectedCategory = .assistant
         selectDefaultContentForCurrentSpace()
     }
@@ -603,7 +591,7 @@ struct UnifiedConsoleView: View {
     func selectProjectSpace(_ projectId: String) {
         guard selectedProjectId != projectId else { return }
         selectedProjectId = projectId
-        selectedTaskId = nil
+        selectedWorkerSessionId = nil
         selectedCategory = .worker
         selectDefaultContentForCurrentSpace()
     }
@@ -614,7 +602,7 @@ struct UnifiedConsoleView: View {
 
     func openProjectChat(for project: Project, session: TaskSession) {
         selectedProjectId = project.id
-        selectedTaskId = nil
+        selectedWorkerSessionId = nil
         selectedCategory = .project
         openSessionFromUserSelection(session)
     }
@@ -630,7 +618,7 @@ struct UnifiedConsoleView: View {
         }
         guard let selectedProjectId, deviceProjects.includes(selectedProjectId) else { return }
         if let task = visibleProjectTasks.first {
-            selectedTaskId = task.id
+            selectedWorkerSessionId = task.id
             if let session = workerSession(for: task) {
                 selectSessionAfterHighlight(session)
             } else {
@@ -674,7 +662,7 @@ struct UnifiedConsoleView: View {
             return
         }
         guard ConsoleSelectionRefreshPolicy.permitsAutomaticDefaultSelection(
-            selectedTaskID: selectedTaskId,
+            selectedWorkerSessionID: selectedWorkerSessionId,
             selectedSessionID: selectionController.selectedSessionID,
             explicitlyCleared: navigationMode == .taskCards && cardSelectionExplicitlyCleared
         ) else { return }
@@ -689,7 +677,7 @@ struct UnifiedConsoleView: View {
     func commitNavigationSelection(_ session: TaskSession) {
         navigationSelection.commit(category: SessionCategory(session: session),
             projectID: session.resolvedSessionKind == .assistantChat ? nil : session.projectId,
-            taskID: session.resolvedSessionKind == .worker ? session.taskId : nil)
+            workerSessionID: session.resolvedSessionKind == .worker ? session.workerSessionId : nil)
     }
 
     func activateSessions() {
@@ -739,10 +727,10 @@ struct UnifiedConsoleView: View {
     // 控制台「打开对话」→ 切到本 Tab 后，选中目标会话（sessions 加载完成后）。
     func attemptPendingSelection(_ sessions: [TaskSession]) {
         guard let pendingId = router.pendingSessionId else { return }
-        let pendingTaskId = router.pendingTaskId
+        let pendingWorkerSessionId = router.pendingWorkerSessionId
         if let session = sessionMatchingPendingSelection(pendingId, in: sessions) {
             pendingSelectionTask?.cancel()
-            selectPendingRoute(session, requestedSessionId: pendingId, taskId: pendingTaskId)
+            selectPendingRoute(session, requestedSessionId: pendingId, workerSessionId: pendingWorkerSessionId)
             return
         }
         guard pendingSelectionTask == nil else { return }
@@ -756,9 +744,9 @@ struct UnifiedConsoleView: View {
                 resolved = await backendClient.loadArchivedSession(id: pendingId)
             }
             guard router.pendingSessionId == pendingId,
-                  router.pendingTaskId == pendingTaskId else { return }
+                  router.pendingWorkerSessionId == pendingWorkerSessionId else { return }
             if let session = resolved {
-                selectPendingRoute(session, requestedSessionId: pendingId, taskId: pendingTaskId)
+                selectPendingRoute(session, requestedSessionId: pendingId, workerSessionId: pendingWorkerSessionId)
             } else {
                 router.failSessionNavigation(pendingId)
             }
@@ -768,16 +756,16 @@ struct UnifiedConsoleView: View {
     func selectPendingRoute(
         _ session: TaskSession,
         requestedSessionId: String,
-        taskId: String?
+        workerSessionId: String?
     ) {
         selectedCategory = SessionCategory(session: session)
         if selectedCategory == .worker {
             selectedProjectId = session.projectId
-            selectedTaskId = taskId ?? session.taskId
+            selectedWorkerSessionId = workerSessionId ?? session.workerSessionId
             isShowingWorkerArchive = isArchivedWorkerSession(session)
         } else {
             selectedProjectId = nil
-            selectedTaskId = nil
+            selectedWorkerSessionId = nil
         }
         backendClient.select(session: session, focusComposer: router.pendingSessionNavigationSource == .userSelection
             || router.pendingSessionNavigationSource == .createdSession)
@@ -936,10 +924,10 @@ struct UnifiedConsoleView: View {
         creationDraft = UnifiedCreationDraft()
     }
 
-    private func beginCreation(_ context: UnifiedCreationContext, parentTaskID: String? = nil) {
+    private func beginCreation(_ context: UnifiedCreationContext, parentWorkerSessionID: String? = nil) {
         backgroundSubmittedCreation()
         if deviceProjects.allowsCreation(in: context.projectID) {
-            creationDraft.prepare(context, parentTaskID: parentTaskID)
+            creationDraft.prepare(context, parentWorkerSessionID: parentWorkerSessionID)
         } else {
             // Do not carry a role, provider or child task across devices.
             creationDraft.prepare(.init())
@@ -953,7 +941,7 @@ struct UnifiedConsoleView: View {
             pendingSelectionTask?.cancel()
             pendingSelectionTask = nil
             pagePresentation.cancel()
-            selectedTaskId = nil
+            selectedWorkerSessionId = nil
             backendClient.closeDetail()
         } label: {
             Image(systemName: "plus")
@@ -1169,7 +1157,7 @@ struct UnifiedConsoleView: View {
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 360)
-                    if task.logicalSessionId == nil && task.archived != true
+                    if task.currentSessionId == nil && task.archived != true
                         && task.deletionStatus == nil && task.lifecycleState == "todo" {
                         Button(L10n("准备聊天"), systemImage: "bubble.left") {
                             prepareTaskChat(task)
@@ -1181,7 +1169,7 @@ struct UnifiedConsoleView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .modifier(ConversationDetailCardSurface(enabled: navigationMode == .taskCards))
 
-                SessionCorptieTaskDetailCard(taskId: task.id)
+                SessionCorptieTaskDetailCard(workerSessionId: task.id)
                     .frame(width: ConversationDetailWidgetMetrics.railWidth)
                     .frame(maxHeight: .infinity)
             }

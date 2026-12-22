@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { coordinationDelegation } from "../domain/coordinationDelegation.mjs";
 import { validateChecklistDependencies } from "../domain/executionChecklistPolicy.mjs";
+import { verificationPauseForPlan } from "../store/verificationBudgetDatabaseService.mjs";
 
 const fail = (code, statusCode = 409) => { throw Object.assign(new Error(code), { code, statusCode }); };
 const text = (value, max = 2000) => {
@@ -16,44 +17,53 @@ export class ExecutionChecklistService {
     Object.assign(this, { store, changed, clock });
     this.repository = store.records.executionChecklistPlans;
   }
-  read(taskId, options = {}) {
-    const selected = this.repository.get(taskId, options);
+  read(workerSessionId, options = {}) {
+    const selected = this.repository.get(workerSessionId, options);
     if (selected) return selected;
     if (options.planId || options.instructionId) return null;
-    const value = this.store.records.executionChecklist.currentPlan(taskId);
+    const value = this.store.records.executionChecklist.currentPlan(workerSessionId);
     if (!value) return null;
     // Old execution leases are ignored; only item progress determines display.
     value.lifecycle = value.steps.length && value.steps.every(step => step.status === "completed") ? "completed" : "active";
     value.stopReason = null;
     return value;
   }
-  task(taskId) {
-    const task = this.store.getTask(taskId);
-    if (!task) fail("TASK_NOT_FOUND", 404);
-    if (task.archived || task.deletion_status || ["cancelled"].includes(task.lifecycle_state)) fail("CHECKLIST_TASK_INACTIVE");
+  workerSession(workerSessionId) {
+    const task = this.store.getWorkerSession(workerSessionId);
+    if (!task) fail("WORKER_SESSION_NOT_FOUND", 404);
+    if (task.archived || task.deleted_at || task.deletion_status || ["canceled","cancelled"].includes(task.lifecycle_state)) fail("CHECKLIST_WORKER_SESSION_INACTIVE");
     return task;
   }
   authorizedSession(context) {
     const { metadata, binding } = context ?? {};
     const logical = metadata?.logicalSessionId && this.store.getLogicalSession(metadata.logicalSessionId);
-    const session = logical && this.store.getSession(logical.legacySessionId);
-    if (!binding || !session?.taskId || metadata.taskId !== session.taskId) fail("CHECKLIST_SESSION_SCOPE_REQUIRED", 403);
-    const task = this.task(session.taskId);
-    if(logical.activeBinding?.state!=='active'||logical.archived||session.archived||session.deletedAt
+    const session = logical?.legacySessionId && this.store.getSession(logical.legacySessionId);
+    if (!binding || session?.sessionKind !== "worker" || !session.workerSessionId ||
+        metadata.workerSessionId !== session.workerSessionId || metadata.sessionId !== session.id) fail("CHECKLIST_SESSION_SCOPE_REQUIRED", 403);
+    if(logical.activeBinding?.state!=='active'||logical.archived||logical.deletedAt||session.archived||session.deletedAt
       ||metadata.providerBindingId&&metadata.providerBindingId!==logical.activeBinding.bindingId)fail('CHECKLIST_SESSION_LEASE_CHANGED',403);
     const delegation = coordinationDelegation(this.store,logical.logicalSessionId);
-    if(binding.delegation&&(!delegation||delegation.mainSessionId!==binding.delegation.mainSessionId))fail('CHECKLIST_SESSION_LEASE_CHANGED',403);
-    if (task.current_session_id !== session.id && !delegation) fail("CHECKLIST_SESSION_LEASE_CHANGED", 403);
+    if (binding.delegation?.mainSessionId !== delegation?.mainSessionId ||
+        binding.delegation?.kind !== delegation?.kind) fail("CHECKLIST_SESSION_LEASE_CHANGED", 403);
     const ownerLogicalSessionId=delegation?.mainSessionId??logical.logicalSessionId;
+    if (ownerLogicalSessionId !== session.workerSessionId) fail("CHECKLIST_SESSION_LEASE_CHANGED", 403);
+    const task = this.workerSession(ownerLogicalSessionId);
+    if (task.legacy_session_id !== (delegation?.ownerSessionId ?? session.id)) fail("CHECKLIST_SESSION_LEASE_CHANGED", 403);
     return { task, logical, session, ownerLogicalSessionId };
   }
   scope(context) {
     const authorized = this.authorizedSession(context);
     const { session } = authorized;
-    const operation=this.store.getRunningAgentTaskForSession(session.id);
-    return { ...authorized, sourceOperationId: operation?.taskId ?? null,
-      instructionId:operation?.source?.checklistContinuation?.instructionId??operation?.taskId??session.external?.activeTurnId,
-      planId:operation?.source?.checklistContinuation?.planId??operation?.source?.executionPlanId??null };
+    const turnId = context.metadata.turnId ?? session.external?.activeTurnId ?? session.rawStatus?.activeTurnId;
+    const candidate = this.store.getAgentTaskForTurn(session.id, turnId) ?? this.store.getRunningAgentTaskForSession(session.id);
+    const operation = turnId && candidate?.targetTurnId && candidate.targetTurnId !== turnId ? null : candidate;
+    const sourceOperationId = operation?.operationId ?? null;
+    const link = operation?.source?.checklistContinuation;
+    const instructionId = link?.instructionId ?? (sourceOperationId && this.instructionRoot?.(sourceOperationId))?.instructionId
+      ?? sourceOperationId ?? turnId;
+    const planId = link?.planId ?? operation?.source?.executionPlanId
+      ?? (instructionId ? this.repository.planIdForInstruction(session.workerSessionId, instructionId) : null);
+    return { ...authorized, sourceOperationId, instructionId, planId };
   }
   save(value, {initialRuntime = null} = {}) {
     value.completedCount = value.steps.filter(step => step.status === "completed").length;
@@ -74,27 +84,27 @@ export class ExecutionChecklistService {
     });
     this.store.scheduleSave();
   }
-  resolveAssignment(parentTaskId, assignment, strict = false) {
+  resolveAssignment(parentWorkerSessionId, assignment, strict = false) {
     if (!assignment) return null;
     const dispatch = assignment.dispatchId && this.store.records.executionChecklist.dispatch(assignment.dispatchId);
     if (strict && dispatch && JSON.parse(dispatch.request_json).action==="request_reclamation")
       fail("CHECKLIST_ASSIGNMENT_SCOPE_INVALID",403);
-    const taskId = assignment.taskId ?? dispatch?.target_task_id ?? null;
-    const task = taskId && this.store.getTask(taskId);
-    const parent = this.store.getTask(parentTaskId);
-    const invalid = (assignment.dispatchId && (!dispatch || dispatch.parent_task_id !== parentTaskId))
-      || (assignment.taskId && dispatch?.target_task_id && assignment.taskId !== dispatch.target_task_id)
-      || (taskId && (!task || task.parent_task_id !== parentTaskId || task.project_id !== parent?.project_id));
+    const workerSessionId = assignment.workerSessionId ?? dispatch?.target_worker_session_id ?? null;
+    const task = workerSessionId && this.store.getWorkerSession(workerSessionId);
+    const parent = this.store.getWorkerSession(parentWorkerSessionId);
+    const invalid = (assignment.dispatchId && (!dispatch || dispatch.parent_worker_session_id !== parentWorkerSessionId))
+      || (assignment.workerSessionId && dispatch?.target_worker_session_id && assignment.workerSessionId !== dispatch.target_worker_session_id)
+      || (workerSessionId && (!task || task.parent_logical_session_id !== parentWorkerSessionId || task.project_id !== parent?.project_id));
     if (invalid) {
       if (strict) fail("CHECKLIST_ASSIGNMENT_SCOPE_INVALID", 403);
       return { ...assignment, title: "关联会话不可用", status: "unavailable" };
     }
-    const session = task?.current_session_id && this.store.getSession(task.current_session_id);
+    const session = task?.legacy_session_id && this.store.getSession(task.legacy_session_id);
     let title = task?.title;
     if (!title && dispatch?.request_json) {
       try { title = JSON.parse(dispatch.request_json).creation?.title; } catch {}
     }
-    return { ...assignment, taskId, title: title ?? "正在创建子会话",
+    return { ...assignment, workerSessionId, title: title ?? "正在创建子会话",
       sessionId: session?.id ?? null,
       status: ["running", "blocked"].includes(session?.status) ? session.status
         : dispatch?.status ?? session?.status ?? "pending",
@@ -102,14 +112,14 @@ export class ExecutionChecklistService {
   }
   display(value, enrichAssignments = true) {
     if (!value) return null;
-    const { schemaVersion, planId, taskId, revision, explanation, steps, completedCount, updatedAt } = value;
+    const { schemaVersion, planId, workerSessionId, revision, explanation, steps, completedCount, updatedAt } = value;
     const lifecycle = steps.length && steps.every(step => step.status === "completed") ? "completed" : "active";
     const runtime=this.repository.runtime(planId);
     const continuation=runtime?{enabled:runtime.enabled,state:runtime.state,generation:runtime.generation,pauseReason:runtime.pauseReason??null,
       reason:runtime.reason??null,nextStepIds:runtime.nextStepIds??[],canPause:runtime.enabled&&!['completed','cancelled','paused_user'].includes(runtime.state),
       canResume:['paused_user','needs_attention'].includes(runtime.state)}:null;
-    return { schemaVersion, planId, taskId, revision, closed: value.closed === true, lifecycle, stopReason: runtime?.pauseReason??null, continuation, explanation, steps: steps.map(step => ({ ...step,
-      ...(step.assignment ? { assignment: enrichAssignments ? this.resolveAssignment(taskId, step.assignment) : step.assignment } : {}) })), completedCount, updatedAt };
+    return { schemaVersion, planId, workerSessionId, revision, closed: value.closed === true, lifecycle, stopReason: runtime?.pauseReason??null, continuation, explanation, steps: steps.map(step => ({ ...step,
+      ...(step.assignment ? { assignment: enrichAssignments ? this.resolveAssignment(workerSessionId, step.assignment) : step.assignment } : {}) })), completedCount, updatedAt };
   }
   publish(value) { this.changed(value); }
   result(value, receipt = null) {
@@ -118,54 +128,69 @@ export class ExecutionChecklistService {
         ? "这是持续推进执行清单；未完成事项必须有有效执行或明确依赖。关闭仅隐藏卡片；用户停止和预算暂停优先。完成标记不等于产品验收。"
         : "这是历史进度清单，不会自动激活。继续已授权工作并更新进度；关闭卡片不等于停止。" };
   }
-  mutate(taskId, input, context = {}) {
+  mutate(workerSessionId, input, context = {}) {
     if (input.action === "close") {
-      if (!this.store.getTask(taskId)) fail("TASK_NOT_FOUND", 404);
-    } else this.task(taskId);
+      if (!this.store.getWorkerSession(workerSessionId)) fail("WORKER_SESSION_NOT_FOUND", 404);
+    } else this.workerSession(workerSessionId);
     if (!["create", "add", "edit", "remove", "move", "status", "assign", "unassign", "close"].includes(input.action)) fail("CHECKLIST_INVALID_ACTION", 400);
     if(context.model&&input.executionEnabled===false)fail('CHECKLIST_USER_CONTROL_REQUIRED',403);
     const operationId = text(input.operationId, 200);
-    const allowed = ["operationId", "expectedRevision", "action", "itemId", "text", "condition", "status", "reason", "position", "steps", "itemIds", "taskId", "dispatchId", "planId", "phase", "dependsOnStepIds", "executionEnabled"];
+    const allowed = ["operationId", "expectedRevision", "action", "itemId", "text", "condition", "status", "reason", "position", "steps", "itemIds", "workerSessionId", "dispatchId", "planId", "phase", "dependsOnStepIds", "executionEnabled"];
     if (Object.keys(input).some(key => !allowed.includes(key))) fail("CHECKLIST_UNKNOWN_FIELD", 400);
     let value, receipt, archived, initialRuntime;
     this.store.runInTransaction(() => {
-      const replay = this.store.records.executionChecklist.operationReceipt(taskId, operationId);
+      const owner = context.ownerLogicalSessionId ?? context.logicalSessionId;
+      if (owner && owner !== workerSessionId) fail("CHECKLIST_SESSION_LEASE_CHANGED", 403);
+      let sourceOperationId = context.sourceOperationId;
+      if (input.action === "create" && sourceOperationId === undefined && context.logicalSessionId) {
+        const projection = this.store.getLogicalSession(context.logicalSessionId)?.legacySessionId;
+        sourceOperationId = projection ? this.store.getRunningAgentTaskForSession(projection)?.operationId ?? null : null;
+      }
+      const instructionRoot = input.action === "create" && sourceOperationId && this.instructionRoot?.(sourceOperationId);
+      const instructionId = instructionRoot?.instructionId ?? context.instructionId
+        ?? (input.action === "create" ? sourceOperationId ?? context.turnId : undefined);
+      const replay = this.store.records.executionChecklist.operationReceipt(workerSessionId, operationId);
       if (replay) {
         if (!isDeepStrictEqual(replay.request, input)) fail("CHECKLIST_OPERATION_CONFLICT");
-        receipt = replay.receipt; value=this.read(taskId,receipt.planId?{planId:receipt.planId}:{});return;
+        receipt = replay.receipt;
+        value = this.read(workerSessionId, { planId: receipt.planId, instructionId });
+        if (!value) fail("CHECKLIST_OPERATION_CONFLICT");
+        return;
       }
-      value = this.read(taskId,input.planId?{planId:input.planId}:{});
+      // Follow the original instruction even if a later input selected a different card.
+      value = this.read(workerSessionId, {planId:input.planId, instructionId});
+      if (input.planId && !value) fail("CHECKLIST_NOT_FOUND", 404);
+      if (!value && input.action === "create") value = this.read(workerSessionId);
       if ((value?.revision ?? 0) !== input.expectedRevision) fail("CHECKLIST_STALE_REVISION");
-      const owner=context.ownerLogicalSessionId??context.logicalSessionId;
       if (value && owner && value.logicalSessionId !== owner) fail("CHECKLIST_SESSION_LEASE_CHANGED", 403);
       if (input.action === "create") {
         if (!context.logicalSessionId || !context.turnId || !context.bindingId) fail("CHECKLIST_ACTIVE_TURN_REQUIRED", 403);
         const steps = input.steps;
         if (!Array.isArray(steps) || steps.length < 1 || steps.length > 200) fail("CHECKLIST_INVALID_STEPS", 400);
         const previousRevision = value?.revision ?? 0;
-        const sourceOperationId = Object.hasOwn(context, "sourceOperationId") ? context.sourceOperationId
-          : this.store.getRunningAgentTaskForSession(this.store.getLogicalSession(context.logicalSessionId)?.legacySessionId)?.taskId ?? null;
-        const instructionRoot=sourceOperationId&&this.instructionRoot?.(sourceOperationId);
         const request = this.store.records.executionChecklist.shadowRequest(context.logicalSessionId, owner);
         const previousPlanId = value?.planId;
-        if (value && (!context.instructionId || value.instructionId===(instructionRoot?.instructionId??context.instructionId) || value.lifecycle==='completed')) {
+        let budgetSessionId = instructionRoot?.sessionId ?? context.logicalSessionId;
+        if (value && (value.instructionId===instructionId || value.lifecycle==='completed')) {
           value.closed = true;
           value.revision++;
           this.save(value);
           archived = value;
           const previousRuntime=this.repository.runtime(value.planId);
+          if (value.instructionId === instructionId && previousRuntime?.budgetSessionId)
+            budgetSessionId = previousRuntime.budgetSessionId;
           if(previousRuntime)this.repository.saveRuntime(value.planId,{...previousRuntime,state:'cancelled',pauseReason:'superseded',generation:previousRuntime.generation+1});
         }
-        value = { schemaVersion: 1, planId: previousPlanId ? `checklist:${taskId}:${randomUUID()}` : `checklist:${taskId}`, taskId,
+        value = { schemaVersion: 1, planId: previousPlanId ? `checklist:${workerSessionId}:${randomUUID()}` : `checklist:${workerSessionId}`, workerSessionId,
           revision: previousRevision + (archived ? 1 : 0), closed: false,
           ...(request ? {originRequestId:request.request_id} : {}),
-          logicalSessionId: owner, instructionId:instructionRoot?.instructionId??context.instructionId??context.turnId,anchorTurnId: context.turnId, anchorBindingId: context.bindingId,
+          logicalSessionId: owner, instructionId, anchorTurnId: context.turnId, anchorBindingId: context.bindingId,
           lifecycle: "active", stopReason: null, explanation: null, createdAt: this.clock(), updatedAt:this.clock(), steps: steps.map((step, ordinal) => ({
             stepId: `item:${randomUUID()}`, ordinal, text: text(step.text), condition: step.condition ? text(step.condition) : "",
             status: "pending", reason: null,phase:step.phase??"implementation",dependsOnStepIds:step.dependsOnStepIds??[] })) };
         initialRuntime = {enabled:context.model===true&&input.executionEnabled!==false,state:'idle',generation:0,
           responsibleSessionId:coordinationDelegation(this.store,context.logicalSessionId)?.kind==='request-shadow'?owner:context.logicalSessionId,ownerSessionId:owner,pauseReason:null,nextStepIds:[],
-          instructionId:value.instructionId,sourceOperationId};
+          instructionId,sourceOperationId,budgetSessionId};
       } else if (input.action === "close") {
         if (!value) fail("CHECKLIST_NOT_FOUND", 404);
         value.closed = true;
@@ -178,18 +203,18 @@ export class ExecutionChecklistService {
           if (selected.some(step => !step)) fail("CHECKLIST_ITEM_NOT_FOUND", 404);
           let assignment;
           if (input.action === "assign") {
-            if (!input.taskId && !input.dispatchId) fail("CHECKLIST_ASSIGNMENT_REQUIRED", 400);
-            assignment = { ...(input.taskId ? { taskId: text(input.taskId, 200) } : {}),
+            if (!input.workerSessionId && !input.dispatchId) fail("CHECKLIST_ASSIGNMENT_REQUIRED", 400);
+            assignment = { ...(input.workerSessionId ? { workerSessionId: text(input.workerSessionId, 200) } : {}),
               ...(input.dispatchId ? { dispatchId: text(input.dispatchId, 200) } : {}) };
             if (assignment.dispatchId) {
-              const links=this.repository.assignments(taskId,[assignment.dispatchId],{activeOnly:false});
+              const links=this.repository.assignments(workerSessionId,[assignment.dispatchId],{activeOnly:false});
               if (links.some(link=>link.planId!==value.planId)) fail("CHECKLIST_ASSIGNMENT_SCOPE_INVALID",403);
             }
-            const resolved=this.resolveAssignment(taskId, assignment, true);
-            assignment={...assignment,...(resolved.taskId?{taskId:resolved.taskId}:{}),title:resolved.title};
+            const resolved=this.resolveAssignment(workerSessionId, assignment, true);
+            assignment={...assignment,...(resolved.workerSessionId?{workerSessionId:resolved.workerSessionId}:{}),title:resolved.title};
           }
           for (const step of selected) {
-            if (step.completionEvidence && (!assignment || assignment.dispatchId!==step.assignment?.dispatchId || assignment.taskId!==step.assignment?.taskId)) {
+            if (step.completionEvidence && (!assignment || assignment.dispatchId!==step.assignment?.dispatchId || assignment.workerSessionId!==step.assignment?.workerSessionId)) {
               delete step.completionEvidence;
               step.status="pending";
               step.reason=null;
@@ -238,30 +263,33 @@ export class ExecutionChecklistService {
       validateChecklistDependencies(value.steps);
       this.save(value, {initialRuntime});
       receipt = { operationId, revision: value.revision, planId:value.planId };
-      this.store.records.executionChecklist.recordReceipt(taskId, operationId, input, receipt);
+      this.store.records.executionChecklist.recordReceipt(workerSessionId, operationId, input, receipt);
     });
     if (archived) this.publish(archived);
     this.publish(value);
     return this.result(value, receipt);
   }
 
-  control(taskId, input, user = {}) {
+  control(workerSessionId, input, user = {}) {
     const {planId,action,expectedRevision}=input;
     if(!user.authenticated || !planId || !['pause','resume'].includes(action))fail('CHECKLIST_USER_CONTROL_REQUIRED',403);
     let result;
     this.store.runInTransaction(()=>{
-      const value=this.read(taskId,{planId});if(!value)fail('CHECKLIST_NOT_FOUND',404);
-      const receipt=input.operationId&&this.store.records.executionChecklist.operationReceipt(taskId, input.operationId);
+      const value=this.read(workerSessionId,{planId});if(!value)fail('CHECKLIST_NOT_FOUND',404);
+      const receipt=input.operationId&&this.store.records.executionChecklist.operationReceipt(workerSessionId, input.operationId);
       if(receipt){if(!isDeepStrictEqual(receipt.request,input))fail('CHECKLIST_OPERATION_CONFLICT');result=this.result(value,receipt.receipt);return;}
       if(value.revision!==expectedRevision)fail('CHECKLIST_STALE_REVISION');
-      this.task(taskId);
+      this.workerSession(workerSessionId);
       const runtime=this.repository.runtime(planId)??{enabled:true,state:'idle',generation:0,responsibleSessionId:value.logicalSessionId,instructionId:value.instructionId};
-      if(action==='resume'&&runtime.pauseReason==='budget')fail('VERIFICATION_BUDGET_EXHAUSTED');
+      if (action === 'resume') {
+        const blocked = verificationPauseForPlan(this.store, value, runtime);
+        if (blocked) fail(blocked);
+      }
       this.repository.saveRuntime(planId,{...runtime,enabled:true,generation:runtime.generation+1,operationId:null,lastCompletedKey:null,lastNoProgress:null,
         state:action==='pause'?'paused_user':'idle',pauseReason:action==='pause'?'user':null,reason:null});
       value.revision++;this.save(value);
       const accepted={operationId:input.operationId??null,planId,revision:value.revision};
-      if(input.operationId)this.store.records.executionChecklist.recordReceipt(taskId, input.operationId, input, accepted);
+      if(input.operationId)this.store.records.executionChecklist.recordReceipt(workerSessionId, input.operationId, input, accepted);
       result=this.result(value,accepted);
     });
     this.publish(result.checklist);return result;

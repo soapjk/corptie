@@ -43,3 +43,44 @@ test("Session tombstone failure rolls back timeline deletion and retry prevents 
     await store.close();
   }
 });
+
+test("chat refresh keeps public links and cannot adopt a worker reservation or resurrect a retired route", async t => {
+  const store=new CorptieStore({dbPath:":memory:",configPath:"/unused-chat",manageProcessEnvironment:false});
+  t.after(()=>store.close());
+  await store.initialize({resolveDataPath:false});
+  const agent=store.createAgent({name:"Chat"});
+  const project=store.createProject({name:"Chat",contributorAgentIds:[agent.agentId]});
+  const worker=store.createWorkerSession({title:"Worker",projectId:project.id});
+  assert.throws(()=>store.createSession({id:worker.id,sessionKind:"assistantChat"}), {code:"SESSION_BINDING_CHANGED"});
+  for (const kind of ["assistantChat","projectChat"]) {
+    const id="public:"+kind, logicalSessionId="session:"+kind;
+    const input = {id,title:kind,sessionKind:kind,provider:"test",status:"idle",
+      projectId:kind==="projectChat" ? project.id : null};
+    store.upsertSession(input);
+    store.createLogicalSessionRoute({logicalSessionId,legacySessionId:id,providerThreadId:"native:"+kind,
+      providerId:"test",boundCwd:"/chat",sessionKind:kind,projectId:input.projectId});
+    assert.equal(store.getWorkerSession(logicalSessionId),null);
+    assert.equal(store.getSessionOwnership(logicalSessionId).workerSessionId,null);
+    assert.throws(()=>store.bindSessionToWorkerSession(id,worker.id,project.id),{code:"SESSION_BINDING_CHANGED"});
+    assert.throws(()=>store.upsertSession({...input,workerSessionId:worker.id}),{code:"SESSION_BINDING_CHANGED"});
+    store.renameSession(id,"Renamed_"+kind);
+    store.pinSession(id,true);
+    if (kind==="assistantChat") store.archiveSession(id,true);
+    store.upsertSession({...input,status:"complete",archived:false,pinned:false});
+    const fresh=store.getSession(id);
+    assert.equal(fresh.id,id);
+    assert.equal(fresh.logicalSessionId,logicalSessionId);
+    assert.equal(fresh.workerSessionId,null);
+    assert.equal(fresh.title,"Renamed_"+kind);
+    assert.equal(fresh.pinned,true);
+    assert.equal(fresh.archived,kind==="assistantChat");
+    assert.equal(fresh.external.threadId,"native:"+kind);
+    if (kind==="projectChat") assert.equal(store.getProjectChatSession(project.id).id,id);
+    assert.equal(store.deleteSession(id),true);
+    assert.equal(store.getLogicalSession(logicalSessionId),null);
+    assert.equal(store.getProviderThreadBinding("native:"+kind).state,"invalid");
+    assert.equal(store.upsertSession(input),false);
+  }
+  assert.equal(store.getWorkerSession(worker.id).legacy_session_id,null);
+  assert.deepEqual(store.sessionAssociationIssues(),[]);
+});

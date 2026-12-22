@@ -1,3 +1,4 @@
+import { ordinaryWorker } from "./coordinationWorkerSession.mjs";
 import { isDescendant } from "../domain/sessionAuthorization.mjs";
 import { closeoutPolicy, latestWorkDispatch } from "./storedDispatchRequest.mjs";
 import { isMainThread } from "node:worker_threads";
@@ -25,9 +26,9 @@ export class CoordinationShadowDatabaseService {
   needsManagement(mainId) {
     if (this.forMain(mainId)) return true;
     const { task } = this.owner(mainId);
-    return Boolean(this.store.selectOne(`SELECT 1 FROM tasks WHERE parent_task_id=? AND archived=0
+    return Boolean(this.store.selectOne(`SELECT 1 FROM logical_sessions t WHERE parent_logical_session_id=? AND ${ordinaryWorker()} AND deleted_at IS NULL AND archived=0
       AND COALESCE(deletion_status,'')='' LIMIT 1`, [task.id])
-      || this.store.selectOne("SELECT 1 FROM task_coordination_dispatches WHERE parent_task_id=? AND report_message_id IS NULL LIMIT 1", [task.id]));
+      || this.store.selectOne("SELECT 1 FROM session_coordination_dispatches WHERE parent_worker_session_id=? AND report_message_id IS NULL LIMIT 1", [task.id]));
   }
   // Summary delegation is independent of how the main Session handles user input.
   inspect(mainId) {
@@ -47,7 +48,7 @@ export class CoordinationShadowDatabaseService {
   resolveRecipient(mainId) { return this.inspect(mainId); }
   changed(mainId) {
     const row = this.forMain(mainId);
-    if (row) this.emitEvent("TaskChanged", { taskId: row.parent_task_id, action: "coordination-state" });
+    if (row) this.emitEvent("WorkerSessionChanged", { workerSessionId: row.parent_worker_session_id, action: "coordination-state" });
   }
   requestRecovery(mainId, options = {}) { return this.scheduleRecovery(mainId, options); }
 
@@ -88,34 +89,37 @@ export class CoordinationShadowDatabaseService {
     const target = this.resolveRecipient(mainId);
     if (target.status !== "ready" || target.sessionId !== row.recipient_session_id) fail("SHADOW_RECIPIENT_CHANGED");
   }
-  reconcileMailbox(mailbox, mainId, probe = false) {
-    const { task } = this.owner(mainId);
+  reconcileMailbox(mailbox, mainId, probe = false, previousShadowId = null) {
     const target = this.resolveRecipient(mainId);
-    // Start with the task's recipients. The global channel_delivery_id IS NULL
-    // index otherwise visits every unrelated mailbox before filtering by task.
-    // Include deleted recipients: unstarted mail can still be redirected.
-    const rows = this.store.selectAll(`SELECT ${probe ? "1" : "mm.*"} FROM sessions s
-      CROSS JOIN logical_sessions l ON l.legacy_session_id=s.id
-      CROSS JOIN session_mailbox_messages mm INDEXED BY idx_session_mailbox_pending
-        ON mm.recipient_session_id=l.logical_session_id
-      CROSS JOIN agent_operations op ON op.task_id=mm.operation_id
-      WHERE s.task_id=? AND mm.disposition='pending' AND mm.channel_delivery_id IS NULL
-      AND mm.adopted_turn_id IS NULL AND op.target_turn_id IS NULL AND op.started_at IS NULL
-      AND COALESCE(json_extract(op.source_json,'$.mailboxDispatchAttempted'),0)=0
-      AND (op.status='queued' OR (op.status='cancelled' AND s.deleted_at IS NOT NULL AND json_extract(op.execution_evidence_json,'$.cancellation') IS NULL))
-      AND json_extract(mm.authorization_json,'$.purpose') IN
-        ('shadow_request','shadow_requirement','shadow_report','parent_report','shadow_decision','shadow_delivery_blocked','checklist_continuation','checklist_decision_answer','verification_continuation')
-      AND mm.recipient_session_id<>? ${probe ? "LIMIT 1" : "ORDER BY mm.sequence LIMIT 100"}`, [task.id, target.sessionId ?? ""]);
-    if (probe) return rows.length > 0;
-    if (!rows.length) return;
-    if (target.status !== "ready") { if (target.status === "recovering") void this.requestRecovery(mainId); return; }
-    let moved = 0;
-    for (const row of rows) {
-      const auth = JSON.parse(row.authorization_json);
-      if (["shadow_report", "parent_report"].includes(auth.purpose)) auth.purpose = target.role === "parent" ? "parent_report" : "shadow_report";
-      if (mailbox.retargetUnstarted(row.message_id, target.sessionId, auth)){moved++;this.continuations?.retargetOperation(row.operation_id,target.sessionId);}
-    }
-    if (rows.length === 100 && moved) this.scheduleRequests(mainId);
+    if (target.status === "unavailable") return probe ? false : undefined;
+    // Only the committed replacement may recover the retired executor's mail.
+    // Keep the indexed recipient lookup even when the old route is deleted.
+    let more;
+    do {
+      const rows = this.store.selectAll(`SELECT ${probe ? "1" : "mm.*"} FROM logical_sessions l
+        CROSS JOIN sessions s ON s.id=l.legacy_session_id
+        CROSS JOIN session_mailbox_messages mm INDEXED BY idx_session_mailbox_pending
+          ON mm.recipient_session_id=l.logical_session_id
+        CROSS JOIN agent_operations op ON op.operation_id=mm.operation_id
+        WHERE l.logical_session_id IN (?,?,?) AND l.session_kind='worker' AND mm.disposition='pending' AND mm.channel_delivery_id IS NULL
+        AND mm.adopted_turn_id IS NULL AND op.target_turn_id IS NULL AND op.started_at IS NULL
+        AND COALESCE(json_extract(op.source_json,'$.mailboxDispatchAttempted'),0)=0
+        AND (op.status='queued' OR (op.status='cancelled' AND s.deleted_at IS NOT NULL AND json_extract(op.execution_evidence_json,'$.cancellation') IS NULL))
+        AND json_extract(mm.authorization_json,'$.purpose') IN
+          ('shadow_request','shadow_requirement','shadow_report','parent_report','shadow_decision','shadow_delivery_blocked','checklist_continuation','checklist_decision_answer','verification_continuation')
+        AND mm.recipient_session_id<>? ${probe ? "LIMIT 1" : "ORDER BY mm.sequence LIMIT 100"}`,
+        [mainId, target.row?.shadow_session_id ?? null, previousShadowId, target.sessionId ?? ""]);
+      if (probe) return rows.length > 0;
+      if (!rows.length) return;
+      if (target.status !== "ready") { if (target.status === "recovering") void this.requestRecovery(mainId); return; }
+      let moved = 0;
+      for (const row of rows) {
+        const auth = JSON.parse(row.authorization_json);
+        if (["shadow_report", "parent_report"].includes(auth.purpose)) auth.purpose = target.role === "parent" ? "parent_report" : "shadow_report";
+        if (mailbox.retargetUnstarted(row.message_id, target.sessionId, auth)){moved++;this.continuations?.retargetOperation(row.operation_id,target.sessionId);}
+      }
+      more = rows.length === 100 && moved > 0;
+    } while (more);
   }
   recover(mailbox, mainId = null) {
     if (mainId) this.reconcileMailbox(mailbox, mainId);
@@ -153,24 +157,24 @@ export class CoordinationShadowDatabaseService {
   owner(mainId) {
     const logical = this.store.getLogicalSession(mainId);
     const session = logical && this.store.getSession(logical.legacySessionId);
-    const task = session?.taskId && this.store.getTask(session.taskId);
+    const task = session?.workerSessionId && this.store.getWorkerSession(session.workerSessionId);
     if (!session || session.archived || session.deletedAt || logical.archived || logical.deletedAt || logical.activeBinding?.state !== "active"
-      || !task || task.archived || task.deletion_status || task.current_session_id !== session.id) fail("SHADOW_OWNER_UNAVAILABLE");
+      || !task || task.id !== mainId || task.project_id !== session.projectId || task.archived || task.deletion_status || task.legacy_session_id !== session.id) fail("SHADOW_OWNER_UNAVAILABLE");
     return { logical, session, task };
   }
   reserve(mainId) {
     const { task } = this.owner(mainId);
     const existing = this.forMain(mainId);
     if (existing) {
-      if (existing.parent_task_id !== task.id) fail("SHADOW_OWNER_CHANGED");
+      if (existing.parent_worker_session_id !== task.id) fail("SHADOW_OWNER_CHANGED");
       return existing;
     }
     const now = new Date().toISOString();
     this.store.db.run(`INSERT OR IGNORE INTO coordination_shadow_sessions
-      (main_session_id,parent_task_id,scope_json,created_at,updated_at) VALUES(?,?,?,?,?)`,
+      (main_session_id,parent_worker_session_id,scope_json,created_at,updated_at) VALUES(?,?,?,?,?)`,
       [mainId, task.id, JSON.stringify(SHADOW_SCOPE), now, now]);
     const row = this.forMain(mainId);
-    if (row.parent_task_id !== task.id) fail("SHADOW_OWNER_CHANGED");
+    if (row.parent_worker_session_id !== task.id) fail("SHADOW_OWNER_CHANGED");
     this.store.scheduleSave();
     return row;
   }
@@ -208,7 +212,7 @@ export class CoordinationShadowDatabaseService {
     const logical = this.store.getLogicalSession(sessionId);
     const operation = logical && this.store.getRunningAgentTaskForSession(logical.legacySessionId);
     const source = operation?.source;
-    const dispatch = source?.coordinationDispatchId && this.store.selectOne("SELECT source_session_id FROM task_coordination_dispatches WHERE dispatch_id=?", [source.coordinationDispatchId]);
+    const dispatch = source?.coordinationDispatchId && this.store.selectOne("SELECT source_session_id FROM session_coordination_dispatches WHERE dispatch_id=?", [source.coordinationDispatchId]);
     if (dispatch?.source_session_id === sessionId && ["parent_report", "shadow_report"].includes(source.coordinationPurpose)) return { childManagementMainSessionId: sessionId };
     if (source?.type === "scheduled_session_task") {
       const previous = this.store.getScheduledSessionTask(source.scheduledTaskId);
@@ -221,11 +225,11 @@ export class CoordinationShadowDatabaseService {
   assertDelegate(shadowId, capability = null) {
     const row = this.forShadow(shadowId);
     if (!row || row.state !== "ready") fail("SHADOW_DELEGATION_UNAVAILABLE");
-    const { task, session: main } = this.owner(row.main_session_id);
-    const logical = this.store.getLogicalSession(shadowId), session = logical && this.store.getSession(logical.legacySessionId);
-    if (!coordinationDelegation(this.store, shadowId) || !session || logical.archived || session.archived || session.deletedAt || logical.activeBinding?.state !== "active"
-      || session.taskId !== task.id || session.projectId !== task.project_id
-      || capability && !JSON.parse(row.scope_json).includes(capability)) fail("SHADOW_DELEGATION_INVALID");
+    const delegation = coordinationDelegation(this.store, shadowId, { summaryCapability: capability });
+    if (delegation?.kind !== "summary-shadow" || delegation.mainSessionId !== row.main_session_id) {
+      this.owner(row.main_session_id);
+      fail("SHADOW_DELEGATION_INVALID");
+    }
     return row;
   }
   revise(mainId) {
@@ -235,48 +239,48 @@ export class CoordinationShadowDatabaseService {
     this.store.scheduleSave();
     return this.forMain(mainId).requirement_revision;
   }
-  deliveryEvidence(taskId) {
+  deliveryEvidence(workerSessionId) {
     const latest = this.store.selectOne(`SELECT json_extract(request_json,'$.action') AS action
-      FROM task_coordination_dispatches WHERE target_task_id=? ORDER BY created_at DESC,dispatch_id DESC LIMIT 1`,[taskId]);
+      FROM session_coordination_dispatches WHERE target_worker_session_id=? ORDER BY created_at DESC,dispatch_id DESC LIMIT 1`,[workerSessionId]);
     // A rejected pre-Provider handoff produced no new child output. During an
     // explicit review, anchor evidence to the latest instruction that could run.
-    const dispatch=this.store.selectOne(`SELECT d.operation_id FROM task_coordination_dispatches d
-      WHERE d.target_task_id=? AND COALESCE(json_extract(d.request_json,'$.action'),'')<>'request_reclamation'
+    const dispatch=this.store.selectOne(`SELECT d.operation_id FROM session_coordination_dispatches d
+      WHERE d.target_worker_session_id=? AND COALESCE(json_extract(d.request_json,'$.action'),'')<>'request_reclamation'
         AND NOT (?=1 AND EXISTS (SELECT 1 FROM agent_operations op
-          WHERE op.task_id=d.operation_id AND op.status='failed' AND op.target_turn_id IS NULL
+          WHERE op.operation_id=d.operation_id AND op.status='failed' AND op.target_turn_id IS NULL
             AND json_extract(op.source_json,'$.dispatchBlock.code')='MESSAGE_DELIVERY_NOT_FOUND'
             AND NOT EXISTS (SELECT 1 FROM message_deliveries md
               WHERE md.delivery_id=json_extract(op.source_json,'$.deliveryId'))))
-      ORDER BY d.created_at DESC,d.dispatch_id DESC LIMIT 1`,[taskId,latest?.action==="request_reclamation"?1:0]);
+      ORDER BY d.created_at DESC,d.dispatch_id DESC LIMIT 1`,[workerSessionId,latest?.action==="request_reclamation"?1:0]);
     const work=dispatch?.operation_id && this.store.getAgentTask(dispatch.operation_id);
     if(!dispatch) {
-      const final=this.store.selectOne(`SELECT i.id FROM session_items i JOIN sessions s ON s.id=i.session_id
-        WHERE s.task_id=? AND i.type='agentMessage' AND COALESCE(i.presentation_role,'') NOT IN ('commentary','reasoning')
-        ORDER BY i.created_at DESC,i.id DESC LIMIT 1`,[taskId]);
+      const final=this.store.selectOne(`SELECT i.id FROM session_items i JOIN logical_sessions t ON t.legacy_session_id=i.session_id
+        WHERE t.logical_session_id=? AND ${ordinaryWorker()} AND i.type='agentMessage' AND COALESCE(i.presentation_role,'') NOT IN ('commentary','reasoning')
+        ORDER BY i.created_at DESC,i.id DESC LIMIT 1`,[workerSessionId]);
       if(final)return [final.id];
     }
     if(!work?.targetTurnId)fail("SHADOW_REVIEW_EVIDENCE_UNAVAILABLE");
-    const rows=this.store.selectAll(`SELECT i.id FROM session_items i JOIN sessions s ON s.id=i.session_id
-      WHERE s.task_id=? AND i.session_id=? AND i.turn_id=? AND i.type='agentMessage'
-      AND COALESCE(i.presentation_role,'') NOT IN ('commentary','reasoning') ORDER BY i.created_at DESC,i.id DESC LIMIT 1`,[taskId,work.sessionId,work.targetTurnId]);
+    const rows=this.store.selectAll(`SELECT i.id FROM session_items i JOIN logical_sessions t ON t.legacy_session_id=i.session_id
+      WHERE t.logical_session_id=? AND ${ordinaryWorker()} AND i.session_id=? AND i.turn_id=? AND i.type='agentMessage'
+      AND COALESCE(i.presentation_role,'') NOT IN ('commentary','reasoning') ORDER BY i.created_at DESC,i.id DESC LIMIT 1`,[workerSessionId,work.sessionId,work.targetTurnId]);
     if(!rows.length)fail("SHADOW_REVIEW_EVIDENCE_UNAVAILABLE");
     return rows.map(row=>row.id);
   }
-  allowsModelReview(taskId) {
-    const policy=closeoutPolicy(this.store,latestWorkDispatch(this.store,taskId));
+  allowsModelReview(workerSessionId) {
+    const policy=closeoutPolicy(this.store,latestWorkDispatch(this.store,workerSessionId));
     return policy?.closeoutMode==="model_review" && Boolean(policy.reviewCriteria);
   }
   // Only host results can be reviewed. Never substitute another Turn's final
   // message, including a subsequent send to the same TaskSession.
   reviewTarget(dispatchId, parentId, messageId = null) {
     const row=this.store.selectOne(`SELECT d.*,o.session_id,o.target_turn_id,i.id AS final_id
-      FROM task_coordination_dispatches d JOIN agent_operations o ON o.task_id=d.operation_id
-      JOIN tasks t ON t.id=d.target_task_id AND t.parent_task_id=d.parent_task_id AND t.current_session_id=o.session_id
+      FROM session_coordination_dispatches d JOIN agent_operations o ON o.operation_id=d.operation_id
+      JOIN logical_sessions t ON t.logical_session_id=d.target_worker_session_id AND ${ordinaryWorker()} AND t.parent_logical_session_id=d.parent_worker_session_id AND t.legacy_session_id=o.session_id
       JOIN session_items i ON i.session_id=o.session_id AND i.id=(SELECT recent.id FROM session_items recent
         WHERE recent.session_id=o.session_id AND recent.turn_id=o.target_turn_id AND recent.type='agentMessage'
         AND COALESCE(recent.presentation_role,'') NOT IN ('commentary','reasoning')
         ORDER BY recent.created_at DESC,recent.id DESC LIMIT 1)
-      WHERE d.dispatch_id=? AND d.parent_task_id=? AND d.status='completed'
+      WHERE d.dispatch_id=? AND d.parent_worker_session_id=? AND d.status='completed'
         AND o.status='completed' AND COALESCE(i.status,'completed')='completed'
         AND t.archived=0 AND t.deletion_status IS NULL
         AND (? IS NULL OR (d.report_message_id=? AND EXISTS (
@@ -284,11 +288,11 @@ export class CoordinationShadowDatabaseService {
           AND r.mailbox_message_id=d.report_message_id AND r.execution_session_id=o.session_id
           AND r.turn_id=o.target_turn_id AND r.final_message_id=i.id)))
       ORDER BY i.created_at DESC,i.id DESC LIMIT 1`,[dispatchId,parentId,messageId,messageId]);
-    if (!row || latestWorkDispatch(this.store,row.target_task_id)?.dispatch_id!==dispatchId
-        || manualChildHold(this.store,row.target_task_id)) return null;
+    if (!row || latestWorkDispatch(this.store,row.target_worker_session_id)?.dispatch_id!==dispatchId
+        || manualChildHold(this.store,row.target_worker_session_id)) return null;
     const policy=closeoutPolicy(this.store,row);
     if(policy.closeoutMode!=="model_review" || !policy.reviewCriteria)return null;
-    return {taskId:row.target_task_id,dispatchId,operationId:row.operation_id,turnId:row.target_turn_id,
+    return {workerSessionId:row.target_worker_session_id,dispatchId,operationId:row.operation_id,turnId:row.target_turn_id,
       finalMessageId:row.final_id,reportGeneration:row.report_generation,reviewCriteria:policy.reviewCriteria,messageId};
   }
   currentReview(target,parentId) {
@@ -296,42 +300,42 @@ export class CoordinationShadowDatabaseService {
     const current=this.reviewTarget(target.dispatchId,parentId,target.messageId);
     return Boolean(current && Object.keys(current).every(key=>current[key]===target[key]));
   }
-  recordDelivery({ shadowId, taskId, reportId, evidence, target }) {
-    const delegation = this.assertDelegate(shadowId, "deliver_children"), child = this.store.getTask(taskId);
-    if (!isDescendant(this.store,this.store.getTask(delegation.parent_task_id),child)) fail("SHADOW_CHILD_OUTSIDE_SCOPE");
+  recordDelivery({ shadowId, workerSessionId, reportId, evidence, target }) {
+    const delegation = this.assertDelegate(shadowId, "deliver_children"), child = this.store.getWorkerSession(workerSessionId);
+    if (!isDescendant(this.store,this.store.getWorkerSession(delegation.parent_worker_session_id),child)) fail("SHADOW_CHILD_OUTSIDE_SCOPE");
 
     const report = this.store.selectOne("SELECT * FROM coordination_shadow_reports WHERE report_id=? AND shadow_session_id=?", [reportId, shadowId]);
     if (!report || report.requirement_revision !== delegation.requirement_revision)
       fail("SHADOW_REQUIREMENT_CHANGED", "交付依据来自较早的需求或其他影子会话，需要按当前需求重新核对。");
     if (!Array.isArray(evidence) || !evidence.length || evidence.length > 20) fail("SHADOW_REVIEW_EVIDENCE_REQUIRED");
     for (const id of evidence) {
-      const found = this.store.selectOne(`SELECT i.id FROM session_items i JOIN sessions s ON s.id=i.session_id
-        WHERE i.id=? AND s.task_id=? AND i.type='agentMessage' AND COALESCE(i.presentation_role,'') NOT IN ('commentary','reasoning')`, [id, taskId]);
+      const found = this.store.selectOne(`SELECT i.id FROM session_items i JOIN logical_sessions t ON t.legacy_session_id=i.session_id
+        WHERE i.id=? AND t.logical_session_id=? AND ${ordinaryWorker()} AND i.type='agentMessage' AND COALESCE(i.presentation_role,'') NOT IN ('commentary','reasoning')`, [id, workerSessionId]);
       if (!found) fail("SHADOW_REVIEW_EVIDENCE_INVALID");
     }
-    if(!this.allowsModelReview(taskId))fail("CHILD_MODEL_REVIEW_NOT_REQUESTED","未登记模型评审标准。请按宿主交付流程处理。");
-    if (this.store.selectOne(`SELECT 1 FROM child_task_delivery_operations WHERE child_task_id=?
+    if(!this.allowsModelReview(workerSessionId))fail("CHILD_MODEL_REVIEW_NOT_REQUESTED","未登记模型评审标准。请按宿主交付流程处理。");
+    if (this.store.selectOne(`SELECT 1 FROM child_session_delivery_operations WHERE child_worker_session_id=?
       AND approval_operation_id=? AND state='superseded' AND json_extract(progress_json,'$.withdrawal') IS NOT NULL`,
-      [taskId,reportId+":"+taskId])) fail("SHADOW_REVIEW_CHANGED","已撤销这次交付，请核对返工后的结果。");
-    const latestDispatchId=latestWorkDispatch(this.store,taskId)?.dispatch_id;
-    const reviewed=target??this.reviewTarget(latestDispatchId,delegation.parent_task_id);
-    if(!reviewed || reviewed.taskId!==taskId || !evidence.includes(reviewed.finalMessageId)
-      || (target && !this.currentReview(target,delegation.parent_task_id))) {
+      [workerSessionId,reportId+":"+workerSessionId])) fail("SHADOW_REVIEW_CHANGED","已撤销这次交付，请核对返工后的结果。");
+    const latestDispatchId=latestWorkDispatch(this.store,workerSessionId)?.dispatch_id;
+    const reviewed=target??this.reviewTarget(latestDispatchId,delegation.parent_worker_session_id);
+    if(!reviewed || reviewed.workerSessionId!==workerSessionId || !evidence.includes(reviewed.finalMessageId)
+      || (target && !this.currentReview(target,delegation.parent_worker_session_id))) {
       fail("SHADOW_REVIEW_CHANGED","该子任务的派发或结果已更新，请只核对新的执行结果。");
     }
     const now = new Date().toISOString();
     this.store.db.run(`INSERT INTO coordination_shadow_reclamation
-      (task_id,main_session_id,shadow_session_id,report_id,phase,recovery_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)
-      ON CONFLICT(task_id) DO UPDATE SET report_id=excluded.report_id,recovery_json=excluded.recovery_json,updated_at=excluded.updated_at
+      (worker_session_id,main_session_id,shadow_session_id,report_id,phase,recovery_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)
+      ON CONFLICT(worker_session_id) DO UPDATE SET report_id=excluded.report_id,recovery_json=excluded.recovery_json,updated_at=excluded.updated_at
       WHERE coordination_shadow_reclamation.phase='delivery' AND NOT EXISTS
-        (SELECT 1 FROM child_task_delivery_operations d WHERE d.child_task_id=excluded.task_id AND d.state IN ('queued','running','waiting'))`,
-      [taskId, delegation.main_session_id, shadowId, reportId, "delivery", JSON.stringify({ evidence, latestDispatchId }), now, now]);
+        (SELECT 1 FROM child_session_delivery_operations d WHERE d.child_worker_session_id=excluded.worker_session_id AND d.state IN ('queued','running','waiting'))`,
+      [workerSessionId, delegation.main_session_id, shadowId, reportId, "delivery", JSON.stringify({ evidence, latestDispatchId }), now, now]);
     this.store.scheduleSave();
     if (!this.deliverChild) fail("SHADOW_DELIVERY_UNAVAILABLE");
   }
   deliver(input) {
     this.recordDelivery(input);
-    return this.deliverChild(input.taskId);
+    return this.deliverChild(input.workerSessionId);
   }
   admitReadyChildren({ shadowId, reportId, updates }) {
     // First commit admission for the entire reviewed set. Git preparation and
@@ -341,15 +345,15 @@ export class CoordinationShadowDatabaseService {
     for (const update of updates) {
       try {
         const target=update.reviewTarget;
-        if (!target || target.taskId!==update.taskId) continue;
-        this.recordDelivery({ shadowId, taskId: update.taskId, reportId, target, evidence:[target.finalMessageId] });
-        admitted.push(update.taskId);
+        if (!target || target.workerSessionId!==update.workerSessionId) continue;
+        this.recordDelivery({ shadowId, workerSessionId: update.workerSessionId, reportId, target, evidence:[target.finalMessageId] });
+        admitted.push(update.workerSessionId);
       } catch (error) {
-        console.warn(`[shadow-delivery-admission] ${update.taskId} ${error.code ?? error.message}`);
+        console.warn(`[shadow-delivery-admission] ${update.workerSessionId} ${error.code ?? error.message}`);
         firstError ??= error;
       }
     }
-    for (const taskId of admitted) this.deliverChild(taskId);
+    for (const workerSessionId of admitted) this.deliverChild(workerSessionId);
     if (firstError) throw firstError;
     return admitted;
   }
@@ -379,7 +383,7 @@ export class CoordinationShadowDatabaseService {
     this.assertRecipient(row, report.main_session_id);
   }
   deliveryBlocked(operation, mailbox) {
-    const review = this.store.selectOne("SELECT * FROM coordination_shadow_reclamation WHERE task_id=?", [operation.taskId]);
+    const review = this.store.selectOne("SELECT * FROM coordination_shadow_reclamation WHERE worker_session_id=?", [operation.workerSessionId]);
     if (!review || review.shadow_session_id !== operation.actor.id) fail("SHADOW_DELIVERY_EVENT_INVALID");
     const target = this.mailboxRecipient(review.main_session_id);
     if (!target.sessionId) fail("SHADOW_SESSION_PREPARING","汇总影子会话暂不可用，保留交付阻塞。");
@@ -399,7 +403,7 @@ export class CoordinationShadowDatabaseService {
     }
     return mailbox.receiveEvent({ recipientSessionId: target.sessionId, sourceType: "background", sourceId: operation.operationId,
       intent: "response_required", priority: 5, idempotencyKey,
-      body: `子任务交付需要处理。请核对目标工作树并直接解决冲突，或派发给相关子任务修复，不重复发送原派发。\n${JSON.stringify({ taskId: operation.taskId, operationId: operation.operationId, phase: operation.phase, errorCode: operation.errorCode,
+      body: `子任务交付需要处理。请核对目标工作树并直接解决冲突，或派发给相关子任务修复，不重复发送原派发。\n${JSON.stringify({ workerSessionId: operation.workerSessionId, operationId: operation.operationId, phase: operation.phase, errorCode: operation.errorCode,
         errorMessage: operation.errorMessage, gitJobId: operation.progress?.gitJobId })}`,
       authorization });
   }
@@ -422,18 +426,18 @@ export class CoordinationShadowDatabaseService {
     mailbox.wakeAfterCommit(work.sessionId, work.taskId);
   }
   deliveryBlockContext(row, authorization) {
-    const operation = this.store.selectOne("SELECT * FROM child_task_delivery_operations WHERE operation_id=?", [authorization.shadowDeliveryId]);
-    const review = operation && this.store.selectOne("SELECT * FROM coordination_shadow_reclamation WHERE task_id=?", [operation.child_task_id]);
+    const operation = this.store.selectOne("SELECT * FROM child_session_delivery_operations WHERE operation_id=?", [authorization.shadowDeliveryId]);
+    const review = operation && this.store.selectOne("SELECT * FROM coordination_shadow_reclamation WHERE worker_session_id=?", [operation.child_worker_session_id]);
     const actor = operation && JSON.parse(operation.actor_json);
     if (!review || authorization.purpose !== "shadow_delivery_blocked" || row.source_id !== operation.operation_id
       || authorization.sourceId !== row.source_id || authorization.ownerLogicalSessionId !== row.recipient_session_id
       || actor?.type !== "shadow_session" || actor.id !== review.shadow_session_id || actor.id !== row.recipient_session_id) fail("SHADOW_DELIVERY_EVENT_INVALID");
     this.assertRecipient(row, review.main_session_id);
     if (operation.state !== "blocked" || review.phase !== "delivery"
-      || (operation.approval_operation_id !== `${review.report_id}:${operation.child_task_id}` && operation.error_code !== "SHADOW_REVIEW_CHANGED")
+      || (operation.approval_operation_id !== `${review.report_id}:${operation.child_worker_session_id}` && operation.error_code !== "SHADOW_REVIEW_CHANGED")
       || authorization.idempotencyKey !== `delivery-blocked:${operation.operation_id}:${operation.error_code}`
-      || manualChildHold(this.store, operation.child_task_id)) return null;
-    const diagnostic = { taskId: operation.child_task_id, operationId: operation.operation_id, phase: operation.phase,
+      || manualChildHold(this.store, operation.child_worker_session_id)) return null;
+    const diagnostic = { workerSessionId: operation.child_worker_session_id, operationId: operation.operation_id, phase: operation.phase,
       errorCode: operation.error_code, errorMessage: operation.error_message };
     const git = JSON.parse(operation.snapshot_json).git;
     const jobId = JSON.parse(operation.progress_json).gitJobId;
@@ -461,16 +465,16 @@ export class CoordinationShadowDatabaseService {
   }
   publish({ shadowId, turnId, revision, body, decision = null, batchId = null, planId = null, reviewed = [], scoped = false }) {
     const row = this.assertDelegate(shadowId, "publish_reports");
-    if (batchId && !this.store.selectOne("SELECT 1 FROM coordination_progress_batches WHERE batch_id=? AND parent_task_id=?", [batchId, row.parent_task_id])) fail("SHADOW_REPORT_BATCH_INVALID");
-    if(planId&&!this.checklists?.read(row.parent_task_id,{planId}))fail('SHADOW_REPORT_BATCH_INVALID');
+    if (batchId && !this.store.selectOne("SELECT 1 FROM coordination_progress_batches WHERE batch_id=? AND parent_worker_session_id=?", [batchId, row.parent_worker_session_id])) fail("SHADOW_REPORT_BATCH_INVALID");
+    if(planId&&!this.checklists?.read(row.parent_worker_session_id,{planId}))fail('SHADOW_REPORT_BATCH_INVALID');
     const reportKey = planId?`summary-plan:${planId}`:batchId && !decision ? `summary-batch:${batchId}:${revision}` : turnId;
     if (revision !== row.requirement_revision)
       fail("SHADOW_REQUIREMENT_CHANGED", "核对期间需求已更新，需要按最新需求重新核对。");
     const old = this.store.selectOne("SELECT * FROM coordination_shadow_reports WHERE main_session_id=? AND source_turn_id=?", [row.main_session_id, reportKey]);
     const sameReview = old?.requirement_revision === revision && old.shadow_session_id === shadowId
       && !reviewed.some(target=>this.store.selectOne(`SELECT 1 FROM coordination_shadow_reclamation
-        WHERE task_id=? AND report_id=? AND (json_extract(recovery_json,'$.latestDispatchId') IS NOT ?
-          OR json_extract(recovery_json,'$.evidence[0]') IS NOT ?)`,[target.taskId,old.report_id,target.dispatchId,target.finalMessageId]));
+        WHERE worker_session_id=? AND report_id=? AND (json_extract(recovery_json,'$.latestDispatchId') IS NOT ?
+          OR json_extract(recovery_json,'$.evidence[0]') IS NOT ?)`,[target.workerSessionId,old.report_id,target.dispatchId,target.finalMessageId]));
     if (old && ((!planId && reportKey === turnId) || (sameReview && old.body === body))) return old;
     if (typeof body !== "string" || !body.trim() || Buffer.byteLength(body) > 32 * 1024) fail("SHADOW_REPORT_INVALID");
     const timestamp = new Date().toISOString();

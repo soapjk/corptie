@@ -24,8 +24,8 @@ export class AutomationRepository {
     if (!["user", "session"].includes(input.sourceType) || !input.sourceId) throw new TypeError("Automation source must be a user or Session.");
     const timestamp = createdAtFromOrNow(input.createdAt);
     this.db.run(
-      `INSERT INTO scheduled_session_tasks (
-        task_id, logical_session_id, message_json, schedule_type, run_at, next_run_at,
+      `INSERT INTO session_automations (
+        automation_id, logical_session_id, message_json, schedule_type, run_at, next_run_at,
         interval_seconds, timezone, status, missed_policy, condition_spec_json,
         condition_state_json, process_spec_json, process_state_json,
         source_type, source_id, project_id, environment,
@@ -34,7 +34,7 @@ export class AutomationRepository {
         created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        input.taskId,
+        input.automationId,
         input.logicalSessionId,
         JSON.stringify(input.message),
         input.scheduleType,
@@ -67,11 +67,11 @@ export class AutomationRepository {
       ]
     );
     this.scheduleSave();
-    return this.getScheduledSessionTask(input.taskId);
+    return this.getScheduledSessionTask(input.automationId);
   }
 
-  getScheduledSessionTask(taskId) {
-    const row = this.selectOne("SELECT * FROM scheduled_session_tasks WHERE task_id = ?", [taskId]);
+  getScheduledSessionTask(automationId) {
+    const row = this.selectOne("SELECT * FROM session_automations WHERE automation_id = ?", [automationId]);
     return row ? scheduledSessionTaskFromRow(row) : null;
   }
 
@@ -94,11 +94,11 @@ export class AutomationRepository {
       params.push(options.status);
     }
     const historyColumn = options.overview
-      ? ", (SELECT COUNT(*) FROM scheduled_session_runs r WHERE r.task_id = scheduled_session_tasks.task_id) AS history_count"
+      ? ", (SELECT COUNT(*) FROM scheduled_session_runs r WHERE r.automation_id = session_automations.automation_id) AS history_count"
       : "";
     return this.selectAll(
-      `SELECT *${historyColumn} FROM scheduled_session_tasks WHERE ${clauses.join(" AND ")}
-       ORDER BY created_at DESC, task_id ASC`,
+      `SELECT *${historyColumn} FROM session_automations WHERE ${clauses.join(" AND ")}
+       ORDER BY created_at DESC, automation_id ASC`,
       params
     ).map(row => {
       if (options.asOf && row.expires_at != null && ["active", "error"].includes(row.status) && row.expires_at <= options.asOf) {
@@ -109,35 +109,32 @@ export class AutomationRepository {
     });
   }
 
-  listTaskIdsWithPendingScheduledWake(options = {}) {
+  listWorkerSessionIdsWithPendingScheduledWake(options = {}) {
     const environment = options.environment ?? this.environmentName;
     const timestamp = options.now ?? createdAtFromOrNow();
-    const taskId = typeof options.taskId === "string" && options.taskId ? options.taskId : null;
+    const { workerSessionId } = options;
     return this.selectAll(
-      `SELECT DISTINCT session.task_id
-       FROM scheduled_session_tasks scheduled
-       JOIN logical_sessions logical
-         ON logical.logical_session_id = scheduled.logical_session_id
-       JOIN sessions session ON session.id = logical.legacy_session_id
-       JOIN tasks task ON task.id = session.task_id
-       WHERE scheduled.environment = ?
-         AND scheduled.status = 'active'
+      `SELECT DISTINCT logical.logical_session_id
+       FROM session_automations scheduled
+       JOIN logical_sessions logical ON logical.logical_session_id=scheduled.logical_session_id
+       JOIN sessions session ON session.id=logical.legacy_session_id
+       WHERE scheduled.environment=? AND scheduled.status='active'
          AND scheduled.next_run_at IS NOT NULL
-         AND (scheduled.expires_at IS NULL OR scheduled.expires_at > ?)
-         AND logical.deleted_at IS NULL
-         AND logical.archived = 0
-         AND session.deleted_at IS NULL
-         AND session.archived = 0
-         AND task.lifecycle_state <> 'done'
-         AND COALESCE(task.deletion_status, '') <> 'deleted'
-         ${taskId ? "AND task.id = ?" : ""}
-       ORDER BY session.task_id`,
-      [environment, timestamp, ...(taskId ? [taskId] : [])]
-    ).map((row) => row.task_id);
+         AND (scheduled.expires_at IS NULL OR scheduled.expires_at>?)
+         AND logical.session_kind='worker' AND logical.deleted_at IS NULL AND logical.archived=0
+         AND logical.lifecycle_state<>'done' AND logical.deletion_status IS NULL
+         AND session.deleted_at IS NULL AND session.archived=0
+         AND NOT EXISTS (SELECT 1 FROM coordination_shadow_sessions sh WHERE sh.shadow_session_id=logical.logical_session_id)
+         AND NOT EXISTS (SELECT 1 FROM coordination_requests rq WHERE rq.shadow_session_id=logical.logical_session_id)
+         ${workerSessionId ? "AND logical.logical_session_id=?" : ""}
+       ORDER BY logical.logical_session_id`,
+      [environment, timestamp, ...(workerSessionId ? [workerSessionId] : [])]
+    ).map(row => row.logical_session_id);
   }
 
-  hasPendingScheduledWakeForTask(taskId, options = {}) {
-    return this.listTaskIdsWithPendingScheduledWake({ ...options, taskId }).length > 0;
+  hasPendingScheduledWakeForWorkerSession(workerSessionId, options = {}) {
+    if (!workerSessionId) return false;
+    return this.listWorkerSessionIdsWithPendingScheduledWake({ ...options, workerSessionId }).length > 0;
   }
 
   listSessionIdsWithPendingScheduledWake(options = {}) {
@@ -153,7 +150,7 @@ export class AutomationRepository {
     if (sessionIds?.length === 0) return new Map();
     const rows = this.selectAll(
       `SELECT session.id, COUNT(*) AS task_count, MAX(scheduled.next_run_at IS NOT NULL) AS pending
-       FROM scheduled_session_tasks scheduled
+       FROM session_automations scheduled
        JOIN logical_sessions logical ON logical.logical_session_id = scheduled.logical_session_id
        JOIN sessions session ON session.id = logical.legacy_session_id
        WHERE scheduled.environment = ? AND scheduled.status = 'active'
@@ -169,11 +166,11 @@ export class AutomationRepository {
     }]));
   }
 
-  updateScheduledSessionTask(taskId, patch = {}, expectedVersion = null) {
-    const task = this.getScheduledSessionTask(taskId);
+  updateScheduledSessionTask(automationId, patch = {}, expectedVersion = null) {
+    const task = this.getScheduledSessionTask(automationId);
     if (!task) return null;
     if (expectedVersion != null && Number(expectedVersion) !== task.resourceVersion) {
-      const error = new Error(`计划任务 ${taskId} was modified by another request.`);
+      const error = new Error(`计划任务 ${automationId} was modified by another request.`);
       error.code = "RESOURCE_VERSION_CONFLICT";
       throw error;
     }
@@ -183,17 +180,17 @@ export class AutomationRepository {
     // poll, but it need not re-encode the message, trigger, policy and actions.
     if (task.scheduleType === "process" && patch.processState && patch.nextRunAt
         && Object.keys(patch).every(key => processPollFields.has(key))) {
-      this.db.run(`UPDATE scheduled_session_tasks SET process_state_json=?, next_run_at=?,
+      this.db.run(`UPDATE session_automations SET process_state_json=?, next_run_at=?,
         lease_owner=?, lease_expires_at=?, last_error_code=?, last_error_message=?,
-        resource_version=resource_version+1, updated_at=? WHERE task_id=?`,
+        resource_version=resource_version+1, updated_at=? WHERE automation_id=?`,
       [JSON.stringify(patch.processState), patch.nextRunAt, value("leaseOwner", task.leaseOwner),
         value("leaseExpiresAt", task.leaseExpiresAt), value("lastErrorCode", task.lastErrorCode),
-        value("lastErrorMessage", task.lastErrorMessage), timestamp, taskId]);
+        value("lastErrorMessage", task.lastErrorMessage), timestamp, automationId]);
       this.scheduleSave();
-      return this.getScheduledSessionTask(taskId);
+      return this.getScheduledSessionTask(automationId);
     }
     this.db.run(
-      `UPDATE scheduled_session_tasks SET
+      `UPDATE session_automations SET
          source_type = ?, source_id = ?, name = ?, message_json = ?, trigger_spec_json = ?, condition_specs_json = ?, actions_json = ?,
          policy_spec_json = ?, risk_json = ?, run_at = ?, next_run_at = ?, interval_seconds = ?, timezone = ?,
          status = ?, missed_policy = ?, condition_spec_json = ?, condition_state_json = ?,
@@ -203,7 +200,7 @@ export class AutomationRepository {
          last_error_message = ?, last_run_at = ?, resource_version = resource_version + 1,
          max_concurrent_runs = ?, timeout_seconds = ?, backpressure_limit = ?, expires_at = ?,
          paused_at = ?, cancelled_at = ?, completed_at = ?, updated_at = ?
-       WHERE task_id = ?`,
+       WHERE automation_id = ?`,
       [
         value("sourceType", task.sourceType), value("sourceId", task.sourceId),
         value("name", task.name),
@@ -241,20 +238,20 @@ export class AutomationRepository {
         value("cancelledAt", task.cancelledAt),
         value("completedAt", task.completedAt),
         timestamp,
-        taskId
+        automationId
       ]
     );
     this.scheduleSave();
-    return this.getScheduledSessionTask(taskId);
+    return this.getScheduledSessionTask(automationId);
   }
 
   dueScheduledSessionTasks(input = {}) {
     const limit = Math.max(1, Math.min(100, Number(input.limit) || 25));
     return this.selectAll(
-      `SELECT task_id FROM scheduled_session_tasks
+      `SELECT automation_id FROM session_automations
        WHERE environment = ? AND status = 'active' AND (expires_at IS NULL OR expires_at > ?) AND next_run_at IS NOT NULL
          AND next_run_at <= ? AND (lease_expires_at IS NULL OR lease_expires_at <= ?)
-       ORDER BY next_run_at ASC, task_id ASC LIMIT ?`,
+       ORDER BY next_run_at ASC, automation_id ASC LIMIT ?`,
       [input.environment, input.now, input.now, input.now, limit]
     );
   }
@@ -268,12 +265,12 @@ export class AutomationRepository {
       const claimed = [];
       for (const row of rows) {
         this.db.run(
-          `UPDATE scheduled_session_tasks SET lease_owner = ?, lease_expires_at = ?, updated_at = ?
-           WHERE task_id = ? AND status = 'active'
+          `UPDATE session_automations SET lease_owner = ?, lease_expires_at = ?, updated_at = ?
+           WHERE automation_id = ? AND status = 'active'
              AND (lease_expires_at IS NULL OR lease_expires_at <= ?)`,
-          [owner, leaseUntil, now, row.task_id, now]
+          [owner, leaseUntil, now, row.automation_id, now]
         );
-        if (this.db.getRowsModified() > 0) claimed.push(this.getScheduledSessionTask(row.task_id));
+        if (this.db.getRowsModified() > 0) claimed.push(this.getScheduledSessionTask(row.automation_id));
       }
       return claimed;
     });
@@ -281,9 +278,9 @@ export class AutomationRepository {
 
   listExpiredActiveScheduledSessionTasks(environment, now) {
     return this.selectAll(
-      `SELECT * FROM scheduled_session_tasks
+      `SELECT * FROM session_automations
        WHERE environment = ? AND status IN ('active', 'error') AND expires_at <= ?
-       ORDER BY expires_at ASC, task_id ASC`,
+       ORDER BY expires_at ASC, automation_id ASC`,
       [environment, now]
     ).map(scheduledSessionTaskFromRow);
   }
@@ -292,13 +289,13 @@ export class AutomationRepository {
     const timestamp = input.createdAt ?? new Date().toISOString();
     this.db.run(
       `INSERT OR IGNORE INTO scheduled_session_runs (
-         run_id, task_id, run_key, scheduled_for, trigger_kind, trigger_reason,
+         run_id, automation_id, run_key, scheduled_for, trigger_kind, trigger_reason,
          status, attempt_count, exit_status_json, condition_result_json,
          stages_json, action_results_json, deadline_at, claimed_at, created_at, updated_at
        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         input.runId,
-        input.taskId,
+        input.automationId,
         input.runKey,
         input.scheduledFor,
         input.triggerKind,
@@ -316,7 +313,11 @@ export class AutomationRepository {
       ]
     );
     if (this.db.getRowsModified() > 0) this.scheduleSave();
-    return this.getScheduledSessionRunByKey(input.runKey);
+    const run = this.getScheduledSessionRunByKey(input.runKey);
+    if (!run || run.automationId !== input.automationId) {
+      throw Object.assign(new Error("Run identity conflicts with another Automation."), { code: "AUTOMATION_RUN_CONFLICT" });
+    }
+    return run;
   }
 
   getScheduledSessionRun(runId) {
@@ -329,55 +330,55 @@ export class AutomationRepository {
     return row ? scheduledSessionRunFromRow(row) : null;
   }
 
-  getScheduledSessionRunForAgentTask(taskId) {
+  getScheduledSessionRunForAgentTask(agentOperationId) {
     const row = this.selectOne(
-      "SELECT * FROM scheduled_session_runs WHERE agent_task_id = ? ORDER BY created_at DESC LIMIT 1",
-      [taskId]
+      "SELECT * FROM scheduled_session_runs WHERE agent_operation_id = ? ORDER BY created_at DESC LIMIT 1",
+      [agentOperationId]
     );
     return row ? scheduledSessionRunFromRow(row) : null;
   }
 
-  listScheduledSessionRuns(taskId, limit = 100) {
+  listScheduledSessionRuns(automationId, limit = 100) {
     return this.selectAll(
-      "SELECT * FROM scheduled_session_runs WHERE task_id = ? ORDER BY created_at DESC LIMIT ?",
-      [taskId, Math.max(1, Math.min(1000, Number(limit) || 100))]
+      "SELECT * FROM scheduled_session_runs WHERE automation_id = ? ORDER BY created_at DESC LIMIT ?",
+      [automationId, Math.max(1, Math.min(1000, Number(limit) || 100))]
     ).map(scheduledSessionRunFromRow);
   }
 
-  listScheduledSessionRunsForTasks(taskIds, limitPerTask = 100) {
-    const ids = [...new Set(taskIds)].filter((taskId) => typeof taskId === "string" && taskId.length > 0);
+  listScheduledSessionRunsForTasks(automationIds, limitPerTask = 100) {
+    const ids = [...new Set(automationIds)].filter((automationId) => typeof automationId === "string" && automationId.length > 0);
     if (ids.length === 0) return new Map();
     const limit = Math.max(1, Math.min(1000, Number(limitPerTask) || 100));
     const placeholders = ids.map(() => "?").join(", ");
     const rows = this.selectAll(
       `SELECT * FROM (
          SELECT scheduled_session_runs.*,
-           ROW_NUMBER() OVER (PARTITION BY task_id ORDER BY created_at DESC) AS history_rank
+           ROW_NUMBER() OVER (PARTITION BY automation_id ORDER BY created_at DESC) AS history_rank
          FROM scheduled_session_runs
-         WHERE task_id IN (${placeholders})
+         WHERE automation_id IN (${placeholders})
        ) WHERE history_rank <= ?
-       ORDER BY task_id ASC, created_at DESC`,
+       ORDER BY automation_id ASC, created_at DESC`,
       [...ids, limit]
     );
-    const runsByTaskId = new Map(ids.map((taskId) => [taskId, []]));
+    const runsByAutomationId = new Map(ids.map((automationId) => [automationId, []]));
     for (const row of rows) {
-      runsByTaskId.get(row.task_id)?.push(scheduledSessionRunFromRow(row));
+      runsByAutomationId.get(row.automation_id)?.push(scheduledSessionRunFromRow(row));
     }
-    return runsByTaskId;
+    return runsByAutomationId;
   }
 
-  countActiveScheduledSessionRuns(taskId) {
+  countActiveScheduledSessionRuns(automationId) {
     return Number(this.selectOne(
       `SELECT COUNT(*) AS count FROM scheduled_session_runs
-       WHERE task_id = ? AND status IN ('claimed', 'running')`,
-      [taskId]
+       WHERE automation_id = ? AND status IN ('claimed', 'running')`,
+      [automationId]
     )?.count ?? 0);
   }
 
   countPendingScheduledSessionRunsForLogicalSession(logicalSessionId) {
     return Number(this.selectOne(
       `SELECT COUNT(*) AS count FROM scheduled_session_runs r
-       JOIN scheduled_session_tasks t ON t.task_id = r.task_id
+       JOIN session_automations t ON t.automation_id = r.automation_id
        WHERE t.logical_session_id = ? AND r.status IN ('claimed', 'queued', 'running', 'retry_wait')`,
       [logicalSessionId]
     )?.count ?? 0);
@@ -386,7 +387,7 @@ export class AutomationRepository {
   listExpiredScheduledSessionRuns(now, environment) {
     return this.selectAll(
       `SELECT r.* FROM scheduled_session_runs r
-       JOIN scheduled_session_tasks t ON t.task_id = r.task_id
+       JOIN session_automations t ON t.automation_id = r.automation_id
        WHERE t.environment = ? AND r.status IN ('claimed', 'queued', 'running')
          AND r.deadline_at IS NOT NULL AND r.deadline_at <= ?`,
       [environment, now]
@@ -396,10 +397,13 @@ export class AutomationRepository {
   updateScheduledSessionRun(runId, patch = {}) {
     const run = this.getScheduledSessionRun(runId);
     if (!run) return null;
+    if (run.agentOperationId && Object.hasOwn(patch, "agentOperationId") && patch.agentOperationId !== run.agentOperationId) {
+      throw Object.assign(new Error("Automation run already has a different queue operation."), { code: "AUTOMATION_RUN_CONFLICT" });
+    }
     const value = (key, fallback) => Object.hasOwn(patch, key) ? patch[key] : fallback;
     const timestamp = new Date().toISOString();
     this.db.run(
-      `UPDATE scheduled_session_runs SET status = ?, attempt_count = ?, agent_task_id = ?,
+      `UPDATE scheduled_session_runs SET status = ?, attempt_count = ?, agent_operation_id = ?,
          target_turn_id = ?, binding_id = ?, provider_session_id = ?, routing_version = ?,
          exit_status_json = ?, condition_result_json = ?, stages_json = ?, action_results_json = ?, deadline_at = ?,
          error_code = ?, error_message = ?, claimed_at = ?, queued_at = ?,
@@ -407,7 +411,7 @@ export class AutomationRepository {
       [
         value("status", run.status),
         value("attemptCount", run.attemptCount),
-        value("agentTaskId", run.agentTaskId),
+        value("agentOperationId", run.agentOperationId),
         value("targetTurnId", run.targetTurnId),
         value("bindingId", run.bindingId),
         value("providerSessionId", run.providerSessionId),
@@ -437,33 +441,33 @@ export class AutomationRepository {
 
   recordScheduledSessionEventInTransaction(input) {
     const sequence = Number(this.selectOne(
-      "SELECT COALESCE(MAX(sequence), 0) + 1 AS sequence FROM scheduled_session_events WHERE task_id = ?",
-      [input.taskId]
+      "SELECT COALESCE(MAX(sequence), 0) + 1 AS sequence FROM scheduled_session_events WHERE automation_id = ?",
+      [input.automationId]
     )?.sequence ?? 1);
     const createdAt = input.createdAt ?? new Date().toISOString();
     const eventId = input.eventId ?? randomUUID();
     this.db.run(
       `INSERT INTO scheduled_session_events (
-        event_id, task_id, run_id, sequence, type, actor_type, actor_id,
+        event_id, automation_id, run_id, sequence, type, actor_type, actor_id,
         payload_json, environment, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        eventId, input.taskId, input.runId ?? null, sequence, input.type,
+        eventId, input.automationId, input.runId ?? null, sequence, input.type,
         input.actorType ?? null, input.actorId ?? null, JSON.stringify(input.payload ?? {}),
         input.environment, createdAt
       ]
     );
     const event = { ...input, eventId, sequence, createdAt };
-    recordAutomationNotification(this, event, this.getScheduledSessionTask(input.taskId));
+    recordAutomationNotification(this, event, this.getScheduledSessionTask(input.automationId));
     this.scheduleSave();
     return event;
   }
 
-  listScheduledSessionEvents(taskId, limit = 200) {
+  listScheduledSessionEvents(automationId, limit = 200) {
     return this.selectAll(
-      `SELECT * FROM scheduled_session_events WHERE task_id = ?
+      `SELECT * FROM scheduled_session_events WHERE automation_id = ?
        ORDER BY sequence DESC LIMIT ?`,
-      [taskId, Math.max(1, Math.min(1000, Number(limit) || 200))]
+      [automationId, Math.max(1, Math.min(1000, Number(limit) || 200))]
     ).map(scheduledSessionEventFromRow).reverse();
   }
 }
@@ -487,9 +491,8 @@ function scheduledSessionTaskFromRow(row) {
     backpressureLimit: Number(row.backpressure_limit ?? 100)
   });
   return {
-    taskId: row.task_id,
-    automationId: row.task_id,
-    name: row.name || message.text || row.task_id,
+    automationId: row.automation_id,
+    name: row.name || message.text || row.automation_id,
     logicalSessionId: row.logical_session_id,
     message,
     scheduleType: row.schedule_type,
@@ -542,14 +545,14 @@ function scheduledSessionTaskFromRow(row) {
 function scheduledSessionRunFromRow(row) {
   return {
     runId: row.run_id,
-    taskId: row.task_id,
+    automationId: row.automation_id,
     runKey: row.run_key,
     scheduledFor: row.scheduled_for,
     triggerKind: row.trigger_kind,
     triggerReason: row.trigger_reason,
     status: row.status,
     attemptCount: Number(row.attempt_count ?? 0),
-    agentTaskId: row.agent_task_id,
+    agentOperationId: row.agent_operation_id,
     targetTurnId: row.target_turn_id,
     bindingId: row.binding_id,
     providerSessionId: row.provider_session_id,
@@ -573,7 +576,7 @@ function scheduledSessionRunFromRow(row) {
 function scheduledSessionEventFromRow(row) {
   return {
     eventId: row.event_id,
-    taskId: row.task_id,
+    automationId: row.automation_id,
     runId: row.run_id,
     sequence: Number(row.sequence),
     type: row.type,

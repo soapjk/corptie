@@ -13,8 +13,8 @@ test('edges resolve actual logical Session bindings, omit missing and same-Task 
   const store = {
     selectAll(sql) { assert.match(sql, /status='active'/); return rows; },
     getLogicalSession(id) { return id === 'missing' ? null : { legacySessionId: id }; },
-    getSession(id) { return { taskId: id === 'b' ? 'task-b' : 'task-a' }; }
+    getSession(id) { return { workerSessionId: id === 'b' ? 'task-b' : 'task-a' }; }
   };
   store.records = { taskCollaborationEdges: createTaskCollaborationEdgesRecords(store) };
-  assert.deepEqual(taskCollaborationEdges(store), [{ id: 'valid', sourceTaskId: 'task-a', targetTaskId: 'task-b', sourceSessionId: 'a', targetSessionId: 'b' }]);
+  assert.deepEqual(taskCollaborationEdges(store), [{ id: 'valid', sourceWorkerSessionId: 'task-a', targetWorkerSessionId: 'task-b', sourceSessionId: 'a', targetSessionId: 'b' }]);
 });

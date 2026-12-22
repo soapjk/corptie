@@ -144,7 +144,7 @@ typealias ConsoleProjectFlowingGradientPolicy = CorptieConversation.ConsoleProje
 
 enum ConsoleProjectActivityPolicy {
     static func processingProjectIDs(
-        tasks: [CorptieTask],
+        tasks: [CorptieWorkerSession],
         sessions: [TaskSession]
     ) -> Set<String> {
         let lookup = TaskSessionLookup(sessions: sessions)
@@ -399,7 +399,7 @@ extension ConsoleProjectOutlineHeader: Equatable {
 
 enum ConsoleTaskSelectionPolicy {
     static func isValidSelection(
-        task: CorptieTask,
+        task: CorptieWorkerSession,
         selectedProjectID: String?
     ) -> Bool {
         task.projectId == selectedProjectID
@@ -408,7 +408,7 @@ enum ConsoleTaskSelectionPolicy {
     }
 
     static func session(
-        for task: CorptieTask,
+        for task: CorptieWorkerSession,
         in sessions: [TaskSession]
     ) -> TaskSession? {
         guard let owner = task.logicalSessionId else { return nil }
@@ -423,7 +423,7 @@ enum ConsoleTaskOpenDecision: Equatable {
     case selectSession(id: String)
     case showWithoutSession
 
-    static func resolve(task: CorptieTask, session: TaskSession?) -> Self {
+    static func resolve(task: CorptieWorkerSession, session: TaskSession?) -> Self {
         if let session { return .selectSession(id: session.id) }
         return .showWithoutSession
     }
@@ -431,11 +431,11 @@ enum ConsoleTaskOpenDecision: Equatable {
 
 enum ConsoleSelectionRefreshPolicy {
     static func permitsAutomaticDefaultSelection(
-        selectedTaskID: String?,
+        selectedWorkerSessionID: String?,
         selectedSessionID: String?,
         explicitlyCleared: Bool = false
     ) -> Bool {
-        !explicitlyCleared && selectedTaskID == nil && selectedSessionID == nil
+        !explicitlyCleared && selectedWorkerSessionID == nil && selectedSessionID == nil
     }
 }
 

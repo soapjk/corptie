@@ -4,8 +4,8 @@ import CorptieClientCore
 /// Shared by Detail and the desktop/paired Worktree managers. Approval never
 /// resumes a Git job; the caller owns the separate publication action.
 public struct ConversationIntegrationAcceptance<Actions: View>: View {
-    private let taskID: String
-    private let api: @MainActor () async throws -> ClientTaskHierarchyAPI
+    private let workerSessionID: String
+    private let api: @MainActor () async throws -> ClientWorkerSessionHierarchyAPI
     private let openParent: ((String) -> Void)?
     private let localize: (String) -> String
     private let actions: (TaskIntegrationAcceptanceStatus?) -> Actions
@@ -14,14 +14,14 @@ public struct ConversationIntegrationAcceptance<Actions: View>: View {
     @State private var approval: TaskIntegrationUserApproval?
     @State private var busy = false
     @State private var failure: String?
-    @State private var activeTaskID: String?
+    @State private var activeWorkerSessionID: String?
     @State private var requestToken = UUID()
 
-    public init(taskID: String, api: @escaping @MainActor () async throws -> ClientTaskHierarchyAPI,
+    public init(workerSessionID: String, api: @escaping @MainActor () async throws -> ClientWorkerSessionHierarchyAPI,
                 openParent: ((String) -> Void)? = nil, localize: @escaping (String) -> String = { NSLocalizedString($0, comment: "") },
                 worktreeTarget: String? = nil,
                 @ViewBuilder actions: @escaping (TaskIntegrationAcceptanceStatus?) -> Actions) {
-        self.taskID = taskID; self.api = api; self.openParent = openParent
+        self.workerSessionID = workerSessionID; self.api = api; self.openParent = openParent
         self.localize = localize; self.actions = actions
         self.worktreeTarget = worktreeTarget
     }
@@ -135,15 +135,15 @@ public struct ConversationIntegrationAcceptance<Actions: View>: View {
             }
             if let failure { Text(localize(failure)).font(.caption).foregroundStyle(.orange) }
         }
-        .disabled(busy || activeTaskID != taskID)
-        .task(id: taskID) {
-            activeTaskID = taskID; requestToken = UUID(); status = nil; approval = nil
+        .disabled(busy || activeWorkerSessionID != workerSessionID)
+        .task(id: workerSessionID) {
+            activeWorkerSessionID = workerSessionID; requestToken = UUID(); status = nil; approval = nil
             await load()
         }
-        .onDisappear { activeTaskID = nil; requestToken = UUID() }
+        .onDisappear { activeWorkerSessionID = nil; requestToken = UUID() }
         .sheet(item: $approval) { value in
             IntegrationUserApprovalSheet(approval: value, api: api, localize: localize) { next in
-                guard activeTaskID == value.parentTaskId else { return }
+                guard activeWorkerSessionID == value.parentWorkerSessionId else { return }
                 status = next
             }
         }
@@ -171,31 +171,31 @@ public struct ConversationIntegrationAcceptance<Actions: View>: View {
     }
 
     @MainActor private func load() async {
-        let token = UUID(), scope = taskID
+        let token = UUID(), scope = workerSessionID
         requestToken = token; busy = true
         defer { if requestToken == token { busy = false } }
         do {
             let value = try await api().acceptance(logicalSessionID: scope)
-            guard !Task.isCancelled, requestToken == token, activeTaskID == scope else { return }
+            guard !Task.isCancelled, requestToken == token, activeWorkerSessionID == scope else { return }
             status = value; failure = nil
         } catch {
-            guard !Task.isCancelled, requestToken == token, activeTaskID == scope else { return }
+            guard !Task.isCancelled, requestToken == token, activeWorkerSessionID == scope else { return }
             failure = "无法读取验收状态，请刷新重试。"
         }
     }
 
     @MainActor private func prepare() async {
         guard let revision = status?.hierarchyRevision, let binding = status?.bindingRevision else { return }
-        let token = UUID(), scope = taskID
+        let token = UUID(), scope = workerSessionID
         requestToken = token; busy = true
         defer { if requestToken == token { busy = false } }
         do {
             let value = try await api().prepareManualAcceptance(logicalSessionID: scope, requestID: UUID().uuidString,
                 revision: revision, bindingRevision: binding)
-            guard !Task.isCancelled, requestToken == token, activeTaskID == scope else { return }
+            guard !Task.isCancelled, requestToken == token, activeWorkerSessionID == scope else { return }
             approval = value; failure = nil
         } catch {
-            guard !Task.isCancelled, requestToken == token, activeTaskID == scope else { return }
+            guard !Task.isCancelled, requestToken == token, activeWorkerSessionID == scope else { return }
             failure = "无法准备当前验收版本，请刷新后重试。"
         }
     }
@@ -203,7 +203,7 @@ public struct ConversationIntegrationAcceptance<Actions: View>: View {
 
 private struct IntegrationUserApprovalSheet: View {
     let approval: TaskIntegrationUserApproval
-    let api: @MainActor () async throws -> ClientTaskHierarchyAPI
+    let api: @MainActor () async throws -> ClientWorkerSessionHierarchyAPI
     let localize: (String) -> String
     let approved: (TaskIntegrationAcceptanceStatus) -> Void
     @Environment(\.dismiss) private var dismiss

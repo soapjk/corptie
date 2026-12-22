@@ -124,9 +124,9 @@ test("Worker initial prompts are durably admitted by the authoritative startup a
   const activateIndex = serviceBody.indexOf("activateSession:");
   assert.ok(finalizeIndex >= 0 && activateIndex > finalizeIndex);
   assert.match(serviceBody.slice(activateIndex), /sessionApplicationService\.resumeSession\(session\.id,[\s\S]*purpose:\s*"session-create-finalization"/);
-  assert.match(serviceBody.slice(activateIndex), /await admitInitialTurn\(\{\s*session, taskId, initialPrompt, startupOperationId/);
+  assert.match(serviceBody.slice(activateIndex), /await admitInitialTurn\(\{\s*session, workerSessionId, initialPrompt, startupOperationId/);
   const admission = source.slice(source.indexOf("async function admitInitialTurn"), serviceBegin);
-  assert.match(admission, /await admitReliableSessionMessage\([\s\S]*initialPrompt \?\? taskExecutionPrompt\(await projectService\.getTask\(taskId\)\)/);
+  assert.match(admission, /await admitReliableSessionMessage\([\s\S]*initialPrompt \?\? taskExecutionPrompt\(await projectService\.getWorkerSession\(workerSessionId\)\)/);
   assert.match(admission, /messageId:\s*initialMessageId[\s\S]*deliveryId:/);
 });
 
@@ -163,14 +163,14 @@ test("a replaced Worker Session cannot overwrite its Task lifecycle", async () =
   assert.match(server, /createTaskSessionProjection\(/);
   const projection = await readFile(new URL("../src/application/taskSessionProjection.mjs", import.meta.url), "utf8");
   assert.match(projection, /await store\.settleTaskSessionExecution\(session\.id\)/);
-  assert.doesNotMatch(projection, /store\.getTaskBySessionId|store\.updateTask/);
+  assert.doesNotMatch(projection, /store\.getWorkerSessionBySessionId|store\.updateWorkerSession/);
   const domain = await readFile(new URL("../src/store/providerTerminalDomain.mjs", import.meta.url), "utf8");
   const settleBegin = domain.indexOf("function settleTaskSessionExecution");
-  const settleEnd = domain.indexOf("function settleTaskWorkspaceContinuation", settleBegin);
+  const settleEnd = domain.indexOf("function settleWorkerSessionWorkspaceContinuation", settleBegin);
   const settleBody = domain.slice(settleBegin, settleEnd);
   assert.ok(settleBegin >= 0 && settleEnd > settleBegin);
-  assert.match(settleBody, /task\.current_session_id !== sessionId/);
-  assert.ok(settleBody.indexOf("current_session_id") < settleBody.indexOf("taskExecutionPatch"));
+  assert.match(settleBody, /task\.legacy_session_id !== sessionId/);
+  assert.ok(settleBody.indexOf("legacy_session_id") < settleBody.indexOf("taskExecutionPatch"));
 });
 
 test("every supported streaming Provider isolates lifecycle callback failures", async () => {

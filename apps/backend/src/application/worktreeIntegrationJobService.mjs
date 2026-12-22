@@ -142,7 +142,7 @@ export class WorktreeIntegrationJobService {
     if (binding) options = { ...options, projectGitBinding: binding };
     const inspection = await this.inspectRepositorySummary(repository.id, options);
     const associated = await this.#associate(inspection, { userFacing: true });
-    const inventory = this.store.getTaskDeliveryBinding
+    const inventory = this.store.getWorkerSessionDeliveryBinding
       ? await this.hierarchy.decorateInspection({ ...associated, repositoryId }) : associated;
     return {
       repository: { ...(await this.store.listWorktreeRepositorySummaries(repository.id))[0],
@@ -450,7 +450,7 @@ export class WorktreeIntegrationJobService {
 
   async #buildPlan(repository, options = {}, inspectionOptions = {}) {
     const sourceIds = Array.isArray(options.sourceWorktreeIds) ? options.sourceWorktreeIds : [];
-    const root = options.taskScope?.rootTaskId && await this.store.getTask?.(options.taskScope.rootTaskId);
+    const root = options.taskScope?.rootWorkerSessionId && await this.store.getWorkerSession?.(options.taskScope.rootWorkerSessionId);
     const projectId = root?.project_id ?? options.projectId;
     if (options.projectId && projectId !== options.projectId) throw gitTargetError("PROJECT_GIT_SCOPE_MISMATCH");
     // A one-click selection can consist entirely of unowned local branches.
@@ -756,14 +756,28 @@ export class WorktreeIntegrationJobService {
     if(!row || row.state!=="running" || row.phase!=="code") throw new WorktreeIntegrationJobError("CHILD_DELIVERY_APPROVAL_INVALID","No active approved child delivery.",403);
     const snapshot=JSON.parse(row.snapshot_json), approval=row.approval;
     const shadowReview = (isSessionDelivery(JSON.parse(row.actor_json)) || row.nativeReclamation) && (await this.authorizeShadowDelivery?.(operation.operationId)) === true;
-    if((!shadowReview && (approval?.result!=="succeeded" || approval.taskId!==row.child_task_id || approval.details?.childDelivery?.taskId!==row.child_task_id))
-      || !snapshot.git) throw new WorktreeIntegrationJobError("CHILD_DELIVERY_APPROVAL_INVALID","Delivery evidence does not bind this child version.",403);
+    if((!shadowReview && (approval?.result!=="succeeded" || approval.workerSessionId!==row.child_worker_session_id || approval.details?.childDelivery?.workerSessionId!==row.child_worker_session_id))
+      || !snapshot.git || row.child_worker_session_id!==snapshot.workerSessionId
+      || row.parent_worker_session_id!==snapshot.parentWorkerSessionId
+      || operation.workerSessionId!==snapshot.workerSessionId || operation.parentWorkerSessionId!==snapshot.parentWorkerSessionId
+      || !shadowReview && approval.details.childDelivery.parentWorkerSessionId!==snapshot.parentWorkerSessionId)
+      throw new WorktreeIntegrationJobError("CHILD_DELIVERY_APPROVAL_INVALID","Delivery evidence does not bind this child version.",403);
     const key=`child-delivery:${operation.operationId}:merge:${snapshot.git.headOid}`;
     const prior=(await this.store.getWorktreeIntegrationJobByIdempotencyKey(snapshot.git.repositoryId,key));
     if(prior) return (await this.get(prior.id));
-    const root=(await this.store.getTask(snapshot.parentTaskId)), binding=(await this.store.getTaskDeliveryBinding(root.id));
+    const [root,child,binding,sourceBinding]=await Promise.all([
+      this.store.getWorkerSession(snapshot.parentWorkerSessionId), this.store.getWorkerSession(snapshot.workerSessionId),
+      this.store.getWorkerSessionDeliveryBinding(snapshot.parentWorkerSessionId), this.store.getWorkerSessionDeliveryBinding(snapshot.workerSessionId)
+    ]);
+    if (!root || !child || root.archived || child.archived || root.deletion_status || child.deletion_status
+      || root.project_id!==snapshot.projectId || child.project_id!==root.project_id || child.parent_logical_session_id!==root.id
+      || !binding || !sourceBinding || binding.worktree_id===sourceBinding.worktree_id
+      || binding.repository_id!==snapshot.git.repositoryId || sourceBinding.repository_id!==snapshot.git.repositoryId
+      || binding.worktree_id!==snapshot.git.parentWorktreeId || sourceBinding.worktree_id!==snapshot.git.worktreeId
+      || binding.binding_revision!==snapshot.git.parentBindingRevision || sourceBinding.binding_revision!==snapshot.git.bindingRevision)
+      throw new WorktreeIntegrationJobError("TASK_DELIVERY_BINDING_CHANGED","The approved child or parent Worktree changed.",409);
     const options={operationType:"merge",sourceWorktreeIds:[snapshot.git.worktreeId],targetWorktreeId:binding.worktree_id,
-      taskScope:{version:1,rootTaskId:root.id,action:"merge_children",expectedHierarchyRevision:root.hierarchy_revision,
+      taskScope:{version:1,rootWorkerSessionId:root.id,action:"merge_children",expectedHierarchyRevision:root.hierarchy_revision,
         expectedBindingRevision:binding.binding_revision}};
     return deliveryMergeTarget.run({target:binding.worktree_id, stoppedSource:snapshot.version === 3 ? snapshot.git.worktreeId : null}, async()=>{
     const candidate=await this.createCandidate(snapshot.git.repositoryId,options);
@@ -784,7 +798,7 @@ export class WorktreeIntegrationJobService {
       if (!match || plan.targetWorktreeId !== git.parentWorktreeId || plan.sourceWorktreeIds?.length !== 1
           || plan.sourceWorktreeIds[0] !== git.worktreeId) continue;
       const row = await this.store.readApprovedChildDeliveryRow(match[1]);
-      if (row?.child_task_id !== operation.taskId || row.parent_task_id !== operation.parentTaskId
+      if (row?.child_worker_session_id !== operation.workerSessionId || row.parent_worker_session_id !== operation.parentWorkerSessionId
           || (row.operation_id !== operation.operationId && row.state !== "superseded")) continue;
       // Only retire pre-write contention and collisions rejected by Git. A
       // preserved merge, rollback, or unresolved external effect has its own recovery.
@@ -795,7 +809,7 @@ export class WorktreeIntegrationJobService {
         || /a standalone commit is running/i.test(job.error ?? "");
       const collision = diagnostic?.code === "UNTRACKED_MERGE_DECISION_REQUIRED"
         || /untracked working tree files would be overwritten by merge/i.test(job.error ?? "");
-      if ((!contention && !collision) || job.details.conflictResolution?.sessionId || job.details.conflictAutomation?.taskId
+      if ((!contention && !collision) || job.details.conflictResolution?.sessionId || job.details.conflictAutomation?.workerSessionId
           || job.details.operationOutcome || job.phase.startsWith("rollback_")) continue;
       if (match[2] !== git.headOid && !await containsSource(match[2])) continue;
       if (this.activeJobs.has(job.id)) continue;
@@ -2077,7 +2091,7 @@ export class WorktreeIntegrationJobService {
             ...job.details,
             conflictAutomation: {
               ...job.details.conflictAutomation,
-              taskId: created.taskId, sessionId: created.sessionId, sessionName: created.sessionName,
+              workerSessionId: created.workerSessionId, sessionId: created.sessionId, sessionName: created.sessionName,
               agentId: created.agentId, agentName: created.agentName,
               workspaceId: sessionWorkspace.worktreeId, workspacePath: sessionWorkspace.path
             }
@@ -2221,7 +2235,7 @@ export class WorktreeIntegrationJobService {
           ...job.details,
           conflictAutomation: {
             ...job.details.conflictAutomation,
-            taskId: created.taskId,
+            workerSessionId: created.workerSessionId,
             sessionId: created.sessionId,
             sessionName: created.sessionName ?? null,
             agentId: created.agentId,
@@ -2236,7 +2250,7 @@ export class WorktreeIntegrationJobService {
             worktreeId: item.worktreeId,
             conflictKey,
             workspace,
-            taskId: created.taskId,
+            workerSessionId: created.workerSessionId,
             sessionId: created.sessionId,
             sessionName: created.sessionName ?? null,
             agentId: created.agentId,
@@ -3118,7 +3132,7 @@ export class WorktreeIntegrationJobService {
           statusSummary: tree.statusSummary ?? "", dirty: tree.dirty === true, changedFiles: tree.changedFiles ?? [], commitProtection: null,
           mergeStatus: index === 0 ? "not_needed" : "pending", mergeMainHead: null, resolutionHead: null, conflictFiles: [], error: null };
       });
-      const group = graph.groups.find(value => value.rootTaskId === step.rootTaskId);
+      const group = graph.groups.find(value => value.rootWorkerSessionId === step.rootWorkerSessionId);
       const plan = { ...job.details.plan, operationType: "merge", taskScope: group ? { ...group.scope,
         action: step.kind === "merge_children" ? "merge_children" : step.kind === "promote_parent" ? "promote_parent" : "sync_main" } : null,
         sourceWorktreeIds: step.sourceWorktreeIds, targetWorktreeId: target.worktreeId, targetBranchName: target.branchName,
@@ -3196,7 +3210,7 @@ export class WorktreeIntegrationJobService {
 
   async #cleanupConflictSession(job) {
     const owner = job.details.conflictAutomation;
-    if (owner?.cleanup?.state === "completed" || job.status !== "completed" || !owner?.taskId || !owner.sessionId || !this.reclaimConflictTask) return job;
+    if (owner?.cleanup?.state === "completed" || job.status !== "completed" || !owner?.workerSessionId || !owner.sessionId || !this.reclaimConflictTask) return job;
     const pending = this.conflictCleanupRuns.get(job.id);
     if (pending) return pending;
     const run = this.#recordConflictCleanup(job);
@@ -3747,7 +3761,7 @@ export class WorktreeIntegrationJobService {
       if (instruction?.targetTurnId && operation.source?.userInputItemId &&
           operation.source.userInputTurnId === instruction.targetTurnId) instruction = operation;
     }
-    const wait = await this.store.readConflictDecisionWait?.(resolution.taskId, resolution.sessionId, instruction?.taskId ?? resolution.instructionId);
+    const wait = await this.store.readConflictDecisionWait?.(resolution.workerSessionId, resolution.sessionId, instruction?.taskId ?? resolution.instructionId);
     if (wait?.answering) return job;
     if (instruction && ["failed", "cancelled"].includes(instruction.status)) {
       return (await this.#rejectConflictResolution(job, item, resolution, {
@@ -3904,22 +3918,23 @@ export class WorktreeIntegrationJobService {
       const logical = association.logicalSessionId && this.store.getLogicalSession
         ? (await this.store.getLogicalSession(association.logicalSessionId))
         : null;
-      const taskId = association.taskId ?? session?.taskId ?? logical?.taskId ?? null;
-      const task = taskId ? (await this.store.getTask(taskId)) : null;
+      const workerSessionId = association.workerSessionId ?? session?.workerSessionId ?? logical?.workerSessionId ?? null;
+      const task = workerSessionId ? (await this.store.getWorkerSession(workerSessionId)) : null;
       const active = session ? this.isSessionActive(session) : association.active === true;
       // Only an explicitly archived, settled Session can release its own route.
-      if (session?.archived === true && association.logicalSessionId && session.taskId === taskId
+      if (session?.archived === true && association.logicalSessionId && (session.workerSessionId ?? null) === workerSessionId
+        && (!workerSessionId || workerSessionId === association.logicalSessionId && task?.legacy_session_id === session.id)
         && logical?.legacySessionId === session.id && logical.activeWorkspaceId === worktree.worktreeId) {
         if (!active && !association.active) {
           releasableLogicalSessionIds.push(association.logicalSessionId);
           return null;
         }
-        return { ...association, active: true, taskId: null, taskTitle: null };
+        return { ...association, active: true, workerSessionId: null, taskTitle: null };
       }
       return {
         ...association,
         active,
-        taskId: task?.id ?? taskId,
+        workerSessionId: task?.id ?? workerSessionId,
         taskTitle: task?.title ?? null
       };
     })).filter(Boolean);
@@ -3997,9 +4012,9 @@ export function worktreeDeletionBlocker(worktree) {
   if (worktree.mergedIntoMain !== true) return blocker("NOT_MERGED_INTO_MAIN", "This Worktree has commits that are not merged into main.");
   if (worktree.isDetached || !worktree.branchName) return blocker("WORKTREE_BRANCH_AMBIGUOUS", "The branch for this Worktree cannot be determined safely.");
   const associations = worktree.associations ?? [];
-  const taskAssociations = associations.filter((association) => association.taskId);
+  const taskAssociations = associations.filter((association) => association.workerSessionId);
   if (taskAssociations.length > 0) {
-    const labels = associationLabels(taskAssociations, "taskTitle", "taskId");
+    const labels = associationLabels(taskAssociations, "taskTitle", "workerSessionId");
     return blocker(
       "TASK_ASSOCIATED",
       `This Worktree is still associated with ${pluralizedAssociation("Session", labels)}. Archive or move ${labels.length === 1 ? "it" : "them"} before deleting the Worktree.`
@@ -4681,7 +4696,7 @@ function presentCollisionPage(job, collisionOffset) {
       files:presented.commitPolicyBlocker.files.map(file=>({...file,supportedActions:[...MARKDOWN_COMMIT_ACTIONS]}))}} : {}),
     ...(details.graphExecution ? { graphExecution: { phase: details.graphExecution.phase, index: details.graphExecution.index,
       acceptanceSessionId: details.graphExecution.steps[details.graphExecution.index]?.kind === "acceptance"
-        ? details.graphExecution.reviewedItems.find(item => item.worktreeId === details.graphExecution.steps[details.graphExecution.index].targetWorktreeId)?.associations?.find(item => item.taskId === details.graphExecution.steps[details.graphExecution.index].rootTaskId)?.sessionId
+        ? details.graphExecution.reviewedItems.find(item => item.worktreeId === details.graphExecution.steps[details.graphExecution.index].targetWorktreeId)?.associations?.find(item => item.workerSessionId === details.graphExecution.steps[details.graphExecution.index].rootWorkerSessionId)?.sessionId
           ?? details.graphExecution.steps[details.graphExecution.index].acceptanceSessionId ?? null : null,
       steps: details.graphExecution.steps.map(({ items, ...step }) => step) },
       progress: { completed: details.graphExecution.steps.filter(step => step.status === "completed").length,

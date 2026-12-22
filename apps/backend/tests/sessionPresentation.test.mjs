@@ -141,7 +141,7 @@ test("stored Task, Project, and Agent bindings survive a third-party Provider re
       title: "Stored",
       agentId: "agent:liang",
       projectId: "work:poly",
-      taskId: "task:poly",
+      workerSessionId: "logical:poly",
       sessionKind: "worker",
       external: {}
     }
@@ -149,7 +149,7 @@ test("stored Task, Project, and Agent bindings survive a third-party Provider re
 
   assert.equal(merged.agentId, "agent:liang");
   assert.equal(merged.projectId, "work:poly");
-  assert.equal(merged.taskId, "task:poly");
+  assert.equal(merged.workerSessionId, "logical:poly");
   assert.equal(merged.sessionKind, "worker");
 });
 
@@ -321,7 +321,7 @@ test("the archived session list applies the shared explicit and Worker lifecycle
     codexSessions: [
       { id: "codex:archived", archived: true },
       { id: "codex:active", archived: false },
-      { id: "codex:completed-worker", sessionKind: "worker", taskStatus: "done", archived: false },
+      { id: "codex:completed-worker", sessionKind: "worker", workerSessionStatus: "done", archived: false },
       { id: "codex:history-without-archive-marker" }
     ],
     mockSessions: [{ id: "mock:a" }]
@@ -347,7 +347,7 @@ test("the active session list excludes every effectively archived session", () =
     ],
     codexSessions: [
       { id: "codex:active", archived: false },
-      { id: "codex:completed-worker", sessionKind: "worker", taskStatus: "completed" },
+      { id: "codex:completed-worker", sessionKind: "worker", workerSessionStatus: "completed" },
       { id: "codex:legacy-active" }
     ],
     mockSessions: [{ id: "mock:active" }]

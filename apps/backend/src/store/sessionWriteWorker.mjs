@@ -21,7 +21,7 @@ parentPort.on('message',({requestId,operation,input})=>{
         return store.createUserMessageDelivery(input);
       });
     } else if (operation==='claimSessionWork') {
-      result=store.runInTransaction(()=>store.claimAgentTask(input.taskId));
+      result=store.runInTransaction(()=>store.claimAgentTask(input.operationId));
     } else throw new Error('Unsupported Session write operation');
     const payload=new TextEncoder().encode(JSON.stringify(result));
     parentPort.postMessage({type:'result',requestId,payload, readTables: store.db.dependencies("read"), writeTables: store.db.dependencies("write")},[payload.buffer]);

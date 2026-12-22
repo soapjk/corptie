@@ -18,7 +18,7 @@ export const creationScenes = Object.freeze(["chat", "childTask", "shadow", "pro
 
 export function taskCreationScene(task) {
   if (task?.processing_source || task?.processingSource) return "temporaryProcessing";
-  return task?.parent_task_id || task?.parentTaskId ? "childTask" : "task";
+  return task?.parent_logical_session_id || task?.parentWorkerSessionId ? "childTask" : "task";
 }
 
 export function normalizeSelection(input = {}) {

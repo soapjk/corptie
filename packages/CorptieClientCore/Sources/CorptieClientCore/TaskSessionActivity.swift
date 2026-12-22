@@ -9,16 +9,16 @@ public struct TaskActivityBinding: Sendable {
     }
 
     public let key: Key
-    private let taskID: String
+    private let workerSessionID: String
     private let projectID: String
     private let purpose: SessionPurpose
 
-    public init?(taskID: String, projectID: String, logicalSessionID: String?, currentSessionID: String?,
-                 archived: Bool, lifecycleState: String, purpose: SessionPurpose?) {
+    public init?(workerSessionID: String, projectID: String, logicalSessionID: String?, currentSessionID: String?,
+                 archived: Bool, lifecycleState: String, purpose: SessionPurpose?, processingSource: String? = nil) {
         let purpose = purpose ?? .ordinary
-        guard !archived, purpose.isVisibleInSessionList(workerTaskID: taskID),
-              !taskID.isEmpty, !projectID.isEmpty else { return nil }
-        self.taskID = taskID
+        guard !archived, purpose.isVisibleInSessionList(workerSessionID: workerSessionID, processingSource: processingSource),
+              !workerSessionID.isEmpty, !projectID.isEmpty else { return nil }
+        self.workerSessionID = workerSessionID
         self.projectID = projectID
         self.purpose = purpose
         if let logicalSessionID, !logicalSessionID.isEmpty {
@@ -31,15 +31,15 @@ public struct TaskActivityBinding: Sendable {
     }
 
     /// Call only with the exact row or unique logical projection selected by
-    /// `key`. Matching taskId alone could select a previous run of the Task.
-    public func matches(taskID: String?, projectID: String?, kind: String?, purpose: SessionPurpose?,
+    /// `key`. A previous runtime projection may share the worker ID.
+    public func matches(workerSessionID: String?, projectID: String?, kind: String?, purpose: SessionPurpose?,
                         archived: Bool, lifecycleState: String?) -> Bool {
         guard !archived, projectID == self.projectID,
               (purpose ?? .ordinary) == self.purpose, kind == nil || kind == "worker" else { return false }
-        // Integration workers must carry the dedicated task link on both sides.
-        if self.purpose == .temporaryProcessing { return kind == "worker" && taskID == self.taskID }
-        if let taskID { return taskID == self.taskID }
-        // Session-owned workers may no longer have a historical Task link.
+        // Integration workers must carry the explicit worker ID on both sides.
+        if self.purpose == .temporaryProcessing { return kind == "worker" && workerSessionID == self.workerSessionID }
+        if let workerSessionID { return workerSessionID == self.workerSessionID }
+        // A uniquely resolved worker projection may omit a redundant owner field.
         if case .logical = key { return kind == "worker" }
         return false
     }

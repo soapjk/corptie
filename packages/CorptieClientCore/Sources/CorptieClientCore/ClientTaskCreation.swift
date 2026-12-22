@@ -1,6 +1,6 @@
 import Foundation
 
-public struct ClientTaskCreation: Codable, Sendable {
+public struct ClientWorkerSessionCreation: Codable, Sendable {
     public let requestId: String
     public let projectId: String
     public let title: String
@@ -9,8 +9,7 @@ public struct ClientTaskCreation: Codable, Sendable {
     public var priority: String?
     public var model: String?
     public var reasoningLevel: String?
-    public var parentTaskId: String?
-    public var parentLogicalSessionId: String?
+    public var parentWorkerSessionId: String?
 
     // Decode legacy requests, but new requests never use the parent's general
     // resource revision as a creation precondition.
@@ -21,9 +20,9 @@ public struct ClientTaskCreation: Codable, Sendable {
     }
 
     /// The desktop bridge derives the actor from the loopback connection.
-    /// Its existing task ID doubles as the operation's idempotency key.
+    /// The reserved worker session ID doubles as the idempotency key.
     public struct DirectUserRequest: Encodable, Sendable {
-        let input: ClientTaskCreation
+        let input: ClientWorkerSessionCreation
         private enum Keys: CodingKey { case id, idempotencyKey }
         public func encode(to encoder: Encoder) throws {
             var values = encoder.container(keyedBy: Keys.self)
@@ -44,8 +43,8 @@ public struct ClientTaskCreation: Codable, Sendable {
         try values.encodeIfPresent(priority, forKey: .priority)
         try values.encodeIfPresent(model, forKey: .model)
         try values.encodeIfPresent(reasoningLevel, forKey: .reasoningLevel)
-        if parentTaskId != nil || parentLogicalSessionId != nil {
-            try values.encode(ClientSessionOwnershipContract.requireLogicalID(parentLogicalSessionId), forKey: .parentLogicalSessionId)
+        if let parentWorkerSessionId {
+            try values.encode(ClientSessionOwnershipContract.requireLogicalID(parentWorkerSessionId), forKey: .parentWorkerSessionId)
         }
     }
 
@@ -66,25 +65,29 @@ public struct ClientTaskCreation: Codable, Sendable {
         case priority
         case model
         case reasoningLevel
-        case parentLogicalSessionId
-        case parentTaskId
+        case parentWorkerSessionId
+        // Read-only keys from persisted requests. A legacy-only parent must
+        // fail the logical ID check on submission, never create a root instead.
+        case parentLogicalSessionId, parentTaskId
     }
 }
 
-public struct ClientTaskCreationResult: Codable, Sendable, Equatable {
-    public var logicalSessionId: String? = nil
-    public let taskId: String
+public struct ClientWorkerSessionCreationResult: Codable, Sendable, Equatable {
+    /// Old offline receipts may have only a runtime row. Keep it navigable
+    /// without using the row ID or an obsolete task key as write authority.
+    public let workerSessionId: String?
+    public var logicalSessionId: String? { workerSessionId }
     public let sessionId: String
     public let projectId: String
     public var startupOperationId: String?
-    public var deliverySessionID: String { logicalSessionId.flatMap { $0.isEmpty ? nil : $0 } ?? sessionId }
-    public init(taskId: String, sessionId: String, projectId: String, startupOperationId: String? = nil) {
-        self.taskId = taskId; self.sessionId = sessionId; self.projectId = projectId
+    public var deliverySessionID: String { workerSessionId ?? sessionId }
+    public init(workerSessionId: String, sessionId: String, projectId: String, startupOperationId: String? = nil) {
+        self.workerSessionId = workerSessionId; self.sessionId = sessionId; self.projectId = projectId
         self.startupOperationId = startupOperationId
     }
 }
 
-public struct ClientTaskCreationOptions: Decodable, Sendable {
+public struct ClientWorkerSessionCreationOptions: Decodable, Sendable {
     public struct Resource: Decodable, Sendable, Identifiable {
         public let id: String
         public let name: String
@@ -133,7 +136,7 @@ public struct ClientTaskCreationOptions: Decodable, Sendable {
     }
 }
 
-extension ClientTaskCreation {
+extension ClientWorkerSessionCreation {
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         requestId = try values.decode(String.self, forKey: .requestId)
@@ -144,27 +147,31 @@ extension ClientTaskCreation {
         priority = try values.decodeIfPresent(String.self, forKey: .priority)
         model = try values.decodeIfPresent(String.self, forKey: .model)
         reasoningLevel = try values.decodeIfPresent(String.self, forKey: .reasoningLevel)
-        parentTaskId = try values.decodeIfPresent(String.self, forKey: .parentTaskId)
-        parentLogicalSessionId = try values.decodeIfPresent(String.self, forKey: .parentLogicalSessionId)
+        parentWorkerSessionId = try values.decodeIfPresent(String.self, forKey: .parentWorkerSessionId)
+            ?? values.decodeIfPresent(String.self, forKey: .parentLogicalSessionId)
+            ?? values.decodeIfPresent(String.self, forKey: .parentTaskId)
     }
 }
 
-extension ClientTaskCreationResult {
+extension ClientWorkerSessionCreationResult {
     private enum CodingKeys: String, CodingKey {
-        case taskId, logicalSessionId, sessionId, projectId, startupOperationId
+        case workerSessionId, sessionId, projectId, startupOperationId
     }
+    private enum OwnershipKeys: CodingKey { case logicalSessionId }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        taskId = try values.decode(String.self, forKey: .taskId)
-        logicalSessionId = try values.decodeIfPresent(String.self, forKey: .logicalSessionId)
+        let worker = try values.decodeIfPresent(String.self, forKey: .workerSessionId)
+        let owner = try decoder.container(keyedBy: OwnershipKeys.self).decodeIfPresent(String.self, forKey: .logicalSessionId)
+        if let worker, let owner, worker != owner { throw ClientConnectionError.invalidResponse }
+        workerSessionId = (worker ?? owner).flatMap { $0.isEmpty ? nil : $0 }
         sessionId = try values.decode(String.self, forKey: .sessionId)
         projectId = try values.decode(String.self, forKey: .projectId)
         startupOperationId = try values.decodeIfPresent(String.self, forKey: .startupOperationId)
     }
 }
 
-extension ClientTaskCreationOptions {
+extension ClientWorkerSessionCreationOptions {
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)

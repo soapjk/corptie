@@ -34,10 +34,10 @@ test("accepted automatic delivery removes the exact child Worktree and branch, w
       const manager=new GitWorkspaceManager({store:projectWorkspaceTestStore(f.store),transitions:{}});
       const agent=f.store.createAgent({name:"Delivery",role:"independentContributor"});
       const project=f.store.createProject({name:"Delivery",workspaceId:f.store.getGitRepository(f.repositoryId).workspaceId,contributorAgentIds:[agent.agentId]});
-      const parent=f.store.createTask({projectId:project.id,title:"Parent"});
+      const parent=f.store.createWorkerSession({projectId:project.id,title:"Parent"});
       const parentPath=join(f.directory,"parent"),childPath=join(f.directory,"child");
       await git(["worktree","add","-b","delivery-parent",parentPath],f.repository);
-      const child=f.store.createTask({projectId:project.id,title:"Child",parentTaskId:parent.id},{},{expectedParentResourceVersion:f.store.getTask(parent.id).resource_version});
+      const child=f.store.createWorkerSession({projectId:project.id,title:"Child",parentWorkerSessionId:parent.id},{},{expectedParentResourceVersion:f.store.getWorkerSession(parent.id).ownership_revision});
       await git(["worktree","add","-b","delivery-child",childPath,"delivery-parent"],f.repository);
       await writeFile(join(childPath,"feature.js"),"export const delivered = true;\n");
       await git(["add","feature.js"],childPath);await git(["commit","-m","child code"],childPath);
@@ -46,7 +46,7 @@ test("accepted automatic delivery removes the exact child Worktree and branch, w
       const trees=await manager.store.listGitWorktrees(f.repositoryId);
       for(const [task,branch] of [[parent,"delivery-parent"],[child,"delivery-child"]]) {
         const tree=trees.find(tree=>tree.branchName===branch);
-        f.store.db.run(`INSERT INTO task_delivery_worktrees (task_id,repository_id,worktree_id,startup_operation_id,created_at,updated_at)
+        f.store.db.run(`INSERT INTO session_delivery_worktrees (worker_session_id,repository_id,worktree_id,startup_operation_id,created_at,updated_at)
           VALUES (?,?,?,'test:delivery','now','now')`,[task.id,f.repositoryId,tree.worktreeId]);
       }
       if (!interruptBranchCleanup) {
@@ -54,11 +54,11 @@ test("accepted automatic delivery removes the exact child Worktree and branch, w
         const dependency = join(childPath, "packages/server-auth/node_modules/better-sqlite3");
         await mkdir(dependency, { recursive: true });
         await writeFile(join(childPath, relativePath), "dependency documentation");
-        const binding = f.store.getTaskDeliveryBinding(child.id);
+        const binding = f.store.getWorkerSessionDeliveryBinding(child.id);
         const releases = [];
         manager.onDirectCommitReleased = id => releases.push(id);
         await assert.rejects(manager.prepareChildDeliveryCommit({
-          taskId:child.id,parentTaskId:parent.id,repositoryId:f.repositoryId,worktreeId:binding.worktree_id,
+          workerSessionId:child.id,parentWorkerSessionId:parent.id,repositoryId:f.repositoryId,worktreeId:binding.worktree_id,
           bindingRevision:binding.binding_revision,path:await realpath(childPath),revalidate:()=>{},verifyPromotion:async()=>false
         }), error => error.code === "GIT_ARTIFACT_POLICY_REJECTED" && error.message.includes(relativePath)
           && error.violations.some(v => v.path === relativePath && v.code === "GIT_MARKDOWN_PROMOTION_REQUIRED"));
@@ -68,10 +68,10 @@ test("accepted automatic delivery removes the exact child Worktree and branch, w
         await rm(dependency, { recursive: true });
       }
       if (!interruptBranchCleanup) {
-        const binding = f.store.getTaskDeliveryBinding(child.id);
+        const binding = f.store.getWorkerSessionDeliveryBinding(child.id);
         await git(["mv","feature.js","renamed.js"],childPath);
         await manager.prepareChildDeliveryCommit({
-          taskId: child.id, parentTaskId: parent.id, repositoryId: f.repositoryId,
+          workerSessionId: child.id, parentWorkerSessionId: parent.id, repositoryId: f.repositoryId,
           worktreeId: binding.worktree_id, bindingRevision: binding.binding_revision,
           path: await realpath(childPath), reclaiming: true, revalidate() {}, prepareProtection() {}
         });
@@ -82,7 +82,7 @@ test("accepted automatic delivery removes the exact child Worktree and branch, w
       let delivery;
       const deletion=new TaskDeletionService({store:projectWorkspaceTestStore(f.store),
         authorize:({actor,task})=>actor?.type==="child_delivery" && delivery.authorizesCleanup(task.id,actor.id),
-        inspectWorktree:ops.inspectTaskWorktree,removeWorktree:ops.removeTaskDeletionWorktree,
+        inspectWorktree:ops.inspectWorkerSessionWorktree,removeWorktree:ops.removeWorkerSessionDeletionWorktree,
         deleteSession:async()=>assert.fail("no Sessions"),handleArtifacts:async()=>({disposition:"retain"})});
       delivery=new ChildTaskDeliveryService({store:projectWorkspaceTestStore(f.store),gitWorkspaces:manager,jobs:{
           async retireDeliveredJobs(operation) {
@@ -100,7 +100,7 @@ test("accepted automatic delivery removes the exact child Worktree and branch, w
       };
       const mainBefore=(await gitOutput(["rev-parse","HEAD"],f.repository)).trim();
       const receipt=await completion.issueMacOSIntent(child.id,{requestId:"automatic:accept",interactionId:"automatic:click",uiSurface:"child_delivery_confirmation",
-        displayedTaskId:child.id,displayedTaskTitle:child.title},{type:"user",id:"user:local-macos"});
+        displayedWorkerSessionId:child.id,displayedWorkerSessionTitle:child.title},{type:"user",id:"user:local-macos"});
       const accepted=await completion.approveFromMacOS(child.id,{requestId:receipt.requestId,intentToken:receipt.intentToken,idempotencyKey:"automatic:complete"});
       const id=accepted.childDelivery.operationId;
       await drainChildEffects(delivery);
@@ -111,7 +111,7 @@ test("accepted automatic delivery removes the exact child Worktree and branch, w
       }
       const result=await delivery.read(id);
       assert.equal(result.state,"completed",result.errorMessage);
-      assert.equal(f.store.getTask(child.id),null);assert.ok(f.store.getTask(parent.id));
+      assert.equal(f.store.getWorkerSession(child.id),null);assert.ok(f.store.getWorkerSession(parent.id));
       assert.equal(await manager.gitSucceeds(f.repository,["show-ref","--verify","refs/heads/delivery-child"]),false);
       assert.equal((await gitOutput(["rev-parse","HEAD"],f.repository)).trim(),mainBefore);
       assert.equal(await readFile(join(parentPath,interruptBranchCleanup ? "feature.js" : "renamed.js"),"utf8"),"export const delivered = true;\n");
@@ -127,14 +127,14 @@ test("child deletion uses parent delivery and safely retries partial Git cleanup
       const agent = f.store.createAgent({ name: "Delete_worker", role: "independentContributor" });
       const project = f.store.createProject({ name: "Delete_children", workspaceId: f.store.getGitRepository(f.repositoryId).workspaceId,
         contributorAgentIds: [agent.agentId] });
-      const parent = f.store.createTask({ id: "task:parent", projectId: project.id, title: "Parent", mainAgentId: agent.agentId });
+      const parent = f.store.createWorkerSession({ id: "session:parent", projectId: project.id, title: "Parent", mainAgentId: agent.agentId });
       const parentPath = join(f.directory, "parent");
       await git(["worktree", "add", "-b", "parent-development", parentPath], f.repository);
       await writeFile(join(parentPath, "parent.txt"), "parent feature\n");
       await git(["add", "parent.txt"], parentPath);
       await git(["commit", "-m", "parent feature"], parentPath);
-      const child = f.store.createTask({ id: "task:child", projectId: project.id, title: "Child", parentTaskId: parent.id }, {},
-        { expectedParentResourceVersion: f.store.getTask(parent.id).resource_version });
+      const child = f.store.createWorkerSession({ id: "session:child", projectId: project.id, title: "Child", parentWorkerSessionId: parent.id }, {},
+        { expectedParentResourceVersion: f.store.getWorkerSession(parent.id).ownership_revision });
       const childPath = join(f.directory, "child");
       await git(["worktree", "add", "-b", "child-deletion", childPath, "parent-development"], f.repository);
       const base = (await gitOutput(["rev-parse", "HEAD"], childPath)).trim();
@@ -149,15 +149,15 @@ test("child deletion uses parent delivery and safely retries partial Git cleanup
       const trees = await manager.store.listGitWorktrees(f.repositoryId);
       const parentTree = trees.find(t => t.branchName === "parent-development"), childTree = trees.find(t => t.branchName === "child-deletion");
       for (const [task, tree, baseTree] of [[parent, parentTree, null], [child, childTree, parentTree]]) {
-        f.store.db.run(`INSERT INTO task_delivery_worktrees
-          (task_id,repository_id,worktree_id,startup_operation_id,base_worktree_id,base_commit_oid,created_at,updated_at)
+        f.store.db.run(`INSERT INTO session_delivery_worktrees
+          (worker_session_id,repository_id,worktree_id,startup_operation_id,base_worktree_id,base_commit_oid,created_at,updated_at)
           VALUES (?,?,?,'test:startup',?,?,?,?)`, [task.id, f.repositoryId, tree.worktreeId, baseTree?.worktreeId ?? null,
           baseTree ? base : null, "now", "now"]);
       }
       const ops = createTaskWorktreeOperations({store:projectWorkspaceTestStore(f.store), gitWorkspaces: manager,
         repositoryApplicationService: { requireRepository: async () => ({ mainPath: f.repository }) }, emitEvent() {} });
       const deletion = new TaskDeletionService({ store: projectWorkspaceTestStore(f.store), authorize: ({ actor }) => actor?.type === "user",
-        inspectWorktree: ops.inspectTaskWorktree, removeWorktree: ops.removeTaskDeletionWorktree,
+        inspectWorktree: ops.inspectWorkerSessionWorktree, removeWorktree: ops.removeWorkerSessionDeletionWorktree,
         deleteSession: async () => assert.fail("No Sessions in this fixture"), handleArtifacts: async () => ({}) });
       const actor = { type: "user", id: "user:paired-device:fixture" };
       const plan = await deletion.inspect(child.id, actor);
@@ -198,8 +198,8 @@ test("child deletion uses parent delivery and safely retries partial Git cleanup
         result = (await deletion.getOperation(accepted.operation.operationId));
       }
       assert.equal(result.state, "succeeded", result.errorMessage);
-      assert.equal(f.store.getTask(child.id), null);
-      assert.equal(f.store.getTaskDeliveryBinding(child.id), null);
+      assert.equal(f.store.getWorkerSession(child.id), null);
+      assert.equal(f.store.getWorkerSessionDeliveryBinding(child.id), null);
       assert.equal(await manager.gitSucceeds(f.repository, ["show-ref", "--verify", "refs/heads/child-deletion"]), false);
       assert.equal((await deletion.inspect(parent.id, actor)).blockers.some(b => b.code === "TASK_HAS_CHILDREN"), false);
       assert.equal((await gitOutput(["rev-parse", "HEAD"], parentPath)).trim(), parentHead);
@@ -484,15 +484,15 @@ test("quick cleanup rejects hidden data, unmerged commits and changed HEAD and u
   const {worktrees}=await createGitWorkspaceSnapshot(f.repository);
   const source=worktrees.find(tree=>!tree.isMain), main=worktrees.find(tree=>tree.isMain);
   const path=await realpath(f.activeWorktree);
-  const task={id:"task:safe",deletion_status:"deleting"};
-  const target={taskId:task.id,repositoryId:f.repositoryId,worktreeId:source.worktreeId,
+  const task={id:"session:safe",deletion_status:"deleting"};
+  const target={workerSessionId:task.id,repositoryId:f.repositoryId,worktreeId:source.worktreeId,
     path,branchName:source.branchName,headOid:source.headOid,directoryIdentity:await deletionDirectoryIdentity(path)};
-  const operation={operationId:"delete",taskId:task.id,state:"running",input:{quickCleanup:true,mode:"safe",target,actor:{type:"user",id:"user:local-macos"}}};
+  const operation={operationId:"delete",workerSessionId:task.id,state:"running",input:{quickCleanup:true,mode:"safe",target,actor:{type:"user",id:"user:local-macos"}}};
   const manager=new GitWorkspaceManager({store:{
-    getTask:()=>task,getTaskDeletionOperation:()=>operation,updateTaskDeletionOperation:()=>{},
+    getWorkerSession:()=>task,getWorkerSessionDeletionOperation:()=>operation,updateWorkerSessionDeletionOperation:()=>{},
     listLogicalSessionsByWorkspaceId:()=>[],getGitWorktree:id=>worktrees.find(tree=>tree.worktreeId===id),
-    listGitWorktrees:()=>worktrees,getTaskDeliveryBinding:()=>({worktree_id:source.worktreeId,repository_id:f.repositoryId}),
-    readTaskDeletionRecoveryScope:()=>({source,main,sessions:[]})
+    listGitWorktrees:()=>worktrees,getWorkerSessionDeliveryBinding:()=>({worktree_id:source.worktreeId,repository_id:f.repositoryId}),
+    readWorkerSessionDeletionRecoveryScope:()=>({source,main,sessions:[]})
   }});
   manager.taskDeletionProcessProbe=async()=>[];
   const remove=()=>manager.removeWorktreeForRepository({repositoryId:f.repositoryId,workingDirectory:f.repository,
@@ -527,29 +527,29 @@ test("conflict cleanup follows the actual task branch as it advances, independen
     const source = worktrees.find(tree => tree.branchName === "feature/session-worktree");
     const goal = worktrees.find(tree => tree.branchName === "task/goal");
     const main = worktrees.find(tree => tree.isMain);
-    const task = { id: "task:integration_conflicts:one", lifecycle_state: "completed", deletion_status: "deleting" };
+    const task = { id: "session:integration_conflicts:one", lifecycle_state: "completed", deletion_status: "deleting" };
     const actor = { type: "conflict_cleanup", id: "job" };
     const job = { status: "completed", details: {
-      conflictAutomation: { taskId: task.id, workspaceId: source.worktreeId, workspaceBranch: source.branchName },
+      conflictAutomation: { workerSessionId: task.id, workspaceId: source.worktreeId, workspaceBranch: source.branchName },
       plan: { targetWorktreeId: goal.worktreeId, targetBranchName: goal.branchName }
     } };
-    const operation = { taskId: task.id, state: "running", operationId: "delete", input: { actor } };
+    const operation = { workerSessionId: task.id, state: "running", operationId: "delete", input: { actor } };
     const store = {
-      getTask: () => task, getTaskDeletionOperation: () => operation, updateTaskDeletionOperation: () => {},
+      getWorkerSession: () => task, getWorkerSessionDeletionOperation: () => operation, updateWorkerSessionDeletionOperation: () => {},
       getWorktreeIntegrationJob: () => job, listLogicalSessionsByWorkspaceId: () => [],
       getGitWorktree: id => worktrees.find(tree => tree.worktreeId === id), listGitWorktrees: () => worktrees,
-      getTaskDeliveryBinding: () => ({ worktree_id: source.worktreeId, repository_id: f.repositoryId }),
-      readTaskWorktreeOccupancy: () => ({}), readTaskDeletionRecoveryScope: () => ({ source, main, sessions: [] })
+      getWorkerSessionDeliveryBinding: () => ({ worktree_id: source.worktreeId, repository_id: f.repositoryId }),
+      readWorkerSessionWorktreeOccupancy: () => ({}), readWorkerSessionDeletionRecoveryScope: () => ({ source, main, sessions: [] })
     };
     const manager = new GitWorkspaceManager({ store });
     manager.taskDeletionProcessProbe = async () => [];
-    const { inspectTaskWorktree } = createTaskWorktreeOperations({ store, gitWorkspaces: manager });
-    const inspect = conflictJob => inspectTaskWorktree(task.id, null, { task, sessions: [], conflictJob });
+    const { inspectWorkerSessionWorktree } = createTaskWorktreeOperations({ store, gitWorkspaces: manager });
+    const inspect = conflictJob => inspectWorkerSessionWorktree(task.id, null, { task, sessions: [], conflictJob });
     const remove = () => manager.removeWorktreeForRepository({ workingDirectory: f.repository,
       repositoryId: f.repositoryId, sourceWorktreeId: source.worktreeId, taskDeletionOperationId: operation.operationId });
     const before = await inspect(job);
     assert.equal(before.worktree.mergedIntoMain, false);
-    operation.input.target = { taskId: task.id, repositoryId: f.repositoryId, worktreeId: source.worktreeId,
+    operation.input.target = { workerSessionId: task.id, repositoryId: f.repositoryId, worktreeId: source.worktreeId,
       branchName: source.branchName, path: before.worktree.path, headOid: before.worktree.headOid };
     await assert.rejects(remove(), { code: "CONFLICT_CLEANUP_WORKTREE_CHANGED" });
     await git(["merge", "--ff-only", source.branchName], goalPath);
@@ -585,7 +585,7 @@ test("Task deletion status inspects only the known target Worktree without rebui
   });
   await writeFile(join(fixture.activeWorktree, "draft.txt"), "keep or delete\n");
   try {
-    const project = await manager.taskDeletionStatus("logical:one");
+    const project = await manager.workerSessionDeletionStatus("logical:one");
     assert.equal(project.worktrees.length, 1);
     assert.equal(project.worktrees[0].path, await realpath(fixture.activeWorktree));
     assert.equal(project.worktrees[0].dirty, true);
@@ -1375,11 +1375,11 @@ test("ensures one deterministic Task Worktree and reuses it on retry", async () 
   try {
     const directories = [];
     const options = {
-      repositoryId: fixture.repositoryId, workingDirectory: fixture.repository, taskId: "task:one",
+      repositoryId: fixture.repositoryId, workingDirectory: fixture.repository, workerSessionId: "session:one",
       onDirectoryReady: path => directories.push({ path, contents: readdir(path) })
     };
-    const created = await manager.ensureTaskWorktreeForRepository(options);
-    const retried = await manager.ensureTaskWorktreeForRepository(options);
+    const created = await manager.ensureWorkerSessionWorktreeForRepository(options);
+    const retried = await manager.ensureWorkerSessionWorktreeForRepository(options);
     assert.deepEqual(directories.map(entry => entry.path), [created.path]);
     assert.deepEqual(await directories[0].contents, []);
 
@@ -1404,8 +1404,8 @@ test("child Worktree starts from the parent's current files without a Git effect
   try {
     const agent=store.createAgent({name:"Worker",role:"independentContributor"});
     const project=store.createProject({name:"Parent_tree",workspaceId:store.getGitRepository(f.repositoryId).workspaceId,contributorAgentIds:[agent.agentId]});
-    const parent=store.createTask({id:"task:parent",projectId:project.id,title:"Parent",mainAgentId:agent.agentId});
-    const workspace=await manager.ensureTaskWorktreeForRepository({repositoryId:f.repositoryId,taskId:parent.id,workingDirectory:f.repository});
+    const parent=store.createWorkerSession({id:"session:parent",projectId:project.id,title:"Parent",mainAgentId:agent.agentId});
+    const workspace=await manager.ensureWorkerSessionWorktreeForRepository({repositoryId:f.repositoryId,workerSessionId:parent.id,workingDirectory:f.repository});
     await writeFile(join(workspace.path,"parent.txt"),"parent\n");
     await git(["add","parent.txt"],workspace.path); await git(["commit","-m","parent feature"],workspace.path);
     const syncInput={repositoryId:f.repositoryId,sourceWorktreeId:workspace.worktreeId,workingDirectory:f.repository};
@@ -1417,17 +1417,17 @@ test("child Worktree starts from the parent's current files without a Git effect
     const tree=(await gitOutput(["rev-parse","HEAD^{tree}"],workspace.path)).trim();
     const now=new Date().toISOString();
     // Test seed for the output of the separately tested ready-receipt binding.
-    store.db.run(`INSERT INTO task_delivery_worktrees (task_id,repository_id,worktree_id,startup_operation_id,created_at,updated_at) VALUES (?,?,?,'startup:parent',?,?)`,[parent.id,f.repositoryId,workspace.worktreeId,now,now]);
-    const child=store.createTask({id:"task:child",projectId:project.id,title:"Child",parentTaskId:parent.id},{},{expectedParentResourceVersion:parent.resource_version});
-    const base={version:1,kind:"parent",rootTaskId:parent.id,parentTaskId:parent.id,parentWorktreeId:workspace.worktreeId,parentBindingRevision:1,hierarchyRevision:2,baseCommitOid:oid,baseTreeOid:tree};
+    store.db.run(`INSERT INTO session_delivery_worktrees (worker_session_id,repository_id,worktree_id,startup_operation_id,created_at,updated_at) VALUES (?,?,?,'startup:parent',?,?)`,[parent.id,f.repositoryId,workspace.worktreeId,now,now]);
+    const child=store.createWorkerSession({id:"session:child",projectId:project.id,title:"Child",parentWorkerSessionId:parent.id},{},{expectedParentResourceVersion:parent.ownership_revision});
+    const base={version:1,kind:"parent",rootWorkerSessionId:parent.id,parentWorkerSessionId:parent.id,parentWorktreeId:workspace.worktreeId,parentBindingRevision:1,hierarchyRevision:2,baseCommitOid:oid,baseTreeOid:tree};
     store.db.run(`INSERT INTO project_session_startup_operations
-      (startup_operation_id,project_id,task_id,assignee_agent_id,provider_id,repository_id,source_session_id,idempotency_key,request_fingerprint,state,correlation_id,allocated_at,updated_at,worktree_base_context_json)
+      (startup_operation_id,project_id,worker_session_id,assignee_agent_id,provider_id,repository_id,source_session_id,idempotency_key,request_fingerprint,state,correlation_id,allocated_at,updated_at,worktree_base_context_json)
       VALUES ('startup:child',?,?,?,'test',?,'session:test','child','child','allocated','test',?,?,?)`,[project.id,child.id,agent.agentId,f.repositoryId,now,now,JSON.stringify(base)]);
     await git(["commit","--allow-empty","-m","main advanced"],f.repository);
     await git(["commit","--allow-empty","-m","parent advanced"],workspace.path);
     const mainHead=(await gitOutput(["rev-parse","HEAD"],f.repository)).trim();
     const currentParentHead=(await gitOutput(["rev-parse","HEAD"],workspace.path)).trim();
-    const created=await manager.ensureTaskWorktreeForRepository({repositoryId:f.repositoryId,taskId:child.id,workingDirectory:f.repository,baseContext:base});
+    const created=await manager.ensureWorkerSessionWorktreeForRepository({repositoryId:f.repositoryId,workerSessionId:child.id,workingDirectory:f.repository,baseContext:base});
     assert.equal(created.headOid,currentParentHead);
     assert.equal(await readFile(join(created.path,"parent.txt"),"utf8"),"parent\n");
     assert.notEqual(created.path,workspace.path);
@@ -1438,9 +1438,9 @@ test("child Worktree starts from the parent's current files without a Git effect
     await writeFile(join(workspace.path,"parent.txt"),"working copy\n");
     await writeFile(join(workspace.path,".gitignore"),"ignored.tmp\n");
     await writeFile(join(workspace.path,"ignored.tmp"),"do not inherit");
-    const child2=store.createTask({projectId:project.id,title:"Child_two",parentTaskId:parent.id},{},{expectedParentResourceVersion:store.getTask(parent.id).resource_version});
-    const child3=store.createTask({projectId:project.id,title:"Child_three",parentTaskId:parent.id},{},{expectedParentResourceVersion:store.getTask(parent.id).resource_version});
-    const [second,third]=await Promise.all([child2,child3].map(task=>manager.ensureTaskWorktreeForRepository({taskId:task.id})));
+    const child2=store.createWorkerSession({projectId:project.id,title:"Child_two",parentWorkerSessionId:parent.id},{},{expectedParentResourceVersion:store.getWorkerSession(parent.id).ownership_revision});
+    const child3=store.createWorkerSession({projectId:project.id,title:"Child_three",parentWorkerSessionId:parent.id},{},{expectedParentResourceVersion:store.getWorkerSession(parent.id).ownership_revision});
+    const [second,third]=await Promise.all([child2,child3].map(task=>manager.ensureWorkerSessionWorktreeForRepository({workerSessionId:task.id})));
     for(const next of [second,third]) {
       assert.equal(next.baseContext.baseCommitOid,await gitOutput(["rev-parse","HEAD"],workspace.path).then(s=>s.trim()));
       assert.equal(next.baseContext.kind,"parent");
@@ -1475,22 +1475,22 @@ test("uses the shortest available UUID prefix for Task Worktrees and preserves o
   });
   const root = join(fixture.directory, `.corptie-worktrees-${fixture.repositoryId.split(":").at(-1)}`);
   try {
-    const firstTaskId = "task:983714ea-d464-4023-b76f-e716d560e2cd";
-    const secondTaskId = "task:983714eb-d464-4023-b76f-e716d560e2cd";
-    const first = await manager.ensureTaskWorktreeForRepository({
+    const firstWorkerSessionId = "session:983714ea-d464-4023-b76f-e716d560e2cd";
+    const secondWorkerSessionId = "session:983714eb-d464-4023-b76f-e716d560e2cd";
+    const first = await manager.ensureWorkerSessionWorktreeForRepository({
       repositoryId: fixture.repositoryId,
       workingDirectory: fixture.repository,
-      taskId: firstTaskId
+      workerSessionId: firstWorkerSessionId
     });
-    const retried = await manager.ensureTaskWorktreeForRepository({
+    const retried = await manager.ensureWorkerSessionWorktreeForRepository({
       repositoryId: fixture.repositoryId,
       workingDirectory: fixture.repository,
-      taskId: firstTaskId
+      workerSessionId: firstWorkerSessionId
     });
-    const second = await manager.ensureTaskWorktreeForRepository({
+    const second = await manager.ensureWorkerSessionWorktreeForRepository({
       repositoryId: fixture.repositoryId,
       workingDirectory: fixture.repository,
-      taskId: secondTaskId
+      workerSessionId: secondWorkerSessionId
     });
 
     assert.equal(first.path, await realpath(join(root, "9837")));
@@ -1517,10 +1517,10 @@ test("reuses an existing legacy full-UUID Task Worktree without renaming it", as
   try {
     await git(["worktree", "add", "-b", `task/${identifier}`, legacyPath, "HEAD"], fixture.repository);
 
-    const reused = await manager.ensureTaskWorktreeForRepository({
+    const reused = await manager.ensureWorkerSessionWorktreeForRepository({
       repositoryId: fixture.repositoryId,
       workingDirectory: fixture.repository,
-      taskId: `task:${identifier}`
+      workerSessionId: `session:${identifier}`
     });
 
     assert.equal(reused.path, await realpath(legacyPath));
@@ -1539,10 +1539,10 @@ test("an unborn repository starts its first Task in the main checkout without in
   });
   await writeFile(join(fixture.repository, "untracked-project.txt"), "bootstrap project\n");
   try {
-    const prepared = await manager.ensureTaskWorktreeForRepository({
+    const prepared = await manager.ensureWorkerSessionWorktreeForRepository({
       repositoryId: fixture.repositoryId,
       workingDirectory: fixture.repository,
-      taskId: "task:bootstrap"
+      workerSessionId: "session:bootstrap"
     });
 
     assert.equal(prepared.worktreeId, (await inspectGitWorkspace(fixture.repository)).worktreeId);
@@ -1574,10 +1574,10 @@ test("creates Task Worktrees inside a missing managed non-nested root for paths 
   const root = join(fixture.directory, `.corptie-worktrees-${fixture.repositoryId.split(":").at(-1)}`);
   try {
     await assert.rejects(() => realpath(root), { code: "ENOENT" });
-    const created = await manager.ensureTaskWorktreeForRepository({
+    const created = await manager.ensureWorkerSessionWorktreeForRepository({
       repositoryId: fixture.repositoryId,
       workingDirectory: fixture.repository,
-      taskId: "task:路径 one"
+      workerSessionId: "session:路径 one"
     });
 
     assert.equal(created.path, await realpath(join(root, "one-0b60f425b4")));
@@ -1596,15 +1596,15 @@ test("allocates distinct Task Worktrees for names that normalize to the same rea
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   try {
-    const first = await manager.ensureTaskWorktreeForRepository({
+    const first = await manager.ensureWorkerSessionWorktreeForRepository({
       repositoryId: fixture.repositoryId,
       workingDirectory: fixture.repository,
-      taskId: "task:duplicate name"
+      workerSessionId: "session:duplicate name"
     });
-    const second = await manager.ensureTaskWorktreeForRepository({
+    const second = await manager.ensureWorkerSessionWorktreeForRepository({
       repositoryId: fixture.repositoryId,
       workingDirectory: fixture.repository,
-      taskId: "task:duplicate-name"
+      workerSessionId: "session:duplicate-name"
     });
 
     assert.notEqual(first.path, second.path);
@@ -1625,8 +1625,8 @@ test("Task allocation does not enumerate sibling paths to reject a configured ne
       return execFileAsync(file, args, options);
     } });
   try {
-    const created = await manager.ensureTaskWorktreeForRepository({ repositoryId: fixture.repositoryId,
-      workingDirectory: fixture.repository, taskId: "task:nested" });
+    const created = await manager.ensureWorkerSessionWorktreeForRepository({ repositoryId: fixture.repositoryId,
+      workingDirectory: fixture.repository, workerSessionId: "session:nested" });
     assert.equal(created.branchName, "task/nested");
     assert.equal((await inspectGitWorkspace(created.path)).repositoryId, fixture.repositoryId);
   } finally { await fixture.close(); }
@@ -1643,10 +1643,10 @@ test("reports an explicit error when the managed Worktree target is occupied", a
   try {
     await mkdir(occupied, { recursive: true });
     await assert.rejects(
-      () => manager.ensureTaskWorktreeForRepository({
+      () => manager.ensureWorkerSessionWorktreeForRepository({
         repositoryId: fixture.repositoryId,
         workingDirectory: fixture.repository,
-        taskId: "task:occupied"
+        workerSessionId: "session:occupied"
       }),
       (error) => error?.message?.includes("worktree target path already exists:")
         && error.message.endsWith("/occupied")
@@ -2803,7 +2803,7 @@ test("linked maintenance checkout is the Task base, session comparison, sync and
     const binding = { projectId: "work:release", repositoryId: f.repositoryId, worktreeId: release.worktreeId,
       branchName: release.branchName, revision: 1, status: "ready" };
     const store = {
-      getTask: id => ({ id, project_id: binding.projectId }),
+      getWorkerSession: id => ({ id, project_id: binding.projectId }),
       getProjectGitBinding: () => binding,
       getWorktreeProjectId: id => id === feature.worktreeId || id === binding.worktreeId ? binding.projectId : null,
       listProjectGitBindings: () => [binding],
@@ -2816,10 +2816,10 @@ test("linked maintenance checkout is the Task base, session comparison, sync and
         activeBinding: { worktreeId: feature.worktreeId, boundCwd: f.activeWorktree } })
     };
     const manager = new GitWorkspaceManager({ store, taskWorktreesRoot: join(f.directory, "tasks") });
-    const taskInput = { repositoryId: f.repositoryId, workingDirectory: f.repository, taskId: "task:short" };
+    const taskInput = { repositoryId: f.repositoryId, workingDirectory: f.repository, workerSessionId: "session:short" };
     // A maintenance change after reservation must still fence the actual Git write.
     let reservedPath;
-    await assert.rejects(manager.ensureTaskWorktreeForRepository({
+    await assert.rejects(manager.ensureWorkerSessionWorktreeForRepository({
       ...taskInput,
       onDirectoryReady(path) {
         reservedPath = path;
@@ -2830,7 +2830,7 @@ test("linked maintenance checkout is the Task base, session comparison, sync and
     await assert.rejects(lstat(reservedPath), { code: "ENOENT" });
     assert.equal(await gitOutput(["branch", "--list", "task/short"], f.repository), "");
 
-    const created = await manager.ensureTaskWorktreeForRepository(taskInput);
+    const created = await manager.ensureWorkerSessionWorktreeForRepository(taskInput);
     assert.equal(created.path, reservedPath);
     assert.equal(created.headOid, release.headOid);
     const status = await manager.repositoryStatus("logical:one");
@@ -2844,7 +2844,7 @@ test("linked maintenance checkout is the Task base, session comparison, sync and
     await manager.synchronizeWorktreeWithMain(input);
     assert.equal((await gitOutput(["rev-parse", "HEAD"], f.activeWorktree)).trim(), release.headOid);
     await git(["commit", "--allow-empty", "-m", "task only"], f.activeWorktree);
-    const merged = async () => (await manager.taskDeletionStatusForWorktree(f.repositoryId, feature.worktreeId))
+    const merged = async () => (await manager.workerSessionDeletionStatusForWorktree(f.repositoryId, feature.worktreeId))
       .worktrees[0].mergedIntoMain;
     assert.equal(await merged(), false);
     const result = await manager.mergeWorktreeIntoMain(input);

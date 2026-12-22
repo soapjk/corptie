@@ -20,24 +20,24 @@ class ChildDeliveryApprovalDatabase {
     };
   }
 
-  issueUserIntent(taskId, input = {}, actor = {}, { revalidate = () => {} } = {}) {
+  issueUserIntent(workerSessionId, input = {}, actor = {}, { revalidate = () => {} } = {}) {
     revalidate();
     if(actor.type!=="user" || !(actor.id==="user:local-macos" || /^user:paired-device:[A-Za-z0-9_:-]{1,128}$/.test(String(actor.id)))) {
       throw completionError("DIRECT_USER_INTENT_REQUIRED","A native authenticated user action is required.",403);
     }
     const sourceType=actor.id==="user:local-macos" ? "direct_macos_ui_action" : "direct_user_ui_action";
     const requestId = required(input.requestId, "COMPLETION_REQUEST_ID_REQUIRED", "requestId is required.");
-    const existing = this.store.getTaskCompletionIntentByRequest(sourceType, requestId);
+    const existing = this.store.getWorkerSessionCompletionIntentByRequest(sourceType, requestId);
     if (existing) {
       if (!existing.metadata?.childDelivery) throw completionError("CHILD_DELIVERY_REQUIRED", "Retired completion receipt.");
-      if (existing.taskId !== taskId || (existing.metadata?.actor && existing.metadata.actor.id!==actor.id)) throw completionError("COMPLETION_INTENT_REQUEST_CONFLICT", "The intent request is bound to another Task or user.");
+      if (existing.workerSessionId !== workerSessionId || (existing.metadata?.actor && existing.metadata.actor.id!==actor.id)) throw completionError("COMPLETION_INTENT_REQUEST_CONFLICT", "The intent request is bound to another Task or user.");
       return this.preflight?{terminalResult:presentReceipt(existing)}:presentReceipt(existing);
     }
-    const task = this.#task(taskId, true);
+    const task = this.#task(workerSessionId, true);
     const interactionId = required(input.interactionId, "UI_INTERACTION_ID_REQUIRED", "interactionId is required.");
     const uiSurface = required(input.uiSurface, "UI_SURFACE_REQUIRED", "uiSurface is required.");
     if (uiSurface !== "child_delivery_confirmation") throw completionError("UI_SURFACE_NOT_AUTHORIZED", "This UI surface cannot issue completion intent.", 403);
-    if (input.displayedTaskId !== task.id) {
+    if (input.displayedWorkerSessionId !== task.id) {
       throw completionError("UI_TARGET_SNAPSHOT_MISMATCH", "The displayed Task snapshot is stale or mismatched.");
     }
     if(this.preflight)return {task};
@@ -48,10 +48,10 @@ class ChildDeliveryApprovalDatabase {
     const receiptId = `completion_intent:${randomUUID()}`;
     const nonce = randomBytes(32).toString("base64url");
     const token = `${receiptId}.${nonce}`;
-    const intent = this.store.createTaskCompletionIntent({
+    const intent = this.store.createWorkerSessionCompletionIntent({
       receiptId,
       tokenHash: sha256(token),
-      taskId: task.id,
+      workerSessionId: task.id,
       projectId: task.project_id,
       sourceType,
       interactionId,
@@ -61,7 +61,7 @@ class ChildDeliveryApprovalDatabase {
       issuedAt: issuedAt.toISOString(),
       expiresAt: new Date(issuedAt.getTime() + this.uiTtlMs).toISOString(),
       metadata: {
-        displayedTaskId: task.id,
+        displayedWorkerSessionId: task.id,
         displayedTaskTitle: task.title,
         displayedAcceptanceStatus: input.displayedAcceptanceStatus ?? null,
         purpose: "child_delivery", actor, childDelivery
@@ -70,11 +70,11 @@ class ChildDeliveryApprovalDatabase {
     return presentReceipt(intent);
   }
 
-  approveFromUser(taskId,input={},actor={}, {revalidate=()=>{}}={}) {
+  approveFromUser(workerSessionId,input={},actor={}, {revalidate=()=>{}}={}) {
     revalidate();
     if(actor.type!=="user" || !(actor.id==="user:local-macos" || /^user:paired-device:[A-Za-z0-9_:-]{1,128}$/.test(String(actor.id)))) throw completionError("DIRECT_USER_INTENT_REQUIRED","Authenticated user required.",403);
     const sourceType = actor.id==="user:local-macos" ? "direct_macos_ui_action" : "direct_user_ui_action";
-    let task = this.store.getTask(taskId);
+    let task = this.store.getWorkerSession(workerSessionId);
     const fallbackAttemptId = `invalid-completion-attempt:${randomUUID()}`;
     let idempotencyKey = optionalText(input.idempotencyKey) ?? fallbackAttemptId;
     let requestId = optionalText(input.requestId) ?? fallbackAttemptId;
@@ -83,19 +83,19 @@ class ChildDeliveryApprovalDatabase {
       idempotencyKey = required(input.idempotencyKey, "COMPLETION_IDEMPOTENCY_KEY_REQUIRED", "idempotencyKey is required.");
       requestId = required(input.requestId, "COMPLETION_REQUEST_ID_REQUIRED", "requestId is required.");
       const token = required(input.intentToken, "COMPLETION_INTENT_REQUIRED", "A completion intent token is required.");
-      const existing = this.store.getTaskCompletionOperationByIdempotency(sourceType, idempotencyKey);
+      const existing = this.store.getWorkerSessionCompletionOperationByIdempotency(sourceType, idempotencyKey);
       if (existing) {
         if(existing.details?.actor && existing.details.actor.id!==actor.id) throw completionError("COMPLETION_INTENT_TARGET_MISMATCH","Completion belongs to another user.",403);
-        const original=this.store.getTaskCompletionIntentByTokenHash(sha256(token));
+        const original=this.store.getWorkerSessionCompletionIntentByTokenHash(sha256(token));
         if(!original || original.receiptId!==existing.uiReceiptId) throw completionError("COMPLETION_INTENT_INVALID","Completion replay requires its original intent.",403);
-        return this.#replay(existing, taskId, requestId);
+        return this.#replay(existing, workerSessionId, requestId);
       }
-      task=this.#task(taskId,true);
-      intent = this.store.getTaskCompletionIntentByTokenHash(sha256(token));
+      task=this.#task(workerSessionId,true);
+      intent = this.store.getWorkerSessionCompletionIntentByTokenHash(sha256(token));
       if (!intent) throw completionError("COMPLETION_INTENT_INVALID", "Completion intent token is invalid.", 403);
       if (!intent.metadata?.childDelivery) throw completionError("CHILD_DELIVERY_REQUIRED", "Retired completion receipt.");
       if (token !== `${intent.receiptId}.${intent.nonce}`) throw completionError("COMPLETION_INTENT_INVALID", "Completion intent token is invalid.", 403);
-      if (intent.sourceType !== sourceType || intent.taskId !== task.id || intent.projectId !== task.project_id) {
+      if (intent.sourceType !== sourceType || intent.workerSessionId !== task.id || intent.projectId !== task.project_id) {
         throw completionError("COMPLETION_INTENT_TARGET_MISMATCH", "Completion intent does not match this Task.", 403);
       }
       if(intent.metadata?.actor && intent.metadata.actor.id!==actor.id) throw completionError("COMPLETION_INTENT_TARGET_MISMATCH","Intent belongs to another user.",403);
@@ -129,43 +129,43 @@ class ChildDeliveryApprovalDatabase {
     });
   }
 
-  listAudit(taskId, limit) {
-    this.#task(taskId);
-    return this.store.listTaskCompletionOperations(taskId, limit);
+  listAudit(workerSessionId, limit) {
+    this.#task(workerSessionId);
+    return this.store.listWorkerSessionCompletionOperations(workerSessionId, limit);
   }
 
   getAuditOperation(operationId) {
-    const operation = this.store.getTaskCompletionOperation(operationId);
+    const operation = this.store.getWorkerSessionCompletionOperation(operationId);
     if (!operation) throw completionError("COMPLETION_OPERATION_NOT_FOUND", `Completion operation not found: ${operationId}`, 404);
     return operation;
   }
 
-  rejectNonDirectAttempt(taskId, { callSurface, errorCode = "TASK_COMPLETION_INTENT_REQUIRED" } = {}) {
-    const task = this.#task(taskId);
-    this.store.recordRejectedTaskCompletionBypass(task, callSurface ?? "unknown_completion_surface", errorCode);
+  rejectNonDirectAttempt(workerSessionId, { callSurface, errorCode = "TASK_COMPLETION_INTENT_REQUIRED" } = {}) {
+    const task = this.#task(workerSessionId);
+    this.store.recordRejectedWorkerSessionCompletionBypass(task, callSurface ?? "unknown_completion_surface", errorCode);
     throw completionError(errorCode, "A user-direct completion intent credential is required.", 403);
   }
 
   #task(id, completing = false) {
-    const task = this.store.getTask(id);
+    const task = this.store.getWorkerSession(id);
     if (!task) throw completionError("TASK_NOT_FOUND", `Task not found: ${id}`, 404);
-    if (completing && (!task.parent_task_id || !this.childDelivery)) {
+    if (completing && (!task.parent_logical_session_id || !this.childDelivery)) {
       throw completionError("CHILD_DELIVERY_REQUIRED", "Only a child Session can request delivery.");
     }
-    if (completing && this.preparedParentId !== undefined && (task.parent_task_id ?? null) !== this.preparedParentId)
+    if (completing && this.preparedParentId !== undefined && (task.parent_logical_session_id ?? null) !== this.preparedParentId)
       throw completionError("TASK_COMPLETION_SNAPSHOT_STALE", "The parent of the prepared delivery changed.");
     return task;
   }
 
-  #replay(operation, taskId, requestId, logicalSessionId = null) {
-    if (operation.taskId !== taskId || operation.requestId !== requestId || operation.logicalSessionId !== logicalSessionId) {
+  #replay(operation, workerSessionId, requestId, logicalSessionId = null) {
+    if (operation.workerSessionId !== workerSessionId || operation.requestId !== requestId || operation.logicalSessionId !== logicalSessionId) {
       throw completionError("COMPLETION_IDEMPOTENCY_CONFLICT", "Idempotency key is bound to another completion request.");
     }
     if (operation.result === "rejected") throw completionError(operation.errorCode ?? "COMPLETION_REJECTED", "The original completion attempt was rejected.", 403);
-    const deliveryId=this.childDelivery && this.store.selectOne("SELECT operation_id FROM child_task_delivery_operations WHERE approval_operation_id=?",[operation.operationId])?.operation_id;
+    const deliveryId=this.childDelivery && this.store.selectOne("SELECT operation_id FROM child_session_delivery_operations WHERE approval_operation_id=?",[operation.operationId])?.operation_id;
     const delivery=deliveryId ? this.childDelivery.repository.getOperation(deliveryId) : null;
     if(delivery && ["queued","running","waiting"].includes(delivery.state)) void this.childDelivery.wake(delivery.operationId);
-    return { operation, task: this.store.getTask(taskId), idempotentReplay: true,
+    return { operation, task: this.store.getWorkerSession(workerSessionId), idempotentReplay: true,
       ...(delivery ? {childDelivery:this.childDelivery.present(delivery)} : {}) };
   }
 
@@ -174,7 +174,7 @@ class ChildDeliveryApprovalDatabase {
     return {
       operationId: `completion_operation:${randomUUID()}`,
       createdAt: this.now().toISOString(),
-      ...(task ? { taskId: task.id, projectId: task.project_id } : {}),
+      ...(task ? { workerSessionId: task.id, projectId: task.project_id } : {}),
       ...(input.nonce ? { auditNonce: sha256(input.nonce) } : {}),
       ...rest
     };
@@ -184,8 +184,8 @@ class ChildDeliveryApprovalDatabase {
   commitRejection(error) {
     const input=this.rejectionInput;
     if(!input?.task||!input.idempotencyKey||!input.requestId)return;
-    this.store.recordRejectedTaskCompletion(this.#operationInput({
-      taskId:input.task.id,projectId:input.task.project_id,sourceType:input.sourceType,idempotencyKey:input.idempotencyKey,
+    this.store.recordRejectedWorkerSessionCompletion(this.#operationInput({
+      workerSessionId:input.task.id,projectId:input.task.project_id,sourceType:input.sourceType,idempotencyKey:input.idempotencyKey,
       requestId:input.requestId,nonce:input.nonce??null,logicalSessionId:input.logicalSessionId??null,
       turnId:input.turnId??null,receiptId:input.receiptId??null,interactionId:input.interactionId??null,
       callSurface:input.callSurface,errorCode:error.code??"COMPLETION_REJECTED",details:{category:"rejected_request"}
@@ -199,7 +199,7 @@ function presentReceipt(intent) {
     receiptId: intent.receiptId,
     requestId: intent.requestId,
     intentToken: `${intent.receiptId}.${intent.nonce}`,
-    taskId: intent.taskId,
+    workerSessionId: intent.workerSessionId,
     projectId: intent.projectId,
     interactionId: intent.interactionId,
     uiSurface: intent.uiSurface,
@@ -211,7 +211,7 @@ function presentReceipt(intent) {
 
 function sessionCanOperate(session, task) {
   if (!session || session.deletedAt) return false;
-  if (session.sessionKind === "worker") return session.taskId === task.id && session.projectId === task.project_id;
+  if (session.sessionKind === "worker") return session.workerSessionId === task.id && session.projectId === task.project_id;
   return session.sessionKind === "projectChat" && session.projectId === task.project_id;
 }
 
@@ -236,10 +236,10 @@ function completionError(code, message, statusCode = 409) {
 
 function assertChildDeliverySnapshot(store,task,snapshot) {
  if(!snapshot)throw completionError("CHILD_DELIVERY_REQUIRED","A verified child delivery snapshot is required.");
- if(snapshot.taskId!==task.id||snapshot.taskRevision!==task.revision||snapshot.parentTaskId!==task.parent_task_id||snapshot.projectId!==task.project_id)throw completionError("TASK_COMPLETION_SNAPSHOT_STALE","Child delivery snapshot changed.");
- const parent=store.getTask(snapshot.parentTaskId);
+ if(snapshot.workerSessionId!==task.id||snapshot.taskRevision!==task.revision||snapshot.parentWorkerSessionId!==task.parent_logical_session_id||snapshot.projectId!==task.project_id)throw completionError("TASK_COMPLETION_SNAPSHOT_STALE","Child delivery snapshot changed.");
+ const parent=store.getWorkerSession(snapshot.parentWorkerSessionId);
  if(!parent||parent.archived||parent.deletion_status||parent.project_id!==task.project_id)throw completionError("TASK_PARENT_UNAVAILABLE","Parent Task is unavailable.");
- if(snapshot.git){const binding=store.getTaskDeliveryBinding(task.id),parentBinding=store.getTaskDeliveryBinding(parent.id);
+ if(snapshot.git){const binding=store.getWorkerSessionDeliveryBinding(task.id),parentBinding=store.getWorkerSessionDeliveryBinding(parent.id);
  if(binding?.binding_revision!==snapshot.git.bindingRevision||binding?.worktree_id!==snapshot.git.worktreeId||parentBinding?.binding_revision!==snapshot.git.parentBindingRevision||parentBinding?.worktree_id!==snapshot.git.parentWorktreeId)throw completionError("TASK_COMPLETION_SNAPSHOT_STALE","Delivery bindings changed.");}
  for(const pin of snapshot.artifacts??[]){const artifact=store.getArtifact(pin.artifactId);if(!artifact||Number(artifact.currentVersion)!==Number(pin.currentVersion))throw completionError("TASK_COMPLETION_SNAPSHOT_STALE","Pinned artifact changed.");}
 }
@@ -273,10 +273,10 @@ export const childDeliveryApprovalDomainHandlers=Object.freeze({
  },
  issueChildDeliveryIntent:(store,context,...args)=>approvalCommand(store,context,'issueUserIntent',args),
  confirmChildDeliveryIntent:(store,context,...args)=>approvalCommand(store,context,'approveFromUser',args),
- readTaskCompletionAudit:(store,context,...args)=>new ChildDeliveryApprovalDatabase(store,context).listAudit(...args),
- readTaskCompletionAuditOperation:(store,context,...args)=>new ChildDeliveryApprovalDatabase(store,context).getAuditOperation(...args),
- rejectTaskCompletionNonDirectAttempt(store,context,taskId,input){
+ readWorkerSessionCompletionAudit:(store,context,...args)=>new ChildDeliveryApprovalDatabase(store,context).listAudit(...args),
+ readWorkerSessionCompletionAuditOperation:(store,context,...args)=>new ChildDeliveryApprovalDatabase(store,context).getAuditOperation(...args),
+ rejectWorkerSessionCompletionNonDirectAttempt(store,context,workerSessionId,input){
    const domain=new ChildDeliveryApprovalDatabase(store,context);
-   try{domain.rejectNonDirectAttempt(taskId,input);}catch(error){return {refusal:refusal(error)};}
+   try{domain.rejectNonDirectAttempt(workerSessionId,input);}catch(error){return {refusal:refusal(error)};}
  }
 });

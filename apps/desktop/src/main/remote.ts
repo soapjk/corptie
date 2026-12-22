@@ -10,10 +10,11 @@ import { Stream } from './stream'
 const field = z.string().nullish().transform(s => s ?? undefined)
 const name = z.string().nullish().transform(s => s || '未命名')
 const project = z.object({ id, name, maintenanceBranch: field, hasAvatar: z.boolean().optional(), updatedAt: field })
-const session = z.object({ id, title: name, projectId: field, taskId: field, sessionKind: field, logicalSessionId: field, parentLogicalSessionId: field,
+const session = z.object({ id, title: name, projectId: field, workerSessionId: field, sessionKind: field, logicalSessionId: field,
+  parentLogicalSessionId: field, parentWorkerSessionId: field,
   lastAgentMessageSequence: z.int().nullish(), lastReadMessageSequence: z.int().nullish(),
   activeScheduledTaskCount: z.int().nullish(), verificationPause: z.object({}).nullish(),
-  executionStatus: field, updatedAt: field, lastMessageAt: field, sessionPurpose: field, summary: field, branch: field })
+  executionStatus: field, updatedAt: field, lastMessageAt: field, sessionPurpose: field, shadowOwnerSessionId: field, summary: field, branch: field })
 const hit = z.object({ id: z.string(), title: name, resourceId: id, kind: z.string(), snippet: field,
   sessionId: id.nullish(), projectId: id.nullish(), archived: z.boolean().optional() }).transform(row => ({ ...row, snippet: row.snippet ?? '' }))
 const control = z.object({ id, name, description: field, status: field, sessionId: field, nextRunAt: field,
@@ -22,8 +23,8 @@ const control = z.object({ id, name, description: field, status: field, sessionI
 const choice = z.object({ id: z.string(), name, available: z.boolean().optional() })
 const catalog = z.object({ agents: z.array(choice), providers: z.array(choice), models: z.array(choice).default([]),
   defaultProviderId: field, priorities: z.array(z.string()).default([]) })
-const created = z.object({ sessionId: id, logicalSessionId: id.nullish() })
-const receipt = z.object({ status: z.string(), sessionId: field, taskResult: created.optional(), entityResult: created.optional() })
+const created = z.object({ sessionId: id, logicalSessionId: id.nullish(), workerSessionId: id.nullish(), projectId: id.nullish() })
+const receipt = z.object({ status: z.string(), requestId: field, sessionId: field, taskResult: created.nullish(), entityResult: created.nullish() })
 const number = z.number().nonnegative().nullish().transform(n => n ?? undefined)
 const windowLimit = z.object({ usedPercent: number, windowDurationMins: number }).nullish()
 const usage = z.object({ schemaVersion: z.literal(1), sessionId: z.string(),
@@ -48,17 +49,19 @@ const overview = z.object({
     schedules: schedules.optional().catch(undefined),
     focusTasks: z.array(z.object({ title: name })).optional().catch(undefined) })
 })
-const management = z.object({ logicalSessionId: id, task: z.object({ logicalSessionId: id, archived: z.boolean(), title: name }),
+const management = z.object({ logicalSessionId: id.nullish(),
+  task: z.object({ id, logicalSessionId: id.nullish(), archived: z.boolean(), title: name }),
   actions: z.object({ rename: z.object({ available: z.boolean() }), archive: z.object({ available: z.boolean() }),
     unarchive: z.object({ available: z.boolean() }) }) })
-const taskURL = (projectId: string) => 'projects/' + encodeURIComponent(projectId) + '/tasks'
+const workerSessionURL = (projectId: string) => 'projects/' + encodeURIComponent(projectId) + '/worker-sessions'
 
 export class Remote implements Source {
   readonly management: RemoteManagement
   private constructor(private connection: Connection, readonly host: Host, readonly grant?: Grant) {
     this.management = new RemoteManagement(connection, host, key => {
       const row = this.advertised.get(key)
-      return row && !row.archived ? row.logicalSessionId || row.id : undefined
+      if (!row || row.archived || (row.workerSessionId && row.workerSessionId !== row.logicalSessionId)) return undefined
+      return row.logicalSessionId || (row.sessionKind === 'worker' ? undefined : row.id)
     })
   }
   static async create(connection: Connection) {
@@ -112,9 +115,11 @@ export class Remote implements Source {
   }
   async sessions(cursor: string | null, archived = false) {
     const data = await this.list(session, 'sessions', cursor, undefined, archived)
-    const items = data.items.filter(s => s.sessionPurpose !== 'coordinationShadow')
-      .map(({ lastAgentMessageSequence, lastReadMessageSequence, activeScheduledTaskCount, verificationPause, ...s }) => ({
-        ...s, updatedAt: s.lastMessageAt ?? s.updatedAt, scheduled: activeScheduledTaskCount ?? 0,
+    const items = data.items.filter(s => s.sessionPurpose !== 'coordinationShadow' && !s.shadowOwnerSessionId)
+      .map(({ lastAgentMessageSequence, lastReadMessageSequence, activeScheduledTaskCount, verificationPause, parentWorkerSessionId, shadowOwnerSessionId: _shadowOwner, ...s }) => ({
+        ...s, logicalSessionId: s.logicalSessionId ?? s.workerSessionId,
+        parentLogicalSessionId: s.parentLogicalSessionId ?? parentWorkerSessionId,
+        updatedAt: s.lastMessageAt ?? s.updatedAt, scheduled: activeScheduledTaskCount ?? 0,
         paused: !!verificationPause,
         unreadThrough: !archived && lastAgentMessageSequence && lastAgentMessageSequence > (lastReadMessageSequence ?? 0)
           ? lastAgentMessageSequence : undefined,
@@ -148,7 +153,7 @@ export class Remote implements Source {
   control(category: Category, cursor: string | null) { return this.list(control, 'control/' + category, cursor) }
   async catalog(projectId: string | null, provider?: string) {
     if (!(projectId ? this.host.tasks : this.host.chat)) throw new Error('CAPABILITY_UNSUPPORTED')
-    const url = projectId ? taskURL(projectId) + (provider ? '?providerId=' + encodeURIComponent(provider) : '') : 'chats/create'
+    const url = projectId ? workerSessionURL(projectId) + (provider ? '?providerId=' + encodeURIComponent(provider) : '') : 'chats/create'
     return catalog.parse(await this.connection.call(url))
   }
   async create(draft: Draft) {
@@ -156,14 +161,18 @@ export class Remote implements Source {
     if (!(projectId ? this.host.tasks : this.host.chat)) throw new Error('CAPABILITY_UNSUPPORTED')
     const input = { title, providerId, model, requestId }
     const value = projectId
-      ? await this.connection.call(taskURL(projectId), { ...input, projectId, mainAgentId: agentId, priority })
+      ? await this.connection.call(workerSessionURL(projectId), { ...input, projectId, mainAgentId: agentId, priority })
       : await this.connection.call('chats/create', { ...input, agentId })
     const result = receipt.parse(value)
-    const entity = result.taskResult ?? result.entityResult
-    const key = entity?.sessionId
-    if (result.status !== 'completed' || !key) throw new Error('CREATION_UNCERTAIN')
-    this.advertised.set(key, { id: key, title, projectId, logicalSessionId: entity?.logicalSessionId ?? undefined, sessionKind: projectId ? 'worker' : 'assistantChat',
-      archived: false })
+    const entity = projectId ? result.taskResult : result.entityResult
+    if (result.status !== 'completed' || !entity?.sessionId) throw new Error('CREATION_UNCERTAIN')
+    const key = entity.sessionId
+    const workerSessionId = entity.workerSessionId ?? undefined
+    if (projectId && (result.requestId !== requestId || entity.projectId !== projectId ||
+      !workerSessionId || !/^(logical|session):.+/.test(workerSessionId) ||
+      (entity.logicalSessionId && entity.logicalSessionId !== workerSessionId))) throw new Error('CREATION_UNCERTAIN')
+    this.advertised.set(key, { id: key, title, projectId, workerSessionId,
+      logicalSessionId: entity.logicalSessionId ?? workerSessionId, sessionKind: projectId ? 'worker' : 'assistantChat', archived: false })
     this.creations.set(key, { requestId, providerId })
     if (this.creations.size > 32) this.creations.delete(this.creations.keys().next().value!)
     return key
@@ -179,12 +188,14 @@ export class Remote implements Source {
         const ack = await this.connection.call('chats/' + encodeURIComponent(key) + '/rename', { title: change.title })
         if (!z.object({ schemaVersion: z.literal(1) }).safeParse(ack).success) throw new Error('COMMAND_OUTCOME_UNCERTAIN')
       } else {
-        const owner = row.logicalSessionId ?? key
-        if (row.sessionKind === 'projectChat' || !row.projectId || !/^(logical|session):/.test(owner)) throw new Error('CAPABILITY_UNSUPPORTED')
+        const owner = row.logicalSessionId
+        if (row.workerSessionId && row.workerSessionId !== owner) throw new Error('TARGET_CHANGED')
+        if (row.sessionKind === 'projectChat' || !row.projectId || !owner || !/^(logical|session):/.test(owner)) throw new Error('CAPABILITY_UNSUPPORTED')
         const path = sessionPath(id.parse(owner))
         const current = management.parse(await this.connection.call(path + 'management'))
         const intent = change.action === 'rename' ? 'rename' : change.archived ? 'archive' : 'unarchive'
-        if (this.advertised.get(key) !== row || current.logicalSessionId !== owner || current.task.logicalSessionId !== owner ||
+        if (this.advertised.get(key) !== row || current.task.id !== owner ||
+          (current.logicalSessionId ?? owner) !== owner || (current.task.logicalSessionId ?? owner) !== owner ||
           current.task.archived !== row.archived || !current.actions[intent].available ||
           (change.action === 'rename' && current.task.title !== row.title)) throw new Error('TARGET_CHANGED')
         const requestId = randomUUID()
@@ -192,7 +203,8 @@ export class Remote implements Source {
           ? await this.connection.call(path + 'update', { requestId, title: change.title, autoTitleEnabled: false })
           : await this.connection.call(path + 'archive', { requestId, archived: change.archived })
         const ack = z.object({ requestId: z.literal(requestId), status: z.literal('completed'),
-          entityResult: z.object({ logicalSessionId: z.literal(owner), title: field, archived: z.boolean() }) }).safeParse(result)
+          entityResult: z.object({ workerSessionId: z.literal(owner).nullish(), logicalSessionId: z.literal(owner).nullish(),
+            title: field, archived: z.boolean() }).refine(entity => !!(entity.workerSessionId ?? entity.logicalSessionId)) }).safeParse(result)
         if (!ack.success || (change.action === 'archive' ? ack.data.entityResult.archived !== change.archived
           : ack.data.entityResult.title !== change.title)) throw new Error('COMMAND_OUTCOME_UNCERTAIN')
       }

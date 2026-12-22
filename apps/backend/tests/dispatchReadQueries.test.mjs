@@ -8,7 +8,7 @@ test('queue discovery skips history using the live index and advances past ineli
   try {
     db.run(`CREATE TABLE session_mailbox_messages(sequence INTEGER PRIMARY KEY,operation_id TEXT,recipient_session_id TEXT,
       disposition TEXT,manual_requested INTEGER,intent TEXT);
-      CREATE TABLE agent_operations(task_id TEXT PRIMARY KEY,status TEXT);
+      CREATE TABLE agent_operations(operation_id TEXT PRIMARY KEY,status TEXT);
       CREATE INDEX idx_session_mailbox_dispatch_candidates ON session_mailbox_messages(sequence,operation_id,recipient_session_id)
         WHERE disposition='pending' AND operation_id IS NOT NULL
         AND (manual_requested=1 OR intent IN ('action_required','response_required','notification'));

@@ -3,11 +3,11 @@ import test from "node:test";
 import { createSessionToolContextResolver } from "../src/application/sessionToolScope.mjs";
 
 function fixture(providerId = "claude-sdk") {
-  const session = { id: "session", agentId: "agent", sessionKind: "worker", projectId: "project", taskId: "task" };
+  const session = { id: "session", agentId: "agent", sessionKind: "worker", projectId: "project", workerSessionId: "logical" };
   const activeBinding = { bindingId: "binding", providerId, providerSessionId: "native", providerThreadId: "thread", state: "active" };
   const logical = { logicalSessionId: "logical", legacySessionId: session.id, activeThreadId: "thread", activeBinding };
   const binding = { providerBindingId: "binding", providerId, providerSessionId: "native", state: "active",
-    isCurrent: true, taskSessionAuthorization: "current" };
+    workerSessionId: session.workerSessionId, isCurrent: true, taskSessionAuthorization: "current" };
   const store = {
     getSession: id => id === session.id ? session : null,
     getLogicalSessionByLegacySessionId: id => id === session.id ? logical : null,
@@ -23,8 +23,8 @@ function fixture(providerId = "claude-sdk") {
 for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
   test(`common authority resolves immutable context, not caller metadata (${provider})`, () => {
     const f = fixture(provider);
-    const result = f.resolve({ ...f.input, metadata: { taskId: "foreign" }, context: { binding: "forged" } });
-    assert.equal(result.metadata.taskId, "task");
+    const result = f.resolve({ ...f.input, metadata: { workerSessionId: "foreign" }, context: { binding: "forged" } });
+    assert.equal(result.metadata.workerSessionId, "logical");
     assert.equal(result.metadata.providerId, provider);
     assert.equal(Object.isFrozen(result.context), true);
     assert.equal(Object.isFrozen(result.metadata), true);
@@ -64,7 +64,7 @@ test("reauthorization retains the original transport credentials", () => {
 test("reauthorization cannot retain parent privileges after a task becomes a child", () => {
   const f = fixture();
   const result = f.resolve(f.input);
-  f.binding.parentTaskId = "task:parent";
+  f.binding.parentWorkerSessionId = "logical:parent";
   assert.throws(() => result.context.revalidate(), { code: "SESSION_TOOL_SCOPE_REQUIRED" });
 });
 

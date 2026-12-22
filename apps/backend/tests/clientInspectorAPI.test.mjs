@@ -82,10 +82,10 @@ test("paired-device Detail reads active schedules with the scheduler actor and r
     f.inspector.schedules.list = (options, actor) => {
       assert.deepEqual(options, { logicalSessionId: "s", status: "active" });
       assert.deepEqual(actor, { type: "user", id: "user:paired-device:test-device" });
-      return [{ taskId: "scheduled:one", status: "active", name: "Next check" }];
+      return [{ automationId: "scheduled:one", status: "active", name: "Next check" }];
     };
     const active = await f.inspector.snapshot(identity, "s");
-    assert.equal(active.sections.schedules[0].taskId, "scheduled:one");
+    assert.equal(active.sections.schedules[0].automationId, "scheduled:one");
     assert.equal(f.inspector.scope("s", identity).actor.id, "client-device:test-device");
     f.inspector.schedules.list = () => { throw Object.assign(new Error("denied"), { code: "AUTHORIZATION_REVOKED" }); };
     const denied = await f.inspector.snapshot(identity, "s");
@@ -236,6 +236,8 @@ test("worker inspector binds memory pages and file references to separate logica
     assert.deepEqual(detail.items.map(row => row.resource.id), [value.id]);
     await assert.rejects(database.readClientInspectorMemory({ ...binding, workerSessionId: null }, value.id),
       { code: "DETAIL_SCOPE_CHANGED" });
+    await assert.rejects(database.readClientInspectorMemory({ ...binding, logicalSessionId: "session:reserved" }, value.id),
+      { code: "DETAIL_SCOPE_CHANGED" });
     await assert.rejects(f.inspector.read(identity, "s", "memory-audit", { id: value.id }), { code: "MEMORY_NOT_FOUND" });
     const files = [];
     f.inspector.references.list = id => { files.push(id); return []; };
@@ -245,6 +247,8 @@ test("worker inspector binds memory pages and file references to separate logica
     assert.equal(snapshot.workerSessionId, workerSessionId);
     assert.equal(snapshot.sections.memories.items[0].workerSessionId, workerSessionId);
     await assert.rejects(f.inspector.snapshot(identity, "session:reserved"), { code: "SESSION_NOT_FOUND" });
+    await assert.rejects(f.inspector.read(identity, "session:reserved", "artifact",
+      { id: "unrelated", referenceId: "pin", readId: "reserved-read" }), { code: "SESSION_NOT_FOUND" });
     assert.deepEqual(files, [sessionId]);
   } finally { await f.close(); }
 });

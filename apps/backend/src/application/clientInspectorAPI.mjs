@@ -26,8 +26,8 @@ const ACTION_FIELDS = {
   "memory.rollback": ["id", "auditId", "confirmed", "expectedVersion"],
   "memory.confirm": ["id", "content", "confirmed", "expectedVersion"],
   "memory.reject": ["id", "reason", "confirmed", "expectedVersion"],
-  "task.update": ["title", "priority", "mainAgentId", "autoTitleEnabled", "coordinationEnabled"],
-  "task.reclaimWorktree": ["confirmed"],
+  "workerSession.update": ["title", "priority", "mainAgentId", "autoTitleEnabled", "coordinationEnabled"],
+  "workerSession.reclaimWorktree": ["confirmed"],
   "worktree.autoFollow": ["enabled", "expectedWorktreeId", "expectedTargetWorktreeId", "expectedHierarchyRevision", "expectedBindingRevision"],
 };
 
@@ -55,8 +55,8 @@ export class ClientInspectorAPI {
       task, workerSessionId: session.workerSessionId ?? null, projectId, actor: { type: "user", id: `client-device:${identity.deviceId}` },
       context: { kind: "local_user", actorId: `client-device:${identity.deviceId}`, projectId } };
   }
-  readScope(id, identity) {
-    return this.databaseStore.readClientInspectorScope(id, `client-device:${identity.deviceId}`);
+  readScope(id, identity, pinnedRead = false) {
+    return this.databaseStore.readClientInspectorScope(id, `client-device:${identity.deviceId}`, pinnedRead);
   }
   async snapshot(identity, id) {
     const scope = await this.readScope(id, identity);
@@ -90,9 +90,9 @@ export class ClientInspectorAPI {
     const { session, projectId, context } = scope;
     const options = { limit: 21, offset, currentProjectOnly: true, logicalSessionId: scope.logicalSessionId };
     const sessionOnly = session.sessionKind === "worker" || !projectId;
-    const rows = sessionOnly
+    const rows = sessionOnly && this.artifacts.listForSession
       ? await this.artifacts.listForSession(context, scope.sessionId, session.workerSessionId ?? null, options)
-      : await this.artifacts.list(context, options);
+      : sessionOnly ? [] : await this.artifacts.list(context, options);
     const items = rows.slice(0, 20).map(item => publicArtifactResult({ ...item, audit: (item.audit ?? []).slice(0, 30) }));
     return { items, hasMore: rows.length > 20, nextOffset: rows.length > 20 ? offset + items.length : null };
   }
@@ -100,7 +100,7 @@ export class ClientInspectorAPI {
     return this.databaseStore.readClientInspectorMemoryPage(databaseScope(scope), cursor ?? null);
   }
   async read(identity, sessionId, resource, input = {}) {
-    const scope = await this.readScope(sessionId, identity);
+    const scope = await this.readScope(sessionId, identity, resource === "artifact" && input.referenceId != null);
     if (resource === "abilities" && this.abilities) return this.abilities.inspect(scope.logicalSessionId ?? scope.sessionId);
     if (resource === "session-worktree") {
       if (!this.readSessionWorktree) throw deviceError("ROUTE_NOT_AVAILABLE", 404);
@@ -142,9 +142,9 @@ export class ClientInspectorAPI {
     if (resource === "memory-audit") {
       return { items: await this.databaseStore.readClientInspectorMemoryAudit(databaseScope(scope), input.id) };
     }
-    if (resource === "task-worktree") {
+    if (resource === "worker-session-worktree") {
       if (!scope.task) throw deviceError("TASK_REQUIRED", 409);
-      return this.inspectTaskWorktree(scope.task.id);
+      return this.inspectWorkerSessionWorktree(scope.task.id);
     }
     throw deviceError("ROUTE_NOT_AVAILABLE", 404);
   }
@@ -258,17 +258,17 @@ export class ClientInspectorAPI {
         if (fields.confirmed !== true) throw deviceError("CONFIRMATION_REQUIRED", 409);
         return this.switchProvider(sessionId, fields.providerId, fingerprint, fields.expectedRoutingVersion);
       }
-      case "task.update": {
+      case "workerSession.update": {
         if (!task) throw deviceError("TASK_REQUIRED", 409);
         if (fields.mainAgentId && !((await this.databaseStore.getProject(scope.projectId))?.contributorAgentIds ?? []).includes(fields.mainAgentId)) {
           throw deviceError("AGENT_OUTSIDE_PROJECT", 403);
         }
-        return this.updateTask(task.id, fields, task);
+        return this.updateWorkerSession(task.id, fields, task);
       }
-      case "task.reclaimWorktree": {
+      case "workerSession.reclaimWorktree": {
         if (!task) throw deviceError("TASK_REQUIRED", 409);
         if (fields.confirmed !== true) throw deviceError("CONFIRMATION_REQUIRED", 409);
-        return this.reclaimTaskWorktree(task.id);
+        return this.reclaimWorkerSessionWorktree(task.id);
       }
       case "memory.create": case "memory.rollback": case "memory.confirm": case "memory.reject":
       case "memory.update": case "memory.revoke": case "memory.restore":

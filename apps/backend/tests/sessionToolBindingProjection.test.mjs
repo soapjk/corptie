@@ -8,20 +8,26 @@ import {
 import { createBusinessRecords } from "../src/store/repositories/businessRecords.mjs";
 
 function fixture() {
-  const session = { id: "session:1", agentId: "agent:1", sessionKind: "worker", taskId: "task:1" };
-  const task = { current_session_id: session.id, resource_version: 4 };
+  const session = { id: "session:1", agentId: "agent:1", sessionKind: "worker", workerSessionId: "logical:1" };
+  const task = { legacy_session_id: session.id, ownership_revision: 4 };
   const binding = {
     bindingId: "binding:1", providerId: "provider:test", providerSessionId: "native:1",
     providerThreadId: "thread:1", routingVersion: 2, state: "active"
   };
   const logical = {
-    logicalSessionId: "logical:1", legacySessionId: session.id,
+    logicalSessionId: "logical:1", legacySessionId: session.id, sessionKind: "worker", ownershipRevision: 4,
     activeThreadId: binding.providerThreadId, activeBinding: binding, routingVersion: 2
   };
   const queries = [], preparations = [];
   const store = {
     getSession: () => session,
-    getTask: () => task,
+    getWorkerSession: () => task,
+    getSessionOwnership: () => ({
+      logicalSessionId: logical.logicalSessionId, routingVersion: logical.routingVersion,
+      sessionKind: logical.sessionKind, workerSessionId: logical.logicalSessionId, projectId: logical.projectId,
+      parentLogicalSessionId: logical.parentLogicalSessionId, historicalSessionId: task.legacy_session_id,
+      isCurrentWorker: task.legacy_session_id === session.id
+    }),
     getLogicalSession: () => logical,
     getLogicalSessionByLegacySessionId: () => logical,
     getLogicalSessionByProviderThreadId: () => logical,
@@ -51,24 +57,25 @@ test("current binding identity is read afresh and stale binding IDs are rejected
   f.logical.activeThreadId = "thread:new";
   f.session.deletedAt = "now";
   const changed = f.projection.resolveToolHostBinding("logical:1", "binding:1");
-  assert.equal(changed.isCurrent, false);
-  assert.equal(changed.tombstoned, true);
+  assert.equal(changed, null);
 });
 
-test("Session ownership supplies current task and parent together for tool discovery", () => {
+test("Session ownership supplies current worker and parent together for tool discovery", () => {
   const f = fixture();
   Object.assign(f.logical, { lifecycleState: "active", sessionKind: "worker", agentId: f.session.agentId });
   let reads = 0;
-  f.store.getSessionOwnership = () => { reads++; return { isCurrentWorker: true, parentTaskId: "task:root" }; };
-  f.store.getTask = () => assert.fail("ownership already resolved the Task");
+  f.logical.parentLogicalSessionId = "logical:root";
+  const getOwner = f.store.getSessionOwnership;
+  f.store.getSessionOwnership = () => { reads++; return getOwner(); };
+  f.store.getWorkerSession = () => assert.fail("ownership already resolved the worker");
   let lookups = 0;
   f.store.getLogicalSessionByLegacySessionId = () => { lookups++; return f.logical; };
   f.store.getLogicalSession = () => assert.fail("do not reload a route already obtained from transport evidence");
   const resolve = createSessionToolContextResolver({ store: f.store, projectToolHostBinding: f.projection.projectToolHostBinding });
   const { context } = resolve({ evidence: { kind: "session-binding", sessionId: f.session.id, providerBindingId: "binding:1" } });
   const current = context.binding;
-  assert.equal(current.taskId, f.session.taskId);
-  assert.equal(current.parentTaskId, "task:root");
+  assert.equal(current.workerSessionId, f.session.workerSessionId);
+  assert.equal(current.parentWorkerSessionId, "logical:root");
   assert.equal(current.currentTaskSessionId, f.session.id);
   assert.equal(reads, 1);
   assert.equal(lookups, 1);
@@ -79,7 +86,7 @@ test("Session ownership supplies current task and parent together for tool disco
 
 test("startup authorization checks managed execution fallback without granting current ownership", () => {
   const f = fixture();
-  f.task.current_session_id = "session:previous";
+  f.task.legacy_session_id = null;
   f.store.selectOne = (sql, args) => {
     f.queries.push({ sql, args });
     return sql.includes("FROM execution_spaces")
@@ -88,20 +95,36 @@ test("startup authorization checks managed execution fallback without granting c
   const result = f.projection.resolveToolHostBinding("logical:1", "binding:1");
   assert.equal(result.taskSessionAuthorization, "startup");
   assert.equal(result.startupOperationId, "execution:1");
-  assert.equal(result.currentTaskSessionId, "session:previous");
+  assert.equal(result.currentTaskSessionId, null);
   assert.equal(result.authorizationRevision, 7);
   assert.equal(f.queries.length, 2);
-  assert.deepEqual(f.queries[0].args, ["task:1", "session:1", "logical:1", "provider:test", "native:1"]);
+  assert.deepEqual(f.queries[0].args, ["logical:1", "session:1", "logical:1", "provider:test", "native:1"]);
   assert.match(f.queries[0].sql, /startup.state IN \('session_bound','provider_bound'\)/);
   assert.match(f.queries[1].sql, /execution.strategy='managedSandbox'/);
 });
 
 test("an unowned Worker without startup evidence remains unauthorized", () => {
   const f = fixture();
-  f.task.current_session_id = "session:previous";
+  f.task.legacy_session_id = null;
   const result = f.projection.resolveToolHostBinding("logical:1", "binding:1");
-  assert.equal(result.taskSessionAuthorization, null);
-  assert.equal(result.startupOperationId, null);
+  assert.equal(result, null);
+});
+
+test("an unrelated projection or project never falls back to startup authorization", () => {
+  const f = fixture();
+  f.task.legacy_session_id = "session:previous";
+  assert.equal(f.projection.resolveToolHostBinding("logical:1", "binding:1"), null);
+  f.task.legacy_session_id = f.session.id;
+  f.logical.projectId = "work:other";
+  assert.equal(f.projection.resolveToolHostBinding("logical:1", "binding:1"), null);
+  assert.equal(f.queries.length, 0);
+});
+
+test("a shadow cannot claim current worker authority without a live delegation", () => {
+  const f = fixture();
+  f.session.sessionPurpose = "coordinationShadow";
+  f.store.getSessionOwnership = () => assert.fail("no ordinary worker authorization for a shadow");
+  assert.equal(f.projection.resolveToolHostBinding("logical:1", "binding:1"), null);
 });
 
 test("replacement preserves desired and applied domains with legacy acceptance alias normalization", async () => {

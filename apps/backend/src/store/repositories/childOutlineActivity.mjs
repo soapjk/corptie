@@ -1,19 +1,20 @@
+import { ordinaryWorker } from "../coordinationWorkerSession.mjs";
 import { failedChildDispatch } from "../unstartedChildCreation.mjs";
 
 // Only lifecycle fields leave the database. Mailbox contents, saved reports and
 // Git snapshots do not belong in the resident task inventory.
 export function readChildOutlineActivity(selectAll, ids, participation) {
-  const byTask = new Map(), placeholders = new Map();
+  const byWorkerSession = new Map(), placeholders = new Map();
   const params = ids.map(() => "?").join(",");
   function placeholder(parent, id, title, activity) {
     if (!placeholders.has(parent)) placeholders.set(parent, []);
     placeholders.get(parent).push({id, title, activity});
   }
-  const rows = selectAll(`SELECT t.id,t.title,t.parent_task_id,t.creation_state,t.creation_error_code,t.lifecycle_state,
+  const rows = selectAll(`SELECT t.logical_session_id AS id,t.title,t.parent_logical_session_id,t.creation_state,t.creation_error_code,t.lifecycle_state,
       CASE WHEN t.creation_state='failed' THEN ${failedChildDispatch} END AS failed_dispatch,
-      t.deletion_status,t.deletion_error,s.status session_status,CASE WHEN cr.task_id IS NOT NULL THEN NULLIF(cr.phase,'completed') ELSE r.phase END AS recovery_phase,
-      CASE WHEN cr.task_id IS NOT NULL THEN cr.error_message ELSE r.last_error END AS last_error,
-      wait.resource wait_resource,route.logical_session_id delivery_session_id,json_extract(op.progress_json,'$.gitJobId') git_job_id,
+      t.deletion_status,t.deletion_error,s.status session_status,CASE WHEN cr.worker_session_id IS NOT NULL THEN NULLIF(cr.phase,'completed') ELSE r.phase END AS recovery_phase,
+      CASE WHEN cr.worker_session_id IS NOT NULL THEN cr.error_message ELSE r.last_error END AS last_error,
+      wait.resource wait_resource,CASE WHEN t.deleted_at IS NULL AND t.legacy_session_id IS NOT NULL THEN t.logical_session_id END delivery_session_id,json_extract(op.progress_json,'$.gitJobId') git_job_id,
       j.id job_id,j.status job_status,j.phase job_phase,j.error job_error,
       json_extract(j.details_json,'$.conflictResolution.sessionId') conflict_session,
       json_extract(j.details_json,'$.conflictResolution.status') conflict_status,
@@ -28,21 +29,20 @@ export function readChildOutlineActivity(selectAll, ids, participation) {
           COALESCE(json_extract(a.state_json,'$.updatedAt'),a.created_at)<=op.updated_at)
       END AS assignment_delivered,
       json_extract(a.state_json,'$.reclamationRequested') AS reclaim_requested,substr(json_extract(a.state_json,'$.reason'),1,512) AS assignment_reason
-    FROM task_presentation t LEFT JOIN sessions s ON s.id=t.current_session_id LEFT JOIN child_reclamation_receipts cr ON cr.task_id=t.id LEFT JOIN coordination_shadow_reclamation r ON r.task_id=t.id
-    LEFT JOIN child_task_delivery_operations op ON op.rowid=(SELECT rowid FROM child_task_delivery_operations
-      WHERE child_task_id=t.id AND state<>'superseded' ORDER BY created_at DESC,rowid DESC LIMIT 1)
+    FROM logical_sessions t LEFT JOIN sessions s ON s.id=t.legacy_session_id LEFT JOIN child_reclamation_receipts cr ON cr.worker_session_id=t.logical_session_id LEFT JOIN coordination_shadow_reclamation r ON r.worker_session_id=t.logical_session_id
+    LEFT JOIN child_session_delivery_operations op ON op.rowid=(SELECT rowid FROM child_session_delivery_operations
+      WHERE child_worker_session_id=t.logical_session_id AND state<>'superseded' ORDER BY created_at DESC,rowid DESC LIMIT 1)
     LEFT JOIN coordination_waits wait ON wait.owner=op.operation_id AND wait.condition='session_idle'
-    LEFT JOIN logical_sessions route ON route.legacy_session_id=t.current_session_id AND route.deleted_at IS NULL
     LEFT JOIN worktree_integration_jobs j ON op.phase='code' AND j.id=json_extract(op.progress_json,'$.gitJobId')
     LEFT JOIN coordination_progress_assignments a ON a.rowid=(SELECT rowid FROM coordination_progress_assignments
-      WHERE task_id=t.id AND state_json IS NOT NULL
+      WHERE worker_session_id=t.logical_session_id AND state_json IS NOT NULL
       ORDER BY MAX(created_at,COALESCE(json_extract(state_json,'$.verificationAt'),'')) DESC,created_at DESC,rowid DESC LIMIT 1)
     LEFT JOIN verification_budget_charges charge ON charge.rowid=(SELECT rowid FROM verification_budget_charges
-      WHERE instruction_id IN (SELECT instruction_id FROM verification_budgets WHERE task_id=t.id)
-        AND (executor_task_id=t.id OR executor_task_id IS NULL) ORDER BY created_at DESC,rowid DESC LIMIT 1)
-    WHERE t.parent_task_id IS NOT NULL AND (t.id IN (${params}) OR
-      t.parent_task_id IN (${params}))
-      AND (t.deletion_status IS NOT 'deleted' OR r.task_id IS NOT NULL OR cr.phase='purge')`,
+      WHERE instruction_id IN (SELECT instruction_id FROM verification_budgets WHERE worker_session_id=t.logical_session_id)
+        AND (executor_worker_session_id=t.logical_session_id OR executor_worker_session_id IS NULL) ORDER BY created_at DESC,rowid DESC LIMIT 1)
+    WHERE t.parent_logical_session_id IS NOT NULL AND ${ordinaryWorker()} AND (t.logical_session_id IN (${params}) OR
+      t.parent_logical_session_id IN (${params}))
+      AND (t.deletion_status IS NOT 'deleted' OR r.worker_session_id IS NOT NULL OR cr.phase='purge')`,
     [...ids,...ids]);
   for (const row of rows) {
     let phase, state, reason;
@@ -106,7 +106,7 @@ export function readChildOutlineActivity(selectAll, ids, participation) {
     const activity = {phase:phase || "execution",state,reason:String(reason || "").slice(0,512)};
     if (phase === "message_delivery") {
       activity.reason = "消息投递结果尚未确认，核对后继续交付。";
-      if (row.delivery_session_id) activity.deliveryTarget = {taskId:row.id,logicalSessionId:row.delivery_session_id,title:row.title};
+      if (row.delivery_session_id) activity.deliveryTarget = {workerSessionId:row.id,logicalSessionId:row.delivery_session_id,title:row.title};
     }
     if (phase === "verification") activity.verificationAt = state === "passed" ? row.verification_at : row.assignment_verification_at;
     if (phase === "code_delivery" || phase === "conflict_resolution") {
@@ -128,37 +128,36 @@ export function readChildOutlineActivity(selectAll, ids, participation) {
         else activity.state = row.conflict_status === "ready" ? "verifying" : "running";
       }
     }
-    byTask.set(row.id,activity);
+    byWorkerSession.set(row.id,activity);
     if (phase === "preparation" && row.failed_dispatch) {
       const child = participation?.get(row.id);
       if (child?.participation === "ignored_failed" && !child.has_startup) continue;
     }
     if (row.creation_state !== "ready" || row.deletion_status === "deleted" ||
         (row.lifecycle_state === "done" && (row.recovery_phase || row.reclaim_requested || row.delivery_state && row.delivery_state !== "completed"))) {
-      placeholder(row.parent_task_id,row.id,row.title,activity);
+      placeholder(row.parent_logical_session_id,row.id,row.title,activity);
     }
   }
-  const unbound = selectAll(`SELECT d.parent_task_id,d.dispatch_id,d.status,d.error_code,d.error_message,
-      json_extract(d.request_json,'$.creation.title') AS title,dep.id dependency_id,dep.title dependency_title,
-      route.logical_session_id dependency_session FROM task_coordination_dispatches d
-    LEFT JOIN task_presentation dep ON d.error_code='WAITING_CHILD_DELIVERY' AND dep.parent_task_id=d.parent_task_id
-      AND dep.id=json_extract(d.request_json,'$.afterDeliveryOf') AND dep.deletion_status IS NOT 'deleted'
-    LEFT JOIN logical_sessions route ON route.legacy_session_id=dep.current_session_id AND route.deleted_at IS NULL
-    WHERE d.parent_task_id IN (${params}) AND d.target_task_id IS NULL AND json_extract(d.request_json,'$.action')='create'
+  const unbound = selectAll(`SELECT d.parent_worker_session_id,d.dispatch_id,d.status,d.error_code,d.error_message,
+      json_extract(d.request_json,'$.creation.title') AS title,dep.logical_session_id dependency_id,dep.title dependency_title,
+      CASE WHEN dep.legacy_session_id IS NOT NULL THEN dep.logical_session_id END dependency_session FROM session_coordination_dispatches d
+    LEFT JOIN logical_sessions dep ON ${ordinaryWorker('dep')} AND dep.deleted_at IS NULL AND d.error_code='WAITING_CHILD_DELIVERY' AND dep.parent_logical_session_id=d.parent_worker_session_id
+      AND dep.logical_session_id=json_extract(d.request_json,'$.afterDeliveryOf') AND dep.deletion_status IS NOT 'deleted'
+    WHERE d.parent_worker_session_id IN (${params}) AND d.target_worker_session_id IS NULL AND json_extract(d.request_json,'$.action')='create'
       AND d.status NOT IN ('completed','cancelled','failed')
-      AND NOT EXISTS (SELECT 1 FROM task_presentation t WHERE t.created_by_session_id=d.source_session_id AND t.idempotency_key='coordination:'||d.dispatch_id)
+      AND NOT EXISTS (SELECT 1 FROM logical_sessions t WHERE ${ordinaryWorker()} AND t.parent_logical_session_id=d.parent_worker_session_id AND t.created_by_session_id=d.source_session_id AND t.idempotency_key='coordination:'||d.dispatch_id)
     ORDER BY d.created_at,d.rowid`,ids);
   for (const row of unbound) {
     if (row.status==="waiting_dispatch" && row.error_code==="WAITING_CHILD_DELIVERY") {
       const activity = {phase:"delivery_dependency",state:"waiting_dependency",
         reason:row.dependency_title ? ("等待「"+row.dependency_title+"」交付后创建。").slice(0,512) : "等待前置任务交付后创建。"};
-      if (row.dependency_session) activity.deliveryTarget = {taskId:row.dependency_id,logicalSessionId:row.dependency_session,title:row.dependency_title};
-      placeholder(row.parent_task_id,row.dispatch_id,row.title || "子任务",activity);
+      if (row.dependency_session) activity.deliveryTarget = {workerSessionId:row.dependency_id,logicalSessionId:row.dependency_session,title:row.dependency_title};
+      placeholder(row.parent_worker_session_id,row.dispatch_id,row.title || "子任务",activity);
       continue;
     }
     const state = ["blocked","failed","unknown"].includes(row.status) ? "blocked" : row.status === "waiting_workspace" ? "waiting_dependency" : "preparing";
-    placeholder(row.parent_task_id,row.dispatch_id,row.title || "子任务",
+    placeholder(row.parent_worker_session_id,row.dispatch_id,row.title || "子任务",
       {phase:"preparation",state,reason:String(row.error_message || row.error_code || "").slice(0,512)});
   }
-  return {byTask,placeholders};
+  return {byWorkerSession,placeholders};
 }

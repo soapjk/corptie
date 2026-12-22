@@ -1,3 +1,4 @@
+import { ordinaryWorker, workerIncludingDeleted } from "./coordinationWorkerSession.mjs";
 import { requireAccess } from "../domain/sessionAuthorization.mjs";
 import { manualChildHold } from "../application/manualChildStop.mjs";
 import { childReclamationActive } from "./childReclamationActive.mjs";
@@ -5,7 +6,7 @@ import { readDispatchRequest } from "./storedDispatchRequest.mjs";
 import { reversibleReclamation, reworkVersion, withdrawReclamation } from "./childRework.mjs";
 
 export function dispatchPaused(dispatch, row) {
-  if (manualChildHold(dispatch.store,row.parent_task_id) || manualChildHold(dispatch.store,row.target_task_id)) return true;
+  if (manualChildHold(dispatch.store,row.parent_worker_session_id) || manualChildHold(dispatch.store,row.target_worker_session_id)) return true;
   const repository = dispatch.progress.checklists.repository;
   const id = repository.planForBatch(row.progress_batch_id);
   if (!id) return false;
@@ -24,19 +25,19 @@ function matchingChild(dispatch, row, creation, providerId, policy) {
   // Only reuse an idle, authorized sibling with the very same work definition.
   // Sharing a Role alone does not make an unrelated child's context suitable.
   const {store} = dispatch;
-  const candidates = store.selectAll(`SELECT t.* FROM task_presentation t JOIN sessions s ON s.id=t.current_session_id
-    WHERE t.parent_task_id=? AND t.title=? AND t.main_agent_id=? AND t.id<>?
+  const candidates = store.selectAll(`SELECT t.*,t.logical_session_id AS id FROM logical_sessions t JOIN sessions s ON s.id=t.legacy_session_id
+    WHERE t.parent_logical_session_id=? AND ${ordinaryWorker()} AND t.deleted_at IS NULL AND t.title=? AND t.role_id=? AND t.logical_session_id<>?
       AND t.archived=0 AND t.creation_state='ready' AND t.deletion_status IS NULL AND t.lifecycle_state<>'done'
       AND s.archived=0 AND s.deleted_at IS NULL AND s.status='idle'
-      AND NOT EXISTS (SELECT 1 FROM task_coordination_dispatches d WHERE d.target_task_id=t.id
+      AND NOT EXISTS (SELECT 1 FROM session_coordination_dispatches d WHERE d.target_worker_session_id=t.logical_session_id
         AND d.status NOT IN ('failed','completed','cancelled'))
-      ORDER BY t.id`,[row.parent_task_id,creation.title,creation.roleId,row.target_task_id]);
+      ORDER BY t.logical_session_id`,[row.parent_worker_session_id,creation.title,creation.roleId,row.target_worker_session_id]);
   return candidates.find(child=>{
-    const logical = store.getLogicalSessionByLegacySessionId(child.current_session_id);
+    const logical = store.getLogicalSessionByLegacySessionId(child.legacy_session_id);
     if (!logical || logical.archived || logical.activeBinding?.state !== "active" || logical.activeBinding.providerId !== providerId
         || manualChildHold(store,child.id) || dispatch.mailbox.settings(logical.logicalSessionId).paused
-        || childReclamationActive(store,child.id) || store.getSessionRuntimeBlocker(child.current_session_id,{includeQueued:true})) return false;
-    const previous = creationFor(store, row.parent_task_id, child.id);
+        || childReclamationActive(store,child.id) || store.getSessionRuntimeBlocker(child.legacy_session_id,{includeQueued:true})) return false;
+    const previous = creationFor(store, row.parent_worker_session_id, child.id);
     const request = previous && readDispatchRequest(previous);
     return !request ? !policy.closeoutMode && !child.auto_reclaim_on_completion
       : request.closeoutMode === policy.closeoutMode && request.reviewCriteria === policy.reviewCriteria
@@ -44,22 +45,22 @@ function matchingChild(dispatch, row, creation, providerId, policy) {
   });
 }
 
-function creationFor(store, parentId, taskId) {
-  return store.selectOne(`SELECT * FROM task_coordination_dispatches WHERE parent_task_id=? AND target_task_id=?
-    AND json_extract(request_json,'$.action')='create' ORDER BY rowid DESC LIMIT 1`,[parentId,taskId]);
+function creationFor(store, parentId, workerSessionId) {
+  return store.selectOne(`SELECT * FROM session_coordination_dispatches WHERE parent_worker_session_id=? AND target_worker_session_id=?
+    AND json_extract(request_json,'$.action')='create' ORDER BY rowid DESC LIMIT 1`,[parentId,workerSessionId]);
 }
 
 function followAssignment(dispatch,row) {
   const checklists = dispatch.progress.checklists;
-  const links = checklists.repository.assignments(row.parent_task_id,[row.dispatch_id],{activeOnly:false});
+  const links = checklists.repository.assignments(row.parent_worker_session_id,[row.dispatch_id],{activeOnly:false});
   for (const planId of new Set(links.map(link=>link.planId))) {
-    const plan=checklists.repository.get(row.parent_task_id,{planId});
+    const plan=checklists.repository.get(row.parent_worker_session_id,{planId});
     let changed=false;
     for (const step of plan.steps) {
       if (step.status === "completed" || step.assignment?.dispatchId !== row.dispatch_id
-          || step.assignment.taskId !== row.target_task_id || (step.assignment.executionRevision??0)!==(step.executionRevision??0)) continue;
+          || step.assignment.workerSessionId !== row.target_worker_session_id || (step.assignment.executionRevision??0)!==(step.executionRevision??0)) continue;
       // A dispatch is stable across retargeting. Drop only its cached target.
-      delete step.assignment.taskId;
+      delete step.assignment.workerSessionId;
       changed=true;
     }
     if (changed) {
@@ -76,8 +77,8 @@ function followAssignment(dispatch,row) {
 export function routeUnavailable(dispatch, scope, row, child, request, reason) {
   const {store, childDelivery} = dispatch;
   if (dispatchPaused(dispatch,row)) return "paused";
-  const latest = store.selectOne(`SELECT operation_id FROM child_task_delivery_operations
-    WHERE child_task_id=? AND state<>'superseded' ORDER BY rowid DESC LIMIT 1`,[child.id]);
+  const latest = store.selectOne(`SELECT operation_id FROM child_session_delivery_operations
+    WHERE child_worker_session_id=? AND state<>'superseded' ORDER BY rowid DESC LIMIT 1`,[child.id]);
   const operation = latest && childDelivery.getOperation(latest.operation_id);
   if (reversibleReclamation(store,operation)) {
     withdrawReclamation(childDelivery,operation.operationId,reworkVersion(operation),
@@ -86,10 +87,10 @@ export function routeUnavailable(dispatch, scope, row, child, request, reason) {
   }
   if (!child.deletion_status && operation && ["queued","running","waiting"].includes(operation.state)
       && operation.phase !== "cleanup") return "waiting";
-  if (request.reassignment || child.parent_task_id !== scope.parent.id || request.conflictJobId) return "unavailable";
-  const origin = creationFor(store,row.parent_task_id,child.id);
+  if (request.reassignment || child.parent_logical_session_id !== scope.parent.id || request.conflictJobId) return "unavailable";
+  const origin = creationFor(store,row.parent_worker_session_id,child.id);
   const definition = origin && readDispatchRequest(origin);
-  const creation = definition?.creation ?? {title:child.title,priority:child.priority,roleId:child.main_agent_id};
+  const creation = definition?.creation ?? {title:child.title,priority:child.priority,roleId:child.role_id};
   const runtime = JSON.parse(origin?.runtime_json ?? row.runtime_json);
   const providerId = runtime.providerId;
   if (!creation.title || !creation.roleId || !providerId) return "unavailable";
@@ -106,7 +107,7 @@ export function routeUnavailable(dispatch, scope, row, child, request, reason) {
     previousMessageId:row.mailbox_message_id,previousOperationId:row.operation_id};
   const next = {...request, reassignment, executionGeneration:(request.executionGeneration??0)+1};
   followAssignment(dispatch,row);
-  dispatch.update(row.dispatch_id,{status:"accepted",target_task_id:alternative?.id ?? null,
+  dispatch.update(row.dispatch_id,{status:"accepted",target_worker_session_id:alternative?.id ?? null,
     mailbox_message_id:null,operation_id:null,error_code:null,error_message:null,
     request_json:JSON.stringify(next),runtime_json:JSON.stringify({...JSON.parse(row.runtime_json),providerId})});
   dispatch.runDispatch(row.dispatch_id);
@@ -132,7 +133,7 @@ export function recoverRejectedInstruction(dispatch,row,work) {
   if (!unsent && !["rejected","not_sent"].includes(receipt.status)) return false;
   const request=readDispatchRequest(row);
   if (request.reassignment || !["send","create"].includes(request.action)) return false;
-  const child=store.selectOne("SELECT * FROM task_presentation WHERE id=?",[row.target_task_id]);
+  const child=workerIncludingDeleted(store,row.target_worker_session_id);
   let scope;
   try {
     scope=dispatch.sourceContext(row).scope;
@@ -140,7 +141,7 @@ export function recoverRejectedInstruction(dispatch,row,work) {
   } catch { return false; }
   const reopened = row.status==="waiting_dispatch" && row.error_code==="CHILD_RECLAMATION_IN_PROGRESS"
     && !child.deletion_status && !child.archived && child.lifecycle_state!=="done"
-    && !childReclamationActive(store,child.id) && child.current_session_id===work.sessionId;
+    && !childReclamationActive(store,child.id) && child.legacy_session_id===work.sessionId;
   const route=reopened ? "restored" : routeUnavailable(dispatch,scope,row,child,{...request,text:mail.body},block.code);
   if (route==="reassigned") {
     store.records.sessionMailbox.ignore(new Date().toISOString(),mail.message_id);

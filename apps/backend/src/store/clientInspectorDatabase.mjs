@@ -1,6 +1,6 @@
-import { detailWorkerSession, readDetailDocumentScope, inspectorArtifactOwned, inspectorMemoryOwned } from "../application/detailDocumentScope.mjs";
+import { detailWorkerSession, readDetailDocumentScope, readDetailSessionProjection, inspectorArtifactOwned, inspectorMemoryOwned } from "../application/detailDocumentScope.mjs";
 import { readAutomationNotifications } from "./automationNotificationFeed.mjs";
-import { focusTasks, recentRecalls, memoryHits, memoryPage } from "./detailBusinessDatabase.mjs";
+import { focusWorkerSessions, recentRecalls, memoryHits, memoryPage } from "./detailBusinessDatabase.mjs";
 import {detailSessionMetadata} from "../application/detailSessionMetadata.mjs";
 import { deviceError } from "../application/clientDeviceAuthority.mjs";
 import { userPreferenceScopePatch, presentMemory, createUserMemory, reviewExtractedMemory } from "../application/memoryOperationService.mjs";
@@ -32,7 +32,7 @@ export function createClientInspectorDatabase(store, coordinationState) {
     readDetailDocumentScope: (id, bindingOnly) => readDetailDocumentScope(store, id, coordinationState, bindingOnly),
     readClientInspectorMemory: (input, id) => ownedMemory(store, currentScope(store, input), id),
     pollAutomationNotifications: (environment, cursor) => readAutomationNotifications(store, environment, cursor),
-    readDetailFocusTasks: input => focusTasks(store, detailScope(input)),
+    readDetailFocusWorkerSessions: input => focusWorkerSessions(store, detailScope(input)),
     readDetailRecentRecalls: input => recentRecalls(store, detailScope(input)),
     readDetailMemoryHits: (input, cursor, limit) => memoryHits(store, detailScope(input), cursor, limit),
     readDetailMemoryPage: (input, cursor, limit, options) => memoryPage(store, detailScope(input), cursor, limit, options),
@@ -48,17 +48,19 @@ export function createClientInspectorDatabase(store, coordinationState) {
         if (entityType === "session") {
           const session = store.getSession(entityId);
           return {entityType,entityId, fingerprint:detailSessionMetadata(session),
-            session:session ? {taskId:session.taskId,projectId:session.projectId} : null};
+            session:session ? {workerSessionId:session.workerSessionId,projectId:session.projectId} : null};
         }
-        return {entityType,entityId, ...(entityType === "task" ? {projectId:store.getTask(entityId)?.project_id} : {})};
+        return {entityType,entityId, ...(entityType === "workerSession" ? {projectId:store.getWorkerSession(entityId)?.project_id} : {})};
       });
       return {revision, changes, reset:!rows.length};
     },
-    readClientInspectorScope(id, actorId) {
-      const { session, logicalSessionId, routingVersion, task, project } = readDetailDocumentScope(store, id, coordinationState, true);
-      const projectId = project?.id ?? null;
-      return { session, sessionId: session.id, logicalSessionId, workerSessionId: session.workerSessionId ?? null,
-        routingVersion, task, projectId, actor: { type: "user", id: actorId },
+    readClientInspectorScope(id, actorId, pinnedRead = false) {
+      const { session, logical, logicalSessionId } = readDetailSessionProjection(store, id);
+      // A named pin is checked against the exact viewer by the Artifact service.
+      const task = pinnedRead ? null : detailWorkerSession(store, session, logicalSessionId);
+      const projectId = session.projectId ?? null;
+      return { session, sessionId: session.id, logicalSessionId, workerSessionId: task?.id ?? null,
+        routingVersion: logical?.routingVersion ?? null, task, projectId, actor: { type: "user", id: actorId },
         context: { kind: "local_user", actorId, projectId } };
     },
     readClientInspectorArtifact(input, id) {
@@ -157,7 +159,7 @@ function overview(store, { projectId, task }) {
         title: task.title, revision: task.revision, priority: task.priority, mainAgentId: task.role_id, lifecycleState: task.lifecycle_state,
         autoTitleEnabled: task.auto_title_enabled !== 0,
         coordinationEnabled: task.coordination_enabled === 1,
-        coordinationDispatches: store.listTaskCoordinationDispatches?.(task.id) ?? [],
+        coordinationDispatches: store.listWorkerSessionCoordinationDispatches?.(task.id) ?? [],
         parentWorkerSessionId: task.parent_logical_session_id ?? null,
         hierarchy: store.hierarchySummaries?.([task.id]).get(task.id) ?? null,
         agents: (store.getProject(projectId)?.contributorAgentIds ?? []).map(id => {

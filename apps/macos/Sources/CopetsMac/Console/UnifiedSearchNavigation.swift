@@ -76,7 +76,7 @@ extension UnifiedConsoleView {
         }
         if hit.kind == "task" {
             let transport = try BackendTransport(endpoint: BackendEndpoint(backendClient.baseURL))
-            let target = try await ClientSessionAPI(transport: transport).historicalTaskSession(taskID: hit.resourceId, paired: false)
+            let target = try await ClientSessionAPI(transport: transport).historicalWorkerSession(workerSessionID: hit.resourceId, paired: false)
             let owner = target.logicalSessionId
             let known = (backendClient.sessions + backendClient.archivedSessions).first {
                 ($0.logicalSessionId ?? $0.external?.logicalSessionId) == owner &&
@@ -98,7 +98,7 @@ extension UnifiedConsoleView {
             guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw BackendError.message(L10n("This Project no longer exists.")) }
             try Task.checkCancellation()
             AppStateStore.shared.hydrate(projects: [try JSONDecoder().decode(Project.self, from: data)])
-            selectedCategory = .worker; selectedProjectId = hit.resourceId; selectedTaskId = nil
+            selectedCategory = .worker; selectedProjectId = hit.resourceId; selectedWorkerSessionId = nil
             backendClient.closeDetail()
         }
     }

@@ -21,7 +21,7 @@ test("desktop manual acceptance uses the trusted product actor and refuses Agent
   const integrationAcceptance={prepareUserApproval:async(...args)=>{calls.push(args);return {intentId:"intent:test"};},
     confirmUserApproval:async(...args)=>{calls.push(args);return {approvalSource:"manual_user"};}};
   for(const action of ["intents","confirmations"]) {
-    const path=`/tasks/task:p/integration-acceptance-${action}`;
+    const path=`/worker-sessions/task:p/integration-acceptance-${action}`;
     const req=request(path),res=response();
     assert.equal(handleEntityHttpRequest({request:req,response:res,url:new URL(path,"http://localhost"),projectService:{integrationAcceptance}}),true);
     await res.completed;
@@ -41,13 +41,13 @@ test("paired manual approval reauthorizes the same device before persisting",asy
   const originals=[TaskIntegrationAcceptanceService.prototype.prepareUserApproval,TaskIntegrationAcceptanceService.prototype.confirmUserApproval];
   try {
     let actor,checks=0;
-    const run=async function(taskId,input,user,options) { actor=user;options.revalidate();return {taskId,approvalSource:"manual_user"}; };
+    const run=async function(workerSessionId,input,user,options) { actor=user;options.revalidate();return {workerSessionId,approvalSource:"manual_user"}; };
     TaskIntegrationAcceptanceService.prototype.prepareUserApproval=run;
     TaskIntegrationAcceptanceService.prototype.confirmUserApproval=run;
     const gateway=new ClientDeviceGateway({}, {readAPI:{store:{}},worktreeAPI:{}});
     gateway.authenticateRequest=()=>{checks++;return {deviceId:"paired"};};
     for(const action of ["intents","confirmations"]) {
-      const path=`/client/v1/tasks/task:p/integration-acceptance-${action}`,res=response();
+      const path=`/client/v1/worker-sessions/task:p/integration-acceptance-${action}`,res=response();
       await gateway.handle(request(path),res);
       assert.equal(res.statusCode,200);
       assert.deepEqual(actor,{type:"user",id:"user:device:paired"});
@@ -56,7 +56,7 @@ test("paired manual approval reauthorizes the same device before persisting",asy
     let count=0;
     gateway.authenticateRequest=()=>{if(count++) throw Object.assign(new Error("revoked"),{code:"DEVICE_REVOKED",statusCode:403});return {deviceId:"paired"};};
     const denied=response();
-    await gateway.handle(request("/client/v1/tasks/task:p/integration-acceptance-confirmations"),denied);
+    await gateway.handle(request("/client/v1/worker-sessions/task:p/integration-acceptance-confirmations"),denied);
     assert.equal(denied.statusCode,403);
   } finally {
     [TaskIntegrationAcceptanceService.prototype.prepareUserApproval,TaskIntegrationAcceptanceService.prototype.confirmUserApproval]=originals;
@@ -66,7 +66,7 @@ test("paired manual approval reauthorizes the same device before persisting",asy
 test("read-only Development preview never permits user approval writes",()=>{
   for(const action of ["intents","confirmations"]) {
     let status;
-    const path=`/tasks/task:p/integration-acceptance-${action}`;
+    const path=`/worker-sessions/task:p/integration-acceptance-${action}`;
     assert.equal(rejectDevelopmentPreviewWrite({request:request(path),response:{},url:new URL(path,"http://localhost"),
       developmentPreview:true,sendJson:(_,code)=>{status=code;}}),true);
     assert.equal(status,403);

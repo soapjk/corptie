@@ -1,3 +1,4 @@
+import { workerSessionSQL } from "./storedSessionProjection.mjs";
 import { memorySequenceSource } from "./historyReadSources.mjs";
 import { resolveMemoryMessageRows, readMemoryEvidence } from "./memoryMessageSources.mjs";
 import { readIndependentChoice } from "../application/memoryRetention.mjs";
@@ -15,7 +16,7 @@ export function readMailboxDispatchPage(database, { after = 0, limit = 100 } = {
   limit = Math.max(1, Math.min(500, Number(limit) || 100));
   const candidates = database.all(mailboxCandidatePageSql, [after, limit], 'mailboxDispatchCandidates');
   const rows = candidates.filter(row => database.get(
-    "SELECT 1 FROM agent_operations WHERE task_id=? AND status='queued'", [row.operation_id], 'mailboxDispatchEligibility'));
+    "SELECT 1 FROM agent_operations WHERE operation_id=? AND status='queued'", [row.operation_id], 'mailboxDispatchEligibility'));
   return { rows, nextCursor: candidates.length === limit ? candidates.at(-1).sequence : 0 };
 }
 
@@ -34,11 +35,9 @@ export function readMemoryMessageWindow(database, { sessionId, afterSequence = 0
 }
 
 const memoryWorkerProjection = `FROM sessions s JOIN logical_sessions w
-  ON w.legacy_session_id=s.id AND w.session_kind='worker' AND s.session_kind='worker'
+  ON w.legacy_session_id=s.id AND ${workerSessionSQL("w")} AND s.session_kind='worker'
   AND w.project_id=s.project_id AND w.role_id=s.agent_id
-  AND w.deleted_at IS NULL AND w.deletion_status IS NULL AND s.deleted_at IS NULL
-  AND NOT EXISTS(SELECT 1 FROM coordination_shadow_sessions sh WHERE sh.shadow_session_id=w.logical_session_id)
-  AND NOT EXISTS(SELECT 1 FROM coordination_requests rq WHERE rq.shadow_session_id=w.logical_session_id)`;
+  AND w.deleted_at IS NULL AND w.deletion_status IS NULL AND s.deleted_at IS NULL`;
 
 export function readExtractionCandidates(db, { projectId, workerSessionId, sessionId, itemIds, terms }) {
   const rows = db.all(`SELECT m.* FROM memories m WHERE (m.owner_type = 'global' AND m.owner_id = 'user:local')
@@ -49,7 +48,7 @@ export function readExtractionCandidates(db, { projectId, workerSessionId, sessi
       AND l.item_id IN (SELECT value FROM json_each(?))) DESC,
       (SELECT COUNT(*) FROM json_each(?) t WHERE instr(LOWER(m.content || ' ' || m.keywords_json), t.value) > 0) DESC,
       m.updated_at DESC, m.id LIMIT 80`, [projectId ?? null, workerSessionId ?? null, sessionId, projectId ?? null, sessionId, JSON.stringify(itemIds), JSON.stringify(terms)]);
-  // Only read an indexed source for the first few eligible preferences. Never search unrelated Task transcripts.
+  // Only read indexed evidence from the same Worker Session.
   if (!workerSessionId) return rows;
   const scope = { projectId, workerSessionId, sessionId };
   const getSession = id => db.get(`SELECT w.logical_session_id AS workerSessionId, s.project_id AS projectId,

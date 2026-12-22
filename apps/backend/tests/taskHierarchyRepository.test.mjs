@@ -3,13 +3,13 @@ import assert from "node:assert/strict";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { clientProjectionFixture } from "./helpers/clientProjectionFixture.mjs";
 import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
-import { readTaskHierarchyPage } from "../src/application/taskHierarchyService.mjs";
-import { validateTaskInput } from "../src/domain/projectTaskValidation.mjs";
+import { readWorkerSessionHierarchyPage } from "../src/application/taskHierarchyService.mjs";
+import { validateWorkerSessionInput } from "../src/domain/projectTaskValidation.mjs";
 import { handleEntityHttpRequest } from "../src/application/entityHttpApi.mjs";
 import { ClientDeviceGateway } from "../src/application/clientDeviceGateway.mjs";
 import { ChildDeliveryApprovalService } from "../src/application/childDeliveryApprovalService.mjs";
 import { readChildOutlineActivity } from "../src/store/repositories/childOutlineActivity.mjs";
-import { classifyTaskDeliveryParticipation, startupHasNoDeliveryResources } from "../src/store/repositories/taskHierarchyRepository.mjs";
+import { classifyWorkerSessionDeliveryParticipation, startupHasNoDeliveryResources } from "../src/store/repositories/taskHierarchyRepository.mjs";
 
 test("only a compensated child failure before parent-base capture proves no allocation",()=>{
   const operation={state:"failed_compensated",error_stage:"worktree_preparation",compensation_state:"completed",
@@ -26,102 +26,107 @@ test("only a compensated child failure before parent-base capture proves no allo
 
 test("delivery classification excludes only fully observed empty failures",()=>{
   const empty={creation_state:"failed",evidence_complete:true};
-  assert.equal(classifyTaskDeliveryParticipation(empty),"ignored_failed");
-  assert.equal(classifyTaskDeliveryParticipation({creation_state:"failed"}),"pending");
-  for(const field of ["has_delivery","has_session","has_startup_binding","has_receipt","has_allocation","current_session_id"])
-    assert.equal(classifyTaskDeliveryParticipation({...empty,[field]:1}),"required",field);
+  assert.equal(classifyWorkerSessionDeliveryParticipation(empty),"ignored_failed");
+  assert.equal(classifyWorkerSessionDeliveryParticipation({creation_state:"failed"}),"pending");
+  for(const field of ["has_delivery","has_session","has_startup_binding","has_receipt","has_allocation","legacy_session_id"])
+    assert.equal(classifyWorkerSessionDeliveryParticipation({...empty,[field]:1}),"required",field);
   for(const field of ["has_startup","has_workspace_request"])
-    assert.equal(classifyTaskDeliveryParticipation({...empty,[field]:1}),"uncertain",field);
-  assert.equal(classifyTaskDeliveryParticipation({...empty,creation_state:"ready"}),"required");
-  assert.equal(classifyTaskDeliveryParticipation({...empty,creation_state:"pending"}),"pending");
-  assert.equal(classifyTaskDeliveryParticipation({...empty,deletion_status:"deleted",has_delivery:1}),"excluded_deleted");
+    assert.equal(classifyWorkerSessionDeliveryParticipation({...empty,[field]:1}),"uncertain",field);
+  assert.equal(classifyWorkerSessionDeliveryParticipation({...empty,creation_state:"ready"}),"required");
+  assert.equal(classifyWorkerSessionDeliveryParticipation({...empty,creation_state:"pending"}),"pending");
+  assert.equal(classifyWorkerSessionDeliveryParticipation({...empty,deletion_status:"deleted",has_delivery:1}),"excluded_deleted");
 });
 
-test("repository counts share delivery participation and retain failed tasks with historical Sessions",async t=>{
+test("repository counts keep a failed worker with a bound runtime projection",async t=>{
   const f=await fixture(t),child=f.child();
-  f.store.db.run("UPDATE tasks SET creation_state='failed' WHERE id=?",[child.id]);
-  const read=()=>f.store.readTaskDeliveryParticipation({taskIds:[child.id],parentTaskIds:[f.root.id]});
-  assert.equal(read().byTaskId.get(child.id).participation,"ignored_failed");
-  assert.equal(read().byParentTaskId.get(f.root.id).length,1);
-  assert.equal(f.store.hasTaskChildren(f.root.id),false);
+  f.store.db.run("UPDATE logical_sessions SET creation_state='failed' WHERE logical_session_id=?",[child.id]);
+  const read=()=>f.store.readWorkerSessionDeliveryParticipation({workerSessionIds:[child.id],parentWorkerSessionIds:[f.root.id]});
+  assert.equal(read().byWorkerSessionId.get(child.id).participation,"ignored_failed");
+  assert.equal(read().byParentWorkerSessionId.get(f.root.id).length,1);
+  assert.equal(f.store.hasWorkerSessionChildren(f.root.id),false);
   assert.equal(f.store.hierarchySummaries([f.root.id]).get(f.root.id).childCount,0);
-  f.store.upsertSession({id:"session:historical-child",title:"History",provider:"provider:test",status:"complete",projectId:f.project.id,taskId:child.id});
-  assert.equal(read().byTaskId.get(child.id).participation,"required");
-  assert.equal(f.store.hasTaskChildren(f.root.id),true);
+  const projection={id:"session:historical-child",title:"History",provider:"provider:test",
+    status:"complete",projectId:f.project.id,workerSessionId:child.id};
+  assert.throws(()=>f.store.upsertSession(projection),{code:"SESSION_BINDING_CHANGED"});
+  f.store.setWorkerSessionCreationState(child.id,"pending");
+  f.store.upsertSession(projection);
+  f.store.setWorkerSessionCreationState(child.id,"failed","START_FAILED");
+  assert.equal(read().byWorkerSessionId.get(child.id).participation,"required");
+  assert.equal(f.store.hasWorkerSessionChildren(f.root.id),true);
   assert.equal(f.store.hierarchySummaries([f.root.id]).get(f.root.id).childCount,1);
-  assert.equal(f.store.getTask(child.id).creation_state,"failed");
+  assert.equal(f.store.getWorkerSession(child.id).creation_state,"failed");
 });
 
 async function fixture(t) {
-  const {seed:store,store:port,agent,project,task:root}=await clientProjectionFixture(t);
+  const {seed:store,store:port,agent,project,workerSession:root}=await clientProjectionFixture(t);
   const service = new ProjectApplicationService({store:port});
-  const child = (title="Child", parent=root) => store.createTask({projectId:project.id,title,parentTaskId:parent.id}, {}, {expectedParentResourceVersion:store.getTask(parent.id).resource_version});
+  const child = (title="Child", parent=root) => store.createWorkerSession({projectId:project.id,title,parentWorkerSessionId:parent.id}, {}, {expectedParentResourceVersion:store.getWorkerSession(parent.id).ownership_revision});
   return {store,service,project,root,child};
 }
 
 test("child creation is atomic, multi-level and same-Project without a parent version", async t => {
   const f=await fixture(t);
-  const child=f.store.createTask({projectId:f.project.id,title:"No_version",parentTaskId:f.root.id});
-  assert.equal(child.parent_task_id,f.root.id);
-  assert.equal(f.store.getTask(f.root.id).hierarchy_revision,2);
-  assert.equal(f.store.getTask(f.root.id).resource_version,f.root.resource_version);
+  const child=f.store.createWorkerSession({projectId:f.project.id,title:"No_version",parentWorkerSessionId:f.root.id});
+  assert.equal(child.parent_logical_session_id,f.root.id);
+  assert.equal(f.store.getWorkerSession(f.root.id).hierarchy_revision,2);
+  assert.equal(f.store.getWorkerSession(f.root.id).ownership_revision,f.root.ownership_revision);
   const grandchild=f.child("Grandchild",child);
-  assert.equal(grandchild.parent_task_id,child.id);
+  assert.equal(grandchild.parent_logical_session_id,child.id);
   const summary=f.store.hierarchySummaries([grandchild.id]).get(grandchild.id);
-  assert.equal(summary.depth,2);assert.equal(summary.rootTaskId,f.root.id);
-  const page=readTaskHierarchyPage(f.store,f.project.id,new URLSearchParams({parentTaskId:child.id}));
-  assert.equal(page.tasks[0].id,grandchild.id);
-  assert.deepEqual(f.store.taskHierarchyAncestors([grandchild]).map(task=>task.id),[child.id,f.root.id]);
+  assert.equal(summary.depth,2);assert.equal(summary.rootWorkerSessionId,f.root.id);
+  const page=readWorkerSessionHierarchyPage(f.store,f.project.id,new URLSearchParams({parentWorkerSessionId:child.id}));
+  assert.equal(page.workerSessions[0].id,grandchild.id);
+  assert.deepEqual(f.store.workerSessionHierarchyAncestors([grandchild]).map(workerSession=>workerSession.id),[child.id,f.root.id]);
   const other=await f.service.createProject({name:"Other",contributorAgentIds:f.project.contributorAgentIds});
-  assert.throws(()=>f.store.createTask({projectId:other.id,title:"Wrong",parentTaskId:f.root.id},{},{expectedParentResourceVersion:1}),{code:"TASK_PARENT_UNAVAILABLE"});
-  const before=f.store.listTasks().length;
+  assert.throws(()=>f.store.createWorkerSession({projectId:other.id,title:"Wrong",parentWorkerSessionId:f.root.id},{},{expectedParentResourceVersion:1}),{code:"TASK_PARENT_UNAVAILABLE"});
+  const before=f.store.listWorkerSessions().length;
   const run=f.store.db.run;
-  f.store.db.run=function(sql,...args){if(sql.includes("INSERT INTO task_creation_origins")) throw new Error("rollback");return run.call(this,sql,...args);};
+  f.store.db.run=function(sql,...args){if(sql.includes("INSERT INTO session_creation_origins")) throw new Error("rollback");return run.call(this,sql,...args);};
   try { assert.throws(()=>f.child("Failure"),/rollback/); } finally { f.store.db.run=run; }
-  assert.equal(f.store.listTasks().length,before);
-  assert.equal(f.store.getTask(f.root.id).hierarchy_revision,2);
+  assert.equal(f.store.listWorkerSessions().length,before);
+  assert.equal(f.store.getWorkerSession(f.root.id).hierarchy_revision,2);
   assert.deepEqual(f.store.selectAll("PRAGMA foreign_key_check"),[]);
 });
 
 test("invalid parent state and any reparenting are rejected, including direct SQL", async t=>{
   const f=await fixture(t);
   const child=f.child();
-  assert.throws(()=>validateTaskInput({parentTaskId:f.root.id},"update"),{code:"TASK_REPARENT_UNSUPPORTED"});
-  assert.throws(()=>f.store.db.run("UPDATE tasks SET parent_task_id=NULL WHERE id=?",[child.id]),/TASK_REPARENT_UNSUPPORTED/);
-  assert.throws(()=>f.store.setTaskArchived(f.root.id,true),{code:"TASK_HAS_CHILDREN"});
-  await assert.rejects(f.service.deleteTask(f.root.id),{code:"TASK_HIERARCHY_DEPENDENCY"});
-  assert.throws(()=>f.store.deleteTask(f.root.id),/TASK_HIERARCHY_DEPENDENCY/);
-  assert.throws(()=>f.store.deleteTask(child.id),/TASK_HIERARCHY_DEPENDENCY/);
-  assert.throws(()=>f.store.finalizeTaskDeletion(f.root.id),/TASK_HIERARCHY_DEPENDENCY/);
-  f.store.updateTask(f.root.id,{});
-  assert.equal(f.store.createTask({projectId:f.project.id,title:"Stale_legacy",parentTaskId:f.root.id},{},{expectedParentResourceVersion:1}).parent_task_id,f.root.id);
+  assert.throws(()=>validateWorkerSessionInput({parentWorkerSessionId:f.root.id},"update"),{code:"TASK_REPARENT_UNSUPPORTED"});
+  assert.throws(()=>f.store.db.run("UPDATE logical_sessions SET parent_logical_session_id=NULL WHERE logical_session_id=?",[child.id]),/TASK_REPARENT_UNSUPPORTED/);
+  assert.throws(()=>f.store.setWorkerSessionArchived(f.root.id,true),{code:"TASK_HAS_CHILDREN"});
+  await assert.rejects(f.service.deleteWorkerSession(f.root.id),{code:"TASK_HIERARCHY_DEPENDENCY"});
+  assert.throws(()=>f.store.deleteWorkerSession(f.root.id),/TASK_HIERARCHY_DEPENDENCY/);
+  assert.throws(()=>f.store.deleteWorkerSession(child.id),/TASK_HIERARCHY_DEPENDENCY/);
+  assert.throws(()=>f.store.finalizeWorkerSessionDeletion(f.root.id),/TASK_HIERARCHY_DEPENDENCY/);
+  f.store.updateWorkerSession(f.root.id,{});
+  assert.equal(f.store.createWorkerSession({projectId:f.project.id,title:"Stale_legacy",parentWorkerSessionId:f.root.id},{},{expectedParentResourceVersion:1}).parent_logical_session_id,f.root.id);
 });
 
 test("hierarchy pages preserve root/child/search scope and return hidden ancestors",async t=>{
   const f=await fixture(t);
   f.child("Match_one"); f.child("Match_two");
   const query = value=>new URLSearchParams(value);
-  const roots=readTaskHierarchyPage(f.store,f.project.id,query("limit=1"));
-  assert.deepEqual(roots.tasks.map(t=>t.id),[f.root.id]);
-  assert.equal(roots.tasks[0].hierarchy.childCount,2);
-  const children=readTaskHierarchyPage(f.store,f.project.id,query(`parentTaskId=${f.root.id}&limit=1`));
+  const roots=readWorkerSessionHierarchyPage(f.store,f.project.id,query("limit=1"));
+  assert.deepEqual(roots.workerSessions.map(t=>t.id),[f.root.id]);
+  assert.equal(roots.workerSessions[0].hierarchy.childCount,2);
+  const children=readWorkerSessionHierarchyPage(f.store,f.project.id,query(`parentWorkerSessionId=${f.root.id}&limit=1`));
   assert.equal(children.hasMore,true);
   assert.equal(children.ancestors[0].id,f.root.id);
-  const next=readTaskHierarchyPage(f.store,f.project.id,query(`parentTaskId=${f.root.id}&limit=1&cursor=${children.nextCursor}`));
-  assert.notEqual(next.tasks[0].id,children.tasks[0].id);
+  const next=readWorkerSessionHierarchyPage(f.store,f.project.id,query(`parentWorkerSessionId=${f.root.id}&limit=1&cursor=${children.nextCursor}`));
+  assert.notEqual(next.workerSessions[0].id,children.workerSessions[0].id);
   assert.equal(next.hasMore,false);
-  assert.throws(()=>readTaskHierarchyPage(f.store,f.project.id,query(`cursor=${children.nextCursor}`)),{code:"INVALID_CURSOR"});
-  const search=readTaskHierarchyPage(f.store,f.project.id,query("q=Match"));
-  assert.equal(search.tasks.length,2);
+  assert.throws(()=>readWorkerSessionHierarchyPage(f.store,f.project.id,query(`cursor=${children.nextCursor}`)),{code:"INVALID_CURSOR"});
+  const search=readWorkerSessionHierarchyPage(f.store,f.project.id,query("q=Match"));
+  assert.equal(search.workerSessions.length,2);
   assert.deepEqual(search.ancestors.map(t=>t.id),[f.root.id]);
-  assert.throws(()=>readTaskHierarchyPage(f.store,f.project.id,query("limit=101")),{code:"INVALID_QUERY"});
-  assert.throws(()=>readTaskHierarchyPage(f.store,f.project.id,query("q=x&q=y")),{code:"INVALID_QUERY"});
-  assert.equal(roots.taskHierarchyCapabilities.worktreeOperations,true);
+  assert.throws(()=>readWorkerSessionHierarchyPage(f.store,f.project.id,query("limit=101")),{code:"INVALID_QUERY"});
+  assert.throws(()=>readWorkerSessionHierarchyPage(f.store,f.project.id,query("q=x&q=y")),{code:"INVALID_QUERY"});
+  assert.equal(roots.workerSessionHierarchyCapabilities.worktreeOperations,true);
 });
 
 test("creation replay compares null parent as well as child parent",async t=>{
   const f=await fixture(t); const child=f.child();
-  await assert.rejects(f.service.createTask({id:child.id,projectId:f.project.id,title:child.title}),{code:"ENTITY_CREATION_CONFLICT"});
+  await assert.rejects(f.service.createWorkerSession({id:child.id,projectId:f.project.id,title:child.title}),{code:"ENTITY_CREATION_CONFLICT"});
   const summary=f.store.hierarchySummaries([f.root.id,child.id]);
   assert.equal(summary.get(child.id).actions.createChild.available,true);
   assert.equal(summary.get(f.root.id).childCount,1);
@@ -132,16 +137,16 @@ test("local and authenticated device hierarchy routes share pagination and rejec
   const local=await new Promise(resolve=>{
     const response={headersSent:false,writeHead(status){this.status=status;},end(text){resolve({status:this.status,body:JSON.parse(text)});}};
     handleEntityHttpRequest({request:{method:"GET",headers:{}},response,
-      url:new URL(`http://localhost/projects/${encodeURIComponent(f.project.id)}/task-hierarchy?parentTaskId=${f.root.id}`),projectService:f.service});
+      url:new URL(`http://localhost/projects/${encodeURIComponent(f.project.id)}/worker-sessions/hierarchy?parentWorkerSessionId=${f.root.id}`),projectService:f.service});
   });
   assert.equal(local.status,200);
-  assert.equal(local.body.tasks[0].parentTaskId,f.root.id);
+  assert.equal(local.body.workerSessions[0].parentWorkerSessionId,f.root.id);
   const authority={authenticate(token){if(token!=="a".repeat(43)) throw Object.assign(new Error("denied"),{code:"DEVICE_AUTH_REQUIRED",status:401});return {deviceId:"device:test"};}};
   const gateway=new ClientDeviceGateway(authority,{readAPI:{store:f.service.store}});
   const device=async (method,token="a".repeat(43))=>{
     let output;
     const response={writeHead(status){this.status=status;},end(text){output={status:this.status,body:JSON.parse(text)};}};
-    await gateway.handle({method,url:`/client/v1/projects/${encodeURIComponent(f.project.id)}/task-hierarchy?parentTaskId=${f.root.id}`,
+    await gateway.handle({method,url:`/client/v1/projects/${encodeURIComponent(f.project.id)}/worker-sessions/hierarchy?parentWorkerSessionId=${f.root.id}`,
       headers:{authorization:`Bearer ${token}`},socket:{encrypted:true,remoteAddress:"127.0.0.1"}},response);
     return output;
   };
@@ -156,16 +161,16 @@ test("Git parent completion checks user intent independently of integration and 
   const now=new Date().toISOString();
   f.store.db.run("INSERT INTO git_repositories (repository_id,workspace_id,common_git_dir,discovered_at,last_validated_at) VALUES ('repository:hierarchy','workspace:hierarchy','/unused-hierarchy-repo/.git',?,?)",[now,now]);
   const project=await f.service.createProject({name:"Code",workspaceId:"workspace:hierarchy",contributorAgentIds:f.project.contributorAgentIds});
-  const root=f.store.createTask({projectId:project.id,title:"Code_parent"});
-  f.store.createTask({projectId:project.id,title:"Code_child",parentTaskId:root.id},{},{expectedParentResourceVersion:root.resource_version});
+  const root=f.store.createWorkerSession({projectId:project.id,title:"Code_parent"});
+  f.store.createWorkerSession({projectId:project.id,title:"Code_child",parentWorkerSessionId:root.id},{},{expectedParentResourceVersion:root.ownership_revision});
   const completion=new ChildDeliveryApprovalService({store:f.service.store});
   assert.deepEqual(await completion.listAudit(root.id),[]);
-  const input={requestId:"test:hierarchy",interactionId:"interaction:hierarchy",uiSurface:"task_completion_confirmation",displayedTaskId:root.id,displayedTaskTitle:root.title};
+  const input={requestId:"test:hierarchy",interactionId:"interaction:hierarchy",uiSurface:"task_completion_confirmation",displayedWorkerSessionId:root.id,displayedWorkerSessionTitle:root.title};
 
   await assert.rejects(completion.issueMacOSIntent(root.id,input,{type:"user",id:"user:local-macos"}),
     {code:"CHILD_DELIVERY_REQUIRED"});
   assert.equal(completion.completeFromSession,undefined);
-  assert.notEqual(f.store.getTask(root.id).lifecycle_state,"done");
+  assert.notEqual(f.store.getWorkerSession(root.id).lifecycle_state,"done");
   assert.deepEqual(await completion.listAudit(root.id),[]);
 });
 
@@ -194,16 +199,16 @@ test("Worktree inventory finds active and paused jobs despite a newer unrelated 
 test("completed receipts override stale delivery rows in the existing batched outline read", async t => {
   const {store, root, child, project} = await fixture(t);
   const layout = child("Layout"), logo = child("Logo");
-  store.db.run(`INSERT INTO coordination_progress_batches(batch_id,parent_task_id,source_session_id,source_turn_id,created_at)
+  store.db.run(`INSERT INTO coordination_progress_batches(batch_id,parent_worker_session_id,source_session_id,source_turn_id,created_at)
     VALUES ('batch',?,'owner','turn','01')`, [root.id]);
-  const cache = (task, state) => store.db.run(`INSERT INTO coordination_progress_assignments
-    (batch_id,assignment_id,task_id,created_at,state_json) VALUES ('batch',?,?,'01',?)
+  const cache = (workerSession, state) => store.db.run(`INSERT INTO coordination_progress_assignments
+    (batch_id,assignment_id,worker_session_id,created_at,state_json) VALUES ('batch',?,?,'01',?)
     ON CONFLICT(batch_id,assignment_id) DO UPDATE SET state_json=excluded.state_json`,
-    [task.id,task.id,JSON.stringify({phase:"delivery",reason:"old wait",updatedAt:"03",...state})]);
-  for (const [id, task, created] of [["layout-1",layout,"01"],["layout-2",layout,"02"],["logo",logo,"02"]]) {
-    store.db.run(`INSERT INTO child_task_delivery_operations
-      (operation_id,child_task_id,parent_task_id,project_id,approval_operation_id,snapshot_json,actor_json,state,phase,created_at,updated_at)
-      VALUES (?,?,?,?,?,'{}','{}','completed','completed',?,'04')`, [id,task.id,root.id,project.id,id,created]);
+    [workerSession.id,workerSession.id,JSON.stringify({phase:"delivery",reason:"old wait",updatedAt:"03",...state})]);
+  for (const [id, workerSession, created] of [["layout-1",layout,"01"],["layout-2",layout,"02"],["logo",logo,"02"]]) {
+    store.db.run(`INSERT INTO child_session_delivery_operations
+      (operation_id,child_worker_session_id,parent_worker_session_id,project_id,approval_operation_id,snapshot_json,actor_json,state,phase,created_at,updated_at)
+      VALUES (?,?,?,?,?,'{}','{}','completed','completed',?,'04')`, [id,workerSession.id,root.id,project.id,id,created]);
   }
   cache(layout,{state:"waiting_dependency"}); // Existing progress without an operation ID.
   cache(logo,{state:"running",deliveryOperationId:"logo"});
@@ -214,8 +219,8 @@ test("completed receipts override stale delivery rows in the existing batched ou
     return store.selectAll(sql,args);
   },[root.id,layout.id,logo.id]);
   assert.equal(queries,2);
-  for (const task of [layout,logo])
-    assert.deepEqual(outline.byTask.get(task.id),{phase:"delivery",state:"delivered",reason:""});
+  for (const workerSession of [layout,logo])
+    assert.deepEqual(outline.byWorkerSession.get(workerSession.id),{phase:"delivery",state:"delivered",reason:""});
   const summary = id => store.hierarchySummaries([id]).get(id);
   assert.equal(summary(root.id).runningChildCount,0);
   assert.equal(store.stateRevision(),revision);
@@ -233,61 +238,64 @@ test("completed receipts override stale delivery rows in the existing batched ou
   assert.equal(summary(layout.id).activity.state,"running");
 });
 
-test("sidebar follows creation before allocation, blocked recovery and purge through task deltas",async t=>{
+test("sidebar follows creation before allocation, blocked recovery and purge through workerSession deltas",async t=>{
   const store=new CorptieStore({dbPath:":memory:",configPath:"/unused-outline",manageProcessEnvironment:false});
   await store.initialize({resolveDataPath:false});
   t.after(()=>store.close());
   const agent=store.createAgent({name:"Outline",role:"independentContributor"});
   const project=store.createProject({name:"Outline",contributorAgentIds:[agent.agentId]});
-  const root=store.createTask({projectId:project.id,title:"Parent"});
-  const createChild=title=>store.createTask({projectId:project.id,title,parentTaskId:root.id});
+  const root=store.createWorkerSession({projectId:project.id,title:"Parent"});
+  const createChild=title=>store.createWorkerSession({projectId:project.id,title,parentWorkerSessionId:root.id});
   const summary=id=>store.hierarchySummaries([id]).get(id);
-  store.db.run(`INSERT INTO task_coordination_dispatches
-    (dispatch_id,source_session_id,parent_task_id,source_role_id,idempotency_key,request_json,runtime_json,mode_at_admission,status,created_at,updated_at)
+  store.db.run(`INSERT INTO session_coordination_dispatches
+    (dispatch_id,source_session_id,parent_worker_session_id,source_role_id,idempotency_key,request_json,runtime_json,mode_at_admission,status,created_at,updated_at)
     VALUES ('dispatch:create','source',?,'role','key','{"action":"create","creation":{"title":"New child"}}','{}',1,'accepted','now','now')`,[root.id]);
   assert.equal(summary(root.id).pendingChildren[0].title,"New child");
   const child=createChild("New_child");
-  store.db.run("UPDATE task_coordination_dispatches SET target_task_id=? WHERE dispatch_id='dispatch:create'",[child.id]);
+  store.db.run("UPDATE session_coordination_dispatches SET target_worker_session_id=? WHERE dispatch_id='dispatch:create'",[child.id]);
   assert.equal(summary(root.id).pendingChildren,undefined);
-  store.db.run("UPDATE tasks SET creation_state='failed',creation_error_code='WORKTREE_BUSY' WHERE id=?",[child.id]);
+  store.db.run("UPDATE logical_sessions SET creation_state='failed',creation_error_code='WORKTREE_BUSY' WHERE logical_session_id=?",[child.id]);
   assert.equal(summary(root.id).pendingChildren[0].activity.reason,"WORKTREE_BUSY");
-  store.db.run("UPDATE tasks SET creation_state='ready',creation_error_code=NULL WHERE id=?",[child.id]);
+  store.db.run("UPDATE logical_sessions SET creation_state='ready',creation_error_code=NULL WHERE logical_session_id=?",[child.id]);
   const plans=[];
   readChildOutlineActivity((sql,args)=>{
     plans.push(...store.selectAll("EXPLAIN QUERY PLAN "+sql,args).map(row=>row.detail));
     return store.selectAll(sql,args);
   },[root.id,child.id]);
-  assert.ok(plans.some(line=>line.includes("progress_task_activity")));
-  assert.ok(plans.some(line=>line.includes("child_delivery_latest")));
-  assert.ok(plans.some(line=>line.includes("task_coordination_creation_source")));
-  store.db.run("INSERT INTO coordination_progress_batches(batch_id,parent_task_id,source_session_id,source_turn_id,created_at) VALUES('batch',?,'session','turn','01')",[root.id]);
+  // Inspect the lookup actually used, independent of migration-specific index names.
+  for (const table of ["coordination_progress_assignments","child_session_delivery_operations","session_coordination_dispatches"]) {
+    const indexes = store.selectAll("SELECT name FROM pragma_index_list(?) WHERE origin='c'",[table]);
+    assert.ok(indexes.some(({name})=>plans.some(line=>line.includes("SEARCH ") && line.includes("INDEX "+name+" "))),
+      `Expected an indexed lookup on ${table}`);
+  }
+  store.db.run("INSERT INTO coordination_progress_batches(batch_id,parent_worker_session_id,source_session_id,source_turn_id,created_at) VALUES('batch',?,'session','turn','01')",[root.id]);
   for (const [id,createdAt,state,verificationAt] of [
     ["older","01","idle","04"], ["newer","02","blocked","03"]
   ]) {
-    store.db.run("INSERT INTO coordination_progress_assignments(batch_id,assignment_id,task_id,created_at,state_json) VALUES('batch',?,?,?,?)",
+    store.db.run("INSERT INTO coordination_progress_assignments(batch_id,assignment_id,worker_session_id,created_at,state_json) VALUES('batch',?,?,?,?)",
       [id,child.id,createdAt,JSON.stringify({phase:state==="idle"?"execution":"verification",state,verificationAt})]);
   }
   assert.equal(summary(child.id).activity.state,"idle");
-  store.db.run("INSERT INTO verification_budgets(instruction_id,task_id,session_id,limit_count,created_at) VALUES('instruction',?,'session',3,'01')",[child.id]);
-  store.db.run("INSERT INTO verification_budget_charges(instruction_id,execution_id,status,created_at,executor_task_id) VALUES('instruction','check','passed','05',?)",[child.id]);
+  store.db.run("INSERT INTO verification_budgets(instruction_id,worker_session_id,session_id,limit_count,created_at) VALUES('instruction',?,'session',3,'01')",[child.id]);
+  store.db.run("INSERT INTO verification_budget_charges(instruction_id,execution_id,status,created_at,executor_worker_session_id) VALUES('instruction','check','passed','05',?)",[child.id]);
   assert.deepEqual(summary(child.id).activity,{phase:"verification",state:"passed",reason:"",verificationAt:"05"});
-  store.db.run(`INSERT INTO child_task_delivery_operations
-    (operation_id,child_task_id,parent_task_id,project_id,approval_operation_id,snapshot_json,actor_json,state,phase,error_code,error_message,created_at,updated_at)
+  store.db.run(`INSERT INTO child_session_delivery_operations
+    (operation_id,child_worker_session_id,parent_worker_session_id,project_id,approval_operation_id,snapshot_json,actor_json,state,phase,error_code,error_message,created_at,updated_at)
     VALUES ('delivery:pause',?,?,?,'approval','{}','{}','waiting','code','CHILD_PAUSED_BY_USER','恢复自动推进','now','now')`,[child.id,root.id,project.id]);
   assert.deepEqual(summary(child.id).activity,{phase:"code_delivery",state:"paused",reason:"恢复自动推进"});
-  store.db.run("UPDATE child_task_delivery_operations SET error_code=NULL,error_message=NULL WHERE operation_id='delivery:pause'");
+  store.db.run("UPDATE child_session_delivery_operations SET error_code=NULL,error_message=NULL WHERE operation_id='delivery:pause'");
   assert.equal(summary(child.id).activity.state,"waiting_dependency");
-  store.db.run("DELETE FROM child_task_delivery_operations WHERE operation_id='delivery:pause'");
+  store.db.run("DELETE FROM child_session_delivery_operations WHERE operation_id='delivery:pause'");
   const revision=store.stateRevision();
   store.db.run(`INSERT INTO coordination_shadow_reclamation VALUES (?,'main','shadow','report','delivery','{}','REPOSITORY_BUSY','now','now')`,[child.id]);
   assert.deepEqual(summary(child.id).activity,{phase:"delivery",state:"blocked",reason:"REPOSITORY_BUSY"});
   assert.ok(store.selectOne("SELECT 1 FROM state_change_log WHERE entity_id=? AND revision>?",[child.id,revision]));
-  store.db.run("UPDATE tasks SET deletion_status='deleting' WHERE id=?",[child.id]);
-  store.db.run("UPDATE tasks SET deletion_status='deleted' WHERE id=?",[child.id]);
-  store.db.run("UPDATE coordination_shadow_reclamation SET phase='purge',last_error=NULL WHERE task_id=?",[child.id]);
+  store.db.run("UPDATE logical_sessions SET deletion_status='deleting' WHERE logical_session_id=?",[child.id]);
+  store.db.run("UPDATE logical_sessions SET deletion_status='deleted' WHERE logical_session_id=?",[child.id]);
+  store.db.run("UPDATE coordination_shadow_reclamation SET phase='purge',last_error=NULL WHERE worker_session_id=?",[child.id]);
   assert.equal(summary(root.id).pendingChildren[0].activity.phase,"reclamation");
   const beforePurge=store.stateRevision();
-  store.db.run("DELETE FROM coordination_shadow_reclamation WHERE task_id=?",[child.id]);
+  store.db.run("DELETE FROM coordination_shadow_reclamation WHERE worker_session_id=?",[child.id]);
   assert.equal(summary(root.id).pendingChildren,undefined);
   assert.ok(store.selectOne("SELECT 1 FROM state_change_log WHERE entity_id=? AND revision>?",[root.id,beforePurge]));
 });

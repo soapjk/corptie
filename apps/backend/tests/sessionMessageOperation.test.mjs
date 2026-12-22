@@ -24,7 +24,7 @@ function fixture(overrides = {}) {
       getRunningAgentTaskForSession: () => null,
       createUserMessageDelivery: (input) => {
         calls.push(["persist", input]);
-        return { task: { taskId: "task" }, outbox: { id: "outbox" } };
+        return { task: { operationId: "task" }, outbox: { id: "outbox" } };
       }
     },
     sessionApplicationService: {},
@@ -144,16 +144,16 @@ test("dispatching admitted chat text cannot approve a pending channel request", 
 test("ordinary user text is durably admitted without waiting for a Provider probe", async () => {
   const { operation, calls } = fixture();
   assert.deepEqual(await operation.sendUnifiedSessionMessage("session", "hello"), {
-    accepted: true, queued: false, queuePosition: 0, sessionId: "session", task: { taskId: "task" }
+    accepted: true, queued: false, queuePosition: 0, sessionId: "session", task: { operationId: "task" }
   });
   assert.deepEqual(calls.map(([name]) => name), ["persist", "register", "outbox", "event", "drain"]);
   assert.equal(calls[0][1].text, "hello");
 });
 
 test("queue reporting reads running work only when Session activity is inconclusive", async () => {
-  for (const [status, runningTask, position, expectedReads, expectedPosition] of [
+  for (const [status, runningWorkerSession, position, expectedReads, expectedPosition] of [
     ["running", null, 1, 0, 1],
-    ["complete", { taskId: "previous" }, 1, 1, 1],
+    ["complete", { operationId: "previous" }, 1, 1, 1],
     ["complete", null, 1, 1, 0],
     ["complete", null, 2, 1, 2]
   ]) {
@@ -162,8 +162,8 @@ test("queue reporting reads running work only when Session activity is inconclus
     const { operation } = fixture({
       requireSessionReference: () => ({ sessionId: session.id, bindingId: "binding", metadata: { session } }),
       store: {
-        getRunningAgentTaskForSession: () => { reads += 1; return runningTask; },
-        createUserMessageDelivery: () => ({ task: { taskId: "new" } })
+        getRunningAgentTaskForSession: () => { reads += 1; return runningWorkerSession; },
+        createUserMessageDelivery: () => ({ task: { operationId: "new" } })
       },
       runtimeQueuePosition: () => position
     });
@@ -176,18 +176,18 @@ test("queue reporting reads running work only when Session activity is inconclus
 
 test("authenticated parent stop bypasses the planner and ordinary work queue on desktop and paired clients", async () => {
   for (const type of ["desktop", "remote-client"]) {
-    const session = { id: "session", status: "running", taskId: "parent" };
+    const session = { id: "session", status: "running", workerSessionId: "parent" };
     const reference = { sessionId: session.id, logicalSessionId: "logical", bindingId: "binding", metadata: { session } };
     const source = { type };
-    const persisted = { sessionId: session.id, deliveryId: "delivery", taskId: "stop-op", kind: "user", source };
+    const persisted = { sessionId: session.id, deliveryId: "delivery", operationId: "stop-op", kind: "user", source };
     let resultItem;
     const { operation, calls } = fixture({
       requireSessionReference: () => reference,
       store: {
-        getTask: () => ({ current_session_id: session.id }),
+        getWorkerSession: () => ({ legacy_session_id: session.id }),
         getLogicalSession: () => activeRoute(),
         getLogicalSessionByLegacySessionId: () => activeRoute(),
-        getRunningAgentTaskForSession: () => ({ taskId: "other-running-op" }),
+        getRunningAgentTaskForSession: () => ({ operationId: "other-running-op" }),
         createUserMessageDelivery: () => ({ task: persisted, outbox: { id: "outbox" } }),
         getAgentTask: () => persisted,
         getSessionItem: () => null,
@@ -241,7 +241,7 @@ test("desktop and reliable sends queue behind an outstanding policy write withou
       assertOrdinarySendAllowed: ref => policy.assertAllowed(ref),
       admitUserMessage: async input => {
         admissions.push(input);
-        return {inserted:true, task:{taskId:input.messageId, status:"queued"}};
+        return {inserted:true, task:{operationId:input.messageId, status:"queued"}};
       }
     },
     sessionBindingReadinessProbe: { activeReference: () => reference },
@@ -260,7 +260,7 @@ test("desktop and reliable sends queue behind an outstanding policy write withou
   }, null, undefined, true);
   assert.equal(reliable.accepted, true);
   assert.equal(reliable.task.status, "queued");
-  assert.deepEqual(registered, [desktop.task.taskId, "client:second"]);
+  assert.deepEqual(registered, [desktop.task.operationId, "client:second"]);
   assert.deepEqual(drains, registered);
   assert.equal(admissions[1].deliveryId, "delivery:client:second");
   finish();
@@ -283,7 +283,7 @@ test("a busy readiness result never writes a failed user delivery before the que
     }) }
   });
   const source = {type:"remote-client", deliveryId:"delivery:m"};
-  const agentTask = {kind:"user", taskId:"m", sessionId:"session", source};
+  const agentTask = {kind:"user", operationId:"m", sessionId:"session", source};
   await assert.rejects(operation.sendUnifiedSessionMessage("session", "Review你的方案", source,
     {fromAgentWorkQueue:true, agentTask}), {code:"SESSION_NOT_READY", reason:"SESSION_BUSY", dispatchState:"not_sent"});
   assert.deepEqual(updates, []);
@@ -424,7 +424,7 @@ test("a confirmed receipt rollback retries only the local write and never sends 
 
 test("a busy error recording a Provider receipt cannot turn an accepted message back into queued work", async () => {
   const source = {type:"desktop", deliveryId:"delivery:accepted"};
-  const agentTask = {kind:"user", taskId:"accepted", sessionId:"session", source};
+  const agentTask = {kind:"user", operationId:"accepted", sessionId:"session", source};
   let submitted = false;
   const {operation} = fixture({
     store: {
@@ -574,8 +574,8 @@ test("coordinated input hands off without registering or draining the main queue
       getRunningAgentTaskForSession:()=>null,
       getLogicalSession: () => activeRoute(),
       getLogicalSessionByLegacySessionId: () => activeRoute(),
-      createUserMessageDelivery:()=>({task:{taskId:"operation"},outbox:{id:"outbox"}}),
-      getMessageDelivery:()=>({deliveryId:"delivery"}),getAgentTask:()=>({taskId:"operation",status:"completed"})
+      createUserMessageDelivery:()=>({task:{operationId:"operation"},outbox:{id:"outbox"}}),
+      getMessageDelivery:()=>({deliveryId:"delivery"}),getAgentTask:()=>({operationId:"operation",status:"completed"})
     },
     sessionApplicationService:{coordinationRequests:{accepts:()=>true,admit:(...args)=>{accepted.push(args);return {request_id:"request"};}}}
   });
@@ -591,8 +591,8 @@ test("queue claim rechecks coordination before a busy main Session can reject th
     sessionApplicationService: { coordinationRequests: { accepts: () => true,
       admit: (...args) => { claims.push(args); return { request_id: "request:existing" }; } } } });
   const result = await operation.sendUnifiedSessionMessage("session", "old queued input", { type: "desktop", messageId: "same" },
-    { fromAgentWorkQueue: true, agentTask: { taskId: "operation", sessionId: "session", source: { deliveryId: "delivery" } } });
-  assert.equal(result.requestId, "request:existing"); assert.equal(claims[0][4].taskId, "operation");
+    { fromAgentWorkQueue: true, agentTask: { operationId: "operation", sessionId: "session", source: { deliveryId: "delivery" } } });
+  assert.equal(result.requestId, "request:existing"); assert.equal(claims[0][4].operationId, "operation");
 });
 
 test("background coordination does not resume an empty native thread for any Provider", async () => {
@@ -640,7 +640,7 @@ test("an epoch change after context selection does not reject ordinary message a
       epoch++;
       guard();
       admissions++;
-      return { memoryAccepted: true, inserted: true, task: { taskId: "task" } };
+      return { memoryAccepted: true, inserted: true, task: { operationId: "task" } };
     }
   });
   const result = await operation.sendUnifiedSessionMessage("session", "hello");
@@ -674,7 +674,7 @@ test("a published context admits a fresh send without rebuilding after an unrela
       epoch++;
       guard();
       admissions++;
-      return { memoryAccepted: true, inserted: true, task: { taskId: "task" } };
+      return { memoryAccepted: true, inserted: true, task: { operationId: "task" } };
     }
   });
   const result = await operation.sendUnifiedSessionMessage("session", "hello");
@@ -695,7 +695,7 @@ test("active client admission reuses its verified route and skips the running-ta
     store: { getRunningAgentTaskForSession: () => assert.fail("unneeded running task read"),
       selectOne: sql => sql.includes("AS busy") ? { busy: 0, position: 1 } : null,
       getLogicalSessionByLegacySessionId: () => route,
-      createUserMessageDelivery: () => ({ inserted: true, task: { taskId: "task" } }) }
+      createUserMessageDelivery: () => ({ inserted: true, task: { operationId: "task" } }) }
   });
   const result = await operation.admitReliableMessage("logical", "hello", {
     type: "remote-client", clientReceipt: { deviceId: "device", requestId: "request", payloadHash: "hash" }
@@ -713,7 +713,7 @@ test("reliable admission persists during recovery without probing or dispatching
     getLogicalSessionByLegacySessionId: () => activeRoute("b", "sessionRecovery"),
     selectOne: () => null,
     getRunningAgentTaskForSession: () => null,
-    createUserMessageDelivery: input => { calls.push(input); return { task: { taskId: "task" }, outbox: {} }; }
+    createUserMessageDelivery: input => { calls.push(input); return { task: { operationId: "task" }, outbox: {} }; }
   }, agentProviderRegistry: { supports: () => true } });
   const result = await operation.admitReliableMessage("session", { text: "next" }, { type: "remote-client", clientReceipt: { deviceId: "device", requestId: "request", payloadHash: "hash" } });
   assert.equal(result.accepted, true);
@@ -746,7 +746,7 @@ test('desktop and paired user admission remains available during recovery and wo
       const { operation, calls } = fixture({ store: {
         getLogicalSession: () => logical, getLogicalSessionByLegacySessionId: () => logical,
         getRunningAgentTaskForSession: () => null,
-        createUserMessageDelivery: input => ({ task: { taskId: input.messageId }, outbox: null })
+        createUserMessageDelivery: input => ({ task: { operationId: input.messageId }, outbox: null })
       }, sessionBindingReadinessProbe: { verify: () => assert.fail('admission must not probe Provider') } });
       const response = await operation.sendUnifiedSessionMessage('session', 'next step', { type });
       assert.equal(response.accepted, true);

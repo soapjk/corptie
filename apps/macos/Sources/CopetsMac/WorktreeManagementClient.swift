@@ -786,7 +786,7 @@ final class WorktreeManagementClient: ObservableObject {
         do {
             let request = try ClientWorktreePlanRequest.hierarchy(hierarchy, action: action, receiptID: receiptID,
                 worktreeID: tree.worktreeId) { parent in
-                inventory.worktrees.compactMap { $0.hierarchy?.parentTaskId == parent ? $0.worktreeId : nil }
+                inventory.worktrees.compactMap { $0.hierarchy?.parentWorkerSessionId == parent ? $0.worktreeId : nil }
             }
             await prepareCandidate(body: .explicit(request))
         } catch {

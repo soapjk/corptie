@@ -68,7 +68,7 @@ struct EntityRefreshGenerationTests {
             roleId: nil,
             sessionKind: .worker,
             projectId: nil,
-            taskId: nil,
+            workerSessionId: nil,
             status: .running,
             progress: 0,
             summary: "",
@@ -86,8 +86,8 @@ struct EntityRefreshGenerationTests {
         )
     }
 
-    private func performanceCorptieTaskFixture() -> CorptieTask {
-        CorptieTask(
+    private func performanceCorptieTaskFixture() -> CorptieWorkerSession {
+        CorptieWorkerSession(
             id: "task:performance",
             projectId: "project:performance",
             title: "Performance",

@@ -38,7 +38,7 @@ struct CorptieTaskAcceptanceInteractionTests {
         let result = acceptanceResult(verdict: "passed")
         let item = makeAcceptanceCorptieTask(
             assessment: acceptanceAssessment(status: "passed", results: [result]),
-            suggestion: CorptieTaskCompletionSuggestion(
+            suggestion: CorptieWorkerSessionCompletionSuggestion(
                 recommended: true,
                 sourceSessionId: "session:acceptance",
                 assessedAt: "2026-08-20T00:00:00Z",
@@ -46,8 +46,8 @@ struct CorptieTaskAcceptanceInteractionTests {
                 results: [result]
             )
         )
-        #expect(CorptieTaskAcceptanceReviewState.resolve(item) == .passed)
-        #expect(CorptieTaskAcceptanceReviewState.resolve(
+        #expect(CorptieWorkerSessionAcceptanceReviewState.resolve(item) == .passed)
+        #expect(CorptieWorkerSessionAcceptanceReviewState.resolve(
             makeAcceptanceCorptieTask(assessment: nil, suggestion: nil)
         ) == .unavailable)
     }
@@ -60,7 +60,7 @@ struct CorptieTaskAcceptanceInteractionTests {
             ),
             suggestion: nil
         )
-        #expect(CorptieTaskAcceptanceReviewState.resolve(item) == .manuallyRejected)
+        #expect(CorptieWorkerSessionAcceptanceReviewState.resolve(item) == .manuallyRejected)
     }
 
     @Test func projectDiscussionOpensItsExistingBoundSession() {
@@ -81,10 +81,10 @@ struct CorptieTaskAcceptanceInteractionTests {
 }
 
 private func makeAcceptanceCorptieTask(
-    assessment: CorptieTaskAcceptanceAssessment?,
-    suggestion: CorptieTaskCompletionSuggestion?
-) -> CorptieTask {
-    CorptieTask(
+    assessment: CorptieWorkerSessionAcceptanceAssessment?,
+    suggestion: CorptieWorkerSessionCompletionSuggestion?
+) -> CorptieWorkerSession {
+    CorptieWorkerSession(
         id: "task:acceptance",
         projectId: "project:one",
         title: "Acceptance",
@@ -103,9 +103,9 @@ private func makeAcceptanceCorptieTask(
 
 private func acceptanceAssessment(
     status: String,
-    results: [CorptieTaskAcceptanceResult]
-) -> CorptieTaskAcceptanceAssessment {
-    CorptieTaskAcceptanceAssessment(
+    results: [CorptieWorkerSessionAcceptanceResult]
+) -> CorptieWorkerSessionAcceptanceAssessment {
+    CorptieWorkerSessionAcceptanceAssessment(
         status: status,
         taskRevision: 1,
         sourceSessionId: "session:acceptance",
@@ -114,12 +114,12 @@ private func acceptanceAssessment(
     )
 }
 
-private func acceptanceResult(verdict: String) -> CorptieTaskAcceptanceResult {
-    CorptieTaskAcceptanceResult(
+private func acceptanceResult(verdict: String) -> CorptieWorkerSessionAcceptanceResult {
+    CorptieWorkerSessionAcceptanceResult(
         criterion: "Criterion",
         verdict: verdict,
         evidence: [
-            CorptieTaskAcceptanceEvidence(summary: "Verified", reference: "swift test")
+            CorptieWorkerSessionAcceptanceEvidence(summary: "Verified", reference: "swift test")
         ]
     )
 }
@@ -132,7 +132,7 @@ private func makeProjectSession(id: String, projectId: String) -> TaskSession {
         roleId: "agent:one",
         sessionKind: .projectChat,
         projectId: projectId,
-        taskId: nil,
+        workerSessionId: nil,
         status: .complete,
         progress: 1,
         summary: "",

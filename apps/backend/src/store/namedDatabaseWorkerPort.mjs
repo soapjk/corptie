@@ -53,7 +53,7 @@ export class NamedDatabaseQueue {
       threadId: request.slot?.activity.threadId,
       databaseWorkers: databaseActivity(this.options.metadata?.dbPath),
       ...(active ? { active, queueDepth: this.queue.length } : {}),
-      ...(caller ? { callerKind: caller.kind, sessionId: caller.sessionId, taskId: caller.taskId } : {}), ...detail };
+      ...(caller ? { callerKind: caller.kind, sessionId: caller.sessionId, workerSessionId: caller.workerSessionId } : {}), ...detail };
     try { this.onSlowOperation(signal); } catch { /* observability cannot change store behavior */ }
   }
 

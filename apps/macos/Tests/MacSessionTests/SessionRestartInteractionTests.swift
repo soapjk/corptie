@@ -13,7 +13,7 @@ struct SessionRestartInteractionTests {
         #expect(outline.contains("sessionContextMenuContent(for: session, isRenaming: isRenaming)"))
         #expect(host.contains("sessionContextMenuContent(for: session, isRenaming: isRenaming)"))
         #expect(row.contains("menuContent(session, $isRenaming)"))
-        #expect(menus.contains("let task = entityClient.task(taskID)"))
+        #expect(menus.contains("let task = entityClient.task(workerSessionID)"))
         #expect(menus.contains("taskContextMenuContent(for: task, session: session)"))
         #expect(outline.contains("let parent = entityClient.task(id)"))
         #expect(session.contains("backendClient.delete(session: session)"))
@@ -63,7 +63,7 @@ struct SessionRestartInteractionTests {
         #expect(actions.contains("backendClient.isOnline && backendClient.storeReady"))
         #expect(actions.contains("review: review, submitting:"))
         #expect(try contents(of: "UnifiedConsoleView.swift").contains("taskSessionCleanup.cancelUnsent()"))
-        #expect(try contents(of: "Console/UnifiedConsoleTaskActions.swift").contains("restartCorptieTask(taskId: task.id)"))
+        #expect(try contents(of: "Console/UnifiedConsoleTaskActions.swift").contains("restartWorkerSession(workerSessionId: task.id)"))
     }
 
     @Test
@@ -227,13 +227,13 @@ struct SessionRestartInteractionTests {
         #expect(restart.contains("Restart failed: %@"))
 
         let consoleSource = try contents(of: "Console/UnifiedConsoleTaskActions.swift")
-        let taskRestartStart = try #require(consoleSource.range(of: "func restartTask(_ task: CorptieTask)"))
+        let taskRestartStart = try #require(consoleSource.range(of: "func restartTask(_ task: CorptieWorkerSession)"))
         let taskRestartEnd = try #require(consoleSource.range(
             of: "func prepareTaskChat(",
             range: taskRestartStart.upperBound..<consoleSource.endIndex
         ))
         let taskRestart = consoleSource[taskRestartStart.lowerBound..<taskRestartEnd.lowerBound]
-        #expect(taskRestart.contains("guard await entityClient.restartCorptieTask"))
+        #expect(taskRestart.contains("guard await entityClient.restartWorkerSession"))
         #expect(taskRestart.contains("taskRestartError = entityClient.errorMessage"))
     }
 

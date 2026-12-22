@@ -19,8 +19,8 @@ struct PadUnreadTests {
         let (workspace, defaults, name) = Self.workspace()
         defer { defaults.removePersistentDomain(forName: name) }
         workspace.sessions = try Self.sessions("""
-        [{"id":"done","title":"Done","projectId":"w1","taskId":"t1","executionStatus":"completed","lastAgentMessageSequence":4,"lastReadMessageSequence":1,"updatedAt":"now"},
-         {"id":"running","title":"Running","projectId":"w2","taskId":"t2","executionStatus":"running","lastAgentMessageSequence":9,"lastReadMessageSequence":0,"updatedAt":"now"},
+        [{"id":"done","title":"Done","projectId":"w1","workerSessionId":"t1","executionStatus":"completed","lastAgentMessageSequence":4,"lastReadMessageSequence":1,"updatedAt":"now"},
+         {"id":"running","title":"Running","projectId":"w2","workerSessionId":"t2","executionStatus":"running","lastAgentMessageSequence":9,"lastReadMessageSequence":0,"updatedAt":"now"},
          {"id":"read","title":"Read","projectId":"w2","sessionKind":"projectChat","executionStatus":"completed","lastAgentMessageSequence":3,"lastReadMessageSequence":3,"updatedAt":"now"},
          {"id":"chat","title":"Chat","executionStatus":"idle","lastAgentMessageSequence":2,"lastReadMessageSequence":0,"updatedAt":"now"},
          {"id":"legacy","title":"Legacy","executionStatus":"completed","updatedAt":"now"}]

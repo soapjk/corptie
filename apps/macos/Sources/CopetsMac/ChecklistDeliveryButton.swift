@@ -50,10 +50,10 @@ struct ChecklistDeliveryButton: View {
                         let steps = record.planID.flatMap { plans[$0] }?.steps.filter { $0.status == "completed" } ?? []
                         VStack(alignment: .leading, spacing: 5) {
                             ForEach(steps) { step in
-                                if let assignment = step.assignment, let task = assignment.taskId, let session = assignment.sessionId {
+                                if let assignment = step.assignment, let task = assignment.workerSessionId, let session = assignment.sessionId {
                                     Button {
                                         open = false
-                                        AppTabRouter.shared.openTaskSession(taskId: task, sessionId: session, source: .userSelection)
+                                        AppTabRouter.shared.openTaskSession(workerSessionId: task, sessionId: session, source: .userSelection)
                                     } label: {
                                         Label(step.text, systemImage: "checkmark")
                                     }.buttonStyle(.corptieLink)

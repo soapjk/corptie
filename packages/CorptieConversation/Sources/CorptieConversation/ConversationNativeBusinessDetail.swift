@@ -32,7 +32,7 @@ struct ConversationNativeBusinessDetail: View {
     }
     private var reorderScope: [String] {
         let scope = handle.scope
-        return [scope.serverID, scope.ownerID, scope.principalID, scope.sessionID, scope.taskID ?? "", scope.projectID ?? ""]
+        return [scope.serverID, scope.ownerID, scope.principalID, scope.sessionID, scope.workerSessionID ?? "", scope.projectID ?? ""]
     }
     var body: some View {
         let snapshot = cards
@@ -321,10 +321,10 @@ private struct NativeBusinessCard: View {
             NativeBusinessProperty(title: "当前重点", value: value.summary.focus.isEmpty ? "暂无" : value.summary.focus)
             NativeBusinessProperty(title: "进展", value: value.summary.progress.isEmpty ? "暂无" : value.summary.progress)
             #if !os(macOS)
-            let action = command("task.coordination.update", target: value.taskId)
+            let action = command("task.coordination.update", target: value.workerSessionId)
             let updating = action.map { isSubmitting($0.id) } ?? false
             TaskCoordinationToggle(enabled: value.coordinationEnabled ?? false, updating: updating,
-                supported: value.coordinationExecution?.status != "unsupported", taskID: value.taskId) { enabled in
+                supported: value.coordinationExecution?.status != "unsupported", workerSessionID: value.workerSessionId) { enabled in
                     if let action { perform(action, ["coordinationEnabled": .bool(enabled)]) }
                 }
                 .disabled(action.map { !canCommand($0) } ?? true)
@@ -339,7 +339,7 @@ private struct NativeBusinessCard: View {
             }
             #endif
             if let shadow = value.coordinationExecution?.shadow {
-                let recovery = command("task.shadow.recover", target: value.taskId)
+                let recovery = command("task.shadow.recover", target: value.workerSessionId)
                 ShadowCoordinationStatus(shadow: shadow, canRecover: recovery.map { canCommand($0) } ?? false) {
                     if let recovery { perform(recovery, [:]) }
                 }
@@ -376,7 +376,7 @@ private struct NativeBusinessCard: View {
                         }.frame(maxWidth: .infinity, alignment: .leading)
                         if let id = row.sessionId, let action = navigation(target: id) {
                             NativeBusinessNavigation(action: action, symbol: "arrow.up.right.square", actions: actions,
-                                fields: ["sourceResourceType": .string("task"), "sourceResourceId": .string(row.taskId)])
+                                fields: ["sourceResourceType": .string("task"), "sourceResourceId": .string(row.workerSessionId)])
                         }
                     }
                 }
@@ -671,7 +671,7 @@ private struct NativeBusinessStatus: View {
     private var color: Color { ["done", "completed", "available", "ready"].contains(status) ? .green : ["blocked", "failed"].contains(status) ? .orange : .secondary }
 }
 private struct NativeBusinessSummary: View {
-    let summary: ClientDetailBusinessTaskSummary
+    let summary: ClientDetailBusinessWorkerSessionSummary
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             if summary.current == false { Text("摘要待更新", bundle: .module).font(.caption2).foregroundStyle(.secondary) }

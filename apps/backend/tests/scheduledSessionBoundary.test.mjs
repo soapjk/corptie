@@ -17,7 +17,7 @@ function fixture() {
         if (evidence.sessionId !== session.id || evidence.providerBindingId !== "current") throw Object.assign(new Error("stale"), {code:"SESSION_TOOL_SCOPE_REQUIRED"});
         return {metadata:{logicalSessionId:"logical"}};
       },
-      enqueueAgentTaskWithResult: (input) => ({ task: { taskId: "queued", source: input.source }, inserted })
+      enqueueAgentTaskWithResult: input => ({ task: { ...input, operationId: "queued" }, inserted })
     },
     environmentName: "development",
     collaborationCore: { getAgentForSession: () => ({ agentId: "bound" }) },
@@ -47,9 +47,16 @@ test("authorization rechecks environment, current binding and device grant", asy
 
 test("deduplicated deliveries do not register, emit or schedule work again", async () => {
   const f = fixture();
-  const input = { sessionId: "session", source: { deliveryId: "delivery" } };
+  const input = { sessionId: "session", operationId: "queued",
+    source: { automationId: "automation:one", scheduledRunId: "run:one", deliveryId: "delivery" } };
+  await assert.rejects(f.boundary.enqueueScheduledSessionWork({ ...input, operationId: input.source.automationId }),
+    { code: "AUTOMATION_DELIVERY_RECEIPT_INVALID" });
+  assert.deepEqual(f.calls, []);
   await f.boundary.enqueueScheduledSessionWork(input);
   assert.deepEqual(f.calls.map(([name]) => name), ["register", "event", "drain"]);
+  assert.deepEqual(f.calls[0], ["register", "session", "queued"]);
+  assert.equal(f.calls[1][2].source.automationId, "automation:one");
+  assert.deepEqual(f.calls[2], ["drain", "session", null, "queued"]);
   assert.equal(f.calls[1][2].queuePosition, 2);
   f.calls.length = 0;
   f.duplicate();

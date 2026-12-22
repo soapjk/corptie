@@ -100,15 +100,15 @@ test("real WAL workers answer unchanged requests while a different connection ow
     await assert.rejects(store.sessionChannelResolveDeliveryRoute("missing"), { code: "CHANNEL_DELIVERY_ENVELOPE_MISSING" });
     assert.equal(await store.removeUnstartedCoordinationMessage("test", "missing"), false);
     assert.deepEqual(await store.recoverProviderTerminalEffects(), { recovered: 0 });
-    assert.deepEqual(await store.reconcileTaskExecutionPage(), { aligned: 0, nextCursor: null });
+    assert.deepEqual(await store.reconcileWorkerSessionExecutionPage(), { aligned: 0, nextCursor: null });
     assert.equal((await store.settleTaskSessionExecution("test")).changed, false);
-    assert.equal((await store.settleTaskWorkspaceContinuation("missing")).changed, false);
+    assert.equal((await store.settleWorkerSessionWorkspaceContinuation("missing")).changed, false);
     assert.deepEqual(await store.claimDueScheduledSessionTasks(claim), []);
     assert.equal(await store.maintainCleanupClaims("host", []), undefined);
     assert.equal((await store.changeWorktreeAutoFollow("w", 7, { enabled: true })).changed, false);
     assert.equal((await store.changeWorktreeAutoFollow("w", 6, { enabled: false })).conflict, true);
-    assert.equal((await store.decideRuntimeQueueOperation({ taskId: "missing" })).task, null);
-    assert.equal(await store.recordRuntimeQueueBlock({ taskId: "missing" }, {}), null);
+    assert.equal((await store.decideRuntimeQueueOperation({ operationId: "missing" })).task, null);
+    assert.equal(await store.recordRuntimeQueueBlock({ operationId: "missing" }, {}), null);
     assert.equal(await store.releaseLiveQueuedMessage("test", "missing"), false);
     assert.equal(await store.claimCoordinationEffect("missing"), null);
     assert.equal(await store.claimProviderTerminalEffect("missing"), null);
@@ -124,7 +124,7 @@ test("real WAL workers answer unchanged requests while a different connection ow
     assert.equal(await store.acknowledgeKnowledgeEffect("missing"), true);
     assert.equal(await store.sessionMailboxReportDispatchBlock({ status: "queued" }), undefined);
     assert.equal(await store.sessionMailboxValidateOperation({ source: {} }), undefined);
-    const work = { taskId: "missing", sessionId: "test", source: {} };
+    const work = { operationId: "missing", sessionId: "test", source: {} };
     assert.equal(await store.sessionMailboxCanDispatchOperation(work), true);
     assert.equal((await store.sessionMailboxDispatchDecision(work)).allowed, true);
     assert.equal((await store.markSessionMessagesRead("test", 0, true)).changed, false);
@@ -151,7 +151,7 @@ test("competing workers recheck leases under the writer and preserve poll versio
   const { store, open } = await fixture(t);
   const other = await open();
   const task = await store.createScheduledSessionTask({
-    taskId: "automation:race", logicalSessionId: "logical:test", name: "poll",
+    automationId: "automation:race", logicalSessionId: "logical:test", name: "poll",
     message: { text: "check" }, scheduleType: "process", timezone: "UTC",
     missedPolicy: "coalesce_once", sourceType: "session", sourceId: "logical:test",
     environment: claim.environment, createdAt: claim.now, nextRunAt: claim.now, expiresAt: "2027-01-01T00:00:00.000Z"
@@ -160,27 +160,27 @@ test("competing workers recheck leases under the writer and preserve poll versio
     other.claimDueScheduledSessionTasks({ ...claim, leaseOwner: "host:two" })])).flat();
   assert.equal(claimed.length, 1);
   const patch = { processState: { status: "running" }, nextRunAt: claim.leaseUntil, leaseOwner: null, leaseExpiresAt: null };
-  const result = await store.updateScheduledSessionTask(task.taskId, patch, task.resourceVersion);
+  const result = await store.updateScheduledSessionTask(task.automationId, patch, task.resourceVersion);
   assert.equal(result.resourceVersion, task.resourceVersion + 1);
   assert.equal(result.leaseOwner, null);
   assert.deepEqual(result.processState, patch.processState);
   assert.deepEqual(result.message, task.message);
-  await assert.rejects(other.updateScheduledSessionTask(task.taskId, patch, task.resourceVersion), { code: "RESOURCE_VERSION_CONFLICT" });
+  await assert.rejects(other.updateScheduledSessionTask(task.automationId, patch, task.resourceVersion), { code: "RESOURCE_VERSION_CONFLICT" });
 });
 
 test("mailbox redirection starts with the task recipients, including deleted sessions, and ignores started mail", () => {
   const db = new DatabaseSync(":memory:");
   try {
-    db.exec(`CREATE TABLE sessions(id PRIMARY KEY,task_id,deleted_at);
+    db.exec(`CREATE TABLE sessions(id PRIMARY KEY,deleted_at);
       CREATE TABLE logical_sessions(logical_session_id PRIMARY KEY,legacy_session_id UNIQUE);
       CREATE TABLE session_mailbox_messages(sequence INTEGER PRIMARY KEY,message_id,recipient_session_id,operation_id,
         disposition DEFAULT 'pending',channel_delivery_id,adopted_turn_id,intent,authorization_json DEFAULT '{"purpose":"shadow_report"}');
       CREATE INDEX idx_session_mailbox_pending ON session_mailbox_messages(recipient_session_id,disposition,intent,sequence);
-      CREATE TABLE agent_operations(task_id PRIMARY KEY,status,target_turn_id,started_at,source_json DEFAULT '{}',execution_evidence_json DEFAULT '{}');
-      INSERT INTO sessions VALUES('s','owner','deleted'),('peer','other',NULL);
-      INSERT INTO logical_sessions VALUES('l','s'),('outside','peer');
-      INSERT INTO agent_operations(task_id,status,started_at) VALUES('a','cancelled',NULL),('b','queued',1),('c','queued',NULL);
-      INSERT INTO session_mailbox_messages(message_id,recipient_session_id,operation_id) VALUES('one','l','a'),('two','l','b'),('three','outside','c');`);
+      CREATE TABLE agent_operations(operation_id PRIMARY KEY,status,target_turn_id,started_at,source_json DEFAULT '{}',execution_evidence_json DEFAULT '{}');
+      INSERT INTO sessions VALUES('s','deleted'),('peer',NULL);
+      INSERT INTO logical_sessions VALUES('owner','s'),('outside','peer');
+      INSERT INTO agent_operations(operation_id,status,started_at) VALUES('a','cancelled',NULL),('b','queued',1),('c','queued',NULL);
+      INSERT INTO session_mailbox_messages(message_id,recipient_session_id,operation_id) VALUES('one','owner','a'),('two','owner','b'),('three','outside','c');`);
     const moved = [];
     const store = { selectAll(sql, args) {
       const plan = db.prepare("EXPLAIN QUERY PLAN " + sql).all(...args).map(row => row.detail);

@@ -18,10 +18,10 @@ extension EnvironmentValues {
 }
 
 extension TaskSession {
-    func showsScheduledWake(in tasks: [CorptieTask]) -> Bool {
+    func showsScheduledWake(in tasks: [CorptieWorkerSession]) -> Bool {
         if hasPendingScheduledWake == true { return true }
-        guard let taskId else { return false }
-        return tasks.first { $0.id == taskId }?.hasPendingScheduledWake == true
+        guard let workerSessionId else { return false }
+        return tasks.first { $0.id == workerSessionId }?.hasPendingScheduledWake == true
     }
 }
 

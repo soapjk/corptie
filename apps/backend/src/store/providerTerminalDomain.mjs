@@ -1,3 +1,4 @@
+import { activeWorkerSessionSQL } from "./workerSessionScope.mjs";
 import { isMainThread } from "node:worker_threads";
 import { createHash, randomUUID } from "node:crypto";
 import { taskExecutionPatch } from "../application/taskAcceptance.mjs";
@@ -16,32 +17,35 @@ export function createProviderTerminalDomain(store, { productEvents, mailbox }) 
 
   function settleTaskSessionExecution(sessionId, probe = false) {
     const session = store.getSession(sessionId);
-    const task = session ? store.getTaskBySessionId(sessionId) : null;
-    if (!task || task.current_session_id !== sessionId) return { task, changed: false, current: !task };
+    const task = session?.sessionKind === "worker" && session.sessionPurpose !== "coordinationShadow"
+      && session.workerSessionId ? store.getWorkerSession(session.workerSessionId) : null;
+    if (!task || task.legacy_session_id !== sessionId || task.project_id !== session.projectId) return { task, changed: false, current: !task };
     const patch = taskExecutionPatch(task, session.status);
     if (!patch || patch.executionStatus === (task.execution_status ?? "idle")) return { task, changed: false };
     if (probe) return null;
-    store.updateTask(task.id, patch);
-    const updated = store.getTask(task.id);
-    record("TaskChanged", { action: "execution-status-updated", entity: updated },
-      `task-execution:${task.id}:${updated.resource_version}`, sessionId);
+    store.updateWorkerSession(task.id, patch);
+    const updated = store.getWorkerSession(task.id);
+    record("WorkerSessionChanged", { action: "execution-status-updated", entity: updated },
+      `worker-session-execution:${task.id}:${updated.ownership_revision}`, sessionId);
     return { task: updated, changed: true };
   }
 
-  function settleTaskWorkspaceContinuation(transitionId, probe = false) {
+  function settleWorkerSessionWorkspaceContinuation(transitionId, probe = false) {
     const transition = store.getWorkspaceTransition(transitionId);
     const logical = transition ? store.getLogicalSession(transition.logicalSessionId) : null;
     return logical?.legacySessionId ? settleTaskSessionExecution(logical.legacySessionId, probe) : { task: null, changed: false };
   }
 
-  function reconcileTaskExecutionPage({ afterId = "", limit = 100 } = {}, probe = false) {
+  function reconcileWorkerSessionExecutionPage({ afterId = "", limit = 100 } = {}, probe = false) {
     const count = Math.max(1, Math.min(100, Math.trunc(Number(limit)) || 100));
     // A stable primary-key cursor is unaffected by the status/update time writes.
-    const rows = store.selectAll(`SELECT id,current_session_id FROM tasks WHERE id>?
-      AND lifecycle_state<>'done' AND current_session_id IS NOT NULL ORDER BY id LIMIT ?`, [afterId, count]);
+    const rows = store.selectAll(`SELECT l.logical_session_id AS id,l.legacy_session_id FROM logical_sessions l
+      WHERE l.logical_session_id>? AND ${activeWorkerSessionSQL}
+        AND l.lifecycle_state<>'done' AND l.legacy_session_id IS NOT NULL
+      ORDER BY l.logical_session_id LIMIT ?`, [afterId, count]);
     let aligned = 0;
     for (const row of rows) {
-      const result = settleTaskSessionExecution(row.current_session_id, probe);
+      const result = settleTaskSessionExecution(row.legacy_session_id, probe);
       if (!result) return null;
       if (result.changed) aligned++;
     }
@@ -68,7 +72,7 @@ export function createProviderTerminalDomain(store, { productEvents, mailbox }) 
     if (task?.status === "running" || task?.status === "failed" && task.source?.dispatchBlock?.code === "RECEIPT_WAIT_ENDED") {
       // Reaffirm the exact turn so a receipt wait installed at restart is
       // resolved even if this operation already carried its turn ID.
-      updatedWork = store.updateAgentTask(task.taskId, { status, targetTurnId: event.turnId,
+      updatedWork = store.updateAgentTask(task.operationId, { status, targetTurnId: event.turnId,
         ...(status === "cancelled" && task.executionEvidence?.manualChildStop?.actor === "user"
           ? { cancellation: { actor: "user", reason: "CHILD_PAUSED_BY_USER" } } : {}),
         lastError: projection.terminalFailure?.message ?? event.payload?.error?.message ?? null });
@@ -147,11 +151,11 @@ export function createProviderTerminalDomain(store, { productEvents, mailbox }) 
 
   return { settleProviderTerminal, handlers: {
     settleTaskSessionExecution: id => settleTaskSessionExecution(id),
-    settleTaskWorkspaceContinuation: id => settleTaskWorkspaceContinuation(id),
-    reconcileTaskExecutionPage: page => reconcileTaskExecutionPage(page),
+    settleWorkerSessionWorkspaceContinuation: id => settleWorkerSessionWorkspaceContinuation(id),
+    reconcileWorkerSessionExecutionPage: page => reconcileWorkerSessionExecutionPage(page),
     probeTaskSessionExecution: id => settleTaskSessionExecution(id, true),
-    probeTaskWorkspaceContinuation: id => settleTaskWorkspaceContinuation(id, true),
-    probeTaskExecutionPage: page => reconcileTaskExecutionPage(page, true),
+    probeWorkerSessionWorkspaceContinuation: id => settleWorkerSessionWorkspaceContinuation(id, true),
+    probeWorkerSessionExecutionPage: page => reconcileWorkerSessionExecutionPage(page, true),
     readPendingProviderTerminalEffects, readProviderTerminalEffectContext,
     claimProviderTerminalEffect, settleProviderTerminalEffect, recoverProviderTerminalEffects } };
 }

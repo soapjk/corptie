@@ -9,7 +9,7 @@ export function isDirectUserOperation(operation) {
 export function recordManualChildStop(store, sessionId, turnId, source) {
   if (!directUserSources.has(source?.type)) return;
   const child = store.records.manualChildStop.parentForSession(sessionId);
-  if (!child?.parent_task_id || child.current_session_id !== sessionId) return;
+  if (!child?.parent_logical_session_id || child.legacy_session_id !== sessionId) return;
   const running = store.getRunningAgentTaskForSession(sessionId);
   const operation = store.getAgentTaskForTurn(sessionId, turnId)
     ?? (running && (!turnId || !running.targetTurnId || running.targetTurnId === turnId) ? running : null);
@@ -21,14 +21,14 @@ export function recordManualChildStop(store, sessionId, turnId, source) {
   return true;
 }
 
-export function manualChildHold(store, taskId) {
-  if (!taskId) return null;
+export function manualChildHold(store, workerSessionId) {
+  if (!workerSessionId) return null;
   // Read operations through the relevant Sessions' indexes, including past bindings.
-  return store.records.manualChildStop.childHold(taskId) ?? null;
+  return store.records.manualChildStop.childHold(workerSessionId) ?? null;
 }
 
-export function assertChildAutomationAllowed(store, taskId) {
-  if (manualChildHold(store, taskId)) {
+export function assertChildAutomationAllowed(store, workerSessionId) {
+  if (manualChildHold(store, workerSessionId)) {
     throw Object.assign(new Error(MANUAL_CHILD_STOP_MESSAGE), { code: MANUAL_CHILD_STOP, statusCode: 409 });
   }
 }

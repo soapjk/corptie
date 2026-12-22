@@ -16,14 +16,14 @@ import { withWorktreeOperationLock } from "../src/runtime/worktreeOperationLock.
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 
 test("only the assigned batch Session receives the local target and frozen sources remain usable", () => {
-  const task = { id:"task:merge", project_id:"project", current_session_id:"session:merge", title:"Merge",
-    processing_source:"worktree_management", processing_job_id:"job", revision:1, resource_version:1 };
-  const session = { id:task.current_session_id, projectId:task.project_id, taskId:task.id, sessionKind:"worker", cwd:"/integration" };
+  const task = { id:"session:worker-merge", project_id:"project", legacy_session_id:"session:merge", title:"Merge",
+    processing_source:"worktree_management", processing_job_id:"job", revision:1, ownership_revision:1 };
+  const session = { id:task.legacy_session_id, projectId:task.project_id, workerSessionId:task.id, sessionKind:"worker", cwd:"/integration" };
   const job = { id:"job", repositoryId:"repo", status:"paused", phase:"conflict_resolution_running", details:{
     plan:{ mainPath:"/main", targetBranchName:"main", mainWorktreeId:"target", reservedWorktreeIds:["target","source"],
       orchestration:{mainWorktreeId:"target"} },
     graphExecution:{ phase:"steps", index:0, steps:[{kind:"merge", targetWorktreeId:"target", sourceWorktreeIds:["source"]}] },
-    conflictAutomation:{status:"running", taskId:task.id, sessionId:session.id},
+    conflictAutomation:{status:"running", workerSessionId:task.id, sessionId:session.id},
     conflictResolution:{mergeRemaining:true,status:"running"},
     dispatchSafety:{safeWorktrees:[{worktreeId:"target"}]}
   }};
@@ -42,7 +42,7 @@ test("only the assigned batch Session receives the local target and frozen sourc
   delete job.details.graphPolicyRecommit;
   job.details.dispatchSafety.blockedWorktreeIds = ["source"];
   assert.equal(blocker("source").reason,"WORKTREE_CONFLICT_OR_RECOVERY");
-  job.details.plan.taskScope = {rootTaskId:"parent"};
+  job.details.plan.taskScope = {rootWorkerSessionId:"parent"};
   assert.deepEqual(assignedConflictTargets(store,task,session.id),[]);
   job.details.plan.taskScope = null;
   job.status = "cancellation_requested";
@@ -114,7 +114,7 @@ function memoryFixture({
   }
   const store = {
     selectAll: () => [],
-    readTaskDeliveryParticipation: () => ({byTaskId:new Map(),byParentTaskId:new Map()}),
+    readWorkerSessionDeliveryParticipation: () => ({byWorkerSessionId:new Map(),byParentWorkerSessionId:new Map()}),
     listWorktreeRepositorySummaries: () => [{ id: repository.id, path: "/repo/.git", name: "repo", mainPath: "/repo", availability: "available", worktreeCount: worktrees.filter(tree => tree.availability === "available").length }],
     getGitWorktree: (id, repo) => repo === repository.id ? worktrees.find(tree => tree.worktreeId === id) : null,
     listGitRepositories: () => [{ id: repository.id, path: "/repo/.git", name: "repo" }],
@@ -174,7 +174,7 @@ function memoryFixture({
     retireLogicalSessionWorkspace: (id, worktreeId) => {
       assert.equal(worktreeId,id==="logical:done" ? "wt:feature" : "wt:completed");
     },
-    getSession: (id) => id === "session:archived" ? { id, status:"idle", archived:true, taskId:"task:done" }
+    getSession: (id) => id === "session:archived" ? { id, status:"idle", archived:true, workerSessionId:worktrees.find(tree=>tree.sessions?.some(s=>s.sessionId===id))?.sessions.find(s=>s.sessionId===id).workerSessionId }
       : id?.startsWith("session:conflict")
       ? { id, status: conflictSessionStatus }
       : (id === "session:active" ? { id, status: "running" } : null),
@@ -188,7 +188,7 @@ function memoryFixture({
     latestFailedSessionTurn: (id) => id?.startsWith("session:conflict") && conflictSessionFailure
       ? { failure_json: JSON.stringify(conflictSessionFailure) }
       : null,
-    getTask: (id) => tasks.get(id) ?? null
+    getWorkerSession: (id) => tasks.get(id) ?? null
   };
   const calls = [];
   const removalInputs = [];
@@ -368,10 +368,10 @@ function memoryFixture({
       const launchError = launchConflictErrors.shift();
       if (launchError) throw launchError;
       const existing = input.job.conflictAutomation;
-      if (existing?.taskId && existing?.sessionId) {
+      if (existing?.workerSessionId && existing?.sessionId) {
         calls.push(`continue-session:${existing.sessionId}`);
         return {
-          taskId: existing.taskId,
+          workerSessionId: existing.workerSessionId,
           sessionId: existing.sessionId,
           sessionName: existing.sessionName,
           agentId: existing.agentId,
@@ -382,7 +382,7 @@ function memoryFixture({
       launchedSession += 1;
       calls.push("create-plan-task");
       return {
-        taskId: `task:conflict:${launchedSession}`,
+        workerSessionId: `session:worker-conflict:${launchedSession}`,
         sessionId: launchedSession === 1 ? "session:conflict" : `session:conflict:${launchedSession}`,
         sessionName: launchedSession === 1 ? "Resolve conflicts" : `Resolve conflicts ${launchedSession}`,
         agentId: "agent:one", agentName: "Conflict Agent", reused: false
@@ -571,16 +571,16 @@ test("merge and sync distinguish a registered checkout outside the project from 
 
 test("child integration stays on the parent Worktree even with a linked maintenance target", async () => {
   const { service, binding, tasks, worktrees } = releaseProjectFixture();
-  const task = { id: "task:parent", project_id: binding.projectId, hierarchy_revision: 3 };
+  const task = { id: "session:worker-parent", project_id: binding.projectId, hierarchy_revision: 3 };
   tasks.set(task.id, task);
   worktrees.push({ ...worktrees[1], worktreeId: "wt:parent", path: "/parent", branchName: "parent" });
   service.hierarchy.resolveScopedDelivery = async () => ({ task,
     binding: { worktree_id: "wt:parent", repository_id: binding.repositoryId, binding_revision: 2 } });
-  service.hierarchy.deliveryChildren = async () => [{ id: "task:child", project_id: binding.projectId,
+  service.hierarchy.deliveryChildren = async () => [{ id: "session:worker-child", project_id: binding.projectId,
     worktree_id: "wt:feature", binding_revision: 1 }];
   service.hierarchy.assertIdle = async () => {};
   const options = { operationType: "merge", sourceWorktreeIds: ["wt:feature"], targetWorktreeId: "wt:parent",
-    taskScope: { version: 1, rootTaskId: task.id, action: "merge_children", expectedHierarchyRevision: 3, expectedBindingRevision: 2 } };
+    taskScope: { version: 1, rootWorkerSessionId: task.id, action: "merge_children", expectedHierarchyRevision: 3, expectedBindingRevision: 2 } };
   const job = await service.preflight(binding.repositoryId, options);
   assert.equal(job.plan.mainPath, "/parent");
   assert.deepEqual(job.plan.writeWorktreeIds, ["wt:parent"]);
@@ -1042,8 +1042,8 @@ async function pausedAcceptanceFixture() {
     details: { ...job.details, plan: { ...job.details.plan,
       orchestration: { version: 1, mainWorktreeId:"wt:main",requestedWorktreeIds:["wt:feature"],includedWorktreeIds:["wt:feature"],groups:[],steps:[] }, reservedWorktreeIds: ["wt:main", "wt:feature"] },
     graphExecution: { index: 0, phase: "executing", reviewedItems: job.details.plan.items,
-      steps: [{id:"legacy:acceptance",kind:"acceptance",rootTaskId:"task:parent",targetWorktreeId:"wt:main",sourceWorktreeIds:[]},
-        {id:"legacy:merge",kind:"merge",rootTaskId:null,targetWorktreeId:"wt:main",sourceWorktreeIds:["wt:feature"]}] } } });
+      steps: [{id:"legacy:acceptance",kind:"acceptance",rootWorkerSessionId:"session:worker-parent",targetWorktreeId:"wt:main",sourceWorktreeIds:[]},
+        {id:"legacy:merge",kind:"merge",rootWorkerSessionId:null,targetWorktreeId:"wt:main",sourceWorktreeIds:["wt:feature"]}] } } });
   return { ...f, id: plan.id };
 }
 
@@ -1161,9 +1161,9 @@ test("an archived Session releases only its settled Worktree route", async () =>
     featureAlreadyMerged: true,
     featureDirty: false
   });
-  tasks.set("task:done", { id: "task:done", title: "Finished", status: "done" });
+  tasks.set("logical:done", { id:"logical:done",legacy_session_id:"session:archived",title: "Finished", status: "done" });
   worktrees[1].sessions = [{
-    logicalSessionId: "logical:done", sessionId: "session:archived", active: false, taskId: "task:done"
+    logicalSessionId: "logical:done", sessionId: "session:archived", active: false, workerSessionId: "logical:done"
   }];
 
   const detail = await service.repository("repository:1");
@@ -1182,13 +1182,13 @@ test("a running Session still blocks deletion despite an archive marker", async 
     featureAlreadyMerged: true,
     featureDirty: false
   });
-  tasks.set("task:done", { id: "task:done", title: "Finished", status: "completed" });
+  tasks.set("logical:done", { id:"logical:done",legacy_session_id:"session:archived",title: "Finished", status: "completed" });
   worktrees[1].sessions = [{
-    logicalSessionId: "logical:done", sessionId: "session:archived", active: true, taskId: "task:done"
+    logicalSessionId: "logical:done", sessionId: "session:archived", active: true, workerSessionId: "logical:done"
   }];
 
   const detail = await service.repository("repository:1");
-  assert.deepEqual(detail.inventory.worktrees[1].associations.map((entry) => entry.taskId), [null]);
+  assert.deepEqual(detail.inventory.worktrees[1].associations.map((entry) => entry.workerSessionId), [null]);
   await assert.rejects(() => service.deleteWorktree("repository:1", "wt:feature"), {
     code: "WORKTREE_IN_USE"
   });
@@ -1197,8 +1197,8 @@ test("a running Session still blocks deletion despite an archive marker", async 
 
 test("a legacy done flag alone cannot detach a Session from a Worktree", async () => {
   const { service, calls, worktrees, tasks } = memoryFixture({mainDirty:false,featureAlreadyMerged:true,featureDirty:false});
-  tasks.set("task:old", {id:"task:old",status:"done"});
-  worktrees[1].sessions = [{logicalSessionId:"logical:old",sessionId:null,active:false,taskId:"task:old"}];
+  tasks.set("session:worker-old", {id:"session:worker-old",status:"done"});
+  worktrees[1].sessions = [{logicalSessionId:"logical:old",sessionId:null,active:false,workerSessionId:"session:worker-old"}];
   await assert.rejects(service.deleteWorktree("repository:1","wt:feature"),{code:"TASK_ASSOCIATED"});
   assert.deepEqual(calls, []);
 });
@@ -1209,27 +1209,27 @@ test("detail and deletion share effective Task associations and report an action
     featureAlreadyMerged: true,
     featureDirty: false
   });
-  tasks.set("task:active", {
-    id: "task:active", title: "Repair workspace routing", status: "in_progress"
+  tasks.set("session:worker-active", {
+    id: "session:worker-active", title: "Repair workspace routing", status: "in_progress"
   });
   worktrees[1].sessions = [{
     logicalSessionId: "logical:active-task", sessionId: null, active: false,
-    taskId: "task:active"
+    workerSessionId: "session:worker-active"
   }];
 
   const detail = await service.repository("repository:1");
   const associations = detail.inventory.worktrees[1].associations;
-  assert.deepEqual(associations.map((entry) => entry.taskId), ["task:active"]);
+  assert.deepEqual(associations.map((entry) => entry.workerSessionId), ["session:worker-active"]);
   assert.deepEqual(detail.inventory.worktrees[1].deletionBlocker, {
     code: "TASK_ASSOCIATED",
-    reason: "This Worktree is still associated with Session “Repair workspace routing” (task:active). Archive or move it before deleting the Worktree."
+    reason: "This Worktree is still associated with Session “Repair workspace routing” (session:worker-active). Archive or move it before deleting the Worktree."
   });
 
   await assert.rejects(
     () => service.deleteWorktree("repository:1", "wt:feature"),
     (error) => error.code === "TASK_ASSOCIATED"
       && error.message.includes("Repair workspace routing")
-      && error.message.includes("task:active")
+      && error.message.includes("session:worker-active")
       && error.message.includes("Archive or move it")
   );
   assert.deepEqual(calls, []);
@@ -1237,7 +1237,7 @@ test("detail and deletion share effective Task associations and report an action
     repositoryId: "repository:1",
     worktreeId: "wt:feature",
     code: "TASK_ASSOCIATED",
-    reason: "This Worktree is still associated with Session “Repair workspace routing” (task:active). Archive or move it before deleting the Worktree."
+    reason: "This Worktree is still associated with Session “Repair workspace routing” (session:worker-active). Archive or move it before deleting the Worktree."
   }]);
 });
 
@@ -2777,7 +2777,7 @@ test("one Agent trigger resolves successive conflicting Worktrees across the com
   assert.equal(calls.filter((call) => call.startsWith("launch-agent:")).length, 2);
   assert.equal(calls.filter((call) => call === "create-plan-task").length, 1);
   assert.deepEqual(calls.filter((call) => call.startsWith("continue-session:")), ["continue-session:session:conflict"]);
-  assert.equal(completed.conflictAutomation.taskId, "task:conflict:1");
+  assert.equal(completed.conflictAutomation.workerSessionId, "session:worker-conflict:1");
   assert.equal(completed.conflictAutomation.sessionId, "session:conflict");
   assert.equal(completed.plan.items.find((item) => item.worktreeId === "wt:feature-two").mergeStatus, "recovered");
   assert.equal(completed.audit.filter((entry) => entry.event === "conflict_resolution_verified").length, 2);
@@ -3055,7 +3055,7 @@ test("cleanup removes only confirmed merged clean unassociated Worktrees and rep
     { ...structuredClone(worktrees[1]), worktreeId: "wt:dirty", path: "/repo-dirty", branchName: "feature/dirty", dirty: true },
     {
       ...structuredClone(worktrees[1]), worktreeId: "wt:owned", path: "/repo-owned", branchName: "feature/owned",
-      sessions: [{ logicalSessionId: "logical:owned", sessionId: null, active: true, taskId: "task:owned" }]
+      sessions: [{ logicalSessionId: "logical:owned", sessionId: null, active: true, workerSessionId: "session:worker-owned" }]
     }
   );
 
@@ -3076,20 +3076,20 @@ test("cleanup scan and execution share association rules for unbound, archived, 
     featureDirty: false
   });
   const template = structuredClone(worktrees[1]);
-  tasks.set("task:done", { id: "task:done", title: "Finished migration", status: "completed" });
-  tasks.set("task:active", { id: "task:active", title: "Repair routing", status: "in_progress" });
+  tasks.set("logical:completed", { id: "logical:completed",legacy_session_id:"session:archived", title: "Finished migration", status: "completed" });
+  tasks.set("session:worker-active", { id: "session:worker-active", title: "Repair routing", status: "in_progress" });
   worktrees.push(
     {
       ...structuredClone(template), worktreeId: "wt:completed", path: "/repo-completed",
       branchName: "feature/completed", sessions: [{
-        logicalSessionId: "logical:completed", sessionId: "session:archived", active: false, taskId: "task:done"
+        logicalSessionId: "logical:completed", sessionId: "session:archived", active: false, workerSessionId: "logical:completed"
       }]
     },
     {
       ...structuredClone(template), worktreeId: "wt:active", path: "/repo-active",
       branchName: "feature/active", sessions: [{
         logicalSessionId: "logical:active-task", sessionId: null, active: false,
-        taskId: "task:active"
+        workerSessionId: "session:worker-active"
       }]
     }
   );
@@ -3100,7 +3100,7 @@ test("cleanup scan and execution share association rules for unbound, archived, 
   assert.equal(scan.inventory.worktrees.find((worktree) => worktree.worktreeId === "wt:completed").associations.length, 0);
   assert.deepEqual(scan.inventory.worktrees.find((worktree) => worktree.worktreeId === "wt:active").deletionBlocker, {
     code: "TASK_ASSOCIATED",
-    reason: "This Worktree is still associated with Session “Repair routing” (task:active). Archive or move it before deleting the Worktree."
+    reason: "This Worktree is still associated with Session “Repair routing” (session:worker-active). Archive or move it before deleting the Worktree."
   });
 
   const result = await service.cleanupMergedWorktrees("repository:1", {
@@ -3128,9 +3128,9 @@ test("cleanup reports the latest Task blocker when association state changes aft
   const scan = await service.repository("repository:1");
   assert.equal(scan.inventory.worktrees[1].deletionBlocker, null);
 
-  tasks.set("task:new", { id: "task:new", title: "New follow-up", status: "todo" });
+  tasks.set("session:worker-new", { id: "session:worker-new", title: "New follow-up", status: "todo" });
   worktrees[1].sessions = [{
-    logicalSessionId: "logical:new", sessionId: null, active: false, taskId: "task:new"
+    logicalSessionId: "logical:new", sessionId: null, active: false, workerSessionId: "session:worker-new"
   }];
 
   const result = await service.cleanupMergedWorktrees("repository:1", { worktreeIds: ["wt:feature"] });
@@ -3142,7 +3142,7 @@ test("cleanup reports the latest Task blocker when association state changes aft
     path: "/repo-feature",
     status: "skipped",
     code: "TASK_ASSOCIATED",
-    reason: "This Worktree is still associated with Session “New follow-up” (task:new). Archive or move it before deleting the Worktree.",
+    reason: "This Worktree is still associated with Session “New follow-up” (session:worker-new). Archive or move it before deleting the Worktree.",
     removal: null
   }]);
   assert.deepEqual(calls, []);
@@ -3211,7 +3211,7 @@ test("integration job, per-item state, and audit survive Store restart", async (
         plan: { items: [{ worktreeId: "wt:2", mergeStatus: "conflict" }] },
         conflictAutomation: {
           status: "running", scopeWorktreeIds: ["wt:2"], completedWorktreeIds: [],
-          taskId: "task:plan-conflicts", sessionId: "session:plan-conflicts",
+          workerSessionId: "session:worker-plan-conflicts", sessionId: "session:plan-conflicts",
           currentWorktreeId: "wt:2", blockedWorktreeId: null,
           conflictFiles: ["shared.swift"], failureCode: null, failureReason: null
         },
@@ -3236,7 +3236,7 @@ test("integration job, per-item state, and audit survive Store restart", async (
     assert.deepEqual(recoveredQueued.details.audit, [{ event: "paused" }]);
     assert.equal(recoveredStopping.details.replanAfterCancel, true);
     assert.equal(recoveredAutomatic.details.conflictAutomation.status, "running");
-    assert.equal(recoveredAutomatic.details.conflictAutomation.taskId, "task:plan-conflicts");
+    assert.equal(recoveredAutomatic.details.conflictAutomation.workerSessionId, "session:worker-plan-conflicts");
     assert.equal(recoveredAutomatic.details.conflictAutomation.sessionId, "session:plan-conflicts");
     assert.deepEqual(recoveredAutomatic.details.conflictAutomation.conflictFiles, ["shared.swift"]);
   } finally {
@@ -3385,14 +3385,14 @@ test("asynchronous checkout contention prevents integration admission", async ()
 test("cleanup retires only bound inactive deliveries whose source was preserved", async () => {
   const {service,store} = memoryFixture();
   const git = {repositoryId:"repository:1",worktreeId:"wt:feature",parentWorktreeId:"wt:main",headOid:"bbbb"};
-  const operation = {operationId:"delivery:current",taskId:"child",parentTaskId:"parent",snapshot:{git}};
+  const operation = {operationId:"delivery:current",workerSessionId:"child",parentWorkerSessionId:"parent",snapshot:{git}};
   const plan = {items:[],targetWorktreeId:git.parentWorktreeId,sourceWorktreeIds:[git.worktreeId]};
   const paused = (head,details = {}) => store.createWorktreeIntegrationJob({repositoryId:git.repositoryId,
     status:"paused",phase:"awaiting_repository_commit",idempotencyKey:"child-delivery:delivery:old:merge:"+head,
     details:{plan,...details}});
   const old = paused("aaaa"), unrelated = paused("cccc"), live = paused("dddd",{conflictResolution:{sessionId:"live"}});
   store.listWorktreeIntegrationJobsForWorktree = () => store.listWorktreeIntegrationJobs();
-  store.readApprovedChildDeliveryRow = () => ({operation_id:"delivery:old",child_task_id:"child",parent_task_id:"parent",state:"superseded"});
+  store.readApprovedChildDeliveryRow = () => ({operation_id:"delivery:old",child_worker_session_id:"child",parent_worker_session_id:"parent",state:"superseded"});
   await service.retireDeliveredJobs(operation, async head => head === "aaaa");
   assert.equal(store.getWorktreeIntegrationJob(old.id).phase, "superseded");
   assert.equal(store.getWorktreeIntegrationJob(unrelated.id).status, "paused");

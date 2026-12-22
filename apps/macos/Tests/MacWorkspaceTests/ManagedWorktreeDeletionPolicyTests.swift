@@ -9,8 +9,8 @@ struct ManagedWorktreeDeletionPolicyTests {
             eligible,
             worktree(id: "unmerged", merged: false),
             worktree(id: "dirty", dirty: true),
-            worktree(id: "occupied", associations: [association(taskId: nil)]),
-            worktree(id: "owned", associations: [association(taskId: "task:one")]),
+            worktree(id: "occupied", associations: [association(workerSessionId: nil)]),
+            worktree(id: "owned", associations: [association(workerSessionId: "task:one")]),
             worktree(id: "locked", isLocked: true),
             worktree(id: "operating", operationState: "rebase")
         ]
@@ -58,10 +58,10 @@ struct ManagedWorktreeDeletionPolicyTests {
         #expect(ManagedWorktreeDeletionPolicy.eligibleWorktrees(from: [blocked]).isEmpty)
     }
 
-    private func association(taskId: String?) -> ManagedWorktreeAssociation {
+    private func association(workerSessionId: String?) -> ManagedWorktreeAssociation {
         .init(
             logicalSessionId: "logical:one", sessionId: "session:one", title: "Session",
-            active: true, taskId: taskId, taskTitle: taskId == nil ? nil : "CorptieTask"
+            active: true, workerSessionId: workerSessionId, taskTitle: workerSessionId == nil ? nil : "CorptieTask"
         )
     }
 

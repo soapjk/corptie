@@ -113,7 +113,6 @@ export class ClientResourceDatabase {
         ORDER BY requested DESC,required DESC,authorized_at DESC,reference_id LIMIT 101
       )
       SELECT r.reference_id AS id,r.session_id AS sessionId,l.logical_session_id AS logicalSessionId,
-        CASE WHEN l.session_kind='worker' THEN l.logical_session_id END AS workerSessionId,
         r.pinned_version AS version,r.version_policy AS policy
       FROM selected r LEFT JOIN logical_sessions l ON l.deleted_at IS NULL AND l.project_id IS r.project_id
         AND l.legacy_session_id=r.session_id

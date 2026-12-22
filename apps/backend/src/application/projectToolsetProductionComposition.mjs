@@ -96,7 +96,7 @@ export function createProjectToolsetProductionComposition(options = {}) {
       assertActiveReceipt(active, refs.toolsetValidationReceiptPointer);
       return Object.freeze({
         logicalSessionId: authority.logicalSessionId,
-        taskId: authority.taskId,
+        workerSessionId: authority.workerSessionId,
         repositoryId: authority.repositoryId,
         worktreeId: authority.worktreeId,
         bindingId: authority.bindingId,
@@ -180,12 +180,12 @@ export class ProjectToolsetProductionInitializer {
 }
 
 async function resolveSessionAuthority({ store, startupReceipts, authenticatedSession, workingDirectory }) {
-  if (!authenticatedSession?.logicalSessionId || !authenticatedSession?.taskId) fail("TOOLSET_PERMISSION_DENIED", "Authenticated Project Session identity is required.");
+  if (!authenticatedSession?.logicalSessionId || !authenticatedSession?.workerSessionId) fail("TOOLSET_PERMISSION_DENIED", "Authenticated Project Session identity is required.");
   const ownership = await store.assertLogicalProjectSessionBinding(authenticatedSession.logicalSessionId);
   const logical = await store.getLogicalSession(authenticatedSession.logicalSessionId);
   const startup = await startupReceipts.requireReady(authenticatedSession.logicalSessionId);
   const binding = logical?.activeBinding;
-  if (!ownership?.projectId || ownership.taskId !== authenticatedSession.taskId
+  if (!ownership?.projectId || ownership.workerSessionId !== authenticatedSession.workerSessionId
     || !binding || binding.state !== "active"
     || binding.worktreeId !== startup.worktreeId || resolve(binding.boundCwd) !== resolve(startup.canonicalWorktreePath)
     || resolve(workingDirectory) !== resolve(startup.canonicalWorktreePath)) {
@@ -194,7 +194,7 @@ async function resolveSessionAuthority({ store, startupReceipts, authenticatedSe
   return Object.freeze({
     logicalSessionId: authenticatedSession.logicalSessionId,
     projectId: ownership.projectId,
-    taskId: ownership.taskId,
+    workerSessionId: ownership.workerSessionId,
     repositoryId: startup.repositoryId,
     worktreeId: startup.worktreeId,
     // StartupBindingReceipt owns the execution binding generation. The
@@ -210,12 +210,12 @@ async function resolveSessionAuthority({ store, startupReceipts, authenticatedSe
 
 async function authoritativeSession(store, logicalSessionId) {
   const ownership = await store.assertLogicalProjectSessionBinding(logicalSessionId);
-  if (!ownership?.taskId) fail("TOOLSET_PERMISSION_DENIED", "Logical Session is not a Project Session.");
-  return Object.freeze({ logicalSessionId, taskId: ownership.taskId });
+  if (!ownership?.workerSessionId) fail("TOOLSET_PERMISSION_DENIED", "Logical Session is not a Project Session.");
+  return Object.freeze({ logicalSessionId, workerSessionId: ownership.workerSessionId });
 }
 
 function assertRunAuthorityRequest(request, authority) {
-  for (const field of ["logicalSessionId", "taskId", "repositoryId", "worktreeId", "bindingId", "bindingGeneration"]) {
+  for (const field of ["logicalSessionId", "workerSessionId", "repositoryId", "worktreeId", "bindingId", "bindingGeneration"]) {
     if (request[field] !== authority[field]) fail(field === "bindingGeneration" ? "STARTUP_BINDING_STALE" : "RUN_UNAUTHORIZED", `${field} differs from authoritative Toolset composition.`);
   }
 }

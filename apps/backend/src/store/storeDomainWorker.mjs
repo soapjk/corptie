@@ -1,7 +1,7 @@
 import { effectiveSessionArchivedSQL } from "./storedSessionProjection.mjs";
 import { createPlatformOperationDatabase } from "./platformOperationDatabase.mjs";
 import { createBenchmarkDatabase } from "./benchmarkDatabase.mjs";
-import { readFailedStartupAllocation, readTaskStartupWorktree, readTaskWorktreeOccupancy } from "./taskWorktreeInspectionDomain.mjs";
+import { readFailedStartupAllocation, readWorkerSessionStartupWorktree, readWorkerSessionWorktreeOccupancy } from "./taskWorktreeInspectionDomain.mjs";
 import { readClaudeStoredSession, persistClaudeSessionIdentity } from "./claudeSessionIdentityDomain.mjs";
 import { CollaborationRouter } from "../application/collaborationRouter.mjs";
 import { readMcpInteractionRoute, createMcpInteractionItem, settleMcpInteractionItem } from "./mcpInteractionDomain.mjs";
@@ -88,7 +88,7 @@ const knowledge = createKnowledgeDomainBundle(store);
 let terminal;
 const coordination = createCoordinationDatabaseDomain(store, { productEvents: {
   recordProductEvent(input) {
-    const publishAfterCommit = input.type === "TaskChanged" && input.payload?.action === "coordination-state"
+    const publishAfterCommit = input.type === "WorkerSessionChanged" && input.payload?.action === "coordination-state"
       || input.type === "SessionCoordinationMilestone" || input.type === "SessionChannelMessageSent";
     return (publishAfterCommit ? workProductEvents : productEvents).recordProductEvent(input);
   }
@@ -214,7 +214,7 @@ handlers = {
       : `artifact_turn:${JSON.stringify([metadata.providerBindingId, metadata.turnId])}`;
     return { actorId, metadata: { ...metadata, turnExecutionId }, binding };
   },
-  readTaskCollaborationEdges: () => taskCollaborationEdges(store),
+  readWorkerSessionCollaborationEdges: () => taskCollaborationEdges(store),
   readProjectCodeContext: id => readProjectCodeContext(store, startupReceipts, id),
   requireProjectCodeStartupReceipt: id => startupReceipts.requireReady(id),
   readProjectStartupReceiptByReference: reference => startupReceipts.getByReference(reference),
@@ -253,8 +253,8 @@ handlers = {
   listWorktreeRepositoryRoots: () => store.selectAll(`SELECT r.repository_id AS id, w.canonical_root_path AS root
     FROM git_repositories r JOIN workspaces w ON w.workspace_id=r.workspace_id`),
   readFailedStartupAllocation: (...args) => readFailedStartupAllocation(store, ...args),
-  readTaskStartupWorktree: (...args) => readTaskStartupWorktree(store, ...args),
-  readTaskWorktreeOccupancy: (...args) => readTaskWorktreeOccupancy(store, ...args),
+  readWorkerSessionStartupWorktree: (...args) => readWorkerSessionStartupWorktree(store, ...args),
+  readWorkerSessionWorktreeOccupancy: (...args) => readWorkerSessionWorktreeOccupancy(store, ...args),
   readWorkspaceTransitionProviderSession(routeId) {
     const binding = store.getProviderThreadBinding(routeId);
     if (binding?.providerSessionId) return binding.providerSessionId;
@@ -331,10 +331,10 @@ handlers = {
     `SELECT s.id FROM sessions s JOIN session_capability_grants g ON g.session_id=s.id
       WHERE g.capability='platform.manage' AND g.revoked_at IS NULL
         AND s.session_kind='assistantChat' AND s.archived=0 AND s.deleted_at IS NULL
-        AND s.project_id IS NULL AND s.task_id IS NULL
+        AND s.project_id IS NULL
       ORDER BY s.created_at ASC, s.id LIMIT 1`) ?? null,
   ensureFirstRunAssistantGreeting: (...args) => { ensureFirstRunAssistantGreeting(store, ...args); return true; },
-  getCoordinationRequestForUserOperation: taskId => getCoordinationRequestForUserOperation(store, taskId),
+  getCoordinationRequestForUserOperation: operationId => getCoordinationRequestForUserOperation(store, operationId),
   getSessionReferenceData: (id, options) => getSessionReferenceData(store, id, options),
   getHistoricalSessionReferenceData: (...args) => getHistoricalSessionReferenceData(store, ...args)
 };

@@ -40,9 +40,9 @@ struct WorktreeIntegrationGraphTests {
         let bytes = Data(#"""
         {"version":1,"requestedWorktreeIds":["child"],"includedWorktreeIds":["parent","child"],
          "addedWorktreeIds":["parent"],"steps":[
-          {"id":"step:1","kind":"merge_children","rootTaskId":"task:parent","sourceWorktreeIds":["child"],
+          {"id":"step:1","kind":"merge_children","rootWorkerSessionId":"task:parent","sourceWorktreeIds":["child"],
            "targetWorktreeId":"parent","sourceBranchNames":["task/child"],"targetBranchName":"task/parent"},
-          {"id":"step:2","kind":"acceptance","rootTaskId":"task:parent","sourceWorktreeIds":[],
+          {"id":"step:2","kind":"acceptance","rootWorkerSessionId":"task:parent","sourceWorktreeIds":[],
            "targetWorktreeId":"parent","sourceBranchNames":[],"targetBranchName":"task/parent"}]}
         """#.utf8)
         let graph = try JSONDecoder().decode(WorktreeIntegrationGraph.self, from: bytes)
@@ -52,7 +52,7 @@ struct WorktreeIntegrationGraphTests {
         #expect(graph.steps[0].status == nil)
         let execution = Data(#"""
         {"phase":"steps","index":0,"acceptanceSessionId":"session:parent","steps":[
-          {"id":"step:2","kind":"acceptance","rootTaskId":"task:parent","sourceWorktreeIds":[],
+          {"id":"step:2","kind":"acceptance","rootWorkerSessionId":"task:parent","sourceWorktreeIds":[],
            "targetWorktreeId":"parent","sourceBranchNames":[],"targetBranchName":"task/parent",
            "status":"waiting","reason":"INTEGRATION_ACCEPTANCE_REQUIRED"}]}
         """#.utf8)

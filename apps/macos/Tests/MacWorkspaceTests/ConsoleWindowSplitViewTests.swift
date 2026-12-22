@@ -141,7 +141,7 @@ struct ConsoleWindowSplitViewTests {
     func conversationActionsReachWindowEdge() throws {
         _ = NSApplication.shared
         let session = TaskSession(id: "preview", title: "Corptie_Chat", agent: "Agent", roleId: "agent:one",
-            sessionKind: .worker, projectId: "project", taskId: "task", status: .complete, progress: 1,
+            sessionKind: .worker, projectId: "project", workerSessionId: "task", status: .complete, progress: 1,
             summary: "", suggestedOptions: nil, suggestedPrompt: nil, activityStatus: nil,
             updatedAt: "2026-09-04T00:00:00Z", accent: .cyan, archived: false, pinned: false,
             sortOrder: nil, capabilities: nil, external: nil, actions: nil)

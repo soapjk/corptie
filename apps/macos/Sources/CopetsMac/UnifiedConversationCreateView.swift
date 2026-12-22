@@ -23,9 +23,9 @@ struct UnifiedCreationContext {
 @MainActor
 final class UnifiedCreationDraft: ObservableObject {
     var context = UnifiedCreationContext()
-    var parentTaskID: String?
+    var parentWorkerSessionID: String?
     var taskMode: Bool { projectID != nil }
-    var creationScene: SessionCreationScene { !taskMode ? .chat : (parentTaskID == nil ? .task : .childTask) }
+    var creationScene: SessionCreationScene { !taskMode ? .chat : (parentWorkerSessionID == nil ? .task : .childTask) }
     private var initializedScene: SessionCreationScene?
     @Published var projectID: String? = nil
     @Published var roleID: String? = nil
@@ -172,7 +172,7 @@ final class UnifiedCreationDraft: ObservableObject {
             permissionInitialized = false
             permission = .init(sandbox: "workspace-write", approval: "on-request")
         }
-        parentTaskID = nil
+        parentWorkerSessionID = nil
         error = nil
         projectID = id
         reloadOptions()
@@ -207,10 +207,10 @@ final class UnifiedCreationDraft: ObservableObject {
             optionsError = error
         }
     }
-    func prepare(_ context: UnifiedCreationContext, parentTaskID: String? = nil) {
+    func prepare(_ context: UnifiedCreationContext, parentWorkerSessionID: String? = nil) {
         guard prompt.isEmpty, imageURLs.isEmpty, !submissionStarted, !editingProject else { return }
         selectProject(context.projectID)
-        self.context = context; self.parentTaskID = parentTaskID
+        self.context = context; self.parentWorkerSessionID = parentWorkerSessionID
         projectID = context.projectID; roleID = context.roleID
         selectModel(provider: context.providerID ?? "", model: context.modelID ?? "")
         reasoningLevel = nil
@@ -255,7 +255,7 @@ struct UnifiedConversationCreateView: View {
     @State private var screenshot = ComposerScreenshot()
     var onSent: (TaskSession, String) -> Void
     @State private var hasSendableText = false
-    private var parentTaskID: String? { draftState.parentTaskID }
+    private var parentWorkerSessionID: String? { draftState.parentWorkerSessionID }
     private var taskMode: Bool { draftState.taskMode }
     @Binding private var projectID: String?
     @Binding private var roleID: String?
@@ -555,7 +555,7 @@ struct UnifiedConversationCreateView: View {
         if draftState.usesWorkspace {
             await draftState.loadWorkspaceOptions(directory: directory, baseURL: backend.baseURL)
             guard !Task.isCancelled, let catalog else { return }
-            draftState.applyDefaults(parentTaskID == nil ? catalog.workspaceTaskDefaults : catalog.workspaceChildDefaults)
+            draftState.applyDefaults(parentWorkerSessionID == nil ? catalog.workspaceTaskDefaults : catalog.workspaceChildDefaults)
         } else {
             let defaults = backend.settingsController.settings?.newSessionDefaults
             if !draftState.permissionInitialized {
@@ -588,7 +588,7 @@ struct UnifiedConversationCreateView: View {
         guard !busy, !draftState.importingLocalImages, validation == nil, let roleID,
               !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !imageURLs.isEmpty else { return }
         draftState.start(UnifiedCreationSubmission(requestID: requestID, messageID: messageID, deliveryID: deliveryID,
-            text: prompt, imageURLs: imageURLs, projectID: projectID, parentTaskID: parentTaskID,
+            text: prompt, imageURLs: imageURLs, projectID: projectID, parentWorkerSessionID: parentWorkerSessionID,
             roleID: roleID, providerID: providerID, modelID: modelID,
             permission: draftState.permission, serviceTier: draftState.serviceTier,
             supportsPermissions: selectedProvider?.supports("configuration.permissions.update") == true,

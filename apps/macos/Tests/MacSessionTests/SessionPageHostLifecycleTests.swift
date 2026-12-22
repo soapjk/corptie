@@ -134,7 +134,7 @@ import class TGUIKit.TableView
 
     private func session(_ id: String = "page-a", task: String = "task-a") -> TaskSession {
         TaskSession(id: id, title: id, agent: "Fixture", roleId: nil, sessionKind: .worker,
-            projectId: "project", taskId: task, status: .complete, progress: 0, summary: "",
+            projectId: "project", workerSessionId: task, status: .complete, progress: 0, summary: "",
             suggestedOptions: nil, suggestedPrompt: nil, activityStatus: nil, updatedAt: "2026-09-01",
             accent: .cyan, archived: false, pinned: false, sortOrder: 0, capabilities: nil, external: nil)
     }
@@ -157,7 +157,7 @@ import class TGUIKit.TableView
         let timeline = SessionTimelineState(sessionID: value.id)
         let scope = ClientDetailBusinessScope(serverID: client.baseURL.absoluteString,
             ownerID: client.detailBusinessOwnerID, principalID: "local-user", sessionID: value.id,
-            taskID: value.taskId, projectID: value.projectId)
+            workerSessionID: value.workerSessionId, projectID: value.projectId)
         let inputs = SessionPageRenderInputs(session: value, scope: scope, backend: client,
             timeline: timeline, projection: projection ?? SessionPresentationState(cache: nil),
             entities: EntityAPIClient(appState: source), search: UnifiedSearchNavigation(), sourceState: source, window: window)
@@ -651,7 +651,7 @@ import class TGUIKit.TableView
         defer { defaults.removePersistentDomain(forName: suite) }
         let cache = ClientQuickMessageCache(defaults: defaults)
         let scope = ClientQuickMessageCache.scope(host: client.baseURL.absoluteString,
-            taskID: inputs.session.taskId, sessionID: inputs.scope.sessionID)
+            workerSessionID: inputs.session.workerSessionId, sessionID: inputs.scope.sessionID)
         cache.remember((0..<8).map { .init(id: "chip-\($0)",
             text: "A full quick message recommendation \($0)", scope: "task", count: 1) }, for: scope)
         let host = NSHostingView(rootView: SessionConversationSurface(sessionId: inputs.scope.sessionID,
@@ -680,11 +680,11 @@ import class TGUIKit.TableView
             probe.assertBottom()
             for checklist in [false, true] {
                 revision += 1
-                let fields: [String: Any] = ["schemaVersion": 1, "planId": "checklist:geometry", "taskId": inputs.session.taskId ?? "task-a",
+                let fields: [String: Any] = ["schemaVersion": 1, "planId": "checklist:geometry", "workerSessionId": inputs.session.workerSessionId ?? "task-a",
                     "revision": revision, "closed": !checklist, "lifecycle": "completed", "completedCount": 1,
                     "updatedAt": "2026-11-12", "steps": [["stepId": "one", "ordinal": 0, "text": "Completed", "status": "completed"]]]
                 let plan = try JSONDecoder().decode(ConversationExecutionPlan.self, from: JSONSerialization.data(withJSONObject: fields))
-                NotificationCenter.default.post(name: .executionChecklistChanged, object: inputs.session.taskId, userInfo: ["checklist": plan])
+                NotificationCenter.default.post(name: .executionChecklistChanged, object: inputs.session.workerSessionId, userInfo: ["checklist": plan])
                 // Both insertion and removal animate the strip's accessibility frame.
                 if revision > 1 { try await Task.sleep(for: .milliseconds(240)) }
                 for notice in [nil, "   ", "Send failed", "Unavailable"] as [String?] {
@@ -878,7 +878,7 @@ import class TGUIKit.TableView
         let original = language.selection
         defer { language.selection = original }
         let id = UUID().uuidString
-        let bar = ConversationToolStrip(sessionID: id, taskID: nil, scheduledTaskCount: 2, connected: false,
+        let bar = ConversationToolStrip(sessionID: id, workerSessionID: nil, scheduledTaskCount: 2, connected: false,
             messageQueue: .init(sessionID: id),
             childProgress: nil, plan: nil, hasDeliveries: true, delivery: nil) { _ in EmptyView() }
         let host = NSHostingView(rootView: bar.environment(\.locale, Locale(identifier: "en")))
@@ -948,11 +948,11 @@ import class TGUIKit.TableView
         await settle(); host.layoutSubtreeIfNeeded(); await settle()
         try assertDockBoundary()
 
-        let fields: [String: Any] = ["schemaVersion": 1, "planId": "checklist:bottom", "taskId": inputs.session.taskId ?? "task-a",
+        let fields: [String: Any] = ["schemaVersion": 1, "planId": "checklist:bottom", "workerSessionId": inputs.session.workerSessionId ?? "task-a",
             "revision": 1, "closed": false, "lifecycle": "active", "completedCount": 0, "updatedAt": "2026-11-13",
             "steps": (0..<20).map { ["stepId": "step-\($0)", "ordinal": $0, "text": "Pending item \($0)", "status": "pending"] as [String: Any] }]
         let plan = try JSONDecoder().decode(ConversationExecutionPlan.self, from: JSONSerialization.data(withJSONObject: fields))
-        NotificationCenter.default.post(name: .executionChecklistChanged, object: inputs.session.taskId, userInfo: ["checklist": plan])
+        NotificationCenter.default.post(name: .executionChecklistChanged, object: inputs.session.workerSessionId, userInfo: ["checklist": plan])
         try await Task.sleep(for: .milliseconds(240))
         await settle(); host.layoutSubtreeIfNeeded(); await settle()
         try assertDockBoundary()
@@ -1373,7 +1373,7 @@ import class TGUIKit.TableView
         defer { defaults.removePersistentDomain(forName: suite) }
         let cache = ClientQuickMessageCache(defaults: defaults)
         let scope = ClientQuickMessageCache.scope(host: client.baseURL.absoluteString,
-            taskID: inputs.session.taskId, sessionID: inputs.scope.sessionID)
+            workerSessionID: inputs.session.workerSessionId, sessionID: inputs.scope.sessionID)
         cache.remember((0..<8).map { .init(id: "short-chip-\($0)",
             text: "A quick message with overflow \($0)", scope: "task", count: 1) }, for: scope)
         let host = NSHostingView(rootView: SessionConversationSurface(sessionId: inputs.scope.sessionID,
@@ -1386,12 +1386,12 @@ import class TGUIKit.TableView
         defer { inputs.retire(); window.contentView = nil; window.close() }
         host.layoutSubtreeIfNeeded(); await settle()
         let fields: [String: Any] = ["schemaVersion": 1, "planId": "checklist:short-completed",
-            "taskId": inputs.session.taskId ?? "task-a", "revision": 1, "closed": false,
+            "workerSessionId": inputs.session.workerSessionId ?? "task-a", "revision": 1, "closed": false,
             "lifecycle": "completed", "completedCount": 3, "updatedAt": "2026-11-13",
             "steps": (0..<3).map { ["stepId": "done-\($0)", "ordinal": $0,
                 "text": "Completed item \($0)", "status": "completed"] as [String: Any] }]
         let plan = try JSONDecoder().decode(ConversationExecutionPlan.self, from: JSONSerialization.data(withJSONObject: fields))
-        NotificationCenter.default.post(name: .executionChecklistChanged, object: inputs.session.taskId,
+        NotificationCenter.default.post(name: .executionChecklistChanged, object: inputs.session.workerSessionId,
             userInfo: ["checklist": plan])
         await settle(); host.layoutSubtreeIfNeeded(); await settle()
         let probe = try transcript(in: host)
@@ -1455,7 +1455,7 @@ import class TGUIKit.TableView
         defer { defaults.removePersistentDomain(forName: suite) }
         let cache = ClientQuickMessageCache(defaults: defaults)
         let scope = ClientQuickMessageCache.scope(host: client.baseURL.absoluteString,
-            taskID: inputs.session.taskId, sessionID: inputs.scope.sessionID)
+            workerSessionID: inputs.session.workerSessionId, sessionID: inputs.scope.sessionID)
         cache.remember((0..<8).map { .init(id: "collapse-chip-\($0)", text: "Quick message \($0)",
             scope: "task", count: 1) }, for: scope)
         let host = NSHostingView(rootView: SessionConversationSurface(sessionId: inputs.scope.sessionID,
@@ -1468,12 +1468,12 @@ import class TGUIKit.TableView
         defer { inputs.retire(); window.orderOut(nil); window.contentView = nil; window.close() }
         await settle(); host.layoutSubtreeIfNeeded(); await settle()
         let fields: [String: Any] = ["schemaVersion": 1, "planId": "checklist:collapse",
-            "taskId": inputs.session.taskId ?? "task-a", "revision": 1, "closed": false,
+            "workerSessionId": inputs.session.workerSessionId ?? "task-a", "revision": 1, "closed": false,
             "lifecycle": "active", "completedCount": 0, "updatedAt": "2026-11-13",
             "steps": [["stepId": "pending", "ordinal": 0, "text": "Check process collapse", "status": "pending"]]]
         let plan = try JSONDecoder().decode(ConversationExecutionPlan.self,
             from: JSONSerialization.data(withJSONObject: fields))
-        NotificationCenter.default.post(name: .executionChecklistChanged, object: inputs.session.taskId,
+        NotificationCenter.default.post(name: .executionChecklistChanged, object: inputs.session.workerSessionId,
             userInfo: ["checklist": plan])
         await settle(); host.layoutSubtreeIfNeeded(); await settle()
         let probe = try transcript(in: host)
@@ -1538,7 +1538,7 @@ import class TGUIKit.TableView
         defer { defaults.removePersistentDomain(forName: suite) }
         let cache = ClientQuickMessageCache(defaults: defaults)
         let scope = ClientQuickMessageCache.scope(host: client.baseURL.absoluteString,
-            taskID: inputs.session.taskId, sessionID: inputs.scope.sessionID)
+            workerSessionID: inputs.session.workerSessionId, sessionID: inputs.scope.sessionID)
         cache.remember((0..<3).map { .init(id: "gap-chip-\($0)", text: "开始开发 \($0)", scope: "task", count: 1) }, for: scope)
         let host = NSHostingView(rootView: SessionConversationSurface(sessionId: inputs.scope.sessionID,
             presentationCache: SessionPresentationCache(), composerDraftRepository: ComposerDraftRepository(),
@@ -1550,11 +1550,11 @@ import class TGUIKit.TableView
         defer { inputs.retire(); window.orderOut(nil); window.contentView = nil; window.close() }
         await settle(); host.layoutSubtreeIfNeeded(); await settle()
         let fields: [String: Any] = ["schemaVersion": 1, "planId": "checklist:gap",
-            "taskId": inputs.session.taskId ?? "task-a", "revision": 1, "closed": false,
+            "workerSessionId": inputs.session.workerSessionId ?? "task-a", "revision": 1, "closed": false,
             "lifecycle": "active", "completedCount": 0, "updatedAt": "2026-11-13",
             "steps": [["stepId": "pending", "ordinal": 0, "text": "集中验证并重建 Development", "status": "pending"]]]
         let plan = try JSONDecoder().decode(ConversationExecutionPlan.self, from: JSONSerialization.data(withJSONObject: fields))
-        NotificationCenter.default.post(name: .executionChecklistChanged, object: inputs.session.taskId,
+        NotificationCenter.default.post(name: .executionChecklistChanged, object: inputs.session.workerSessionId,
             userInfo: ["checklist": plan])
         await settle(); host.layoutSubtreeIfNeeded(); await settle()
         let probe = try transcript(in: host)
@@ -1814,7 +1814,7 @@ import class TGUIKit.TableView
                 guard targetAvailable, id == target.id else { return nil }
                 return SessionPageRenderInputs(session: target,
                     scope: .init(serverID: client.baseURL.absoluteString, ownerID: client.detailBusinessOwnerID,
-                        principalID: "local-user", sessionID: target.id, taskID: target.taskId, projectID: target.projectId),
+                        principalID: "local-user", sessionID: target.id, workerSessionID: target.workerSessionId, projectID: target.projectId),
                     backend: client, timeline: SessionTimelineState(sessionID: target.id),
                     projection: SessionPresentationState(cache: nil), entities: EntityAPIClient(appState: source),
                     search: UnifiedSearchNavigation(), sourceState: source)
@@ -1854,7 +1854,7 @@ import class TGUIKit.TableView
                 allocations += 1
                 return SessionPageRenderInputs(session: value,
                     scope: .init(serverID: client.baseURL.absoluteString, ownerID: client.detailBusinessOwnerID,
-                        principalID: "local-user", sessionID: id, taskID: value.taskId, projectID: value.projectId),
+                        principalID: "local-user", sessionID: id, workerSessionID: value.workerSessionId, projectID: value.projectId),
                     backend: client, timeline: SessionTimelineState(sessionID: id),
                     projection: SessionPresentationState(cache: nil), entities: EntityAPIClient(appState: source),
                     search: UnifiedSearchNavigation(), sourceState: source)
@@ -1891,7 +1891,7 @@ import class TGUIKit.TableView
                 XCTAssertLessThan(observed?.entries.count ?? 0, 8)
                 return SessionPageRenderInputs(session: value,
                     scope: .init(serverID: client.baseURL.absoluteString, ownerID: client.detailBusinessOwnerID,
-                        principalID: "local-user", sessionID: id, taskID: value.taskId, projectID: value.projectId),
+                        principalID: "local-user", sessionID: id, workerSessionID: value.workerSessionId, projectID: value.projectId),
                     backend: client, timeline: SessionTimelineState(sessionID: id), projection: SessionPresentationState(cache: nil),
                     entities: EntityAPIClient(appState: source), search: UnifiedSearchNavigation(), sourceState: source)
             }, root: { Text($0.session.title) })
@@ -1978,7 +1978,7 @@ import class TGUIKit.TableView
             let timeline = SessionTimelineRepository.shared.state(for: id)
             return SessionPageRenderInputs(session: value,
                 scope: .init(serverID: client.baseURL.absoluteString, ownerID: client.detailBusinessOwnerID,
-                    principalID: "local-user", sessionID: id, taskID: value.taskId, projectID: value.projectId),
+                    principalID: "local-user", sessionID: id, workerSessionID: value.workerSessionId, projectID: value.projectId),
                 backend: client, timeline: timeline, projection: cache.state(for: id),
                 entities: EntityAPIClient(appState: source), search: UnifiedSearchNavigation(), sourceState: source)
         }, root: { inputs in

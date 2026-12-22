@@ -1,5 +1,5 @@
 import { createDetailBusinessReadPorts } from "../../src/application/detailBusinessReadPorts.mjs";
-import { focusTasks, memoryHits, memoryPage, recentRecalls } from "../../src/store/detailBusinessDatabase.mjs";
+import { focusWorkerSessions, memoryHits, memoryPage, recentRecalls } from "../../src/store/detailBusinessDatabase.mjs";
 
 export function fixtureDetailBusinessReadPorts({ store, ...options }) {
   const scope = input => ({
@@ -7,7 +7,7 @@ export function fixtureDetailBusinessReadPorts({ store, ...options }) {
     task: input.workerSessionId ? { id: input.workerSessionId } : null, project: input.projectId ? { id: input.projectId } : null
   });
   return createDetailBusinessReadPorts({ ...options, databaseStore: {
-    readDetailFocusTasks: input => focusTasks(store, scope(input)),
+    readDetailFocusWorkerSessions: input => focusWorkerSessions(store, scope(input)),
     readDetailRecentRecalls: input => recentRecalls(store, scope(input)),
     readDetailMemoryHits: (input, cursor, limit) => memoryHits(store, scope(input), cursor, limit),
     readDetailMemoryPage: (input, cursor, limit, fields) => memoryPage(store, scope(input), cursor, limit, fields)

@@ -51,7 +51,7 @@ struct QuickMessageCacheTests {
 
     @Test func snapshotsSurviveRecreationButSuccessfulRefreshReplacesOldRecommendations() {
         withCache { cache, defaults in
-            let scope = ClientQuickMessageCache.scope(host: "host", taskID: "a", sessionID: "s1")
+            let scope = ClientQuickMessageCache.scope(host: "host", workerSessionID: "a", sessionID: "s1")
             let stored = cache.remember([learned("检查布局")], for: scope)
             let recreated = ClientQuickMessageCache(defaults: defaults)
             #expect(recreated.items(for: scope) == stored)
@@ -77,15 +77,15 @@ struct QuickMessageCacheTests {
 
     @Test func tasksAndHostsAreIsolatedWhileSessionsOfOneTaskShareTheirSnapshot() {
         withCache { cache, _ in
-            let a = ClientQuickMessageCache.scope(host: "one", taskID: "a", sessionID: "s1")
-            let secondSession = ClientQuickMessageCache.scope(host: "one", taskID: "a", sessionID: "s2")
+            let a = ClientQuickMessageCache.scope(host: "one", workerSessionID: "a", sessionID: "s1")
+            let secondSession = ClientQuickMessageCache.scope(host: "one", workerSessionID: "a", sessionID: "s2")
             #expect(a == secondSession)
             let stored = cache.remember([learned("检查布局")], for: a)
             #expect(cache.items(for: secondSession) == stored)
             for scope in [
-                ClientQuickMessageCache.scope(host: "one", taskID: "b", sessionID: "s1"),
-                ClientQuickMessageCache.scope(host: "two", taskID: "a", sessionID: "s1"),
-                ClientQuickMessageCache.scope(host: "one", taskID: nil, sessionID: "s1")
+                ClientQuickMessageCache.scope(host: "one", workerSessionID: "b", sessionID: "s1"),
+                ClientQuickMessageCache.scope(host: "two", workerSessionID: "a", sessionID: "s1"),
+                ClientQuickMessageCache.scope(host: "one", workerSessionID: nil, sessionID: "s1")
             ] { #expect(cache.items(for: scope) == ClientQuickMessage.defaults) }
         }
     }

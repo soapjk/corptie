@@ -22,11 +22,11 @@ export function createClientControlPlaneDatabase({ store, environmentName, decor
     const latestMessageTimes = store.listLatestSessionMessageTimes(residentSessionIds);
     const messageCursors = store.listSessionMessageCursors(residentSessionIds);
     const timelineRevisions = store.listSessionTimelineRevisions(residentSessionIds);
-    const residentTasks = store.listTasks({ includeCompleted: false });
+    const residentWorkerSessions = store.listWorkerSessions({ includeCompleted: false });
     // A completed root is context for its still-active children, not an orphan
     // row or a reason to warm every completed Task in this Project.
-    residentTasks.push(...(store.taskHierarchyAncestors?.(residentTasks) ?? []));
-    const pendingScheduledWakeTaskIds = new Set(store.listTaskIdsWithPendingScheduledWake({
+    residentWorkerSessions.push(...(store.workerSessionHierarchyAncestors?.(residentWorkerSessions) ?? []));
+    const pendingScheduledWakeWorkerSessionIds = new Set(store.listWorkerSessionIdsWithPendingScheduledWake({
       environment: environmentName
     }));
     const schedules = store.sessionScheduleIndicators({ environment: environmentName });
@@ -42,15 +42,15 @@ export function createClientControlPlaneDatabase({ store, environmentName, decor
     if (process.env.CORPTIE_DEBUG_STATE_SYNC) {
       const openclacky = [...sessionsById.values()].filter((s) => s.id.startsWith("openclacky:"));
       const detail = openclacky.map((s) => `${s.id.slice(10, 18)}:${s.status}`).join(",");
-      console.log(`[snapshot] sessions=${sessionsById.size} tasks=${residentTasks.length} ` +
+      console.log(`[snapshot] sessions=${sessionsById.size} workerSessions=${residentWorkerSessions.length} ` +
         `openclacky=[${detail}]`);
     }
-    const hierarchySummaries = store.hierarchySummaries?.(residentTasks.map(task => task.id));
+    const hierarchySummaries = store.hierarchySummaries?.(residentWorkerSessions.map(task => task.id));
     return {
       sessions: sortSessionsForList([...sessionsById.values()]),
       // Completed Project Items are cold history. The Project Room loads them through
       // the explicit 50-row Task cursor API only when the user opens that view.
-      tasks: residentTasks.map((task) => presentTaskForClient(task, pendingScheduledWakeTaskIds, hierarchySummaries)),
+      workerSessions: residentWorkerSessions.map((task) => presentWorkerSessionForClient(task, pendingScheduledWakeWorkerSessionIds, hierarchySummaries)),
       projects: store.listProjects(),
       agents: store.listAgents().map((agent) => ({
         ...agent,
@@ -60,7 +60,7 @@ export function createClientControlPlaneDatabase({ store, environmentName, decor
       repositories: store.listGitRepositories(),
       integrationRuns: store.listRepositoryIntegrationRuns(50).map((run) => (
         presentRepositoryIntegrationRun(run, {
-          resolveTask: (taskId) => store.getTask(taskId)
+          resolveWorkerSession: (workerSessionId) => store.getWorkerSession(workerSessionId)
         })
       ))
     };
@@ -93,9 +93,9 @@ export function createClientControlPlaneDatabase({ store, environmentName, decor
           timelineRevision: store.sessionTimelineRevision(entityId)
         });
       }
-      case "task": {
-        const task = store.getTask(entityId);
-        return task && task.deletion_status !== "deleted" && (task.creation_state ?? "ready") === "ready" && task.lifecycle_state !== "done" ? presentTaskForClient(task) : null;
+      case "workerSession": {
+        const task = store.getWorkerSession(entityId);
+        return task && task.deletion_status !== "deleted" && (task.creation_state ?? "ready") === "ready" && task.lifecycle_state !== "done" ? presentWorkerSessionForClient(task) : null;
       }
       case "project": return store.getProject(entityId);
       case "agent": {
@@ -107,24 +107,24 @@ export function createClientControlPlaneDatabase({ store, environmentName, decor
       case "integrationRun": {
         const run = store.getRepositoryIntegrationRun(entityId);
         return run ? presentRepositoryIntegrationRun(run, {
-          resolveTask: (taskId) => store.getTask(taskId)
+          resolveWorkerSession: (workerSessionId) => store.getWorkerSession(workerSessionId)
         }) : null;
       }
       default: return null;
     }
   }
 
-  function presentTaskForClient(task, pendingScheduledWakeTaskIds = null, hierarchySummaries = null) {
+  function presentWorkerSessionForClient(task, pendingScheduledWakeWorkerSessionIds = null, hierarchySummaries = null) {
     const hierarchy = hierarchySummaries?.get(task.id) ?? store.hierarchySummaries?.([task.id])?.get(task.id);
     return presentTaskAcceptance(task, {
       hierarchy,
       coordinationDispatches: (task.coordination_enabled === 1 || hierarchy?.childCount > 0)
-        ? store.listTaskCoordinationDispatches?.(task.id) ?? [] : [],
-      hasPendingScheduledWake: pendingScheduledWakeTaskIds
-        ? pendingScheduledWakeTaskIds.has(task.id)
-        : store.hasPendingScheduledWakeForTask(task.id, { environment: environmentName })
+        ? store.listWorkerSessionCoordinationDispatches?.(task.id) ?? [] : [],
+      hasPendingScheduledWake: pendingScheduledWakeWorkerSessionIds
+        ? pendingScheduledWakeWorkerSessionIds.has(task.id)
+        : store.hasPendingScheduledWakeForWorkerSession(task.id, { environment: environmentName })
     });
   }
 
-  return { controlPlaneSnapshot, readControlPlaneEntity, presentTaskForClient, presentControlPlaneSession };
+  return { controlPlaneSnapshot, readControlPlaneEntity, presentWorkerSessionForClient, presentControlPlaneSession };
 }

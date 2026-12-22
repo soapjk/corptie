@@ -12,7 +12,7 @@ struct UnifiedCreationSubmission {
     let text: String
     let imageURLs: [URL]
     let projectID: String?
-    let parentTaskID: String?
+    let parentWorkerSessionID: String?
     let roleID: String
     let providerID: String
     let modelID: String
@@ -21,6 +21,8 @@ struct UnifiedCreationSubmission {
     let supportsPermissions: Bool
     let supportsServiceTier: Bool
     var reasoningLevel: String? = nil
+    /// Freeze one worker identity for create, progress, retry and discard.
+    var workerSessionID: String { "session:\(requestID)" }
     var initialTitle: String { projectID == nil ? "新对话" : "新任务_\(requestID.prefix(6))" }
 }
 
@@ -133,7 +135,7 @@ extension UnifiedCreationDraft {
                 // Keep the real stage, frozen intent, completed preparation and
                 // all identities. An uncertain receipt must never start a new operation.
                 if let failure = error as? TaskCreationFailure, createdSession == nil,
-                   failure.receipt.taskId == "task:\(submission.requestID)",
+                   failure.receipt.workerSessionId == submission.workerSessionID,
                    failure.receipt.projectId == submission.projectID, failure.receipt.status == "failed" {
                     if failure.receipt.failedBeforeStartup {
                         restoreUnsentDraft(submission)
@@ -142,7 +144,7 @@ extension UnifiedCreationDraft {
                     }
                     let code = failure.receipt.error?.code ?? failure.receipt.errorCode
                     let reason: String? = switch code {
-                    case "START_WORKTREE_PREPARATION_FAILED": L10n(ClientTaskStartup.failureReasonKey(code))
+                    case "START_WORKTREE_PREPARATION_FAILED": L10n(ClientSessionStartup.failureReasonKey(code))
                     case "PROVIDER_CAPABILITY_UNAVAILABLE": L10n("请选择可用执行引擎。")
                     default: nil
                     }
@@ -179,7 +181,7 @@ extension UnifiedCreationDraft {
 
     func restoreAfterDiscard(_ receipt: ClientDesktopCreation) {
         guard let submission, let failedCreation, createdSession == nil, receipt.allowsDiscard,
-              receipt.taskId == "task:\(submission.requestID)", receipt.projectId == submission.projectID,
+              receipt.workerSessionId == submission.workerSessionID, receipt.projectId == submission.projectID,
               receipt.reservedSessionId == failedCreation.reservedSessionId,
               receipt.startupOperationId == failedCreation.startupOperationId else { return }
         restoreUnsentDraft(submission)
@@ -277,35 +279,41 @@ final class UnifiedCreationService: UnifiedCreationServing {
                 return try await createWorkspaceTask(input, projectID: projectID)
             }
             let observation = UnifiedCreationProgressEvents.updates
-                .filter { $0.taskID == "task:\(input.requestID)" }
+                .filter { $0.workerSessionID == input.workerSessionID }
                 .sink { progress($0.stage) }
             defer { observation.cancel() }
             if taskCreationAttempted { try await recoverTaskIfSafe(input) }
             taskCreationAttempted = true
-            var inputBody = ClientTaskCreation(requestId: "task:\(input.requestID)", projectId: projectID,
+            var inputBody = ClientWorkerSessionCreation(requestId: input.workerSessionID, projectId: projectID,
                 title: input.initialTitle, mainRoleId: input.roleID, providerId: input.providerID)
             inputBody.model = input.modelID.isEmpty ? nil : input.modelID
-            if let parent = input.parentTaskID {
-                inputBody.parentTaskId = parent
-                inputBody.parentLogicalSessionId = EntityAPIClient.shared.task(parent)?.logicalSessionId
+            if let parent = input.parentWorkerSessionID {
+                guard let current = EntityAPIClient.shared.task(parent), current.projectId == projectID else {
+                    throw ClientConnectionError.invalidResponse
+                }
+                inputBody.parentWorkerSessionId = try ClientSessionOwnershipContract.requireLogicalID(current.logicalSessionId)
             }
             do {
-                data = try await post("desktop/tasks/create", fields: inputBody.directUserRequest,
+                data = try await post("desktop/worker-sessions/create", fields: inputBody.directUserRequest,
                     headers: ["X-Corptie-Operation-Id": inputBody.requestId])
             } catch let failure as CreationError {
-                guard failure.taskId == inputBody.requestId, failure.creationState == "failed" else {
+                guard failure.workerSessionId == inputBody.requestId, failure.creationState == "failed" else {
                     throw BackendError.message(L10n("创建结果未确认，重试将查询原操作，不会重新创建。"))
                 }
                 if let receipt = try? await desktopCreations.status(operationId: inputBody.requestId, projectId: projectID),
-                   receipt.status == "failed", receipt.taskId == inputBody.requestId,
+                   receipt.status == "failed", receipt.workerSessionId == inputBody.requestId,
                    failure.startupOperationId == nil || receipt.startupOperationId == failure.startupOperationId {
                     throw TaskCreationFailure(receipt: receipt)
                 }
-                throw BackendError.message(L10n(ClientTaskStartup.failureReasonKey(failure.code)))
+                throw BackendError.message(L10n(ClientSessionStartup.failureReasonKey(failure.code)))
             }
             // The response already contains the committed Session. Waiting for
             // a full application snapshot here added a needless serial round trip.
-            let result = try JSONDecoder().decode(CreatedTask.self, from: data)
+            let result = try JSONDecoder().decode(CreatedWorkerSession.self, from: data)
+            guard result.session.workerSessionId == input.workerSessionID,
+                  result.session.projectId == projectID, !result.session.isCoordinationShadow else {
+                throw ClientConnectionError.invalidResponse
+            }
             backend.acceptCreatedSession(result.session, selectImmediately: false)
             return result.session
         }
@@ -325,24 +333,24 @@ final class UnifiedCreationService: UnifiedCreationServing {
         guard let target = directory.target(projectID), let scope = target.transport.workspaceScope else {
             throw ClientConnectionError.invalidCredential
         }
-        var body = ClientTaskCreation(requestId: input.requestID, projectId: target.id, title: input.initialTitle,
+        var body = ClientWorkerSessionCreation(requestId: input.requestID, projectId: target.id, title: input.initialTitle,
             mainRoleId: input.roleID, providerId: input.providerID)
         body.model = input.modelID.isEmpty ? nil : input.modelID
-        if let parent = input.parentTaskID {
+        if let parent = input.parentWorkerSessionID {
             guard let task = directory.tasks[parent], task.projectId == projectID, let owner = task.logicalSessionId else {
                 throw ClientConnectionError.invalidResponse
             }
-            body.parentLogicalSessionId = try scope.resourceID(owner)
+            body.parentWorkerSessionId = try scope.resourceID(owner)
         }
         let api = ClientSessionAPI(transport: target.transport)
-        let receipt = try await api.createProjectTask(body)
-        guard let result = receipt.completedTask(in: target.id) else {
+        let receipt = try await api.createProjectWorkerSession(body)
+        guard let result = receipt.completedWorkerSession(in: target.id) else {
             throw BackendError.message(receipt.errorCode ?? L10n("创建结果未确认，重试将查询原操作，不会重新创建。"))
         }
         let owner = try ClientSessionOwnershipContract.requireLogicalID(result.logicalSessionId)
-        var session = TaskSession.workspace(scope, owner: owner, task: result.taskId, project: result.projectId,
+        var session = TaskSession.workspace(scope, owner: owner, project: result.projectId,
             title: body.title, role: body.mainRoleId, updated: receipt.updatedAt, status: "complete",
-            parent: body.parentLogicalSessionId)
+            parent: body.parentWorkerSessionId)
         guard directory.target(projectID)?.transport === target.transport else { throw ClientConnectionError.invalidCredential }
         directory.accept(session)
         let capabilities = try await api.capabilities(sessionId: owner, includeWorkspace: true)
@@ -391,7 +399,7 @@ final class UnifiedCreationService: UnifiedCreationServing {
     /// and exact-operation gate; a lost recovery response retains its identity.
     private func recoverTaskIfSafe(_ input: UnifiedCreationSubmission) async throws {
         guard let projectID = input.projectID else { throw ClientConnectionError.invalidResponse }
-        let id = "task:\(input.requestID)"
+        let id = input.workerSessionID
         let api = try desktopCreations
         if recoveryOperationID == nil {
             // Before persistence there may be no receipt. Only the original
@@ -410,6 +418,10 @@ final class UnifiedCreationService: UnifiedCreationServing {
         if let owner = recoveryLogicalSessionID {
             let data = try await post("sessions/\(owner)/startup-recovery", fields: ["startupOperationId": operationID])
             state = try JSONDecoder().decode(ClientDesktopCreation.self, from: data)
+            guard state.workerSessionId == id, state.projectId == projectID,
+                  state.logicalSessionId == nil || state.logicalSessionId == id else {
+                throw ClientConnectionError.invalidResponse
+            }
         } else {
             state = try await api.status(operationId: id, projectId: projectID, retrying: operationID)
         }
@@ -421,7 +433,7 @@ final class UnifiedCreationService: UnifiedCreationServing {
         // responses must continue to refer to this same recovery attempt.
         if state.status == "failed" {
             recoveryOperationID = nil
-            if state.taskId == id { throw TaskCreationFailure(receipt: state) }
+            if state.workerSessionId == id { throw TaskCreationFailure(receipt: state) }
         }
         throw BackendError.message(state.error?.code ?? L10n("创建结果未确认，重试将查询原操作，不会重新创建。"))
     }
@@ -435,7 +447,7 @@ final class UnifiedCreationService: UnifiedCreationServing {
         request.httpBody = fields
         let (data, response) = try await urlSession.data(for: request)
         guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else {
-            if path == "desktop/tasks/create", let failure = try? JSONDecoder().decode(CreationError.self, from: data) {
+            if path == "desktop/worker-sessions/create", let failure = try? JSONDecoder().decode(CreationError.self, from: data) {
                 throw failure
             }
             throw BackendError.message(BackendClient.errorMessage(from: data) ?? L10n("操作未确认，请重试原操作。"))
@@ -443,10 +455,10 @@ final class UnifiedCreationService: UnifiedCreationServing {
         return data
     }
 
-    private struct CreatedTask: Decodable { let session: TaskSession }
+    private struct CreatedWorkerSession: Decodable { let session: TaskSession }
     private struct CreatedChat: Decodable { let receipt: ClientCommandReceipt; let session: TaskSession? }
     private struct CreationError: Decodable, Error {
-        let taskId: String
+        let workerSessionId: String
         let creationState: String
         let startupOperationId: String?
         let code: String?
@@ -457,9 +469,9 @@ final class UnifiedCreationService: UnifiedCreationServing {
 /// subscribes, scoped to its exact Task ID, and cancels when the request settles.
 @MainActor
 enum UnifiedCreationProgressEvents {
-    struct Update { let taskID: String; let stage: UnifiedCreationStage }
+    struct Update { let workerSessionID: String; let stage: UnifiedCreationStage }
     static let updates = PassthroughSubject<Update, Never>()
-    static func publish(taskID: String, action: String?) {
+    static func publish(workerSessionID: String, action: String?) {
         let stage: UnifiedCreationStage
         switch action {
         case "startup-worktree_prepared": stage = .worktreePrepared
@@ -467,6 +479,6 @@ enum UnifiedCreationProgressEvents {
         case "startup-provider_bound": stage = .providerBound
         default: return
         }
-        updates.send(.init(taskID: taskID, stage: stage))
+        updates.send(.init(workerSessionID: workerSessionID, stage: stage))
     }
 }

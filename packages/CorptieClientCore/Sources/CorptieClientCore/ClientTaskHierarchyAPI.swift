@@ -1,6 +1,6 @@
 import Foundation
 
-public struct ClientTaskHierarchyAPI: Sendable {
+public struct ClientWorkerSessionHierarchyAPI: Sendable {
     public enum Surface: Sendable { case local, pairedDevice }
     private let transport: BackendTransport
     private let surface: Surface
@@ -43,7 +43,7 @@ public struct ClientTaskHierarchyAPI: Sendable {
 
     public func page(projectID: String, parentLogicalSessionID: String?, cursor: String? = nil,
                      query: String? = nil, includeCompleted: Bool = true,
-                     includeArchived: Bool = false, pageSize: Int = 50) async throws -> ClientTaskHierarchyPage {
+                     includeArchived: Bool = false, pageSize: Int = 50) async throws -> ClientWorkerSessionHierarchyPage {
         guard [50, 100].contains(pageSize) else { throw ClientConnectionError.invalidResponse }
         if let parentLogicalSessionID { _ = try ClientSessionOwnershipContract.requireLogicalID(parentLogicalSessionID) }
         var parameters = [URLQueryItem(name: "parentLogicalSessionId", value: parentLogicalSessionID ?? "root"),
@@ -55,9 +55,9 @@ public struct ClientTaskHierarchyAPI: Sendable {
         let prefix = surface == .pairedDevice ? ["client", "v1"] : []
         let request = try transport.endpoint.request(path: prefix + ["projects", projectID, "session-hierarchy"], query: parameters)
         let (data, _) = try await transport.data(for: request)
-        let page = try JSONDecoder().decode(ClientTaskHierarchyPage.self, from: data)
-        let node: (ClientTask) -> TaskHierarchyIndex.Node = {
-            .init(id: $0.logicalSessionId ?? "", projectId: $0.projectId, parentTaskId: $0.parentLogicalSessionId)
+        let page = try JSONDecoder().decode(ClientWorkerSessionHierarchyPage.self, from: data)
+        let node: (ClientWorkerSession) -> TaskHierarchyIndex.Node = {
+            .init(id: $0.logicalSessionId ?? "", projectId: $0.projectId, parentWorkerSessionId: $0.parentLogicalSessionId)
         }
         try page.scope.validate(schemaVersion: page.schemaVersion, projectID: projectID, parentID: parentLogicalSessionID,
             tasks: page.tasks.map(node), ancestors: page.ancestors.map(node), hasMore: page.hasMore,
@@ -66,7 +66,7 @@ public struct ClientTaskHierarchyAPI: Sendable {
     }
 }
 
-extension ClientTaskHierarchyPage.Scope {
+extension ClientWorkerSessionHierarchyPage.Scope {
     public func validate(schemaVersion: Int, projectID: String, parentID: String?,
                          tasks: [TaskHierarchyIndex.Node], ancestors: [TaskHierarchyIndex.Node],
                          hasMore: Bool, cursor: String?, nextCursor: String?, query: String? = nil) throws {
@@ -74,16 +74,17 @@ extension ClientTaskHierarchyPage.Scope {
         let expectedMode = searching ? "search" : (parentID == nil ? "roots" : "children")
         guard schemaVersion == ClientSessionOwnershipContract.version, projectId == projectID,
               mode == expectedMode, hasMore ? (nextCursor?.isEmpty == false && nextCursor != cursor && !tasks.isEmpty) : nextCursor == nil,
-              parentLogicalSessionId == parentID else { throw ClientConnectionError.invalidResponse }
+              try ClientSessionOwnershipContract.workerOwner(id: parentWorkerSessionId, logicalSessionID: parentLogicalSessionId) == parentID
+        else { throw ClientConnectionError.invalidResponse }
         var seen = Set<String>()
         for row in tasks + ancestors {
             let id = try ClientSessionOwnershipContract.requireLogicalID(row.id)
-            if let parent = row.parentTaskId { _ = try ClientSessionOwnershipContract.requireLogicalID(parent) }
+            if let parent = row.parentWorkerSessionId { _ = try ClientSessionOwnershipContract.requireLogicalID(parent) }
             guard row.projectId == projectID, seen.insert(id).inserted,
-                  id != row.parentTaskId else { throw ClientConnectionError.invalidResponse }
+                  id != row.parentWorkerSessionId else { throw ClientConnectionError.invalidResponse }
         }
         guard TaskHierarchyIndex(nodes: tasks, ancestors: ancestors).invalidNodeIDs.isEmpty,
-              (searching && parentID == nil) || tasks.allSatisfy({ $0.parentTaskId == parentID })
+              (searching && parentID == nil) || tasks.allSatisfy({ $0.parentWorkerSessionId == parentID })
         else { throw ClientConnectionError.invalidResponse }
     }
 }
@@ -146,7 +147,7 @@ public struct TaskChildrenState: Sendable {
         errors[id] = nil
     }
 
-    public mutating func accept(_ request: Request, page: ClientTaskHierarchyPage, currentVersion: Int) -> Bool {
+    public mutating func accept(_ request: Request, page: ClientWorkerSessionHierarchyPage, currentVersion: Int) -> Bool {
         guard isCurrent(request) else { return false }
         let id = request.id
         let parent = page.ancestors.first { $0.logicalSessionId == request.logicalID }

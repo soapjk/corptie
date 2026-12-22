@@ -68,14 +68,14 @@ struct WorktreeIntegrationCandidateTests {
         #expect(legacy.candidate.notices == nil)
         var object = try #require(JSONSerialization.jsonObject(with: Data(Self.candidateEnvelope.utf8)) as? [String: Any])
         var candidate = try #require(object["candidate"] as? [String: Any])
-        candidate["notices"] = [["taskId": "task:failed", "taskTitle": "Failed", "reason": "FAILED_TASK_WITHOUT_DELIVERY_RESOURCES"]]
+        candidate["notices"] = [["workerSessionId": "task:failed", "taskTitle": "Failed", "reason": "FAILED_TASK_WITHOUT_DELIVERY_RESOURCES"]]
         object["candidate"] = candidate
         let decoded = try decoder.decode(WorktreeIntegrationCandidateEnvelope.self, from: JSONSerialization.data(withJSONObject: object))
-        #expect(decoded.candidate.notices?.first?.taskId == "task:failed")
+        #expect(decoded.candidate.notices?.first?.workerSessionId == "task:failed")
         let diagnosis = try decoder.decode(WorktreeDeliveryDiagnosis.self, from: Data("""
-        {"taskId":"task:child","parentTaskId":"task:parent","worktreeId":null,"reason":"DELIVERY_BINDING_MISSING"}
+        {"workerSessionId":"task:child","parentWorkerSessionId":"task:parent","worktreeId":null,"reason":"DELIVERY_BINDING_MISSING"}
         """.utf8))
-        #expect(diagnosis.taskId == "task:child")
+        #expect(diagnosis.workerSessionId == "task:child")
         #expect(diagnosis.sessionId == nil)
     }
 
@@ -252,14 +252,14 @@ struct WorktreeIntegrationCandidateTests {
     @Test func blockedDeliveryDiagnosisSurvivesHTTPAndClearsAfterRecovery() async throws {
         let recorder = CandidateRequestRecorder(candidateResponses: [
             (409, """
-            {"error":"Child delivery is unavailable","code":"PARENT_WORKTREE_REQUIRED","diagnosis":{"taskId":"task:child","parentTaskId":"task:parent","taskTitle":"Child","sessionId":"session:child","reason":"DELIVERY_BINDING_MISSING"}}
+            {"error":"Child delivery is unavailable","code":"PARENT_WORKTREE_REQUIRED","diagnosis":{"workerSessionId":"task:child","parentWorkerSessionId":"task:parent","taskTitle":"Child","sessionId":"session:child","reason":"DELIVERY_BINDING_MISSING"}}
             """),
             (200, Self.candidateEnvelope)
         ])
         let client = makeClient(recorder)
         client.selection.repositoryId = "repository:one"
         await client.prepareFreshPlan()
-        #expect(client.candidateReview.diagnosis?.taskId == "task:child")
+        #expect(client.candidateReview.diagnosis?.workerSessionId == "task:child")
         #expect(client.candidateReview.diagnosis?.sessionId == "session:child")
         #expect(client.candidatePreparationError?.contains("Child delivery") == true)
         await client.retryCandidatePreparation()

@@ -120,7 +120,7 @@ test("Chat management resolves the selected Chat and rejects other session roles
   await assert.rejects(api.manageChat("logical:selected", "delete", { confirmed: true }, () => {
     throw Object.assign(new Error(), { code: "INVALID_CREDENTIAL" });
   }), { code: "INVALID_CREDENTIAL" });
-  for (const other of [{ taskId: "task:a" }, { projectId: "project:a" }, { sessionPurpose: "coordinationShadow" }]) {
+  for (const other of [{ workerSessionId: "logical:a" }, { projectId: "project:a" }, { sessionPurpose: "coordinationShadow" }]) {
     session = { sessionKind: "assistantChat", sessionPurpose: "ordinary", ...other };
     await assert.rejects(run("delete", { confirmed: true }), { code: "CHAT_NOT_FOUND" });
   }

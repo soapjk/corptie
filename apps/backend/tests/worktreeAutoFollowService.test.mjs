@@ -19,7 +19,7 @@ function fixture() {
   const jobs = new Map(), calls = [], events = [];
   const store = { getRuntimeState: () => structuredClone(persisted), setRuntimeState: (_key, value) => { persisted = structuredClone(value); },
     getLogicalSessionByLegacySessionId: () => logical, getLogicalSession: () => logical,
-    getSession: () => session, getTask: () => null, getGitWorktree: id => id === "main" ? main : source,
+    getSession: () => session, getWorkerSession: () => null, getGitWorktree: id => id === "main" ? main : source,
     listWorktreeIntegrationJobs: () => [...jobs.values()] };
   Object.assign(store, {
     authorizeWorktreeAutoFollow(job) { return authorizeWorktreeAutoFollow(this, job); },
@@ -53,6 +53,17 @@ function fixture() {
   return { service, enable, options, store, logical, session, source, main, detail, jobs, jobService, calls, events,
     reads: () => reads, heads: () => heads };
 }
+
+test("auto-follow cannot use the main worker identity from a delegated projection", async () => {
+  const f = fixture();
+  await f.enable();
+  f.session.workerSessionId = "session:main";
+  f.session.projectId = "project";
+  f.store.getWorkerSession = id => ({id, project_id: f.session.projectId, legacy_session_id: f.session.id});
+  await f.service.tick();
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.heads(), 0);
+});
 
 test("default off performs no Git work and a persisted opt-in survives service recreation", async () => {
   const f = fixture();
@@ -259,12 +270,12 @@ test("only overlapping jobs defer automatic follow and concurrent checks coalesc
 
 test("parent baseline authorization follows actual relationships rather than hierarchy counters", async () => {
   const f=fixture();
-  f.source.hierarchy={role:"child",rootTaskId:"task:root",parentTaskId:"task:parent",hierarchyRevision:1,bindingRevision:1,
+  f.source.hierarchy={role:"child",rootWorkerSessionId:"session:worker-root",parentWorkerSessionId:"session:worker-parent",hierarchyRevision:1,bindingRevision:1,
     comparison:{worktreeId:"main",branchName:"develop",behind:2}};
   await f.enable();
   f.source.hierarchy.hierarchyRevision=9; f.source.hierarchy.bindingRevision=7;
   await f.service.tick();
-  assert.equal(f.calls[0][2].taskScope.rootTaskId,"task:parent");
+  assert.equal(f.calls[0][2].taskScope.rootWorkerSessionId,"session:worker-parent");
   assert.equal(f.calls[0][2].taskScope.expectedHierarchyRevision,9);
   const job=f.jobs.get((await f.service.state("tree")).jobId);
   job.details.plan={...job.plan,taskScope:f.calls[0][2].taskScope};

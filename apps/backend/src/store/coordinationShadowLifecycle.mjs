@@ -29,7 +29,7 @@ export function createCoordinationShadowLifecycle(store, shadow) {
         sessionInput: { title: `影子会话_${createHash("sha256").update(JSON.stringify(identity)).digest("hex").slice(0,20)}`,
           cwd, runtimeWorkspaceRoots: delegatedWorktreePaths(store, owner.task, cwd), ...settings, sessionKind: "worker" },
         sourceContext: { deferToolHostFinalization: true, source: "coordination-shadow", shadowOwnerSessionId: mainId, expectedOwnerBindingId:identity.bindingId, expectedRequirementRevision:identity.requirementRevision,
-          actorId: owner.session.agentId, projectId: owner.task.project_id, taskId: owner.task.id } }, identity);
+          actorId: owner.session.agentId, projectId: owner.task.project_id, workerSessionId: owner.task.id } }, identity);
       if (mode === "create" && effect.phase === "pending") {
         store.db.run("UPDATE coordination_shadow_sessions SET state='pending',last_error=NULL,updated_at=? WHERE main_session_id=?",
           [new Date().toISOString(), mainId]);
@@ -49,7 +49,8 @@ export function createCoordinationShadowLifecycle(store, shadow) {
         : created && store.getLogicalSessionByLegacySessionId(created.id);
       const session = logical?.legacySessionId && store.getSession(logical.legacySessionId);
       if (!logical || !session || logical.activeBinding?.state !== "active" || session.deletedAt || session.archived
-        || session.taskId !== owner.task.id || session.projectId !== owner.task.project_id) fail("SHADOW_BINDING_UNAVAILABLE");
+        || logical.logicalSessionId === input.mainId || session.id === owner.session.id || session.sessionKind !== "worker"
+        || session.workerSessionId !== owner.task.id || session.projectId !== owner.task.project_id) fail("SHADOW_BINDING_UNAVAILABLE");
       const ownerChanged = (input.reservationCreatedAt != null && input.reservationCreatedAt !== current?.created_at)
         || owner.logical.activeBinding.bindingId !== input.bindingId
         || current?.requirement_revision !== input.requirementRevision;
@@ -71,7 +72,7 @@ export function createCoordinationShadowLifecycle(store, shadow) {
       settle(effectId, { claimId, outcome: "completed" });
       store.scheduleSave();
       shadow.changed(input.mainId);
-      if(!ownerChanged)shadow.recovered?.(input.mainId);
+      if(!ownerChanged)shadow.recovered?.(input.mainId, input.previousShadowId);
       return shadow.forMain(input.mainId);
     },
     failCoordinationShadowCreation(effectId, { claimId, errorCode, effectNotStarted = false } = {}) {
@@ -92,8 +93,17 @@ export function createCoordinationShadowLifecycle(store, shadow) {
       if (!created || created.kind !== "shadow.create" || created.phase !== "completed") return null;
       const session = store.getSession(input.sessionId), logical = store.getLogicalSession(input.logicalSessionId);
       if (!session || session.deletedAt) return null;
-      if (logical?.legacySessionId !== session.id || store.getTask(session.taskId)?.current_session_id === session.id
-        || store.selectOne("SELECT 1 FROM coordination_shadow_sessions WHERE shadow_session_id=?", [input.logicalSessionId])) return null;
+      // After revocation the projection no longer delegates to its owner.
+      // Require the exact orphan recorded by the committed creation command.
+      const deletion = readEffect(coordinationEffectId("shadow.delete", {
+        effectId: input.creationEffectId, sessionId: input.sessionId
+      }));
+      if (deletion?.kind !== "shadow.delete" || deletion.input.logicalSessionId !== input.logicalSessionId
+        || deletion.input.mainId !== created.input.mainId || created.input.mainId !== input.mainId
+        || input.logicalSessionId === input.mainId || logical?.legacySessionId !== session.id
+        || session.projectId !== created.input.sourceContext.projectId
+        || store.records.coordinationDelegation.hasShadow(input.logicalSessionId)
+        || store.records.coordinationDelegation.hasRequest(input.logicalSessionId)) return null;
       return { sessionId: session.id, logicalSessionId: logical.logicalSessionId,
         bindingId: logical.activeBinding?.bindingId ?? null, routingVersion: logical.routingVersion };
     }

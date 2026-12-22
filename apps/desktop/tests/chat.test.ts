@@ -167,9 +167,44 @@ test('paired decisions, schedule, mentions, media and voice stay scoped to the a
   assert.ok(!JSON.stringify(writes.at(-1)).includes('dataBase64'))
 })
 
+test('worker creation keeps the original runtime key and rejects a conflicting logical owner', async () => {
+  const draft = { requestId: 'request-1', agentId: 'role', providerId: 'p', title: 'Demo', projectId: 'work:p' }
+  const workerSessionId = 'session:worker'
+  const sessionId = 'session:runtime'
+  let owner = workerSessionId
+  const connection = {
+    origin: 'https://192.168.0.1',
+    async call(path: string, body?: Record<string, unknown>) {
+      if (path === 'capabilities') return { service: 'corptie', inventoryLists: true, taskManagement: true }
+      if (path.startsWith('sessions?')) return { items: [
+        { id: sessionId, workerSessionId, sessionKind: 'worker', projectId: draft.projectId, parentWorkerSessionId: 'logical:parent' },
+        { id: 'session:shadow', logicalSessionId: 'logical:shadow', sessionKind: 'worker', sessionPurpose: 'coordinationShadow' },
+        { id: 'session:delegated', shadowOwnerSessionId: workerSessionId, sessionKind: 'worker' }
+      ] }
+      assert.equal(path, 'projects/work%3Ap/worker-sessions')
+      if (!body) return { agents: [{ id: 'role' }], providers: [{ id: 'p' }] }
+      assert.equal(body.mainAgentId, draft.agentId)
+      assert.equal(body.requestId, draft.requestId)
+      assert.ok(!('taskId' in body))
+      return { requestId: body.requestId, status: 'completed',
+        taskResult: { workerSessionId, sessionId, logicalSessionId: owner, projectId: draft.projectId } }
+    }
+  } as unknown as Connection
+  const source = await Remote.create(connection)
+  assert.equal((await source.catalog(draft.projectId)).agents[0].id, draft.agentId)
+  assert.equal(await source.create(draft), sessionId)
+  const { items } = await source.sessions(null)
+  assert.deepEqual(items.map(row => row.id), [sessionId])
+  assert.equal(items[0].logicalSessionId, workerSessionId)
+  assert.equal(items[0].parentLogicalSessionId, 'logical:parent')
+  owner = 'session:other'
+  await assert.rejects(source.create(draft), /CREATION_UNCERTAIN/)
+})
+
 test('session changes verify advertised ownership and receipt, inspector and quotas allowlist fields', async () => {
   const owner = 'logical:owner'
   let changed = false
+  let detailOwner = owner
   let writes = 0
   const connection = {
     origin: 'https://192.168.0.1',
@@ -180,13 +215,13 @@ test('session changes verify advertised ownership and receipt, inspector and quo
         assert.deepEqual(body?.initialPermissions, { requestId:'new-chat', providerId:'p', sandbox:'read-only', approvalPolicy:'on-request' })
         return { sessionId:'new', sandbox:'read-only', approvalPolicy:'on-request' }
       }
-      if (path.startsWith('sessions?')) return { items: [{ id: 's', logicalSessionId: owner, title: 'Before', projectId:'p' }] }
-      if (path === 'sessions/logical%3Aowner/management') return { logicalSessionId: changed ? 'logical:other' : owner,
-        task: { logicalSessionId: owner, title: 'Before', archived: false },
+      if (path.startsWith('sessions?')) return { items: [{ id: 's', workerSessionId: owner, title: 'Before', projectId:'p' }] }
+      if (path === 'sessions/logical%3Aowner/management') return { logicalSessionId: changed ? 'logical:other' : undefined,
+        task: { id: detailOwner, title: 'Before', archived: false },
         actions: { rename: { available: true }, archive: { available: true }, unarchive: { available: false } } }
       if (path === 'sessions/logical%3Aowner/update') {
         writes++
-        return { requestId: body?.requestId, status: 'completed', entityResult: { logicalSessionId: owner, title: body?.title, archived: false } }
+        return { requestId: body?.requestId, status: 'completed', entityResult: { workerSessionId: owner, title: body?.title, archived: false } }
       }
       if (path === 'sessions/s/usage') return { schemaVersion: 1, sessionId:'s', context:{ usedTokens: 3 },
         account: { available:true, accountScope:'hidden-scope', rateLimits:{ primary:{ usedPercent:0, windowDurationMins:300 } } } }
@@ -200,6 +235,10 @@ test('session changes verify advertised ownership and receipt, inspector and quo
   const source = await Remote.create(connection)
   await assert.rejects(source.changeSession('s', { action:'rename', title:'After' }))
   await source.sessions(null)
+  detailOwner = 'logical:other'
+  await assert.rejects(source.changeSession('s', { action:'rename', title:'After' }), /TARGET_CHANGED/)
+  assert.equal(writes, 0)
+  detailOwner = owner
   await source.changeSession('s', { action:'rename', title:'After' })
   changed = true
   await assert.rejects(source.changeSession('s', { action:'archive', archived:true }), /TARGET_CHANGED/)

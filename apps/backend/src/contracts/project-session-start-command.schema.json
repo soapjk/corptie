@@ -5,24 +5,28 @@
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "taskId",
+    "workerSessionId",
     "assigneeAgentId",
-
     "providerId",
     "idempotencyKey",
     "sourceSessionId"
   ],
   "properties": {
-    "taskId": { "type": "string", "pattern": "^task:", "minLength": 6 },
+    "workerSessionId": { "type": "string", "pattern": "^(session|logical):\\S{1,504}$" },
     "assigneeAgentId": { "type": "string", "pattern": "^agent:.+$" },
-
     "providerId": { "type": "string", "minLength": 1 },
+    "model": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": "\\S" },
+    "reasoningLevel": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": "\\S" },
+    "serviceTier": { "enum": ["fast", "priority", "default"] },
+    "dispatchInitialTurn": { "type": "boolean" },
+    "initialPrompt": { "type": "string", "minLength": 1, "maxLength": 100000, "pattern": "\\S" },
     "title": { "type": "string", "minLength": 1 },
     "idempotencyKey": { "type": "string", "minLength": 1, "maxLength": 200 },
     "sourceSessionId": {
       "type": "string",
-      "pattern": "^(session|logical):",
-      "minLength": 9
+      "pattern": "^((session|logical):\\S{1,504}|user:local-macos|user:paired-device:[A-Za-z0-9_:-]{1,128})$"
     }
-  }
+  },
+  "if": { "required": ["initialPrompt"] },
+  "then": { "properties": { "dispatchInitialTurn": { "const": true } } }
 }

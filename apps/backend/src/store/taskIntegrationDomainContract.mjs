@@ -1,10 +1,10 @@
 export const taskIntegrationDomainOperations=Object.freeze({
-taskIntegrationRequired:Object.freeze({method:"taskIntegrationRequired",kind:"read"}),
-readTaskIntegrationSnapshot:Object.freeze({method:"readTaskIntegrationSnapshot",kind:"read"}),
-readTaskIntegrationAcceptance:Object.freeze({method:"readTaskIntegrationAcceptance",kind:"read"}),
-readTaskIntegrationUserApproval:Object.freeze({method:"readTaskIntegrationUserApproval",kind:"read"}),
-assertTaskIntegrationRevisions:Object.freeze({method:"assertTaskIntegrationRevisions",kind:"read"}),
-captureTaskIntegrationSnapshot:Object.freeze({method:"captureTaskIntegrationSnapshot",kind:"write"}),
-prepareTaskIntegrationApproval:Object.freeze({method:"prepareTaskIntegrationApproval",kind:"write"}),
-confirmTaskIntegrationApproval:Object.freeze({method:"confirmTaskIntegrationApproval",kind:"write"}),
+workerSessionIntegrationRequired:Object.freeze({method:"workerSessionIntegrationRequired",kind:"read"}),
+readWorkerSessionIntegrationSnapshot:Object.freeze({method:"readWorkerSessionIntegrationSnapshot",kind:"read"}),
+readWorkerSessionIntegrationAcceptance:Object.freeze({method:"readWorkerSessionIntegrationAcceptance",kind:"read"}),
+readWorkerSessionIntegrationUserApproval:Object.freeze({method:"readWorkerSessionIntegrationUserApproval",kind:"read"}),
+assertWorkerSessionIntegrationRevisions:Object.freeze({method:"assertWorkerSessionIntegrationRevisions",kind:"read"}),
+captureWorkerSessionIntegrationSnapshot:Object.freeze({method:"captureWorkerSessionIntegrationSnapshot",kind:"write"}),
+prepareWorkerSessionIntegrationApproval:Object.freeze({method:"prepareWorkerSessionIntegrationApproval",kind:"write"}),
+confirmWorkerSessionIntegrationApproval:Object.freeze({method:"confirmWorkerSessionIntegrationApproval",kind:"write"}),
 });

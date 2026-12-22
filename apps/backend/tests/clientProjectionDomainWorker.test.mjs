@@ -6,29 +6,26 @@ import {ClientReadAPI} from '../src/application/clientReadAPI.mjs';
 import {ClientSessionAPI} from '../src/application/clientSessionAPI.mjs';
 import {clientSessionOwnershipCommand} from '../src/application/clientSessionOwnershipCommands.mjs';
 import {ProjectApplicationService} from '../src/application/projectApplicationService.mjs';
-import {migrateSessionOwnership} from '../src/store/sessionOwnershipMigration.mjs';
 import {createControlPlaneProjection} from '../src/application/controlPlaneProjection.mjs';
 import {createSessionReadinessProjection} from '../src/application/sessionReadinessProjection.mjs';
 import {clientProjectionFixture} from './helpers/clientProjectionFixture.mjs';
 
 test('database projection executors reject main-thread entry',()=>assert.throws(()=>createClientProjectionDomain({}),/Worker/));
 
-for (const migrated of [false, true]) {
-  test(`paired Super Agent command uses the worker's mode owner (${migrated ? 'Session' : 'Task'})`, async t => {
+test("paired Super Agent commands target the logical worker and preserve its revision", async t => {
     const f = await clientProjectionFixture(t);
     const session = f.addSession();
-    f.seed.bindSessionToTask(session.id, f.task.id, f.project.id);
-    const other = f.addSession("session:other", {sessionKind:"assistantChat",taskId:null});
-    if (migrated) assert.equal(migrateSessionOwnership(f.seed.db.database).ambiguous, 0);
+    f.seed.bindSessionToWorkerSession(session.id, f.task.id, f.project.id);
+    const other = f.addSession("session:other", {sessionKind:"assistantChat",workerSessionId:null});
     const projects = new ProjectApplicationService({store:f.store});
     let checks = 0;
     projects.assertCoordinationCanEnable = task => {
-      assert.equal(task.current_session_id, session.id);
+      assert.equal(task.legacy_session_id, session.id);
       checks++;
       if (checks === 1) throw Object.assign(new Error("unsupported"), {code:"COORDINATION_ISOLATION_UNSUPPORTED",statusCode:409});
     };
     const api = new ClientSessionAPI({store:f.store, messageStore:f.store, entityCommands:{
-      updateTask: projects.updateTask.bind(projects), assertCoordinationCanEnable:projects.assertCoordinationCanEnable
+      updateWorkerSession: projects.updateWorkerSession.bind(projects), assertCoordinationCanEnable:projects.assertCoordinationCanEnable
     }});
     await api.schemaReady;
     const mobile = new ClientReadAPI(f.store);
@@ -47,18 +44,18 @@ for (const migrated of [false, true]) {
     assert.equal(enabled.status,"completed");
     assert.equal(enabled.entityResult.logicalSessionId,worker.logicalSessionId);
     assert.equal(enabled.entityResult.sessionId,session.id);
-    assert.equal(enabled.entityResult.taskId,f.task.id);
+    assert.equal(enabled.entityResult.workerSessionId,f.task.id);
     assert.equal(enabled.entityResult.coordinationEnabled,true);
-    assert.ok(enabled.entityResult.resourceVersion > worker.superAgentRevision);
+    assert.ok(enabled.entityResult.ownershipRevision > worker.superAgentRevision);
     const repeated = await change("enable_123",true);
     assert.deepEqual(repeated.entityResult,enabled.entityResult);
     assert.equal(checks,2);
     const current = (await mobile.realtimeSnapshot()).sessions.find(row => row.id === session.id);
     assert.equal(current.superAgentEnabled,true);
-    assert.equal(current.superAgentRevision,enabled.entityResult.resourceVersion);
+    assert.equal(current.superAgentRevision,enabled.entityResult.ownershipRevision);
     assert.equal(f.seed.getSession(session.id).superAgentEnabled,true);
-    assert.equal(Boolean(f.seed.getTask(f.task.id).coordination_enabled),!migrated);
-    assert.equal(Boolean(f.seed.getSessionOwnership(worker.logicalSessionId).coordinationEnabled),migrated);
+    assert.equal(Boolean(f.seed.getWorkerSession(f.task.id).coordination_enabled),true);
+    assert.equal(Boolean(f.seed.getSessionOwnership(worker.logicalSessionId).coordinationEnabled),true);
     const disabled = await change("disable_123",false);
     assert.equal(disabled.status,"completed");
     assert.equal((await page()).find(row => row.id === session.id).superAgentEnabled,false);
@@ -66,33 +63,29 @@ for (const migrated of [false, true]) {
     const chat = await change("not_worker",true,"logical:" + other.id);
     assert.equal(chat.status,"rejected");
     assert.equal(chat.errorCode,"COORDINATION_SESSION_REQUIRED");
-  });
-}
+});
 
 test("Work titles can join a current worker across both list snapshots and turn-only changes", async t => {
   const f = await clientProjectionFixture(t);
   const session = f.addSession();
-  f.seed.bindSessionToTask(session.id, f.task.id, f.project.id);
+  f.seed.bindSessionToWorkerSession(session.id, f.task.id, f.project.id);
   const turn = {sessionId: session.id, bindingId: "binding:work", routingVersion: 1, turnId: "turn:work"};
   const mobile = new ClientReadAPI(f.store);
   const snapshot = await f.store.readClientControlPlaneSnapshot({});
   const inventory = await mobile.realtimeSnapshot();
   const checkBinding = (task, worker) => {
     assert.equal(task.currentSessionId, worker.id);
-    assert.equal(worker.logicalSessionId, "logical:" + session.id);
-    assert.notEqual(worker.logicalSessionId, worker.id);
-    assert.equal(worker.taskId, task.id);
+    assert.equal(worker.logicalSessionId, worker.id);
+    assert.equal(worker.workerSessionId, task.id);
     assert.equal(worker.projectId, task.projectId);
     assert.equal(worker.sessionKind, "worker");
   };
   for (const list of [snapshot.state, inventory]) {
-    const task = list.tasks.find(row => row.id === f.task.id);
+    const task = list.workerSessions.find(row => row.id === f.task.id);
     const worker = list.sessions.find(row => row.id === session.id);
     checkBinding(task, worker);
     assert.equal(worker.executionStatus, "completed");
-    // Task lists currently carry a row reference. Hierarchy responses can
-    // additionally carry a logical owner. Never conflate the two fields.
-    if (task.logicalSessionId != null) assert.equal(task.logicalSessionId, worker.logicalSessionId);
+    assert.equal(task.id, worker.logicalSessionId);
   }
   let revision = snapshot.revision;
   assert.equal(inventory.revision, revision);
@@ -103,21 +96,21 @@ test("Work titles can join a current worker across both list snapshots and turn-
     assert.equal(desktop.snapshotRequired, false);
     assert.equal(device.reset, false);
     assert.equal(device.revision, desktop.revision);
-    assert.deepEqual(desktop.upserts.tasks, []);
+    assert.deepEqual(desktop.upserts.workerSessions, []);
     assert.equal(desktop.upserts.sessions[0].status, "complete");
     assert.equal(desktop.upserts.sessions[0].executionStatus, executionStatus);
     assert.equal(device.upserts.sessions[0].executionStatus, executionStatus);
     assert.equal(device.upserts.sessions[0].superAgentEnabled, false);
     assert.ok(Number.isSafeInteger(device.upserts.sessions[0].superAgentRevision));
-    checkBinding(snapshot.state.tasks.find(row => row.id === f.task.id), desktop.upserts.sessions[0]);
-    checkBinding(device.upserts.tasks[0], device.upserts.sessions[0]);
+    checkBinding(snapshot.state.workerSessions.find(row => row.id === f.task.id), desktop.upserts.sessions[0]);
+    checkBinding(device.upserts.workerSessions[0], device.upserts.sessions[0]);
     assert.equal(Object.hasOwn(device.upserts.sessions[0], "external"), false);
     revision = desktop.revision;
   }
 });
 
 test('real Worker snapshots and incremental reads preserve authoritative cursors, archive membership and revision',async t=>{
- const f=await clientProjectionFixture(t),session=f.addSession('session:projection',{sessionKind:'assistantChat',taskId:null});
+ const f=await clientProjectionFixture(t),session=f.addSession('session:chat',{sessionKind:'assistantChat',workerSessionId:null});
  f.seed.upsertTimelineItemProjection(session.id,{id:'answer:1',type:'agentMessage',text:'answer',createdAt:'2026-09-30T10:00:00Z'});
  f.seed.appendSessionEvent({eventId:'event:answer',sessionId:session.id,type:'CodexThreadCompleted',surface:false,payload:{hasAgentMessage:true},createdAt:'2026-09-30T10:00:00Z'});
  const envelope=await f.store.readClientControlPlaneSnapshot({}),row=envelope.state.sessions.find(s=>s.id===session.id);
@@ -131,7 +124,7 @@ test('real Worker snapshots and incremental reads preserve authoritative cursors
 
 test('history resolves an active logical alias and rejects deleted aliases and archived sessions', async t => {
   const f = await clientProjectionFixture(t);
-  const { id } = f.addSession("session:history", {sessionKind: "assistantChat", taskId: null});
+  const { id } = f.addSession("session:history", {sessionKind: "assistantChat", workerSessionId: null});
   const logical = `logical:${id}`;
   const physical = await f.store.readSessionSync(id, null);
   assert.deepEqual(await f.store.readSessionSync(logical, null, true), { ...physical, canonicalId: id });
@@ -143,7 +136,7 @@ test('history resolves an active logical alias and rejects deleted aliases and a
 
 test('coalesced change history hydrates the latest entity, and invalid or missing cursors require snapshots',async t=>{
  const f=await clientProjectionFixture(t),session=f.addSession();const before=await f.store.readClientStateRevision();
- f.seed.upsertSession({...session,status:'running'});f.seed.updateTask(f.task.id,{title:'Latest'});f.seed.upsertSession({...session,status:'complete'});
+ f.seed.upsertSession({...session,status:'running'});f.seed.updateWorkerSession(f.task.id,{title:'Latest'});f.seed.upsertSession({...session,status:'complete'});
  const changes=await f.store.readClientControlPlaneChanges(before,{});
  assert.equal(changes.baseRevision,before);assert.equal(changes.upserts.sessions.length,1);assert.equal(changes.upserts.sessions[0].title,'Latest');
  assert.equal((await f.store.readClientControlPlaneChanges(changes.revision,{})).upserts.sessions.length,0);
@@ -153,12 +146,12 @@ test('coalesced change history hydrates the latest entity, and invalid or missin
 });
 
 test('mailbox and verification facts are coherent and refreshed for every read transaction',async t=>{
- const f=await clientProjectionFixture(t),session=f.addSession(),now=new Date().toISOString(),logical=`logical:${session.id}`;
+ const f=await clientProjectionFixture(t),session=f.addSession(),now=new Date().toISOString(),logical=session.logicalSessionId;
  f.seed.db.run("INSERT INTO session_mailbox_messages(message_id,recipient_session_id,source_type,source_id,body,created_at,updated_at) VALUES('mail:test',?,'system','test','pending',?,?)",[logical,now,now]);
  let facts=(await f.store.readClientReadinessSnapshots([session.id],{}))[0];assert.equal(facts.mailbox.pendingCount,1);assert.equal(facts.mailbox.unreadCount,1);
  f.seed.db.run("UPDATE session_mailbox_messages SET disposition='ignored',read_at=? WHERE message_id='mail:test'",[now]);
  facts=(await f.store.readClientReadinessSnapshots([session.id],{}))[0];assert.deepEqual(facts.mailbox,{pendingCount:0,unreadCount:0});
- f.seed.db.run("INSERT INTO verification_budgets(instruction_id,task_id,session_id,limit_count,enabled,pause_reason,created_at) VALUES('instruction:paused',?,?,1,1,'budget',?)",[f.task.id,logical,now]);
+ f.seed.db.run("INSERT INTO verification_budgets(instruction_id,worker_session_id,session_id,limit_count,enabled,pause_reason,created_at) VALUES('instruction:paused',?,?,1,1,'budget',?)",[f.task.id,logical,now]);
  facts=(await f.store.readClientReadinessSnapshots([session.id],{}))[0];assert.equal(facts.verificationPause.instructionId,'instruction:paused');
  const inventory = new ClientReadAPI(f.store);
  const pause = async () => (await inventory.realtimeSnapshot()).sessions.find(row => row.id === session.id).verificationPause;
@@ -237,7 +230,7 @@ test("active thread lookup uses the bound provider and skips archived sessions",
 
 test("mobile inventory resumes at the page cursor and removes an archived session", async t => {
   const fixture = await clientProjectionFixture(t);
-  const session = fixture.addSession("session:inventory", {sessionKind: "assistantChat", taskId: null});
+  const session = fixture.addSession("session:inventory", {sessionKind: "assistantChat", workerSessionId: null});
   const page = await fixture.store.readClientInventoryChanges(null);
   assert.equal(page.reset, true);
   assert.ok(page.upserts.sessions.some(row => row.id === session.id));
@@ -246,7 +239,7 @@ test("mobile inventory resumes at the page cursor and removes an archived sessio
   assert.equal(delta.reset, false);
   assert.deepEqual(delta.deletes.sessions, [session.id]);
   const unchanged = await fixture.store.readClientInventoryChanges(delta.revision);
-  assert.deepEqual(unchanged.upserts, {projects: [], tasks: [], sessions: []});
+  assert.deepEqual(unchanged.upserts, {projects: [], workerSessions: [], sessions: []});
 });
 
 test('provider transition records one change without rewriting session rows', async t => {

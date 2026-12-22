@@ -8,8 +8,8 @@ export class ProjectNotFoundError extends Error {
 }
 
 export class TaskNotFoundError extends Error {
-  constructor(taskId) {
-    super(`Task not found: ${taskId}`);
+  constructor(workerSessionId) {
+    super(`TaskSession not found: ${workerSessionId}`);
     this.name = "TaskNotFoundError";
     this.code = "TASK_NOT_FOUND";
     this.statusCode = 404;
@@ -35,9 +35,9 @@ export class EntityCreationConflictError extends Error {
 }
 
 export class DependencyCycleError extends Error {
-  constructor(taskId, targetTaskId) {
+  constructor(workerSessionId, targetWorkerSessionId) {
     super(
-      `Dependency would create a cycle: ${taskId} -> ${targetTaskId}`
+      `Dependency would create a cycle: ${workerSessionId} -> ${targetWorkerSessionId}`
     );
     this.name = "DependencyCycleError";
     this.code = "CYCLE_DETECTED";

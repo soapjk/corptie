@@ -101,10 +101,11 @@ test("resource catalog: scoped metadata, fixed versions, source discovery and au
       assert.deepEqual(byOwner.items, scoped.items);
       const detail = await api.detail(identity, created.artifactId, 1,
         new URLSearchParams({ referenceId: created.references[0].referenceId }));
-      for (const target of [detail.references[0], detail.targets.find(t => t.id === worker.sessionId)]) {
-        assert.equal(target.logicalSessionId, worker.workerSessionId);
-        assert.equal(target.workerSessionId, worker.workerSessionId);
-      }
+      const target = detail.targets.find(t => t.id === worker.sessionId);
+      assert.equal(target.logicalSessionId, worker.workerSessionId);
+      assert.equal(target.workerSessionId, worker.workerSessionId);
+      assert.equal(detail.references[0].logicalSessionId, worker.workerSessionId);
+      assert.equal(Object.hasOwn(detail.references[0], "workerSessionId"), false);
       assert.equal(detail.references[0].sessionId, worker.sessionId);
       store.createWorkerSession({ id: "session:reserved", projectId: "work:a", mainAgentId: agent.agentId, title: "Reserved" });
       const reserved = await api.list(new URLSearchParams({ sourceSessionId: "session:reserved" }));
@@ -166,7 +167,7 @@ test("resource catalog: scoped metadata, fixed versions, source discovery and au
       assert.ok(page.content.includes("夏普比率"));
       const exported = await api.command(identity, created.artifactId, { action: "export", version: 1, hash: old.contentHash, confirmed: true, expectedRevision: detail.resource.revision });
       assert.equal(Buffer.from(exported.dataBase64, "base64").toString(), page.content);
-      assert.ok((await api.detail(identity, created.artifactId)).references.every(ref => ref.sessionId));
+      assert.ok((await api.detail(identity, created.artifactId)).references.every(ref => ref.sessionId && !Object.hasOwn(ref, "workerSessionId")));
       await assert.rejects(api.command(identity, created.artifactId, { action: "metadata", title: "bad", expectedRevision: -1 }), { code: "RESOURCE_REVISION_CONFLICT" });
       const storedVersions = store.listArtifactVersions(created.artifactId).map(version => [version.storageKey, version.contentHash]);
       await api.command(identity, created.artifactId, { action: "metadata", title: "SDK updated", expectedRevision: detail.resource.revision });

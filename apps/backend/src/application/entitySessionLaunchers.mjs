@@ -13,7 +13,7 @@ export function createEntitySessionLaunchers({
   async function createProviderProjectSession({
     assigneeAgentId,
     assigneeName,
-    taskId,
+    workerSessionId,
     taskTitle,
     projectId,
     providerId: requestedProviderId,
@@ -51,7 +51,7 @@ export function createEntitySessionLaunchers({
       throw error;
     }
     const prompt = deferInitialPromptUntilBound ? "" : (typeof requestedPrompt === "string" && requestedPrompt.trim())
-      || taskExecutionPrompt(await projectService.getTask(taskId));
+      || taskExecutionPrompt(await projectService.getWorkerSession(workerSessionId));
 
     const phaseStartedAt = performance.now();
     const session = await createSessionThroughApplication(
@@ -77,7 +77,7 @@ export function createEntitySessionLaunchers({
         reservedSessionId,
         actorId: assigneeAgentId,
         projectId,
-        taskId,
+        workerSessionId,
         sessionKind: "worker",
         deferToolHostFinalization,
         ...(startupTiming ? { startupTiming } : {}),

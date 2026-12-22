@@ -1,7 +1,7 @@
+import { ordinaryWorker, workerIncludingDeleted } from "./coordinationWorkerSession.mjs";
 import { queuedChildInstruction } from "./mailboxDeliveryEvidence.mjs";
 import { integrationBlocksWorkspaceCapture } from "../domain/worktreeCreationScope.mjs";
 import { dispatchPaused, routeUnavailable, recoverRejectedInstruction } from "./coordinationReassignment.mjs";
-import { readTaskResource } from "./repositories/sessionOwnershipRepository.mjs";
 import { requireAccess } from "../domain/sessionAuthorization.mjs";
 import { childReclamationActive } from "./childReclamationActive.mjs";
 import { readDispatchRequest, closeoutPolicy } from "./storedDispatchRequest.mjs";
@@ -42,7 +42,7 @@ export class TaskCoordinationDatabaseService {
     if (isMainThread) throw new Error("Task coordination decisions require the database Worker.");
     Object.assign(this, { store, collaboration, mailbox, shadow, changed });
     this.progress = coordinationProgressFor(store);
-    this.progress.onChanged = taskId => this.changed(taskId);
+    this.progress.onChanged = workerSessionId => this.changed(workerSessionId);
     this.progress.publishAttention = (sessionId,notice) => emitEvent("ChildTaskAttentionRequired",{notice},{sessionId});
     this.progress.publishMilestone = (sessionId,item,eventId) => emitEvent("SessionCoordinationMilestone",
       {turnId:item.turnId,item,hasAgentMessage:true},{sessionId,...(eventId ? {eventId} : {})});
@@ -50,15 +50,15 @@ export class TaskCoordinationDatabaseService {
     this.creationChains = new Map();
     this.reportScheduled = false;
   }
-  get(id) { return withReceiptStatus(this.store.selectOne("SELECT * FROM task_coordination_dispatches WHERE dispatch_id=?", [id])); }
-  listForParent(parentTaskId, limit = 20) {
-    return this.store.selectAll("SELECT * FROM task_coordination_dispatches WHERE parent_task_id=? ORDER BY created_at DESC,dispatch_id LIMIT ?", [parentTaskId, Math.min(20, Math.max(1, limit))]).map(row => this.receipt(row));
+  get(id) { return withReceiptStatus(this.store.selectOne("SELECT * FROM session_coordination_dispatches WHERE dispatch_id=?", [id])); }
+  listForParent(parentWorkerSessionId, limit = 20) {
+    return this.store.selectAll("SELECT * FROM session_coordination_dispatches WHERE parent_worker_session_id=? ORDER BY created_at DESC,dispatch_id LIMIT ?", [parentWorkerSessionId, Math.min(20, Math.max(1, limit))]).map(row => this.receipt(row));
   }
-  planningDispatches(parentTaskId, ids) {
+  planningDispatches(parentWorkerSessionId, ids) {
     if (ids?.length===0) return [];
-    const rows=this.store.selectAll(`SELECT * FROM task_coordination_dispatches WHERE parent_task_id=?
+    const rows=this.store.selectAll(`SELECT * FROM session_coordination_dispatches WHERE parent_worker_session_id=?
       AND (? IS NULL OR dispatch_id IN (SELECT value FROM json_each(?)))
-      ORDER BY created_at DESC,dispatch_id LIMIT 20`,[parentTaskId,ids?.length??null,JSON.stringify(ids??[])]);
+      ORDER BY created_at DESC,dispatch_id LIMIT 20`,[parentWorkerSessionId,ids?.length??null,JSON.stringify(ids??[])]);
     return rows.map(row=>{
       const request=readDispatchRequest(row),policy=closeoutPolicy(this.store,row);
       const receipt=this.receipt(row);
@@ -71,77 +71,78 @@ export class TaskCoordinationDatabaseService {
     fields = withReceiptStatus(fields);
     const previous = this.get(id);
     if (previous?.report_message_id && ["status","error_code","error_message"].some(key=>Object.hasOwn(fields,key) && previous[key]!==fields[key])) {
-      this.store.db.run("UPDATE task_coordination_dispatches SET report_generation=report_generation+1 WHERE dispatch_id=?", [id]);
+      this.store.db.run("UPDATE session_coordination_dispatches SET report_generation=report_generation+1 WHERE dispatch_id=?", [id]);
       fields = { ...fields, report_message_id: null };
     }
-    const allowed = ["target_task_id", "mailbox_message_id", "operation_id", "status", "error_code", "error_message", "report_message_id", "request_json", "executor_session_id", "runtime_json"];
+    const allowed = ["target_worker_session_id", "mailbox_message_id", "operation_id", "status", "error_code", "error_message", "report_message_id", "request_json", "executor_session_id", "runtime_json"];
     const keys = Object.keys(fields).filter(key => allowed.includes(key));
-    this.store.db.run(`UPDATE task_coordination_dispatches SET ${keys.map(key => `${key}=?`).join(",")},updated_at=? WHERE dispatch_id=?`,
+    this.store.db.run(`UPDATE session_coordination_dispatches SET ${keys.map(key => `${key}=?`).join(",")},updated_at=? WHERE dispatch_id=?`,
       [...keys.map(key => fields[key]), new Date().toISOString(), id]);
-    if (fields.status === "failed" && previous && !previous.target_task_id) {
+    if (fields.status === "failed" && previous && !previous.target_worker_session_id) {
       settleUnstartedChildren(this.store, { dispatchId: id });
     }
     this.store.scheduleSave();
     this.progress.scheduleDispatch(id);
     const request = previous?.executor_session_id && this.requests?.forShadow(previous.executor_session_id);
     if (request) this.requests.wakeDependents(request.request_id);
-    this.changed(this.get(id)?.parent_task_id);
-    if (previous?.target_task_id && !terminal.has(previous.status) && ["failed","cancelled"].includes(fields.status)
+    this.changed(this.get(id)?.parent_worker_session_id);
+    if (previous?.target_worker_session_id && !terminal.has(previous.status) && ["failed","cancelled"].includes(fields.status)
         && ["send","create"].includes(readDispatchRequest(previous).action)) {
-      this.resumeAfterDelivery(previous.parent_task_id,previous.target_task_id);
+      this.resumeAfterDelivery(previous.parent_worker_session_id,previous.target_worker_session_id);
     }
   }
   blockReviewedResult(id,mailId,code,message) {
     // The child's result is still current. Preserve its report generation so
     // the original review can recover; a newer dispatch invalidates it normally.
-    this.store.db.run(`UPDATE task_coordination_dispatches SET status='blocked',error_code=?,error_message=?,updated_at=?
+    this.store.db.run(`UPDATE session_coordination_dispatches SET status='blocked',error_code=?,error_message=?,updated_at=?
       WHERE dispatch_id=? AND report_message_id=?`,[code,message,new Date().toISOString(),id,mailId]);
     if(this.store.db.getRowsModified()){
       this.progress.scheduleDispatch(id);
-      this.changed(this.get(id).parent_task_id);
+      this.changed(this.get(id).parent_worker_session_id);
     }
   }
   creationAttempt(row, request) {
     const key = `coordination:${row.dispatch_id}` + (request.reassignment ? ":replacement" : "");
     const retry = request.retryStartupOperationId && this.store.selectOne(
-      "SELECT t.deletion_status,t.idempotency_key FROM project_session_startup_operations o JOIN tasks t ON t.id=o.task_id WHERE o.startup_operation_id=? AND t.created_by_session_id=? AND t.parent_task_id=?",
-      [request.retryStartupOperationId,row.source_session_id,row.parent_task_id]);
+      `SELECT t.deletion_status,t.idempotency_key FROM project_session_startup_operations o JOIN logical_sessions t ON t.logical_session_id=o.worker_session_id
+        WHERE o.startup_operation_id=? AND t.created_by_session_id=? AND t.parent_logical_session_id=? AND ${ordinaryWorker()}`,
+      [request.retryStartupOperationId,row.source_session_id,row.parent_worker_session_id]);
     return retry?.deletion_status === "deleted"
       ? {key: key + ":" + request.retryStartupOperationId, retryId: null}
       : {key: retry?.idempotency_key ?? key, retryId: request.retryStartupOperationId};
   }
   failedCreation(row) {
     const request = readDispatchRequest(row);
-    if (row.status !== "failed" || (request.action !== "create" && !request.reassignment) || row.target_task_id) return null;
+    if (row.status !== "failed" || (request.action !== "create" && !request.reassignment) || row.target_worker_session_id) return null;
     return this.store.selectOne(`SELECT o.startup_operation_id,o.state,o.compensation_state,t.deletion_status,d.state AS cleanup_status,d.error_message AS cleanup_error
-      FROM tasks t JOIN project_session_startup_operations o ON o.task_id=t.id
-      LEFT JOIN task_deletion_operations d ON d.task_id=t.id AND d.idempotency_key=o.startup_operation_id
-      WHERE t.created_by_session_id=? AND t.idempotency_key=? ORDER BY o.rowid DESC LIMIT 1`,
+      FROM logical_sessions t JOIN project_session_startup_operations o ON o.worker_session_id=t.logical_session_id
+      LEFT JOIN session_deletion_operations d ON d.worker_session_id=t.logical_session_id AND d.idempotency_key=o.startup_operation_id
+      WHERE t.created_by_session_id=? AND t.idempotency_key=? AND ${ordinaryWorker()} ORDER BY o.rowid DESC LIMIT 1`,
       [row.source_session_id,this.creationAttempt(row,request).key]);
   }
   receipt(row) {
     row = withReceiptStatus(row);
     if (row.status==="cancelled" && row.error_code===skippedReclamation.error_code) {
-      return {dispatchId:row.dispatch_id,targetTaskId:row.target_task_id,status:row.status,
+      return {dispatchId:row.dispatch_id,targetWorkerSessionId:row.target_worker_session_id,status:row.status,
         errorCode:row.error_code,errorMessage:row.error_message,
         reclamation:{state:"skipped",errorCode:row.error_code,errorMessage:row.error_message}};
     }
-    const task = row.target_task_id && this.store.getTask(row.target_task_id);
-    const session = task?.current_session_id && this.store.getSession(task.current_session_id);
+    const task = row.target_worker_session_id && this.store.getWorkerSession(row.target_worker_session_id);
+    const session = task?.legacy_session_id && this.store.getSession(task.legacy_session_id);
     const startup = this.failedCreation(row);
     const cleanupEvidence = startup?.state === "failed_manual_cleanup" && !startup.cleanup_status && this.store.selectOne(
       `SELECT json_extract(details_json,'$.evidence.code') AS code FROM project_session_startup_audit
        WHERE startup_operation_id=? AND event='startup.effect_resolved' AND json_extract(details_json,'$.phase') IN ('compensate_worktree','compensate_session')
          AND json_extract(details_json,'$.evidence.rejected')=1 ORDER BY rowid DESC LIMIT 1`, [startup.startup_operation_id]);
     const reclaim = (JSON.parse(row.request_json).action === 'request_reclamation' || row.error_code === 'CHILD_RECLAMATION_IN_PROGRESS') && this.store.selectOne(
-      'SELECT * FROM child_reclamation_receipts WHERE task_id=? AND parent_task_id=?',[row.target_task_id,row.parent_task_id]);
+      'SELECT * FROM child_reclamation_receipts WHERE worker_session_id=? AND parent_worker_session_id=?',[row.target_worker_session_id,row.parent_worker_session_id]);
     const op = reclaim?.operation_id && this.childDelivery.getOperation(reclaim.operation_id);
     const reroute = readDispatchRequest(row).reassignment;
-    return { ...(reroute ? {reassignedFromTaskId:reroute.from} : {}), ...(JSON.parse(row.request_json).action === "create" ? {autoReclaimOnCompletion: row.target_task_id
-      ? Boolean(this.store.selectOne("SELECT auto_reclaim_on_completion AS enabled FROM tasks WHERE id=?",[row.target_task_id])?.enabled)
+    return { ...(reroute ? {reassignedFromWorkerSessionId:reroute.from} : {}), ...(JSON.parse(row.request_json).action === "create" ? {autoReclaimOnCompletion: row.target_worker_session_id
+      ? Boolean(this.store.selectOne(`SELECT auto_reclaim_on_completion AS enabled FROM logical_sessions t WHERE t.logical_session_id=? AND ${ordinaryWorker()}`,[row.target_worker_session_id])?.enabled)
       : JSON.parse(row.request_json).closeoutMode==="host_on_result"} : {}), ...(reclaim ? {reclamation:{operationId:reclaim.operation_id,phase:reclaim.phase==='delivery'?op?.phase:reclaim.phase,
       state:reclaim.completed_at?'completed':reclaim.error_message?'blocked':reclaim.phase==='purge'?'running':op?.state,
-      revision:op?.revision,errorCode:op?.errorCode,errorMessage:reclaim.error_message??op?.errorMessage}} : {}), dispatchId: row.dispatch_id, targetTaskId: row.target_task_id, mailboxMessageId: row.mailbox_message_id,
+      revision:op?.revision,errorCode:op?.errorCode,errorMessage:reclaim.error_message??op?.errorMessage}} : {}), dispatchId: row.dispatch_id, targetWorkerSessionId: row.target_worker_session_id, mailboxMessageId: row.mailbox_message_id,
       deliveryId: row.operation_id, status: row.status === "running" && session?.status === "blocked" ? "blocked" : row.status,
       errorCode: row.error_code, errorMessage: startup?.cleanup_error ?? row.error_message,
       ...(startup ? {startupCleanup:{startupOperationId:startup.startup_operation_id,
@@ -152,20 +153,20 @@ export class TaskCoordinationDatabaseService {
       } : {}),
       executionEvidence: row.operation_id ? this.store.getAgentTask(row.operation_id)?.executionEvidence ?? null : null };
   }
-  pendingCreation(parentTaskId, roleId, request, runtime) {
+  pendingCreation(parentWorkerSessionId, roleId, request, runtime) {
     if (request.action !== "create" || request.reassignment) return null;
     // Pending creation identity is scoped to the parent, contributor Role,
     // requested title, and Provider. A changed definition is explicitly reported,
     // never overwritten or silently treated as a delivered amendment.
-    return this.store.selectAll(`SELECT * FROM task_coordination_dispatches
-      WHERE parent_task_id=? AND source_role_id=? AND json_extract(request_json,'$.action')='create'
+    return this.store.selectAll(`SELECT * FROM session_coordination_dispatches
+      WHERE parent_worker_session_id=? AND source_role_id=? AND json_extract(request_json,'$.action')='create'
       AND json_extract(request_json,'$.creation.title')=? AND COALESCE(json_extract(request_json,'$.creation.roleId'),json_extract(request_json,'$.creation.agentId'))=?
       AND json_extract(runtime_json,'$.providerId')=?
       AND (status IN ('accepted','preparing','waiting_workspace','queued','running','waiting_dispatch','blocked','unknown')
-        OR (target_task_id IS NOT NULL AND status IN ('completed','cancelled')))
-      ORDER BY created_at,dispatch_id`, [parentTaskId, roleId, request.creation.title, request.creation.roleId, runtime.providerId])
-      .find(row => !row.target_task_id || (() => {
-        const task = this.store.getTask(row.target_task_id);
+        OR (target_worker_session_id IS NOT NULL AND status IN ('completed','cancelled')))
+      ORDER BY created_at,dispatch_id`, [parentWorkerSessionId, roleId, request.creation.title, request.creation.roleId, runtime.providerId])
+      .find(row => !row.target_worker_session_id || (() => {
+        const task = this.store.getWorkerSession(row.target_worker_session_id);
         return task && !task.archived && !task.deletion_status && task.lifecycle_state !== "done";
       })()) ?? null;
   }
@@ -201,58 +202,65 @@ export class TaskCoordinationDatabaseService {
       const main = this.store.getLogicalSession(delegation.main_session_id);
       scope = this.collaboration.coordinationScope({ sessionId: main.logicalSessionId, providerBindingId: main.activeBinding.bindingId });
     }
-    if (scope.parent.current_session_id !== scope.session.id) fail("TASK_PARENT_OUTSIDE_SCOPE");
+    if (scope.logicalSessionId !== scope.parent.id || scope.parent.legacy_session_id !== scope.session.id) fail("TASK_PARENT_OUTSIDE_SCOPE");
 
     return {scope,requestOwner,delegation,executorSessionId};
   }
-  setAutoReclaim(metadata, {taskId, enabled, requestKey}) {
+  setAutoReclaim(metadata, {workerSessionId, enabled, requestKey}) {
     const {scope,executorSessionId}=this.dispatchScope(metadata);
     if (typeof enabled !== "boolean" || typeof requestKey !== "string" || !requestKey.trim() || requestKey.length>200) fail("INVALID_INPUT");
-    requireAccess(scope,"manage_descendant",this.store.getTask(taskId),this.store);
+    requireAccess(scope,"manage_descendant",this.store.getWorkerSession(workerSessionId),this.store);
     this.store.runInTransaction(() => {
-      const previous = this.store.selectOne("SELECT enabled FROM child_reclaim_setting_changes WHERE task_id=? AND request_key=?", [taskId,requestKey]);
+      const previous = this.store.selectOne("SELECT enabled FROM child_reclaim_setting_changes WHERE worker_session_id=? AND request_key=?", [workerSessionId,requestKey]);
       if (previous) {
         if (Boolean(previous.enabled)!==enabled) fail("IDEMPOTENCY_CONFLICT");
         return;
       }
-      this.store.db.run("INSERT INTO child_reclaim_setting_changes VALUES(?,?,?,?,?)",[taskId,requestKey,executorSessionId,Number(enabled),new Date().toISOString()]);
-      this.store.db.run("UPDATE tasks SET auto_reclaim_on_completion=? WHERE id=?",[Number(enabled),taskId]);
+      this.store.db.run("INSERT INTO child_reclaim_setting_changes VALUES(?,?,?,?,?)",[workerSessionId,requestKey,executorSessionId,Number(enabled),new Date().toISOString()]);
+      this.store.db.run(`UPDATE logical_sessions AS t SET auto_reclaim_on_completion=? WHERE t.logical_session_id=? AND ${ordinaryWorker()}`,[Number(enabled),workerSessionId]);
     });
     this.scheduleReports();
     this.changed(scope.parent.id);
-    return {taskId,autoReclaimOnCompletion:Boolean(this.store.selectOne("SELECT auto_reclaim_on_completion AS enabled FROM tasks WHERE id=?",[taskId]).enabled)};
+    return {workerSessionId,autoReclaimOnCompletion:Boolean(this.store.selectOne(`SELECT auto_reclaim_on_completion AS enabled FROM logical_sessions t WHERE t.logical_session_id=? AND ${ordinaryWorker()}`,[workerSessionId]).enabled)};
   }
-  resolveDeliveryChild({ scope, executorSessionId }, taskId) {
-    if (taskId !== scope.parent.id) {
-      const child = this.store.getTask(taskId);
+  resolveDeliveryChild({ scope, executorSessionId }, workerSessionId) {
+    if (workerSessionId !== scope.parent.id) {
+      const child = this.store.getWorkerSession(workerSessionId);
       this.collaboration.assertDirectChild(scope, child);
       return child;
     }
     const child = scope.parent;
-    if (executorSessionId !== scope.logicalSessionId || !child.parent_task_id)
+    if (executorSessionId !== scope.logicalSessionId || !child.parent_logical_session_id)
       fail("TASK_PARENT_OUTSIDE_SCOPE", "只有子任务当前任务会话可以交付自身。", 403);
-    const parent = this.store.getTask(child.parent_task_id);
+    const parent = this.store.getWorkerSession(child.parent_logical_session_id);
     if (!parent || parent.project_id !== child.project_id || parent.archived || parent.deletion_status
         || parent.lifecycle_state === "done") fail("TASK_PARENT_UNAVAILABLE", "父任务已不可用。", 403);
     return child;
   }
-  deliverChild(metadata, { taskId, requestKey }, reviewTarget = null) {
+  deliverChild(metadata, { workerSessionId, requestKey }, reviewTarget = null) {
     const context = this.dispatchScope(metadata);
     const { scope } = context;
     if (typeof requestKey !== "string" || !requestKey.trim() || requestKey.length > 200) fail("INVALID_INPUT");
-    const child = this.resolveDeliveryChild(context, taskId);
+    const child = this.resolveDeliveryChild(context, workerSessionId);
     if (context.delegation) {
       this.shadow.assertDelegate(context.executorSessionId,"deliver_children");
-      if(reviewTarget?.taskId!==child.id || !this.shadow.currentReview(reviewTarget,scope.parent.id))
+      if(reviewTarget?.workerSessionId!==child.id || !this.shadow.currentReview(reviewTarget,scope.parent.id))
         fail("SHADOW_REVIEW_CHANGED","影子会话只可交付已核对的本次派发结果。",403);
     }
-    const actor = { type: taskId === scope.parent.id ? "child_session" : "parent_session", id: scope.logicalSessionId };
-    const approval = { operationId: `child-deliver:${scope.logicalSessionId}:${taskId}:${requestKey}` };
+    const actor = { type: workerSessionId === scope.parent.id ? "child_session" : "parent_session", id: context.executorSessionId };
+    const approval = { operationId: `child-deliver:${scope.logicalSessionId}:${workerSessionId}:${requestKey}` };
     return this.store.runInTransaction(() => {
-      const existing = this.store.selectOne("SELECT operation_id FROM child_task_delivery_operations WHERE approval_operation_id=?", [approval.operationId]);
-      if (existing) return this.childDelivery.present(this.childDelivery.getOperation(existing.operation_id));
+      const existing = this.store.selectOne("SELECT operation_id FROM child_session_delivery_operations WHERE approval_operation_id=?", [approval.operationId]);
+      if (existing) {
+        const prior = this.childDelivery.getOperation(existing.operation_id);
+        if (prior.workerSessionId !== child.id || prior.parentWorkerSessionId !== child.parent_logical_session_id
+          || prior.projectId !== child.project_id || prior.progress.purpose !== "deliver_only") {
+          fail("IDEMPOTENCY_CONFLICT", "The existing delivery belongs to a different child or parent.", 409);
+        }
+        return this.childDelivery.present(prior);
+      }
       if (child.archived || child.deletion_status || childReclamationActive(this.store, child.id)) fail("CHILD_TASK_INACTIVE");
-      const snapshot = { version: 2, taskId, parentTaskId: child.parent_task_id, projectId: child.project_id,
+      const snapshot = { version: 2, workerSessionId, parentWorkerSessionId: child.parent_logical_session_id, projectId: child.project_id,
         title: child.title, taskRevision: child.revision, sessionIds: [], git: null, artifacts: [] };
       const op = this.childDelivery.repository.createFromApproval(approval, snapshot, actor, "deliver_only");
       this.childDelivery.wake(op.operationId);
@@ -265,15 +273,15 @@ export class TaskCoordinationDatabaseService {
     return this.store.runInTransaction(() => {
       const saved=this.store.selectOne("SELECT receipt_json FROM child_reclaim_batches WHERE parent_id=? AND request_key=?",[scope.parent.id,requestKey]);
       if (saved) return JSON.parse(saved.receipt_json);
-      const targets=this.store.selectAll(`SELECT id FROM tasks t WHERE parent_task_id=? AND archived=0
+      const targets=this.store.selectAll(`SELECT t.logical_session_id AS id FROM logical_sessions t WHERE parent_logical_session_id=? AND ${ordinaryWorker()} AND archived=0
         AND deletion_status IS NOT 'deleted' AND NOT (${unstartedChildFailure}) ORDER BY id`,[scope.parent.id]);
-      const completed=this.store.selectAll("SELECT task_id FROM child_reclamation_receipts WHERE parent_task_id=? AND completed_at IS NOT NULL ORDER BY task_id",[scope.parent.id]).map(row=>row.task_id);
-      const items=targets.map(({id})=>({action:"request_reclamation",taskId:id,text:"回收直属子任务",idempotencyKey:`reclaim-all:${requestKey.length}:${requestKey}:${id}`}));
+      const completed=this.store.selectAll("SELECT worker_session_id FROM child_reclamation_receipts WHERE parent_worker_session_id=? AND completed_at IS NOT NULL ORDER BY worker_session_id",[scope.parent.id]).map(row=>row.worker_session_id);
+      const items=targets.map(({id})=>({action:"request_reclamation",workerSessionId:id,text:"回收直属子任务",idempotencyKey:`reclaim-all:${requestKey.length}:${requestKey}:${id}`}));
       const batch=this.progress.ensure(scope,"reclaim-all:"+requestKey);
       const batchId=batch.batch_id;
-      for (const taskId of completed) {
-        this.store.db.run(`INSERT OR IGNORE INTO coordination_progress_assignments(batch_id,assignment_id,task_id,created_at,state_json)
-          VALUES(?,?,?,?,?)`,[batchId,taskId,taskId,batch.created_at,JSON.stringify({reclamationRequested:true})]);
+      for (const workerSessionId of completed) {
+        this.store.db.run(`INSERT OR IGNORE INTO coordination_progress_assignments(batch_id,assignment_id,worker_session_id,created_at,state_json)
+          VALUES(?,?,?,?,?)`,[batchId,workerSessionId,workerSessionId,batch.created_at,JSON.stringify({reclamationRequested:true})]);
       }
       const dispatches=[];
       for (let offset=0;offset<items.length;offset+=10) {
@@ -309,7 +317,7 @@ export class TaskCoordinationDatabaseService {
     let interruptTarget;
     const prepared = input.items.map(({ interruptRunning, ...item }) => this.collaboration.prepareCoordinationDispatch(scope, item, {
       partialBatch: input.items.length>1 || progressContext.partialBatch===true,
-      replay: Boolean(this.store.selectOne("SELECT 1 FROM task_coordination_dispatches WHERE source_session_id=? AND idempotency_key=?", [scope.logicalSessionId, item?.idempotencyKey ?? null]))
+      replay: Boolean(this.store.selectOne("SELECT 1 FROM session_coordination_dispatches WHERE source_session_id=? AND idempotency_key=?", [scope.logicalSessionId, item?.idempotencyKey ?? null]))
     }));
     if (new Set(prepared.map(item => item.request.idempotencyKey)).size !== prepared.length) fail("DUPLICATE_TASK_BATCH_KEY");
     const rows = [], reused = new Map(), amendments = [];
@@ -323,11 +331,11 @@ export class TaskCoordinationDatabaseService {
         // executor_session_id remains the original request identity for UI replies.
         if (!targetUnavailable && delegation && request.action === "send") {
           const explicit = progressContext.managementDispatchId && this.get(progressContext.managementDispatchId);
-          const management = explicit?.target_task_id === request.taskId ? explicit
-            : this.store.selectOne(`SELECT * FROM task_coordination_dispatches WHERE parent_task_id=? AND target_task_id=?
+          const management = explicit?.target_worker_session_id === request.workerSessionId ? explicit
+            : this.store.selectOne(`SELECT * FROM session_coordination_dispatches WHERE parent_worker_session_id=? AND target_worker_session_id=?
               AND json_extract(request_json,'$.action')='send' AND (error_code='SHADOW_REVIEW_PENDING' OR json_extract(runtime_json,'$.managementAdmissionKey')=?)
-              ORDER BY created_at,dispatch_id LIMIT 1`, [scope.parent.id, request.taskId, request.idempotencyKey]);
-          if (management?.parent_task_id === scope.parent.id && JSON.parse(management.request_json).action === "send" && (management.error_code === "SHADOW_REVIEW_PENDING"
+              ORDER BY created_at,dispatch_id LIMIT 1`, [scope.parent.id, request.workerSessionId, request.idempotencyKey]);
+          if (management?.parent_worker_session_id === scope.parent.id && JSON.parse(management.request_json).action === "send" && (management.error_code === "SHADOW_REVIEW_PENDING"
             || JSON.parse(management.runtime_json).managementExecutorSessionId)) {
             if (management.error_code === "SHADOW_REVIEW_PENDING") this.update(management.dispatch_id, {
               status: "accepted", error_code: null, error_message: null,
@@ -337,11 +345,11 @@ export class TaskCoordinationDatabaseService {
             continue;
           }
         }
-        const old = this.store.selectOne("SELECT * FROM task_coordination_dispatches WHERE source_session_id=? AND idempotency_key=?", [scope.logicalSessionId, request.idempotencyKey]);
+        const old = this.store.selectOne("SELECT * FROM session_coordination_dispatches WHERE source_session_id=? AND idempotency_key=?", [scope.logicalSessionId, request.idempotencyKey]);
         if (old) {
           const saved = readDispatchRequest(old);
-          if (request.action === "request_reclamation" && saved.action === request.action && old.target_task_id === request.taskId
-              && this.store.selectOne("SELECT 1 FROM tasks WHERE id=? AND deletion_status='deleted'",[request.taskId])) {
+          if (request.action === "request_reclamation" && saved.action === request.action && old.target_worker_session_id === request.workerSessionId
+              && this.store.selectOne(`SELECT 1 FROM logical_sessions t WHERE t.logical_session_id=? AND ${ordinaryWorker()} AND deletion_status='deleted'`,[request.workerSessionId])) {
             rows.push(old); continue;
           }
           // Both fields are advanced by the host on retry or workspace recovery.
@@ -359,24 +367,24 @@ export class TaskCoordinationDatabaseService {
         }
         if (request.action === "request_reclamation") {
           const original = this.store.selectOne(`SELECT d.* FROM child_reclamation_receipts r
-            JOIN task_coordination_dispatches d ON d.dispatch_id=r.dispatch_id
-            WHERE r.session_id=? AND r.task_id=? AND json_extract(d.request_json,'$.action')='request_reclamation'`,[scope.logicalSessionId,request.taskId]);
+            JOIN session_coordination_dispatches d ON d.dispatch_id=r.dispatch_id
+            WHERE r.session_id=? AND r.worker_session_id=? AND json_extract(d.request_json,'$.action')='request_reclamation'`,[scope.logicalSessionId,request.workerSessionId]);
           if (original) { rows.push(original); continue; }
         }
         const pending = this.pendingCreation(scope.parent.id, scope.session.agentId, request, runtime);
         if (pending) { rows.push(pending); reused.set(rows.length - 1, this.reuseNotice(pending, request)); continue; }
-        const skip = request.action === "request_reclamation" && isUnstartedChild(this.store,request.taskId);
+        const skip = request.action === "request_reclamation" && isUnstartedChild(this.store,request.workerSessionId);
         const wait = request.afterDeliveryOf && !this.hasDelivery(scope.parent.id, request.afterDeliveryOf);
         const id = `dispatch:${randomUUID()}`, now = new Date().toISOString();
-        this.store.db.run(`INSERT INTO task_coordination_dispatches
-          (dispatch_id,source_session_id,parent_task_id,source_role_id,idempotency_key,request_json,runtime_json,mode_at_admission,target_task_id,created_at,updated_at,status,error_code,error_message)
-          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [id, scope.logicalSessionId, scope.session.taskId, scope.session.agentId, request.idempotencyKey,
+        this.store.db.run(`INSERT INTO session_coordination_dispatches
+          (dispatch_id,source_session_id,parent_worker_session_id,source_role_id,idempotency_key,request_json,runtime_json,mode_at_admission,target_worker_session_id,created_at,updated_at,status,error_code,error_message)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [id, scope.logicalSessionId, scope.session.workerSessionId, scope.session.agentId, request.idempotencyKey,
           JSON.stringify(request), JSON.stringify(runtime),
-          scope.parent.coordination_enabled === 1 ? 1 : 0, targetUnavailable ? null : request.taskId ?? null, now, now,
+          scope.parent.coordination_enabled === 1 ? 1 : 0, targetUnavailable ? null : request.workerSessionId ?? null, now, now,
           skip ? skippedReclamation.status : wait ? "waiting_dispatch" : "accepted",
           skip ? skippedReclamation.error_code : wait ? "WAITING_CHILD_DELIVERY" : null,
           skip ? skippedReclamation.error_message : wait ? "等待前置子任务交付到父工作区，交付后自动创建。" : null]);
-        if (requestOwner || delegation) this.store.db.run("UPDATE task_coordination_dispatches SET executor_session_id=? WHERE dispatch_id=?", [executorSessionId, id]);
+        if (requestOwner || delegation) this.store.db.run("UPDATE session_coordination_dispatches SET executor_session_id=? WHERE dispatch_id=?", [executorSessionId, id]);
         if (targetUnavailable) {
           this.update(id,{status:"failed",error_code:"DISPATCH_TARGET_UNAVAILABLE",error_message:unavailableTarget.get("DISPATCH_TARGET_UNAVAILABLE")+"。"+alternativeTarget});
           rows.push(this.get(id));
@@ -384,16 +392,16 @@ export class TaskCoordinationDatabaseService {
         }
         // Capture only an existing dispatch for this child. A replay or a later turn must never be interrupted.
         if (interrupt) interruptTarget = this.store.selectOne(`SELECT a.session_id AS sessionId, a.target_turn_id AS turnId
-          FROM tasks t JOIN agent_operations a ON a.session_id=t.current_session_id
-          JOIN task_coordination_dispatches d ON d.operation_id=a.task_id AND d.target_task_id=t.id
-          WHERE t.id=? AND d.parent_task_id=? AND a.status='running' AND a.target_turn_id IS NOT NULL LIMIT 1`,
-          [request.taskId, scope.parent.id]);
+          FROM logical_sessions t JOIN agent_operations a ON a.session_id=t.legacy_session_id
+          JOIN session_coordination_dispatches d ON d.operation_id=a.operation_id AND d.target_worker_session_id=t.logical_session_id
+          WHERE t.logical_session_id=? AND ${ordinaryWorker()} AND t.parent_logical_session_id=d.parent_worker_session_id AND d.parent_worker_session_id=? AND a.status='running' AND a.target_turn_id IS NOT NULL LIMIT 1`,
+          [request.workerSessionId, scope.parent.id]);
         if (request.action === "send" && !this.deliverChildInstruction(scope, this.get(id), request)) {
           rows.push(this.get(id));
           continue;
         }
         rows.push(this.get(id));
-        if (request.action === "send") amendments.push({ id, taskId: request.taskId, text: request.text.slice(0, 2400) });
+        if (request.action === "send") amendments.push({ id, workerSessionId: request.workerSessionId, text: request.text.slice(0, 2400) });
       }
       for (let index=0; index<rows.length; index++) {
         const row=rows[index];
@@ -425,7 +433,7 @@ export class TaskCoordinationDatabaseService {
   }
   deliverChildInstruction(scope, row, request) {
     const id = row.dispatch_id;
-    const child = readTaskResource(this.store.selectOne.bind(this.store),row.target_task_id,{includeDeleted:true});
+    const child = workerIncludingDeleted(this.store, row.target_worker_session_id);
     requireAccess(scope,"manage_descendant",child,this.store);
     let code;
     if (child.deletion_status === "deleted") code = "CHILD_TASK_RECLAIMED";
@@ -444,8 +452,8 @@ export class TaskCoordinationDatabaseService {
       return false;
       }
     }
-    const logical = this.store.getLogicalSessionByLegacySessionId(child.current_session_id);
-    if (!logical) fail("RECIPIENT_SESSION_UNAVAILABLE");
+    const logical = this.store.getLogicalSessionByLegacySessionId(child.legacy_session_id);
+    if (!logical || logical.logicalSessionId !== child.id || logical.archived || logical.deletedAt) fail("RECIPIENT_SESSION_UNAVAILABLE");
     const message = this.mailbox.receiveEvent({ recipientSessionId: logical.logicalSessionId, sourceType: "background", sourceId: id,
       body: request.reassignment?.context ? request.reassignment.context+"\n\n"+request.text : request.text, intent: "action_required", idempotencyKey: id,
       authorization: { ownerLogicalSessionId: logical.logicalSessionId, sourceId: id,
@@ -456,9 +464,9 @@ export class TaskCoordinationDatabaseService {
   }
   handoffReclamation(row) {
     if (row.status === "cancelled") return row;
-    const target=readTaskResource(this.store.selectOne.bind(this.store), row.target_task_id, { includeDeleted: true });
-    requireAccess({session:{id:row.source_session_id},parent:this.store.getTask(row.parent_task_id)},"manage_descendant",target,this.store);
-    const receipt = this.childDelivery.admitReclamation({taskId:row.target_task_id,parentId:target.parent_task_id,
+    const target=workerIncludingDeleted(this.store, row.target_worker_session_id);
+    requireAccess({session:{id:row.source_session_id},parent:this.store.getWorkerSession(row.parent_worker_session_id)},"manage_descendant",target,this.store);
+    const receipt = this.childDelivery.admitReclamation({workerSessionId:row.target_worker_session_id,parentId:target.parent_logical_session_id,
       dispatchId:row.dispatch_id,actor:{type:'parent_session',id:row.source_session_id}});
     if (receipt.skipped) this.update(row.dispatch_id,skippedReclamation);
     else if(row.status!=='completed' || row.error_code) this.update(row.dispatch_id,{
@@ -471,8 +479,8 @@ export class TaskCoordinationDatabaseService {
       ?? this.store.selectOne("SELECT main_session_id FROM coordination_shadow_reports WHERE shadow_session_id=? LIMIT 1", [row.source_session_id])?.main_session_id
       // Older dispatches used the summary executor as source. Their progress
       // batch already records the main Session, even if no report was published.
-      ?? this.store.selectOne("SELECT source_session_id FROM coordination_progress_batches WHERE batch_id=? AND parent_task_id=?",
-        [row.progress_batch_id, row.parent_task_id])?.source_session_id
+      ?? this.store.selectOne("SELECT source_session_id FROM coordination_progress_batches WHERE batch_id=? AND parent_worker_session_id=?",
+        [row.progress_batch_id, row.parent_worker_session_id])?.source_session_id
       ?? row.source_session_id;
   }
   sourceContext(row) {
@@ -480,7 +488,7 @@ export class TaskCoordinationDatabaseService {
     if (!logical || logical.archived || logical.activeBinding?.state !== "active") fail("SOURCE_SESSION_UNAVAILABLE");
     const metadata = { sessionId: logical.logicalSessionId, providerBindingId: logical.activeBinding.bindingId };
     const scope = this.collaboration.coordinationScope(metadata);
-    if (scope.parent.id !== row.parent_task_id) fail("TASK_PARENT_OUTSIDE_SCOPE");
+    if (scope.parent.id !== row.parent_worker_session_id) fail("TASK_PARENT_OUTSIDE_SCOPE");
     return { metadata, scope };
   }
   runDispatch(id) { return this.scheduleDispatch(id); }
@@ -490,10 +498,10 @@ export class TaskCoordinationDatabaseService {
     if (authorization.observedOperationId) {
       const work = this.adoptedExecution(this.store.getAgentTask(authorization.observedOperationId));
       const session = work && this.store.getSession(work.sessionId);
-      const child = session?.taskId && this.store.getTask(session.taskId);
-      const parent = child?.parent_task_id && this.store.getTask(child.parent_task_id);
-      const main = parent?.current_session_id && this.store.getLogicalSessionByLegacySessionId(parent.current_session_id);
-      if (!child || child.id !== authorization.childTaskId || child.project_id !== parent?.project_id
+      const child = session?.workerSessionId && this.store.getWorkerSession(session.workerSessionId);
+      const parent = child?.parent_logical_session_id && this.store.getWorkerSession(child.parent_logical_session_id);
+      const main = parent?.legacy_session_id && this.store.getLogicalSessionByLegacySessionId(parent.legacy_session_id);
+      if (!child || child.legacy_session_id !== session.id || child.id !== authorization.childWorkerSessionId || child.project_id !== parent?.project_id
         || row.source_id !== work.taskId || main?.logicalSessionId !== authorization.mainSessionId) fail("COORDINATION_REPORT_SCOPE_INVALID");
       this.shadow?.assertRecipient(row, main.logicalSessionId);
       return;
@@ -503,9 +511,9 @@ export class TaskCoordinationDatabaseService {
     if (authorization.purpose==="shadow_report" && row.message_id &&
         (dispatch.report_message_id!==row.message_id || dispatch.report_generation!==authorization.reportGeneration || !inspectable.has(dispatch.status))) {
       const owner=this.reportOwner(dispatch);
-      const sibling=this.store.selectAll(`SELECT * FROM task_coordination_dispatches
-        WHERE parent_task_id=? AND report_message_id=? AND dispatch_id<>? LIMIT 8`,
-        [dispatch.parent_task_id,row.message_id,dispatch.dispatch_id])
+      const sibling=this.store.selectAll(`SELECT * FROM session_coordination_dispatches
+        WHERE parent_worker_session_id=? AND report_message_id=? AND dispatch_id<>? LIMIT 8`,
+        [dispatch.parent_worker_session_id,row.message_id,dispatch.dispatch_id])
         .find(d=>inspectable.has(d.status) && this.reportOwner(d)===owner);
       if(!sibling)fail("COORDINATION_REPORT_SCOPE_INVALID");
       this.sourceContext(sibling);
@@ -534,10 +542,11 @@ export class TaskCoordinationDatabaseService {
         || (!authorization.statusNotice && (!terminal.has(dispatch.status) || authorization.reportGeneration !== dispatch.report_generation))) fail("COORDINATION_REPORT_SCOPE_INVALID");
       return;
     }
-    const child = this.store.getTask(dispatch.target_task_id);
+    const child = this.store.getWorkerSession(dispatch.target_worker_session_id);
     requireAccess(scope,"manage_descendant",child,this.store);
     const recipient = this.store.getLogicalSession(row.recipient_session_id);
-    if (!recipient || this.store.getSession(recipient.legacySessionId)?.taskId !== child.id || terminal.has(dispatch.status)) fail("COORDINATION_INSTRUCTION_STALE");
+    if (!recipient || recipient.logicalSessionId !== child.id || child.legacy_session_id !== recipient.legacySessionId
+        || this.store.getSession(recipient.legacySessionId)?.workerSessionId !== child.id || terminal.has(dispatch.status)) fail("COORDINATION_INSTRUCTION_STALE");
   }
   pendingShadowReview(shadowId, messageId, options) {
     return this.pendingShadowReviewTargets(shadowId, messageId, options).length > 0;
@@ -554,7 +563,7 @@ export class TaskCoordinationDatabaseService {
       if (auth.purpose === "shadow_delivery_blocked") {
         const context = this.shadow.deliveryBlockContext(mail, auth);
         if (!context || (requirementChanged && !this.deliveryNeedsRevisionReview(mail, context))) return [];
-        return [context.taskId];
+        return [context.workerSessionId];
       }
       if (auth.purpose !== "shadow_report") return [];
       this.validateMailbox(mail, auth);
@@ -565,29 +574,29 @@ export class TaskCoordinationDatabaseService {
     // One report can cover multiple dispatches. Only current, unreviewed
     // results still owned by this parent can resume child management.
     const targets = auth.observedOperationId
-      ? this.store.selectAll(`SELECT t.id FROM tasks t WHERE t.id=? AND t.parent_task_id=? AND t.archived=0 AND t.deletion_status IS NULL
-          AND (SELECT op.task_id FROM agent_operations op WHERE op.session_id=t.current_session_id ORDER BY op.created_at DESC,op.rowid DESC LIMIT 1)=?
-          AND NOT EXISTS (SELECT 1 FROM coordination_shadow_reclamation r WHERE r.task_id=t.id AND r.updated_at>=?)`,
-        [auth.childTaskId,shadow.parent_task_id,auth.observedOperationId,mail.created_at])
-      : this.store.selectAll(`SELECT d.target_task_id AS id FROM task_coordination_dispatches d JOIN tasks t ON t.id=d.target_task_id
-          WHERE d.parent_task_id=? AND t.parent_task_id=d.parent_task_id AND d.report_message_id=? AND t.archived=0 AND t.deletion_status IS NULL
-          AND d.dispatch_id=(SELECT recent.dispatch_id FROM task_coordination_dispatches recent WHERE recent.parent_task_id=d.parent_task_id
-            AND recent.target_task_id=t.id AND json_extract(recent.request_json,'$.action') IN ('send','create')
+      ? this.store.selectAll(`SELECT t.logical_session_id AS id FROM logical_sessions t WHERE t.logical_session_id=? AND ${ordinaryWorker()} AND t.parent_logical_session_id=? AND t.archived=0 AND t.deletion_status IS NULL
+          AND (SELECT op.operation_id FROM agent_operations op WHERE op.session_id=t.legacy_session_id ORDER BY op.created_at DESC,op.rowid DESC LIMIT 1)=?
+          AND NOT EXISTS (SELECT 1 FROM coordination_shadow_reclamation r WHERE r.worker_session_id=t.logical_session_id AND r.updated_at>=?)`,
+        [auth.childWorkerSessionId,shadow.parent_worker_session_id,auth.observedOperationId,mail.created_at])
+      : this.store.selectAll(`SELECT d.target_worker_session_id AS id FROM session_coordination_dispatches d JOIN logical_sessions t ON t.logical_session_id=d.target_worker_session_id AND ${ordinaryWorker()}
+          WHERE d.parent_worker_session_id=? AND t.parent_logical_session_id=d.parent_worker_session_id AND d.report_message_id=? AND t.archived=0 AND t.deletion_status IS NULL
+          AND d.dispatch_id=(SELECT recent.dispatch_id FROM session_coordination_dispatches recent WHERE recent.parent_worker_session_id=d.parent_worker_session_id
+            AND recent.target_worker_session_id=t.logical_session_id AND json_extract(recent.request_json,'$.action') IN ('send','create')
             AND NOT (recent.status='failed' AND recent.mailbox_message_id IS NULL AND recent.operation_id IS NULL)
             ORDER BY recent.rowid DESC LIMIT 1)
-          AND NOT EXISTS (SELECT 1 FROM coordination_shadow_reclamation r WHERE r.task_id=t.id AND json_extract(r.recovery_json,'$.latestDispatchId')=d.dispatch_id)`,
-        [shadow.parent_task_id,messageId]);
+          AND NOT EXISTS (SELECT 1 FROM coordination_shadow_reclamation r WHERE r.worker_session_id=t.logical_session_id AND json_extract(r.recovery_json,'$.latestDispatchId')=d.dispatch_id)`,
+        [shadow.parent_worker_session_id,messageId]);
     return targets.filter(({id}) => !manualChildHold(this.store, id) && !this.store.selectOne(
-      "SELECT 1 FROM child_task_delivery_operations WHERE child_task_id=? AND state<>'superseded' AND created_at>=? LIMIT 1",
+      "SELECT 1 FROM child_session_delivery_operations WHERE child_worker_session_id=? AND state<>'superseded' AND created_at>=? LIMIT 1",
       [id,mail.created_at])).map(target => target.id);
   }
   deliveryNeedsRevisionReview(mail, block) {
     if (block.errorCode !== "SHADOW_REVIEW_CHANGED") return false;
-    const owner = this.store.selectOne(`SELECT d.report_message_id FROM child_task_delivery_operations o
-      JOIN tasks child ON child.id=o.child_task_id AND child.parent_task_id=o.parent_task_id
-      JOIN coordination_shadow_reclamation r ON r.task_id=child.id AND o.approval_operation_id=r.report_id||':'||child.id
-      LEFT JOIN task_coordination_dispatches d ON d.dispatch_id=(SELECT dispatch_id FROM task_coordination_dispatches
-        WHERE target_task_id=child.id ORDER BY created_at DESC,dispatch_id DESC LIMIT 1)
+    const owner = this.store.selectOne(`SELECT d.report_message_id FROM child_session_delivery_operations o
+      JOIN logical_sessions child ON child.logical_session_id=o.child_worker_session_id AND ${ordinaryWorker('child')} AND child.parent_logical_session_id=o.parent_worker_session_id
+      JOIN coordination_shadow_reclamation r ON r.worker_session_id=child.logical_session_id AND o.approval_operation_id=r.report_id||':'||child.logical_session_id
+      LEFT JOIN session_coordination_dispatches d ON d.dispatch_id=(SELECT dispatch_id FROM session_coordination_dispatches
+        WHERE target_worker_session_id=child.logical_session_id ORDER BY created_at DESC,dispatch_id DESC LIMIT 1)
       WHERE o.operation_id=? AND child.archived=0 AND child.deletion_status IS NULL
         AND r.updated_at<=? AND (d.created_at IS NULL OR d.created_at<=?)`,
     [block.operationId,mail.created_at,mail.created_at]);
@@ -595,7 +604,7 @@ export class TaskCoordinationDatabaseService {
     // The latest dispatch may already own a pending review of this same result.
     // Give that route priority when its own mailbox and delivery checks still pass.
     const result = owner.report_message_id && this.store.selectOne(`SELECT m.message_id FROM session_mailbox_messages m
-      JOIN agent_operations a ON a.task_id=m.operation_id
+      JOIN agent_operations a ON a.operation_id=m.operation_id
       LEFT JOIN session_turns t ON t.session_id=a.session_id AND t.turn_id=a.target_turn_id
       WHERE m.message_id=? AND m.recipient_session_id=? AND json_extract(m.authorization_json,'$.purpose')='shadow_report'
         AND (a.status IN ('queued','running') OR (a.status='failed' AND t.execution_status='failed'
@@ -604,7 +613,7 @@ export class TaskCoordinationDatabaseService {
           AND (json_extract(t.failure_json,'$.code')='SHADOW_REQUIREMENT_CHANGED'
             OR json_extract(a.source_json,'$.coordinationContinuation.phase')='review_timeout')))`,
     [owner.report_message_id,mail.recipient_session_id]);
-    return !result || !this.pendingShadowReviewTargets(mail.recipient_session_id, result.message_id).includes(block.taskId);
+    return !result || !this.pendingShadowReviewTargets(mail.recipient_session_id, result.message_id).includes(block.workerSessionId);
   }
   adoptedExecution(operation) {
     if (!operation?.taskId) return operation;
@@ -619,10 +628,10 @@ export class TaskCoordinationDatabaseService {
   }
   retryDispatch(metadata, id) {
     const {scope} = this.dispatchScope(metadata), row = this.get(id);
-    if (!row || row.source_session_id !== scope.logicalSessionId || row.parent_task_id !== scope.parent.id) fail("TASK_PARENT_OUTSIDE_SCOPE");
+    if (!row || row.source_session_id !== scope.logicalSessionId || row.parent_worker_session_id !== scope.parent.id) fail("TASK_PARENT_OUTSIDE_SCOPE");
     if (row.error_code === "CHILD_INSTRUCTION_NOT_SENT") return {...this.receipt(row),reused:true,retryAction:"select_another_child"};
     if (row.error_code === "WAITING_CHILD_DELIVERY") {
-      this.resumeAfterDelivery(row.parent_task_id, readDispatchRequest(row).afterDeliveryOf);
+      this.resumeAfterDelivery(row.parent_worker_session_id, readDispatchRequest(row).afterDeliveryOf);
       return {...this.receipt(this.get(id)), reused:true, retryAction:"inspect_delivery"};
     }
     if (JSON.parse(row.request_json).action==='request_reclamation') {
@@ -631,7 +640,7 @@ export class TaskCoordinationDatabaseService {
     }
     if (row.error_code !== "CHILD_RECLAMATION_IN_PROGRESS" && unavailableTarget.has(row.error_code) && !row.mailbox_message_id) return {...this.receipt(row),reused:true,retryAction:"select_another_child"};
     if (row.error_code === "CHILD_RECLAMATION_IN_PROGRESS" ||
-        (JSON.parse(row.request_json).action === "send" && childReclamationActive(this.store,row.target_task_id))) {
+        (JSON.parse(row.request_json).action === "send" && childReclamationActive(this.store,row.target_worker_session_id))) {
       return {...this.receipt(row),reused:true,retryAction:"inspect_delivery"};
     }
     const managementMessage = row.mailbox_message_id && !row.operation_id
@@ -695,7 +704,7 @@ export class TaskCoordinationDatabaseService {
       return {...this.receipt(row), retryAction:"resume_startup_cleanup", startupOperationId:startup.startup_operation_id};
     }
     if (startup) request.retryStartupOperationId = startup.startup_operation_id;
-    else if (request.action === "create" && !row.target_task_id) resumeUnstartedChild(this.store, id);
+    else if (request.action === "create" && !row.target_worker_session_id) resumeUnstartedChild(this.store, id);
     request.executionGeneration=(request.executionGeneration??0)+1;
     this.update(id, { status: "accepted", error_code: null, error_message: null, report_message_id: null,
       request_json: JSON.stringify(request) });
@@ -703,8 +712,8 @@ export class TaskCoordinationDatabaseService {
     return {...this.receipt(this.get(id)),retryAction:"restart_preparation",originalOperationId:row.operation_id};
   }
   resumeWorkspace(row, payload = {}) {
-    if (row.operation_id || row.mailbox_message_id || row.target_task_id || dispatchPaused(this,row)) return;
-    const binding = this.store.getTaskDeliveryBinding(row.parent_task_id);
+    if (row.operation_id || row.mailbox_message_id || row.target_worker_session_id || dispatchPaused(this,row)) return;
+    const binding = this.store.getWorkerSessionDeliveryBinding(row.parent_worker_session_id);
     const job = payload.job;
     const repo = job?.repositoryId ?? payload.repositoryId ?? payload.worktree?.repositoryId;
     const tree = payload.worktreeId ?? payload.worktree?.worktreeId ?? payload.entity?.worktreeId;
@@ -726,9 +735,9 @@ export class TaskCoordinationDatabaseService {
     this.update(row.dispatch_id,{status:"accepted",request_json:JSON.stringify(request),error_code:null,error_message:null});
     this.runDispatch(row.dispatch_id);
   }
-  resumeRework(taskId) {
-    for (const row of this.store.selectAll(`SELECT * FROM task_coordination_dispatches WHERE target_task_id=?
-      AND status='waiting_dispatch' AND error_code='CHILD_RECLAMATION_IN_PROGRESS'`,[taskId])) {
+  resumeRework(workerSessionId) {
+    for (const row of this.store.selectAll(`SELECT * FROM session_coordination_dispatches WHERE target_worker_session_id=?
+      AND status='waiting_dispatch' AND error_code='CHILD_RECLAMATION_IN_PROGRESS'`,[workerSessionId])) {
       if (dispatchPaused(this,row)) continue;
       if (row.operation_id) {
         recoverRejectedInstruction(this,row,this.store.getAgentTask(row.operation_id));
@@ -739,29 +748,29 @@ export class TaskCoordinationDatabaseService {
     }
   }
   onRuntimeEvent(type, payload) {
-    if(type==="TaskChanged" && payload?.entity?.id){
-      this.progress.adoptManualTask(payload.entity.id);
-      this.progress.scheduleTask(payload.entity.id);
+    if(type==="WorkerSessionChanged" && payload?.entity?.id){
+      this.progress.adoptManualWorkerSession(payload.entity.id);
+      this.progress.scheduleWorkerSession(payload.entity.id);
       if (["child-delivery-state","deletion-started","deletion-failed","deleted"].includes(payload.action))
         this.resumeRework(payload.entity.id);
       if (["deletion-started","deletion-failed","deleted"].includes(payload.action)) {
-        const task = this.store.selectOne("SELECT creation_state,idempotency_key,created_by_session_id FROM tasks WHERE id=?",[payload.entity.id]);
+        const task = this.store.selectOne(`SELECT creation_state,idempotency_key,created_by_session_id FROM logical_sessions t WHERE t.logical_session_id=? AND ${ordinaryWorker()}`,[payload.entity.id]);
         const dispatchId = task?.creation_state === "failed" && /^coordination:(dispatch:[^:]+)/.exec(task.idempotency_key)?.[1];
         if (dispatchId && this.get(dispatchId)?.source_session_id === task.created_by_session_id) this.progress.scheduleDispatch(dispatchId);
       }
-      if (payload.entity.parent_task_id && ["created", "creation-ready", "startup-ready", "session-bound"].includes(payload.action)) {
-        this.handleModeChanged(payload.entity.parent_task_id);
+      if (payload.entity.parent_logical_session_id && ["created", "creation-ready", "startup-ready", "session-bound"].includes(payload.action)) {
+        this.handleModeChanged(payload.entity.parent_logical_session_id);
       }
       if (["startup-ready", "startup-failed"].includes(payload.action)) {
-        for (const row of this.store.selectAll(`SELECT d.dispatch_id FROM task_coordination_dispatches d
-          JOIN tasks t ON t.created_by_session_id=d.source_session_id AND (t.idempotency_key='coordination:'||d.dispatch_id OR t.idempotency_key='coordination:'||d.dispatch_id||':'||json_extract(d.request_json,'$.retryStartupOperationId'))
-          WHERE t.id=? AND d.status='preparing' AND d.target_task_id IS NULL`, [payload.entity.id])) {
+        for (const row of this.store.selectAll(`SELECT d.dispatch_id FROM session_coordination_dispatches d
+          JOIN logical_sessions t ON ${ordinaryWorker()} AND t.parent_logical_session_id=d.parent_worker_session_id AND t.created_by_session_id=d.source_session_id AND (t.idempotency_key='coordination:'||d.dispatch_id OR t.idempotency_key='coordination:'||d.dispatch_id||':'||json_extract(d.request_json,'$.retryStartupOperationId'))
+          WHERE t.logical_session_id=? AND d.status='preparing' AND d.target_worker_session_id IS NULL`, [payload.entity.id])) {
           this.runDispatch(row.dispatch_id);
         }
       }
     }
     if (["WorktreeIntegrationJobChanged", "GitWorktreeChanged", "WorkspaceChanged"].includes(type)) {
-      for (const row of this.store.selectAll("SELECT * FROM task_coordination_dispatches WHERE status='waiting_workspace'"))
+      for (const row of this.store.selectAll("SELECT * FROM session_coordination_dispatches WHERE status='waiting_workspace'"))
         this.resumeWorkspace(row,payload);
     }
     const receivedWork = payload?.task;
@@ -794,7 +803,7 @@ export class TaskCoordinationDatabaseService {
     }
     if (work?.taskId && ["AgentWorkFailed", "AgentWorkCompleted"].includes(type)
       && ["failed", "cancelled"].includes(work.status)) {
-      for (const pending of this.store.selectAll(`SELECT d.* FROM task_coordination_dispatches d
+      for (const pending of this.store.selectAll(`SELECT d.* FROM session_coordination_dispatches d
         JOIN session_mailbox_messages m ON m.message_id=d.mailbox_message_id
         WHERE m.operation_id=? AND d.error_code='SHADOW_REVIEW_PENDING'`, [work.taskId])) {
         this.update(pending.dispatch_id, { status: "blocked",
@@ -803,7 +812,7 @@ export class TaskCoordinationDatabaseService {
       }
     }
     if(work?.taskId && ["AgentWorkDispatchBlocked","AgentWorkDispatchReady"].includes(type)) {
-      const row=this.store.selectOne("SELECT * FROM task_coordination_dispatches WHERE operation_id=?",[work.taskId]);
+      const row=this.store.selectOne("SELECT * FROM session_coordination_dispatches WHERE operation_id=?",[work.taskId]);
       if(row && !terminal.has(row.status)) {
         const reason=payload.reason ?? work.source?.dispatchBlock;
         this.update(row.dispatch_id,{status:type==="AgentWorkDispatchReady" ? "queued" : reason?.kind==="waiting" ? "waiting_dispatch" : "blocked",
@@ -813,10 +822,10 @@ export class TaskCoordinationDatabaseService {
       }
     }
     if (work?.taskId && ["AgentWorkStarted", "AgentWorkCompleted", "AgentWorkFailed"].includes(type)) {
-      const row = this.store.selectOne("SELECT * FROM task_coordination_dispatches WHERE operation_id=?", [work.taskId]);
+      const row = this.store.selectOne("SELECT * FROM session_coordination_dispatches WHERE operation_id=?", [work.taskId]);
       if (row) {
         const status = currentWork?.status ?? (type === "AgentWorkStarted" ? "running" : type === "AgentWorkFailed" ? "failed" : work.status === "cancelled" ? "cancelled" : "completed");
-        const held = type !== "AgentWorkStarted" && manualChildHold(this.store, row.target_task_id);
+        const held = type !== "AgentWorkStarted" && manualChildHold(this.store, row.target_worker_session_id);
         if (currentWork && recoverRejectedInstruction(this,row,currentWork)) return;
         this.update(row.dispatch_id, { status, error_code:held ? MANUAL_CHILD_STOP : type === "AgentWorkStarted" ? null : work.source?.dispatchBlock?.code ?? null,
           error_message: held ? MANUAL_CHILD_STOP_MESSAGE : type === "AgentWorkStarted" ? null : work.lastError ?? null });
@@ -827,11 +836,11 @@ export class TaskCoordinationDatabaseService {
       const id = payload?.sessionId ?? payload?.session?.id;
       const session = id && (this.store.getSession(id) ?? this.store.getSession(this.store.getLogicalSession(id)?.legacySessionId));
       if (session) {
-        const latest = this.store.selectOne("SELECT task_id FROM agent_operations WHERE session_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1", [session.id]);
-        const operation = latest && this.adoptedExecution(this.store.getAgentTask(latest.task_id));
+        const latest = this.store.selectOne("SELECT operation_id FROM agent_operations WHERE session_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1", [session.id]);
+        const operation = latest && this.adoptedExecution(this.store.getAgentTask(latest.operation_id));
         if (operation) {
           const status = session.status === "blocked" && operation.status === "running" ? "waiting_input" : operation.status;
-          const row = this.store.selectOne("SELECT dispatch_id FROM task_coordination_dispatches WHERE operation_id=?", [operation.taskId]);
+          const row = this.store.selectOne("SELECT dispatch_id FROM session_coordination_dispatches WHERE operation_id=?", [operation.taskId]);
           if (row && inspectable.has(status)) this.update(row.dispatch_id, { status });
           else this.observeChildOperation({ ...operation, status });
         }
@@ -843,15 +852,15 @@ export class TaskCoordinationDatabaseService {
   observeChildOperation(operation) {
     if (!this.shadow || !operation) return;
     const work = this.adoptedExecution(operation);
-    const session = this.store.getSession(work.sessionId), child = session?.taskId && this.store.getTask(session.taskId);
-    if (child?.current_session_id !== session?.id || !child?.parent_task_id || child.archived || child.deletion_status || !inspectable.has(work.status)) return;
-    if (manualChildHold(this.store, child.id) || this.store.selectOne('SELECT 1 FROM child_reclamation_receipts WHERE task_id=?',[child.id])) return;
-    if (this.store.selectOne("SELECT 1 FROM task_coordination_dispatches WHERE operation_id=? LIMIT 1", [work.taskId])) return;
+    const session = this.store.getSession(work.sessionId), child = session?.workerSessionId && this.store.getWorkerSession(session.workerSessionId);
+    if (child?.legacy_session_id !== session?.id || !child?.parent_logical_session_id || child.archived || child.deletion_status || !inspectable.has(work.status)) return;
+    if (manualChildHold(this.store, child.id) || this.store.selectOne('SELECT 1 FROM child_reclamation_receipts WHERE worker_session_id=?',[child.id])) return;
+    if (this.store.selectOne("SELECT 1 FROM session_coordination_dispatches WHERE operation_id=? LIMIT 1", [work.taskId])) return;
     // Ignore an obsolete execution if another operation now owns this child.
-    const latest = this.store.selectOne("SELECT task_id FROM agent_operations WHERE session_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1", [work.sessionId]);
-    if (latest?.task_id !== work.taskId) return;
-    const parent = this.store.getTask(child.parent_task_id);
-    const main = parent?.current_session_id && this.store.getLogicalSessionByLegacySessionId(parent.current_session_id);
+    const latest = this.store.selectOne("SELECT operation_id FROM agent_operations WHERE session_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1", [work.sessionId]);
+    if (latest?.operation_id !== work.taskId) return;
+    const parent = this.store.getWorkerSession(child.parent_logical_session_id);
+    const main = parent?.legacy_session_id && this.store.getLogicalSessionByLegacySessionId(parent.legacy_session_id);
     if (!main || parent.project_id !== child.project_id) return;
     const target = this.shadow.mailboxRecipient(main.logicalSessionId);
     if (!target.sessionId) return;
@@ -861,27 +870,27 @@ export class TaskCoordinationDatabaseService {
     }
     this.mailbox.receiveEvent({ recipientSessionId: target.sessionId, sourceType: "background", sourceId: work.taskId,
       intent: "response_required", priority: 5, idempotencyKey: key,
-      body: `${CHILD_TASK_RESULT_NOTICE_PREFIX}宿主检测到子会话停止或需要输入，请检查当前状态和结果；执行结束不代表目标完成。\n${JSON.stringify({ targetTaskId: child.id, childSessionId: work.sessionId, operationId: work.taskId, turnId: work.targetTurnId, status: work.status, targetOutcome: "not_assessed" })}`,
+      body: `${CHILD_TASK_RESULT_NOTICE_PREFIX}宿主检测到子会话停止或需要输入，请检查当前状态和结果；执行结束不代表目标完成。\n${JSON.stringify({ targetWorkerSessionId: child.id, childSessionId: work.sessionId, operationId: work.taskId, turnId: work.targetTurnId, status: work.status, targetOutcome: "not_assessed" })}`,
       authorization: { ownerLogicalSessionId: target.sessionId, sourceId: work.taskId, purpose: "shadow_report",
-        observedOperationId: work.taskId, childTaskId: child.id, mainSessionId: main.logicalSessionId } });
+        observedOperationId: work.taskId, childWorkerSessionId: child.id, mainSessionId: main.logicalSessionId } });
   }
-  activateShadow(taskId) { this.handleModeChanged(taskId); }
-  handleModeChanged(taskId) {
+  activateShadow(workerSessionId) { this.handleModeChanged(workerSessionId); }
+  handleModeChanged(workerSessionId) {
     if (!this.shadow) return;
-    const task = this.store.getTask(taskId), main = task?.current_session_id && this.store.getLogicalSessionByLegacySessionId(task.current_session_id);
+    const task = this.store.getWorkerSession(workerSessionId), main = task?.legacy_session_id && this.store.getLogicalSessionByLegacySessionId(task.legacy_session_id);
     if (!main) return;
     if (task.coordination_enabled !== 1 && !this.shadow.needsManagement(main.logicalSessionId)) return;
     this.shadow.retryAfterLifecycleChange(main.logicalSessionId);
     this.shadow.reserve(main.logicalSessionId);
     void this.shadow.requestRecovery(main.logicalSessionId);
     this.shadow.recover(this.mailbox, main.logicalSessionId);
-    this.scheduleReports(); this.changed(taskId);
+    this.scheduleReports(); this.changed(workerSessionId);
   }
   // This belongs to the dispatch's original conversation, even when a shadow
   // reads its mailbox. The worker commits the timeline, unread cursor and
   // product outbox together. A missing/busy reviewer must not suppress it.
   publishChildFeedback(row, work, reply) {
-    if (row.report_message_id || !row.progress_batch_id || !row.target_task_id || row.status === "waiting_input") return;
+    if (row.report_message_id || !row.progress_batch_id || !row.target_worker_session_id || row.status === "waiting_input") return;
     const request = readDispatchRequest(row);
     if (!["send", "create"].includes(request.action) || request.conflictJobId) return;
     const phase = reply ? "reported" : row.status;
@@ -890,14 +899,15 @@ export class TaskCoordinationDatabaseService {
     const owner = this.reportOwner(row);
     const route = this.store.getLogicalSession(owner);
     if (!route || route.archived || route.deletedAt) return;
-    const scope = this.store.selectOne(`SELECT child.title FROM tasks parent
-      JOIN sessions s ON s.id=parent.current_session_id AND s.task_id=parent.id
-      JOIN task_presentation child ON child.parent_task_id=parent.id AND child.project_id=parent.project_id
-      WHERE parent.id=? AND s.id=? AND child.id=? AND parent.archived=0 AND parent.deletion_status IS NULL
+    const scope = this.store.selectOne(`SELECT child.title FROM logical_sessions parent
+      JOIN sessions s ON s.id=parent.legacy_session_id
+      JOIN logical_sessions child ON child.parent_logical_session_id=parent.logical_session_id AND child.project_id=parent.project_id
+      WHERE parent.logical_session_id=? AND s.id=? AND child.logical_session_id=?
+        AND ${ordinaryWorker('parent')} AND ${ordinaryWorker('child')} AND parent.archived=0 AND parent.deletion_status IS NULL
         AND child.archived=0 AND child.deletion_status IS NULL AND s.archived=0 AND s.deleted_at IS NULL`,
-      [row.parent_task_id, route.legacySessionId, row.target_task_id]);
+      [row.parent_worker_session_id, route.legacySessionId, row.target_worker_session_id]);
     if (!scope) return;
-    const links = this.progress.checklists?.repository.assignments(row.parent_task_id, [row.dispatch_id],
+    const links = this.progress.checklists?.repository.assignments(row.parent_worker_session_id, [row.dispatch_id],
       {ownerId:owner, activeOnly:false}) ?? [];
     const objective = links.length === 1 && links[0].step.text?.trim();
     const planId = links.length && links.every(link=>link.planId === links[0].planId) ? links[0].planId : null;
@@ -923,16 +933,19 @@ export class TaskCoordinationDatabaseService {
   }
   flushReports() {
     const cursor = this.reportCursor;
-    const rows = this.store.selectAll(`SELECT d.* FROM task_coordination_dispatches d
-      JOIN tasks parent ON parent.id=d.parent_task_id JOIN sessions s ON s.id=parent.current_session_id
-      LEFT JOIN tasks child ON child.id=d.target_task_id
+    const rows = this.store.selectAll(`SELECT d.* FROM session_coordination_dispatches d
+      JOIN logical_sessions parent ON parent.logical_session_id=d.parent_worker_session_id AND ${ordinaryWorker('parent')}
+      JOIN sessions s ON s.id=parent.legacy_session_id
+      LEFT JOIN logical_sessions child ON child.logical_session_id=d.target_worker_session_id AND ${ordinaryWorker('child')}
+        AND child.parent_logical_session_id=parent.logical_session_id AND child.project_id=parent.project_id
       WHERE d.status IN ('completed','failed','cancelled','unknown','blocked','waiting_input') AND (d.report_message_id IS NULL OR
         (child.auto_reclaim_on_completion=1 AND child.archived=0 AND child.deletion_status IS NULL AND d.status='completed'
-         AND d.rowid=(SELECT MAX(x.rowid) FROM task_coordination_dispatches x WHERE x.target_task_id=child.id
+         AND d.rowid=(SELECT MAX(x.rowid) FROM session_coordination_dispatches x WHERE x.target_worker_session_id=child.logical_session_id
           AND json_extract(x.request_json,'$.action') IN ('send','create') AND COALESCE(x.error_code,'')<>'CHILD_RECLAMATION_IN_PROGRESS')))
+      AND parent.archived=0 AND parent.deleted_at IS NULL AND parent.deletion_status IS NULL
       AND s.archived=0 AND s.deleted_at IS NULL
-      AND NOT EXISTS (SELECT 1 FROM child_reclamation_receipts r WHERE r.task_id=d.target_task_id)
-      AND NOT EXISTS (SELECT 1 FROM child_task_delivery_operations o WHERE o.child_task_id=d.target_task_id
+      AND NOT EXISTS (SELECT 1 FROM child_reclamation_receipts r WHERE r.worker_session_id=d.target_worker_session_id)
+      AND NOT EXISTS (SELECT 1 FROM child_session_delivery_operations o WHERE o.child_worker_session_id=d.target_worker_session_id
         AND o.state='superseded' AND (o.approval_operation_id=d.dispatch_id OR json_extract(o.progress_json,'$.withdrawal.previousDispatchId')=d.dispatch_id))
       ${cursor ? "AND (d.created_at>? OR (d.created_at=? AND d.dispatch_id>?))" : ""}
       ORDER BY d.created_at,d.dispatch_id LIMIT 100`, cursor ? [cursor.created_at, cursor.created_at, cursor.dispatch_id] : []);
@@ -962,37 +975,37 @@ export class TaskCoordinationDatabaseService {
       if (!["CHILD_SIGNOFF_REQUIRED","CHILD_REVIEW_FAILED","CHILD_REVIEW_NEEDS_ACTION","CHILD_CLOSEOUT_CHOICE_REQUIRED",MANUAL_CHILD_STOP].includes(row.error_code)) {
         this.publishChildFeedback(row, work, final || null);
       }
-      if (hasResult && row.target_task_id) {
+      if (hasResult && row.target_worker_session_id) {
         const contract=JSON.parse(row.request_json);
         const policy = this.store.selectOne(`SELECT auto_reclaim_on_completion AS enabled,
-          EXISTS(SELECT 1 FROM task_coordination_dispatches d WHERE d.parent_task_id=tasks.parent_task_id
+          EXISTS(SELECT 1 FROM session_coordination_dispatches d WHERE d.parent_worker_session_id=t.parent_logical_session_id
             AND d.status='waiting_dispatch' AND d.error_code='WAITING_CHILD_DELIVERY'
-            AND json_extract(d.request_json,'$.afterDeliveryOf')=tasks.id) AS needsDelivery
-          FROM tasks WHERE id=?`, [row.target_task_id]);
+            AND json_extract(d.request_json,'$.afterDeliveryOf')=t.logical_session_id) AS needsDelivery
+          FROM logical_sessions t WHERE t.logical_session_id=? AND ${ordinaryWorker()}`, [row.target_worker_session_id]);
         const autoReclaim = policy?.enabled;
         const policyMode = closeoutPolicy(this.store,row).closeoutMode;
         const closeoutMode = ["model_review","user_signoff"].includes(policyMode) ? policyMode
           : autoReclaim ? "host_on_result" : null;
         if(closeoutMode==="host_on_result") {
-          const child=this.store.getTask(row.target_task_id);
-          const final=child?.current_session_id===work.sessionId && work.status==="completed" && !manualChildHold(this.store,child.id) && this.store.selectOne(
+          const child=this.store.getWorkerSession(row.target_worker_session_id);
+          const final=child?.legacy_session_id===work.sessionId && work.status==="completed" && !manualChildHold(this.store,child.id) && this.store.selectOne(
             `SELECT id FROM session_items WHERE session_id=? AND turn_id=? AND type='agentMessage' AND COALESCE(status,'completed')='completed'
              AND presentation_role='final_answer' AND NOT EXISTS (
                SELECT 1 FROM execution_checklist_plans c JOIN execution_checklist_runtime r USING(plan_id)
-               JOIN json_each(c.body_json,'$.steps') step WHERE c.task_id=? AND r.state<>'cancelled'
+               JOIN json_each(c.body_json,'$.steps') step WHERE c.worker_session_id=? AND r.state<>'cancelled'
                AND (r.enabled=1 OR json_extract(step.value,'$.status')='blocked')
                AND json_extract(step.value,'$.status')<>'completed') LIMIT 1`,
             [work.sessionId,work.targetTurnId,child.id]);
           if (final && !child.archived && !child.deletion_status) {
             const parentSession=this.store.getLogicalSession(row.source_session_id);
-            if(parentSession && !parentSession.archived && this.store.getSession(parentSession.legacySessionId)?.taskId===row.parent_task_id) {
+            if(parentSession && !parentSession.archived && this.store.getSession(parentSession.legacySessionId)?.workerSessionId===row.parent_worker_session_id) {
               const receipt=this.store.runInTransaction(()=>{
-                const pendingWork=this.store.selectOne(`SELECT 1 FROM task_coordination_dispatches
-                  WHERE target_task_id=? AND (rowid>(SELECT rowid FROM task_coordination_dispatches WHERE dispatch_id=?)
+                const pendingWork=this.store.selectOne(`SELECT 1 FROM session_coordination_dispatches
+                  WHERE target_worker_session_id=? AND (rowid>(SELECT rowid FROM session_coordination_dispatches WHERE dispatch_id=?)
                     OR status NOT IN ('completed','failed','cancelled'))
                   AND json_extract(request_json,'$.action') IN ('send','create')
                   AND COALESCE(error_code,'')<>'CHILD_RECLAMATION_IN_PROGRESS' LIMIT 1`,[child.id,row.dispatch_id]);
-                return pendingWork ? null : this.childDelivery.admitReclamation({taskId:child.id,parentId:row.parent_task_id,
+                return pendingWork ? null : this.childDelivery.admitReclamation({workerSessionId:child.id,parentId:row.parent_worker_session_id,
                   actor:{type:'parent_session',id:row.source_session_id},dispatchId:row.dispatch_id});
               });
               if (receipt) { this.progress.scheduleDispatch(row.dispatch_id); continue; }
@@ -1025,9 +1038,9 @@ export class TaskCoordinationDatabaseService {
       if (terminal.has(row.status) && !JSON.parse(row.runtime_json).retryReview && this.reconcileReportedResult(row)) continue;
       const ownerId=this.reportOwner(row);
       if (!plansByOwner.has(ownerId)) {
-        const ids=rows.filter(d=>d.parent_task_id===row.parent_task_id).map(d=>d.dispatch_id);
+        const ids=rows.filter(d=>d.parent_worker_session_id===row.parent_worker_session_id).map(d=>d.dispatch_id);
         const plans=new Map();
-        for (const link of this.progress.checklists?.repository.assignments(row.parent_task_id,ids,{ownerId})??[])
+        for (const link of this.progress.checklists?.repository.assignments(row.parent_worker_session_id,ids,{ownerId})??[])
           plans.set(link.step.assignment.dispatchId,link.planId);
         plansByOwner.set(ownerId,plans);
       }
@@ -1117,7 +1130,7 @@ export class TaskCoordinationDatabaseService {
       AND m.sender_operation_id=? AND m.delivery_intent IN ('action_required','response_required','notification')
       AND (m.body=? OR (mm.disposition='pending' AND mm.adopted_turn_id IS NULL
         AND m.message_kind<>'question' AND EXISTS(SELECT 1 FROM agent_operations channel_op
-          WHERE (channel_op.task_id=mm.operation_id OR channel_op.delivery_id=d.delivery_id OR channel_op.channel_delivery_id=d.delivery_id) AND channel_op.status='queued'
+          WHERE (channel_op.operation_id=mm.operation_id OR channel_op.delivery_id=d.delivery_id OR channel_op.channel_delivery_id=d.delivery_id) AND channel_op.status='queued'
           AND channel_op.started_at IS NULL AND channel_op.target_turn_id IS NULL
           AND COALESCE(json_extract(channel_op.source_json,'$.mailboxDispatchAttempted'),0)=0)
         AND NOT EXISTS(SELECT 1 FROM session_collaboration_batch_items bi WHERE bi.delivery_id=d.delivery_id)))
@@ -1134,20 +1147,20 @@ export class TaskCoordinationDatabaseService {
   finishSelfDelivery(operation, reclaimPending) {
     const owner = this.store.getLogicalSession(operation.actor.id);
     if (!owner?.legacySessionId) return;
-    const queued = this.store.selectAll(`SELECT o.task_id, d.delivery_id, json_extract(o.source_json,'$.coordinationDispatchId') AS dispatchId
-      FROM agent_operations o JOIN message_deliveries d ON d.message_id=o.task_id
+    const queued = this.store.selectAll(`SELECT o.operation_id, d.delivery_id, json_extract(o.source_json,'$.coordinationDispatchId') AS dispatchId
+      FROM agent_operations o JOIN message_deliveries d ON d.message_id=o.operation_id
       WHERE o.session_id=? AND o.status='queued' AND ${queuedChildInstruction}`, [owner.legacySessionId]);
     for (const item of queued) {
       if (!reclaimPending) {
-        this.mailbox.wake(owner.legacySessionId,item.task_id);
+        this.mailbox.wake(owner.legacySessionId,item.operation_id);
         continue;
       }
       // Purge removes the child mailbox. Save only an authenticated, undelivered
       // parent amendment before cancelling its queue entry. Never auto-reassign.
       const row = item.dispatchId && this.get(item.dispatchId);
       const mail = this.store.records.sessionMailbox.byId(item.delivery_id);
-      if (!row || row.operation_id!==item.task_id || row.mailbox_message_id!==item.delivery_id
-          || row.parent_task_id!==operation.parentTaskId || row.target_task_id!==operation.taskId
+      if (!row || row.operation_id!==item.operation_id || row.mailbox_message_id!==item.delivery_id
+          || row.parent_worker_session_id!==operation.parentWorkerSessionId || row.target_worker_session_id!==operation.workerSessionId
           || terminal.has(row.status) || mail.source_id!==row.dispatch_id
           || parseJson(mail.authorization_json,{}).purpose!=="child_instruction") continue;
       const request = readDispatchRequest(row);
@@ -1161,17 +1174,17 @@ export class TaskCoordinationDatabaseService {
   }
   hasDelivery(parentId, childId) {
     // Ignore deliveries predating a later amendment. Purge keeps the completed reclamation receipt.
-    return Boolean(this.store.selectOne(`SELECT 1 FROM child_task_delivery_operations op
-      WHERE op.parent_task_id=? AND op.child_task_id=? AND op.state='completed'
-      AND NOT EXISTS (SELECT 1 FROM task_coordination_dispatches d WHERE d.target_task_id=op.child_task_id
+    return Boolean(this.store.selectOne(`SELECT 1 FROM child_session_delivery_operations op
+      WHERE op.parent_worker_session_id=? AND op.child_worker_session_id=? AND op.state='completed'
+      AND NOT EXISTS (SELECT 1 FROM session_coordination_dispatches d WHERE d.target_worker_session_id=op.child_worker_session_id
         AND d.created_at>op.created_at AND d.status NOT IN ('failed','cancelled')
         AND json_extract(d.request_json,'$.action') IN ('send','create'))
-      UNION ALL SELECT 1 FROM child_reclamation_receipts WHERE parent_task_id=? AND task_id=?
+      UNION ALL SELECT 1 FROM child_reclamation_receipts WHERE parent_worker_session_id=? AND worker_session_id=?
         AND phase='completed' AND completed_at IS NOT NULL AND operation_id IS NOT NULL LIMIT 1`, [parentId, childId, parentId, childId]));
   }
   resumeAfterDelivery(parentId, childId) {
-    const waiting = this.store.selectAll(`SELECT dispatch_id,parent_task_id,target_task_id,progress_batch_id FROM task_coordination_dispatches
-      WHERE parent_task_id=? AND status='waiting_dispatch' AND error_code='WAITING_CHILD_DELIVERY'
+    const waiting = this.store.selectAll(`SELECT dispatch_id,parent_worker_session_id,target_worker_session_id,progress_batch_id FROM session_coordination_dispatches
+      WHERE parent_worker_session_id=? AND status='waiting_dispatch' AND error_code='WAITING_CHILD_DELIVERY'
       AND json_extract(request_json,'$.afterDeliveryOf')=?`, [parentId, childId]);
     if (!waiting.length || !this.hasDelivery(parentId, childId)) return;
     for (const row of waiting) {
@@ -1181,7 +1194,7 @@ export class TaskCoordinationDatabaseService {
     }
   }
   resumeManagement(mainId) {
-    for (const row of this.store.selectAll(`SELECT d.* FROM task_coordination_dispatches d
+    for (const row of this.store.selectAll(`SELECT d.* FROM session_coordination_dispatches d
       WHERE d.source_session_id=? AND d.status='waiting_dispatch' AND d.operation_id IS NULL AND d.mailbox_message_id IS NULL`, [mainId])) {
       if (!["send","request_reclamation"].includes(readDispatchRequest(row).action)
           || [MANUAL_CHILD_STOP,"CHILD_RECLAMATION_IN_PROGRESS"].includes(row.error_code) || dispatchPaused(this,row)) continue;
@@ -1197,15 +1210,15 @@ export class TaskCoordinationDatabaseService {
       return finish(rows, 'dispatch_id', 'emptyReclamations');
     }
     if (stage === 'emptyReclamations') {
-      return finish(retireEmptyReclamations(this,after),'task_id','tasks');
+      return finish(retireEmptyReclamations(this,after),'worker_session_id','tasks');
     }
     if(stage==='tasks'){
-      const rows=this.shadow?this.store.selectAll(`SELECT DISTINCT t.id FROM tasks t
-        LEFT JOIN coordination_shadow_sessions sh ON sh.parent_task_id=t.id
-        WHERE t.id>? AND (t.coordination_enabled=1 OR sh.main_session_id IS NOT NULL
-          OR EXISTS(SELECT 1 FROM tasks child WHERE child.parent_task_id=t.id AND child.archived=0 AND COALESCE(child.deletion_status,'')='')
-          OR EXISTS(SELECT 1 FROM task_coordination_dispatches d WHERE d.parent_task_id=t.id AND d.report_message_id IS NULL))
-          AND t.archived=0 AND COALESCE(t.deletion_status,'')='' AND t.current_session_id IS NOT NULL ORDER BY t.id LIMIT 100`,[after]):[];
+      const rows=this.shadow?this.store.selectAll(`SELECT DISTINCT t.logical_session_id AS id FROM logical_sessions t
+        LEFT JOIN coordination_shadow_sessions sh ON sh.parent_worker_session_id=t.logical_session_id
+        WHERE t.logical_session_id>? AND ${ordinaryWorker()} AND t.deleted_at IS NULL AND (t.coordination_enabled=1 OR sh.main_session_id IS NOT NULL
+          OR EXISTS(SELECT 1 FROM logical_sessions child WHERE child.parent_logical_session_id=t.logical_session_id AND ${ordinaryWorker('child')} AND child.deleted_at IS NULL AND child.archived=0 AND COALESCE(child.deletion_status,'')='')
+          OR EXISTS(SELECT 1 FROM session_coordination_dispatches d WHERE d.parent_worker_session_id=t.logical_session_id AND d.report_message_id IS NULL))
+          AND t.archived=0 AND COALESCE(t.deletion_status,'')='' AND t.legacy_session_id IS NOT NULL ORDER BY t.logical_session_id LIMIT 100`,[after]):[];
       for(const row of rows)this.handleModeChanged(row.id);
       return finish(rows,'id','progress');
     }
@@ -1217,10 +1230,10 @@ export class TaskCoordinationDatabaseService {
       return finish(rows,'batch_id','reclamations');
     }
     if(stage==='reclamations'){
-      const rows=this.store.selectAll(`SELECT d.* FROM task_coordination_dispatches d
-        JOIN tasks t ON t.id=d.target_task_id AND t.parent_task_id=d.parent_task_id
+      const rows=this.store.selectAll(`SELECT d.* FROM session_coordination_dispatches d
+        JOIN logical_sessions t ON t.logical_session_id=d.target_worker_session_id AND ${ordinaryWorker()} AND t.parent_logical_session_id=d.parent_worker_session_id
         WHERE d.dispatch_id>? AND json_extract(d.request_json,'$.action')='request_reclamation'
-          AND d.status<>'cancelled' AND NOT EXISTS (SELECT 1 FROM child_reclamation_receipts r WHERE r.task_id=t.id)
+          AND d.status<>'cancelled' AND NOT EXISTS (SELECT 1 FROM child_reclamation_receipts r WHERE r.worker_session_id=t.logical_session_id)
         ORDER BY d.dispatch_id LIMIT 100`,[after]);
       for(const row of rows){
         try { this.sourceContext(row); }
@@ -1230,14 +1243,14 @@ export class TaskCoordinationDatabaseService {
       return finish(rows,'dispatch_id','dispatches');
     }
     if(stage==='dispatches'){
-      const rows=this.store.selectAll("SELECT * FROM task_coordination_dispatches WHERE dispatch_id>? AND status NOT IN ('completed','failed','cancelled','unknown') ORDER BY dispatch_id LIMIT 100",[after]);
+      const rows=this.store.selectAll("SELECT * FROM session_coordination_dispatches WHERE dispatch_id>? AND status NOT IN ('completed','failed','cancelled','unknown') ORDER BY dispatch_id LIMIT 100",[after]);
       for(const row of rows){
       if (row.error_code === "WAITING_CHILD_DELIVERY") {
-        this.resumeAfterDelivery(row.parent_task_id, readDispatchRequest(row).afterDeliveryOf);
+        this.resumeAfterDelivery(row.parent_worker_session_id, readDispatchRequest(row).afterDeliveryOf);
         continue;
       }
       if (row.error_code===MANUAL_CHILD_STOP || dispatchPaused(this,row)) continue;
-      if (row.error_code==="CHILD_RECLAMATION_IN_PROGRESS" && !row.operation_id) { this.resumeRework(row.target_task_id); continue; }
+      if (row.error_code==="CHILD_RECLAMATION_IN_PROGRESS" && !row.operation_id) { this.resumeRework(row.target_worker_session_id); continue; }
       if (row.status==="waiting_workspace") { this.resumeWorkspace(row); continue; }
       if (["accepted", "preparing"].includes(row.status)) { this.runDispatch(row.dispatch_id); continue; }
       if (row.error_code === "SHADOW_REVIEW_PENDING") {
@@ -1268,13 +1281,13 @@ export class TaskCoordinationDatabaseService {
       return finish(rows,'dispatch_id','children');
     }
     if(stage!=='children')throw Object.assign(new Error('Invalid coordination recovery cursor.'),{code:'COORDINATION_RECOVERY_CURSOR_INVALID'});
-    const rows=this.shadow?this.store.selectAll(`SELECT op.task_id FROM agent_operations op
-      JOIN sessions s ON s.id=op.session_id JOIN tasks t ON t.id=s.task_id
-      WHERE op.task_id>? AND t.parent_task_id IS NOT NULL AND t.current_session_id=s.id AND t.archived=0
+    const rows=this.shadow?this.store.selectAll(`SELECT op.operation_id FROM agent_operations op
+      JOIN sessions s ON s.id=op.session_id JOIN logical_sessions t ON t.legacy_session_id=s.id AND ${ordinaryWorker()}
+      WHERE op.operation_id>? AND t.parent_logical_session_id IS NOT NULL AND t.deleted_at IS NULL AND t.archived=0
         AND COALESCE(t.deletion_status,'')='' AND op.rowid=(SELECT recent.rowid FROM agent_operations recent WHERE recent.session_id=s.id ORDER BY recent.created_at DESC,recent.rowid DESC LIMIT 1)
-        AND NOT EXISTS(SELECT 1 FROM task_coordination_dispatches d WHERE d.operation_id=op.task_id)
-      ORDER BY op.task_id LIMIT 100`,[after]):[];
-    for(const row of rows)this.observeChildOperation(this.store.getAgentTask(row.task_id));
-    this.scheduleReports();return finish(rows,'task_id',null);
+        AND NOT EXISTS(SELECT 1 FROM session_coordination_dispatches d WHERE d.operation_id=op.operation_id)
+      ORDER BY op.operation_id LIMIT 100`,[after]):[];
+    for(const row of rows)this.observeChildOperation(this.store.getAgentTask(row.operation_id));
+    this.scheduleReports();return finish(rows,'operation_id',null);
   }
 }

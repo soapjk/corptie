@@ -14,7 +14,7 @@ export function mergeStoredSessionPresentation(session, stored) {
     agentId: nonEmptyText(stored.agentId) || session.agentId || null,
     sessionKind: stored.sessionKind ?? session.sessionKind ?? "legacy",
     projectId: nonEmptyText(stored.projectId) || session.projectId || null,
-    taskId: nonEmptyText(stored.taskId) || session.taskId || null,
+    workerSessionId: nonEmptyText(stored.workerSessionId) || session.workerSessionId || null,
     archived: stored.archived,
     pinned: stored.pinned,
     sortOrder: stored.sortOrder,

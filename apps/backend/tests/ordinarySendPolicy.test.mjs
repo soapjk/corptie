@@ -4,7 +4,7 @@ import { OrdinarySendPolicy } from "../src/store/ordinarySendPolicy.mjs";
 
 test("overlapping restrictions settle independently and resource IDs are typed", () => {
   const policy = new OrdinarySendPolicy();
-  const ref = {sessionId:"s", logicalSessionId:"l", metadata:{session:{agentId:"a", taskId:"t"}}};
+  const ref = {sessionId:"s", logicalSessionId:"l", metadata:{session:{agentId:"a", workerSessionId:"l"}}};
   const sibling = {sessionId:"s2", logicalSessionId:"s", metadata:{session:{agentId:"a"}}};
   const archive = policy.begin("archiveSession", ["s"]);
   const change = policy.begin("updateSessionAbilities", [ref, {}]);
@@ -33,14 +33,14 @@ test("delegated Sessions share the owner's restrictions and cancellation targets
 test("a late preparation cannot publish a policy read before a relevant commit", async () => {
   const policy = new OrdinarySendPolicy();
   const load = async () => {
-    policy.observe(["tasks"]);
+    policy.observe(["logical_sessions"]);
     return {sessionId:"s",ordinaryScopeEpoch:0,ordinaryDispatch:{epoch:0}};
   };
   const valid = await policy.prepare(load);
   policy.committed("createProject", ["projects"]);
   assert.equal(policy.epoch(valid), valid.ordinaryScopeEpoch);
   const late = policy.prepare(load);
-  policy.committed("createTask", ["tasks"]);
+  policy.committed("createWorkerSession", ["logical_sessions"]);
   await assert.rejects(late, {code:"SESSION_BUSY", dispatchState:"not_sent"});
   assert.notEqual(policy.epoch(valid), valid.ordinaryScopeEpoch);
 });

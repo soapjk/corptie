@@ -5,16 +5,17 @@ import { SessionRouteRepository } from '../src/store/repositories/sessionRouteRe
 test('canonical identity and binding reuse one read without legacy ownership queries', () => {
   let reads = 0;
   const repository = new SessionRouteRepository({
-    selectOne: () => {
+    selectOne: sql => {
       reads++;
       return { logical_session_id: 'logical:one', legacy_session_id: 'old-session',
-        title: 'canonical title', project_id: 'project', lifecycle_state: 'in_progress', owner_lifecycle: 'in_progress',
-        session_kind: 'worker', owner_agent_id: 'role', routing_version: 8,
+        title: 'canonical title', project_id: 'project', lifecycle_state: 'in_progress',
+        session_kind: 'worker', role_id: 'role', ordinary:1, projection_agent:'role', projection_id:'old-session',
+        projection_project:'project', projection_kind:'worker', routing_version: 8,
         binding_id: 'binding', provider_thread_id: 'thread', active_thread_id: 'thread',
-        binding_routing_version: 7, state: 'active', permission_snapshot_json: '{"mode":"workspace"}' };
+        binding_routing_version: sql.includes("AS projection_id") ? 8 : 7, state: 'active', permission_snapshot_json: '{"mode":"workspace"}' };
     },
     getSession: () => { throw new Error('unexpected legacy projection read'); },
-    getTask: () => { throw new Error('unexpected Task ownership read'); }
+    getWorkerSession: () => { throw new Error('unexpected WorkerSession ownership read'); }
   });
   const session = repository.getLogicalSession('logical:one');
   assert.equal(reads, 1);
@@ -24,6 +25,9 @@ test('canonical identity and binding reuse one read without legacy ownership que
   assert.deepEqual(session.activeBinding.permissionSnapshot, { mode: 'workspace' });
   const ownership = repository.assertLogicalProjectSessionBinding('logical:one');
   assert.equal(reads, 2);
-  assert.equal(ownership.taskId, null);
+  assert.equal(ownership.workerSessionId, 'logical:one');
+  assert.equal(ownership.sessionId, 'old-session');
   assert.equal(ownership.projectId, 'project');
+  assert.deepEqual(repository.getLogicalSessionByLegacySessionId('old-session'),session);
+  assert.equal(reads, 3);
 });

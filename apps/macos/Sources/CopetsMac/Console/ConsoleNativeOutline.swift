@@ -138,13 +138,13 @@ struct ConsoleOutlinePresentationStamp: Equatable {
     let projectionCount: Int
     let projectionKey: ConsoleOutlineProjectionKey?
     let selectedSessionID: String?
-    let selectedTaskID: String?
+    let selectedWorkerSessionID: String?
     let selectedProjectID: String?
     let online: Bool
     let language: String
     let search: String
     var fullyExpandedProjectIDs: Set<String> = []
-    var expandedTaskIDs: Set<String> = []
+    var expandedWorkerSessionIDs: Set<String> = []
     var showingArchive = false
     var sidebarActive = true
     var showsAllChats = false

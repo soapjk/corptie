@@ -35,7 +35,7 @@ final class SessionContextReferenceController {
             return
         }
         guard selectedSession()?.id == target.id else { return }
-        if !forceRefresh, pendingSession?.id == target.id, pendingSession?.taskId == target.taskId,
+        if !forceRefresh, pendingSession?.id == target.id, pendingSession?.workerSessionId == target.workerSessionId,
            pendingSession?.projectId == target.projectId, let pendingLoad {
             _ = try? await pendingLoad.value
             return
@@ -125,7 +125,7 @@ final class SessionContextReferenceController {
 
     private func isCurrentOwner(_ session: TaskSession) -> Bool {
         guard let current = selectedSession(), current.archived != true else { return false }
-        return current.id == session.id && current.taskId == session.taskId && current.projectId == session.projectId
+        return current.id == session.id && current.workerSessionId == session.workerSessionId && current.projectId == session.projectId
     }
     private func owns(_ reference: SessionContextReference, session: TaskSession) -> Bool {
         isCurrentOwner(session) && (reference.ownerSessionId == session.id || reference.ownerSessionId == session.external?.logicalSessionId)

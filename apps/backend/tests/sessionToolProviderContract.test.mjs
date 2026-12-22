@@ -24,17 +24,17 @@ async function fixture(t, providerId) {
   t.after(async () => { await store.close(); await rm(dir, { recursive: true, force: true }); });
   const agent = store.createAgent({ name: "ContractWorker" });
   const project = store.createProject({ name: "Contracts", contributorAgentIds: [agent.agentId] });
-  const task = store.createTask({ projectId: project.id, title: "Tool_contract", mainAgentId: agent.agentId });
+  const task = store.createWorkerSession({ id: "logical:contract", projectId: project.id, title: "Tool_contract", mainAgentId: agent.agentId });
   const sessionId = "session:contract";
   store.createSession({ id: sessionId, agentId: agent.agentId, title: "Contract", provider: providerId,
-    projectId: project.id, taskId: task.id, sessionKind: "worker", raw: { activeTurnId: "turn:contract" } });
+    projectId: project.id, workerSessionId: task.id, sessionKind: "worker", raw: { activeTurnId: "turn:contract" } });
   store.createLogicalSessionRoute({ logicalSessionId: "logical:contract", legacySessionId: sessionId,
     providerThreadId: "thread:contract", providerSessionId: "native:contract", providerId, boundCwd: "/tmp", sessionName: "Contract" });
   const logical = store.getLogicalSession("logical:contract");
   const bindingId = logical.activeBinding.bindingId;
   const checklist = { store: projectWorkspaceTestStore(store) };
   const workspace = createWorkspaceSessionToolAuthority({ store, collaborationCore: {}, getSessionWorkspaceOperations: () => ({
-    listWorkspaces: metadata => ({ logicalSessionId: metadata.logicalSessionId, taskId: metadata.taskId })
+    listWorkspaces: metadata => ({ logicalSessionId: metadata.logicalSessionId, workerSessionId: metadata.workerSessionId })
   }) });
   let domainCalls = 0;
   const catalog = new HostToolCatalog([
@@ -122,7 +122,7 @@ for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
   test(`Provider evidence → authority → catalog → domain contract (${provider})`, async t => {
     const f = await fixture(t, provider);
     assert.deepEqual(await f.invoke("corptie_project_code_snapshot"), { logicalSessionId: "logical:contract", cancelled: false });
-    assert.deepEqual(await f.invoke("corptie_list_workspaces"), { logicalSessionId: "logical:contract", taskId: f.task.id });
+    assert.deepEqual(await f.invoke("corptie_list_workspaces"), { logicalSessionId: "logical:contract", workerSessionId: f.task.id });
     const plan = await f.invoke("corptie_execution_checklist_manage", { action: "get" });
     assert.equal(plan.checklist.lifecycle, "not_created");
     const gateway = await f.invoke(TOOL_RESTRICTED_GATEWAY, {
@@ -133,7 +133,7 @@ for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
     await assert.rejects(f.invoke("corptie_project_code_search", { query: 42 }), { code: "TOOL_ARGUMENT_SCHEMA_INVALID" });
     assert.equal((await f.invoke("corptie_project_code_snapshot", {}, { actorId: "foreign" })).logicalSessionId, "logical:contract");
     assert.equal(f.domainCalls(), 3);
-    f.store.db.run("UPDATE tasks SET current_session_id=NULL WHERE id=?", [f.task.id]);
+    f.store.db.run("UPDATE logical_sessions SET legacy_session_id=NULL WHERE session_kind='worker' AND logical_session_id=?", [f.task.id]);
     await assert.rejects(f.invoke("corptie_project_code_snapshot"), { code: "SESSION_TOOL_EXECUTION_FORBIDDEN" });
     assert.equal(f.domainCalls(), 3);
   });
@@ -141,7 +141,7 @@ for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
   for (const boundary of ["Provider observation", "Skill definitions", "catalog revision"]) {
     test(`catalog reauthorizes after asynchronous ${boundary} (${provider})`, async t => {
       const f = await fixture(t, provider);
-      const revoke = () => f.store.db.run("UPDATE tasks SET current_session_id=NULL WHERE id=?", [f.task.id]);
+      const revoke = () => f.store.db.run("UPDATE logical_sessions SET legacy_session_id=NULL WHERE session_kind='worker' AND logical_session_id=?", [f.task.id]);
       let skillCalls = 0;
       f.host.coordinator.observeGeneratedMcpToolsList = async () => {
         await Promise.resolve();

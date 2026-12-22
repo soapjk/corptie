@@ -111,10 +111,7 @@ export class SessionRecoveryRepository {
           [session.id]
         );
       const toolCatalog = binding.providerMetadata?.toolDelivery === "restricted_gateway" ? null : this.getSessionToolCatalogMaterialization(logicalSessionId, binding.bindingId);
-      const artifactReferences = [
-        ...this.listArtifactReferences({ sessionId: session.id }),
-        ...(session.taskId ? this.listArtifactReferences({ taskId: session.taskId }) : [])
-      ].filter((reference, index, all) => all.findIndex((candidate) => candidate.referenceId === reference.referenceId) === index)
+      const artifactReferences = this.listArtifactReferences({ sessionId: session.id })
         .sort((left, right) => left.referenceId.localeCompare(right.referenceId));
       const boundaryPayload = parseJson(boundary?.payload_json, {});
       const snapshot = {
@@ -137,7 +134,7 @@ export class SessionRecoveryRepository {
         worktreeId: binding.worktreeId ?? null,
         boundCwd: binding.boundCwd,
         projectId: projectBinding.projectId ?? session.projectId ?? null,
-        taskId: projectBinding.taskId ?? session.taskId ?? null,
+        workerSessionId: projectBinding.workerSessionId ?? session.workerSessionId ?? null,
         instructionSources: binding.instructionSources ?? [],
         permissionSnapshot: binding.permissionSnapshot ?? {},
         toolCatalog: toolCatalog ? {
@@ -257,7 +254,7 @@ export class SessionRecoveryRepository {
       [attempt.sessionId]
     );
     const activeWork = this.selectOne(
-      `SELECT task_id FROM agent_operations
+      `SELECT operation_id FROM agent_operations
        WHERE session_id=? AND status='running'
          AND NOT (
            ? IS NOT NULL AND target_turn_id IS NULL
@@ -566,10 +563,10 @@ export class SessionRecoveryRepository {
       repositoryId: logical.repositoryId, ownershipRevision: logical.ownershipRevision,
       targetBindingGeneration: binding.bindingGeneration + 1,
       capabilityRevision: binding.capabilityRevision, worktreeId: binding.worktreeId, boundCwd: binding.boundCwd,
-      projectId: session.projectId, taskId: session.taskId,
+      projectId: session.projectId, workerSessionId: session.workerSessionId,
       instructionSources: binding.instructionSources, permissionSnapshot: binding.permissionSnapshot,
       session: { id, title: session.title, agentId: session.agentId, sessionKind: session.sessionKind,
-        projectId: session.projectId, taskId: session.taskId,
+        projectId: session.projectId, workerSessionId: session.workerSessionId,
         external: { currentModel: session.external.currentModel, currentReasoningLevel: session.external.currentReasoningLevel,
           sandbox: session.external.sandbox ?? binding.permissionSnapshot?.sandboxPolicy?.type ?? null,
           approvalPolicy: session.external.approvalPolicy } },
@@ -713,10 +710,7 @@ export class SessionRecoveryRepository {
         throw error;
       }
       this.#assertSessionRecoveryDispatchBoundary(currentAttempt);
-      const currentArtifacts = [
-        ...this.listArtifactReferences({ sessionId: attempt.sessionId }),
-        ...(attempt.taskId ? this.listArtifactReferences({ taskId: attempt.taskId }) : [])
-      ].filter((reference, index, all) => all.findIndex((candidate) => candidate.referenceId === reference.referenceId) === index)
+      const currentArtifacts = this.listArtifactReferences({ sessionId: attempt.sessionId })
         .sort((left, right) => left.referenceId.localeCompare(right.referenceId));
       if (recoveryStableJson(currentArtifacts) !== recoveryStableJson(attempt.artifactReferences)) {
         const error = new Error("Artifact References changed after the recovery boundary was frozen.");

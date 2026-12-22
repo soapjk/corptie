@@ -55,7 +55,9 @@ export function createSessionErasure({store, registry, resources, observations, 
       policy.ready = pending.then(() => {}, () => {});
       try {
         const result = await pending;
-        if (job.cleanupOperationId && job.cleanupOperationId !== result?.cleanupOperationId)
+        if (job.cleanupOperationId && job.cleanupOperationId !== result?.cleanupOperationId
+          || result && (result.sessionId!==job.sessionId || result.logicalSessionId!==job.logicalSessionId
+            || result.workerSessionId!==job.workerSessionId))
           throw Object.assign(new Error("清理作业已变化。"), {code:"CLEANUP_SCOPE_CHANGED"});
         return result;
       } catch (error) {
@@ -70,7 +72,7 @@ export function createSessionErasure({store, registry, resources, observations, 
     while (job?.historyPage != null) job = await nextPage(job);
     if (!job) return {ok:true,deleted:true};
     for (const thread of job.threads) {
-      const reference = { sessionId:job.sessionId,logicalSessionId:job.logicalSessionId,...thread,
+      const reference = { ...thread,sessionId:job.sessionId,logicalSessionId:job.logicalSessionId,
         metadata:{session:{external:{cwd:thread.cwd,agentSessionId:thread.agentSessionId}}} };
       try {
         const result = await registry.invoke(thread.providerId,AGENT_PROVIDER_CAPABILITIES.SESSION_DELETE,reference,context);
@@ -101,6 +103,9 @@ export function createSessionErasure({store, registry, resources, observations, 
   async function erase(id,context,service) {
     const cleanupOperationId = context?.cleanupOperationId;
     let job = await store.readSessionErasure(id);
+    if (job && !job.completed && (job.sessionId!==id && job.logicalSessionId!==id
+      || context?.workerSessionId && (job.workerSessionId!==context.workerSessionId || job.sessionId!==id)))
+      throw Object.assign(new Error("会话销毁作业归属已变化。"), {code:"CLEANUP_SCOPE_CHANGED"});
     if (cleanupOperationId && (job || context.resumeHistory) && job?.cleanupOperationId !== cleanupOperationId) {
       throw Object.assign(new Error("清理作业与会话不匹配。"), {code:"CLEANUP_SCOPE_CHANGED"});
     }
@@ -115,10 +120,20 @@ export function createSessionErasure({store, registry, resources, observations, 
         if (!cleanupOperationId && error.code === "SESSION_NOT_FOUND" && id?.trim()) return {ok:true,deleted:true,sessionId:id};
         throw error;
       }
+      if (context?.workerSessionId) {
+        const session=await store.getSession(ref.sessionId);
+        if (ref.sessionId!==id || session?.workerSessionId!==context.workerSessionId
+          || session.logicalSessionId!==ref.logicalSessionId)
+          throw Object.assign(new Error("会话销毁目标已变化。"),{code:"CLEANUP_SCOPE_CHANGED"});
+      }
       await service.coordinationRequests?.cancelForMain(ref.logicalSessionId);
       job = await store.removeSessionApplicationBinding(Object.fromEntries(
         ["sessionId","logicalSessionId","bindingId","routingVersion","providerId","providerSessionId"].map(k=>[k,ref[k]??null])),
         cleanupOperationId ? {cleanupOperationId} : {});
+      if (!job?.completed && (job?.sessionId!==ref.sessionId || (job.logicalSessionId??null)!==(ref.logicalSessionId??null)
+        || context?.workerSessionId && job.workerSessionId!==context.workerSessionId
+        || cleanupOperationId && job.cleanupOperationId!==cleanupOperationId))
+        throw Object.assign(new Error("会话销毁目标已变化。"),{code:"CLEANUP_SCOPE_CHANGED"});
     }
     return drain(job, context);
   }

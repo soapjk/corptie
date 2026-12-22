@@ -64,25 +64,25 @@ test("ready Sessions select their mode while saving; routing never queries the s
   const store = {
     query() { assert.fail("ready routing read the database"); },
     command() { assert.fail("ready routing wrote to the database"); },
-    projectTaskUpdateTask: () => new Promise(resolve => { finishSave = resolve; })
+    projectTaskUpdateWorkerSession: () => new Promise(resolve => { finishSave = resolve; })
   };
   const turns = new CoordinationTurnService({ store, dispatch: {} });
   const requests = new CoordinationRequestService({ store, turns });
   const tasks = new ProjectApplicationService({ store });
   tasks.setSessionMode = (...args) => turns.setSessionMode(...args);
   const ref = { sessionId: "session:owner", metadata: {session: {
-    superAgentRole: "ordinary", superAgentEnabled: true, taskId: "task:1", modeOwnerSessionId: "session:owner"
+    superAgentRole: "ordinary", superAgentEnabled: true, workerSessionId: "session:1", modeOwnerSessionId: "session:owner"
   }} };
   const other = { ...ref, sessionId: "session:other", metadata: { session: {
-    ...ref.metadata.session, superAgentEnabled: false, modeOwnerSessionId: "session:other", taskId: "task:other"
+    ...ref.metadata.session, superAgentEnabled: false, modeOwnerSessionId: "session:other", workerSessionId: "session:other"
   }} };
   const selected = turns.enabled(ref);
-  const saving = tasks.updateTask("task:1", {coordinationEnabled: false}, {id: "task:1", current_session_id: ref.sessionId});
+  const saving = tasks.updateWorkerSession("session:1", {coordinationEnabled: false}, {id: "session:1", legacy_session_id: ref.sessionId});
   assert.equal(turns.enabled(ref), false);
   assert.equal((await turns.admitMessage(ref, {}, selected)).coordinated, true);
   assert.equal(requests.accepts(ref, {}, selected), true);
   assert.equal(requests.accepts(ref), false);
   assert.equal(turns.enabled(other), false);
-  finishSave({ value: {id: "task:1"} });
+  finishSave({ value: {id: "session:1"} });
   await saving;
 });

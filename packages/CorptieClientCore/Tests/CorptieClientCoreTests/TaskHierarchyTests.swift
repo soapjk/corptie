@@ -5,11 +5,11 @@ import Testing
 struct TaskHierarchyTests {
     @Test func waitingDeliveryKeepsThePrerequisiteAndCountsOutstandingChildren() throws {
         let data = Data(#"""
-        {"version":1,"rootTaskId":"root","depth":0,"revision":3,"childCount":1,"completedChildCount":0,
+        {"version":1,"rootWorkerSessionId":"root","depth":0,"revision":3,"childCount":1,"completedChildCount":0,
          "activeChildCount":1,"reclamationBatch":{"completed":1,"total":3},
          "actions":{"createChild":{"available":true}},"acceptance":{"state":"not_recorded"},
          "pendingChildren":[{"id":"dispatch:next","title":"Migration","activity":{"phase":"delivery_dependency",
-           "state":"waiting_dependency","reason":"wait","deliveryTarget":{"taskId":"child","logicalSessionId":"logical:child","title":"Login"}}}]}
+           "state":"waiting_dependency","reason":"wait","deliveryTarget":{"workerSessionId":"child","logicalSessionId":"logical:child","title":"Login"}}}]}
         """#.utf8)
         let summary = try JSONDecoder().decode(TaskHierarchySummary.self, from: data)
         #expect(summary.disclosureSummary() == "2 项回收未完成")
@@ -33,16 +33,16 @@ struct TaskHierarchyTests {
 
     @Test func deletionProcessDetailsDecodeWithoutConfusingOrphanAndZombie() throws {
         let data = Data(#"{"code":"TASK_BACKGROUND_WORK_RUNNING","message":"running","processes":[{"pid":123,"state":"waiting","orphaned":true,"processName":"node","executablePath":"/opt/node","workingDirectory":"/project","canStop":true}]}"#.utf8)
-        let risk = try JSONDecoder().decode(ClientTaskDeletionPlan.Risk.self, from: data)
+        let risk = try JSONDecoder().decode(ClientWorkerSessionDeletionPlan.Risk.self, from: data)
         #expect(risk.processes?.first?.state == "waiting")
         #expect(risk.processes?.first?.orphaned == true)
         #expect(risk.processes?.first?.executablePath == "/opt/node")
-        let legacy = try JSONDecoder().decode(ClientTaskDeletionPlan.Risk.self, from: Data(#"{"code":"SESSION_BUSY","message":"busy"}"#.utf8))
+        let legacy = try JSONDecoder().decode(ClientWorkerSessionDeletionPlan.Risk.self, from: Data(#"{"code":"SESSION_BUSY","message":"busy"}"#.utf8))
         #expect(legacy.processes == nil)
     }
 
     @Test func backgroundDeletionOnlyResolvesProvenOwnership() {
-        var options = ClientTaskDeletionOptions()
+        var options = ClientWorkerSessionDeletionOptions()
         #expect(!options.resolves("TASK_BACKGROUND_WORK_RUNNING"))
         options.stopRunning = true
         #expect(options.resolves("TASK_BACKGROUND_WORK_RUNNING"))
@@ -64,7 +64,7 @@ struct TaskHierarchyTests {
         #expect(status.mayPromote)
     }
     @Test func manualApprovalUsesUserEndpointsAndDoesNotCompleteTasksOrResumeJobs() async throws {
-        for surface in [ClientTaskHierarchyAPI.Surface.local, .pairedDevice] {
+        for surface in [ClientWorkerSessionHierarchyAPI.Surface.local, .pairedDevice] {
             let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "https://unit-test.invalid")!), data: { request in
                 let url = try #require(request.url)
                 let prefix = surface == .local ? "" : "/client/v1"
@@ -78,7 +78,7 @@ struct TaskHierarchyTests {
                     #expect(url.path == prefix + "/sessions/logical:p/integration-acceptance-intents")
                     #expect(body["expectedHierarchyRevision"] as? Int == 4)
                     #expect(body["expectedBindingRevision"] as? Int == 2)
-                    response = #"{"intentId":"intent:one","confirmationToken":"test-only","expiresAt":"2099-01-01T00:00:00Z","snapshotId":"snapshot:one","parentTaskId":"task:p","parentLogicalSessionId":"logical:p","parentTaskTitle":"Parent","parentHeadOid":"abc","automatedVerification":"failed"}"#
+                    response = #"{"intentId":"intent:one","confirmationToken":"test-only","expiresAt":"2099-01-01T00:00:00Z","snapshotId":"snapshot:one","parentWorkerSessionId":"logical:p","parentLogicalSessionId":"logical:p","parentTaskTitle":"Parent","parentHeadOid":"abc","automatedVerification":"failed"}"#
                 } else {
                     #expect(url.path == prefix + "/sessions/logical:p/integration-acceptance-confirmations")
                     #expect(body["confirmationToken"] as? String == "test-only")
@@ -87,7 +87,7 @@ struct TaskHierarchyTests {
                 }
                 return (Data(response.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
             }, bytes: { _ in throw ClientConnectionError.invalidResponse })
-            let api = ClientTaskHierarchyAPI(transport: transport, surface: surface)
+            let api = ClientWorkerSessionHierarchyAPI(transport: transport, surface: surface)
             let intent = try await api.prepareManualAcceptance(logicalSessionID: "logical:p", requestID: "prepare_user_123", revision: 4, bindingRevision: 2)
             let status = try await api.confirmManualAcceptance(intent, requestID: "confirm_user_123", acknowledgedFailure: true)
             #expect(status.approvalSource == "manual_user")
@@ -97,35 +97,43 @@ struct TaskHierarchyTests {
     }
 
     @Test func oldPayloadAndCreationStayCompatible() throws {
-        let task = try JSONDecoder().decode(ClientTask.self, from: Data(#"{"id":"task:old","projectId":"project:w","title":"Old","lifecycleState":"todo","executionStatus":"idle","updatedAt":"now"}"#.utf8))
-        #expect(task.parentTaskId == nil)
+        let task = try JSONDecoder().decode(ClientWorkerSession.self, from: Data(#"{"id":"task:old","projectId":"project:w","title":"Old","lifecycleState":"todo","executionStatus":"idle","updatedAt":"now"}"#.utf8))
+        #expect(task.parentWorkerSessionId == nil)
         #expect(task.hierarchy == nil)
         #expect(task.resourceVersion == nil)
-        var creation = ClientTaskCreation(requestId: "request_1234", projectId: "project:w", title: "Child", mainRoleId: "agent:a", providerId: "neutral")
+        var creation = ClientWorkerSessionCreation(requestId: "request_1234", projectId: "project:w", title: "Child", mainRoleId: "agent:a", providerId: "neutral")
         let old = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(creation)) as? [String: Any])
-        #expect(old["parentTaskId"] == nil)
+        #expect(old["parentWorkerSessionId"] == nil)
         #expect(old["expectedParentResourceVersion"] == nil)
-        creation.parentTaskId = "task:parent"
-        creation.parentLogicalSessionId = "logical:parent"
+        creation.parentWorkerSessionId = "logical:parent"
         let child = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(creation)) as? [String: Any])
+        #expect(child["parentWorkerSessionId"] as? String == "logical:parent")
+        #expect(child["parentLogicalSessionId"] == nil)
         #expect(child["parentTaskId"] == nil)
-        #expect(child["parentLogicalSessionId"] as? String == "logical:parent")
         #expect(child["expectedParentResourceVersion"] == nil)
-        let legacy = try JSONDecoder().decode(ClientTaskCreation.self, from: Data(#"{"requestId":"request_legacy","projectId":"project:w","title":"Child","mainAgentId":"agent:a","providerId":"neutral","parentTaskId":"task:parent","expectedParentResourceVersion":1}"#.utf8))
-        #expect(legacy.parentTaskId == "task:parent")
+        let legacy = try JSONDecoder().decode(ClientWorkerSessionCreation.self, from: Data(#"{"requestId":"request_legacy","projectId":"project:w","title":"Child","mainAgentId":"agent:a","providerId":"neutral","parentTaskId":"task:parent","expectedParentResourceVersion":1}"#.utf8))
+        #expect(legacy.parentWorkerSessionId == "task:parent")
         #expect(throws: ClientServiceFailure.self) { try JSONEncoder().encode(legacy) }
+
+        let saved = Data(#"{"requestId":"request_saved","projectId":"project:w","title":"Saved","mainAgentId":"agent:a","providerId":"neutral","parentTaskId":"task:old","parentLogicalSessionId":"logical:saved"}"#.utf8)
+        let restored = try JSONDecoder().decode(ClientWorkerSessionCreation.self, from: saved)
+        let fields = try JSONDecoder().decode([String: String].self, from: JSONEncoder().encode(restored))
+        #expect(fields["requestId"] == "request_saved")
+        #expect(fields["parentWorkerSessionId"] == "logical:saved")
+        #expect(fields["parentTaskId"] == nil)
+        #expect(fields["parentLogicalSessionId"] == nil)
     }
 
     @Test func indexDeduplicatesAncestorsWithoutPromotingOrphansOrTraversingCycles() {
         typealias Node = TaskHierarchyIndex.Node
-        let root = Node(id: "p", projectId: "w", parentTaskId: nil)
-        let child = Node(id: "c", projectId: "w", parentTaskId: "p")
+        let root = Node(id: "p", projectId: "w", parentWorkerSessionId: nil)
+        let child = Node(id: "c", projectId: "w", parentWorkerSessionId: "p")
         let index = TaskHierarchyIndex(nodes: [child, child,
-            Node(id: "orphan", projectId: "w", parentTaskId: "unloaded"),
-            Node(id: "cross", projectId: "other", parentTaskId: "p"),
-            Node(id: "grandchild", projectId: "w", parentTaskId: "c"),
-            Node(id: "loop-a", projectId: "w", parentTaskId: "loop-b"),
-            Node(id: "loop-b", projectId: "w", parentTaskId: "loop-a")], ancestors: [root, root])
+            Node(id: "orphan", projectId: "w", parentWorkerSessionId: "unloaded"),
+            Node(id: "cross", projectId: "other", parentWorkerSessionId: "p"),
+            Node(id: "grandchild", projectId: "w", parentWorkerSessionId: "c"),
+            Node(id: "loop-a", projectId: "w", parentWorkerSessionId: "loop-b"),
+            Node(id: "loop-b", projectId: "w", parentWorkerSessionId: "loop-a")], ancestors: [root, root])
         #expect(index.rootIDsByProject["w"] == ["p"])
         #expect(index.childrenByParentID["p"] == ["c"])
         #expect(index.unresolvedParentIDs == ["unloaded"])
@@ -134,20 +142,20 @@ struct TaskHierarchyTests {
 
     @Test func multipleLevelsRespectEveryDisclosureAndExposeConstantTimeDepth() {
         typealias Node = TaskHierarchyIndex.Node
-        let nodes = [Node(id: "root", projectId: "w", parentTaskId: nil),
-                     Node(id: "child", projectId: "w", parentTaskId: "root"),
-                     Node(id: "leaf", projectId: "w", parentTaskId: "child")]
+        let nodes = [Node(id: "root", projectId: "w", parentWorkerSessionId: nil),
+                     Node(id: "child", projectId: "w", parentWorkerSessionId: "root"),
+                     Node(id: "leaf", projectId: "w", parentWorkerSessionId: "child")]
         #expect(TaskHierarchyIndex.visibleOrder(nodes: nodes, expanded: ["root"]) == ["root", "child"])
         #expect(TaskHierarchyIndex.visibleOrder(nodes: nodes, expanded: ["root", "child"]) == ["root", "child", "leaf"])
         let index = TaskHierarchyIndex(nodes: nodes)
-        #expect(index.depthByTaskID["leaf"] == 2)
-        #expect(index.rootByTaskID["leaf"] == "root")
+        #expect(index.depthByWorkerSessionID["leaf"] == 2)
+        #expect(index.rootByWorkerSessionID["leaf"] == "root")
     }
 
     @Test func largeIndexPreservesStableServerOrder() {
         typealias Node = TaskHierarchyIndex.Node
-        let roots = (0..<100).map { Node(id: "p\($0)", projectId: "w", parentTaskId: nil) }
-        let children = (0..<10000).map { Node(id: "c\($0)", projectId: "w", parentTaskId: "p\($0 / 100)") }
+        let roots = (0..<100).map { Node(id: "p\($0)", projectId: "w", parentWorkerSessionId: nil) }
+        let children = (0..<10000).map { Node(id: "c\($0)", projectId: "w", parentWorkerSessionId: "p\($0 / 100)") }
         let index = TaskHierarchyIndex(nodes: roots + children)
         #expect(index.rootIDsByProject["w"] == roots.map(\.id))
         #expect(index.childrenByParentID["p99"]?.count == 100)
@@ -178,7 +186,7 @@ struct TaskHierarchyTests {
     }
 
     @Test func pageUsesExplicitSurfaceAndScope() async throws {
-        for surface in [ClientTaskHierarchyAPI.Surface.local, .pairedDevice] {
+        for surface in [ClientWorkerSessionHierarchyAPI.Surface.local, .pairedDevice] {
             let endpoint = try BackendEndpoint(URL(string: "https://unit-test.invalid")!)
             let transport = BackendTransport(endpoint: endpoint, data: { request in
                 let url = try #require(request.url)
@@ -190,14 +198,14 @@ struct TaskHierarchyTests {
                 let data = Data(#"{"schemaVersion":1,"scope":{"projectId":"project:w","mode":"search","parentLogicalSessionId":"logical:p","queryHash":"hash"},"tasks":[],"ancestors":[],"hasMore":false,"nextCursor":null}"#.utf8)
                 return (data, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
             }, bytes: { _ in throw ClientConnectionError.invalidResponse })
-            let page = try await ClientTaskHierarchyAPI(transport: transport, surface: surface).page(projectID: "project:w", parentLogicalSessionID: "logical:p", query: "中 文&x", pageSize: surface == .local ? 100 : 50)
+            let page = try await ClientWorkerSessionHierarchyAPI(transport: transport, surface: surface).page(projectID: "project:w", parentLogicalSessionID: "logical:p", query: "中 文&x", pageSize: surface == .local ? 100 : 50)
             #expect(page.scope.mode == "search")
             #expect(page.taskHierarchyCapabilities == nil)
         }
     }
 
     @Test func hierarchyRejectsRowsOutsideTheReviewedSessionAndWork() async throws {
-        for surface in [ClientTaskHierarchyAPI.Surface.local, .pairedDevice] {
+        for surface in [ClientWorkerSessionHierarchyAPI.Surface.local, .pairedDevice] {
             for (project, parent, accepted) in [("work:p", "logical:p", true), ("work:q", "logical:p", false),
                                                 ("work:p", "logical:c", false), ("work:p", "logical:q", false)] {
                 let endpoint = try BackendEndpoint(URL(string: "https://unit-test.invalid")!)
@@ -211,7 +219,7 @@ struct TaskHierarchyTests {
                     """
                     return (Data(response.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
                 }, bytes: { _ in throw ClientConnectionError.invalidResponse })
-                let api = ClientTaskHierarchyAPI(transport: transport, surface: surface)
+                let api = ClientWorkerSessionHierarchyAPI(transport: transport, surface: surface)
                 do {
                     let page = try await api.page(projectID: "work:p", parentLogicalSessionID: "logical:p")
                     #expect(accepted)
@@ -225,15 +233,15 @@ struct TaskHierarchyTests {
 
     @Test func visibleOrderKeepsCollapsedRootsAndDeduplicatesExpandedChildren() {
         typealias Node = TaskHierarchyIndex.Node
-        let parent = Node(id: "parent", projectId: "project", parentTaskId: nil)
-        let child = Node(id: "child", projectId: "project", parentTaskId: "parent")
-        let nodes = [child, parent, child, parent, Node(id: "orphan", projectId: "project", parentTaskId: "missing")]
+        let parent = Node(id: "parent", projectId: "project", parentWorkerSessionId: nil)
+        let child = Node(id: "child", projectId: "project", parentWorkerSessionId: "parent")
+        let nodes = [child, parent, child, parent, Node(id: "orphan", projectId: "project", parentWorkerSessionId: "missing")]
         #expect(TaskHierarchyIndex.visibleOrder(nodes: nodes, expanded: []) == ["parent"])
         #expect(TaskHierarchyIndex.visibleOrder(nodes: nodes, expanded: ["parent"]) == ["parent", "child"])
     }
 
     @Test func scopePreservesTheReviewedDirectionAndReceipt() throws {
-        let scope = TaskHierarchyScope(rootTaskId: "task:parent", action: "sync_children", revision: 8, bindingRevision: 2)
+        let scope = TaskHierarchyScope(rootWorkerSessionId: "logical:parent", action: "sync_children", revision: 8, bindingRevision: 2)
         let request = try ClientWorktreePlanRequest(operation: .synchronize, sources: ["worktree:child"], target: "worktree:parent", taskScope: scope, syncStrategy: "auto")
         let body = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any])
         #expect(body["sourceWorktreeIds"] as? [String] == ["worktree:child"])
@@ -241,14 +249,16 @@ struct TaskHierarchyTests {
         #expect(body["syncStrategy"] as? String == "auto")
         let nested = try #require(body["taskScope"] as? [String: Any])
         #expect(nested["action"] as? String == "sync_children")
+        #expect(nested["rootWorkerSessionId"] as? String == "logical:parent")
+        #expect(nested["rootTaskId"] == nil)
         #expect(nested["expectedHierarchyRevision"] as? Int == 8)
         #expect(nested["expectedBindingRevision"] as? Int == 2)
-        let promotion = TaskHierarchyScope(rootTaskId: "task:parent", action: "promote_parent", revision: 8, bindingRevision: 2, receiptId: "receipt:tested")
+        let promotion = TaskHierarchyScope(rootWorkerSessionId: "logical:parent", action: "promote_parent", revision: 8, bindingRevision: 2, receiptId: "receipt:tested")
         #expect(try JSONDecoder().decode(TaskHierarchyScope.self, from: JSONEncoder().encode(promotion)).acceptanceReceiptId == "receipt:tested")
     }
 
     @Test func snapshotAndAcceptanceUseExplicitLocalOrPairedRoutes() async throws {
-        for surface in [ClientTaskHierarchyAPI.Surface.local, .pairedDevice] {
+        for surface in [ClientWorkerSessionHierarchyAPI.Surface.local, .pairedDevice] {
             let endpoint = try BackendEndpoint(URL(string: "https://unit-test.invalid")!)
             let transport = BackendTransport(endpoint: endpoint, data: { request in
                 let url = try #require(request.url)
@@ -262,14 +272,14 @@ struct TaskHierarchyTests {
                     #expect(input["expectedHierarchyRevision"] as? Int == 8)
                     #expect(input["expectedBindingRevision"] as? Int == 2)
                     #expect(input["sourceSessionId"] == nil)
-                    response = Data(#"{"snapshotId":"snapshot:one","parentHeadOid":"abc123","parentTaskId":"task:parent"}"#.utf8)
+                    response = Data(#"{"snapshotId":"snapshot:one","parentHeadOid":"abc123","parentWorkerSessionId":"logical:parent"}"#.utf8)
                 } else {
                     #expect(url.path == prefix + "integration-acceptance")
                     response = Data(#"{"state":"passed","receiptId":"receipt:tested","testedHeadOid":"abc123","canPromote":false,"reason":"CHILDREN_NOT_INTEGRATED"}"#.utf8)
                 }
                 return (response, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
             }, bytes: { _ in throw ClientConnectionError.invalidResponse })
-            let api = ClientTaskHierarchyAPI(transport: transport, surface: surface)
+            let api = ClientWorkerSessionHierarchyAPI(transport: transport, surface: surface)
             let snapshot = try await api.captureIntegrationSnapshot(logicalSessionID: "logical:parent", requestID: "snapshot_request", revision: 8, bindingRevision: 2)
             #expect(snapshot.parentHeadOid == "abc123")
             let status = try await api.acceptance(logicalSessionID: "logical:parent")
