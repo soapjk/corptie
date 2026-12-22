@@ -171,6 +171,7 @@ import { ProjectApplicationService } from "./application/projectApplicationServi
 import { createAndStartWorkerSession } from "./application/taskCreationApplicationService.mjs";
 import { ChildDeliveryApprovalService } from "./application/childDeliveryApprovalService.mjs";
 import { ChildTaskDeliveryService } from "./application/childTaskDeliveryService.mjs";
+import { waitingForConflictRepair } from "./domain/childDeliveryJob.mjs";
 let childTaskDeliveryService = null;
 let taskCoordinationService = null;
 import { SessionRuntimeReleaseService } from "./application/sessionRuntimeReleaseService.mjs";
@@ -2136,7 +2137,10 @@ function makeCoordinationEffectDispatcher() {
       "integration.answer": input => worktreeIntegrationJobService.resumeConflictAnswer(input),
       "child.shadow_blocked": async ({ operationId, revision, updatedAt }) => {
         const operation = await childTaskDeliveryService.repository.getOperation(operationId);
-        if (operation?.state === "blocked" && (updatedAt ? operation.updatedAt === updatedAt : operation.revision === revision)) await shadowSessionService.deliveryBlocked(operation, sessionMailbox);
+        if ((operation?.state === "blocked" || waitingForConflictRepair(operation)) &&
+            (updatedAt ? operation.updatedAt === updatedAt : operation.revision === revision)) {
+          await shadowSessionService.deliveryBlocked(operation, sessionMailbox);
+        }
       },
       "child.reclaim": input => childTaskReclamationService.executeEffect(input),
       "child.purge_page": ({ workerSessionId }) => childTaskReclamationService.purgePage(workerSessionId)

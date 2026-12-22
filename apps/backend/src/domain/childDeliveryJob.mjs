@@ -1,3 +1,10 @@
+// A technical conflict still owns its delivery slot. Keep its job subscription
+// alive while the summary reviews the blocker.
+export function waitingForConflictRepair(operation) {
+  return operation?.state === "waiting" && operation.phase === "code"
+    && operation.errorCode === "CHILD_DELIVERY_CONFLICT_BLOCKED" && operation.actor?.type === "shadow_session";
+}
+
 export function matchesDeliveryJob(job, git) {
   if (!job || !git || job.repositoryId !== git.repositoryId || job.plan?.targetWorktreeId !== git.parentWorktreeId
     || job.plan.sourceWorktreeIds?.length !== 1 || job.plan.sourceWorktreeIds[0] !== git.worktreeId) return false;

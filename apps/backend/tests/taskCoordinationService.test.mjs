@@ -2562,6 +2562,92 @@ async function blockedMergeFixture(t, provider) {
   return {...f,job,git,operation};
 }
 
+async function conflictRepairFixture(t) {
+  const f = await blockedMergeFixture(t);
+  const resolver = f.store.createWorkerSession({
+    projectId:f.project.id, mainAgentId:f.role.agentId, title:"Resolve conflict"
+  }, {}, {processingSource:"child_reclamation", processingJobId:f.job.id});
+  const {sessionId} = f.open("resolver",resolver.id);
+  const port = projectWorkspaceTestStore(f.store);
+  const read = () => port.query("childDeliveryGetOperation",[f.operation.operationId]);
+  const notice = {id:"notice:one", jobId:f.job.id, sessionId, stepId:"step:verify", body:"Missing migration"};
+  const resolution = {workerSessionId:resolver.id, sessionId, status:"running",
+    worktreeId:f.git.worktreeId, decisionNotice:notice};
+  const update = (phase, value = resolution) => f.store.updateWorktreeIntegrationJob(f.job.id,
+    {phase,details:{...f.job.details,conflictResolution:value}});
+  const park = async (job, errorCode="CHILD_DELIVERY_CONFLICT_BLOCKED") =>
+    port.command("childDeliveryPark",[await read(),{errorCode, errorMessage:notice.body},
+      {condition:"job_change",jobId:job.id,status:job.status,phase:job.phase,updatedAt:job.updatedAt}]);
+  const effects = () => f.store.selectAll(`SELECT payload_json FROM coordination_effect_queue
+    WHERE event_type='child.shadow_blocked' AND json_extract(payload_json,'$.input.operationId')=?`,[f.operation.operationId]);
+  return {...f, resolver, port, read, resolution, notice, update, park, effects};
+}
+
+test("a technical conflict wakes its summary once while the original delivery stays subscribed", async t => {
+  const f = await conflictRepairFixture(t);
+  const waiting = await f.park(f.update("conflict_resolution_blocked"));
+  assert.equal(waiting.state,"waiting");
+  assert.equal(f.effects().length,1);
+  assert.equal(JSON.parse(f.effects()[0].payload_json).input.updatedAt,waiting.updatedAt);
+  const subscription = () => f.store.selectOne("SELECT subject FROM coordination_waits WHERE owner=? AND condition='job_change'",[waiting.operationId]);
+  assert.equal(subscription().subject,f.job.id);
+  await f.port.command("childDeliveryRecover",[{stage:"operations"}]);
+  assert.equal(f.effects().length,1);
+  const message = await f.shadow.deliveryBlocked(waiting,f.mailbox);
+  assert.equal((await f.shadow.deliveryBlocked(waiting,f.mailbox)).messageId,message.messageId);
+  const shadowId = f.reference.logicalSessionId;
+  const row = await f.mailbox.raw(shadowId,message.messageId);
+  assert.equal(row.intent,"response_required");
+  assert.ok(row.body.includes(f.resolver.id));
+  assert.ok(row.body.includes(f.notice.stepId));
+  assert.equal(await f.coordinator.pendingShadowReview(shadowId,message.messageId),true);
+  assert.equal(subscription().subject,f.job.id);
+  f.update("conflict_resolution_running",{...f.resolution,decisionNotice:null});
+  assert.equal(await f.coordinator.pendingShadowReview(shadowId,message.messageId),false);
+  assert.equal(await f.shadow.deliveryBlocked(waiting,f.mailbox),null);
+  assert.ok(!subscription());
+  assert.equal((await f.read()).progress.gitJobId,f.job.id);
+});
+
+test("conflict review rejects obsolete notices, mismatched sessions, and paused verification", async t => {
+  const f = await conflictRepairFixture(t);
+  const phase = "conflict_resolution_blocked";
+  const waiting = await f.park(f.update(phase));
+  const notify = () => f.shadow.deliveryBlocked(waiting,f.mailbox);
+  const first = await notify();
+  f.update(phase,{...f.resolution,workerSessionId:f.parent.id});
+  assert.equal(await notify(),null);
+  const otherHead = {...f.job.details.plan,items:[{...f.job.details.plan.items[0],commitHead:"replaced"}]};
+  f.store.updateWorktreeIntegrationJob(f.job.id,{phase,details:{...f.job.details,plan:otherHead,conflictResolution:f.resolution}});
+  assert.equal(await notify(),null);
+  f.update(phase,{...f.resolution,decisionNotice:{...f.notice,id:"notice:two",body:"Different dependency"}});
+  assert.equal(await f.coordinator.pendingShadowReview(f.reference.logicalSessionId,first.messageId),false);
+  f.store.db.run(`INSERT INTO verification_budgets
+    (instruction_id,worker_session_id,session_id,limit_count,enabled,pause_reason,created_at)
+    VALUES(?,?,?,1,1,'budget',?)`,[f.resolver.id,f.resolver.id,f.resolver.id,new Date().toISOString()]);
+  assert.equal(await notify(),null);
+  f.store.db.run("UPDATE verification_budgets SET pause_reason='user' WHERE instruction_id=?",[f.resolver.id]);
+  assert.equal(await notify(),null);
+  f.store.db.run("UPDATE verification_budgets SET pause_reason=NULL WHERE instruction_id=?",[f.resolver.id]);
+  const second = await notify();
+  assert.notEqual(second.messageId,first.messageId);
+  f.store.db.run(`UPDATE agent_operations SET execution_evidence_json=json_set(COALESCE(execution_evidence_json,'{}'),
+    '$.manualChildStop',json_object('actor','user','occurredAt',?)) WHERE operation_id=?`,
+    [new Date().toISOString(),f.dispatch.operation_id]);
+  assert.equal(await f.coordinator.pendingShadowReview(f.reference.logicalSessionId,second.messageId),false);
+  assert.equal(await notify(),null);
+});
+
+test("ordinary merge waits and pending user decisions do not request technical repair", async t => {
+  const f = await conflictRepairFixture(t);
+  for (const [phase,code] of [["conflict_resolution_running","CHILD_DELIVERY_RESOLVING_CONFLICT"],
+    ["conflict_waiting_for_user","CHILD_DELIVERY_CONFLICT_DECISION"]]) {
+    const waiting = await f.park(f.update(phase),code);
+    assert.equal(await f.shadow.deliveryBlocked(waiting,f.mailbox),null);
+  }
+  assert.equal(f.effects().length,0);
+});
+
 for (const provider of ["codex-app-server","claude-sdk","openclacky"]) {
   test(`a shadow can inspect a pinned merge and route its review separately from ordinary messages (${provider})`, async t => {
     const f = await blockedMergeFixture(t, provider);

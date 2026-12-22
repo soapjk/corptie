@@ -4,7 +4,7 @@ import { acceptsChildDeliveryEvent } from "../domain/coordinationEventInterests.
 import { isDescendant } from "../domain/sessionAuthorization.mjs";
 import { cleanupSessionBlocker } from "./taskWorktreeInspectionDomain.mjs";
 import { integrationOccupiesWorktree } from "../domain/worktreeIntegrationOccupancy.mjs";
-import { matchesDeliveryJob, waitingForDeliveryResource } from "../domain/childDeliveryJob.mjs";
+import { matchesDeliveryJob, waitingForConflictRepair, waitingForDeliveryResource } from "../domain/childDeliveryJob.mjs";
 import { parkCoordinationEffect } from "./coordinationWaits.mjs";
 import { unresolvedMergeTarget } from "../application/worktreeExecutionBarrier.mjs";
 import { readWorkerSessionActiveStartup } from "./projectWorkspaceDataQueries.mjs";
@@ -357,6 +357,9 @@ export class ChildTaskDeliveryDatabaseService {
     resetDeliveryWake(this.store,slot.effectId);
     parkCoordinationEffect(this.store, {kind:"child.delivery",input,identity:input,owner:next.operationId,
       condition:subject && wait.condition, subject, resource:wait.resource, readyAt:wait.readyAt});
+    if (subject && wait.condition === "job_change" && subject === next.progress.gitJobId && waitingForConflictRepair(next)) {
+      this.onShadowBlocked(next);
+    }
     return next;
   }
   advance(operation,patch) {
@@ -431,8 +434,13 @@ export class ChildTaskDeliveryDatabaseService {
       return finish(rows,'effect_id','operations');
     }
     if(stage==='operations'){
-      const rows=this.store.selectAll("SELECT operation_id FROM child_session_delivery_operations WHERE operation_id>? AND state IN ('queued','running','waiting') ORDER BY operation_id LIMIT 10",[after]);
+      const rows=this.store.selectAll("SELECT operation_id,error_code FROM child_session_delivery_operations WHERE operation_id>? AND state IN ('queued','running','waiting') ORDER BY operation_id LIMIT 10",[after]);
       for (const row of rows) {
+        // A previous host could park the job without notifying its reviewer.
+        if (row.error_code === "CHILD_DELIVERY_CONFLICT_BLOCKED") {
+          const operation = this.getOperation(row.operation_id);
+          if (waitingForConflictRepair(operation)) this.onShadowBlocked(operation);
+        }
         const wait = this.store.selectOne("SELECT effect_id FROM coordination_waits WHERE owner=? AND condition='session_idle'",[row.operation_id]);
         if (wait && !this.cleanupBlocker(this.getOperation(row.operation_id))) {
           this.store.db.run("DELETE FROM coordination_waits WHERE effect_id=?",[wait.effect_id]);
