@@ -252,7 +252,9 @@ struct SessionSyncProjection {
                 default: throw SyncMergeError.unsupported
                 }
             }
-            if role == "assistant" { fields["presentationRole"] = .string(phase == "final" ? "final_answer" : "commentary") }
+            // A partial body can already be the final answer. Keep the same
+            // presentation as timeline.upsert while more text is arriving.
+            if role == "assistant", phase == "final" { fields["presentationRole"] = .string("final_answer") }
             for key in ["createdAt", "images", "rawMetadataJSON"] where op[key] != .null { fields[key] = op[key] }
             put(try SyncValue.object(fields).decode(ClientMessage.self))
             contentBaseline = phase == "partial" ? revision.map { (id, $0) } : nil

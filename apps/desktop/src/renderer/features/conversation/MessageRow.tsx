@@ -2,7 +2,7 @@ import { isValidElement, memo, useEffect, useRef, useState, type ReactNode } fro
 import Markdown from 'react-markdown'
 import gfm from 'remark-gfm'
 import { Check, ChevronRight, Circle, CircleAlert, CircleCheck, CircleDot, Copy, ListChecks, PencilLine, Quote, Terminal } from 'lucide-react'
-import type { Message } from '../../../bridge/api'
+import { isStreamingStatus, type Message } from '../../../bridge/api'
 import { cn, IconButton } from '../../ui/common'
 import { CancelQueued, Decision } from './Decision'
 import { Attachment } from './Attachment'
@@ -73,12 +73,13 @@ export const MessageRow = memo(function MessageRow({ row, id, focused, live, col
 }) {
   const user = row.type === 'userMessage'
   const execution = row.steps || row.tool || ['toolCall','toolExecution','toolResult','commandExecution','coordinationProgress'].includes(row.type)
-  const running = row.status === 'running' || row.presentationRole === 'commentary'
+  const progress = row.presentationRole === 'commentary' || (row.status === 'running' && row.presentationRole !== 'final_answer')
+  const running = progress || (row.type === 'agentMessage' && isStreamingStatus(row.status))
   const decision = row.options?.length || row.question || row.type === 'collaborationConfirmation' || row.presentationRole === 'collaboration_confirmation'
   return <div className={cn('message', user && 'mine', focused && 'match')} data-message={row.id}>
     {row.withdrawn ? <small className="muted">消息已撤回</small> : decision ?
       <Decision row={row} id={id} live={live} collaboration={collaboration}/> : execution ? <Execution row={row}/> :
-    <article className={cn(user ? 'bubble' : 'reply', running && 'progress-text')}>
+    <article className={cn(user ? 'bubble' : 'reply', progress && 'progress-text')}>
       {!!row.attachments?.length && <div className="media-grid">{row.attachments.map((file, index) =>
         <Attachment id={id} item={row.id} key={index + file} index={index} label={file}/>)}</div>}
       {row.audio?.map((clip, index) => <Attachment id={id} item={row.id} key={index} index={index}

@@ -115,10 +115,16 @@ struct ConversationNativeRowBuilder {
         let messageStatus: UserMessageStatusPresentation?
         var images: [ChatTimelineImage] = []
         var scheduledTrigger: ScheduledTriggerPresentation?
+        var isStreamingReply = false
         switch entry.kind {
         case .message(let item):
             let presentationKind = ConversationPresentationKind.resolve(type: item.type, presentationRole: item.presentationRole)
             let isCollaborationMessage = presentationKind == .collaborationMessage || presentationKind == .collaborationConfirmation
+            if item.type == "agentMessage", !isCollaborationMessage {
+                let active = ["running", "inprogress", "in_progress", "streaming"]
+                isStreamingReply = active.contains(item.turnStatus.lowercased())
+                    && (item.status.map { active.contains($0.lowercased()) } ?? true)
+            }
             if item.sourceType == "local_delivery_failed" {
                 messageStatus = UserMessageStatusPresentation(authoritativeStatus: nil, legacyStatus: nil, localDeliveryState: item.status == "unknown" ? "送达状态未确认" : "发送失败", processingError: item.processingError)
             } else {
@@ -194,7 +200,7 @@ struct ConversationNativeRowBuilder {
                 from: MessageImageGalleryLayout.bodyText(ConversationMessageImageReference.removing(
                         parsedImages.filter { markdownImageSources.contains($0.source) },
                         from: presentedText), hasImages: !images.isEmpty),
-                baseDirectory: workingDirectory
+                baseDirectory: workingDirectory, streaming: isStreamingReply
             )
             let isOrdinaryMessage = !isCollaborationMessage && specialEvent == nil
                 && (item.type == "userMessage" || item.type == "agentMessage")
@@ -411,11 +417,7 @@ struct ConversationNativeRowBuilder {
                item.type == "userMessage" || item.type == "agentMessage" {
                 row.memorySourceItemIDs = [item.id]
             }
-            if item.type == "agentMessage", !isCollaboration {
-                let active = ["running", "inprogress", "in_progress", "streaming"]
-                row.isStreamingReply = active.contains(item.turnStatus.lowercased())
-                    && (item.status.map { active.contains($0.lowercased()) } ?? true)
-            }
+            row.isStreamingReply = isStreamingReply
             row.showsReplyActions = item.coordinationEvent == nil && item.type == "agentMessage" && item.presentationRole == "final_answer"
                 && item.messageOrigin != "scheduled_task"
                 && ["complete", "completed", "interrupted", "cancelled", "canceled", "failed"].contains(item.turnStatus)

@@ -515,6 +515,44 @@ struct SessionSyncTests {
         await window.close()
     }
 
+    @Test(arguments: ["final_answer", "commentary"])
+    func liveAndCommittedStreamingMessageKeepTheSameRole(_ role: String) async throws {
+        let socket = TestSessionSocket()
+        let client = SessionSyncClient(connect: { socket }, history: { _, _ in throw CancellationError() })
+        let window = await client.openSession("s1")
+        let sub = try await socket.handshake()
+        socket.push(["type": .string("snapshot"), "subscriptionId": .string(sub),
+                     "revision": .string("1"), "snapshot": .object(["items": .array([])])])
+        socket.push(["type": .string("caughtUp"), "subscriptionId": .string(sub), "revision": .string("1")])
+        let item: [String: SyncValue] = ["id": .string("m"), "turnId": .string("t"), "type": .string("agentMessage"),
+                                         "status": .string("inProgress"), "presentationRole": .string(role)]
+        var liveItem = item
+        liveItem["text"] = .string("你")
+        let live = SyncValue.object(["op": .string("timeline.upsert"), "itemId": .string("m"), "item": .object(liveItem)])
+        socket.push(["type": .string("live"), "subscriptionId": .string(sub), "operation": live])
+        for await update in window.updates where update.messages.first?.id == "m" {
+            #expect(update.messages.first?.presentationRole == role)
+            #expect(update.revision == "1")
+            break
+        }
+        let upsert = SyncValue.object(["op": .string("message.upsert"), "messageId": .string("m"), "turnId": .string("t"),
+                                       "role": .string("assistant"), "phase": .string("partial"), "text": .string("你"), "item": .object(item)])
+        let append = try json(#"{"op":"message.append","messageId":"m","turnId":"t","baseContentRevision":"2","contentRevision":"3","text":"好"}"#)
+        for (revision, op) in [(2, upsert), (3, append)] {
+            let cursor = SyncValue.string(String(revision))
+            socket.push(["type": .string("delta"), "subscriptionId": .string(sub), "baseRevision": .string(String(revision - 1)),
+                         "revision": cursor, "changes": .array([.object(["revision": cursor, "ops": .array([op])])])])
+            for await update in window.updates where update.revision == String(revision) {
+                #expect(update.messages.count == 1)
+                #expect(update.messages.first?.presentationRole == role)
+                #expect(update.messages.first?.text == (revision == 2 ? "你" : "你好"))
+                break
+            }
+        }
+        await window.close()
+        await client.shutdown()
+    }
+
     @Test func committedResultSupersedesLiveToolEvenIfCompletionWasMissed() async throws {
         let socket = TestSessionSocket()
         let client = SessionSyncClient(connect: { socket }, history: { _, _ in throw CancellationError() })

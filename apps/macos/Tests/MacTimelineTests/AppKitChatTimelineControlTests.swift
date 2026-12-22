@@ -5327,7 +5327,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         return (window, scrollView, tableView, coordinator, state)
     }
 
-    private func row(
+    func row(
         id: String,
         revision: Int = 0,
         text: String = "",
@@ -5371,7 +5371,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         return view.subviews.lazy.compactMap { self.textField(in: $0, identifier: identifier) }.first
     }
 
-    private func textView(in view: NSView, identifier: String) -> NativeTimelineTextView? {
+    func textView(in view: NSView, identifier: String) -> NativeTimelineTextView? {
         if let textView = view as? NativeTimelineTextView,
            textView.identifier?.rawValue == identifier { return textView }
         return view.subviews.lazy.compactMap { self.textView(in: $0, identifier: identifier) }.first
@@ -5438,7 +5438,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
     // Two main-queue turns can't tell us whether a background renderer has
     // installed the row yet. Wait for mounted bodies and their geometry, never
     // for a particular scroll offset or for the assertion's expected content.
-    private func settleTimeline(in window: NSWindow, file: StaticString = #filePath, line: UInt = #line) async {
+    func settleTimeline(in window: NSWindow, file: StaticString = #filePath, line: UInt = #line) async {
         func hasWork(_ view: NSView) -> Bool {
             if let cell = view as? AppKitSharedMessageTextCell { return cell.isPreparingBody }
             if let table = view as? TelegramTimelineTableView, table.hasPendingRowPlan || table.hasPendingResize { return true }

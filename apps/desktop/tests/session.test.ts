@@ -1,6 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { initial, overlay, project, page } from '../src/client/session'
 import { decodeInvite } from '../src/main/connection'
 import { Parts } from '../src/main/stream'
@@ -9,6 +11,7 @@ import { Preview } from '../src/main/preview'
 import { fit, docked, sidebar, sidebarLimit } from '../src/renderer/features/console/layout'
 import { outline, previewCount } from '../src/renderer/features/console/outline'
 import { around, first, prepend, update } from '../src/renderer/features/conversation/timeline'
+import { MessageRow } from '../src/renderer/features/conversation/MessageRow'
 import type { Update } from '../src/bridge/api'
 
 const cases = JSON.parse(readFileSync(new URL('../../backend/tests/fixtures/session-sync-v1.json', import.meta.url), 'utf8'))
@@ -52,6 +55,32 @@ function delta(base: string, ops: unknown[]) {
   return { type: 'delta', baseRevision: base, sessionId: 's', revision, changes: [{ revision, ops }] }
 }
 const upsert = { op: 'message.upsert', messageId: 'm', turnId: 'a', role: 'assistant', phase: 'partial', text: '你' }
+test('committed streaming replies keep their live role and accept further live text', () => {
+  const render = (state: ReturnType<typeof start>) => renderToStaticMarkup(createElement(MessageRow, {
+    row: state.rows.get('m')!, id: 's', focused: false, live: true, collaboration: false, cancelQueued: false, insert: () => {}
+  }))
+  for (const [presentationRole, status] of [
+    ['final_answer', 'inProgress'], ['final_answer', 'streaming'], ['final_answer', 'running'], ['commentary', 'inProgress']
+  ]) {
+    const item = { id: 'm', turnId: 'a', type: 'agentMessage', presentationRole, status }
+    const live = (text: string) => ({ op: 'timeline.upsert', itemId: 'm', item: { ...item, text } })
+    const state = start()
+    const first = overlay(state, live('你'))
+    const committed = project(state, delta(state.revision!, [{ ...upsert, item }]))
+    assert.equal(first.rows.get('m')?.presentationRole, presentationRole)
+    assert.equal(committed.rows.get('m')?.presentationRole, presentationRole)
+    const body = render(first)
+    assert.equal(render(committed), body)
+    assert.equal(body.includes('progress-text'), presentationRole === 'commentary')
+    assert.doesNotMatch(body, /message-actions/)
+    assert.equal(overlay(committed, live('你好')).rows.get('m')?.text, '你好')
+    const done = project(committed, delta(committed.revision!, [
+      { ...upsert, phase: 'final', item: { ...item, status: 'completed', presentationRole: 'final_answer' }, text: '完成' }
+    ]))
+    assert.equal(overlay(done, live('旧片段')), done)
+    assert.match(render(done), /message-actions/)
+  }
+})
 test('large string revisions, matching append and atomic recovery from gaps', () => {
   const state = start()
   const d = delta(state.revision!, [upsert])
