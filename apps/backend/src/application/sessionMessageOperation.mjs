@@ -4,6 +4,7 @@ import { logError } from "../utils/errorDiagnostics.mjs";
 import { isMissingProviderSession } from "./automaticSessionRecovery.mjs";
 import { randomUUID } from "node:crypto";
 import { isUserConversation, normalizeConversationMessage, userMessageWaitDecision } from "./conversationMessage.mjs";
+import { fileDisplayText } from "./conversationFile.mjs";
 import { AGENT_PROVIDER_CAPABILITIES, validateConversationSendReceipt } from "../agent-provider/contracts.mjs";
 import { assertAgentWorkSessionReference, shouldReportAgentWorkQueued } from "../utils/agentWorkQueue.mjs";
 import { normalizeSessionMessageLatencyTrace, logSessionMessageLatency } from "../utils/sessionMessageLatency.mjs";
@@ -85,7 +86,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
     ?? await beforeMessageDispatch(() => requireSessionReference(sessionId, { includeLogicalRoute: true }));
   const directAdmission = !options.fromAgentWorkQueue && !options.agentTask && isUserConversation({ kind: "user", source });
   const slashCommand = parseSlashCommand(value);
-  if (message.audio && (slashCommand || isClearCommand(value))) {
+  if ((message.audio || message.files) && (slashCommand || isClearCommand(value))) {
     throw Object.assign(new Error("请单独发送斜杠命令。"), { code: "INVALID_COMMAND_ARGUMENTS", statusCode: 400 });
   }
   if (!directAdmission || slashCommand || isClearCommand(value)) store.assertOrdinarySendAllowed?.(reference);
@@ -411,7 +412,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
 }
 
 async function resolveConfirmation(reference, message, source) {
-  if (message.audio || message.images.length) return null;
+  if (message.audio || message.files || message.images.length) return null;
   const reply = collaborationConfirmationReply(message.text);
   if (!reply) return null;
   const sessionId = reference.logicalSessionId ?? reference.sessionId;
@@ -523,6 +524,7 @@ function collaborationConfirmationReply(value) {
 async function resolvedConversationMessage(reference, input, latencyTrace) {
   let message = normalizeConversationMessage(input);
   const startedAt = Date.now();
+  if (message.files) message = { ...message, resolvedFiles: await chatResourceService.resolveFiles(reference, message.files) };
   if (message.audio) message = { ...message, audio: await chatResourceService.resolveAudio(reference, message.audio) };
   if (!message.images.length) return message;
   logSessionMessageLatency(latencyTrace, "attachments_started", { count: message.images.length });
@@ -558,7 +560,7 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
     ? await beforeMessageDispatch(() => chatResourceService.bindMessageImages(reference, normalized))
     : normalized;
   const activeRun = sessionHasActiveRun(session);
-  const active = !pinned && !normalized.audio && (!sessionApplicationService.publishedContexts || sessionApplicationService.publishedContexts.current(reference))
+  const active = !pinned && !normalized.audio && !normalized.files && (!sessionApplicationService.publishedContexts || sessionApplicationService.publishedContexts.current(reference))
     && admitActiveUserMessage && (source.clientReceipt || ["desktop", "feishu"].includes(source.type)) && (!activeRun || freshIntent && reference?.ordinaryDispatch) && !parseParentChildStop(message)
     && reference && reference === sessionBindingReadinessProbe.activeReference?.(session.id);
   const agent = active && session.agentId ? { agentId: session.agentId }
@@ -602,7 +604,7 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
   const mode = reference && sessionApplicationService.coordinationTurns
     ? await sessionApplicationService.coordinationTurns.enabled(reference, source) : undefined;
   const liveItem = {
-    id: messageId, type:"userMessage", title:admission.title, text:message.text, images:message.images,
+    id: messageId, type:"userMessage", title:admission.title, text:fileDisplayText(message.text, message.files), images:message.images,
     turnId:`delivery:${deliveryId}`, turnStatus:"inProgress", createdAt:admission.createdAt,
     rawMetadataJSON: source.syncCommandId ? JSON.stringify({commandId:source.syncCommandId,clientMessageId:source.syncClientMessageId}) : null
   };

@@ -14,6 +14,11 @@ public final class ComposerVoiceDraft {
         public let clip: ClientVoiceClip
         let peaks: [Float]
 
+        public nonisolated static func importFile(_ url: URL, model: String) async throws -> Entry {
+            let clip = try await VoiceCapture.shared.importClip(at: url, model: model)
+            return await prepare(clip)
+        }
+
         nonisolated static func prepare(_ clip: ClientVoiceClip) async -> Entry {
             await Task.detached(priority: .userInitiated) {
                 let peaks = clip.data.withUnsafeBytes { bytes -> [Float] in
@@ -91,6 +96,14 @@ public final class ComposerVoiceDraft {
         if entries.isEmpty && !busy { entries = submitted }
     }
 
+    public func appendImported(_ entry: Entry) -> Bool {
+        guard !busy, entries.count < ComposerShellMetrics.maximumAttachments,
+              entries.first.map({ $0.clip.model == entry.clip.model }) ?? true else { return false }
+        entries.append(entry)
+        failure = nil
+        return true
+    }
+
     func togglePreview(_ entry: Entry) {
         if previewID == entry.id && preview.task != nil { preview.stop(); previewID = nil; return }
         let previous = preview.task
@@ -150,8 +163,7 @@ public final class ComposerVoiceDraft {
                 var imported: [Entry] = []
                 for url in urls {
                     try Task.checkCancellation()
-                    let clip = try await VoiceCapture.shared.importClip(at: url, model: selected)
-                    imported.append(await Entry.prepare(clip))
+                    imported.append(try await Entry.importFile(url, model: selected))
                 }
                 guard token == id else { return }
                 entries.append(contentsOf: imported)

@@ -212,7 +212,7 @@ struct SessionSyncTests {
                 let reply: [String: Any]
                 if url.lastPathComponent == "capabilities" {
                     reply = ["schemaVersion": 1, "sessionId": "s1", "readMessages": true, "currentModel": "voice",
-                        "send": ["available": true], "stop": ["available": false], "sendAudio": true, "sendImages": true,
+                        "send": ["available": true], "stop": ["available": false], "sendAudio": true, "sendImages": true, "sendFiles": true,
                         "reliableMessages": ["version": 1, "messageIdentityVersion": 2, "maximumAgeSeconds": 604800],
                         "imageUploads": ["version": 1, "maximumImages": 8, "maximumBytes": 20971520,
                                          "chunkBytes": 524288, "maximumAgeSeconds": 604800]]
@@ -225,9 +225,11 @@ struct SessionSyncTests {
                     let body = try JSONSerialization.jsonObject(with: data) as! [String: Any]
                     let begin = request.httpMethod == "POST"
                     let uploadID = try #require(begin ? body["uploadId"] as? String : url.lastPathComponent)
-                    #expect(["request_voice-0", "request_voice-audio", "request_voice-audio-1"].contains(uploadID))
+                    let names = ["request_voice-0": "test.png", "request_voice-audio": "voice.wav",
+                                 "request_voice-audio-1": "voice.wav", "request_voice-file-0": "notes.md"]
+                    #expect(names[uploadID] != nil)
                     if begin {
-                        #expect(body["fileName"] as? String == (uploadID == "request_voice-0" ? "test.png" : "voice.wav"))
+                        #expect(body["fileName"] as? String == names[uploadID])
                     } else {
                         #expect(request.httpMethod == "PUT")
                         #expect(data.count <= 720 * 1024)
@@ -251,7 +253,7 @@ struct SessionSyncTests {
                 return try await api.sendSynchronized(using: client, sessionID: "s1", commandID: "request_voice",
                     messageID: "msg", createdAt: "now", text: "compare",
                     images: [ClientDraftImage(fileName: "test.png", data: clip.data)],
-                    mentions: [], voices: [clip, clip]) {}
+                    mentions: [], voices: [clip, clip], files: [.init(fileName: "notes.md", data: clip.data)]) {}
             } catch { socket.close(); throw error }
         }
         var outgoing = socket.outgoing.stream.makeAsyncIterator()
@@ -262,6 +264,10 @@ struct SessionSyncTests {
         #expect(audio.map { $0["model"].text } == ["voice", "voice"])
         #expect(audio.map { $0["uploadId"].text } == ["request_voice-audio", "request_voice-audio-1"])
         #expect(frame["params"]["imageUploadIds"].items.map(\.text) == ["request_voice-0"])
+        let files = frame["params"]["fileUploads"].items
+        #expect(files.map { $0["uploadId"].text } == ["request_voice-file-0"])
+        #expect(files.map { $0["fileName"].text } == ["notes.md"])
+        #expect(files.map { $0["sha256"].text } == [sha])
         #expect(try JSONEncoder().encode(frame).count < 1024)
         socket.push(["type": .string("receipt"), "commandId": .string("request_voice"),
                      "status": .string("accepted"), "messageId": .string("client:accepted")])

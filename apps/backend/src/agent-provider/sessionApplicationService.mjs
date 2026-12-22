@@ -1,4 +1,5 @@
 import { unsupportedAudio } from "../application/voiceClip.mjs";
+import { providerFileMessage } from "../application/conversationFile.mjs";
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { randomUUID } from "node:crypto";
 import { usesFixedToolGateway } from "./toolSchemaCapabilities.mjs";
@@ -933,7 +934,7 @@ export class SessionApplicationService {
         dispatchReference.providerId,
         AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND,
         dispatchReference,
-        message,
+        providerFileMessage(message),
         sessionContext ? { ...context, sessionContext } : context
       );
     } catch (error) {

@@ -15,6 +15,7 @@ struct ComposerEditorSurface: View {
     @Binding var hasSendableText: Bool
     @Binding var selectedMentions: [ConversationMention]
     let onPasteImages: (NSPasteboard) -> Bool
+    var onDropAttachments: ((ComposerAttachmentInput) -> Void)? = nil
     let onSubmit: (ComposerDraftBuffer.Submission) -> Void
 
     @State private var inputHeight = ComposerInputLayout.minimumHeight
@@ -45,6 +46,7 @@ struct ComposerEditorSurface: View {
                 if abs(inputHeight - nextHeight) > 0.5 { inputHeight = nextHeight }
             },
             onPasteImages: onPasteImages,
+            onDropAttachments: onDropAttachments,
             onMentionQueryChange: updateMentionQuery,
             onMentionAnchorChange: { if acceptsPresentationUpdates { mentions.anchorPoint = $0 } },
             onMentionCommand: handleMentionCommand,

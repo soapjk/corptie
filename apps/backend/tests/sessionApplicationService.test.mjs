@@ -323,6 +323,20 @@ test("an authorized channel sends on the prepared route even while receipt stora
   assert.equal((await sending).accepted,true);
 });
 
+test("provider-neutral file delivery adds host-resolved metadata only at dispatch", async () => {
+  const { calls, service } = fixture();
+  const file = { fileName: "notes.md", byteLength: 2, sha256: "a".repeat(64) };
+  const message = { text: "read", files: [file], images: [] };
+  const resolvedFiles = [{ fileName: file.fileName, path: "/managed/session/abc.md" }];
+  await service.sendMessage("logical-a", { ...message, resolvedFiles }, { source: "desktop" });
+  const sent = calls.find(([action]) => action === "send")[2];
+  assert.equal(sent.text.split("\n")[0], "read");
+  assert.deepEqual(JSON.parse(sent.text.split("\n").at(-1)), resolvedFiles);
+  assert.equal(message.text, "read");
+  await assert.rejects(service.sendMessage("logical-a", message), { code: "INVALID_FILE_ATTACHMENT" });
+  assert.equal(calls.filter(([action]) => action === "send").length, 1);
+});
+
 test("Session application service resolves stable logical ids before Provider calls", async () => {
   const { calls, service } = fixture();
   const receipt = await service.sendMessage("logical-a", "hello", { source: "desktop" });

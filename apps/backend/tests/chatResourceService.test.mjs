@@ -21,6 +21,27 @@ async function importFixture(t) {
   return { root, sourcePath, service, reference, input };
 }
 
+test("opaque files use immutable Session-owned bytes and reject missing or changed content", async t => {
+  const { service, reference, root } = await importFixture(t);
+  const data = Buffer.from([0, 1, 2, 255]);
+  const upload = { fileName: "同名.unknown", sha256: sha256(data) };
+  const file = await service.importFile(reference, data, upload);
+  assert.deepEqual(file, { ...upload, byteLength: data.length });
+  assert.deepEqual(await service.importFile(reference, data, upload), file);
+  await assert.rejects(service.importFile(reference, data, { ...upload, fileName: "../outside" }), { code: "INVALID_FILE_ATTACHMENT" });
+  const other = { logicalSessionId: "logical:other" };
+  await assert.rejects(service.resolveFiles(other, [file]), { code: "INVALID_FILE_ATTACHMENT" });
+  const restarted = new ChatResourceService({ environmentRoot: root });
+  await restarted.initialize();
+  const [resolved] = await restarted.resolveFiles(reference, [file]);
+  assert.deepEqual(await readFile(resolved.path), data);
+  await writeFile(resolved.path, Buffer.alloc(data.length));
+  await assert.rejects(restarted.resolveFiles(reference, [file]), { code: "INVALID_FILE_ATTACHMENT", dispatchState: "not_sent" });
+  await assert.rejects(service.importFile(reference, data, upload), { code: "INVALID_FILE_ATTACHMENT" });
+  await service.reclaimSession(reference);
+  await assert.rejects(readFile(resolved.path), { code: "ENOENT" });
+});
+
 test("lost image import responses recover the same receipt after restart without the source file", async t => {
   const f = await importFixture(t);
   const original = await f.service.importImage(f.reference, f.input);

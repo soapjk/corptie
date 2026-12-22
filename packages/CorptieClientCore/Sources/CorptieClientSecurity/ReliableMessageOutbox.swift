@@ -16,6 +16,8 @@ public struct ReliableOutgoingMessage: Codable, Sendable, Identifiable {
     public let enqueuedAt: Date
     public let text: String
     public let images: [ClientDraftImage]
+    private let fileAttachments: [ClientDraftFile]?
+    public var files: [ClientDraftFile] { fileAttachments ?? [] }
     private let voice: VoicePayload?
     public var voices: [ClientVoiceClip] { voice?.clips ?? [] }
 
@@ -72,12 +74,14 @@ public struct ReliableOutgoingMessage: Codable, Sendable, Identifiable {
     }
 
     public init(serverID: String, deviceID: String, sessionID: String, displaySessionID: String,
-                text: String, images: [ClientDraftImage] = [], voices: [ClientVoiceClip] = [], mentions: [ClientDraftMention] = [],
+                text: String, images: [ClientDraftImage] = [], voices: [ClientVoiceClip] = [], files: [ClientDraftFile] = [],
+                mentions: [ClientDraftMention] = [],
                 id: String = UUID().uuidString, createdAt: String = Date().ISO8601Format(),
                 messageIdentityVersion: Int? = 2, resumeQueueGeneration: Int? = nil) {
         self.id = id; self.serverID = serverID; self.deviceID = deviceID
         self.sessionID = sessionID; self.displaySessionID = displaySessionID
         self.voice = voices.isEmpty ? nil : VoicePayload(voices)
+        self.fileAttachments = files.isEmpty ? nil : files
         self.createdAt = createdAt; self.text = text; self.images = images; self.mentions = mentions
         enqueuedAt = Date()
         self.messageIdentityVersion = messageIdentityVersion
@@ -219,7 +223,7 @@ public actor ReliableMessageOutbox {
                   previous.sessionID == message.sessionID, previous.createdAt == message.createdAt,
                   previous.displaySessionID == message.displaySessionID, previous.enqueuedAt == message.enqueuedAt,
                   previous.resumeQueueGeneration == message.resumeQueueGeneration,
-                  previous.text == message.text, previous.voices == message.voices,
+                  previous.text == message.text, previous.voices == message.voices, previous.files == message.files,
                   previous.messageIdentityVersion == message.messageIdentityVersion,
                   previous.images.count == message.images.count,
                   zip(previous.images, message.images).allSatisfy({ pair in

@@ -202,6 +202,10 @@ export function startClientDeviceGateway({
         runAt: schedule.runAt, expiresAt: schedule.expiresAt,
         ...(schedule.intervalSeconds ? { intervalSeconds: schedule.intervalSeconds } : {})
       }, pairedDeviceActor(identity)),
+      files: developmentPreview ? null : {
+        import: async (id, bytes, upload, reference) => chatResourceService.importFile(
+          reference ?? await requireAsyncSessionReference(id), bytes, upload)
+      },
       audio: {
         read: async (id, clip) => readVoiceClip(await chatResourceService.resolveAudio(
           await requireAsyncSessionReference(id), clip)),

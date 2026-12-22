@@ -1,5 +1,6 @@
 import { voiceClips, validateAudioUpload, unsupportedAudio, invalidAudio, maximumVoiceBytes } from "./voiceClip.mjs";
 import { uploadPins } from "./attachmentPin.mjs";
+import { fileUploads, invalidFile } from "./conversationFile.mjs";
 import { logSessionMessageLatency } from "../utils/sessionMessageLatency.mjs";
 import { createHash } from "node:crypto";
 import { deviceError } from "./clientDeviceAuthority.mjs";
@@ -28,7 +29,7 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
   const receivedAt = Date.now();
   if (!api.admitReliableMessage) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
   if (!input || Array.isArray(input) || input.schemaVersion !== 1
-      || Object.keys(input).some(key => !["schemaVersion", "requestId", "createdAt", "text", "images", "imageUploadIds", "imagePins", "audioUpload", "mentions"].includes(key))
+      || Object.keys(input).some(key => !["schemaVersion", "requestId", "createdAt", "text", "images", "imageUploadIds", "imagePins", "audioUpload", "fileUploads", "mentions"].includes(key))
       || !/^[A-Za-z0-9_-]{8,128}$/.test(input.requestId ?? "")
       || typeof input.text !== "string" || input.text.length > 16000 || parseSlashCommand(input.text)) {
     throw deviceError("INVALID_MESSAGE", 400);
@@ -40,14 +41,19 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
   const pins = uploadPins(input.imagePins, uploadIds.length);
   const audio = voiceClips(input.audioUpload);
   for (const upload of audio) validateAudioUpload(upload);
-  const allIds = [...uploadIds, ...audio.map(clip => clip.uploadId)];
-  if (audio.length && (allIds.length + (input.images?.length ?? 0) > 8 || new Set(allIds).size !== allIds.length)) throw invalidAudio();
+  const files = fileUploads(input.fileUploads);
+  const allIds = [...uploadIds, ...audio.map(clip => clip.uploadId), ...files.map(file => file.uploadId)];
+  if (allIds.length + (input.images?.length ?? 0) > 8 || new Set(allIds).size !== allIds.length) {
+    if (files.length) throw invalidFile();
+    if (audio.length) throw invalidAudio();
+    throw deviceError("INVALID_MESSAGE", 400);
+  }
   // Accepted requests reconcile before staging is read: clients can release
   // uploads after the durable receipt without making a lost-ACK retry fail.
   const intentTime = syncIntent ? [syncIntent.clientMessageId, syncIntent.createdAt ?? null] : input.createdAt;
   const images = input.images ?? [];
   const mentions = input.mentions ?? [];
-  if (!validImages(images) || (!input.text.trim() && !images.length && !uploadIds.length && !audio.length)
+  if (!validImages(images) || (!input.text.trim() && !images.length && !allIds.length)
       || !Array.isArray(mentions) || mentions.length > 8 || mentions.some(mention => !mention
         || Object.keys(mention).some(key => !["targetType", "targetId", "displayName"].includes(key))
         || !["project", "session", "skill", "mcp"].includes(mention.targetType)
@@ -64,7 +70,9 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
   const imageIntent = uploadIds.length ? ["uploads", uploadIds, ...(pins ? [pins] : [])]
     : images.map(image => [image.fileName, image.dataBase64]);
   const sounds = audio.map(clip => ["audio", clip.uploadId, clip.sha256, clip.model]);
-  const media = !sounds.length ? imageIntent : sounds.length === 1 && !imageIntent.length ? sounds[0]
+  const media = files.length ? ["attachments", imageIntent, sounds,
+    files.map(file => [file.uploadId, file.fileName, file.sha256])]
+    : !sounds.length ? imageIntent : sounds.length === 1 && !imageIntent.length ? sounds[0]
     : ["attachments", imageIntent, sounds];
   const fingerprint = createHash("sha256").update(JSON.stringify([targetId, intentTime, input.text, media,
     mentions.map(mention => [mention.targetType, mention.targetId, mention.displayName])])).digest("hex");
@@ -122,9 +130,10 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
       let sessionId = targetId;
       const clips = [];
       let mediaBytes = 0;
-      if (hasImages || audio.length) {
+      if (hasImages || audio.length || files.length) {
         const resolved = binding?.reference ? { sessionId: binding.sessionId, session: binding.reference.metadata.session } : await api.session(targetId);
         sessionId = resolved.sessionId;
+        if (files.length && !api.files?.import) throw deviceError("FILE_CAPABILITY_UNSUPPORTED", 409);
         if (hasImages && !(await api.images?.available(resolved.session))) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
         if (audio.length) {
           if (!(await api.audio?.available(resolved.session))) throw unsupportedAudio();
@@ -165,6 +174,14 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
           attachments.push(await api.images.import(sessionId, image, binding?.reference));
         }
       }
+      const documents = [];
+      for (const file of files) {
+        const bytes = await api.imageUploads.resolve(identity, sessionId, file.uploadId, { authenticate, file });
+        mediaBytes += bytes.length;
+        if (mediaBytes > 20 * 1024 * 1024) throw invalidFile();
+        binding?.assertCurrent();
+        documents.push(await api.files.import(sessionId, bytes, file, binding?.reference));
+      }
       await authenticate();
       if (Date.parse(expiresAt) <= Date.now()) throw deviceError("MESSAGE_EXPIRED", 410);
       const receipt = { deviceId: identity.deviceId, requestId: input.requestId, payloadHash: fingerprint,
@@ -174,6 +191,7 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
       known?.add(input.requestId);
       // A live receipt acknowledges ownership by the backend's in-memory queue.
       const admitted = await api.admitReliableMessage(sessionId, { text: input.text,
+        ...(documents.length && { files: documents }),
         ...(clips.length && { audio: clips }), ...(attachments.length ? { images: attachments } : {}), ...(mentions.length ? { mentions } : {}) },
       { type: "remote-client", deviceId: identity.deviceId,
         messageId: `client:${createHash("sha256").update(key).digest("hex")}`, clientReceipt: receipt,

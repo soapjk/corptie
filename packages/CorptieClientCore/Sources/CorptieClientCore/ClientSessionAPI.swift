@@ -430,6 +430,7 @@ public struct ClientSessionCapabilities: Decodable, Sendable {
     public let switchServiceTier: Action?
     public let composer: Bool?
     public let sendImages: Bool?
+    public let sendFiles: Bool?
     public let sendAudio: Bool?
     public let imageUploads: ImageUploads?
     public let sendMentions: Bool?
@@ -563,6 +564,17 @@ public struct ClientMessageSchedule: Encodable, Sendable {
         self.runAt = runAt.ISO8601Format()
         self.expiresAt = expiresAt?.ISO8601Format()
         self.intervalSeconds = intervalSeconds
+    }
+}
+
+/// Opaque, immutable upload bytes. Only the display name crosses the device boundary.
+public struct ClientDraftFile: Codable, Equatable, Sendable {
+    public let fileName: String
+    public let data: Data
+
+    public init(fileName: String, data: Data) {
+        self.fileName = fileName
+        self.data = data
     }
 }
 
@@ -1036,7 +1048,8 @@ public struct ClientSessionAPI: Sendable {
 
     public func sendSynchronized(using client: SessionSyncClient, sessionID: String, commandID: String,
                                  messageID: String, createdAt: String, text: String, images: [ClientDraftImage],
-                                 mentions: [ClientDraftMention], voices: [ClientVoiceClip] = [], imagePins: [ClientMessageImageResource.Pin?] = [],
+                                 mentions: [ClientDraftMention], voices: [ClientVoiceClip] = [], files: [ClientDraftFile] = [],
+                                 imagePins: [ClientMessageImageResource.Pin?] = [],
                                  retryRejectedAt: String? = nil, onProgress: (@Sendable (String) async -> Void)? = nil,
                                  beforeSubmission: @Sendable () async throws -> Void)
         async throws -> ClientCommandReceipt {
@@ -1051,15 +1064,20 @@ public struct ClientSessionAPI: Sendable {
                 "targetId": .string($0.targetId), "displayName": .string($0.displayName)]) })
         }
         if let pins { params["imagePins"] = pins }
-        if !voices.isEmpty || !images.isEmpty {
+        if !voices.isEmpty || !images.isEmpty || !files.isEmpty {
             let uploads = try await uploadAttachments(sessionId: sessionID, requestId: commandID,
-                images: images, voices: voices, onProgress: onProgress)
+                images: images, voices: voices, files: files, onProgress: onProgress)
             if !images.isEmpty {
                 params["imageUploadIds"] = .array(uploads.prefix(images.count).map { .string($0.id) })
             }
             if !voices.isEmpty {
                 params["audioUpload"] = .array(zip(voices, uploads.dropFirst(images.count)).map { clip, upload in
                     .object(["uploadId": .string(upload.id), "sha256": .string(upload.sha), "model": .string(clip.model)])
+                })
+            }
+            if !files.isEmpty {
+                params["fileUploads"] = .array(zip(files, uploads.suffix(files.count)).map { file, upload in
+                    .object(["uploadId": .string(upload.id), "sha256": .string(upload.sha), "fileName": .string(file.fileName)])
                 })
             }
         }
@@ -1101,7 +1119,7 @@ public struct ClientSessionAPI: Sendable {
     // The v1 "image-uploads" endpoint stages opaque, hash-verified bytes.
     // Session Sync identifies the media type separately at admission.
     private func uploadAttachments(sessionId: String, requestId: String, images: [ClientDraftImage],
-                                   voices: [ClientVoiceClip] = [],
+                                   voices: [ClientVoiceClip] = [], files: [ClientDraftFile] = [],
                                    onProgress: (@Sendable (String) async -> Void)?) async throws -> [(id: String, sha: String)] {
         let capability = try await capabilities(sessionId: sessionId)
         if let voice = voices.first {
@@ -1113,48 +1131,58 @@ public struct ClientSessionAPI: Sendable {
         if !images.isEmpty && capability.sendImages != true {
             throw ClientServiceFailure(statusCode: 409, code: "IMAGE_CAPABILITY_UNSUPPORTED")
         }
+        if !files.isEmpty && capability.sendFiles != true {
+            throw ClientServiceFailure(statusCode: 409, code: "FILE_CAPABILITY_UNSUPPORTED",
+                message: "当前主机不支持文件附件，请更新主机后重试。")
+        }
         guard let policy = capability.imageUploads, policy.version == 1,
               policy.chunkBytes > 0, policy.chunkBytes <= 512 * 1024,
               policy.maximumBytes > 0, policy.maximumBytes <= 20 * 1024 * 1024 else {
             throw ClientServiceFailure(statusCode: 409, code: "IMAGE_UPLOAD_REQUIRES_HOST_UPDATE")
         }
-        let files = images.map { (fileName: $0.fileName, data: $0.data) }
-            + voices.map { (fileName: "voice.wav", data: $0.data) }
-        let total = files.reduce(0) { $0 + $1.data.count }
-        guard files.count <= policy.maximumImages, files.allSatisfy({ !$0.data.isEmpty }),
+        var parts = images.enumerated().map { (id: "\(requestId)-\($0.offset)", name: $0.element.fileName, data: $0.element.data) }
+        for (index, clip) in voices.enumerated() {
+            parts.append((index == 0 ? "\(requestId)-audio" : "\(requestId)-audio-\(index)", "voice.wav", clip.data))
+        }
+        for (index, file) in files.enumerated() {
+            parts.append(("\(requestId)-file-\(index)", file.fileName, file.data))
+        }
+        let total = parts.reduce(0) { $0 + $1.data.count }
+        guard parts.count <= policy.maximumImages, parts.allSatisfy({ !$0.data.isEmpty }),
               total <= policy.maximumBytes else {
-            throw ClientServiceFailure(statusCode: 413, code: "IMAGE_SIZE_LIMIT")
+            throw ClientServiceFailure(statusCode: 413, code: "IMAGE_SIZE_LIMIT",
+                message: "最多添加 8 个附件，总大小不能超过 20 MB。")
         }
         struct Begin: Encodable { let schemaVersion = 1; let uploadId: String; let fileName: String; let byteLength: Int; let sha256: String }
         struct Chunk: Encodable { let schemaVersion = 1; let offset: Int; let dataBase64: String; let sha256: String }
         func digest(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
         var uploads: [(id: String, sha: String)] = []
         var completed = 0
-        for (index, image) in files.enumerated() {
+        for part in parts {
             try Task.checkCancellation()
-            let id = index < images.count ? "\(requestId)-\(index)"
-                : index == images.count ? "\(requestId)-audio" : "\(requestId)-audio-\(index - images.count)"
-            let sha = digest(image.data)
+            let id = part.id
+            let sha = digest(part.data)
             let path = ["client", "v1", "sessions", sessionId, "image-uploads"]
             var status: ImageUploadStatus = try await uploadRequest(path: path, method: "POST",
-                body: Begin(uploadId: id, fileName: image.fileName, byteLength: image.data.count, sha256: sha))
-            guard status.uploadId == id, status.sha256 == sha, status.byteLength == image.data.count,
-                  status.offset >= 0, status.offset <= image.data.count else { throw ClientConnectionError.invalidResponse }
-            while status.offset < image.data.count {
+                body: Begin(uploadId: id, fileName: part.name, byteLength: part.data.count, sha256: sha))
+            guard status.uploadId == id, status.sha256 == sha, status.byteLength == part.data.count,
+                  status.offset >= 0, status.offset <= part.data.count else { throw ClientConnectionError.invalidResponse }
+            while status.offset < part.data.count {
                 try Task.checkCancellation()
-                await onProgress?(index < images.count ? "上传图片 \(min(100, (completed + status.offset) * 100 / max(1, total)))%" : "正在上传语音")
+                let label = files.isEmpty && voices.isEmpty ? "上传图片" : "上传附件"
+                await onProgress?("\(label) \(min(100, (completed + status.offset) * 100 / max(1, total)))%")
                 let start = status.offset
-                let end = min(image.data.count, start + policy.chunkBytes)
-                let bytes = image.data.subdata(in: start..<end)
+                let end = min(part.data.count, start + policy.chunkBytes)
+                let bytes = part.data.subdata(in: start..<end)
                 status = try await uploadRequest(path: path + [id], method: "PUT",
                     body: Chunk(offset: start, dataBase64: bytes.base64EncodedString(), sha256: digest(bytes)))
-                guard status.uploadId == id, status.sha256 == sha, status.byteLength == image.data.count,
+                guard status.uploadId == id, status.sha256 == sha, status.byteLength == part.data.count,
                       status.offset == end else { throw ClientConnectionError.invalidResponse }
             }
-            completed += image.data.count
+            completed += part.data.count
             uploads.append((id, sha))
         }
-        await onProgress?(voices.isEmpty ? "图片已上传，正在提交" : "附件已上传，正在提交")
+        await onProgress?(voices.isEmpty && files.isEmpty ? "图片已上传，正在提交" : "附件已上传，正在提交")
         return uploads
     }
     private func uploadRequest<Body: Encodable>(path: [String], method: String, body: Body) async throws -> ImageUploadStatus {

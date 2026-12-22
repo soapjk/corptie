@@ -3106,6 +3106,12 @@
 "更新凭证…" = "Update credentials…";
 "替换凭证" = "Replace credentials";
 "最多添加 8 个附件。" = "Attach up to 8 files.";
+"正在添加附件…" = "Adding attachments…";
+"正在添加附件，请稍后再试。" = "Attachments are being added. Try again in a moment.";
+"附件总大小不能超过 20 MB。" = "Attachments must total 20 MB or less.";
+"有 %d 个附件未能添加，请检查文件是否为空或无法读取。" = "Could not add %d attachments. Check for empty or unreadable files.";
+"移除附件 %@" = "Remove attachment %@";
+"请单独发送斜杠命令。" = "Send slash commands separately.";
 "最近更新" = "Recently updated";
 "未发现本机登录凭证。" = "No local sign-in credentials found.";
 "未命名" = "Untitled";

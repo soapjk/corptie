@@ -72,12 +72,17 @@ struct ComposerModelSelectionSurface: View {
 
 struct ComposerAttachmentsSurface: View {
     let images: [ComposerDraftImage]
+    let files: [ComposerDraftFile]
+    let onRemoveFile: (ComposerDraftFile) -> Void
     let onRemove: (ComposerDraftImage) -> Void
 
     let voiceDraft: ComposerVoiceDraft?
-    init(images: [ComposerDraftImage], voiceDraft: ComposerVoiceDraft? = nil,
+    init(images: [ComposerDraftImage], files: [ComposerDraftFile], voiceDraft: ComposerVoiceDraft? = nil,
+         onRemoveFile: @escaping (ComposerDraftFile) -> Void,
          onRemove: @escaping (ComposerDraftImage) -> Void) {
         self.images = images
+        self.files = files
+        self.onRemoveFile = onRemoveFile
         self.voiceDraft = voiceDraft
         self.onRemove = onRemove
     }
@@ -86,6 +91,23 @@ struct ComposerAttachmentsSurface: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: ComposerShellMetrics.attachmentSpacing) {
                 if let voiceDraft { ComposerVoiceChips(draft: voiceDraft) }
+                ForEach(files) { file in
+                    HStack(spacing: 6) {
+                        Image(systemName: "doc")
+                        Text(verbatim: file.fileName)
+                            .lineLimit(1).truncationMode(.middle).frame(maxWidth: 180)
+                        Button { onRemoveFile(file) } label: {
+                            Image(systemName: "xmark.circle.fill")
+                        }
+                        .buttonStyle(.corptieShaped)
+                        .accessibilityLabel(Text(L10nFormat("移除附件 %@", file.fileName)))
+                    }
+                    .font(.callout)
+                    .padding(.horizontal, 10)
+                    .frame(height: 36)
+                    .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+                    .help(file.fileName)
+                }
                 ForEach(images) { image in
                     ComposerImageChip(
                         imageURL: image.previewURL,

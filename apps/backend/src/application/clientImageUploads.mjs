@@ -71,7 +71,7 @@ export class ClientImageUploads {
   // Only the send path calls this operation. Every RPC result contains at most
   // 512 KiB of attachment bytes. Return the verified buffer directly for audio
   // so it does not make another base64 round trip before WAV validation.
-  async resolve(identity, sessionId, uploadId, { authenticate = () => identity, signal, audioMaxBytes } = {}) {
+  async resolve(identity, sessionId, uploadId, { authenticate = () => identity, signal, audioMaxBytes, file } = {}) {
     if (this.#removing.has(JSON.stringify([identity.deviceId, sessionId, uploadId]))) fail("IMAGE_UPLOAD_NOT_FOUND", 404);
     const deviceId = identity?.deviceId;
     await this.initialize();
@@ -88,6 +88,7 @@ export class ClientImageUploads {
       if (!manifest) {
         manifest = { generation: chunk.generation, fileName: chunk.fileName,
           byteLength: chunk.byteLength, sha256: chunk.sha256, expiresAt: chunk.expiresAt };
+        if (file && (file.fileName !== manifest.fileName || file.sha256 !== manifest.sha256)) fail("INVALID_FILE_ATTACHMENT", 400);
         if (audioMaxBytes != null && manifest.byteLength > audioMaxBytes) fail("INVALID_AUDIO", 413);
         bytes = Buffer.alloc(manifest.byteLength);
       } else if (["generation", "fileName", "byteLength", "sha256", "expiresAt"].some(key => chunk[key] !== manifest[key])) {
@@ -105,7 +106,7 @@ export class ClientImageUploads {
     if ((await authenticate())?.deviceId !== deviceId) fail("DEVICE_AUTH_REQUIRED", 401);
     if (manifest.expiresAt <= Date.now()) fail("IMAGE_UPLOAD_EXPIRED", 410);
     if (digest.digest("hex") !== manifest.sha256) fail("IMAGE_UPLOAD_HASH_MISMATCH", 422);
-    if (audioMaxBytes != null) return bytes;
+    if (audioMaxBytes != null || file) return bytes;
     return { fileName: manifest.fileName, dataBase64: bytes.toString("base64") };
   }
 }

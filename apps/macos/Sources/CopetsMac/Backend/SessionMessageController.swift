@@ -75,6 +75,7 @@ final class SessionMessageController {
         _ text: String,
         images: [ChatImageReference],
         localImages: [ComposerDraftImage] = [],
+        localFiles: [ComposerDraftFile] = [],
         voices: [ClientVoiceClip] = [],
         onPersisted: @escaping @MainActor () -> Void = {},
         mentions: [ConversationMention] = [],
@@ -85,7 +86,7 @@ final class SessionMessageController {
         onFailure: @escaping () -> Void = {}
     ) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || !images.isEmpty || !localImages.isEmpty || !voices.isEmpty else {
+        guard !trimmed.isEmpty || !images.isEmpty || !localImages.isEmpty || !localFiles.isEmpty || !voices.isEmpty else {
             return false
         }
         let latencyTrace = SessionMessageLatencyTrace(sessionId: session.id)
@@ -95,7 +96,7 @@ final class SessionMessageController {
         let isClearCommand = trimmed.lowercased() == "/clear"
         let resolvesCollaborationConfirmation = cachedDetail(session.id)?.items.contains(where: {
             $0.type == "collaborationConfirmation" && $0.collaborationConfirmationStatus == "pending"
-        }) == true && voices.isEmpty && Self.isCollaborationConfirmationReply(trimmed)
+        }) == true && voices.isEmpty && localFiles.isEmpty && Self.isCollaborationConfirmationReply(trimmed)
         let ordinaryMessage = !isClearCommand
             && !resolvesCollaborationConfirmation
         let queue = SessionTimelineRepository.shared.state(for: session.id).messageQueue
@@ -117,13 +118,15 @@ final class SessionMessageController {
             var stage = "读取本机附件"
             do {
                 let outgoingImages = try await ComposerDraftImageStore.shared.outgoingImages(localImages)
+                let outgoingFiles = try await ComposerDraftImageStore.shared.outgoingFiles(localFiles)
                 stage = "提交消息"
                 let requestStartedAtMs = SessionMessageLatencyTrace.nowMs
                 latencyTrace.log(stage: "request_sent", requestStartedAtMs: requestStartedAtMs)
                 let (data, response) = try await messageSender.submitMessage(baseURL: baseURL, sessionID: session.id,
                     logicalSessionID: try DesktopSessionSync.owner(of: session),
                     messageID: messageID, deliveryID: deliveryID, text: trimmed,
-                    managedImages: images.map { ($0.managedPath, $0.originalPath) }, images: outgoingImages, voices: voices, managedReferences: images,
+                    managedImages: images.map { ($0.managedPath, $0.originalPath) }, images: outgoingImages,
+                    voices: voices, files: outgoingFiles, managedReferences: images,
                     mentions: try mentions.map { mention in
                         let target: String
                         if let scope = ClientWorkspaceScope.parse(session.id)?.scope {

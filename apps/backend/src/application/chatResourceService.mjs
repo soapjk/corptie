@@ -1,4 +1,5 @@
 import { attachmentPin, managedImagePin, pinnedImagePath, invalidPin } from "./attachmentPin.mjs";
+import { attachmentPath, fileReference, invalidFile, verifyAttachment } from "./conversationFile.mjs";
 import { inspectVoiceClip, invalidAudio, readVoiceClip, voiceClips, voiceReference } from "./voiceClip.mjs";
 import {AsyncLocalStorage} from "node:async_hooks";
 import {messageResourceReference} from "./messageResourceLinks.mjs";
@@ -282,6 +283,42 @@ export class ChatResourceService {
       ...messageImageGeometry(data) };
   }
 
+  async #fileDirectory(reference, create) {
+    const relative = this.#relativeDirectory(reference, "files");
+    const directory = this.#safePath(relative);
+    if (create) await mkdir(directory, { recursive: true, mode: 0o700 });
+    if (await realpath(directory).catch(() => null) !== join(this.canonicalEnvironmentRoot, relative)) throw invalidFile();
+    return directory;
+  }
+
+  async importFile(reference, bytes, upload) {
+    if (!Buffer.isBuffer(bytes) || imageDigest(bytes) !== upload.sha256) throw invalidFile();
+    const file = fileReference({ ...upload, byteLength: bytes.length });
+    const directory = await this.#fileDirectory(reference, true);
+    const path = attachmentPath(directory, file);
+    try {
+      await publishResourceFile(path, bytes);
+      await syncDirectory(directory);
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+      await verifyAttachment(path, file);
+    }
+    return file;
+  }
+
+  // Only dispatch receives host paths. Queues, receipts and timeline records
+  // keep portable references, even if the environment root moves before send.
+  async resolveFiles(reference, files) {
+    const directory = await this.#fileDirectory(reference, false);
+    const resolved = [];
+    for (const file of files) {
+      const path = attachmentPath(directory, file);
+      await verifyAttachment(path, file);
+      resolved.push({ fileName: file.fileName, path });
+    }
+    return resolved;
+  }
+
   async importAudio(reference, bytes, upload) {
     const clip = inspectVoiceClip(bytes, upload);
     const relative = this.#relativeDirectory(reference, "audio");
@@ -435,7 +472,7 @@ export class ChatResourceService {
 // Track an entire public host operation, including its nested file operations.
 // Once admission is paused, already accepted operations may finish; no new
 // import or cleanup can escape the migration/shutdown drain.
-for(const name of ['readMessageResource','importImage','readImage','bindMessageImages','importImageData','importAudio','resolveAudio','removeUnsentImage',
+for(const name of ['readMessageResource','importImage','readImage','bindMessageImages','importImageData','importFile','resolveFiles','importAudio','resolveAudio','removeUnsentImage',
   'reclaimSession','reclaimDeletedTask','copyForkMetadata','exists']) {
   const execute=ChatResourceService.prototype[name];
   Object.defineProperty(ChatResourceService.prototype,name,{value:function(...args){

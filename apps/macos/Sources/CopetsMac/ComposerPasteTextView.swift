@@ -4,6 +4,50 @@ import AppKit
 /// text; image data goes to the composer attachment importer, not text storage.
 class ComposerPasteTextView: NSTextView {
     var onPasteImages: ((NSPasteboard) -> Bool)?
+    var onDropAttachments: ((ComposerAttachmentInput) -> Void)? {
+        didSet {
+            if (oldValue == nil) != (onDropAttachments == nil) { updateDragTypeRegistration() }
+        }
+    }
+
+    override func updateDragTypeRegistration() {
+        super.updateDragTypeRegistration()
+        if isEditable, onDropAttachments != nil {
+            registerForDraggedTypes(Self.imagePasteTypes)
+        }
+    }
+
+    func acceptsAttachmentDrop(_ board: NSPasteboard) -> Bool {
+        isEditable && onDropAttachments != nil && board.availableType(from: Self.imagePasteTypes) != nil
+    }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        guard acceptsAttachmentDrop(sender.draggingPasteboard) else { return super.draggingEntered(sender) }
+        return sender.draggingSourceOperationMask.intersection(.copy)
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        guard acceptsAttachmentDrop(sender.draggingPasteboard) else { return super.draggingUpdated(sender) }
+        return sender.draggingSourceOperationMask.intersection(.copy)
+    }
+
+    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        guard acceptsAttachmentDrop(sender.draggingPasteboard) else { return super.prepareForDragOperation(sender) }
+        return sender.draggingSourceOperationMask.contains(.copy)
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        let board = sender.draggingPasteboard
+        guard acceptsAttachmentDrop(board) else { return super.performDragOperation(sender) }
+        return receiveAttachmentDrop(board)
+    }
+
+    func receiveAttachmentDrop(_ board: NSPasteboard) -> Bool {
+        guard acceptsAttachmentDrop(board), let input = ComposerAttachmentInput.drop(board) else { return false }
+        onDropAttachments?(input)
+        return true
+    }
+
     private var routingPaste = false
     private var suppressImagePaste = false
     // Overridable for command-level tests without touching the user's clipboard.
