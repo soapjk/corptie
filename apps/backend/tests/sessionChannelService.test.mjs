@@ -1025,10 +1025,10 @@ test("mailbox HTTP isolates local-user management from Session tool callers", as
         url: new URL(path, "http://localhost"), service: f.unified, preview,
         sendJson: (_, status, body) => resolve({ status, body }), readJson: async () => input }), true);
     });
-    assert.equal((await invoke("/sessions/provider%3Ab/mailbox")).body.pendingCount, 1);
-    assert.equal((await invoke("/sessions/provider%3Ab/mailbox", { headers: { origin: "https://untrusted" } })).status, 403);
-    assert.equal((await invoke("/sessions/provider%3Ab/mailbox/settings", { method: "POST", input: { paused: true }, preview: true })).status, 403);
-    assert.equal((await invoke("/sessions/provider%3Ab/mailbox/settings", { method: "POST", input: { paused: true } })).body.paused, true);
+    assert.equal((await invoke("/sessions/session%3Ab/mailbox")).body.pendingCount, 1);
+    assert.equal((await invoke("/sessions/session%3Ab/mailbox", { headers: { origin: "https://untrusted" } })).status, 403);
+    assert.equal((await invoke("/sessions/session%3Ab/mailbox/settings", { method: "POST", input: { paused: true }, preview: true })).status, 403);
+    assert.equal((await invoke("/sessions/session%3Ab/mailbox/settings", { method: "POST", input: { paused: true } })).body.paused, true);
   } finally { await f.close(); }
 });
 

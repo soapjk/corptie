@@ -21,7 +21,10 @@ function preparedStart(input) {
 async function fixture(t,{lostAck=false}={}){
   const directory=await mkdtemp(join(tmpdir(),'prepared-session-domain-'));
   const paths={dbPath:join(directory,'db.sqlite'),configPath:join(directory,'config.json'),dataRoot:directory};
-  const seed=new CorptieStore({...paths,manageProcessEnvironment:false});await seed.initialize({resolveDataPath:false});
+  const seed=new CorptieStore({...paths,manageProcessEnvironment:false});
+  let store;
+  t.after(async()=>{await store?.close();await seed.close();await rm(directory,{recursive:true,force:true});});
+  await seed.initialize({resolveDataPath:false});
   const agent=seed.createAgent({id:'agent:worker',name:'Worker'});
   seed.createWorkspace({workspaceId:'workspace:one',rootPath:directory,canonicalRootPath:directory,kind:'linkedLocal',ownership:'userManaged',status:'ready'});
   const now=new Date().toISOString();
@@ -35,11 +38,10 @@ async function fixture(t,{lostAck=false}={}){
   seed.createSession({id:'source:chat',sessionKind:'projectChat',projectId:project.id,agentId:agent.agentId,cwd:directory});
   seed.createLogicalSessionRoute({logicalSessionId:'session:source',legacySessionId:'source:chat',providerThreadId:'thread:source',
     providerSessionId:'source:chat',providerId:'provider:test',sessionKind:'projectChat',projectId:project.id,boundCwd:directory});
-  const store=new AsyncCorptieStore({...paths,readConcurrency:1,startupTimeoutMs:10000,...(lostAck?{
+  store=new AsyncCorptieStore({...paths,readConcurrency:1,startupTimeoutMs:10000,...(lostAck?{
     createWorker: testWorkerAt(new URL('./fixtures/messageDomainDelayedAcknowledgementWorker.mjs',import.meta.url)),writeTimeoutMs:150,
     config:{messageDomainTestFault:{method:'claimPreparedProjectSessionLaunch',delayMs:800}}
   }:{})});await store.initialize();
-  t.after(async()=>{await store.close();await seed.close();await rm(directory,{recursive:true,force:true});});
   const input={workerSessionId:task.id,assigneeAgentId:agent.agentId,providerId:'provider:test',title:'Prepared_task',
     workspace:{worktreeId:'worktree:prepared',path:directory},idempotencyKey:'prepared-one',sourceSessionId:'session:source',dispatchInitialTurn:false};
   return {seed,store,input,task,directory};

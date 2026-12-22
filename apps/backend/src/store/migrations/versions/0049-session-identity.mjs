@@ -422,8 +422,14 @@ function copyTable(db, from, to, ...keys) {
     fields.unshift("r.rowid");
   }
   const join = from === "sessions" ? "JOIN logical_sessions l ON l.legacy_session_id=r.id" : "";
-  db.run(`INSERT INTO ${to}(${columns.join(",")}) SELECT ${fields.join(",")} FROM ${input} r ${join}`);
-  if (db.get("SELECT changes() AS n").n !== db.get(`SELECT COUNT(*) AS n FROM ${input}`).n)
+  // A v48 private file could reserve both a task directory and a nested
+  // session directory. Keep the session reservation. Version paths are immutable.
+  const filter = from === "artifact_storage_directories" ? `WHERE r.entity_kind <> 'task' OR (
+    NOT EXISTS (SELECT 1 FROM ${input} s WHERE s.entity_kind='session' AND s.entity_id=${publicId("entity_id")})
+    AND NOT EXISTS (SELECT 1 FROM ${input} s WHERE s.entity_kind='session' AND s.directory_key=r.directory_key)
+  )` : "";
+  db.run(`INSERT INTO ${to}(${columns.join(",")}) SELECT ${fields.join(",")} FROM ${input} r ${join} ${filter}`);
+  if (db.get("SELECT changes() AS n").n !== db.get(`SELECT COUNT(*) AS n FROM ${input} r ${filter}`).n)
     reject("ROW_COUNT", input);
   db.run(`DROP TABLE ${input}`);
 }

@@ -119,7 +119,7 @@ final class PadConnection {
     @ObservationIgnored private var lastNetworkPath: NetworkPath?
     @ObservationIgnored private var networkRecoveryTask: Task<Void, Never>?
     @ObservationIgnored private var cloudRecoveryTask: Task<BackendTransport, Error>?
-    @ObservationIgnored private var switchingRoute: Task<Bool, Never>?
+    @ObservationIgnored private var switchingRoute: (generation: UUID, task: Task<Bool, Never>)?
     private var startupRetry: Task<Void, Never>?
     private let defaults: UserDefaults
     private let pairedHosts: PadPairedHosts
@@ -610,7 +610,7 @@ final class PadConnection {
         lastNetworkPath = path
         networkAvailable = path.available
         networkRecoveryTask?.cancel()
-        switchingRoute?.cancel(); switchingRoute = nil
+        switchingRoute?.task.cancel(); switchingRoute = nil
         guard connected else { return }
         let localPath = path.isLocalCandidate
         if previous == nil && path.available && usesCloudRoute != localPath { return }
@@ -672,8 +672,10 @@ final class PadConnection {
         guard !additionalHost, connected, !busy, !manuallyDisconnected, networkAvailable,
               recoveryBlockedMessage == nil, alternateRouteIssue == nil, let saved = credentials,
               let target = storedTarget(for: saved) else { return false }
-        if let switchingRoute { return await switchingRoute.value }
         let generation = connectionGeneration, auth = cloudAuthGeneration
+        // A committed route can still be closing the previous relay. Only share
+        // a probe that started from the same connection.
+        if let switchingRoute, switchingRoute.generation == generation { return await switchingRoute.task.value }
         let toLAN = usesCloudRoute
         if toLAN, let path = lastNetworkPath, path.interfaces == "cellular" { return false }
         let task = Task { @MainActor in
@@ -693,9 +695,9 @@ final class PadConnection {
                 return false
             }
         }
-        switchingRoute = task
+        switchingRoute = (generation, task)
         let result = await task.value
-        if !task.isCancelled { switchingRoute = nil }
+        if switchingRoute?.task == task { switchingRoute = nil }
         return result
     }
 
@@ -754,7 +756,7 @@ final class PadConnection {
     func invalidateRealtimeTransport() {
         Self.recoveryLog.info("Transport invalidated: generation=\(self.connectionGeneration, privacy: .public) hadCloudClient=\(self.cloudClient != nil) recovering=\(self.cloudRecoveryTask != nil)")
         connectionGeneration = UUID()
-        switchingRoute?.cancel(); switchingRoute = nil
+        switchingRoute?.task.cancel(); switchingRoute = nil
         cloudRecoveryTask?.cancel(); cloudRecoveryTask = nil
         let previous = cloudClient
         cloudClient = nil
@@ -1546,7 +1548,7 @@ final class PadConnection {
     }
 
     private func resetCloudAuthGeneration() {
-        switchingRoute?.cancel(); switchingRoute = nil
+        switchingRoute?.task.cancel(); switchingRoute = nil
         alternateRouteIssue = nil
         if case .cloud = disconnectedHost { disconnectedHost = nil }
         cloudAuthGeneration = UUID()

@@ -4,7 +4,7 @@ import {CoordinationEffectDispatcher} from "../src/application/coordinationEffec
 import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs";
 import {seedCoordinationStartupReceipt} from "./helpers/coordinationStartupTestReceipt.mjs";
 import {AsyncSessionMailboxService} from "../src/application/asyncCoordinationServices.mjs";
-import { createTaskExecutionComposition } from "../src/application/taskExecutionComposition.mjs";
+import { createWorkerSessionExecutionComposition } from "../src/application/taskExecutionComposition.mjs";
 import { CodexProviderRuntime } from "../src/agent-provider/bootstrap/codexProviderRuntime.mjs";
 import { BackgroundAgentService } from "../src/application/backgroundAgentService.mjs";
 import { createCodexSessionCreator } from "../src/adapters/codexSessionCreator.mjs";
@@ -1369,7 +1369,7 @@ test("Session capabilities and service expose no direct child deletion", async t
 test("retired deletion HTTP endpoint stages a user decision without deleting", async t => {
   const f = await fixture(t);
   const child = f.child("Preserved_child");
-  const composition = createTaskExecutionComposition({ store: projectWorkspaceTestStore(f.store), projectService: f.projectService,
+  const composition = createWorkerSessionExecutionComposition({ store: projectWorkspaceTestStore(f.store), projectService: f.projectService,
     inspectWorkerSessionWorktree: async () => ({ status: "none", worktree: null }), removeWorkerSessionDeletionWorktree: async () => ({}),
     sessionApplicationService: { deleteSessionForWorkerSessionDeletion: async () => { assert.fail("must wait for user"); } }, artifactService: {}, emitEvent() {},
     ensureWorkerSessionWorkspace: async () => ({}) });
@@ -1740,7 +1740,7 @@ test("host tool policy denies before catalog, skill gateway or discovery can exe
 for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) test(`stale cleanup decisions cannot bypass delivery (${provider})`, async t => {
   const f = await restrictedFixture(t, provider);
   const child = f.child("Undelivered_child");
-  const composition = createTaskExecutionComposition({ store: projectWorkspaceTestStore(f.store), projectService: f.projectService,
+  const composition = createWorkerSessionExecutionComposition({ store: projectWorkspaceTestStore(f.store), projectService: f.projectService,
     inspectWorkerSessionWorktree: async () => ({ status: "none", worktree: null }), removeWorkerSessionDeletionWorktree: async () => ({}),
     sessionApplicationService: { deleteSessionForWorkerSessionDeletion: async () => { assert.fail("must wait for user"); } }, artifactService: {}, emitEvent() {},
     ensureWorkerSessionWorkspace: async () => ({}) });
@@ -4925,7 +4925,7 @@ test('a current child approval wait is observed without completing or approving 
 
 test("legacy cleanup of an empty child admits deletion without inventing a pending approval", async t => {
   const f = await restrictedFixture(t), child = f.child("Empty_child");
-  const composition = createTaskExecutionComposition({ store: projectWorkspaceTestStore(f.store), projectService: f.projectService,
+  const composition = createWorkerSessionExecutionComposition({ store: projectWorkspaceTestStore(f.store), projectService: f.projectService,
     inspectWorkerSessionWorktree: async () => ({ status: "none", worktree: null }), removeWorkerSessionDeletionWorktree: async () => ({}),
     sessionApplicationService: { deleteSessionForWorkerSessionDeletion: async () => ({ providerDeleted: true }) }, artifactService: {}, emitEvent() {},
     ensureWorkerSessionWorkspace: async () => ({}) });

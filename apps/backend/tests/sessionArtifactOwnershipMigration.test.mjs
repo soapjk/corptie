@@ -17,6 +17,29 @@ function artifact(db, owner, id) {
     VALUES(?,?,'p',?,'handoff',1,'fixed',1,'user','then','later','admin','withdrawn',5)`, ["ref:"+id,id,owner]);
 }
 
+test("session directories take precedence over redundant v48 parent directories without moving files", async t => {
+  const db = await v48(t);
+  db.run(`INSERT INTO tasks(id,project_id,main_agent_id,created_at,updated_at) VALUES
+    ('first','p','agent:1','then','now'),('second','p','agent:1','then','now')`);
+  addWorker(db, "first", "session:public", "logical:first");
+  addWorker(db, "second", "session:another", "logical:second");
+  artifact(db, "first", "one");
+  artifact(db, "second", "two");
+  db.run(`INSERT INTO artifact_storage_directories VALUES
+    ('task','first','abcd','First--t_abcd'),
+    ('task','second','same','Second--t_same'),
+    ('session','session:public','same','Public--s_same')`);
+  const versions = db.all("SELECT * FROM artifact_versions ORDER BY artifact_id");
+  upgrade(db);
+  assert.deepEqual(db.all("SELECT * FROM artifact_storage_directories"), [
+    { entity_kind: "session", entity_id: "session:public", directory_key: "same", directory_name: "Public--s_same" }
+  ]);
+  assert.deepEqual(db.all("SELECT * FROM artifact_versions ORDER BY artifact_id"), versions);
+  assert.deepEqual(db.all("SELECT bound_session_id FROM artifacts ORDER BY artifact_id").map(r => r.bound_session_id),
+    ["session:public", "session:another"]);
+  assert.deepEqual(db.all("PRAGMA foreign_key_check"), []);
+});
+
 test("private artifacts stay private for unstarted, deleted, delegated and failed-delete workers", async t => {
   const db = await v48(t);
   db.run(`INSERT INTO tasks(id,project_id,created_at,updated_at,deletion_status,deletion_error)

@@ -46,12 +46,9 @@ export function resolveArtifactStorageContainer(store, artifact) {
   if (artifact.scope === "session") {
     const session = store.getSession(artifact.boundSessionId);
     if (!session || (session.projectId ?? session.project_id ?? null) !== (artifact.projectId ?? null)) throw storageError("Artifact Session binding is unavailable.");
-    const workerSessionId = session.workerSessionId;
-    if (workerSessionId) {
-      // Keep the existing physical tree and directory snapshots. Only new versions allocate keys.
-      const task = store.getWorkerSession(workerSessionId);
-      if (!task || task.project_id !== artifact.projectId || task.legacy_session_id !== session.id) throw storageError("Artifact Session binding is unavailable.");
-      owner = join(owner, "tasks", segment("task", workerSessionId, task.title));
+    if (session.workerSessionId) {
+      const worker = store.getWorkerSession(session.workerSessionId);
+      if (!worker || worker.project_id !== artifact.projectId || worker.legacy_session_id !== session.id) throw storageError("Artifact Session binding is unavailable.");
     }
     owner = join(owner, "sessions", segment("session", artifact.boundSessionId, session.title));
   } else if (artifact.scope !== "project" || !artifact.projectId) {
@@ -65,38 +62,35 @@ export function resolveArtifactVersionStorageKey(store, artifact, version, filen
   return join(resolveArtifactStorageContainer(store, artifact), "versions", `v${String(version).padStart(6, "0")}`, filename);
 }
 
-function storageDirectoryIdentities(store, artifacts) {
+function storageDirectoryIdentities(artifacts) {
   const ids = new Map();
   const add = (kind, id) => { if (id) ids.set(JSON.stringify([kind, id]), [kind, id]); };
   for (const artifact of artifacts) {
     add("artifact", artifact.artifactId);
     add("project", artifact.projectId);
-    if (artifact.boundSessionId) {
-      add("session", artifact.boundSessionId);
-      const session = store.getSession(artifact.boundSessionId);
-      const workerSessionId = session?.workerSessionId;
-      add("task", workerSessionId);
-    }
+    add("session", artifact.boundSessionId);
   }
   return ids;
 }
 
 export function artifactStorageDirectorySnapshots(store, artifacts) {
-  return [...storageDirectoryIdentities(store, artifacts).values()].flatMap(identity =>
+  return [...storageDirectoryIdentities(artifacts).values()].flatMap(identity =>
     store.records.artifactStorageLayout.directoriesForEntity(identity));
 }
 
 export function restoreArtifactStorageDirectories(store, rows = [], artifacts = []) {
-  const allowed = storageDirectoryIdentities(store, artifacts);
+  const allowed = storageDirectoryIdentities(artifacts);
   store.runInTransaction(() => {
     for (const row of rows) {
       if (!allowed.has(JSON.stringify([row.entity_kind, row.entity_id]))
-        || !["project", "task", "session", "artifact"].includes(row.entity_kind)
+        || !["project", "session", "artifact"].includes(row.entity_kind)
         || typeof row.entity_id !== "string" || !/^[a-z0-9_]+$/u.test(row.directory_key)
         || typeof row.directory_name !== "string" || Buffer.byteLength(row.directory_name) > 200
         || /[\x00-\x1f\x7f<>:"/\\|?*]/u.test(row.directory_name)
         || row.directory_name.startsWith(".")
         || (!row.directory_name.endsWith(`--${row.entity_kind[0]}_${row.directory_key}`)
+          // A migrated directory snapshot can retain its original physical suffix.
+          && !(row.entity_kind === "session" && row.directory_name.endsWith(`--t_${row.directory_key}`))
           && !(row.entity_kind === "project" && row.directory_name.endsWith(`--w_${row.directory_key}`)))) {
         throw storageError("Invalid backed-up Artifact directory identity.");
       }

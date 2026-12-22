@@ -490,6 +490,7 @@ struct SessionAPITests {
         }
         let management = try await api.workerSessionManagement(logicalSessionID: "logical:one")
         #expect(management.task.id == "logical:one")
+        #expect(management.task.logicalSessionId == "logical:one")
         #expect(management.task.title == "Task")
         #expect(management.task.archived == false)
         #expect(management.actions.restart == ClientEntityAction(available: false, reason: "PROVIDER_INITIALIZING"))

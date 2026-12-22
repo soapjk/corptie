@@ -34,6 +34,16 @@ async function fixture({ child = true } = {}) {
   const dbPath = join(directory, "db.sqlite");
   const configPath = join(directory, "config.json");
   const store = new CorptieStore({ dbPath, configPath });
+  try {
+    return await initializeFixture(store, directory, dbPath, configPath, child);
+  } catch (error) {
+    await store.close();
+    await rm(directory, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+async function initializeFixture(store, directory, dbPath, configPath, child) {
   await store.initialize();
   const entities = new ProjectApplicationService({ store:projectWorkspaceTestStore(store) });
   const agent = store.createAgent({

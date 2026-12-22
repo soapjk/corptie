@@ -11,19 +11,20 @@ import { DESKTOP_TASK_CREATOR } from "../src/contracts/projectSessionStartComman
 
 const desktop = { actorId: DESKTOP_TASK_CREATOR };
 
-async function fixture(t, { forkWhileBusy = true } = {}) {
+async function fixture(t, { forkWhileBusy = true, projectChat = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), "corptie-session-fork-"));
   const store = new CorptieStore({ dbPath: join(root, "db.sqlite"), configPath: join(root, "config.json") });
   await store.initialize();
   t.after(async () => { await store.close(); await rm(root, { recursive: true, force: true }); });
   const agent = store.createAgent({ id: "agent:test", name: "Test", role: "independentContributor" });
-  function session(id, kind = "assistantChat") {
-    store.createSession({ id, title: id, provider: "test", agentId: agent.agentId, sessionKind: kind, cwd: root, status: "complete" });
+  function session(id, kind = "assistantChat", projectId = null) {
+    store.createSession({ id, title: id, provider: "test", agentId: agent.agentId, sessionKind: kind, projectId, cwd: root, status: "complete" });
     store.createLogicalSessionRoute({ logicalSessionId: `logical:${id}`, legacySessionId: id,
       providerThreadId: id, providerSessionId: id, providerId: "test", boundCwd: root, sessionName: id });
     return store.getSession(id);
   }
-  const source = session("source");
+  const project = projectChat && store.createProject({ name: "ProjectChat", contributorAgentIds: [agent.agentId] });
+  const source = projectChat ? session("source", "projectChat", project.id) : session("source");
   const binding = store.getLogicalSessionByLegacySessionId(source.id).activeBinding;
   for (const [id, turnId, type, text] of [["u1", "t1", "userMessage", "one"], ["a1", "t1", "agentMessage", "first"],
     ["u2", "t2", "userMessage", "two"], ["a2", "t2", "agentMessage", "later"]]) {
@@ -106,10 +107,8 @@ test("fork preview identifies the exact source turn and validates Task priority"
   await assert.rejects(service.create("source", { ...input, priority: "immediate" }, desktop), { code: "INVALID_FORK_INPUT" });
 });
 test("Project Chat cannot fork", async t => {
-  const { root, store, service, input, creates } = await fixture(t);
-  store.createWorkspace({ workspaceId: "workspace:chat", kind: "linkedLocal", ownership: "userManaged", rootPath: root });
-  const project = store.createProject({ name: "ProjectChat", workspaceId: "workspace:chat", contributorAgentIds: ["agent:test"] });
-  store.bindSessionToProject("source", project.id);
+  const { store, service, input, creates } = await fixture(t, { projectChat: true });
+  assert.equal(store.getSession("source").sessionKind, "projectChat");
   await assert.rejects(service.create("source", input, desktop), { code: "FORK_KIND_UNSUPPORTED" });
   assert.equal(creates(), 0);
 });

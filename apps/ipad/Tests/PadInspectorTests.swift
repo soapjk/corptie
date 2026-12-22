@@ -90,7 +90,7 @@ struct PadInspectorTests {
         #expect(!source.contains("verification: verification"))
         #expect(!source.contains("label: \"验证标准\""))
         #expect(source.contains("showsWhenEmpty: true"))
-        #expect(source.contains("ConversationDetailModuleCard(title: \"引用内容\", systemImage: \"link\", headerActions:"))
+        #expect(source.contains("ConversationDetailModuleCard(title: PadL10n(\"引用内容\"), systemImage: \"link\", headerActions:"))
         #expect(source.contains("ConversationDetailHeaderIcon(systemName: \"plus\")"))
         #expect(!source.contains("Menu(\"添加引用\", systemImage: \"plus\")"))
         #expect(!source.contains("Task 摘要与设置"))

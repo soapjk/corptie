@@ -683,7 +683,7 @@ test("applicable preferences honor Project and Worker Session scope and delivery
     assert.equal(service.applicablePreferences(f.scope,{contexts:["fitness"]}),null);
     const terms = () => f.store.selectAll("SELECT owner_type, owner_id FROM memory_preference_terms WHERE id=?", [exception.id]);
     assert.deepEqual(terms().map(row => [row.owner_type, row.owner_id]), [["workerSession", f.scope.workerSessionId]]);
-    assert.throws(() => service.applicablePreferences({ ...f.scope, sessionId: f.scope.workerSessionId }, contexts),
+    assert.throws(() => service.applicablePreferences({ ...f.scope, sessionId: "session:other" }, contexts),
       { code: "MEMORY_SCOPE_MISMATCH" });
     // Stale index entries must not turn a private preference into a global one.
     f.store.db.run("UPDATE memory_preference_terms SET owner_type='global',owner_id='user:local' WHERE id=?", [exception.id]);

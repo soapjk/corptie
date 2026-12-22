@@ -126,7 +126,7 @@ struct ChatPerformanceFixture: Sendable {
             createdAt: previous.createdAt,
             sourceType: previous.sourceType,
             localVisibility: previous.localVisibility,
-            workerSessionId: previous.workerSessionId,
+            taskId: previous.taskId,
             collaborationWorkerSessionId: previous.collaborationWorkerSessionId,
             presentationRole: previous.presentationRole,
             presentationText: previous.presentationText,

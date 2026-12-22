@@ -288,6 +288,15 @@ test("Worker remains the same visible Session when a worktree finishes preparing
 async function fixture(overrides = {}) {
   const directory = await mkdtemp(join(tmpdir(), "corptie-authoritative-startup-"));
   const store = new CorptieStore({ dbPath: join(directory, "db.sqlite"), configPath: join(directory, "config.json") });
+  try {
+    return await initializeFixture(store, directory, overrides);
+  } catch (error) {
+    await cleanup({ store, directory });
+    throw error;
+  }
+}
+
+async function initializeFixture(store, directory, overrides) {
   await store.initialize();
   const core = new CollaborationCore(store);
   const projectService = new ProjectApplicationService({ store:projectWorkspaceTestStore(store) });

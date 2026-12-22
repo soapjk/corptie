@@ -11,9 +11,9 @@ import {
   TASK_PRIORITIES
 } from "../domain/taskToolSchema.mjs";
 import { projectSessionStartupDomainHandlers } from "./projectSessionStartupDomain.mjs";
-import { authorizeDirectUserWorkerSessionCreation } from "../application/directUserTaskCreationAuthorization.mjs";
+import { authorizeDirectUserTaskCreation } from "../application/directUserTaskCreationAuthorization.mjs";
 import { validateEntityName, validateWorkerSessionInput } from "../domain/projectTaskValidation.mjs";
-import { resolveWorkerSessionCreationDefaults, taskCreationScene } from "../utils/newSessionDefaults.mjs";
+import { resolveTaskCreationDefaults, taskCreationScene } from "../utils/newSessionDefaults.mjs";
 import { taskHierarchyCapabilities } from "../application/taskHierarchyService.mjs";
 
 const RELATIONS = new Set(COLLABORATION_RELATION_TYPES);
@@ -172,7 +172,7 @@ export class SessionCollaborationDatabaseService {
     const scope=this.#scope(metadata,actorId,{mutation:true}),authorization=this.#authorizeWorkerSessionCreation(scope,input);
     const intent=this.#creationIntent(scope,input,authorization),prior=this.#creationReplay(scope,input,intent);
     const persistedRuntime=prior?.creation_intent_json && JSON.parse(prior.creation_intent_json).runtime;
-    const runtime=persistedRuntime??options.runtimeConfiguration??resolveWorkerSessionCreationDefaults({providerId:input.providerId},
+    const runtime=persistedRuntime??options.runtimeConfiguration??resolveTaskCreationDefaults({providerId:input.providerId},
         this.store.settings?.().newSessionDefaults??{},this.defaultProviderId,taskCreationScene(intent.taskInput));
     const taskInput={...intent.taskInput,id:prior?.id??`session:${randomUUID()}`};
     if(taskInput.parentWorkerSessionId&&!prior)this.store.assertParentForCreate(taskInput);
@@ -392,7 +392,7 @@ export class SessionCollaborationDatabaseService {
   }
 
   #authorizeDirectUserWorkerSessionCreation(scope, input) {
-    return authorizeDirectUserWorkerSessionCreation({
+    return authorizeDirectUserTaskCreation({
       store: this.store,
       providerSessionId: scope.session.id,
       expectedLogicalSessionId: scope.logicalSessionId,
@@ -528,7 +528,7 @@ export class SessionCollaborationDatabaseService {
         ...(creation.artifactReference ? { artifactReference: creation.artifactReference } : {}),
         ...(creation.fileReference ? { fileReference: creation.fileReference } : {}) };
     } else throw coded("INVALID_DISPATCH", "action must be create or send.", 400);
-    return { request, targetUnavailable, runtime: resolveWorkerSessionCreationDefaults({ providerId: request.creation?.providerId },
+    return { request, targetUnavailable, runtime: resolveTaskCreationDefaults({ providerId: request.creation?.providerId },
       this.store.settings?.().newSessionDefaults ?? {}, this.defaultProviderId, "childTask") };
   }
 

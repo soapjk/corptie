@@ -143,9 +143,9 @@ struct PadCloudAccountRecoveryTests {
         #expect(connection.deviceID == "phone" && connection.serverID == "work")
 
         let secondRelay = await connection.tryAlternateRoute()
-        #expect(secondRelay && probe.grants == 1)
+        try #require(secondRelay && connection.usesCloudRoute && probe.grants == 1)
         let secondLocal = await connection.tryAlternateRoute()
-        #expect(secondLocal && connection.automationNotificationScope == scope)
+        try #require(secondLocal && !connection.usesCloudRoute && connection.automationNotificationScope == scope)
 
         probe.remoteIdentity = identity.replacingOccurrences(of: #""A""#, with: #""other""#)
         let mismatch = await connection.tryAlternateRoute()

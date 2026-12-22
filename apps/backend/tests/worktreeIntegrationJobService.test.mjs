@@ -576,7 +576,7 @@ test("child integration stays on the parent Worktree even with a linked maintena
   worktrees.push({ ...worktrees[1], worktreeId: "wt:parent", path: "/parent", branchName: "parent" });
   service.hierarchy.resolveScopedDelivery = async () => ({ task,
     binding: { worktree_id: "wt:parent", repository_id: binding.repositoryId, binding_revision: 2 } });
-  service.hierarchy.deliveryChildren = async () => [{ id: "session:worker-child", project_id: binding.projectId,
+  service.hierarchy.deliveryChildren = async () => [{ id: "session:worker-child", parent_logical_session_id: task.id, project_id: binding.projectId,
     worktree_id: "wt:feature", binding_revision: 1 }];
   service.hierarchy.assertIdle = async () => {};
   const options = { operationType: "merge", sourceWorktreeIds: ["wt:feature"], targetWorktreeId: "wt:parent",

@@ -15,7 +15,8 @@ import { performance } from "node:perf_hooks";
 
 import { ArtifactService, readVerifiedArtifactPage } from "../src/application/artifactService.mjs";
 import { ArtifactReadCoordinator } from "../src/application/artifactReadCoordinator.mjs";
-import { resolveArtifactStorageContainer, safeArtifactStoragePath } from "../src/application/artifactStorageLayout.mjs";
+import { artifactStorageDirectorySnapshots, resolveArtifactStorageContainer,
+  restoreArtifactStorageDirectories, safeArtifactStoragePath } from "../src/application/artifactStorageLayout.mjs";
 import { assertManagedArtifactGitOperation } from "../src/runtime/artifactManagedGitGate.mjs";
 import { inspectArtifactMarkdownCommit } from "../src/runtime/artifactMarkdownCommitGate.mjs";
 import { artifactDynamicTools, callArtifactDynamicTool } from "../src/application/artifactDynamicTools.mjs";
@@ -36,6 +37,9 @@ function attachRoute(store, directory, sessionId) {
 
 async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), "corptie-artifacts-"));
+  // Keep exports outside the bound project. The active route supplies the working directory.
+  const workspace = join(directory, "project");
+  await mkdir(workspace);
   const store = new CorptieStore({ dbPath: join(directory, "data", "corptie.sqlite"), configPath: join(directory, "config.json") });
   await store.initialize();
   const core = new CollaborationCore(store);
@@ -57,7 +61,7 @@ async function fixture() {
   store.bindSessionToWorkerSession("session:peer-owner", "session:peer-owner", "work:one");
   store.bindSessionToWorkerSession("session:two", "session:two", "work:two");
   for (const sessionId of ["session:one", "session:peer-owner", "session:two", "session:manager"])
-    attachRoute(store, directory, sessionId);
+    attachRoute(store, workspace, sessionId);
   core.bindSession({ agentId: manager.agentId, sessionId: "session:manager" });
   core.bindSession({ agentId: worker.agentId, sessionId: "session:one" });
   core.bindSession({ agentId: peer.agentId, sessionId: "session:peer-owner" });
@@ -65,7 +69,7 @@ async function fixture() {
   let id = 0;
   const service = new ArtifactService({ store, contentRoot: join(directory, "data", "artifacts"), idFactory: () => `id-${++id}`, clock: () => "2026-08-23T12:00:00.000Z" });
   await service.initialize();
-  return { directory, store, service, core, manager, worker, peer, outsider };
+  return { directory, workspace, store, service, core, manager, worker, peer, outsider };
 }
 
 const managerContext = (f) => ({ actorId: f.manager.agentId, sessionId: "session:manager", projectId: "work:one" });
@@ -74,7 +78,7 @@ const peerContext = (f) => ({ actorId: f.peer.agentId, sessionId: "session:peer-
 const outsiderContext = (f) => ({ actorId: f.outsider.agentId, sessionId: "session:two", projectId: "work:two", workerSessionId: "session:two" });
 const localUserContext = { kind: "local_user", actorId: "user:local-macos", projectId: "work:one" };
 
-test("storage routes declared ownership through Project, Task and Session containers, not the creator", async () => {
+test("storage routes declared ownership through project and session directories", async () => {
   const f = await fixture();
   try {
     const project = await f.service.create(workerContext(f), { title: "共享", scope: "project", content: "project", idempotencyKey: "layout:project" });
@@ -82,11 +86,11 @@ test("storage routes declared ownership through Project, Task and Session contai
     const privateTask = await f.service.create(localUserContext, { title: "私有", scope: "session", visibility: "session_private", boundSessionId: "session:one", content: "session" });
     const projectChat = await f.service.create(localUserContext, { title: "讨论", scope: "session", visibility: "session_private", boundSessionId: "session:manager", content: "discussion" });
     f.store.upsertSession({ id: "session:solo", title: "独立会话", provider: "codex-app-server", sessionKind: "assistantChat", status: "idle" });
-    attachRoute(f.store, f.directory, "session:solo");
+    attachRoute(f.store, f.workspace, "session:solo");
     const solo = await f.service.create({ ...localUserContext, projectId: null }, { title: "独立", scope: "session", visibility: "session_private", boundSessionId: "session:solo", content: "solo" });
     assert.match(project.versions[0].storageKey, /^projects\/One--p_one\/artifacts\//u);
-    assert.match(task.versions[0].storageKey, /^projects\/One--p_one\/tasks\/[^/]+--t_one\/sessions\/[^/]+--s_work\/artifacts\//u);
-    assert.match(privateTask.versions[0].storageKey, /^projects\/One--p_one\/tasks\/[^/]+--t_one\/sessions\/[^/]+--s_work\/artifacts\//u);
+    assert.match(task.versions[0].storageKey, /^projects\/One--p_one\/sessions\/[^/]+--s_one\/artifacts\//u);
+    assert.match(privateTask.versions[0].storageKey, /^projects\/One--p_one\/sessions\/[^/]+--s_one\/artifacts\//u);
     assert.match(projectChat.versions[0].storageKey, /^projects\/One--p_one\/sessions\/[^/]+--s_mana\/artifacts\//u);
     assert.match(solo.versions[0].storageKey, /^sessions\/独立会话--s_solo\/artifacts\//u);
     const before = task.versions[0].storageKey;
@@ -101,6 +105,20 @@ test("storage routes declared ownership through Project, Task and Session contai
     const archive = await f.service.create(managerContext(f), { title: "archive.tar.gz", mimeType: "application/gzip", content: "compressed" });
     assert.equal(basename(archive.versions[0].storageKey), "archive.tar.gz");
   } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
+});
+
+test("restoring a migrated directory accepts its physical name only for the bound session", async t => {
+  const f = await fixture();
+  t.after(async () => { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); });
+  const artifacts = [{ artifactId: "artifact:old", projectId: "work:one", boundSessionId: "session:one" }];
+  const row = { entity_kind: "session", entity_id: "session:one", directory_key: "prev", directory_name: "Legacy--t_prev" };
+  for (const change of [{ entity_kind: "task" }, { entity_id: "session:two" },
+    { directory_name: "../Legacy--t_prev" }, { directory_name: "Legacy--t_other" }]) {
+    assert.throws(() => restoreArtifactStorageDirectories(f.store, [{ ...row, ...change }], artifacts),
+      { code: "ARTIFACT_STORAGE_KEY_INVALID" });
+  }
+  restoreArtifactStorageDirectories(f.store, [row], artifacts);
+  assert.deepEqual(artifactStorageDirectorySnapshots(f.store, artifacts), [row]);
 });
 
 test("short directory key collisions extend only the new identity and survive metadata renaming", async () => {
@@ -222,14 +240,12 @@ function pinnedReadOptions(artifact, reference = null, options = {}) {
 test("promotion records durable exact-path evidence without staging and the Git gate consumes it", async () => {
   const f = await fixture();
   try {
-    const root = join(f.directory, "promotion-project");
-    await mkdir(root);
+    const root = f.workspace;
     const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" });
     git("init", "--quiet");
     const hooks = git("rev-parse", "--git-path", "hooks").trim();
     const originalMarker = join(root, "original-hook-ran");
     await writeFile(join(root, hooks, "pre-commit"), `#!/bin/sh\nprintf ran > '${originalMarker}'\n`, { mode: 0o700 });
-    f.store.upsertSession({ ...f.store.getSession("session:one"), cwd: root });
     f.store.createUserMessageDelivery({ deliveryId: "delivery:promotion", messageId: "message:promotion", sessionId: "session:one",
       binding: { bindingId: "binding:promotion", routingVersion: 1, providerId: "claude-sdk", providerSessionId: "thread:worker" },
       agentId: f.worker.agentId, source: { type: "desktop" }, text: "我希望 README.md 被 Git 追踪。" });
@@ -355,11 +371,9 @@ test("binary documents export outside projects, materialize inside managed stora
   const f = await fixture();
   const outside = await mkdtemp(join(tmpdir(), "artifact-document-export-"));
   try {
-    const root = join(f.directory, "pdf-project");
-    await mkdir(root);
+    const root = f.workspace;
     const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
     git("init", "--quiet");
-    f.store.upsertSession({ ...f.store.getSession("session:one"), cwd: root });
     f.store.createWorkspace({ kind: "linkedLocal", ownership: "userManaged", rootPath: root });
     const content = Buffer.from([0x25, 0x50, 0x44, 0x46, 0, 0xff, 0xfe]);
     const artifact = await f.service.create(managerContext(f), { title: "Report.pdf", content, mimeType: "application/pdf" });
@@ -393,11 +407,9 @@ test("binary documents export outside projects, materialize inside managed stora
 test("materialization binds the Session workspace, verifies fixed content and leaves Git untouched", async () => {
   const f = await fixture();
   try {
-    const root = join(f.directory, "project");
-    await mkdir(root);
+    const root = f.workspace;
     const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" });
     git("init", "--quiet");
-    f.store.upsertSession({ ...f.store.getSession("session:one"), cwd: root });
     const artifact = await f.service.create(managerContext(f), { title: "Materialize", content: "fixed body" });
     const input = { version: 1, contentHash: artifact.versions[0].contentHash, path: "artifacts/report.md" };
     await assert.rejects(() => f.service.materialize(workerContext(f), artifact.artifactId, { ...input, version: 99 }), { code: "ARTIFACT_VERSION_HASH_MISMATCH" });
@@ -429,7 +441,9 @@ test("Session ownership migration preserves populated legacy versions, reference
     const snapshot = () => Object.fromEntries([...tables, "artifact_versions"].map(table => [table, f.store.selectAll(`SELECT * FROM ${table}`)]));
     const before = snapshot();
     const dependents = f.store.selectAll("SELECT name, sql FROM sqlite_master WHERE type IN ('index','trigger') AND tbl_name IN ('artifacts','artifact_references','artifact_audit_events') AND sql IS NOT NULL ORDER BY name");
-    // Reproduce the pre-upgrade schema, not an already migrated empty database.
+    // The pre-v49 schema did not have this external trigger on logical_sessions.
+    const ownerGuard = f.store.selectOne("SELECT sql FROM sqlite_schema WHERE name='session_private_artifact_owner'").sql;
+    f.store.db.run("DROP TRIGGER session_private_artifact_owner");
     f.store.db.run("PRAGMA foreign_keys=OFF");
     for (const table of tables) {
       const schema = f.store.selectOne("SELECT sql FROM sqlite_master WHERE name=?", [table]).sql;
@@ -451,6 +465,7 @@ test("Session ownership migration preserves populated legacy versions, reference
     for (const table of tables) assert.equal(f.store.selectAll(`PRAGMA table_info(${table})`).find(column => column.name === "project_id").notnull, 1);
     f.store.db.run("UPDATE artifacts SET project_id='work:one' WHERE artifact_id=?", [artifact.artifactId]);
     f.store.migrateSessionOwnedArtifacts();
+    f.store.db.run(ownerGuard);
     assert.deepEqual(snapshot(), before);
     assert.deepEqual(f.store.selectAll("SELECT name, sql FROM sqlite_master WHERE type IN ('index','trigger') AND tbl_name IN ('artifacts','artifact_references','artifact_audit_events') AND sql IS NOT NULL ORDER BY name"), dependents);
     assert.deepEqual(f.store.selectAll("PRAGMA foreign_key_check"), []);
@@ -466,7 +481,7 @@ test("assistantChat owns private Artifacts without a Project and cannot borrow a
   const f = await fixture();
   try {
     for (const id of ["chat:a", "chat:b"]) f.store.upsertSession({ id, title: id, provider: "codex-app-server", status: "running", sessionKind: "assistantChat", agentId: f.manager.agentId });
-    for (const id of ["chat:a", "chat:b"]) attachRoute(f.store, f.directory, id);
+    for (const id of ["chat:a", "chat:b"]) attachRoute(f.store, f.workspace, id);
     const a = { actorId: f.manager.agentId, sessionId: "chat:a" };
     const b = { actorId: f.manager.agentId, sessionId: "chat:b" };
     const created = await f.service.create(a, { title: "Chat notes", content: "private ownership", idempotencyKey: "chat-create" });
@@ -562,7 +577,7 @@ test("ownership transfer preserves immutable content and requires write access t
     await assert.rejects(() => f.service.updateMetadata(peerContext(f), id, { title: "Denied" }), { code: "ARTIFACT_READ_ONLY" });
     const transferred = f.store.getArtifactVersion(id, 1);
     assert.deepEqual({ ...transferred, storageKey: version.storageKey }, version);
-    assert.match(transferred.storageKey, /\/tasks\/[^/]+--t_one\/sessions\/[^/]+--s_work\/artifacts\/Ownership--a_/u);
+    assert.match(transferred.storageKey, /\/sessions\/[^/]+--s_one\/artifacts\/Ownership--a_/u);
     assert.equal(f.store.listArtifactAudit("work:one", id).filter(row => row.action === "artifact.ownership_changed").length, 2);
   } finally { f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
 });
@@ -1121,7 +1136,7 @@ test("Sessions share project Artifacts within their Project and require targeted
     assert.ok(!f.service.list(outsiderContext(f)).some(item => item.artifactId === artifact.artifactId));
     assert.ok(!(await f.service.search(outsiderContext(f), "security")).results.some(item => item.artifact.artifactId === artifact.artifactId));
     f.store.upsertSession({ id: "session:chat", title: "Chat", provider: "codex-app-server", status: "running", sessionKind: "assistantChat", agentId: f.manager.agentId });
-    attachRoute(f.store, f.directory, "session:chat");
+    attachRoute(f.store, f.workspace, "session:chat");
     const chat = { actorId: f.manager.agentId, sessionId: "session:chat" };
     await assert.rejects(f.service.get(chat, artifact.artifactId, pinnedReadOptions(artifact)), { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
     assert.ok(!f.service.list(chat).some(item => item.artifactId === artifact.artifactId));
@@ -1452,7 +1467,7 @@ test("parallel Worker Sessions owned by one Agent create Artifacts within their 
       workerSessionId: "session:parallel-owner"
     });
     f.store.bindSessionToWorkerSession("session:parallel-owner", "session:parallel-owner", "work:one");
-    attachRoute(f.store, f.directory, "session:parallel-owner");
+    attachRoute(f.store, f.workspace, "session:parallel-owner");
     f.core.bindSession({ agentId: f.worker.agentId, sessionId: "session:parallel-owner" });
     assert.equal(f.store.getAgent(f.worker.agentId).currentSessionId, "session:parallel-owner");
 
@@ -1968,10 +1983,10 @@ for (const disposition of ["delete","project","retain"]) test(`parent deletion d
   const f=await fixture();
   try{
     f.store.createWorkerSession({id:"session:delete-child",projectId:"work:one",title:"Deletechild",parentWorkerSessionId:"session:peer-owner",mainAgentId:f.worker.agentId},{},{});
-    f.store.createSession({id:"session:child-run",provider:"claude-sdk",title:"Child",sessionKind:"worker",agentId:f.worker.agentId,
+    f.store.createSession({id:"session:delete-child",provider:"claude-sdk",title:"Child",sessionKind:"worker",agentId:f.worker.agentId,
       projectId:"work:one",workerSessionId:"session:delete-child"});
-    attachRoute(f.store, f.directory, "session:child-run");
-    const artifact=await f.service.create(localUserContext,{title:"Delete_child_artifact",scope:"session",boundSessionId:"session:child-run",content:"payload",idempotencyKey:`parent-delete-${disposition}`});
+    attachRoute(f.store, f.workspace, "session:delete-child");
+    const artifact=await f.service.create(localUserContext,{title:"Delete_child_artifact",scope:"session",boundSessionId:"session:delete-child",content:"payload",idempotencyKey:`parent-delete-${disposition}`});
     const foreign=await f.service.create(peerContext(f),{title:"Keep_parent_artifact",content:"keep",idempotencyKey:"parent-keep"});
     const operation=f.store.beginWorkerSessionDeletionOperation("session:delete-child",{actor:{type:"parent_session",id:"session:peer-owner"},target:{version:1,workerSessionId:"session:delete-child",artifactIds:[artifact.artifactId]}},`parent-dispose:${disposition}`);
     f.store.updateWorkerSessionDeletionOperation(operation.operationId,{state:"running"});
@@ -1987,7 +2002,7 @@ for (const disposition of ["delete","project","retain"]) test(`parent deletion d
       const pin=pinnedReadOptions(artifact);
       assert.equal((await f.service.get(peerContext(f),artifact.artifactId,pin)).content,"payload");
     }
-    if(disposition==="retain") assert.equal(next.boundSessionId,"session:child-run");
+    if(disposition==="retain") assert.equal(next.boundSessionId,"session:delete-child");
     const audit=f.store.listArtifactAudit("work:one",artifact.artifactId);
     if(disposition!=="retain") assert.ok(audit.some(row=>row.actorId==="session:peer-owner"));
   }finally{await f.store.close();await rm(f.directory,{recursive:true,force:true});}

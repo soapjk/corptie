@@ -62,14 +62,16 @@ async function fixture(t, { rejectProvider = false, childSource = false, duringF
   const sourceId = "session:original-projection";
   installV48(seed.db);
   seed.db.run(`UPDATE projects SET id='work:fork',name='One' WHERE id='p';
-    INSERT INTO project_contributors(project_id,agent_id,is_primary,created_at) VALUES('work:fork','agent:1',1,'now');
-    INSERT INTO tasks(id,project_id,main_agent_id,created_at,updated_at) VALUES('task:retired','work:fork','agent:1','then','now')`);
-  addWorker(seed.db, "task:retired", sourceId, "session:source", "Source", "work:fork");
+    INSERT INTO project_contributors(project_id,agent_id,is_primary,created_at) VALUES('work:fork','agent:1',1,'now')`);
   if (childSource) {
     seed.db.run(`INSERT INTO tasks(id,project_id,main_agent_id,created_at,updated_at)
-      VALUES('task:parent','work:fork','agent:1','then','now');
-      UPDATE tasks SET parent_task_id='task:parent' WHERE id='task:retired'`);
+      VALUES('task:parent','work:fork','agent:1','then','now')`);
     addWorker(seed.db, "task:parent", "session:parent", "session:parent", "Parent", "work:fork");
+  }
+  seed.db.run(`INSERT INTO tasks(id,project_id,main_agent_id,parent_task_id,created_at,updated_at)
+    VALUES('task:retired','work:fork','agent:1',?,'then','now')`, [childSource ? "task:parent" : null]);
+  addWorker(seed.db, "task:retired", sourceId, "session:source", "Source", "work:fork");
+  if (childSource) {
     seed.db.run("UPDATE logical_sessions SET parent_logical_session_id='session:parent' WHERE logical_session_id='session:source'");
   }
   seed.db.run("UPDATE logical_sessions SET priority='low' WHERE logical_session_id='session:source'");

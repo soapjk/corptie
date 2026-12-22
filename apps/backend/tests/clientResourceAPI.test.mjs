@@ -154,6 +154,8 @@ test("resource catalog: scoped metadata, fixed versions, source discovery and au
     });
     await t.test("legal Session-owned artifacts without Project are readable and absent from Project pages", async () => {
       store.upsertSession({ id: "session:chat", title: "Independent", provider: "codex-app-server", status: "running", sessionKind: "assistantChat", agentId: agent.agentId });
+      store.createLogicalSessionRoute({ logicalSessionId: "session:chat", legacySessionId: "session:chat",
+        providerId: "codex-app-server", providerThreadId: "thread:chat", boundCwd: directory, sessionName: "Independent" });
       const chat = await artifacts.create({ actorId: agent.agentId, sessionId: "session:chat" }, { title: "Independent note", content: "independent bytes", idempotencyKey: "independent" });
       const item = (await api.list(new URLSearchParams())).items.find(row => row.id === chat.artifactId);
       assert.equal(item.projectId, null); assert.equal(item.owner.type, "session");

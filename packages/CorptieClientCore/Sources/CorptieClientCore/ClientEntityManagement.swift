@@ -474,6 +474,7 @@ extension ClientWorkerSessionManagement.WorkerSessionDetail {
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decode(String.self, forKey: .id)
+        logicalSessionId = try values.decodeIfPresent(String.self, forKey: .logicalSessionId)
         projectId = try values.decode(String.self, forKey: .projectId)
         title = try values.decode(String.self, forKey: .title)
         priority = try values.decode(String.self, forKey: .priority)

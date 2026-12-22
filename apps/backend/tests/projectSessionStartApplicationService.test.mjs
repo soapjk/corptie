@@ -23,6 +23,15 @@ async function fixture() {
   const store = new CorptieStore({
     dbPath: join(directory, "db.sqlite"), configPath: join(directory, "config.json")
   });
+  try {
+    return await initializeFixture(store, directory);
+  } catch (error) {
+    await cleanup({ store, directory });
+    throw error;
+  }
+}
+
+async function initializeFixture(store, directory) {
   await store.initialize();
   const projectService = new ProjectApplicationService({ store:projectWorkspaceTestStore(store) });
   const worker = store.createAgent({
