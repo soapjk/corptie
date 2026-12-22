@@ -1,7 +1,7 @@
 export function createChildArtifactCleanupRecords(store) {
   return {
     deleteArtifactRecords(id) {
-      for (const table of ["artifact_session_publish_operations", "artifact_read_receipts", "artifact_usage_events", "artifact_worker_create_operations",
+      for (const table of ["artifact_session_publish_operations", "artifact_worker_publish_operations", "artifact_read_receipts", "artifact_usage_events", "artifact_worker_create_operations",
         "artifact_references", "artifact_patch_operations", "artifact_audit_events", "artifact_index_jobs", "artifact_content_operations"]) {
         store.db.run(`DELETE FROM ${table} WHERE artifact_id=?`, [id]);
       }
@@ -56,13 +56,28 @@ export function createChildArtifactCleanupRecords(store) {
       return store.db.run("UPDATE child_artifact_cleanup_files SET last_error=? WHERE storage_key=?", [error, storageKey]);
     },
 
-    openContentOperation(id) {
-      return store.selectOne("SELECT 1 FROM artifact_content_operations WHERE artifact_id=? AND status IN ('prepared','file_committed') LIMIT 1", [id]);
-    },
-
-    ownsProjection(child, boundSessionId) {
-      return store.selectOne(`SELECT 1 FROM logical_sessions WHERE logical_session_id=?
-        AND session_kind='worker' AND legacy_session_id=?`, [child, boundSessionId]);
+    retiredArtifact(child, id) {
+      // markRetired matched the exact projection while it was still attached.
+      // Erasure can clear both pointers. Never follow a file to a different owner.
+      return store.selectOne(`SELECT
+        EXISTS (SELECT 1 FROM artifact_content_operations c WHERE c.artifact_id=a.artifact_id
+          AND c.status IN ('prepared','file_committed')) AS writing,
+        CASE
+          WHEN a.project_id IS NOT t.project_id OR a.scope<>'session' OR a.visibility<>'session_private' THEN 0
+          WHEN a.bound_session_id IS NULL THEN 1
+          WHEN EXISTS (SELECT 1 FROM logical_sessions other WHERE other.legacy_session_id=a.bound_session_id
+            AND other.logical_session_id<>t.logical_session_id) THEN 0
+          WHEN a.bound_session_id IN (t.logical_session_id,t.legacy_session_id) THEN 1
+          ELSE EXISTS (SELECT 1 FROM session_deletion_operations d, json_each(d.input_json,'$.target.sessionIds') target
+            WHERE d.worker_session_id=t.logical_session_id AND d.state='succeeded'
+              AND json_extract(d.input_json,'$.target.projectId')=t.project_id
+              AND target.value=a.bound_session_id)
+        END AS owned
+        FROM child_artifact_lifecycle l
+        JOIN logical_sessions t ON t.logical_session_id=l.retired_worker_session_id
+        JOIN artifacts a ON a.artifact_id=l.artifact_id
+        WHERE l.artifact_id=? AND t.logical_session_id=? AND t.session_kind='worker'
+          AND t.deletion_status='deleted'`, [id, child]);
     },
 
     releaseRetired(id) {

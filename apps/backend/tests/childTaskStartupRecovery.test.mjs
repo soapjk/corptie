@@ -181,6 +181,8 @@ for (const providerId of ["codex-app-server", "claude-sdk", "openclacky"]) {
     const child = f.store.selectOne("SELECT *,logical_session_id AS id FROM logical_sessions WHERE session_kind='worker' AND parent_logical_session_id=?", [f.parent.id]);
     const old = await f.application.workerSessionStartup({ workerSessionId: child.id, sourceSessionId: f.metadata.sessionId });
     assert.equal(old.canRetry, true, JSON.stringify(old));
+    assert.equal(f.store.getSession(child.legacy_session_id).awaitingStartupBinding, true);
+    assert.equal(child.active_thread_id, null);
     const progress = await f.dispatch.progress.refresh(admission.batchId);
     assert.equal(progress.items[0].state, "blocked");
     assert.match(progress.items[0].reason, /^创建失败，尚未执行/);
@@ -198,6 +200,10 @@ for (const providerId of ["codex-app-server", "claude-sdk", "openclacky"]) {
     assert.equal(attempts[1].idempotency_key, `retry:${old.startupOperationId}`);
     assert.equal(attempts[1].state, "ready");
     assert.equal(attempts[1].provider_id, attempts[0].provider_id);
+    assert.equal(attempts[0].reserved_session_id, child.legacy_session_id);
+    assert.equal(attempts[1].reserved_session_id, child.legacy_session_id);
+    assert.equal(f.store.getSession(child.legacy_session_id).awaitingStartupBinding, false);
+    assert.equal(f.store.getLogicalSession(child.id).activeBinding.state, "active");
     assert.equal(f.store.getWorkerSessionDeliveryBinding(f.parent.id).worktree_id, f.parentTree.worktreeId);
     assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM session_mailbox_messages").n, 1);
     assert.equal(f.store.selectOne("SELECT body FROM session_mailbox_messages").body, "Perform the original instruction once");

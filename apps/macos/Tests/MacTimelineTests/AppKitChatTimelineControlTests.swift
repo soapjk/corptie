@@ -2626,13 +2626,13 @@ final class AppKitChatTimelineControlTests: XCTestCase {
             metadata: "Processing · 08/20, 14:30",
             isCollaboration: true,
             collaborationRoute: NativeCollaborationRoutePresentation(
-                destinationKind: .newCorptieTask,
-                routeLabel: "A new CorptieTask will be created",
+                destinationKind: .newSession,
+                routeLabel: "A new session will be created",
                 sourceLabel: "Source",
                 sourceSession: "Session · Platform planning",
                 sourceProject: "Project · Platform",
                 targetLabel: "Target",
-                targetName: "CorptieTask · Review API",
+                targetName: "Session · Review API",
                 targetProject: "Project · macOS"
             ),
             expandableTurnId: nil,

@@ -784,7 +784,7 @@
 "Sessions and resources" = "Sessions and resources";
 "Session action" = "Session action";
 "发送到现有会话" = "Send to existing session";
-"将创建新的 CorptieTask" = "A new CorptieTask will be created";
+"将创建新会话" = "A new session will be created";
 "目标" = "Target";
 "当前会话" = "Current session";
 "目标会话" = "Target session";
@@ -1363,7 +1363,7 @@
 "未发送" = "Not sent";
 "创建会话并发送" = "Create Session and Send";
 "正在提交…" = "Submitting…";
-"确认后将创建新任务和会话，并发送这条消息。" = "Confirm to create a new task and session and send this message.";
+"确认后将创建新会话，并发送这条消息。" = "Confirm to create a new session and send this message.";
 
 "本机执行引擎" = "Local Execution Engines";
 "欢迎开始" = "Welcome";
@@ -2790,7 +2790,7 @@
 "App 自带 · 默认启用" = "Built in · On by default";
 "Computer Use · App 自带 · 默认启用" = "Computer Use · Built in · On by default";
 "CorptieTask 保存失败。" = "Could not save the task.";
-"CorptieTask 关系" = "Task relationship";
+"会话关系" = "Session relationship";
 "CorptieTask 加载失败" = "Could not load the task";
 "CorptieTask“%@”已删除。" = "Deleted task “%@”.";
 "CorptieTask“%@”已开始执行。" = "Started task “%@”.";
@@ -3186,7 +3186,6 @@
 "目标项目" = "Target project";
 "直接使用，不启用 Git" = "Use without Git";
 "直接连接" = "Direct connection";
-"确认后创建目标 CorptieTask 与 Session" = "Create the target task and session after confirmation";
 "确认后在目标 Project 下新建" = "Create in the target project after confirmation";
 "确认回滚 MCP Server？" = "Roll back MCP server?";
 "确认继续" = "Confirm and continue";

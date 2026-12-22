@@ -44,9 +44,9 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     }
     return processed;
   }
-  async prepareVersion(workerSessionId,{revalidate=()=>{},operationId=null,preserveStartup=null,policyVersion=2,onExternalEffect=()=>{},deferChildInstructions=false}={}) {
+  async prepareVersion(workerSessionId,{revalidate=()=>{},operationId=null,delivery=null,preserveStartup=null,policyVersion=2,onExternalEffect=()=>{},deferChildInstructions=false}={}) {
     await revalidate();
-    if (preserveStartup) return this.captureVersion(workerSessionId,policyVersion,preserveStartup);
+    if (preserveStartup) return this.captureVersion(workerSessionId,policyVersion,preserveStartup,delivery);
     const binding=(await this.store.getWorkerSessionDeliveryBinding(workerSessionId));
     if(binding) {
       const tree=(await this.store.getGitWorktree(binding.worktree_id, binding.repository_id)),path=tree?.canonicalPath || tree?.path;
@@ -63,9 +63,9 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
           revalidate:async()=>{await revalidate();if (policyVersion !== 3) await this.hierarchy.assertIdle([binding.worktree_id],true);}});
       }
     }
-    return this.captureVersion(workerSessionId, policyVersion);
+    return this.captureVersion(workerSessionId, policyVersion, null, delivery);
   }
-  async captureVersion(workerSessionId, policyVersion = 2, preserveStartup = null) {
+  async captureVersion(workerSessionId, policyVersion = 2, preserveStartup = null, delivery = null) {
     const capture=await this.prepareCapture(workerSessionId);
     const {task,parent,sessionIds,binding,workspace}=capture;
     let git = null;
@@ -85,7 +85,13 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     } else if (capture.failedStartup && workspace?.repository) {
       await this.checkFailedStartupResources(capture.failedStartup);
     } else if (workspace?.repository) throw failure("TASK_DELIVERY_BINDING_CHANGED","仓库任务缺少可证明的交付绑定。");
-    const selection = policyVersion === 3 ? [] : policyVersion === 1 ? null : await this.selectArtifacts(task, sessionIds);
+    const transfer = policyVersion === 2 && delivery?.workerSessionId === task.id
+      && delivery.parentWorkerSessionId === parent.id && parent.legacy_session_id && delivery.progress.purpose !== "deliver_only"
+      ? { operationId: delivery.operationId, actor: delivery.actor, parentSessionId: parent.legacy_session_id,
+          pins: delivery.snapshot.artifacts.filter(pin => !pin.referenceOnly && pin.deliveryVersions && pin.boundSessionId === task.legacy_session_id)
+            .map(pin => [pin.artifactId, pin.deliveryVersions]) }
+      : null;
+    const selection = policyVersion === 3 ? [] : policyVersion === 1 ? null : await this.selectArtifacts(task, sessionIds, { transfer });
 
     const owned = selection ? selection.filter(item => ["deliver","legacy"].includes(item.disposition))
       : (await this.ownedArtifacts(task)).filter(artifact => artifact.status === "active");
@@ -123,8 +129,8 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
   async ownedArtifacts(task) {
     return this.readArtifacts(task, { legacy: true });
   }
-  async selectArtifacts(task, sessionIds, { preview = false } = {}) {
-    return this.readArtifacts(task, { preview });
+  async selectArtifacts(task, sessionIds, { preview = false, transfer = null } = {}) {
+    return this.readArtifacts(task, { preview, transfer });
   }
   async readArtifacts(task,options) {
     const expected = { projectId: task.project_id, parentWorkerSessionId: task.parent_logical_session_id };
@@ -181,7 +187,7 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
       return this.refreshInputs(operation, snapshot);
     }
     await this.assertDeliveryIdle(operation);
-    const current=await this.prepareVersion(operation.workerSessionId,{operationId:operation.operationId,
+    const current=await this.prepareVersion(operation.workerSessionId,{operationId:operation.operationId,delivery:operation,
       preserveStartup:operation.progress.preserveStartup, deferChildInstructions:isSelfDelivery(operation) && operation.actor.id,
       revalidate:async()=>(await this.assertAuthority(operation.operationId)),policyVersion:operation.snapshot.version});
     if (operation.progress.purpose === "deliver_only") {

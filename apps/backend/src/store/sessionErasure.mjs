@@ -224,6 +224,11 @@ function erasePage(store, job, page, limit) {
       ["session_runtime_release_receipts", "session_id"], ["child_progress_resolved_notices", "session_id"]
     ]) store.db.run(`DELETE FROM ${table} WHERE ${column} IN (?,?)`, ids);
     store.db.run("DELETE FROM artifact_consumer_pins WHERE kind='message' AND source_id IN (?,?)", ids);
+    // Migrated publish receipts also restrict deletion of their original grant.
+    if (job.logicalSessionId) store.db.run(`DELETE FROM artifact_worker_publish_operations
+      WHERE (project_id,worker_session_id) IN (
+        SELECT project_id,logical_session_id FROM logical_sessions WHERE logical_session_id=? AND session_kind='worker'
+      )`, [job.logicalSessionId]);
     // A reader can be a different session. Retire the receipt for this
     // grant without deleting the reader, its other grants or the artifact.
     store.db.run(`DELETE FROM artifact_read_receipts WHERE reference_id IN

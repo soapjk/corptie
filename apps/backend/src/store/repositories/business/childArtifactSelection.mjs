@@ -1,4 +1,6 @@
 import { workerProjection } from "./artifact.mjs";
+import { isSessionDelivery } from "../../../domain/childDeliveryActor.mjs";
+import { parseJson } from "../../storedJson.mjs";
 
 const eligibleResult = `i.type='agentMessage' AND COALESCE(i.presentation_role,'') NOT IN ('commentary','reasoning')
   AND COALESCE(i.status,'completed') NOT IN ('failed','cancelled','running','inProgress')`;
@@ -8,6 +10,15 @@ export const reviewedChildMessageSql = `SELECT i.session_id,i.id,i.text,i.presen
 
 export function createChildArtifactSelectionRecords(store) {
   return {
+    transferReceipt({ actor, operationId }, artifact) {
+      const owner = isSessionDelivery(actor) ? actor.id : `local-actor:${actor.id}`;
+      const key = `child-delivery:${operationId}:${artifact.artifactId}`;
+      const saved = store.records.artifact.ownershipReceipt(owner, key);
+      const receipt = saved && parseJson(saved.receipt_json, null);
+      return receipt?.artifactId === artifact.artifactId && receipt.scope === "session"
+        && receipt.projectId === artifact.projectId && receipt.sessionId === artifact.boundSessionId ? receipt : null;
+    },
+
     ownedArtifacts(workerSessionId, sessionIds, outputIds) {
       return store.selectAll(`SELECT a.artifact_id AS artifactId,a.title,a.status,a.resource_version AS resourceVersion,
       a.current_version AS currentVersion,a.approved_version AS approvedVersion,

@@ -138,9 +138,11 @@ final class ConsoleFlatSessionListTests: XCTestCase {
     }
 
     func testShadowAppearsOnlyInItsOwnersChildRows() throws {
-        let parent = SessionRowModel(session: try session("parent", projectID: "p", workerSessionID: "task"))
-        let sibling = SessionRowModel(session: try session("other", projectID: "p", workerSessionID: "task"))
-        var shadow = try session("shadow", projectID: "p", workerSessionID: "task")
+        let parent = SessionRowModel(session: try session("parent", projectID: "p", workerSessionID: "parent"))
+        let sibling = SessionRowModel(session: try session("other", projectID: "p", workerSessionID: "other"))
+        var shadow = try session("shadow", projectID: "p", workerSessionID: parent.id)
+        shadow.logicalSessionId = shadow.id
+        shadow.sessionPurpose = .coordinationShadow
         let beforeBinding = shadow
         shadow.shadowOwnerSessionId = parent.id
         XCTAssertTrue(SessionCollectionDiffer.changedFields(from: beforeBinding, to: shadow).contains(.metadata))
@@ -152,11 +154,12 @@ final class ConsoleFlatSessionListTests: XCTestCase {
         XCTAssertEqual(store.rows.map(\.id), [parent.id])
         XCTAssertEqual(store.shadowsByOwner[parent.id]?.map(\.id), [shadow.id])
         XCTAssertNil(store.shadowsByOwner[sibling.id])
-        XCTAssertEqual(store.taskSessionLookup.firstSession(for: "task")?.id, parent.id)
+        XCTAssertEqual(store.taskSessionLookup.firstSession(for: parent.id)?.id, parent.id)
         let missingParent = ConsoleFlatSessionList<EmptyView>.partitionedRows([child], sort: .standard)
         XCTAssertTrue(missingParent.projects.isEmpty)
+        shadow.shadowOwnerSessionId = sibling.id
+        XCTAssertThrowsError(try JSONDecoder().decode(TaskSession.self, from: JSONEncoder().encode(shadow)))
         shadow.shadowOwnerSessionId = nil
-        shadow.sessionPurpose = .coordinationShadow
         let decoded = try JSONDecoder().decode(TaskSession.self, from: JSONEncoder().encode(shadow))
         store.replaceAll(with: [decoded, parent.session])
         XCTAssertTrue(store.shadowsByOwner.isEmpty)

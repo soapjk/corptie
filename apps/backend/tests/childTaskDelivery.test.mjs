@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
+import { eraseSessionRowsPage, logicalSessionCleanupStage } from "../src/store/sessionErasure.mjs";
 import { AsyncArtifactService as ArtifactService } from "../src/application/asyncArtifactService.mjs";
 import { ChildTaskDeliveryRepository } from "../src/store/repositories/childTaskDeliveryRepository.mjs";
 import { ChildTaskDeliveryService } from "../src/application/childTaskDeliveryService.mjs";
@@ -920,6 +921,39 @@ test("legacy required file types do not block acceptance; explicit acceptance ca
   assert.equal(await readFile(join(f.artifacts.contentRoot,f.store.getArtifactVersion(original.artifactId,1).storageKey),"utf8"),"source bytes");
 });
 
+test("retirement purges detached drafts but leaves files reassigned after staging with their new owner", async t => {
+  const f = await fixture(t);
+  const detached = await workingFile(f, "Detached"), reassigned = await workingFile(f, "Reassigned");
+  // A migrated publication holds a restrictive foreign key to the child's grant.
+  f.store.db.run(`INSERT INTO artifact_worker_publish_operations
+    (actor_scope_id,project_id,worker_session_id,idempotency_key,request_fingerprint,artifact_id,reference_id,version,created_at)
+    SELECT 'worker',project_id,worker_session_id,'publish',request_fingerprint,artifact_id,reference_id,1,created_at
+    FROM artifact_worker_create_operations WHERE artifact_id=?`, [detached.artifactId]);
+  assert.equal(f.store.db.getRowsModified(), 1);
+  const deletion = f.deletion.deleteSession;
+  f.deletion.deleteSession = async (id, options) => {
+    assert.equal(id, f.child.id);
+    assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM child_artifact_lifecycle WHERE retired_worker_session_id=?", [id]).n, 2);
+    f.store.db.run("UPDATE artifacts SET bound_session_id=? WHERE artifact_id=?", [f.parent.id, reassigned.artifactId]);
+    await deletion(id, options);
+    // Exercise the same projection retirement page that a resumed erasure runs.
+    const job = { sessionId:id, logicalSessionId:id, workerSessionId:id, cleanupStage:logicalSessionCleanupStage };
+    f.store.runInTransaction(() => eraseSessionRowsPage(f.store, job));
+    assert.equal(f.store.getArtifact(detached.artifactId).boundSessionId, null);
+    assert.equal(f.store.selectOne("SELECT 1 FROM artifact_worker_publish_operations WHERE worker_session_id=?", [id]), null);
+  };
+  const accepted = await f.accept(await f.issue());
+  const final = await settled(f, accepted.childDelivery.operationId);
+  assert.equal(final.state, "completed", final.errorMessage);
+  assert.equal((await f.service.read(final.operationId)).cleanupPending, false);
+  assert.equal(f.store.getArtifact(detached.artifactId), null);
+  assert.equal(f.store.getArtifact(reassigned.artifactId).boundSessionId, f.parent.id);
+  const version = f.store.getArtifactVersion(reassigned.artifactId, 1);
+  assert.equal(await readFile(join(f.artifacts.contentRoot, version.storageKey), "utf8"), "Reassigned");
+  assert.equal(f.store.selectOne("SELECT retired_worker_session_id FROM child_artifact_lifecycle WHERE artifact_id=?",
+    [reassigned.artifactId]).retired_worker_session_id, null);
+});
+
 test("physical deletion failure survives a database reopen and retries only the outstanding stored file", async t => {
   const f=await fixture(t);
   const file=await workingFile(f,"temporary");
@@ -966,6 +1000,30 @@ test("the parent receives v3 while v1 and v4 remain distinct, and a legacy v1 op
   assert.deepEqual([pinned.artifactId,pinned.version],[file.artifactId,3]);
   assert.deepEqual(f.store.listArtifactReferences({artifactId:file.artifactId}).filter(r=>r.sessionId==="session:parent").map(r=>r.pinnedVersion).sort(),[1,3]);
   assert.equal(f.store.getArtifact(file.artifactId).currentVersion,4);
+});
+
+test("a different delivery or a changed private version cannot reuse the original transfer receipt", async t => {
+  const f = await fixture(t);
+  const file = await workingFile(f, "Private", "one");
+  for (const content of ["two", "three"]) await f.artifacts.publishVersion(f.context, file.artifactId, { content });
+  const select = version => f.store.upsertTimelineItemProjection(f.child.id, {
+    id:"final", type:"agentMessage", presentationRole:"final_answer", status:"completed",
+    text:"Private", createdAt:new Date().toISOString(), rawMetadataJSON:JSON.stringify({artifacts:[{artifactId:file.artifactId,version}]})
+  });
+  select(2);
+  override(f.service, "wake", async () => {});
+  const accepted = await f.accept(await f.issue());
+  const queued = await f.service.repository.getOperation(accepted.childDelivery.operationId);
+  const operation = await f.service.advance(queued, {
+    state:"running", phase:"artifacts", progress:{...queued.progress, codeDelivered:true}
+  });
+  await f.artifacts.transferChildDeliveryArtifact(operation, operation.snapshot.artifacts[0],
+    () => f.service.assertAuthority(operation.operationId));
+  const refresh = op => f.service.captureVersion(f.child.id, 2, null, op);
+  await assert.rejects(refresh({...operation, operationId:"unrelated"}), {code:"CHILD_ARTIFACT_VERSION_UNAVAILABLE"});
+  assert.equal((await refresh(operation)).artifacts[0].deliveryVersions[0].version, 2);
+  select(3);
+  await assert.rejects(refresh(operation), {code:"CHILD_ARTIFACT_VERSION_UNAVAILABLE"});
 });
 
 test("binary deliverable attachments keep nested drafts; wrong-Project and missing pins never become dependencies", async t => {
@@ -1051,8 +1109,9 @@ test('a replaced shadow cannot prepare a previously reviewed child delivery',asy
 
 test('native reclamation skips file delivery and purges without a shadow or a completion approval', async t => {
   const f=await fixture(t);
-   f.store.createLogicalSessionRoute({logicalSessionId:'session:parent',legacySessionId:'session:parent',
+  f.store.createLogicalSessionRoute({logicalSessionId:'session:parent',legacySessionId:'session:parent',
     providerId:'codex-app-server',providerThreadId:'main',providerSessionId:'session:parent',boundCwd:'/tmp'});
+  f.store.upsertSession({ ...f.store.getSession(f.parent.id), status:"running" });
   await assert.rejects(f.service.store.command('requestNativeChildReclamation',[f.child.id,{type:'agent',id:f.agent.agentId}]),{code:'TASK_DELETE_FORBIDDEN'});
   const history=()=>f.service.store.query('previewChildReclamationHistory',[f.parent.id,""]);
   assert.equal((await history()).items[0].disposition,'no_reclamation_request');
@@ -1086,7 +1145,7 @@ test('native reclamation skips file delivery and purges without a shadow or a co
   };
   const final=await settled(f,operationId);
   assert.equal(final.state,'completed',final.errorMessage);
-  assert.notEqual(f.store.getArtifact(file.artifactId)?.boundSessionId,"session:parent");
+  assert.equal(f.store.getArtifact(file.artifactId),null);
   assert.equal(f.store.selectOne('SELECT COUNT(*) n FROM coordination_shadow_reports').n,0);
   const {ChildTaskReclamationService}=await import('../src/application/childTaskReclamationService.mjs');
   const purge=new ChildTaskReclamationService({store:f.service.store,resources:{reclaimDeletedWorkerSession:async()=>{}}});

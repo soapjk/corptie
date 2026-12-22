@@ -182,15 +182,21 @@ export class SessionCollaborationDatabaseService {
     finally{this.fileEvidence=null;}
     const task=this.store.getWorkerSession(persisted.task.id);
     const saved=task.creation_intent_json?JSON.parse(task.creation_intent_json):null;
-    const allocated=this.store.selectOne('SELECT startup_operation_id FROM project_session_startup_operations WHERE worker_session_id=? AND idempotency_key=?',[task.id,`task-create:${input.idempotencyKey}`])
-      ??this.store.selectOne('SELECT execution_space_id FROM execution_spaces WHERE worker_session_id=? AND idempotency_key=?',[task.id,`task-create:${input.idempotencyKey}`]);
+    const allocated=this.store.selectOne('SELECT reserved_session_id FROM project_session_startup_operations WHERE worker_session_id=? AND idempotency_key=?',[task.id,`task-create:${input.idempotencyKey}`])
+      ??this.store.selectOne('SELECT reserved_session_id FROM execution_spaces WHERE worker_session_id=? AND idempotency_key=?',[task.id,`task-create:${input.idempotencyKey}`]);
     const command=allocated&&saved?.startupCommand?saved.startupCommand:{workerSessionId:task.id,assigneeAgentId:task.role_id,
       providerId:runtime.providerId,
       ...(runtime.model!=null?{model:runtime.model}:{}),...(runtime.reasoningLevel!=null?{reasoningLevel:runtime.reasoningLevel}:{}),
       ...(runtime.serviceTier!=null?{serviceTier:runtime.serviceTier}:{}),
       title:task.title,idempotencyKey:`task-create:${input.idempotencyKey}`,sourceSessionId:scope.logicalSessionId,dispatchInitialTurn:false};
     if(saved)this.store.db.run(`UPDATE logical_sessions AS t SET creation_intent_json=? WHERE t.logical_session_id=? AND ${ordinaryWorker()}`,[JSON.stringify({...saved,startupCommand:command}),task.id]);
-    const session=task.legacy_session_id&&this.#resolveSession(task.legacy_session_id);
+    const projection=task.legacy_session_id&&this.#resolveSession(task.legacy_session_id);
+    // A replay can see the placeholder before its first Provider binding. Only
+    // the allocation for this request may resume it. Completion still checks the ready receipt.
+    const reserved=projection?.awaitingStartupBinding && !task.active_thread_id && !projection.deletedAt && !projection.archived
+      && projection.sessionKind==="worker" && projection.id===task.legacy_session_id && allocated?.reserved_session_id===projection.id
+      && projection.workerSessionId===task.id && projection.projectId===task.project_id && projection.agentId===task.role_id;
+    const session=reserved ? null : projection;
     if(session)this.#verifyCreationBinding(task,session);
     return {workerSessionId:task.id,sourceSessionId:scope.logicalSessionId,sourceBindingId:scope.logical.activeBinding.bindingId,
       idempotentReplay:persisted.idempotentReplay,existingSessionId:session?.id??null,runtime,startupCommand:command};

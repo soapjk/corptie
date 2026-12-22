@@ -111,13 +111,13 @@ export class ChildArtifactCleanup {
   collectDecision(row) {
     const { artifact_id: id, retired_worker_session_id: child } = row, store = this.store;
     return store.runInTransaction(() => {
-      const artifact = store.getArtifact(id);
+      const artifact = store.records.childArtifactCleanup.retiredArtifact(child, id);
       if (!artifact) return false;
-      if (store.records.childArtifactCleanup.openContentOperation(id)) {
+      if (artifact.writing) {
         throw Object.assign(new Error("文件仍在写入"), { code: "ARTIFACT_WRITE_IN_PROGRESS" });
       }
       // If ownership was changed after staging, the new owner governs retention.
-      if (!artifact.boundSessionId || !store.records.childArtifactCleanup.ownsProjection(child, artifact.boundSessionId)) {
+      if (!artifact.owned) {
         store.records.childArtifactCleanup.releaseRetired(id);
         store.records.childArtifactCleanup.finishSweep(id);
         return false;

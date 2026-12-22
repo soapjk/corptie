@@ -67,7 +67,7 @@ export function ownedChildArtifacts(store, workerSessionId, sessionIds, outputId
   return store.records.childArtifactSelection.ownedArtifacts(workerSessionId, sessionIds, outputIds);
 }
 
-export function selectChildArtifacts(store, task, sessionIds, { preview = false } = {}) {
+export function selectChildArtifacts(store, task, sessionIds, { preview = false, transfer = null } = {}) {
   assertChildArtifactWorker();
   const outputs = childResultArtifactPins(store, task);
   const candidates = ownedChildArtifacts(store, task.id, sessionIds, preview ? null : [...outputs.keys()]).filter(item => item.status === "active");
@@ -80,9 +80,17 @@ export function selectChildArtifacts(store, task, sessionIds, { preview = false 
     }
     candidates.push({ ...existing, referenceOnly: true });
   }
+  const priorPins = transfer?.pins.length ? new Map(transfer.pins) : null;
   return candidates.map(item => {
     const deliveryVersions = fixedDeliveryVersions(store, item, outputs.get(item.artifactId)?.values() ?? []);
-    if (item.referenceOnly && item.scope !== "project" || deliveryVersions.some(pin => pin.referenceIds)) {
+    // On refresh the parent may already own the accepted file. Match the
+    // durable ownership receipt, never an unrelated grant for the same bytes.
+    const prior = priorPins?.get(item.artifactId);
+    const transferred = prior && item.referenceOnly && item.scope === "session" && item.boundSessionId === transfer.parentSessionId
+      && prior.length === deliveryVersions.length && deliveryVersions.every((pin, index) =>
+        prior[index].version === pin.version && prior[index].contentHash === pin.contentHash)
+      && store.records.childArtifactSelection.transferReceipt(transfer, item);
+    if ((item.referenceOnly && item.scope !== "project" && !transferred) || deliveryVersions.some(pin => pin.referenceIds)) {
       const grants = store.listArtifactReferences({ artifactId: item.artifactId, sessionId: task.legacy_session_id });
       assertDeliveryGrants(task, item, deliveryVersions, grants);
     }

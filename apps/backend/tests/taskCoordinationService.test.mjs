@@ -1467,7 +1467,7 @@ test("desktop production composition saves enable and disable through real inspe
   const snapshot = () => projectNativeBusinessDocument({ logicalSessionId: "session:parent",
     session: f.store.getSession(f.source.sessionId), task: f.store.getWorkerSession(f.parent.id), project: f.project }, {}, "desktop-integration", { editors: true });
   const options = { store: f.store, commandAPI: new ClientSessionAPI({ store: f.store }), projectService: f.projectService,
-    documentService: { nativeTaskSettingsEnabled: true, nativeActionDocument: () => assert.fail("field write read the detail document") },
+    documentService: { nativeWorkerSessionSettingsEnabled: true, nativeActionDocument: () => assert.fail("field write read the detail document") },
     resolveSession: () => ({ sessionId: f.source.sessionId, logicalSessionId: "session:parent" }) };
   assert.throws(() => createLocalDetailBusinessActionService({ ...options, projectService: {} }), /updateWorkerSession/);
   const actions = createLocalDetailBusinessActionService(options).forProfile({ catalog: "native-business-v1" });
@@ -1504,7 +1504,7 @@ test("paired mobile HTTP toggle uses the injected shared Detail service, persist
   const resolveSession = () => ({ sessionId: f.source.sessionId, logicalSessionId: "session:parent" });
   const detailActionService = createLocalDetailBusinessActionService({ store: f.store, projectService: f.projectService,
     commandAPI: new ClientSessionAPI({ store: projectWorkspaceTestStore(f.store), messageStore:projectWorkspaceTestStore(f.store) }), databaseStore:projectWorkspaceTestStore(f.store), resolveSession,
-    documentService: { nativeTaskSettingsEnabled: true, nativeActionDocument: () => assert.fail("field write read the detail document") } });
+    documentService: { nativeWorkerSessionSettingsEnabled: true, nativeActionDocument: () => assert.fail("field write read the detail document") } });
   const gateway = new ClientDeviceGateway(authority, { detailActionService, detailWritesAllowed: true,
     sessionAPI: { inspector: new ClientInspectorAPI({ store: f.store, databaseStore:projectWorkspaceTestStore(f.store), resolveSession,
       updateWorkerSession: () => { throw new Error("Mobile fallback inspector must not shadow the shared Detail service"); } }) } });

@@ -232,11 +232,14 @@ export class ChildTaskDeliveryDatabaseService {
     const parent=this.store.getWorkerSession(operation.parentWorkerSessionId);
     const progress={...operation.progress},moved=new Map((progress.artifacts??[]).map(item=>[item.artifactId,item]));
     for(const pin of current.version === 3 ? [] : operation.snapshot.artifacts){
-      const artifact=this.store.getArtifact(pin.artifactId),saved=this.store.selectOne('SELECT receipt_json FROM artifact_ownership_operations WHERE session_id=? AND idempotency_key=?',[isSessionDelivery(operation.actor)?operation.actor.id:`local-actor:${operation.actor.id}`,`child-delivery:${operation.operationId}:${pin.artifactId}`]);
-      if(parent?.legacy_session_id && artifact?.boundSessionId===parent.legacy_session_id&&(moved.has(pin.artifactId)||saved)){
-        if(!moved.has(pin.artifactId)){const receipt=JSON.parse(saved.receipt_json);moved.set(pin.artifactId,{artifactId:pin.artifactId,resourceVersion:receipt.resourceVersion});}
-        const index=current.artifacts.findIndex(item=>item.artifactId===pin.artifactId);if(index>=0)current.artifacts[index]=pin;else current.artifacts.push(pin);
+      const artifact=this.store.getArtifact(pin.artifactId);
+      if(!parent?.legacy_session_id || artifact?.boundSessionId!==parent.legacy_session_id)continue;
+      if(!moved.has(pin.artifactId)){
+        const receipt=this.store.records.childArtifactSelection.transferReceipt(operation,artifact);
+        if(!receipt)continue;
+        moved.set(pin.artifactId,{artifactId:pin.artifactId,resourceVersion:receipt.resourceVersion});
       }
+      const index=current.artifacts.findIndex(item=>item.artifactId===pin.artifactId);if(index>=0)current.artifacts[index]=pin;else current.artifacts.push(pin);
     }
     if(current.version>=2)current.artifacts.sort((a,b)=>a.artifactId.localeCompare(b.artifactId));
     progress.artifacts=[...moved.values()].filter(item=>current.artifacts.some(pin=>pin.artifactId===item.artifactId));

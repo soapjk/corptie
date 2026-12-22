@@ -496,7 +496,7 @@ enum ChatBubbleWidthPolicy {
 struct NativeCollaborationRoutePresentation: Hashable {
     enum DestinationKind: Hashable {
         case existingSession
-        case newCorptieTask
+        case newSession
     }
 
     let destinationKind: DestinationKind

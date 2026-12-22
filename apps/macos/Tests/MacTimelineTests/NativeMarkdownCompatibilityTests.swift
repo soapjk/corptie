@@ -338,7 +338,7 @@ final class NativeMarkdownCompatibilityTests: XCTestCase {
     }
 
     @MainActor
-    func testCollaborationConfirmationShowsPendingCorptieTaskInsteadOfInventingTargetSession() throws {
+    func testCollaborationConfirmationShowsNewSessionOnlyForChannelAuthorization() throws {
         var confirmation = item(
             id: "collaboration-confirmation",
             type: "collaborationConfirmation",
@@ -352,8 +352,13 @@ final class NativeMarkdownCompatibilityTests: XCTestCase {
         confirmation.collaborationSourceProjectId = "project:platform"
         confirmation.collaborationTargetProjectName = "macOS"
         confirmation.collaborationTargetProjectId = "project:macos"
-        confirmation.collaborationTaskTitle = "Repair delivery"
+        confirmation.collaborationRecipientSessionTitle = "Repair delivery"
         confirmation.collaborationConfirmationStatus = "pending"
+        confirmation.collaborationConfirmationId = "request:delivery"
+        XCTAssertNil(nativeCollaborationCardPresentation(
+            for: confirmation, currentSessionTitle: "Source Worker"
+        )?.route)
+        confirmation.collaborationAuthorizationKind = "session_channel"
 
         let presentation = try XCTUnwrap(nativeCollaborationCardPresentation(
             for: confirmation,
@@ -361,11 +366,12 @@ final class NativeMarkdownCompatibilityTests: XCTestCase {
         ))
         let route = try XCTUnwrap(presentation.route)
 
-        XCTAssertEqual(route.destinationKind, .newCorptieTask)
-        XCTAssertEqual(route.routeLabel, L10n("将创建新的 CorptieTask"))
+        XCTAssertEqual(route.destinationKind, .newSession)
+        XCTAssertTrue(presentation.bodyMarkdown.contains(L10n("确认后将创建新会话，并发送这条消息。")))
+        XCTAssertEqual(route.routeLabel, L10n("将创建新会话"))
         XCTAssertEqual(route.sourceSession, "Session · Source Worker")
         XCTAssertEqual(route.sourceProject, "Project · Platform")
-        XCTAssertEqual(route.targetName, "CorptieTask · Repair delivery")
+        XCTAssertEqual(route.targetName, "Session · Repair delivery")
         XCTAssertEqual(route.targetProject, "Project · macOS")
         let visibleContent = [
             presentation.bodyMarkdown,
@@ -396,7 +402,7 @@ final class NativeMarkdownCompatibilityTests: XCTestCase {
         let card = try XCTUnwrap(presentation)
         XCTAssertNil(card.route)
         XCTAssertEqual(card.messageText, "Need context")
-        XCTAssertFalse(card.bodyMarkdown.contains(L10n("将创建新的 CorptieTask")))
+        XCTAssertFalse(card.bodyMarkdown.contains(L10n("确认后将创建新会话，并发送这条消息。")))
     }
 
     @MainActor

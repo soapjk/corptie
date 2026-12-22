@@ -29,7 +29,7 @@ parentPort.on('message', ({ requestId, operation, input }) => {
       }
       const sessions = task.legacy_session_id ? [task.legacy_session_id] : [];
       result = input.legacy ? ownedChildArtifacts(store, task.id, sessions)
-        : selectChildArtifacts(store, task, sessions, { preview: input.preview === true });
+        : selectChildArtifacts(store, task, sessions, { preview: input.preview === true, transfer: input.transfer });
       store.db.run('COMMIT');
     } catch (error) { store.db.run('ROLLBACK'); throw error; }
     const payload = new TextEncoder().encode(JSON.stringify(result));

@@ -444,8 +444,10 @@ func nativeCollaborationCardPresentation(
     let statusSource = isConfirmation ? item.displayedConfirmationStatus
         : (item.collaborationProcessingStatus ?? item.status ?? "queued").lowercased()
     let hasTargetSession = nonEmpty(item.collaborationRecipientSessionId) != nil
+    let pendingCreation = isConfirmation && item.collaborationAuthorizationKind == "session_channel"
+        && statusSource == "pending" && !hasTargetSession && nonEmpty(item.collaborationConfirmationId) != nil
     let status: String = switch statusSource {
-    case "pending" where isConfirmation && item.collaborationAuthorizationKind == "session_channel" && !hasTargetSession:
+    case "pending" where pendingCreation:
         L10n("等待你确认创建会话")
     case "sent", "delivered": L10n("已发送")
     case "confirmed": isConfirmation ? L10n("已发送") : L10n("已处理")
@@ -470,7 +472,7 @@ func nativeCollaborationCardPresentation(
     )
     let targetSession = readableName(
         item.collaborationRecipientSessionTitle,
-        id: item.collaborationRecipientSessionId,
+        id: item.collaborationRecipientSessionId ?? item.collaborationTargetWorkerSessionId,
         fallback: L10n("目标会话信息不可用")
     )
     let sourceProject = readableName(
@@ -486,48 +488,40 @@ func nativeCollaborationCardPresentation(
     let message = nonEmpty(item.presentationText)
         ?? nonEmpty(item.text)
         ?? L10n("协作消息正文不可用")
-    let targetCorptieTask = readableName(
-        item.collaborationTaskTitle,
-        id: item.collaborationTargetWorkerSessionId,
-        fallback: L10n("目标 Task")
-    )
     var lines = ["**\(L10n("消息"))**", message]
     // Project is optional metadata. Missing Session endpoints only suppress the
     // route diagram, never the collaboration card or its authored message.
-    let hasRoute = (hasSourceSession && hasTargetSession)
-        || (hasSourceSession && isConfirmation && item.collaborationAuthorizationKind == "session_channel")
+    let hasRoute = hasSourceSession && (hasTargetSession || pendingCreation)
     if isMessage && !hasRoute {
         lines.append(L10n("部分协作来源或目标信息不可用。"))
     }
-    if isConfirmation, item.collaborationAuthorizationKind == "session_channel", statusSource == "pending" {
-        lines.insert(L10n("确认后将创建新任务和会话，并发送这条消息。"), at: 0)
+    if pendingCreation {
+        lines.insert(L10n("确认后将创建新会话，并发送这条消息。"), at: 0)
     }
     if let route = nonEmpty(item.collaborationRouteStatus) {
         lines.append("")
         lines.append("**\(L10n("路由状态"))**  \(markdownEscaped(route)) · v\(item.collaborationRoutingVersion ?? 0)")
     }
     if let relation = nonEmpty(item.collaborationRelation) {
-        lines.append("**\(L10n("CorptieTask 关系"))**  \(markdownEscaped(relation))")
+        lines.append("**\(L10n("会话关系"))**  \(markdownEscaped(relation))")
     }
     let timestamp = item.createdAt
         .flatMap(ISO8601DateFormatter.corptieThreadItemDate(from:))
         .map { $0.formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour().minute()) }
     return NativeCollaborationCardPresentation(
-        title: isConfirmation && item.collaborationAuthorizationKind == "session_channel" && statusSource == "pending"
+        title: pendingCreation
             ? L10n("创建会话并发送") : "\(L10n("跨会话协作")) · \(kind)",
         metadata: [directionLabel, status, timestamp].compactMap { $0 }.joined(separator: " · "),
         bodyMarkdown: lines.joined(separator: "\n"),
         messageText: message,
         route: hasRoute ? NativeCollaborationRoutePresentation(
-            destinationKind: hasTargetSession ? .existingSession : .newCorptieTask,
-            routeLabel: hasTargetSession ? L10n("发送到现有会话") : L10n("将创建新的 CorptieTask"),
+            destinationKind: hasTargetSession ? .existingSession : .newSession,
+            routeLabel: hasTargetSession ? L10n("发送到现有会话") : L10n("将创建新会话"),
             sourceLabel: L10n("来源"),
             sourceSession: "Session · \(sourceSession)",
             sourceProject: "Project · \(sourceProject)",
             targetLabel: L10n("目标"),
-            targetName: hasTargetSession
-                ? "Session · \(targetSession)"
-                : "CorptieTask · \(targetCorptieTask)",
+            targetName: "Session · \(targetSession)",
             targetProject: "Project · \(targetProject)"
         ) : nil
     )
