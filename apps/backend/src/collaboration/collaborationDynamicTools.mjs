@@ -181,7 +181,7 @@ export async function callCollaborationDynamicTool(client, name, input = {}) {
   if (name === "corptie_collaboration_tasks_delete_child") return client.post("/internal/collaboration/worker-sessions/delete-child", {
     childWorkerSessionId: input.child_worker_session_id, idempotencyKey: input.idempotency_key, inspectOnly: input.inspect_only,
     artifactDisposition: input.artifact_disposition, stopRunning: input.stop_running, cancelStartup: input.cancel_startup,
-    deleteAssociatedTasks: input.delete_associated_tasks, cancelIntegration: input.cancel_integration
+    deleteAssociatedWorkerSessions: input.delete_associated_worker_sessions, cancelIntegration: input.cancel_integration
   });
   const handlers = {
     corptie_collaboration_capabilities: () => client.get("/internal/collaboration/session-capabilities"),

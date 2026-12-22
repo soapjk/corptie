@@ -35,6 +35,31 @@ struct BackendUpgradeTests {
         #expect(!BackendUpgradePacket.State.recoveryRequired.canCancel)
     }
 
+    @Test func installSendsTheInspectedHostAndVerifiesTheStream() async throws {
+        let inspection = UUID()
+        let operation = id
+        let version = try #require(try offer().target)
+        let reply = stream("""
+            {"operationId":"\(operation)","state":"completed","serverId":"\(host)","current":\(target)}
+            """ + "\n")
+        let transport = try BackendTransport(endpoint: BackendEndpoint(URL(string: "http://127.0.0.1:47321")!),
+            data: { _ in throw ClientConnectionError.invalidResponse }, bytes: { request in
+                #expect(request.url?.path == "/internal/client-devices/backend-upgrade")
+                #expect(request.httpMethod == "POST")
+                #expect(request.value(forHTTPHeaderField: "X-Corptie-Local-Client") == "desktop")
+                #expect(request.timeoutInterval == 90)
+                let body = try JSONDecoder().decode([String: String].self, from: #require(request.httpBody))
+                #expect(body == ["connectionId": "machine", "expectedHostIdentity": "identity",
+                                 "inspectionId": inspection.uuidString.lowercased(),
+                                 "operationId": operation.uuidString.lowercased()])
+                return (reply, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            })
+        let result = try await BackendUpgradePacket.install(transport: transport, connectionID: "machine",
+            expectedHostIdentity: "identity", inspection: inspection, operation: operation, target: version) { _ in }
+        #expect(result.state == .completed)
+        #expect(result.serverId == host)
+    }
+
     @Test func fragmentedProgressAndHeartbeatRequireMatchingCompletion() async throws {
         let text = """
         {"operationId":"\(id)","state":"transferring","progress":50}

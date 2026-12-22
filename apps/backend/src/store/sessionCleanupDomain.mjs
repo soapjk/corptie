@@ -133,7 +133,7 @@ export const sessionCleanupHandlers = {
     const op = store.beginWorkerSessionDeletionOperation(item.workerSessionId, {
       actor, target, mode:"safe", quickCleanup:true, deleteWorktree:!!target.worktreeId,
       expected:{projectId:row.projectId,stamp:current.stamp,logicalSessionId:current.logicalSessionId},
-      artifactDisposition:"retain", deleteAssociatedTasks:false, acknowledgeDataLoss:false
+      artifactDisposition:"retain", deleteAssociatedWorkerSessions:false, acknowledgeDataLoss:false
     },key,{selectedSession:{id:current.sessionId, logicalSessionId:current.logicalSessionId, projectId:row.projectId}});
     if (op.idempotencyKey !== key || !op.input.quickCleanup) reject("CLEANUP_SCOPE_CHANGED");
     store.db.run(`UPDATE session_cleanup_items SET operation_id=? WHERE actor_id=? AND request_id=? AND worker_session_id=?`,

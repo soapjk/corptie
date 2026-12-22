@@ -1953,7 +1953,8 @@ const {
   projectService, sessionRuntimeReleaseService, sessionWorktrees,
   ensureWorkerSessionWorkspace,
   cancelWorkerSessionStartup: workerSessionId => projectSessionStartApplicationService.cancelForWorkerSessionDeletion(workerSessionId),
-  cleanupWorkerSessionExecutionSpaces: workerSessionId => projectSessionStartApplicationService.managedSandboxCoordinator?.cleanupForWorkerSessionDeletion(workerSessionId),
+  cleanupWorkerSessionExecutionSpaces: (workerSessionId, operationId) =>
+    projectSessionStartApplicationService.managedSandboxCoordinator?.cleanupForWorkerSessionDeletion(workerSessionId, operationId),
   cancelWorkerSessionIntegration: async (jobId, { actor, workerSessionId }) => {
     const job = await domainStore.getWorktreeIntegrationJob(jobId);
     if (!job) return;

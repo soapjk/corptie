@@ -1,4 +1,4 @@
-import Foundation
+import CorptieClientCore
 
 /// Chooses the Session actor used to authorize Task creation and companion
 /// Session recovery. The actor must belong to the same Project; global UI
@@ -24,20 +24,6 @@ enum CorptieTaskSessionSourcePolicy {
 
     static func sourceSessionId(for session: TaskSession) -> String? {
         guard !session.isCoordinationShadow else { return nil }
-        if let logical = normalized(session.logicalSessionId ?? session.external?.logicalSessionId),
-           logical.hasPrefix("logical:") || logical.hasPrefix("session:") {
-            return logical
-        }
-        let id = normalized(session.id)
-        guard id?.hasPrefix("session:") == true || id?.hasPrefix("logical:") == true else {
-            return nil
-        }
-        return id
-    }
-
-    private static func normalized(_ value: String?) -> String? {
-        guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !value.isEmpty else { return nil }
-        return value
+        return try? ClientSessionOwnershipContract.requireLogicalID(session.logicalSessionId)
     }
 }

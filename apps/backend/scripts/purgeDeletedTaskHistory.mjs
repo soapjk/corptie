@@ -162,8 +162,9 @@ function purgeRows(db, scope) {
     "artifact_worker_publish_operations", "verification_budgets", "session_title_migration_audit"])
     remove(table, "worker_session_id " + workers);
   let changes = 0;
-  const store = { selectOne: (sql, args) => db.prepare(sql).get(...args),
-    db: { run(sql, args) { changes = run(sql, args).changes; }, getRowsModified: () => changes } };
+  const get = (sql, args = []) => db.prepare(sql).get(...args);
+  const store = { selectOne: get,
+    db: { get, run(sql, args) { changes = run(sql, args).changes; }, getRowsModified: () => changes } };
   for (const [logicalSessionId, sessionId] of scope.sessions) {
     const job = { logicalSessionId, workerSessionId: logicalSessionId, sessionId };
     while (!eraseSessionRowsPage(store, job)) { /* reuse normal session cleanup */ }

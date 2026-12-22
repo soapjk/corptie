@@ -147,13 +147,11 @@ private final class BackendUpgradeController {
             }
             let outcome: OperationNotificationOutcome
             do {
-                var body = arguments(host)
-                body["inspectionId"] = inspection.uuidString.lowercased()
-                body["operationId"] = id.uuidString.lowercased()
-                let (transport, request) = try await LocalDeviceAdminClient.preparedRequest(
-                    dataRoot: root, action: "backend-upgrade", body: body)
-                let (stream, _) = try await transport.bytes(for: request)
-                let result = try await BackendUpgradePacket.receive(stream, operation: id, target: target) { update in
+                let token = try await LocalDeviceAdminClient.adminToken(dataRoot: root)
+                let transport = try BackendTransport(endpoint: CorptieAppEnvironment.backendEndpoint, bearerToken: token)
+                let result = try await BackendUpgradePacket.install(transport: transport,
+                    connectionID: host.id, expectedHostIdentity: host.hostIdentity,
+                    inspection: inspection, operation: id, target: target) { update in
                     await self.showProgress(update)
                 }
                 packet = result

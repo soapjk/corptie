@@ -78,6 +78,25 @@ public struct BackendUpgradePacket: Decodable, Sendable {
         return old < new
     }
 
+    public static func install(transport: BackendTransport, connectionID: String, expectedHostIdentity: String,
+                               inspection: UUID, operation: UUID, target: Version,
+                               progress: @Sendable (Self) async -> Void) async throws -> Self {
+        guard transport.endpoint.isLoopback, transport.workspaceScope == nil else {
+            throw ClientConnectionError.outsideEndpoint
+        }
+        var request = try transport.endpoint.request(path: ["internal", "client-devices", "backend-upgrade"])
+        request.httpMethod = "POST"
+        request.timeoutInterval = 90
+        request.setValue("desktop", forHTTPHeaderField: "X-Corptie-Local-Client")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode([
+            "connectionId": connectionID, "expectedHostIdentity": expectedHostIdentity,
+            "inspectionId": inspection.uuidString.lowercased(), "operationId": operation.uuidString.lowercased()
+        ])
+        let (stream, _) = try await transport.bytes(for: request)
+        return try await receive(stream, operation: operation, target: target, progress: progress)
+    }
+
     public static func receive<S: AsyncSequence>(_ bytes: S, operation: UUID, target: Version,
         progress: @Sendable (Self) async -> Void) async throws -> Self where S.Element == UInt8 {
         var line = Data()

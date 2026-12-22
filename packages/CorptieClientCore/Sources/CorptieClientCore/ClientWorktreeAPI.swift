@@ -944,7 +944,7 @@ public struct ClientWorktreeAPI: Sendable {
 
     public func deletionNotification(operationId: String) async throws -> OperationJobSnapshot {
         struct Envelope: Decodable { let notification: OperationJobSnapshot }
-        let response: Envelope = try await get(["client", "v1", "task-deletion-operations", operationId])
+        let response: Envelope = try await get(["client", "v1", "worker-session-deletion-operations", operationId])
         return response.notification
     }
 

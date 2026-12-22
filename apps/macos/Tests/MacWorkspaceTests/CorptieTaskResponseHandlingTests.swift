@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import CorptieClientCore
 @testable import CorptieMac
 
 @MainActor
@@ -10,34 +11,58 @@ final class CorptieTaskResponseHandlingTests: XCTestCase {
         return decoder
     }
 
+    func testRejectsRetiredListKey() {
+        XCTAssertThrowsError(try decoder().decode(CorptieWorkerSessionListEnvelope.self, from: Data(#"{"tasks":[]}"#.utf8)))
+    }
+
+    func testMetadataReceiptOnlyChangesRequestedFieldsOnTheSameWorker() throws {
+        let original = try decoder().decode(CorptieWorkerSession.self, from: Data("""
+            {"id":"session:one","projectId":"project:one","title":"Keep","priority":"high","lifecycleState":"todo",
+             "currentSessionId":"session:runtime","resourceVersion":11,"revision":7,"createdAt":"then","updatedAt":"then"}
+            """.utf8))
+        let receipt = try decoder().decode(WorkerManagementReceipt.self, from: Data("""
+            {"workerSessionId":"session:one","logicalSessionId":"session:one","projectId":"project:one","title":"Stale",
+             "priority":"low","mainAgentId":"agent:new","autoTitleEnabled":true,"coordinationEnabled":false,"updatedAt":"now"}
+            """.utf8))
+        var changes = ClientWorkerSessionUpdate()
+        changes.mainRoleId = "agent:new"
+        var expected = original
+        expected.mainRoleId = "agent:new"
+        expected.updatedAt = "now"
+        XCTAssertEqual(try receipt.applying(changes, to: original), expected)
+        var other = original
+        other.projectId = "project:other"
+        XCTAssertThrowsError(try receipt.applying(changes, to: other))
+    }
+
     func testAbsentAcceptanceAssessmentDecodesAsNil() throws {
         let data = Data(
             """
             {
-              "tasks": [{
-                "id": "task:one",
-                "project_id": "project:one",
+              "workerSessions": [{
+                "id": "session:one",
+                "projectId": "project:one",
                 "title": "Keep the data visible",
                 "description": "",
-                "acceptance_criteria": "",
-                "verification_criteria": "",
+                "acceptanceCriteria": "",
+                "verificationCriteria": "",
                 "priority": "medium",
-                "lifecycle_state": "todo",
-                "resource_version": 1,
+                "lifecycleState": "todo",
+                "resourceVersion": 1,
                 "revision": 1,
-                "main_agent_id": null,
-                "current_session_id": null,
-                "execution_status": "idle",
+                "mainAgentId": null,
+                "currentSessionId": null,
+                "executionStatus": "idle",
                 "acceptanceAssessment": null,
                 "completionSuggestion": null,
-                "created_at": "2026-08-18T00:00:00.000Z",
-                "updated_at": "2026-08-18T00:00:00.000Z"
+                "createdAt": "2026-08-18T00:00:00.000Z",
+                "updatedAt": "2026-08-18T00:00:00.000Z"
               }]
             }
             """.utf8
         )
 
-        let items = try decoder().decode(CorptieWorkerSessionListEnvelope.self, from: data).tasks
+        let items = try decoder().decode(CorptieWorkerSessionListEnvelope.self, from: data).workerSessions
         XCTAssertEqual(items.count, 1)
         XCTAssertNil(items[0].acceptanceAssessment)
     }
@@ -46,28 +71,28 @@ final class CorptieTaskResponseHandlingTests: XCTestCase {
         let data = Data(
             """
             {
-              "tasks": [{
-                "id": "task:partial",
-                "project_id": "project:one",
+              "workerSessions": [{
+                "id": "session:partial",
+                "projectId": "project:one",
                 "title": "Partial start",
                 "description": "",
-                "acceptance_criteria": "",
-                "verification_criteria": "",
+                "acceptanceCriteria": "",
+                "verificationCriteria": "",
                 "priority": "medium",
-                "lifecycle_state": "todo",
-                "resource_version": 1,
+                "lifecycleState": "todo",
+                "resourceVersion": 1,
                 "revision": 1,
-                "main_agent_id": "agent:one",
-                "current_session_id": null,
-                "execution_status": "start_failed",
-                "created_at": "2026-08-23T00:00:00.000Z",
-                "updated_at": "2026-08-23T00:01:00.000Z"
+                "mainAgentId": "agent:one",
+                "currentSessionId": null,
+                "executionStatus": "start_failed",
+                "createdAt": "2026-08-23T00:00:00.000Z",
+                "updatedAt": "2026-08-23T00:01:00.000Z"
               }]
             }
             """.utf8
         )
 
-        let item = try XCTUnwrap(decoder().decode(CorptieWorkerSessionListEnvelope.self, from: data).tasks.first)
+        let item = try XCTUnwrap(decoder().decode(CorptieWorkerSessionListEnvelope.self, from: data).workerSessions.first)
         XCTAssertEqual(item.executionStatus, "start_failed")
         XCTAssertNil(item.currentSessionId)
     }
@@ -76,20 +101,20 @@ final class CorptieTaskResponseHandlingTests: XCTestCase {
         let data = Data(
             """
             {
-              "tasks": [{
-                "id": "task:passed",
-                "project_id": "project:one",
+              "workerSessions": [{
+                "id": "session:passed",
+                "projectId": "project:one",
                 "title": "Independent states",
                 "description": "",
-                "acceptance_criteria": "Tests pass",
-                "verification_criteria": "",
+                "acceptanceCriteria": "Tests pass",
+                "verificationCriteria": "",
                 "priority": "medium",
-                "lifecycle_state": "in_progress",
-                "resource_version": 1,
+                "lifecycleState": "in_progress",
+                "resourceVersion": 1,
                 "revision": 1,
-                "main_agent_id": null,
-                "current_session_id": "session:one",
-                "execution_status": "completed",
+                "mainAgentId": null,
+                "currentSessionId": "session:one",
+                "executionStatus": "completed",
                 "acceptanceAssessment": {
                   "status": "passed",
                   "criteriaSnapshot": "Tests pass",
@@ -112,14 +137,14 @@ final class CorptieTaskResponseHandlingTests: XCTestCase {
                     "evidence": [{"summary": "Passed", "reference": "swift test"}]
                   }]
                 },
-                "created_at": "2026-08-18T00:00:00.000Z",
-                "updated_at": "2026-08-18T00:00:00.000Z"
+                "createdAt": "2026-08-18T00:00:00.000Z",
+                "updatedAt": "2026-08-18T00:00:00.000Z"
               }]
             }
             """.utf8
         )
 
-        let item = try XCTUnwrap(decoder().decode(CorptieWorkerSessionListEnvelope.self, from: data).tasks.first)
+        let item = try XCTUnwrap(decoder().decode(CorptieWorkerSessionListEnvelope.self, from: data).workerSessions.first)
         XCTAssertEqual(item.lifecycleState, "in_progress")
         XCTAssertEqual(item.acceptanceAssessment?.status, "passed")
         XCTAssertEqual(item.completionSuggestion?.recommended, true)
@@ -129,20 +154,20 @@ final class CorptieTaskResponseHandlingTests: XCTestCase {
         let data = Data(
             """
             {
-              "tasks": [{
-                "id": "task:legacy",
-                "project_id": "project:one",
+              "workerSessions": [{
+                "id": "session:legacy",
+                "projectId": "project:one",
                 "title": "Legacy",
                 "description": "",
-                "acceptance_criteria": "",
-                "verification_criteria": "",
+                "acceptanceCriteria": "",
+                "verificationCriteria": "",
                 "priority": "medium",
-                "lifecycle_state": "todo",
-                "resource_version": 1,
+                "lifecycleState": "todo",
+                "resourceVersion": 1,
                 "revision": 1,
                 "acceptanceAssessment": {},
-                "created_at": "2026-08-18T00:00:00.000Z",
-                "updated_at": "2026-08-18T00:00:00.000Z"
+                "createdAt": "2026-08-18T00:00:00.000Z",
+                "updatedAt": "2026-08-18T00:00:00.000Z"
               }]
             }
             """.utf8

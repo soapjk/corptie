@@ -54,17 +54,16 @@ export class ManagedSandboxStartupCoordinator {
     for (const id of ids) await this.inFlight.get(id)?.catch(() => {});
   }
 
-  async cleanupForWorkerSessionDeletion(workerSessionId) {
-    return this.rootContext.run(this.root, () => this.#cleanupForWorkerSessionDeletion(workerSessionId));
+  async cleanupForWorkerSessionDeletion(workerSessionId, operationId) {
+    return this.rootContext.run(this.root, () => this.#cleanupForWorkerSessionDeletion(workerSessionId, operationId));
   }
 
-  async #cleanupForWorkerSessionDeletion(workerSessionId) {
-    if ((await this.store.getWorkerSession(workerSessionId))?.deletion_status !== "deleting") throw coded("TASK_DELETE_FORBIDDEN", "ExecutionSpace 清理需要正在执行的删除作业。", 403);
-    for (const row of await this.store.listWorkerSessionManagedSandboxResources(workerSessionId)) {
+  async #cleanupForWorkerSessionDeletion(workerSessionId, operationId) {
+    for (const row of await this.#database("listWorkerSessionManagedSandboxResources", workerSessionId, operationId)) {
       const root = resolve(row.root_path);
       assertOwnedPath(this.root, root);
       await rm(root, { recursive: true, force: true });
-      await this.#database("releaseManagedSandboxStartup",row.execution_space_id);
+      await this.#database("releaseManagedSandboxStartup", row.execution_space_id, workerSessionId, operationId);
     }
   }
 

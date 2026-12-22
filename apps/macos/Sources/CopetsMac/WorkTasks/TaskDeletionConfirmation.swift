@@ -160,8 +160,8 @@ struct CorptieTaskDeletionConfirmationView: View {
             if visible.cancelStartup {
                 Toggle(L10n("中断启动后删除"), isOn: $options.cancelStartup)
             }
-            if visible.deleteAssociatedTasks {
-                Toggle(L10n("一并删除共用 Worktree 的关联任务"), isOn: $options.deleteAssociatedTasks)
+            if visible.deleteAssociatedWorkerSessions {
+                Toggle(L10n("一并删除共用 Worktree 的关联任务"), isOn: $options.deleteAssociatedWorkerSessions)
                 Text((plan.associatedWorkerSessionIds ?? []).joined(separator: "\n")).font(.caption).foregroundStyle(.secondary)
             }
             if visible.cancelIntegration {

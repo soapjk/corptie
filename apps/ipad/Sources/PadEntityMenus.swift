@@ -892,8 +892,8 @@ struct PadDeleteTaskSheet: View {
                 if visible.cancelStartup {
                     Toggle("中断启动后删除", isOn: $deletionOptions.cancelStartup)
                 }
-                if visible.deleteAssociatedTasks {
-                    Toggle("一并删除共用 Worktree 的关联任务", isOn: $deletionOptions.deleteAssociatedTasks)
+                if visible.deleteAssociatedWorkerSessions {
+                    Toggle("一并删除共用 Worktree 的关联任务", isOn: $deletionOptions.deleteAssociatedWorkerSessions)
                     ForEach(plan.associatedWorkerSessionIds ?? [], id: \.self) { Text($0).font(.caption) }
                 }
                 if visible.cancelIntegration {
@@ -999,7 +999,7 @@ struct PadDeleteTaskSheet: View {
                 request.artifactDisposition = artifactDisposition
                 request.stopRunning = stopBackground || deletionOptions.stopRunning
                 request.cancelStartup = deletionOptions.cancelStartup
-                request.deleteAssociatedTasks = deletionOptions.deleteAssociatedTasks
+                request.deleteAssociatedWorkerSessions = deletionOptions.deleteAssociatedWorkerSessions
                 request.cancelIntegration = deletionOptions.cancelIntegration
                 if force {
                     request.acknowledgeDataLoss = true

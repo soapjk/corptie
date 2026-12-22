@@ -101,6 +101,14 @@ export function sessionPresentationTitle(row) {
   return row.projection_owner_title ?? row.title ?? row.id;
 }
 
+// Chats may have a projection before Provider bootstrap. A worker must
+// always have a matching logical owner, including during startup.
+export function liveProjectionSQL(owner = "projection_logical") {
+  return `sessions.deleted_at IS NULL AND ${owner}.deleted_at IS NULL AND ${owner}.deletion_status IS NOT 'deleted'
+    AND ((${owner}.logical_session_id IS NULL AND sessions.session_kind IS NOT 'worker')
+      OR (${owner}.project_id IS sessions.project_id AND ${owner}.session_kind=sessions.session_kind))`;
+}
+
 export function effectiveSessionArchivedSQL(alias = "projection_logical") {
   return `COALESCE(${alias}.archived,sessions.archived)`;
 }

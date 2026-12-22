@@ -13,7 +13,8 @@ struct ControlPlaneStatePayload: Decodable, Sendable {
     // Legacy transport names remain stable; business code uses Role.
     enum CodingKeys: String, CodingKey {
         case sessions
-        case tasks
+        case workerSessions
+        case tasks // Older backends used this key.
         case projects
         case roles = "agents"
         case skills
@@ -27,7 +28,7 @@ extension ControlPlaneStatePayload {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         sessions = try values.decode([TaskSession].self, forKey: .sessions)
-        tasks = try values.decode([CorptieWorkerSession].self, forKey: .tasks)
+        tasks = try values.decode([CorptieWorkerSession].self, forKey: values.contains(.workerSessions) ? .workerSessions : .tasks)
         projects = try values.decode([Project].self, forKey: .projects)
         roles = try values.decode([Role].self, forKey: .roles)
         skills = try values.decode([Skill].self, forKey: .skills)
@@ -52,7 +53,8 @@ struct StateEntityDeletes: Decodable, Sendable {
     // Legacy transport names remain stable; business code uses Role.
     enum CodingKeys: String, CodingKey {
         case sessions
-        case tasks
+        case workerSessions
+        case tasks // Older backends used this key.
         case projects
         case roles = "agents"
         case skills
@@ -66,7 +68,7 @@ extension StateEntityDeletes {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         sessions = try values.decode([String].self, forKey: .sessions)
-        tasks = try values.decode([String].self, forKey: .tasks)
+        tasks = try values.decode([String].self, forKey: values.contains(.workerSessions) ? .workerSessions : .tasks)
         projects = try values.decode([String].self, forKey: .projects)
         roles = try values.decode([String].self, forKey: .roles)
         skills = try values.decode([String].self, forKey: .skills)

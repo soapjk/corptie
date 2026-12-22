@@ -520,15 +520,10 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
         let nextCursor = reset ? nil : cursor
         Task { @MainActor in
             do {
-                var url = URLComponents(url: CorptieAppEnvironment.backendBaseURL.appending(path: "projects/\(project.id)/worker-sessions"), resolvingAgainstBaseURL: false)!
-                url.queryItems = [URLQueryItem(name: "limit", value: "50"), URLQueryItem(name: "includeCompleted", value: "true")]
-                if let nextCursor { url.queryItems?.append(URLQueryItem(name: "cursor", value: nextCursor)) }
-                let (data, response) = try await URLSession.shared.data(from: url.url!)
-                guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-                let page = try JSONDecoder().decode(CorptieWorkerSessionListEnvelope.self, from: data)
+                let page = try await EntityAPIClient.shared.workerPage(projectID: project.id, cursor: nextCursor)
                 guard generation == browseGeneration else { return }
                 let known = Set(pageTasks.map(\.id))
-                let visiblePage = page.tasks.filter { ($0.sessionPurpose ?? .ordinary) == .ordinary }
+                let visiblePage = page.workerSessions.filter { ($0.sessionPurpose ?? .ordinary) == .ordinary }
                 pageTasks = reset ? visiblePage : pageTasks + visiblePage.filter { !known.contains($0.id) }
                 cursor = page.nextCursor
                 hasMore = page.hasMore == true

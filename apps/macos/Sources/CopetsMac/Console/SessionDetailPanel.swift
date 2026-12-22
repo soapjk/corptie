@@ -309,7 +309,7 @@ struct SessionDetailPanel: View {
             })
     }
     private var memoryManagementAction: (@MainActor () -> Void)? {
-        if let id = session.workerSessionId { return { AppTabRouter.shared.openMemory(ownerType: "task", ownerId: id) } }
+        if let id = session.workerSessionId { return { AppTabRouter.shared.openMemory(ownerType: "workerSession", ownerId: id) } }
         if let id = session.projectId { return { AppTabRouter.shared.openMemory(ownerType: "project", ownerId: id) } }
         return nil
     }

@@ -9,6 +9,7 @@ import { inspectSessionOwnershipCutover } from "../src/store/sessionOwnershipCut
 import { SessionMutationRepository } from "../src/store/repositories/sessionMutationRepository.mjs";
 import { eraseSessionRowsPage } from "../src/store/sessionErasure.mjs";
 import { snapshotSchema, schemaDifferences } from "../../../scripts/database-upgrades/schema.mjs";
+import { baselineSql } from "../../../scripts/database-upgrades/baselines.mjs";
 import { addWorker, emptyDatabase, projectSeed, upgrade, v48 } from "./helpers/sessionIdentityFixture.mjs";
 
 function assertFinalSchema(db) {
@@ -275,6 +276,43 @@ test("v48 inventory preserves 342 owners, 283 reservations, three main/shadow pa
   assert.equal(upgrade(db),false);
   assert.deepEqual(occupied(), allocation);
   assert.deepEqual(sessions(), existingIds);
+});
+
+test("v49 retires only empty legacy collaboration tables and preserves the operation queue", t => {
+  const db = emptyDatabase(t);
+  db.run(`CREATE TABLE collaboration_requests(task_id TEXT PRIMARY KEY, source_task_id TEXT REFERENCES tasks(id));
+    CREATE TABLE collaboration_deliveries(delivery_id TEXT PRIMARY KEY, task_id TEXT REFERENCES collaboration_requests(task_id));
+    CREATE TABLE task_summary_authorizations(task_id TEXT PRIMARY KEY REFERENCES tasks(id), confirmed_at TEXT NOT NULL)`);
+  db.run(baselineSql().replace(
+    "delivery_id TEXT,\n        channel_delivery_id TEXT,",
+    "delivery_id TEXT REFERENCES collaboration_deliveries(delivery_id), channel_delivery_id TEXT,"));
+  db.run("PRAGMA user_version=45");
+  upgrade(db, loadMigrationSteps().filter(step => step.version <= 48));
+  db.run(projectSeed);
+  db.run(`INSERT INTO tasks(id,project_id,created_at,updated_at) VALUES('t','p','then','now');
+    INSERT INTO task_summary_authorizations VALUES('t','then');
+    INSERT INTO collaboration_requests VALUES('request','t');
+    INSERT INTO agent_operations(rowid,task_id,agent_id,session_id,kind,priority,text,created_at,updated_at)
+      VALUES(51,'op','agent:1','s','user',5,'pending','then','now');
+    INSERT INTO agent_operation_claims VALUES('op','claim','now')`);
+  assert.throws(() => upgrade(db), /LEGACY_DATA: task_summary_authorizations/);
+  assert.equal(db.get("SELECT confirmed_at FROM task_summary_authorizations").confirmed_at, "then");
+  db.run("DELETE FROM task_summary_authorizations");
+  assert.throws(() => upgrade(db), /LEGACY_DATA: collaboration_requests/);
+  assert.equal(db.get("PRAGMA user_version").user_version, 48);
+  db.run("DELETE FROM collaboration_requests");
+  assert.equal(db.get("SELECT [table] FROM pragma_foreign_key_list('agent_operations') WHERE [from]='delivery_id'").table,
+    "collaboration_deliveries");
+  upgrade(db);
+  assertFinalSchema(db);
+  assert.equal(db.get("SELECT 1 FROM sqlite_schema WHERE name IN ('collaboration_deliveries','collaboration_requests')"), null);
+  assert.equal(db.get("SELECT 1 FROM pragma_foreign_key_list('agent_operations') WHERE [from]='delivery_id'"), null);
+  assert.deepEqual(db.get("SELECT rowid,operation_id,status,text FROM agent_operations"),
+    {rowid:51,operation_id:"op",status:"queued",text:"pending"});
+  assert.equal(db.get("SELECT operation_id FROM agent_operation_claims").operation_id, "op");
+  const fresh = emptyDatabase(t);
+  upgrade(fresh);
+  assert.deepEqual(schemaDifferences(snapshotSchema(fresh.database),snapshotSchema(db.database)), []);
 });
 
 test("reservation, agent operations and automations retain distinct meanings even with identical old keys", async t => {

@@ -161,6 +161,24 @@ test("deletion plan is inspected as the paired-device actor and never exposes ho
   } finally { await f.close(); }
 });
 
+test("paired deletion preserves explicit consent and rejects changes on replay", async () => {
+  const f = await fixture();
+  try {
+    const api = f.make();
+    const remove = input => api.workerSessionCommand(workerSessions, f.task.id, "delete", input);
+    for (const value of [false, true]) {
+      const requestId = "req_delete_" + value;
+      const result = await remove({ requestId, deleteAssociatedWorkerSessions: value });
+      assert.equal(result.entityResult.operationId, "op:1");
+      assert.deepEqual(await remove({ requestId, deleteAssociatedWorkerSessions: value }), result);
+      await assert.rejects(remove({ requestId, deleteAssociatedWorkerSessions: !value }), { code: "IDEMPOTENCY_CONFLICT" });
+      assert.equal(f.calls.length, 1);
+      const [, , input] = f.calls.pop();
+      assert.equal(input.deleteAssociatedWorkerSessions, value);
+    }
+  } finally { await f.close(); }
+});
+
 test("task commands validate closed DTOs before any receipt is journaled", async () => {
   const f = await fixture();
   try {
@@ -174,6 +192,9 @@ test("task commands validate closed DTOs before any receipt is journaled", async
       ["archive", { requestId: "req_00000001", archived: "yes" }], ["archive", { requestId: "req_00000001" }],
       ["restart", { requestId: "req_00000001", force: true }],
       ["delete", { requestId: "req_00000001", mode: "hard" }], ["delete", { requestId: "req_00000001", artifactDisposition: "purge" }],
+      ["delete", { requestId: "req_00000001", deleteAssociatedWorkerSessions: 1 }],
+      ["delete", { requestId: "req_00000001", deleteAssociatedTasks: false }],
+      ["delete", { requestId: "req_00000001", deleteAssociatedTasks: true, deleteAssociatedWorkerSessions: false }],
       ["delete", { requestId: "req_00000001", deleteWorktree: "no" }], ["delete", { requestId: "req_00000001", worktreePath: "/x" }]
     ];
     for (const [command, input] of bad) {
@@ -253,6 +274,7 @@ test("commands dispatch through shared services once, replay receipts and classi
     assert.deepEqual([deletingRestart.status, deletingRestart.errorCode], ["rejected", "TASK_DELETING"]);
     assert.equal(f.calls.some(([name]) => name === "restartWorkerSession"), false);
     f.store.db.run("UPDATE logical_sessions SET deletion_status=NULL WHERE session_kind='worker' AND logical_session_id=?", [f.task.id]);
+    f.store.deleteSession(f.task.id);
     f.store.deleteWorkerSession(f.task.id);
     const deleted = await api.projectCommand(projects, "work:test", "delete", { requestId: "req_work_3" });
     assert.deepEqual(deleted.entityResult, { projectId: "work:test" });

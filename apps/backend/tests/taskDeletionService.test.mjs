@@ -485,6 +485,27 @@ test("stopping a child checks parent and projection ownership before any effect"
   await assert.rejects(f.service.stopChildExecution(id), {code:"TASK_DELETE_SCOPE_INVALID"});
 });
 
+test("a shared checkout requires explicit consent before admitting associated worker sessions", async () => {
+  const { service, calls } = fixture({ inspection: { status: "available",
+    worktree: { worktreeId: "shared", path: "/shared", mergedIntoMain: true } } });
+  const actor = { type: "user", id: "user:local-macos" };
+  const id = "session:worker-one";
+  service.store.readDeletionWorktreeWorkerSessions = () => [{ id: "session:other" }];
+  service.store.beginAuthorizedWorkerSessionDeletion = (workerSessionId, input) => {
+    calls.push([workerSessionId, input.deleteAssociatedWorkerSessions]);
+    return { workerSessionId, input, state: "succeeded" };
+  };
+  const plan = await service.inspect(id, actor);
+  assert.deepEqual(plan.associatedWorkerSessionIds, ["session:other"]);
+  assert.equal(plan.blockers.find(b => b.code === "SHARED_WITH_ACTIVE_TASK").action, "deleteAssociatedWorkerSessions");
+  for (const input of [{}, { deleteAssociatedWorkerSessions: false }]) {
+    await assert.rejects(service.request(id, input, actor), { code: "SHARED_WITH_ACTIVE_TASK" });
+  }
+  assert.deepEqual(calls, []);
+  await service.request(id, { deleteAssociatedWorkerSessions: true }, actor);
+  assert.deepEqual(calls, [[id, true]]);
+});
+
 test("keeping a shared checkout leaves its background processes running", async () => {
   const f = fixture({inspection:{status:"available",blocker:"SHARED_WITH_ACTIVE_TASK",
     worktree:{worktreeId:"tree",path:"/shared",mergedIntoMain:true}}});

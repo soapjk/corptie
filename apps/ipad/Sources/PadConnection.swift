@@ -106,6 +106,7 @@ final class PadConnection {
         var save: @MainActor (DeviceCredentials, BackendEndpoint, String) async throws -> Void
         var refresh: @MainActor (DeviceCredentials, BackendEndpoint) async throws -> DeviceCredentials
         var transport: @MainActor (DeviceCredentials, BackendEndpoint) throws -> BackendTransport
+        var bindingProof: @MainActor (String, String) async throws -> [String: String]
     }
     struct NetworkPath: Equatable, Sendable {
         let available: Bool
@@ -915,28 +916,16 @@ final class PadConnection {
         return try BackendEndpoint(url)
     }
 
-    // Older gateways can still connect while identity metadata is unavailable.
-    @discardableResult
     private func bindDeviceKey(_ transport: BackendTransport, server: String, device: String,
-                               matching previous: String? = nil) async -> Bool {
-        do {
-            var proof = try await vault.deviceProof(serverId: server, purpose: "bind", challenge: device)
-            proof["pairedDeviceId"] = previous
-            var request = try transport.endpoint.request(path: ["client", "v1", "device-identity"])
-            request.httpMethod = "POST"
-            request.timeoutInterval = 5
-            request.setValue(DeviceIcon.local.rawValue, forHTTPHeaderField: "X-Corptie-Device-Icon")
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONEncoder().encode(proof)
-            let (data, _) = try await transport.data(for: request)
-            struct Binding: Decodable { let deviceIcon: DeviceIcon?; let sameDevice: Bool? }
-            let response = try JSONDecoder().decode(Binding.self, from: data)
-            pairedHosts.updateIcon(response.deviceIcon, for: server)
-            return previous == nil || response.sameDevice == true
-        } catch {
-            Self.recoveryLog.debug("Device identity registration deferred")
-            return false
+                               matching previous: String? = nil) async throws {
+        let proof: [String: String]
+        if let lanAuthDependencies {
+            proof = try await lanAuthDependencies.bindingProof(server, device)
+        } else {
+            proof = try await vault.deviceProof(serverId: server, purpose: "bind", challenge: device)
         }
+        let icon = try await ClientDeviceConnectionAPI(transport: transport).bindDeviceKey(proof: proof, matching: previous)
+        pairedHosts.updateIcon(icon, for: server)
     }
 
     #if canImport(UIKit)
@@ -949,8 +938,11 @@ final class PadConnection {
             let endpoint = try configuredEndpoint()
             if let saved = try await loadLANCredentials(endpoint, serverID: serverID),
                let pin = saved.certificate, pin == pairingCertificate {
-                if let transport = try? makeLANTransport(saved, endpoint: endpoint) {
-                    await bindDeviceKey(transport, server: saved.serverId, device: saved.deviceId)
+                let transport = try makeLANTransport(saved, endpoint: endpoint)
+                do {
+                    try await bindDeviceKey(transport, server: saved.serverId, device: saved.deviceId)
+                } catch where Self.lanCredentialRejected(error) {
+                    // A revoked LAN credential must not prevent a fresh pairing claim.
                 }
             }
             let proof = try await vault.deviceProof(serverId: serverID, purpose: "pair", challenge: pairingID)
@@ -1349,11 +1341,10 @@ final class PadConnection {
                       let pin = saved.certificate, !pin.isEmpty, peer.hostCertificate == pin,
                       peer.cloudMacID == mac.id else { throw CredentialVaultError.invalidIdentity }
                 if peer.deviceId != saved.deviceId {
-                    guard saved.cloudValidatedAt == nil,
-                          await bindDeviceKey(transport, server: peer.serverId, device: peer.deviceId,
-                                             matching: saved.deviceId) else {
+                    guard saved.cloudValidatedAt == nil else {
                         throw ClientServiceFailure(statusCode: 403, code: "DEVICE_IDENTITY_CONFLICT")
                     }
+                    try await bindDeviceKey(transport, server: peer.serverId, device: peer.deviceId, matching: saved.deviceId)
                 }
             } else if let known = routePreferences.links(for: credential.identity.id).first(where: { $0.value.registration == mac.id }) {
                 guard known.key == PadWorkspaceDevice.key(peer.serverId),
@@ -1394,7 +1385,7 @@ final class PadConnection {
                     throw CredentialVaultError.invalidIdentity
                 }
                 lan = try BackendEndpoint(url)
-                if saved == nil { await bindDeviceKey(transport, server: grant.serverId, device: grant.deviceId) }
+                if saved == nil { try await bindDeviceKey(transport, server: grant.serverId, device: grant.deviceId) }
                 try Task.checkCancellation()
                 guard authGeneration == cloudAuthGeneration, expectedConnectionGeneration == connectionGeneration else { throw CancellationError() }
                 value = try await saveOfflineGrant(grant, at: lan, owner: credential.identity.id)
@@ -1865,7 +1856,7 @@ final class PadConnection {
                 phase = "verify"; lanConnectionNotice = "正在验证 Mac…"
                 identity = try await verifyLANIdentity(candidate, credentials: saved, attempt: attempt)
             }
-            await bindDeviceKey(candidate, server: saved.serverId, device: saved.deviceId)
+            try await bindDeviceKey(candidate, server: saved.serverId, device: saved.deviceId)
             try Task.checkCancellation()
             guard connectionGeneration == generation, serverID == expectedServer, address == expectedAddress else {
                 throw CancellationError()

@@ -10,6 +10,7 @@ import { TaskDeletionService } from "../src/application/taskDeletionService.mjs"
 import { createTaskWorktreeOperations } from "../src/application/taskWorktreeOperations.mjs";
 import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
+import { retireSessionProjection } from "../src/store/sessionErasure.mjs";
 
 for (const { dispatchInitialTurn, refuse } of [
   { dispatchInitialTurn: true }, { dispatchInitialTurn: false }, { dispatchInitialTurn: false, refuse: true }
@@ -110,14 +111,14 @@ for (const { dispatchInitialTurn, refuse } of [
       await assert.rejects(coordinator.start(command, authorization), /provider refused/);
       const status = await port.readDesktopCreationOperation(task.id);
       assert.equal(status.canDiscard, true, JSON.stringify(status));
-      const { inspectTaskWorktree } = createTaskWorktreeOperations({ store: port });
+      const { inspectWorkerSessionWorktree } = createTaskWorktreeOperations({ store: port });
       const deletion = new TaskDeletionService({
-        store: port, inspectWorktree: inspectTaskWorktree,
+        store: port, inspectWorktree: inspectWorkerSessionWorktree,
         authorize: ({ actor, task }) => port.readWorkerSessionDeletionAuthorization(actor, task.id),
         removeWorktree: async () => assert.fail("no Git access"),
         deleteSession: async () => assert.fail("no Provider session"),
         handleArtifacts: async ({ artifacts }) => assert.deepEqual(artifacts, []),
-        cleanupExecutionSpaces: id => coordinator.cleanupForWorkerSessionDeletion(id)
+        cleanupExecutionSpaces: (id, operationId) => coordinator.cleanupForWorkerSessionDeletion(id, operationId)
       });
       const result = await deletion.deleteFailedStartupSession(status.reservedSessionId,
         { type: "user", id: "user:local-macos" }, status);
@@ -149,11 +150,46 @@ for (const { dispatchInitialTurn, refuse } of [
     await assert.rejects(coordinator.start(command, authorization), { code: "START_READY_COMMIT_CONFLICT" });
     store.db.run("UPDATE execution_spaces SET receipt_json=? WHERE execution_space_id=?", [execution.receipt_json, execution.execution_space_id]);
     assert.equal(dispatches, dispatchInitialTurn ? 1 : 0);
-    store.markWorkerSessionDeletion(task.id, "deleting", null);
-    await coordinator.cleanupForWorkerSessionDeletion(task.id);
+    const { inspectWorkerSessionWorktree } = createTaskWorktreeOperations({
+      store: port, gitWorkspaces: {inspectWorkerSessionDeletionRecovery: async () => null}
+    });
+    const deletion = new TaskDeletionService({
+      store: port, inspectWorktree: inspectWorkerSessionWorktree,
+      authorize: ({ actor, task }) => port.readWorkerSessionDeletionAuthorization(actor, task.id),
+      removeWorktree: async () => assert.fail("no Git access"),
+      handleArtifacts: async ({ artifacts }) => assert.deepEqual(artifacts, []),
+      deleteSession: async id => {
+        assert.equal(id, task.id);
+        store.deleteSession(id);
+        retireSessionProjection(store.db, id, { erasing: true });
+      },
+      cleanupExecutionSpaces: async (id, operationId) => {
+        assert.equal(await port.getWorkerSession(id), null);
+        const denied = {code: "TASK_DELETE_FORBIDDEN"};
+        await assert.rejects(coordinator.cleanupForWorkerSessionDeletion(id, "wrong"), denied);
+        await assert.rejects(coordinator.cleanupForWorkerSessionDeletion("logical:source", operationId), denied);
+        const context = {root: coordinator.root, now: new Date().toISOString()};
+        await assert.rejects(port.releaseManagedSandboxStartup(context, execution.execution_space_id, id, "wrong"), denied);
+        const changePath = path => store.db.run("UPDATE execution_spaces SET root_path=? WHERE execution_space_id=?",
+          [path, execution.execution_space_id]);
+        changePath(join(coordinator.root, "other"));
+        await assert.rejects(coordinator.cleanupForWorkerSessionDeletion(id, operationId), {code: "EXECUTION_SPACE_PATH_INVALID"});
+        changePath(execution.root_path);
+        assert.equal(await readFile(join(createdCwd, "brief.md"), "utf8"), "sandbox change");
+        await coordinator.cleanupForWorkerSessionDeletion(id, operationId);
+      }
+    });
+    const { operation } = await deletion.request(task.id, {idempotencyKey:"delete-sandbox"}, {type:"user",id:"user:local-macos"});
+    await deletion.inFlight.get(operation.operationId);
+    const settled = await deletion.getOperation(operation.operationId);
+    assert.equal(settled.state, "succeeded", settled.errorMessage);
+    await assert.rejects(coordinator.cleanupForWorkerSessionDeletion(task.id, operation.operationId), {code:"TASK_DELETE_FORBIDDEN"});
     await assert.rejects(access(createdCwd));
     assert.equal(await readFile(join(source, "brief.md"), "utf8"), "original");
-    assert.equal(store.selectOne("SELECT status FROM execution_spaces WHERE worker_session_id=?", [task.id]).status, "released");
+    const released = store.selectOne("SELECT status,released_at FROM execution_spaces WHERE worker_session_id=?", [task.id]);
+    assert.equal(released.status, "released");
+    assert.ok(released.released_at);
+    assert.ok(store.getSession("session:source"));
   } finally {
     await store.close();
     await rm(directory, { recursive: true, force: true });

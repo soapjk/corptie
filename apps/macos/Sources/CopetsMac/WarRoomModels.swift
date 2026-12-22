@@ -254,8 +254,34 @@ struct CorptieWorkerSessionSnapshotListEnvelope: Codable {
     let snapshots: [CorptieWorkerSessionSnapshot]
 }
 
+/// Management returns ownership metadata, not a full worker snapshot.
+struct WorkerManagementReceipt: Decodable {
+    let workerSessionId: String
+    let logicalSessionId: String
+    let projectId: String
+    let title: String
+    let priority: String
+    let mainAgentId: String?
+    let autoTitleEnabled: Bool
+    let coordinationEnabled: Bool
+    let updatedAt: String
+
+    func applying(_ changes: ClientWorkerSessionUpdate, to current: CorptieWorkerSession) throws -> CorptieWorkerSession {
+        guard workerSessionId == current.id, logicalSessionId == current.logicalSessionId,
+              projectId == current.projectId else { throw ClientConnectionError.invalidResponse }
+        var result = current
+        if changes.title != nil { result.title = title }
+        if changes.priority != nil { result.priority = priority }
+        if changes.mainRoleId != nil { result.mainRoleId = mainAgentId }
+        if changes.autoTitleEnabled != nil { result.autoTitleEnabled = autoTitleEnabled }
+        if changes.coordinationEnabled != nil { result.coordinationEnabled = coordinationEnabled }
+        result.updatedAt = updatedAt
+        return result
+    }
+}
+
 struct CorptieWorkerSessionRevisionEnvelope: Codable {
-    let task: CorptieWorkerSession
+    let workerSession: CorptieWorkerSession
     let snapshot: CorptieWorkerSessionSnapshot
 }
 
@@ -411,7 +437,7 @@ extension ProjectListEnvelope {
 }
 
 struct CorptieWorkerSessionListEnvelope: Codable {
-    let tasks: [CorptieWorkerSession]
+    let workerSessions: [CorptieWorkerSession]
     let hasMore: Bool?
     let nextCursor: String?
 }
@@ -492,7 +518,6 @@ struct StartupBindingReceipt: Codable, Hashable {
     let startupOperationId: String
     let projectId: String
     let workerSessionId: String
-    private let historicalOwner: String?
     let logicalSessionId: String
     let repositoryId: String
     let worktreeId: String
@@ -516,7 +541,6 @@ struct StartupBindingReceipt: Codable, Hashable {
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case schemaVersion, status, startupOperationId, projectId, workerSessionId, logicalSessionId
-        case historicalOwner = "taskId"
         case repositoryId, worktreeId, canonicalWorktreePath, headIdentity, providerBindingId
         case bindingGeneration, sourceCommitOid, sourceTreeOid, baseRef, repositoryInventoryVersion
         case workspaceResourceVersion, resourceVersion, providerContextHash, toolContractHash
@@ -538,18 +562,7 @@ struct StartupBindingReceipt: Codable, Hashable {
         startupOperationId = try container.decode(String.self, forKey: .startupOperationId)
         projectId = try container.decode(String.self, forKey: .projectId)
         logicalSessionId = try container.decode(String.self, forKey: .logicalSessionId)
-        if container.contains(.historicalOwner) {
-            let old = try container.decode(String.self, forKey: .historicalOwner)
-            guard !old.isEmpty, !container.contains(.workerSessionId) else {
-                throw DecodingError.dataCorruptedError(forKey: .historicalOwner, in: container,
-                                                       debugDescription: "Ambiguous startup receipt owner")
-            }
-            historicalOwner = old
-            workerSessionId = logicalSessionId
-        } else {
-            historicalOwner = nil
-            workerSessionId = try container.decode(String.self, forKey: .workerSessionId)
-        }
+        workerSessionId = try container.decode(String.self, forKey: .workerSessionId)
         repositoryId = try container.decode(String.self, forKey: .repositoryId)
         worktreeId = try container.decode(String.self, forKey: .worktreeId)
         canonicalWorktreePath = try container.decode(String.self, forKey: .canonicalWorktreePath)
@@ -600,9 +613,7 @@ struct StartupBindingReceipt: Codable, Hashable {
         try container.encode(status, forKey: .status)
         try container.encode(startupOperationId, forKey: .startupOperationId)
         try container.encode(projectId, forKey: .projectId)
-        // The verified hash covers the original wire keys.
-        if let historicalOwner { try container.encode(historicalOwner, forKey: .historicalOwner) }
-        else { try container.encode(workerSessionId, forKey: .workerSessionId) }
+        try container.encode(workerSessionId, forKey: .workerSessionId)
         try container.encode(logicalSessionId, forKey: .logicalSessionId)
         try container.encode(repositoryId, forKey: .repositoryId)
         try container.encode(worktreeId, forKey: .worktreeId)
@@ -824,7 +835,7 @@ struct ProjectSessionCreateEnvelope: Codable {
 }
 
 struct CorptieWorkerSessionRestoreEnvelope: Decodable {
-    let task: CorptieWorkerSession
+    let workerSession: CorptieWorkerSession
 }
 
 // 后端错误响应：关联校验失败时同时返回稳定 code、field 与 expected。

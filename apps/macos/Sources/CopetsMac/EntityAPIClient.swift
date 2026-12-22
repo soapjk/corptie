@@ -262,56 +262,23 @@ final class EntityAPIClient: ObservableObject {
         }
     }
 
-    private func loadWorkerSessions(from url: URL) async -> [CorptieWorkerSession]? {
-        do {
-            let (data, response) = try await URLSession.shared.data(from: url)
-            if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
-                let envelope = try? decoder.decode(EntityErrorEnvelope.self, from: data)
-                throw EntityLaunchError(
-                    message: envelope?.error ?? "加载会话失败（HTTP \(http.statusCode)）",
-                    code: envelope?.code
-                )
-            }
-            let tasks = try decoder.decode(CorptieWorkerSessionListEnvelope.self, from: data).tasks
-            tasksLoadError = nil
-            errorMessage = nil
-            return tasks
-        } catch {
-            ClientFailureDiagnostics.log(error, operation: "EntityAPIClient.loadWorkerSessions")
-            let message = Self.tasksLoadErrorMessage(error)
-            tasksLoadError = message
-            errorMessage = message
-            return nil
-        }
+    private func workerAPI() throws -> ClientDesktopWorkerSessionAPI {
+        try ClientDesktopWorkerSessionAPI(transport: CorptieAppEnvironment.backendTransport)
+    }
+
+    func workerPage(projectID: String?, cursor: String?) async throws -> CorptieWorkerSessionListEnvelope {
+        let data = try await workerAPI().page(projectID: projectID, cursor: cursor)
+        return try decoder.decode(CorptieWorkerSessionListEnvelope.self, from: data)
     }
 
     private func loadBrowsedTasks(projectId: String?, reset: Bool) async -> [CorptieWorkerSession]? {
         do {
-            let endpoint = projectId.map { baseURL.appending(path: "projects/\($0)/worker-sessions") }
-                ?? baseURL.appending(path: "worker-sessions")
-            var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false)!
-            var queryItems = [
-                URLQueryItem(name: "limit", value: "50"),
-                URLQueryItem(name: "includeCompleted", value: "true")
-            ]
-            if !reset, let browsedTasksNextCursor {
-                queryItems.append(URLQueryItem(name: "cursor", value: browsedTasksNextCursor))
-            }
-            components.queryItems = queryItems
-            let (data, response) = try await URLSession.shared.data(from: components.url!)
-            if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
-                let envelope = try? decoder.decode(EntityErrorEnvelope.self, from: data)
-                throw EntityLaunchError(
-                    message: envelope?.error ?? "加载会话失败（HTTP \(http.statusCode)）",
-                    code: envelope?.code
-                )
-            }
-            let page = try decoder.decode(CorptieWorkerSessionListEnvelope.self, from: data)
+            let page = try await workerPage(projectID: projectId, cursor: reset ? nil : browsedTasksNextCursor)
             if reset || browsedTasksProjectId != projectId {
-                browsedTasks = page.tasks
+                browsedTasks = page.workerSessions
             } else {
                 var knownIDs = Set(browsedTasks.map(\.id))
-                browsedTasks.append(contentsOf: page.tasks.filter { knownIDs.insert($0.id).inserted })
+                browsedTasks.append(contentsOf: page.workerSessions.filter { knownIDs.insert($0.id).inserted })
             }
             browsedTasksProjectId = projectId
             browsedTasksHasMore = page.hasMore == true
@@ -352,31 +319,13 @@ final class EntityAPIClient: ObservableObject {
 
     func task(id: String) async -> CorptieWorkerSession? {
         do {
-            let url = baseURL.appending(path: "history/worker-sessions/\(id)")
-            let (data, response) = try await URLSession.shared.data(from: url)
-            if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
-                errorMessage = "加载会话失败（HTTP \(http.statusCode)）"
-                return nil
-            }
+            let data = try await workerAPI().detail(id)
             let task = try decoder.decode(CorptieWorkerSession.self, from: data)
+            guard task.id == id else { throw ClientConnectionError.invalidResponse }
             errorMessage = nil
             return task
         } catch {
             ClientFailureDiagnostics.log(error, operation: "EntityAPIClient.task")
-            errorMessage = error.localizedDescription
-            return nil
-        }
-    }
-
-    private func sessionManagementURL(workerSessionId: String, operation: String) -> URL? {
-        sessionManagementURL(logicalSessionID: task(workerSessionId)?.logicalSessionId, operation: operation)
-    }
-
-    private func sessionManagementURL(logicalSessionID: String?, operation: String) -> URL? {
-        do {
-            let id = try ClientSessionOwnershipContract.requireLogicalID(logicalSessionID)
-            return baseURL.appending(path: "sessions/\(id)/\(operation)")
-        } catch {
             errorMessage = error.localizedDescription
             return nil
         }
@@ -387,63 +336,54 @@ final class EntityAPIClient: ObservableObject {
             let logicalSessionId: String
             let coordinationEnabled: Bool
         }
-        guard let owner = try? ClientSessionOwnershipContract.requireLogicalID(logicalSessionID) else {
-            errorMessage = L10n("模式切换失败")
-            return false
-        }
-        var request = URLRequest(url: baseURL.appending(path: "sessions/\(owner)/management"))
-        request.httpMethod = "PATCH"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try? JSONEncoder().encode(["coordinationEnabled": enabled])
-        guard let receipt = await performEntityMutation(request, as: ModeReceipt.self) else { return false }
-        return receipt.logicalSessionId == owner && receipt.coordinationEnabled == enabled
+        var changes = ClientWorkerSessionUpdate()
+        changes.coordinationEnabled = enabled
+        guard let receipt = await performWorkerMutation(as: ModeReceipt.self, send: {
+            try await workerAPI().update(logicalSessionID, changes: changes)
+        }) else { return false }
+        return receipt.logicalSessionId == logicalSessionID && receipt.coordinationEnabled == enabled
     }
 
     // Update the retained resource through its logical Session management route.
     @discardableResult
     func updateWorkerSession(workerSessionId: String, title: String? = nil, priority: String? = nil,
                         mainRoleId: String? = nil, autoTitleEnabled: Bool? = nil, coordinationEnabled: Bool? = nil) async -> CorptieWorkerSession? {
-        guard let url = sessionManagementURL(workerSessionId: workerSessionId, operation: "management") else { return nil }
-        var request = URLRequest(url: url)
-        request.httpMethod = "PATCH"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         var body = ClientWorkerSessionUpdate()
         body.title = title
         body.priority = priority
         body.mainRoleId = mainRoleId
         body.autoTitleEnabled = autoTitleEnabled
         body.coordinationEnabled = coordinationEnabled
-        request.httpBody = try? JSONEncoder().encode(body)
-        return await performEntityMutation(request, as: CorptieWorkerSession.self)
+        do {
+            let data = try await workerAPI().update(task(workerSessionId)?.logicalSessionId, changes: body)
+            guard let current = task(workerSessionId) else { throw ClientConnectionError.invalidResponse }
+            let receipt = try decoder.decode(WorkerManagementReceipt.self, from: data)
+            let updated = try receipt.applying(body, to: current)
+            appState.acceptWorkerSession(updated)
+            await AppStateSyncController.shared.refreshSnapshot()
+            errorMessage = nil
+            return updated
+        } catch {
+            ClientFailureDiagnostics.log(error, operation: "EntityAPIClient.updateWorkerSession")
+            errorMessage = error.localizedDescription
+            return nil
+        }
     }
 
     @discardableResult
     func setTaskArchived(_ archived: Bool, workerSessionId: String) async -> CorptieWorkerSession? {
-        guard let url = sessionManagementURL(workerSessionId: workerSessionId, operation: "actions/archive") else { return nil }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try? JSONEncoder().encode(ClientWorkerSessionArchive(archived: archived))
-        return await performEntityMutation(request, as: CorptieWorkerSession.self)
+        await performWorkerMutation(as: CorptieWorkerSession.self) {
+            try await workerAPI().archive(task(workerSessionId)?.logicalSessionId, archived: archived)
+        }
     }
 
     @discardableResult
     func restartWorkerSession(workerSessionId: String) async -> Bool {
-        guard let url = sessionManagementURL(workerSessionId: workerSessionId, operation: "restart") else { return false }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try? JSONSerialization.data(withJSONObject: [
-            "idempotencyKey": "task-restart:\(UUID().uuidString.lowercased())"
-        ])
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse,
-                  (200..<300).contains(http.statusCode) else {
-                let envelope = try? decoder.decode(EntityErrorEnvelope.self, from: data)
-                errorMessage = envelope?.displayMessage ?? L10n("Could not restart Task.")
-                return false
+            guard task(workerSessionId)?.logicalSessionId == workerSessionId else {
+                throw ClientConnectionError.invalidResponse
             }
+            try await workerAPI().restart(workerSessionId)
             await AppStateSyncController.shared.refreshSnapshot()
             errorMessage = nil
             return true
@@ -455,14 +395,8 @@ final class EntityAPIClient: ObservableObject {
     }
 
     func inspectWorkerSessionDeletion(task: CorptieWorkerSession) async -> CorptieWorkerSessionDeletionPlan? {
-        guard let ownershipURL = sessionManagementURL(logicalSessionID: task.logicalSessionId, operation: "deletion") else { return nil }
-        let url = ownershipURL
         do {
-            let (data, response) = try await URLSession.shared.data(from: url)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                let envelope = try? decoder.decode(EntityErrorEnvelope.self, from: data)
-                throw EntityLaunchError(message: envelope?.displayMessage ?? L10n("Unable to inspect CorptieTask deletion."), code: envelope?.code)
-            }
+            let data = try await workerAPI().inspectDeletion(task.logicalSessionId)
             let plan = try decoder.decode(CorptieWorkerSessionDeletionPlan.self, from: data)
             guard plan.workerSessionId == task.id else {
                 throw EntityLaunchError(message: L10n("删除目标已变更，请重新选择任务。"), code: "TASK_DELETE_SCOPE_INVALID")
@@ -483,23 +417,6 @@ final class EntityAPIClient: ObservableObject {
         artifactDisposition: CorptieWorkerSessionArtifactDisposition = .delete,
         options: ClientWorkerSessionDeletionOptions = .init()
     ) async -> Bool {
-        guard let ownershipURL = sessionManagementURL(logicalSessionID: task.logicalSessionId, operation: "actions/delete") else { return false }
-        var request = URLRequest(url: ownershipURL)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        var body: [String: Any] = [
-            "mode": force ? "force" : "safe",
-            "deleteWorktree": deleteWorktree,
-            "artifactDisposition": artifactDisposition.rawValue,
-            "stopRunning": options.stopRunning, "cancelStartup": options.cancelStartup,
-            "deleteAssociatedTasks": options.deleteAssociatedTasks, "cancelIntegration": options.cancelIntegration,
-            "expectedWorkerSessionId": task.id, "expectedProjectId": task.projectId,
-            "idempotencyKey": "task-delete:\(task.id):\(UUID().uuidString)"
-        ]
-        if force {
-            body["acknowledgeDataLoss"] = true
-        }
-        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
         var notificationOutcome: OperationNotificationOutcome = .failed
         var notificationID = UUID().uuidString
         defer {
@@ -507,11 +424,10 @@ final class EntityAPIClient: ObservableObject {
                 category: .worktree, outcome: notificationOutcome, name: "Task cleanup"))
         }
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                let envelope = try? decoder.decode(EntityErrorEnvelope.self, from: data)
-                throw EntityLaunchError(message: envelope?.displayMessage ?? L10n("Unable to delete CorptieTask."), code: envelope?.code)
-            }
+            let api = try workerAPI()
+            let data = try await api.delete(task.logicalSessionId, expectedWorkerSessionID: task.id,
+                projectID: task.projectId, force: force, deleteWorktree: deleteWorktree,
+                artifactDisposition: artifactDisposition.rawValue, options: options)
             let accepted = try decoder.decode(CorptieWorkerSessionDeletionAcceptedEnvelope.self, from: data)
             guard accepted.operation.workerSessionId == task.id else {
                 throw EntityLaunchError(message: L10n("删除目标已变更，请重新选择任务。"), code: "TASK_DELETE_SCOPE_INVALID")
@@ -523,20 +439,11 @@ final class EntityAPIClient: ObservableObject {
             var operation = accepted.operation
             while ["queued", "running"].contains(operation.state) && operation.stage != "outcome_unknown" {
                 try await Task.sleep(for: .milliseconds(350))
-                let statusURL = baseURL.appending(path: "task-deletion-operations/\(operation.operationId)")
-                let (statusData, statusResponse) = try await URLSession.shared.data(from: statusURL)
-                guard let statusHTTP = statusResponse as? HTTPURLResponse,
-                      (200..<300).contains(statusHTTP.statusCode) else {
-                    let envelope = try? decoder.decode(EntityErrorEnvelope.self, from: statusData)
-                    throw EntityLaunchError(
-                        message: envelope?.displayMessage ?? L10n("Unable to read CorptieTask deletion progress."),
-                        code: envelope?.code
-                    )
+                let statusData = try await api.deletionProgress(notificationID)
+                operation = try decoder.decode(CorptieWorkerSessionDeletionOperationEnvelope.self, from: statusData).operation
+                guard operation.operationId == notificationID, operation.workerSessionId == task.id else {
+                    throw EntityLaunchError(message: L10n("删除目标已变更，请重新选择任务。"), code: "TASK_DELETE_SCOPE_INVALID")
                 }
-                operation = try decoder.decode(
-                    CorptieWorkerSessionDeletionOperationEnvelope.self,
-                    from: statusData
-                ).operation
             }
             guard operation.state == "succeeded" else {
                 throw EntityLaunchError(
@@ -558,46 +465,23 @@ final class EntityAPIClient: ObservableObject {
     }
 
     func restoreWorkerSessionExecution(workerSessionId: String) async -> EntityCorptieTaskRestoreResult {
-        guard let ownershipURL = sessionManagementURL(workerSessionId: workerSessionId, operation: "actions/restore") else { return .failure(message: errorMessage ?? "Session ownership unavailable") }
-        var request = URLRequest(
-            url: ownershipURL
-        )
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = Data("{}".utf8)
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse,
-                  (200..<300).contains(http.statusCode) else {
-                let envelope = try? decoder.decode(EntityErrorEnvelope.self, from: data)
-                let message = envelope?.error ?? L10n("Unable to restore CorptieTask execution")
-                errorMessage = message
-                return .failure(message: message, code: envelope?.code)
-            }
-            let restored = try decoder.decode(CorptieWorkerSessionRestoreEnvelope.self, from: data).task
+            let data = try await workerAPI().restore(task(workerSessionId)?.logicalSessionId)
+            let restored = try decoder.decode(CorptieWorkerSessionRestoreEnvelope.self, from: data).workerSession
+            guard restored.id == workerSessionId else { throw ClientConnectionError.invalidResponse }
             errorMessage = nil
             return .success(restored)
         } catch {
             ClientFailureDiagnostics.log(error, operation: "EntityAPIClient.restoreWorkerSessionExecution")
             let message = error.localizedDescription
             errorMessage = message
-            return .failure(message: message)
+            return .failure(message: message, code: (error as? ClientServiceFailure)?.code)
         }
     }
 
     func worktreeStatus(workerSessionId: String) async -> CorptieWorkerSessionWorktreeStatus? {
         do {
-            guard let ownershipURL = sessionManagementURL(workerSessionId: workerSessionId, operation: "worktree") else { return nil }
-            let url = ownershipURL
-            let (data, response) = try await URLSession.shared.data(from: url)
-            guard let http = response as? HTTPURLResponse,
-                  (200..<300).contains(http.statusCode) else {
-                let envelope = try? decoder.decode(EntityErrorEnvelope.self, from: data)
-                throw EntityLaunchError(
-                    message: envelope?.error ?? L10n("Unable to inspect the Worktree."),
-                    code: envelope?.code
-                )
-            }
+            let data = try await workerAPI().worktree(task(workerSessionId)?.logicalSessionId)
             let status = try decoder.decode(CorptieWorkerSessionWorktreeStatus.self, from: data)
             errorMessage = nil
             return status
@@ -609,23 +493,8 @@ final class EntityAPIClient: ObservableObject {
     }
 
     func reclaimWorktree(workerSessionId: String) async -> CorptieWorkerSessionWorktreeStatus? {
-        guard let ownershipURL = sessionManagementURL(workerSessionId: workerSessionId, operation: "worktree/reclaim") else { return nil }
-        var request = URLRequest(
-            url: ownershipURL
-        )
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = Data("{}".utf8)
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse,
-                  (200..<300).contains(http.statusCode) else {
-                let envelope = try? decoder.decode(EntityErrorEnvelope.self, from: data)
-                throw EntityLaunchError(
-                    message: envelope?.error ?? L10n("Unable to reclaim the Worktree."),
-                    code: envelope?.code
-                )
-            }
+            let data = try await workerAPI().reclaimWorktree(task(workerSessionId)?.logicalSessionId)
             let status = try decoder.decode(CorptieWorkerSessionWorktreeStatus.self, from: data)
             errorMessage = nil
             return status
@@ -639,14 +508,9 @@ final class EntityAPIClient: ObservableObject {
     // 用户明确驳回已通过的自动验收结论，保留评估证据但撤销“可完成”建议。
     @discardableResult
     func rejectWorkerSessionAcceptance(workerSessionId: String) async -> CorptieWorkerSession? {
-        guard let ownershipURL = sessionManagementURL(workerSessionId: workerSessionId, operation: "reject-acceptance") else { return nil }
-        var request = URLRequest(
-            url: ownershipURL
-        )
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try? JSONSerialization.data(withJSONObject: ["rejected": true])
-        return await performEntityMutation(request, as: CorptieWorkerSession.self)
+        await performWorkerMutation(as: CorptieWorkerSession.self) {
+            try await workerAPI().rejectAcceptance(task(workerSessionId)?.logicalSessionId)
+        }
     }
 
     // 提交独立的验收评估。该接口要求逐条标准、结论和可核验证据；
@@ -657,39 +521,15 @@ final class EntityAPIClient: ObservableObject {
         sourceSessionId: String,
         results: [CorptieWorkerSessionAcceptanceResult]
     ) async -> CorptieWorkerSession? {
-        guard let ownershipURL = sessionManagementURL(workerSessionId: workerSessionId, operation: "acceptance-assessment") else { return nil }
-        var request = URLRequest(
-            url: ownershipURL
-        )
-        request.httpMethod = "PUT"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let encoder = JSONEncoder()
-        request.httpBody = try? encoder.encode(AcceptanceAssessmentRequest(
-            sourceSessionId: sourceSessionId,
-            results: results
-        ))
-        do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-            if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
-                let envelope = try? decoder.decode(EntityErrorEnvelope.self, from: data)
-                throw EntityLaunchError(
-                    message: envelope?.error ?? "提交验收评估失败（HTTP \(http.statusCode)）",
-                    code: envelope?.code
-                )
-            }
-            let task = try decoder.decode(CorptieWorkerSession.self, from: data)
-            errorMessage = nil
-            return task
-        } catch {
-            ClientFailureDiagnostics.log(error, operation: "EntityAPIClient.submitAcceptanceAssessment")
-            errorMessage = (error as? EntityLaunchError)?.message ?? error.localizedDescription
-            return nil
+        let assessment = AcceptanceAssessmentRequest(sourceSessionId: sourceSessionId, results: results)
+        return await performWorkerMutation(as: CorptieWorkerSession.self) {
+            try await workerAPI().assess(task(workerSessionId)?.logicalSessionId, assessment: assessment)
         }
     }
 
     // 创建 CorptieWorkerSession 及其伴生 Project Session：统一 POST /worker-sessions，一次返回两者。
     @discardableResult
-    func createWorkerSession(id: String? = nil, projectId: String, title: String, mainRoleId: String? = nil,
+    func createWorkerSession(id: String? = nil, projectId: String, title: String, mainRoleId: String,
                         priority: String? = nil,
                         providerId: String,
                         model: String? = nil,
@@ -705,35 +545,22 @@ final class EntityAPIClient: ObservableObject {
             errorMessage = L10n("所属项目没有可用于创建会话的 Session。")
             return nil
         }
-        var request = URLRequest(url: baseURL.appending(path: "worker-sessions"))
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(sourceSessionId, forHTTPHeaderField: "X-Corptie-Logical-Session-Id")
         let workerSessionId = id.flatMap { $0.isEmpty ? nil : $0 } ?? "session:\(UUID().uuidString.lowercased())"
-        request.setValue(workerSessionId, forHTTPHeaderField: "X-Corptie-Operation-Id")
-        var body: [String: Any] = [
-            "projectId": projectId,
-            "title": title,
-            "providerId": providerId,
-            "sourceSessionId": sourceSessionId,
-            "id": workerSessionId,
-            "idempotencyKey": workerSessionId
-        ]
+        var input = ClientWorkerSessionCreation(requestId: workerSessionId, projectId: projectId, title: title,
+                                                mainRoleId: mainRoleId, providerId: providerId)
+        input.priority = priority
+        input.model = model
+        input.reasoningLevel = reasoningLevel
         if let parentWorkerSessionId {
             guard let parent = appState.task(parentWorkerSessionId), parent.projectId == projectId,
                   let owner = try? ClientSessionOwnershipContract.requireLogicalID(parent.logicalSessionId) else {
                 errorMessage = "会话归属数据需要更新，草稿已保留。"; return nil
             }
-            body["parentWorkerSessionId"] = owner
+            input.parentWorkerSessionId = owner
         }
-        if let mainRoleId, !mainRoleId.isEmpty { body["mainAgentId"] = mainRoleId }
-        if let priority { body["priority"] = priority }
-        if let model, !model.isEmpty { body["model"] = model }
-        if let reasoningLevel, !reasoningLevel.isEmpty { body["reasoningLevel"] = reasoningLevel }
-        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
-        guard let created = await performEntityMutation(request, as: CorptieWorkerSessionCreateResponse.self) else {
-            return nil
-        }
+        guard let created = await performWorkerMutation(as: CorptieWorkerSessionCreateResponse.self, send: {
+            try await workerAPI().create(input, sourceSessionID: sourceSessionId)
+        }) else { return nil }
         guard created.task.id == workerSessionId, created.session.workerSessionId == workerSessionId,
               created.session.projectId == projectId, created.task.projectId == projectId,
               !created.session.isCoordinationShadow else {
@@ -746,11 +573,7 @@ final class EntityAPIClient: ObservableObject {
 
     func taskSnapshots(workerSessionId: String) async -> [CorptieWorkerSessionSnapshot] {
         do {
-            let url = baseURL.appending(path: "history/worker-sessions/\(workerSessionId)/snapshots")
-            let (data, response) = try await URLSession.shared.data(from: url)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                throw EntityLaunchError(message: L10n("Unable to load Task history."), code: "TASK_SNAPSHOTS_LOAD_FAILED")
-            }
+            let data = try await workerAPI().snapshots(workerSessionId)
             let envelope = try decoder.decode(CorptieWorkerSessionSnapshotListEnvelope.self, from: data)
             errorMessage = nil
             return envelope.snapshots
@@ -769,21 +592,10 @@ final class EntityAPIClient: ObservableObject {
         executionSummary: String,
         sourceMessageId: String? = nil
     ) async -> CorptieWorkerSessionRevisionEnvelope? {
-        guard let ownershipURL = sessionManagementURL(workerSessionId: task.id, operation: "revisions") else { return nil }
-        var request = URLRequest(url: ownershipURL)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        var body: [String: Any] = [
-            "expectedRevision": task.revision,
-            "createdBySessionId": createdBySessionId,
-            "executionSummary": executionSummary,
-            "next": [
-                "title": title,
-            ]
-        ]
-        if let sourceMessageId { body["sourceMessageId"] = sourceMessageId }
-        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
-        return await performEntityMutation(request, as: CorptieWorkerSessionRevisionEnvelope.self)
+        await performWorkerMutation(as: CorptieWorkerSessionRevisionEnvelope.self) {
+            try await workerAPI().revise(task.logicalSessionId, revision: task.revision,
+                sourceSessionID: createdBySessionId, title: title, summary: executionSummary, sourceMessageID: sourceMessageId)
+        }
     }
 
     // CorptieWorkerSession execution history is a selector over the unified AppStateStore.
@@ -1123,11 +935,11 @@ final class EntityAPIClient: ObservableObject {
             errorMessage = message
             return .failure(message: message, code: "SOURCE_SESSION_NOT_FOUND")
         }
-        guard let ownershipURL = sessionManagementURL(workerSessionId: workerSessionId, operation: "start") else { return .failure(message: errorMessage ?? "Session ownership unavailable", code: "SESSION_OWNERSHIP_UPGRADE_REQUIRED") }
-        var request = URLRequest(url: ownershipURL)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(sourceSessionId, forHTTPHeaderField: "X-Corptie-Logical-Session-Id")
+        guard task.logicalSessionId == workerSessionId else {
+            let message = L10n("会话归属数据需要更新，草稿已保留。")
+            errorMessage = message
+            return .failure(message: message, code: "SESSION_OWNERSHIP_UPGRADE_REQUIRED")
+        }
         let idempotencyKey = "session-startup:\(workerSessionId):\(roleId):\(providerId)" + (dispatchInitialTurn ? "" : ":prepare-chat")
         let command = ProjectSessionStartRequest(
             workerSessionId: workerSessionId,
@@ -1146,14 +958,7 @@ final class EntityAPIClient: ObservableObject {
                 outcome: preparedSessionID == nil ? preparationFailure : .succeeded, name: "Environment preparation", sessionID: preparedSessionID))
         }
         do {
-            request.httpBody = try JSONEncoder().encode(command)
-            let (data, response) = try await URLSession.shared.data(for: request)
-            if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
-                let envelope = try? decoder.decode(EntityErrorEnvelope.self, from: data)
-                let message = envelope?.error ?? "执行失败（HTTP \(http.statusCode)）"
-                errorMessage = message
-                return .failure(message: message, code: envelope?.code)
-            }
+            let data = try await workerAPI().start(workerSessionId, sourceSessionID: sourceSessionId, command: command)
             let created = try decoder.decode(ProjectSessionCreateEnvelope.self, from: data)
             let startup = created.start
             guard startup.receipt.workerSessionId == workerSessionId,
@@ -1161,8 +966,7 @@ final class EntityAPIClient: ObservableObject {
                   created.session.projectId == startup.receipt.projectId,
                   created.session.sessionKind == .worker,
                   !created.session.isCoordinationShadow,
-                  (created.session.logicalSessionId ?? created.session.external?.logicalSessionId ?? created.session.id)
-                    == startup.receipt.logicalSessionId else {
+                  created.session.logicalSessionId == startup.receipt.logicalSessionId else {
                 throw EntityLaunchError(
                     message: L10n("Project Session startup receipt is missing or mismatched"),
                     code: "START_RECEIPT_MISMATCH"
@@ -1177,7 +981,7 @@ final class EntityAPIClient: ObservableObject {
             preparationFailure = .errorOutcome(error)
             let message = error.localizedDescription
             errorMessage = message
-            return .failure(message: message)
+            return .failure(message: message, code: (error as? ClientServiceFailure)?.code)
         }
     }
 
@@ -1389,7 +1193,6 @@ final class EntityAPIClient: ObservableObject {
         }
     }
 
-    // The local result includes the existing full project, including on legacy hosts.
     @discardableResult
     func createProject(_ input: DesktopProjectCreation) async -> Project? {
         var request = URLRequest(url: baseURL.appending(path: "projects"))
@@ -1732,6 +1535,26 @@ final class EntityAPIClient: ObservableObject {
         }
     }
 
+    private func performWorkerMutation<T: Decodable>(as type: T.Type, send: () async throws -> Data) async -> T? {
+        do {
+            let value = try decoder.decode(type, from: try await send())
+            if let worker = value as? CorptieWorkerSession { appState.acceptWorkerSession(worker) }
+            await AppStateSyncController.shared.refreshSnapshot()
+            errorMessage = nil
+            return value
+        } catch {
+            ClientFailureDiagnostics.log(error, operation: "EntityAPIClient.performWorkerMutation")
+            if (error as? ClientServiceFailure)?.code == "WORKER_SESSION_SAVED" {
+                await AppStateSyncController.shared.refreshSnapshot()
+                errorMessage = L10n("会话已保存，尚未启动。") + " "
+                    + L10n("请从任务列表打开启动状态与恢复，不要重复创建。")
+            } else {
+                errorMessage = error.localizedDescription
+            }
+            return nil
+        }
+    }
+
     private struct FailureMessage: Decodable { let message: String }
 
     private func performEntityMutation<T: Decodable>(_ request: URLRequest, as type: T.Type) async -> T? {
@@ -1739,25 +1562,11 @@ final class EntityAPIClient: ObservableObject {
             let (data, response) = try await URLSession.shared.data(for: request)
             if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
                 let envelope = try? decoder.decode(EntityErrorEnvelope.self, from: data)
-                if request.httpMethod == "POST", request.url?.lastPathComponent == "worker-sessions",
-                   let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                   fields["workerSessionId"] is String {
-                    await AppStateSyncController.shared.refreshSnapshot()
-                    errorMessage = L10n("会话已保存，尚未启动。") + " "
-                        + L10n("请从任务列表打开启动状态与恢复，不要重复创建。")
-                    return nil
-                }
                 let failure = try? decoder.decode(FailureMessage.self, from: data)
                 errorMessage = envelope?.displayMessage ?? failure?.message ?? "操作失败（HTTP \(http.statusCode)）"
                 return nil
             }
             let value = try decoder.decode(type, from: data)
-            // Apply a successful CorptieWorkerSession mutation before the follow-up snapshot.
-            // This is the command's read-your-write boundary: a bind-then-start
-            // action in the same UI turn must not keep using the stale nil binding.
-            if let task = value as? CorptieWorkerSession {
-                appState.acceptWorkerSession(task)
-            }
             await AppStateSyncController.shared.refreshSnapshot()
             errorMessage = nil
             return value

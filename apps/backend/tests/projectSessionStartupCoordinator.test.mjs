@@ -103,7 +103,7 @@ test("an interrupted reservation deletion resumes the same operation after the e
     const first = await store.readFailedWorkerSessionDeletion(f.task.id);
     deletion.handleArtifacts = finish;
     const { operation } = await deletion.request(f.task.id, {
-      deleteWorktree: false, deleteAssociatedTasks: false, artifactDisposition: "retain"
+      deleteWorktree: false, deleteAssociatedWorkerSessions: false, artifactDisposition: "retain"
     }, actor);
     assert.equal(operation.operationId, first.operation_id);
     await deletion.inFlight.get(operation.operationId);

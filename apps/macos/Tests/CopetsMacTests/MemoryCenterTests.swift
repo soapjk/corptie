@@ -108,7 +108,7 @@ struct MemoryCenterTests {
         #expect(ScopedMemoryPreference.isAvailable(ownerType: "global", kind: "preference"))
         #expect(!ScopedMemoryPreference.isAvailable(ownerType: "global", kind: "fact"))
         #expect(ScopedMemoryPreference.isAvailable(ownerType: "project", kind: "preference"))
-        #expect(ScopedMemoryPreference.isAvailable(ownerType: "task", kind: "preference"))
+        #expect(ScopedMemoryPreference.isAvailable(ownerType: "workerSession", kind: "preference"))
         #expect(ScopedMemoryPreference.deliveryMode(enabled: true, contexts: []) == "on_demand")
         #expect(ScopedMemoryPreference.deliveryMode(enabled: false, contexts: ["development"]) == "on_demand")
         #expect(ScopedMemoryPreference.deliveryMode(enabled: true, contexts: ["development"]) == "applicable_preference")
@@ -118,7 +118,7 @@ struct MemoryCenterTests {
         let first = MemoryCenterStore(reader: reader())
         let second = MemoryCenterStore(reader: reader())
         let a = MemoryCenterQuery(ownerType: "project", ownerID: "project:a")
-        var b = MemoryCenterQuery(ownerType: "task", ownerID: "task:b")
+        var b = MemoryCenterQuery(ownerType: "workerSession", ownerID: "session:b")
         b.text = "other"
         await first.load(a)
         await second.load(b)

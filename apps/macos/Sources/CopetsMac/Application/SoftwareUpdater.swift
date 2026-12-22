@@ -1,3 +1,4 @@
+import CorptieClientCore
 import AppKit
 import Combine
 import Sparkle
@@ -94,7 +95,7 @@ final class SoftwareUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
     private let version: String
     private let build: String
     private let installedRelease: MacReleaseVersion?
-    private let fetchRelease: MacReleaseCheck.Fetch
+    private let fetchRelease: MacReleaseAPI.Fetch
     // Keep this opt-in separate from Sparkle's own preferences and scheduling.
     private static let automaticReleaseChecksKey = "corptie.updates.automaticGitHubChecks"
     private let defaults: UserDefaults
@@ -112,7 +113,7 @@ final class SoftwareUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
         waitForCheck: @escaping @Sendable (Duration) async throws -> Void = {
             try await Task.sleep(for: $0, tolerance: .seconds(60))
         },
-        fetchRelease: @escaping MacReleaseCheck.Fetch = MacReleaseCheck.fetch
+        fetchRelease: @escaping MacReleaseAPI.Fetch = MacReleaseAPI.fetch
     ) {
         self.defaults = defaults
         self.waitForCheck = waitForCheck

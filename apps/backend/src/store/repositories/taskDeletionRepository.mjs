@@ -73,7 +73,7 @@ export class TaskDeletionRepository {
         }
         if (!current || !reservation || current.sessionId !== reservation.sessionId || current.sessionId !== input.reservation?.sessionId
             || current.projectId !== reservation.projectId || current.startupOperationId !== reservation.startupOperationId
-            || (!childStartupId && input.deleteWorktree !== false) || input.deleteAssociatedTasks || input.artifactDisposition !== "retain") {
+            || (!childStartupId && input.deleteWorktree !== false) || input.deleteAssociatedWorkerSessions || input.artifactDisposition !== "retain") {
           throw Object.assign(new Error("启动状态已变化，请重新检查会话。"), { code: "TASK_DELETE_SCOPE_INVALID", statusCode: 409 });
         }
       }
@@ -215,7 +215,7 @@ export class TaskDeletionRepository {
 
   finalizeWorkerSessionDeletion(id) {
     const result=this.runInTransaction(() => {
-      const item=this.selectOne(`SELECT t.legacy_session_id,t.parent_logical_session_id,t.project_id,t.deletion_status
+      const item=this.selectOne(`SELECT t.legacy_session_id,t.parent_logical_session_id,t.project_id,t.deletion_status,t.deletion_worktree_removed_at
         FROM logical_sessions t WHERE t.logical_session_id=? AND ${primaryWorker}`, [id]);
       if (!item || item.deletion_status==="deleted") return {alreadyDeleted:true};
       if (readDeletionChildWorkerSessions(this, id).length)
@@ -237,6 +237,26 @@ export class TaskDeletionRepository {
         releaseStartupReservation(this.db,placeholder.id);
         this.db.run("DELETE FROM sessions WHERE id=?", [placeholder.id]);
         removeSessionReceipts(this,[placeholder.id,id]);
+      }
+      // Git removal leaves an inventory row for historical references. Retire
+      // only the confirmed checkout, never a newer observation of the path.
+      if (item.deletion_worktree_removed_at) {
+        this.db.run(`UPDATE git_worktrees AS w SET availability='missing', observed_at=?
+          FROM session_deletion_operations d
+          WHERE d.worker_session_id=? AND d.state='running' AND d.stage='finalizing'
+            AND json_extract(d.input_json,'$.target.workerSessionId')=d.worker_session_id
+            AND json_extract(d.input_json,'$.target.projectId')=?
+            AND json_extract(d.input_json,'$.target.repositoryId')=w.repository_id
+            AND json_extract(d.input_json,'$.target.worktreeId')=w.worktree_id
+            AND json_extract(d.input_json,'$.target.path')=w.canonical_path
+            AND json_extract(d.result_json,'$.cleanup.worktreeRemoved')=1
+            AND json_extract(d.result_json,'$.cleanup.sourceWorktreeId')=w.worktree_id
+            AND json_extract(d.result_json,'$.cleanup.sourcePath')=w.canonical_path
+            AND w.is_main=0 AND w.availability='available' AND w.observed_at<=?
+            AND NOT EXISTS (SELECT 1 FROM project_git_bindings p WHERE p.worktree_id=w.worktree_id)
+            AND NOT EXISTS (SELECT 1 FROM logical_sessions l WHERE l.active_workspace_id=w.worktree_id AND l.deleted_at IS NULL)
+            AND NOT EXISTS (SELECT 1 FROM session_delivery_worktrees b WHERE b.worktree_id=w.worktree_id AND b.worker_session_id<>?)`,
+          [item.deletion_worktree_removed_at,id,item.project_id,item.deletion_worktree_removed_at,id]);
       }
       this.db.run("UPDATE repository_integration_runs SET conflict_worker_session_id=NULL WHERE conflict_worker_session_id=?", [id]);
       this.db.run("DELETE FROM session_delivery_worktrees WHERE worker_session_id=?", [id]);

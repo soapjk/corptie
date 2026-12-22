@@ -5,6 +5,7 @@ import { reserveStartupSession, failReservedSession, publishStartupWorker } from
 import {authorizeStartupDatabase} from './projectSessionStartupDomain.mjs';
 import {canonicalJson, startupReceiptWorkerId, verifyStartupReceipt} from '../contracts/projectSessionStartupReceipt.mjs';
 import {parseJson} from './storedJson.mjs';
+import {primaryWorker} from './projectWorkspaceDataOwnership.mjs';
 class ManagedSandboxDatabase {
  constructor(store,{root,now}){if(isMainThread)throw new Error('Sandbox data requires database Worker.');this.store=store;this.root=root;this.clock=()=>now;}
  allocate(input) {
@@ -24,7 +25,33 @@ class ManagedSandboxDatabase {
     ||session.sessionKind!=='worker'||session.workerSessionId!==row.worker_session_id||session.projectId!==row.project_id||resolve(logical?.activeBinding?.boundCwd??'')!==row.root_path)throw coded('START_SESSION_BIND_FAILED','Sandbox Session binding changed.',409);
   const result=this.#update(id,{status:'binding',sessionId,logicalSessionId:logical.logicalSessionId});this.settle(effect,{sessionId});return result;
  }
- released(id){const row=this.#row(id);if(this.store.getWorkerSession(row.worker_session_id)?.deletion_status!=='deleting')throw coded('TASK_DELETE_FORBIDDEN','Task must be deleting.',403);return this.#update(id,{status:'released'});}
+ deletionResources(workerSessionId, operationId) {
+   // Erasure detaches the live session before sandbox cleanup. Only the running
+   // deletion that owns this worker may use its retained logical identity.
+   const owner = operationId && workerSessionId && this.store.selectOne(`SELECT t.project_id
+     FROM session_deletion_operations d JOIN logical_sessions t ON t.logical_session_id=d.worker_session_id
+     WHERE d.operation_id=? AND d.worker_session_id=? AND d.state='running' AND d.stage='session_cleanup'
+       AND t.deletion_status='deleting' AND ${primaryWorker}
+       AND json_extract(d.input_json,'$.target.workerSessionId')=t.logical_session_id
+       AND json_extract(d.input_json,'$.target.projectId')=t.project_id
+       AND json_extract(d.input_json,'$.quickCleanup') IS NOT 1
+       AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id=t.legacy_session_id AND s.deleted_at IS NULL)
+       AND NOT EXISTS (SELECT 1 FROM session_erasure_jobs j WHERE j.worker_session_id=t.logical_session_id)`,
+     [operationId, workerSessionId]);
+   if (!owner) throw coded('TASK_DELETE_FORBIDDEN', '执行空间清理需要当前会话正在执行的删除作业。', 403);
+   const rows = this.store.selectAll(`SELECT execution_space_id, project_id, root_path FROM execution_spaces
+     WHERE worker_session_id=? AND strategy='managedSandbox' AND status<>'released'`, [workerSessionId]);
+   for (const row of rows) {
+     if (row.project_id !== owner.project_id || row.root_path !== sandboxPath(this.root, row.execution_space_id))
+       throw coded('EXECUTION_SPACE_PATH_INVALID', '执行空间归属或目录已变化。', 409);
+   }
+   return rows;
+ }
+ released(id, workerSessionId, operationId) {
+   if (!this.deletionResources(workerSessionId, operationId).some(row => row.execution_space_id === id))
+     throw coded('TASK_DELETE_FORBIDDEN', '删除作业不拥有该执行空间。', 403);
+   return this.#update(id, {status:'released', releasedAt:this.clock()});
+ }
  failure(id,error){const row=this.#row(id);if(row.status==='ready')return row;
   if(this.pendingEffect(id))throw coded('WORKSPACE_EFFECT_OUTCOME_UNKNOWN','Sandbox has an unresolved external effect.',409);
   failReservedSession(this.store,row.reserved_session_id,error.message);
@@ -94,7 +121,7 @@ class ManagedSandboxDatabase {
     if (worker.active_thread_id || worker.deletion_status || worker.lifecycle_state !== "todo"
         || this.store.selectOne("SELECT 1 FROM execution_spaces WHERE worker_session_id=? AND status IN ('preparing','binding','ready')", [worker.id]))
       throw coded("START_ALREADY_IN_PROGRESS", "The Worker Session already owns an execution space.", 409);
-    const rootPath = join(this.root, digest(operationId).slice(0, 32));
+    const rootPath = sandboxPath(this.root, operationId);
     const now = this.clock();
     const revision = digest(`${workspaceId}\0${authorization.workspaceUpdatedAt ?? ""}\0${sourcePath}`);
     this.store.db.run(
@@ -119,7 +146,7 @@ class ManagedSandboxDatabase {
     const values = [];
     const map = {
       status: "status", sessionId: "session_id", logicalSessionId: "logical_session_id",
-      preparedAt: "prepared_at", errorCode: "error_code", errorMessage: "error_message"
+      preparedAt: "prepared_at", releasedAt: "released_at", errorCode: "error_code", errorMessage: "error_message"
     };
     for (const [key, column] of Object.entries(map)) {
       if (!Object.prototype.hasOwnProperty.call(patch, key)) continue;
@@ -183,6 +210,7 @@ class ManagedSandboxDatabase {
 
 }
 function digest(value) { return createHash("sha256").update(String(value)).digest("hex"); }
+function sandboxPath(root, id) { return join(root, digest(id).slice(0, 32)); }
 function required(value, field) {
   const text = typeof value === "string" ? value.trim() : "";
   if (!text) throw coded("START_REFERENCE_INVALID", `${field} is required.`, 400);
@@ -210,5 +238,5 @@ claimManagedSandboxEffect:(store,context,...args)=>new ManagedSandboxDatabase(st
 settleManagedSandboxEffect:(store,context,...args)=>new ManagedSandboxDatabase(store,context).settle(...args),
 commitManagedSandboxReady:(store,context,...args)=>new ManagedSandboxDatabase(store,context).ready(...args),
 listWorkerSessionManagedSandboxStartups:(store,workerSessionId)=>store.selectAll("SELECT execution_space_id FROM execution_spaces WHERE worker_session_id=? AND status IN ('preparing','binding')",[workerSessionId]),
-listWorkerSessionManagedSandboxResources:(store,workerSessionId)=>store.selectAll("SELECT execution_space_id,root_path FROM execution_spaces WHERE worker_session_id=? AND strategy='managedSandbox' AND status<>'released'",[workerSessionId])
+listWorkerSessionManagedSandboxResources:(store,context,...args)=>new ManagedSandboxDatabase(store,context).deletionResources(...args)
 });

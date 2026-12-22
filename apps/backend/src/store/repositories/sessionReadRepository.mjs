@@ -2,15 +2,7 @@ import { sessionAttention } from "../../utils/sessionAttention.mjs";
 import { inferSessionKind } from "../../utils/sessionKinds.mjs";
 import { resolveSessionArchiveState } from "../../domain/sessionArchivePolicy.mjs";
 import { parseJson } from "../storedJson.mjs";
-import { sessionProjectionSelectSQL, projectedWorkerSessionIdSQL, ordinarySessionSQL, sessionPresentationTitle, effectiveSessionArchivedSQL, normalizedExecutionStatus, normalizedProviderConnectionStatus, parseActiveChoicePrompt, normalizedStoredProviderCapabilities, modelFromArgs, reasoningFromArgs } from "../storedSessionProjection.mjs";
-
-// Chats may have a projection before Provider bootstrap. A worker must
-// always have a matching logical owner, including during startup.
-function liveProjectionSQL(owner = "projection_logical") {
-  return `sessions.deleted_at IS NULL AND ${owner}.deleted_at IS NULL AND ${owner}.deletion_status IS NOT 'deleted'
-    AND ((${owner}.logical_session_id IS NULL AND sessions.session_kind IS NOT 'worker')
-      OR (${owner}.project_id IS sessions.project_id AND ${owner}.session_kind=sessions.session_kind))`;
-}
+import { liveProjectionSQL, sessionProjectionSelectSQL, projectedWorkerSessionIdSQL, ordinarySessionSQL, sessionPresentationTitle, effectiveSessionArchivedSQL, normalizedExecutionStatus, normalizedProviderConnectionStatus, parseActiveChoicePrompt, normalizedStoredProviderCapabilities, modelFromArgs, reasoningFromArgs } from "../storedSessionProjection.mjs";
 
 // The desktop outline can include shadows. Other consumers see only the
 // interactive actor, including after a shadow request has been retired.

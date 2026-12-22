@@ -17,6 +17,33 @@ function artifact(db, owner, id) {
     VALUES(?,?,'p',?,'handoff',1,'fixed',1,'user','then','later','admin','withdrawn',5)`, ["ref:"+id,id,owner]);
 }
 
+test("erased owners leave revoked private artifacts unbound even with a surviving recipient", async t => {
+  const db = await v48(t);
+  db.run("INSERT INTO tasks(id,project_id,created_at,updated_at) VALUES('peer','p','then','now')");
+  addWorker(db, "peer", "s:peer", "l:peer");
+  artifact(db, "peer", "withdrawn");
+  db.run(`UPDATE artifacts SET bound_task_id=NULL, status='revoked';
+    UPDATE artifact_references SET revoked_at=NULL, revoked_by_actor_id=NULL, revocation_reason=NULL`);
+  const version = db.get("SELECT * FROM artifact_versions");
+  upgrade(db);
+  assert.deepEqual(db.get("SELECT visibility,scope,status,bound_session_id FROM artifacts"), {
+    visibility: "session_private", scope: "session", status: "revoked", bound_session_id: null
+  });
+  assert.equal(db.get("SELECT session_id FROM artifact_references").session_id, "s:peer");
+  assert.deepEqual(db.get("SELECT * FROM artifact_versions"), version);
+  assert.equal(inspectSessionOwnershipCutover(db.database).ready, true);
+});
+
+test("unbound private artifacts still block migration unless revoked", async t => {
+  const db = await v48(t);
+  artifact(db, null, "unbound");
+  for (const status of ["active", "superseded"]) {
+    db.run("UPDATE artifacts SET status=?", [status]);
+    assert.throws(() => upgrade(db), /UNBOUND_PRIVATE_ARTIFACT/);
+    assert.equal(db.get("PRAGMA user_version").user_version, 48);
+  }
+});
+
 test("session directories take precedence over redundant v48 parent directories without moving files", async t => {
   const db = await v48(t);
   db.run(`INSERT INTO tasks(id,project_id,main_agent_id,created_at,updated_at) VALUES

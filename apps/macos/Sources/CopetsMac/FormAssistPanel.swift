@@ -4,7 +4,7 @@ import CorptieConversation
 enum AssistFormType: String, Encodable {
     case agent
     case project
-    case task
+    case workerSession
 }
 
 struct AssistFormDraft: Decodable, Equatable {
@@ -20,8 +20,7 @@ struct AssistFormDraft: Decodable, Equatable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        let receivedType = try container.decode(String.self, forKey: .formType)
-        formType = receivedType == "work" ? AssistFormType.project.rawValue : receivedType
+        formType = try container.decode(String.self, forKey: .formType)
         fields = try container.decode([String: String].self, forKey: .fields)
         providerId = try container.decodeIfPresent(String.self, forKey: .providerId)
 
@@ -31,7 +30,7 @@ struct AssistFormDraft: Decodable, Equatable {
             expected = ["name", "description", "systemPrompt", "capabilities"]
         case AssistFormType.project.rawValue:
             expected = ["name", "description", "profile", "tags"]
-        case AssistFormType.task.rawValue:
+        case AssistFormType.workerSession.rawValue:
             expected = ["title", "priority"]
         default:
             throw DecodingError.dataCorruptedError(
@@ -58,7 +57,7 @@ enum FormAssistOverwritePolicy {
             defaults = [:]
         case .project:
             defaults = [:]
-        case .task:
+        case .workerSession:
             defaults = ["priority": "medium"]
         }
         return values.contains { key, value in

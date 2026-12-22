@@ -18,7 +18,7 @@ struct CorptieTaskMemoryPresentationTests {
         let memory = try decoder.decode(MemoryItem.self, from: Data("""
         {
           "id": "memory:one",
-          "owner_type": "task",
+          "owner_type": "workerSession",
           "owner_id": "logical:one",
           "worker_session_id": "logical:one",
           "kind": "fact",
@@ -99,7 +99,7 @@ struct CorptieTaskMemoryPresentationTests {
         #expect(MemoryOriginLayer.classify(try memory(source: "promoted", trust: "trusted", status: "active")) == .agentDurable)
         #expect(MemoryOriginLayer.classify(try memory(source: "pre_compaction", trust: "trusted", status: "active")) == .systemManaged)
         #expect(MemoryOriginLayer.classify(try memory(source: "user", trust: "trusted", status: "active", revokedAt: "2026-08-24T00:00:00Z")) == .inactive)
-        #expect(MemoryScopeLayer.allCases.map(\.rawValue) == ["task", "project", "global", "agent"])
+        #expect(MemoryScopeLayer.allCases.map(\.rawValue) == ["workerSession", "project", "global", "agent"])
     }
 
     private func memory(

@@ -25,7 +25,7 @@ struct CorptieControlStyleTests {
             let options = TaskDeletionOptionVisibility(blockerCodes: [code], childCount: 0)
             #expect(options.hasContent && !options.stopRunning)
             #expect(options.cancelStartup == (code == "START_IN_PROGRESS"))
-            #expect(options.deleteAssociatedTasks == (code == "SHARED_WITH_ACTIVE_TASK"))
+            #expect(options.deleteAssociatedWorkerSessions == (code == "SHARED_WITH_ACTIVE_TASK"))
             #expect(options.cancelIntegration == (code == "ACTIVE_WORKTREE_INTEGRATION_JOB"))
         }
     }

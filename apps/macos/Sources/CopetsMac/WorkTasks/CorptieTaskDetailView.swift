@@ -416,7 +416,7 @@ struct CorptieTaskDetailView: View {
                         .foregroundStyle(.tertiary)
                 }
                 Button {
-                    router.openMemory(ownerType: "task", ownerId: task.id)
+                    router.openMemory(ownerType: "workerSession", ownerId: task.id)
                 } label: { ConversationDetailHeaderIcon(systemName: "arrow.up.right.square") }
                 .buttonStyle(.corptieInline)
                 .help(L10n("Open Memory Inspector"))
@@ -721,9 +721,9 @@ struct CorptieTaskDetailView: View {
         // Execution rows are already scoped by logical ownership in EntityAPIClient.
         currentSession = sessions.max(by: { $0.updatedAt < $1.updatedAt })
         if CorptieTaskMemoryPresentationPolicy.shouldLoad(currentSessionId: task.logicalSessionId) {
-            if let loaded = await client.memories(ownerType: "task", ownerId: task.id) {
+            if let loaded = await client.memories(ownerType: "workerSession", ownerId: task.id) {
                 memories = loaded.filter {
-                    $0.ownerType == "task" && $0.ownerId == task.id && $0.workerSessionId == task.id
+                    $0.ownerType == "workerSession" && $0.ownerId == task.id && $0.workerSessionId == task.id
                 }
             }
         } else {

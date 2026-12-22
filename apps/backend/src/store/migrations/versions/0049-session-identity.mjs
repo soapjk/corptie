@@ -261,8 +261,11 @@ function validateOwnership(db) {
           (r.${session} IS NOT NULL AND a.id IS NOT w.id AND a.owner IS NOT w.old_id))) LIMIT 1`);
     if (conflict) reject("ARTIFACT_SCOPE", conflict.id);
   }
+  // Erasing the owner can clear both bindings on a revoked artifact. Keep
+  // its history private and revoked, without inferring an owner from a grant.
   const unbound = db.get(`SELECT artifact_id FROM artifacts
-    WHERE (visibility='task_private' OR scope='task') AND bound_task_id IS NULL AND bound_session_id IS NULL LIMIT 1`);
+    WHERE (visibility='task_private' OR scope='task') AND status IS NOT 'revoked'
+      AND bound_task_id IS NULL AND bound_session_id IS NULL LIMIT 1`);
   if (unbound) reject("UNBOUND_PRIVATE_ARTIFACT", unbound.artifact_id);
   for (const table of ["artifact_worker_create_operations","artifact_worker_publish_operations"]) {
     const mismatch = db.get(`SELECT p.artifact_id FROM ${table} p
@@ -462,6 +465,48 @@ function claimTimeline(db, progress) {
   if (trigger) db.run(trigger.sql);
 }
 
+// Some installations kept the retired collaboration schema after switching
+// to session_collaboration_*. Never discard historical data or reinterpret an
+// old authorization as consent for a new session.
+function retireEmptyLegacyTables(db) {
+  const obsolete = [
+    "task_summary_authorizations", "collaboration_channels", "collaboration_deliveries",
+    "collaboration_artifacts", "collaboration_events", "collaboration_messages",
+    "collaboration_session_participants", "collaboration_participants",
+    "collaboration_request_confirmations", "collaboration_requests", "collaboration_contexts"
+  ].filter(table => hasTable(db, table));
+  for (const table of obsolete) {
+    if (db.get(`SELECT 1 FROM ${table} LIMIT 1`)) reject("LEGACY_DATA", table);
+  }
+  if (db.get(`SELECT 1 FROM pragma_foreign_key_list('agent_operations')
+      WHERE [from]='delivery_id' AND [table]='collaboration_deliveries'`)) {
+    if (db.get("SELECT 1 FROM agent_operations WHERE delivery_id IS NOT NULL LIMIT 1"))
+      reject("LEGACY_DATA", "agent_operations.delivery_id");
+    // The old queue has a different column order and an FK to the retired
+    // delivery table. Copy by name, preserving rowids and inbound references.
+    // Restore triggers only after copying so no queued work is replayed.
+    const objects = db.all(`SELECT sql FROM sqlite_schema WHERE tbl_name='agent_operations'
+      AND type IN ('index','trigger') AND sql IS NOT NULL ORDER BY rowid`);
+    db.run(`ALTER TABLE agent_operations RENAME TO v48_agent_operations;
+      CREATE TABLE agent_operations (
+        operation_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, session_id TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('user','collaboration')), priority INTEGER NOT NULL,
+        text TEXT NOT NULL, source_json TEXT NOT NULL DEFAULT '{}',
+        local_visibility TEXT NOT NULL DEFAULT 'normal' CHECK (local_visibility IN ('normal','status_only')),
+        status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','running','completed','failed','cancelled')),
+        delivery_id TEXT, channel_delivery_id TEXT, target_turn_id TEXT, last_error TEXT,
+        created_at TEXT NOT NULL, started_at TEXT, completed_at TEXT, updated_at TEXT NOT NULL,
+        execution_evidence_json TEXT,
+        FOREIGN KEY (agent_id) REFERENCES agents(agent_id) ON DELETE CASCADE,
+        FOREIGN KEY (channel_delivery_id) REFERENCES session_collaboration_deliveries(delivery_id) ON DELETE CASCADE,
+        UNIQUE (delivery_id), UNIQUE (channel_delivery_id)
+      )`);
+    copyTable(db, "agent_operations", "agent_operations");
+    for (const { sql } of objects) db.run(sql);
+  }
+  for (const table of obsolete) db.run(`DROP TABLE ${table}`);
+}
+
 function migrateOptionalTables(db) {
   for (const table of ["observation_turn_executions", "observation_turn_summaries", "benchmark_experiments", "isolation_runs"]) {
     if (!db.get("SELECT 1 FROM pragma_table_info(?) WHERE name='task_id'", [table])) continue;
@@ -647,8 +692,9 @@ export function apply(db, progress) {
   migrateOptionalTables(db);
   // During table replacement inbound foreign keys must continue to name the
   // destination. Renaming them to the temporary source would strand children.
-  db.run(`PRAGMA legacy_alter_table=ON;
-    DROP VIEW task_presentation;
+  db.run("PRAGMA legacy_alter_table=ON");
+  retireEmptyLegacyTables(db);
+  db.run(`DROP VIEW task_presentation;
     DROP TRIGGER IF EXISTS artifact_pin_released;
     DROP TRIGGER IF EXISTS session_items_owner_required;
     DROP TRIGGER IF EXISTS session_events_owner_required;

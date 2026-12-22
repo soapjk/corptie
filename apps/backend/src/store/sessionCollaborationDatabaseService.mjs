@@ -539,7 +539,7 @@ export class SessionCollaborationDatabaseService {
   }
 
   prepareChildDiscard(metadata,actorId,input={}) {
-    assertKnown(input,['childWorkerSessionId','idempotencyKey','artifactDisposition','stopRunning','cancelStartup','deleteAssociatedTasks','cancelIntegration','inspectOnly']);
+    assertKnown(input,['childWorkerSessionId','idempotencyKey','artifactDisposition','stopRunning','cancelStartup','deleteAssociatedWorkerSessions','cancelIntegration','inspectOnly']);
     const scope=this.coordinationScope(metadata,actorId),child=this.store.getWorkerSession(required(input.childWorkerSessionId,'childWorkerSessionId'));
     requireAccess(scope,"manage_descendant",child,this.store);
     return {workerSessionId:child.id,actor:{type:'parent_session',id:scope.logicalSessionId},input:{...input,deleteWorktree:true,

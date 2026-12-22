@@ -165,14 +165,14 @@ public struct ClientWorkerSessionArchive: Codable, Sendable, Equatable {
 public struct ClientWorkerSessionDeletionOptions: Codable, Sendable, Equatable {
     public var stopRunning = false
     public var cancelStartup = false
-    public var deleteAssociatedTasks = false
+    public var deleteAssociatedWorkerSessions = false
     public var cancelIntegration = false
     public init() {}
     public func resolves(_ code: String) -> Bool {
         switch code {
         case "SESSION_BUSY", "TASK_BACKGROUND_WORK_RUNNING": return stopRunning
         case "START_IN_PROGRESS": return cancelStartup
-        case "SHARED_WITH_ACTIVE_TASK": return deleteAssociatedTasks
+        case "SHARED_WITH_ACTIVE_TASK": return deleteAssociatedWorkerSessions
         case "ACTIVE_WORKTREE_INTEGRATION_JOB": return cancelIntegration
         case "GIT_OPERATION_IN_PROGRESS", "UNRESOLVED_CONFLICTS", "WORKTREE_LOCKED": return true
         default: return false
@@ -190,7 +190,7 @@ public struct ClientWorkerSessionDeletion: Codable, Sendable, Equatable {
     public var acknowledgeDataLoss: Bool?
     public var stopRunning = false
     public var cancelStartup = false
-    public var deleteAssociatedTasks = false
+    public var deleteAssociatedWorkerSessions = false
     public var cancelIntegration = false
     public init(requestId: String) { self.requestId = requestId }
 }

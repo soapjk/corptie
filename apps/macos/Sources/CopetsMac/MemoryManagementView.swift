@@ -56,7 +56,7 @@ private struct MemoryMultiChoiceMenu: View {
 
 enum ScopedMemoryPreference {
     static func isAvailable(ownerType: String, kind: String) -> Bool {
-        ["global", "project", "task"].contains(ownerType) && kind == "preference"
+        ["global", "project", "workerSession"].contains(ownerType) && kind == "preference"
     }
 
     static func deliveryMode(enabled: Bool, contexts: Set<String>) -> String {
@@ -88,14 +88,14 @@ private struct ScopedMemoryPreferenceControls: View {
 
 @MainActor
 enum MemoryScopeLayer: String, CaseIterable {
-    case task = "task"
+    case workerSession
     case project
     case global
     case agent
 
     var title: String {
         switch self {
-        case .task: L10n("CorptieTask Memory")
+        case .workerSession: L10n("CorptieTask Memory")
         case .project: L10n("Project Memory")
         case .global: L10n("Global Memory")
         case .agent: L10n("Role Long-term Memory")
@@ -103,7 +103,7 @@ enum MemoryScopeLayer: String, CaseIterable {
     }
     var icon: String {
         switch self {
-        case .task: "checklist"
+        case .workerSession: "checklist"
         case .project: "target"
         case .global: "globe"
         case .agent: "person.crop.circle.badge.checkmark"
@@ -372,7 +372,7 @@ struct MemoryManagementView: View {
             L10n("Only this Role's structured long-term layer is managed here. Project, CorptieTask, and runtime file memories remain separate.")
         case .owner(type: "project", id: _):
             L10n("Shared Project context. CorptieTask-local and Role long-term memories are managed separately.")
-        case .owner(type: "task", id: _):
+        case .owner(type: "workerSession", id: _):
             L10n("The most specific task-local layer and the first layer considered during recall.")
         case .owner:
             L10n("Structured Memory for the selected owner.")
@@ -748,7 +748,7 @@ struct MemoryCreationSheet: View {
         let options: [MemoryOwnerOption]
         switch ownerType {
         case "global": options = [MemoryOwnerOption(id: "user:local", label: L10n("You"))]
-        case "task": options = client.tasks.compactMap {
+        case "workerSession": options = client.tasks.compactMap {
             guard $0.logicalSessionId != nil else { return nil }
             return MemoryOwnerOption(id: $0.id, label: $0.title)
         }
@@ -765,11 +765,11 @@ struct MemoryCreationSheet: View {
     private var isValid: Bool {
         !ownerId.isEmpty
             && !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && (ownerType != "task" || sourceSessionId != nil)
+            && (ownerType != "workerSession" || sourceSessionId != nil)
     }
 
     private var sourceSessionId: String? {
-        guard ownerType == "task" else { return nil }
+        guard ownerType == "workerSession" else { return nil }
         return client.tasks.first(where: { $0.id == ownerId })?.logicalSessionId
     }
 

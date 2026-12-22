@@ -46,6 +46,28 @@ public struct ClientDeviceConnectionAPI: Sendable {
         _ = try await identityData(timeout: timeout)
     }
 
+    public func bindDeviceKey(proof: [String: String], matching pairedDeviceID: String? = nil) async throws -> DeviceIcon? {
+        struct Binding: Decodable {
+            let bound: Bool
+            let deviceIcon: DeviceIcon?
+            let sameDevice: Bool?
+        }
+        var payload = proof
+        payload["pairedDeviceId"] = pairedDeviceID
+        var request = try transport.endpoint.request(path: ["client", "v1", "device-identity"])
+        request.httpMethod = "POST"
+        request.timeoutInterval = 5
+        request.setValue(DeviceIcon.local.rawValue, forHTTPHeaderField: "X-Corptie-Device-Icon")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(payload)
+        let (data, _) = try await transport.data(for: request)
+        let result = try JSONDecoder().decode(Binding.self, from: data)
+        guard result.bound, pairedDeviceID == nil || result.sameDevice == true else {
+            throw ClientServiceFailure(statusCode: 403, code: "DEVICE_IDENTITY_CONFLICT")
+        }
+        return result.deviceIcon
+    }
+
     public func offlineLANGrant() async throws -> CloudOfflineLANGrant {
         var request = try transport.endpoint.request(path: ["client", "v1", "cloud", "offline-lan-grant"])
         request.httpMethod = "POST"

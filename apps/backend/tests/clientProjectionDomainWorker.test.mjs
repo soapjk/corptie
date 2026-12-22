@@ -130,6 +130,8 @@ test('history resolves an active logical alias and rejects deleted aliases and a
   assert.deepEqual(await f.store.readSessionSync(logical, null, true), { ...physical, canonicalId: id });
   f.seed.db.run("UPDATE logical_sessions SET deleted_at=CURRENT_TIMESTAMP WHERE logical_session_id=?", [logical]);
   await assert.rejects(f.store.readSessionSync(logical, null, true), { code: "SESSION_NOT_AVAILABLE" });
+  await assert.rejects(f.store.readSessionSync(id, physical.revision), { code: "SESSION_NOT_AVAILABLE" });
+  f.seed.db.run("UPDATE logical_sessions SET deleted_at=NULL WHERE logical_session_id=?", [logical]);
   f.seed.archiveSession(id, true);
   await assert.rejects(f.store.readSessionSync(id, null, true), { code: "SESSION_NOT_AVAILABLE" });
 });
@@ -244,12 +246,13 @@ test("mobile inventory resumes at the page cursor and removes an archived sessio
 
 test('provider transition records one change without rewriting session rows', async t => {
   const f = await clientProjectionFixture(t);
-  for (const id of ['one','two','three']) f.addSession(id, {provider:'test-provider'});
+  const ids = ['session:one','session:two','session:three'];
+  for (const id of ids) f.addSession(id, {provider:'test-provider'});
   const before = await f.store.readClientStateRevision();
   await f.store.touchClientProviderReadiness(['test-provider']);
   assert.deepEqual(f.seed.stateChangesAfter(before).map(row => row.entityType), ['providerReadiness']);
   const changes = await f.store.readClientControlPlaneChanges(before);
-  assert.deepEqual(changes.upserts.sessions.map(row => row.id).sort(), ['one','three','two']);
+  assert.deepEqual(changes.upserts.sessions.map(row => row.id).sort(), ids.toSorted());
 });
 
 test('repeated read acknowledgement creates no durable worker receipt', async t => {

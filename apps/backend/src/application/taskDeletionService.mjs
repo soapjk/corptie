@@ -118,7 +118,7 @@ export class TaskDeletionService {
       throw coded("TASK_DELETE_SCOPE_INVALID", "删除目标已变更，请重新检查。", 409);
     }
     const { operation } = await this.request(workerSessionId, {
-      deleteWorktree: false, deleteAssociatedTasks: false, artifactDisposition: "retain", idempotencyKey: key
+      deleteWorktree: false, deleteAssociatedWorkerSessions: false, artifactDisposition: "retain", idempotencyKey: key
     }, { ...actor, selectedReservationId: sessionId, selectedStartupId: expected?.startupOperationId });
     const result = ["queued", "running"].includes(operation.state)
       ? await this.#schedule(operation.operationId) : operation;
@@ -176,7 +176,7 @@ export class TaskDeletionService {
       seen.add(id);
       const plan = await this.inspect(id, actor);
       plans.push(plan);
-      pending.push(...(plan.childWorkerSessionIds ?? []), ...(input.deleteAssociatedTasks ? plan.associatedWorkerSessionIds ?? [] : []));
+      pending.push(...(plan.childWorkerSessionIds ?? []), ...(input.deleteAssociatedWorkerSessions ? plan.associatedWorkerSessionIds ?? [] : []));
     }
     return { plan: plans[0], requiresConfirmation: plans.some(parentDiscardRisk) };
   }
@@ -195,7 +195,7 @@ export class TaskDeletionService {
     const failedRow = (await this.store.readFailedWorkerSessionDeletion(workerSessionId));
     const failed = failedRow && (await this.store.getWorkerSessionDeletionOperation(failedRow.operation_id));
     if (failed?.retryable && failed.input.actor?.type === actor?.type && failed.input.actor?.id === actor?.id) {
-      const sameOptions = ["mode", "deleteWorktree", "artifactDisposition", "acknowledgeDataLoss", "stopRunning", "cancelStartup", "deleteAssociatedTasks", "cancelIntegration"]
+      const sameOptions = ["mode", "deleteWorktree", "artifactDisposition", "acknowledgeDataLoss", "stopRunning", "cancelStartup", "deleteAssociatedWorkerSessions", "cancelIntegration"]
         .every(field => input[field] === undefined || input[field] === failed.input[field]);
       if (sameOptions) requestedKey = failed.idempotencyKey;
       else if (failed.result?.cleanup?.removalStarted || failed.result?.cleanup?.worktreeRemoved) {
@@ -219,7 +219,7 @@ export class TaskDeletionService {
         if (replay.state !== "failed" || !replay.retryable) return { accepted: true, operation: replay, idempotentReplay: true };
         const original = replay.input;
         // Resume the saved intent, never adopt new disposal options under an old key.
-        for (const field of ["mode", "deleteWorktree", "artifactDisposition", "acknowledgeDataLoss", "stopRunning", "cancelStartup", "deleteAssociatedTasks", "cancelIntegration"]) {
+        for (const field of ["mode", "deleteWorktree", "artifactDisposition", "acknowledgeDataLoss", "stopRunning", "cancelStartup", "deleteAssociatedWorkerSessions", "cancelIntegration"]) {
           if (input[field] !== undefined && input[field] !== original[field]) {
             throw coded("TASK_DELETE_IDEMPOTENCY_CONFLICT", "Deletion options changed; use a new request key.", 409);
           }
@@ -244,9 +244,9 @@ export class TaskDeletionService {
       { mode: mayDiscard(input, actor) ? "force" : "safe", deleteWorktree: input.deleteWorktree !== false,
         artifactDisposition: input.artifactDisposition ?? "delete", acknowledgeDataLoss: input.acknowledgeDataLoss === true,
         stopRunning: input.stopRunning === true, cancelStartup: input.cancelStartup === true,
-        deleteAssociatedTasks: input.deleteAssociatedTasks === true, cancelIntegration: input.cancelIntegration === true,
+        deleteAssociatedWorkerSessions: input.deleteAssociatedWorkerSessions === true, cancelIntegration: input.cancelIntegration === true,
         actor: { type: actor?.type, id: actor?.id },
-        ...(reservation && { reservation, deleteWorktree: false, deleteAssociatedTasks: false, artifactDisposition: "retain" }),
+        ...(reservation && { reservation, deleteWorktree: false, deleteAssociatedWorkerSessions: false, artifactDisposition: "retain" }),
         resumeCleanup: plan.inspection?.pendingCleanup ?? null,
         target: (await this.#target(workerSessionId, plan)) },
       requestedKey || `task-delete:${randomUUID()}`, { selectedSession }
@@ -506,7 +506,7 @@ export class TaskDeletionService {
     }
     plan.childWorkerSessionIds = (await this.#children(workerSessionId));
     plan.associatedWorkerSessionIds = (await this.#associatedTasks(plan.worktree?.worktreeId, workerSessionId));
-    if (plan.associatedWorkerSessionIds.length && !blockers.some(b => b.code === "SHARED_WITH_ACTIVE_TASK")) blockers.push({ code: "SHARED_WITH_ACTIVE_TASK", message: "可选择一并删除共用此 Worktree 的关联任务。", action: "deleteAssociatedTasks" });
+    if (plan.associatedWorkerSessionIds.length && !blockers.some(b => b.code === "SHARED_WITH_ACTIVE_TASK")) blockers.push({ code: "SHARED_WITH_ACTIVE_TASK", message: "可选择一并删除共用此 Worktree 的关联任务。", action: "deleteAssociatedWorkerSessions" });
     plan.status = blockers.length ? "blocked" : risks.length ? "risky" : "safe";
     return plan;
   }
@@ -554,7 +554,7 @@ export class TaskDeletionService {
     if (input.quickCleanup) {
       const target = input.target;
       if (input.mode !== "safe" || input.acknowledgeDataLoss || input.artifactDisposition !== "retain"
-          || input.deleteAssociatedTasks || input.stopRunning || input.cancelIntegration || input.cancelStartup
+          || input.deleteAssociatedWorkerSessions || input.stopRunning || input.cancelIntegration || input.cancelStartup
           || !operationId || target?.workerSessionId !== workerSessionId || target.sessionIds.length !== 1 || target.artifactIds.length
           || !!target.worktreeId !== input.deleteWorktree) throw coded("CLEANUP_SCOPE_CHANGED","清理范围已变化。",409);
       // No stopping, cascading or retargeting. The writer froze this precise
@@ -582,7 +582,7 @@ export class TaskDeletionService {
     const original = await this.#target(workerSessionId,plan);
     if (input.target) assertSameTarget(input.target,original);
     const related = [...new Set([...(plan.childWorkerSessionIds ?? []),
-      ...(input.deleteAssociatedTasks ? plan.associatedWorkerSessionIds ?? [] : [])])];
+      ...(input.deleteAssociatedWorkerSessions ? plan.associatedWorkerSessionIds ?? [] : [])])];
     if (input.reservation && related.length) throw scopeChanged();
     for (const id of related) {
       const child = await this.store.getWorkerSession(id);
@@ -618,7 +618,7 @@ export class TaskDeletionService {
         : (await asyncSome((await this.store.listLogicalSessionsByWorkspaceId?.(plan.worktree?.worktreeId)) ?? [],async route =>
             (route.workerSessionId ?? (await this.store.getSession(route.legacySessionId))?.workerSessionId) === id));
       const accepted = await this.request(id, { ...input, deleteWorktree: shared ? false : input.deleteWorktree,
-        deleteAssociatedTasks: false, idempotencyKey: `${operationId ?? workerSessionId}:cascade:${id}` }, actor);
+        deleteAssociatedWorkerSessions: false, idempotencyKey: `${operationId ?? workerSessionId}:cascade:${id}` }, actor);
       if (!accepted.operation) throw coded("TASK_DELETE_USER_CONFIRMATION_REQUIRED", "关联子任务出现未合并修改，正在等待用户确认。", 409);
       const nextId = accepted.operation.operationId;
       if (operationId) {
@@ -684,7 +684,7 @@ export class TaskDeletionService {
         });
         deletedSessionIds.push(id);
       }
-      if (!input.quickCleanup) await this.cleanupExecutionSpaces?.(workerSessionId);
+      if (!input.quickCleanup) await this.cleanupExecutionSpaces?.(workerSessionId, operationId);
       if (operationId && !input.quickCleanup) await this.store.updateWorkerSessionDeletionOperation(operationId, { stage: "finalizing" });
       const resources = {
         ...(await this.store.finalizeWorkerSessionDeletion(workerSessionId)),
@@ -725,7 +725,7 @@ export class TaskDeletionService {
       if (preparing && blocker.code === "TASK_BACKGROUND_WORK_RUNNING" && blocker.canResolve && input.stopRunning && this.backgroundProject) return false;
       if (preparing && blocker.code === "SESSION_BUSY" && input.stopRunning && this.stopSession) return false;
       if (preparing && blocker.code === "START_IN_PROGRESS" && input.cancelStartup && this.cancelStartup) return false;
-      if (preparing && blocker.code === "SHARED_WITH_ACTIVE_TASK" && input.deleteAssociatedTasks) return false;
+      if (preparing && blocker.code === "SHARED_WITH_ACTIVE_TASK" && input.deleteAssociatedWorkerSessions) return false;
       if (preparing && blocker.code === "ACTIVE_WORKTREE_INTEGRATION_JOB" && input.cancelIntegration && this.cancelIntegration && blocker.jobId) return false;
       return true;
     });

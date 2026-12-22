@@ -1,3 +1,4 @@
+import { effectiveSessionArchivedSQL, liveProjectionSQL } from "./storedSessionProjection.mjs";
 import { queueSummary } from "./messageQueue.mjs";
 import { DEFAULT_SESSION_HISTORY_WINDOW } from "../application/sessionHistoryWindow.mjs";
 import { supportsMessageAppend } from "../contracts/sessionSyncWire.mjs";
@@ -77,9 +78,10 @@ function legacyFinish(item) {
 
 export function readSessionSync(store, sessionId, after) {
   const head = store.selectOne(`SELECT CAST(COALESCE((SELECT MAX(revision) FROM session_sync_changes
-    WHERE session_id=s.id),0) AS TEXT) AS revision, q.revision AS queue_revision, q.pending_count, q.paused, q.generation
-    FROM sessions s LEFT JOIN session_message_queues q ON q.session_id=s.id
-    WHERE s.id=? AND s.deleted_at IS NULL AND s.archived=0`, [sessionId]);
+    WHERE session_id=sessions.id),0) AS TEXT) AS revision, q.revision AS queue_revision, q.pending_count, q.paused, q.generation
+    FROM sessions LEFT JOIN logical_sessions l ON l.legacy_session_id=sessions.id
+    LEFT JOIN session_message_queues q ON q.session_id=sessions.id
+    WHERE sessions.id=? AND ${liveProjectionSQL("l")} AND ${effectiveSessionArchivedSQL("l")}=0`, [sessionId]);
   if (!head) throw Object.assign(new Error("Session unavailable"), {code: "SESSION_NOT_AVAILABLE"});
   const {revision} = head;
   if (revision === after) return { revision };

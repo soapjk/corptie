@@ -479,6 +479,21 @@ struct SessionAPITests {
         #expect(try await api.receipt(requestId: "request_123").taskResult == nil)
         #expect(try await api.capabilities(sessionId: "session:test").createTask == nil)
     }
+    @Test func workerSessionDeletionUsesCurrentOptionsAndProgressRoute() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SessionProtocol.self]
+        let transport = try BackendTransport(endpoint: BackendEndpoint(URL(string: "https://unit-test.invalid")!),
+            bearerToken: "test-only", configuration: config)
+        var deletion = ClientWorkerSessionDeletion(requestId: "delete_12345")
+        deletion.mode = "force"
+        deletion.acknowledgeDataLoss = true
+        let receipt = try await ClientSessionAPI(transport: transport).workerSessionCommand(
+            logicalSessionID: "logical:one", command: .delete, body: deletion)
+        let id = try #require(receipt.entityResult?.operationId)
+        let progress = try await ClientWorktreeAPI(transport: transport).deletionNotification(operationId: id)
+        #expect(progress.id == id)
+        #expect(progress.status == "completed")
+    }
     @Test func entityManagementUsesClosedRoutesAndTypedEntityResults() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [SessionProtocol.self]
@@ -768,7 +783,10 @@ private final class SessionProtocol: URLProtocol, @unchecked Sendable {
         #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-only")
         let path = request.url!.path
         let json: String
-        if path.hasPrefix("/client/v1/sessions/logical:one/") || path.hasPrefix("/client/v1/projects/")
+        if path == "/client/v1/worker-session-deletion-operations/op:1" {
+            #expect(request.httpMethod == "GET")
+            json = #"{"notification":{"id":"op:1","repositoryId":"repo","status":"completed","phase":"done","updatedAt":"now","audit":[],"plan":{}}}"#
+        } else if path.hasPrefix("/client/v1/sessions/logical:one/") || path.hasPrefix("/client/v1/projects/")
             || path == "/client/v1/sessions/logical:conflict/management" {
             let route = path.split(separator: "/").last.map(String.init) ?? ""
             let body = (try? JSONSerialization.jsonObject(with: Self.body(of: request))) as? [String: Any]
@@ -797,12 +815,12 @@ private final class SessionProtocol: URLProtocol, @unchecked Sendable {
                 #expect(body?["mode"] as? String == "force")
                 #expect(body?["acknowledgeDataLoss"] as? Bool == true)
                 #expect(Set(body?.keys.map { $0 } ?? []) == Set(["requestId", "mode", "deleteWorktree", "artifactDisposition", "acknowledgeDataLoss",
-                    "stopRunning", "cancelStartup", "deleteAssociatedTasks", "cancelIntegration"]))
-                for flag in ["stopRunning", "cancelStartup", "deleteAssociatedTasks", "cancelIntegration"] {
+                    "stopRunning", "cancelStartup", "deleteAssociatedWorkerSessions", "cancelIntegration"]))
+                for flag in ["stopRunning", "cancelStartup", "deleteAssociatedWorkerSessions", "cancelIntegration"] {
                     #expect(body?[flag] as? Bool == false)
                 }
                 #expect(body?["deleteWorktree"] as? Bool == true)
-                json = #"{"schemaVersion":1,"requestId":"delete_12345","sessionId":"","kind":"task_delete","status":"completed","errorCode":null,"updatedAt":"now","entityResult":{"workerSessionId":"logical:one","operationId":"op:1","state":"queued"}}"#
+                json = #"{"schemaVersion":1,"requestId":"delete_12345","sessionId":"","kind":"worker_session_delete","status":"completed","errorCode":null,"updatedAt":"now","entityResult":{"workerSessionId":"logical:one","operationId":"op:1","state":"queued"}}"#
             case ("/client/v1/projects/project:one/delete", _, "POST"):
                 #expect(body?.keys.sorted() == ["requestId"])
                 json = #"{"schemaVersion":1,"requestId":"delete_project12","sessionId":"","kind":"project_delete","status":"completed","errorCode":null,"updatedAt":"now","entityResult":{"projectId":"project:one"}}"#

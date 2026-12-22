@@ -516,7 +516,7 @@ test("real TLS route boundary and authenticated local approval", async () => {
     for (const kind of ["projects", "worker-sessions", "sessions"]) {
       const page = await call(`/client/v1/${kind}?limit=1`, { token: creds.accessToken });
       assert.equal(page.status, 200);
-      assert.equal(page.body.items[0].id, `${kind}:one`);
+      assert.equal(page.body.items[0].id, kind === "worker-sessions" ? "workerSessions:one" : `${kind}:one`);
       assert.equal((await call(`/client/v1/${kind}`, { method: "POST", token: creds.accessToken, value: {} })).status, 404);
     }
     const avatarRoute = "/client/v1/projects/work%3Aone/avatar";
@@ -789,6 +789,7 @@ test("real TLS route boundary and authenticated local approval", async () => {
     assert.equal((await call("/client/v1/search?q=history", { token: creds.accessToken })).body.query, "history");
     assert.equal((await call("/client/v1/search", { token: creds.accessToken, method: "POST", value: {} })).status, 404);
     const operationPath = "/client/v1/worker-session-deletion-operations/operation%3Aone";
+    assert.equal((await call("/client/v1/task-deletion-operations/operation%3Aone", { token: creds.accessToken })).status, 404);
     assert.equal((await call(operationPath)).status, 401);
     assert.equal((await call(operationPath, { token: creds.accessToken })).body.notification.id, "operation:one");
     assert.equal((await call(operationPath, { token: creds.accessToken, method: "POST", value: {} })).status, 404);

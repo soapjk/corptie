@@ -14,7 +14,7 @@ const safe = {status:"safe",artifacts:[],associatedSessionCount:1,risks:[],block
 test("quick cleanup refuses extra options, duplicated targets and indirect callers", async () => {
   const api = new SessionCleanup({store:{}});
   const input = {projectId,requestId,targets:[target(row(1))]};
-  for (const change of [{force:true},{stopRunning:true},{deleteAssociatedTasks:true},{artifactDisposition:"delete"},
+  for (const change of [{force:true},{stopRunning:true},{deleteAssociatedWorkerSessions:true},{artifactDisposition:"delete"},
       {targets:[{...input.targets[0],logicalSessionId:"session:other"}]},{targets:[]},{targets:[...input.targets,...input.targets]},{targets:[{...input.targets[0],path:"/tmp"}]}]) {
     await assert.rejects(api.handle("submit",{...input,...change},actor),{code:"CLEANUP_INVALID_SCOPE"});
   }

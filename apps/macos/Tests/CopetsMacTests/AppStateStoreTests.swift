@@ -4,6 +4,27 @@ import Testing
 
 @MainActor
 struct AppStateStoreTests {
+    @Test func workerSessionsDecodeInSnapshotsAndStreamChanges() async throws {
+        let decoder = StateStreamDecoder()
+        let worker = #"{"id":"session:one","projectId":"project:one","title":"Example","priority":"medium","lifecycleState":"in_progress","resourceVersion":1,"revision":1,"createdAt":"2026-12-01T00:00:00Z","updatedAt":"2026-12-01T00:00:00Z"}"#
+        func collections(_ workers: String) -> String {
+            #"{"sessions":[],"workerSessions":[\#(workers)],"projects":[],"agents":[],"skills":[],"repositories":[],"integrationRuns":[]}"#
+        }
+        let data = Data(#"{"revision":1,"state":\#(collections(worker))}"#.utf8)
+        let snapshot = try await decoder.decodeSnapshot(data)
+        #expect(snapshot.state.tasks.map(\.id) == ["session:one"])
+
+        let deleted = collections(#""session:removed""#)
+        let frame = try await decoder.decodeFrame(name: "state-change-set", data:
+            #"{"snapshotRequired":false,"baseRevision":1,"revision":2,"upserts":\#(collections(worker)),"deletes":\#(deleted)}"#)
+        guard case .changes(let changes) = frame else {
+            Issue.record("Expected a state change set")
+            return
+        }
+        #expect(changes.upserts.tasks.map(\.id) == ["session:one"])
+        #expect(changes.deletes.tasks == ["session:removed"])
+    }
+
     @Test func twoSidebarsKeepLiveTerminalAcrossOldSnapshotsAndIgnoreItForNextTurn() async throws {
         let decoder = StateStreamDecoder()
         let frame = try await decoder.decodeFrame(name: "session-terminal",

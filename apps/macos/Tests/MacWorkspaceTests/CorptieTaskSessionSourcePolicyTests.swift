@@ -64,14 +64,14 @@ struct CorptieTaskSessionSourcePolicyTests {
     }
 
     private func makeSession(id: String, kind: SessionKind, projectId: String) -> TaskSession {
-        TaskSession(
+        var session = TaskSession(
             id: id,
             title: id,
             agent: "Agent",
             roleId: "agent:one",
             sessionKind: kind,
             projectId: projectId,
-            workerSessionId: kind == .worker ? "task:one" : nil,
+            workerSessionId: kind == .worker ? id : nil,
             status: .complete,
             progress: 1,
             summary: "",
@@ -87,6 +87,14 @@ struct CorptieTaskSessionSourcePolicyTests {
             external: nil,
             actions: nil
         )
+        session.logicalSessionId = id
+        return session
+    }
+
+    @Test func runtimeIDAloneCannotAuthorizeCommands() {
+        var session = makeSession(id: "session:runtime", kind: .projectChat, projectId: "project:target")
+        session.logicalSessionId = nil
+        #expect(CorptieTaskSessionSourcePolicy.sourceSessionId(for: session) == nil)
     }
 
     private func replacingArchived(_ session: TaskSession, _ archived: Bool) -> TaskSession {

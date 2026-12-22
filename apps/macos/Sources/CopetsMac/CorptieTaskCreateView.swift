@@ -95,7 +95,7 @@ struct CorptieTaskCreateView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     FormAssistPanel(
-                        formType: .task,
+                        formType: .workerSession,
                         promptHint: L10n("例如：重构三个创建页，共享一键生成协议和错误处理，并补充测试。"),
                         currentValues: {
                             ["title": title, "priority": priority]

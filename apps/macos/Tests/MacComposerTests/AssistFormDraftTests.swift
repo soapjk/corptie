@@ -11,7 +11,7 @@ final class AssistFormDraftTests: XCTestCase {
         )
         XCTAssertFalse(
             FormAssistOverwritePolicy.hasMeaningfulExistingContent(
-                formType: .task,
+                formType: .workerSession,
                 values: ["title": "", "description": "", "priority": "medium"]
             )
         )
@@ -23,7 +23,7 @@ final class AssistFormDraftTests: XCTestCase {
         )
         XCTAssertTrue(
             FormAssistOverwritePolicy.hasMeaningfulExistingContent(
-                formType: .task,
+                formType: .workerSession,
                 values: ["title": "", "description": "", "priority": "high"]
             )
         )
@@ -76,7 +76,7 @@ final class AssistFormDraftTests: XCTestCase {
     func testDecodesCompleteCorptieTaskDraft() throws {
         let data = Data(#"""
         {
-          "formType": "task",
+          "formType": "workerSession",
           "fields": {
             "title": "统一帮我写",
             "priority": "high"
@@ -86,9 +86,16 @@ final class AssistFormDraftTests: XCTestCase {
         """#.utf8)
 
         let draft = try JSONDecoder().decode(AssistFormDraft.self, from: data)
-        XCTAssertEqual(draft.formType, AssistFormType.task.rawValue)
+        XCTAssertEqual(draft.formType, AssistFormType.workerSession.rawValue)
         XCTAssertEqual(draft.fields["title"], "统一帮我写")
         XCTAssertEqual(draft.providerId, "test-provider")
+    }
+
+    func testRejectsRetiredFormTypes() {
+        for json in [#"{"formType":"work","fields":{"name":"a","description":"b","profile":"office","tags":"c"}}"#,
+                     #"{"formType":"task","fields":{"title":"a","priority":"high"}}"#] {
+            XCTAssertThrowsError(try JSONDecoder().decode(AssistFormDraft.self, from: Data(json.utf8)))
+        }
     }
 
     func testRejectsUnknownOrMissingGeneratedFields() {

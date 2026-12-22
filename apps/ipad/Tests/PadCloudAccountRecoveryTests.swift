@@ -116,11 +116,13 @@ struct PadCloudAccountRecoveryTests {
             probe.onConnect?()
             return CloudRelayHTTPClient(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
                 channel: RecoveryChannel(replies: ["/client/v1/me": probe.remoteIdentity,
+                                                   "/client/v1/device-identity": #"{"bound":true}"#,
                                                    "/client/v1/cloud/offline-lan-grant": grant]))
         }, lan: .init(load: { _, _ in nil }, save: { saved, _, _ in
             #expect(saved.cloudValidatedAt != nil)
             probe.grants += 1
-        }, refresh: { _, _ in throw CancellationError() }, transport: { _, _ in transport }), defaults: defaults)
+        }, refresh: { _, _ in throw CancellationError() }, transport: { _, _ in transport },
+           bindingProof: { _, _ in ["proof": "test"] }), defaults: defaults)
         await connection.restoreCloudConnection()
         #expect(connection.availableCloudMacs.count == 2)
         #expect(connection.linkedCloudMacID == target)

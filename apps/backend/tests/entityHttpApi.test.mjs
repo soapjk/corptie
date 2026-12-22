@@ -18,6 +18,8 @@ import { AsyncMemoryRecallService } from "../src/application/asyncMemoryRecallSe
 import { AsyncMemoryLifecycleService } from "../src/application/asyncMemoryLifecycleService.mjs";
 import { AssistantService } from "../src/application/assistantService.mjs";
 import { handleEntityHttpRequest } from "../src/application/entityHttpApi.mjs";
+import { migrateWorkerFixture } from "./helpers/sessionIdentityFixture.mjs";
+import { TaskDeletionService } from "../src/application/taskDeletionService.mjs";
 import { SkillRegistryService } from "../src/application/skillRegistryService.mjs";
 import { ChildDeliveryApprovalService } from "../src/application/childDeliveryApprovalService.mjs";
 import { ProjectBranchService } from "../src/application/projectBranchService.mjs";
@@ -387,13 +389,69 @@ test("desktop deletion keeps the selected logical and historical IDs and rejects
   const accepted = await send("POST", { ...expected, mode: "safe" });
   assert.equal(accepted.status, 202);
   assert.deepEqual(accepted.body.input, { mode: "safe" });
+  const included = await send("POST", { ...expected, deleteAssociatedWorkerSessions: true });
+  assert.equal(included.status, 202);
+  assert.deepEqual(included.body.input, { deleteAssociatedWorkerSessions: true });
+  for (const flags of [{ deleteAssociatedTasks: false }, { deleteAssociatedWorkerSessions: "false" },
+    { deleteAssociatedTasks: false, deleteAssociatedWorkerSessions: true }, { deleteEverything: true }]) {
+    const result = await send("POST", { ...expected, ...flags });
+    assert.equal(result.status, 400);
+    assert.equal(result.body.code, "INVALID_INPUT");
+  }
+  assert.equal((await send("POST", { ...expected, expectedProjectId: "other", deleteAssociatedWorkerSessions: true })).status, 409);
   owner.workerSessionId = "session:different";
   const changed = await send("POST", expected);
   assert.equal(changed.status, 409);
   assert.equal(changed.body.code, "SESSION_RESOURCE_BINDING_CHANGED");
   const actor = { type: "user", id: "user:local-macos", selectedSessionId: "session:old",
     selectedLogicalSessionId: "logical:chosen", selectedProjectId: "p" };
-  assert.deepEqual(seen, [actor, actor]);
+  assert.deepEqual(seen, [actor, actor, actor]);
+});
+
+test("macOS deletion submits the default options, polls completion and preserves the other chat", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "corptie-mac-delete-"));
+  const store = new CorptieStore({ dataRoot: directory, dbPath: join(directory, "db.sqlite"), configPath: join(directory, "config.json") });
+  try {
+    await store.initialize({ resolveDataPath: false, performMigrations: false, initializeRuntimeIndexes: false });
+    const { agent, project, task } = migrateWorkerFixture(store, { sessionId: "session:chosen", provider: "test" });
+    const projectService = new ProjectApplicationService({ store: projectWorkspaceTestStore(store) });
+    const services = { store, directory, projectService, desktop: true };
+    const projectId = project.id;
+    assert.notEqual(task.id, "session:chosen");
+    store.createWorkerSession({ id: "session:other", projectId, title: "Other", mainAgentId: agent.agentId });
+    store.createSession({ id: "session:other", title: "Other", provider: "test", agentId: agent.agentId,
+      sessionKind: "worker", projectId, workerSessionId: "session:other", cwd: directory, status: "idle" });
+    store.upsertTimelineItemProjection("session:other", { id: "message:other", type: "userMessage", text: "keep" });
+    const other = store.getSession("session:other");
+    const deletion = new TaskDeletionService({
+      store: projectService.store, authorize: ({ actor }) => actor.id === "user:local-macos",
+      inspectWorktree: async () => ({ status: "none", worktree: null }), removeWorktree: assert.fail,
+      deleteSession: async id => store.deleteSession(id), handleArtifacts: async () => ({ artifactIds: [] })
+    });
+    const accepted = await callApi({ ...services, method: "POST",
+      pathname: "/sessions/" + encodeURIComponent(task.id) + "/actions/delete",
+      body: { mode: "safe", deleteWorktree: true, artifactDisposition: "delete", stopRunning: false,
+        cancelStartup: false, deleteAssociatedWorkerSessions: false, cancelIntegration: false,
+        expectedWorkerSessionId: task.id, expectedProjectId: projectId, idempotencyKey: "task-delete:chosen" },
+      deleteWorkerSessionSafely: (...args) => deletion.request(...args) });
+    assert.equal(accepted.statusCode, 202, JSON.stringify(accepted.body));
+    const { operationId, workerSessionId } = accepted.body.operation;
+    assert.equal(workerSessionId, task.id);
+    await deletion.inFlight.get(operationId);
+    const status = await callApi({ ...services, method: "GET",
+      pathname: "/worker-session-deletion-operations/" + encodeURIComponent(operationId),
+      getWorkerSessionDeletionOperation: id => deletion.getOperation(id) });
+    assert.equal(status.statusCode, 200);
+    assert.equal(status.body.operation.state, "succeeded", status.body.operation.errorMessage);
+    assert.equal(status.body.operation.input.deleteAssociatedWorkerSessions, false);
+    assert.equal(store.getSession("session:chosen"), null);
+    assert.deepEqual(store.getSession("session:other"), other);
+    assert.equal(store.getSessionItem("session:other", "message:other").text, "keep");
+    assert.deepEqual(store.selectAll("PRAGMA foreign_key_check"), []);
+  } finally {
+    await store.close();
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test("Task deletion endpoints expose preflight and execute only through the safe deletion service", async () => {
@@ -753,7 +811,7 @@ test("POST /assist/form-draft generates every field without creating an entity",
       method: "POST",
       pathname: "/assist/form-draft",
       body: {
-        formType: "task",
+        formType: "workerSession",
         prompt: "实现统一的一键填充",
         currentValues: { title: "",  priority: "medium" }
       },
@@ -779,7 +837,7 @@ test("POST /assist/form-draft generates every field without creating an entity",
     });
 
     assert.equal(result.statusCode, 200);
-    assert.equal(result.body.formType, "task");
+    assert.equal(result.body.formType, "workerSession");
     assert.equal(result.body.fields.title, "统一帮我写");
     assert.equal(result.body.providerId, "fake-provider");
     assert.equal(calls[0].purpose, "assist-form-draft");
@@ -788,7 +846,7 @@ test("POST /assist/form-draft generates every field without creating an entity",
     assert.equal(services.store.listWorkerSessions().length, 0);
     assert.equal(performanceMeasurements.length, 1);
     assert.equal(performanceMeasurements[0].operation, "assist.form-draft");
-    assert.equal(performanceMeasurements[0].formType, "task");
+    assert.equal(performanceMeasurements[0].formType, "workerSession");
     assert.equal(performanceMeasurements[0].outcome, "succeeded");
     assert.equal(performanceMeasurements[0].phases.agentContextMs, 2.5);
     assert.equal(performanceMeasurements[0].phases.providerInvokeMs, 7.5);
@@ -1039,7 +1097,7 @@ test("POST /assist/form-draft rejects generated Project, Task, and Agent names w
         }
       },
       {
-        formType: "task",
+        formType: "workerSession",
         fields: {
           title: "Fix%UI",   priority: "medium"
         }
@@ -1698,7 +1756,7 @@ test("Task revision HTTP atomically snapshots the previous problem definition", 
       projectId: project.id,
       title: "First_problem"});
     services.store.createSession({
-      id: "session:task-revision-http",
+      id: task.id,
       title: task.title,
       sessionKind: "worker",
       projectId: project.id,
@@ -1707,10 +1765,11 @@ test("Task revision HTTP atomically snapshots the previous problem definition", 
 
     const revised = await callApi({
       method: "POST",
-      pathname: `/worker-sessions/${encodeURIComponent(task.id)}/revisions`,
+      desktop: true,
+      pathname: `/sessions/${encodeURIComponent(task.id)}/revisions`,
       body: {
         expectedRevision: 1,
-        createdBySessionId: "session:task-revision-http",
+        createdBySessionId: task.id,
         next: {
           title: "Second_problem"},
         executionSummary: "The first problem is complete."
@@ -1718,6 +1777,8 @@ test("Task revision HTTP atomically snapshots the previous problem definition", 
       ...services
     });
     assert.equal(revised.statusCode, 201);
+    assert.equal(Object.hasOwn(revised.body, "task"), false);
+    assert.equal(revised.body.workerSession.id, task.id);
     assert.equal(revised.body.workerSession.title, "Second_problem");
     assert.equal(revised.body.workerSession.lifecycleState, "in_progress");
     assert.equal(revised.body.workerSession.revision, 2);
@@ -1734,10 +1795,11 @@ test("Task revision HTTP atomically snapshots the previous problem definition", 
 
     const stale = await callApi({
       method: "POST",
-      pathname: `/worker-sessions/${encodeURIComponent(task.id)}/revisions`,
+      desktop: true,
+      pathname: `/sessions/${encodeURIComponent(task.id)}/revisions`,
       body: {
         expectedRevision: 1,
-        createdBySessionId: "session:task-revision-http",
+        createdBySessionId: task.id,
         next: { title: "Stale_overwrite" }
       },
       ...services
@@ -1815,15 +1877,8 @@ test("passing acceptance evidence does not enable completion", async () => {
         title: "验收任务"},
       ...services
     });
-    services.store.upsertSession({
-      id: "acceptance-session",
-      title: "执行验收任务",
-      agent: "worker",
-      provider: "codex-app-server",
-      status: "complete"
-    });
-    await services.projectService.bindSession("acceptance-session", created.body.id);
-
+    assert.equal(created.statusCode, 201);
+    assert.equal(created.body.session.workerSessionId, created.body.id);
     await callApi({
       method: "PATCH",
       pathname: `/worker-sessions/${created.body.id}`,
@@ -1848,7 +1903,7 @@ test("passing acceptance evidence does not enable completion", async () => {
       method: "PUT",
       pathname: `/worker-sessions/${created.body.id}/acceptance-assessment`,
       body: {
-        sourceSessionId: "acceptance-session",
+        sourceSessionId: created.body.session.id,
         results: [
           {
             criterion: "Tests pass",
@@ -1907,7 +1962,7 @@ test("passing acceptance evidence does not enable completion", async () => {
       method: "PUT",
       pathname: `/worker-sessions/${created.body.id}/acceptance-assessment`,
       body: {
-        sourceSessionId: "acceptance-session",
+        sourceSessionId: created.body.session.id,
         results: [
           {
             criterion: "Tests pass",
@@ -1975,14 +2030,8 @@ test("obsolete completion routes reject requests after automated acceptance fail
         title: "未通过后人工确认任务"},
       ...services
     });
-    services.store.upsertSession({
-      id: "failed-acceptance-session",
-      title: "未通过验收会话",
-      agent: "worker",
-      provider: "codex-app-server",
-      status: "complete"
-    });
-    await services.projectService.bindSession("failed-acceptance-session", created.body.id);
+    assert.equal(created.statusCode, 201);
+    assert.equal(created.body.session.workerSessionId, created.body.id);
     await callApi({
       method: "PATCH",
       pathname: `/worker-sessions/${created.body.id}`,
@@ -1994,7 +2043,7 @@ test("obsolete completion routes reject requests after automated acceptance fail
       method: "PUT",
       pathname: `/worker-sessions/${created.body.id}/acceptance-assessment`,
       body: {
-        sourceSessionId: "failed-acceptance-session",
+        sourceSessionId: created.body.session.id,
         results: [{
           criterion: "Tests pass",
           verdict: "failed",
@@ -2029,16 +2078,17 @@ test("multiple Sessions can contribute evidence without any Session lifecycle pr
       ...services
     });
 
-    for (const [id, status] of [["implementation-session", "complete"], ["verification-session", "paused"]]) {
-      services.store.upsertSession({
-        id,
-        title: id,
-        agent: "worker",
-        provider: "codex-app-server",
-        status
-      });
-      await services.projectService.bindSession(id, created.body.id);
-    }
+    assert.equal(created.statusCode, 201);
+    const implementation = await callApi({
+      method: "POST", pathname: "/worker-sessions",
+      body: { projectId: project.body.id, title: "实现任务" }, ...services
+    });
+    assert.equal(implementation.statusCode, 201);
+    const implementationId = implementation.body.session.id;
+    const verificationId = created.body.session.id;
+    assert.notEqual(implementationId, verificationId);
+    assert.throws(() => services.store.bindSessionToWorkerSession(implementationId, created.body.id, project.body.id),
+      { code: "SESSION_BINDING_CHANGED" });
 
     const beforeAssessment = await callApi({
       method: "GET", pathname: `/worker-sessions/${created.body.id}`, ...services
@@ -2049,12 +2099,12 @@ test("multiple Sessions can contribute evidence without any Session lifecycle pr
       method: "PUT",
       pathname: `/worker-sessions/${created.body.id}/acceptance-assessment`,
       body: {
-        sourceSessionId: "verification-session",
+        sourceSessionId: verificationId,
         results: [
           {
             criterion: "Implementation verified",
             verdict: "passed",
-            evidence: [{ summary: "Session A produced the implementation", reference: "session:implementation-session" }]
+            evidence: [{ summary: "Session A produced the implementation", reference: implementationId }]
           },
           { criterion: "Runtime verified", verdict: "unknown", evidence: [] }
         ]
@@ -2069,17 +2119,17 @@ test("multiple Sessions can contribute evidence without any Session lifecycle pr
       method: "PUT",
       pathname: `/worker-sessions/${created.body.id}/acceptance-assessment`,
       body: {
-        sourceSessionId: "verification-session",
+        sourceSessionId: verificationId,
         results: [
           {
             criterion: "Implementation verified",
             verdict: "passed",
-            evidence: [{ summary: "Session A produced the implementation", reference: "session:implementation-session" }]
+            evidence: [{ summary: "Session A produced the implementation", reference: implementationId }]
           },
           {
             criterion: "Runtime verified",
             verdict: "passed",
-            evidence: [{ summary: "Session B verified the runtime", reference: "session:verification-session" }]
+            evidence: [{ summary: "Session B verified the runtime", reference: verificationId }]
           }
         ]
       },
@@ -2090,7 +2140,7 @@ test("multiple Sessions can contribute evidence without any Session lifecycle pr
     assert.equal(passed.body.completionSuggestion.recommended, true);
     assert.deepEqual(
       passed.body.completionSuggestion.results.map((result) => result.evidence[0].reference),
-      ["session:implementation-session", "session:verification-session"]
+      [implementationId, verificationId]
     );
   } finally {
     await services.store.close();
@@ -2185,46 +2235,46 @@ test("POST /memories/extract 从 Session 提炼记忆（主路径）", async () 
   try {
     const agent = services.store.createAgent({ id: "a1", name: "Memory agent", role: "independentContributor" });
     services.store.createProject({ id: "o1", name: "Project", contributorAgentIds: [agent.agentId] });
-    services.store.createWorkerSession({ id: "wi1", projectId: "o1", title: "Task" });
+    services.store.createWorkerSession({ id: "session:memory", projectId: "o1", title: "Task" });
     services.store.createSession({
-      id: "s1", title: "t", provider: "codex-app-server", status: "complete",
-      projectId: "o1", workerSessionId: "wi1", agentId: "a1"
+      id: "session:memory", title: "t", provider: "codex-app-server", status: "complete",
+      projectId: "o1", workerSessionId: "session:memory", agentId: "a1"
     });
-    services.store.appendSessionEvent({ eventId: "e1", sessionId: "s1", type: "tool_call", payload: { text: "git commit 流程" } });
-    services.store.upsertTimelineItemProjection("s1", { id: "input", type: "userMessage", text: "以后提交前先运行测试" });
-    services.store.appendSessionEvent({ eventId: "e2", sessionId: "s1", type: "SessionUserMessageCreated",
+    services.store.appendSessionEvent({ eventId: "e1", sessionId: "session:memory", type: "tool_call", payload: { text: "git commit 流程" } });
+    services.store.upsertTimelineItemProjection("session:memory", { id: "input", type: "userMessage", text: "以后提交前先运行测试" });
+    services.store.appendSessionEvent({ eventId: "e2", sessionId: "session:memory", type: "SessionUserMessageCreated",
       source: { type: "desktop" }, producer: "user", payload: { message: { id: "input", text: "以后提交前先运行测试" } } });
     services.memoryExtractor.classifyMany = async (events) => events.map((event) => ({
       retention: { basis: "personal_preference", evidenceIndex: 0 },
       eventSequence: event.sequence, evidence: event.text, content: event.text,
-      kind: "preference", scope: "task", scopeRationale: "Task preference",
+      kind: "preference", scope: "workerSession", scopeRationale: "Task preference",
       rationale: "User preference", confidence: 0.8, conflict: false, primaryTopic: "programming"
     }));
 
     const extract = await callApi({
       method: "POST",
       pathname: "/memories/extract",
-      body: { sessionId: "s1", projectId: "o1", workerSessionId: "wi1", agentId: "a1" },
+      body: { sessionId: "session:memory", projectId: "o1", workerSessionId: "session:memory", agentId: "a1" },
       ...services
     });
     assert.equal(extract.statusCode, 201);
     assert.equal(extract.body.memories.length, 1);
     assert.equal(extract.body.memories[0].kind, "preference");
-    assert.equal(extract.body.memories[0].owner_type, "task");
-    assert.equal(extract.body.memories[0].owner_id, "wi1");
+    assert.equal(extract.body.memories[0].owner_type, "workerSession");
+    assert.equal(extract.body.memories[0].owner_id, "session:memory");
 
     const linked = await callApi({ method: "GET", pathname: "/memories",
-      search: "?sourceSessionId=s1&sourceItemId=input", ...services });
+      search: "?sourceSessionId=session%3Amemory&sourceItemId=input", ...services });
     assert.equal(linked.statusCode, 200);
     assert.deepEqual(linked.body.memories.map(m => m.id), [extract.body.memories[0].id]);
     const missing = await callApi({ method: "GET", pathname: "/memories",
-      search: "?sourceSessionId=s1&sourceItemId=absent", ...services });
+      search: "?sourceSessionId=session%3Amemory&sourceItemId=absent", ...services });
     assert.equal(missing.statusCode, 404);
     const incomplete = await callApi({ method: "GET", pathname: "/memories", search: "?sourceItemId=input", ...services });
     assert.equal(incomplete.statusCode, 400);
     const backfill = await callApi({
       method: "POST", pathname: "/memories/backfill",
-      body: { sessionId: "s1", maxEvents: 1 }, ...services
+      body: { sessionId: "session:memory", maxEvents: 1 }, ...services
     });
     assert.equal(backfill.statusCode, 200);
     assert.equal(backfill.body.scannedEvents, 2);
@@ -2233,13 +2283,13 @@ test("POST /memories/extract 从 Session 提炼记忆（主路径）", async () 
     assert.equal(backfill.body.createdCount, 0);
     const backfillNext = await callApi({
       method: "POST", pathname: "/memories/backfill",
-      body: { sessionId: "s1", maxEvents: 1 }, ...services
+      body: { sessionId: "session:memory", maxEvents: 1 }, ...services
     });
     assert.equal(backfillNext.body.nextSequence, 2);
     assert.equal(backfillNext.body.hasMore, false);
     const invalidBackfill = await callApi({
       method: "POST", pathname: "/memories/backfill",
-      body: { sessionId: "s1", maxEvents: 1001 }, ...services
+      body: { sessionId: "session:memory", maxEvents: 1001 }, ...services
     });
     assert.equal(invalidBackfill.statusCode, 400);
 
@@ -2269,7 +2319,7 @@ test("Task memory HTTP lifecycle validates start, source binding, unknown fields
     const beforeStart = await callApi({
       method: "GET",
       pathname: "/memories",
-      search: "?ownerType=task&ownerId=task%3Ahttp-one",
+      search: "?ownerType=workerSession&ownerId=session%3Ahttp-one",
       ...services
     });
     assert.equal(beforeStart.statusCode, 200);
@@ -2332,11 +2382,11 @@ test("Task memory HTTP lifecycle validates start, source binding, unknown fields
 
     const one = await callApi({
       method: "GET", pathname: "/memories",
-      search: "?ownerType=task&ownerId=task%3Ahttp-one", ...services
+      search: "?ownerType=workerSession&ownerId=session%3Ahttp-one", ...services
     });
     const two = await callApi({
       method: "GET", pathname: "/memories",
-      search: "?ownerType=task&ownerId=task%3Ahttp-two", ...services
+      search: "?ownerType=workerSession&ownerId=session%3Ahttp-two", ...services
     });
     assert.equal(one.body.memories.length, 1);
     assert.deepEqual(two.body.memories, []);
@@ -2821,7 +2871,7 @@ test("Task creation atomically persists the selected Agent and launches its Sess
       observePerformance("workspacePrepareMs", 12.34);
       observePerformance("providerSessionCreateMs", 56.78);
       services.store.upsertSession({
-        id: `session:explicit:${launchCount}`,
+        id: task.id,
         title: task.title,
         agent: launchedAgent.name,
         agentId: launchedAgent.agentId,
@@ -2831,7 +2881,7 @@ test("Task creation atomically persists the selected Agent and launches its Sess
         projectId: task.project_id,
         workerSessionId: task.id
       });
-      return services.store.getSession(`session:explicit:${launchCount}`);
+      return services.store.getSession(task.id);
     };
 
     const created = await callApi({
@@ -2907,7 +2957,7 @@ test("execution failure is explicit and retrying the existing Task does not crea
       body: taskBody,
       launchSession: async ({ task }) => {
         services.store.upsertSession({
-          id: "session:retry",
+          id: task.id,
           title: task.title,
           agent: agent.name,
           agentId: agent.agentId,
@@ -2917,14 +2967,14 @@ test("execution failure is explicit and retrying the existing Task does not crea
           projectId: task.project_id,
           workerSessionId: task.id
         });
-        return services.store.getSession("session:retry");
+        return services.store.getSession(task.id);
       },
       ...services
     });
 
     assert.equal(retried.statusCode, 200);
     assert.equal(services.store.listWorkerSessionsByProject(project.id).length, 1);
-    assert.equal(services.store.getWorkerSession(taskBody.id).legacy_session_id, "session:retry");
+    assert.equal(services.store.getWorkerSession(taskBody.id).legacy_session_id, taskBody.id);
   } finally {
     await services.store.close();
     await rm(services.directory, { recursive: true, force: true });
@@ -2958,7 +3008,7 @@ test("Session 创建响应返回可直接增量写入客户端的完整分类与
       launchSession: async ({ agent, task: launchedWorkerSession, title }) => {
         assert.equal(title, "自定义 Worker");
         services.store.upsertSession({
-          id: "worker-session",
+          id: launchedWorkerSession.id,
           title,
           agent: agent.name,
           agentId: agent.agentId,
@@ -2968,14 +3018,16 @@ test("Session 创建响应返回可直接增量写入客户端的完整分类与
           projectId: launchedWorkerSession.project_id,
           workerSessionId: launchedWorkerSession.id
         });
-        return services.store.getSession("worker-session");
+        return services.store.getSession(launchedWorkerSession.id);
       }
     });
     assert.equal(worker.statusCode, 201);
     assert.equal(worker.body.session.sessionKind, "worker");
     assert.equal(worker.body.session.workerSessionId, task.body.id);
     assert.equal(worker.body.session.agentId, contributor.body.agent.agentId);
-    assert.equal(worker.body.session.title, "自定义 Worker");
+    // The launch command carries its title, but reusing an existing reservation preserves its saved name.
+    assert.equal(worker.body.session.id, task.body.id);
+    assert.equal(worker.body.session.title, task.body.title);
     assert.equal(Object.hasOwn(worker.body.session, "avatarPath"), false);
 
     const assistant = await callApi({

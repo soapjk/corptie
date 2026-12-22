@@ -11,6 +11,30 @@ import { CorptieStore } from "../src/store/corptieStore.mjs";
 
 const localUser = { type: "user", id: "user:local-macos" };
 
+test("finalization retires only the checkout matching the removal receipt and its observation", async t => {
+  const f = await fixture();
+  t.after(async () => { await f.store.close(); await rm(f.directory, {recursive:true, force:true}); });
+  const {store,directory} = f, projectId="work:delete", repositoryId="repository:test";
+  store.createWorkspace({workspaceId:"workspace:test",kind:"linkedLocal",ownership:"userManaged",rootPath:directory});
+  store.db.run("INSERT INTO git_repositories VALUES(?,?,?,?,?)",
+    [repositoryId,"workspace:test",join(directory,".git"),"2026-01-01","2026-01-01"]);
+  for (const name of ["removed","newer","main","different"]) {
+    const path=join(directory,name), worktreeId="worktree:"+name;
+    store.db.run(`INSERT INTO git_worktrees(worktree_id,repository_id,path,canonical_path,is_main,availability,observed_at,inventory_version)
+      VALUES(?,?,?,?,?,'available',?,'test')`, [worktreeId,repositoryId,path,path,Number(name==="main"),name==="newer"?"9999":"2000"]);
+    const workerSessionId=store.createWorkerSession({projectId,title:name,mainAgentId:"agent:deletion"}).id;
+    const target={workerSessionId,projectId,repositoryId,worktreeId,path};
+    const {operationId}=store.beginWorkerSessionDeletionOperation(workerSessionId,{target,actor:localUser},"delete:"+name);
+    store.markWorkerSessionWorktreeRemoved(workerSessionId);
+    store.updateWorkerSessionDeletionOperation(operationId,{state:"running",stage:"finalizing",result:{cleanup:{
+      worktreeRemoved:true,sourceWorktreeId:worktreeId,sourcePath:name==="different"?directory:path
+    }}});
+    store.finalizeWorkerSessionDeletion(workerSessionId);
+    assert.equal(store.selectOne("SELECT availability FROM git_worktrees WHERE worktree_id=?",[worktreeId]).availability,
+      name==="removed"?"missing":"available");
+  }
+});
+
 test("durable deletion ignores client target overrides and preserves authenticated actor", async () => {
   const f = await fixture();
   try {
@@ -30,7 +54,7 @@ test("durable deletion ignores client target overrides and preserves authenticat
 test("deletion admission rechecks the selected logical owner after preflight", async () => {
   const f = await fixture();
   try {
-    const selectedSession = attachProjection(f,"session:chosen");
+    const selectedSession = attachProjection(f);
     const actor = { ...localUser, selectedSessionId: selectedSession.id, selectedLogicalSessionId: selectedSession.logicalSessionId,
       selectedProjectId: selectedSession.projectId };
     assert.equal((await f.deletion.inspect("session:worker-delete", actor)).status, "safe");
@@ -108,7 +132,8 @@ test("resuming erasure removes the delegated shadow separately and retains the m
   assert.equal(find(other.id).id, other.id);
 });
 
-function attachProjection(f,id) {
+function attachProjection(f) {
+  const id = "session:worker-delete";
   const logicalSessionId="session:worker-delete", projectId="work:delete";
   f.store.createSession({id,title:"Chosen",provider:"codex-app-server",agentId:"agent:deletion",
     sessionKind:"worker",projectId,workerSessionId:logicalSessionId,cwd:f.directory,status:"idle"});
@@ -186,7 +211,7 @@ test("deletion request returns a durable operation before slow cleanup completes
       await cleanupGate;
       return f.store.deleteSession(sessionId);
     };
-    attachProjection(f,"session:slow");
+    attachProjection(f);
     const accepted = await f.deletion.request("session:worker-delete", {
       mode: "safe", idempotencyKey: "delete:slow"
     }, localUser);
@@ -213,7 +238,7 @@ test("deletion request returns a durable operation before slow cleanup completes
 test("a bound Artifact can move to Project scope while deleting its Task", async () => {
   const f = await fixture();
   try {
-    const session=attachProjection(f,"session:artifact-owner");
+    const session=attachProjection(f);
     f.store.createArtifactMetadata({
       artifactId: "artifact:blocker",
       projectId: "work:delete",
@@ -241,7 +266,7 @@ test("deletion removes associated Worker Session history instead of detaching it
   const f = await fixture();
   try {
     f.store.upsertSession({
-      id: "session:delete",
+      id: "session:worker-delete",
       title: "Delete history",
       agent: "Delete",
       agentId: "agent:deletion",
@@ -251,7 +276,7 @@ test("deletion removes associated Worker Session history instead of detaching it
       projectId: "work:delete",
       workerSessionId: "session:worker-delete"
     });
-    f.store.upsertTimelineItemProjection("session:delete", {
+    f.store.upsertTimelineItemProjection("session:worker-delete", {
       id: "message:delete",
       type: "userMessage",
       text: "private history",
@@ -262,9 +287,9 @@ test("deletion removes associated Worker Session history instead of detaching it
     assert.equal(plan.associatedSessionCount, 1);
     const result = await f.deletion.delete("session:worker-delete", { mode: "safe" }, localUser);
 
-    assert.deepEqual(result.resources.deletedSessionIds, ["session:delete"]);
-    assert.equal(f.store.getSession("session:delete"), null);
-    assert.equal(f.store.selectOne("SELECT id FROM session_items WHERE session_id=?", ["session:delete"]), null);
+    assert.deepEqual(result.resources.deletedSessionIds, ["session:worker-delete"]);
+    assert.equal(f.store.getSession("session:worker-delete"), null);
+    assert.equal(f.store.selectOne("SELECT id FROM session_items WHERE session_id=?", ["session:worker-delete"]), null);
     assert.equal(f.store.getWorkerSession("session:worker-delete"), null);
     assert.deepEqual(f.store.selectAll("PRAGMA foreign_key_check"), []);
   } finally {

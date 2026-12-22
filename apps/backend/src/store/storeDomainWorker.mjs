@@ -530,7 +530,7 @@ function activeProviderThreads(providerId, existsOnly) {
     LEFT JOIN provider_thread_bindings b ON b.provider_thread_id=l.active_thread_id
       AND b.logical_session_id=l.logical_session_id AND b.state='active'
     WHERE sessions.deleted_at IS NULL AND COALESCE(b.provider_id,sessions.provider)=?
-      AND ${effectiveSessionArchivedSQL()}=0 AND COALESCE(json_extract(${raw},'$.activeTurnId'),'')<>''
+      AND ${effectiveSessionArchivedSQL("l")}=0 AND COALESCE(json_extract(${raw},'$.activeTurnId'),'')<>''
       AND NOT EXISTS (SELECT 1 FROM coordination_shadow_sessions sh JOIN logical_sessions sl ON sl.logical_session_id=sh.shadow_session_id WHERE sl.legacy_session_id=sessions.id)
       AND NOT EXISTS (SELECT 1 FROM coordination_requests rq JOIN logical_sessions rl ON rl.logical_session_id=rq.shadow_session_id WHERE rl.legacy_session_id=sessions.id)
     ${existsOnly ? "LIMIT 1" : "ORDER BY sessions.pinned DESC,sessions.sort_order ASC,sessions.updated_at DESC"}`;

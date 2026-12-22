@@ -8,7 +8,7 @@ final class TaskMemoryWindowManager: NSObject, NSWindowDelegate {
     private var windows: [String: NSWindow] = [:]
 
     func show(workerSessionID: String, title: String) {
-        show(ownerType: "task", ownerID: workerSessionID, title: title)
+        show(ownerType: "workerSession", ownerID: workerSessionID, title: title)
     }
 
     func show(projectID: String, title: String) {

@@ -1062,7 +1062,9 @@ export function handleEntityHttpRequest({
         }
         if (request.method === "DELETE") {
           if (typeof deleteWorkerSessionSafely !== "function") throw apiError("CAPABILITY_UNAVAILABLE", "Safe Task deletion is unavailable.", 503);
-          return sendJson(response, 202, await deleteWorkerSessionSafely(id, await readJson(request), localMacUserActor()));
+          const input = await readJson(request);
+          validateDeletionOptions(input);
+          return sendJson(response, 202, await deleteWorkerSessionSafely(id, input, localMacUserActor()));
         }
       }
 
@@ -1105,7 +1107,7 @@ export function handleEntityHttpRequest({
         const id = decodeURIComponent(workerSessionRevisionsMatch[1]);
         const result = await projectService.reviseWorkerSession(id, await readJson(request));
         return sendJson(response, 201, {
-          workerSession: await presentWorkerSessionWithOrigin(projectService, result.task),
+          workerSession: await presentWorkerSessionWithOrigin(projectService, result.workerSession),
           snapshot: result.snapshot
         });
       }
@@ -1122,16 +1124,13 @@ export function handleEntityHttpRequest({
       if (request.method === "POST" && deleteWorkerSessionMatch) {
         if (typeof deleteWorkerSessionSafely !== "function") throw apiError("CAPABILITY_UNAVAILABLE", "Safe Task deletion is unavailable.", 503);
         const input = await readJson(request);
-        if (routeOwner && (Object.hasOwn(input, "expectedWorkerSessionId") || Object.hasOwn(input, "expectedProjectId"))) {
+        if (routeOwner && input && (Object.hasOwn(input, "expectedWorkerSessionId") || Object.hasOwn(input, "expectedProjectId"))) {
           if (input.expectedWorkerSessionId !== routeOwner.workerSessionId || input.expectedProjectId !== routeOwner.projectId)
             throw apiError("TASK_DELETE_SCOPE_INVALID", "删除目标已变更，请重新检查。", 409);
           delete input.expectedWorkerSessionId;
           delete input.expectedProjectId;
         }
-        rejectUnknownFields(input, new Set([
-          "mode", "acknowledgeDataLoss", "deleteWorktree", "artifactDisposition",
-          "stopRunning", "cancelStartup", "deleteAssociatedWorkerSessions", "cancelIntegration", "idempotencyKey"
-        ]));
+        validateDeletionOptions(input);
         return sendJson(response, 202, await deleteWorkerSessionSafely(
           decodeURIComponent(deleteWorkerSessionMatch[1]), input, deletionActor(routeOwner)
         ));
@@ -1559,7 +1558,7 @@ function statusForCode(code) {
   if (["PROJECT_NOT_FOUND", "TASK_NOT_FOUND", "SESSION_NOT_FOUND", "AGENT_NOT_FOUND", "SKILL_NOT_FOUND", "MEMORY_NOT_FOUND"].includes(code)) return 404;
   if (["INTERNAL", "SKILL_CLEANUP_FAILED", "SKILL_DATABASE_DELETE_FAILED"].includes(code)) return 500;
   if ([
-    "CYCLE_DETECTED", "AGENT_HAS_RUNNING_SESSIONS", "SKILL_HAS_ACTIVE_SESSIONS", "ASSISTANT_WORKSPACE_CONFLICT",
+    "SESSION_RESOURCE_BINDING_CHANGED", "CYCLE_DETECTED", "AGENT_HAS_RUNNING_SESSIONS", "SKILL_HAS_ACTIVE_SESSIONS", "ASSISTANT_WORKSPACE_CONFLICT",
     "ASSOCIATION_OUT_OF_SCOPE", "PROJECT_SCOPE_CONFLICT", "ASSOCIATION_INTEGRITY_ERROR",
     "IDEMPOTENCY_CONFLICT", "IDEMPOTENCY_RESOURCE_GONE", "MEMORY_REVOKED", "MEMORY_AUDIT_NOT_ROLLBACKABLE",
     "MEMORY_REVIEW_CONFLICT", "MEMORY_VERSION_CONFLICT"
@@ -1569,6 +1568,21 @@ function statusForCode(code) {
 }
 
 export { validateMemoryInput } from "./memoryUserValidation.mjs";
+
+const deletionOptions = new Set([
+  "mode", "acknowledgeDataLoss", "deleteWorktree", "artifactDisposition",
+  "stopRunning", "cancelStartup", "deleteAssociatedWorkerSessions", "cancelIntegration", "idempotencyKey"
+]);
+
+function validateDeletionOptions(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)
+      || Object.keys(input).some(key => !deletionOptions.has(key))) {
+    throw apiError("INVALID_INPUT", "删除请求格式不受支持，请升级客户端后重试。", 400);
+  }
+  if (Object.hasOwn(input, "deleteAssociatedWorkerSessions") && typeof input.deleteAssociatedWorkerSessions !== "boolean") {
+    throw apiError("INVALID_INPUT", "关联会话删除选项必须为布尔值。", 400);
+  }
+}
 
 function rejectUnknownFields(input, allowed) {
   for (const field of Object.keys(input ?? {})) {

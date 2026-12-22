@@ -1,3 +1,4 @@
+import CorptieClientCore
 import Foundation
 
 /// Public releases use vMAJOR.MINOR.PATCH. Build counters are local to the
@@ -28,9 +29,6 @@ struct MacReleaseVersion: Comparable, Sendable {
 /// Read-only version lookup. The response never supplies a link to open,
 /// a signing key, an update feed or bytes to install.
 enum MacReleaseCheck {
-    typealias Fetch = @Sendable (URLRequest) async throws -> (Data, URLResponse)
-    private static let endpoint = URL(string: "https://api.github.com/repos/soapjk/corptie/releases/latest")!
-
     private struct Release: Decodable {
         struct Asset: Decodable {
             let name: String
@@ -43,24 +41,8 @@ enum MacReleaseCheck {
         let assets: [Asset]
     }
 
-    static func fetch(_ request: URLRequest) async throws -> (Data, URLResponse) {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil
-        configuration.urlCredentialStorage = nil
-        configuration.timeoutIntervalForResource = 20
-        let session = URLSession(configuration: configuration)
-        defer { session.finishTasksAndInvalidate() }
-        return try await session.data(for: request)
-    }
-
-    static func latest(using fetch: Fetch) async throws -> MacReleaseVersion {
-        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("Corptie", forHTTPHeaderField: "User-Agent")
-        let (data, response) = try await fetch(request)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200, http.url == endpoint else {
-            throw URLError(.badServerResponse)
-        }
+    static func latest(using fetch: MacReleaseAPI.Fetch) async throws -> MacReleaseVersion {
+        let data = try await MacReleaseAPI.latest(using: fetch)
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let release = try decoder.decode(Release.self, from: data)

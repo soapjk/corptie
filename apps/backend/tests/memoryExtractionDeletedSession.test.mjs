@@ -17,12 +17,12 @@ async function fixture() {
     await seed.initialize({ initializeRuntimeIndexes: false });
     const agent = seed.createAgent({ id: "agent:knowledge", name: "Knowledge", role: "independentContributor" });
     seed.createProject({ id: "work:one", name: "One", contributorAgentIds: [agent.agentId] });
-    seed.createWorkerSession({ id: "session:worker-one", projectId: "work:one", title: "One", mainAgentId: agent.agentId });
+    seed.createWorkerSession({ id: "session:live", projectId: "work:one", title: "One", mainAgentId: agent.agentId });
     seed.createSession({ id: "session:live", title: "Live", provider: "test-provider", status: "idle",
-      sessionKind: "worker", agentId: agent.agentId, projectId: "work:one", workerSessionId: "session:worker-one" });
-    seed.createWorkerSession({ id: "session:worker-gone", projectId: "work:one", title: "Gone", mainAgentId: agent.agentId });
+      sessionKind: "worker", agentId: agent.agentId, projectId: "work:one", workerSessionId: "session:live" });
+    seed.createWorkerSession({ id: "session:gone", projectId: "work:one", title: "Gone", mainAgentId: agent.agentId });
     seed.createSession({ id: "session:gone", title: "Gone", provider: "test-provider", status: "idle",
-      sessionKind: "worker", agentId: agent.agentId, projectId: "work:one", workerSessionId: "session:worker-gone" });
+      sessionKind: "worker", agentId: agent.agentId, projectId: "work:one", workerSessionId: "session:gone" });
     seed.enqueueMemoryExtraction("session:gone", "message_committed", "1970-01-01T00:00:00.000Z");
     seed.deleteSession("session:gone");
   } finally { await seed.close(); }

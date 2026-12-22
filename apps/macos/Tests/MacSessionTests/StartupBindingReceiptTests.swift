@@ -35,18 +35,12 @@ struct StartupBindingReceiptTests {
         #expect(decoded.receipt.hasValidHash())
     }
 
-    @Test func historicalSignatureRetainsOriginalKeysWithoutGrantingTheRetiredOwnerAccess() throws {
+    @Test func rejectsRetiredAndMixedOwnershipKeysEvenWithValidHashes() throws {
         var envelope = try readyObject()
         var receipt = try #require(envelope["receipt"] as? [String: Any])
         receipt.removeValue(forKey: "workerSessionId")
         receipt["taskId"] = "task:retired"
         receipt["receiptHash"] = try hash(receipt)
-        envelope["receipt"] = receipt
-        let decoded = try JSONDecoder().decode(WorkerSessionStartupReady.self,
-            from: JSONSerialization.data(withJSONObject: envelope))
-        #expect(decoded.receipt.workerSessionId == "session:one")
-        #expect(decoded.receipt.hasValidHash())
-        receipt["taskId"] = "task:modified"
         envelope["receipt"] = receipt
         #expect(throws: DecodingError.self) {
             try JSONDecoder().decode(WorkerSessionStartupReady.self, from: JSONSerialization.data(withJSONObject: envelope))

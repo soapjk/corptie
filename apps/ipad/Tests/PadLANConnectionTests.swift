@@ -74,6 +74,9 @@ struct PadLANConnectionTests {
                 BackendTransport(endpoint: endpoint, data: { request in
                     try await probe.verify(request, token: credentials.accessToken)
                 }, bytes: { _ in throw URLError(.cancelled) })
+            }, bindingProof: { server, device in
+                #expect(server == "server" && device == "device")
+                return ["proof": "test"]
             }))
         connection.address = "https://127.0.0.1:55633"
         connection.serverID = "server"
@@ -127,6 +130,16 @@ struct PadLANConnectionTests {
         let error = connection.lanConnectionNotice
         await connection.perform { }
         #expect(connection.lanConnectionNotice == error)
+    }
+
+    @Test func missingBindingConfirmationDoesNotCommitCandidate() async {
+        let probe = LANProbe(), connection = fixture(probe)
+        probe.bindingReceipt = "{}"
+        let generation = connection.deliveryTransportGeneration
+        await connection.reconnect()
+        #expect(!connection.connected && connection.deviceID == nil)
+        #expect(connection.deliveryTransportGeneration == generation)
+        #expect(probe.saved != nil && probe.refreshes == 0)
     }
 
     @Test func identityMismatchDoesNotCommitCandidate() async {
@@ -211,6 +224,7 @@ private final class LANProbe {
     var refreshes = 0, saves = 0, relayRecoveries = 0
     var tokens: [String] = []
     var delay = false, rejectOld = false, rejectAll = false, wrongIdentity = false
+    var bindingReceipt = #"{"bound":true}"#
     var refreshReturnsExpired = false
     var refreshError: Error?, verifyError: Error?
     init(expired: Bool = false) { saved = credential(token: "old", expired: expired) }
@@ -223,7 +237,7 @@ private final class LANProbe {
     func verify(_ request: URLRequest, token: String) throws -> (Data, HTTPURLResponse) {
         if request.url?.path == "/client/v1/device-identity" {
             #expect(request.httpMethod == "POST")
-            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            return (Data(bindingReceipt.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         }
         tokens.append(token)
         #expect(request.url?.path == "/client/v1/me")
