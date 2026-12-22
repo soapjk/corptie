@@ -45,6 +45,7 @@ final class PadNativeTimelineHandle {
 @MainActor @Observable final class PadTimelineLane {
     let id: String
     private(set) var width: CGFloat
+    var usingTemporarySize = false
     let allowsPreview: Bool
     @ObservationIgnored weak var target: PadMessageText.Coordinator?
 
@@ -68,6 +69,7 @@ private struct PadHostedRow<Row: View>: View {
         content(lane.id, width)
             .frame(width: width)
             .environment(\.padResizeLane, lane)
+            .environment(\.padUsesTemporarySize, lane.usingTemporarySize)
     }
 }
 
@@ -112,7 +114,7 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
     var presentationHandle: PadNativeTimelineHandle { input.handle }
     private var input: PadNativeTimeline<Row, Composer>
     private let owner = UUID()
-    private let messageRenderer = ConversationMessageRenderer()
+    private let messageRenderer = ConversationMessageRenderer(premeasureAgentText: false)
     private lazy var rendering = PadMessageRendering(worker: messageRenderer, motion: input.handle.motion) { [weak self] in
         guard let self, !self.detached, !self.suspended, self.placed,
               !self.userScrolling, !self.following, self.pendingRestore == nil else { return }
@@ -743,10 +745,14 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         // Geometry-only rows have no layer host, but they still own a deferred lane width.
         let host = lane.target?.host
         let wasPresenting = host?.isPresenting == true
-        if discard { lane.target?.clearMeasuredSize() }
+        let hadTemporarySize = lane.usingTemporarySize
+        if hadTemporarySize || discard {
+            lane.target?.clearMeasuredSize()
+            lane.usingTemporarySize = false
+        }
         host?.finish(discard: discard || (update && !forInput))
         if update { lane.apply(width) }
-        if !discard && !detached && (update || wasPresenting) { collection.setNeedsLayout() }
+        if !discard && !detached && (update || wasPresenting || hadTemporarySize) { collection.setNeedsLayout() }
     }
 
     private func applyVisibleWidth() {
@@ -884,6 +890,7 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
             finishVisiblePreview()
             return
         }
+        lane.usingTemporarySize = true
         if !following, let oldLine = sample.oldLine, let newLine = result.linePosition?.top,
            let anchor = pendingRestore ?? settledRestore ?? position(), anchor.entryID == lane.id {
             pendingRestore = .init(followsLatest: false, entryID: lane.id,

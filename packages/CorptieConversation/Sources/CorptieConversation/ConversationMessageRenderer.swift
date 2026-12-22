@@ -48,6 +48,7 @@ public actor ConversationMessageRenderer {
         #if os(macOS)
         public fileprivate(set) var resizeSource: ConversationTextMeasurement.Source?
         #endif
+        /// Zero for text whose final height is supplied by the mounted native view.
         public fileprivate(set) var height: CGFloat = 0
         public fileprivate(set) var table: ConversationMarkdownTableLayout?
         public fileprivate(set) var plot: ConversationChartPlot?
@@ -120,8 +121,11 @@ public actor ConversationMessageRenderer {
     private let formulas = NSCache<NSString, Text>()
     private var lines = MessageMarkdown.LineCache()
     private let prepareLinks: @Sendable (String) -> String
+    private let premeasureAgentText: Bool
 
-    public init(prepareLinks: @escaping @Sendable (String) -> String = { $0 }) {
+    public init(premeasureAgentText: Bool = true,
+                prepareLinks: @escaping @Sendable (String) -> String = { $0 }) {
+        self.premeasureAgentText = premeasureAgentText
         self.prepareLinks = prepareLinks
         formulas.countLimit = 64
         formulas.totalCostLimit = 4 * 1024 * 1024
@@ -214,7 +218,7 @@ public actor ConversationMessageRenderer {
             try Task.checkCancellation()
             switch fragments[index].block.content {
             case .markdown, .invalidChart:
-                if let text = fragments[index].text {
+                if let text = fragments[index].text, premeasureAgentText || request.style != .agent {
                     fragments[index].height = ConversationTextMeasurement.size(of: text.value, width: width).height
                 }
             case .table(let table):

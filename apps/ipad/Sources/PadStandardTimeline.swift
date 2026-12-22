@@ -4,7 +4,7 @@ import Observation
 import CorptieConversation
 
 /// Isolated candidate sharing only the presentation contract, not ChatLayout.
-/// Frame observations never feed back into row sizes or scroll offset loops.
+/// A reading bookmark is local to the viewport. Layout alone cannot opt into following.
 struct PadStandardTimeline<Row: View, Composer: View>: View {
     let input: PadNativeTimeline<Row, Composer>
     let contentRevision: UInt64
@@ -25,6 +25,7 @@ struct PadStandardTimeline<Row: View, Composer: View>: View {
                 LazyVStack(spacing: PadTimelineLayoutMetrics.rowSpacing) {
                     ForEach(input.ids, id: \.self) { id in
                         input.row(id, max(1, viewport.size.width - 2 * PadTimelineLayoutMetrics.horizontalMargin))
+                            .environment(\.padTailReader, id == input.ids.last ? reader : nil)
                             .environment(\.conversationLiveInsertionTime, liveInsertion.flatMap { $0.id == id ? $0.time : nil })
                             .frame(width: max(1, viewport.size.width - 2 * PadTimelineLayoutMetrics.horizontalMargin))
                             .background {
@@ -33,6 +34,9 @@ struct PadStandardTimeline<Row: View, Composer: View>: View {
                                         value: [id: geometry.frame(in: .named(coordinate))])
                                 }
                             }
+                            // Keep spacing inside the scroll targets. An inset on the
+                            // lazy stack itself is reapplied when it revises its estimate.
+                            .padding(.top, id == input.ids.first ? PadTimelineLayoutMetrics.verticalPadding : 0)
                             .padding(.bottom, id == input.ids.last
                                 ? max(PadTimelineLayoutMetrics.bottomMessageGap, input.bottomOverlayHeight) : 0)
                             .id(id)
@@ -41,15 +45,30 @@ struct PadStandardTimeline<Row: View, Composer: View>: View {
                 .environment(\.padMessageRendering, PadMessageRendering(worker: reader.worker, motion: input.handle.motion) {
                     guard placed, !policy.interacting, !policy.followsLatest,
                           pendingRestore == nil else { return }
-                    pendingRestore = readingPosition()
+                    pendingRestore = reader.bookmark ?? readingPosition()
+                    if pendingRestore?.entryID == reader.tailID {
+                        reader.captureTextAnchor()
+                    }
                 })
                 .scrollTargetLayout()
                 .frame(width: viewport.size.width)
-                .padding(.top, PadTimelineLayoutMetrics.verticalPadding)
-                .background(StandardTimelineScrollAttachment(onResolve: { scroll in
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    reader.naturalHeight = height
+                    settleReadingExtent()
+                }
+                .frame(minHeight: reader.minimumHeight, alignment: .top)
+                .background(StandardTimelineScrollAttachment(reader: reader, onResolve: { scroll in
                     reader.scroll = scroll
                     input.onScrollView(scroll)
                 }, onLayout: {
+                    if policy.followsLatest {
+                        checkTailAfterLayout()
+                    } else if reader.minimumHeight != nil && reader.settlement == nil && reader.preparingTail == 0 {
+                        settleReadingExtent()
+                    }
+                    if reader.textAnchor != nil || (pendingRestore != nil && !policy.restoring) {
+                        scheduleTextRestoration()
+                    }
                     if reader.awaitingKeyboardLayout {
                         reader.awaitingKeyboardLayout = false
                         diagnose("keyboard-first-layout")
@@ -68,10 +87,16 @@ struct PadStandardTimeline<Row: View, Composer: View>: View {
             .coordinateSpace(name: coordinate)
             .onScrollGeometryChange(for: StandardTimelineLayoutSize.self) { geometry in
                 StandardTimelineLayoutSize(content: geometry.contentSize.height,
-                    viewport: geometry.containerSize.height, bottomInset: geometry.contentInsets.bottom)
-            } action: { _, _ in
+                    viewport: geometry.containerSize, topInset: geometry.contentInsets.top,
+                    bottomInset: geometry.contentInsets.bottom)
+            } action: { old, size in
                 diagnose("layout", limited: true)
-                bindFollowingTail(force: true)
+                if old.viewport != size.viewport || old.topInset != size.topInset || old.bottomInset != size.bottomInset {
+                    reader.clearReadingExtent()
+                    input.handle.motion.setHeldTail(nil)
+                }
+                if old != size { reader.lateEnd = nil }
+                checkTailAfterLayout()
             }
             .onScrollGeometryChange(for: StandardTimelineMetrics.self) { geometry in
                 return .init(size: geometry.containerSize, top: input.topOverlayHeight,
@@ -84,24 +109,28 @@ struct PadStandardTimeline<Row: View, Composer: View>: View {
                 diagnose("geometry-before")
                 metrics = value; reader.readingRect = value.readingRect
                 var next = policy
-                next.observeBottom(value.atBottom, keyboardChanging: input.keyboard.isChanging)
+                next.observeBottom(value.atBottom, keyboardChanging: input.keyboard.isChanging,
+                                   source: reader.bottomSource(interacting: policy.interacting,
+                                                               atBottom: value.atBottom))
                 if next != policy { policy = next }
-                if value.atBottom { bindFollowingTail() }
+                if next.followsLatest {
+                    reader.clearReadingExtent()
+                    input.handle.motion.setHeldTail(nil)
+                }
                 input.onNearTop(value.nearTop, policy.interacting, value.underfilled)
                 publishPresentation()
                 diagnose("geometry-after")
             }
             .onScrollPhaseChange { _, phase, context in
                 diagnose("phase-\(String(describing: phase))-before")
-                if phase == .interacting {
+                if phase == .interacting && !reader.draggingThumb {
                     beginInteraction(bottom: PadStandardTimelinePolicy.bottomReached(
                         visibleBottom: context.geometry.visibleRect.maxY,
                         contentHeight: context.geometry.contentSize.height))
-                } else if phase == .idle && !reader.draggingThumb {
+                } else if phase == .idle && !reader.draggingThumb && policy.interacting {
                     endInteraction(bottom: PadStandardTimelinePolicy.bottomReached(
                         visibleBottom: context.geometry.visibleRect.maxY,
                         contentHeight: context.geometry.contentSize.height))
-                    bindFollowingTail()
                 }
                 input.onNearTop(metrics.nearTop, policy.interacting, metrics.underfilled)
                 publishPresentation()
@@ -117,10 +146,18 @@ struct PadStandardTimeline<Row: View, Composer: View>: View {
                 }
             }
             .onPreferenceChange(StandardTimelineFrames.self) { frames in
-                let bookmark = policy.interacting ? nil : pendingRestore ?? readingPosition()
+                let bookmark = policy.interacting ? nil : pendingRestore ?? reader.bookmark ?? readingPosition()
+                if policy.followsLatest, let id = input.ids.last, reader.frames[id]?.height != frames[id]?.height {
+                    checkTailAfterLayout()
+                }
+                if let id = bookmark?.entryID, let frame = reader.frames[id], frames[id] == nil {
+                    reader.previousFrame = (id, frame)
+                }
                 reader.frames = frames
                 restoreArchivedAnchor(bookmark)
-                finishRestorationIfRealized(); publishPresentation()
+                finishRestorationIfRealized()
+                updateHeldTail()
+                publishPresentation()
                 if input.tracksVisibleFrames { input.onVisibleFrames(frames, metrics.size) }
             }
             .onChange(of: input.ready, initial: true) { _, ready in
@@ -135,17 +172,25 @@ struct PadStandardTimeline<Row: View, Composer: View>: View {
                 bindFollowingTail()
             }
             .onChange(of: contentRevision) {
+                reader.lateEnd = nil
                 policy.contentChanged(); publishPresentation(); diagnose("content", limited: true)
             }
+            .onChange(of: input.bottomOverlayHeight) {
+                reader.lateEnd = nil
+                updateHeldTail()
+            }
             .onChange(of: input.keyboard) {
+                reader.lateEnd = nil
+                input.handle.motion.setHeldTail(nil)
                 diagnose("keyboard-before")
                 policy.observeBottom(metrics.atBottom, keyboardChanging: input.keyboard.isChanging)
                 attach(); publishPresentation()
                 if !input.keyboard.isChanging, !policy.interacting,
                    let id = pendingRestore?.entryID {
-                    withoutAnimation { position.scrollTo(id: id, anchor: .top) }
+                    if reader.frames[id] != nil { finishRestorationIfRealized() }
+                    else { withoutAnimation { position.scrollTo(id: id, anchor: .top) } }
                 }
-                bindFollowingTail(force: true)
+                checkTailAfterLayout()
                 diagnose("keyboard-after")
                 // This is explicitly a next-runloop sample, not proof of layout completion.
                 if !input.keyboard.isChanging {
@@ -154,28 +199,19 @@ struct PadStandardTimeline<Row: View, Composer: View>: View {
                 }
             }
             .onChange(of: input.ids) { previous, current in
-                attach()
-                // A commentary row can become a process child. Resolve the
-                // old visible identity before treating it as missing history.
-                let bookmark = pendingRestore ?? readingPosition()
-                restoreArchivedAnchor(bookmark)
-                if !policy.interacting, !policy.followsLatest, !input.keyboard.isChanging,
-                   let bookmark, let id = bookmark.entryID,
-                   PadStandardTimelinePolicy.prependsHistory(previous: previous, current: current),
-                   let frame = reader.frames[id], current.contains(id) {
-                    // The same row can be partially visible. Preserve that
-                    // fraction directly, without first snapping it to the top.
-                    align(bookmark, id: id, frame: frame)
-                } else if !policy.interacting, let target = pendingRestore?.entryID,
-                          reader.frames[target] == nil, current.contains(target) {
-                    withoutAnimation { position.scrollTo(id: target, anchor: .top) }
+                reader.lateEnd = nil
+                if previous.last != current.last {
+                    reader.textAnchor = nil
+                    input.handle.motion.setHeldTail(nil)
                 }
+                attach()
+                preserveReadingRow(previous: previous, current: current)
                 // Rebind a previous explicit ID target when a new tail arrives.
                 // Same-ID streaming growth continues using the system size anchor.
                 if previous.last != current.last, policy.followsLatest, !policy.interacting,
                    let tail = current.last {
                     if placed, !previous.isEmpty, !previous.contains(tail) { liveInsertion = (tail, CACurrentMediaTime()) }
-                    withoutAnimation { position.scrollTo(id: tail, anchor: .bottom) }
+                    bindFollowingTail(force: true)
                 }
                 diagnose("message-ids-changed", limited: true)
             }
@@ -187,17 +223,40 @@ struct PadStandardTimeline<Row: View, Composer: View>: View {
         }
     }
     private func beginInteraction(bottom: Bool? = nil) {
+        reader.resetReading()
+        reader.startOffset = reader.scroll?.contentOffset.y
+        reader.gesture.beginInteraction(followsLatest: policy.followsLatest, translationY: reader.translation,
+                                        viewportHeight: metrics.size.height, keyboardVisible: input.keyboard.isVisible)
         let first = input.ids.first { $0 != "__history__" }
         input.handle.motion.begin(firstRowID: first)
+        input.handle.motion.setHeldTail(nil)
         if first != nil { placed = true }
         pendingRestore = nil
         policy.beginInteraction(bottom: bottom)
         input.onUserInteraction()
     }
     private func endInteraction(bottom: Bool? = nil) {
-        policy.endInteraction(bottom: bottom, keyboardChanging: input.keyboard.isChanging)
+        guard policy.interacting else { return }
+        let geometry = reader.geometry
+        let thumbTarget = reader.thumbTarget
+        let reached = thumbTarget.flatMap { target in geometry.map { target >= $0.maximum - 0.5 } }
+            ?? bottom ?? geometry?.isAtBottom ?? policy.atBottom
+        let towardEnd = thumbTarget != nil || reader.movedTowardTail
+        let keyboard = input.keyboard.isChanging
+        let gestureFollow = reader.gesture.finish(isNearBottom: reached, translationY: reader.translation,
+            viewportHeight: metrics.size.height, keyboardChanged: keyboard)
+        if !reached && towardEnd && thumbTarget == nil && !keyboard { reader.lateEnd = geometry }
+        reader.thumbTarget = nil
+        policy.endInteraction(bottom: reached, keyboardChanging: keyboard && gestureFollow == true,
+                              userReachedBottom: towardEnd || policy.followsLatest)
+        if !policy.followsLatest {
+            reader.bookmark = readingPosition()
+            if reader.bookmark != nil { reader.captureReadingExtent() }
+        }
         input.handle.motion.end()
+        updateHeldTail()
         flushImageGeometryChanges()
+        publishPresentation()
         save()
     }
     private func publishPresentation() {
@@ -206,7 +265,69 @@ struct PadStandardTimeline<Row: View, Composer: View>: View {
         if input.handle.showsJump != show { input.handle.showsJump = show }
         if input.handle.hasNewMessagesBelow != policy.unreadBelow { input.handle.hasNewMessagesBelow = policy.unreadBelow }
     }
+    private func updateHeldTail() {
+        let visible = reader.readingRect
+        let height = visible.height - input.bottomOverlayHeight
+        guard placed, !policy.followsLatest, !policy.interacting, !policy.restoring,
+              !input.keyboard.isChanging, height > 0, let id = input.ids.last,
+              let tail = reader.frames[id], tail.minY <= visible.minY,
+              tail.maxY - visible.minY > 2 * height else {
+            input.handle.motion.setHeldTail(nil)
+            return
+        }
+        input.handle.motion.setHeldTail(id)
+    }
+
+    private func settleReadingExtent() {
+        reader.settlement?.cancel()
+        reader.settlement = nil
+        guard let floor = reader.minimumHeight, reader.naturalHeight < floor - 0.5,
+              reader.preparingTail == 0 else { return }
+        // A projection and its replacement body can arrive in separate layout
+        // passes. Only a contraction through the reading edge needs coalescing.
+        reader.settlement = Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+            reader.settlement = nil
+            guard reader.preparingTail == 0, input.handle.owner == owner, !policy.interacting, !policy.followsLatest,
+                  reader.minimumHeight == floor, reader.naturalHeight < floor - 0.5 else { return }
+            reader.minimumHeight = nil
+            reader.bookmark = nil
+            pendingRestore = nil
+            reader.textAnchor = nil
+        }
+    }
+
+    private func correctOffset(by delta: CGFloat) {
+        guard abs(delta) > 0.5, let scroll = reader.scroll else { return }
+        withoutAnimation { position.scrollTo(y: scroll.contentOffset.y + scroll.adjustedContentInset.top + delta) }
+    }
+
+    private func scheduleTextRestoration() {
+        guard !reader.restorationScheduled else { return }
+        reader.restorationScheduled = true
+        DispatchQueue.main.async {
+            reader.restorationScheduled = false
+            guard input.handle.owner == owner, !policy.interacting, !policy.followsLatest,
+                  !input.keyboard.isChanging else { return }
+            guard let anchor = reader.textAnchor else {
+                finishRestorationIfRealized()
+                return
+            }
+            reader.textAnchor = nil
+            guard let bookmark = pendingRestore, bookmark.entryID == reader.tailID,
+                  let delta = reader.resolveTextOffset(anchor),
+                  let id = bookmark.entryID, let frame = reader.frames[id] else {
+                finishRestorationIfRealized()
+                return
+            }
+            pendingRestore = nil
+            reader.bookmark = .init(followsLatest: false, entryID: id,
+                minY: Double(frame.minY - reader.readingRect.minY - delta))
+            correctOffset(by: delta)
+        }
+    }
     private func attach() {
+        reader.tailID = input.ids.last
         input.handle.owner = owner
         imageStore?.geometryOwner = owner
         imageStore?.commitGeometry = { commit in
@@ -216,6 +337,8 @@ struct PadStandardTimeline<Row: View, Composer: View>: View {
         input.handle.jump = {
             diagnose("jump-before")
             reader.draggingThumb = false
+            reader.resetReading()
+            input.handle.motion.setHeldTail(nil)
             input.handle.motion.end()
             pendingRestore = nil; policy.jump()
             flushImageGeometryChanges()
@@ -227,13 +350,16 @@ struct PadStandardTimeline<Row: View, Composer: View>: View {
                 scroll.panGestureRecognizer.isEnabled = true
                 scroll.setContentOffset(scroll.contentOffset, animated: false)
             }
-            withoutAnimation {
-                if let tail = input.ids.last { position.scrollTo(id: tail, anchor: .bottom) }
-            }
+            bindFollowingTail(force: true)
             publishPresentation()
             diagnose("jump-after")
         }
         input.handle.scrollToEntry = { id in
+            reader.draggingThumb = false
+            reader.resetReading()
+            input.handle.motion.setHeldTail(nil)
+            input.handle.motion.end()
+            policy.endInteraction(userReachedBottom: false)
             let target = PadTimelineReadingPosition.resolve(id) { input.rowAliases[$0] } ?? id
             let bookmark = PadTimelineReadingPosition(followsLatest: false, entryID: target, minY: 0)
             pendingRestore = bookmark
@@ -241,6 +367,7 @@ struct PadStandardTimeline<Row: View, Composer: View>: View {
             withoutAnimation { position.scrollTo(id: target, anchor: .top) }
         }
         input.handle.scrollToOffset = { offset in
+            reader.thumbTarget = offset
             pendingRestore = nil; policy.restored()
             withoutAnimation { position.scrollTo(y: offset + (reader.scroll?.adjustedContentInset.top ?? 0)) }
         }
@@ -263,8 +390,10 @@ struct PadStandardTimeline<Row: View, Composer: View>: View {
     private func detach() {
         guard input.handle.owner == owner else { return }
         reader.draggingThumb = false
+        reader.resetReading()
+        input.handle.motion.setHeldTail(nil)
         input.handle.motion.end()
-        policy.endInteraction()
+        policy.endInteraction(userReachedBottom: false)
         if imageStore?.geometryOwner == owner {
             imageStore?.commitGeometry = nil; imageStore?.geometryOwner = nil
         }
@@ -275,29 +404,82 @@ struct PadStandardTimeline<Row: View, Composer: View>: View {
         input.handle.scrollToOffset = nil
         input.handle.currentPosition = nil; input.handle.scrollbarInteraction = nil
     }
+    private func checkTailAfterLayout() {
+        guard placed, policy.followsLatest, !policy.interacting, !reader.tailCheckScheduled else { return }
+        // The UIScrollView can still expose the *previous* bottom during the
+        // SwiftUI geometry callback. Let the system size anchor go first.
+        reader.tailCheckScheduled = true
+        DispatchQueue.main.async {
+            reader.tailCheckScheduled = false
+            guard policy.followsLatest, !policy.interacting, input.handle.owner == owner, reader.tailID == input.ids.last,
+                  let scroll = reader.scroll, !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating,
+                  let geometry = reader.geometry else { return }
+            if geometry.isAtBottom {
+                reader.correctedLayout = nil
+                return
+            }
+            let size = StandardTimelineLayoutSize(content: geometry.contentHeight, viewport: scroll.bounds.size,
+                topInset: geometry.topInset, bottomInset: geometry.bottomInset)
+            guard size != reader.correctedLayout else { return }
+            reader.correctedLayout = size
+            bindFollowingTail(force: true)
+        }
+    }
     private func bindFollowingTail(force: Bool = false) {
         guard placed, policy.followsLatest, !policy.interacting, !policy.restoring,
               pendingRestore == nil, let tail = input.ids.last,
               force || position.viewID as? String != tail else { return }
         // Bind the actual last row at its bottom; edge positioning includes
         // safe-area insets differently and overscrolls this transparent layout.
-        position.scrollTo(id: tail, anchor: .bottom)
+        withoutAnimation { position.scrollTo(id: tail, anchor: .bottom) }
         diagnose("following-tail-bound")
     }
-    private func readingPosition() -> PadTimelineReadingPosition? {
-        guard placed, !policy.restoring else { return nil }
+    private func readingPosition(in surviving: [String]? = nil) -> PadTimelineReadingPosition? {
+        guard placed, !policy.restoring || surviving != nil else { return nil }
         if policy.followsLatest { return .init(followsLatest: true, entryID: nil, minY: 0) }
-        guard let entry = reader.frames.filter({ $0.key != "__history__" && $0.value.intersects(reader.readingRect) })
-            .min(by: { $0.value.minY < $1.value.minY }) else { return nil }
+        let visible = reader.readingRect
+        guard let entry = reader.frames.lazy.filter({ $0.key != "__history__" && $0.value.intersects(visible)
+            && (surviving?.contains($0.key) ?? true) }).min(by: { $0.value.minY < $1.value.minY }) else { return nil }
         return .init(followsLatest: false, entryID: entry.key,
             minY: Double(entry.value.minY - reader.readingRect.minY))
     }
     private func save() { if let bookmark = readingPosition() { input.onSave(bookmark) } }
+    private func preserveReadingRow(previous: [String], current: [String]) {
+        guard !policy.interacting, !policy.followsLatest,
+              let bookmark = pendingRestore ?? reader.bookmark ?? readingPosition() else { return }
+        restoreArchivedAnchor(bookmark)
+        let target = pendingRestore ?? bookmark
+        guard let id = target.entryID, let index = current.firstIndex(of: id) else {
+            reader.clearReadingExtent()
+            pendingRestore = readingPosition(in: current)
+            reader.bookmark = pendingRestore
+            if pendingRestore == nil { policy.restored() }
+            return
+        }
+        // A lazy stack can report an empty preference while a surviving row
+        // changes index. Target its existing fraction directly, never its top.
+        let moved = !previous.indices.contains(index) || previous[index] != id
+        if moved, !input.keyboard.isChanging, reader.textAnchor == nil,
+           let frame = reader.frames[id] ?? (reader.previousFrame?.id == id ? reader.previousFrame?.frame : nil) {
+            pendingRestore = nil
+            reader.bookmark = target
+            align(target, id: id, frame: frame)
+            policy.restored()
+            return
+        }
+        pendingRestore = target
+        reader.bodyDidChange()
+        if policy.restoring, reader.frames[id] == nil, !input.keyboard.isChanging {
+            withoutAnimation { position.scrollTo(id: id, anchor: .top) }
+        }
+    }
     private func restoreArchivedAnchor(_ bookmark: PadTimelineReadingPosition?) {
         guard !policy.followsLatest, !policy.interacting, let bookmark else { return }
         let mapped = bookmark.resolvingRowID { input.rowAliases[$0] }
         guard mapped.entryID != bookmark.entryID, let id = mapped.entryID else { return }
         pendingRestore = mapped
+        reader.bookmark = mapped
+        reader.textAnchor = nil
         if !input.keyboard.isChanging {
             withoutAnimation { position.scrollTo(id: id, anchor: .top) }
         }
@@ -307,16 +489,29 @@ struct PadStandardTimeline<Row: View, Composer: View>: View {
               let id = bookmark.entryID, let frame = reader.frames[id],
               !policy.interacting, !input.keyboard.isChanging, metrics.readingRect.height > 0 else { return }
         // One alignment after ID realization, never continuous anchor correction.
+        if reader.textAnchor != nil {
+            scheduleTextRestoration()
+            return
+        }
         pendingRestore = nil
+        reader.bookmark = bookmark
         if abs(frame.minY - metrics.readingRect.minY - CGFloat(bookmark.minY)) > 0.5 {
             align(bookmark, id: id, frame: frame)
         }
         policy.restored()
+        if reader.minimumHeight == nil { reader.captureReadingExtent() }
         diagnose("restoration-completed")
     }
     private func align(_ bookmark: PadTimelineReadingPosition, id: String, frame: CGRect) {
-        let y = PadStandardTimelinePolicy.restorationAnchor(minY: CGFloat(bookmark.minY),
-            viewportHeight: metrics.readingRect.height, rowHeight: frame.height) ?? 0
+        // Frames describe the painted message. The SwiftUI scroll target
+        // additionally includes first/last spacing and the floating shortcuts.
+        let top = id == input.ids.first ? PadTimelineLayoutMetrics.verticalPadding : 0
+        let bottom = id == input.ids.last ? max(PadTimelineLayoutMetrics.bottomMessageGap, input.bottomOverlayHeight) : 0
+        guard let y = PadStandardTimelinePolicy.restorationAnchor(minY: CGFloat(bookmark.minY) - top,
+            viewportHeight: metrics.readingRect.height, rowHeight: frame.height + top + bottom) else {
+            correctOffset(by: frame.minY - metrics.readingRect.minY - CGFloat(bookmark.minY))
+            return
+        }
         withoutAnimation { position.scrollTo(id: id, anchor: UnitPoint(x: 0.5, y: y)) }
     }
     private func diagnose(_ event: String, limited: Bool = false,
@@ -372,7 +567,8 @@ struct PadStandardTimeline<Row: View, Composer: View>: View {
 /// Offsets are intentionally excluded: ordinary scrolling must not rebind the tail.
 private struct StandardTimelineLayoutSize: Equatable {
     let content: CGFloat
-    let viewport: CGFloat
+    let viewport: CGSize
+    let topInset: CGFloat
     let bottomInset: CGFloat
 }
 private struct StandardTimelineMetrics: Equatable {
@@ -387,15 +583,116 @@ private struct StandardTimelineMetrics: Equatable {
         CGRect(x: 0, y: top, width: size.width, height: max(0, size.height))
     }
 }
-@MainActor @Observable private final class StandardTimelineReader {
+@MainActor @Observable final class StandardTimelineReader {
     @ObservationIgnored var draggingThumb = false
-    @ObservationIgnored lazy var worker = ConversationMessageRenderer()
+    @ObservationIgnored lazy var worker = ConversationMessageRenderer(premeasureAgentText: false)
     @ObservationIgnored var imageGeometryCommits: [@MainActor () -> Void] = []
     @ObservationIgnored var lastDiagnosticSample: TimeInterval = 0
     @ObservationIgnored var awaitingKeyboardLayout = false
     @ObservationIgnored var frames: [String: CGRect] = [:]
     @ObservationIgnored var readingRect = CGRect.zero
     @ObservationIgnored weak var scroll: UIScrollView?
+    @ObservationIgnored var gesture = PadTimelineFollowGesture()
+    @ObservationIgnored var startOffset: CGFloat?
+    @ObservationIgnored var thumbTarget: CGFloat?
+    @ObservationIgnored var lateEnd: PadNativeTimelineGeometry?
+    @ObservationIgnored var bookmark: PadTimelineReadingPosition?
+    @ObservationIgnored var previousFrame: (id: String, frame: CGRect)?
+    @ObservationIgnored var naturalHeight: CGFloat = 0
+    @ObservationIgnored var tailID: String?
+    @ObservationIgnored var tailCheckScheduled = false
+    @ObservationIgnored fileprivate var correctedLayout: StandardTimelineLayoutSize?
+    @ObservationIgnored var preparingTail = 0
+    @ObservationIgnored var settlement: Task<Void, Never>?
+    var minimumHeight: CGFloat?
+
+    var translation: CGFloat {
+        guard let scroll else { return 0 }
+        return scroll.panGestureRecognizer.translation(in: scroll).y
+    }
+    var geometry: PadNativeTimelineGeometry? {
+        guard let scroll else { return nil }
+        return .init(contentHeight: scroll.contentSize.height, viewportHeight: scroll.bounds.height,
+            topInset: scroll.adjustedContentInset.top, bottomInset: scroll.adjustedContentInset.bottom,
+            offset: scroll.contentOffset.y)
+    }
+    var movedTowardTail: Bool {
+        guard let startOffset, let scroll else { return false }
+        return scroll.contentOffset.y > startOffset + 0.5 || translation < -0.5
+    }
+    func bottomSource(interacting: Bool, atBottom: Bool) -> PadStandardTimelinePolicy.BottomSource {
+        if interacting {
+            if draggingThumb {
+                guard let thumbTarget, let geometry else { return .layout }
+                return !atBottom || thumbTarget >= geometry.maximum - 0.5 ? .gesture : .layout
+            }
+            gesture.record(translationY: translation)
+            return !atBottom || movedTowardTail ? .gesture : .layout
+        }
+        defer { lateEnd = nil }
+        guard atBottom, let lateEnd, let geometry,
+              PadStandardTimelinePolicy.confirmsBottom(after: lateEnd, now: geometry) else { return .layout }
+        return .finalGesturePosition
+    }
+
+    func captureReadingExtent() {
+        guard let geometry, geometry.viewportHeight > 0, !geometry.isAtBottom else { return }
+        let edge = geometry.offset + geometry.viewportHeight - geometry.bottomInset
+        minimumHeight = min(geometry.contentHeight, max(0, edge))
+    }
+    func clearReadingExtent() {
+        settlement?.cancel()
+        settlement = nil
+        minimumHeight = nil
+    }
+    func resetReading() {
+        clearReadingExtent()
+        correctedLayout = nil
+        bookmark = nil
+        previousFrame = nil
+        lateEnd = nil
+        startOffset = nil
+        thumbTarget = nil
+        textAnchor = nil
+        gesture.reset()
+    }
+
+    struct TextAnchor {
+        let view: ObjectIdentifier
+        let character: Int
+        let distance: CGFloat
+    }
+    @ObservationIgnored weak var tailText: UITextView?
+    @ObservationIgnored var textAnchor: TextAnchor?
+    @ObservationIgnored var restorationScheduled = false
+    @ObservationIgnored weak var layoutProbe: UIView?
+
+    // Same-height Markdown replacements need one post-layout sample too.
+    func bodyDidChange() { layoutProbe?.setNeedsLayout() }
+
+    func finishedPreparingTail() {
+        preparingTail -= 1
+        if preparingTail == 0 && minimumHeight != nil { bodyDidChange() }
+    }
+
+    func captureTextAnchor() {
+        guard let scroll, let text = tailText, text.window != nil, !text.isFirstResponder,
+              text.selectedRange.length == 0, text.isDescendant(of: scroll) else { return }
+        let top = scroll.bounds.minY + scroll.adjustedContentInset.top
+        let visible = text.convert(CGRect(x: scroll.bounds.minX, y: top, width: scroll.bounds.width,
+                                          height: readingRect.height), from: scroll)
+        guard visible.minY > 0, visible.minY < text.bounds.height,
+              let line = PadMessageText.Coordinator.captureLine(in: text, visible: visible) else { return }
+        textAnchor = TextAnchor(view: ObjectIdentifier(text), character: line.character,
+                                distance: line.y - visible.minY)
+    }
+    func resolveTextOffset(_ anchor: TextAnchor) -> CGFloat? {
+        guard let scroll, let text = tailText, ObjectIdentifier(text) == anchor.view,
+              !text.isFirstResponder, text.selectedRange.length == 0, text.isDescendant(of: scroll),
+              let y = PadMessageText.Coordinator.lineTop(in: text, utf16Index: anchor.character) else { return nil }
+        let line = text.convert(CGPoint(x: 0, y: y), to: scroll)
+        return line.y - scroll.bounds.minY - scroll.adjustedContentInset.top - anchor.distance
+    }
 }
 private struct StandardTimelineFrames: PreferenceKey {
     static var defaultValue: [String: CGRect] { [:] }
@@ -405,12 +702,14 @@ private struct StandardTimelineFrames: PreferenceKey {
 }
 /// Passive read-only attachment for the existing drag-only scrollbar.
 private struct StandardTimelineScrollAttachment: UIViewRepresentable {
+    let reader: StandardTimelineReader
     let onResolve: (UIScrollView) -> Void
     let onLayout: () -> Void
     func makeUIView(context: Context) -> Attachment {
         let view = Attachment(); view.onResolve = onResolve; view.onLayout = onLayout; return view
     }
     func updateUIView(_ view: Attachment, context: Context) {
+        reader.layoutProbe = view
         view.onResolve = onResolve; view.onLayout = onLayout
     }
     final class Attachment: UIView {

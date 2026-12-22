@@ -6,6 +6,8 @@ import CorptieClientCore
 extension EnvironmentValues {
     @Entry var conversationLiveInsertionTime: CFTimeInterval? = nil
     @Entry var padResizeLane: PadTimelineLane? = nil
+    @Entry var padUsesTemporarySize: Bool = false
+    @Entry var padTailReader: StandardTimelineReader? = nil
     @Entry var padMessageRendering: PadMessageRendering = .fallback
 }
 
@@ -56,6 +58,7 @@ struct PadMessageText: UIViewRepresentable {
         private(set) weak var lane: PadTimelineLane?
         private(set) weak var native: UITextView?
         private(set) weak var host: PadProseResizeHost?
+        weak var tailReader: StandardTimelineReader?
         private(set) var revision: UInt64 = 0
         private var source: ConversationTextMeasurement.Source?
         private var rejected = false
@@ -139,6 +142,11 @@ struct PadMessageText: UIViewRepresentable {
                 guard let character = band.character, let line = band.lineTop else { return nil }
                 return (.line(utf16Index: character, offsetFromVisibleTop: line - visible.minY), line)
             }
+            guard let native, let line = Self.captureLine(in: native, visible: visible) else { return nil }
+            return (.line(utf16Index: line.character, offsetFromVisibleTop: line.y - visible.minY), line.y)
+        }
+
+        static func captureLine(in native: UITextView, visible: CGRect) -> (character: Int, y: CGFloat)? {
             guard let view = native as? MathCopyTextView, let storage = view.appendStorage,
                   let manager = storage.layoutManagers.first, storage.length > 0 else { return nil }
             let glyph = manager.glyphIndex(for: CGPoint(x: 0, y: visible.minY), in: view.textContainer)
@@ -146,8 +154,15 @@ struct PadMessageText: UIViewRepresentable {
             var range = NSRange()
             let y = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: &range).minY
             guard range.length > 0 else { return nil }
-            return (.line(utf16Index: manager.characterIndexForGlyph(at: range.location),
-                          offsetFromVisibleTop: y - visible.minY), y)
+            return (manager.characterIndexForGlyph(at: range.location), y)
+        }
+
+        static func lineTop(in native: UITextView, utf16Index: Int) -> CGFloat? {
+            guard let view = native as? MathCopyTextView, let storage = view.appendStorage,
+                  let manager = storage.layoutManagers.first, utf16Index >= 0, utf16Index < storage.length else { return nil }
+            let glyph = manager.glyphIndexForCharacter(at: utf16Index)
+            guard glyph < manager.numberOfGlyphs else { return nil }
+            return manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY
         }
 
         func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem,
@@ -205,12 +220,20 @@ struct PadMessageText: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
+        if coordinator.tailReader?.tailText === uiView { coordinator.tailReader?.tailText = nil }
         coordinator.unbind()
     }
 
     func updateUIView(_ uiView: UIView, context: Context) {
         let host = uiView as? PadProseResizeHost
         guard let view = host?.textView ?? (uiView as? UITextView) else { return }
+        let reader = !fromUser && animatedMessageID != nil && boundary == .both && !isTextSelectionEnabled
+            ? context.environment.padTailReader : nil
+        if reader !== context.coordinator.tailReader {
+            if context.coordinator.tailReader?.tailText === view { context.coordinator.tailReader?.tailText = nil }
+            context.coordinator.tailReader = reader
+            reader?.tailText = view
+        }
         let lane = completedProse && !isTextSelectionEnabled && !fromUser && steps == nil
             ? context.environment.padResizeLane : nil
         if lane == nil, context.coordinator.lane != nil {
@@ -251,17 +274,30 @@ struct PadMessageText: UIViewRepresentable {
                 return ["Subagent started": "子 agent 已启动", "Subagent follow-up sent": "已发送后续指令", "Subagent completed": "子 agent 已完成", "Subagent status unknown": "子 agent 状态待确认"][key] ?? key
             })
         } else {
-            let entry = context.coordinator.initialEntry ?? self.entry(skin: skin)
+            let entry: PadMessageLayout.Entry
+            if let preparedText = prepared?.text, let installed = context.coordinator.layoutEntry,
+               installed.attributed === preparedText.value {
+                entry = installed
+            } else {
+                entry = context.coordinator.initialEntry ?? self.entry(skin: skin)
+            }
             context.coordinator.initialEntry = nil
-            context.coordinator.layoutEntry = entry
             if let streaming = view as? MathCopyTextView, streaming.appendStorage != nil {
-                streaming.replaceText(entry.attributed, canAnimate: sameMessage)
+                let trackingLine = reader?.textAnchor?.view == ObjectIdentifier(view)
+                let keepsPrefix = streaming.replaceText(entry.attributed, canAnimate: sameMessage,
+                                                        checkingPrefix: trackingLine)
+                if trackingLine {
+                    if !sameMessage || !keepsPrefix { reader?.textAnchor = nil }
+                    reader?.bodyDidChange()
+                }
                 if newInsertion, let insertion { streaming.revealInsertion(at: insertion) }
             } else {
                 view.attributedText = entry.attributed
             }
+            context.coordinator.layoutEntry = entry
         }
         view.invalidateIntrinsicContentSize()
+        host?.invalidateIntrinsicContentSize()
     }
 
     private func configureTextSelection(_ view: UITextView, enabled: Bool) {
@@ -280,6 +316,14 @@ struct PadMessageText: UIViewRepresentable {
         let host = uiView as? PadProseResizeHost
         guard let textView = host?.textView ?? (uiView as? UITextView) else { return nil }
         let maxAllowedWidth = MessageBubbleWidthPolicy.maximumWidth - MessageBubbleWidthPolicy.horizontalPadding
+        let nativeProse = !fromUser && prepared?.text != nil
+        // SwiftUI may ask about the next revision before updateUIView installs it.
+        // Never cache the previous view's size under a new fragment.
+        if nativeProse {
+            guard let width = proposal.width, width.isFinite, width > 0,
+                  let current = prepared?.text,
+                  context.coordinator.layoutEntry?.attributed === current.value else { return nil }
+        }
         let targetWidth: CGFloat
         if let width = proposal.width, width.isFinite, width > 0 {
             targetWidth = min(width, maxAllowedWidth)
@@ -287,17 +331,18 @@ struct PadMessageText: UIViewRepresentable {
             targetWidth = maxAllowedWidth
         }
         if let entry = context.coordinator.layoutEntry {
-            if let prepared, let value = prepared.text, entry.attributed === value.value,
+            if fromUser, let prepared, let value = prepared.text, entry.attributed === value.value,
                preparedWidth == targetWidth, prepared.height.isFinite, prepared.height > 0 {
                 return CGSize(width: targetWidth, height: prepared.height)
             }
-            if completedProse, !isTextSelectionEnabled,
+            if completedProse, context.environment.padUsesTemporarySize, !isTextSelectionEnabled,
                let accepted = context.coordinator.acceptedSize(for: entry, width: targetWidth),
                context.coordinator.animatedMessageID == animatedMessageID, context.coordinator.boundary == boundary,
                context.coordinator.skin == context.environment.conversationSkin, context.coordinator.text == text {
                 return accepted
             }
-            return entry.size(width: targetWidth, view: textView)
+            let fitted = entry.size(width: targetWidth, view: textView)
+            return nativeProse ? CGSize(width: targetWidth, height: fitted.height) : fitted
         }
         let size = textView.sizeThatFits(CGSize(width: targetWidth, height: .greatestFiniteMagnitude))
         return CGSize(width: min(targetWidth, ceil(size.width)), height: ceil(size.height))
@@ -435,18 +480,21 @@ private final class MathCopyTextView: UITextView {
     }
     private weak var timeline: UIScrollView?
 
-    func replaceText(_ next: NSAttributedString, canAnimate: Bool) {
-        guard let storage = appendStorage, let manager = storage.layoutManagers.first as? ConversationAppendLayoutManager else { return }
+    func replaceText(_ next: NSAttributedString, canAnimate: Bool, checkingPrefix: Bool) -> Bool {
+        guard let storage = appendStorage, let manager = storage.layoutManagers.first as? ConversationAppendLayoutManager else { return false }
         let length = storage.length
-        let appended = canAnimate && window != nil && !timelineMoving && !UIAccessibility.isReduceMotionEnabled
-            && selectedRange.length == 0 && length > 0 && next.length > length
+        let animate = canAnimate && window != nil && !timelineMoving && !UIAccessibility.isReduceMotionEnabled
+            && selectedRange.length == 0 && next.length > length
+        let preservesPrefix = (animate || checkingPrefix) && length > 0 && next.length >= length
             && (next.string as NSString).compare(storage.string, options: .literal,
                 range: NSRange(location: 0, length: length)) == .orderedSame
+        let appended = animate && preservesPrefix
         if !appended { stopReveal() }
         storage.setAttributedString(next)
-        guard appended else { return }
+        guard appended else { return preservesPrefix }
         manager.schedule(next.string as NSString, from: length, now: CACurrentMediaTime())
         startReveal()
+        return true
     }
 
     private var timelineMoving: Bool {

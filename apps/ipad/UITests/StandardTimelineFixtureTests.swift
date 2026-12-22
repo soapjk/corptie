@@ -1,11 +1,13 @@
 import XCTest
 import UIKit
+import Vision
 
 /// Actual touch against local product-card fixtures. No account or sends.
 final class StandardTimelineFixtureTests: XCTestCase {
-    @MainActor private func open() throws -> XCUIApplication {
+    @MainActor private func open(longReply: Bool = false) throws -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["CORPTIE_STANDARD_TIMELINE_FIXTURE"] = "1"
+        if longReply { app.launchEnvironment["CORPTIE_LONG_REPLY_FIXTURE"] = "1" }
         app.launch()
         let open = app.buttons["standard-fixture-open"]
         XCTAssertTrue(open.waitForExistence(timeout: 10)); open.tap()
@@ -218,6 +220,92 @@ final class StandardTimelineFixtureTests: XCTestCase {
         XCTAssertTrue(settled.exists)
         XCTAssertEqual(settled.frame.minY, y, accuracy: 3)
     }
+    // Accessibility exposes the whole attributed string even when the last
+    // line is clipped. Read only the visible, synthetic fixture on screen.
+    @MainActor private func visibleLines() throws -> [(text: String, frame: CGRect)] {
+        let image = XCUIScreen.main.screenshot().image
+        let recognition = VNRecognizeTextRequest()
+        recognition.recognitionLanguages = ["en-US"]
+        recognition.usesLanguageCorrection = false
+        let cg = try XCTUnwrap(image.cgImage)
+        try VNImageRequestHandler(cgImage: cg, options: [:]).perform([recognition])
+        return (recognition.results ?? []).compactMap { observation in
+            guard let value = observation.topCandidates(1).first else { return nil }
+            let box = observation.boundingBox
+            return (value.string, CGRect(x: box.minX * image.size.width,
+                y: (1 - box.maxY) * image.size.height, width: box.width * image.size.width,
+                height: box.height * image.size.height))
+        }
+    }
+
+    @MainActor func testReadingInsideStreamingReplyStaysStill() throws {
+        let app = try open(longReply: true)
+        let start = Date()
+        app.buttons["standard-fixture-stream"].tap()
+        let timeline = app.scrollViews["conversation-timeline"]
+        let latest = app.otherElements["conversation-latest-entry"].firstMatch
+        let tall = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            latest.exists && latest.frame.height > timeline.frame.height * 3
+        }, object: app)
+        XCTAssertEqual(XCTWaiter.wait(for: [tall], timeout: 6), .completed)
+        let from = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.44, dy: 0.24))
+        let to = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.44, dy: 0.67))
+        for _ in 0..<3 {
+            from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .fast, thenHoldForDuration: 0.25)
+        }
+        let jump = app.buttons["conversation-jump-to-latest"]
+        XCTAssertTrue(jump.waitForExistence(timeout: 3))
+        let top = timeline.frame.minY + 100
+        let bottom = app.otherElements["conversation-composer"].firstMatch.frame.minY - 55
+        let anchor = try XCTUnwrap(visibleLines().first {
+            $0.text.hasPrefix("Reading section ") && $0.frame.minY > top && $0.frame.maxY < bottom
+        })
+        var worst: CGFloat = 0
+        repeat {
+            Thread.sleep(forTimeInterval: 0.45)
+            let line = try XCTUnwrap(visibleLines().first { $0.text == anchor.text })
+            worst = max(worst, abs(line.frame.minY - anchor.frame.minY))
+            XCTAssertTrue(jump.exists)
+        } while Date().timeIntervalSince(start) < 33
+        XCTAssertLessThanOrEqual(worst, 1)
+        jump.tap()
+        try assertFinalLine(app)
+    }
+
+    @MainActor private func assertFinalLine(_ app: XCUIApplication) throws {
+        let deadline = Date().addingTimeInterval(10)
+        repeat {
+            if let last = try visibleLines().first(where: { $0.text == "Complete final line" }) {
+                let composer = app.otherElements["conversation-composer"].firstMatch
+                XCTAssertLessThan(last.frame.maxY, composer.frame.minY)
+                XCTAssertFalse(app.buttons["conversation-jump-to-latest"].exists)
+                return
+            }
+            Thread.sleep(forTimeInterval: 0.3)
+        } while Date() < deadline
+        XCTFail("The complete rendered last line must be visible above the composer")
+    }
+
+    @MainActor func testReturnToLatestShowsFullLastLine() throws {
+        let app = try open(longReply: true)
+        app.buttons["standard-fixture-stream"].tap()
+        let timeline = app.scrollViews["conversation-timeline"]
+        Thread.sleep(forTimeInterval: 2)
+        timeline.swipeDown()
+        let jump = app.buttons["conversation-jump-to-latest"]
+        XCTAssertTrue(jump.waitForExistence(timeout: 3))
+        jump.tap()
+        XCTAssertTrue(jump.waitForNonExistence(timeout: 4))
+        Thread.sleep(forTimeInterval: 28)
+        try assertFinalLine(app)
+        let start = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.43, dy: 0.4))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 150)),
+                    withVelocity: .slow, thenHoldForDuration: 0.3)
+        XCTAssertTrue(jump.waitForExistence(timeout: 3))
+        timeline.swipeUp()
+        try assertFinalLine(app)
+    }
+
     @MainActor func testStreamingReplyAndLocalImageProcessCards() throws {
         let app = try open()
         app.buttons["standard-fixture-stream"].tap()

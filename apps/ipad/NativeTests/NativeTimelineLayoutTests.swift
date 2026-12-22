@@ -181,6 +181,55 @@ import CorptieConversation
     }
 }
 
+enum LongReplySample {
+    static let marker = "Complete final line"
+    static func body(dividers: Int, table: Bool = false) -> String {
+        let sections = (0..<24).map { index in
+            let separator = index < dividers ? "---\n\n" : ""
+            return "### 第 \(index) 节 **Reading**\n\n- 中文段落和 English\n- 第二项\n\n"
+                + String(repeating: "混合文本检查自动换行以及标点。A paragraph with wrapped lines. ", count: 6)
+                + "\n\n" + separator
+        }
+        let extra = table ? "\n\n| 表 | 值 |\n| --- | --- |\n| 一 | First |\n\n" : ""
+        return sections.joined() + extra + "\n\n```swift\nlet end = true\n```\n\n" + marker
+    }
+
+    @MainActor static func find(_ parent: UIView) -> UITextView? {
+        if let leaf = parent as? UITextView, leaf.text.hasSuffix(marker) { return leaf }
+        for child in parent.subviews {
+            if let match = find(child) { return match }
+        }
+        return nil
+    }
+
+    @MainActor static func assertVisible(in scroll: UIScrollView, overlay: CGFloat = 0,
+                                         file: StaticString = #filePath, line: UInt = #line) throws {
+        let view = try XCTUnwrap(find(scroll), "Latest rendered end marker missing", file: file, line: line)
+        let manager = view.layoutManager
+        let laidOut = manager.glyphRange(for: view.textContainer)
+        let span = (view.text as NSString).range(of: marker, options: .backwards)
+        let glyphs = manager.glyphRange(forCharacterRange: span, actualCharacterRange: nil)
+        XCTAssertTrue(NSLocationInRange(glyphs.location, laidOut), file: file, line: line)
+        XCTAssertEqual(NSMaxRange(laidOut), manager.numberOfGlyphs, file: file, line: line)
+        guard glyphs.length > 0, NSMaxRange(glyphs) <= NSMaxRange(laidOut) else {
+            return XCTFail("Final glyph is outside the text container", file: file, line: line)
+        }
+        let last = manager.lineFragmentUsedRect(forGlyphAt: NSMaxRange(glyphs) - 1, effectiveRange: nil)
+        XCTAssertGreaterThan(last.height, 0, file: file, line: line)
+        var ancestor: UIView? = view
+        while let node = ancestor, node !== scroll {
+            if node === view || node.clipsToBounds {
+                XCTAssertLessThanOrEqual(view.convert(last, to: node).maxY, node.bounds.maxY + 0.5, file: file, line: line)
+            }
+            ancestor = node.superview
+        }
+        let visible = view.convert(last, to: scroll)
+        XCTAssertGreaterThanOrEqual(visible.minY, scroll.bounds.minY + scroll.adjustedContentInset.top, file: file, line: line)
+        XCTAssertLessThanOrEqual(visible.maxY, scroll.bounds.maxY - scroll.adjustedContentInset.bottom - overlay + 0.5,
+                                 file: file, line: line)
+    }
+}
+
 /// Actual UICollectionView + hosted SwiftUI cells, not source-string assertions.
 @MainActor final class NativeTimelineLayoutTests: XCTestCase {
     private let imageStore = PadMessageImageStore()
@@ -494,14 +543,14 @@ import CorptieConversation
     private var saveCount = 0
 
     private func mountCompletedProse(mode: ConversationTextMeasurement.ResizeMode, transport: ResizeTransport,
-                                     completed: Bool = true) async throws {
+                                     completed: Bool = true, source: String? = nil) async throws {
         let local = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
             data: { _ in await transport.attempted(); throw CancellationError() },
             bytes: { _ in await transport.attempted(); throw CancellationError() })
         let connection = PadConnection(transportOverride: local)
         PadMessageLayout.removeAllCachedEntries()
-        let text = "### 长回复\n\n" + String(repeating:
-            "**Markdown** 与 English 文本在调整窗口大小时换行。A multi-line paragraph tests visible layout.\n\n", count: 52)
+        let text = source ?? ("### 长回复\n\n" + String(repeating:
+            "**Markdown** 与 English 文本在调整窗口大小时换行。A multi-line paragraph tests visible layout.\n\n", count: 52))
         let fields: [String: Any] = ["id": "resize:reply", "turnId": "t1", "type": "agentMessage",
             "text": text, "presentationRole": "final_answer", "turnStatus": completed ? "completed" : "running"]
         let message = try JSONDecoder().decode(ClientMessage.self, from: JSONSerialization.data(withJSONObject: fields))
@@ -594,6 +643,39 @@ import CorptieConversation
         let requests = await transport.requests
         XCTAssertEqual(requests, 0)
         assertBottom()
+    }
+
+    func testLongReplyFitsLastGlyphAtBottom() async throws {
+        for dividers in [0, 1, 24] {
+            try await mountCompletedProse(mode: .geometry, transport: ResizeTransport(),
+                source: LongReplySample.body(dividers: dividers, table: dividers == 24))
+            for width: CGFloat in [393, 393.5] {
+                if width != 393 { await resizeWindow(width) }
+                assertBottom()
+                try LongReplySample.assertVisible(in: scroll)
+            }
+            controller.detach()
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+    }
+
+    func testResizeEndUsesNativeProseHeight() async throws {
+        try await mountCompletedProse(mode: .geometry, transport: ResizeTransport(),
+            source: LongReplySample.body(dividers: 1))
+        controller.setInteractiveResize(true)
+        await resizeWindow(408)
+        await resizeWindow(462)
+        controller.setInteractiveResize(false)
+        await settle()
+        let view = try XCTUnwrap(textView(in: scroll))
+        let binding = try XCTUnwrap(view.delegate as? PadMessageText.Coordinator)
+        let entry = try XCTUnwrap(binding.layoutEntry)
+        XCTAssertNil(binding.acceptedSize(for: entry, width: view.bounds.width))
+        let measured = try XCTUnwrap(entry.cachedSize(width: view.bounds.width, view: view))
+        XCTAssertEqual(view.bounds.height, measured.height, accuracy: 0.5)
+        assertBottom()
+        try LongReplySample.assertVisible(in: scroll)
     }
 
     func testAcceptedSizeSkipsSecondSystemProbe() async throws {

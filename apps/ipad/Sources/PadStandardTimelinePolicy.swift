@@ -2,12 +2,13 @@ import Foundation
 import Observation
 import CorptieConversation
 
-/// Shared by the mounted rows and the history loader. Only completed work
-/// waits here. Scrolling never waits for Markdown, images or a network read.
+/// Shared by mounted rows and the history loader. A distant streaming tail
+/// can wait before rendering. Scrolling never waits for Markdown or a network read.
 @MainActor @Observable final class PadTimelineMotion {
     private(set) var active = false
     @ObservationIgnored private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     @ObservationIgnored private var firstRowID: String?
+    @ObservationIgnored private(set) var heldTail: String?
 
     func begin(firstRowID: String?) {
         self.firstRowID = firstRowID
@@ -26,6 +27,17 @@ import CorptieConversation
     func end() {
         firstRowID = nil
         active = false
+        wakeWaiters()
+    }
+
+    func setHeldTail(_ id: String?) {
+        guard id != heldTail else { return }
+        let released = heldTail != nil
+        heldTail = id
+        if released && !active { wakeWaiters() }
+    }
+
+    private func wakeWaiters() {
         guard !waiters.isEmpty else { return }
         let ready = waiters
         waiters.removeAll(keepingCapacity: true)
@@ -34,8 +46,8 @@ import CorptieConversation
 
     /// A reused row cancels its own task. Never keep the old body alive
     /// until the end of a potentially long drag.
-    func waitUntilIdle() async {
-        while active && !Task.isCancelled {
+    func waitUntilIdle(holding rowID: String? = nil) async {
+        while !Task.isCancelled && (active || (rowID != nil && rowID == heldTail)) {
             let id = UUID()
             await withTaskCancellationHandler {
                 await withCheckedContinuation { waiters[id] = $0 }
@@ -61,6 +73,15 @@ struct PadMessageRendering: Equatable, Sendable {
 /// a newly cached result before the row's task is allowed to publish it.
 @MainActor @Observable final class PadMessageBody {
     typealias Snapshot = ConversationMessageRenderer.Snapshot
+    static func isStreaming(turnStatus: String?, status: String?) -> Bool {
+        func active(_ value: String) -> Bool {
+            switch value.lowercased() {
+            case "running", "inprogress", "in_progress", "streaming": true
+            default: false
+            }
+        }
+        return turnStatus.map(active) == true && (status.map(active) ?? true)
+    }
     @ObservationIgnored private var mounted = false
     @ObservationIgnored private var initial: Snapshot?
     private var published: Snapshot?
@@ -76,8 +97,8 @@ struct PadMessageRendering: Equatable, Sendable {
         return body
     }
 
-    func publish(_ snapshot: Snapshot, in rendering: PadMessageRendering) async {
-        if let motion = rendering.motion { await motion.waitUntilIdle() }
+    func publish(_ snapshot: Snapshot, in rendering: PadMessageRendering, holding rowID: String? = nil) async {
+        if let motion = rendering.motion { await motion.waitUntilIdle(holding: rowID) }
         guard !Task.isCancelled else { return }
         rendering.willUpdate()
         initial = nil
@@ -141,6 +162,8 @@ final class PadTimelineDiagnosticLog: @unchecked Sendable {
 
 /// User intent only. The system owns sizing, scrolling and keyboard physics.
 struct PadStandardTimelinePolicy: Equatable {
+    enum BottomSource { case layout, gesture, finalGesturePosition }
+
     private(set) var followsLatest = true
     private(set) var interacting = false
     private(set) var unreadBelow = false
@@ -155,28 +178,37 @@ struct PadStandardTimelinePolicy: Equatable {
         // Touching/overscrolling the bottom is not leaving it. Geometry may
         // remain unchanged throughout that gesture, so no callback repairs a
         // flag unconditionally cleared here.
-        followsLatest = !restoring && atBottom
+        followsLatest = followsLatest && !restoring && atBottom
         interacting = true; restoring = false
     }
-    mutating func endInteraction(bottom: Bool? = nil, keyboardChanging: Bool = false) {
+    mutating func endInteraction(bottom: Bool? = nil, keyboardChanging: Bool = false,
+                                 userReachedBottom: Bool = true) {
         guard interacting else { return }
         if let bottom { atBottom = bottom }
         interacting = false
-        if atBottom || !keyboardChanging { followsLatest = atBottom }
-    }
-    mutating func observeBottom(_ bottom: Bool, keyboardChanging: Bool) {
-        atBottom = bottom
-        // The final geometry may arrive after the idle phase. Reaching bottom
-        // must resume following in either order. Passive growth away from bottom
-        // must not cancel an existing follow intent.
-        if !restoring {
-            if bottom && (interacting || !keyboardChanging) {
-                followsLatest = true
-            } else if interacting && !keyboardChanging {
-                followsLatest = false
-            }
+        if atBottom && userReachedBottom {
+            followsLatest = true
+            unreadBelow = false
+        } else if !atBottom && !keyboardChanging {
+            followsLatest = false
         }
-        if bottom { unreadBelow = false }
+    }
+    mutating func observeBottom(_ bottom: Bool, keyboardChanging: Bool, source: BottomSource = .layout) {
+        atBottom = bottom
+        guard !restoring else { return }
+        // Content can contract past the reader and then grow again without
+        // a single user event. Only an identified gesture can resume following.
+        if bottom && ((interacting && source == .gesture) || source == .finalGesturePosition) {
+            followsLatest = true
+        } else if !bottom && interacting && !keyboardChanging && source == .gesture {
+            followsLatest = false
+        }
+        if bottom && followsLatest { unreadBelow = false }
+    }
+    static func confirmsBottom(after end: PadNativeTimelineGeometry, now: PadNativeTimelineGeometry) -> Bool {
+        end.contentHeight == now.contentHeight && end.viewportHeight == now.viewportHeight &&
+            end.topInset == now.topInset && end.bottomInset == now.bottomInset &&
+            now.offset >= end.offset && now.isAtBottom
     }
     mutating func contentChanged() { if !followsLatest { unreadBelow = true } }
     mutating func jump() { restoring = false; interacting = false; followsLatest = true; unreadBelow = false }

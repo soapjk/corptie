@@ -1103,6 +1103,7 @@ struct ConversationView: View {
                                 })
                             } else {
                                 MobileMessageBubble(message: message, openHandlerSession: { workspace.selection = $0 },
+                                    timelineEntryID: usesStandardTimeline ? id : nil,
                                     replyQuestion: message.replyAssociation.flatMap { workspace.replyQuestions[$0.replyToMessageId] },
                                     locateReply: locateReplyAction(message.replyAssociation), groupedMessages: entry.mediaItems, deliveryState: workspace.outgoingStates[message.id],
                                     resend: workspace.outgoingStates[message.id] == "发送失败" ? {
@@ -2417,6 +2418,7 @@ private struct PadExecutionPlanTimelineCard: View {
 struct MobileMessageBubble: View {
     let message: ClientMessage
     let openHandlerSession: (String) -> Void
+    var timelineEntryID: String? = nil
     @State private var decisionTarget: ConflictProcessingTarget?
     var replyQuestion: String? = nil
     var locateReply: (() -> Void)? = nil
@@ -2441,12 +2443,15 @@ struct MobileMessageBubble: View {
     @Environment(\.padMessageRendering) private var rendering
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var messageBody = PadMessageBody()
+    @Environment(\.padTailReader) private var tailReader
+    @State private var selectingProse = false
 
     private struct RenderKey: Equatable {
         let request: ConversationMessageRenderer.Request
         let lane: CGFloat
         let geometry: [MessageImageGeometry?]
         let fullLane, suggestions, handlers, voice: Bool
+        let streamingRow: String?
     }
 
     private var localResources: [ConversationLocalResource] {
@@ -2529,12 +2534,16 @@ struct MobileMessageBubble: View {
             text: displayText, style: fromUser ? .user : .agent,
             typography: PadPhoneTypography.message(fromUser ? .user : .assistant,
                 isPhone: UIDevice.current.userInterfaceIdiom == .phone, size: dynamicTypeSize))
-        let key = RenderKey(request: request, lane: laneWidth, geometry: imageGeometries, fullLane: usesFullLane,
-                            suggestions: !suggestedReplies.isEmpty, handlers: message.messageHandlers?.isEmpty == false,
-                            voice: message.audio != nil)
         let ready = messageBody.visible(for: request, worker: rendering.worker)
         let blocks = ready?.fragments ?? []
         let resourceLinks = localResources.filter { !$0.isImage }.prefix(8)
+        let stream = timelineEntryID != nil && !selectingProse && message.type == "agentMessage"
+            && message.presentationRole == "final_answer" && message.withdrawn != true
+            && message.messageOrigin != "scheduled_task" && message.replyAssociation == nil && resourceLinks.isEmpty
+            && PadMessageBody.isStreaming(turnStatus: message.turnStatus, status: message.status)
+        let key = RenderKey(request: request, lane: laneWidth, geometry: imageGeometries, fullLane: usesFullLane,
+                            suggestions: !suggestedReplies.isEmpty, handlers: message.messageHandlers?.isEmpty == false,
+                            voice: message.audio != nil, streamingRow: stream ? timelineEntryID : nil)
         let cardWidth = resolvedCardWidth(ready?.content, geometry: key.geometry)
         let copyText = ConversationMessageDisplayText.copyText(
             type: message.type, authoritativeText: message.text,
@@ -2638,6 +2647,13 @@ struct MobileMessageBubble: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
+                    .onChange(of: isTextSelectionEnabled.wrappedValue) { _, selecting in
+                        guard let timelineEntryID else { return }
+                        selectingProse = selecting
+                        if selecting, rendering.motion?.heldTail == timelineEntryID {
+                            rendering.motion?.setHeldTail(nil)
+                        }
+                    }
                 } handlers: {
                     if let handlers = message.messageHandlers, !handlers.isEmpty {
                         MessageHandlerControl(handlers: handlers) { handler in
@@ -2689,11 +2705,29 @@ struct MobileMessageBubble: View {
                ready.gallery(matching: key.geometry, width: cardWidth - MessageBubbleWidthPolicy.horizontalPadding) != nil {
                 return
             }
+            // visible(for:) has already checked the prefix and typography.
+            // Only an existing, strictly growing plain reply can wait here.
+            let holding: String?
+            if let id = key.streamingRow, let ready, blocks.count == 1, blocks.first?.text != nil,
+               ready.width == cardWidth - MessageBubbleWidthPolicy.horizontalPadding,
+               request.text.utf8.count > ready.content.request.text.utf8.count,
+               key.geometry.isEmpty, !key.suggestions, !key.handlers, !key.voice {
+                holding = id
+                if let motion = rendering.motion, motion.heldTail == id {
+                    await motion.waitUntilIdle(holding: id)
+                    guard !Task.isCancelled else { return }
+                }
+            } else {
+                holding = nil
+            }
+            let reader = tailReader
+            reader?.preparingTail += 1
+            defer { reader?.finishedPreparingTail() }
             guard let content = try? await rendering.worker.prepare(request), !Task.isCancelled else { return }
             let width = resolvedCardWidth(content, geometry: key.geometry) - MessageBubbleWidthPolicy.horizontalPadding
             guard let result = try? await rendering.worker.layout(content, width: width, images: key.geometry),
                   !Task.isCancelled else { return }
-            await messageBody.publish(result, in: rendering)
+            await messageBody.publish(result, in: rendering, holding: holding)
         }
         .sheet(item: $forkSelection) { selection in
             ConversationForkSheet(selection: selection, localize: PadL10n, load: {
