@@ -93,9 +93,44 @@ public struct ClientProjectMaintenanceDraft: Sendable {
     }
 }
 
-public enum ClientProjectTitle {
-    public static func display(_ name: String, maintenanceBranch: String?) -> String {
-        guard let branch = maintenanceBranch, !branch.isEmpty else { return name }
-        return name + " · " + branch
+/// A title never replaces the raw Git binding used by delivery and Git settings.
+public struct ClientProjectTitle: Hashable, Sendable {
+    public let name: String
+    public let badge: String?
+
+    public init(_ name: String, maintenanceBranch: String? = nil, maintenanceBranchIsMain: Bool? = nil) {
+        self.name = name
+        // A missing or unconfirmed classification must not silently hide a known target.
+        badge = maintenanceBranchIsMain == true || maintenanceBranch?.isEmpty != false ? nil : maintenanceBranch
+    }
+
+    /// Plain text for confirmations, search and system controls that only accept a String.
+    public var plainText: String {
+        guard let badge else { return name }
+        return "\(name) (\(badge))"
+    }
+}
+
+public protocol ClientProjectNaming {
+    var name: String { get }
+    var maintenanceBranch: String? { get }
+    var maintenanceBranchIsMain: Bool? { get }
+}
+
+public extension ClientProjectNaming {
+    var projectTitle: ClientProjectTitle {
+        ClientProjectTitle(name, maintenanceBranch: maintenanceBranch, maintenanceBranchIsMain: maintenanceBranchIsMain)
+    }
+
+    var displayName: String { projectTitle.plainText }
+}
+
+public struct ClientProjectBranch: Equatable, Sendable {
+    public let name: String
+    public let isMain: Bool
+
+    public init(name: String, isMain: Bool) {
+        self.name = name
+        self.isMain = isMain
     }
 }

@@ -166,7 +166,7 @@ export class ProjectBranchService {
     await authorize();
     const previous = context.binding;
     if (previous.status==="ready" && target.branch===previous.branchName && target.path===context.path) {
-      const result = {schemaVersion:1,ok:true,revision:previous.revision};
+      const result = {schemaVersion:1,ok:true,revision:previous.revision,maintenanceBranchIsMain:context.current.isMain};
       await this.store.setRuntimeState(operationId,{fingerprint,result});
       return result;
     }

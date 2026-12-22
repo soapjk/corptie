@@ -81,6 +81,10 @@ enum ProjectDevice: Identifiable, Equatable {
         return false
     }
 
+    @MainActor var titleDevice: ProjectTitleDevice {
+        ProjectTitleDevice(id: id, icon: deviceIcon, name: label)
+    }
+
     @MainActor var deviceIcon: DeviceIcon {
         switch self {
         case .shared(let host): host.deviceIcon ?? .computer
@@ -150,12 +154,14 @@ enum ProjectDevice: Identifiable, Equatable {
     }
 }
 
-struct RemoteProjectTarget {
+struct RemoteProjectTarget: ClientProjectNaming {
     let host: ProjectDevice
     let transport: BackendTransport
     let id: String
     fileprivate(set) var name: String
     var avatarVersion: String?
+    var maintenanceBranch: String?
+    var maintenanceBranchIsMain: Bool?
 
     @MainActor static func create(host: ProjectDevice, route: BackendTransport, input: ClientProjectCreation) async throws -> Self {
         let receipt: ClientCommandReceipt
@@ -172,9 +178,9 @@ struct RemoteProjectTarget {
             throw BackendError.coded(code: code, message: code == "PROJECT_REPOSITORY_ROOT_REQUIRED"
                 ? L10n(ClientProjectDirectory.rootRequiredMessage) : code)
         }
-        let title = ClientProjectTitle.display(receipt.entityResult?.name ?? input.name,
-                                               maintenanceBranch: input.maintenance?.branch)
-        return .init(host: host, transport: route, id: id, name: title)
+        return .init(host: host, transport: route, id: id, name: receipt.entityResult?.name ?? input.name,
+                     maintenanceBranch: receipt.entityResult?.maintenanceBranch,
+                     maintenanceBranchIsMain: receipt.entityResult?.maintenanceBranchIsMain)
     }
 }
 
@@ -289,7 +295,7 @@ struct RemoteDirectoryPicker: View {
 
 struct DesktopProjectPicker: View {
     @ObservedObject var draft: UnifiedCreationDraft
-    let projectName: String?
+    let projectTitle: ClientProjectTitle?
     @ObservedObject private var client = EntityAPIClient.shared
     @State private var presented = false
     @ObservedObject private var directory = AppStateStore.shared.deviceProjects
@@ -299,7 +305,8 @@ struct DesktopProjectPicker: View {
         var groups: [DeviceProjectGroup<BackendTransport>] = []
         if directory.includesLocal {
             groups.append(.init(id: "local", name: L10n("本机"), local: client.projects.map {
-                .init(id: $0.id, name: $0.name, maintenanceBranch: $0.maintenanceBranch)
+                .init(id: $0.id, name: $0.name, maintenanceBranch: $0.maintenanceBranch,
+                      maintenanceBranchIsMain: $0.maintenanceBranchIsMain)
             }) { id in
                 guard directory.includesLocal else { return }
                 presented = false
@@ -310,10 +317,9 @@ struct DesktopProjectPicker: View {
             DeviceProjectGroup<BackendTransport>(id: host.id, name: host.label,
                 gitAPI: { ClientProjectGitAPI(transport: $0) },
                 onGitResult: { event, updated in
-                    if let updated, let target = selected, target.host.id == host.id, target.id == updated.id {
-                        _ = try? directory.insert(.init(host: host, transport: target.transport, id: updated.id,
-                                                       name: updated.displayName, avatarVersion: target.avatarVersion))
-                        draft.objectWillChange.send()
+                    if let updated {
+                        directory.acceptMaintenanceBranch(updated, on: host)
+                        if selected?.host.id == host.id, selected?.id == updated.id { draft.objectWillChange.send() }
                     }
                     OperationNotificationManager.shared.complete(event)
                 }) { previous, cursor in
@@ -328,7 +334,8 @@ struct DesktopProjectPicker: View {
                 presented = false
                 do {
                     let project = try directory.insert(.init(host: host, transport: route, id: item.id,
-                        name: item.displayName, avatarVersion: item.inventoryProject?.avatarVersion))
+                        name: item.name, avatarVersion: item.inventoryProject?.avatarVersion,
+                        maintenanceBranch: item.maintenanceBranch, maintenanceBranchIsMain: item.maintenanceBranchIsMain))
                     draft.selectProject(project.id, route: directory.target(project.id)?.transport)
                 } catch { draft.error = error.localizedDescription }
             }
@@ -336,8 +343,8 @@ struct DesktopProjectPicker: View {
     }
 
     var body: some View {
-        let label = selected.map { $0.host.label + " / " + $0.name } ?? projectName ?? L10n("选择项目")
-        CreationProjectButton(label, presented: $presented)
+        CreationProjectButton(selected?.projectTitle ?? projectTitle ?? ClientProjectTitle(L10n("选择项目")),
+                              device: selected?.host.titleDevice, presented: $presented)
         .conversationCard(isPresented: $presented, above: true, alignLeading: true) {
             ConversationProjectPicker(devices: devices,
                 selectedDevice: selected?.host.id ?? "local",

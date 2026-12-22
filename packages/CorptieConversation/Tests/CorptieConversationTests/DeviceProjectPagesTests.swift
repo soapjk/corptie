@@ -35,7 +35,7 @@ final class DeviceProjectPagesTests: XCTestCase {
 
     func testPickerKeepsSelectedProjectAvatarAndBranchAfterClosingDevicePage() throws {
         let project = try JSONDecoder().decode(ClientProject.self, from: Data("""
-            {"id":"p","name":"Demo","maintenanceBranch":"main","status":"active","hasAvatar":true,"updatedAt":"v2"}
+            {"id":"p","name":"Demo","maintenanceBranch":"main","maintenanceBranchIsMain":true,"status":"active","hasAvatar":true,"updatedAt":"v2"}
             """.utf8))
         var selection: ProjectPickerItem?
         let device = DeviceProjectGroup(id: "host", name: "Mac", route: "paired", items: [project]) {
@@ -118,9 +118,13 @@ final class DeviceProjectPagesTests: XCTestCase {
         let records = try page(["same", "other"], next: "next")
         let local = DeviceProjectPages(route: "local", items: records.items)
         let remote = DeviceProjectPages(route: "remote", items: records.items, cursor: records.nextCursor)
-        remote.updateBranch(projectID: "same", branch: "release/2")
+        remote.updateBranch(projectID: "same", branch: .init(name: "release/2", isMain: false))
         XCTAssertEqual(remote.cursor, "next")
         XCTAssertEqual(remote.items.first?.maintenanceBranch, "release/2")
+        XCTAssertEqual(remote.items.first?.projectTitle.badge, "release/2")
+        remote.updateBranch(projectID: "same", branch: .init(name: "trunk", isMain: true))
+        XCTAssertNil(remote.items.first?.projectTitle.badge)
+        XCTAssertEqual(remote.items.first?.maintenanceBranch, "trunk")
         XCTAssertNil(remote.items.last?.maintenanceBranch)
         XCTAssertNil(local.items.first?.maintenanceBranch)
     }
@@ -134,7 +138,7 @@ final class DeviceProjectPagesTests: XCTestCase {
             data: { _ in throw ClientConnectionError.invalidResponse },
             bytes: { _ in throw ClientConnectionError.invalidResponse })
         let local = DeviceProjectGroup<String>(id: "local", name: "Local",
-            local: [.init(id: "p", name: "Demo", maintenanceBranch: "main")]) { _ in XCTFail() }
+            local: [.init(id: "p", name: "Demo", maintenanceBranch: "main", maintenanceBranchIsMain: true)]) { _ in XCTFail() }
         let remote = DeviceProjectGroup<String>(id: "mac", name: "Mac mini", gitAPI: { route in
             apiRoutes.append(route)
             return ClientProjectGitAPI(transport: transport)
@@ -147,8 +151,9 @@ final class DeviceProjectPagesTests: XCTestCase {
         let picker = ConversationProjectPicker(devices: [local, remote], selectedDevice: "mac",
             selectedProject: "p", create: {}, chat: {})
         let inventory = ProjectPickerInventory<String>()
-        let localRow = try XCTUnwrap(picker.rows(matching: "MAIN", in: inventory).last)
-        XCTAssertEqual(localRow.title, "Demo · main")
+        let localRow = try XCTUnwrap(picker.rows(matching: "Demo", in: inventory).last)
+        XCTAssertEqual(localRow.title, "Demo")
+        XCTAssertNil(localRow.projectTitle?.badge)
         XCTAssertNil(localRow.gitSettings)
         XCTAssertTrue(inventory.pages.isEmpty)
         inventory.toggle(remote)
@@ -163,12 +168,13 @@ final class DeviceProjectPagesTests: XCTestCase {
         button.completion(failure, nil)
         XCTAssertNil(updated)
         let success = OperationNotificationEvent(category: .worktree, outcome: .succeeded, name: "Switch")
-        button.completion(success, "release/2")
+        button.completion(success, .init(name: "release/2", isMain: false))
         XCTAssertEqual(results, [failure, success])
         XCTAssertTrue(selected.isEmpty)
         XCTAssertEqual(inventory.pages["mac"]?.cursor, "next")
         let match = try XCTUnwrap(picker.rows(matching: "RELEASE", in: inventory).first { $0.selected })
-        XCTAssertEqual(match.title, row.title + " · release/2")
+        XCTAssertEqual(match.title, row.title + " (release/2)")
+        XCTAssertEqual(match.projectTitle?.badge, "release/2")
         XCTAssertEqual(updated?.name, row.title)
         XCTAssertEqual(updated?.displayName, match.title)
         XCTAssertEqual(match.gitSettings?().branch, "release/2")
@@ -182,7 +188,7 @@ final class DeviceProjectPagesTests: XCTestCase {
             XCTFail("A stale settings button must not reuse the old route")
         } catch is CancellationError {}
         XCTAssertEqual(apiRoutes, ["paired"])
-        button.completion(success, "stale")
+        button.completion(success, .init(name: "stale", isMain: false))
         XCTAssertNil(updated)
         XCTAssertNil(inventory.pages["mac"]?.items.first?.maintenanceBranch)
     }

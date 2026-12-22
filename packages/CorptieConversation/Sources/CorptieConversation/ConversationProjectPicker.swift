@@ -1,4 +1,5 @@
 import SwiftUI
+import CorptieClientCore
 
 /// IDs include the device. Two devices may return the same project ID.
 enum ProjectPickerAction: Hashable {
@@ -23,6 +24,7 @@ struct ProjectPickerRow: Identifiable {
 
     let id: ID
     let title: String
+    var projectTitle: ClientProjectTitle?
     var icon: String?
     var selected = false
     var perform: (() -> Void)?
@@ -180,7 +182,8 @@ public struct ConversationProjectPicker<Route>: View {
             let route = page?.route ?? device.route
             for project in projects.prefix(device.local == nil ? projects.count : inventory.localLimit) {
                 let action = ProjectPickerAction.project(id, project.id)
-                rows.append(.init(id: .action(action), title: project.displayName, icon: "folder",
+                rows.append(.init(id: .action(action), title: project.displayName,
+                                  projectTitle: project.projectTitle, icon: "folder",
                                   selected: selected == action, perform: { device.choose(route, project) },
                                   gitSettings: inventory.gitSettings(for: project, on: device, route: route)))
             }

@@ -55,12 +55,12 @@ public enum ConversationReferenceOperation: String, Identifiable {
 @MainActor public struct ConversationDetailAdapters {
     public struct Resident {
         let taskTitle: String
-        let projectName: String
+        let projectTitle: ClientProjectTitle?
         let projectDescription: String
         let maintenanceBranch: String?
-        public init(taskTitle: String = "", projectName: String = "", projectDescription: String = "", maintenanceBranch: String? = nil) {
+        public init(taskTitle: String = "", projectTitle: ClientProjectTitle? = nil, projectDescription: String = "", maintenanceBranch: String? = nil) {
             self.maintenanceBranch = maintenanceBranch
-            self.taskTitle = taskTitle; self.projectName = projectName; self.projectDescription = projectDescription
+            self.taskTitle = taskTitle; self.projectTitle = projectTitle; self.projectDescription = projectDescription
         }
     }
     let readTurnSummary: @MainActor (String) async throws -> ClientTurnSummary
@@ -105,7 +105,7 @@ struct ConversationDetailResidentPreview: View {
             }
         }) {
             if !value.taskTitle.isEmpty { Text(value.taskTitle).font(.system(size: 12, weight: .medium)).textSelection(.enabled) }
-            if !value.projectName.isEmpty { Text(value.projectName).font(.caption).foregroundStyle(.secondary) }
+            if let title = value.projectTitle { ProjectTitleLabel(title).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
             if !value.projectDescription.isEmpty { Text(value.projectDescription).font(.caption).foregroundStyle(.secondary).lineLimit(4) }
         }
     }

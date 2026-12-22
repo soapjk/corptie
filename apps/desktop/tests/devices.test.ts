@@ -10,7 +10,7 @@ import { DeviceDirectory } from '../src/main/directory'
 import { Hub } from '../src/main/hub'
 import { readHealth } from '../src/main/management'
 import { Remote } from '../src/main/remote'
-import { projectRow, searchRow, sessionRow, combine } from '../src/renderer/features/console/inventory'
+import { projectRow, projectTarget, searchRow, sessionRow, combine } from '../src/renderer/features/console/inventory'
 import { outline } from '../src/renderer/features/console/outline'
 import { deviceColor } from '../src/renderer/ui/deviceColors'
 
@@ -187,6 +187,15 @@ test('filtered project, session, archive and search projections never collide ac
   const a = host('A'), b = host('B')
   const record = { id: 'session:s', projectId: 'work:p', workerSessionId: 'logical:s', logicalSessionId: 'logical:s', title: 'Repeated' }
   const projects = [a,b].map(d => projectRow(d, { id: 'work:p', name: 'Repeated' }))
+  assert.deepEqual(projects.map(p => p.device?.id), [a.id, b.id])
+  assert.equal(projects[1].device?.name, 'B')
+  assert.equal(projectRow({ ...a, demo: true }, projects[0]).device, undefined)
+  assert.equal(projectTarget(projects[0]), undefined)
+  const primary = { ...projects[0], maintenanceBranch: 'trunk', maintenanceBranchIsMain: true }
+  assert.equal(projectTarget(primary), undefined)
+  assert.equal(primary.maintenanceBranch, 'trunk')
+  assert.equal(projectTarget({ ...projects[1], maintenanceBranch: 'main', maintenanceBranchIsMain: false }), 'main')
+  assert.equal(projectTarget({ ...projects[1], maintenanceBranch: 'release/2' }), 'release/2')
   const sessions = [a,b].map(d => sessionRow(d, record))
   const child = sessionRow(b, { ...record, id: 'session:t', workerSessionId: 'logical:t', logicalSessionId: 'logical:t', parentLogicalSessionId: record.logicalSessionId })
   const index = outline(projects, [...sessions,child], 'standard', [])

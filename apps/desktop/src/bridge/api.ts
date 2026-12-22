@@ -4,10 +4,11 @@ import type { Management } from './management'
 export type Theme = 'system' | 'light' | 'dark'
 export type Host = { demo: boolean; name: string; scope: string; deviceIcon?: string; online: boolean; chat: boolean; tasks: boolean; search?: boolean; readOnly?: boolean; controls?: boolean; messages?: boolean; automationDetails?: boolean; automationCreation?: boolean; resources?: boolean; worktrees?: boolean }
 export type Boot = { host: Host; floating: string | null; platform: string; label?: { title: string; project: Project } }
-export type Project = { id: string; name: string; deviceName?: string; canCreate?: boolean; maintenanceBranch?: string; icon?: string; updatedAt?: string }
+export type TitleDevice = { id: string; name: string; icon?: string }
+export type Project = { id: string; name: string; device?: TitleDevice; canCreate?: boolean; maintenanceBranch?: string; maintenanceBranchIsMain?: boolean; icon?: string; updatedAt?: string }
 export type Session = {
   id: string; title: string; projectId?: string | null; workerSessionId?: string | null
-  unreadThrough?: number; unread?: boolean; scheduled?: number; paused?: boolean; deviceName?: string; summary?: string; summaryOnly?: boolean; executionStatus?: string; updatedAt?: string; sessionKind?: string; branch?: string
+  unreadThrough?: number; unread?: boolean; scheduled?: number; paused?: boolean; device?: TitleDevice; summary?: string; summaryOnly?: boolean; executionStatus?: string; updatedAt?: string; sessionKind?: string; branch?: string
   logicalSessionId?: string; parentLogicalSessionId?: string
 }
 export type SessionChange = { action: 'rename'; title: string } | { action: 'archive'; archived: boolean }
@@ -119,7 +120,7 @@ export interface Desktop extends Management {
   media(id: string, itemId: string, kind: MediaKind, index: number): Promise<Media>
   receipt(id: string, requestId: string): Promise<string>
   quick(id: string): Promise<string[]>
-  float(id: string, title: string, projectName: string, project: string): Promise<void>
+  float(id: string, title: string, project: Pick<Project, 'id' | 'name' | 'maintenanceBranch' | 'maintenanceBranchIsMain'>): Promise<void>
   windowAction(action: WindowAction): Promise<boolean>
   pair(): Promise<string | null>
   connect(): Promise<void>

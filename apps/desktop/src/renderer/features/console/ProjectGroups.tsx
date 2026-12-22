@@ -2,6 +2,7 @@ import { useRef, type ReactNode, type PointerEvent } from 'react'
 import { Plus } from 'lucide-react'
 import { Badge, IconButton } from '../../ui/common'
 import type { Project } from '../../../bridge/api'
+import { ProjectMarkers } from './ProjectMarkers'
 import type { Group } from './outline'
 
 type Props = {
@@ -70,8 +71,8 @@ export function ProjectGroups({ items, expanded, toggle, reorder, render, create
           }} onPointerMove={move} onPointerUp={() => finish()} onLostPointerCapture={() => finish(true)}
           onClick={e => { if (!ignore.current || e.detail === 0) toggle(p.id); ignore.current = false }}>
           <Badge project={p}/><span className="clip">{p.name}</span>
+          <ProjectMarkers project={p}/>
           {!open && group.unread && <span className="unread" aria-label="有未读会话"/>}
-          {p.deviceName && <span className="device-name clip">{p.deviceName}</span>}
         </button>
         {create && known.has(p.id) && <IconButton label={'在「' + p.name + '」中新建会话'} onClick={() => create(p)}>
           <Plus size={14}/>

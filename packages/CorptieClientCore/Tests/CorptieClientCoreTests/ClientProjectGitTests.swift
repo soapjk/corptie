@@ -136,8 +136,24 @@ struct ClientProjectGitTests {
         let after = try JSONDecoder().decode(ClientProject.self, from: Data(new.utf8))
         #expect(before != after)
         #expect(before.displayName == "Repo")
-        #expect(after.displayName == "Repo · release/2")
+        #expect(after.displayName == "Repo (release/2)")
+        #expect(after.projectTitle.badge == "release/2")
         #expect(after.name == before.name)
+    }
+
+    @Test func targetBadgeUsesTheProjectBindingAndPreservesRawNames() throws {
+        let json = #"{"id":"p","name":"Repo · Blue","status":"active","updatedAt":"now","maintenanceBranch":"trunk","maintenanceBranchIsMain":true}"#
+        var project = try JSONDecoder().decode(ClientProject.self, from: Data(json.utf8))
+        #expect(project.projectTitle == ClientProjectTitle("Repo · Blue"))
+        #expect(project.maintenanceBranch == "trunk")
+        project.applyMaintenanceBranch(.init(name: "main", isMain: false))
+        #expect(project.projectTitle.name == "Repo · Blue")
+        #expect(project.projectTitle.badge == "main")
+        project.applyMaintenanceBranch(.init(name: "trunk", isMain: true))
+        #expect(project.projectTitle.badge == nil)
+        #expect(project.maintenanceBranch == "trunk")
+        #expect(ClientProjectTitle("Repo", maintenanceBranch: "").badge == nil)
+        #expect(ClientProjectTitle("Repo", maintenanceBranch: "release/版本-2.1").badge == "release/版本-2.1")
     }
 
     @Test func oldHostCreationOmitsMaintenanceAndTrackingUsesShortNames() throws {
@@ -159,7 +175,8 @@ struct ClientProjectGitTests {
 
     @Test func routesAndRetryIdentity() async throws {
         for route in [ClientProjectGitAPI.Route.desktop, .pairedDevice] {
-            let host = GitHost([(200, repository), (200, change), (0, ""), (200, success)])
+            let switched = #"{"schemaVersion":1,"ok":true,"maintenanceBranchIsMain":true}"#
+            let host = GitHost([(200, repository), (200, change), (0, ""), (200, switched)])
             let api = ClientProjectGitAPI(transport: try host.transport(), route: route)
             let location: ClientProjectGitLocation = route == .desktop ? .workspace("w") : .directory("/repo")
             var selection = try await api.maintenanceDraft(location)
@@ -172,7 +189,8 @@ struct ClientProjectGitTests {
                 try await api.execute(reviewed)
                 Issue.record("Expected connection loss")
             } catch let error as URLError { #expect(error.code == .networkConnectionLost) }
-            try await api.execute(reviewed)
+            let updated = try await api.execute(reviewed)
+            #expect(updated == ClientProjectBranch(name: "staging", isMain: true))
             let requests = await host.requests
             let prefix = route == .desktop ? "/projects/git/" : "/client/v1/projects/git/"
             #expect(requests.compactMap { $0.url?.path } == ["options","switch-preview","switch","switch"].map { prefix + $0 })

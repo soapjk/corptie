@@ -553,10 +553,10 @@ private struct CompactProjectCard<Content: View>: View {
             HStack(spacing: 6) {
                 HStack(spacing: 6) {
                     ObjectiveAvatarView(objectiveID: project.id, name: project.name, avatarPath: project.avatarPath, size: 14)
-                    Text(project.displayName).font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary).lineLimit(2)
+                    ProjectTitleLabel(project.projectTitle).font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary).lineLimit(2)
                 }
                 if let target = AppStateStore.shared.deviceProjects.target(project.id) {
-                    ProjectDeviceBadge(name: target.host.label)
+                    ProjectTitleDeviceBadge(target.host.titleDevice)
                     Button(L10n("加载任务")) {
                         Task { await AppStateStore.shared.deviceProjects.load(project.id) }
                     }.buttonStyle(.corptieLink)

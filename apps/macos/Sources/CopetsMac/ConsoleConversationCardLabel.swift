@@ -1,4 +1,5 @@
 import SwiftUI
+import CorptieConversation
 
 /// One visual contract for Task and Chat cards; actions remain with their owners.
 struct ConsoleConversationCardLabel<Summary: View>: View {
@@ -26,8 +27,8 @@ struct ConsoleConversationCardLabel<Summary: View>: View {
                     fontSize: 13, weight: .semibold)
                     .font(.system(size: 13, weight: .semibold)).lineLimit(2).help(title)
                 if let session {
-                    if let name = AppStateStore.shared.deviceProjects.deviceName(for: session.id) {
-                        ProjectDeviceBadge(name: name)
+                    if let device = AppStateStore.shared.deviceProjects.titleDevice(for: session.id) {
+                        ProjectTitleDeviceBadge(device)
                     }
                     SessionTitleBadges(session: session)
                 }

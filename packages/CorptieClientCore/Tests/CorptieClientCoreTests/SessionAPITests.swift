@@ -458,6 +458,11 @@ struct SessionAPITests {
             description: "Scope", contributorRoleIds: ["agent:test"]))
         #expect(receipt.kind == "project_create")
         #expect(receipt.entityResult?.projectId == "project:new")
+        #expect(receipt.entityResult?.maintenanceBranch == "trunk")
+        #expect(receipt.entityResult?.maintenanceBranchIsMain == true)
+        let journal = try JSONEncoder().encode(receipt.entityResult)
+        let restored = try JSONDecoder().decode(ClientEntityCommandResult.self, from: journal)
+        #expect(restored == receipt.entityResult)
     }
     @Test func taskCreationUsesScopedRouteAndKeepsStructuredReceipt() async throws {
         let config = URLSessionConfiguration.ephemeral
@@ -797,7 +802,7 @@ private final class SessionProtocol: URLProtocol, @unchecked Sendable {
                 #expect(body?["name"] as? String == "NewProject")
                 #expect(body?["contributorAgentIds"] as? [String] == ["agent:test"])
                 #expect(body?["requestId"] as? String == "project_create1")
-                json = #"{"schemaVersion":1,"requestId":"project_create1","sessionId":"","kind":"project_create","status":"completed","updatedAt":"now","entityResult":{"projectId":"project:new","name":"NewProject"}}"#
+                json = #"{"schemaVersion":1,"requestId":"project_create1","sessionId":"","kind":"project_create","status":"completed","updatedAt":"now","entityResult":{"projectId":"project:new","name":"NewProject","maintenanceBranch":"trunk","maintenanceBranchIsMain":true}}"#
             case ("/client/v1/sessions/logical:conflict/management", _, "GET"),
                  ("/client/v1/sessions/logical:one/management", _, "GET"):
                 let workerID = path.contains("logical:conflict") ? "logical:conflict" : "logical:one"

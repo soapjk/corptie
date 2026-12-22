@@ -271,7 +271,7 @@ struct WarRoomView: View {
                 avatarPath: project.avatarPath,
                 size: 20
             )
-            Text(project.displayName)
+            ProjectTitleLabel(project.projectTitle)
                 .lineLimit(1).truncationMode(.middle)
         }
     }

@@ -105,6 +105,7 @@ public enum TaskDeletionConfirmationPolicy {
 public struct ClientProjectManagement: Decodable, Sendable {
     public struct ProjectDetail: Decodable, Sendable, Equatable {
         public let maintenanceBranch: String?
+        public let maintenanceBranchIsMain: Bool?
         public let id: String
         public let name: String
         public let description: String
@@ -372,6 +373,8 @@ public struct ClientEntityRequest: Codable, Sendable, Equatable {
 
 /// `entityResult` on a receipt; which fields are present depends on `kind`.
 public struct ClientEntityCommandResult: Codable, Sendable, Equatable {
+    public let maintenanceBranch: String?
+    public let maintenanceBranchIsMain: Bool?
     public let logicalSessionId: String?
     public let coordinationEnabled: Bool?
     public let ownershipRevision: Int?
@@ -502,6 +505,7 @@ extension ClientEntityCommandResult {
     private enum CodingKeys: String, CodingKey {
         case logicalSessionId, coordinationEnabled, ownershipRevision, resourceVersion
         case sessionId, workerSessionId, projectId, title, name, archived
+        case maintenanceBranch, maintenanceBranchIsMain
         case status, operationId, state
     }
 
@@ -516,6 +520,8 @@ extension ClientEntityCommandResult {
         projectId = try values.decodeIfPresent(String.self, forKey: .projectId)
         title = try values.decodeIfPresent(String.self, forKey: .title)
         name = try values.decodeIfPresent(String.self, forKey: .name)
+        maintenanceBranch = try values.decodeIfPresent(String.self, forKey: .maintenanceBranch)
+        maintenanceBranchIsMain = try values.decodeIfPresent(Bool.self, forKey: .maintenanceBranchIsMain)
         archived = try values.decodeIfPresent(Bool.self, forKey: .archived)
         status = try values.decodeIfPresent(String.self, forKey: .status)
         operationId = try values.decodeIfPresent(String.self, forKey: .operationId)

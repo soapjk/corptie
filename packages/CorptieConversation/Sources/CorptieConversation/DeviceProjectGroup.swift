@@ -26,9 +26,9 @@ final class DeviceProjectPages<Route> {
     }
 
     @discardableResult
-    func updateBranch(projectID: String, branch: String) -> ProjectPickerItem? {
+    func updateBranch(projectID: String, branch: ClientProjectBranch) -> ProjectPickerItem? {
         guard let index = items.firstIndex(where: { $0.id == projectID }) else { return nil }
-        items[index].maintenanceBranch = branch
+        items[index].applyMaintenanceBranch(branch)
         return ProjectPickerItem(items[index])
     }
 
@@ -55,23 +55,24 @@ final class DeviceProjectPages<Route> {
     }
 }
 
-public struct ProjectPickerItem: Identifiable, Equatable, Sendable {
+public struct ProjectPickerItem: Identifiable, Equatable, Sendable, ClientProjectNaming {
     public let id: String
     public let name: String
-    public let displayName: String
+    public let maintenanceBranchIsMain: Bool?
     /// A selection can outlive the picker's device page and its avatar metadata.
     public private(set) var inventoryProject: ClientProject?
-    let maintenanceBranch: String?
+    public let maintenanceBranch: String?
 
-    public init(id: String, name: String, maintenanceBranch: String? = nil) {
+    public init(id: String, name: String, maintenanceBranch: String? = nil, maintenanceBranchIsMain: Bool? = nil) {
         self.id = id
         self.name = name
         self.maintenanceBranch = maintenanceBranch
-        self.displayName = ClientProjectTitle.display(name, maintenanceBranch: maintenanceBranch)
+        self.maintenanceBranchIsMain = maintenanceBranchIsMain
     }
 
     init(_ project: ClientProject) {
-        self.init(id: project.id, name: project.name, maintenanceBranch: project.maintenanceBranch)
+        self.init(id: project.id, name: project.name, maintenanceBranch: project.maintenanceBranch,
+                  maintenanceBranchIsMain: project.maintenanceBranchIsMain)
         inventoryProject = project
     }
 }

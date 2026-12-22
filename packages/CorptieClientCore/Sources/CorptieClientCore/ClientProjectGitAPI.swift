@@ -179,6 +179,7 @@ public struct ClientProjectGitAPI: Sendable {
     }
 
     private struct Result: Decodable {
+        let maintenanceBranchIsMain: Bool?
         let schemaVersion: Int
         let ok: Bool
     }
@@ -255,7 +256,8 @@ public struct ClientProjectGitAPI: Sendable {
         return .init(projectId: input.projectId, preview: .port(input, value))
     }
 
-    public func execute(_ review: ClientProjectGitReview) async throws {
+    @discardableResult
+    public func execute(_ review: ClientProjectGitReview) async throws -> ClientProjectBranch? {
         guard review.canExecute else { throw ClientConnectionError.invalidResponse }
         let result: Result
         switch review.preview {
@@ -266,5 +268,10 @@ public struct ClientProjectGitAPI: Sendable {
             result = try await post("port", PortWrite(input: input, previewId: preview.previewId, requestId: review.requestId))
         }
         guard result.schemaVersion == 1, result.ok else { throw ClientConnectionError.invalidResponse }
+        if case .change(_, let preview) = review.preview {
+            guard let isMain = result.maintenanceBranchIsMain else { throw ClientConnectionError.invalidResponse }
+            return ClientProjectBranch(name: preview.to, isMain: isMain)
+        }
+        return nil
     }
 }

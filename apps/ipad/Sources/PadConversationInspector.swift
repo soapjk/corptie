@@ -70,7 +70,7 @@ struct PadConversationInspector: View {
                 Text(session.title).font(.title3.bold()).textSelection(.enabled)
             }
             Divider()
-            if let project { LabeledContent("项目", value: project.displayName) }
+            if let project { LabeledContent("项目") { ProjectTitleLabel(project.projectTitle).lineLimit(1) } }
             LabeledContent("主机", value: connection.connectedCloudMacName ?? connection.address)
             if let role = session.roleId, let name = controls.roleNames[role] {
                 LabeledContent("角色", value: name)
@@ -174,7 +174,7 @@ struct PadConversationInspector: View {
                     PadOperationNotifications.shared.track(job.id, resourceName: "Worktree")
                     if let notification = job.notification { PadOperationNotifications.shared.observe(notification) }
                 }
-            }, resident: .init(taskTitle: task?.title ?? "", projectName: project?.displayName ?? "", projectDescription: project?.description ?? "", maintenanceBranch: project?.maintenanceBranch), turnSnapshot: turn.snapshot,
+            }, resident: .init(taskTitle: task?.title ?? "", projectTitle: project?.projectTitle, projectDescription: project?.description ?? "", maintenanceBranch: project?.maintenanceBranch), turnSnapshot: turn.snapshot,
             referenceManagement: references,
             openArtifact: { NotificationCenter.default.post(name: .corptieOpenResource, object: $0) },
             openSession: { id in if let target=permittedDetailSession(id) { workspace.selection=target } })

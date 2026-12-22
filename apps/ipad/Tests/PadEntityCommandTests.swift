@@ -397,19 +397,25 @@ private final class EntityProtocol: URLProtocol, @unchecked Sendable {
 @MainActor @Test func projectMaintenanceUpdatesOnlyTheReviewedInventoryRow() throws {
     func project(_ id: String, _ branch: String, _ updated: String) throws -> ClientProject {
         let json = """
-        {"id":"\(id)","name":"Repo","status":"active","updatedAt":"\(updated)","maintenanceBranch":"\(branch)"}
+        {"id":"\(id)","name":"Repo","status":"active","updatedAt":"\(updated)","maintenanceBranch":"\(branch)","maintenanceBranchIsMain":\(branch == "main")}
         """
         return try JSONDecoder().decode(ClientProject.self, from: Data(json.utf8))
     }
     let workspace = PadWorkspace(defaults: try #require(UserDefaults(suiteName: UUID().uuidString)))
     let p = try project("a", "main", "one"), other = try project("b", "next", "one")
+    #expect(p.projectTitle.badge == nil)
+    #expect(p.maintenanceBranch == "main")
     workspace.projects = [p, other]
     workspace.projectCursor = "more"
-    workspace.acceptMaintenanceBranch("release/2", for: p)
+    workspace.acceptMaintenanceBranch(.init(name: "release/2", isMain: false), for: p)
     #expect(workspace.projectCursor == "more")
-    #expect(workspace.projects.map(\.displayName) == ["Repo · release/2", "Repo · next"])
+    #expect(workspace.projects.map(\.displayName) == ["Repo (release/2)", "Repo (next)"])
+    #expect(workspace.projects[0].projectTitle.badge == "release/2")
+    workspace.acceptMaintenanceBranch(.init(name: "trunk", isMain: true), for: workspace.projects[0])
+    #expect(workspace.projects[0].projectTitle.badge == nil)
+    #expect(workspace.projects[0].maintenanceBranch == "trunk")
     let newer = try project("a", "release/3", "two")
     workspace.projects[0] = newer
-    workspace.acceptMaintenanceBranch("release/2", for: p)
+    workspace.acceptMaintenanceBranch(.init(name: "release/2", isMain: false), for: p)
     #expect(workspace.projects == [newer, other])
 }

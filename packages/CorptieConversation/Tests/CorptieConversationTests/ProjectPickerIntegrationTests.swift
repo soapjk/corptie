@@ -286,7 +286,7 @@ extension ProjectPickerIntegrationTests {
             select: { _ in XCTFail("Opening the project picker changed the role") }) { _, size in
                 Color.clear.frame(width: size, height: size)
             } project: {
-                CreationProjectButton(project, presented: Binding(get: { opened }, set: { opened = $0 }))
+                CreationProjectButton(ClientProjectTitle(project), presented: Binding(get: { opened }, set: { opened = $0 }))
             }
             .environment(\.compactCreationControls, true)
             .frame(width: 268)
@@ -383,7 +383,7 @@ extension ProjectPickerIntegrationTests {
         editor.insertText("  NEEDLE ", replacementRange: editor.selectedRange())
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertTrue(buttons(panel).contains { name($0) == "Needle 2498" })
-        XCTAssertTrue(buttons(panel).contains { name($0) == "Project 2499 · release/Needle" })
+        XCTAssertTrue(buttons(panel).contains { name($0) == "Project 2499 (release/Needle)" })
         for (key, value) in [(125, "\u{f701}"), (125, "\u{f701}"), (36, "\r")] {
             let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero,
                 modifierFlags: key == 125 ? [.function, .numericPad] : [], timestamp: ProcessInfo.processInfo.systemUptime,

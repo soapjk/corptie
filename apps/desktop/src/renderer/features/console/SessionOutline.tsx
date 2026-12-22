@@ -4,6 +4,8 @@ import type { Project, Session } from '../../../bridge/api'
 import { Badge, cn, IconButton, relative } from '../../ui/common'
 import { outline, previewCount, type Mode, type Order } from './outline'
 import type { MenuPoint } from './SessionMenu'
+import { ProjectMarkers } from './ProjectMarkers'
+import { projectTarget } from './inventory'
 import { ProjectGroups } from './ProjectGroups'
 
 function toggle<T>(items: Set<T>, key: T) {
@@ -25,7 +27,7 @@ const Row = memo(function Row({ row, selected, project, card, choose, depth, exp
   const compact = !row.projectId || (discussion && !project)
   const status = row.executionStatus
   const state = row.paused ? '验证暂停' : status && Object.hasOwn(activity, status) ? activity[status] : ''
-  const description = [row.deviceName, project?.name, row.title, row.branch, relative(row.updatedAt)].filter(Boolean).join(' · ')
+  const description = [row.device?.name, project?.name, project && projectTarget(project), row.title, row.branch, relative(row.updatedAt)].filter(Boolean).join(' · ')
   return <div className={cn('session-row', compact ? 'compact' : project || card ? 'listed' : 'grouped')}
     style={depth ? { paddingLeft: Math.min(4,depth) * 12 } : undefined}>
     <button className="session-item" aria-pressed={selected} title={description} aria-haspopup={row.summaryOnly ? undefined : 'menu'}
@@ -40,13 +42,13 @@ const Row = memo(function Row({ row, selected, project, card, choose, depth, exp
           menu({ session: row, origin: e.currentTarget, x: left + 16, y: bottom })
         }
       }} onClick={() => choose(row)}>
-      {project && <><Badge project={project} small/><span className="session-context clip">{project.name}</span></>}
+      {project && <><Badge project={project} small/><span className="session-context clip">{project.name}</span><ProjectMarkers project={project} device={row.device}/></>}
       {pinned && <Pin size={12} aria-label="已置顶"/>}
       {discussion && <MessageCircle size={13}/>}
       <span className="session-title clip">{row.title}
         {card && (row.branch || row.summary) && <small className="clip">{row.branch || row.summary}</small>}
       </span>
-      {row.deviceName && (project || !row.projectId) && <span className="device-name clip">{row.deviceName}</span>}
+      {!project && !row.projectId && row.device && <ProjectMarkers device={row.device}/>}
       {!!row.scheduled && <Clock size={12} aria-label={'自动化 ' + row.scheduled + ' 项'}/>}
       {row.unread && !selected && <span className="unread" aria-label="未读"/>}
       {row.summaryOnly ? <span className="session-status">只读</span> :
@@ -128,7 +130,7 @@ export const SessionOutline = memo(function SessionOutline({ projects, rows, cur
       <section key={project.id} className="project-card" data-project={project.id}>
         <div className="project-heading">
           <Badge project={project}/><strong className="clip">{project.name}</strong>
-          {project.deviceName && <span className="device-name clip">{project.deviceName}</span>}
+          <ProjectMarkers project={project}/>
           {createTask && known.has(project.id) && <IconButton label={'在「' + project.name + '」中新建会话'} onClick={() => createTask(project)}>
             <Plus size={14}/>
           </IconButton>}

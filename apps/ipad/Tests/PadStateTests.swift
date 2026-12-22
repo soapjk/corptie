@@ -145,6 +145,19 @@ struct PadStateTests {
         #expect(linked[1].id == rows[0].id)
     }
 
+    @Test func projectDeviceBadgeMatchesHostIdentityAndKeepsTheFullName() {
+        let connection = PadConnection(additionalHost: true)
+        connection.serverID = UUID().uuidString
+        connection.address = "https://example.invalid:1234"
+        #expect(connection.projectTitleDevice.id == PadWorkspaceDevice.key(connection.serverID))
+        #expect(connection.projectTitleDevice.icon == connection.currentHostIcon)
+        #expect(!connection.projectTitleDevice.name.contains("://"))
+        let host = ClientSharedHost(hostId: UUID(), name: String(repeating: "工作室的 Mac mini ", count: 4))
+        let relay = PadConnection(gateway: connection, host: host)
+        #expect(relay.projectTitleDevice.name == host.name)
+        #expect(relay.projectTitleDevice.id == host.id.uuidString.lowercased())
+    }
+
     @Test func managedDevicesPreserveRelayAccessAndHideAddressesInTheList() {
         let relay = ClientSharedHost(hostId: UUID(), name: "Ubuntu Server")
         let paired = ClientSharedHost(hostId: UUID(), name: "Laptop")

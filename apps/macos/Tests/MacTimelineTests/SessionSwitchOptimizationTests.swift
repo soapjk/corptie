@@ -112,6 +112,9 @@ final class SessionSwitchOptimizationTests: XCTestCase {
             var value = baseline; edit(&value); return value
         }
         XCTAssertNotEqual(baseline, changed { $0.isActive = false })
+        let firstDevice = changed { $0.device = .init(id: "A", icon: .mac, name: "Remote") }
+        XCTAssertNotEqual(baseline, firstDevice)
+        XCTAssertNotEqual(firstDevice, changed { $0.device = .init(id: "B", icon: .mac, name: "Remote") })
         var renamedProject = project; renamedProject.name = "Renamed"
         let renamed = ConsoleProjectOutlineHeader(project: renamedProject, isExpanded: false, isSelected: false,
             isWorking: false, hasUnread: false, toggleExpanded: {}, createTask: {}, actionOwner: owner)
@@ -122,12 +125,14 @@ final class SessionSwitchOptimizationTests: XCTestCase {
         let trace = SessionSwitchTrace.shared
         _ = NSApplication.shared
         let owner = NSObject()
-        let project = Project(id: "project:header-render", workspaceId: "workspace:test", name: "Project",
+        let project = Project(maintenanceBranch: "release/2.x", maintenanceBranchIsMain: false,
+            id: "project:header-render", workspaceId: "workspace:test", name: "Project",
             description: "", status: "active", profile: "general", tags: [], contributorRoleIds: [],
             createdAt: "", updatedAt: "")
         func header(expanded: Bool = false, selected: Bool = false, working: Bool = false,
                     unread: Bool = false) -> ConsoleProjectOutlineHeader {
-            ConsoleProjectOutlineHeader(project: project, isExpanded: expanded, isSelected: selected,
+            ConsoleProjectOutlineHeader(project: project, device: .init(id: "remote", icon: .macMini, name: "Mac mini"),
+                isExpanded: expanded, isSelected: selected,
                 isWorking: working, hasUnread: unread, toggleExpanded: {}, createTask: {}, actionOwner: owner)
         }
         let host = NSHostingView(rootView: header().equatable().id(project.id))

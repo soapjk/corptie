@@ -9,7 +9,7 @@ import { Stream } from './stream'
 
 const field = z.string().nullish().transform(s => s ?? undefined)
 const name = z.string().nullish().transform(s => s || '未命名')
-const project = z.object({ id, name, maintenanceBranch: field, hasAvatar: z.boolean().optional(), updatedAt: field })
+const project = z.object({ id, name, maintenanceBranch: field, maintenanceBranchIsMain: z.boolean().optional(), hasAvatar: z.boolean().optional(), updatedAt: field })
 const session = z.object({ id, title: name, projectId: field, workerSessionId: field, sessionKind: field, logicalSessionId: field,
   parentLogicalSessionId: field, parentWorkerSessionId: field,
   lastAgentMessageSequence: z.int().nullish(), lastReadMessageSequence: z.int().nullish(),

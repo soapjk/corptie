@@ -131,7 +131,11 @@ struct ProjectPickerMenu: View {
                         .foregroundStyle(.secondary)
                         .frame(width: 14).accessibilityHidden(true)
                 }
-                Text(row.title).font(device ? .caption.weight(.medium) : .body)
+                Group {
+                    if let project = row.projectTitle { ProjectTitleLabel(project) }
+                    else { Text(row.title) }
+                }
+                    .font(device ? .caption.weight(.medium) : .body)
                     .foregroundStyle(row.action == .create || device ? Color.secondary : Color.primary)
                     .lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 4)

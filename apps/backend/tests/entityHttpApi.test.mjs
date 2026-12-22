@@ -3247,5 +3247,6 @@ test("desktop branch options require the desktop principal and POST /projects de
   assert.equal(created.statusCode,201);
   assert.equal(created.body.name,"ProjectRepo");
   assert.equal(created.body.maintenanceBranch,"develop");
+  assert.equal(created.body.maintenanceBranchIsMain,false);
   assert.equal((await git("branch","--show-current")).stdout.trim(),"main");
 });

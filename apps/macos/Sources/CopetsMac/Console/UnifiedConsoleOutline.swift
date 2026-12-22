@@ -111,7 +111,7 @@ extension UnifiedConsoleView {
             let task = row.session.isCoordinationShadow ? nil : row.session.workerSessionId.flatMap { entityClient.task($0) }
             ConsoleSidebarSessionRow(row: row, runningChildren: sessionIndexStore.runningChildCount(
                 parentID: row.session.logicalSessionId ?? row.session.external?.logicalSessionId, hierarchyCount: task?.hierarchy?.runningChildCount), task: task,
-                projectName: navigationMode == .sessionList ? row.session.projectId.flatMap { backendClient.appState.project($0)?.displayName } : nil,
+                projectName: navigationMode == .sessionList ? row.session.projectId.flatMap { backendClient.appState.project($0)?.projectTitle } : nil,
                 isActive: sidebarState.isSelected,
                 isSelected: selectionController.presentationSessionID == row.id,
                 select: { openSessionFromUserSelection($0) },
@@ -121,7 +121,7 @@ extension UnifiedConsoleView {
         case .projectChat(let project):
             outlineProjectChatRow(project)
         case .task(let task):
-            hierarchyTaskRow(task, showsHoverFeedback: false, nativeDisclosure: !isShowingWorkerArchive, projectName: navigationMode == .sessionList ? backendClient.appState.project(task.projectId)?.displayName : nil)
+            hierarchyTaskRow(task, showsHoverFeedback: false, nativeDisclosure: !isShowingWorkerArchive, projectName: navigationMode == .sessionList ? backendClient.appState.project(task.projectId)?.projectTitle : nil)
                 .consoleOutlineRowSurface(isSelected: selectedWorkerSessionId == task.id, leadingInset: ConsoleSessionItemLayout.compactLeadingInset, nativeRowHeight: navigationMode == .sessionList ? ConsoleSessionItemLayout.listedTask.height : ConsoleSessionItemLayout.groupedTask.height)
         case .childPage(let parent):
             childPageControl(parent)
@@ -473,7 +473,7 @@ extension UnifiedConsoleView {
     ) -> some View {
         let isExpanded = outlineProjectIsExpanded(project.id)
         return ConsoleProjectOutlineHeader(
-            project: project, workspaceRoot: workspaceRoot, deviceName: deviceProjects.target(project.id)?.host.label,
+            project: project, workspaceRoot: workspaceRoot, device: deviceProjects.titleDevice(for: project.id),
             isExpanded: isExpanded,
             isSelected: selectedProjectId == project.id,
             isWorking: isWorking,
@@ -492,7 +492,7 @@ extension UnifiedConsoleView {
     func outlineProjectChatRow(_ project: Project) -> some View {
         if let session = projectChatSession(for: project.id), let row = sessionIndexStore.row(id: session.id) {
             ConsoleProjectChatRowContent(isActive: sidebarState.isSelected, inProjectOutline: true,
-                row: row, projectName: navigationMode == .sessionList ? project.displayName : nil, isSelected: selectionController.presentationSessionID == session.id) {
+                row: row, projectName: navigationMode == .sessionList ? project.projectTitle : nil, isSelected: selectionController.presentationSessionID == session.id) {
                     guard let current = projectChatSession(for: project.id) else { return }
                     openProjectChat(for: project, session: current)
                 }

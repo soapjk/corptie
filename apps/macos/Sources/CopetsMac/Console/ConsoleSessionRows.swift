@@ -82,7 +82,7 @@ struct ConsoleSessionRow<MenuContent: View>: View {
     var isSelected = false
     var runningChildren = 0
     var task: CorptieWorkerSession? = nil
-    var projectName: String? = nil
+    var projectName: ClientProjectTitle? = nil
     var showsHoverFeedback = true
     var isActive = true
     @ObservedObject var row: SessionRowModel
@@ -125,7 +125,7 @@ struct ConsoleProjectChatRowContent: View {
     var isActive = true
     var inProjectOutline = false
     @ObservedObject var row: SessionRowModel
-    var projectName: String? = nil
+    var projectName: ClientProjectTitle? = nil
     let isSelected: Bool
     let onSelect: () -> Void
 
@@ -161,7 +161,7 @@ struct OutlineActivityLabel: View {
 struct ConsoleTaskRowContent: View {
     var showsHoverFeedback = true
     let task: CorptieWorkerSession
-    var projectName: String? = nil
+    var projectName: ClientProjectTitle? = nil
     var runningChildren = 0
     var session: TaskSession? = nil
     let isSelected: Bool
@@ -181,7 +181,7 @@ struct ConsoleObservedSessionItem: View {
     @ObservedObject var row: SessionRowModel
     var title: String?
     var task: CorptieWorkerSession?
-    var projectName: String?
+    var projectName: ClientProjectTitle?
     var runningChildren = 0
     var showsHoverFeedback = true
     var inProjectOutline = false
@@ -263,7 +263,7 @@ struct ConsoleSessionListItem: View {
     var runningChildren = 0
     var task: CorptieWorkerSession? = nil
     var session: TaskSession? = nil
-    var projectName: String? = nil
+    var projectName: ClientProjectTitle? = nil
     var isSelected = false
     let isUnread: Bool
     let isActive: Bool
@@ -308,10 +308,12 @@ struct ConsoleSessionListItem: View {
     }
 
     @ViewBuilder private var contextLabels: some View {
-        let name = (session?.id ?? task?.id).flatMap { AppStateStore.shared.deviceProjects.deviceName(for: $0) }
-        if let name { ProjectDeviceBadge(name: name) }
         if let projectName {
-            Text(projectName).font(.caption).foregroundStyle(.secondary).frame(maxWidth: 76)
+            ProjectTitleLabel(projectName).font(.caption).foregroundStyle(.secondary)
+                .lineLimit(1).frame(maxWidth: projectName.badge == nil ? 76 : 144)
+        }
+        if let id = session?.id ?? task?.id, let device = AppStateStore.shared.deviceProjects.titleDevice(for: id) {
+            ProjectTitleDeviceBadge(device)
         }
     }
 

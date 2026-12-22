@@ -10,7 +10,7 @@ import { Boundary, useSidebar } from '../../app/Sidebar'
 import { DeviceNotice, DeviceSelector, useDevices } from './Devices'
 import { rawID, scoped, scopeOf } from '../../../bridge/devices'
 import { useInventory, readProjects, readArchive, readSessions } from './useInventory'
-import { sessionRow } from './inventory'
+import { sessionRow, titleDevice } from './inventory'
 import { OutlineOptions } from './OutlineOptions'
 import { AccountIdentity } from '../settings/Account'
 import { ChangeDialog, SessionMenu, type MenuPoint, type MenuAction } from './SessionMenu'
@@ -152,7 +152,7 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
     if (!device) return
     if (row.kind === 'project') {
       const id = row.projectId || row.resourceId
-      if (!projects.items.some(p => p.id === id)) projects.include({ id, name: row.title, deviceName: device.name, canCreate: false })
+      if (!projects.items.some(p => p.id === id)) projects.include({ id, name: row.title, device: titleDevice(device), canCreate: false })
       searching(false)
       setMode('groups')
       setReveal({ project: id })
@@ -161,7 +161,7 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
     if (!row.sessionId) return
     const found = sessions.items.find(s => s.id === row.sessionId || s.logicalSessionId === row.sessionId)
     const item = found ?? { id: row.sessionId, projectId: row.projectId, title: row.title,
-      deviceName: device.demo ? undefined : device.name, summaryOnly: !!device.readOnly || device.messages === false }
+      device: titleDevice(device), summaryOnly: !!device.readOnly || device.messages === false }
     if (!found) sessions.include(item)
     choose(item)
     if (row.kind === 'message') setAnchor({ session: item.id, id: row.resourceId, nonce: Date.now() })
@@ -308,14 +308,14 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
     <Boundary name="会话栏宽"/>
     <main className="thread-area">
       {archive ? <div className="empty archive-preview">
-        <h2>{summary?.title || '归档会话'}</h2><p>{summary?.deviceName}</p>
+        <h2>{summary?.title || '归档会话'}</h2><p>{summary?.device?.name}</p>
         <p>{summary?.summary || summary?.updatedAt}</p>
         {summary ? summary.summaryOnly ? <p>归档 · 只读，请在对应设备恢复或删除。</p> :
           summary.projectId && summary.sessionKind !== 'projectChat' &&
           <button disabled={creating} onClick={() => prompt({ session: summary, action: 'restore' })}>恢复会话</button>
           : <p>选择归档会话查看摘要</p>}
       </div> : current?.summaryOnly ? <div className="empty archive-preview">
-        <h2>{current.title}</h2><span>{current.deviceName} · 只读</span><p>{current.summary || current.updatedAt}</p>
+        <h2>{current.title}</h2><span>{current.device?.name} · 只读</span><p>{current.summary || current.updatedAt}</p>
       </div> : current && device && device.messages !== false && !device.readOnly ? <Conversation key={current.id + '/' + reload}
           item={current} updateRow={sessions.patch} openFloating={openFloating === current.id} floatingDone={floatingDone}
           project={currentProject} {...onDevice} anchor={anchor?.session === current.id ? anchor : undefined}

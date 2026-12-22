@@ -347,7 +347,7 @@ struct NewSessionCreationSheet: View {
                 .foregroundStyle(.secondary)
             if let fixedProject {
                 selectedRow(
-                    title: fixedProject.displayName,
+                    title: fixedProject.name, project: fixedProject.projectTitle,
                     subtitle: fixedProject.description.isEmpty ? fixedProject.status : fixedProject.description,
                     systemImage: "target"
                 )
@@ -361,7 +361,7 @@ struct NewSessionCreationSheet: View {
             } else {
                 List(client.projects, selection: $selectedProjectId) { project in
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(project.displayName).font(.body.weight(.medium))
+                        ProjectTitleLabel(project.projectTitle).font(.body.weight(.medium))
                         Text(project.description.isEmpty ? project.status : project.description)
                             .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     }
@@ -477,11 +477,13 @@ struct NewSessionCreationSheet: View {
         }
     }
 
-    private func selectedRow(title: String, subtitle: String, systemImage: String) -> some View {
+    private func selectedRow(title: String, project: ClientProjectTitle? = nil, subtitle: String, systemImage: String) -> some View {
         HStack(spacing: 10) {
             Image(systemName: systemImage).foregroundStyle(Color.accentColor)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.body.weight(.semibold))
+                Group {
+                    if let project { ProjectTitleLabel(project) } else { Text(title) }
+                }.font(.body.weight(.semibold))
                 Text(subtitle).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
