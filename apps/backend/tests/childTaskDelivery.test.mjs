@@ -80,6 +80,10 @@ for (const policyVersion of [1, 2]) {
 }
 
 async function workingFile(f, title, content = title, extra = {}) {
+  if (!f.store.getLogicalSession(f.child.id)?.activeBinding) {
+    f.store.createLogicalSessionRoute({ logicalSessionId:f.child.id, legacySessionId:"session:child",
+      providerId:f.store.getSession("session:child").external.provider, providerThreadId:"thread:child", boundCwd:f.directory });
+  }
   return (await f.artifacts.create({actorId:f.agent.agentId, sessionId:"session:child"},
     {title,content,idempotencyKey:`working:${title}`, ...extra}));
 }
@@ -279,10 +283,7 @@ test("child acceptance waits for the active turn and replays the same delivery w
   const sessionId = "session:child", logicalSessionId = f.child.id;
   const file = await workingFile(f, "Result");
   reply(f, fileLink(f, file));
-  f.store.createLogicalSessionRoute({
-    logicalSessionId, legacySessionId: sessionId, providerId: "codex-app-server",
-    providerThreadId: "thread:child", boundCwd: f.directory, sessionName: "Child"
-  });
+  assert.ok(f.store.getLogicalSession(logicalSessionId).activeBinding);
   f.store.upsertSession({ ...f.store.getSession(sessionId), status: "running" });
   const receipt = await f.issue("finish");
   const complete = () => f.accept(receipt);
@@ -325,8 +326,7 @@ test("shadow reclamation cleans working files without a user completion approval
     VALUES(?,?,?,?,0,?,?)`, ["review:one", "session:parent", "logical:shadow", "review-turn", "技术验收通过", now]);
   f.store.db.run(`INSERT INTO coordination_shadow_reclamation(worker_session_id,main_session_id,shadow_session_id,report_id,phase,recovery_json,created_at,updated_at)
     VALUES(?,?,?,?,'delivery',?,?,?)`, [f.child.id, "session:parent", "logical:shadow", "review:one", evidence, now, now]);
-  const route = f.store.createLogicalSessionRoute({logicalSessionId:f.child.id,legacySessionId:'session:child',
-    providerThreadId:'delivery-child',providerId:'codex-app-server',sessionKind:'worker',projectId:f.project.id,boundCwd:'/tmp'});
+  const route = f.store.getLogicalSession(f.child.id);
   assert.equal(route.parentLogicalSessionId, 'session:parent');
   assert.equal(f.store.getSessionOwnership(route.logicalSessionId).parentLogicalSessionId, f.parent.id);
   const operation = await f.service.requestShadowDelivery(f.child.id);
@@ -456,7 +456,7 @@ test("an Artifact create already preparing bytes cannot land in a retired child"
   const result=await f.accept(await f.issue());
   const created=await creating;const final=await settled(f,result.childDelivery.operationId);
   if(final.state==="completed") {
-    assert.equal(f.store.selectOne("SELECT COUNT(*) AS count FROM artifacts WHERE bound_worker_session_id=?",[f.child.id]).count,0);
+    assert.equal(f.store.selectOne("SELECT COUNT(*) AS count FROM artifacts WHERE bound_session_id=?",[f.child.id]).count,0);
   } else {
     assert.ok(f.store.getWorkerSession(f.child.id));
     assert.equal(final.state,"blocked");
@@ -1328,7 +1328,9 @@ for (const afterLocalErase of [false,true]) test(`startup resumes nested deletio
   const f=await fixture(t);
   const {childDelivery}=await f.accept(await f.issue('local-checkpoint'));
   const id=childDelivery.operationId, current=await f.service.getOperation(id);
-  const deletion=f.store.beginWorkerSessionDeletionOperation(f.child.id,{actor:{type:'child_delivery',id}},'checkpoint');
+  const deletion=f.store.beginWorkerSessionDeletionOperation(f.child.id,{actor:{type:'child_delivery',id},
+    target:{version:1,workerSessionId:f.child.id,parentWorkerSessionId:f.parent.id,projectId:f.project.id,
+      bindingRevision:null,sessionIds:[f.child.id],artifactIds:[]}},'checkpoint');
   const pass=await f.service.store.claimWorkerSessionDeletionPass(deletion.operationId);
   f.store.updateWorkerSessionDeletionOperation(deletion.operationId,{state:'running',stage:'session_cleanup'});
   f.store.markWorkerSessionWorktreeRemoved(f.child.id);

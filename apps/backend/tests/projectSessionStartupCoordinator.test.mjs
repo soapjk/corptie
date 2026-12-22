@@ -47,10 +47,10 @@ async function failBeforeAllocation(f, providerId = "codex-app-server") {
 }
 
 function failedStartupDeletion(store) {
-  const { inspectTaskWorktree } = createTaskWorktreeOperations({ store });
+  const { inspectWorkerSessionWorktree } = createTaskWorktreeOperations({ store });
   const deletion = new TaskDeletionService({ store,
     authorize: ({ actor, task }) => store.readWorkerSessionDeletionAuthorization(actor, task.id),
-    inspectWorktree: inspectTaskWorktree,
+    inspectWorktree: inspectWorkerSessionWorktree,
     removeWorktree: async () => assert.fail("No Git deletion"),
     deleteSession: async () => assert.fail("No Provider deletion"),
     handleArtifacts: async ({ artifacts, disposition }) => {
@@ -194,7 +194,7 @@ for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
 }
 
 test("desktop retries a failed role task once and leaves the initial message to the composer", async () => {
-  const f = await fixture();
+  const f = await fixture({ desktop: true });
   try {
     const store = projectWorkspaceTestStore(f.store);
     const projectService = new ProjectApplicationService({ store });
@@ -326,11 +326,12 @@ async function initializeFixture(store, directory, overrides) {
     store.createLogicalSessionRoute({ logicalSessionId:parent.id, legacySessionId:parent.id, providerSessionId:"provider:parent",
       providerThreadId:"thread:parent", providerId:"codex-app-server", sessionKind:"worker", projectId:project.id, boundCwd:directory });
   }
+  const workerSessionId = overrides.desktop ? "session:017942fa-93ec-4628-86bb-bb6a038b79da" : "session:one";
   const task = (await projectService.createWorkerSession({
     ...(parent ? { parentWorkerSessionId: parent.id } : {}),
-    id: "session:one", projectId: project.id, title: "Authoritative_startup",
+    id: workerSessionId, projectId: project.id, title: "Authoritative_startup",
     mainAgentId: agent.agentId
-  }, overrides.desktop ? { creationPending: true, creationOrigin: { originType: "direct_user", operationId: "session:one" } } : {}));
+  }, overrides.desktop ? { creationPending: true, creationOrigin: { originType: "direct_user", operationId: workerSessionId } } : {}));
   store.createSession({
     id: "provider:source", title: "Source", provider: "codex-app-server",
     agentId: agent.agentId, sessionKind: "projectChat", projectId: project.id,
@@ -468,8 +469,8 @@ function input(key = "start:one") {
 test("upgrading v44 adds the missing service tier before starting a project session", async () => {
   const f = await fixture();
   try {
-    f.store.db.run("ALTER TABLE project_session_startup_operations DROP COLUMN requested_service_tier");
     prepareLegacySchemaFixture(f.store.db);
+    f.store.db.run("ALTER TABLE project_session_startup_operations DROP COLUMN requested_service_tier");
     f.store.db.run("PRAGMA user_version = 44");
 
     assert.equal(f.store.migrate(), true);
@@ -1315,6 +1316,9 @@ test("failed child resumes the same deletion after a changed worktree is restore
     const id = receipt.operation.operationId;
     await deletion.inFlight.get(id);
     assert.equal((await deletion.getOperation(id)).errorCode,"STARTUP_WORKTREE_CHANGED");
+    assert.equal(receipt.operation.input.reservation.sessionId, f.task.id);
+    assert.equal(await port.readWorkerSessionDeletionAuthorization({ type: "startup_cleanup", id: "startup:unrelated" }, f.task.id), false);
+    assert.equal(f.store.getSession(f.task.id), null);
     assert.equal(removals,0);
     changed = false;
     const application = new ProjectSessionStartApplicationService({store:port,coordinator:f.service,providerRegistry:{supports:()=>true}});
@@ -1327,6 +1331,7 @@ test("failed child resumes the same deletion after a changed worktree is restore
     assert.equal(receipt.operation.operationId,id);
     assert.equal((await deletion.getOperation(id)).state,"succeeded");
     assert.equal(removals,1);
+    assert.equal(f.store.selectOne("SELECT 1 FROM sessions WHERE id=?", [f.task.id]), null);
     assert.equal(f.store.selectOne("SELECT deletion_status FROM logical_sessions WHERE session_kind='worker' AND logical_session_id=?",[f.task.id]).deletion_status,"deleted");
   } finally { await cleanup(f); }
 });
@@ -1538,7 +1543,12 @@ test("worktree retirement queues native erasure and releases the startup reserva
     assert.equal(job.threads[0].providerSessionId, "provider:worker:1");
     while (job.historyPage != null) job = await store.drainSessionErasurePage(sessionId);
     assert.equal(f.store.selectOne("SELECT 1 FROM sessions WHERE id=?", [sessionId]), null);
-    assert.equal(f.store.selectOne("SELECT 1 FROM logical_sessions WHERE logical_session_id=?", [logicalSessionId]), null);
+    const retired = f.store.selectOne("SELECT legacy_session_id,active_thread_id,active_workspace_id,deleted_at FROM logical_sessions WHERE logical_session_id=?", [logicalSessionId]);
+    assert.ok(retired.deleted_at);
+    assert.equal(retired.legacy_session_id, null);
+    assert.equal(retired.active_thread_id, null);
+    assert.equal(retired.active_workspace_id, null);
+    assert.equal(f.store.getWorkerSession(logicalSessionId), null);
     assert.equal(f.store.selectOne("SELECT 1 FROM logical_sessions WHERE session_kind='worker' AND legacy_session_id=?", [sessionId]), null);
     assert.ok(f.store.getSession("provider:source"));
   } finally { await cleanup(f); }

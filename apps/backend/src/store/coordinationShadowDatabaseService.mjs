@@ -104,10 +104,14 @@ export class CoordinationShadowDatabaseService {
     let more;
     do {
       const rows = this.store.selectAll(`SELECT ${probe ? "1" : "mm.*"} FROM logical_sessions l
-        CROSS JOIN sessions s ON s.id=l.legacy_session_id
         CROSS JOIN session_mailbox_messages mm INDEXED BY idx_session_mailbox_pending
           ON mm.recipient_session_id=l.logical_session_id
         CROSS JOIN agent_operations op ON op.operation_id=mm.operation_id
+        -- Retiring a worker detaches its projection. The pending operation still
+        -- names the exact former recipient, even for a migrated session ID.
+        CROSS JOIN sessions s ON s.id=op.session_id AND s.project_id=l.project_id
+          AND (s.id=l.legacy_session_id OR (l.legacy_session_id IS NULL AND l.deleted_at IS NOT NULL
+            AND s.deleted_at IS NOT NULL AND s.session_kind='worker' AND l.logical_session_id=?))
         WHERE l.logical_session_id IN (?,?,?) AND l.session_kind='worker' AND mm.disposition='pending' AND mm.channel_delivery_id IS NULL
         AND mm.adopted_turn_id IS NULL AND op.target_turn_id IS NULL AND op.started_at IS NULL
         AND COALESCE(json_extract(op.source_json,'$.mailboxDispatchAttempted'),0)=0
@@ -115,7 +119,7 @@ export class CoordinationShadowDatabaseService {
         AND json_extract(mm.authorization_json,'$.purpose') IN
           ('shadow_request','shadow_requirement','shadow_report','parent_report','shadow_decision','shadow_delivery_blocked','checklist_continuation','checklist_decision_answer','verification_continuation')
         AND mm.recipient_session_id<>? ${probe ? "LIMIT 1" : "ORDER BY mm.sequence LIMIT 100"}`,
-        [mainId, target.row?.shadow_session_id ?? null, previousShadowId, target.sessionId ?? ""]);
+        [previousShadowId, mainId, target.row?.shadow_session_id ?? null, previousShadowId, target.sessionId ?? ""]);
       if (probe) return rows.length > 0;
       if (!rows.length) return;
       if (target.status !== "ready") { if (target.status === "recovering") void this.requestRecovery(mainId); return; }

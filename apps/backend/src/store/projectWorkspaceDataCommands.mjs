@@ -474,8 +474,10 @@ export const projectWorkspaceDataHandlers={
   const task=store.getWorkerSession(workerSessionId);if(!task)return false;
   if(actor?.type==='user')return isTaskDeletionUser(actor);
   if (actor?.type === "startup_cleanup") {
-    const latest = store.selectOne("SELECT startup_operation_id,state,initial_turn_state FROM project_session_startup_operations WHERE worker_session_id=? ORDER BY rowid DESC LIMIT 1",[workerSessionId]);
-    return Boolean(task.parent_logical_session_id && task.creation_state === "failed" && !task.legacy_session_id &&
+    const latest = store.selectOne(`SELECT startup_operation_id,state,initial_turn_state,reserved_session_id,project_id
+      FROM project_session_startup_operations WHERE worker_session_id=? ORDER BY rowid DESC LIMIT 1`, [workerSessionId]);
+    return Boolean(task.parent_logical_session_id && task.creation_state === "failed" && !task.active_thread_id &&
+      latest?.project_id === task.project_id && (!task.legacy_session_id || task.legacy_session_id === latest.reserved_session_id) &&
       latest?.startup_operation_id === actor.id && latest.initial_turn_state !== "accepted" &&
       ["failed_compensated","failed_manual_cleanup"].includes(latest.state) &&
       !store.selectOne(`SELECT 1 FROM logical_sessions t WHERE t.parent_logical_session_id=? AND ${primaryWorker} AND t.deletion_status IS NOT 'deleted' LIMIT 1`,[workerSessionId]));

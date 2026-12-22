@@ -2423,7 +2423,7 @@ export class ArtifactService {
         const version = entry.versions.find(value => value.version === reference.pinnedVersion);
         if (!version || (reference.pinnedHash != null && reference.pinnedHash !== version.contentHash)) continue;
         if (reference.revokedAt) {
-          if (reference.sessionId && this.store.getSession(reference.sessionId)?.projectId !== context.projectId) continue;
+          if (reference.sessionId && !this.store.records.artifact.revokedTargetInProject(reference.sessionId, context.projectId)) continue;
         } else {
           if (!reference.sessionId) continue;
           const target = this.store.records.artifact.referenceTarget(reference.sessionId, { projection: true });

@@ -227,10 +227,8 @@ test("local private PNG import and paired reads retain the same grant across a l
   await assert.rejects(page("ipad"), { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
   assert.equal((await page("iphone", main, { referenceId: grant.referenceId, readId: "new-grant" })).contentHash, contentHash);
   retireWorkerFixture(store, main.logicalSessionId);
-  // Either the Session projection or the joined grant guard must catch
-  // inconsistent historical ownership before bytes reach the client.
-  await assert.rejects(page("ipad", main, { referenceId: grant.referenceId }),
-    error => ["DETAIL_SCOPE_CHANGED", "ARTIFACT_NOT_FOUND_OR_FORBIDDEN"].includes(error.code));
+  // Retirement invalidates the paired device’s Session scope before reading a grant.
+  await assert.rejects(page("ipad", main, { referenceId: grant.referenceId }), { code: "SESSION_NOT_FOUND" });
   await assert.rejects(save(), { code: "ARTIFACT_REFERENCE_TARGET_FORBIDDEN" });
   t.diagnostic(JSON.stringify({ localPrivateCreate: first.counts, localPrivateRetry: retried.counts }));
 });
@@ -711,7 +709,10 @@ for (const change of ["route", "permissions", "ownership revision", "active Work
   await assert.rejects(screenshotTool(f, key), error =>
     ["ARTIFACT_SESSION_BINDING_INVALID", "ARTIFACT_TASK_FORBIDDEN", "SESSION_BINDING_CHANGED"].includes(error.code));
   assert.ok(preparedID);
-  if (change === "active Worker") assert.equal(f.store.getLogicalSession(f.main.logicalSessionId).legacySessionId, null);
+  if (change === "active Worker") {
+    assert.equal(f.store.getLogicalSession(f.main.logicalSessionId), null);
+    assert.equal(f.store.getLogicalSessionByLegacySessionId(f.main.sessionId), null);
+  }
   else assert.equal(f.store.getLogicalSessionByLegacySessionId(f.main.sessionId).activeBinding.bindingId,
     change === "route" ? "binding:new" : f.main.bindingId);
   for (const table of ["artifacts", "artifact_versions", "artifact_references", "artifact_worker_create_operations"]) {
@@ -744,7 +745,7 @@ for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
     assert.throws(() => messageDomainHandlers.admitUserMessage(store, {
       sessionId: session.id, binding, deliveryId, messageId, agentId: session.agentId, text: "stale",
       content: { text: "stale", images: [image] }, source: { type: "desktop" }
-    }), { code: "MESSAGE_IMAGE_UNAVAILABLE" });
+    }), { code: "SESSION_UNAVAILABLE" });
     assert.equal(store.getMessageDelivery(deliveryId), null);
     assert.equal(store.getAgentTask(messageId), null);
     // Archiving retains historical reads. Detaching the projection removes its audience.

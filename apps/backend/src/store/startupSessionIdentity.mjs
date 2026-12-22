@@ -15,6 +15,9 @@ export function reserveStartupSession(store, { task, projectId, agentId, provide
       WHERE id=? AND project_id=? AND session_kind='worker' AND deleted_at IS NULL AND archived=0
         AND json_extract(raw_json,'$.awaitingStartupBinding')=1`, [providerId, agentId, reason, id, projectId]);
     if (store.db.getRowsModified() !== 1) throw conflict();
+    // Retry reuses the original projection. Reopen its reservation in the
+    // allocation transaction before the provider can attach the new route.
+    if (task.creation_state === "failed") store.setWorkerSessionCreationState(task.id, "pending");
     return id;
   }
   const agent = store.getAgent(agentId);
@@ -83,14 +86,15 @@ function lookupReservation(store, sessionId, retired) {
     [sessionId, retired ? 1 : 0, retired ? "delete_failed" : null]);
 }
 
-// This narrower proof is needed for DELETE /sessions/:id. Only the empty
-// placeholder and its otherwise unused allocation may be retired together.
-export function emptyFailedStartup(store, workerSessionId, sessionId, { retired = false } = {}) {
+// Only an empty placeholder may be retired. Automatic child cleanup must
+// also match the latest startup operation for that child.
+export function emptyFailedStartup(store, workerSessionId, sessionId, { retired = false, childStartupId = null } = {}) {
   const reservation = lookupReservation(store, sessionId, retired);
-  if (!reservation || reservation.workerSessionId !== workerSessionId) return null;
+  if (!reservation || reservation.workerSessionId !== workerSessionId
+      || (childStartupId && reservation.startupOperationId !== childStartupId)) return null;
   const empty = store.selectOne(`SELECT 1 FROM logical_sessions t JOIN sessions s ON s.id=t.legacy_session_id
     WHERE t.session_kind='worker' AND t.logical_session_id=? AND s.id=? AND s.status='failed' AND t.creation_state='failed'
-      AND t.parent_logical_session_id IS NULL AND t.execution_status='idle' AND t.processing_source IS NULL
+      AND (t.parent_logical_session_id IS NOT NULL)=? AND t.execution_status='idle' AND t.processing_source IS NULL
       AND NOT EXISTS(SELECT 1 FROM logical_sessions WHERE session_kind='worker'
         AND parent_logical_session_id=t.logical_session_id AND deletion_status IS NOT 'deleted')
       AND NOT EXISTS(SELECT 1 FROM coordination_shadow_sessions WHERE main_session_id=t.logical_session_id)
@@ -107,7 +111,7 @@ export function emptyFailedStartup(store, workerSessionId, sessionId, { retired 
       AND NOT EXISTS(SELECT 1 FROM project_session_startup_bindings WHERE worker_session_id=t.logical_session_id
         AND (status IS NOT 'failed' OR retired_at IS NULL))
       AND NOT EXISTS(SELECT 1 FROM artifact_references WHERE session_id=s.id)`,
-    [workerSessionId, sessionId, reservation.startupOperationId]);
+    [workerSessionId, sessionId, Number(Boolean(childStartupId)), reservation.startupOperationId]);
   if (!empty) return null;
   if (reservation.startupOperationId.startsWith("execution-space:")) {
     // A failed private copy can be reclaimed by the sandbox coordinator only
@@ -136,10 +140,11 @@ export function emptyFailedStartup(store, workerSessionId, sessionId, { retired 
         && !store.selectOne("SELECT 1 FROM git_worktrees WHERE created_by_startup_operation_id=?", [op.startup_operation_id]);
     }
     // A provider may fail after allocation. Only discard a pre-turn reservation
-    // with durable compensation evidence. The deletion never removes Git files.
+    // with durable compensation evidence. Worktree cleanup has its own checks.
     const result = parseJson(op.compensation_result_json, null);
     const allocation = parseJson(op.allocation_json, null);
-    if (op.dispatch_initial_turn || !op.worktree_id || allocation?.worktreeId !== op.worktree_id
+    if ((op.dispatch_initial_turn && op.startup_operation_id !== childStartupId)
+        || !op.worktree_id || allocation?.worktreeId !== op.worktree_id
         || allocation.repositoryId !== op.repository_id || allocation.createdByStartupOperationId !== op.startup_operation_id
         || !Array.isArray(result?.completedSteps) || !result.completedSteps.includes("task_claim_released")) return false;
     if ((op.provider_binding_id || op.error_stage !== "session_creation")

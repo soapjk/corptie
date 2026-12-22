@@ -51,12 +51,18 @@ async function fixture(t, providerId = "codex-app-server") {
     workspaceId: store.getGitRepository(repositoryId).workspaceId });
   const parent = store.createWorkerSession({ projectId: project.id, title: "Parent", mainAgentId: role.agentId });
   let sessions = 0;
-  const open = (name, workerSessionId, cwd = main) => {
+  const open = (name, workerSessionId, workspace) => {
+    const cwd = workspace?.canonicalWorktreePath ?? main;
     const id = workerSessionId ?? `provider:${name}`;
-    store.createSession({ id, title: name, agentId: role.agentId, provider: providerId, projectId: project.id,
-      workerSessionId, sessionKind: workerSessionId ? "worker" : "projectChat", cwd, deferWorkerSessionProjection: true });
+    const projection = { id, title: name, agentId: role.agentId, provider: providerId, projectId: project.id,
+      workerSessionId, sessionKind: workerSessionId ? "worker" : "projectChat", cwd, status: "idle" };
+    if (workerSessionId) {
+      assert.equal(store.getSession(id).awaitingStartupBinding, true);
+      store.upsertSession(projection, { allowCreate: false });
+    } else store.createSession(projection);
     store.createLogicalSessionRoute({ logicalSessionId: workerSessionId ?? `logical:${name}`, legacySessionId: id,
       sessionKind: workerSessionId ? "worker" : "projectChat", projectId: project.id,
+      worktreeId: workspace?.worktreeId, repositoryId: workspace?.repositoryId,
       providerThreadId: name, providerSessionId: `provider:${name}`, providerId, boundCwd: cwd, sessionName: name });
     core.bindSession({ agentId: role.agentId, sessionId: id });
     return store.getSession(id);
@@ -71,7 +77,7 @@ async function fixture(t, providerId = "codex-app-server") {
     inspectWorktree: input => preparer.inspect(input),
     onChanged: (type, payload) => dispatch?.onRuntimeEvent(type, payload),
     providerProjectSessionPort: {
-      createSession: async ({ workerSessionId, workspace }) => open(`worker${++sessions}`, workerSessionId, workspace.canonicalWorktreePath),
+      createSession: async ({ workerSessionId, workspace }) => open(`worker${++sessions}`, workerSessionId, workspace),
       bindWorkspace: async binding => ({ providerBindingId: binding.providerBindingId,
         bindingGeneration: binding.bindingGeneration, providerResourceId: `resource:${binding.providerBindingId}`,
         canonicalWorkingDirectory: binding.workingDirectory, trustedContextHash: binding.trustedContextHash,
@@ -143,7 +149,7 @@ for (const invalid of ["missing_proof", "ambiguous_proof", "unavailable_inventor
     // test database so the Worker reads the same missing or inconsistent proof.
     if (invalid === "missing_proof") f.store.db.run("DELETE FROM project_session_startup_receipts");
     if (invalid === "ambiguous_proof") {
-      f.store.db.run("DROP INDEX idx_project_session_startup_ready_task");
+      f.store.db.run("DROP INDEX idx_project_session_startup_ready_worker");
       for (const table of ["project_session_startup_operations","project_session_startup_receipts"]) {
         const proof = f.store.selectOne(`SELECT * FROM ${table} LIMIT 1`);
         const duplicate = { ...proof, startup_operation_id:"startup:duplicate" };

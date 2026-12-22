@@ -74,11 +74,13 @@ export function runVersionedMigrations({ db, runInTransaction, migrateLegacy, on
     report(phase);
     try {
       const { baseTables, baseObjects } = require("./freshSchema49.mjs");
+      const { seedSceneTemplates } = require("./sceneSchema.mjs");
       runInTransaction(() => {
         if (inspectSchemaSource(db, target).populated) throw new Error("Database changed before installation");
         db.run(baseTables);
         invoke(baseline.install, db);
         db.run(baseObjects);
+        seedSceneTemplates(db);
         invoke(baseline.verify, db);
         verifyStartupSchema(db, baseline.version);
         writeSchemaVersion(db, baseline.version);

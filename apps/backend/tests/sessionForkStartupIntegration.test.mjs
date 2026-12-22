@@ -162,9 +162,11 @@ async function fixture(t, { rejectProvider = false, childSource = false, duringF
   const gitWorkspaces = new GitWorkspaceManager({ store });
   const actions = createRepositoryActionHandlers({ store, gitWorkspaces });
   const repositoryApplicationService = new RepositoryApplicationService({
-    ...actions, resolveRepository: actions.resolveRepositoryContext,
+    resolveRepository: actions.resolveRepositoryContext,
     inspectWorkspaces: (repo, options) => gitWorkspaces.repositoryStatusForPath(repo.mainPath, repo.id, options),
-    inspectWorkspacePushStatus: assert.fail, inspectDevelopmentService: assert.fail
+    inspectWorkspacePushStatus: assert.fail, inspectDevelopmentService: assert.fail,
+    performDevelopmentServiceAction: actions.performRepositoryDevelopmentServiceAction,
+    performWorkspaceAction: actions.performRepositoryWorkspaceAction
   });
   const snapshotBuilder = new RepositorySourceSnapshotBuilder();
   const code = new ProjectCodeSearchApplicationService({

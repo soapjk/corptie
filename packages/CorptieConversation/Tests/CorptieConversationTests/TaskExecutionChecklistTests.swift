@@ -171,15 +171,14 @@ struct TaskExecutionChecklistTests {
             }
         }
     }
-    private func clickHeaderButton(_ id: String, host: NSView, window: NSWindow) throws {
+    private func clickHeaderButton(fromTrailingEdge distance: CGFloat, host: NSView, window: NSWindow) throws {
         host.layoutSubtreeIfNeeded()
-        let button = try #require(conversationTestControls(host).first {
-            $0.role == .button && $0.identifier == "task-execution-checklist.\(id)"
-        })
-        let frame = try #require((button.element as AnyObject).accessibilityFrame?())
-        let target = window.convertFromScreen(frame)
-        let location = NSPoint(x: target.midX, y: target.midY)
-        try #require(!target.isEmpty && host.bounds.contains(host.convert(location, from: nil)))
+        window.displayIfNeeded()
+        // The header is 20 pt high. Both trailing controls have an 18 pt hit area,
+        // with 6 pt between them. Derive the window point from the card itself.
+        let point = NSPoint(x: host.bounds.maxX - distance, y: host.isFlipped ? 10 : host.bounds.maxY - 10)
+        let location = host.convert(point, to: nil)
+        try #require(host.bounds.contains(point))
         for (number, type) in [NSEvent.EventType.leftMouseDown, .leftMouseUp].enumerated() {
             let event = try #require(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
@@ -192,16 +191,17 @@ struct TaskExecutionChecklistTests {
         let value = try plan(count: 200)
         var commands: [ExecutionChecklistCommand] = []
         let host = NSHostingView(rootView: TaskExecutionChecklist(plan: value, width: 520) { commands.append($0) }
-            .frame(width: 520, height: 240, alignment: .topLeading)
-            .environment(\.accessibilityEnabled, true))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 240),
-            styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false; window.contentView = host
+            .frame(width: 520))
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 520, height: 240))
+        host.frame = NSRect(x: 0, y: 0, width: 520, height: host.fittingSize.height)
+        container.addSubview(host)
+        let window = NSWindow(contentRect: container.bounds, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.contentView = container
         window.makeKeyAndOrderFront(nil)
         defer { window.orderOut(nil); window.contentView = nil }
         try await Task.sleep(for: .milliseconds(80))
         host.layoutSubtreeIfNeeded(); window.displayIfNeeded()
-        try clickHeaderButton("close", host: host, window: window)
+        try clickHeaderButton(fromTrailingEdge: 9, host: host, window: window)
         try await Task.sleep(for: .milliseconds(60))
         #expect(commands.count == 1)
         #expect(commands.first?.action == "close")
@@ -222,20 +222,22 @@ struct TaskExecutionChecklistTests {
         }
         let host = NSHostingView(rootView: TaskExecutionChecklist(plan: value, width: 520,
             compactSummary: "当前事项") { _ in Issue.record("Disclosure must not submit operations") }
-            .frame(width: 520)
-            .environment(\.accessibilityEnabled, true))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 240),
-            styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false; window.contentView = host
+            .frame(width: 520))
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 520, height: 240))
+        host.frame = NSRect(x: 0, y: 0, width: 520, height: host.fittingSize.height)
+        container.addSubview(host)
+        let window = NSWindow(contentRect: container.bounds, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.contentView = container
         window.makeKeyAndOrderFront(nil)
         defer { window.orderOut(nil); window.contentView = nil }
         try await Task.sleep(for: .milliseconds(80))
         let windows = NSApp.windows.filter(\.isVisible).count
         for expanded in [true, false, true, false] {
-            try clickHeaderButton("disclosure", host: host, window: window)
+            try clickHeaderButton(fromTrailingEdge: 33, host: host, window: window)
             try await Task.sleep(for: .milliseconds(50))
             let expected = expanded ? TaskExecutionChecklist.heights(plan: value, width: 520).expanded - 24 : 20
             #expect(abs(host.fittingSize.height - expected) <= 1)
+            host.setFrameSize(NSSize(width: 520, height: host.fittingSize.height))
             #expect(window.childWindows?.isEmpty != false)
             #expect(NSApp.windows.filter(\.isVisible).count == windows)
         }

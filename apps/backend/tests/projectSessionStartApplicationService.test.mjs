@@ -172,8 +172,11 @@ test("Project authorization failures create no startup operation", async () => {
     const other = (await f.projectService.createProject({
       id: "work:other", name: "Other", contributorAgentIds: [f.worker.agentId]
     }));
-    f.store.db.run("UPDATE sessions SET project_id=? WHERE id=?", [other.id, "provider:source"]);
-    await assert.rejects(() => f.service.start(command()), { code: "TASK_OUTSIDE_PROJECT" });
+    f.store.createSession({ id: "provider:other", title: "OtherChat", provider: "codex-app-server",
+      agentId: f.worker.agentId, sessionKind: "projectChat", projectId: other.id, cwd: f.directory });
+    f.store.createLogicalSessionRoute({ logicalSessionId: "session:other", legacySessionId: "provider:other",
+      providerId: "codex-app-server", providerThreadId: "thread:other", boundCwd: f.directory });
+    await assert.rejects(() => f.service.start(command({ sourceSessionId: "session:other" })), { code: "TASK_OUTSIDE_PROJECT" });
     assert.equal(f.store.selectOne("SELECT COUNT(*) AS count FROM project_session_startup_operations").count, 0);
   } finally { await cleanup(f); }
 });
@@ -243,7 +246,7 @@ test("desktop create retries the same failed root Task without a Session header"
   const { handleEntityHttpRequest } = await import("../src/application/entityHttpApi.mjs");
   const f = await fixture();
   try {
-    const id = "session:desktop-retry";
+    const id = "session:79c4366b-c2f7-4d05-96d1-df2044633134";
     let starts = 0;
     const post = (headers = {}) => new Promise(resolve => {
       const body = { id, projectId: f.project.id, title: "Manual", mainAgentId: f.worker.agentId,

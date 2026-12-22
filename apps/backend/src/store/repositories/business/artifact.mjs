@@ -36,6 +36,11 @@ export function createArtifactRecords(store) {
         [logicalSessionId]);
     },
 
+    // Only for historical revocations. A deleted projection cannot receive a live grant.
+    revokedTargetInProject(sessionId, projectId) {
+      return !!store.selectOne("SELECT 1 FROM sessions WHERE id=? AND project_id=?", [sessionId, projectId]);
+    },
+
     referenceTarget(id, { projection = false } = {}) {
       return store.selectOne(`SELECT s.id AS historicalSessionId,l.logical_session_id AS logicalSessionId,
         l.routing_version AS routingVersion,l.session_kind AS sessionKind,l.ownership_revision AS ownershipRevision,

@@ -608,7 +608,9 @@ test("private handoff remains pinned across ownership changes and revokes indepe
       idempotencyKey: "handoff-owner"
     });
     assert.equal(target.sessionId, "session:manager");
-    assert.equal((await read(1, grant.referenceId)).content, "visible v1");
+    const replay = await read(1, grant.referenceId);
+    assert.equal(replay.content, "visible v1");
+    assert.equal(replay.turnBudget.uniquePagesUsed, 1);
     await assert.rejects(f.service.get(workerContext(f), id, { version: 2, turnExecutionId: "turn:old" }),
       { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
     const other = f.service.createReference(localUserContext, id, {
@@ -1258,7 +1260,9 @@ test("Worker private publish appends an immutable version and atomically repins 
     assert.equal(f.store.listArtifactVersions(created.artifactId).length, 2);
     await assert.rejects(() => f.service.publishVersion(peerContext(f), created.artifactId, {
       ...input, idempotencyKey: "peer-publish"
-    }), { code: "ARTIFACT_PRIVATE_PUBLISH_FORBIDDEN" });
+    }), { code: "ARTIFACT_NOT_FOUND" });
+    assert.equal(f.store.listArtifactVersions(created.artifactId).length, 2);
+    assert.equal(f.store.getArtifactReference(originalReference.referenceId).pinnedVersion, 2);
     const actions = f.service.listForWorkerSession(workerContext(f), "session:one")[0].availableActions;
     assert.ok(actions.includes("publish_and_repin"));
     assert.equal(f.store.listArtifactAudit("work:one", created.artifactId)
@@ -1988,7 +1992,7 @@ for (const disposition of ["delete","project","retain"]) test(`parent deletion d
     attachRoute(f.store, f.workspace, "session:delete-child");
     const artifact=await f.service.create(localUserContext,{title:"Delete_child_artifact",scope:"session",boundSessionId:"session:delete-child",content:"payload",idempotencyKey:`parent-delete-${disposition}`});
     const foreign=await f.service.create(peerContext(f),{title:"Keep_parent_artifact",content:"keep",idempotencyKey:"parent-keep"});
-    const operation=f.store.beginWorkerSessionDeletionOperation("session:delete-child",{actor:{type:"parent_session",id:"session:peer-owner"},target:{version:1,workerSessionId:"session:delete-child",artifactIds:[artifact.artifactId]}},`parent-dispose:${disposition}`);
+    const operation=f.store.beginWorkerSessionDeletionOperation("session:delete-child",{actor:{type:"parent_session",id:"session:peer-owner"},target:{version:1,workerSessionId:"session:delete-child",projectId:"work:one",parentWorkerSessionId:"session:peer-owner",artifactIds:[artifact.artifactId]}},`parent-dispose:${disposition}`);
     f.store.updateWorkerSessionDeletionOperation(operation.operationId,{state:"running"});
     const context={kind:"parent_task_deletion",actorId:"session:peer-owner",operationId:operation.operationId};
     await assert.rejects(f.service.disposeBoundArtifactsForWorkerSessionDeletion(context,"session:peer-owner",disposition),{code:"TASK_DELETE_FORBIDDEN"});

@@ -510,11 +510,11 @@ test("only bound-session evidence grants fresh acceptance and child changes inva
   const f = await fixture(t);
   await f.commit(f.children[0], "one.txt"); await f.commit(f.children[1], "two.txt"); await f.integrate();
   const snapshot = await f.capture("snapshot:acceptance");
-  f.store.upsertSession({ id: "session:parent-verifier", title: "Verifier", provider: "provider:test", status: "complete", projectId:f.parent.project_id, workerSessionId: f.parent.id });
-  f.store.upsertSession({ id: "session:child-verifier", title: "Child", provider: "provider:test", status: "complete", projectId:f.parent.project_id, workerSessionId: f.children[0].id });
-  const input = { sourceSessionId: "session:parent-verifier", integrationSnapshotId: snapshot.snapshotId,
+  f.store.upsertSession({ id: f.parent.id, title: "Verifier", provider: "provider:test", status: "complete", projectId:f.parent.project_id, workerSessionId: f.parent.id });
+  f.store.upsertSession({ id: f.children[0].id, title: "Child", provider: "provider:test", status: "complete", projectId:f.parent.project_id, workerSessionId: f.children[0].id });
+  const input = { sourceSessionId: f.parent.id, integrationSnapshotId: snapshot.snapshotId,
     results: [{ criterion: "Combined changes pass", verdict: "passed", evidence: [{ summary: "Integration verification passed", reference: `commit:${snapshot.parentHeadOid}` }] }] };
-  await assert.rejects(() => f.entities.recordAcceptanceAssessment(f.parent.id, { ...input, sourceSessionId: "session:child-verifier" }), { code: "ACCEPTANCE_SOURCE_MISMATCH" });
+  await assert.rejects(() => f.entities.recordAcceptanceAssessment(f.parent.id, { ...input, sourceSessionId: f.children[0].id }), { code: "ACCEPTANCE_SOURCE_MISMATCH" });
   await f.entities.recordAcceptanceAssessment(f.parent.id, input);
   const passed = await f.acceptance.readStatus(f.parent.id);
   assert.equal(passed.state, "passed"); assert.equal(passed.testedHeadOid, snapshot.parentHeadOid);

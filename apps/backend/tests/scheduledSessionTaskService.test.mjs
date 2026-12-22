@@ -895,9 +895,11 @@ test("identical message actions deduplicate within one run while later interval 
 
 test("atomic leases prevent concurrent ticks and cancellation wins the pre-delivery race", async () => {
   const f = await fixture();
-  let releaseRoute;
+  let releaseRoute, markClaimed;
+  const claimed = new Promise(resolve => { markClaimed = resolve; });
   const routeGate = new Promise((resolve) => { releaseRoute = resolve; });
   f.service.resolveRoute = async (logicalSessionId) => {
+    markClaimed();
     await routeGate;
     const logical = f.store.getLogicalSession(logicalSessionId);
     return { sessionId: logical.legacySessionId, agentId: "agent:owner", binding: logical.activeBinding };
@@ -909,7 +911,8 @@ test("atomic leases prevent concurrent ticks and cancellation wins the pre-deliv
     }, f.actor);
     f.advance(1_000);
     const ticking = f.service.tick();
-    await new Promise((resolve) => setImmediate(resolve));
+    // Cancel after the run has been claimed, while route resolution is suspended.
+    assert.equal(await Promise.race([claimed.then(() => true), ticking.then(() => false)]), true, "Expected a claimed run");
     await f.service.cancel(task.automationId, f.actor);
     releaseRoute();
     await ticking;

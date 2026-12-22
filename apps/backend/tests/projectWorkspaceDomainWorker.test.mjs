@@ -46,9 +46,11 @@ async function fixture(fault=null, workerSessionId="session:worker-one", prepare
    providerProjectSessionPort:{
     createSession:async({reservedSessionId})=>{
      counts.create++;
-     const id=reservedSessionId ?? task.id;
-     if(!await store.getSession(id)) await store.createSession({id,title:'Worker',provider:'provider:test',
-      agentId:'agent:worker',sessionKind:'worker',projectId:task.project_id,workerSessionId:task.id,cwd:path});
+     const id=reservedSessionId;
+     assert.equal(id,task.id);
+     await store.persistCreatedProviderSession({providerId:'provider:test',
+      session:{id,title:'Worker',status:'idle',external:{provider:'provider:test',cwd:path}},input:{sessionKind:'worker'},
+      context:{source:'project-session',actorId:'agent:worker',projectId:task.project_id,workerSessionId:task.id}});
      await store.commitProviderSessionRoute({routeInput:{logicalSessionId:task.id,legacySessionId:id,
       sessionKind:'worker',projectId:task.project_id,providerId:'provider:test',providerThreadId:'native:worker',
       providerSessionId:'native:worker',boundCwd:path,sessionName:'Worker'}});
@@ -67,11 +69,12 @@ async function fixture(fault=null, workerSessionId="session:worker-one", prepare
 
 test('Project startup keeps concurrent ownership arbitration in the real writer',async()=>{
  const f=await fixture(null,'session:worker-one',null,false,true);try{
-  await f.store.projectWorkerSessionUpdateWorkerSession(f.input.workerSessionId,{title:'Updated_title'});
+  await f.store.projectTaskUpdateWorkerSession(f.input.workerSessionId,{title:'Updated_title'});
   const claims=await Promise.allSettled([f.store.allocateProjectSessionStartup(f.context,f.input),f.store.allocateProjectSessionStartup(f.context,{...f.input,idempotencyKey:'another'})]);
   assert.equal(claims.filter(value=>value.status==='fulfilled').length,1);
   assert.equal(claims.find(value=>value.status==='rejected').reason.code,'START_ALREADY_IN_PROGRESS');
-  assert.equal((await f.store.getWorkerSession(f.input.workerSessionId)).legacy_session_id,null);
+  assert.equal((await f.store.getWorkerSession(f.input.workerSessionId)).legacy_session_id,f.input.workerSessionId);
+  assert.equal((await f.store.getSession(f.input.workerSessionId)).awaitingStartupBinding,true);
  }finally{await f.close();}
 });
 
@@ -109,7 +112,7 @@ for(const method of ['claimProjectSessionStartupEffect','recordProjectSessionPro
 
 test('completion rejects unauthenticated preparation before invoking child Git project',async()=>{
  const f=await fixture();try{
-  const child=await f.store.projectWorkerSessionCreateWorkerSession({id:'session:worker-child',projectId:'project:one',title:'Child',parentWorkerSessionId:f.input.workerSessionId,mainAgentId:'agent:worker'});
+  const child=await f.store.projectTaskCreateWorkerSession({id:'session:worker-child',projectId:'project:one',title:'Child',parentWorkerSessionId:f.input.workerSessionId,mainAgentId:'agent:worker'});
   const service=new ChildDeliveryApprovalService({store:f.store});let prepared=0;
   service.childDelivery={prepareVersion:async()=>{prepared++;throw new Error('must not prepare');}};
   await assert.rejects(service.issueUserIntent(child.id,{requestId:'malicious'}, {type:'session',id:'source'}),{code:'DIRECT_USER_INTENT_REQUIRED'});

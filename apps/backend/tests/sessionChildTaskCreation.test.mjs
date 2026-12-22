@@ -162,7 +162,7 @@ test("production collaboration composition fails closed on invalid proofs and re
     let recovery;
     await assert.rejects(f.service.createWorkerSessionAndSession(f.source, f.agent.agentId, input), error => {
       recovery = error.creationRecovery;
-      return error.code === (invalid === "missing" ? "START_READY_COMMIT_CONFLICT" : "START_REFERENCE_INVALID") && Boolean(recovery?.workerSessionId);
+      return error.code === (invalid === "pending" ? "START_REFERENCE_INVALID" : "START_READY_COMMIT_CONFLICT") && Boolean(recovery?.workerSessionId);
     });
     const task = f.store.getWorkerSession(recovery.workerSessionId), sessionId = task.legacy_session_id;
     assert.ok(sessionId);
@@ -272,7 +272,7 @@ test("ordinary Session discovers the child-capable tool but not platform adminis
   assert.ok(names.includes("corptie_child_create"));
   assert.equal(names.some(name => name.startsWith("corptie_platform_")), false);
   platform.canAccess = () => true;
-  assert.ok(catalog.definitions({ actorId: f.agent.agentId, metadata: f.source }).some(tool => tool.name === "corptie_platform_tasks_manage"));
+  assert.ok(catalog.definitions({ actorId: f.agent.agentId, metadata: f.source }).some(tool => tool.name === "corptie_platform_worker_sessions_manage"));
   assert.equal((await f.service.capabilities(f.source, f.agent.agentId)).actions.includes("tasks.create_child"), true);
 });
 

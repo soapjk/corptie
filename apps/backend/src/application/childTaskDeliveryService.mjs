@@ -406,7 +406,10 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
       operation=(await this.repository.getOperation(operation.operationId));
       operation=(await this.advance(operation,{progress:{...operation.progress,deletionOperationId:accepted.operation.operationId}}));
     }
-    await this.deletionService.resumeChildDeliveryDeletion(accepted.operation.operationId, operation.operationId);
+    // Admission already schedules the first pass. A fast refusal must not
+    // become an implicit retry while we are saving its operation ID.
+    await this.deletionService.resumeChildDeliveryDeletion(accepted.operation.operationId, operation.operationId,
+      { retryFailed: existing?.state === "failed" });
     const result=(await this.deletionService.getOperation(accepted.operation.operationId));
     if(result.stage==='outcome_unknown'||/OUTCOME_UNKNOWN/.test(result.errorCode??''))throw Object.assign(
       failure(DELIVERY_RECEIPT_MISSING,`清理作业 ${result.operationId}：${result.errorMessage || '缺少资源清理完成回执'}`),{outcome:'unknown'});

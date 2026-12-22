@@ -343,8 +343,8 @@ function decisionService(f){
   // Seed a historical, fully bound delegation. Authorization and recipient
   // selection still run in the real database Worker for every command.
   if(!f.store.getLogicalSession('logical:shadow')){
-    f.store.createOwnedSession({logicalSessionId:'logical:shadow',agentId:f.agent.agentId,title:'Shadow',providerId:f.store.getSession(f.sessionId).provider,projectId:f.project.id,sessionKind:'worker'});
-    f.store.createLogicalSessionRoute({logicalSessionId:'logical:shadow',legacySessionId:'logical:shadow',providerId:f.store.getSession(f.sessionId).provider,providerThreadId:'shadow',providerSessionId:'provider:shadow',boundCwd:'/tmp',sessionName:'Shadow'});
+    f.store.createOwnedSession({logicalSessionId:'logical:shadow',agentId:f.agent.agentId,title:'Shadow',providerId:f.store.getLogicalSession(f.logicalId).activeBinding.providerId,projectId:f.project.id,sessionKind:'worker'});
+    f.store.createLogicalSessionRoute({logicalSessionId:'logical:shadow',legacySessionId:'logical:shadow',providerId:f.store.getLogicalSession(f.logicalId).activeBinding.providerId,providerThreadId:'shadow',providerSessionId:'provider:shadow',boundCwd:'/tmp',sessionName:'Shadow'});
     const now=new Date().toISOString();
     f.store.db.run(`INSERT INTO coordination_shadow_sessions(main_session_id,parent_worker_session_id,shadow_session_id,state,scope_json,created_at,updated_at) VALUES(?,?,?,'ready',?,?,?)`,[f.logicalId,f.task.id,'logical:shadow',JSON.stringify(SHADOW_SCOPE),now,now]);
   }

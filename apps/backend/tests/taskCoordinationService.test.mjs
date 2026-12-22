@@ -189,8 +189,10 @@ test("coordination reads isolate ordinary workers from delegated and non-worker 
     sessionKind: "projectChat", provider: "codex-app-server" });
   f.store.createLogicalSessionRoute({ logicalSessionId: chat, legacySessionId: "provider:chat", projectId: f.project.id,
     providerThreadId:"chat", providerId:"codex-app-server", boundCwd:"/tmp", sessionKind:"projectChat" });
-  f.store.db.run("UPDATE logical_sessions SET parent_logical_session_id=? WHERE logical_session_id IN (?,?)",
-    [f.parent.id, chat, shadow.logicalSessionId]);
+  const reparent = id => f.store.db.run("UPDATE logical_sessions SET parent_logical_session_id=? WHERE logical_session_id=?",
+    [f.parent.id, id]);
+  assert.throws(() => reparent(chat), /SESSION_PARENT_KIND_INVALID/);
+  assert.throws(() => reparent(shadow.logicalSessionId), /SESSION_PARENT_PROJECT_MISMATCH/);
   const { workerSessions } = await new Promise(resolve => {
     handleCollaborationHttpRequest({
       request: { method: "GET", headers: { "x-corptie-session-id": f.source.sessionId } },
@@ -333,7 +335,9 @@ test("child reclamation erases transcript payloads and its recovery record while
   assert.deepEqual(removed, [child.id]);
   assert.equal(f.store.getWorkerSession(child.id), null);
   assert.equal(workerIncludingDeleted(f.store, child.id).deletion_status, "deleted");
-  assert.equal(f.store.getAgentTask("reclaimed-project").text, "");
+  const reclaimed = f.store.getAgentTask("reclaimed-project");
+  assert.equal(reclaimed.text, "");
+  assert.deepEqual(reclaimed.source, {});
   assert.equal(f.store.getSessionItem(childMeta.sessionId, "child-private"), null);
   assert.equal(f.store.selectOne("SELECT COUNT(*) AS n FROM session_events WHERE session_id=?", [childMeta.sessionId]).n, 0);
   assert.equal(f.store.getSessionItem(f.source.sessionId, "parent-result").text, "independent final result");
@@ -1187,7 +1191,7 @@ test("recovery retires two failed child creations without starting or deleting e
   assert.equal(settled.activeChildCount, 0);
   assert.equal(settled.pendingChildren, undefined);
   assert.ok(settled.revision > before.revision);
-  assert.ok(f.store.selectOne("SELECT 1 FROM state_change_log WHERE revision>? AND entity_type='task' AND entity_id=?",
+  assert.ok(f.store.selectOne("SELECT 1 FROM state_change_log WHERE revision>? AND entity_type='workerSession' AND entity_id=?",
     [revision, f.parent.id]));
   assert.equal(f.store.hasWorkerSessionChildren(f.parent.id), false);
   assert.deepEqual(await port.readDeletionChildWorkerSessions(f.parent.id), []);
@@ -1423,13 +1427,13 @@ test("native Detail toggle is session scoped, independent of task revision and a
   const identity = { kind: "local_user", principalId: "owner" };
   const bound = () => ({ sessionId: "session:parent", logicalSessionId: "session:parent", task: f.store.getWorkerSession(f.parent.id) });
   const ports = createDetailBusinessActionPorts({ inspector: { scope: bound, updateWorkerSession: async (id, fields) => (await f.projectService.updateWorkerSession(id, fields)),
-    perform: async (_scope, operation, fields) => { assert.equal(operation, "task.update"); return (await f.projectService.updateWorkerSession(f.parent.id, fields)); } } });
+    perform: async (_scope, operation, fields) => { assert.equal(operation, "workerSession.update"); return (await f.projectService.updateWorkerSession(f.parent.id, fields)); } } });
   const registry = createDetailActionRegistry(ports), scope = { sessionId: "session:parent", identity };
   const document = projectNativeBusinessDocument({ logicalSessionId: "session:parent", session: f.store.getSession(f.source.sessionId),
     task: f.store.getWorkerSession(f.parent.id), project: f.project }, {}, "test-generation", { editors: true });
   const card = document.cards.find(card => card.kind === "taskInfo");
   assert.equal(card.data.coordinationEnabled, false);
-  const action = card.actions.find(action => action.operation === "task.coordination.update");
+  const action = card.actions.find(action => action.operation === "workerSession.coordination.update");
   assert.ok(action);
   const prepared = await registry.prepare({ action, fields: { coordinationEnabled: true }, expectedResourceRevision: action.expectedResourceRevision, scope });
   await prepared.port.execute(scope, action.target, { coordinationEnabled: true }, { resource: prepared.resource, fingerprint: "toggle-mode" });
@@ -1438,18 +1442,18 @@ test("native Detail toggle is session scoped, independent of task revision and a
   const child = f.child("Child_view");
   f.open("child", child.id);
   const childDoc = projectNativeBusinessDocument({ logicalSessionId: child.id, session: { sessionKind: "worker" }, task: child, project: f.project }, {}, "test-generation", { editors: true });
-  assert.equal(childDoc.cards.find(row => row.kind === "taskInfo").actions.some(row => row.operation === "task.coordination.update"), true);
+  assert.equal(childDoc.cards.find(row => row.kind === "taskInfo").actions.some(row => row.operation === "workerSession.coordination.update"), true);
   const childPorts = createDetailBusinessActionPorts({ inspector: {
     scope: () => ({ sessionId: child.id, logicalSessionId: child.id, task: f.store.getWorkerSession(child.id) }),
     updateWorkerSession: async (id, fields) => (await f.projectService.updateWorkerSession(id, fields)),
-    perform: async (_scope, operation, fields) => { assert.equal(operation, "task.update"); return (await f.projectService.updateWorkerSession(child.id, fields)); }
+    perform: async (_scope, operation, fields) => { assert.equal(operation, "workerSession.update"); return (await f.projectService.updateWorkerSession(child.id, fields)); }
   } });
   const childRegistry = createDetailActionRegistry(childPorts);
   const childScope = { sessionId: child.id, identity };
   for (const enabled of [true, false]) {
     const current = f.store.getWorkerSession(child.id);
     const currentDoc = projectNativeBusinessDocument({ logicalSessionId: child.id, session: { sessionKind: "worker" }, task: current }, {}, "test-generation", { editors: true });
-    const action = currentDoc.cards.find(row => row.kind === "taskInfo").actions.find(row => row.operation === "task.coordination.update");
+    const action = currentDoc.cards.find(row => row.kind === "taskInfo").actions.find(row => row.operation === "workerSession.coordination.update");
     const prepared = await childRegistry.prepare({ action, fields: { coordinationEnabled: enabled }, expectedResourceRevision: action.expectedResourceRevision, scope: childScope });
     await prepared.port.execute(childScope, action.target, { coordinationEnabled: enabled }, { resource: prepared.resource, fingerprint: `child-${enabled}` });
     assert.equal(f.store.getWorkerSession(child.id).coordination_enabled, Number(enabled));
@@ -1469,7 +1473,7 @@ test("desktop production composition saves enable and disable through real inspe
   const actions = createLocalDetailBusinessActionService(options).forProfile({ catalog: "native-business-v1" });
   const request = (enabled, requestId) => {
     const document = snapshot(), card = document.cards.find(card => card.kind === "taskInfo");
-    const action = card.actions.find(action => action.operation === "task.coordination.update");
+    const action = card.actions.find(action => action.operation === "workerSession.coordination.update");
     return { schemaVersion: 1, documentId: document.documentId, cardId: card.id, actionId: action.id,
       requestId, fields: { coordinationEnabled: enabled } };
   };
@@ -1512,7 +1516,7 @@ test("paired mobile HTTP toggle uses the injected shared Detail service, persist
     accept: "application/json; corptie-detail=native-business-v1", "content-type": "application/json" };
   const command = async (enabled, requestId) => {
     const document = snapshot(), card = document.cards.find(card => card.kind === "taskInfo");
-    const action = card.actions.find(action => action.operation === "task.coordination.update");
+    const action = card.actions.find(action => action.operation === "workerSession.coordination.update");
     const response = await fetch(`${base}/actions`, { method: "POST", headers, body: JSON.stringify({ schemaVersion: 1,
       requestId, documentId: document.documentId, cardId: card.id, actionId: action.id,
       expectedResourceRevision: action.expectedResourceRevision, fields: { coordinationEnabled: enabled } }) });
@@ -2582,7 +2586,7 @@ async function blockedMergeFixture(t, provider) {
 async function conflictRepairFixture(t) {
   const f = await blockedMergeFixture(t);
   const resolver = f.store.createWorkerSession({
-    projectId:f.project.id, mainAgentId:f.role.agentId, title:"Resolve conflict"
+    projectId:f.project.id, mainAgentId:f.role.agentId, title:"Resolve_conflict"
   }, {}, {processingSource:"child_reclamation", processingJobId:f.job.id});
   const {sessionId} = f.open("resolver",resolver.id);
   const port = projectWorkspaceTestStore(f.store);
@@ -2787,9 +2791,10 @@ test("a parent can grant a child its paused merge target and the grant expires w
   f.store.db.run("UPDATE logical_sessions SET active_workspace_id=? WHERE legacy_session_id=?",["tree:nested-target",task.legacy_session_id]);
   const nestedJob = {...f.job,id:"nested-job",details:{...f.job.details,plan:{...f.job.details.plan,targetWorktreeId:"tree:nested-target"}}};
   assert.equal(ownedPausedConflictTarget(f.store,f.parent.id,nestedJob),"tree:nested-target");
-  assert.deepEqual(assignedConflictTargets(f.store,task),[{jobId:f.job.id,path:"/parent"}]);
+  assert.deepEqual(assignedConflictTargets(f.store,task,f.source.sessionId),[]);
+  assert.deepEqual(assignedConflictTargets(f.store,task,task.legacy_session_id),[{jobId:f.job.id,path:"/parent"}]);
   f.store.updateWorktreeIntegrationJob(f.job.id,{status:"completed",phase:"completed"});
-  assert.deepEqual(assignedConflictTargets(f.store,task),[]);
+  assert.deepEqual(assignedConflictTargets(f.store,task,task.legacy_session_id),[]);
 });
 
 test("restart restores the original unsent conflict notice once, including one created by an older host", async t => {
@@ -4020,7 +4025,7 @@ test("desktop and mobile share the explicit shadow recovery action without chang
     shadow: (await f.shadow.summary("session:parent")) } };
   const document = projectNativeBusinessDocument({ session: f.store.getSession(f.source.sessionId), logicalSessionId: "session:parent", task }, {}, "recovery", { editors: true });
   const card = document.cards.find(card => card.kind === "taskInfo");
-  const action = card.actions.find(action => action.operation === "task.shadow.recover");
+  const action = card.actions.find(action => action.operation === "workerSession.shadow.recover");
   assert.ok(action); assert.equal(card.data.coordinationExecution.shadow.status, "failed");
   for (const kind of ["local_user", "paired_device"]) {
     const calls = [];
@@ -4029,11 +4034,11 @@ test("desktop and mobile share the explicit shadow recovery action without chang
       recoverCoordinationShadow: id => calls.push(id)
     } });
     const scope = { sessionId: "session:parent", identity: { kind } };
-    assert.equal(ports["task.shadow.recover"].authorize(scope, action.target, task), true);
-    ports["task.shadow.recover"].execute(scope, action.target, {});
+    assert.equal(ports["workerSession.shadow.recover"].authorize(scope, action.target, task), true);
+    ports["workerSession.shadow.recover"].execute(scope, action.target, {});
     assert.deepEqual(calls, ["session:parent"]);
     assert.equal(f.store.getWorkerSession(f.parent.id).coordination_enabled, 1);
-    assert.throws(() => ports["task.shadow.recover"].execute(scope, { id: "session:foreign" }, {}), { code: "DETAIL_SCOPE_FORBIDDEN" });
+    assert.throws(() => ports["workerSession.shadow.recover"].execute(scope, { id: "session:foreign" }, {}), { code: "DETAIL_SCOPE_FORBIDDEN" });
   }
 });
 
@@ -4461,7 +4466,9 @@ test("a supplement to a grouped batch gets one receipt beside its own message, i
   f.store.removeItem(sessionId,replyId);
   (await f.seedRequest(next.request_id,{response_item_id:`coordination-progress:${accepted.batchId}`}));
   const {migrateDispatchResponses}=await import("../src/store/migrations/mailboxTimelineMigrations.mjs");
+  prepareLegacySchemaFixture(f.store.db);
   for(let i=0;i<2;i++) migrateDispatchResponses({db:f.store.db,selectAll:(...args)=>f.store.selectAll(...args),selectOne:(...args)=>f.store.selectOne(...args),runDataMigrationOnce:(_key,fn)=>fn()});
+  assert.equal(f.store.migrate(), true);
   const repaired=f.store.getSessionItem(sessionId,replyId);
   assert.equal(JSON.parse(repaired.rawMetadataJSON).replyToMessageId,next.message_id);
   assert.equal(JSON.parse(repaired.rawMetadataJSON).coordinationEvent.kind,"receipt");
@@ -4509,7 +4516,9 @@ test("historical idle-probe cancellations are corrected only for an unambiguous 
     f.store.updateAgentTask(id,{status:"cancelled",lastError:"Provider stopped after dispatch; message was not resent.",
       cancellation:{actor:kind==="manual"?"user":"runtime_recovery",reason:"PROVIDER_STOPPED_AFTER_DISPATCH"}});
   }
+  prepareLegacySchemaFixture(f.store.db);
   repairCompletedDispatchTurns({db:f.store.db,selectAll:(...args)=>f.store.selectAll(...args),runDataMigrationOnce:(_key,fn)=>fn()});
+  assert.equal(f.store.migrate(), true);
   assert.equal(f.store.getAgentTask("operation:idle").status,"completed");
   assert.equal(f.store.getAgentTask("operation:idle").executionEvidence.cancellation,undefined);
   assert.equal(f.store.getAgentTask("operation:manual").status,"cancelled");
@@ -4530,7 +4539,9 @@ test("historical generated dispatch receipts are migrated by provenance without 
  (await f.seedRequest(row.request_id,{response_item_id:`${row.request_id}:reply`,dispatch_json:JSON.stringify([{dispatchId:"legacy-dispatch"}])}));
  f.store.upsertTimelineItemProjection(f.source.sessionId,{id:`${row.request_id}:reply`,turnId:row.request_id,type:"agentMessage",text:"arbitrary translated generated text",status:"completed",createdAt:new Date().toISOString(),rawMetadataJSON:JSON.stringify({executionMode:"coordination-request",requestId:row.request_id})});
  const {migrateMailboxTimeline}=await import('../src/store/migrations/mailboxTimelineMigrations.mjs');
+ prepareLegacySchemaFixture(f.store.db);
  migrateMailboxTimeline({db:f.store.db,selectAll:(...a)=>f.store.selectAll(...a),selectOne:(...a)=>f.store.selectOne(...a),runDataMigrationOnce:(key,fn)=>{if(key==='coordination-host-receipts-v1')fn();}});
+ assert.equal(f.store.migrate(), true);
  const item=f.store.getSessionItem(f.source.sessionId,`${row.request_id}:reply`);
  assert.equal(JSON.parse(item.rawMetadataJSON).coordinationEvent.kind,"receipt");assert.equal(item.text,"已受理 1 项指令。");
 });

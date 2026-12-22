@@ -94,7 +94,7 @@ test("macOS direct intent is target-bound, one-time, audited, and idempotently r
     assert.equal(f.store.listWorkerSessionCompletionOperations(f.task.id).length, 1);
     assert.throws(
       () => f.store.db.run("UPDATE session_completion_operations SET result='rejected' WHERE operation_id=?", [first.operation.operationId]),
-      /TASK_COMPLETION_AUDIT_IMMUTABLE/
+      /WORKER_SESSION_COMPLETION_AUDIT_IMMUTABLE/
     );
   } finally {
     await f.store.close();
