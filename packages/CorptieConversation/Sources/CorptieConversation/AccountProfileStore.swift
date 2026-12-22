@@ -3,6 +3,34 @@ import CorptieClientCore
 import Foundation
 import ImageIO
 
+/// Cloud trims the submitted name and counts Unicode scalars, not UTF-16 units.
+struct AccountDisplayName {
+    static let limit = 100
+    let value: String
+    let count: Int
+    let problem: String?
+
+    init(_ input: String) {
+        value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        count = value.unicodeScalars.count
+        if value.isEmpty {
+            problem = "请填写显示名"
+        } else if count > Self.limit {
+            problem = "显示名不能超过 100 个字符"
+        } else if value.unicodeScalars.contains(where: {
+            $0.properties.generalCategory == .control || $0 == "\u{2028}" || $0 == "\u{2029}"
+        }) {
+            problem = "显示名不能包含换行或控制字符"
+        } else {
+            problem = nil
+        }
+    }
+
+    func hasValidChange(from profile: CloudAccountProfile, picture: String) -> Bool {
+        problem == nil && (value != profile.name || picture != (profile.picture ?? ""))
+    }
+}
+
 struct AccountProfileEdit: Equatable {
     let subject: String
     let name: String
@@ -10,18 +38,15 @@ struct AccountProfileEdit: Equatable {
     let changesPicture: Bool
 
     init(profile: CloudAccountProfile, name: String, picture: String) throws {
-        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = AccountDisplayName(name)
+        guard name.problem == nil else { throw AccountEditError.invalidName }
         let picture = picture.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, name.unicodeScalars.count <= 100, !name.contains(where: \.isNewline),
-              name.rangeOfCharacter(from: .controlCharacters) == nil else {
-            throw AccountEditError.invalidName
-        }
         changesPicture = (profile.picture ?? "") != picture
         guard !changesPicture || picture.isEmpty || CloudAccountProfile.jpegData(picture) != nil else {
             throw AccountEditError.invalidPicture
         }
         subject = profile.id
-        self.name = name
+        self.name = name.value
         self.picture = picture.isEmpty ? nil : picture
     }
 
@@ -30,19 +55,38 @@ struct AccountProfileEdit: Equatable {
     }
 }
 
-enum AccountEditError: LocalizedError, Equatable {
-    case invalidName, invalidPicture, accountChanged, offline, restricted, rejected, unconfirmed, upgrade
+enum AccountEditError: Error, Equatable {
+    case invalidName, invalidPicture, accountChanged, offline, restricted, denied, rejected, unconfirmed, upgrade
 
-    var errorDescription: String? {
+    var message: String {
         switch self {
         case .invalidName: "请填写 1 到 100 个字符的单行显示名。"
         case .invalidPicture: "无法使用这张图片，请选择其他图片。"
         case .accountChanged: "当前账号已切换，请重新打开账号资料。"
         case .offline: "暂时无法连接 Cloud，请稍后再保存。"
-        case .restricted: "当前登录无权修改账号资料。"
-        case .upgrade: "当前 Cloud 版本不支持修改资料，请升级服务后重试。"
+        case .restricted: "当前授权仅可读取资料，请检查账号授权。"
+        case .denied: "服务未接受本次保存。修改已保留在本页，请稍后重试。"
+        case .upgrade: "修改已保留在本页，云端服务更新后可重试。"
         case .rejected: "Cloud 未接受修改，请检查资料后重试。"
         case .unconfirmed: "暂时无法确认修改结果。请先刷新账号资料，核对后再编辑。"
+        }
+    }
+
+    static func forbidden(_ error: Error) -> Self {
+        guard let failure = error as? ClientServiceFailure else { return .denied }
+        switch failure.code {
+        case "ACCOUNT_SUBJECT_MISMATCH": return .accountChanged
+        case "PROFILE_WRITE_FORBIDDEN": return .restricted
+        case "RECENT_AUTHENTICATION_REQUIRED": return .upgrade
+        case "AUTHORIZATION_DENIED":
+            // Older Cloud versions used the same code for every 403.
+            switch failure.message {
+            case "Interactive login required": return .upgrade
+            case "Account changed": return .accountChanged
+            case "Profile editing not allowed": return .restricted
+            default: return .denied
+            }
+        default: return .denied
         }
     }
 }
@@ -86,9 +130,12 @@ public final class AccountProfileStore: ObservableObject {
 
     public func connect(client: CloudDeviceClient, deviceID: UUID, authorizationID: UUID? = nil,
                         prepareForWrite: (@MainActor () async throws -> Void)? = nil) {
-        // Token rotation during a save must not close the editor or start a competing read.
-        if phase == .saving, let authorizationID, authorizationID == self.authorizationID, deviceID == self.deviceID {
+        // A rotation within the same login must not discard an open draft or race a save.
+        if let authorizationID, authorizationID == self.authorizationID, deviceID == self.deviceID,
+           self.client?.accountEndpoint == client.accountEndpoint,
+           phase == .saving || phase == .ready || phase == .unconfirmed {
             self.client = client
+            self.prepareForWrite = prepareForWrite ?? self.prepareForWrite
             return
         }
         if self.deviceID == deviceID, self.client?.sharesAuthorization(with: client) == true {
@@ -238,15 +285,22 @@ public final class AccountProfileStore: ObservableObject {
                 handleReadFailure(error)
                 throw CancellationError()
             }
-            phase = .ready
+            let failure: AccountEditError
             switch statusCode(error) {
-            case 403: throw AccountEditError.restricted
-            case 404: throw AccountEditError.upgrade
-            case let code? where (400..<500).contains(code): throw AccountEditError.rejected
+            case 403: failure = .forbidden(error)
+            case 404: failure = .upgrade
+            case let code? where (400..<500).contains(code): failure = .rejected
             default:
-                phase = .unconfirmed
-                throw AccountEditError.unconfirmed
+                // A lost reply may follow a committed write. Require a read before retrying.
+                failure = (error as? URLError)?.code == .notConnectedToInternet ? .offline : .unconfirmed
             }
+            if failure == .accountChanged {
+                reset()
+                phase = .needsLogin
+            } else {
+                phase = failure == .unconfirmed ? .unconfirmed : .ready
+            }
+            throw failure
         }
         guard generation == owner else { throw CancellationError() }
         let updated: CloudAccountProfile

@@ -205,5 +205,9 @@ export class AuthenticationError extends Error {
 
 export class AuthorizationError extends Error {
   readonly status = 403;
-  readonly code = "AUTHORIZATION_DENIED";
+
+  constructor(message: string, readonly code: "AUTHORIZATION_DENIED" | "PROFILE_WRITE_FORBIDDEN" |
+    "ACCOUNT_SUBJECT_MISMATCH" = "AUTHORIZATION_DENIED") {
+    super(message);
+  }
 }
