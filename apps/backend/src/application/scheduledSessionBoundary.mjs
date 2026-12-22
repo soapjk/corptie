@@ -44,25 +44,31 @@ export function createScheduledSessionBoundary({
 
   async function enqueueScheduledSessionWork(input) {
     const { task, inserted } = sessionMailbox
-      ? await sessionMailbox.enqueueExternalOperation(input, { sourceType: "automation", authorization: { sourceId: input.source?.scheduledTaskId } })
+      ? await sessionMailbox.enqueueExternalOperation(input, { sourceType: "automation", authorization: { sourceId: input.source?.automationId } })
       : await store.enqueueAgentTaskWithResult(input);
-    const deliveryId = input.source?.deliveryId ?? input.taskId;
+    const deliveryId = input.source?.deliveryId;
+    if (!task || task.operationId !== input.operationId || task.sessionId !== input.sessionId
+        || task.source?.automationId !== input.source?.automationId
+        || task.source?.scheduledRunId !== input.source?.scheduledRunId || task.source?.deliveryId !== deliveryId) {
+      throw Object.assign(new Error("Automation queue receipt does not match this delivery."),
+        { code: "AUTOMATION_DELIVERY_RECEIPT_INVALID" });
+    }
     console.info(
       `[automation-delivery] result=${inserted ? "inserted" : "deduplicated"}`
-      + ` taskId=${input.source?.scheduledTaskId ?? "unknown"}`
-      + ` scheduledFor=${input.source?.scheduledFor ?? "unknown"}`
+      + ` automationId=${input.source?.automationId}`
+      + ` scheduledFor=${input.source?.scheduledFor ?? "-"}`
       + ` deliveryId=${deliveryId}`
     );
     if (!inserted) return { task, inserted };
-    await registerRuntimeQueuedWork(input.sessionId, task.taskId);
-    const queuePosition = await runtimeQueuePosition(input.sessionId, task.taskId);
+    await registerRuntimeQueuedWork(input.sessionId, task.operationId);
+    const queuePosition = await runtimeQueuePosition(input.sessionId, task.operationId);
     emitEvent("AgentWorkQueued", {
       sessionId: input.sessionId,
       task,
       queuePosition,
       source: task.source
     }, { sessionId: input.sessionId, source: task.source });
-    scheduleAgentWorkDrain(input.sessionId, null, task.taskId);
+    scheduleAgentWorkDrain(input.sessionId, null, task.operationId);
     return { task, inserted };
   }
 

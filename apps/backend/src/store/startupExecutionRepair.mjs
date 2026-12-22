@@ -34,13 +34,13 @@ export function ensureStartupRecoveryIndexes(store) {
     return false;
   }
   store.db.run(`CREATE INDEX IF NOT EXISTS ${LIVE_OPERATIONS_INDEX}
-    ON agent_operations(task_id) WHERE ${LIVE_OPERATION_PREDICATE}`);
+    ON agent_operations(operation_id) WHERE ${LIVE_OPERATION_PREDICATE}`);
   return true;
 }
 
 export function readLiveOperationIds(store) {
-  return store.selectAll(`SELECT task_id FROM agent_operations WHERE ${LIVE_OPERATION_PREDICATE} ORDER BY task_id`)
-    .map(row => row.task_id);
+  return store.selectAll(`SELECT operation_id FROM agent_operations WHERE ${LIVE_OPERATION_PREDICATE} ORDER BY operation_id`)
+    .map(row => row.operation_id);
 }
 
 // A coordination read can hand off to a successor after its operation has
@@ -75,11 +75,11 @@ function settleFailedMailboxDeliveries(store) {
             AND json_extract(mail.authorization_json,'$.purpose')=json_extract(o.source_json,'$.coordinationPurpose')
             AND json_extract(mail.authorization_json,'$.purpose')=json_extract(d.source_json,'$.coordinationPurpose')
             AND json_extract(o.source_json,'$.sourceId')=mail.source_id END)`;
-  const rows = store.selectAll(`SELECT d.delivery_id,o.task_id ${candidates}`);
+  const rows = store.selectAll(`SELECT d.delivery_id,o.operation_id ${candidates}`);
   let changed = 0;
   for (const row of rows) store.runInTransaction(() => {
-    const match = store.selectOne(`SELECT o.last_error ${candidates} AND d.delivery_id=? AND o.task_id=?`,
-      [row.delivery_id,row.task_id]);
+    const match = store.selectOne(`SELECT o.last_error ${candidates} AND d.delivery_id=? AND o.operation_id=?`,
+      [row.delivery_id,row.operation_id]);
     if (!match) return;
     store.updateMessageDelivery(row.delivery_id, {status:"failed", lastError:match.last_error ?? RESTART_INTERRUPTION});
     changed++;
@@ -90,7 +90,7 @@ function settleFailedMailboxDeliveries(store) {
 function restoreBusyShadowMail(store, turns, continuations, queued) {
   const rows = store.selectAll(`SELECT m.message_id FROM coordination_shadow_sessions sh
     CROSS JOIN session_mailbox_messages m ON m.recipient_session_id=sh.shadow_session_id
-    CROSS JOIN agent_operations op ON op.task_id=m.operation_id
+    CROSS JOIN agent_operations op ON op.operation_id=m.operation_id
     WHERE sh.state='ready' AND m.disposition='pending' AND m.adopted_turn_id IS NULL
       AND op.status IN ('failed','queued') AND op.target_turn_id IS NULL
       AND json_extract(op.source_json,'$.dispatchBlock.code')='SESSION_BUSY'`);
@@ -107,7 +107,7 @@ function restoreBusyShadowMail(store, turns, continuations, queued) {
         || op.status === "failed" && op.executionEvidence?.restartRecovery?.state === "not_sent") return;
     const delivery = store.getMessageDelivery(source.deliveryId);
     if (!delivery || delivery.status !== op.status || delivery.sessionId !== op.sessionId
-        || delivery.messageId !== op.taskId || delivery.attemptCount || delivery.lastAttemptAt
+        || delivery.messageId !== op.operationId || delivery.attemptCount || delivery.lastAttemptAt
         || delivery.providerTurnId || delivery.pendingProviderTurnId || delivery.providerAcknowledgedAt) return;
     const logical = store.getLogicalSessionByLegacySessionId(op.sessionId);
     if (logical?.logicalSessionId !== mail.recipient_session_id || logical.archived
@@ -125,10 +125,10 @@ function restoreBusyShadowMail(store, turns, continuations, queued) {
     // Keep the waiting reason until claim, including across a second restart.
     if (delivery.status === "failed") {
       store.updateMessageDelivery(delivery.deliveryId, { status:"queued", lastError:null }, { manualBindingRetry:true });
-      store.updateAgentTask(op.taskId, { status:"queued", startedAt:null, lastError:null,
+      store.updateAgentTask(op.operationId, { status:"queued", startedAt:null, lastError:null,
         source:{ ...source, dispatchBlock:{ ...source.dispatchBlock, kind:"waiting" } } });
     }
-    queued.set(op.taskId, op.sessionId);
+    queued.set(op.operationId, op.sessionId);
   });
 }
 
@@ -143,22 +143,22 @@ export function reconcileStartupExecution(store, coordinationTurns) {
     if (source.type === "scheduled_session_task") {
       // Only read the run linked to this unadopted mailbox item. Avoid
       // loading message bodies, action results and trigger payloads at boot.
-      const run = store.selectOne(`SELECT r.run_id AS runId, r.task_id AS taskId, r.agent_task_id AS agentTaskId,
+      const run = store.selectOne(`SELECT r.run_id AS runId, r.automation_id AS automationId, r.agent_operation_id AS agentOperationId,
           r.target_turn_id AS targetTurnId, r.status, r.error_code AS errorCode, r.deadline_at AS deadlineAt
-        FROM session_mailbox_messages m JOIN scheduled_session_runs r ON r.task_id=m.source_id
+        FROM session_mailbox_messages m JOIN scheduled_session_runs r ON r.automation_id=m.source_id
         WHERE m.message_id=? AND m.operation_id=? AND m.source_type='automation'
           AND m.disposition='pending' AND m.adopted_turn_id IS NULL AND r.run_id=?`,
-        [source.mailboxMessageId, operation.task_id, source.scheduledRunId ?? null]);
-      const rejection = scheduledRunRejection(run, operation.task_id, source);
+        [source.mailboxMessageId, operation.operation_id, source.scheduledRunId ?? null]);
+      const rejection = scheduledRunRejection(run, operation.operation_id, source);
       // An interrupted, unsubmitted automation follows the same no-replay
       // rule as queued automation. It cannot receive a Provider receipt.
       if (!rejection && operation.status === "running" && run?.status === "queued" && !run.targetTurnId
-          && run.agentTaskId === operation.task_id && run.taskId === source.scheduledTaskId)
+          && run.agentOperationId === operation.operation_id && run.automationId === source.automationId)
         return { code: "PROCESS_RESTART_NOT_DISPATCHED", kind: "rejected", message: RESTART_INTERRUPTION };
       return rejection;
     }
     const row = store.selectOne("SELECT * FROM session_mailbox_messages WHERE message_id=? AND operation_id=?",
-      [source.mailboxMessageId, operation.task_id]);
+      [source.mailboxMessageId, operation.operation_id]);
     const authorization = parseJson(row?.authorization_json, {});
     if (!row || authorization?.purpose !== "checklist_continuation") return null;
     try {
@@ -277,7 +277,7 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
     }
     if (withdraw) db.run(`UPDATE session_mailbox_messages SET disposition='withdrawn', updated_at=?
       WHERE message_id=? AND operation_id=? AND disposition='pending' AND adopted_turn_id IS NULL`,
-      [timestamp, source.mailboxMessageId, operation.task_id]);
+      [timestamp, source.mailboxMessageId, operation.operation_id]);
   }
 
   function settleAbandonedTurns(turns) {
@@ -301,7 +301,7 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
   // so a row settled by another writer in the meantime is skipped.
   const settleOperations = operationIds => {
     for (const operationId of operationIds) {
-      const operation = selectOne("SELECT * FROM agent_operations WHERE task_id = ?", [operationId]);
+      const operation = selectOne("SELECT * FROM agent_operations WHERE operation_id = ?", [operationId]);
       if (!operation) continue;
       if (operation.status !== "queued" && operation.status !== "running") continue;
       const source = parseJson(operation.source_json, {}) ?? {};
@@ -309,7 +309,7 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
       const deliveryKey = source.deliveryId ?? operation.delivery_id;
       const delivery = deliveryKey
         ? selectOne("SELECT * FROM message_deliveries WHERE session_id=? AND delivery_id=?", [operation.session_id, deliveryKey])
-        : selectOne("SELECT * FROM message_deliveries WHERE session_id=? AND message_id=?", [operation.session_id, source.messageId ?? operation.task_id]);
+        : selectOne("SELECT * FROM message_deliveries WHERE session_id=? AND message_id=?", [operation.session_id, source.messageId ?? operation.operation_id]);
       const turnId = operation.target_turn_id ?? delivery?.provider_turn_id;
       const turns = turnId && !(operation.target_turn_id && delivery?.provider_turn_id && operation.target_turn_id !== delivery.provider_turn_id)
         ? selectAll(`SELECT * FROM session_turns WHERE session_id=? AND turn_id=?
@@ -328,7 +328,7 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
         counts.turns += db.getRowsModified();
         db.run(`UPDATE session_mailbox_messages SET disposition='withdrawn', updated_at=?
           WHERE message_id=? AND operation_id=? AND disposition='pending'`,
-          [timestamp, source.mailboxMessageId, operation.task_id]);
+          [timestamp, source.mailboxMessageId, operation.operation_id]);
         db.run(`UPDATE sessions SET status='failed', progress=1, updated_at=?,
           raw_json=json_set(raw_json,'$.activeTurnId',NULL,'$.activityStatus',NULL,'$.lastSettledTurnId',?)
           WHERE id=? AND json_extract(raw_json,'$.activeTurnId')=?`, [timestamp, turnId, operation.session_id, turnId]);
@@ -348,8 +348,8 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
         const nextEvidence = evidence.restartRecovery ? { ...evidence,
           restartRecovery: { ...evidence.restartRecovery, state: "resolved", resolvedAt: timestamp } } : evidence;
         db.run(`UPDATE agent_operations SET status=?, target_turn_id=COALESCE(target_turn_id, ?),
-          last_error=?, completed_at=COALESCE(completed_at, ?), execution_evidence_json=?, updated_at=? WHERE task_id=?`,
-        [status, turnId ?? null, error, terminal?.ended_at ?? timestamp, JSON.stringify(nextEvidence), timestamp, operation.task_id]);
+          last_error=?, completed_at=COALESCE(completed_at, ?), execution_evidence_json=?, updated_at=? WHERE operation_id=?`,
+        [status, turnId ?? null, error, terminal?.ended_at ?? timestamp, JSON.stringify(nextEvidence), timestamp, operation.operation_id]);
         counts.tasks += db.getRowsModified();
         if (delivery && delivery.status !== status) {
           db.run("UPDATE message_deliveries SET status=?, last_error=?, updated_at=? WHERE delivery_id=?", [status, error, timestamp, delivery.delivery_id]);
@@ -367,13 +367,13 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
           && evidence.restartRecovery.state === "outcome_unknown" && source.dispatchBlock?.code === "DISPATCH_OUTCOME_UNKNOWN"
           && operation.last_error === "The operation expired before submission to SQLite."
           && delivery?.last_error === operation.last_error && delivery.status === "failed"
-          && delivery.message_id === (source.messageId ?? operation.task_id) && delivery.attempt_count === 0
+          && delivery.message_id === (source.messageId ?? operation.operation_id) && delivery.attempt_count === 0
           && !turnId && !delivery.pending_provider_turn_id && !delivery.last_attempt_at && !delivery.provider_acknowledged_at) {
         const error = operation.last_error;
         const { dispatchBlock, ...failedSource } = source;
         const resolved = { ...evidence, restartRecovery: { ...evidence.restartRecovery, state: "resolved", resolvedAt: timestamp } };
-        db.run("UPDATE agent_operations SET status='failed', completed_at=?, updated_at=?, source_json=?, execution_evidence_json=? WHERE task_id=?",
-          [timestamp, timestamp, JSON.stringify(failedSource), JSON.stringify(resolved), operation.task_id]);
+        db.run("UPDATE agent_operations SET status='failed', completed_at=?, updated_at=?, source_json=?, execution_evidence_json=? WHERE operation_id=?",
+          [timestamp, timestamp, JSON.stringify(failedSource), JSON.stringify(resolved), operation.operation_id]);
         counts.tasks += db.getRowsModified();
         db.run("UPDATE message_deliveries SET status='failed', updated_at=? WHERE delivery_id=?", [timestamp, delivery.delivery_id]);
         counts.deliveries += db.getRowsModified();
@@ -395,13 +395,13 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
           && recovery?.state === "awaiting_provider_receipt" && recovery.reason === "DISPATCH_ACKNOWLEDGMENT_UNAVAILABLE"
           && source.dispatchBlock?.code === "PROVIDER_RECEIPT_PENDING") {
         const reason = { code: "CHANNEL_PREPARATION_FAILED", kind: "settled", message: "接收会话准备失败，协作消息未发送。" };
-        if (failUnsubmittedChannel(db, operation.task_id, source, reason.message, timestamp, RESTART_INTERRUPTION)) {
+        if (failUnsubmittedChannel(db, operation.operation_id, source, reason.message, timestamp, RESTART_INTERRUPTION)) {
           counts.sessionCollaborationDeliveries++;
           const { runtimeDispatchAttempted, ...original } = source;
           db.run(`UPDATE agent_operations SET status='failed',completed_at=?,updated_at=?,last_error=?,
-            source_json=?,execution_evidence_json=? WHERE task_id=?`, [timestamp, timestamp, reason.message,
+            source_json=?,execution_evidence_json=? WHERE operation_id=?`, [timestamp, timestamp, reason.message,
             JSON.stringify({ ...original, dispatchBlock: reason }), JSON.stringify({ ...evidence, restartRecovery: {
-              ...recovery, state: "not_sent", code: reason.code, resolvedAt: timestamp } }), operation.task_id]);
+              ...recovery, state: "not_sent", code: reason.code, resolvedAt: timestamp } }), operation.operation_id]);
           counts.tasks += db.getRowsModified();
           continue;
         }
@@ -413,13 +413,13 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
             && recovery.deliveryId === delivery.delivery_id && delivery.status === "failed"
             && delivery.last_error === RESTART_RECEIPT_MESSAGE);
       if ((unsentAutomation || operation.status === "running" && source.checklistContinuation) && source.mailboxMessageId
-          && claimOnly && (!delivery || delivery.message_id === operation.task_id)) {
+          && claimOnly && (!delivery || delivery.message_id === operation.operation_id)) {
         const reason = retiredReason?.(operation, source);
         if (reason) {
           db.run(`UPDATE agent_operations SET status='failed', completed_at=?, updated_at=?, last_error=?,
-            source_json=?, execution_evidence_json=? WHERE task_id=?`, [timestamp, timestamp, reason.message,
+            source_json=?, execution_evidence_json=? WHERE operation_id=?`, [timestamp, timestamp, reason.message,
             JSON.stringify({ ...source, dispatchBlock: reason }), JSON.stringify({ ...evidence, restartRecovery: {
-              state: "not_sent", code: reason.code, observedAt: timestamp } }), operation.task_id]);
+              state: "not_sent", code: reason.code, observedAt: timestamp } }), operation.operation_id]);
           counts.tasks += db.getRowsModified();
           settleUnsentMail(operation, source, delivery, reason.message, true);
           projectRecoveryState(operation, source, "failed", reason.message, reason);
@@ -433,7 +433,7 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
         || source.type == null && !source.coordinationContinuation);
       const unsentMail = source.type === "mailbox_event" && operation.kind === "user" && !externallyAttempted && !source.coordinationContinuation
         && source.mailboxMessageId && delivery?.status === "queued" && delivery.delivery_id === source.mailboxMessageId
-        && delivery.message_id === operation.task_id;
+        && delivery.message_id === operation.operation_id;
       const retiredMail = unsentMail && (source.dispatchBlock?.kind === "rejected" || source.dispatchBlock?.kind === "settled"
         || evidence.cancellation || source.deleted || source.withdrawnMessage);
       // Resume the original work through normal mailbox authorization. Busy shadow
@@ -445,29 +445,29 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
         && selectOne(`SELECT 1 FROM session_mailbox_messages m JOIN logical_sessions l
           ON l.logical_session_id=m.recipient_session_id WHERE m.message_id=? AND m.operation_id=?
           AND l.legacy_session_id=? AND m.disposition='pending' AND m.adopted_turn_id IS NULL`,
-          [source.mailboxMessageId,operation.task_id,operation.session_id]);
+          [source.mailboxMessageId,operation.operation_id,operation.session_id]);
       const provenUnsent = resumeMail || operation.kind === "user" && ordinaryMessage && !externallyAttempted
-        && (!delivery || delivery.message_id === (source.messageId ?? operation.task_id))
+        && (!delivery || delivery.message_id === (source.messageId ?? operation.operation_id))
         && (operation.status === "queued" && !operation.started_at && (!delivery || delivery.status === "queued")
           || operation.status === "running" && operation.started_at && delivery?.status === "queued");
-      if (provenUnsent || operation.status === "queued" && retained.has(operation.task_id) && !externallyAttempted) {
+      if (provenUnsent || operation.status === "queued" && retained.has(operation.operation_id) && !externallyAttempted) {
         // Keep the original message and operation identity. A claim which
         // never reached the durable dispatch boundary can be released safely.
         if (["WORKTREE_CONFLICT_OR_RECOVERY", "WORKTREE_INTEGRATION_IN_PROGRESS", "WORKTREE_MUTATION_IN_PROGRESS",
           "WORKTREE_AUTO_FOLLOW_IN_PROGRESS", "PROJECT_CHAT_READ_ONLY_UNSUPPORTED", "COORDINATION_ISOLATION_UNSUPPORTED"].includes(source.dispatchBlock?.code)) {
           db.run(`UPDATE agent_operations SET source_json=json_remove(source_json,'$.dispatchBlock'),
-            last_error=CASE WHEN last_error=? OR last_error=? THEN NULL ELSE last_error END, updated_at=? WHERE task_id=?`,
-            [source.dispatchBlock.message ?? null, source.dispatchBlock.code, timestamp, operation.task_id]);
+            last_error=CASE WHEN last_error=? OR last_error=? THEN NULL ELSE last_error END, updated_at=? WHERE operation_id=?`,
+            [source.dispatchBlock.message ?? null, source.dispatchBlock.code, timestamp, operation.operation_id]);
           counts.tasks += db.getRowsModified();
         }
         if (operation.status !== "queued" || operation.started_at) {
-          db.run("UPDATE agent_operations SET status='queued', started_at=NULL, updated_at=? WHERE task_id=?", [timestamp, operation.task_id]);
+          db.run("UPDATE agent_operations SET status='queued', started_at=NULL, updated_at=? WHERE operation_id=?", [timestamp, operation.operation_id]);
           counts.tasks += db.getRowsModified();
         }
         // Register only operations whose durable state proves that Provider
         // dispatch never started; the original ids preserve deduplication.
         if (provenUnsent) {
-          onQueued?.(operation.task_id, operation.session_id);
+          onQueued?.(operation.operation_id, operation.session_id);
         }
         continue;
       }
@@ -479,8 +479,8 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
         const attachTurn = !operation.target_turn_id && delivery?.provider_turn_id ? delivery.provider_turn_id : null;
         if (!awaitingReceipt || attachTurn) {
           db.run(`UPDATE agent_operations SET execution_evidence_json=?,
-            target_turn_id=COALESCE(target_turn_id, ?), updated_at=? WHERE task_id=?`,
-          [JSON.stringify({ ...evidence, restartRecovery: recovery }), attachTurn, timestamp, operation.task_id]);
+            target_turn_id=COALESCE(target_turn_id, ?), updated_at=? WHERE operation_id=?`,
+          [JSON.stringify({ ...evidence, restartRecovery: recovery }), attachTurn, timestamp, operation.operation_id]);
           counts.tasks += db.getRowsModified();
         }
         // Keep an explicit receipt wait dispatching across restart. The
@@ -502,10 +502,10 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
       // original diagnostic as well as explicit proof that no send began.
       const interruption = operation.last_error == null ? RESTART_INTERRUPTION : `${operation.last_error}; ${RESTART_INTERRUPTION}`;
       db.run(`UPDATE agent_operations SET status='failed', completed_at=COALESCE(completed_at, ?),
-        last_error=?, execution_evidence_json=?, updated_at=? WHERE task_id=?`,
+        last_error=?, execution_evidence_json=?, updated_at=? WHERE operation_id=?`,
       [timestamp, interruption, JSON.stringify({ ...evidence, restartRecovery: {
         state: "not_sent", code: "PROCESS_RESTART_NOT_DISPATCHED", observedAt: timestamp
-      } }), timestamp, operation.task_id]);
+      } }), timestamp, operation.operation_id]);
       counts.tasks += db.getRowsModified();
       if (unsentMail) settleUnsentMail(operation, source, delivery, interruption, retiredMail);
       projectRecoveryState(operation, source, "failed", interruption, null);
@@ -570,11 +570,11 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
     settleAbandonedTurns(selectAll(ABANDONED_TURNS_SQL));
     let cursor = "";
     for (;;) {
-      const page = selectAll(`SELECT task_id FROM agent_operations WHERE status IN ('queued','running')
-        AND task_id > ? ORDER BY task_id LIMIT 512`, [cursor]);
+      const page = selectAll(`SELECT operation_id FROM agent_operations WHERE status IN ('queued','running')
+        AND operation_id > ? ORDER BY operation_id LIMIT 512`, [cursor]);
       if (!page.length) break;
-      cursor = page[page.length - 1].task_id;
-      settleOperations(page.map(row => row.task_id));
+      cursor = page[page.length - 1].operation_id;
+      settleOperations(page.map(row => row.operation_id));
     }
     settleChannelDeliveries();
     settleSessions();
@@ -587,8 +587,8 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
         CASE WHEN json_valid(raw_metadata_json) THEN raw_metadata_json ELSE '{}' END,
         '$.userMessageStatus', ?, '$.queuePosition', NULL, '$.processingError', ?, '$.executionBlock', json(?))
       WHERE session_id=? AND id=? AND type='userMessage'`,
-    [status, status, status, error, JSON.stringify(block), operation.session_id, source.messageId ?? operation.task_id]);
-    if (db.getRowsModified()) refreshMessageContribution(db, operation.session_id, source.messageId ?? operation.task_id);
+    [status, status, status, error, JSON.stringify(block), operation.session_id, source.messageId ?? operation.operation_id]);
+    if (db.getRowsModified()) refreshMessageContribution(db, operation.session_id, source.messageId ?? operation.operation_id);
   }
 }
 

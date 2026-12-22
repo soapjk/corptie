@@ -32,17 +32,17 @@ async function fixture(t, { provider = "codex-app-server", dbPath = ":memory:", 
   const namedStore = projectWorkspaceTestStore(store);
   const agent = store.createAgent({ name: "BudgetWorker" });
   const project = await new ProjectApplicationService({ store: namedStore }).createProject({ name: "Budget", contributorAgentIds: [agent.agentId] });
-  const task = store.createTask({ projectId: project.id, title: "Budget_task", mainAgentId: agent.agentId });
+  const task = store.createWorkerSession({ projectId: project.id, title: "Budget_task", mainAgentId: agent.agentId });
   const sessionId = "provider:budget";
   store.createSession({ id: sessionId, agentId: agent.agentId, title: "Budget", provider, projectId: project.id,
-    taskId: task.id, raw: { activeTurnId: "turn:1" }, sessionKind: "worker" });
-  store.createLogicalSessionRoute({ logicalSessionId: "logical:budget", legacySessionId: sessionId, providerThreadId: "budget", providerSessionId: sessionId,
+    workerSessionId: task.id, raw: { activeTurnId: "turn:1" }, sessionKind: "worker" });
+  store.createLogicalSessionRoute({ logicalSessionId: task.id, legacySessionId: sessionId, providerThreadId: "budget", providerSessionId: sessionId,
     providerId: provider, boundCwd: "/tmp", sessionName: "Budget" });
   const logical = store.getLogicalSessionByLegacySessionId(sessionId);
-  store.enqueueAgentTask({ taskId: "instruction:1", agentId: agent.agentId, sessionId, kind: "user", priority: 0,
+  store.enqueueAgentTask({ operationId: "instruction:1", agentId: agent.agentId, sessionId, kind: "user", priority: 0,
     text: "Implement", source: { type: "desktop", messageId: "instruction:1" } });
   store.claimAgentTask("instruction:1");
-  store.db.run("UPDATE agent_operations SET target_turn_id='turn:1' WHERE task_id='instruction:1'");
+  store.db.run("UPDATE agent_operations SET target_turn_id='turn:1' WHERE operation_id='instruction:1'");
   const metadata = sessionToolTestContext(store, { sessionId, providerBindingId: logical.activeBinding.bindingId });
   const calls = [], interrupts = [];
   const service = new VerificationBudgetService({ store: namedStore,
@@ -61,6 +61,12 @@ test("one batch charges once and retries never rerun or duplicate outputs", asyn
   const f = await fixture(t);
   const first = await f.service.execute(f.metadata, f.input("run:1"));
   assert.equal(first.results[0].stdout, "passed"); assert.equal(first.budget.used, 1);
+  assert.equal(first.budget.workerSessionId,f.task.id);
+  assert.equal(first.budget.instructionId,f.logical.logicalSessionId);
+  assert.notEqual(f.task.id,f.sessionId);
+  const charge=f.store.selectOne("SELECT instruction_id,operation_id,executor_session_id,executor_worker_session_id FROM verification_budget_charges");
+  assert.deepEqual({...charge},{instruction_id:f.task.id,operation_id:"instruction:1",
+    executor_session_id:f.logical.logicalSessionId,executor_worker_session_id:f.task.id});
   f.service.workingDirectory = () => assert.fail("a receipt must not resolve the working directory");
   const retry = await f.service.execute(f.metadata, { ...f.input("run:1"), commands: [{ file: "changed", args: [] }] });
   assert.equal(retry.launch, false); assert.equal(f.calls.length, 1);
@@ -136,7 +142,7 @@ test("an unlimited instruction with prior usage is eligible for another batch", 
   assert.equal(state.admission.canStart, true);
   assert.deepEqual((await f.service.stateForOperation("instruction:1")), state);
   const coordination = new CoordinationReadService({ store: f.namedStore });
-  assert.deepEqual((await coordination.execute({ sessionId: f.sessionId, logicalSessionId: f.logical.logicalSessionId, bindingId: f.logical.activeBinding.bindingId }, f.task.id, { tool: "read_execution", taskId: f.task.id })).verification, state);
+  assert.deepEqual((await coordination.execute({ sessionId: f.sessionId, logicalSessionId: f.logical.logicalSessionId, bindingId: f.logical.activeBinding.bindingId }, f.task.id, { tool: "read_execution", workerSessionId: f.task.id })).verification, state);
   const result = await f.service.execute(f.metadata, f.input("run:2"));
   assert.equal(result.admission.reason, "unlimited");
   assert.equal(result.budget.used, 2);
@@ -156,7 +162,7 @@ test("final permitted success completes; next round cannot launch and notifies o
   assert.deepEqual(f.interrupts, [f.sessionId]);
 });
 
-test("failed final output is returned before interruption; extending is idempotent and task-scoped", async t => {
+test("failed final output is returned before interruption; extending is idempotent and worker-scoped", async t => {
   const f = await fixture(t, { run: async () => { throw Object.assign(new Error("failed"), { code: 1, stdout: "assertion failure" }); } });
   (await f.service.setDefault(1));
   const result = await f.service.execute(f.metadata, f.input("run:1"));
@@ -190,7 +196,7 @@ test("invalid scope, incomplete development, and invalid commands spend nothing"
 
 test("a bound session runs a real command after its delivery operation completed", async t => {
   const f = await fixture(t, { run: promisify(execFile) });
-  f.store.db.run("UPDATE agent_operations SET status='completed' WHERE task_id='instruction:1'");
+  f.store.db.run("UPDATE agent_operations SET status='completed' WHERE operation_id='instruction:1'");
   const store = Object.create(f.store, { getRunningAgentTaskForSession: {
     value: () => assert.fail("unexpected operation lookup")
   } });
@@ -215,7 +221,7 @@ test("verification cannot charge a new operation that arrived during workspace l
   const f = await fixture(t);
   f.service.workingDirectory = async () => {
     f.store.updateAgentTask("instruction:1", { status: "completed" });
-    f.store.enqueueAgentTask({ taskId: "replacement", sessionId: f.sessionId, agentId: f.agent.agentId,
+    f.store.enqueueAgentTask({ operationId: "replacement", sessionId: f.sessionId, agentId: f.agent.agentId,
       kind: "user", priority: 0, text: "new message", source: { type: "desktop" } });
     f.store.claimAgentTask("replacement");
     return "/tmp";
@@ -226,13 +232,14 @@ test("verification cannot charge a new operation that arrived during workspace l
   assert.equal(f.store.selectOne("SELECT operation_id FROM verification_budget_charges").operation_id, null);
 });
 
-test("known spawn failure refunds while interrupted or unknown execution remains charged", async t => {
+test("known spawn failure refunds while interrupted execution remains charged", async t => {
   const f = await fixture(t, { run: async () => { throw Object.assign(new Error("missing"), { code: "ENOENT" }); } });
   const result = await f.service.execute(f.metadata, f.input("run:1"));
   assert.equal(result.budget.used, 0);
   const scope = (await f.service.current(f.metadata));
   (await f.service.reserve(scope, "uncertain")); (await f.service.recover());
   assert.equal((await f.service.read(scope.instructionId)).used, 1);
+  assert.equal((await f.service.inspect(f.metadata,{executionId:"uncertain"})).executionReceipt.matches[0].status,"interrupted");
   assert.equal((await f.service.reserve(scope, "uncertain")).launch, false);
 });
 
@@ -262,7 +269,7 @@ test("desktop mutations require user transport and preview stays read-only", asy
   const f = await fixture(t); await f.service.execute(f.metadata, f.input("run:1"));
   const response = (headers, preview) => new Promise(resolve => {
     handleVerificationBudgetHttp({ request: { method: "POST", headers, socket: { remoteAddress: "127.0.0.1" } }, response: {},
-      url: new URL(`http://localhost/tasks/${encodeURIComponent(f.task.id)}/verification-budgets/logical%3Abudget/extend`), service: f.service,
+      url: new URL(`http://localhost/worker-sessions/${encodeURIComponent(f.task.id)}/verification-budgets/${encodeURIComponent(f.logical.logicalSessionId)}/extend`), service: f.service,
       readJson: async () => ({ requestId: "local-extend" }), sendJson: (_response, status, value) => resolve({ status, value }), preview });
   });
   assert.equal((await response({ "x-corptie-agent-id": "agent" }, false)).status, 403);
@@ -308,7 +315,7 @@ test("missing workspace for a new batch leaves no budget or receipt", async t =>
   assert.equal(f.calls.length, 0);
 });
 
-test("paired budget API authenticates, scopes the task, and deduplicates user extensions", async t => {
+test("paired budget API authenticates, scopes the worker Session, and deduplicates user extensions", async t => {
   const f = await fixture(t); await f.service.execute(f.metadata, f.input("r"));
   const dir = await mkdtemp(join(tmpdir(), "budget-device-")); t.after(() => rm(dir, { recursive: true, force: true }));
   const authority = new ClientDeviceAuthority(dir); await authority.initialize();
@@ -318,11 +325,11 @@ test("paired budget API authenticates, scopes the task, and deduplicates user ex
   const server = createServer((req, res) => gateway.handle(req, res));
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
-  const url = `http://127.0.0.1:${server.address().port}/client/v1/tasks/${encodeURIComponent(f.task.id)}/verification-budgets`;
+  const url = `http://127.0.0.1:${server.address().port}/client/v1/worker-sessions/${encodeURIComponent(f.task.id)}/verification-budgets`;
   assert.equal((await fetch(url)).status, 401);
   const headers = { authorization: `Bearer ${credentials.accessToken}`, "content-type": "application/json" };
   assert.equal((await (await fetch(url, { headers })).json()).budgets.length, 1);
-  const extension = `${url}/logical%3Abudget/extend`, init = { method: "POST", headers, body: JSON.stringify({ requestId: "same-request", amount: 1 }) };
+  const extension = `${url}/${encodeURIComponent(f.logical.logicalSessionId)}/extend`, init = { method: "POST", headers, body: JSON.stringify({ requestId: "same-request", amount: 1 }) };
   assert.equal((await (await fetch(extension, init)).json()).budget.limit, 4);
   assert.equal((await (await fetch(extension, init)).json()).budget.limit, 4);
   assert.equal((await fetch(extension, { ...init, headers: { ...headers, "x-corptie-agent-id": "spoof" } })).status, 403);
@@ -390,6 +397,22 @@ test("pause produces one typed card and stable native notice; list state clears 
   assert.deepEqual((await f.service.pendingNotices()),[]);assert.equal((await f.service.read(f.logical.logicalSessionId)).resumeRequested,true);
 });
 
+test("disabling a paused cap and enabling it again records a fresh pause", async t => {
+  const f = await fixture(t, { run: async () => { throw new Error("failed"); } });
+  await f.service.setDefault(1);
+  const first = await f.service.execute(f.metadata, f.input("first"));
+  assert.equal(first.budget.pauseGeneration, 1);
+  await f.service.updatePolicy(f.task.id, { enabled:false, limit:1 });
+  assert.equal((await f.service.inspect(f.metadata)).admission.canStart, true);
+  await f.service.updatePolicy(f.task.id, { enabled:true, limit:2 });
+  const second = await f.service.execute(f.metadata, f.input("second"));
+  assert.equal(second.budget.used, 2);
+  assert.equal(second.budget.pauseReason, "budget");
+  assert.equal(second.budget.pauseGeneration, 2);
+  assert.equal(second.budget.resumeRequested, false);
+  assert.equal(f.store.selectAll("SELECT id FROM session_items WHERE id LIKE 'verification-budget:%'").length, 2);
+});
+
 test("add and continue waits for original terminal state, queues once, and survives retry",async t=>{
   const f=await fixture(t,{run:async()=>{throw Object.assign(new Error('failed'),{code:1});}});
   (await f.service.setDefault(1));await f.service.execute(f.metadata,f.input('failed'));
@@ -401,7 +424,7 @@ test("add and continue waits for original terminal state, queues once, and survi
   await f.service.resumeBudget(f.logical.logicalSessionId);
   await f.service.control(f.logical.logicalSessionId,input,{requestId:'same'});
   assert.equal(resumed().length,1);assert.equal((await f.service.read(f.logical.logicalSessionId)).limit,4);
-  assert.equal((await f.service.operationRoot(f.store.selectOne('SELECT * FROM agent_operations WHERE task_id=?',[resumed()[0].taskId]))).instructionId,f.logical.logicalSessionId);
+  assert.equal((await f.service.operationRoot(f.store.selectOne('SELECT * FROM agent_operations WHERE operation_id=?',[resumed()[0].operationId]))).instructionId,f.logical.logicalSessionId);
 });
 
 test("continuation admission rolls back its identity when mailbox acceptance fails",async t=>{
@@ -411,7 +434,7 @@ test("continuation admission rolls back its identity when mailbox acceptance fai
   f.store.db.run("CREATE TRIGGER reject_test_budget_mailbox BEFORE INSERT ON session_mailbox_messages BEGIN SELECT RAISE(ABORT,'queue unavailable'); END;");
   await assert.rejects((f.service.control(f.logical.logicalSessionId,{action:'extend',instructionId:f.logical.logicalSessionId,amount:1,resume:true},{requestId:'retry'})));
   let budget=(await f.service.read(f.logical.logicalSessionId));assert.equal(budget.limit,1);assert.equal(budget.resumeRequested,false);assert.deepEqual(budget.resumeOperationIds,[]);
-  assert.equal(f.store.listAgentTasksForSession(f.sessionId).filter(operation=>operation.taskId.startsWith('verification-resume:')).length,0);
+  assert.equal(f.store.listAgentTasksForSession(f.sessionId).filter(operation=>operation.operationId.startsWith('verification-resume:')).length,0);
   f.store.db.run('DROP TRIGGER reject_test_budget_mailbox');
   await f.service.control(f.logical.logicalSessionId,{action:'extend',instructionId:f.logical.logicalSessionId,amount:1,resume:true},{requestId:'retry'});
   assert.equal((await f.service.read(f.logical.logicalSessionId)).resumeOperationIds.length,1);
@@ -422,9 +445,9 @@ test("adding budget never resumes explicit stop, unknown outcome, or user cancel
     const f=await fixture(t,{run:async()=>{throw Object.assign(new Error('failed'),{code:1});}});
     (await f.service.setDefault(1));await f.service.execute(f.metadata,f.input('failed'));
     if(mode==='user')(await f.service.stop(f.task.id,f.logical.logicalSessionId));
-    if(mode==='unknown')f.store.db.run("UPDATE verification_budgets SET pause_reason='recovery_unknown' WHERE instruction_id='logical:budget'");
+    if(mode==='unknown')f.store.db.run("UPDATE verification_budgets SET pause_reason='recovery_unknown' WHERE instruction_id=?",[f.logical.logicalSessionId]);
     f.store.updateAgentTask('instruction:1',{status:'cancelled',cancellation:{actor:'user',reason:'USER_STOP'}});
-    const launches=()=>f.store.listAgentTasksForSession(f.sessionId).filter(operation=>operation.taskId.startsWith('verification-resume:')).length;
+    const launches=()=>f.store.listAgentTasksForSession(f.sessionId).filter(operation=>operation.operationId.startsWith('verification-resume:')).length;
     await f.service.control(f.logical.logicalSessionId,{action:'extend',instructionId:f.logical.logicalSessionId,amount:1,resume:true},{requestId:'more'});
     assert.equal(launches(),0);
     if(mode!=='cancelled')assert.equal((await f.service.read(f.logical.logicalSessionId)).pauseReason,mode==='user'?'user':'recovery_unknown');
@@ -463,8 +486,8 @@ test("all messages in the same session use one balance and keep execution receip
   await f.service.execute(f.metadata, f.input("original:run"));
   for (const [id, text] of [["plain", "查看进度"], ["continue", "继续"]]) {
     const running = f.store.getRunningAgentTaskForSession(f.sessionId);
-    f.store.updateAgentTask(running.taskId, { status: "completed" });
-    f.store.enqueueAgentTask({ taskId: id, sessionId: f.sessionId, agentId: f.agent.agentId,
+    f.store.updateAgentTask(running.operationId, { status: "completed" });
+    f.store.enqueueAgentTask({ operationId: id, sessionId: f.sessionId, agentId: f.agent.agentId,
       kind: "user", priority: 0, text, source: { type: "desktop" } });
     f.store.claimAgentTask(id);
     const result = await f.service.inspect(f.metadata, { executionId: "original:run" });
@@ -498,11 +521,11 @@ test("a paused session verification does not block message admission", async t =
   f.store.updateAgentTask("instruction:1", { status: "completed" });
   const { SessionMailboxService } = await import("../src/application/sessionMailboxService.mjs");
   const mailbox = new SessionMailboxService({ store: f.store });
-  for (const [taskId, text] of [["new:queued", "Implement an unrelated feature"], ["continue:queued", "继续"]]) {
-    f.store.enqueueAgentTask({ taskId, sessionId: f.sessionId, agentId: f.agent.agentId,
+  for (const [operationId, text] of [["new:queued", "Implement an unrelated feature"], ["continue:queued", "继续"]]) {
+    f.store.enqueueAgentTask({ operationId, sessionId: f.sessionId, agentId: f.agent.agentId,
       kind: "user", priority: 0, text, source: { type: "desktop" } });
-    assert.equal(mailbox.dispatchDecision(f.store.getAgentTask(taskId)).allowed, true);
-    const state = await f.service.stateForOperation(taskId);
+    assert.equal(mailbox.dispatchDecision(f.store.getAgentTask(operationId)).allowed, true);
+    const state = await f.service.stateForOperation(operationId);
     assert.equal(state.instructionId, f.logical.logicalSessionId);
     assert.equal(state.admission.canStart, false);
   }
@@ -513,10 +536,10 @@ test("a paused session verification does not block message admission", async t =
 test("a child session has its own policy, balance and receipts", async t => {
   const f = await fixture(t);
   await f.service.execute(f.metadata, f.input("shared-id"));
-  const child = f.store.createTask({ projectId: f.project.id, title: "Child", mainAgentId: f.agent.agentId, parentTaskId: f.task.id });
-  const childId = "logical:child-budget";
+  const child = f.store.createWorkerSession({ projectId: f.project.id, title: "Child", mainAgentId: f.agent.agentId, parentWorkerSessionId: f.task.id });
+  const childId = child.id;
   f.store.createSession({ id: "provider:child-budget", agentId: f.agent.agentId, provider: "codex-app-server",
-    projectId: f.project.id, taskId: child.id, sessionKind: "worker" });
+    projectId: f.project.id, workerSessionId: child.id, sessionKind: "worker" });
   f.store.createLogicalSessionRoute({ logicalSessionId: childId, legacySessionId: "provider:child-budget",
     providerId: "codex-app-server", providerThreadId: "child-budget", providerSessionId: "provider:child-budget", boundCwd: "/tmp", sessionName: "Child" });
   const childContext = sessionToolTestContext(f.store, { sessionId: childId, providerBindingId: f.store.getLogicalSession(childId).activeBinding.bindingId });
@@ -527,7 +550,11 @@ test("a child session has its own policy, balance and receipts", async t => {
   assert.equal(before.policyEditable, true);
   assert.deepEqual(before.budgets, []);
   await f.service.updatePolicy(childId, { enabled: true, limit: 2 });
-  await f.service.reserve({ instructionId: childId, taskId: child.id, sessionId: childId }, "shared-id");
+  await f.service.reserve({ instructionId: childId, workerSessionId: child.id, sessionId: childId }, "shared-id");
+  await assert.rejects(f.service.reserve({instructionId:childId,workerSessionId:f.task.id,sessionId:childId},"shared-id"),
+    {code:"VERIFICATION_EXECUTION_CHANGED"});
+  await assert.rejects(f.service.reserve({instructionId:"instruction:1",workerSessionId:f.task.id,sessionId:f.task.id},"fresh-id"),
+    {code:"VERIFICATION_EXECUTION_CHANGED"});
   assert.equal((await f.service.snapshot(childId)).budgets[0].remaining, 1);
   assert.equal((await f.service.snapshot(f.logical.logicalSessionId)).budgets[0].remaining, null);
   const parent = await f.service.inspect(f.metadata, { executionId: "shared-id" });
@@ -541,7 +568,7 @@ test("migration carries message ledgers into the session and retains uncertain r
   const f = await fixture(t, { dbPath: path });
   t.after(() => rm(dir, { recursive: true, force: true }));
   for (const i of [1, 2]) {
-    f.store.db.run(`INSERT INTO verification_budgets(instruction_id,task_id,session_id,limit_count,created_at,enabled,pause_reason)
+    f.store.db.run(`INSERT INTO verification_budgets(instruction_id,worker_session_id,session_id,limit_count,created_at,enabled,pause_reason)
       VALUES(?,?,?,3,?,1,'recovery_unknown')`, [`old:${i}`, f.task.id, f.logical.logicalSessionId, `2026-01-0${i}`]);
     f.store.db.run(`INSERT INTO verification_budget_charges(instruction_id,execution_id,status,created_at)
       VALUES(?,?,'unknown',?)`, [`old:${i}`, `run:${i}`, `2026-01-0${i}`]);
@@ -558,5 +585,5 @@ test("migration carries message ledgers into the session and retains uncertain r
   assert.equal(budget.remaining, 1);
   assert.equal(budget.admission.canStart, true);
   assert.deepEqual(new Set(budget.runs.map(run => run.executionId)), new Set(["run:1", "run:2"]));
-  assert.equal((await service.reserve({ instructionId: budget.instructionId, taskId: f.task.id, sessionId: budget.sessionId }, "run:1")).launch, false);
+  assert.equal((await service.reserve({ instructionId: budget.instructionId, workerSessionId: f.task.id, sessionId: budget.sessionId }, "run:1")).launch, false);
 });

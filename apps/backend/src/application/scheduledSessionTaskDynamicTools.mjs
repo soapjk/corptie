@@ -36,7 +36,7 @@ const scheduledSessionTaskManageTool = Object.freeze({
       additionalProperties: false,
       properties: {
         action: { type: "string", enum: ["create", "get", "list", "update", "pause", "resume", "cancel", "run"], description: "Operation to perform on a 计划任务." },
-        task_id: { type: "string", minLength: 1, description: "Required except for create and list." },
+        automation_id: { type: "string", minLength: 1, description: "Required except for create and list." },
         logical_session_id: { type: "string", minLength: 1, description: "Optional target logical Session. Create defaults to the calling Agent's current logical Session. Never pass a Provider thread id." },
         name: { type: "string", minLength: 1, maxLength: 120 },
         message: {
@@ -118,12 +118,15 @@ const scheduledSessionTaskManageTool = Object.freeze({
       allOf: [{
         if: { properties: { action: { const: "create" } }, required: ["action"] },
         then: createRequirements
+      }, {
+        if: { properties: { action: { enum: ["get", "update", "pause", "resume", "cancel", "run"] } } },
+        then: { required: ["automation_id"] }
       }, expirationRule, ...triggerConditionalRules]
     }
   });
 
 const manageProperties = scheduledSessionTaskManageTool.inputSchema.properties;
-const automationIdProperty = { type: "string", minLength: 1 };
+const automationIdProperty = manageProperties.automation_id;
 const automationToolActions = Object.freeze({
   corptie_automations_create: "create",
   corptie_automations_list: "list",
@@ -164,7 +167,7 @@ export const scheduledSessionTaskDynamicTools = Object.freeze([
       type: "object",
       additionalProperties: false,
       properties: Object.fromEntries(Object.entries(manageProperties).filter(([name]) => ![
-        "action", "task_id", "status"
+        "action", "automation_id", "status"
       ].includes(name))),
       required: createRequirements.required,
       allOf: [{ anyOf: createRequirements.anyOf }, expirationRule]
@@ -195,7 +198,7 @@ export const scheduledSessionTaskDynamicTools = Object.freeze([
       properties: {
         automation_id: automationIdProperty,
         ...Object.fromEntries(Object.entries(manageProperties).filter(([name]) => ![
-          "action", "task_id", "logical_session_id", "schedule_type", "delay_seconds", "status"
+          "action", "automation_id", "logical_session_id", "schedule_type", "delay_seconds", "status"
         ].includes(name)))
       },
       required: ["automation_id", "resource_version"],
@@ -210,19 +213,18 @@ export async function callScheduledSessionTaskDynamicTool(service, input = {}) {
   const args = {
     ...rawArgs,
     action: automationToolActions[input.tool] ?? rawArgs.action,
-    task_id: rawArgs.task_id ?? rawArgs.automation_id,
     logical_session_id: rawArgs.logical_session_id ?? input.metadata?.logicalSessionId
   };
   const actor = { type: "session", id: input.metadata?.logicalSessionId, providerBindingId: input.metadata?.providerBindingId };
   switch (args.action) {
     case "create": return service.create(toTaskInput(args), actor);
-    case "get": return service.get(required(args.task_id, "task_id"), actor);
+    case "get": return service.get(required(args.automation_id, "automation_id"), actor);
     case "list": return { tasks: await service.list({ logicalSessionId: args.logical_session_id, status: args.status }, actor) };
-    case "update": return service.update(required(args.task_id, "task_id"), toTaskPatch(args), actor);
-    case "pause": return service.pause(required(args.task_id, "task_id"), actor);
-    case "resume": return service.resume(required(args.task_id, "task_id"), actor);
-    case "cancel": return service.cancel(required(args.task_id, "task_id"), actor);
-    case "run": return service.runNow(required(args.task_id, "task_id"), actor);
+    case "update": return service.update(required(args.automation_id, "automation_id"), toTaskPatch(args), actor);
+    case "pause": return service.pause(required(args.automation_id, "automation_id"), actor);
+    case "resume": return service.resume(required(args.automation_id, "automation_id"), actor);
+    case "cancel": return service.cancel(required(args.automation_id, "automation_id"), actor);
+    case "run": return service.runNow(required(args.automation_id, "automation_id"), actor);
     default: {
       const error = new Error(`Unsupported 计划任务 action: ${args.action}`);
       error.code = "INVALID_ACTION";
