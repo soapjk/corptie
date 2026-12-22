@@ -348,8 +348,10 @@ export class CloudDeviceService {
       `).run(accountId, reason, state.auth_epoch, timestamp);
       this.database.prepare(`UPDATE oauthAccessToken SET revoked = ? WHERE userId = ? AND revoked IS NULL`)
         .run(timestamp, accountId);
-      this.database.prepare(`UPDATE oauthRefreshToken SET revoked = ? WHERE userId = ? AND revoked IS NULL`)
-        .run(timestamp, accountId);
+      this.database.prepare(`
+        UPDATE oauthRefreshToken SET revoked = COALESCE(revoked, ?), rotationReplayResponse = NULL
+        WHERE userId = ? AND (revoked IS NULL OR rotationReplayResponse IS NOT NULL)
+      `).run(timestamp, accountId);
       this.database.exec("COMMIT");
       return state.auth_epoch;
     } catch (error) {
@@ -371,8 +373,8 @@ export class CloudDeviceService {
       WHERE userId = ? AND sessionId = ? AND revoked IS NULL
     `).run(timestamp, accountId, sessionId);
     this.database.prepare(`
-      UPDATE oauthRefreshToken SET revoked = ?
-      WHERE userId = ? AND sessionId = ? AND revoked IS NULL
+      UPDATE oauthRefreshToken SET revoked = COALESCE(revoked, ?), rotationReplayResponse = NULL
+      WHERE userId = ? AND sessionId = ? AND (revoked IS NULL OR rotationReplayResponse IS NOT NULL)
     `).run(timestamp, accountId, sessionId);
     // Delete only after token rows are revoked; their FK otherwise clears sessionId.
     this.database.prepare(`DELETE FROM session WHERE id = ? AND userId = ?`).run(sessionId, accountId);

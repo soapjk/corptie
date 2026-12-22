@@ -202,7 +202,8 @@ test("native OAuth preserves profile scopes and separates account edits from dev
         })
       });
       assert.equal(token.status, 200);
-      const pair = await token.json() as { access_token: string; refresh_token?: string };
+      const pair = await token.json() as { access_token: string; refresh_token?: string; expires_in: number };
+      assert.equal(pair.expires_in, 3600);
       assert.ok(pair.access_token);
       return pair;
     }
@@ -399,14 +400,33 @@ test("native OAuth preserves profile scopes and separates account edits from dev
       .run(new Date(Date.now() - 24 * 60 * 60_000).toISOString(), claims.sid);
     assert.equal((await change({ name: "Website" })).status, 200);
     assert.equal((await editAsApp(accessToken, { picture: "data:image/jpeg;base64," + input.toString("base64") })).status, 200);
-    const refresh = await fetch(baseUrl + "/api/auth/oauth2/token", {
+    const refresh = (scope?: string) => fetch(baseUrl + "/api/auth/oauth2/token", {
       method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
-        grant_type: "refresh_token", client_id: "corptie-ios", refresh_token: refreshToken, resource: baseUrl + "/v1"
+        grant_type: "refresh_token", client_id: "corptie-ios", refresh_token: refreshToken,
+        resource: baseUrl + "/v1", ...(scope ? { scope } : {})
       })
     });
-    assert.equal(refresh.status, 200);
-    const renewed = (await refresh.json() as { access_token: string }).access_token;
+    const response = await refresh();
+    assert.equal(response.status, 200);
+    const rotated = await response.json() as { access_token: string; refresh_token: string; expires_in: number };
+    assert.equal(rotated.expires_in, 3600);
+    assert.ok(rotated.refresh_token && rotated.refresh_token !== refreshToken);
+    const lifetime = database.prepare(`
+      SELECT max(unixepoch(expiresAt) - unixepoch(createdAt)) AS seconds,
+             max(unixepoch(rotationReplayExpiresAt) - unixepoch(rotatedAt)) AS retrySeconds
+      FROM oauthRefreshToken WHERE sessionId = ?
+    `).get(claims.sid);
+    assert.equal(lifetime?.seconds, 30 * 24 * 3600);
+    assert.equal(lifetime?.retrySeconds, 10);
+    const retry = await refresh();
+    assert.equal(retry.status, 200);
+    const replayed = await retry.json() as typeof rotated;
+    assert.ok(replayed.access_token === rotated.access_token && replayed.refresh_token === rotated.refresh_token);
+    const changedScope = await refresh("devices:read");
+    assert.equal(changedScope.status, 400);
+    assert.equal((await changedScope.json() as { error: string }).error, "invalid_grant");
+    const renewed = rotated.access_token;
     const rename = await editAsApp(renewed, { name: "Updated" });
     assert.equal(rename.status, 200);
     assert.equal((await rename.json() as typeof updated).picture, updated.picture);
@@ -423,6 +443,9 @@ test("native OAuth preserves profile scopes and separates account edits from dev
     const removed = await remove(device.id, { authorization: "Bearer " + renewed });
     assert.equal(removed.status, 200);
     assert.ok((await removed.json() as { device: { revokedAt: string } }).device.revokedAt);
+    const afterRevocation = await refresh();
+    assert.equal(afterRevocation.status, 400);
+    assert.equal((await afterRevocation.json() as { error: string }).error, "invalid_grant");
     assert.equal((await remove(mac.id, authHeaders)).status, 401);
     assert.equal((await editAsApp(renewed, { name: "Revoked" })).status, 401);
     assert.equal(database.prepare('SELECT name FROM "user" WHERE id = ?').get(info.sub)!.name, "App");
