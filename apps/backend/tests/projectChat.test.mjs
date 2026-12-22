@@ -85,7 +85,7 @@ test("projectChat is a distinct persisted Session kind bound to an Project witho
     const session = store.bindSessionToProject("chat", project.id);
     assert.equal(session.sessionKind, "projectChat");
     assert.equal(session.projectId, project.id);
-    assert.equal(session.taskId, null);
+    assert.equal(session.workerSessionId, null);
     assert.equal(normalizeSessionKind("projectChat"), "projectChat");
     assert.equal(inferSessionKind({ projectId: project.id }), "projectChat");
   } finally {
@@ -122,7 +122,7 @@ test("Project Chat context is bounded and includes traceable Project state", asy
     const project = (await createProject(projectService, contributor, {
       name: "Ship_feature", description: "Delivery remains reliable across every path", profile: "software"
     }));
-    (await projectService.createTask({ projectId: project.id, title: "Backend" }));
+    (await projectService.createWorkerSession({ projectId: project.id, title: "Backend" }));
     const context = await new ProjectChatContextService({ store:projectWorkspaceTestStore(store) }).build(project.id);
     assert.equal(context.projectId, project.id);
     assert.ok(context.prompt.includes("Delivery remains reliable"));
@@ -145,15 +145,15 @@ test("Project Chat context forbids Task creation without a direct explicit user 
     const context = await new ProjectChatContextService({ store:projectWorkspaceTestStore(store) }).build(project.id);
 
     assert.ok(context.prompt.includes(PROJECT_CHAT_REPOSITORY_CHANGE_RULE));
-    assert.match(context.prompt, /recommend doing them in a Task/);
-    assert.match(context.prompt, /workflow recommendation, not a permission denial/);
+    assert.match(context.prompt, /recommend doing them in a task session/);
+    assert.match(context.prompt, /recommendation does not restrict your authority/);
     assert.match(context.prompt, /carry out the request in this Session when otherwise authorized/);
     assert.match(context.prompt, /Non-code changes, including repository configuration, may be performed directly/);
-    assert.match(context.prompt, /Independent root Tasks require current direct-user turn evidence/);
-    assert.match(context.prompt, /Child Tasks under an existing same-Project root may be created autonomously/);
-    assert.match(context.prompt, /explicitly requests a new Task, its title, description, and acceptance criteria/);
-    assert.match(context.prompt, /Task creation starts its Worker Session automatically/);
-    assert.match(context.prompt, /never request or perform a separate start action/);
+    assert.match(context.prompt, /Independent root task sessions require current direct-user turn evidence/);
+    assert.match(context.prompt, /Child task sessions under an existing same-Project root may be created autonomously/);
+    assert.match(context.prompt, /explicitly requests a new task session, record the scope and verification expected/);
+    assert.match(context.prompt, /Creation starts the same Session automatically/);
+    assert.match(context.prompt, /Never request or perform a separate start action/);
   } finally {
     await store.close();
     await rm(directory, { recursive: true, force: true });
@@ -163,7 +163,7 @@ test("Project Chat context forbids Task creation without a direct explicit user 
 test("Project Chat repository delegation rule preserves non-mutating discussion scope", () => {
   assert.match(
     PROJECT_CHAT_REPOSITORY_CHANGE_RULE,
-    /recommend doing them in a Task/
+    /recommend doing them in a task session/
   );
   assert.match(
     PROJECT_CHAT_REPOSITORY_CHANGE_RULE,
@@ -180,8 +180,8 @@ test("Project Chat tools enforce the bound Project and contributor scope", async
     const outsider = store.createAgent({ name: "Outside", role: "independentContributor", provider: "codex" });
     const project = (await projectService.createProject({ name: "Scoped", contributorAgentIds: [contributor.agentId, planner.agentId] }));
     const other = (await createProject(projectService, contributor, { name: "Other" }));
-    const scopedItem = (await projectService.createTask({ projectId: project.id, title: "Scoped_item" }));
-    const otherItem = (await projectService.createTask({ projectId: other.id, title: "Other_item" }));
+    const scopedItem = (await projectService.createWorkerSession({ projectId: project.id, title: "Scoped_item" }));
+    const otherItem = (await projectService.createWorkerSession({ projectId: other.id, title: "Other_item" }));
     store.createSession({id:"session:project",agentId:contributor.agentId,projectId:project.id,sessionKind:"projectChat",provider:"codex-app-server"});
     store.createLogicalSessionRoute({logicalSessionId:"logical:project",legacySessionId:"session:project",providerId:"codex-app-server",providerThreadId:"project",providerSessionId:"session:project",boundCwd:directory,sessionName:"Project"});
     const starts = [];
@@ -208,17 +208,23 @@ test("Project Chat tools enforce the bound Project and contributor scope", async
     }), { code: "TASK_CREATION_REQUIRES_SESSION_WORKFLOW" });
     await assert.rejects(() => service.execute({
       tool: "corptie_project_tasks_manage", metadata,
-      arguments: { action: "get", task_id: otherItem.id }
+      arguments: { action: "get", worker_session_id: otherItem.id }
     }), { code: "TASK_OUTSIDE_PROJECT" });
     await service.execute({
       tool: "corptie_project_task_start", metadata,
       arguments: {
-        task_id: scopedItem.id, agent_id: contributor.agentId,
-        resource_version: scopedItem.resource_version, provider_id: "codex-app-server",
+        worker_session_id: scopedItem.id, agent_id: contributor.agentId,
+        resource_version: scopedItem.ownership_revision, provider_id: "codex-app-server",
         idempotency_key: "project-start:one"
       }
     });
     assert.equal(starts.length, 1);
+    assert.equal(starts[0].sourceSessionId,"logical:project");
+    assert.equal(starts[0].workerSessionId,scopedItem.id);
+    for (const stale of [{logicalSessionId:scopedItem.id},{providerBindingId:"foreign"},{routingVersion:-1}]) {
+      await assert.rejects(service.execute({tool:"corptie_project_context",metadata:{...metadata,...stale}}),
+        {code:"PROJECT_CHAT_SCOPE_CHANGED"});
+    }
   } finally {
     await store.close();
     await rm(directory, { recursive: true, force: true });

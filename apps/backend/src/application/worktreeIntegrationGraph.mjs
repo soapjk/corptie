@@ -38,38 +38,42 @@ export class WorktreeIntegrationGraph {
     const requested = [...new Set(requestedIds)].sort();
     const included = new Set();
     const groups = new Map();
+    let projectId=inspection.projectGitBinding?.projectId;
     const directSources = [];
-    const ensureGroup = async taskId => {
-      if(groups.has(taskId)) return groups.get(taskId);
-      const root=(await this.hierarchy.resolveTaskDelivery(taskId,{allowAdoption:false}));
-      if(root.task.archived || root.task.deletion_status || root.binding.repository_id!==inspection.repositoryId)
+    const ensureGroup = async workerSessionId => {
+      if(groups.has(workerSessionId)) return groups.get(workerSessionId);
+      const root=(await this.hierarchy.resolveWorkerSessionDelivery(workerSessionId,{allowAdoption:false}));
+      projectId ??= root.task.project_id;
+      if(root.task.project_id!==projectId || root.task.archived || root.task.deletion_status || root.binding.repository_id!==inspection.repositoryId)
         throw fail("TASK_PARENT_INVALID","The Task delivery is unavailable in this repository.");
       const parent=byId.get(root.binding.worktree_id);
       if(!parent) throw fail("WORKTREE_NOT_FOUND","The Task Worktree is unavailable.");
-      const group={rootTaskId:root.task.id,parentWorktreeId:parent.worktreeId,childWorktreeIds:[],
-        scope:{version:1,rootTaskId:root.task.id,expectedHierarchyRevision:root.task.hierarchy_revision,
+      const group={rootWorkerSessionId:root.task.id,parentWorktreeId:parent.worktreeId,childWorktreeIds:[],
+        scope:{version:1,rootWorkerSessionId:root.task.id,expectedHierarchyRevision:root.task.hierarchy_revision,
           expectedBindingRevision:root.binding.binding_revision},
-        bindings:[{taskId:root.task.id,worktreeId:root.binding.worktree_id,bindingRevision:root.binding.binding_revision,
-          parentTaskId:root.task.parent_task_id ?? null}]};
-      groups.set(taskId,group);included.add(parent.worktreeId);return group;
+        bindings:[{workerSessionId:root.task.id,worktreeId:root.binding.worktree_id,bindingRevision:root.binding.binding_revision,
+          parentWorkerSessionId:root.task.parent_logical_session_id ?? null}]};
+      groups.set(workerSessionId,group);included.add(parent.worktreeId);return group;
     };
     for(const id of requested) {
       const tree=byId.get(id);
       if(!tree || tree.worktreeId === targetWorktreeId) throw fail("WORKTREE_NOT_FOUND",`Invalid source Worktree: ${id}.`);
       included.add(id);
       if(!tree.hierarchy) {directSources.push(id);continue;}
-      let delivery=(await this.hierarchy.resolveTaskDelivery(tree.hierarchy.taskId,{allowAdoption:false}));
+      let delivery=(await this.hierarchy.resolveWorkerSessionDelivery(tree.hierarchy.workerSessionId,{allowAdoption:false}));
       const seen=new Set();
-      while(delivery.binding.worktree_id !== targetWorktreeId && delivery.task.parent_task_id) {
+      while(delivery.binding.worktree_id !== targetWorktreeId && delivery.task.parent_logical_session_id) {
         if(seen.has(delivery.task.id)) throw fail("TASK_PARENT_INVALID","Cyclic Task hierarchy.");
         seen.add(delivery.task.id);
-        const group=await ensureGroup(delivery.task.parent_task_id);
+        const group=await ensureGroup(delivery.task.parent_logical_session_id);
+        if (delivery.task.project_id!==projectId || delivery.binding.repository_id!==inspection.repositoryId
+          || delivery.binding.worktree_id===group.parentWorktreeId) throw fail("TASK_PARENT_INVALID","Invalid child delivery binding.");
         if(!group.childWorktreeIds.includes(delivery.binding.worktree_id)) {
           group.childWorktreeIds.push(delivery.binding.worktree_id);
-          group.bindings.push({taskId:delivery.task.id,worktreeId:delivery.binding.worktree_id,
-            bindingRevision:delivery.binding.binding_revision,parentTaskId:delivery.task.parent_task_id});
+          group.bindings.push({workerSessionId:delivery.task.id,worktreeId:delivery.binding.worktree_id,
+            bindingRevision:delivery.binding.binding_revision,parentWorkerSessionId:delivery.task.parent_logical_session_id});
         }
-        delivery=(await this.hierarchy.resolveTaskDelivery(delivery.task.parent_task_id,{allowAdoption:false}));
+        delivery=(await this.hierarchy.resolveWorkerSessionDelivery(delivery.task.parent_logical_session_id,{allowAdoption:false}));
       }
       if (delivery.binding.worktree_id !== targetWorktreeId) await ensureGroup(delivery.task.id);
     }
@@ -77,14 +81,14 @@ export class WorktreeIntegrationGraph {
     const add = step => steps.push({ id: `step:${steps.length + 1}`, dependsOn: steps.at(-1)?.id ?? null,
       sourceBranchNames: step.sourceWorktreeIds.map(id => byId.get(id)?.branchName ?? id),
       targetBranchName: byId.get(step.targetWorktreeId)?.branchName ?? step.targetWorktreeId, ...step });
-    const ordered=await this.store.readTaskIntegrationGroupOrder([...groups.values()]);
+    const ordered=await this.store.readWorkerSessionIntegrationGroupOrder([...groups.values()]);
     const roots = [];
     for(const group of ordered) {
-      if(group.childWorktreeIds.length) add({kind:"merge_children",rootTaskId:group.rootTaskId,
+      if(group.childWorktreeIds.length) add({kind:"merge_children",rootWorkerSessionId:group.rootWorkerSessionId,
         sourceWorktreeIds:group.childWorktreeIds,targetWorktreeId:group.parentWorktreeId});
       // Children must traverse their immediate parents. All ready roots share
       // one destination and never need a reverse merge from that destination.
-      if(group.parentWorktreeId !== targetWorktreeId && !group.bindings[0].parentTaskId) {
+      if(group.parentWorktreeId !== targetWorktreeId && !group.bindings[0].parentWorkerSessionId) {
         roots.push(group.parentWorktreeId);
       }
     }
@@ -96,9 +100,9 @@ export class WorktreeIntegrationGraph {
       groups: [...groups.values()], steps };
   }
 
-  async assertFresh(graph) {return (await this.store.assertTaskIntegrationGraphFresh(graph));}
+  async assertFresh(graph) {return (await this.store.assertWorkerSessionIntegrationGraphFresh(graph));}
 
   async acceptanceStatus(step, jobId) {
-    return this.acceptance.readStatus(step.rootTaskId, { ownJobId: jobId });
+    return this.acceptance.readStatus(step.rootWorkerSessionId, { ownJobId: jobId });
   }
 }

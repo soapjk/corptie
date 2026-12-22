@@ -1,4 +1,5 @@
-import { retireArtifactReferenceTarget } from "./artifactRetention.mjs";
+import { readDeletionChildWorkerSessions } from "../projectWorkspaceDataQueries.mjs";
+import { primaryWorker } from "../projectWorkspaceDataOwnership.mjs";
 import { releaseStartupReservation, removeSessionReceipts } from "../sessionErasure.mjs";
 import { emptyFailedStartup } from "../startupSessionIdentity.mjs";
 import { randomUUID } from "node:crypto";
@@ -6,46 +7,52 @@ import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
 import { parseJson } from "../storedJson.mjs";
 
 export class TaskDeletionRepository {
-  constructor({ getDatabase, selectOne, selectAll, scheduleSave, runInTransaction, getTask }) {
+  constructor({ getDatabase, selectOne, selectAll, scheduleSave, runInTransaction, getWorkerSession }) {
     this.getDatabase = getDatabase;
     this.selectOne = selectOne;
     this.selectAll = selectAll;
     this.scheduleSave = scheduleSave;
     this.runInTransaction = runInTransaction;
-    this.getTask = getTask;
+    this.getWorkerSession = getWorkerSession;
   }
 
   get db() {
     return this.getDatabase();
   }
 
-  deleteTask(id) {
-    this.db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
-    this.scheduleSave();
+  deleteWorkerSession(id) {
+    const worker=this.getWorkerSession(id);
+    if (!worker) return false;
+    if (worker.legacy_session_id || worker.active_workspace_id || worker.deletion_status
+      || this.selectOne("SELECT 1 FROM session_delivery_worktrees WHERE worker_session_id=?", [id]))
+      throw Object.assign(new Error("请通过会话清理流程删除已绑定的任务会话。"), {code:"TASK_DELETE_SCOPE_INVALID",statusCode:409});
+    this.finalizeWorkerSessionDeletion(id);
+    return true;
   }
 
-  markTaskDeletion(id, status, error = null) {
+  markWorkerSessionDeletion(id, status, error = null) {
     this.db.run(
-      `UPDATE tasks SET deletion_status=?, deletion_error=?, updated_at=? WHERE id=?`,
+      `UPDATE logical_sessions AS t SET deletion_status=?, deletion_error=?, updated_at=?
+        WHERE logical_session_id=? AND ${primaryWorker} AND deletion_status IS NOT 'deleted'`,
       [status, error, createdAtFromOrNow(), id]
     );
     this.scheduleSave();
   }
 
-  beginTaskDeletionOperation(id, input = {}, idempotencyKey, { retryFailed = false, selectedSession = null } = {}) {
+  beginWorkerSessionDeletionOperation(id, input = {}, idempotencyKey, { retryFailed = false, selectedSession = null } = {}) {
     const key = String(idempotencyKey ?? "").trim();
     if (!key) throw new TypeError("Task deletion idempotencyKey is required.");
     let operation;
     this.runInTransaction(() => {
       const existing = this.selectOne(
-        "SELECT * FROM task_deletion_operations WHERE task_id=? AND idempotency_key=?",
+        "SELECT * FROM session_deletion_operations WHERE worker_session_id=? AND idempotency_key=?",
         [id, key]
       );
       if (existing && !(retryFailed && existing.state === "failed" && existing.retryable)) {
         operation = existing;
         return;
       }
-      const task = this.selectOne("SELECT * FROM task_presentation WHERE id=?", [id]);
+      const task = this.getWorkerSession(id);
       if (!task || task.deletion_status === "deleted") {
         const error = new Error(`Task not found: ${id}`);
         error.code = "TASK_NOT_FOUND";
@@ -63,30 +70,34 @@ export class TaskDeletionRepository {
           throw Object.assign(new Error("启动状态已变化，请重新检查会话。"), { code: "TASK_DELETE_SCOPE_INVALID", statusCode: 409 });
         }
       }
-      if (selectedSession && (selectedSession.projectId !== task.project_id
-          || selectedSession.id !== task.current_session_id || !this.selectOne(
-        `SELECT 1 FROM logical_sessions l JOIN sessions s ON s.id=l.legacy_session_id
-         WHERE l.logical_session_id=? AND s.id=? AND s.task_id=? AND s.project_id=?
-           AND l.deleted_at IS NULL AND s.deleted_at IS NULL
-           AND (l.project_id IS NULL OR l.project_id=s.project_id)
-           AND (l.historical_task_id IS NULL OR l.historical_task_id=s.task_id)`,
-        [selectedSession.logicalSessionId, selectedSession.id, id, selectedSession.projectId]
-      ))) throw Object.assign(new Error("所选会话已不属于该任务。"), { code: "TASK_DELETE_SCOPE_INVALID", statusCode: 409 });
+      if (input.target && (input.target.workerSessionId!==id || input.target.projectId && input.target.projectId!==task.project_id
+        || (input.target.parentWorkerSessionId ?? null)!==(task.parent_logical_session_id ?? null)))
+        throw Object.assign(new Error("删除目标的会话或父级已变化。"), {code:"TASK_DELETE_SCOPE_INVALID", statusCode:409});
+      if (selectedSession && (selectedSession.logicalSessionId!==id || selectedSession.projectId!==task.project_id
+          || selectedSession.id!==task.legacy_session_id || !this.selectOne(
+        `SELECT 1 FROM logical_sessions t JOIN sessions s ON s.id=t.legacy_session_id AND s.project_id=t.project_id
+         WHERE t.logical_session_id=? AND ${primaryWorker} AND t.deleted_at IS NULL AND s.deleted_at IS NULL
+           AND s.session_kind='worker' AND s.id=?`, [id,selectedSession.id]
+      ))) throw Object.assign(new Error("所选会话的绑定已变化。"), { code: "TASK_DELETE_SCOPE_INVALID", statusCode: 409 });
       const activeDeletion = this.selectOne(
-        `SELECT * FROM task_deletion_operations
-         WHERE task_id=? AND state IN ('queued','running') LIMIT 1`,
+        `SELECT * FROM session_deletion_operations
+         WHERE worker_session_id=? AND state IN ('queued','running') LIMIT 1`,
         [id]
       );
       if (activeDeletion) {
+        const active = parseJson(activeDeletion.input_json, {});
+        if (active.actor?.type!==input.actor?.type || active.actor?.id!==input.actor?.id
+          || active.target?.workerSessionId!==id || selectedSession && !active.target.sessionIds?.includes(selectedSession.id))
+          throw Object.assign(new Error("该会话已有其他删除作业。"), {code:"TASK_DELETE_IN_PROGRESS",statusCode:409});
         operation = activeDeletion;
         return;
       }
       const timestamp = createdAtFromOrNow();
       const operationId = `task-deletion:${randomUUID()}`;
       this.db.run(
-        `UPDATE tasks SET deletion_status='deleting', deletion_error=NULL,
-         resource_version=resource_version+1, updated_at=?
-         WHERE id=? AND COALESCE(deletion_status, '') IN ('','delete_failed')`,
+        `UPDATE logical_sessions AS t SET deletion_status='deleting', deletion_error=NULL,
+         ownership_revision=ownership_revision+1, updated_at=?
+         WHERE logical_session_id=? AND ${primaryWorker} AND COALESCE(deletion_status, '') IN ('','delete_failed')`,
         [timestamp, id]
       );
       if (Number(this.selectOne("SELECT changes() AS count")?.count) !== 1) {
@@ -95,63 +106,62 @@ export class TaskDeletionRepository {
         error.statusCode = 409;
         throw error;
       }
-      // A reserved chat has no Provider resource to reclaim. Retire it with
-      // the deletion claim so cleanup never tries to delete a nonexistent thread.
-      this.db.run(`UPDATE sessions SET deleted_at=?,updated_at=? WHERE task_id=? AND deleted_at IS NULL
-        AND json_extract(raw_json,'$.awaitingStartupBinding')=1 AND NOT EXISTS
-        (SELECT 1 FROM logical_sessions l WHERE l.legacy_session_id=sessions.id)`, [timestamp,timestamp,id]);
+      // A worker reserved without a projection has no Provider thread to delete.
+      if (reservation) this.db.run(`UPDATE sessions SET deleted_at=?,updated_at=? WHERE id=? AND project_id=?
+        AND session_kind='worker' AND deleted_at IS NULL AND json_extract(raw_json,'$.awaitingStartupBinding')=1`,
+        [timestamp,timestamp,reservation.sessionId,task.project_id]);
       if (existing) {
         this.db.run(
-          `UPDATE task_deletion_operations SET state='queued', stage='freezing',
+          `UPDATE session_deletion_operations SET state='queued', stage='freezing',
            error_code=NULL, error_message=NULL, retryable=0, attempt=attempt+1,
            completed_at=NULL, updated_at=? WHERE operation_id=?`,
           [timestamp, existing.operation_id]
         );
-        operation = this.selectOne("SELECT * FROM task_deletion_operations WHERE operation_id=?", [existing.operation_id]);
+        operation = this.selectOne("SELECT * FROM session_deletion_operations WHERE operation_id=?", [existing.operation_id]);
         return;
       }
       this.db.run(
-        `INSERT INTO task_deletion_operations (
-          operation_id, task_id, idempotency_key, state, stage, input_json,
+        `INSERT INTO session_deletion_operations (
+          operation_id, worker_session_id, idempotency_key, state, stage, input_json,
           created_at, updated_at
         ) VALUES (?, ?, ?, 'queued', 'freezing', ?, ?, ?)`,
         [operationId, id, key, JSON.stringify(input), timestamp, timestamp]
       );
       if (input.actor?.type !== "child_delivery") this.db.run(
-        "UPDATE child_task_delivery_operations SET state='superseded' WHERE child_task_id=? AND state IN ('queued','running','waiting','blocked')", [id]);
+        "UPDATE child_session_delivery_operations SET state='superseded' WHERE child_worker_session_id=? AND state IN ('queued','running','waiting','blocked')", [id]);
       operation = this.selectOne(
-        "SELECT * FROM task_deletion_operations WHERE operation_id=?", [operationId]
+        "SELECT * FROM session_deletion_operations WHERE operation_id=?", [operationId]
       );
     });
     this.scheduleSave();
     return taskDeletionOperationFromRow(operation);
   }
 
-  getTaskDeletionOperation(operationId) {
+  getWorkerSessionDeletionOperation(operationId) {
     return taskDeletionOperationFromRow(this.selectOne(
-      "SELECT * FROM task_deletion_operations WHERE operation_id=?", [operationId]
+      "SELECT * FROM session_deletion_operations WHERE operation_id=?", [operationId]
     ));
   }
 
-  getTaskDeletionOperationByKey(taskId, idempotencyKey) {
+  getWorkerSessionDeletionOperationByKey(workerSessionId, idempotencyKey) {
     return taskDeletionOperationFromRow(this.selectOne(
-      "SELECT * FROM task_deletion_operations WHERE task_id=? AND idempotency_key=?",
-      [taskId, idempotencyKey]
+      "SELECT * FROM session_deletion_operations WHERE worker_session_id=? AND idempotency_key=?",
+      [workerSessionId, idempotencyKey]
     ));
   }
 
-  listRecoverableTaskDeletionOperations() {
+  listRecoverableWorkerSessionDeletionOperations() {
     return this.selectAll(
-      "SELECT * FROM task_deletion_operations WHERE state IN ('queued','running') ORDER BY created_at"
+      "SELECT * FROM session_deletion_operations WHERE state IN ('queued','running') ORDER BY created_at"
     ).map(taskDeletionOperationFromRow);
   }
 
-  updateTaskDeletionOperation(operationId, patch = {}) {
-    const current = this.getTaskDeletionOperation(operationId);
+  updateWorkerSessionDeletionOperation(operationId, patch = {}) {
+    const current = this.getWorkerSessionDeletionOperation(operationId);
     if (!current) return null;
     const timestamp = createdAtFromOrNow();
     this.db.run(
-      `UPDATE task_deletion_operations SET state=?, stage=?, result_json=?, error_code=?,
+      `UPDATE session_deletion_operations SET state=?, stage=?, result_json=?, error_code=?,
        error_message=?, retryable=?, attempt=?, started_at=?, completed_at=?, updated_at=?
        WHERE operation_id=?`,
       [patch.state ?? current.state, patch.stage ?? current.stage,
@@ -165,27 +175,27 @@ export class TaskDeletionRepository {
         timestamp, operationId]
     );
     this.scheduleSave();
-    return this.getTaskDeletionOperation(operationId);
+    return this.getWorkerSessionDeletionOperation(operationId);
   }
 
-  markTaskWorktreeRemoved(id) {
+  markWorkerSessionWorktreeRemoved(id) {
     const timestamp = createdAtFromOrNow();
     this.db.run(
-      `UPDATE tasks SET deletion_status='deleting', deletion_error=NULL,
-       deletion_worktree_removed_at=COALESCE(deletion_worktree_removed_at, ?), updated_at=? WHERE id=?`,
+      `UPDATE logical_sessions AS t SET deletion_status='deleting', deletion_error=NULL,
+       deletion_worktree_removed_at=COALESCE(deletion_worktree_removed_at, ?), updated_at=?
+        WHERE logical_session_id=? AND ${primaryWorker} AND deletion_status='deleting'`,
       [timestamp, timestamp, id]
     );
     this.scheduleSave();
   }
 
-  listTaskDeletionBlockingAssociations(id) {
+  listWorkerSessionDeletionBlockingAssociations(id) {
     return {
-      // Artifact content and its audit history are retained user data. The
-      // RESTRICT foreign key deliberately prevents Task deletion until the
-      // user explicitly re-scopes the Artifact instead of silently losing it.
+      // Artifacts use the public runtime ID, which may differ from the worker ID.
       artifacts: this.selectAll(
         `SELECT artifact_id, title, visibility, status
-         FROM artifacts WHERE bound_task_id=? ORDER BY created_at, artifact_id`,
+         FROM artifacts WHERE bound_session_id=(SELECT t.legacy_session_id FROM logical_sessions t
+           WHERE t.logical_session_id=? AND ${primaryWorker}) ORDER BY created_at, artifact_id`,
         [id]
       ).map((row) => ({
         artifactId: row.artifact_id,
@@ -196,47 +206,47 @@ export class TaskDeletionRepository {
     };
   }
 
-  finalizeTaskDeletion(id) {
-    const item = this.getTask(id);
-    if (!item) return { alreadyDeleted: true };
-    const sessions = this.selectAll(
-      "SELECT id FROM sessions WHERE task_id=? AND deleted_at IS NULL",
-      [id]
-    );
-    if (sessions.length > 0) {
-      const error = new Error(`Delete the ${sessions.length} associated Session(s) before deleting Task ${id}.`);
-      error.code = "TASK_SESSIONS_REMAIN";
-      throw error;
-    }
-    this.runInTransaction(() => {
-      // Keep an interrupted claim retryable until the task actually commits.
-      const placeholders = this.selectAll(`SELECT id FROM sessions WHERE task_id=? AND deleted_at IS NOT NULL
-        AND json_extract(raw_json,'$.awaitingStartupBinding')=1 AND NOT EXISTS
-        (SELECT 1 FROM logical_sessions l WHERE l.legacy_session_id=sessions.id)`, [id]);
-      for (const { id: sessionId } of placeholders) {
-        releaseStartupReservation(this.db, sessionId);
-        this.db.run("DELETE FROM sessions WHERE id=?", [sessionId]);
-        removeSessionReceipts(this, [sessionId, sessionId]);
+  finalizeWorkerSessionDeletion(id) {
+    const result=this.runInTransaction(() => {
+      const item=this.selectOne(`SELECT t.legacy_session_id,t.parent_logical_session_id,t.project_id,t.deletion_status
+        FROM logical_sessions t WHERE t.logical_session_id=? AND ${primaryWorker}`, [id]);
+      if (!item || item.deletion_status==="deleted") return {alreadyDeleted:true};
+      if (readDeletionChildWorkerSessions(this, id).length)
+        throw Object.assign(new Error("仍有关联子会话。"), {code:"TASK_HAS_CHILDREN",statusCode:409});
+      const remaining=this.selectOne(`SELECT 1 FROM sessions s WHERE s.deleted_at IS NULL AND (
+          s.id=? OR s.id IN (SELECT l.legacy_session_id FROM logical_sessions l
+            WHERE l.logical_session_id IN (SELECT shadow_session_id FROM coordination_shadow_sessions WHERE main_session_id=?
+              UNION SELECT shadow_session_id FROM coordination_requests WHERE main_session_id=?)))
+        UNION ALL SELECT 1 FROM session_erasure_jobs WHERE worker_session_id=? LIMIT 1`,
+        [item.legacy_session_id,id,id,id]);
+      if (remaining) throw Object.assign(new Error("仍有关联会话或未完成的销毁作业。"), {code:"TASK_SESSIONS_REMAIN"});
+      const placeholder = this.selectOne(`SELECT s.id FROM sessions s JOIN session_deletion_operations d
+        ON json_extract(d.input_json,'$.reservation.sessionId')=s.id
+        WHERE d.worker_session_id=? AND d.state='running' AND s.project_id=? AND s.deleted_at IS NOT NULL
+          AND s.session_kind='worker' AND json_extract(s.raw_json,'$.awaitingStartupBinding')=1
+          AND NOT EXISTS (SELECT 1 FROM logical_sessions l WHERE l.legacy_session_id=s.id AND l.logical_session_id<>?)`,
+        [id,item.project_id,id]);
+      if (placeholder) {
+        releaseStartupReservation(this.db,placeholder.id);
+        this.db.run("DELETE FROM sessions WHERE id=?", [placeholder.id]);
+        removeSessionReceipts(this,[placeholder.id,id]);
       }
-      this.db.run(`UPDATE repository_integration_runs SET conflict_task_id=NULL WHERE conflict_task_id=?`, [id]);
-      // A retained Worktree remains in the project inventory, but no longer
-      // participates as a live Task delivery. Historical receipts stay intact.
-      this.db.run("DELETE FROM task_delivery_worktrees WHERE task_id=?", [id]);
-      if (item.parent_task_id) this.db.run("UPDATE tasks SET hierarchy_revision=hierarchy_revision+1 WHERE id=?", [item.parent_task_id]);
-      // Completion, cancellation, startup, and repair records are immutable
-      // audit evidence with RESTRICT references to the Task identity. A
-      // user-visible deletion therefore retires the live resource while
-      // preserving the minimum parent identity required by those receipts.
-      retireArtifactReferenceTarget(this.db, "task", id);
-      this.db.run(
-        `UPDATE tasks SET deletion_status='deleted', deletion_error=NULL,
-           current_session_id=NULL, main_agent_id=NULL,
-           resource_version=resource_version+1, updated_at=? WHERE id=?`,
-        [createdAtFromOrNow(), id]
-      );
+      this.db.run("UPDATE repository_integration_runs SET conflict_worker_session_id=NULL WHERE conflict_worker_session_id=?", [id]);
+      this.db.run("DELETE FROM session_delivery_worktrees WHERE worker_session_id=?", [id]);
+      this.db.run("DELETE FROM session_summary_jobs WHERE worker_session_id=?", [id]);
+      this.db.run("DELETE FROM session_summary_versions WHERE worker_session_id=?", [id]);
+      if (item.parent_logical_session_id) this.db.run(`UPDATE logical_sessions AS t SET hierarchy_revision=hierarchy_revision+1
+        WHERE logical_session_id=? AND project_id=? AND ${primaryWorker}`,[item.parent_logical_session_id,item.project_id]);
+      // Keep the same identity for immutable receipts and interrupted-deletion recovery.
+      const now=createdAtFromOrNow();
+      this.db.run(`UPDATE logical_sessions AS t SET deletion_status='deleted', deletion_error=NULL,
+          legacy_session_id=NULL, role_id=NULL, active_thread_id=NULL, active_workspace_id=NULL, user_summary_json=NULL,
+          ownership_revision=ownership_revision+1, deleted_at=COALESCE(deleted_at,?), updated_at=?
+          WHERE logical_session_id=? AND ${primaryWorker}`,[now,now,id]);
+      return {alreadyDeleted:false};
     });
     this.scheduleSave();
-    return { alreadyDeleted: false };
+    return result;
   }
 }
 
@@ -244,7 +254,7 @@ function taskDeletionOperationFromRow(row) {
   if (!row) return null;
   return {
     operationId: row.operation_id,
-    taskId: row.task_id,
+    workerSessionId: row.worker_session_id,
     idempotencyKey: row.idempotency_key,
     state: row.state,
     stage: row.stage,

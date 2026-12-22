@@ -17,22 +17,22 @@ async function fixture(t, checkpoint = true) {
   await writeFile(join(main, 'file'), 'fixture'); await git(main, ['add', '.']); await git(main, ['commit', '-m', 'initial']);
   await git(main, ['worktree', 'add', '-b', 'task/child', path]);
   const head = (await git(path, ['rev-parse', 'HEAD'])).trim();
-  const target = { taskId: 'task:child', repositoryId: 'repo', worktreeId: 'tree', path, branchName: 'task/child', headOid: head, bindingRevision: 1 };
-  const operation = { operationId: 'deletion:one', taskId: target.taskId, state: 'failed', startedAt: new Date(Date.now() + 1000).toISOString(), input: { target }, result: null };
+  const target = { workerSessionId: 'session:worker-child', repositoryId: 'repo', worktreeId: 'tree', path, branchName: 'task/child', headOid: head, bindingRevision: 1 };
+  const operation = { operationId: 'deletion:one', workerSessionId: target.workerSessionId, state: 'failed', startedAt: new Date(Date.now() + 1000).toISOString(), input: { target }, result: null };
   if (checkpoint) operation.result = { cleanup: { removalStarted: true, directoryIdentity: await deletionDirectoryIdentity(path), sourceHead: head } };
-  let binding = { worktree_id: 'tree', binding_revision: 1 };
+  let binding = { repository_id:'repo',worktree_id: 'tree', binding_revision: 1 };
   const updates = [];
-  const manager = { store: {
-    getTask: () => ({ id: target.taskId, project_id:'project:test' }), getTaskDeliveryBinding: () => binding,
-    selectOne: sql => { assert.match(sql,/FROM project_git_bindings/); return null; },
+  const manager = { execFile: exec, store: {
+    getWorkerSession: () => ({ id: target.workerSessionId, project_id:'project:test' }), getWorkerSessionDeliveryBinding: () => binding,
+    selectOne: sql => { assert.match(sql,/FROM (?:project_git_bindings|session_delivery_worktrees)/); return null; },
     getGitWorktree: () => ({ repositoryId: 'repo', path, isMain: false }),
     getMainGitWorktree: repositoryId => repositoryId === 'repo' ? { isMain: true, path: main } : null,
     listLogicalSessionsByWorkspaceId: () => [],
-    updateTaskDeletionOperation: (_id, patch) => { updates.push(patch); Object.assign(operation, patch); },
+    updateWorkerSessionDeletionOperation: (_id, patch) => { updates.push(patch); Object.assign(operation, patch); },
     upsertGitWorkspaceSnapshot: () => {}
   }, gitOutput: git, runGit: git, gitOptionalOutput: async (cwd, args) => { try { return await git(cwd, args); } catch (e) { if ([1,128].includes(e.code)) return null; throw e; } },
     invalidateInspectionCache: repositoryId => assert.equal(repositoryId, target.repositoryId) };
-  manager.store.readTaskDeletionRecoveryScope=async target=>projectWorkspaceDataHandlers.readTaskDeletionRecoveryScope(manager.store,target);
+  manager.store.readWorkerSessionDeletionRecoveryScope=async target=>projectWorkspaceDataHandlers.readWorkerSessionDeletionRecoveryScope(manager.store,target);
   async function partiallyRemove() { await unlink(join(path, '.git')); await git(main, ['worktree', 'prune', '--expire=now']); }
   return { main, path, root, operation, manager, git, updates, partiallyRemove, rebind: () => { binding = { worktree_id: 'other', binding_revision: 2 }; } };
 }
@@ -94,4 +94,34 @@ test('identity is rechecked between preflight and removal', async t => {
   const recovery = await inspectTaskDeletionRecovery(f.manager, f.operation);
   await rename(f.path, f.path + '-old'); await mkdir(f.path);
   await assert.rejects(resumeTaskDeletionCleanup(f.manager, f.operation, recovery), { code: 'TASK_DELETE_SCOPE_INVALID' });
+});
+
+test('recovery keeps new or edited files in the original directory without touching the parent index', async t => {
+  const f = await fixture(t);
+  await f.partiallyRemove();
+  await writeFile(join(f.main, 'file'), 'parent staged change');
+  await f.git(f.main, ['add', 'file']);
+  const staged = await f.git(f.main, ['write-tree']);
+  const recovery = await inspectTaskDeletionRecovery(f.manager, f.operation);
+  const reject = () => assert.rejects(resumeTaskDeletionCleanup(f.manager, f.operation, recovery),
+    {code:'TASK_DELETE_USER_CONFIRMATION_REQUIRED'});
+  await writeFile(join(f.path, 'new-file'), 'untracked');
+  await reject();
+  await unlink(join(f.path, 'new-file'));
+  await writeFile(join(f.path, 'file'), 'edited');
+  await reject();
+  await access(join(f.path, 'file'));
+  assert.equal(await f.git(f.main, ['write-tree']), staged);
+  assert.equal((await f.git(f.main, ['rev-parse', 'task/child'])).trim(), f.operation.input.target.headOid);
+});
+
+test('recovery cannot switch workers or reuse another checkout receipt', async t => {
+  const f=await fixture(t);
+  await f.partiallyRemove();
+  const recovery=await inspectTaskDeletionRecovery(f.manager,f.operation);
+  await assert.rejects(inspectTaskDeletionRecovery(f.manager,{...f.operation,workerSessionId:'session:other'}),{code:'TASK_DELETE_SCOPE_INVALID'});
+  recovery.pendingCleanup.sourceWorktreeId='other';
+  await assert.rejects(resumeTaskDeletionCleanup(f.manager,f.operation,recovery),{code:'TASK_DELETE_SCOPE_INVALID'});
+  assert.deepEqual(f.updates,[]);
+  await access(join(f.path,'file'));
 });
