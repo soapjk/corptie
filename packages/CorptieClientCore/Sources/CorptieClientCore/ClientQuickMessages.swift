@@ -24,7 +24,7 @@ public struct ClientQuickMessage: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
-/// A small, non-observed last-good snapshot, isolated by host and Task. Reads
+/// A small, non-observed last-good snapshot, isolated by host and worker session. Reads
 /// use bounded snapshots rather than transcript scans or per-chip observation.
 @MainActor
 public final class ClientQuickMessageCache {
@@ -121,8 +121,8 @@ public final class ClientQuickMessageCache {
         let value = Signal(); signals[scope] = value
         return value
     }
-    public func invalidate(host: String, taskID: String?, sessionID: String) {
-        let scope = Self.scope(host: host, taskID: taskID, sessionID: sessionID)
+    public func invalidate(host: String, workerSessionID: String?, sessionID: String) {
+        let scope = Self.scope(host: host, workerSessionID: workerSessionID, sessionID: sessionID)
         flights.removeValue(forKey: scope)?.task.cancel()
         signal(for: scope).revision &+= 1
     }
@@ -148,8 +148,10 @@ public final class ClientQuickMessageCache {
         }
     }
 
-    public static func scope(host: String, taskID: String?, sessionID: String) -> String {
-        let identity = [host, taskID == nil ? "session" : "task", taskID ?? sessionID]
+    public static func scope(host: String, workerSessionID: String?, sessionID: String) -> String {
+        // Retain the v1 namespace for persisted offline snapshots. The value
+        // in the worker slot is now the logical ID.
+        let identity = [host, workerSessionID == nil ? "session" : "task", workerSessionID ?? sessionID]
         let encoded = (try? JSONEncoder().encode(identity)) ?? Data()
         return "quickMessageSnapshots.v1." + SHA256.hash(data: encoded).map { String(format: "%02x", $0) }.joined()
     }
@@ -200,7 +202,7 @@ public final class ClientQuickMessageCache {
 
 public struct ClientQuickMessageRecommendations: Codable, Equatable, Sendable {
     public let schemaVersion: Int
-    public let taskId: String?
+    public let workerSessionId: String?
     public let items: [ClientQuickMessage]
     public var preparationStatus: String? = nil
 
@@ -217,7 +219,7 @@ public struct ClientQuickMessageRecommendations: Codable, Equatable, Sendable {
 public struct ClientQuickMessageInvalidation: Codable, Sendable {
     public let schemaVersion: Int
     public let sessionId: String
-    public let taskId: String?
+    public let workerSessionId: String?
     public var commonChanged: Bool? = nil
     public func validated() throws -> Self {
         guard schemaVersion == 1, !sessionId.isEmpty, sessionId.utf8.count <= 512 else {

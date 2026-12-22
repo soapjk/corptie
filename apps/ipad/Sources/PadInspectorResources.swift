@@ -84,7 +84,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                     if richPresentation {
                         ConversationDetailResourceMenu(canAddReference: !locked && store.connected, canOpenResources: store.connected,
                             addReference: { editor = referenceEditor(type: "webURL", title: PadL10n("网页链接")) },
-                            manageMemory: store.snapshot?.projectId != nil || store.snapshot?.taskId != nil
+                            manageMemory: store.snapshot?.projectId != nil || store.snapshot?.workerSessionId != nil
                                 ? { resourceManagementPresented = true } : nil,
                             openResources: { resourceManagementPresented = true })
                     } else { nativeManagementContent }
@@ -92,7 +92,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                     if workspace.selection == sessionID, store.snapshot?.sessionId == sessionID {
                         let owner = workspace.detailSession(sessionID)?.logicalSessionId
                         let plan = workspace.latestConversationChecklist.flatMap {
-                            $0.matchesChecklistOwner(logicalSessionID: owner, historicalTaskID: store.snapshot?.taskId) ? $0 : nil
+                            $0.matchesChecklistOwner(logicalSessionID: owner, workerSessionID: store.snapshot?.workerSessionId) ? $0 : nil
                         }
                         ConversationDetailChecklist(plan: plan, failed: false) { plan in
                             TaskExecutionChecklist(plan: plan, columns: 1,
@@ -143,7 +143,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
         .onChange(of: section("memories")) { _, _ in moreMemories = []; nextMemoryCursor = nil }
         .onChange(of: sessionID) { _, _ in recallsExpanded = false; resetArtifactPages(); retireReferenceEditors() }
         .onChange(of: store.connected) { _, connected in if !connected { resetArtifactPages(); retireReferenceEditors() } }
-        .onChange(of: store.snapshot?.taskId) { _, _ in retireReferenceEditors() }
+        .onChange(of: store.snapshot?.workerSessionId) { _, _ in retireReferenceEditors() }
         .onChange(of: store.snapshot?.projectId) { _, _ in retireReferenceEditors() }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.data]) { result in
             switch result {
@@ -325,7 +325,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
 
     private var artifacts: some View {
         let values = section("artifacts")["items"].items + moreArtifacts
-        return ConversationDetailModuleCard(title: store.snapshot?.taskId == nil ? "Artifacts" : "Artifact 引用",
+        return ConversationDetailModuleCard(title: store.snapshot?.workerSessionId == nil ? "Artifacts" : "Artifact 引用",
             systemImage: "doc.on.doc", headerActions: {
             Menu {
                 Button("创建 Artifact") { createArtifact() }
@@ -414,7 +414,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
     }
 
     private var memories: some View {
-        ConversationDetailModuleCard(title: store.snapshot?.taskId == nil ? "项目记忆" : "会话记忆",
+        ConversationDetailModuleCard(title: store.snapshot?.workerSessionId == nil ? "项目记忆" : "会话记忆",
             systemImage: "brain", headerActions: {
             Button {
                 editor = .init(title: PadL10n("记录记忆"), action: "memory.create", inputs: [
@@ -461,7 +461,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
     @ViewBuilder private var taskControls: some View {
         if kind == .task {
             let definition = store.snapshot?.taskDefinition
-            let task = workspace.tasks.first { $0.id == workspace.sessionsByID[sessionID]?.taskId }
+            let task = workspace.tasks.first { $0.id == workspace.sessionsByID[sessionID]?.workerSessionId }
             let summary = definition.flatMap {
                 ConversationTaskSummary(inspectorValue: $0["summary"], taskRevision: $0["revision"].number.map(Int.init))
             }
@@ -479,10 +479,10 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                     Task { await store.command("task.update", fields: ["coordinationEnabled": .bool(enabled)],
                         sessionID: sessionID, connection: connection) }
                 }, hierarchy: taskHierarchy(definition) ?? task?.hierarchy,
-                deliveryTaskID:store.snapshot?.taskId ?? task?.id,
+                deliveryWorkerSessionID:store.snapshot?.workerSessionId ?? task?.id,
                 deliveryLogicalSessionID:task?.logicalSessionId,
                 deliveryRefreshID:String(task?.resourceVersion ?? 0),deliveryAPI:{
-                    ClientTaskHierarchyAPI(transport:try await connection.transport(),surface:.pairedDevice)
+                    ClientWorkerSessionHierarchyAPI(transport:try await connection.transport(),surface:.pairedDevice)
                 }, openDeliveryArtifact: { NotificationCenter.default.post(name: .corptieOpenResource, object: $0) }) {
                 if let parentID=definition?["parentLogicalSessionId"].text ?? task?.parentLogicalSessionId,
                    let parentSession=workspace.detailSession(parentID)?.id {
@@ -501,7 +501,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                         editor?.fields.removeValue(forKey: "summary"); editor?.fields.removeValue(forKey: "agents")
                         editor?.fields.removeValue(forKey: "lifecycleState")
                         editor?.fields.removeValue(forKey: "autoTitleEnabled")
-                        editor?.fields.removeValue(forKey: "parentTaskId")
+                        editor?.fields.removeValue(forKey: "parentWorkerSessionId")
                         editor?.fields.removeValue(forKey: "parentLogicalSessionId")
                         editor?.fields.removeValue(forKey: "hierarchy")
                     } label: { ConversationDetailHeaderIcon(systemName: "pencil") }
@@ -609,7 +609,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
         let adapter = PadDetailTurnAdapter(store: store, workspace: workspace, connection: connection, sessionID: sessionID)
         if let summary = adapter.snapshot {
             let session = workspace.sessionsByID[sessionID]
-            let owner = connection.businessDisplayScope(sessionID: sessionID, taskID: session?.taskId, projectID: session?.projectId)
+            let owner = connection.businessDisplayScope(sessionID: sessionID, workerSessionID: session?.workerSessionId, projectID: session?.projectId)
             let handle = connection.detailBusinessRepository.entry(for: owner)
             ConversationDetailTurnCard(state: handle.turn, executionID: summary.turnExecutionId,
                 expectedSessionIDs: adapter.expectedSessionIDs,
@@ -646,7 +646,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
 
 extension ClientInspectorValue {
     var inspectorID: String {
-        for key in ["referenceId", "artifactId", "id", "taskId"] { if let value = self[key].text { return value } }
+        for key in ["referenceId", "artifactId", "id", "taskId", "workerSessionId"] { if let value = self[key].text { return value } }
         return "unknown"
     }
 }

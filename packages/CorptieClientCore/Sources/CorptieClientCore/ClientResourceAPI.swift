@@ -61,7 +61,7 @@ public struct ClientResourcePage: Decodable, Sendable {
 
 public struct ClientResourceDetail: Decodable, Sendable {
     public struct Target: Decodable, Sendable, Identifiable {
-        public let id: String; public let title: String; public let taskId: String?
+        public let id: String; public let title: String; public let workerSessionId: String?
         public var logicalSessionId: String? = nil
     }
     public struct Version: Decodable, Sendable, Identifiable {
@@ -75,7 +75,7 @@ public struct ClientResourceDetail: Decodable, Sendable {
         public var isKept: Bool? = nil
     }
     public struct Reference: Decodable, Sendable, Identifiable {
-        public let id: String; public let taskId: String?; public let sessionId: String?
+        public let id: String; public let sessionId: String?
         public var logicalSessionId: String? = nil
         public var revokedAt: String? = nil
         public let version: Int; public let hash: String?; public let policy: String

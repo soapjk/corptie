@@ -12,7 +12,7 @@ struct MacComposerQuickMessages: View {
     let panel: ConversationQuickPanel
     let host: String
     let sessionID: String
-    let taskID: String?
+    let workerSessionID: String?
     let online: Bool
     let refreshRevision: Int
     let enabled: Bool
@@ -23,21 +23,21 @@ struct MacComposerQuickMessages: View {
     @State private var state: MacQuickMessageState
     @State private var visibility = MacQuickMessageVisibility()
 
-    init(panel: ConversationQuickPanel, host: String, sessionID: String, taskID: String?, online: Bool, refreshRevision: Int,
+    init(panel: ConversationQuickPanel, host: String, sessionID: String, workerSessionID: String?, online: Bool, refreshRevision: Int,
          enabled: Bool, cache: ClientQuickMessageCache = BackendClient.quickMessageCache,
          state: MacQuickMessageState = MacQuickMessageState(),
          activity: ConversationDetailPresentationActivity? = nil,
          load: @escaping @MainActor @Sendable () async throws -> ClientQuickMessageRecommendations,
          send: @escaping (String) -> Void) {
         self.panel = panel
-        self.host = host; self.sessionID = sessionID; self.taskID = taskID
+        self.host = host; self.sessionID = sessionID; self.workerSessionID = workerSessionID
         self.online = online; self.refreshRevision = refreshRevision; self.enabled = enabled
         self.cache = cache; self.load = load; self.send = send; self.activity = activity
         _state = State(initialValue: state)
     }
 
     private var identity: MacQuickMessageIdentity {
-        .init(host: host, sessionID: sessionID, taskID: taskID)
+        .init(host: host, sessionID: sessionID, workerSessionID: workerSessionID)
     }
 
     private var isActive: Bool { activity?.isActive ?? visibility.visible }
@@ -62,8 +62,8 @@ struct MacComposerQuickMessages: View {
 struct MacQuickMessageIdentity: Equatable {
     let host: String
     let sessionID: String
-    let taskID: String?
-    @MainActor var scope: String { ClientQuickMessageCache.scope(host: host, taskID: taskID, sessionID: sessionID) }
+    let workerSessionID: String?
+    @MainActor var scope: String { ClientQuickMessageCache.scope(host: host, workerSessionID: workerSessionID, sessionID: sessionID) }
 }
 
 @MainActor @Observable
@@ -104,8 +104,8 @@ final class MacQuickMessageState {
             let result = try await cache.readRefreshing(scope: next.scope, load: load)
             try Task.checkCancellation()
             guard generation == requestGeneration, identity == next else { return }
-            guard next.taskID == nil || result.taskId == next.taskID else { throw ClientConnectionError.invalidResponse }
-            let resolved = ClientQuickMessageCache.scope(host: next.host, taskID: result.taskId, sessionID: next.sessionID)
+            guard next.workerSessionID == nil || result.workerSessionId == next.workerSessionID else { throw ClientConnectionError.invalidResponse }
+            let resolved = ClientQuickMessageCache.scope(host: next.host, workerSessionID: result.workerSessionId, sessionID: next.sessionID)
             let items = cache.remember(result.items, for: resolved)
             if resolved != next.scope { cache.remember(items, for: next.scope) }
             if self.items != items { self.items = items }

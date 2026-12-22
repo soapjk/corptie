@@ -37,7 +37,7 @@ public struct ConversationExecutionPlan: Codable, Sendable, Hashable {
     }
 
     public struct Assignment: Codable, Sendable, Hashable {
-        public let taskId: String?
+        public let workerSessionId: String?
         public var logicalSessionId: String? = nil
         public let dispatchId: String?
         public let title: String?
@@ -45,7 +45,7 @@ public struct ConversationExecutionPlan: Codable, Sendable, Hashable {
         public let sessionId: String?
         public let reason: String?
         public var destinationSessionID: String? {
-            let value = logicalSessionId ?? sessionId
+            let value = logicalSessionId ?? workerSessionId ?? sessionId
             return value?.isEmpty == false ? value : nil
         }
     }
@@ -74,16 +74,18 @@ public struct ConversationExecutionPlan: Codable, Sendable, Hashable {
     }
 
     public var closed: Bool? = nil
-    public var taskId: String? = nil
+    public var workerSessionId: String? = nil
     public var logicalSessionId: String? = nil
-    /// Historical Task-only snapshots still render as checklists. They cannot
-    /// select a write route. Provider plans have neither owner field.
+    /// Provider plans have neither owner field. A shadow's explicit logical
+    /// owner takes precedence over a delegated worker association.
     public var isExecutionChecklist: Bool {
-        logicalSessionId?.isEmpty == false || taskId?.isEmpty == false
+        // Preserve the presentation of offline v1 cards without deriving
+        // any current owner or command route from the historical plan ID.
+        logicalSessionId?.isEmpty == false || workerSessionId?.isEmpty == false || planId.hasPrefix("checklist:task:")
     }
-    public func matchesChecklistOwner(logicalSessionID: String?, historicalTaskID: String?) -> Bool {
+    public func matchesChecklistOwner(logicalSessionID: String?, workerSessionID: String?) -> Bool {
         if let owner = logicalSessionId { return !owner.isEmpty && owner == logicalSessionID }
-        return taskId?.isEmpty == false && taskId == historicalTaskID
+        return workerSessionId?.isEmpty == false && workerSessionId == workerSessionID
     }
     public var stopReason: String? = nil
     public var completedCount: Int? = nil

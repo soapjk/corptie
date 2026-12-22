@@ -7,9 +7,9 @@ enum PadEntityRoute: Identifiable {
     case createChat
     case createProject
     case editProject(ClientProject)
-    case renameTask(ClientTask, ClientSession?)
-    case editTask(ClientTask)
-    case deleteTask(ClientTask, reason: String? = nil)
+    case renameTask(ClientWorkerSession, ClientSession?)
+    case editTask(ClientWorkerSession)
+    case deleteTask(ClientWorkerSession, reason: String? = nil)
     case deleteProject(ClientProject)
 
     var id: String {
@@ -555,7 +555,7 @@ struct PadRenameTaskSheet: View {
     let connection: PadConnection
     let commands: PadEntityCommandState
     let session: ClientSession?
-    let task: ClientTask
+    let task: ClientWorkerSession
     let onFinished: () -> Void
     @State private var title: String
     @State private var autoTitleEnabled: Bool
@@ -563,7 +563,7 @@ struct PadRenameTaskSheet: View {
     @State private var commandNotice: String?
     @Environment(\.dismiss) private var dismiss
 
-    init(connection: PadConnection, commands: PadEntityCommandState, task: ClientTask, session: ClientSession?, onFinished: @escaping () -> Void) {
+    init(connection: PadConnection, commands: PadEntityCommandState, task: ClientWorkerSession, session: ClientSession?, onFinished: @escaping () -> Void) {
         self.connection = connection
         self.commands = commands
         self.task = task
@@ -600,10 +600,10 @@ struct PadRenameTaskSheet: View {
                         Task {
                             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
                             let receipt = await commands.run(connection, target: .task(task.id), kind: "task_update", label: "重命名会话") { api, requestID in
-                                var req = ClientTaskUpdate(requestId: requestID)
+                                var req = ClientWorkerSessionUpdate(requestId: requestID)
                                 if title != (session?.title ?? task.title) { req.title = trimmed; req.titleSessionId = task.logicalSessionId }
                                 req.autoTitleEnabled = autoTitleEnabled
-                                return try await api.taskCommand(logicalSessionID: task.logicalSessionId, command: .update, body: req)
+                                return try await api.workerSessionCommand(logicalSessionID: task.logicalSessionId, command: .update, body: req)
                             }
                             submitting = false
                             if receipt?.status == "completed" {
@@ -626,7 +626,7 @@ struct PadEditTaskSheet: View {
     private struct RoleChoice: Identifiable { let id: String; let name: String }
     let connection: PadConnection
     let commands: PadEntityCommandState
-    let task: ClientTask
+    let task: ClientWorkerSession
     let detailDefinition: ClientInspectorValue?
     let detailScope: ClientDetailActionScope?
     let detailSessionID: String?
@@ -635,12 +635,12 @@ struct PadEditTaskSheet: View {
     @State private var title: String
     @State private var priority: String
     @State private var mainRoleID: String
-    @State private var management: ClientTaskManagement?
+    @State private var management: ClientWorkerSessionManagement?
     @State private var submitting = false
     @State private var commandNotice: String?
     @Environment(\.dismiss) private var dismiss
 
-    init(connection: PadConnection, commands: PadEntityCommandState, task: ClientTask,
+    init(connection: PadConnection, commands: PadEntityCommandState, task: ClientWorkerSession,
          detailDefinition: ClientInspectorValue? = nil, detailScope: ClientDetailActionScope? = nil,
          detailSessionID: String? = nil, onFinished: @escaping () -> Void) {
         self.connection = connection
@@ -706,7 +706,7 @@ struct PadEditTaskSheet: View {
                                     guard try connection.detailActionScope(sessionID: detailSessionID, negotiation: .legacy) == detailScope else {
                                         throw ClientServiceFailure(statusCode: 401, code: "INVALID_CREDENTIAL")
                                     }
-                                    let current = try await api.taskManagement(logicalSessionID: task.logicalSessionId)
+                                    let current = try await api.workerSessionManagement(logicalSessionID: task.logicalSessionId)
                                     guard current.task.id == task.id, current.actions.edit.available else {
                                         throw ClientServiceFailure(statusCode: 403, code: "CAPABILITY_UNSUPPORTED")
                                     }
@@ -714,13 +714,13 @@ struct PadEditTaskSheet: View {
                                         throw ClientServiceFailure(statusCode: 401, code: "INVALID_CREDENTIAL")
                                     }
                                 }
-                                var req = ClientTaskUpdate(requestId: requestID)
+                                var req = ClientWorkerSessionUpdate(requestId: requestID)
                                 if title != (detailDefinition?["title"].text ?? task.title) { req.title = trimmed }
                                 if let definition = detailDefinition {
                                     if priority != (definition["priority"].text ?? "medium") { req.priority = priority }
                                     if mainRoleID != (definition["mainAgentId"].text ?? "") { req.mainRoleId = mainRoleID }
                                 }
-                                return try await api.taskCommand(logicalSessionID: task.logicalSessionId, command: .update, body: req)
+                                return try await api.workerSessionCommand(logicalSessionID: task.logicalSessionId, command: .update, body: req)
                             }
                             submitting = false
                             if receipt?.status == "completed" {
@@ -741,7 +741,7 @@ struct PadEditTaskSheet: View {
             guard detailDefinition != nil else { return }
             do {
                 let transport = try await connection.transport()
-                let current = try await ClientSessionAPI(transport: transport).taskManagement(logicalSessionID: task.logicalSessionId)
+                let current = try await ClientSessionAPI(transport: transport).workerSessionManagement(logicalSessionID: task.logicalSessionId)
                 guard !Task.isCancelled, current.task.id == task.id else { return }
                 if let detailScope, let detailSessionID {
                     guard try connection.detailActionScope(sessionID: detailSessionID, negotiation: .legacy) == detailScope else {
@@ -758,14 +758,14 @@ struct PadEditTaskSheet: View {
 struct PadDeleteTaskSheet: View {
     let connection: PadConnection
     let commands: PadEntityCommandState
-    let task: ClientTask
+    let task: ClientWorkerSession
     let cleanupReason: String?
     let onFinished: () -> Void
 
-    @State private var plan: ClientTaskDeletionPlan?
+    @State private var plan: ClientWorkerSessionDeletionPlan?
     @State private var loading = true
     @State private var inspectError: String?
-    @State private var deletionOptions = ClientTaskDeletionOptions()
+    @State private var deletionOptions = ClientWorkerSessionDeletionOptions()
     @State private var deleteWorktree = true
     @State private var artifactDisposition = "delete"
     @State private var submitting = false
@@ -807,7 +807,7 @@ struct PadDeleteTaskSheet: View {
     }
 
     @ViewBuilder
-    private func deletionForm(_ plan: ClientTaskDeletionPlan) -> some View {
+    private func deletionForm(_ plan: ClientWorkerSessionDeletionPlan) -> some View {
         let blockers = effectiveBlockers(for: plan)
         let risks = effectiveRisks(for: plan)
 
@@ -816,7 +816,7 @@ struct PadDeleteTaskSheet: View {
             if let cleanupReason {
                 Text(cleanupReason).font(.callout.weight(.medium)).foregroundStyle(.orange)
             }
-            if plan.parentTaskId != nil {
+            if plan.parentWorkerSessionId != nil {
                 Text("删除此会话及其子会话；已合入父分支的代码不受影响。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
@@ -872,7 +872,7 @@ struct PadDeleteTaskSheet: View {
 
         if !risks.isEmpty {
             Section("可能丢失的内容") {
-                if plan.parentTaskId != nil {
+                if plan.parentWorkerSessionId != nil {
                     Text("可先将子分支合并到父分支，或继续强制删除。无需先将父分支发布到主分支。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
@@ -883,7 +883,7 @@ struct PadDeleteTaskSheet: View {
         }
 
         let visible = TaskDeletionOptionVisibility(blockerCodes: plan.blockers.lazy.map(\.code),
-                                                   childCount: plan.childTaskIds?.count ?? 0)
+                                                   childCount: plan.childWorkerSessionIds?.count ?? 0)
         if visible.hasContent {
             Section("删除选项") {
                 if visible.stopRunning {
@@ -894,7 +894,7 @@ struct PadDeleteTaskSheet: View {
                 }
                 if visible.deleteAssociatedTasks {
                     Toggle("一并删除共用 Worktree 的关联任务", isOn: $deletionOptions.deleteAssociatedTasks)
-                    ForEach(plan.associatedTaskIds ?? [], id: \.self) { Text($0).font(.caption) }
+                    ForEach(plan.associatedWorkerSessionIds ?? [], id: \.self) { Text($0).font(.caption) }
                 }
                 if visible.cancelIntegration {
                     Toggle("取消占用的集成作业后删除", isOn: $deletionOptions.cancelIntegration)
@@ -937,24 +937,24 @@ struct PadDeleteTaskSheet: View {
         }
     }
 
-    private func effectiveBlockers(for plan: ClientTaskDeletionPlan) -> [ClientTaskDeletionPlan.Risk] {
+    private func effectiveBlockers(for plan: ClientWorkerSessionDeletionPlan) -> [ClientWorkerSessionDeletionPlan.Risk] {
         plan.blockers.filter { (deleteWorktree || TaskDeletionConfirmationPolicy.isTaskLevelBlocker($0.code)) && !deletionOptions.resolves($0.code) }
     }
 
-    private func effectiveRisks(for plan: ClientTaskDeletionPlan) -> [ClientTaskDeletionPlan.Risk] {
+    private func effectiveRisks(for plan: ClientWorkerSessionDeletionPlan) -> [ClientWorkerSessionDeletionPlan.Risk] {
         deleteWorktree ? plan.risks : []
     }
 
-    private func requiresForce(for plan: ClientTaskDeletionPlan) -> Bool {
+    private func requiresForce(for plan: ClientWorkerSessionDeletionPlan) -> Bool {
         !effectiveRisks(for: plan).isEmpty
     }
 
-    private func canForceDelete(_ plan: ClientTaskDeletionPlan) -> Bool {
+    private func canForceDelete(_ plan: ClientWorkerSessionDeletionPlan) -> Bool {
         guard requiresForce(for: plan) else { return true }
         return TaskDeletionConfirmationPolicy.canForceDelete(riskCodes: plan.risks.map(\.code), branchName: plan.worktree?.branchName)
     }
 
-    private func riskLabel(_ risk: ClientTaskDeletionPlan.Risk, color: Color, symbol: String) -> some View {
+    private func riskLabel(_ risk: ClientWorkerSessionDeletionPlan.Risk, color: Color, symbol: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Label(risk.message.isEmpty ? risk.code : risk.message, systemImage: symbol)
                 .font(.footnote)
@@ -974,9 +974,9 @@ struct PadDeleteTaskSheet: View {
         deleteNotice = nil
         do {
             let api = ClientSessionAPI(transport: try await connection.transport())
-            let response = try await api.taskDeletionPlan(logicalSessionID: task.logicalSessionId)
+            let response = try await api.workerSessionDeletionPlan(logicalSessionID: task.logicalSessionId)
             guard !Task.isCancelled else { return }
-            guard response.taskId == task.id else { throw ClientConnectionError.invalidResponse }
+            guard response.workerSessionId == task.id else { throw ClientConnectionError.invalidResponse }
             plan = response
             loading = false
         } catch is CancellationError {
@@ -988,12 +988,12 @@ struct PadDeleteTaskSheet: View {
         }
     }
 
-    private func executeDeletion(plan: ClientTaskDeletionPlan, force: Bool, stopBackground: Bool = false) {
+    private func executeDeletion(plan: ClientWorkerSessionDeletionPlan, force: Bool, stopBackground: Bool = false) {
         submitting = true
         deleteNotice = nil
         Task {
             let receipt = await commands.run(connection, target: .task(task.id), kind: "task_delete", label: "删除会话") { api, requestID in
-                var request = ClientTaskDeletion(requestId: requestID)
+                var request = ClientWorkerSessionDeletion(requestId: requestID)
                 request.mode = force ? "force" : "safe"
                 request.deleteWorktree = deleteWorktree
                 request.artifactDisposition = artifactDisposition
@@ -1004,7 +1004,7 @@ struct PadDeleteTaskSheet: View {
                 if force {
                     request.acknowledgeDataLoss = true
                 }
-                return try await api.taskCommand(logicalSessionID: task.logicalSessionId, command: .delete, body: request)
+                return try await api.workerSessionCommand(logicalSessionID: task.logicalSessionId, command: .delete, body: request)
             }
             submitting = false
             if receipt?.status == "completed" {

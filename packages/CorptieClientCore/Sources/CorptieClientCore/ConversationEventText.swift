@@ -84,7 +84,7 @@ public struct ConversationEventText: Sendable {
     public func reason(_ code: String?) -> String {
         switch code {
         case "not_collaboration": text("该事件不是协作请求。", "This event is not a collaboration request.")
-        case "missing_task_id": text("缺少关联任务信息。", "Associated task information is missing.")
+        case "missing_worker_session_id": text("缺少关联任务信息。", "Associated task information is missing.")
         case "task_not_found": text("找不到关联任务。", "The associated task was not found.")
         case "envelope_not_found", "CHANNEL_DELIVERY_ENVELOPE_MISSING": text("缺少可验证的消息信息。", "Verifiable message information is missing.")
         case "missing_sender_session_id": text("缺少发送会话信息。", "Sender session information is missing.")

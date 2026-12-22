@@ -27,7 +27,7 @@ struct SessionDetailPanel: View {
     @State private var navigationError: String?
     @State private var showsAllContextReferences = false
     private enum DetailNativeSheet: Identifiable {
-        case artifact(ProjectArtifact), task(CorptieTask), worktree(String), project(Project), agent(Role)
+        case artifact(ProjectArtifact), task(CorptieWorkerSession), worktree(String), project(Project), agent(Role)
         var id: String {
             switch self {
             case .artifact(let value): "artifact:\(value.artifactId)"
@@ -49,7 +49,7 @@ struct SessionDetailPanel: View {
     }
     private func updateEntityDisplayValues() {
         let state = backendClient.appState
-        let value = SessionDetailPanelValues(task: session.taskId.flatMap { state.task($0) },
+        let value = SessionDetailPanelValues(task: session.workerSessionId.flatMap { state.task($0) },
             project: session.projectId.flatMap { state.project($0) },
             role: roleID.flatMap { state.agent($0) })
         if displayValues != value { displayValues = value }
@@ -58,9 +58,9 @@ struct SessionDetailPanel: View {
 
     // Only a mounted project card requests this projection. Task and chat
     // sessions never sort the project's inventory on an entity update.
-    nonisolated static func projectFocus(_ tasks: [CorptieTask], projectID: String) async -> [ConversationFocusTask] {
+    nonisolated static func projectFocus(_ tasks: [CorptieWorkerSession], projectID: String) async -> [ConversationFocusTask] {
         // Keep the first three in stable order, even for tied timestamps.
-        var top: [CorptieTask] = []
+        var top: [CorptieWorkerSession] = []
         for task in tasks {
             guard !Task.isCancelled else { return [] }
             guard task.projectId == projectID, task.archived != true, task.deletionStatus == nil,
@@ -160,7 +160,7 @@ struct SessionDetailPanel: View {
         .sheet(item: $detailNativeSheet) { destination in
             switch destination {
             case .artifact(let artifact):
-                ArtifactDetailContainer(artifactId: artifact.artifactId, projectId: artifact.projectId, taskId: session.taskId) { }
+                ArtifactDetailContainer(artifactId: artifact.artifactId, projectId: artifact.projectId, workerSessionId: session.workerSessionId) { }
             case .task(let task):
                 CorptieTaskEditView(task: task) { }
             case .project(let project): ProjectDetailView(project: project)
@@ -183,7 +183,7 @@ struct SessionDetailPanel: View {
             }
         }
         .onChange(of: session.id) { _, _ in richDetailReady = nil; nativeManagementExpanded = false; retireDetailDestination() }
-        .onChange(of: session.taskId) { _, _ in updateDisplayValues(); retireDetailDestination() }
+        .onChange(of: session.workerSessionId) { _, _ in updateDisplayValues(); retireDetailDestination() }
         .onChange(of: session.projectId) { _, _ in updateDisplayValues(); retireDetailDestination() }
         .onChange(of: session.roleId) { _, _ in updateDisplayValues() }
         .onChange(of: session.external?.provider) { _, _ in retireDetailDestination() }
@@ -206,7 +206,7 @@ struct SessionDetailPanel: View {
                 if richDetailReady == false && !ClientWorkspaceScope.isScoped(session.id) { nativeDetailContent }
             } checklist: {
                 if !ClientWorkspaceScope.isScoped(session.id), session.resolvedSessionKind == .worker, let owner = session.logicalSessionId ?? session.external?.logicalSessionId {
-                    TaskExecutionChecklistDetailCard(logicalSessionID: owner, taskID: session.taskId, width: railWidth - 28,
+                    TaskExecutionChecklistDetailCard(logicalSessionID: owner, workerSessionID: session.workerSessionId, width: railWidth - 28,
                         active: isPresentationActive, readOnly: session.isCoordinationShadow || session.archived == true)
                 }
             }
@@ -217,12 +217,12 @@ struct SessionDetailPanel: View {
         if ClientWorkspaceScope.isScoped(session.id) {
             if let route = try? DesktopSessionSync.workspace(session.id), let scope = route.transport.workspaceScope {
                 let project = session.projectId.flatMap { try? scope.resourceID($0) }
-                let task = session.taskId.flatMap { try? scope.resourceID($0) }
+                let task = session.workerSessionId.flatMap { try? scope.resourceID($0) }
                 ConversationServerDetail(scope: scope.key, sessionID: route.owner,
-                    context: ClientDetailContext(sessionKind: session.resolvedSessionKind.rawValue, taskID: task, projectID: project),
+                    context: ClientDetailContext(sessionKind: session.resolvedSessionKind.rawValue, workerSessionID: task, projectID: project),
                     repository: backendClient.detailBusinessRepository,
                     displayScope: ClientDetailBusinessScope(serverID: scope.key, ownerID: backendClient.detailBusinessOwnerID,
-                        principalID: scope.principalID.uuidString, sessionID: route.owner, taskID: task, projectID: project),
+                        principalID: scope.principalID.uuidString, sessionID: route.owner, workerSessionID: task, projectID: project),
                     presentationRepository: detailPresentation,
                     adapters: ConversationDetailAdapters(
                         readTurnSummary: { execution in
@@ -251,14 +251,14 @@ struct SessionDetailPanel: View {
             }
         } else {
         ConversationServerDetail(scope: "\(CorptieAppEnvironment.backendBaseURL):\(session.id)", sessionID: session.id,
-            context: ClientDetailContext(sessionKind: session.resolvedSessionKind.rawValue, taskID: session.taskId, projectID: session.projectId),
+            context: ClientDetailContext(sessionKind: session.resolvedSessionKind.rawValue, workerSessionID: session.workerSessionId, projectID: session.projectId),
             actions: nativeDetailNavigation,
             coordinator: { selected, canonical in try await detailCoordinator(selected: selected, canonicalSessionID: canonical) },
             onPresentationChanged: { richDetailReady = $0 },
             repository: backendClient.detailBusinessRepository,
             displayScope: ClientDetailBusinessScope(serverID: CorptieAppEnvironment.backendBaseURL.absoluteString,
                 ownerID: backendClient.detailBusinessOwnerID, principalID: "local-user", sessionID: session.id,
-                taskID: session.taskId, projectID: session.projectId),
+                workerSessionID: session.workerSessionId, projectID: session.projectId),
             presentationRepository: detailPresentation,
             adapters: detailAdapters, activity: activity,
             api: { [baseURL = CorptieAppEnvironment.backendBaseURL] in
@@ -273,7 +273,7 @@ struct SessionDetailPanel: View {
     }
 
     private var detailAdapters: ConversationDetailAdapters {
-        let task = displayValues.task?.id == session.taskId ? displayValues.task : nil
+        let task = displayValues.task?.id == session.workerSessionId ? displayValues.task : nil
         let project = displayedProject
         return ConversationDetailAdapters(readTurnSummary: { execution in
                 let generation = activity?.generation ?? 0
@@ -309,7 +309,7 @@ struct SessionDetailPanel: View {
             })
     }
     private var memoryManagementAction: (@MainActor () -> Void)? {
-        if let id = session.taskId { return { AppTabRouter.shared.openMemory(ownerType: "task", ownerId: id) } }
+        if let id = session.workerSessionId { return { AppTabRouter.shared.openMemory(ownerType: "task", ownerId: id) } }
         if let id = session.projectId { return { AppTabRouter.shared.openMemory(ownerType: "project", ownerId: id) } }
         return nil
     }
@@ -317,7 +317,7 @@ struct SessionDetailPanel: View {
         guard isPresentationActive, activity?.allows(generation: activity?.generation ?? 0) ?? true,
               let id = backendClient.sessionSelectionController.selectedSessionID,
               let current = backendClient.appState.session(id) else { return false }
-        return current.id == session.id && current.taskId == session.taskId && current.projectId == session.projectId && current.archived != true
+        return current.id == session.id && current.workerSessionId == session.workerSessionId && current.projectId == session.projectId && current.archived != true
     }
     private func beginAddingReference(_ kind: ConversationReferenceAddKind) {
         guard canManageReferences else { return }
@@ -372,9 +372,9 @@ struct SessionDetailPanel: View {
     }
     private var nativeDetailContent: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if detailKind == .taskDetail, let taskId = session.taskId, !taskId.isEmpty {
+            if detailKind == .taskDetail, let workerSessionId = session.workerSessionId, !workerSessionId.isEmpty {
                 SessionCorptieTaskDetailCard(
-                    taskId: taskId,
+                    workerSessionId: workerSessionId,
                     decoratesSurface: false,
                     showsHeader: false,
                     embedsInParentScroll: true
@@ -435,7 +435,7 @@ struct SessionDetailPanel: View {
                   let target = action.target else { return false }
             if action.operation == "editor.open" {
                 if target.resourceType == "worktree" { return !target.id.isEmpty && session.archived != true }
-                return target.resourceType == "task" && target.id == session.taskId
+                return target.resourceType == "task" && target.id == session.workerSessionId
                     && backendClient.appState.task(target.id).map { action.expectedResourceRevision == String($0.revision) } == true
             }
             guard action.operation == "resource.open" else { return false }
@@ -457,12 +457,12 @@ struct SessionDetailPanel: View {
                             _ = try await ClientSessionWorktreeAPI(transport: BackendTransport(endpoint: BackendEndpoint(CorptieAppEnvironment.backendBaseURL)),
                                 route: .desktop, expectedWorktreeID: expected).detail(sessionID: sessionID)
                             guard isPresentationActive, token == detailOpeningGeneration, let current = backendClient.appState.session(sessionID),
-                                  current.archived != true, current.projectId == session.projectId, current.taskId == session.taskId else { return }
+                                  current.archived != true, current.projectId == session.projectId, current.workerSessionId == session.workerSessionId else { return }
                             detailNativeSheet = .worktree(expected)
                         } catch { if isPresentationActive && token == detailOpeningGeneration { navigationError = L10n("Worktree 绑定已变化或无权读取") } }
                     }
                 }
-                if target.resourceType == "task", target.id == session.taskId,
+                if target.resourceType == "task", target.id == session.workerSessionId,
                    let task = backendClient.appState.task(target.id), action.expectedResourceRevision == String(task.revision) {
                     detailNativeSheet = .task(task)
                 }
@@ -471,7 +471,7 @@ struct SessionDetailPanel: View {
             guard action.operation == "resource.open" else { return }
             switch target.resourceType {
             case "session":
-                if let id = residentDetailSessionID(target.id, expectedTaskID: fields["sourceResourceType"]?.text == "task" ? fields["sourceResourceId"]?.text : nil) {
+                if let id = residentDetailSessionID(target.id, expectedWorkerSessionID: fields["sourceResourceType"]?.text == "task" ? fields["sourceResourceId"]?.text : nil) {
                     AppTabRouter.shared.openSession(id, source: .userSelection)
                 }
             case "task":
@@ -479,7 +479,7 @@ struct SessionDetailPanel: View {
                 Task {
                     do {
                         let transport = CorptieAppEnvironment.backendTransport
-                        let resolved = try await ClientSessionAPI(transport: transport).historicalTaskSession(taskID: target.id, paired: false)
+                        let resolved = try await ClientSessionAPI(transport: transport).historicalWorkerSession(workerSessionID: target.id, paired: false)
                         let owner = resolved.logicalSessionId
                         guard isPresentationActive, token == detailOpeningGeneration else { return }
                         if let id = resolved.historicalSessionId, let known = backendClient.appState.session(id),
@@ -487,7 +487,7 @@ struct SessionDetailPanel: View {
                             throw ClientConnectionError.invalidResponse
                         }
                         AppTabRouter.shared.openSession(resolved.historicalSessionId ?? owner, source: .userSelection)
-                    } catch { ClientFailureDiagnostics.log(error, operation: "historicalTaskSession") }
+                    } catch { ClientFailureDiagnostics.log(error, operation: "historicalWorkerSession") }
                 }
             case "schedule": AppTabRouter.shared.openAutomation(target.id)
             case "artifact":
@@ -528,15 +528,15 @@ struct SessionDetailPanel: View {
         contextReferenceAddMode = nil
         navigationError = nil
     }
-    private func residentDetailSessionID(_ id: String, expectedTaskID: String? = nil) -> String? {
+    private func residentDetailSessionID(_ id: String, expectedWorkerSessionID: String? = nil) -> String? {
         guard let destination = backendClient.appState.session(id) else { return nil }
-        let task = destination.taskId.flatMap { backendClient.appState.task($0) }
+        let task = destination.workerSessionId.flatMap { backendClient.appState.task($0) }
         let bound = task?.logicalSessionId.flatMap { backendClient.appState.session($0)?.id }
         guard ClientDetailNavigationPolicy.permitsSession(targetID: destination.id, sourceProjectID: session.projectId,
-            destinationProjectID: destination.projectId ?? task?.projectId, destinationTaskID: destination.taskId,
-            taskID: task?.id, taskProjectID: task?.projectId, taskCurrentSessionID: bound,
+            destinationProjectID: destination.projectId ?? task?.projectId, destinationWorkerSessionID: destination.workerSessionId,
+            workerSessionID: task?.id, taskProjectID: task?.projectId, taskCurrentSessionID: bound,
             retired: destination.archived == true || task?.archived == true || task?.deletionStatus != nil,
-            expectedTaskID: expectedTaskID) else { return nil }
+            expectedWorkerSessionID: expectedWorkerSessionID) else { return nil }
         return destination.id
     }
     private func detailCoordinator(selected: ClientDetailAPI, canonicalSessionID: String) async throws -> ClientDetailActionCoordinator {
@@ -581,8 +581,8 @@ struct SessionDetailPanel: View {
     private var projectDetailContent: some View {
         if let project = displayedProject {
             ConversationProjectOverviewCard(description: project.description)
-            ConversationFocusTasksCard(tasks: focusProjectID == project.id ? focusTasks : []) { taskID, sessionID in
-                AppTabRouter.shared.openTaskSession(taskId: taskID, sessionId: sessionID, source: .userSelection)
+            ConversationFocusTasksCard(tasks: focusProjectID == project.id ? focusTasks : []) { workerSessionID, sessionID in
+                AppTabRouter.shared.openTaskSession(workerSessionId: workerSessionID, sessionId: sessionID, source: .userSelection)
             }
             .id(project.id)
             .task(id: isPresentationActive ? focusRevision : nil) {
@@ -593,7 +593,7 @@ struct SessionDetailPanel: View {
                 focusProjectID = project.id
                 if focusTasks != tasks { focusTasks = tasks }
             }
-            ArtifactSectionView(projectId: project.id, taskId: nil)
+            ArtifactSectionView(projectId: project.id, workerSessionId: nil)
                 .id(project.id)
                 .modifier(ConversationDetailModuleSurface())
         }
@@ -779,7 +779,7 @@ struct SessionDetailPanel: View {
 /// Copy-on-write values scoped to this panel. Global publishers never directly
 /// invalidate its body; only an active panel publishes changed display values.
 private struct SessionDetailPanelValues: Equatable {
-    var task: CorptieTask?
+    var task: CorptieWorkerSession?
     var project: Project?
     var role: Role?
 }

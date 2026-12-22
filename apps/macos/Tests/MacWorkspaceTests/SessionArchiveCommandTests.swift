@@ -5,11 +5,11 @@ import CorptieClientCore
 
 struct SessionArchiveCommandTests {
     @Test func onlyExplicitArchiveCarriesArchiveState() throws {
-        var edit = ClientTaskUpdate()
+        var edit = ClientWorkerSessionUpdate()
         edit.title = "Another instruction"
         let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(edit))
         #expect(json as? [String:String] == ["title":"Another instruction"])
-        let archive = try JSONSerialization.jsonObject(with: JSONEncoder().encode(ClientTaskArchive(archived:true)))
+        let archive = try JSONSerialization.jsonObject(with: JSONEncoder().encode(ClientWorkerSessionArchive(archived:true)))
         #expect(archive as? [String:Bool] == ["archived":true])
     }
 

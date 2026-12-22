@@ -55,11 +55,17 @@ final class ArtifactTests: XCTestCase {
     }
 
     func testLogicalSessionPinWinsOverStaleTaskAndApprovedVersion() throws {
-        let json = #"{"artifactId":"artifact:1","projectId":"project:1","title":"Spec","summary":"","visibility":"task_private","boundTaskId":"task:1","boundSessionId":null,"repositoryLocator":null,"currentVersion":2,"approvedVersion":1,"status":"active","sourceSessionId":null,"sourceEventId":null,"createdByActorId":"session:1","createdAt":"2026-09-01T00:00:00Z","updatedAt":"2026-09-01T00:01:00Z","resourceVersion":2,"versions":[],"references":[{"referenceId":"reference:1","artifactId":"artifact:1","projectId":"project:1","taskId":"task:1","sessionId":"session:old","logicalSessionId":"logical:current","relation":"implementation_spec","required":true,"versionPolicy":"fixed","pinnedVersion":2,"pinnedHash":"hash-v2","pendingVersion":null,"pendingHash":null,"authorizedByActorId":"session:1","authorizedAt":"2026-09-01T00:00:00Z","revokedAt":null,"revokedByActorId":null,"revocationReason":null,"resourceVersion":2}],"audit":[],"availableActions":[]}"#.data(using: .utf8)!
+        let json = #"{"artifactId":"artifact:1","projectId":"project:1","title":"Spec","summary":"","visibility":"task_private","boundTaskId":"task:1","boundSessionId":"session:old","repositoryLocator":null,"currentVersion":2,"approvedVersion":1,"status":"active","sourceSessionId":null,"sourceEventId":null,"createdByActorId":"session:1","createdAt":"2026-09-01T00:00:00Z","updatedAt":"2026-09-01T00:01:00Z","resourceVersion":2,"versions":[],"references":[{"referenceId":"reference:1","artifactId":"artifact:1","projectId":"project:1","taskId":"task:1","sessionId":"session:old","logicalSessionId":"logical:current","relation":"implementation_spec","required":true,"versionPolicy":"fixed","pinnedVersion":2,"pinnedHash":"hash-v2","pendingVersion":null,"pendingHash":null,"authorizedByActorId":"session:1","authorizedAt":"2026-09-01T00:00:00Z","revokedAt":null,"revokedByActorId":null,"revocationReason":null,"resourceVersion":2}],"audit":[],"availableActions":[]}"#.data(using: .utf8)!
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let artifact = try decoder.decode(ProjectArtifact.self, from: json)
 
+        let reference = try XCTUnwrap(artifact.references.first)
+        XCTAssertTrue(artifact.isBound(to: "logical:current", through: reference))
+        XCTAssertFalse(artifact.isBound(to: "session:old", through: reference))
+        let persisted = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(artifact)) as? [String: Any])
+        XCTAssertNil(persisted["boundTaskId"])
+        XCTAssertNil((persisted["references"] as? [[String: Any]])?.first?["taskId"])
         let focus = ArtifactVersionSelectionPolicy.focus(for: artifact, logicalSessionID: "logical:current")
         XCTAssertEqual(focus.version, 2)
         XCTAssertEqual(focus.hash, "hash-v2")

@@ -47,7 +47,7 @@ struct ContextReferenceAddSheet: View {
     var canSubmit: @MainActor () -> Bool = { true }
     @State private var urlText = ""
     @State private var searchText = ""
-    @State private var tasks: [CorptieTask] = []
+    @State private var tasks: [CorptieWorkerSession] = []
     @State private var isSubmitting = false
 
     var body: some View {
@@ -121,7 +121,7 @@ struct ContextReferenceAddSheet: View {
             switch mode {
             case .project: await entityClient.refreshProjects()
             case .task:
-                if let loaded = await entityClient.allCorptieTasks() {
+                if let loaded = await entityClient.allWorkerSessions() {
                     tasks = loaded
                 }
             case .agent: await entityClient.refreshRoles()

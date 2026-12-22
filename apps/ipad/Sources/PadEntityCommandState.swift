@@ -226,15 +226,15 @@ enum PadSuperMode {
     static func setting(connection: PadConnection, workspace: PadWorkspace, commands: PadEntityCommandState,
                         sessionID: String) -> ConversationSuperModeSetting? {
         guard let session = workspace.detailSession(sessionID) else { return nil }
-        let scope = connection.businessDisplayScope(sessionID: session.id, taskID: session.taskId, projectID: session.projectId)
+        let scope = connection.businessDisplayScope(sessionID: session.id, workerSessionID: session.workerSessionId, projectID: session.projectId)
         guard let mode = workspace.superMode(for: session, scope: scope) else { return nil }
         @MainActor func isCurrent() -> Bool {
             guard connection.connected, commands.matches(connection), workspace.selection == sessionID,
                   let current = workspace.detailSession(sessionID), !current.archived,
                   workspace.superMode(for: current, scope: scope) == mode,
-                  connection.businessDisplayScope(sessionID: current.id, taskID: current.taskId, projectID: current.projectId) == scope
+                  connection.businessDisplayScope(sessionID: current.id, workerSessionID: current.workerSessionId, projectID: current.projectId) == scope
             else { return false }
-            if let id = mode.taskID, let task = workspace.shortcutTaskByID[id] {
+            if let id = mode.workerSessionID, let task = workspace.shortcutTaskByID[id] {
                 return !task.archived && task.deletionStatus == nil &&
                     (task.currentSessionId == mode.sessionID || task.currentSessionId == mode.ownerID)
             }
@@ -244,20 +244,20 @@ enum PadSuperMode {
             guard owner == mode.ownerID, !commands.isBusy, isCurrent() else { return "当前会话暂时无法切换模式" }
             let label = "切换 Super Agent 模式"
             var submittedID: String?
-            let receipt = await commands.run(connection, target: .task(mode.taskID ?? mode.sessionID),
-                kind: ClientTaskCommand.update.kind, label: label, canSubmit: isCurrent, validate: { [weak connection] receipt in
+            let receipt = await commands.run(connection, target: .task(mode.workerSessionID ?? mode.sessionID),
+                kind: ClientWorkerSessionCommand.update.kind, label: label, canSubmit: isCurrent, validate: { [weak connection] receipt in
                     guard let connection, let submittedID,
-                          connection.businessDisplayScope(sessionID: mode.sessionID, taskID: mode.taskID,
+                          connection.businessDisplayScope(sessionID: mode.sessionID, workerSessionID: mode.workerSessionID,
                               projectID: scope.projectID) == scope else { return false }
                     return mode.confirms(receipt, requestID: submittedID, enabled: enabled)
                 }) { api, requestID in
                 submittedID = requestID
-                var request = ClientTaskUpdate(requestId: requestID)
+                var request = ClientWorkerSessionUpdate(requestId: requestID)
                 request.coordinationEnabled = enabled
-                return try await api.taskCommand(logicalSessionID: owner, command: .update, body: request)
+                return try await api.workerSessionCommand(logicalSessionID: owner, command: .update, body: request)
             }
             guard commands.matches(connection),
-                  connection.businessDisplayScope(sessionID: session.id, taskID: session.taskId, projectID: session.projectId) == scope
+                  connection.businessDisplayScope(sessionID: session.id, workerSessionID: session.workerSessionId, projectID: session.projectId) == scope
             else { return "会话连接已切换" }
             guard let receipt, let submittedID else {
                 return commands.notice.isEmpty ? "模式切换失败" : commands.notice

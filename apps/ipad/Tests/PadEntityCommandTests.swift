@@ -9,7 +9,7 @@ import CorptieConversation
 struct PadEntityCommandTests {
     private func modeWorkspace(_ defaults: UserDefaults) throws -> PadWorkspace {
         let workspace = PadWorkspace(defaults: defaults)
-        let data = #"{"id":"session:a","logicalSessionId":"logical:a","taskId":"task:a","sessionKind":"worker","title":"T","executionStatus":"idle","superAgentEnabled":false,"superAgentRevision":2,"updatedAt":"now"}"#
+        let data = #"{"id":"session:a","logicalSessionId":"logical:a","workerSessionId":"task:a","sessionKind":"worker","title":"T","executionStatus":"idle","superAgentEnabled":false,"superAgentRevision":2,"updatedAt":"now"}"#
         workspace.sessions = [try JSONDecoder().decode(ClientSession.self, from: Data(data.utf8))]
         workspace.rebuildGroups()
         workspace.selection = "session:a"
@@ -136,7 +136,7 @@ struct PadEntityCommandTests {
 
     private func archive(_ state: PadEntityCommandState, _ connection: PadConnection) async -> ClientCommandReceipt? {
         await state.run(connection, target: .task("task:a"), kind: "task_archive", label: "归档 Task") { api, requestID in
-            try await api.taskCommand(logicalSessionID: "logical:a", command: .archive, body: ClientTaskArchive(requestId: requestID, archived: true))
+            try await api.workerSessionCommand(logicalSessionID: "logical:a", command: .archive, body: ClientWorkerSessionArchive(requestId: requestID, archived: true))
         }
     }
 
@@ -291,12 +291,12 @@ private final class EntityProtocol: URLProtocol, @unchecked Sendable {
                 value["errorCode"] = "CHAT_CREATION_UNCERTAIN"
             }
             if mode == "busy" { value["errorCode"] = "TASK_ARCHIVE_BUSY" }
-            if mode == "completed" { value["entityResult"] = ["taskId": "task:a", "archived": true] }
+            if mode == "completed" { value["entityResult"] = ["workerSessionId": "task:a", "archived": true] }
             if mode == "chat-completed" { value["entityResult"] = ["sessionId": "session:new", "title": "Chat"] }
             if mode.hasPrefix("mode-") {
                 value["kind"] = "task_update"
                 value["status"] = "completed"
-                value["entityResult"] = ["sessionId": "session:a", "taskId": "task:a",
+                value["entityResult"] = ["sessionId": "session:a", "workerSessionId": "task:a",
                     "logicalSessionId": mode == "mode-wrong-owner" ? "logical:b" : "logical:a",
                     "coordinationEnabled": mode != "mode-off", "resourceVersion": mode == "mode-off" ? 4 : 3] as [String: Any]
             }

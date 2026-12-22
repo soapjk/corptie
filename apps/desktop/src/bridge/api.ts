@@ -6,7 +6,7 @@ export type Host = { demo: boolean; name: string; scope: string; deviceIcon?: st
 export type Boot = { host: Host; floating: string | null; platform: string; label?: { title: string; project: Project } }
 export type Project = { id: string; name: string; deviceName?: string; canCreate?: boolean; maintenanceBranch?: string; icon?: string; updatedAt?: string }
 export type Session = {
-  id: string; title: string; projectId?: string | null; taskId?: string | null
+  id: string; title: string; projectId?: string | null; workerSessionId?: string | null
   unreadThrough?: number; unread?: boolean; scheduled?: number; paused?: boolean; deviceName?: string; summary?: string; summaryOnly?: boolean; executionStatus?: string; updatedAt?: string; sessionKind?: string; branch?: string
   logicalSessionId?: string; parentLogicalSessionId?: string
 }

@@ -20,10 +20,16 @@ public enum SessionPurpose: String, Codable, Sendable {
 
     /// Only dedicated integration workers (including replacement runs) have a
     /// user-facing conversation among temporary processing sessions.
-    public func isVisibleInSessionList(workerTaskID: String?) -> Bool {
+    public func isVisibleInSessionList(workerSessionID: String?, processingSource: String? = nil) -> Bool {
         switch self {
         case .ordinary: return true
-        case .temporaryProcessing: return workerTaskID?.hasPrefix("task:integration_conflicts:") == true
+        case .temporaryProcessing:
+            guard let workerSessionID else { return false }
+            // New worker IDs are opaque. Older cached rows lacked processingSource.
+            if let processingSource {
+                return processingSource == "worktree_management" || processingSource == "child_reclamation"
+            }
+            return workerSessionID.hasPrefix("task:integration_conflicts:")
         case .coordinationShadow: return false
         }
     }
@@ -35,7 +41,7 @@ public struct ChildOutlineActivity: Codable, Sendable, Hashable {
     public let reason: String
 
     public struct DeliveryTarget: Codable, Sendable, Hashable {
-        public let taskId: String
+        public let workerSessionId: String
         public let logicalSessionId: String
         public let title: String
     }
@@ -144,7 +150,7 @@ public struct TaskHierarchySummary: Codable, Sendable, Hashable {
         public let reason: String?
     }
     public let version: Int
-    public let rootTaskId: String
+    public let rootWorkerSessionId: String
     public let depth: Int
     public let revision: Int
     public let childCount: Int
@@ -177,18 +183,18 @@ public struct TaskHierarchySummary: Codable, Sendable, Hashable {
     public var canCreateChild: Bool { version == 1 && actions.createChild.available }
 }
 
-public struct ClientTaskHierarchyPage: Decodable, Sendable {
+public struct ClientWorkerSessionHierarchyPage: Decodable, Sendable {
     public struct Scope: Decodable, Sendable, Equatable {
         public let projectId: String
         public let mode: String
-        public let parentTaskId: String?
+        public let parentWorkerSessionId: String?
         public var parentLogicalSessionId: String? = nil
         public let queryHash: String
     }
     public let schemaVersion: Int
     public let scope: Scope
-    public let tasks: [ClientTask]
-    public let ancestors: [ClientTask]
+    public let tasks: [ClientWorkerSession]
+    public let ancestors: [ClientWorkerSession]
     public let hasMore: Bool
     public let nextCursor: String?
     public let taskHierarchyCapabilities: TaskHierarchyCapabilities?
@@ -197,13 +203,13 @@ public struct ClientTaskHierarchyPage: Decodable, Sendable {
 public struct TaskHierarchyScope: Codable, Sendable, Hashable {
     public var rootLogicalSessionId: String? = nil
     public var version = 1
-    public let rootTaskId: String
+    public let rootWorkerSessionId: String
     public let action: String
     public let expectedHierarchyRevision: Int
     public let expectedBindingRevision: Int
     public let acceptanceReceiptId: String?
-    public init(rootTaskId: String, action: String, revision: Int, bindingRevision: Int, receiptId: String? = nil) {
-        self.rootTaskId=rootTaskId; self.action=action; expectedHierarchyRevision=revision
+    public init(rootWorkerSessionId: String, action: String, revision: Int, bindingRevision: Int, receiptId: String? = nil) {
+        self.rootWorkerSessionId=rootWorkerSessionId; self.action=action; expectedHierarchyRevision=revision
         expectedBindingRevision=bindingRevision; acceptanceReceiptId=receiptId
     }
 }
@@ -235,9 +241,9 @@ public struct WorktreeHierarchy: Codable, Sendable, Hashable {
     }
     public let version: Int
     public let role: String
-    public let taskId: String
-    public let rootTaskId: String
-    public let parentTaskId: String?
+    public let workerSessionId: String
+    public let rootWorkerSessionId: String
+    public let parentWorkerSessionId: String?
     public let parentWorktreeId: String?
     public let hierarchyRevision: Int
     public let bindingRevision: Int
@@ -265,7 +271,7 @@ public struct WorktreeHierarchy: Codable, Sendable, Hashable {
 
     public func scope(_ action: String, receiptId: String? = nil) -> TaskHierarchyScope {
         let own = action == "merge_own_children" || action == "sync_own_children"
-        var scope = TaskHierarchyScope(rootTaskId: own ? taskId : rootTaskId,
+        var scope = TaskHierarchyScope(rootWorkerSessionId: own ? workerSessionId : rootWorkerSessionId,
             action: action.replacingOccurrences(of: "_own_", with: "_"),
             revision: own ? (ownHierarchyRevision ?? hierarchyRevision) : hierarchyRevision,
             bindingRevision: own ? (ownBindingRevision ?? bindingRevision) : bindingRevision, receiptId: receiptId)
@@ -277,7 +283,7 @@ public struct WorktreeHierarchy: Codable, Sendable, Hashable {
 public struct TaskIntegrationSnapshot: Decodable, Sendable {
     public let snapshotId: String
     public let parentHeadOid: String
-    public let parentTaskId: String
+    public let parentWorkerSessionId: String
 }
 public struct TaskIntegrationAcceptanceStatus: Decodable, Sendable {
     public let state: String
@@ -304,23 +310,24 @@ public struct TaskIntegrationUserApproval: Decodable, Sendable, Identifiable {
     public let confirmationToken: String
     public let expiresAt: String
     public let snapshotId: String
-    public let parentTaskId: String
+    public let parentWorkerSessionId: String
     public let parentTaskTitle: String
     public let parentHeadOid: String
     public let automatedVerification: String
 }
 
-extension ClientTaskHierarchyPage.Scope {
+extension ClientWorkerSessionHierarchyPage.Scope {
     private enum CodingKeys: String, CodingKey {
-        case projectId, mode, parentTaskId, parentLogicalSessionId, queryHash
+        case projectId, mode, parentWorkerSessionId, parentLogicalSessionId, queryHash
     }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         projectId = try values.decode(String.self, forKey: .projectId)
         mode = try values.decode(String.self, forKey: .mode)
-        parentTaskId = try values.decodeIfPresent(String.self, forKey: .parentTaskId)
-        parentLogicalSessionId = try values.decodeIfPresent(String.self, forKey: .parentLogicalSessionId)
+        parentWorkerSessionId = try values.decodeIfPresent(String.self, forKey: .parentWorkerSessionId)
+        parentLogicalSessionId = try ClientSessionOwnershipContract.workerOwner(id: parentWorkerSessionId,
+            logicalSessionID: values.decodeIfPresent(String.self, forKey: .parentLogicalSessionId))
         queryHash = try values.decode(String.self, forKey: .queryHash)
     }
 }

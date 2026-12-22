@@ -4,7 +4,7 @@ import CorptieClientCore
 
 struct ControlPlaneStatePayload: Decodable, Sendable {
     var sessions: [TaskSession]
-    var tasks: [CorptieTask]
+    var tasks: [CorptieWorkerSession]
     var projects: [Project]
     var roles: [Role]
     var skills: [Skill]
@@ -27,7 +27,7 @@ extension ControlPlaneStatePayload {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         sessions = try values.decode([TaskSession].self, forKey: .sessions)
-        tasks = try values.decode([CorptieTask].self, forKey: .tasks)
+        tasks = try values.decode([CorptieWorkerSession].self, forKey: .tasks)
         projects = try values.decode([Project].self, forKey: .projects)
         roles = try values.decode([Role].self, forKey: .roles)
         skills = try values.decode([Skill].self, forKey: .skills)
@@ -122,7 +122,7 @@ struct StateCacheScope: OptionSet {
 
 struct NormalizedAppState: Equatable {
     var sessions: [String: TaskSession] = [:]
-    var tasks: [String: CorptieTask] = [:]
+    var tasks: [String: CorptieWorkerSession] = [:]
     var projects: [String: Project] = [:]
     var roles: [String: Role] = [:]
     var skills: [String: Skill] = [:]
@@ -201,7 +201,7 @@ final class AppStateStore: ObservableObject {
     @Published private(set) var syncError: String?
     private var cachedSessions: [TaskSession]?
     private var cachedActiveSessions: [TaskSession]?
-    private var cachedTasks: [CorptieTask]?
+    private var cachedTasks: [CorptieWorkerSession]?
     private var cachedProjects: [Project]?
     private var cachedRoles: [Role]?
     private var cachedSkills: [Skill]?
@@ -238,7 +238,7 @@ final class AppStateStore: ObservableObject {
         cachedActiveSessions = result
         return result
     }
-    var tasks: [CorptieTask] {
+    var tasks: [CorptieWorkerSession] {
         if let cachedTasks { return cachedTasks }
         let result = state.tasks.values.sorted { $0.createdAt < $1.createdAt }
         cachedTasks = result
@@ -320,7 +320,7 @@ final class AppStateStore: ObservableObject {
 
     private static func merge(_ changes: StateChangeSetEnvelope, into next: inout NormalizedAppState) {
         upsert(changes.upserts.sessions, into: &next.sessions, id: \TaskSession.id)
-        upsert(changes.upserts.tasks, into: &next.tasks, id: \CorptieTask.id)
+        upsert(changes.upserts.tasks, into: &next.tasks, id: \CorptieWorkerSession.id)
         upsert(changes.upserts.projects, into: &next.projects, id: \Project.id)
         upsert(changes.upserts.roles, into: &next.roles, id: \Role.roleId)
         upsert(changes.upserts.skills, into: &next.skills, id: \Skill.skillId)
@@ -345,7 +345,7 @@ final class AppStateStore: ObservableObject {
         guard let resolved = cachedSessionAliases?[id] else { return nil }
         return state.sessions[resolved]
     }
-    func task(_ id: String) -> CorptieTask? { state.tasks[id] ?? deviceProjects.tasks[id] }
+    func task(_ id: String) -> CorptieWorkerSession? { state.tasks[id] ?? deviceProjects.tasks[id] }
     func project(_ id: String) -> Project? { state.projects[id] ?? deviceProjects.projects[id] }
     func agent(_ id: String) -> Role? { state.roles[id] }
 
@@ -589,13 +589,13 @@ final class AppStateStore: ObservableObject {
         commit(next, touching: .sessions)
     }
 
-    func acceptHierarchyPage(_ page: ClientTaskHierarchyPage) {
+    func acceptHierarchyPage(_ page: ClientWorkerSessionHierarchyPage) {
         var next = state
         var changed = false
         for item in page.ancestors + page.tasks {
             let old = next.tasks[item.id]
             guard (item.resourceVersion ?? 0) >= (old?.resourceVersion ?? 0) else { continue }
-            let task = CorptieTask(hierarchyTask: item, existing: old)
+            let task = CorptieWorkerSession(hierarchyTask: item, existing: old)
             if task != old {
                 next.tasks[item.id] = task
                 changed = true
@@ -605,7 +605,7 @@ final class AppStateStore: ObservableObject {
     }
 
     @discardableResult
-    func acceptCorptieTask(_ task: CorptieTask) -> CorptieTask {
+    func acceptWorkerSession(_ task: CorptieWorkerSession) -> CorptieWorkerSession {
         var next = state
         next.tasks[task.id] = task
         commit(next, touching: .tasks)

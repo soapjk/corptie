@@ -22,7 +22,7 @@ struct MacQuickMessageRefreshTests {
         try await withCache { cache in
             let state = MacQuickMessageState()
             let content = MacComposerQuickMessages(panel: ConversationQuickPanel(), host: "live-response-fixture", sessionID: "fixture",
-                taskID: result.taskId, online: true, refreshRevision: 0, enabled: true, cache: cache,
+                workerSessionID: result.workerSessionId, online: true, refreshRevision: 0, enabled: true, cache: cache,
                 state: state, load: { result }, send: { _ in })
                 .environment(\.scenePhase, .background)
             let window = makeWindow(NSHostingView(rootView: content))
@@ -47,7 +47,7 @@ struct MacQuickMessageRefreshTests {
         try await withCache { cache in
             let state = MacQuickMessageState()
             var calls = 0
-            let content = MacComposerQuickMessages(panel: ConversationQuickPanel(), host: "fixture", sessionID: "s", taskID: "task:a",
+            let content = MacComposerQuickMessages(panel: ConversationQuickPanel(), host: "fixture", sessionID: "s", workerSessionID: "task:a",
                 online: true, refreshRevision: 0, enabled: true, cache: cache, state: state,
                 load: { calls += 1; return self.result(task: "task:a", prefix: "new\(calls)") }, send: { _ in })
                 .environment(\.scenePhase, .background)
@@ -60,12 +60,12 @@ struct MacQuickMessageRefreshTests {
             try await eventually { state.phase == .loaded }
             #expect(calls == 1 && state.items.count == 8)
             #expect(cache.items(for: identity().scope).count == 8)
-            cache.invalidate(host: "fixture", taskID: "task:a", sessionID: "s")
+            cache.invalidate(host: "fixture", workerSessionID: "task:a", sessionID: "s")
             try await eventually { calls == 2 && state.phase == .loaded }
             #expect(state.items.first?.text == "new2-0")
             host.isHidden = true
             try await eventually { state.phase == .deferred }
-            cache.invalidate(host: "fixture", taskID: "task:a", sessionID: "s")
+            cache.invalidate(host: "fixture", workerSessionID: "task:a", sessionID: "s")
             try await Task.sleep(for: .milliseconds(50))
             #expect(calls == 2)
             host.isHidden = false
@@ -163,7 +163,7 @@ struct MacQuickMessageRefreshTests {
         try await withCache { cache in
             let state = MacQuickMessageState()
             var pending: CheckedContinuation<ClientQuickMessageRecommendations, Never>?
-            let content = MacComposerQuickMessages(panel: ConversationQuickPanel(), host: "fixture", sessionID: "s", taskID: "task:a",
+            let content = MacComposerQuickMessages(panel: ConversationQuickPanel(), host: "fixture", sessionID: "s", workerSessionID: "task:a",
                 online: true, refreshRevision: 0, enabled: true, cache: cache, state: state,
                 load: { await withCheckedContinuation { pending = $0 } }, send: { _ in })
             let host = NSHostingView(rootView: content)
@@ -184,13 +184,13 @@ struct MacQuickMessageRefreshTests {
     }
 
     private func identity(task: String = "task:a") -> MacQuickMessageIdentity {
-        .init(host: "fixture", sessionID: "s", taskID: task)
+        .init(host: "fixture", sessionID: "s", workerSessionID: task)
     }
     private func result(task: String, prefix: String = "command", defaultsOnly: Bool = false) -> ClientQuickMessageRecommendations {
         let items: [ClientQuickMessage] = defaultsOnly ? ClientQuickMessage.defaults : (0..<8).map {
             .init(id: "\(prefix)-\($0)", text: "\(prefix)-\($0)", scope: "task", count: 3)
         }
-        let payload: [String: Any] = ["schemaVersion": 1, "taskId": task, "items": items.map {
+        let payload: [String: Any] = ["schemaVersion": 1, "workerSessionId": task, "items": items.map {
             ["id": $0.id, "text": $0.text, "scope": $0.scope, "count": $0.count] as [String: Any]
         }]
         return try! JSONDecoder().decode(ClientQuickMessageRecommendations.self, from: JSONSerialization.data(withJSONObject: payload))

@@ -94,11 +94,11 @@ private final class AttachmentCreationProtocol: URLProtocol, @unchecked Sendable
                     "mimeType": "text/markdown", "approvalStatus": "approved", "contentHash": hash,
                     "createdByActorId": "local", "createdAt": "now"]
                 let reference: [String: Any] = ["artifactId": "artifact:one", "referenceId": "artifact_reference:one",
-                    "projectId": "p", "logicalSessionId": "logical:one", "relation": "handoff", "required": true,
+                    "projectId": "p", "logicalSessionId": "logical:one", "sessionId": "session:runtime", "relation": "handoff", "required": true,
                     "versionPolicy": "fixed", "pinnedVersion": 2, "pinnedHash": hash, "authorizedByActorId": "local",
                     "authorizedAt": "now", "resourceVersion": 2]
                 let artifact: [String: Any] = ["artifactId": "artifact:one", "projectId": "p", "title": "body",
-                    "summary": "", "status": "active", "visibility": "session_private", "boundSessionId": "logical:one",
+                    "summary": "", "status": "active", "visibility": "session_private", "boundSessionId": "session:runtime",
                     "currentVersion": 2, "createdByActorId": "local", "createdAt": "now", "updatedAt": "now",
                     "resourceVersion": 2, "versions": [version], "references": [reference], "audit": []]
                 try respond(["logicalSessionId": "logical:one", "contentHash": hash, "referenceId": "artifact_reference:one",
@@ -110,6 +110,7 @@ private final class AttachmentCreationProtocol: URLProtocol, @unchecked Sendable
             XCTAssertEqual(body["logicalSessionId"] as? String, "logical:one")
             XCTAssertEqual(body["visibility"] as? String, "session_private")
             XCTAssertNil(body["boundTaskId"])
+            XCTAssertNil(body["workerSessionId"])
             XCTAssertNil(body["sessionId"])
             let importing = body["importPath"] != nil
             XCTAssertEqual(body["relation"] as? String, importing ? "implementation_spec" : "handoff")
@@ -124,12 +125,12 @@ private final class AttachmentCreationProtocol: URLProtocol, @unchecked Sendable
                 "mimeType": importing ? "image/png" : "text/markdown", "approvalStatus": "approved",
                 "createdByActorId": "local", "createdAt": "now", "contentHash": hash]
             let reference: [String: Any] = ["artifactId": "artifact:one", "referenceId": "artifact_reference:one",
-                "projectId": "p", "logicalSessionId": "logical:one", "relation": importing ? "implementation_spec" : "handoff",
+                "projectId": "p", "logicalSessionId": "logical:one", "sessionId": "session:runtime", "relation": importing ? "implementation_spec" : "handoff",
                 "required": !importing, "versionPolicy": "fixed", "pinnedVersion": 1, "pinnedHash": hash,
                 "authorizedByActorId": "local", "authorizedAt": "now", "resourceVersion": 1]
             let artifact: [String: Any] = ["artifactId": "artifact:one", "referenceId": "artifact_reference:one",
                 "projectId": "p", "title": title, "summary": "", "status": "active", "visibility": "session_private",
-                "boundSessionId": "logical:one", "currentVersion": 1, "version": 1, "contentHash": hash,
+                "boundSessionId": "session:runtime", "currentVersion": 1, "version": 1, "contentHash": hash,
                 "createdByActorId": "local", "createdAt": "now", "updatedAt": "now", "resourceVersion": 1,
                 "versions": [version], "references": [reference], "audit": [], "availableActions": ["publish_and_repin"]]
             let receipt: [String: Any] = ["sourcePath": "/fixture/fixed.png", "sourcePreserved": true, "byteLength": 4,
@@ -166,11 +167,11 @@ private final class AttachmentCreationProtocol: URLProtocol, @unchecked Sendable
             func submit() async -> ProjectArtifact? {
                 if importing {
                     let result = await client.importFile(projectId: "p", fileURL: URL(fileURLWithPath: "/fixture/fixed.png"),
-                        visibility: .sessionPrivate, boundTaskId: "one")
+                        visibility: .sessionPrivate, workerSessionId: "one")
                     return result?.artifact
                 }
                 return await client.create(projectId: "p", title: "body", summary: "", content: "body",
-                    visibility: .sessionPrivate, boundTaskId: "one", relation: "handoff", required: true)
+                    visibility: .sessionPrivate, workerSessionId: "one", relation: "handoff", required: true)
             }
             let lost = await submit()
             XCTAssertNil(lost)
@@ -180,9 +181,9 @@ private final class AttachmentCreationProtocol: URLProtocol, @unchecked Sendable
             XCTAssertEqual(replay?.versions.first?.contentHash, replay?.contentHash)
             if !importing {
                 let artifact = try XCTUnwrap(replay)
-                let swapped = await client.publish(artifact: artifact, taskId: "one", content: "edit", summary: "")
+                let swapped = await client.publish(artifact: artifact, workerSessionId: "one", content: "edit", summary: "")
                 XCTAssertFalse(swapped, "A consistent receipt for different bytes must not consume the request key")
-                let published = await client.publish(artifact: artifact, taskId: "one", content: "edit", summary: "")
+                let published = await client.publish(artifact: artifact, workerSessionId: "one", content: "edit", summary: "")
                 XCTAssertTrue(published)
             }
         }
@@ -191,9 +192,9 @@ private final class AttachmentCreationProtocol: URLProtocol, @unchecked Sendable
     func testPageFromAnotherOwnerCannotPopulateTheCache() async {
         let (client, session) = makeClient()
         defer { session.invalidateAndCancel() }
-        await client.refresh(taskId: "wrong")
+        await client.refresh(workerSessionId: "wrong")
         XCTAssertNil(client.artifactsByCorptieTask["wrong"])
-        XCTAssertFalse(client.hasMore(projectId: "p", taskId: "wrong"))
+        XCTAssertFalse(client.hasMore(projectId: "p", workerSessionId: "wrong"))
         guard case .failed(_, nil)? = client.taskLoadStates["wrong"] else { return XCTFail("Expected owner rejection") }
     }
 
@@ -209,11 +210,11 @@ private final class AttachmentCreationProtocol: URLProtocol, @unchecked Sendable
     func testRevokedSecondPageRetiresCachedRowsAndOffset() async {
         let (client, session) = makeClient()
         defer { session.invalidateAndCancel() }
-        await client.refresh(taskId: "revoked")
-        XCTAssertTrue(client.hasMore(projectId: "p", taskId: "revoked"))
-        await client.loadMore(projectId: "p", taskId: "revoked")
+        await client.refresh(workerSessionId: "revoked")
+        XCTAssertTrue(client.hasMore(projectId: "p", workerSessionId: "revoked"))
+        await client.loadMore(projectId: "p", workerSessionId: "revoked")
         XCTAssertNil(client.artifactsByCorptieTask["revoked"])
-        XCTAssertFalse(client.hasMore(projectId: "p", taskId: "revoked"))
+        XCTAssertFalse(client.hasMore(projectId: "p", workerSessionId: "revoked"))
         guard case .failed(_, nil)? = client.taskLoadStates["revoked"] else { return XCTFail("Expected revoked scope") }
     }
 
@@ -227,25 +228,25 @@ private final class AttachmentCreationProtocol: URLProtocol, @unchecked Sendable
         let (client, session) = makeClient()
         defer { session.invalidateAndCancel() }
         for index in 0..<16 { await client.refresh(projectId: "project-\(index)") }
-        for index in 0..<17 { await client.refresh(taskId: "task-\(index)") }
+        for index in 0..<17 { await client.refresh(workerSessionId: "task-\(index)") }
         XCTAssertEqual(client.projectLoadStates.count + client.taskLoadStates.count, 32)
         XCTAssertEqual(client.artifactsByProject.count + client.artifactsByCorptieTask.count, 32)
         XCTAssertNil(client.projectLoadStates["project-0"])
-        XCTAssertFalse(client.hasMore(projectId: "project-0", taskId: nil))
+        XCTAssertFalse(client.hasMore(projectId: "project-0", workerSessionId: nil))
     }
     func testAccessKeepsRecentCollectionAndEvictionClearsPaginationAndFailure() async {
         let (client, session) = makeClient(limit: 2)
         defer { session.invalidateAndCancel() }
         await client.refresh(projectId: "a")
-        await client.refresh(taskId: "failure")
-        _ = client.artifact(artifactId: "missing", projectId: "a", taskId: nil)
-        await client.refresh(taskId: "c")
+        await client.refresh(workerSessionId: "failure")
+        _ = client.artifact(artifactId: "missing", projectId: "a", workerSessionId: nil)
+        await client.refresh(workerSessionId: "c")
         XCTAssertNotNil(client.artifactsByProject["a"])
         XCTAssertNil(client.taskLoadStates["failure"])
         await client.refresh(projectId: "d")
         XCTAssertNil(client.artifactsByProject["a"])
-        XCTAssertFalse(client.hasMore(projectId: "a", taskId: nil))
-        await client.loadMore(projectId: "a", taskId: nil)
+        XCTAssertFalse(client.hasMore(projectId: "a", workerSessionId: nil))
+        await client.loadMore(projectId: "a", workerSessionId: nil)
         XCTAssertNil(client.projectLoadStates["a"])
     }
     func testLateResponseCannotResurrectEvictedCollection() async {
@@ -253,11 +254,11 @@ private final class AttachmentCreationProtocol: URLProtocol, @unchecked Sendable
         defer { session.invalidateAndCancel() }
         let slow = Task { await client.refresh(projectId: "slow") }
         while client.projectLoadStates["slow"] == nil { await Task.yield() }
-        await client.refresh(taskId: "current")
+        await client.refresh(workerSessionId: "current")
         await slow.value
         XCTAssertNil(client.projectLoadStates["slow"])
         XCTAssertNil(client.artifactsByProject["slow"])
-        XCTAssertFalse(client.hasMore(projectId: "slow", taskId: nil))
+        XCTAssertFalse(client.hasMore(projectId: "slow", workerSessionId: nil))
         XCTAssertEqual(client.taskLoadStates.count, 1)
     }
 }

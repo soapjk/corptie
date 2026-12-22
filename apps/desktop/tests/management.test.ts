@@ -91,7 +91,7 @@ test('fresh synchronization guards changed, dirty, managed and maintenance workt
       result: { sourceWorktreeId: 'w', sourceBranch: 'topic', synchronized: true, alreadySynchronized: false } }
   } }, host)
   for (extra of [{ headOid: 'moved' }, { branchName: 'other' }, { dirty: null }, { dirty: true }, { isMain: true },
-    { isProjectMaintenance: true }, { sessions: [{ id: 1 }] }, { ownerTaskId: 'task' }, { hierarchy: { role:'child' } }, { behindMain: 0 }]) {
+    { isProjectMaintenance: true }, { sessions: [{ id: 1 }] }, { workerSessionId: 'session:one' }, { ownerWorkerSessionId: 'logical:owner' }, { hierarchy: { role:'child' } }, { behindMain: 0 }]) {
     await assert.rejects(client.syncTree(host.scope, input), /WORKTREE_HEAD_CHANGED/)
   }
   extra = {}

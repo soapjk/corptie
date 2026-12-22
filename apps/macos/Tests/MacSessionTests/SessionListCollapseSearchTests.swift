@@ -141,7 +141,7 @@ private func makeRow(
         agent: agent,
         roleId: roleId,
         sessionKind: kind,
-        taskId: nil,
+        workerSessionId: nil,
         status: .complete,
         progress: 1,
         summary: summary,

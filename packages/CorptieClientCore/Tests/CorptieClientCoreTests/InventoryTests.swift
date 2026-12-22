@@ -13,12 +13,12 @@ struct InventoryTests {
         #expect(project.hasAvatar == true)
         #expect(project != legacyProject)
 
-        let legacyTask = try decoder.decode(ClientTask.self,
+        let legacyTask = try decoder.decode(ClientWorkerSession.self,
             from: Data(#"{"id":"task:1","title":"T","projectId":"project:1","lifecycleState":"active","executionStatus":"idle","currentSessionId":null,"updatedAt":"now"}"#.utf8))
         #expect(legacyTask.hasPendingScheduledWake == false)
         #expect(legacyTask.autoTitleEnabled == true)
         #expect(legacyTask.deletionStatus == nil)
-        let task = try decoder.decode(ClientTask.self,
+        let task = try decoder.decode(ClientWorkerSession.self,
             from: Data(#"{"id":"task:1","title":"T","autoTitleEnabled":false,"projectId":"project:1","lifecycleState":"active","executionStatus":"idle","currentSessionId":"session:1","hasPendingScheduledWake":true,"deletionStatus":"deleting","updatedAt":"now"}"#.utf8))
         #expect(task.hasPendingScheduledWake == true)
         #expect(task.autoTitleEnabled == false)
@@ -31,7 +31,7 @@ struct InventoryTests {
         #expect(legacySession.lastReadMessageSequence == 0)
         #expect(legacySession.needsUserAttention == false)
         let session = try decoder.decode(ClientSession.self,
-            from: Data(#"{"id":"session:1","title":"S","projectId":"project:1","taskId":"task:1","sessionKind":"task","executionStatus":"completed","activityStatus":null,"lastAgentMessageSequence":7,"lastReadMessageSequence":3,"updatedAt":"now"}"#.utf8))
+            from: Data(#"{"id":"session:1","title":"S","projectId":"project:1","workerSessionId":"task:1","sessionKind":"task","executionStatus":"completed","activityStatus":null,"lastAgentMessageSequence":7,"lastReadMessageSequence":3,"updatedAt":"now"}"#.utf8))
         #expect(session.needsUserAttention == true)
         #expect(session.lastAgentMessageSequence == 7)
     }

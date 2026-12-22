@@ -677,7 +677,7 @@ struct PadWorktreeManagementView: View {
                         HStack {
                             VStack(alignment: .leading) {
                                 Text(association.taskTitle ?? association.title ?? association.logicalSessionId)
-                                if let task = association.taskId { Text(task).font(.caption).foregroundStyle(.secondary) }
+                                if let task = association.workerSessionId { Text(task).font(.caption).foregroundStyle(.secondary) }
                             }
                             Spacer()
                             if association.active { statusPill("活跃", color: .green) }
@@ -712,13 +712,13 @@ struct PadWorktreeManagementView: View {
             }
             if let hierarchy=worktree.hierarchy {
                 ConversationHierarchyActions(hierarchy:hierarchy,api:{
-                    ClientTaskHierarchyAPI(transport:try await connection.transport(),surface:.pairedDevice)
+                    ClientWorkerSessionHierarchyAPI(transport:try await connection.transport(),surface:.pairedDevice)
                 },prepare:{action,receipt in
                     guard let inventory = manager.detail?.inventory else { return }
                     if let candidate = await manager.prepareCandidate(connection: connection, request: {
                         try ClientWorktreePlanRequest.hierarchy(hierarchy, action: action, receiptID: receipt,
                             worktreeID: worktree.worktreeId) { parent in
-                            inventory.worktrees.compactMap { $0.hierarchy?.parentTaskId == parent ? $0.worktreeId : nil }
+                            inventory.worktrees.compactMap { $0.hierarchy?.parentWorkerSessionId == parent ? $0.worktreeId : nil }
                         }
                     }) {
                         preparedCandidate = candidate
@@ -825,9 +825,9 @@ struct PadWorktreeManagementView: View {
             if job.phase != "awaiting_integration_acceptance" {
                 Text("阶段：\(job.phase)").font(.footnote).foregroundStyle(.secondary)
             }
-            if job.phase == "awaiting_integration_acceptance",let taskID=job.graphExecution?.acceptanceLogicalSessionID {
-                ConversationIntegrationAcceptance(taskID:taskID,api:{
-                    ClientTaskHierarchyAPI(transport:try await connection.transport(),surface:.pairedDevice)
+            if job.phase == "awaiting_integration_acceptance",let workerSessionID=job.graphExecution?.acceptanceLogicalSessionID {
+                ConversationIntegrationAcceptance(workerSessionID:workerSessionID,api:{
+                    ClientWorkerSessionHierarchyAPI(transport:try await connection.transport(),surface:.pairedDevice)
                 },openParent:openSession) { status in
                     Button("继续合并到 \(job.plan.targetBranchName ?? "—")") { Task { await manager.jobAction("retry",connection:connection) } }
                         .buttonStyle(.corptieActionRow)

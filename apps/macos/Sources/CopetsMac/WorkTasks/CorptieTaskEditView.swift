@@ -5,7 +5,7 @@ import CorptieConversation
 struct CorptieTaskEditView: View {
     @ObservedObject private var client = EntityAPIClient.shared
     @Environment(\.dismiss) private var dismiss
-    let task: CorptieTask
+    let task: CorptieWorkerSession
     let onSaved: () -> Void
 
     @State private var title: String
@@ -13,7 +13,7 @@ struct CorptieTaskEditView: View {
     @State private var priority: String
     @State private var saveError: String?
 
-    init(task: CorptieTask, onSaved: @escaping () -> Void) {
+    init(task: CorptieWorkerSession, onSaved: @escaping () -> Void) {
         self.task = task
         self.onSaved = onSaved
         _title = State(initialValue: task.title)
@@ -85,8 +85,8 @@ struct CorptieTaskEditView: View {
         guard title == task.title || EntityNamePolicy.isValid(title) else { return }
         saveError = nil
         Task {
-            guard await client.updateCorptieTask(
-                taskId: task.id,
+            guard await client.updateWorkerSession(
+                workerSessionId: task.id,
                 title: title == task.title ? nil : title,
                 priority: priority,
                 mainRoleId: mainRoleID == task.mainRoleId || mainRoleID.isEmpty ? nil : mainRoleID

@@ -12,10 +12,10 @@ final class SessionListRowStyleTests: XCTestCase {
         let cleanup = TaskSessionCleanup()
         defer { cleanup.cancelUnsent() }
         var opened = 0
-        let item = TaskSessionCleanupItem(taskId: "task:one", logicalSessionId: "logical:one",
+        let item = TaskSessionCleanupItem(workerSessionId: "task:one", logicalSessionId: "logical:one",
                                          sessionId: "session:one", title: "清理测试")
         let row = ConsoleSessionListItem(title: "清理测试", isUnread: false, isActive: true, onOpen: { opened += 1 })
-            .taskSessionCleanupRow(cleanup, taskID: item.id, sessionID: item.sessionId, title: "清理测试")
+            .taskSessionCleanupRow(cleanup, workerSessionID: item.id, sessionID: item.sessionId, title: "清理测试")
             .modifier(ConsoleSessionCardSurface(isSelected: false))
         let host = NSHostingView(rootView: row)
         let window = NSWindow(contentRect: .init(x: -10000, y: 0, width: 260, height: 44),
@@ -56,18 +56,18 @@ final class SessionListRowStyleTests: XCTestCase {
     func testInlineUndoKeepsOriginalSessionRowSizeInLightAndDarkMode() async throws {
         let cleanup = TaskSessionCleanup()
         defer { cleanup.cancelUnsent() }
-        let item = TaskSessionCleanupItem(taskId: "task:one", logicalSessionId: "logical:one",
+        let item = TaskSessionCleanupItem(workerSessionId: "task:one", logicalSessionId: "logical:one",
                                           sessionId: "session:one", title: "会话快速清理与批量删除优化")
         let today = Calendar.current.startOfDay(for: Date())
         func row(_ id: String, title: String, minute: Int) -> some View {
             let time = today.addingTimeInterval(TimeInterval((21 * 60 + minute) * 60)).ISO8601Format()
             let session = TaskSession(id: "session:" + id, title: title, agent: "Fixture",
-                roleId: nil, sessionKind: .worker, taskId: "task:" + id, status: .complete, progress: 1, summary: "",
+                roleId: nil, sessionKind: .worker, workerSessionId: "task:" + id, status: .complete, progress: 1, summary: "",
                 suggestedOptions: nil, suggestedPrompt: nil, activityStatus: nil, updatedAt: "", lastMessageAt: time,
                 accent: .cyan, archived: false, pinned: false, sortOrder: 0, capabilities: nil, external: nil)
             return ConsoleSessionListItem(showsHoverFeedback: false, title: session.title, session: session,
                 isUnread: false, isActive: false, onOpen: { XCTFail("Inactive row opened") })
-                .taskSessionCleanupRow(cleanup, taskID: session.taskId, sessionID: session.id,
+                .taskSessionCleanupRow(cleanup, workerSessionID: session.workerSessionId, sessionID: session.id,
                                        title: session.title, timestamp: session.lastMessageAt)
         }
         let pending = row("one", title: item.title ?? "", minute: 24)
@@ -75,7 +75,7 @@ final class SessionListRowStyleTests: XCTestCase {
             try await Task.sleep(for: .seconds(10))
             throw CancellationError()
         }, protected: { _ in [] }, completed: { _ in XCTFail("Unexpected submission") }))
-        let window = try XCTUnwrap(cleanup.undoWindow(taskID: item.id, sessionID: item.sessionId))
+        let window = try XCTUnwrap(cleanup.undoWindow(workerSessionID: item.id, sessionID: item.sessionId))
         let directory = ProcessInfo.processInfo.environment["CORPTIE_UNDO_CAPTURE_DIR"]
         if directory != nil { try await Task.sleep(for: .milliseconds(2100)) }
         for scheme in [ColorScheme.light, .dark] {
@@ -138,7 +138,7 @@ final class SessionListRowStyleTests: XCTestCase {
         for title in ["短标题", "消息列表 UI 持续优化", String(repeating: "很长的会话标题 ", count: 20)] {
             for selected in [false, true] {
                 let buttonBounds = NSView(), surfaceBounds = NSView()
-                let task = CorptieTask(id: "task:row", projectId: "project:row", title: title,
+                let task = CorptieWorkerSession(id: "task:row", projectId: "project:row", title: title,
                       priority: "medium", lifecycleState: "in_progress",
                     mainRoleId: "role:row", currentSessionId: nil, executionStatus: "running",
                     acceptanceAssessment: nil, completionSuggestion: nil,

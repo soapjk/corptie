@@ -32,6 +32,25 @@ struct CorptieTaskSessionSourcePolicyTests {
     }
 
     @Test
+    func currentLogicalOwnerWinsOverAStaleSelectionAndShadowsAreExcluded() throws {
+        var current = makeSession(id: "session:runtime", kind: .worker, projectId: "project:target")
+        current.logicalSessionId = "session:owner"
+        current.workerSessionId = "session:owner"
+        var stale = current
+        stale.logicalSessionId = "logical:previous"
+        var shadow = makeSession(id: "session:shadow", kind: .worker, projectId: "project:target")
+        shadow.workerSessionId = current.workerSessionId
+        shadow.logicalSessionId = "session:shadow"
+        shadow.sessionPurpose = .coordinationShadow
+        let selected = try #require(CorptieTaskSessionSourcePolicy.resolve(
+            projectId: "project:target", preferred: stale, sessions: [shadow, current]))
+        #expect(CorptieTaskSessionSourcePolicy.sourceSessionId(for: selected) == "session:owner")
+        #expect(CorptieTaskSessionSourcePolicy.sourceSessionId(for: shadow) == nil)
+        #expect(CorptieTaskSessionSourcePolicy.resolve(
+            projectId: "project:target", preferred: shadow, sessions: [shadow, current])?.id == current.id)
+    }
+
+    @Test
     func rejectsArchivedAndUnauthenticatedCandidates() {
         var archived = makeSession(id: "session:archived", kind: .projectChat, projectId: "project:target")
         archived = replacingArchived(archived, true)
@@ -52,7 +71,7 @@ struct CorptieTaskSessionSourcePolicyTests {
             roleId: "agent:one",
             sessionKind: kind,
             projectId: projectId,
-            taskId: kind == .worker ? "task:one" : nil,
+            workerSessionId: kind == .worker ? "task:one" : nil,
             status: .complete,
             progress: 1,
             summary: "",
@@ -78,7 +97,7 @@ struct CorptieTaskSessionSourcePolicyTests {
             roleId: session.roleId,
             sessionKind: session.sessionKind,
             projectId: session.projectId,
-            taskId: session.taskId,
+            workerSessionId: session.workerSessionId,
             status: session.status,
             progress: session.progress,
             summary: session.summary,

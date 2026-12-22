@@ -107,19 +107,19 @@ final class BackendEventRouter {
             NotificationCenter.default.post(name: .sessionAbilitiesChanged, object: id)
             return
         }
-        if eventName == "TaskChanged", let bytes = data.data(using: .utf8),
-           let event = try? JSONDecoder().decode(ChecklistTaskChangedEnvelope.self, from: bytes) {
-            let taskID = event.payload.taskId ?? event.payload.entity?.id
-            let target = event.payload.logicalSessionId ?? event.payload.entity?.logicalSessionId ?? taskID
+        if eventName == "WorkerSessionChanged", let bytes = data.data(using: .utf8),
+           let event = try? JSONDecoder().decode(ChecklistWorkerSessionChangedEnvelope.self, from: bytes) {
+            let payload = event.payload
+            let entityID = payload.entity?.logicalSessionId ?? payload.entity?.logical_session_id ?? payload.entity?.id
+            let target = payload.workerSessionId ?? payload.logicalSessionId ?? entityID
             if let target {
                 NotificationCenter.default.post(name: .executionChecklistAssignmentChanged, object: target)
+                UnifiedCreationProgressEvents.publish(workerSessionID: target, action: payload.action)
             }
-            if let taskID {
-                UnifiedCreationProgressEvents.publish(taskID: taskID, action: event.payload.action)
-            }
-            let parentOwner = event.payload.parentLogicalSessionId ?? event.payload.entity?.parentLogicalSessionId
-            let legacyParent = event.payload.entity?.parentTaskId ?? event.payload.entity?.parent_task_id
-            if let parentID = parentOwner ?? legacyParent, parentID != target {
+            let parent = payload.parentWorkerSessionId ?? payload.parentLogicalSessionId
+            let entityParent = payload.entity?.parentWorkerSessionId ?? payload.entity?.parentLogicalSessionId
+            let rowParent = payload.entity?.parent_logical_session_id ?? payload.entity?.parent_worker_session_id
+            if let parentID = parent ?? entityParent ?? rowParent, parentID != target {
                 NotificationCenter.default.post(name: .executionChecklistAssignmentChanged, object: parentID)
             }
         }
@@ -127,7 +127,8 @@ final class BackendEventRouter {
             if let bytes = data.data(using: .utf8),
                let event = try? JSONDecoder().decode(ExecutionChecklistChangedEnvelope.self, from: bytes) {
                 let owner = event.payload.logicalSessionId ?? event.payload.checklist?.logicalSessionId
-                guard let target = owner ?? event.payload.taskId, !target.isEmpty else { return }
+                let worker = event.payload.workerSessionId ?? event.payload.checklist?.workerSessionId
+                guard let target = owner ?? worker, !target.isEmpty else { return }
                 var info: [AnyHashable: Any] = [:]
                 if var plan = event.payload.checklist {
                     guard plan.logicalSessionId == nil || plan.logicalSessionId == owner else { return }
@@ -267,25 +268,28 @@ private struct ExecutionChecklistChangedEnvelope: Decodable {
     let payload: Payload
     struct Payload: Decodable {
         let logicalSessionId: String?
-        let taskId: String?
+        let workerSessionId: String?
         let checklist: ConversationExecutionPlan?
     }
 }
 
-private struct ChecklistTaskChangedEnvelope: Decodable {
+private struct ChecklistWorkerSessionChangedEnvelope: Decodable {
     let payload: Payload
     struct Payload: Decodable {
         let logicalSessionId: String?
         let parentLogicalSessionId: String?
-        let taskId: String?
+        let parentWorkerSessionId: String?
+        let workerSessionId: String?
         let action: String?
         let entity: Entity?
     }
     struct Entity: Decodable {
         let id: String?
         let logicalSessionId: String?
+        let logical_session_id: String?
         let parentLogicalSessionId: String?
-        let parentTaskId: String?
-        let parent_task_id: String?
+        let parentWorkerSessionId: String?
+        let parent_logical_session_id: String?
+        let parent_worker_session_id: String?
     }
 }

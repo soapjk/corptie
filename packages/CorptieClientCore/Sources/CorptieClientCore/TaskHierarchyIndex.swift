@@ -7,7 +7,7 @@ public struct TaskHierarchyIndex: Sendable {
         let index=TaskHierarchyIndex(nodes:nodes)
         var result:[String]=[]
         var seen = Set<String>()
-        var stack = nodes.filter { $0.parentTaskId == nil && !index.invalidNodeIDs.contains($0.id) }.map(\.id).reversed().map { $0 }
+        var stack = nodes.filter { $0.parentWorkerSessionId == nil && !index.invalidNodeIDs.contains($0.id) }.map(\.id).reversed().map { $0 }
         while let id = stack.popLast() {
             guard seen.insert(id).inserted else { continue }
             result.append(id)
@@ -18,19 +18,19 @@ public struct TaskHierarchyIndex: Sendable {
     public struct Node: Sendable, Equatable {
         public let id: String
         public let projectId: String
-        public let parentTaskId: String?
+        public let parentWorkerSessionId: String?
 
-        public init(id: String, projectId: String, parentTaskId: String?) {
-            self.id = id; self.projectId = projectId; self.parentTaskId = parentTaskId
+        public init(id: String, projectId: String, parentWorkerSessionId: String?) {
+            self.id = id; self.projectId = projectId; self.parentWorkerSessionId = parentWorkerSessionId
         }
     }
     public private(set) var rootIDsByProject: [String: [String]] = [:]
     public private(set) var childrenByParentID: [String: [String]] = [:]
-    public private(set) var parentByTaskID: [String: String] = [:]
+    public private(set) var parentByWorkerSessionID: [String: String] = [:]
     public private(set) var unresolvedParentIDs: Set<String> = []
     public private(set) var invalidNodeIDs: Set<String> = []
-    public private(set) var depthByTaskID: [String: Int] = [:]
-    public private(set) var rootByTaskID: [String: String] = [:]
+    public private(set) var depthByWorkerSessionID: [String: Int] = [:]
+    public private(set) var rootByWorkerSessionID: [String: String] = [:]
 
     public init(nodes: [Node], ancestors: [Node] = []) {
         var byID: [String: Node] = [:]
@@ -45,11 +45,11 @@ public struct TaskHierarchyIndex: Sendable {
         }
         for id in order {
             guard let node = byID[id], !invalidNodeIDs.contains(id) else { continue }
-            guard let parentID = node.parentTaskId else {
+            guard let parentID = node.parentWorkerSessionId else {
                 rootIDsByProject[node.projectId, default: []].append(id)
                 continue
             }
-            parentByTaskID[id] = parentID
+            parentByWorkerSessionID[id] = parentID
             guard let parent = byID[parentID] else {
                 unresolvedParentIDs.insert(parentID)
                 continue
@@ -63,7 +63,7 @@ public struct TaskHierarchyIndex: Sendable {
         }
         // Resolve each chain once. Invalid cycles and cross-Project edges never
         // masquerade as roots, and depth lookups in a row stay O(1).
-        for id in order where depthByTaskID[id] == nil && !invalidNodeIDs.contains(id) {
+        for id in order where depthByWorkerSessionID[id] == nil && !invalidNodeIDs.contains(id) {
             var path: [String] = []
             var visiting = Set<String>()
             var cursor = id
@@ -71,18 +71,18 @@ public struct TaskHierarchyIndex: Sendable {
             var root = cursor
             var valid = true
             var unresolved = false
-            while depthByTaskID[cursor] == nil {
+            while depthByWorkerSessionID[cursor] == nil {
                 guard !invalidNodeIDs.contains(cursor), visiting.insert(cursor).inserted,
                       let node = byID[cursor] else { valid = false; break }
                 path.append(cursor)
-                guard let parentID = node.parentTaskId else { root = cursor; break }
+                guard let parentID = node.parentWorkerSessionId else { root = cursor; break }
                 guard let parent = byID[parentID] else { unresolved = true; valid = false; break }
                 guard parent.projectId == node.projectId else { valid = false; break }
                 cursor = parentID
             }
-            if let known = depthByTaskID[cursor] { baseDepth = known; root = rootByTaskID[cursor] ?? cursor }
+            if let known = depthByWorkerSessionID[cursor] { baseDepth = known; root = rootByWorkerSessionID[cursor] ?? cursor }
             if valid {
-                for member in path.reversed() { baseDepth += 1; depthByTaskID[member] = baseDepth; rootByTaskID[member] = root }
+                for member in path.reversed() { baseDepth += 1; depthByWorkerSessionID[member] = baseDepth; rootByWorkerSessionID[member] = root }
             } else if !unresolved { invalidNodeIDs.formUnion(path) }
         }
         for (parent, children) in childrenByParentID {

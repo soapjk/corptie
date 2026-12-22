@@ -9,7 +9,7 @@ final class ConsoleFlatSessionListTests: XCTestCase {
         let project = Project(id: "p", workspaceId: "w", name: "P", description: "", status: "active",
             profile: "", tags: [], contributorRoleIds: [], createdAt: "", updatedAt: "")
         func task(_ id: String) -> ConsoleNativeOutlineEntry {
-            .task(CorptieTask(id: id, projectId: "p", title: id, priority: "medium",
+            .task(CorptieWorkerSession(id: id, projectId: "p", title: id, priority: "medium",
                 lifecycleState: "in_progress", mainRoleId: nil, currentSessionId: nil, executionStatus: nil,
                 acceptanceAssessment: nil, completionSuggestion: nil, createdAt: "", updatedAt: "2099-01-01"))
         }
@@ -39,7 +39,7 @@ final class ConsoleFlatSessionListTests: XCTestCase {
     func testSharedChatSectionKeepsGeometryAndProjectSubtitleHeight() throws {
         _ = NSApplication.shared
         let chats = try (0..<8).map { SessionRowModel(session: try session("chat-\($0)")) }
-        let project = SessionRowModel(session: try session("worker", projectID: "project", taskID: "task"))
+        let project = SessionRowModel(session: try session("worker", projectID: "project", workerSessionID: "task"))
         let collapsed = ConsoleChatSection.group(header: AnyView(Text("聊天")), rows: chats, showsAll: false)
         let expanded = ConsoleChatSection.group(header: AnyView(Text("聊天")), rows: chats, showsAll: true)
         XCTAssertEqual(collapsed.rows.count, 6)
@@ -110,21 +110,21 @@ final class ConsoleFlatSessionListTests: XCTestCase {
         XCTAssertFalse(discussion.showsScheduledWake(in: []))
     }
 
-    private func session(_ id: String, projectID: String? = nil, taskID: String? = nil) throws -> TaskSession {
+    private func session(_ id: String, projectID: String? = nil, workerSessionID: String? = nil) throws -> TaskSession {
         var value = try JSONDecoder().decode(TaskSession.self, from: Data("""
         {"id":"\(id)","title":"\(id)","agent":"provider-neutral","status":"complete",
          "progress":1,"summary":"","updatedAt":"2026-11-11T00:00:00Z","accent":"cyan"}
         """.utf8))
-        value.sessionKind = taskID != nil ? .worker : (projectID != nil ? .projectChat : .assistantChat)
+        value.sessionKind = workerSessionID != nil ? .worker : (projectID != nil ? .projectChat : .assistantChat)
         value.projectId = projectID
-        value.taskId = taskID
+        value.workerSessionId = workerSessionID
         return value
     }
 
     func testListKeepsChatGroupSeparateFromAllProjectAndChildTaskSessions() throws {
         let rows = try (0..<1_000).map { index in
             SessionRowModel(session: try session("session-\(index)",
-                projectID: "project-\(index % 12)", taskID: "task-\(index)"))
+                projectID: "project-\(index % 12)", workerSessionID: "task-\(index)"))
         }
         let chat = SessionRowModel(session: try session("chat"))
         let projectChat = SessionRowModel(session: try session("project-chat", projectID: "project-0"))
@@ -138,9 +138,9 @@ final class ConsoleFlatSessionListTests: XCTestCase {
     }
 
     func testShadowAppearsOnlyInItsOwnersChildRows() throws {
-        let parent = SessionRowModel(session: try session("parent", projectID: "p", taskID: "task"))
-        let sibling = SessionRowModel(session: try session("other", projectID: "p", taskID: "task"))
-        var shadow = try session("shadow", projectID: "p", taskID: "task")
+        let parent = SessionRowModel(session: try session("parent", projectID: "p", workerSessionID: "task"))
+        let sibling = SessionRowModel(session: try session("other", projectID: "p", workerSessionID: "task"))
+        var shadow = try session("shadow", projectID: "p", workerSessionID: "task")
         let beforeBinding = shadow
         shadow.shadowOwnerSessionId = parent.id
         XCTAssertTrue(SessionCollectionDiffer.changedFields(from: beforeBinding, to: shadow).contains(.metadata))
@@ -186,9 +186,9 @@ final class ConsoleFlatSessionListTests: XCTestCase {
 
     func testProjectSubtitleUsesDirectProjectThenTaskBindingAndUnassignedFallback() throws {
         let names = ["project-a": "Project A", "project-b": "Project B"]
-        XCTAssertEqual(ConsoleFlatSessionList<EmptyView>.projectName(for: try session("direct", projectID: "project-a", taskID: "child-task"),
+        XCTAssertEqual(ConsoleFlatSessionList<EmptyView>.projectName(for: try session("direct", projectID: "project-a", workerSessionID: "child-task"),
             projectNames: names, taskProjectID: "project-b"), "Project A")
-        XCTAssertEqual(ConsoleFlatSessionList<EmptyView>.projectName(for: try session("child", taskID: "child-task"),
+        XCTAssertEqual(ConsoleFlatSessionList<EmptyView>.projectName(for: try session("child", workerSessionID: "child-task"),
             projectNames: names, taskProjectID: "project-b"), "Project B")
         XCTAssertNil(ConsoleFlatSessionList<EmptyView>.projectName(for: try session("chat"),
             projectNames: names, taskProjectID: nil))

@@ -74,7 +74,7 @@ export class Preview implements Source {
   host = { name: '本地演示', scope: randomUUID(), demo: true, online: true, tasks: true, chat: true, resources: true, automationDetails: true, automationCreation: true, worktrees: true }
   management = new PreviewManagement(projects, controls.automations)
   private all: Session[] = projects.flatMap((w, i) => titles[i].map((title, j) => ({
-    id: w.id + '-' + j, title, projectId: w.id, taskId: w.id + '-' + j,
+    id: w.id + '-' + j, title, projectId: w.id, workerSessionId: `session:${w.id}-${j}`, logicalSessionId: `session:${w.id}-${j}`,
     branch: 'task/' + (4493 - i * 20 - j),
     executionStatus: !i && j === 2 ? 'waiting' : 'idle',
     updatedAt: new Date(Date.now() - (j * j * 23 + 2) * 60000).toISOString()
@@ -119,8 +119,9 @@ export class Preview implements Source {
     return { agents: roles, providers, models: demoModels.map(({ id, name }) => ({ id, name })), priorities: ['normal','high'] }
   }
   async create(draft: Draft) {
-    const key = randomUUID()
-    this.all.unshift({ id: key, title: draft.title, sessionKind: draft.projectId ? 'worker' : 'assistantChat', updatedAt: new Date().toISOString(), projectId: draft.projectId })
+    const key = 'session:' + randomUUID()
+    this.all.unshift({ id: key, logicalSessionId: key, workerSessionId: draft.projectId ? key : undefined,
+      title: draft.title, sessionKind: draft.projectId ? 'worker' : 'assistantChat', updatedAt: new Date().toISOString(), projectId: draft.projectId })
     if (draft.model) this.selections.set(key, { model: draft.model })
     this.created.add(key)
     this.logs.set(key, [])
@@ -138,7 +139,7 @@ export class Preview implements Source {
     const row = this.all.find(s => s.id === id)
     if (!row) throw new Error('TARGET_CHANGED')
     return { branch: row.branch, role: roles[0].name, abilities: await this.abilities(id), missing: [],
-      task: row.taskId ? { title: row.title, revision: 2, priority: 'medium', coordinationEnabled: false } : undefined,
+      task: row.workerSessionId ? { title: row.title, revision: 2, priority: 'medium', coordinationEnabled: false } : undefined,
       files: await this.files(id, 0), schedules: this.management.list().filter(a => a.sessionId === id && a.status === 'active').map(a => ({ name: a.name })) }
   }
   async files(id: string, _offset: number) {

@@ -142,7 +142,7 @@ import CorptieClientCore
         let workspace = PadWorkspace()
         workspace.selection = "history"
         let data = Data(#"{"id":"task","title":"task","projectId":"project","lifecycleState":"active","executionStatus":"running","logicalSessionId":"current","currentSessionId":"history","updatedAt":"now"}"#.utf8)
-        workspace.tasks = [try JSONDecoder().decode(ClientTask.self, from: data)]
+        workspace.tasks = [try JSONDecoder().decode(ClientWorkerSession.self, from: data)]
         #expect(!workspace.selectedSessionIsRunning)
         workspace.selection = "current"
         #expect(workspace.selectedSessionIsRunning)

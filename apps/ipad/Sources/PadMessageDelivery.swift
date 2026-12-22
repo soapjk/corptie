@@ -232,7 +232,7 @@ extension PadWorkspace {
                 do { try await messageOutbox.acknowledge(message, messageID: messageID) } catch { return }
                 acknowledgeOutgoing(localID: message.messageID, messageID: messageID, sessionID: message.displaySessionID)
                 quickMessageCache.invalidate(host: connection.serverID,
-                    taskID: sessionsByID[message.displaySessionID]?.taskId, sessionID: message.displaySessionID)
+                    workerSessionID: sessionsByID[message.displaySessionID]?.workerSessionId, sessionID: message.displaySessionID)
                 projectReliableMessage(message, title: "后端已接收")
                 // Durable backend ownership releases local attachment storage.
                 do { try await messageOutbox.remove(message.id) } catch { return }
@@ -318,7 +318,7 @@ extension PadWorkspace {
                 try await messageOutbox.acknowledge(message, messageID: messageID)
                 acknowledgeOutgoing(localID: message.messageID, messageID: messageID, sessionID: message.displaySessionID)
                 quickMessageCache.invalidate(host: connection.serverID,
-                    taskID: sessionsByID[message.displaySessionID]?.taskId, sessionID: message.displaySessionID)
+                    workerSessionID: sessionsByID[message.displaySessionID]?.workerSessionId, sessionID: message.displaySessionID)
                 projectReliableMessage(message, title: "后端已接收")
                 blockedSessions.remove(message.sessionID)
                 do { try await messageOutbox.remove(message.id) }

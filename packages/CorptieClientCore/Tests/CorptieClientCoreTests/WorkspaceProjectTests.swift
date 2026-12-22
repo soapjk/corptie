@@ -71,7 +71,7 @@ struct WorkspaceProjectTests {
     }
 
     @Test func projectTaskRequiresMatchingReceiptAndLogicalOwner() async throws {
-        let intent = ClientTaskCreation(requestId: "request01", projectId: "work:a", title: "First",
+        let intent = ClientWorkerSessionCreation(requestId: "request01", projectId: "work:a", title: "First",
             mainRoleId: "role", providerId: "engine")
         for (source, project, owner) in [("session:wrong", "work:a", "logical:x"),
                                          ("", "work:b", "logical:x"), ("", "work:a", "task:x")] {
@@ -79,13 +79,13 @@ struct WorkspaceProjectTests {
                 data: { request in
                     let json = """
                     {"schemaVersion":1,"requestId":"request01","kind":"create_task","sessionId":"\(source)",
-                     "status":"completed","updatedAt":"now","taskResult":{"taskId":"task:x","sessionId":"session:x",
+                     "status":"completed","updatedAt":"now","taskResult":{"workerSessionId":"\(owner)","sessionId":"session:x",
                      "logicalSessionId":"\(owner)","projectId":"\(project)"}}
                     """
                     return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
                 }, bytes: { _ in throw ClientConnectionError.invalidResponse })
             await #expect(throws: (any Error).self) {
-                try await ClientSessionAPI(transport: transport).createProjectTask(intent)
+                try await ClientSessionAPI(transport: transport).createProjectWorkerSession(intent)
             }
         }
     }

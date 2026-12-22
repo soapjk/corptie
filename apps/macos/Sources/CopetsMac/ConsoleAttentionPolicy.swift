@@ -46,7 +46,7 @@ enum ConsoleAttentionPolicy {
         let summaryAction: String?
     }
 
-    static func currentSummary(_ task: CorptieTask, session: TaskSession?) -> TaskUserSummary.Content? {
+    static func currentSummary(_ task: CorptieWorkerSession, session: TaskSession?) -> TaskUserSummary.Content? {
         guard let summary = task.userSummary, summary.isCurrent(for: task),
               let content = summary.content, let session,
               content.basis.sessionID == session.id,
@@ -62,14 +62,14 @@ enum ConsoleAttentionPolicy {
         return decision == "required" ? .required : decision == "attention" ? .attention : .unknown
     }
 
-    static func attentionDecision(_ task: CorptieTask, session: TaskSession?) -> Summary {
+    static func attentionDecision(_ task: CorptieWorkerSession, session: TaskSession?) -> Summary {
         let content = task.userSummary?.content
         return retainedDecision(current: currentSummary(task, session: session)?.intervention,
             historical: content?.intervention, retained: content?.retainedAttention?.intervention,
             sameScope: content?.basis.taskRevision == task.revision && content?.basis.sessionID == session?.id)
     }
 
-    static func receipt(_ task: CorptieTask, session: TaskSession?) -> Receipt {
+    static func receipt(_ task: CorptieWorkerSession, session: TaskSession?) -> Receipt {
         // Keep the last issue identity while its replacement is generating.
         // Freshness still gates decisions in input(), not dismissal identity.
         let summary = task.userSummary?.content
@@ -91,7 +91,7 @@ enum ConsoleAttentionPolicy {
     /// A Task with no conversation activity is actionable: it is waiting for
     /// the user's first instruction. A temporarily missing companion Session
     /// is treated the same way so state-sync ordering cannot hide a new Task.
-    static func awaitsInitialInstruction(_ task: CorptieTask, session: TaskSession?) -> Bool {
+    static func awaitsInitialInstruction(_ task: CorptieWorkerSession, session: TaskSession?) -> Bool {
         guard task.archived != true, task.deletionStatus == nil else { return false }
         if session?.executionTaskStatus == .running ||
             (session == nil && task.executionStatus == "running") { return false }
@@ -101,7 +101,7 @@ enum ConsoleAttentionPolicy {
             (session.lastAgentMessageSequence ?? 0) == 0 && messageAt.isEmpty
     }
 
-    static func input(_ task: CorptieTask, session: TaskSession?, selected: Bool, deferred: Bool) -> Input {
+    static func input(_ task: CorptieWorkerSession, session: TaskSession?, selected: Bool, deferred: Bool) -> Input {
         return Input(
             excluded: task.archived == true || task.deletionStatus != nil,
             selected: selected,

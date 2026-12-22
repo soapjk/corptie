@@ -121,8 +121,8 @@ struct CorptieTaskCardStatusTests {
 
 }
 
-private func makeCorptieTask(currentSessionId: String?, executionStatus: String?) -> CorptieTask {
-    var value = CorptieTask(
+private func makeCorptieTask(currentSessionId: String?, executionStatus: String?) -> CorptieWorkerSession {
+    var value = CorptieWorkerSession(
         id: "task:one",
         projectId: "project:one",
         title: "CorptieTask",
@@ -153,7 +153,7 @@ private func makeCorptieTaskSession(
         roleId: "agent:one",
         sessionKind: .worker,
         projectId: "project:one",
-        taskId: "task:one",
+        workerSessionId: "task:one",
         status: status,
         progress: status == .running ? 0.5 : 1,
         summary: "",

@@ -44,7 +44,7 @@ struct PadTaskCreationSheet: View {
                 if let options = state.options {
                     if options.taskHierarchyCapabilities?.supportsChildCreation == true {
                         Section("父会话") {
-                            Picker("父会话",selection:Binding(get:{state.draft.parentTaskId},set:{id in
+                            Picker("父会话",selection:Binding(get:{state.draft.parentWorkerSessionId},set:{id in
                                 if let id {
                                     guard let parent=workspace.tasks.first(where:{$0.id == id}),
                                           parent.hierarchy?.canCreateChild == true else { return }
@@ -106,13 +106,13 @@ struct PadTaskCreationSheet: View {
                         }.corptieFormRow().fontWeight(.semibold).disabled(!state.matches(connection))
                         Button("再创建一个会话") { state.startAnother() }.corptieFormRow()
                             .disabled(!state.matches(connection))
-                    } else if let taskId = state.failedTaskID {
-                        Button("启动状态与恢复") { startupRecoveryTarget = .init(id: taskId) }
+                    } else if let workerSessionId = state.failedWorkerSessionID {
+                        Button("启动状态与恢复") { startupRecoveryTarget = .init(id: workerSessionId) }
                             .corptieFormRow()
                             .disabled(!state.matches(connection))
                         Text("会话已保留，请在会话列表中查看，不要重复创建。")
                             .font(.caption).foregroundStyle(.secondary)
-                        Text(taskId).font(.caption2.monospaced()).textSelection(.enabled)
+                        Text(workerSessionId).font(.caption2.monospaced()).textSelection(.enabled)
                     } else if state.pending != nil {
                         Button("核对创建结果") { Task { await state.reconcile(connection) } }
                             .corptieFormRow()
@@ -131,7 +131,7 @@ struct PadTaskCreationSheet: View {
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if isPhone, state.result == nil, state.failedTaskID == nil, state.pending == nil {
+                if isPhone, state.result == nil, state.failedWorkerSessionID == nil, state.pending == nil {
                     Button {
                         Task { await state.submit(connection) }
                     } label: {
@@ -155,7 +155,7 @@ struct PadTaskCreationSheet: View {
             }
             .scrollDismissesKeyboard(.interactively)
         }
-        .task(id: [state.draft.providerID, state.draft.parentTaskId == nil ? "task" : "child"]) { await state.loadOptions(connection) }
+        .task(id: [state.draft.providerID, state.draft.parentWorkerSessionId == nil ? "task" : "child"]) { await state.loadOptions(connection) }
         .task(id: "\(state.pending?.input.requestId ?? ""):active=\(scenePhase == .active)") {
             guard scenePhase == .active else { return }
             do { try await Task.sleep(for: .seconds(3)) } catch { return }
@@ -169,7 +169,7 @@ struct PadTaskCreationSheet: View {
         .onChange(of: state.draft.model) { _, model in
             let options = state.options
             let selected = options?.models.first { $0.id == model }
-            let child = state.draft.parentTaskId == nil ? nil : options?.childTaskDefaults
+            let child = state.draft.parentWorkerSessionId == nil ? nil : options?.childTaskDefaults
             let saved = child?.providerId == state.draft.providerID ? child : nil
             if let reason = child == nil ? options?.currentReasoningLevel : saved?.reasoningLevel,
                (child == nil ? options?.currentModel : saved?.model) == model,
@@ -179,16 +179,16 @@ struct PadTaskCreationSheet: View {
         }
         .onDisappear { state.flush() }
         .sheet(item: $startupRecoveryTarget) { target in
-                ConversationTaskStartupRecovery(taskId: target.id, api: {
+                ConversationTaskStartupRecovery(workerSessionId: target.id, api: {
                     guard state.matches(connection) else { throw ClientConnectionError.invalidResponse }
-                    return ClientTaskStartupAPI(transport: try await connection.transport(), route: .paired,
-                        sourceSessionId: state.sourceSessionID, logicalSessionID: state.failedLogicalSessionID)
+                    return ClientSessionStartupAPI(transport: try await connection.transport(), route: .paired,
+                        sourceSessionId: state.recoverySourceSessionID, logicalSessionID: state.failedWorkerSessionID)
                 }, openSession: { sessionId in
                     guard state.matches(connection) else { return }
-                    state.acceptRecovered(taskId: target.id, sessionId: sessionId)
+                    state.acceptRecovered(workerSessionId: target.id, sessionId: sessionId)
                     workspace.selection = sessionId
                 }, openParent: { parentId in
-                    if let sessionId = workspace.sessionIDByTaskID[parentId] { workspace.selection = sessionId }
+                    if let sessionId = workspace.sessionIDByWorkerSessionID[parentId] { workspace.selection = sessionId }
                 })
         }
     }
@@ -267,7 +267,7 @@ struct PadConversationCreationPage: View {
             }
         }
     }
-    private var roles: [ClientTaskCreationOptions.Resource] {
+    private var roles: [ClientWorkerSessionCreationOptions.Resource] {
         taskState == nil ? chat?.roles ?? [] : taskState?.options?.roles ?? []
     }
     private var roleID: String { taskState == nil ? chatRole : taskState?.draft.roleID ?? "" }
@@ -358,11 +358,11 @@ struct PadConversationCreationPage: View {
         }
         .sheet(item: $recoveryTask) { target in
             if let state = taskState {
-                ConversationTaskStartupRecovery(taskId: target.id, api: {
-                    ClientTaskStartupAPI(transport: try await connection.transport(), route: .paired, sourceSessionId: state.sourceSessionID, logicalSessionID: state.failedLogicalSessionID)
-                }, openSession: { id in state.acceptRecovered(taskId: target.id, sessionId: id); recoveryTask = nil
+                ConversationTaskStartupRecovery(workerSessionId: target.id, api: {
+                    ClientSessionStartupAPI(transport: try await connection.transport(), route: .paired, sourceSessionId: state.recoverySourceSessionID, logicalSessionID: state.failedWorkerSessionID)
+                }, openSession: { id in state.acceptRecovered(workerSessionId: target.id, sessionId: id); recoveryTask = nil
                     if !submitted { open(id) }
-                }, openParent: { parent in if let id = workspace.sessionIDByTaskID[parent] { open(id) } })
+                }, openParent: { parent in if let id = workspace.sessionIDByWorkerSessionID[parent] { open(id) } })
             }
         }
         .modifier(attachmentPicker)
@@ -441,7 +441,7 @@ struct PadConversationCreationPage: View {
             ProgressView()
         } else if !submitted, let id = taskState?.result?.sessionId {
             Button("打开已创建的会话") { open(id) }.buttonStyle(.corptieActionRow)
-        } else if let id = taskState?.failedTaskID {
+        } else if let id = taskState?.failedWorkerSessionID {
             Button("启动状态与恢复") { recoveryTask = .init(id: id) }.buttonStyle(.corptieActionRow)
         } else if let state = taskState, state.pending != nil, state.result == nil {
             Button("核对创建结果") { Task { await state.reconcile(connection) } }.buttonStyle(.corptieActionRow)

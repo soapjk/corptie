@@ -5,7 +5,7 @@ struct TaskSessionActivityTests {
     @Test func workActivityRequiresALiveWorkerInTheBoundProject() throws {
         func binding(owner: String? = nil, row: String? = "session:one", archived: Bool = false,
                      state: String = "in_progress", purpose: SessionPurpose? = nil) -> TaskActivityBinding? {
-            TaskActivityBinding(taskID: "t", projectID: "p", logicalSessionID: owner, currentSessionID: row,
+            TaskActivityBinding(workerSessionID: "t", projectID: "p", logicalSessionID: owner, currentSessionID: row,
                                 archived: archived, lifecycleState: state, purpose: purpose)
         }
         let legacy = try #require(binding())
@@ -22,7 +22,7 @@ struct TaskSessionActivityTests {
         for candidate in [legacy, logical] {
             func matches(task: String? = "t", project: String? = "p", kind: String? = "worker",
                          purpose: SessionPurpose? = nil, archived: Bool = false, state: String? = nil) -> Bool {
-                candidate.matches(taskID: task, projectID: project, kind: kind, purpose: purpose,
+                candidate.matches(workerSessionID: task, projectID: project, kind: kind, purpose: purpose,
                                   archived: archived, lifecycleState: state)
             }
             #expect(matches())
@@ -39,11 +39,11 @@ struct TaskSessionActivityTests {
 
     @Test func integrationActivityRequiresTheMatchingProcessingWorker() throws {
         let task = "task:integration_conflicts:job"
-        let binding = try #require(TaskActivityBinding(taskID: task, projectID: "p", logicalSessionID: "owner",
+        let binding = try #require(TaskActivityBinding(workerSessionID: task, projectID: "p", logicalSessionID: "owner",
             currentSessionID: nil, archived: false, lifecycleState: "active", purpose: .temporaryProcessing))
         func matches(_ id: String?, project: String = "p", kind: String? = "worker",
                      purpose: SessionPurpose? = .temporaryProcessing, archived: Bool = false) -> Bool {
-            binding.matches(taskID: id, projectID: project, kind: kind, purpose: purpose,
+            binding.matches(workerSessionID: id, projectID: project, kind: kind, purpose: purpose,
                             archived: archived, lifecycleState: nil)
         }
         #expect(matches(task))

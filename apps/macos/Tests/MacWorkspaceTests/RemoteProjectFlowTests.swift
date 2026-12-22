@@ -37,7 +37,7 @@ private actor RemoteRequests {
         if path == "/client/v1/sessions", url.query?.contains("archived=true") == true {
             return try json("""
             {"schemaVersion":1,"items":[
-              {"id":"archived","title":"Archived","sessionKind":"worker","taskId":"task:1","projectId":"p",
+              {"id":"archived","title":"Archived","sessionKind":"worker","workerSessionId":"session:1","projectId":"p",
                "archived":true,"executionStatus":"complete","updatedAt":"now"},
               {"id":"active","title":"Active","sessionKind":"assistantChat","executionStatus":"complete","updatedAt":"now"},
               {"id":"shadow","title":"Hidden","sessionKind":"worker","sessionPurpose":"coordinationShadow",
@@ -64,7 +64,7 @@ private actor RemoteRequests {
             return (png, try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
                                                        headerFields: ["Content-Type": "image/png"])))
         }
-        if path == "/client/v1/projects/p/tasks", request.httpMethod == "GET" {
+        if path == "/client/v1/projects/p/worker-sessions", request.httpMethod == "GET" {
             let selected = url.query == "providerId=engine"
             return try json("""
             {"schemaVersion":1,"sourceSessionId":"","project":{"id":"p","name":"Remote"},
@@ -89,7 +89,7 @@ private actor RemoteRequests {
         if path.hasSuffix("/session-hierarchy") {
             let data = """
             {"schemaVersion":1,"scope":{"projectId":"p","mode":"roots","queryHash":"abc"},
-             "tasks":[{"id":"task:saved","projectId":"p","title":"Existing","logicalSessionId":"logical:saved",
+             "tasks":[{"id":"logical:saved","projectId":"p","title":"Existing","logicalSessionId":"logical:saved",
                        "executionStatus":"complete","lifecycleState":"active","updatedAt":"now","archived":false}],
              "ancestors":[],"hasMore":false}
             """
@@ -101,7 +101,7 @@ private actor RemoteRequests {
             {"schemaVersion":1,"sessionId":"session:thread","logicalSessionId":"logical:thread","providerId":"\(switched ? "other" : "engine")",
              "currentModel":"remote-model","switchModel":{"available":true},"switchReasoning":{"available":true},
              "switchServiceTier":{"available":true},"workspace":{"routingVersion":\(switched ? 3 : 2),
-                "roleId":"remote-agent","roleName":"Remote role","taskId":"task:new","superAgentEnabled":false,"superAgentRevision":4,
+                "roleId":"remote-agent","roleName":"Remote role","workerSessionId":"logical:thread","superAgentEnabled":false,"superAgentRevision":4,
                 "switchProvider":{"available":true},"updatePermissions":{"available":true},"sandbox":"read-only","approvalPolicy":"on-request",
                 "providers":[{"id":"engine","name":"Engine","available":true,"capabilities":["session.create","configuration.model.list",
                   "configuration.model.switch","configuration.reasoning.switch","configuration.serviceTier.switch","usage.account.read","usage.session.read"]},
@@ -147,19 +147,19 @@ private actor RemoteRequests {
             result["sessionId"] = ""
             result["kind"] = "task_update"
             result["entityResult"] = ["logicalSessionId": "logical:thread", "sessionId": "session:thread",
-                "taskId": "task:new", "coordinationEnabled": true, "resourceVersion": 5]
+                "workerSessionId": "logical:thread", "coordinationEnabled": true, "resourceVersion": 5]
         case "/client/v1/projects/create":
             XCTAssertEqual(input?["directoryPath"] as? String, "/remote/demo")
             XCTAssertEqual(input?["description"] as? String, "detail")
             XCTAssertEqual(input?["contributorAgentIds"] as? [String], ["a", "b"])
             result["kind"] = "project_create"
             result["entityResult"] = ["projectId": "p", "name": "Demo"]
-        case "/client/v1/projects/p/tasks":
+        case "/client/v1/projects/p/worker-sessions":
             XCTAssertEqual(input?["projectId"] as? String, "p")
             XCTAssertEqual(input?["mainAgentId"] as? String, "remote-agent")
             XCTAssertNil(input?["sourceSessionId"])
             result["sessionId"] = ""
-            result["taskResult"] = ["taskId": "task:new", "sessionId": "session:thread",
+            result["taskResult"] = ["workerSessionId": "logical:thread", "sessionId": "session:thread",
                                     "logicalSessionId": "logical:thread", "projectId": "p"]
         default: throw ClientConnectionError.invalidResponse
         }
@@ -358,7 +358,7 @@ final class RemoteProjectFlowTests: XCTestCase {
         let backend = BackendClient(appState: store)
         let target = RemoteProjectTarget(host: .shared(host), transport: route, id: "p", name: "Demo")
         _ = try store.deviceProjects.insert(target, created: true)
-        let initial = TaskSession.workspace(scope, owner: "logical:thread", task: "task:new", project: "p", title: "T",
+        let initial = TaskSession.workspace(scope, owner: "logical:thread", project: "p", title: "T",
             role: "remote-agent", updated: "now", status: "complete")
         store.deviceProjects.accept(initial)
         await backend.refreshWorkspaceCapabilities(for: initial)
@@ -390,7 +390,7 @@ final class RemoteProjectFlowTests: XCTestCase {
         let active = try XCTUnwrap(store.session(session.id))
         XCTAssertEqual(active.superAgentEnabled, true)
         XCTAssertEqual(active.workspaceMode?.revision, 5)
-        let refreshed = TaskSession.workspace(scope, owner: "logical:thread", task: "task:new", project: "p",
+        let refreshed = TaskSession.workspace(scope, owner: "logical:thread", project: "p",
             title: "T", role: "remote-agent", updated: "later", status: "complete", existing: active)
         XCTAssertEqual(refreshed.actions, active.actions)
         XCTAssertEqual(refreshed.workspaceConfiguration, active.workspaceConfiguration)
@@ -463,7 +463,7 @@ final class RemoteProjectFlowTests: XCTestCase {
         XCTAssertNil(other)
         let prefix = "/client/v1/hosts/\(host.id.uuidString.lowercased())/api/client/v1"
         let paths = await log.paths, principals = await log.principals
-        XCTAssertEqual(paths, ["projects/p/tasks", "projects/p/tasks", "provider-settings/quotas", "provider-settings/quotas"].map { prefix + "/" + $0 })
+        XCTAssertEqual(paths, ["projects/p/worker-sessions", "projects/p/worker-sessions", "provider-settings/quotas", "provider-settings/quotas"].map { prefix + "/" + $0 })
         XCTAssertEqual(principals, Array(repeating: host.principalId?.uuidString.lowercased(), count: paths.count))
         draft.selectProject("p")
         XCTAssertTrue(draft.catalog(local: local, directory: directory) === local)
@@ -596,7 +596,7 @@ final class RemoteProjectFlowTests: XCTestCase {
         XCTAssertNil(directory.pages[id]?.error)
         let oldPaths = await old.paths, newPaths = await fresh.paths
         XCTAssertEqual(oldPaths.count, 1)
-        XCTAssertEqual(newPaths.map { String($0.split(separator: "/").last!) }, ["tasks", "session-hierarchy"])
+        XCTAssertEqual(newPaths.map { String($0.split(separator: "/").last!) }, ["worker-sessions", "session-hierarchy"])
     }
 
     @MainActor func testCreationLogoUsesOnlySelectedHostAndFallsBackOnDenial() async throws {
@@ -794,16 +794,19 @@ final class RemoteProjectFlowTests: XCTestCase {
         let store = AppStateStore()
         let directory = store.deviceProjects
         let project = try directory.insert(.init(host: .shared(host), transport: route, id: "p", name: "Demo"), created: true)
-        let old = TaskSession.workspace(scope, owner: "logical:old", task: "task:old", project: "p",
+        let old = TaskSession.workspace(scope, owner: "logical:old", project: "p",
             title: "Old", role: "remote-agent", updated: "then", status: "complete")
         directory.accept(old)
         XCTAssertNil(UnifiedCreationContext.resolve(session: old, projectID: "local-project").roleID)
         XCTAssertEqual(UnifiedCreationContext.resolve(session: old, projectID: project.id).roleID, "remote-agent")
         await directory.load(project.id)
         XCTAssertNil(directory.pages[project.id]?.error)
-        XCTAssertNil(store.task(scope.scopedID("task:old")))
+        XCTAssertNil(store.task(scope.scopedID("logical:old")))
         XCTAssertEqual(store.activeSessions.map(\.id), [scope.scopedID("logical:saved")])
         XCTAssertEqual(store.activeSessions.first?.title, "Existing")
+        XCTAssertEqual(store.activeSessions.first?.workerSessionId, scope.scopedID("logical:saved"))
+        XCTAssertEqual(store.activeSessions.first?.awaitingStartupBinding, true)
+        XCTAssertNil(store.task(scope.scopedID("logical:saved"))?.currentSessionId)
         let paths = await log.paths
         XCTAssertEqual(paths.count, 1)
         XCTAssertTrue(paths.first?.hasSuffix("/projects/p/session-hierarchy") == true)
@@ -829,30 +832,30 @@ final class RemoteProjectFlowTests: XCTestCase {
         let image = URL(fileURLWithPath: "/tmp/draft.png")
         draft.imageURLs = [image]
         draft.projectID = "p"
-        draft.parentTaskID = "local-only"
+        draft.parentWorkerSessionID = "local-only"
         draft.prompt = "hello"
         draft.selectProject(project.id)
-        XCTAssertNil(draft.parentTaskID)
+        XCTAssertNil(draft.parentWorkerSessionID)
         XCTAssertEqual(draft.prompt, "hello")
         XCTAssertEqual(draft.imageURLs, [image])
         let service = UnifiedCreationService(backend: BackendClient(appState: store))
         let input = UnifiedCreationSubmission(requestID: UUID().uuidString, messageID: "message:1",
             deliveryID: "delivery:1", text: draft.prompt, imageURLs: [], projectID: draft.projectID,
-            parentTaskID: nil, roleID: "remote-agent", providerID: "engine", modelID: "",
+            parentWorkerSessionID: nil, roleID: "remote-agent", providerID: "engine", modelID: "",
             permission: .init(sandbox: "read-only", approval: "on-request"), serviceTier: "default",
             supportsPermissions: false, supportsServiceTier: false)
         let session = try await service.create(input) { _ in }
         XCTAssertEqual(session.id, scope.scopedID("logical:thread"))
         XCTAssertTrue(session.isReady)
         XCTAssertEqual(store.activeSessions.map(\.id), [session.id])
-        XCTAssertEqual(store.task(scope.scopedID("task:new"))?.currentSessionId, session.id)
+        XCTAssertEqual(store.task(scope.scopedID("logical:thread"))?.currentSessionId, session.id)
         XCTAssertTrue(store.state.sessions.isEmpty)
         XCTAssertTrue(store.state.tasks.isEmpty)
         XCTAssertTrue(try directory.route(for: session.id) === route)
         let paths = await log.paths
         let principals = await log.principals
         let prefix = "/client/v1/hosts/\(device.id.uuidString.lowercased())/api/client/v1"
-        XCTAssertEqual(paths, [prefix + "/projects/p/tasks", prefix + "/sessions/logical:thread/capabilities"])
+        XCTAssertEqual(paths, [prefix + "/projects/p/worker-sessions", prefix + "/sessions/logical:thread/capabilities"])
         XCTAssertEqual(principals, Array(repeating: device.principalId?.uuidString.lowercased(), count: 2))
         let other = ClientSharedHost(hostId: UUID(), name: device.name, scope: "workspace", principalId: UUID())
         XCTAssertThrowsError(try directory.insert(.init(host: .shared(other), transport: route, id: "p", name: "Demo")))

@@ -77,19 +77,19 @@ final class WorktreeManagementNavigationTests: XCTestCase {
         let router = AppTabRouter()
 
         router.openTaskSession(
-            taskId: "task:conflict",
+            workerSessionId: "task:conflict",
             sessionId: "session:conflict",
             source: .userSelection
         )
 
         XCTAssertEqual(router.selectedTab, .console)
-        XCTAssertEqual(router.pendingTaskId, "task:conflict")
+        XCTAssertEqual(router.pendingWorkerSessionId, "task:conflict")
         XCTAssertEqual(router.pendingSessionId, "session:conflict")
         XCTAssertEqual(router.pendingSessionNavigationSource, .userSelection)
         router.consumeSessionNavigation("session:other")
-        XCTAssertEqual(router.pendingTaskId, "task:conflict")
+        XCTAssertEqual(router.pendingWorkerSessionId, "task:conflict")
         router.consumeSessionNavigation("session:conflict")
-        XCTAssertNil(router.pendingTaskId)
+        XCTAssertNil(router.pendingWorkerSessionId)
         XCTAssertNil(router.pendingSessionId)
         XCTAssertNil(router.pendingSessionNavigationSource)
     }
@@ -574,9 +574,9 @@ final class WorktreeManagementNavigationTests: XCTestCase {
         XCTAssertEqual(view.components(separatedBy: "conflictSessionButton(job, sessionId: sessionId").count - 1, 3)
         XCTAssertTrue(view.contains("let decision = job.pendingConflictDecision(for: sessionId)"))
         XCTAssertFalse(view.contains("MacConflictProcessingPanel"))
-        XCTAssertTrue(view.contains("openConflictSession(sessionId: sessionId, taskId: taskId)"))
+        XCTAssertTrue(view.contains("openConflictSession(sessionId: sessionId, workerSessionId: workerSessionId)"))
         XCTAssertTrue(view.contains(".accessibilityHint(decision == nil ?"))
-        XCTAssertTrue(console.contains("selectedTaskId = taskId ?? session.taskId"))
+        XCTAssertTrue(console.contains("selectedWorkerSessionId = workerSessionId ?? session.workerSessionId"))
         XCTAssertTrue(console.contains("router.consumeSessionNavigation(requestedSessionId)"))
         XCTAssertTrue(view.contains("Task { await client.resolveConflictWithAgent() }"))
         XCTAssertTrue(view.contains("job.currentConflictResolution"))
@@ -685,8 +685,8 @@ final class WorktreeManagementNavigationTests: XCTestCase {
           "planFingerprint":"abc","error":"Resolve conflicts","createdAt":"2026-08-19T00:00:00Z",
           "updatedAt":"2026-08-19T00:01:00Z","confirmedAt":"2026-08-19T00:00:30Z","completedAt":null,
           "currentWorktreeId":"wt:feature","progress":{"completed":2,"total":3,"fraction":0.666},
-          "conflictResolution":{"status":"running","worktreeId":"wt:feature","conflictKey":"conflict:1","workspace":{"worktreeId":"wt:integration","path":"/integration","branchName":"integration/job-1","headOid":"main:1"},"taskId":"task:conflict","sessionId":"session:conflict","agentId":"agent:one","agentName":"Conflict Agent"},
-          "conflictAutomation":{"status":"blocked","scopeWorktreeIds":["wt:feature","wt:next"],"completedWorktreeIds":[],"taskId":"task:plan-conflicts","sessionId":"session:plan-conflicts","sessionName":"Resolve all plan conflicts","agentId":"agent:one","agentName":"Conflict Agent","workspaceId":"wt:integration","workspacePath":"/integration","currentWorktreeId":"wt:feature","blockedWorktreeId":"wt:feature","conflictFiles":["shared.swift"],"failureCode":"CONFLICT_AGENT_STOPPED","failureReason":"Agent stopped","startedAt":"2026-08-19T00:00:45Z","completedAt":null},
+          "conflictResolution":{"status":"running","worktreeId":"wt:feature","conflictKey":"conflict:1","workspace":{"worktreeId":"wt:integration","path":"/integration","branchName":"integration/job-1","headOid":"main:1"},"workerSessionId":"task:conflict","sessionId":"session:conflict","agentId":"agent:one","agentName":"Conflict Agent"},
+          "conflictAutomation":{"status":"blocked","scopeWorktreeIds":["wt:feature","wt:next"],"completedWorktreeIds":[],"workerSessionId":"task:plan-conflicts","sessionId":"session:plan-conflicts","sessionName":"Resolve all plan conflicts","agentId":"agent:one","agentName":"Conflict Agent","workspaceId":"wt:integration","workspacePath":"/integration","currentWorktreeId":"wt:feature","blockedWorktreeId":"wt:feature","conflictFiles":["shared.swift"],"failureCode":"CONFLICT_AGENT_STOPPED","failureReason":"Agent stopped","startedAt":"2026-08-19T00:00:45Z","completedAt":null},
           "audit":[{"at":"2026-08-19T00:01:00Z","event":"merge_paused","worktreeId":"wt:feature","code":"MERGE_CONFLICT"}],
           "plan":{"repositoryId":"repository:1","mainWorktreeId":"wt:main","mainPath":"/repo",
             "mainHeadBefore":"main:1","inventoryVersion":"inventory:1","mergeOrder":["wt:feature"],
@@ -710,7 +710,7 @@ final class WorktreeManagementNavigationTests: XCTestCase {
         XCTAssertEqual(job.conflictResolution?.workspace.path, "/integration")
         XCTAssertEqual(job.currentConflictResolution?.sessionId, "session:conflict")
         XCTAssertEqual(job.conflictAutomation?.scopeWorktreeIds, ["wt:feature", "wt:next"])
-        XCTAssertEqual(job.conflictAutomation?.taskId, "task:plan-conflicts")
+        XCTAssertEqual(job.conflictAutomation?.workerSessionId, "task:plan-conflicts")
         XCTAssertEqual(job.conflictAutomation?.sessionId, "session:plan-conflicts")
         XCTAssertEqual(job.conflictAutomation?.workspacePath, "/integration")
         XCTAssertEqual(job.conflictAutomation?.blockedWorktreeId, "wt:feature")

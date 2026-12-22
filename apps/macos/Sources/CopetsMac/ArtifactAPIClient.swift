@@ -64,24 +64,24 @@ final class ArtifactAPIClient: ObservableObject {
     private var externalRefreshTask: Task<Void, Never>?
     private static let requestTimeout: TimeInterval = 5
 
-    func artifact(artifactId: String, projectId: String, taskId: String?) -> ProjectArtifact? {
-        let key = taskId.map { "task:\($0)" } ?? "project:\(projectId)"
+    func artifact(artifactId: String, projectId: String, workerSessionId: String?) -> ProjectArtifact? {
+        let key = workerSessionId.map { "task:\($0)" } ?? "project:\(projectId)"
         if collectionRecency.contains(key) { touchCollection(key) }
-        if let taskId {
-            guard let owner = try? logicalOwner(taskId), taskCollectionOwners[taskId] == owner else { return nil }
-            return artifactsByCorptieTask[taskId]?.first { $0.artifactId == artifactId && $0.projectId == projectId }
+        if let workerSessionId {
+            guard let owner = try? logicalOwner(workerSessionId), taskCollectionOwners[workerSessionId] == owner else { return nil }
+            return artifactsByCorptieTask[workerSessionId]?.first { $0.artifactId == artifactId && $0.projectId == projectId }
         }
         return artifactsByProject[projectId]?.first { $0.artifactId == artifactId }
     }
 
     private struct VisibleCollection: Hashable {
         let projectId: String
-        let taskId: String?
+        let workerSessionId: String?
     }
     private var visibleCollections: [UUID: VisibleCollection] = [:]
 
-    func showCollection(_ view: UUID, projectId: String, taskId: String?) {
-        visibleCollections[view] = VisibleCollection(projectId: projectId, taskId: taskId)
+    func showCollection(_ view: UUID, projectId: String, workerSessionId: String?) {
+        visibleCollections[view] = VisibleCollection(projectId: projectId, workerSessionId: workerSessionId)
     }
 
     func hideCollection(_ view: UUID) {
@@ -101,7 +101,7 @@ final class ArtifactAPIClient: ObservableObject {
             for collection in Set(self.visibleCollections.values) {
                 guard !Task.isCancelled else { return }
                 guard self.visibleCollections.values.contains(collection) else { continue }
-                if let taskId = collection.taskId { await self.refresh(taskId: taskId) }
+                if let workerSessionId = collection.workerSessionId { await self.refresh(workerSessionId: workerSessionId) }
                 else { await self.refresh(projectId: collection.projectId) }
             }
         }
@@ -141,21 +141,21 @@ final class ArtifactAPIClient: ObservableObject {
         }
     }
 
-    private func logicalOwner(_ taskId: String) throws -> String {
-        try ClientSessionOwnershipContract.requireLogicalID(resolveOwner(taskId))
+    private func logicalOwner(_ workerSessionId: String) throws -> String {
+        try ClientSessionOwnershipContract.requireLogicalID(resolveOwner(workerSessionId))
     }
 
-    func refresh(taskId: String) async {
-        let key = "task:\(taskId)"
+    func refresh(workerSessionId: String) async {
+        let key = "task:\(workerSessionId)"
         touchCollection(key)
         let token = UUID()
         requestTokens[key] = token
-        let requestedOwner = resolveOwner(taskId)
-        if taskCollectionOwners[taskId] != requestedOwner {
-            clearTaskCollection(taskId)
+        let requestedOwner = resolveOwner(workerSessionId)
+        if taskCollectionOwners[workerSessionId] != requestedOwner {
+            clearTaskCollection(workerSessionId)
         }
-        let previous = taskLoadStates[taskId]?.value ?? artifactsByCorptieTask[taskId]
-        taskLoadStates[taskId] = .loading(previousValue: previous)
+        let previous = taskLoadStates[workerSessionId]?.value ?? artifactsByCorptieTask[workerSessionId]
+        taskLoadStates[workerSessionId] = .loading(previousValue: previous)
         do {
             let owner = try ClientSessionOwnershipContract.requireLogicalID(requestedOwner)
             var components = URLComponents(
@@ -168,50 +168,50 @@ final class ArtifactAPIClient: ObservableObject {
             try Self.validateArtifactEnvelope(envelope)
             try Task.checkCancellation()
             guard requestTokens[key] == token else { return }
-            guard try logicalOwner(taskId) == owner else { throw ClientConnectionError.invalidResponse }
-            taskCollectionOwners[taskId] = owner
-            artifactsByCorptieTask[taskId] = envelope.artifacts
-            taskNextOffsets[taskId] = envelope.nextOffset
-            taskLoadStates[taskId] = .loaded(envelope.artifacts)
+            guard try logicalOwner(workerSessionId) == owner else { throw ClientConnectionError.invalidResponse }
+            taskCollectionOwners[workerSessionId] = owner
+            artifactsByCorptieTask[workerSessionId] = envelope.artifacts
+            taskNextOffsets[workerSessionId] = envelope.nextOffset
+            taskLoadStates[workerSessionId] = .loaded(envelope.artifacts)
         } catch is CancellationError {
             return
         } catch {
             guard requestTokens[key] == token else { return }
-            let retained = (try? logicalOwner(taskId)) == requestedOwner && (error is URLError) ? previous : nil
-            if retained == nil { clearTaskCollection(taskId) }
-            taskLoadStates[taskId] = .failed(message: Self.displayMessage(for: error), previousValue: retained)
+            let retained = (try? logicalOwner(workerSessionId)) == requestedOwner && (error is URLError) ? previous : nil
+            if retained == nil { clearTaskCollection(workerSessionId) }
+            taskLoadStates[workerSessionId] = .failed(message: Self.displayMessage(for: error), previousValue: retained)
         }
     }
 
-    private func clearTaskCollection(_ taskId: String) {
-        artifactsByCorptieTask[taskId] = nil
-        taskNextOffsets[taskId] = nil
-        taskLoadStates[taskId] = nil
-        taskCollectionOwners[taskId] = nil
+    private func clearTaskCollection(_ workerSessionId: String) {
+        artifactsByCorptieTask[workerSessionId] = nil
+        taskNextOffsets[workerSessionId] = nil
+        taskLoadStates[workerSessionId] = nil
+        taskCollectionOwners[workerSessionId] = nil
     }
 
-    func cancelRefresh(taskId: String) {
-        requestTokens.removeValue(forKey: "task:\(taskId)")
+    func cancelRefresh(workerSessionId: String) {
+        requestTokens.removeValue(forKey: "task:\(workerSessionId)")
     }
 
-    func hasMore(projectId: String, taskId: String?) -> Bool {
-        if let taskId { return taskNextOffsets[taskId] != nil }
+    func hasMore(projectId: String, workerSessionId: String?) -> Bool {
+        if let workerSessionId { return taskNextOffsets[workerSessionId] != nil }
         return projectNextOffsets[projectId] != nil
     }
 
-    func loadMore(projectId: String, taskId: String?) async {
+    func loadMore(projectId: String, workerSessionId: String?) async {
         guard !Task.isCancelled else { return }
-        let key = taskId.map { "task:\($0)" } ?? "project:\(projectId)"
+        let key = workerSessionId.map { "task:\($0)" } ?? "project:\(projectId)"
         guard collectionRecency.contains(key) else { return }
         touchCollection(key)
         let token = requestTokens[key]
         let offset: Int?
-        if let taskId { offset = taskNextOffsets[taskId] }
+        if let workerSessionId { offset = taskNextOffsets[workerSessionId] }
         else { offset = projectNextOffsets[projectId] }
         guard let offset else { return }
         do {
-            let owner = try taskId.map { try logicalOwner($0) }
-            if let taskId, taskCollectionOwners[taskId] != owner { clearTaskCollection(taskId); return }
+            let owner = try workerSessionId.map { try logicalOwner($0) }
+            if let workerSessionId, taskCollectionOwners[workerSessionId] != owner { clearTaskCollection(workerSessionId); return }
             let path = owner.map { "sessions/\($0)/artifacts" } ?? "projects/\(projectId)/artifacts"
             var components = URLComponents(
                 url: Self.endpointURL(baseURL: baseURL, path: path),
@@ -222,19 +222,19 @@ final class ArtifactAPIClient: ObservableObject {
                 URLQueryItem(name: "offset", value: String(offset))
             ]
             let envelope: ArtifactListEnvelope = try await get(components.url!)
-            try envelope.validatePage(owner: owner, offset: offset, projectID: taskId == nil ? projectId : nil)
+            try envelope.validatePage(owner: owner, offset: offset, projectID: workerSessionId == nil ? projectId : nil)
             try Self.validateArtifactEnvelope(envelope)
             try Task.checkCancellation()
             guard requestTokens[key] == token else { return }
-            if let taskId {
-                guard taskNextOffsets[taskId] == offset, taskCollectionOwners[taskId] == owner else { return }
-                guard try logicalOwner(taskId) == owner else { throw ClientConnectionError.invalidResponse }
-                var known = Set((artifactsByCorptieTask[taskId] ?? []).map(\.artifactId))
-                artifactsByCorptieTask[taskId, default: []].append(
+            if let workerSessionId {
+                guard taskNextOffsets[workerSessionId] == offset, taskCollectionOwners[workerSessionId] == owner else { return }
+                guard try logicalOwner(workerSessionId) == owner else { throw ClientConnectionError.invalidResponse }
+                var known = Set((artifactsByCorptieTask[workerSessionId] ?? []).map(\.artifactId))
+                artifactsByCorptieTask[workerSessionId, default: []].append(
                     contentsOf: envelope.artifacts.filter { known.insert($0.artifactId).inserted }
                 )
-                taskNextOffsets[taskId] = envelope.nextOffset
-                taskLoadStates[taskId] = .loaded(artifactsByCorptieTask[taskId] ?? [])
+                taskNextOffsets[workerSessionId] = envelope.nextOffset
+                taskLoadStates[workerSessionId] = .loaded(artifactsByCorptieTask[workerSessionId] ?? [])
             } else {
                 guard projectNextOffsets[projectId] == offset else { return }
                 var known = Set((artifactsByProject[projectId] ?? []).map(\.artifactId))
@@ -250,9 +250,9 @@ final class ArtifactAPIClient: ObservableObject {
             guard requestTokens[key] == token, collectionRecency.contains(key) else { return }
             if Self.invalidatesAccess(error) {
                 let failure = ArtifactCollectionLoadState.failed(message: Self.displayMessage(for: error), previousValue: nil)
-                if let taskId {
-                    clearTaskCollection(taskId)
-                    taskLoadStates[taskId] = failure
+                if let workerSessionId {
+                    clearTaskCollection(workerSessionId)
+                    taskLoadStates[workerSessionId] = failure
                 } else {
                     artifactsByProject[projectId] = nil
                     projectNextOffsets[projectId] = nil
@@ -263,11 +263,11 @@ final class ArtifactAPIClient: ObservableObject {
         }
     }
 
-    func loadRemainingTaskReferences(projectId: String, taskId: String) async {
-        while !Task.isCancelled, let offset = taskNextOffsets[taskId] {
-            await loadMore(projectId: projectId, taskId: taskId)
+    func loadRemainingTaskReferences(projectId: String, workerSessionId: String) async {
+        while !Task.isCancelled, let offset = taskNextOffsets[workerSessionId] {
+            await loadMore(projectId: projectId, workerSessionId: workerSessionId)
             // Errors and superseded requests must not become a retry loop.
-            guard let next = taskNextOffsets[taskId], next > offset else { return }
+            guard let next = taskNextOffsets[workerSessionId], next > offset else { return }
         }
     }
 
@@ -311,15 +311,15 @@ final class ArtifactAPIClient: ObservableObject {
     }
 
     func create(projectId: String, title: String, summary: String, content: String, visibility: ArtifactVisibility,
-                boundTaskId: String?, relation: String = "implementation_spec", required: Bool = false,
+                workerSessionId: String?, relation: String = "implementation_spec", required: Bool = false,
                 versionPolicy: String = "fixed") async -> ProjectArtifact? {
-        await createAttachment(projectId: projectId, taskId: boundTaskId, visibility: visibility,
+        await createAttachment(projectId: projectId, workerSessionId: workerSessionId, visibility: visibility,
             fields: ["title": title, "summary": summary, "content": content],
             relation: relation, required: required, versionPolicy: versionPolicy) { ($0, nil) }
     }
 
-    func importFile(projectId: String, fileURL: URL, visibility: ArtifactVisibility, boundTaskId: String?) async -> ArtifactImportEnvelope? {
-        await createAttachment(projectId: projectId, taskId: boundTaskId, visibility: visibility,
+    func importFile(projectId: String, fileURL: URL, visibility: ArtifactVisibility, workerSessionId: String?) async -> ArtifactImportEnvelope? {
+        await createAttachment(projectId: projectId, workerSessionId: workerSessionId, visibility: visibility,
             fields: ["importPath": fileURL.path, "title": fileURL.lastPathComponent],
             relation: "implementation_spec", required: false, versionPolicy: "fixed") { ($0.artifact, $0.receipt.contentHash) }
     }
@@ -329,14 +329,14 @@ final class ArtifactAPIClient: ObservableObject {
     }
 
     private func createAttachment<Response: Decodable & Sendable>(
-        projectId: String, taskId: String?, visibility: ArtifactVisibility, fields: [String: String],
+        projectId: String, workerSessionId: String?, visibility: ArtifactVisibility, fields: [String: String],
         relation: String, required: Bool, versionPolicy: String,
         unpack: (Response) -> (ProjectArtifact, String?)
     ) async -> Response? {
         var body: [String: Any] = fields
         var target: String?
-        if let taskId {
-            guard let owner = try? logicalOwner(taskId) else {
+        if let workerSessionId {
+            guard let owner = try? logicalOwner(workerSessionId) else {
                 errorMessage = "会话归属数据需要更新，原内容已保留。"
                 return nil
             }
@@ -367,13 +367,14 @@ final class ArtifactAPIClient: ObservableObject {
         }
         if let target {
             let submittedHash = fields["content"].map { Self.contentDigest($0) }
-            guard artifact.boundSessionId == target, artifact.visibility == .sessionPrivate,
+            guard artifact.visibility == .sessionPrivate,
                   let version = artifact.versions.first(where: { $0.version == 1 && $0.artifactId == artifact.artifactId }),
                   let hash = version.contentHash, hash.utf8.count == 64, hash.allSatisfy({ "0123456789abcdef".contains($0) }),
                   artifact.version == 1, artifact.contentHash == hash, importHash == nil || importHash == hash,
                   submittedHash == nil || submittedHash == hash,
                   let ref = artifact.references.first(where: {
-                      $0.referenceId == artifact.referenceId && ($0.logicalSessionId ?? $0.sessionId) == target && $0.revokedAt == nil && $0.pinnedVersion == 1
+                      $0.referenceId == artifact.referenceId && artifact.isBound(to: target, through: $0)
+                          && $0.revokedAt == nil && $0.pinnedVersion == 1
                   }), !ref.referenceId.isEmpty, ref.artifactId == artifact.artifactId, ref.projectId == projectId,
                   ref.pinnedHash == hash, ref.relation == relation, ref.required == required, ref.versionPolicy == versionPolicy else {
                 errorMessage = "附件的固定版本或引用不符，原内容已保留。"
@@ -384,15 +385,15 @@ final class ArtifactAPIClient: ObservableObject {
         return response
     }
 
-    func publish(artifact: ProjectArtifact, taskId: String?, content: String, summary: String,
+    func publish(artifact: ProjectArtifact, workerSessionId: String?, content: String, summary: String,
                  selection: ArtifactDetailEnvelope? = nil) async -> Bool {
         if let selection, selection.artifactId != artifact.artifactId {
             errorMessage = "所选版本与附件不匹配，内容已保留。"
             return false
         }
-        guard let taskId,
+        guard let workerSessionId,
               artifact.availableActions?.contains("publish_and_repin") == true else {
-            guard taskId == nil || artifact.availableActions?.contains("publish") == true else {
+            guard workerSessionId == nil || artifact.availableActions?.contains("publish") == true else {
                 errorMessage = L10n("This Artifact is read-only in this task.")
                 return false
             }
@@ -409,18 +410,18 @@ final class ArtifactAPIClient: ObservableObject {
             return result.artifact.artifactId == artifact.artifactId && result.artifact.projectId == artifact.projectId
                 && result.version.artifactId == artifact.artifactId && result.version.version == artifact.currentVersion + 1
         }
-        guard let logicalSessionId = try? logicalOwner(taskId) else {
+        guard let logicalSessionId = try? logicalOwner(workerSessionId) else {
             errorMessage = "会话归属数据需要更新，内容已保留。"
             return false
         }
         let selectedID = selection?.referenceId ?? artifact.referenceId
         let candidates = artifact.references.filter {
-            ($0.logicalSessionId ?? $0.sessionId) == logicalSessionId && $0.revokedAt == nil && $0.versionPolicy == "fixed"
-                && $0.artifactId == artifact.artifactId && $0.projectId == artifact.projectId && $0.taskId == nil
+            artifact.isBound(to: logicalSessionId, through: $0) && $0.revokedAt == nil && $0.versionPolicy == "fixed"
+                && $0.artifactId == artifact.artifactId && $0.projectId == artifact.projectId
                 && (selectedID == nil || $0.referenceId == selectedID)
                 && (selection == nil || $0.pinnedVersion == selection?.version)
         }
-        guard artifact.boundSessionId == logicalSessionId, candidates.count == 1, let reference = candidates.first else {
+        guard candidates.count == 1, let reference = candidates.first else {
             errorMessage = L10n("This Artifact is read-only in this task.")
             return false
         }
@@ -450,11 +451,11 @@ final class ArtifactAPIClient: ObservableObject {
               result.artifact.artifactId == artifact.artifactId, result.version.artifactId == artifact.artifactId,
               result.referenceId == reference.referenceId, let repinned = result.reference,
               repinned.referenceId == reference.referenceId, repinned.artifactId == artifact.artifactId,
-              (repinned.logicalSessionId ?? repinned.sessionId) == logicalSessionId,
-              result.artifact.projectId == artifact.projectId, result.artifact.boundSessionId == logicalSessionId,
+              result.artifact.isBound(to: logicalSessionId, through: repinned),
+              result.artifact.projectId == artifact.projectId, result.artifact.boundSessionId == artifact.boundSessionId,
               result.artifact.status == "active", result.artifact.visibility == .sessionPrivate,
               repinned.projectId == artifact.projectId, repinned.revokedAt == nil, repinned.versionPolicy == "fixed",
-              repinned.taskId == nil, repinned.pinnedVersion == result.version.version,
+              repinned.pinnedVersion == result.version.version,
               result.version.version == artifact.currentVersion + 1, result.version.byteLength == content.utf8.count,
               repinned.pinnedHash == digest, result.contentHash == digest, result.version.contentHash == digest
         else {
@@ -462,12 +463,12 @@ final class ArtifactAPIClient: ObservableObject {
             return false
         }
         publishIdempotencyKeys.removeValue(forKey: requestIdentity)
-        await refresh(taskId: taskId)
+        await refresh(workerSessionId: workerSessionId)
         return true
     }
 
-    func reference(artifactId: String, taskId: String, relation: String, required: Bool, versionPolicy: String) async -> Bool {
-        guard let logicalSessionId = try? logicalOwner(taskId) else {
+    func reference(artifactId: String, workerSessionId: String, relation: String, required: Bool, versionPolicy: String) async -> Bool {
+        guard let logicalSessionId = try? logicalOwner(workerSessionId) else {
             errorMessage = "会话归属数据需要更新。"
             return false
         }

@@ -1,6 +1,6 @@
 import Foundation
 
-public struct ClientTaskStartup: Codable, Sendable, Equatable {
+public struct ClientSessionStartup: Codable, Sendable, Equatable {
     public struct Failure: Codable, Sendable, Equatable {
         public let code: String
         public let retryable: Bool
@@ -33,9 +33,9 @@ public struct ClientTaskStartup: Codable, Sendable, Equatable {
     }
     public let cleanup: Cleanup?
     public var logicalSessionId: String? = nil
-    public let taskId: String
+    public let workerSessionId: String
     public let projectId: String
-    public let parentTaskId: String?
+    public let parentWorkerSessionId: String?
     public let status: String
     public let phase: String?
     public let startupOperationId: String?
@@ -61,7 +61,7 @@ public struct ClientTaskStartup: Codable, Sendable, Equatable {
 }
 
 /// Exact-operation retry; no automatic mutation retry or polling.
-public struct ClientTaskStartupAPI: Sendable {
+public struct ClientSessionStartupAPI: Sendable {
     public enum Route: Sendable { case desktop, paired }
     private let transport: BackendTransport
     private let route: Route
@@ -70,61 +70,83 @@ public struct ClientTaskStartupAPI: Sendable {
     public init(transport: BackendTransport, route: Route, sourceSessionId: String? = nil, logicalSessionID: String? = nil) {
         self.transport = transport; self.route = route; self.sourceSessionId = sourceSessionId; self.logicalSessionID = logicalSessionID
     }
-    public func status(taskId: String) async throws -> ClientTaskStartup {
-        try await request(taskId: taskId, operation: nil)
+    private func target(_ workerSessionId: String) throws -> String {
+        guard logicalSessionID == nil || logicalSessionID == workerSessionId else {
+            throw ClientConnectionError.invalidResponse
+        }
+        return try ClientSessionOwnershipContract.requireLogicalID(workerSessionId)
     }
-    public func deliveryStatus(taskId: String) async throws -> ClientChildDeliveryStatus {
-        let request = try transport.endpoint.request(path: ClientSessionOwnershipContract.path(logicalSessionID, operation: "child-delivery", paired: route == .paired))
+
+    private func path(_ workerSessionId: String, operation: String) throws -> [String] {
+        let prefix = route == .paired ? ["client", "v1"] : []
+        return prefix + ["sessions", try target(workerSessionId), operation]
+    }
+
+    public func status(workerSessionId: String) async throws -> ClientSessionStartup {
+        try await request(workerSessionId: workerSessionId, operation: nil)
+    }
+    public func deliveryStatus(workerSessionId: String) async throws -> ClientChildDeliveryStatus {
+        let request = try transport.endpoint.request(path: path(workerSessionId, operation: "child-delivery"))
         let (data, _) = try await transport.data(for: request)
-        return try JSONDecoder().decode(ClientChildDeliveryStatus.self, from: data)
+        let result = try JSONDecoder().decode(ClientChildDeliveryStatus.self, from: data)
+        guard result.workerSessionId == workerSessionId else { throw ClientConnectionError.invalidResponse }
+        return result
     }
-    public func requestReclamation(taskId: String, preserving startup: (id: String, operation: String)? = nil) async throws -> String {
-        var request = try transport.endpoint.request(path: ClientSessionOwnershipContract.path(logicalSessionID, operation: "child-delivery", paired: route == .paired))
+    public func requestReclamation(workerSessionId: String, preserving startup: (id: String, operation: String)? = nil) async throws -> String {
+        var request = try transport.endpoint.request(path: path(workerSessionId, operation: "child-delivery"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(startup.map { ["action":"preserve_worktrees","startupId":$0.id,"operationId":$0.operation] } ?? ["action":"request_reclamation"])
         let (data, _) = try await transport.data(for: request)
-        struct Receipt: Decodable { let batchId: String?; let operationId: String?; let taskId: String }
+        struct Receipt: Decodable { let batchId: String?; let operationId: String?; let workerSessionId: String }
         let receipt = try JSONDecoder().decode(Receipt.self, from: data)
-        return receipt.batchId ?? receipt.operationId ?? receipt.taskId
+        guard receipt.workerSessionId == workerSessionId else { throw ClientConnectionError.invalidResponse }
+        return receipt.batchId ?? receipt.operationId ?? receipt.workerSessionId
     }
-    public func retry(taskId: String, startupOperationId: String) async throws -> ClientTaskStartup {
-        try await request(taskId: taskId, operation: startupOperationId)
+    public func retry(workerSessionId: String, startupOperationId: String) async throws -> ClientSessionStartup {
+        try await request(workerSessionId: workerSessionId, operation: startupOperationId)
     }
-    private func request(taskId: String, operation: String?) async throws -> ClientTaskStartup {
-        let path = try ClientSessionOwnershipContract.path(logicalSessionID, operation: "startup-recovery", paired: route == .paired)
-        var request = try transport.endpoint.request(path: path)
-        // Desktop recovery authenticates the local user. Supplying a Session
-        // header would identify an agent request and fail that check.
-        if route == .paired {
-            request.setValue(sourceSessionId, forHTTPHeaderField: "X-Corptie-Logical-Session-Id")
+    private func request(workerSessionId: String, operation: String?) async throws -> ClientSessionStartup {
+        var request: URLRequest
+        var fields: [String: String] = [:]
+        if route == .paired, let sourceSessionId, !sourceSessionId.isEmpty {
+            // A conversation-created child has a distinct, authenticated source.
+            let worker = try target(workerSessionId)
+            let query = operation == nil ? [URLQueryItem(name: "workerSessionId", value: worker)] : []
+            request = try transport.endpoint.request(path: ["client", "v1", "sessions", sourceSessionId, "session-startup"], query: query)
+            fields["workerSessionId"] = worker
+        } else {
+            // Direct desktop and project creation authenticate the user/device
+            // via the original creation receipt. No Session actor is supplied.
+            request = try transport.endpoint.request(path: path(workerSessionId, operation: "startup-recovery"))
         }
         if let operation {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONEncoder().encode(["startupOperationId": operation])
+            fields["startupOperationId"] = operation
+            request.httpBody = try JSONEncoder().encode(fields)
         }
         let (data, _) = try await transport.data(for: request)
-        let value = try JSONDecoder().decode(ClientTaskStartup.self, from: data)
-        guard value.logicalSessionId == logicalSessionID, value.taskId == taskId else {
+        let value = try JSONDecoder().decode(ClientSessionStartup.self, from: data)
+        guard value.workerSessionId == workerSessionId, value.logicalSessionId == nil || value.logicalSessionId == workerSessionId else {
             throw ClientConnectionError.invalidResponse
         }
         return value
     }
 }
 
-extension ClientTaskStartup {
+extension ClientSessionStartup {
     private enum CodingKeys: String, CodingKey {
-        case logicalSessionId, taskId, projectId, parentTaskId, status, phase, startupOperationId
+        case logicalSessionId, workerSessionId, projectId, parentWorkerSessionId, status, phase, startupOperationId
         case sessionId, canRetry, error, cleanupFailure, cleanup
     }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         logicalSessionId = try values.decodeIfPresent(String.self, forKey: .logicalSessionId)
-        taskId = try values.decode(String.self, forKey: .taskId)
+        workerSessionId = try values.decode(String.self, forKey: .workerSessionId)
         projectId = try values.decode(String.self, forKey: .projectId)
-        parentTaskId = try values.decodeIfPresent(String.self, forKey: .parentTaskId)
+        parentWorkerSessionId = try values.decodeIfPresent(String.self, forKey: .parentWorkerSessionId)
         status = try values.decode(String.self, forKey: .status)
         phase = try values.decodeIfPresent(String.self, forKey: .phase)
         startupOperationId = try values.decodeIfPresent(String.self, forKey: .startupOperationId)

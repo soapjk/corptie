@@ -2,7 +2,7 @@ import SwiftUI
 import CorptieClientCore
 import CorptieConversation
 
-// MARK: - CorptieTask 混合看板
+// MARK: - CorptieWorkerSession 混合看板
 
 enum ProjectDiscussionRouteDecision: Equatable {
     case open(sessionId: String)
@@ -26,11 +26,11 @@ struct CorptieTaskAutomaticAcceptancePresentation: Equatable {
     }
 
     let state: State
-    let results: [CorptieTaskAcceptanceResult]
+    let results: [CorptieWorkerSessionAcceptanceResult]
 
     static func resolve(
-        assessment: CorptieTaskAcceptanceAssessment?,
-        suggestion: CorptieTaskCompletionSuggestion?
+        assessment: CorptieWorkerSessionAcceptanceAssessment?,
+        suggestion: CorptieWorkerSessionCompletionSuggestion?
     ) -> Self {
         if let assessment {
             return Self(
@@ -45,12 +45,12 @@ struct CorptieTaskAutomaticAcceptancePresentation: Equatable {
     }
 }
 
-enum CorptieTaskAcceptanceReviewState: Equatable {
+enum CorptieWorkerSessionAcceptanceReviewState: Equatable {
     case passed
     case manuallyRejected
     case unavailable
 
-    static func resolve(_ task: CorptieTask) -> Self {
+    static func resolve(_ task: CorptieWorkerSession) -> Self {
         if task.acceptanceAssessment?.status == "rejected" {
             return .manuallyRejected
         }
@@ -64,8 +64,8 @@ enum CorptieTaskAcceptanceReviewState: Equatable {
 typealias CorptieTaskBoundSessionActivity = TaskSessionActivity
 
 extension TaskSessionActivity {
-    static func resolve(task: CorptieTask, sessions: [TaskSession]) -> Self {
-        let currentSessionId = task.logicalSessionId
+    static func resolve(task: CorptieWorkerSession, sessions: [TaskSession]) -> Self {
+        let currentSessionId = task.currentSessionId
         let boundSession = ConsoleTaskSelectionPolicy.session(for: task, in: sessions)
 
         return Self.resolve(hasBinding: currentSessionId?.isEmpty == false || boundSession != nil,

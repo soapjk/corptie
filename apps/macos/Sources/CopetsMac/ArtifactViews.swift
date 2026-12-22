@@ -6,7 +6,7 @@ import CorptieConversation
 struct ArtifactSectionView: View {
     @ObservedObject private var client = ArtifactAPIClient.shared
     let projectId: String
-    let taskId: String?
+    let workerSessionId: String?
 
     @State private var selection: ProjectArtifact?
     @State private var showCreate = false
@@ -16,7 +16,7 @@ struct ArtifactSectionView: View {
     @State private var showsAllReferences = false
 
     private var loadState: ArtifactCollectionLoadState {
-        if let taskId { return client.taskLoadStates[taskId] ?? .idle }
+        if let workerSessionId { return client.taskLoadStates[workerSessionId] ?? .idle }
         return client.projectLoadStates[projectId] ?? .idle
     }
 
@@ -27,11 +27,11 @@ struct ArtifactSectionView: View {
         case .loading(let previous), .failed(_, let previous): count = previous?.count ?? 0
         case .loaded(let artifacts): count = artifacts.count
         }
-        return count > 2 || client.hasMore(projectId: projectId, taskId: taskId)
+        return count > 2 || client.hasMore(projectId: projectId, workerSessionId: workerSessionId)
     }
 
     var body: some View {
-        ConversationInspectorSection(title: taskId == nil ? L10n("Artifacts") : L10n("Artifact 引用"),
+        ConversationInspectorSection(title: workerSessionId == nil ? L10n("Artifacts") : L10n("Artifact 引用"),
             systemImage: "doc.on.doc", headerActions: {
                 Text("\(CorptieAppEnvironment.displayName) · :\(CorptieAppEnvironment.backendPort)")
                     .font(.system(size: 8, weight: .medium))
@@ -56,9 +56,9 @@ struct ArtifactSectionView: View {
 
             artifactLoadContent
 
-            if showsAllReferences && client.hasMore(projectId: projectId, taskId: taskId) {
+            if showsAllReferences && client.hasMore(projectId: projectId, workerSessionId: workerSessionId) {
                 Button(L10n("Load more Artifacts")) {
-                    Task { await client.loadMore(projectId: projectId, taskId: taskId) }
+                    Task { await client.loadMore(projectId: projectId, workerSessionId: workerSessionId) }
                 }
                 .buttonStyle(.corptieInline)
                 .frame(maxWidth: .infinity, alignment: .center)
@@ -69,25 +69,25 @@ struct ArtifactSectionView: View {
                     .font(.system(size: 9)).foregroundStyle(.green)
             }
         }
-        .task(id: taskId.map { "task:\($0)" } ?? "project:\(projectId)") {
-            client.showCollection(collectionObserver, projectId: projectId, taskId: taskId)
+        .task(id: workerSessionId.map { "task:\($0)" } ?? "project:\(projectId)") {
+            client.showCollection(collectionObserver, projectId: projectId, workerSessionId: workerSessionId)
             showsAllReferences = false
             await refresh()
         }
-        .task(id: "\(taskId ?? projectId):\(showsAllReferences)") {
-            guard showsAllReferences, let taskId else { return }
-            await client.loadRemainingTaskReferences(projectId: projectId, taskId: taskId)
+        .task(id: "\(workerSessionId ?? projectId):\(showsAllReferences)") {
+            guard showsAllReferences, let workerSessionId else { return }
+            await client.loadRemainingTaskReferences(projectId: projectId, workerSessionId: workerSessionId)
         }
         .onDisappear { client.hideCollection(collectionObserver) }
         .sheet(item: $selection) { artifact in
             ArtifactDetailContainer(
                 artifactId: artifact.artifactId,
                 projectId: projectId,
-                taskId: taskId
+                workerSessionId: workerSessionId
             ) { Task { await refresh() } }
         }
         .sheet(isPresented: $showCreate) {
-            ArtifactCreateView(projectId: projectId, taskId: taskId) {
+            ArtifactCreateView(projectId: projectId, workerSessionId: workerSessionId) {
                 showCreate = false
                 Task { await refresh() }
             }
@@ -137,7 +137,7 @@ struct ArtifactSectionView: View {
     }
 
     private func artifactRows(_ artifacts: [ProjectArtifact]) -> some View {
-        let owner = taskId.flatMap { EntityAPIClient.shared.task($0)?.logicalSessionId }
+        let owner = workerSessionId.flatMap { EntityAPIClient.shared.task($0)?.logicalSessionId }
         return LazyVStack(spacing: 6) {
             ForEach(showsAllReferences ? artifacts : Array(artifacts.prefix(2))) { artifact in
                 let focus = ArtifactVersionSelectionPolicy.focus(for: artifact, logicalSessionID: owner)
@@ -153,13 +153,13 @@ struct ArtifactSectionView: View {
                     .detailRailReferenceRowStyle()
                 }
                 .buttonStyle(.corptieContainer)
-                .disabled(artifact.status == "revoked" || (taskId != nil && focus.referenceId == nil))
+                .disabled(artifact.status == "revoked" || (workerSessionId != nil && focus.referenceId == nil))
             }
         }
     }
 
     private func refresh() async {
-        if let taskId { await client.refresh(taskId: taskId) }
+        if let workerSessionId { await client.refresh(workerSessionId: workerSessionId) }
         else { await client.refresh(projectId: projectId) }
     }
 
@@ -174,8 +174,8 @@ struct ArtifactSectionView: View {
             let imported = await client.importFile(
                 projectId: projectId,
                 fileURL: url,
-                visibility: taskId == nil ? .projectPrivate : .sessionPrivate,
-                boundTaskId: taskId
+                visibility: workerSessionId == nil ? .projectPrivate : .sessionPrivate,
+                workerSessionId: workerSessionId
             )
             importReceipt = imported?.receipt
             isImporting = false
@@ -203,16 +203,16 @@ struct ArtifactDetailContainer: View {
     @ObservedObject private var client = ArtifactAPIClient.shared
     let artifactId: String
     let projectId: String
-    let taskId: String?
+    let workerSessionId: String?
     let onChanged: () -> Void
 
     var body: some View {
         if let artifact = client.artifact(
             artifactId: artifactId,
             projectId: projectId,
-            taskId: taskId
+            workerSessionId: workerSessionId
         ) {
-            ArtifactDetailView(artifact: artifact, taskId: taskId, onChanged: onChanged)
+            ArtifactDetailView(artifact: artifact, workerSessionId: workerSessionId, onChanged: onChanged)
                 .id("\(artifact.artifactId):\(artifact.resourceVersion)")
         } else {
             ContentUnavailableView(
@@ -229,7 +229,7 @@ private struct ArtifactCreateView: View {
     @ObservedObject private var client = ArtifactAPIClient.shared
     @Environment(\.dismiss) private var dismiss
     let projectId: String
-    let taskId: String?
+    let workerSessionId: String?
     let onCreated: () -> Void
 
     @State private var title = ""
@@ -250,7 +250,7 @@ private struct ArtifactCreateView: View {
                 .frame(minHeight: 220)
                 .scrollContentBackground(.hidden)
                 .corptieFieldBackground()
-            if taskId != nil {
+            if workerSessionId != nil {
                 CorptiePicker(L10n("Relation"), selection: $relation) {
                     ForEach(["implementation_spec", "security_requirement", "test_plan", "research_evidence", "handoff", "acceptance_evidence"], id: \.self) { Text($0).tag($0) }
                 }
@@ -277,8 +277,8 @@ private struct ArtifactCreateView: View {
         Task {
             let artifact = await client.create(
                 projectId: projectId, title: title, summary: summary, content: content,
-                visibility: taskId == nil ? .projectPrivate : .sessionPrivate,
-                boundTaskId: taskId, relation: relation, required: required, versionPolicy: versionPolicy
+                visibility: workerSessionId == nil ? .projectPrivate : .sessionPrivate,
+                workerSessionId: workerSessionId, relation: relation, required: required, versionPolicy: versionPolicy
             )
             isSaving = false
             if artifact != nil { onCreated(); dismiss() }
@@ -290,7 +290,7 @@ private struct ArtifactDetailView: View {
     @ObservedObject private var client = ArtifactAPIClient.shared
     @Environment(\.dismiss) private var dismiss
     let artifact: ProjectArtifact
-    let taskId: String?
+    let workerSessionId: String?
     let onChanged: () -> Void
 
     @State private var detail: ArtifactDetailEnvelope?
@@ -305,11 +305,11 @@ private struct ArtifactDetailView: View {
     @State private var openError: String?
     @State private var readTurnExecutionId = UUID().uuidString
 
-    init(artifact: ProjectArtifact, taskId: String?, onChanged: @escaping () -> Void) {
+    init(artifact: ProjectArtifact, workerSessionId: String?, onChanged: @escaping () -> Void) {
         self.artifact = artifact
-        self.taskId = taskId
+        self.workerSessionId = workerSessionId
         self.onChanged = onChanged
-        let owner = taskId.flatMap { EntityAPIClient.shared.task($0)?.logicalSessionId }
+        let owner = workerSessionId.flatMap { EntityAPIClient.shared.task($0)?.logicalSessionId }
         _selectedVersion = State(initialValue: ArtifactVersionSelectionPolicy.focus(
             for: artifact, logicalSessionID: owner).version ?? artifact.currentVersion)
     }
@@ -333,7 +333,7 @@ private struct ArtifactDetailView: View {
                     Divider()
                     if can("publish_and_repin") || can("publish") {
                         Button(L10n("Publish New Version")) { showPublish = true }
-                            .disabled(detail?.version != selectedVersion || (taskId != nil && can("publish_and_repin") && detail?.referenceId == nil))
+                            .disabled(detail?.version != selectedVersion || (workerSessionId != nil && can("publish_and_repin") && detail?.referenceId == nil))
                     }
                     Button(L10n("Secure Export")) { chooseExport() }
                     if can("supersede") {
@@ -372,7 +372,7 @@ private struct ArtifactDetailView: View {
             detail = page
         }
         .sheet(isPresented: $showPublish) {
-            ArtifactPublishView(artifact: artifact, taskId: taskId, selection: detail) {
+            ArtifactPublishView(artifact: artifact, workerSessionId: workerSessionId, selection: detail) {
                 showPublish = false
                 onChanged()
                 dismiss()
@@ -421,7 +421,7 @@ private struct ArtifactDetailView: View {
             Text(L10n("References and Impact")).font(.caption.bold())
             ForEach(artifact.references) { reference in
                 HStack {
-                    Text("\(reference.relation) · \(reference.logicalSessionId ?? reference.sessionId ?? reference.taskId ?? "-") · v\(reference.pinnedVersion)")
+                    Text("\(reference.relation) · \(reference.logicalSessionId ?? reference.sessionId ?? "-") · v\(reference.pinnedVersion)")
                     if reference.required { Text(L10n("Required")).foregroundStyle(.orange) }
                     if let pending = reference.pendingVersion, can("acknowledge_reference") {
                         Button(L10nFormat("v%lld pending — acknowledge", pending)) { Task { if await client.acknowledge(referenceId: reference.referenceId) { onChanged(); dismiss() } } }
@@ -439,7 +439,7 @@ private struct ArtifactDetailView: View {
     }
 
     private func can(_ action: String) -> Bool {
-        taskId == nil || artifact.availableActions?.contains(action) == true
+        workerSessionId == nil || artifact.availableActions?.contains(action) == true
     }
 
     private var contentPage: some View {
@@ -584,15 +584,15 @@ private struct ArtifactPublishView: View {
     @ObservedObject private var client = ArtifactAPIClient.shared
     @Environment(\.dismiss) private var dismiss
     let artifact: ProjectArtifact
-    let taskId: String?
+    let workerSessionId: String?
     let selection: ArtifactDetailEnvelope?
     let onPublished: () -> Void
     @State private var summary: String
     @State private var content = ""
 
-    init(artifact: ProjectArtifact, taskId: String?, selection: ArtifactDetailEnvelope?, onPublished: @escaping () -> Void) {
+    init(artifact: ProjectArtifact, workerSessionId: String?, selection: ArtifactDetailEnvelope?, onPublished: @escaping () -> Void) {
         self.artifact = artifact
-        self.taskId = taskId
+        self.workerSessionId = workerSessionId
         self.selection = selection
         self.onPublished = onPublished
         _summary = State(initialValue: artifact.summary)
@@ -610,7 +610,7 @@ private struct ArtifactPublishView: View {
                 Button(L10n("Cancel")) { dismiss() }.buttonStyle(.corptieInline)
                 Button(L10n("Publish")) {
                     Task {
-                        if await client.publish(artifact: artifact, taskId: taskId, content: content,
+                        if await client.publish(artifact: artifact, workerSessionId: workerSessionId, content: content,
                                                 summary: summary, selection: selection) {
                             onPublished()
                             dismiss()

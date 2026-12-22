@@ -29,26 +29,42 @@ struct PadConversationCreationReceipt {
 }
 
 struct PadTaskDraft: Codable {
-    var parentTaskId: String?
-    var parentLogicalSessionId: String?
+    var parentWorkerSessionId: String?
     var title = ""
     var roleID = ""
     var providerID = ""
     var model = ""
     var reasoning = ""
     var priority = "medium"
+
+    init() {}
+
+    private enum LegacyKeys: CodingKey { case parentLogicalSessionId, parentTaskId }
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let legacy = try decoder.container(keyedBy: LegacyKeys.self)
+        parentWorkerSessionId = try values.decodeIfPresent(String.self, forKey: .parentWorkerSessionId)
+            ?? legacy.decodeIfPresent(String.self, forKey: .parentLogicalSessionId)
+            ?? legacy.decodeIfPresent(String.self, forKey: .parentTaskId)
+        title = try values.decode(String.self, forKey: .title)
+        roleID = try values.decode(String.self, forKey: .roleID)
+        providerID = try values.decode(String.self, forKey: .providerID)
+        model = try values.decode(String.self, forKey: .model)
+        reasoning = try values.decode(String.self, forKey: .reasoning)
+        priority = try values.decode(String.self, forKey: .priority)
+    }
 }
 
 @MainActor @Observable
 final class PadTaskCreationState {
     struct Pending: Codable {
         let sourceSessionID: String
-        let input: ClientTaskCreation
+        let input: ClientWorkerSessionCreation
     }
     private struct Record: Codable {
         let draft: PadTaskDraft
         let pending: Pending?
-        let result: ClientTaskCreationResult?
+        let result: ClientWorkerSessionCreationResult?
     }
     let projectID: String
     let sourceSessionID: String
@@ -62,12 +78,12 @@ final class PadTaskCreationState {
     @ObservationIgnored private var preservedTaskDraft: PadTaskDraft?
     var draft = PadTaskDraft() { didSet { if preservedTaskDraft == nil { scheduleSave() } } }
     private(set) var pending: Pending?
-    private(set) var result: ClientTaskCreationResult?
-    private(set) var failedLogicalSessionID: String?
-    private(set) var failedTaskID: String?
-    private(set) var options: ClientTaskCreationOptions?
-    private var baseOptions: ClientTaskCreationOptions?
-    @ObservationIgnored private var browsedOptions: ClientTaskCreationOptions?
+    private(set) var result: ClientWorkerSessionCreationResult?
+    private(set) var failedWorkerSessionID: String?
+    var recoverySourceSessionID: String? { pending?.sourceSessionID }
+    private(set) var options: ClientWorkerSessionCreationOptions?
+    private var baseOptions: ClientWorkerSessionCreationOptions?
+    @ObservationIgnored private var browsedOptions: ClientWorkerSessionCreationOptions?
     private(set) var loading = false
     private(set) var submitting = false
     private(set) var checking = false
@@ -108,8 +124,9 @@ final class PadTaskCreationState {
               options.roles.contains(where: { $0.id == draft.roleID }),
               options.providers.contains(where: { $0.id == draft.providerID && $0.available }),
               options.priorities.contains(draft.priority) else { return false }
-        if draft.parentTaskId != nil {
-            guard options.taskHierarchyCapabilities?.supportsChildCreation == true else { return false }
+        if let parent = draft.parentWorkerSessionId {
+            guard options.taskHierarchyCapabilities?.supportsChildCreation == true,
+                  (try? ClientSessionOwnershipContract.requireLogicalID(parent)) != nil else { return false }
         }
         let title = draft.title
         guard !title.isEmpty, title.utf16.count <= 512,
@@ -125,22 +142,21 @@ final class PadTaskCreationState {
         guard pending == nil else { return }
         draft.providerID = id; draft.model = ""; draft.reasoning = ""; options = baseOptions
     }
-    func selectParent(_ parent: ClientTask?) {
+    func selectParent(_ parent: ClientWorkerSession?) {
         guard pending == nil,!submitting,parent == nil || parent?.projectId == projectID else {return}
-        let changesScene = (draft.parentTaskId == nil) != (parent == nil)
-        draft.parentTaskId=parent?.id
-        draft.parentLogicalSessionId=parent?.logicalSessionId
+        let changesScene = (draft.parentWorkerSessionId == nil) != (parent == nil)
+        draft.parentWorkerSessionId = parent?.logicalSessionId ?? parent?.id
         if changesScene {
             let defaults = parent == nil ? baseOptions?.taskDefaults : baseOptions?.childTaskDefaults
             selectProvider(defaults?.providerId ?? "")
         }
     }
 
-    private func creationOptions(_ api: ClientSessionAPI, provider: String? = nil) async throws -> ClientTaskCreationOptions {
+    private func creationOptions(_ api: ClientSessionAPI, provider: String? = nil) async throws -> ClientWorkerSessionCreationOptions {
         if sourceSessionID.isEmpty {
-            return try await api.projectTaskOptions(projectID: projectID, providerID: provider)
+            return try await api.projectWorkerSessionOptions(projectID: projectID, providerID: provider)
         }
-        return try await api.taskCreationOptions(sourceSessionId: sourceSessionID, providerId: provider)
+        return try await api.workerSessionCreationOptions(sourceSessionId: sourceSessionID, providerId: provider)
     }
 
     /// The card may preview other providers without changing the draft or
@@ -195,7 +211,7 @@ final class PadTaskCreationState {
                 if !catalog.priorities.contains(draft.priority) { draft.priority = catalog.priorities.first ?? "" }
                 if !catalog.providers.contains(where: { $0.id == provider && $0.available }) {
                     let available = catalog.providers.filter(\.available)
-                    let preferred = draft.parentTaskId == nil ? catalog.defaultProviderId
+                    let preferred = draft.parentWorkerSessionId == nil ? catalog.defaultProviderId
                         : catalog.childTaskDefaults?.providerId ?? catalog.defaultProviderId
                     let selected = available.first(where: { $0.id == preferred }) ?? available.first
                     if let selected {
@@ -209,9 +225,9 @@ final class PadTaskCreationState {
                   draft.providerID == provider, pending == nil, !submitting else { return }
             guard next.project.id == projectID, next.providerId == provider else { throw ClientConnectionError.invalidResponse }
             options = next
-            let defaults = draft.parentTaskId == nil ? next.taskDefaults : next.childTaskDefaults
+            let defaults = draft.parentWorkerSessionId == nil ? next.taskDefaults : next.childTaskDefaults
             let saved = defaults?.providerId == provider ? defaults : nil
-            let useCatalog = draft.parentTaskId == nil || defaults == nil
+            let useCatalog = draft.parentWorkerSessionId == nil || defaults == nil
             if draft.model.isEmpty, let model = saved?.model ?? (useCatalog ? next.currentModel : nil),
                let selected = next.models.first(where: { $0.id == model }) {
                 draft.model = model
@@ -229,12 +245,11 @@ final class PadTaskCreationState {
         guard matches(connection), canSubmit else { return }
         submitting = true; notice = ""
         defer { submitting = false }
-        var input = ClientTaskCreation(requestId: UUID().uuidString, projectId: projectID,
+        var input = ClientWorkerSessionCreation(requestId: UUID().uuidString, projectId: projectID,
             title: draft.title.trimmingCharacters(in: .whitespacesAndNewlines), mainRoleId: draft.roleID, providerId: draft.providerID)
         input.priority = draft.priority
         input.model = draft.model.isEmpty ? nil : draft.model
-        input.parentTaskId=draft.parentTaskId
-        input.parentLogicalSessionId=draft.parentLogicalSessionId
+        input.parentWorkerSessionId = draft.parentWorkerSessionId
         input.reasoningLevel = draft.reasoning.isEmpty ? nil : draft.reasoning
         do {
             let api = ClientSessionAPI(transport: try await connection.transport())
@@ -243,9 +258,9 @@ final class PadTaskCreationState {
             flush()
             let receipt: ClientCommandReceipt
             if sourceSessionID.isEmpty {
-                receipt = try await api.createProjectTask(input)
+                receipt = try await api.createProjectWorkerSession(input)
             } else {
-                receipt = try await api.createTask(sourceSessionId: sourceSessionID, input: input)
+                receipt = try await api.createWorkerSession(sourceSessionId: sourceSessionID, input: input)
             }
             guard matches(connection) else { return }
             accept(receipt)
@@ -293,22 +308,21 @@ final class PadTaskCreationState {
 
     private func accept(_ receipt: ClientCommandReceipt) {
         guard result == nil else { return }
-        guard let pending, receipt.matchesTaskCreation(pending.input, sourceSessionID: pending.sourceSessionID) else {
+        guard let pending, receipt.matchesWorkerSessionCreation(pending.input, sourceSessionID: pending.sourceSessionID) else {
             notice = "创建回执不匹配，已保留原请求。"; return
         }
         if receipt.status == "rejected" {
             self.pending = nil; flush()
-            notice = ClientTaskStartup.failureReasonKey(receipt.errorCode)
+            notice = ClientSessionStartup.failureReasonKey(receipt.errorCode)
             return
         }
         if receipt.status == "failed", let value = receipt.taskResult, value.projectId == projectID,
-           !value.taskId.isEmpty, value.startupOperationId != nil {
-            failedTaskID = value.taskId
-            failedLogicalSessionID = value.logicalSessionId
+           let owner = try? ClientSessionOwnershipContract.requireLogicalID(value.workerSessionId), value.startupOperationId != nil {
+            failedWorkerSessionID = owner
             notice = "会话已保存，尚未启动。请查看启动状态与恢复，不要重复创建。"
             return
         }
-        if let value = receipt.completedTask(in: projectID) {
+        if let value = receipt.completedWorkerSession(in: projectID) {
             PadOperationNotifications.shared.complete(.init(id: "environment:\(receipt.requestId)", category: .environment,
                 outcome: .succeeded, name: "Environment preparation", sessionID: value.sessionId),
                 expectedScope: "\(serverID)|\(address)")
@@ -324,10 +338,10 @@ final class PadTaskCreationState {
         browsedOptions = nil; notice = ""; flush()
     }
 
-    func acceptRecovered(taskId: String, sessionId: String) {
-        guard failedTaskID == taskId, !sessionId.isEmpty else { return }
-        result = .init(taskId: taskId, sessionId: sessionId, projectId: projectID)
-        failedTaskID = nil; notice = "会话已创建。"; flush()
+    func acceptRecovered(workerSessionId: String, sessionId: String) {
+        guard failedWorkerSessionID == workerSessionId, !sessionId.isEmpty else { return }
+        result = .init(workerSessionId: workerSessionId, sessionId: sessionId, projectId: projectID)
+        failedWorkerSessionID = nil; notice = "会话已创建。"; flush()
     }
 
     func flush() {

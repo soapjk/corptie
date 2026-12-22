@@ -68,7 +68,7 @@ public struct ClientCoordinationProgressItem: Codable, Equatable, Identifiable, 
     public var id: String { assignmentId }
     public var reclamationRequested: Bool? = nil
     public let assignmentId: String
-    public let taskId: String?
+    public let workerSessionId: String?
     public let sessionId: String?
     public let title: String
     public let state: String

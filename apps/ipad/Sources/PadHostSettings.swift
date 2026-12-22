@@ -565,8 +565,8 @@ struct PadArchivedSessionRow: View {
                     Task {
                         _ = await commands.run(connection, target: .session(logicalID),
                             kind: "task_archive", label: "恢复会话") { api, requestID in
-                            try await api.taskCommand(logicalSessionID: logicalID, command: .archive,
-                                body: ClientTaskArchive(requestId: requestID, archived: false))
+                            try await api.workerSessionCommand(logicalSessionID: logicalID, command: .archive,
+                                body: ClientWorkerSessionArchive(requestId: requestID, archived: false))
                         }
                     }
                 }
