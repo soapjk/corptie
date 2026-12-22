@@ -16,7 +16,7 @@ export function createParentChildStop({ store, interrupt, notifyChild, readOnly 
   async function execute(reference, operation, command) {
     if (readOnly) return {results:[], message:"当前会话无法停止子任务。"};
     const scope = { operationId:operation.taskId, sessionId:operation.sessionId,
-      taskId:reference.metadata.session.taskId, logicalSessionId:reference.logicalSessionId, bindingId:reference.bindingId };
+      workerSessionId:reference.metadata.session.workerSessionId, logicalSessionId:reference.logicalSessionId, bindingId:reference.bindingId };
     const intent = await store.beginParentChildStop(scope, command, now());
     if (intent.results) return intent;
     const results = [];

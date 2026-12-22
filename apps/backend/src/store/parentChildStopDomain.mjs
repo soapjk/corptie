@@ -1,9 +1,10 @@
+import { ordinaryWorker } from "./coordinationWorkerSession.mjs";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 import { isDirectUserOperation, manualChildHold } from "../application/manualChildStop.mjs";
 
 function save(store, operation, value) {
   const current = store.getAgentTask(operation.taskId);
-  store.db.run("UPDATE agent_operations SET execution_evidence_json=? WHERE task_id=?",
+  store.db.run("UPDATE agent_operations SET execution_evidence_json=? WHERE operation_id=?",
     [JSON.stringify({ ...current.executionEvidence, parentChildStop: value }), operation.taskId]);
   store.scheduleSave();
 }
@@ -15,7 +16,7 @@ function getActive(store, session) {
   return work || turnId || sessionHasActiveRun(session) ? { work, turnId } : null;
 }
 function availableChild(child, parent) {
-  return child?.parent_task_id === parent.id && child.project_id === parent.project_id
+  return child?.parent_logical_session_id === parent.id && child.project_id === parent.project_id
     && !child.archived && !child.deletion_status && child.lifecycle_state !== "done";
 }
 function requireOperation(store, scope) {
@@ -28,15 +29,16 @@ function requireOperation(store, scope) {
 
 export function beginParentChildStop(store, scope, command, occurredAt) {
   const operation = requireOperation(store, scope);
-  const parent = store.getTask(scope.taskId);
+  const parent = store.getWorkerSession(scope.workerSessionId);
   const route = store.getLogicalSession(scope.logicalSessionId);
-  if (!parent || parent.archived || parent.deletion_status || parent.current_session_id !== operation.sessionId
+  if (!parent || parent.id !== scope.logicalSessionId || parent.archived || parent.deletion_status || parent.legacy_session_id !== operation.sessionId
     || route?.activeBinding?.bindingId !== scope.bindingId) {
     return { results: [], message: "当前会话无法停止子任务。" };
   }
   const existing = operation.executionEvidence?.parentChildStop;
   if (existing?.results) return existing;
-  const children = store.selectAll("SELECT * FROM task_presentation WHERE parent_task_id=? ORDER BY created_at,id", [parent.id])
+  const children = store.selectAll(`SELECT t.*,t.logical_session_id AS id FROM logical_sessions t
+    WHERE parent_logical_session_id=? AND ${ordinaryWorker()} AND t.deleted_at IS NULL ORDER BY created_at,t.logical_session_id`, [parent.id])
     .filter(child => availableChild(child, parent));
   const selected = command.selector === null ? children :
     children.filter(child => child.id === command.selector || child.title === command.selector);
@@ -46,12 +48,12 @@ export function beginParentChildStop(store, scope, command, occurredAt) {
   // Freeze precisely the original targets before any Provider calls. This
   // also holds idle children with queued work and survives a host restart.
   const intent = existing ?? {
-    taskIds: selected.map(child => child.id),
+    workerSessionIds: selected.map(child => child.id),
     occurredAt: occurredAt,
     targets: selected.map(child => {
-      const session = child.current_session_id && store.getSession(child.current_session_id);
+      const session = child.legacy_session_id && store.getSession(child.legacy_session_id);
       const active = getActive(store, session);
-      return { taskId: child.id, sessionId: session?.id ?? null, active: Boolean(active),
+      return { workerSessionId: child.id, sessionId: session?.id ?? null, active: Boolean(active),
         operationId: active?.work?.taskId ?? null, turnId: active?.turnId ?? null };
     })
   };
@@ -61,13 +63,13 @@ export function beginParentChildStop(store, scope, command, occurredAt) {
 
 export function inspectParentChildStopTarget(store, scope, target) {
   const operation = requireOperation(store, scope);
-  const parent = store.getTask(scope.taskId), child = store.getTask(target.taskId);
+  const parent = store.getWorkerSession(scope.workerSessionId), child = store.getWorkerSession(target.workerSessionId);
   const route = store.getLogicalSession(scope.logicalSessionId);
-  const base = {taskId:target.taskId, title:child?.title ?? target.taskId};
-  if (!parent || parent.archived || parent.deletion_status || parent.current_session_id !== operation.sessionId ||
+  const base = {workerSessionId:target.workerSessionId, title:child?.title ?? target.workerSessionId};
+  if (!parent || parent.id !== scope.logicalSessionId || parent.archived || parent.deletion_status || parent.legacy_session_id !== operation.sessionId ||
       route?.activeBinding?.bindingId !== scope.bindingId || !availableChild(child,parent) ||
-      !operation.executionEvidence?.parentChildStop?.taskIds?.includes(target.taskId)) return {...base,state:"unavailable",queued:0};
-  const session = child.current_session_id && store.getSession(child.current_session_id);
+      !operation.executionEvidence?.parentChildStop?.workerSessionIds?.includes(target.workerSessionId)) return {...base,state:"unavailable",queued:0};
+  const session = child.legacy_session_id && store.getSession(child.legacy_session_id);
   const queued = session ? store.selectOne("SELECT COUNT(*) AS count FROM agent_operations WHERE session_id=? AND status='queued'", [session.id]).count : 0;
   const active = getActive(store, session);
   if (!active) return { ...base, child, state:"paused_idle", queued };

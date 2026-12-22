@@ -26,13 +26,13 @@ export class CoordinationProgressService {
     }));
   }
   batch(id){return this.store.records.coordinationProgress.batch(id);}
-  latest(parentTaskId){
-    const current=this.checklists?.read(parentTaskId);
+  latest(parentWorkerSessionId){
+    const current=this.checklists?.read(parentWorkerSessionId);
     const grouped=current&&this.refreshGroup(current.planId,{readOnly:true});
     if(grouped)return grouped;
-    const row=this.store.records.coordinationProgress.latestSnapshot(parentTaskId);const snapshot=row?JSON.parse(row.snapshot_json):null;return snapshot?.total>0?snapshot:null;}
+    const row=this.store.records.coordinationProgress.latestSnapshot(parentWorkerSessionId);const snapshot=row?JSON.parse(row.snapshot_json):null;return snapshot?.total>0?snapshot:null;}
   ensure(scope,sourceTurnId,batchId=null){
-    if(batchId){const old=this.batch(batchId);if(!old||old.parent_task_id!==scope.parent.id||old.source_session_id!==scope.logicalSessionId)fail();return old;}
+    if(batchId){const old=this.batch(batchId);if(!old||old.parent_worker_session_id!==scope.parent.id||old.source_session_id!==scope.logicalSessionId)fail();return old;}
     const old=this.store.records.coordinationProgress.sourceBatch(scope.logicalSessionId, sourceTurnId);
     if(old)return old;
     const id=`progress:${randomUUID()}`,now=new Date().toISOString();
@@ -41,9 +41,9 @@ export class CoordinationProgressService {
   }
   attach(batch,row){
     // One assignment per child in a batch; pending creations use their durable dispatch identity.
-    const assignmentId=row.target_task_id ?? row.dispatch_id;
-    const old=row.target_task_id && this.store.records.coordinationProgress.assignmentMatch(batch.batch_id, row.target_task_id, row.target_task_id);
-    this.store.records.coordinationProgress.insertAssignment(batch.batch_id, old?.assignment_id??assignmentId, row.dispatch_id, row.target_task_id, batch.created_at);
+    const assignmentId=row.target_worker_session_id ?? row.dispatch_id;
+    const old=row.target_worker_session_id && this.store.records.coordinationProgress.assignmentMatch(batch.batch_id, row.target_worker_session_id, row.target_worker_session_id);
+    this.store.records.coordinationProgress.insertAssignment(batch.batch_id, old?.assignment_id??assignmentId, row.dispatch_id, row.target_worker_session_id, batch.created_at);
     this.store.records.coordinationProgress.bindDispatch(batch.batch_id, batch.source_turn_id, row.dispatch_id);
     this.schedule(batch.batch_id);
   }
@@ -58,21 +58,21 @@ export class CoordinationProgressService {
       dispatchId:row.dispatch_id,operationId:row.operation_id,dispatchedAt:row.dispatched_at,verificationAt:row.verification_at,verificationStatus:row.verification_status,mailboxFailed:row.mailbox_project_status==='failed',
       mailboxWorkStatus:row.mailbox_project_status,
       notice:row.notice_id ? {notice_id:row.notice_id,session_id:row.notice_session,state:row.notice_state,reason:row.notice_reason} : null,
-      attentionOwner:row.delivery_id??row.dispatch_id??row.assignment_id,preparedState:row.state_json,assignmentId:row.assignment_id,failedCreationTaskId:row.failed_task_id,taskId:row.target_task_id??row.task_id??row.failed_task_id,sessionId:row.current_session_id,
+      attentionOwner:row.delivery_id??row.dispatch_id??row.assignment_id,preparedState:row.state_json,assignmentId:row.assignment_id,failedCreationWorkerSessionId:row.failed_worker_session_id,workerSessionId:row.target_worker_session_id??row.worker_session_id??row.failed_worker_session_id,sessionId:row.legacy_session_id,
       title:row.title || row.requested_title || JSON.parse(row.state_json || '{}')?.title || '准备子任务',
       ...(row.files_json && row.files_json !== '[]' ? {deliverables: JSON.parse(row.files_json)} : {}),
       phase:row.reclamation_phase==='purge'||row.delivery_phase==='cleanup' ? 'reclamation'
         : row.delivery_phase||row.reclamation_phase==='delivery' ? 'delivery'
         : row.error_code==='SHADOW_REVIEW_PENDING'||(!row.operation_id&&row.mailbox_purpose==='shadow_requirement')||(row.runtime_json&&JSON.parse(row.runtime_json).managementExecutorSessionId&&!row.operation_id) ? 'shadow'
-        : !row.target_task_id ? 'preparation' : !row.operation_id ? 'dispatch' : 'execution',
+        : !row.target_worker_session_id ? 'preparation' : !row.operation_id ? 'dispatch' : 'execution',
       previousExecutionStatus:row.latest_execution_status??null,
       deliveryOperationId:row.delivery_id,deliveryState:row.delivery_state,deliveryErrorCode:row.delivery_error_code,reclamationError:row.reclamation_error,
       dispatchState:row.dispatch_state??(row.lifecycle_state==='done'?'completed':row.session_status),
       executionState:row.adopted_status??row.session_status,operationStatus:row.adopted_status??row.operation_status,waitingInput:Boolean(row.pending_input),
-      continuationState:row.error_code==='WAITING_CHILD_DELIVERY'?'waiting_dependency':row.error_code===MANUAL_CHILD_STOP&&manualChildHold(this.store,row.target_task_id??row.task_id)?'paused_user':null,
+      continuationState:row.error_code==='WAITING_CHILD_DELIVERY'?'waiting_dependency':row.error_code===MANUAL_CHILD_STOP&&manualChildHold(this.store,row.target_worker_session_id??row.worker_session_id)?'paused_user':null,
       inconsistent:row.dispatch_state==='running' && ['complete','completed','failed','cancelled'].includes(row.adopted_status??row.session_status),
       deliveryVerified:Boolean(row.reclaimed_at)||row.delivery_state==='completed'||(row.deletion_status==='deleted' && row.files_json!=='[]' && !!row.files_json),acceptanceVerified:row.delivery_state==='completed'&&row.lifecycle_state==='done',
-      summary:row.summary,reason:(row.mailbox_project_status==='failed' ? row.mailbox_error : null)??row.delivery_error??row.reclamation_error??(row.dispatch_state==='failed' && !row.target_task_id && !row.operation_id
+      summary:row.summary,reason:(row.mailbox_project_status==='failed' ? row.mailbox_error : null)??row.delivery_error??row.reclamation_error??(row.dispatch_state==='failed' && !row.target_worker_session_id && !row.operation_id
         ? preparationFailureReason(row)
         : ['completed','queued','running'].includes(row.dispatch_state)?'':row.error_message??''),
       reportMessageId:row.report_message_id,updatedAt:[row.verification_at,row.delivery_updated_at,row.reclamation_updated_at,row.mailbox_updated_at,row.updated_at,row.created_at].filter(Boolean).sort().at(-1)
@@ -101,7 +101,7 @@ export class CoordinationProgressService {
     const groups=new Set(),covered=new Set();
     const ids=facts.map(fact=>fact.dispatchId).filter(Boolean);
     if(ids.length && this.checklists) {
-      for (const link of this.checklists.repository.assignments(batch.parent_task_id,ids,
+      for (const link of this.checklists.repository.assignments(batch.parent_worker_session_id,ids,
         {ownerId:batch.source_session_id,activeOnly:false})) {
         groups.add(link.planId);
         covered.add(link.step.assignment.dispatchId);
@@ -112,7 +112,7 @@ export class CoordinationProgressService {
   refresh(batchId){
     const batch=this.batch(batchId);if(!batch)return null;
     const route=this.store.getLogicalSession(batch.source_session_id),session=route&&this.store.getSession(route.legacySessionId);
-    if(!session||session.archived||session.deletedAt||session.taskId!==batch.parent_task_id)return null;
+    if(!session||session.archived||session.deletedAt||session.workerSessionId!==batch.parent_worker_session_id)return null;
     const facts=this.facts(batch);
     const updatedAt=facts.reduce((value,row)=>row.updatedAt>value?row.updatedAt:value,batch.created_at);
     const {groups,remaining}=this.groupedFacts(batch,facts);
@@ -158,7 +158,7 @@ export class CoordinationProgressService {
         prepared.deliveryOperationId = fact.deliveryOperationId;
       const data = JSON.stringify(prepared);
       if (data === fact.preparedState) continue;
-      this.store.records.coordinationProgress.updateAssignment(data, fact.failedCreationTaskId ? null : fact.taskId, batchId, fact.assignmentId);
+      this.store.records.coordinationProgress.updateAssignment(data, fact.failedCreationWorkerSessionId ? null : fact.workerSessionId, batchId, fact.assignmentId);
       preparedChanged = true;
     }
     for(const id of groups)this.refreshGroup(id);
@@ -169,7 +169,7 @@ export class CoordinationProgressService {
       if (grouped || !snapshot.total) this.removeBatchCard(session.id,batch);
       if (preparedChanged) {
         this.store.scheduleSave();
-        this.onChanged?.(batch.parent_task_id);
+        this.onChanged?.(batch.parent_worker_session_id);
       }
       return snapshot;
     }
@@ -186,19 +186,19 @@ export class CoordinationProgressService {
       :snapshot.total>0&&snapshot.counts.delivered+snapshot.counts.accepted===snapshot.total?'delivered':null;
     if(stage && !grouped)this.milestone(batchId,stage,snapshot.reclamationRequested?'本批子任务已回收。':stage==='accepted'?'本批子任务已有验收依据；父任务整体状态以集成验收为准。':'本批子任务已交付，可以安排整体集成验证；交付不代表整体验收通过。');
     if(grouped||!snapshot.total)this.removeBatchCard(session.id,batch);
-    this.store.touchSessionProjectionDependency?.(session.id);this.store.scheduleSave();this.onChanged?.(batch.parent_task_id);return snapshot;
+    this.store.touchSessionProjectionDependency?.(session.id);this.store.scheduleSave();this.onChanged?.(batch.parent_worker_session_id);return snapshot;
   }
   refreshGroup(planId,{readOnly=false,all=false}={}){
     if(!this.checklists)return null;
     const repository=this.checklists.repository,row=this.store.records.coordinationProgress.planTask(planId);
-    const plan=row&&this.checklists.read(row.task_id,{planId});if(!plan)return null;
+    const plan=row&&this.checklists.read(row.worker_session_id,{planId});if(!plan)return null;
     const route=this.store.getLogicalSession(plan.logicalSessionId);if(!route?.legacySessionId)return null;
     const dispatchIds=[...new Set(plan.steps.map(s=>s.assignment?.dispatchId).filter(Boolean))];
     const batches=this.store.records.coordinationProgress.planBatches(planId, JSON.stringify(dispatchIds));
     const latest=new Map(),byDispatch=new Map();
     for(const batch of batches)for(const fact of this.facts(batch)){
       if(fact.dispatchId)byDispatch.set(fact.dispatchId,fact);
-      const key=fact.failedCreationTaskId ? fact.assignmentId : fact.taskId??fact.assignmentId, previous=latest.get(key);
+      const key=fact.failedCreationWorkerSessionId ? fact.assignmentId : fact.workerSessionId??fact.assignmentId, previous=latest.get(key);
       if (!previous || (previous.dispatchedAt??'') <= (fact.dispatchedAt??'')) latest.set(key,fact);
     }
     const assignments=new Map(),waits=new Map(repository.waits(planId).map(w=>[w.stepId,w]));
@@ -209,27 +209,27 @@ export class CoordinationProgressService {
       if(id) objectives.set(id,objectives.has(id)?null:step.text);
     }
     for(const step of plan.steps)if(step.assignment){
-      const resolved=this.checklists.resolveAssignment(plan.taskId,step.assignment);
-      const id=resolved.taskId??step.assignment.dispatchId??step.stepId;
+      const resolved=this.checklists.resolveAssignment(plan.workerSessionId,step.assignment);
+      const id=resolved.workerSessionId??step.assignment.dispatchId??step.stepId;
       const fact=step.assignment.dispatchId?byDispatch.get(step.assignment.dispatchId):latest.get(id);
       const existing=assignments.get(id);
       if(existing && (existing.dispatchedAt??'')>(fact?.dispatchedAt??''))continue;
       const key=step.assignment.dispatchId??id;
       if (!childStates.has(key)) {
-        const childRuntime=resolved.taskId&&(!step.assignment.dispatchId||fact?.operationId)
-          ?this.store.records.coordinationProgress.planRuntime(resolved.taskId,fact?.operationId??null):null;
+        const childRuntime=resolved.workerSessionId&&(!step.assignment.dispatchId||fact?.operationId)
+          ?this.store.records.coordinationProgress.planRuntime(resolved.workerSessionId,fact?.operationId??null):null;
         const childOperation=childRuntime?.operation_id&&this.store.getAgentTask(childRuntime.operation_id);
         childStates.set(key,{childRuntime,childOperation});
       }
       const {childRuntime,childOperation}=childStates.get(key);
       const wait=waits.get(step.stepId);
-      const held=step.status!=='completed'&&manualChildHold(this.store,resolved.taskId);
+      const held=step.status!=='completed'&&manualChildHold(this.store,resolved.workerSessionId);
       const liveOperation=childRuntime?.state==='running' && ['queued','running'].includes(childOperation?.status);
       let continuationState=childRuntime?.state ?? (wait && wait.kind!=='decision' ? 'waiting_dependency' : null);
       if (held) continuationState='paused_user';
       else if (liveOperation) continuationState=childOperation.status;
       else if (step.status==='blocked') continuationState='needs_attention';
-      const fallback={assignmentId:step.stepId,taskId:resolved.taskId,sessionId:resolved.sessionId,title:resolved.title==='关联任务不可用'?step.text:resolved.title,
+      const fallback={assignmentId:step.stepId,workerSessionId:resolved.workerSessionId,sessionId:resolved.sessionId,title:resolved.title==='关联任务不可用'?step.text:resolved.title,
         dispatchState:step.status==='blocked'?'blocked':step.status==='completed'?'completed':resolved.status??'queued',summary:step.reason??'',reason:step.reason??'',updatedAt:plan.updatedAt,
         deliveryVerified:false,acceptanceVerified:false};
       const objective=objectives.get(step.assignment.dispatchId);
@@ -251,7 +251,7 @@ export class CoordinationProgressService {
     const item={id,turnId:reply?.turn_id??id,bindingId:reply?.binding_id,type:'coordinationProgress',title:'任务进展',text:`任务进展 ${plan.completedCount}/${plan.steps.length}`,status:'completed',turnStatus:'completed',createdAt:reply ? new Date(Date.parse(reply.created_at)+1).toISOString() : plan.createdAt,
       presentationRole:'system_event',coordinationProgress:snapshot};
     this.store.upsertTimelineItemProjection(route.legacySessionId,{...item,rawMetadataJSON:JSON.stringify(item)});
-    this.store.touchSessionProjectionDependency?.(route.legacySessionId);this.store.scheduleSave();this.onChanged?.(plan.taskId);return snapshot;
+    this.store.touchSessionProjectionDependency?.(route.legacySessionId);this.store.scheduleSave();this.onChanged?.(plan.workerSessionId);return snapshot;
   }
   milestone(batchId,key,text){
     const planId=this.checklists?.repository.planForBatch(batchId);
@@ -279,7 +279,7 @@ export class CoordinationProgressService {
     this.store.runInTransaction(()=>{
       const ids=reportDispatchIds ? JSON.stringify(reportDispatchIds) : null;
       for(const update of updates){
-        this.store.records.coordinationProgress.setAssignmentSummary(String(update.summary).slice(0,240), batchId, update.taskId, ids);
+        this.store.records.coordinationProgress.setAssignmentSummary(String(update.summary).slice(0,240), batchId, update.workerSessionId, ids);
       }
       this.store.records.coordinationProgress.updateFocus(focus.slice(0,500), decision.slice(0,500), batchId);
     });return this.refresh(batchId);
@@ -287,17 +287,17 @@ export class CoordinationProgressService {
   correlateReports(dispatchId,reportMessageId){
     this.store.records.coordinationProgress.setReportMessage(reportMessageId, dispatchId);this.scheduleDispatch(dispatchId);
   }
-  scheduleTask(taskId){for(const row of this.store.records.coordinationProgress.relatedBatches(taskId))this.schedule(row.batch_id);}
-  adoptManualTask(taskId){
-    const task=this.store.getTask(taskId);if(!task?.parent_task_id)return;
-    const origin=this.store.getTaskCreationOrigin?.(taskId);
+  scheduleWorkerSession(workerSessionId){for(const row of this.store.records.coordinationProgress.relatedBatches(workerSessionId))this.schedule(row.batch_id);}
+  adoptManualWorkerSession(workerSessionId){
+    const task=this.store.getWorkerSession(workerSessionId);if(!task?.parent_logical_session_id)return;
+    const origin=this.store.getWorkerSessionCreationOrigin?.(workerSessionId);
     if(origin?.operationId?.startsWith('coordination:dispatch:'))return;
-    if(this.store.records.coordinationProgress.taskAssigned(taskId))return;
-    const parent=this.store.getTask(task.parent_task_id),route=parent?.current_session_id&&this.store.getLogicalSessionByLegacySessionId(parent.current_session_id);
+    if(this.store.records.coordinationProgress.taskAssigned(workerSessionId))return;
+    const parent=this.store.getWorkerSession(task.parent_logical_session_id),route=parent?.legacy_session_id&&this.store.getLogicalSessionByLegacySessionId(parent.legacy_session_id);
     const session=route&&this.store.getSession(route.legacySessionId);if(!session||session.archived||parent.project_id!==task.project_id)return;
-    const sourceTurnId=origin?.creationContextMessageId??session.external?.activeTurnId??`manual:${taskId}`;
+    const sourceTurnId=origin?.creationContextMessageId??session.external?.activeTurnId??`manual:${workerSessionId}`;
     const batch=this.ensure({parent,logicalSessionId:route.logicalSessionId},sourceTurnId);
-    this.store.records.coordinationProgress.attachTask(batch.batch_id, taskId, taskId, task.created_at);
+    this.store.records.coordinationProgress.attachWorkerSession(batch.batch_id, workerSessionId, workerSessionId, task.created_at);
     this.schedule(batch.batch_id);
   }
   reportDispatches(source){
@@ -306,28 +306,28 @@ export class CoordinationProgressService {
       ? this.store.records.coordinationProgress.dispatchesForReport(source.mailboxMessageId).map(row=>row.dispatch_id)
       : typeof source.coordinationDispatchId==='string'?[source.coordinationDispatchId]:[];
   }
-  resolveHostBatch({ownerId, taskId, source, request}) {
+  resolveHostBatch({ownerId, workerSessionId, source, request}) {
     const candidates = new Set();
     const reported = this.reportBatch(source, ownerId);
     const reportIds=this.reportDispatches(source);
     if(reportIds?.length) {
-      for(const id of reportIds){const row=this.store.records.coordinationProgress.scopedBatch(id, taskId);if(row?.progress_batch_id)candidates.add(row.progress_batch_id);}
+      for(const id of reportIds){const row=this.store.records.coordinationProgress.scopedBatch(id, workerSessionId);if(row?.progress_batch_id)candidates.add(row.progress_batch_id);}
     } else if (reported) candidates.add(reported);
     if (source?.coordinationPurpose === "shadow_requirement" && source.coordinationDispatchId) {
-      const row=this.store.records.coordinationProgress.scopedBatch(source.coordinationDispatchId, taskId);
+      const row=this.store.records.coordinationProgress.scopedBatch(source.coordinationDispatchId, workerSessionId);
       if(row?.progress_batch_id)candidates.add(row.progress_batch_id);
     }
     if (request?.related_request_id && request.relation === "supplement") {
-      for(const row of this.store.records.coordinationProgress.ownerBatches(request.related_request_id, ownerId, taskId))
+      for(const row of this.store.records.coordinationProgress.ownerBatches(request.related_request_id, ownerId, workerSessionId))
         if(row.progress_batch_id)candidates.add(row.progress_batch_id);
     }
-    const valid=[...candidates].filter(id=>{const b=this.batch(id);return b?.parent_task_id===taskId && b.source_session_id===ownerId;});
+    const valid=[...candidates].filter(id=>{const b=this.batch(id);return b?.parent_worker_session_id===workerSessionId && b.source_session_id===ownerId;});
     // Multiple batches retain separate progress; never guess or block execution.
     return valid.length===1 ? valid[0] : null;
   }
-  annotateHostReports(source,ownerId,taskId,content) {
+  annotateHostReports(source,ownerId,workerSessionId,content) {
     const ids=this.reportDispatches(source);if(!ids?.length)return;
-    const batches=new Set(ids.map(id=>this.store.records.coordinationProgress.scopedBatch(id, taskId)?.progress_batch_id).filter(Boolean));
+    const batches=new Set(ids.map(id=>this.store.records.coordinationProgress.scopedBatch(id, workerSessionId)?.progress_batch_id).filter(Boolean));
     for(const id of batches){const batch=this.batch(id);if(batch?.source_session_id===ownerId)this.annotate(id,{...content,reportDispatchIds:ids});}
   }
   reportBatch(source,parentSessionId){
@@ -337,10 +337,10 @@ export class CoordinationProgressService {
     }
     if(source?.type==='session_channel' && source.senderSessionId){
       const route=this.store.getLogicalSession(source.senderSessionId),sender=route&&this.store.getSession(route.legacySessionId);
-      if(!sender?.taskId)return null;
-      const child=this.store.getTask(sender.taskId);
+      if(!sender?.workerSessionId)return null;
+      const child=this.store.getWorkerSession(sender.workerSessionId);
       const row=this.store.records.coordinationProgress.batchForPlan(parentSessionId, child?.id??'');
-      return row && row.parent_task_id===child?.parent_task_id ? row.batch_id:null;
+      return row && row.parent_worker_session_id===child?.parent_logical_session_id ? row.batch_id:null;
     }
     return null;
   }
@@ -360,7 +360,7 @@ export class CoordinationProgressService {
         const row=records.summaryBody(route.logicalSessionId, `summary-plan:${batchId}`);
         return {text:offset===0?row?.body??'暂无汇总报告':'',nextOffset:null};
       }
-      message=records.storedReport(item.reportMessageId,item.taskId);
+      message=records.storedReport(item.reportMessageId,item.workerSessionId);
     } else {
       this.assertBatchOwner(route,batchId);
       if(assignmentId?.startsWith('child-result:')){
@@ -368,7 +368,7 @@ export class CoordinationProgressService {
       } else {
         const row=records.reportMessages(batchId,assignmentId);
         if(!row?.report_message_id)fail();
-        message=records.storedReport(row.report_message_id,row.task_id);
+        message=records.storedReport(row.report_message_id,row.worker_session_id);
       }
     }
     if(!message)fail();
@@ -378,7 +378,7 @@ export class CoordinationProgressService {
   }
   assertBatchOwner(route,batchId){
     const batch=this.batch(batchId);if(!batch||batch.source_session_id!==route?.logicalSessionId||route.archived)fail();
-    const session=this.store.getSession(route.legacySessionId);if(!session||session.archived||session.deletedAt||session.taskId!==batch.parent_task_id)fail();
+    const session=this.store.getSession(route.legacySessionId);if(!session||session.archived||session.deletedAt||session.workerSessionId!==batch.parent_worker_session_id)fail();
     return batch;
   }
   page(sessionId,batchId,offset=0){

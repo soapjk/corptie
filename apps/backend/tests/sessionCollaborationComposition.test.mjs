@@ -17,7 +17,7 @@ test("production collaboration port resolves startup lazily and preserves argume
   assert.equal(reads, 0);
   (await assert.rejects(async () => (await port.getSessionBinding("logical:one")), { code: "START_REFERENCE_INVALID" }));
   (await assert.rejects(async () => (await port.start({})), { code: "CAPABILITY_UNAVAILABLE" }));
-  const command = { taskId: "task:one" }, proof = { status: "ready" };
+  const command = { workerSessionId: "task:one" }, proof = { status: "ready" };
   service = {
     start(input) { assert.equal(this, service); assert.equal(input, command); return Promise.resolve(proof); },
     getSessionBinding(id) { assert.equal(this, service); assert.equal(id, "logical:one"); return proof; }

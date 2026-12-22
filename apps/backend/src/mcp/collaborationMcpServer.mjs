@@ -15,7 +15,7 @@ async function main() {
       sessionId: process.env.CORPTIE_SESSION_ID,
       providerBindingId: required(process.env.CORPTIE_PROVIDER_BINDING_ID, "CORPTIE_PROVIDER_BINDING_ID"),
       projectId: process.env.CORPTIE_PROJECT_ID ?? process.env.CORPTIE_WORK_ID,
-      taskId: process.env.CORPTIE_TASK_ID
+      workerSessionId: process.env.CORPTIE_WORKER_SESSION_ID
     }
   });
   await createCatalogBackedMcpServer({ client }).connect(new StdioServerTransport());

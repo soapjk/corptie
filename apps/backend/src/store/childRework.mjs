@@ -1,6 +1,6 @@
+import { ordinaryWorker } from "./coordinationWorkerSession.mjs";
 import { manualChildHold, MANUAL_CHILD_STOP } from "../application/manualChildStop.mjs";
 import { DELIVERY_RECEIPT_MISSING } from "../domain/childDeliveryReceipt.mjs";
-import { readTaskResource } from "./repositories/sessionOwnershipRepository.mjs";
 
 // Input revision alone does not change on a retry of the same snapshot.
 export function reworkVersion(operation) {
@@ -10,33 +10,33 @@ export function reworkVersion(operation) {
 export function reversibleReclamation(store, operation) {
   if (!operation || operation.state !== "blocked" || !["code","artifacts"].includes(operation.phase)
       || [MANUAL_CHILD_STOP, DELIVERY_RECEIPT_MISSING].includes(operation.errorCode)) return null;
-  const { taskId, parentTaskId, operationId, progress } = operation;
+  const { workerSessionId, parentWorkerSessionId, operationId, progress } = operation;
   if (progress.deletionOperationId || progress.previousDeletionOperationId || progress.cleanupAttempt
       || progress.executionStopped || progress.artifactsDelivered || progress.artifacts?.length
-      || progress.preserveStartup || progress.completedAt || manualChildHold(store,taskId)) return null;
-  const task = readTaskResource(store.selectOne.bind(store), taskId);
-  const parent = store.getTask(parentTaskId);
-  if (!task || !parent || task.parent_task_id !== parent.id || task.project_id !== parent.project_id
+      || progress.preserveStartup || progress.completedAt || manualChildHold(store,workerSessionId)) return null;
+  const task = store.getWorkerSession(workerSessionId);
+  const parent = store.getWorkerSession(parentWorkerSessionId);
+  if (!task || !parent || task.parent_logical_session_id !== parent.id || task.project_id !== parent.project_id
       || operation.projectId !== parent.project_id || parent.archived || parent.deletion_status
       || task.deletion_status || task.deletion_worktree_removed_at || task.archived
-      || task.creation_state !== "ready" || !task.current_session_id) return null;
-  const receipt = store.selectOne("SELECT * FROM child_reclamation_receipts WHERE task_id=?", [taskId]);
-  const review = store.selectOne("SELECT * FROM coordination_shadow_reclamation WHERE task_id=?", [taskId]);
+      || task.creation_state !== "ready" || !task.legacy_session_id) return null;
+  const receipt = store.selectOne("SELECT * FROM child_reclamation_receipts WHERE worker_session_id=?", [workerSessionId]);
+  const review = store.selectOne("SELECT * FROM coordination_shadow_reclamation WHERE worker_session_id=?", [workerSessionId]);
   if (receipt && (receipt.operation_id !== operationId || receipt.phase !== "delivery"
-      || receipt.completed_at || receipt.parent_task_id !== parent.id)) return null;
+      || receipt.completed_at || receipt.parent_worker_session_id !== parent.id)) return null;
   if (review && (review.phase !== "delivery" || operation.actor.type !== "shadow_session"
       || operation.actor.id !== review.shadow_session_id
-      || operation.approvalOperationId !== review.report_id + ":" + taskId)) return null;
+      || operation.approvalOperationId !== review.report_id + ":" + workerSessionId)) return null;
   if (!receipt && !review && task.completion_operation_id !== operation.approvalOperationId) return null;
   if (task.lifecycle_state === "done" && task.completion_operation_id !== operation.approvalOperationId) return null;
   if (store.selectOne(`SELECT 1 FROM child_delivery_interruptions WHERE operation_id=?
-      UNION ALL SELECT 1 FROM task_deletion_operations WHERE task_id=?
-      UNION ALL SELECT 1 FROM child_artifact_cleanup_files WHERE task_id=?
+      UNION ALL SELECT 1 FROM session_deletion_operations WHERE worker_session_id=?
+      UNION ALL SELECT 1 FROM child_artifact_cleanup_files WHERE worker_session_id=?
       UNION ALL SELECT 1 FROM worktree_cleanup_claims WHERE operation_id=? OR worktree_id IN
-        (SELECT worktree_id FROM task_delivery_worktrees WHERE task_id=?)
-      UNION ALL SELECT 1 FROM child_task_delivery_operations WHERE child_task_id=? AND state<>'superseded'
-        AND rowid>(SELECT rowid FROM child_task_delivery_operations WHERE operation_id=?) LIMIT 1`,
-      [operationId, taskId, taskId, operationId, taskId, taskId, operationId])) return null;
+        (SELECT worktree_id FROM session_delivery_worktrees WHERE worker_session_id=?)
+      UNION ALL SELECT 1 FROM child_session_delivery_operations WHERE child_worker_session_id=? AND state<>'superseded'
+        AND rowid>(SELECT rowid FROM child_session_delivery_operations WHERE operation_id=?) LIMIT 1`,
+      [operationId, workerSessionId, workerSessionId, operationId, workerSessionId, workerSessionId, operationId])) return null;
   for (const pin of operation.snapshot.artifacts ?? []) {
     if (store.selectOne("SELECT 1 FROM artifact_ownership_operations WHERE idempotency_key=?",
       [`child-delivery:${operationId}:${pin.artifactId}`])) return null;
@@ -58,8 +58,8 @@ export function withdrawReclamation(service, operationId, version, actor, dispat
   const reversible = reversibleReclamation(store, current);
   if (!reversible) throw refusal("CHILD_RECLAMATION_NOT_REVERSIBLE","无法确认资源尚未清理，已保留回收保护。");
   const {task, receipt, review} = reversible;
-  const previous = store.selectOne(`SELECT dispatch_id FROM task_coordination_dispatches
-    WHERE target_task_id=? AND dispatch_id IS NOT ? AND json_extract(request_json,'$.action') IN ('send','create')
+  const previous = store.selectOne(`SELECT dispatch_id FROM session_coordination_dispatches
+    WHERE target_worker_session_id=? AND dispatch_id IS NOT ? AND json_extract(request_json,'$.action') IN ('send','create')
       AND status='completed' ORDER BY rowid DESC LIMIT 1`,[task.id,dispatchId]);
   const withdrawal = { actor, dispatchId, version, at:new Date().toISOString(),
     previousDispatchId:previous?.dispatch_id, receipt, review };
@@ -69,17 +69,17 @@ export function withdrawReclamation(service, operationId, version, actor, dispat
   // Keep the immutable operation and its old receipt for audit. Release only
   // this revision's live claim. Recovery must never re-admit an earlier request.
   store.db.run("DELETE FROM coordination_waits WHERE owner=?", [operationId]);
-  if (receipt) store.db.run("DELETE FROM child_reclamation_receipts WHERE task_id=? AND operation_id=?", [task.id,operationId]);
-  if (review) store.db.run("DELETE FROM coordination_shadow_reclamation WHERE task_id=? AND report_id=?", [task.id,review.report_id]);
-  store.db.run(`UPDATE task_coordination_dispatches SET status='cancelled',error_code='CHILD_RECLAMATION_WITHDRAWN',
-    error_message=?,updated_at=? WHERE target_task_id=? AND json_extract(request_json,'$.action')='request_reclamation'
+  if (receipt) store.db.run("DELETE FROM child_reclamation_receipts WHERE worker_session_id=? AND operation_id=?", [task.id,operationId]);
+  if (review) store.db.run("DELETE FROM coordination_shadow_reclamation WHERE worker_session_id=? AND report_id=?", [task.id,review.report_id]);
+  store.db.run(`UPDATE session_coordination_dispatches SET status='cancelled',error_code='CHILD_RECLAMATION_WITHDRAWN',
+    error_message=?,updated_at=? WHERE target_worker_session_id=? AND json_extract(request_json,'$.action')='request_reclamation'
     AND status<>'cancelled'`, [retired.errorMessage,withdrawal.at,task.id]);
   if (task.lifecycle_state === "done") {
-    store.db.run(`UPDATE tasks SET lifecycle_state='in_progress',completion_operation_id=NULL,
-      completion_source_type=NULL,updated_at=? WHERE id=? AND completion_operation_id=?`,
+    store.db.run(`UPDATE logical_sessions AS t SET lifecycle_state='in_progress',completion_operation_id=NULL,
+      completion_source_type=NULL,updated_at=? WHERE t.logical_session_id=? AND ${ordinaryWorker()} AND completion_operation_id=?`,
       [withdrawal.at,task.id,current.approvalOperationId]);
   }
-  service.onEvent("TaskChanged",{action:"child-delivery-state",entity:store.getTask(task.id),delivery:service.present(retired)});
+  service.onEvent("WorkerSessionChanged",{action:"child-delivery-state",entity:store.getWorkerSession(task.id),delivery:service.present(retired)});
   return retired;
 }
 

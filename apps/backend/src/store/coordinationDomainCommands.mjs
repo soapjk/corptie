@@ -1,3 +1,4 @@
+import { ordinaryWorker, workerIncludingDeleted } from "./coordinationWorkerSession.mjs";
 import { scheduledRunRejection } from "./scheduledSessionEventDomain.mjs";
 import { recoverRejectedInstruction } from "./coordinationReassignment.mjs";
 import { isUnstartedChild, unstartedChildFailure } from "./unstartedChildCreation.mjs";
@@ -68,7 +69,7 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
   channelMailbox.sessionMailbox = mailbox;
   const checklists = new ExecutionChecklistService({ store, changed: value => {
     const sessionId = store.getLogicalSession(value.logicalSessionId)?.legacySessionId;
-    emitEvent("ExecutionChecklistChanged", { taskId: value.taskId, revision: value.revision,
+    emitEvent("ExecutionChecklistChanged", { workerSessionId: value.workerSessionId, revision: value.revision,
       checklist: checklists.display(value, false) }, { sessionId });
     continuations.changed(value);
   } });
@@ -76,8 +77,8 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
     interrupt: (sessionId, evidence) => effect("verification.interrupt", { sessionId, ...evidence }, { sessionId, ...evidence }),
     changed: value => {
       if (value.instructionId) {
-        for (const row of store.selectAll("SELECT DISTINCT executor_task_id FROM verification_budget_charges WHERE instruction_id=? AND executor_task_id IS NOT NULL",[value.instructionId]))
-          dispatch.progress.scheduleTask(row.executor_task_id);
+        for (const row of store.selectAll("SELECT DISTINCT executor_worker_session_id FROM verification_budget_charges WHERE instruction_id=? AND executor_worker_session_id IS NOT NULL",[value.instructionId]))
+          dispatch.progress.scheduleWorkerSession(row.executor_worker_session_id);
       }
       if (value.sessionId && !value.paused) {
         const sessionId = store.getLogicalSession(value.sessionId)?.legacySessionId;
@@ -108,8 +109,8 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
   const collaboration = new SessionCollaborationService({ store, databaseOnly: true,
     projectService: project.projectService, collaborationCore: core, channels, defaultProviderId:options.defaultProviderId, artifactService: options.artifactDomain?.service ?? options.artifactDomain ?? null });
   const dispatch = new TaskCoordinationDatabaseService({ store, collaboration, mailbox, shadow, emitEvent,
-    changed: taskId => { if (taskId) emitEvent("TaskChanged", { taskId, action: "coordination-state",
-      entity: { ...store.getTask(taskId), coordinationDispatches: store.listTaskCoordinationDispatches(taskId) } }); } });
+    changed: workerSessionId => { if (workerSessionId) emitEvent("WorkerSessionChanged", { workerSessionId, action: "coordination-state",
+      entity: { ...store.getWorkerSession(workerSessionId), coordinationDispatches: store.listWorkerSessionCoordinationDispatches(workerSessionId) } }); } });
   const continuations = new ExecutionChecklistContinuationService({ store, checklists, mailbox,
     coordinator: dispatch, budget, emitEvent });
   const decisions = new CoordinationDecisionService({ store, shadow, mailbox, continuations, emitEvent });
@@ -126,19 +127,19 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
   turns.requests=requests;dispatch.requests=requests;dispatch.unresolvedReviewError=mainId=>turns.recoverableShadowReviews(mainId).next().value?.code;
   const progress = dispatch.progress;
   Object.assign(shadow, { decisions, continuations, checklists, progress });
-  shadow.recovered=mainId=>{
-    shadow.reconcileMailbox(mailbox, mainId);
+  shadow.recovered=(mainId,previousShadowId)=>{
+    shadow.reconcileMailbox(mailbox, mainId, false, previousShadowId);
     // A stopped child may have no dispatch (e.g. a resumed instruction).
     // Reuse the same operation and its original idempotent notice.
-    const parentId=shadow.forMain(mainId)?.parent_task_id;
-    if(parentId)for(const row of store.selectAll(`SELECT a.task_id FROM tasks t JOIN agent_operations a
-      ON a.rowid=(SELECT rowid FROM agent_operations WHERE session_id=t.current_session_id ORDER BY created_at DESC,rowid DESC LIMIT 1)
-      WHERE t.parent_task_id=? AND t.archived=0 AND t.deletion_status IS NULL
+    const parentId=shadow.forMain(mainId)?.parent_worker_session_id;
+    if(parentId)for(const row of store.selectAll(`SELECT a.operation_id FROM logical_sessions t JOIN agent_operations a
+      ON a.rowid=(SELECT rowid FROM agent_operations WHERE session_id=t.legacy_session_id ORDER BY created_at DESC,rowid DESC LIMIT 1)
+      WHERE t.parent_logical_session_id=? AND ${ordinaryWorker()} AND t.deleted_at IS NULL AND t.archived=0 AND t.deletion_status IS NULL
         AND a.status IN ('completed','cancelled','failed')
-        AND NOT EXISTS(SELECT 1 FROM task_coordination_dispatches d WHERE d.operation_id=a.task_id)
-        AND NOT EXISTS(SELECT 1 FROM session_mailbox_messages m WHERE m.source_type='background' AND m.source_id=a.task_id
-          AND json_extract(m.authorization_json,'$.observedOperationId')=a.task_id)`,[parentId])){
-      dispatch.observeChildOperation(store.getAgentTask(row.task_id));
+        AND NOT EXISTS(SELECT 1 FROM session_coordination_dispatches d WHERE d.operation_id=a.operation_id)
+        AND NOT EXISTS(SELECT 1 FROM session_mailbox_messages m WHERE m.source_type='background' AND m.source_id=a.operation_id
+          AND json_extract(m.authorization_json,'$.observedOperationId')=a.operation_id)`,[parentId])){
+      dispatch.observeChildOperation(store.getAgentTask(row.operation_id));
     }
     dispatch.scheduleReports();shadow.scheduleRequests(mainId);
     effect('decision.recover',{mainId,after:''});
@@ -150,21 +151,21 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
   dispatch.verificationBudget = budget;
   dispatch.childDelivery = childDelivery;
   childDelivery.onCommitReleased = (repositoryId,worktreeId) => {
-    for (const row of store.selectAll(`SELECT * FROM task_coordination_dispatches WHERE status='waiting_workspace'
+    for (const row of store.selectAll(`SELECT * FROM session_coordination_dispatches WHERE status='waiting_workspace'
         AND error_code IN ('REPOSITORY_BUSY','REPOSITORY_COMMIT_IN_PROGRESS')`))
       dispatch.resumeWorkspace(row,{repositoryId,worktreeId});
   };
   childDelivery.onDelivered = (operation,reclaimPending) => {
     if (isSelfDelivery(operation)) dispatch.finishSelfDelivery(operation,reclaimPending);
-    dispatch.resumeAfterDelivery(operation.parentTaskId, operation.taskId);
+    dispatch.resumeAfterDelivery(operation.parentWorkerSessionId, operation.workerSessionId);
     // Reclamation records its receipt before purge. A retained child has no
     // purge callback, so queue the dependent work with its completion commit.
     if (operation.progress.purpose === "deliver_only") continuations.scheduleDeliveredChild(operation);
   };
-  childReclamation.onPurged = taskId => {
-    progress.scheduleTask(taskId);
-    const receipt=store.selectOne("SELECT parent_task_id FROM child_reclamation_receipts WHERE task_id=? AND completed_at IS NOT NULL",[taskId]);
-    if (receipt) dispatch.resumeAfterDelivery(receipt.parent_task_id,taskId);
+  childReclamation.onPurged = workerSessionId => {
+    progress.scheduleWorkerSession(workerSessionId);
+    const receipt=store.selectOne("SELECT parent_worker_session_id FROM child_reclamation_receipts WHERE worker_session_id=? AND completed_at IS NOT NULL",[workerSessionId]);
+    if (receipt) dispatch.resumeAfterDelivery(receipt.parent_worker_session_id,workerSessionId);
   };
   mailbox.onDispatchFailure = operation => {
     const id = operation.source?.coordinationDispatchId;
@@ -205,7 +206,7 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
     dispatchId, generation: JSON.parse(dispatch.get(dispatchId)?.request_json??"{}").executionGeneration??0 });
   shadow.scheduleRecovery = (mainId, settings = {}) => effect("shadow.recover", { mainId, ...settings });
   shadow.scheduleRequests = (mainId, cursor = null) => effect("shadow.requests", { mainId, cursor });
-  shadow.deliverChild = taskId => effect("shadow.deliver_child", { taskId }, {taskId,reportId:store.selectOne("SELECT report_id FROM coordination_shadow_reclamation WHERE task_id=?",[taskId])?.report_id??null});
+  shadow.deliverChild = workerSessionId => effect("shadow.deliver_child", { workerSessionId }, {workerSessionId,reportId:store.selectOne("SELECT report_id FROM coordination_shadow_reclamation WHERE worker_session_id=?",[workerSessionId])?.report_id??null});
   budget.cancelProcess = instructionId => effect("verification.cancel_process", { instructionId });
   channels.resolveDelegatedRecipient = envelope => shadow.channelRecipient(envelope);
   mailbox.resolveAutomationRecipient = (operation, probe = false) => {
@@ -226,8 +227,8 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
   };
   mailbox.reconcileCoordination = (operation, probe) => {
     if (!["shadow_request", "shadow_requirement", "shadow_report", "parent_report", "shadow_decision", "shadow_delivery_blocked"].includes(operation.source?.coordinationPurpose)) return;
-    const session = store.getSession(operation.sessionId), task = session?.taskId && store.getTask(session.taskId);
-    const main = task?.current_session_id && store.getLogicalSessionByLegacySessionId(task.current_session_id);
+    const session = store.getSession(operation.sessionId), task = session?.workerSessionId && store.getWorkerSession(session.workerSessionId);
+    const main = task?.legacy_session_id && store.getLogicalSessionByLegacySessionId(task.legacy_session_id);
     if (main) return shadow.reconcileMailbox(mailbox, main.logicalSessionId, probe);
   };
   mailbox.validateExternal = (row, authorization) => validateExternal(store,
@@ -249,7 +250,7 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
       }
 
       if (operation.service === "shadow") {
-        if (["reconcileMailbox", "recover"].includes(operation.serviceMethod)) args = [mailbox, ...args];
+        if (["reconcileMailbox", "recover"].includes(operation.serviceMethod)) args = [mailbox, args[0]];
         else if (operation.serviceMethod === "admit") args = [...args, mailbox];
         else if (operation.serviceMethod === "answer") args = [...args, mailbox];
         else if (["deliverRequest", "restoreUnstartedDeliveryNotice"].includes(operation.serviceMethod)) args = [args[0], mailbox];
@@ -280,8 +281,11 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
   handlers.recoverCoordinationShadowReviews=mainId=>{const queued=[];const count=turns.recoverPendingShadowReviews(mainId,(sessionId,operationId)=>queued.push({sessionId,operationId}));return {queued,count};};
   handlers.readCoordinationStartupPage=({afterId="",limit=100}={})=>{
     const count=Math.max(1,Math.min(100,Number(limit)||100));
-    const rows=store.selectAll("SELECT id,current_session_id FROM tasks WHERE id>? AND coordination_enabled=1 AND archived=0 AND current_session_id IS NOT NULL AND EXISTS (SELECT 1 FROM agent_operations op WHERE op.session_id=tasks.current_session_id AND op.kind='user' AND op.status='queued') ORDER BY id LIMIT ?",[afterId,count]);
-    return {logicalSessionIds:rows.map(row=>store.getLogicalSessionByLegacySessionId(row.current_session_id)?.logicalSessionId).filter(Boolean),nextCursor:rows.length===count?rows.at(-1).id:null};
+    const rows=store.selectAll(`SELECT t.logical_session_id AS id FROM logical_sessions t
+      WHERE t.logical_session_id>? AND ${ordinaryWorker()} AND t.coordination_enabled=1 AND t.archived=0 AND t.deleted_at IS NULL
+      AND EXISTS (SELECT 1 FROM agent_operations op WHERE op.session_id=t.legacy_session_id AND op.kind='user' AND op.status='queued')
+      ORDER BY t.logical_session_id LIMIT ?`,[afterId,count]);
+    return {logicalSessionIds:rows.map(row=>row.id),nextCursor:rows.length===count?rows.at(-1).id:null};
   };
   handlers.scheduleSessionMailboxWake=(sessionId,operationId=null)=>{
     const logical=mailbox.logical(sessionId);
@@ -298,22 +302,22 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
     if(actor?.type!=='user' || !(actor.id==='user:local-macos'||/^user:paired-device:[A-Za-z0-9_:-]{1,128}$/.test(actor.id)))fail('TASK_DELETE_FORBIDDEN',403);
     return store.runInTransaction(()=>{
       const retired = withdrawReclamation(childDelivery,operationId,version,{type:"user",id:actor.id});
-      progress.scheduleTask(retired.taskId);
+      progress.scheduleWorkerSession(retired.workerSessionId);
       return childDelivery.present(retired);
     });
   };
-  handlers.requestNativeChildReclamation=(taskId,actor,preserve=null,expectedParentId=null)=>{
+  handlers.requestNativeChildReclamation=(workerSessionId,actor,preserve=null,expectedParentId=null)=>{
     if(actor?.type!=='user' || !(actor.id==='user:local-macos'||/^user:paired-device:[A-Za-z0-9_:-]{1,128}$/.test(actor.id)))fail('TASK_DELETE_FORBIDDEN',403);
     return store.runInTransaction(()=>{
-      const child=store.selectOne('SELECT parent_task_id FROM tasks WHERE id=?',[taskId]);
-      const parent=child?.parent_task_id && store.getTask(child.parent_task_id);
+      const child=workerIncludingDeleted(store,workerSessionId);
+      const parent=child?.parent_logical_session_id && store.getWorkerSession(child.parent_logical_session_id);
       if(!parent || expectedParentId && parent.id!==expectedParentId)fail('CHILD_DELIVERY_SCOPE_INVALID');
-      const receipt=childDelivery.admitReclamation({taskId,parentId:parent.id,actor});
-      if (receipt.skipped && !preserve) return {operationId:null,batchId:null,taskId,skipped:true,
+      const receipt=childDelivery.admitReclamation({workerSessionId,parentId:parent.id,actor});
+      if (receipt.skipped && !preserve) return {operationId:null,batchId:null,workerSessionId,skipped:true,
         errorCode:receipt.error_code,errorMessage:receipt.error_message};
       if (preserve) {
         const op=childDelivery.getOperation(receipt.operation_id);
-        if (op?.operationId !== preserve.operationId || unboundStartupId(store,store.getTask(taskId)) !== preserve.startupId)
+        if (op?.operationId !== preserve.operationId || unboundStartupId(store,store.getWorkerSession(workerSessionId)) !== preserve.startupId)
           fail('STARTUP_CLEANUP_SCOPE_CHANGED');
         if (!op.progress.preserveStartup) {
           if (op.state !== 'blocked' || op.errorCode !== 'STARTUP_ALLOCATION_PATH_MISSING') fail('STARTUP_CLEANUP_SCOPE_CHANGED');
@@ -322,32 +326,32 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
         }
       }
       // The parent timeline is an optional destination for progress, independent of user authorization.
-      const route=parent.current_session_id && store.getLogicalSessionByLegacySessionId(parent.current_session_id);
+      const route=parent.legacy_session_id && store.getLogicalSessionByLegacySessionId(parent.legacy_session_id);
       let batchId=null;
       if(route && !route.archived){
-        const batch=progress.ensure({parent,logicalSessionId:route.logicalSessionId},`native-reclamation:${taskId}`);
-        store.db.run(`INSERT OR IGNORE INTO coordination_progress_assignments(batch_id,assignment_id,task_id,created_at,state_json)
-          VALUES(?,?,?,?,?)`,[batch.batch_id,taskId,taskId,batch.created_at,JSON.stringify({reclamationRequested:true})]);
+        const batch=progress.ensure({parent,logicalSessionId:route.logicalSessionId},`native-reclamation:${workerSessionId}`);
+        store.db.run(`INSERT OR IGNORE INTO coordination_progress_assignments(batch_id,assignment_id,worker_session_id,created_at,state_json)
+          VALUES(?,?,?,?,?)`,[batch.batch_id,workerSessionId,workerSessionId,batch.created_at,JSON.stringify({reclamationRequested:true})]);
         progress.schedule(batch.batch_id);
         batchId=batch.batch_id;
       }
-      return {operationId:receipt.operation_id,batchId,taskId};
+      return {operationId:receipt.operation_id,batchId,workerSessionId};
     });
   };
-  handlers.retryChildModelReview=(taskId,dispatchId,actor)=>{
+  handlers.retryChildModelReview=(workerSessionId,dispatchId,actor)=>{
     if(actor?.type!=='user' || !(actor.id==='user:local-macos'||/^user:paired-device:[A-Za-z0-9_:-]{1,128}$/.test(actor.id)))fail('TASK_DELETE_FORBIDDEN',403);
     return store.runInTransaction(()=>{
-      const row=dispatch.get(dispatchId),child=store.getTask(taskId);
-      if(!child || child.deletion_status || row?.target_task_id!==taskId || row.parent_task_id!==child.parent_task_id
-        || !['CHILD_REVIEW_FAILED','CHILD_REVIEW_NEEDS_ACTION'].includes(row.error_code) || !shadow.allowsModelReview(taskId)
-        || store.selectOne('SELECT 1 FROM child_reclamation_receipts WHERE task_id=?',[taskId])
-        || store.selectOne('SELECT 1 FROM task_coordination_dispatches WHERE target_task_id=? AND rowid>(SELECT rowid FROM task_coordination_dispatches WHERE dispatch_id=?) LIMIT 1',[taskId,dispatchId]))
+      const row=dispatch.get(dispatchId),child=store.getWorkerSession(workerSessionId);
+      if(!child || child.deletion_status || row?.target_worker_session_id!==workerSessionId || row.parent_worker_session_id!==child.parent_logical_session_id
+        || !['CHILD_REVIEW_FAILED','CHILD_REVIEW_NEEDS_ACTION'].includes(row.error_code) || !shadow.allowsModelReview(workerSessionId)
+        || store.selectOne('SELECT 1 FROM child_reclamation_receipts WHERE worker_session_id=?',[workerSessionId])
+        || store.selectOne('SELECT 1 FROM session_coordination_dispatches WHERE target_worker_session_id=? AND rowid>(SELECT rowid FROM session_coordination_dispatches WHERE dispatch_id=?) LIMIT 1',[workerSessionId,dispatchId]))
         fail('CHILD_REVIEW_CHANGED');
-      store.db.run("UPDATE task_coordination_dispatches SET report_generation=report_generation+1 WHERE dispatch_id=?",[dispatchId]);
+      store.db.run("UPDATE session_coordination_dispatches SET report_generation=report_generation+1 WHERE dispatch_id=?",[dispatchId]);
       dispatch.update(dispatchId,{status:'completed',error_code:null,error_message:null,report_message_id:null,
         runtime_json:JSON.stringify({...JSON.parse(row.runtime_json),retryReview:true})});
       dispatch.scheduleReports();
-      return {taskId};
+      return {workerSessionId};
     });
   };
   handlers.reconcileChildReclamationHistory=(parentId,requests,actor)=>{
@@ -357,7 +361,7 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
     for(const id of new Set(requests)){
       try {
         const row=dispatch.get(id);
-        if(row?.parent_task_id!==parentId || JSON.parse(row.request_json).action!=="request_reclamation"
+        if(row?.parent_worker_session_id!==parentId || JSON.parse(row.request_json).action!=="request_reclamation"
           || row.status==="cancelled")fail("CHILD_REQUEST_SUPERSEDED");
         dispatch.sourceContext(row);
         store.runInTransaction(()=>dispatch.handoffReclamation(row));
@@ -374,16 +378,17 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
       fail("TASK_DELETE_FORBIDDEN",403);
     return store.runInTransaction(()=>{
       const row=dispatch.get(dispatchId);
-      if (!row || row.parent_task_id!==parentId) fail("TASK_PARENT_OUTSIDE_SCOPE",403);
+      if (!row || row.parent_worker_session_id!==parentId) fail("TASK_PARENT_OUTSIDE_SCOPE",403);
       const {metadata,scope}=dispatch.sourceContext(row);
       if (scope.logicalSessionId!==row.source_session_id || row.updated_at!==updatedAt) fail("CHILD_REQUEST_CHANGED");
       const request=JSON.parse(row.request_json);
       if (action==="retry_creation" && request.action==="create" && row.status==="failed") {
-        const child=store.selectOne("SELECT id FROM tasks WHERE parent_task_id=? AND created_by_session_id=? AND idempotency_key=?",
+        const child=store.selectOne(`SELECT t.logical_session_id AS id FROM logical_sessions t WHERE parent_logical_session_id=?
+          AND created_by_session_id=? AND idempotency_key=? AND ${ordinaryWorker()}`,
           [parentId,row.source_session_id,"coordination:"+row.dispatch_id]);
         if (!child || !isUnstartedChild(store,child.id)) fail("CHILD_REQUEST_CHANGED");
         dispatch.retryDispatch(metadata,dispatchId);
-      } else if (action==="cancel_amendment" && request.action==="send" && request.taskId===row.target_task_id
+      } else if (action==="cancel_amendment" && request.action==="send" && request.workerSessionId===row.target_worker_session_id
           && !request.reassignment && !row.operation_id && !row.mailbox_message_id && !row.report_message_id
           && row.status==="waiting_dispatch" && row.error_code==="CHILD_RECLAMATION_IN_PROGRESS"
           && !store.selectOne("SELECT 1 FROM session_mailbox_messages WHERE source_id=? LIMIT 1",[dispatchId])) {
@@ -393,41 +398,40 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
     });
   };
   handlers.previewChildReclamationHistory=(parentId,after="")=>{
-    if(!store.getTask(parentId))fail("TASK_NOT_FOUND",404);
-    const rows=store.selectAll(`SELECT t.id taskId,t.title,t.deletion_status,r.phase,r.completed_at completedAt,
-      l.logical_session_id logicalSessionId,
+    if(!store.getWorkerSession(parentId))fail("TASK_NOT_FOUND",404);
+    const rows=store.selectAll(`SELECT t.logical_session_id workerSessionId,t.title,t.deletion_status,r.phase,r.completed_at completedAt,
+      CASE WHEN t.deleted_at IS NULL AND t.legacy_session_id IS NOT NULL THEN t.logical_session_id END logicalSessionId,
       retry.dispatch_id createId,retry.updated_at createUpdatedAt,
       amendment.dispatch_id amendmentId,amendment.updated_at amendmentUpdatedAt,
       substr(json_extract(amendment.request_json,'$.text'),1,300) amendmentPreview,
       d.operation_id operationId,d.state,COALESCE(r.error_message,d.error_message) reason,json_extract(d.progress_json,'$.gitJobId') gitJobId,
-      (SELECT x.mailbox_message_id FROM task_coordination_dispatches x WHERE x.target_task_id=t.id AND x.parent_task_id=t.parent_task_id ORDER BY x.rowid DESC LIMIT 1) mailboxId,
-      (SELECT x.dispatch_id FROM task_coordination_dispatches x WHERE x.target_task_id=t.id
-        AND x.parent_task_id=t.parent_task_id AND x.status<>'cancelled' AND json_extract(x.request_json,'$.action')='request_reclamation'
+      (SELECT x.mailbox_message_id FROM session_coordination_dispatches x WHERE x.target_worker_session_id=t.logical_session_id AND x.parent_worker_session_id=t.parent_logical_session_id ORDER BY x.rowid DESC LIMIT 1) mailboxId,
+      (SELECT x.dispatch_id FROM session_coordination_dispatches x WHERE x.target_worker_session_id=t.logical_session_id
+        AND x.parent_worker_session_id=t.parent_logical_session_id AND x.status<>'cancelled' AND json_extract(x.request_json,'$.action')='request_reclamation'
         ORDER BY x.rowid DESC LIMIT 1) requestId
-      FROM task_presentation t LEFT JOIN child_reclamation_receipts r ON r.task_id=t.id
-      LEFT JOIN logical_sessions l ON l.legacy_session_id=t.current_session_id AND l.deleted_at IS NULL
-      LEFT JOIN task_coordination_dispatches retry ON retry.dispatch_id=substr(t.idempotency_key,length('coordination:')+1)
+      FROM logical_sessions t LEFT JOIN child_reclamation_receipts r ON r.worker_session_id=t.logical_session_id
+      LEFT JOIN session_coordination_dispatches retry ON retry.dispatch_id=substr(t.idempotency_key,length('coordination:')+1)
         AND ${unstartedChildFailure}
-      LEFT JOIN task_coordination_dispatches amendment ON amendment.rowid=(SELECT a.rowid FROM task_coordination_dispatches a
-        WHERE a.parent_task_id=t.parent_task_id AND a.target_task_id=t.id AND a.status='waiting_dispatch'
+      LEFT JOIN session_coordination_dispatches amendment ON amendment.rowid=(SELECT a.rowid FROM session_coordination_dispatches a
+        WHERE a.parent_worker_session_id=t.parent_logical_session_id AND a.target_worker_session_id=t.logical_session_id AND a.status='waiting_dispatch'
         AND a.error_code='CHILD_RECLAMATION_IN_PROGRESS' AND a.operation_id IS NULL AND a.mailbox_message_id IS NULL
         AND a.report_message_id IS NULL AND json_extract(a.request_json,'$.action')='send'
         AND json_extract(a.request_json,'$.reassignment') IS NULL ORDER BY a.rowid DESC LIMIT 1)
-      LEFT JOIN child_task_delivery_operations d ON d.rowid=(SELECT o.rowid FROM child_task_delivery_operations o
-        WHERE o.child_task_id=t.id AND o.state<>'superseded' ORDER BY o.rowid DESC LIMIT 1)
-      WHERE t.parent_task_id=? AND t.id>? ORDER BY t.id LIMIT 51`,[parentId,after]);
-    return {items:rows.slice(0,50).map(row=>({...row,title:row.title||row.taskId,
+      LEFT JOIN child_session_delivery_operations d ON d.rowid=(SELECT o.rowid FROM child_session_delivery_operations o
+        WHERE o.child_worker_session_id=t.logical_session_id AND o.state<>'superseded' ORDER BY o.rowid DESC LIMIT 1)
+      WHERE t.parent_logical_session_id=? AND ${ordinaryWorker()} AND t.logical_session_id>? ORDER BY t.logical_session_id LIMIT 51`,[parentId,after]);
+    return {items:rows.slice(0,50).map(row=>({...row,title:row.title||row.workerSessionId,
       disposition:row.createId?'not_started':row.completedAt?'reclaimed':row.deletion_status==='deleted'?'purge_pending':
         row.state==='blocked'?'blocked':row.operationId?'existing_operation':row.requestId?'request_only':'no_reclamation_request'})),
-      nextCursor:rows.length>50?rows[49].taskId:null};
+      nextCursor:rows.length>50?rows[49].workerSessionId:null};
   };
-  handlers.readChildDeliveryTaskStatus=taskId=>{
-    const task=store.getTask(taskId);if(!task)fail('TASK_NOT_FOUND',404);
-    const latest=store.selectOne('SELECT operation_id FROM child_task_delivery_operations WHERE child_task_id=? ORDER BY rowid DESC LIMIT 1',[taskId]);
-    const lastDispatch=store.selectOne("SELECT dispatch_id,error_code FROM task_coordination_dispatches WHERE target_task_id=? ORDER BY rowid DESC LIMIT 1",[task.id]);
-    return {taskId:task.id,title:task.title,parentTaskId:task.parent_task_id??null,
+  handlers.readChildDeliveryWorkerSessionStatus=workerSessionId=>{
+    const task=store.getWorkerSession(workerSessionId);if(!task)fail('TASK_NOT_FOUND',404);
+    const latest=store.selectOne('SELECT operation_id FROM child_session_delivery_operations WHERE child_worker_session_id=? ORDER BY rowid DESC LIMIT 1',[workerSessionId]);
+    const lastDispatch=store.selectOne("SELECT dispatch_id,error_code FROM session_coordination_dispatches WHERE target_worker_session_id=? ORDER BY rowid DESC LIMIT 1",[task.id]);
+    return {workerSessionId:task.id,title:task.title,parentWorkerSessionId:task.parent_logical_session_id??null,
       retryReviewId:["CHILD_REVIEW_FAILED","CHILD_REVIEW_NEEDS_ACTION"].includes(lastDispatch?.error_code)?lastDispatch.dispatch_id:null,
-      canPreviewArtifacts:Boolean(task.parent_task_id&&!task.deletion_status),operation:latest?childDelivery.read(latest.operation_id):null};
+      canPreviewArtifacts:Boolean(task.parent_logical_session_id&&!task.deletion_status),operation:latest?childDelivery.read(latest.operation_id):null};
   };
   handlers.childDeliveryNotifyShadowBlocked=(id,updatedAt)=>{const operation=childDelivery.getOperation(id);if(operation?.state==='blocked'&&operation.updatedAt===updatedAt)return childDelivery.onShadowBlocked(operation);return null;};
   handlers.readExecutionChecklistTool=input=>{if(input.arguments?.action!=='get')fail('CHECKLIST_READ_ONLY');return executeChecklistTool(checklists,input);};
@@ -457,7 +461,7 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
   handlers.scheduleCoordinationShadowRequests = (mainId, cursor) => shadow.scheduleRequests(mainId, cursor);
   handlers.admitCoordinationShadowDelivery = input => {
     shadow.recordDelivery(input);
-    return shadow.deliverChild(input.taskId);
+    return shadow.deliverChild(input.workerSessionId);
   };
   handlers.readCoordinationDeliveryShadowOwner = operationId => {
     const operation = new ChildTaskDeliveryRepository(store).getOperation(operationId);
@@ -489,7 +493,7 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
   };
   handlers.admitVerificationExecution = ({ context, expected, executionId }) => {
     const scope = budget.current(context);
-    if (scope.bindingId !== expected?.bindingId || scope.turnId !== expected.turnId || scope.executorTaskId !== expected.executorTaskId || scope.executorSessionId !== expected.executorSessionId
+    if (scope.bindingId !== expected?.bindingId || scope.turnId !== expected.turnId || scope.executorWorkerSessionId !== expected.executorWorkerSessionId || scope.executorSessionId !== expected.executorSessionId
       || scope.instructionId !== expected.instructionId) fail("VERIFICATION_EXECUTION_CHANGED");
     return budget.reserve(scope, executionId);
   };
@@ -515,7 +519,7 @@ function validateExternal(store, { core, budget, continuations, decisions, shado
   if (authorization.purpose === "verification_continuation") {
     const operation = store.getAgentTask(row.operation_id), id = operation?.source?.verificationContinuation?.instructionId;
     const current = id && budget.read(id);
-    const session = operation && store.getSession(operation.sessionId), task = session?.taskId && store.getTask(session.taskId);
+    const session = operation && store.getSession(operation.sessionId), task = session?.workerSessionId && store.getWorkerSession(session.workerSessionId);
     if (!current || !task || !budget.taskCanManage(task.id, current) || !current.resumeOperationIds.includes(operation.taskId)) fail("VERIFICATION_RESUME_RETIRED");
     const link = operation.source?.checklistContinuation;
     if (link) continuations.validate(row, { ...authorization, planId: link.planId, generation: link.generation });
@@ -526,7 +530,7 @@ function validateExternal(store, { core, budget, continuations, decisions, shado
   if (authorization.purpose === "checklist_decision_answer") return decisions.validate(row, authorization);
   if (authorization.purpose === "shadow_request") return shadow.validateRequest(row, authorization);
   if (authorization.purpose === "shadow_delivery_blocked") return shadow.validateDeliveryEvent(row, authorization);
-  if (authorization.checklistTaskId) fail("CHECKLIST_CONTINUATION_RETIRED");
+  if (authorization.checklistWorkerSessionId) fail("CHECKLIST_CONTINUATION_RETIRED");
   if (authorization.coordinationDispatchId || authorization.observedOperationId) return dispatch.validateMailbox(row, authorization);
   if (row.source_type === "automation") {
     const task = store.getScheduledSessionTask(row.source_id);

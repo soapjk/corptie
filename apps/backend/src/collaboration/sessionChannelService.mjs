@@ -1,4 +1,5 @@
 import { createCollaborationTimelinePresentation } from "./collaborationTimelinePresentation.mjs";
+import { childManagementRelation } from "../application/childManagementRoute.mjs";
 import { coordinationDelegation } from "../domain/coordinationDelegation.mjs";
 import { requireAccess } from "../domain/sessionAuthorization.mjs";
 import { generatedEntityTitle } from "../domain/entityTitlePolicy.mjs";
@@ -46,7 +47,7 @@ export class SessionChannelService {
   }
 
   previewChannelRequest(input) {
-    // Only creating a missing Task and Session still needs a decision.
+    // Only creating a missing TaskSession still needs a decision.
     return input.recipientSessionId ? null : this.#requestChannel(input, true);
   }
 
@@ -59,6 +60,10 @@ export class SessionChannelService {
     const recipient = target?.logicalSessionId ?? null;
     if (recipient && (recipient === source || recipient === actor.executor.logicalSessionId)) {
       throw channelError("CHANNEL_SELF_TARGET_FORBIDDEN", "A Session cannot open a Channel to itself.");
+    }
+    const workerSessionId = optionalText(input.workerSessionId);
+    if (recipient && workerSessionId && (recipient !== workerSessionId || this.#activeSession(target).workerSessionId !== workerSessionId)) {
+      throw channelError("CHANNEL_TARGET_RESOURCE_MISMATCH", "The exact Channel recipient differs from worker_session_id.", 409);
     }
     const body = requiredText(input.body, "body");
     const idempotencyKey = channelMessageKey(actor, input.idempotencyKey);
@@ -98,7 +103,7 @@ export class SessionChannelService {
       deliveryIntent: normalizeDeliveryIntent(input.deliveryIntent),
       targetProjectId: optionalText(input.targetProjectId),
       sessionAgentId: optionalText(input.sessionAgentId),
-      taskId: optionalText(input.taskId),
+      workerSessionId,
       title: channelTitle(input, recipient),
       summary: optionalText(input.summary) ?? body,
       sourceContext: this.#resourceContext(actor.owner, actor.ownerSession)
@@ -147,7 +152,15 @@ export class SessionChannelService {
         throw channelError("CHANNEL_CONFIRMATION_RETIRED", "First-message confirmation has been retired.", 409);
       }
       const actor = this.#sender(request.requestingSessionId);
-      this.#activate(request, this.#requireLogicalSession(target.recipientSessionId, "recipientSessionId"), actor, evidence);
+      const recipient = this.#requireLogicalSession(target.recipientSessionId, "recipientSessionId");
+      const reserved = request.request.workerSessionId ?? request.request.reservedWorkerSessionId;
+      const session = recipient.legacySessionId && this.store.getSession(recipient.legacySessionId);
+      if (!reserved || recipient.logicalSessionId !== reserved || session?.workerSessionId !== reserved
+        || session.sessionKind !== "worker" || session.projectId !== request.request.targetProjectId
+        || session.agentId !== request.request.sessionAgentId || recipient.activeBinding?.state !== "active") {
+        throw channelError("CHANNEL_TARGET_RESOURCE_MISMATCH", "The confirmed Session differs from the reserved recipient.", 409);
+      }
+      this.#activate(request, recipient, actor, evidence);
     });
     return this.getRequest(requestId);
   }
@@ -390,6 +403,9 @@ export class SessionChannelService {
     if (envelope.channel.status !== "active") {
       throw channelError("CHANNEL_NOT_ACTIVE", `Channel ${envelope.channel.channelId} is ${envelope.channel.status}.`, 409);
     }
+    if (!this.resolveDelegatedRecipient && childManagementRelation(this.store, envelope.message.senderSessionId, envelope.message.recipientSessionId)) {
+      throw channelError("SHADOW_OWNER_UNAVAILABLE", "Parent and child messages require the summary Session.", 409);
+    }
     const delegatedRecipient = this.resolveDelegatedRecipient?.(envelope);
     const logical = this.#requireActiveLogicalSession(delegatedRecipient ?? envelope.message.recipientSessionId, "recipientSessionId");
     return {
@@ -471,7 +487,7 @@ export class SessionChannelService {
     return {
       sessionId: logical.logicalSessionId,
       projectId: session?.projectId ?? null,
-      taskId: session?.taskId ?? null,
+      workerSessionId: session?.workerSessionId ?? null,
       agentId: session?.agentId ?? this.collaborationCore.getAgentForSession(logical.logicalSessionId)?.agentId ?? null,
       repositoryId: logical.repositoryId ?? null,
       worktreeId: logical.activeWorkspaceId ?? null,
@@ -603,7 +619,7 @@ function sameChannelRequest(existing, input, recipientSessionId) {
     && (stored.inReplyToMessageId ?? null) === optionalText(input.inReplyToMessageId)
     && (stored.targetProjectId ?? null) === optionalText(input.targetProjectId)
     && (stored.sessionAgentId ?? null) === optionalText(input.sessionAgentId)
-    && (stored.taskId ?? null) === optionalText(input.taskId)
+    && (stored.workerSessionId ?? null) === optionalText(input.workerSessionId)
     && channelTitle(stored, recipientSessionId) === channelTitle(input, recipientSessionId)
     && (stored.summary ?? stored.body) === (optionalText(input.summary) ?? requiredText(input.body, "body"));
 }

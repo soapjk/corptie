@@ -7,13 +7,13 @@ function fixture() {
   const request = { requestingSessionId: "source", status: "pending" };
   const preparation = {
     prepareChannelRequestTarget: async before => { assert.equal(before, request); calls.push("prepare"); return { sessionId: "target" }; },
-    prepareTaskConfirmationTarget: async () => { calls.push("prepareTask"); return { sessionId: "target" }; }
+    prepareWorkerSessionConfirmationTarget: async () => { calls.push("prepareWorkerSession"); return { sessionId: "target" }; }
   };
   const commands = createCollaborationConfirmationCommands({
     collaborationCore: {
-      getTaskConfirmation: async () => ({ sourceSessionId: "source" }),
+      getWorkerSessionConfirmation: async () => ({ sourceSessionId: "source" }),
       confirmTaskConfirmation: async () => { calls.push("confirmTask"); return { sourceSessionId: "source" }; },
-      rejectTaskConfirmation: async () => { calls.push("rejectTask"); return { sourceSessionId: "source" }; }
+      rejectWorkerSessionConfirmation: async () => { calls.push("rejectWorkerSession"); return { sourceSessionId: "source" }; }
     },
     sessionChannelService: {
       getRequest: async () => request,

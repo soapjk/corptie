@@ -60,7 +60,7 @@ test(`${sessionKind}: catalog-to-HTTP Channel routing sends directly, reuses, an
     assert.equal(missing.error.details.resolution, "not_found");
     assert.equal(missing.error.details.nextAction, "corptie_sessions_discover");
 
-    value.store.updateTask("task:ambiguous", { title: "automation工具维护" });
+    value.store.updateWorkerSession("logical:ambiguous", { title: "automation工具维护" });
     const ambiguous = await measuredOpenError(value, {
       recipient_session_name: "@automation工具维护",
       body: "This should return candidates, not guess.",
@@ -155,15 +155,15 @@ async function fixture(sessionKind = "worker") {
     logicalSessionId: "logical:source", providerSessionId: "provider:source",
     sessionName: "source-session", agentId: source.agentId, sessionKind,
     projectId: sessionKind === "assistantChat" ? null : sourceProject.id,
-    taskId: sessionKind === "worker" ? "task:source" : null
+    workerSessionId: sessionKind === "worker" ? "logical:source" : null
   });
   bind(store, core, directory, {
     logicalSessionId: "logical:automation", providerSessionId: "provider:automation",
-    sessionName: "automation工具维护", agentId: target.agentId, projectId: targetProject.id, taskId: "task:automation"
+    sessionName: "automation工具维护", agentId: target.agentId, projectId: targetProject.id, workerSessionId: "logical:automation"
   });
   bind(store, core, directory, {
     logicalSessionId: "logical:ambiguous", providerSessionId: "provider:ambiguous",
-    sessionName: "another-session", agentId: target.agentId, projectId: targetProject.id, taskId: "task:ambiguous"
+    sessionName: "another-session", agentId: target.agentId, projectId: targetProject.id, workerSessionId: "logical:ambiguous"
   });
 
   const collaboration = new SessionCollaborationService({
@@ -188,7 +188,7 @@ async function fixture(sessionKind = "worker") {
   let calls = 0;
   const metadata = { sessionId: "provider:source", sessionKind,
     projectId: sessionKind === "assistantChat" ? null : sourceProject.id,
-    taskId: sessionKind === "worker" ? "task:source" : null };
+    workerSessionId: sessionKind === "worker" ? "logical:source" : null };
   const client = new CollaborationHttpClient({
     baseUrl: `http://127.0.0.1:${server.address().port}`,
     roleId: source.agentId,
@@ -209,12 +209,12 @@ async function fixture(sessionKind = "worker") {
 }
 
 function bind(store, core, directory, input) {
-  if (input.taskId) store.createTask({
-    id: input.taskId, projectId: input.projectId, title: input.sessionName, mainAgentId: input.agentId
+  if (input.workerSessionId) store.createWorkerSession({
+    id: input.workerSessionId, projectId: input.projectId, title: input.sessionName, mainAgentId: input.agentId
   }, { originType: "direct_user" });
   store.createSession({
     id: input.providerSessionId, title: input.sessionName, agentId: input.agentId,
-    sessionKind: input.sessionKind ?? "worker", projectId: input.projectId, taskId: input.taskId, cwd: directory
+    sessionKind: input.sessionKind ?? "worker", projectId: input.projectId, workerSessionId: input.workerSessionId, cwd: directory
   });
   store.createLogicalSessionRoute({
     logicalSessionId: input.logicalSessionId, legacySessionId: input.providerSessionId,

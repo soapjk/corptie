@@ -13,15 +13,15 @@ export const COORDINATION_PLAN_SCHEMA = {
       question:text,category:{enum:['engineering','business','authorization','external_input']},topicKey:{type:'string',maxLength:500},existingDecisionId:{type:['string','null']},
       stepIds:{type:'array',items:{type:'string'}},recommendation:{type:['string','null']},impact:{type:['string','null']},allowsText:{type:'boolean'},
       options:{type:'array',maxItems:12,items:{type:'object',additionalProperties:false,required:['id','label','description'],properties:{id:{type:'string'},label:{type:'string'},description:{type:'string'}}}}}},
-    continuationPlans:{type:'array',maxItems:200,items:{type:'object',additionalProperties:false,required:['stepId','action','resourceKind','resourceId','dependencyPlanId','taskId'],properties:{
-      stepId:{type:'string'},action:{enum:['reuse','wait','needs_user','dispatch']},resourceKind:{enum:['operation','dispatch','step','decision',null]},resourceId:{type:['string','null']},dependencyPlanId:{type:['string','null']},taskId:{type:['string','null']}}}},
-    progressUpdates:{type:"array",maxItems:10,items:{type:"object",additionalProperties:false,required:["taskId","summary","outcome"],
-      properties:{taskId:{type:"string",maxLength:512},summary:{type:"string",maxLength:240},outcome:{enum:["ready","needs_work","needs_input",null]}}}},
+    continuationPlans:{type:'array',maxItems:200,items:{type:'object',additionalProperties:false,required:['stepId','action','resourceKind','resourceId','dependencyPlanId','workerSessionId'],properties:{
+      stepId:{type:'string'},action:{enum:['reuse','wait','needs_user','dispatch']},resourceKind:{enum:['operation','dispatch','step','decision',null]},resourceId:{type:['string','null']},dependencyPlanId:{type:['string','null']},workerSessionId:{type:['string','null']}}}},
+    progressUpdates:{type:"array",maxItems:10,items:{type:"object",additionalProperties:false,required:["workerSessionId","summary","outcome"],
+      properties:{workerSessionId:{type:"string",maxLength:512},summary:{type:"string",maxLength:240},outcome:{enum:["ready","needs_work","needs_input",null]}}}},
     queries: { type:"array",maxItems:3,items:COORDINATION_READ_QUERY_SCHEMA },
     items: { type: "array", maxItems: 10, items: {
-      type: "object", additionalProperties: false, required: ["action", "taskId", "title", "text", "agentId", "evidence", "closeoutMode","reviewCriteria","checklistBinding","afterDeliveryOf"], properties: {
+      type: "object", additionalProperties: false, required: ["action", "workerSessionId", "title", "text", "agentId", "evidence", "closeoutMode","reviewCriteria","checklistBinding","afterDeliveryOf"], properties: {
         afterDeliveryOf:{type:["string","null"],minLength:1,maxLength:512},
-        action: { enum: ["create", "send", "request_reclamation", "deliver", "enable_auto_reclaim", "disable_auto_reclaim"] }, taskId: { type: ["string", "null"], maxLength: 512 },
+        action: { enum: ["create", "send", "request_reclamation", "deliver", "enable_auto_reclaim", "disable_auto_reclaim"] }, workerSessionId: { type: ["string", "null"], maxLength: 512 },
         title: { type: "string", maxLength: 120 }, text, agentId: { type: "string", maxLength: 512 },
         checklistBinding:{type:["object","null"],additionalProperties:false,required:["planId","stepId"],
           properties:{planId:{type:"string",minLength:1,maxLength:512},stepId:{type:"string",minLength:1,maxLength:512}}},

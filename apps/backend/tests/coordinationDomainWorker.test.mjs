@@ -16,10 +16,10 @@ async function fixture(t,{fault=null}={}){
   const paths={dbPath:join(directory,'database.sqlite'),configPath:join(directory,'config.json'),dataRoot:directory};
   const seed=new CorptieStore({...paths,manageProcessEnvironment:false});await seed.initialize({resolveDataPath:false});
   const agent=seed.createAgent({id:'agent:one',name:'Worker'}),work=seed.createProject({id:'work:one',name:'Coordination',contributorAgentIds:[agent.agentId]});
-  const task=seed.createTask({id:'task:one',projectId:work.id,title:'Parent',mainAgentId:agent.agentId});
-  seed.createSession({id:'provider:one',provider:'codex-app-server',title:'Parent',agentId:agent.agentId,projectId:work.id,taskId:task.id,sessionKind:'worker',status:'idle'});
-  seed.createLogicalSessionRoute({logicalSessionId:'logical:one',legacySessionId:'provider:one',providerId:'codex-app-server',providerSessionId:'native:one',providerThreadId:'native:one',boundCwd:directory,sessionName:'Parent'});
-  seed.db.run('UPDATE tasks SET coordination_enabled=1,current_session_id=? WHERE id=?',['provider:one',task.id]);
+  const task=seed.createWorkerSession({id:'session:one',projectId:work.id,title:'Parent',mainAgentId:agent.agentId});
+  seed.createSession({id:'provider:one',provider:'codex-app-server',title:'Parent',agentId:agent.agentId,projectId:work.id,workerSessionId:task.id,sessionKind:'worker',status:'idle'});
+  seed.createLogicalSessionRoute({logicalSessionId:'session:one',legacySessionId:'provider:one',providerId:'codex-app-server',providerSessionId:'native:one',providerThreadId:'native:one',boundCwd:directory,sessionName:'Parent'});
+  seed.db.run("UPDATE logical_sessions SET coordination_enabled=1,legacy_session_id=? WHERE session_kind='worker' AND logical_session_id=?",['provider:one',task.id]);
   new CollaborationCore(seed).bindSession({agentId:agent.agentId,sessionId:'provider:one'});
   let runtimeConfiguration={config:seed.config,defaultProviderId:'codex-app-server'};
   let port=new AsyncCorptieStore({...paths,readRuntimeConfiguration:()=>runtimeConfiguration,readConcurrency:1,startupTimeoutMs:10000,...(fault?{
@@ -31,7 +31,7 @@ async function fixture(t,{fault=null}={}){
     async restart(){await port.close();port=new AsyncCorptieStore({...paths,readRuntimeConfiguration:()=>runtimeConfiguration,readConcurrency:1,startupTimeoutMs:10000});await port.initialize();return port;}};
 }
 const mailInput=id=>[{taskId:id,sessionId:'provider:one',agentId:'agent:one',kind:'user',priority:10,text:'Durable work',source:{type:'mailbox_event'}},
-  {sourceType:'system',authorization:{sourceId:id,ownerLogicalSessionId:'logical:one'}}];
+  {sourceType:'system',authorization:{sourceId:id,ownerLogicalSessionId:'session:one'}}];
 
 test('central coordination services reject main-thread construction',()=>{
   assert.throws(()=>createCoordinationDatabaseDomain({}),/central database Worker/);
@@ -62,7 +62,7 @@ test('lost mailbox commit ACK preserves one operation and a replayable wake',asy
   finally{clearInterval(timer);}
   assert.ok(ticks>2,'a blocked database acknowledgement must not block the host event loop');
   await f.restart();
-  assert.equal(f.seed.selectOne('SELECT COUNT(*) n FROM agent_operations WHERE task_id=?',['operation:lost']).n,1);
+  assert.equal(f.seed.selectOne('SELECT COUNT(*) n FROM agent_operations WHERE operation_id=?',['operation:lost']).n,1);
   const wakes=[];
   const dispatcher=new CoordinationEffectDispatcher({store:f.port,handlers:{'queue.wake':input=>wakes.push(input)}});
   await dispatcher.drain();await dispatcher.close();
@@ -72,7 +72,7 @@ test('lost mailbox commit ACK preserves one operation and a replayable wake',asy
 
 test('a claimed external effect stays unknown after restart and cannot be replayed',async t=>{
   const f=await fixture(t);
-  const prepared=await f.port.command('prepareCoordinationShadowCreation',['logical:one']);
+  const prepared=await f.port.command('prepareCoordinationShadowCreation',['session:one']);
   const claimed=await f.port.claimCoordinationEffect(prepared.effect.effectId);
   assert.equal(claimed.phase,'executing');
   await f.restart();await f.port.recoverCoordinationEffects({limit:100});
@@ -84,17 +84,17 @@ test('a claimed external effect stays unknown after restart and cannot be replay
 
 test('changing the owner binding fences shadow creation commit without adopting the old result',async t=>{
   const f=await fixture(t);
-  const prepared=await f.port.command('prepareCoordinationShadowCreation',['logical:one']);
+  const prepared=await f.port.command('prepareCoordinationShadowCreation',['session:one']);
   const claim=await f.port.claimCoordinationEffect(prepared.effect.effectId);
   // The owner is retired after intent admission but before an external result.
-  f.seed.db.run("UPDATE logical_sessions SET archived=1 WHERE logical_session_id='logical:one'");
+  f.seed.db.run("UPDATE logical_sessions SET archived=1 WHERE logical_session_id='session:one'");
   await assert.rejects(f.port.command('commitCoordinationShadowCreation',[claim.effectId,{claimId:claim.claimId,sessionId:null}]));
-  assert.notEqual(f.seed.selectOne("SELECT state FROM coordination_shadow_sessions WHERE main_session_id='logical:one'").state,'ready');
+  assert.notEqual(f.seed.selectOne("SELECT state FROM coordination_shadow_sessions WHERE main_session_id='session:one'").state,'ready');
 });
 
 test('long external effects cannot occupy runtime wake capacity',async t=>{
   const f=await fixture(t);
-  await f.port.command('prepareCoordinationShadowCreation',['logical:one']);
+  await f.port.command('prepareCoordinationShadowCreation',['session:one']);
   await f.port.command('sessionMailboxEnqueueExternalOperation',mailInput('operation:interactive'));
   let release,entered=false;const held=new Promise(resolve=>{release=resolve;});const wakes=[];
   const dispatcher=new CoordinationEffectDispatcher({store:f.port,concurrency:1,handlers:{
@@ -106,7 +106,7 @@ test('long external effects cannot occupy runtime wake capacity',async t=>{
 
 
 test('each admitted command carries current settings and default Provider into its Worker',async t=>{
-  const f=await fixture(t),metadata={sessionId:'provider:one',providerBindingId:f.seed.getLogicalSession('logical:one').activeBinding.bindingId};
+  const f=await fixture(t),metadata={sessionId:'provider:one',providerBindingId:f.seed.getLogicalSession('session:one').activeBinding.bindingId};
   const scope=await f.port.query('sessionCollaborationCoordinationScope',[metadata]);
   const item=key=>({action:'create',text:'Implement child',idempotencyKey:key,creation:{title:`Child_${key}`,roleId:f.agent.agentId}});
   f.setRuntimeConfiguration({config:{...f.seed.config,newSessionDefaults:{taskCreation:{providerId:'claude-sdk',model:'model:first',reasoningLevel:'high'}}},defaultProviderId:'codex-app-server'});
@@ -125,8 +125,8 @@ test('message handlers follow the owning request through shadow execution and se
   for (const id of ['origin', 'unrelated']) {
     seed.upsertTimelineItemProjection('provider:one', {id, type:'userMessage', text:id});
   }
-  seed.db.run(`INSERT INTO coordination_requests(request_id,main_session_id,parent_task_id,message_id,
-      status,created_at,updated_at) VALUES('request:test','logical:one','task:one','origin','running','now','now')`);
+  seed.db.run(`INSERT INTO coordination_requests(request_id,main_session_id,parent_worker_session_id,message_id,
+      status,created_at,updated_at) VALUES('request:test','session:one','session:one','origin','running','now','now')`);
   const messages = seed.getItems('provider:one');
   assert.equal(messages.find(item => item.id === 'origin').messageHandlers[0].title, '影子会话');
   assert.equal(messages.find(item => item.id === 'unrelated').messageHandlers, undefined);
@@ -140,12 +140,12 @@ test('completed parent replies keep only the exact child dispatches still proces
   for (const [message, state] of [['first','completed'], ['second','running']]) {
     seed.upsertTimelineItemProjection(session, {id:message, type:'userMessage', text:message});
     const dispatchId = 'dispatch:' + message;
-    seed.db.run(`INSERT INTO task_coordination_dispatches(dispatch_id,source_session_id,parent_task_id,source_role_id,
+    seed.db.run(`INSERT INTO session_coordination_dispatches(dispatch_id,source_session_id,parent_worker_session_id,source_role_id,
       idempotency_key,request_json,runtime_json,mode_at_admission,status,created_at,updated_at)
-      VALUES(?,'logical:one','task:one','role',?,?,'{}',1,?,'now','now')`,
+      VALUES(?,'session:one','session:one','role',?,?,'{}',1,?,'now','now')`,
     [dispatchId, message, JSON.stringify({creation:{title:'验证工作台'}}), state]);
-    seed.db.run(`INSERT INTO coordination_requests(request_id,main_session_id,parent_task_id,message_id,
-      dispatch_json,status,created_at,updated_at) VALUES(?,'logical:one','task:one',?,?,'completed','now','now')`,
+    seed.db.run(`INSERT INTO coordination_requests(request_id,main_session_id,parent_worker_session_id,message_id,
+      dispatch_json,status,created_at,updated_at) VALUES(?,'session:one','session:one',?,?,'completed','now','now')`,
     ['request:' + message, message, JSON.stringify([{dispatchId}])]);
   }
   for (const provider of ['codex-app-server','claude-code']) {
@@ -180,7 +180,7 @@ test("startup mailbox discovery consumes recovery and dispatch pages without ano
 
 test("paused task requests survive restart, respect budget and start in order without affecting mailbox work",async t=>{
   const f=await fixture(t);
-  const sessionId="provider:one",logical="logical:one";
+  const sessionId="provider:one",logical="session:one";
   const ref=await f.port.readCoordinationRequestReference(logical);
   const binding=f.seed.getLogicalSession(logical).activeBinding;
   const admit=async name=>{
@@ -216,7 +216,7 @@ test("paused task requests survive restart, respect budget and start in order wi
   await f.port.command("sessionMailboxEnqueueExternalOperation",mailInput("operation:mail"));
   assert.equal(f.seed.claimAgentTask("operation:mail").status,"running");
   f.seed.updateAgentTask("operation:mail",{status:"completed"});
-  f.seed.db.run(`INSERT INTO verification_budgets(instruction_id,task_id,session_id,limit_count,created_at,enabled,pause_reason)
+  f.seed.db.run(`INSERT INTO verification_budgets(instruction_id,worker_session_id,session_id,limit_count,created_at,enabled,pause_reason)
     VALUES('budget',?,?,1,?,1,'budget')`,[f.task.id,logical,new Date().toISOString()]);
   await f.port.setMessageQueuePaused(sessionId,false,1);
   assert.equal(await prepare(c),null);
@@ -237,7 +237,7 @@ test("paused task requests survive restart, respect budget and start in order wi
 
 test("Super Mode cannot replay a failed request through a Stop or recover a cancelled retry", async t=>{
   const f=await fixture(t);
-  const sessionId="provider:one", logical="logical:one";
+  const sessionId="provider:one", logical="session:one";
   const ref=await f.port.readCoordinationRequestReference(logical);
   const binding=f.seed.getLogicalSession(logical).activeBinding;
   const messageId="operation:retry", message={text:"retry",images:[]};
@@ -280,7 +280,7 @@ test('non-channel authorization and an aligned shadow mailbox stay readable whil
   try {
     await port.sessionMailboxValidate(row);
     await port.sessionMailboxValidateOperation(task);
-    await port.coordinationShadowReconcileMailbox("logical:one");
+    await port.coordinationShadowReconcileMailbox("session:one");
     assert.equal((await port.decideRuntimeQueueOperation(task)).task.taskId, task.taskId);
   } finally { seed.db.run("ROLLBACK"); }
   assert.equal(count(), before);

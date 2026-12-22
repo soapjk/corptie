@@ -39,17 +39,17 @@ test("Channel HTTP routing opens a request to an exact peer Project Chat Session
     const targetProject = (await projects.createProject({
       id: "work:channel-target", name: "Channel_Target", contributorAgentIds: [target.agentId]
     }));
-    const sourceTask = (await projects.createTask({
-      id: "task:channel-source", projectId: sourceProject.id, title: "Open_exact_Channel",
+    const sourceTask = (await projects.createWorkerSession({
+      id: "session:channel-source", projectId: sourceProject.id, title: "Open_exact_Channel",
       mainAgentId: source.agentId
     }));
     (await bindSession(store, core, {
-      providerSessionId: "provider:channel-source", logicalSessionId: "logical:channel-source",
-      agentId: source.agentId, projectId: sourceProject.id, taskId: sourceTask.id
+      providerSessionId: "provider:channel-source", logicalSessionId: sourceTask.id,
+      agentId: source.agentId, projectId: sourceProject.id, workerSessionId: sourceTask.id
     }));
     (await bindSession(store, core, {
       providerSessionId: "provider:channel-target", logicalSessionId: "logical:channel-target",
-      agentId: target.agentId, projectId: targetProject.id, taskId: null, kind: "projectChat"
+      agentId: target.agentId, projectId: targetProject.id, workerSessionId: null, kind: "projectChat"
     }));
     const collaboration = new SessionCollaborationService({
       store: projectWorkspaceTestStore(store), projectService: projects, collaborationCore: core,
@@ -79,7 +79,7 @@ test("Channel HTTP routing opens a request to an exact peer Project Chat Session
       baseUrl: `http://127.0.0.1:${server.address().port}`,
       roleId: source.agentId,
       sessionScope: {
-        sessionId: "provider:channel-source", projectId: sourceProject.id, taskId: sourceTask.id
+        sessionId: "provider:channel-source", projectId: sourceProject.id, workerSessionId: sourceTask.id
       }
     });
 
@@ -98,7 +98,7 @@ test("Channel HTTP routing opens a request to an exact peer Project Chat Session
     assert.equal(result.request.message.recipientSessionId, "logical:channel-target");
     assert.equal(staged.length, 0);
     const failing = await channels.requestChannel({
-      requestingSessionId: "logical:channel-source", targetProjectId: targetProject.id, sessionAgentId: target.agentId,
+      requestingSessionId: sourceTask.id, targetProjectId: targetProject.id, sessionAgentId: target.agentId,
       body: "Create a target", idempotencyKey: "channel:failure-test"
     });
     const failingCommands = createCollaborationConfirmationCommands({
@@ -120,7 +120,7 @@ test("Channel HTTP routing opens a request to an exact peer Project Chat Session
     assert.equal(receipts[0].request.firstMessageId,receipts[1].request.firstMessageId);
     assert.equal((await confirm()).request.firstMessageId,receipts[0].request.firstMessageId);
 
-    assert.equal(store.listTasksByProject(targetProject.id).length, 0);
+    assert.equal(store.listWorkerSessionsByProject(targetProject.id).length, 0);
   } finally {
     if (server) await new Promise((resolve) => server.close(resolve));
     await store.close();
@@ -135,7 +135,7 @@ async function bindSession(store, core, input) {
     agentId: input.agentId,
     sessionKind: input.kind ?? "worker",
     projectId: input.projectId,
-    taskId: input.taskId
+    workerSessionId: input.workerSessionId
   });
   store.createLogicalSessionRoute({
     logicalSessionId: input.logicalSessionId,

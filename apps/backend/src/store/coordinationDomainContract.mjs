@@ -33,7 +33,7 @@ export const coordinationDomainServices = Object.freeze({
   progress: Object.freeze({
     prefix: "CoordinationProgress",
     read: Object.freeze(['batch', 'latest', 'facts', 'reportDispatches', 'resolveHostBatch', 'reportBatch', 'page', 'recentTurns']),
-    write: Object.freeze(['ensure', 'attach', 'scheduleDispatch', 'schedule', 'removeBatchCard', 'refresh', 'refreshGroup', 'milestone', 'annotate', 'correlateReports', 'scheduleTask', 'adoptManualTask', 'annotateHostReports', 'report'])
+    write: Object.freeze(['ensure', 'attach', 'scheduleDispatch', 'schedule', 'removeBatchCard', 'refresh', 'refreshGroup', 'milestone', 'annotate', 'correlateReports', 'scheduleWorkerSession', 'adoptManualWorkerSession', 'annotateHostReports', 'report'])
   }),
   budget: Object.freeze({
     prefix: "VerificationBudget",
@@ -62,8 +62,8 @@ export const coordinationDomainServices = Object.freeze({
   }),
   collaboration:Object.freeze({
     prefix:"SessionCollaboration",
-    read:Object.freeze(['capabilities','discoverSessions','getSession','listTasks','getTask','coordinationScope','assertDirectChild','prepareCoordinationDispatch','readCreationFileAuthority','readTaskCreationPreflight','taskCreationRecovery','prepareChildDiscard','prepareTaskStart']),
-    write:Object.freeze(['createTask','relateTasks','shareArtifact','prepareChildTasksBatch','prepareTaskCreation','completeTaskCreation','completeTaskStart','prepareChannelRequestTarget'])
+    read:Object.freeze(['capabilities','discoverSessions','getSession','listWorkerSessions','getWorkerSession','coordinationScope','assertDirectChild','prepareCoordinationDispatch','readCreationFileAuthority','readWorkerSessionCreationPreflight','workerSessionCreationRecovery','prepareChildDiscard','prepareWorkerSessionStart']),
+    write:Object.freeze(['createWorkerSession','relateWorkerSessions','shareArtifact','prepareChildWorkerSessionsBatch','prepareWorkerSessionCreation','completeWorkerSessionCreation','completeWorkerSessionStart','prepareChannelRequestTarget'])
   }),
   requests:Object.freeze({prefix:"CoordinationRequest",
     read:Object.freeze(['get','forShadow','accepts','owner','index','dependency','dispatches','supplementPending','assertDelegate','retryable','reclaimAuthority']),
@@ -97,7 +97,7 @@ export const coordinationDomainContract = Object.freeze({
   resolvePendingChildRequest:{method:"resolvePendingChildRequest",kind:"write"},
   reconcileChildReclamationHistory:{method:"reconcileChildReclamationHistory",kind:"write"},
   previewChildReclamationHistory:{method:"previewChildReclamationHistory",kind:"read"},
-  readChildDeliveryTaskStatus:{method:"readChildDeliveryTaskStatus",kind:"read"},
+  readChildDeliveryWorkerSessionStatus:{method:"readChildDeliveryWorkerSessionStatus",kind:"read"},
   readCoordinationStartupPage: {method:"readCoordinationStartupPage",kind:"read"},
   removeUnstartedCoordinationMessage: {method:"removeUnstartedCoordinationMessage",kind:"write"},
   scheduleSessionMailboxWake: {method:"scheduleSessionMailboxWake",kind:"write"},

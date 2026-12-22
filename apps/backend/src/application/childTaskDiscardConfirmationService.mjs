@@ -7,17 +7,17 @@ export class ChildTaskDiscardConfirmationService {
   constructor({ store, deletion, emitEvent = () => {} }) {
     Object.assign(this, { store, deletion, emitEvent });
     this.inFlight = new Map();
-    deletion.requestUserConfirmation = (taskId, input, actor) => this.request(taskId, input, actor);
+    deletion.requestUserConfirmation = (workerSessionId, input, actor) => this.request(workerSessionId, input, actor);
   }
   owns(id) { return typeof id === "string" && id.startsWith(prefix); }
-  async request(taskId, input, actor) {
-    const inspection = await this.deletion.inspectParentDiscard(taskId, input, actor);
-    const prepared = await this.store.prepareChildDiscard(taskId, input, actor, {
+  async request(workerSessionId, input, actor) {
+    const inspection = await this.deletion.inspectParentDiscard(workerSessionId, input, actor);
+    const prepared = await this.store.prepareChildDiscard(workerSessionId, input, actor, {
       requiresConfirmation: inspection.requiresConfirmation,
       plan: { worktree: inspection.plan.worktree }
     });
     for (const event of prepared.events ?? []) this.emitEvent(...event);
-    if (prepared.delivery) return this.deletion.requestDeliveredChild(taskId, prepared.delivery, actor);
+    if (prepared.delivery) return this.deletion.requestDeliveredChild(workerSessionId, prepared.delivery, actor);
     return prepared.receipt;
   }
   async respond(reference, input, source) {
@@ -35,10 +35,10 @@ export class ChildTaskDiscardConfirmationService {
   }
   async resolve(reference, input, source) {
     const sessionId = reference.sessionId;
-    const decision = await this.store.recordChildDiscardDecision({sessionId}, input, source);
+    const decision = await this.store.recordChildDiscardDecision({sessionId, logicalSessionId:reference.logicalSessionId}, input, source);
     let item = decision.item;
-    if (decision.taskId) {
-      const result = await this.deletion.request(decision.taskId, decision.options, decision.actor);
+    if (decision.workerSessionId) {
+      const result = await this.deletion.request(decision.workerSessionId, decision.options, decision.actor);
       item = await this.store.finishChildDiscardDecision(sessionId, input.itemId, result.operation?.operationId);
     }
     if (item) this.emitEvent("ChildTaskDiscardConfirmationResolved", { item }, { sessionId });

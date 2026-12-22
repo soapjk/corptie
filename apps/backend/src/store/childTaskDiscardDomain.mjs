@@ -6,11 +6,11 @@ const metadata = item => JSON.parse(item?.rawMetadataJSON ?? "{}");
 
 function notice(sessionId, item) { return { id: item.id, sessionId, title: item.title, body: item.text, occurredAt: item.createdAt }; }
 
-export function prepareChildDiscard(store, taskId, input, actor, {plan, requiresConfirmation}) {
+export function prepareChildDiscard(store, workerSessionId, input, actor, {plan, requiresConfirmation}) {
     const events = [];
-    const child = store.getTask(taskId);
-    const parent = child?.parent_task_id && store.getTask(child.parent_task_id);
-    if (!child || !parent) fail("TASK_PARENT_UNAVAILABLE", "无法定位父任务，未执行删除。");
+    const child = store.getWorkerSession(workerSessionId);
+    const parent = child?.parent_logical_session_id && store.getWorkerSession(child.parent_logical_session_id);
+    if (!child || !parent || child.project_id !== parent.project_id) fail("TASK_PARENT_UNAVAILABLE", "无法定位父任务，未执行删除。");
     // Inspection checks the requesting Session's actual deletion scope; it
     // neither freezes scheduling nor stops executions or changes resources.
 
@@ -21,14 +21,14 @@ export function prepareChildDiscard(store, taskId, input, actor, {plan, requires
       cancelStartup: input.cancelStartup === true, deleteAssociatedTasks: input.deleteAssociatedTasks === true,
       cancelIntegration: input.cancelIntegration === true };
     if (!["delete", "project", "retain"].includes(options.artifactDisposition)) fail("TASK_ARTIFACT_DISPOSITION_INVALID", "无效的成果处理方式。");
-    const recipient = parent.current_session_id && store.getSession(parent.current_session_id);
+    const recipient = parent.legacy_session_id && store.getSession(parent.legacy_session_id);
     if (!recipient && requiresConfirmation) fail("TASK_PARENT_UNAVAILABLE", "无法定位用户可确认的父会话，未执行删除。");
     const old = recipient && store.selectOne(`SELECT id FROM session_items WHERE session_id=? AND type IN ('choice','approval') AND id GLOB 'child-discard:*'
       AND json_extract(raw_metadata_json,'$.childDiscard.requestingSessionId')=?
       AND json_extract(raw_metadata_json,'$.childDiscard.requestKey')=? LIMIT 1`, [recipient.id, actor.id, requestKey]);
     if (old) {
       const item = store.getSessionItem(recipient.id, old.id), saved = metadata(item).childDiscard;
-      if (saved.taskId !== taskId || JSON.stringify(saved.options) !== JSON.stringify(options)) fail("TASK_DELETE_IDEMPOTENCY_CONFLICT", "同一请求的删除目标或选项不能改变。");
+      if (saved.workerSessionId !== workerSessionId || JSON.stringify(saved.options) !== JSON.stringify(options)) fail("TASK_DELETE_IDEMPOTENCY_CONFLICT", "同一请求的删除目标或选项不能改变。");
       if (item.status !== "pending" || requiresConfirmation) return {receipt: receipt(store, item)};
       const expired = { ...item, status: "expired" };
       store.upsertTimelineItemProjection(recipient.id, expired);
@@ -45,7 +45,7 @@ export function prepareChildDiscard(store, taskId, input, actor, {plan, requires
     const item = { id, turnId: "", type: "choice", title: "直接删除子任务需要确认", text: body,
       options: [{ id: "reject", label: "保留子任务", role: "reject" }, { id: "approve", label: "确认丢弃并删除", role: "approve" }],
       status: "pending", createdAt, rawMetadataJSON: JSON.stringify({ childDiscard: {
-        taskId, parentTaskId: parent.id, requestingSessionId: actor.id, requestKey, options, target
+        workerSessionId, parentWorkerSessionId: parent.id, requestingSessionId: actor.id, requestKey, options, target
       } }) };
     store.upsertTimelineItemProjection(recipient.id, item);
     events.push(["ChildTaskDiscardConfirmationRequested", { item, notice: notice(recipient.id, item) }, { sessionId: recipient.id }]);
@@ -54,7 +54,7 @@ export function prepareChildDiscard(store, taskId, input, actor, {plan, requires
 
 function receipt(store, item) {
     const submission = metadata(item).approvalSubmission;
-    const operation = submission?.operationId ? store.getTaskDeletionOperation(submission.operationId) : null;
+    const operation = submission?.operationId ? store.getWorkerSessionDeletionOperation(submission.operationId) : null;
     return { accepted: Boolean(operation), requiresUserConfirmation: item.status === "pending",
       confirmationId: item.id, status: item.status, operation,
       message: operation ? "用户已确认，删除以原作业状态为准。" : submission?.optionId === "reject" ? "用户已拒绝，未执行删除。"
@@ -76,14 +76,16 @@ export function recordChildDiscardDecision(store, reference, input, source) {
     if (input.optionId === "reject") {
       write({ status: "submitted", rawMetadataJSON: JSON.stringify({ ...metadata(item), approvalSubmission: { optionId: "reject" } }) });
     } else {
-      const child = store.getTask(saved.taskId), binding = store.getTaskDeliveryBinding(saved.taskId);
-      if (!child || child.parent_task_id !== saved.parentTaskId || store.getTask(saved.parentTaskId)?.current_session_id !== reference.sessionId
+      const child = store.getWorkerSession(saved.workerSessionId), binding = store.getWorkerSessionDeliveryBinding(saved.workerSessionId);
+      const parent = store.getWorkerSession(saved.parentWorkerSessionId);
+      if (!child || !parent || parent.id !== reference.logicalSessionId || child.project_id !== parent.project_id
+        || child.parent_logical_session_id !== parent.id || parent.legacy_session_id !== reference.sessionId
         || saved.target && binding?.worktree_id !== saved.target.worktreeId) fail("APPROVAL_NOT_PENDING", "删除目标已变化，请重新查看当前删除请求。");
       const actor = { type: "user", id: source.type === "remote-client" ? `user:paired-device:${source.deviceId}` : "user:local-macos" };
       // Save the explicit click before asynchronous admission. Retrying that
       // click uses the same operation key and never broadens its target.
       write({ status: "dispatching", rawMetadataJSON: JSON.stringify({ ...metadata(item), approvalSubmission: { optionId: "approve" } }) });
-      return {taskId:saved.taskId, options:{ ...saved.options, idempotencyKey: item.id }, actor};
+      return {workerSessionId:saved.workerSessionId, options:{ ...saved.options, idempotencyKey: item.id }, actor};
     }
     return { item:store.getSessionItem(reference.sessionId, item.id) };
 }
