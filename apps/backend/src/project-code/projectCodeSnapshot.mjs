@@ -1,3 +1,4 @@
+import { startupReceiptContractView, startupReceiptWorkerId } from "../contracts/projectSessionStartupReceipt.mjs";
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import { lstat, open, readFile, readlink, realpath } from "node:fs/promises";
@@ -98,7 +99,7 @@ export class RepositorySourceSnapshotBuilder {
       artifactRef: snapshotArtifactRef(),
       startupBindingRef: startupBindingRef(input.startupReceipt),
       projectId: input.startupReceipt.projectId,
-      workerSessionId: input.startupReceipt.workerSessionId,
+      workerSessionId: startupReceiptWorkerId(input.startupReceipt),
       logicalSessionId: input.startupReceipt.logicalSessionId,
       repositoryId: input.startupReceipt.repositoryId,
       worktreeId: input.startupReceipt.worktreeId,
@@ -425,7 +426,7 @@ function assertExactStartupShape(receipt) {
 }
 
 function assertStartupAuthority(receipt, binding, sessionContext) {
-  const identity = receipt;
+  const identity = startupReceiptContractView(receipt);
   assertExactStartupShape(identity);
   verifyReceiptHash(receipt, "STARTUP_RECEIPT_HASH_MISMATCH");
   if (receipt.schemaVersion !== 2 || receipt.status !== "ready" || receipt.error !== null) {

@@ -1,4 +1,4 @@
-import { verifyStartupReceipt } from "../contracts/projectSessionStartupReceipt.mjs";
+import { startupReceiptWorkerId, verifyStartupReceipt } from "../contracts/projectSessionStartupReceipt.mjs";
 
 export function prepareCodexProviderSessionInput(input = {}, {
   defaults, normalizeSandbox, normalizeApprovalPolicy
@@ -40,7 +40,7 @@ export async function startPreparedProjectSession({
   const started = await projectSessionStartApplicationService.start(command);
   const { receipt, session } = started ?? {};
   if (started?.status !== "ready" || !verifyStartupReceipt(receipt)
-      || receipt.workerSessionId !== workerSessionId || receipt.logicalSessionId !== workerSessionId
+      || startupReceiptWorkerId(receipt) !== workerSessionId || receipt.logicalSessionId !== workerSessionId
       || !receipt.providerBindingId || receipt.worktreeId !== workspace.worktreeId
       || !session?.id || session.workerSessionId !== workerSessionId || session.logicalSessionId !== workerSessionId
       || session.agentId !== assigneeAgentId || session.awaitingStartupBinding) {

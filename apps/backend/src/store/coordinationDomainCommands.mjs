@@ -92,9 +92,9 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
         sessionId: store.getLogicalSession(id)?.legacySessionId ?? id,
         ...(notice ? { eventId: `${notice.id}:state:${id}` } : {}) });
     },
-    resumeQueued: operation => effect("queue.wake", { sessionId: operation.sessionId, operationId: operation.taskId }),
+    resumeQueued: operation => effect("queue.wake", { sessionId: operation.sessionId, operationId: operation.operationId }),
     resume: ({ operationId, session, sourceOperationId, instructionId }) => {
-      const result = mailbox.enqueueExternalOperation({ taskId: operationId, sessionId: session.id,
+      const result = mailbox.enqueueExternalOperation({ operationId, sessionId: session.id,
         agentId: session.agentId, kind: "user", priority: 10, localVisibility: "status_only",
         text: "用户已增加验证预算并要求继续原指令。读取现有结果，从尚未完成的步骤继续；不要重跑已经完成的验证或Git操作。",
         source: { type: "mailbox_event", verificationContinuation: { instructionId, sourceOperationId } } },
@@ -210,7 +210,7 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
   budget.cancelProcess = instructionId => effect("verification.cancel_process", { instructionId });
   channels.resolveDelegatedRecipient = envelope => shadow.channelRecipient(envelope);
   mailbox.resolveAutomationRecipient = (operation, probe = false) => {
-    const task = store.getScheduledSessionTask(operation.source?.scheduledTaskId);
+    const task = store.getScheduledSessionTask(operation.source?.automationId);
     // Use the already loaded summary only for a matching run. The dispatch
     // transaction validates the exact run even if a newer cycle has started.
     if (task?.lastRunId && task.lastRunId === operation.source.scheduledRunId
@@ -485,9 +485,9 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
       let logical;
       try { logical = mailbox.logical(row.recipient_session_id); } catch { /* Preserve the recorded operation owner. */ }
       const sessionId = logical?.legacySessionId ?? operation.sessionId;
-      if (sessionId !== operation.sessionId) store.updateAgentTask(operation.taskId, { sessionId });
-      queued.push({ sessionId, operationId: operation.taskId });
-      effect("queue.wake", { sessionId, operationId: operation.taskId });
+      if (sessionId !== operation.sessionId) store.updateAgentTask(operation.operationId, { sessionId });
+      queued.push({ sessionId, operationId: operation.operationId });
+      effect("queue.wake", { sessionId, operationId: operation.operationId });
     }
     return { queued, nextCursor: page.nextCursor };
   };
@@ -503,7 +503,7 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
       || !current?.paused || current.pauseGeneration !== input.pauseGeneration) return null;
     const route = store.getLogicalSessionByLegacySessionId(operation.sessionId);
     if (route?.activeBinding?.state !== "active") return null;
-    return { sessionId: operation.sessionId, operationId: operation.taskId, targetTurnId: operation.targetTurnId,
+    return { sessionId: operation.sessionId, operationId: operation.operationId, targetTurnId: operation.targetTurnId,
       logicalSessionId: route.logicalSessionId, bindingId: route.activeBinding.bindingId,
       routingVersion: route.routingVersion, instructionId: current.instructionId };
   };
@@ -520,7 +520,7 @@ function validateExternal(store, { core, budget, continuations, decisions, shado
     const operation = store.getAgentTask(row.operation_id), id = operation?.source?.verificationContinuation?.instructionId;
     const current = id && budget.read(id);
     const session = operation && store.getSession(operation.sessionId), task = session?.workerSessionId && store.getWorkerSession(session.workerSessionId);
-    if (!current || !task || !budget.taskCanManage(task.id, current) || !current.resumeOperationIds.includes(operation.taskId)) fail("VERIFICATION_RESUME_RETIRED");
+    if (!current || !task || !budget.taskCanManage(task.id, current) || !current.resumeOperationIds.includes(operation.operationId)) fail("VERIFICATION_RESUME_RETIRED");
     const link = operation.source?.checklistContinuation;
     if (link) continuations.validate(row, { ...authorization, planId: link.planId, generation: link.generation });
     return;
@@ -536,7 +536,7 @@ function validateExternal(store, { core, budget, continuations, decisions, shado
     const task = store.getScheduledSessionTask(row.source_id);
     const operation = row.operation_id ? store.getAgentTask(row.operation_id) : null;
     const run = operation?.source?.scheduledRunId ? store.getScheduledSessionRun(operation.source.scheduledRunId) : null;
-    const rejection = operation && scheduledRunRejection(run, operation.taskId, operation.source);
+    const rejection = operation && scheduledRunRejection(run, operation.operationId, operation.source);
     if (rejection) fail(rejection.code);
     const ownerId = shadow.automationOwner(task), recipient = ownerId ? shadow.resolveRecipient(ownerId) : null;
     const expected = ownerId ? recipient?.status === "ready" ? recipient.sessionId : null : task?.logicalSessionId;

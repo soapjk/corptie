@@ -182,7 +182,7 @@ function memoryFixture({
       id?.startsWith("session:conflict")
         && conflictSessionHasQueuedWork
         && (!statuses || statuses.includes("queued"))
-        ? [{ taskId: "queued:conflict", status: "queued" }]
+        ? [{ operationId: "queued:conflict", status: "queued" }]
         : []
     ),
     latestFailedSessionTurn: (id) => id?.startsWith("session:conflict") && conflictSessionFailure
@@ -2866,7 +2866,7 @@ test("failed first instruction cannot be mistaken for completion of a newly crea
   await service.resolveConflictWithAgent(plan.id);
   store.getSession = id => ({ id, status: "complete" });
   store.listAgentTasksForSession = () => [{
-    taskId: "initial", status: "failed", targetTurnId: null,
+    operationId: "initial", status: "failed", targetTurnId: null,
     source: { type: "session-initialization" }, lastError: "Provider Session unavailable"
   }];
   const rejected = (await service.get(plan.id));
@@ -2883,14 +2883,14 @@ test("a submitted answer can finish its interrupted merge turn without accepting
   await service.confirm(plan.id, { confirmed: true, planFingerprint: plan.planFingerprint });
   await waitForJob(service, plan.id, "paused");
   await service.resolveConflictWithAgent(plan.id);
-  const operations = [{taskId:"original",status:"cancelled",targetTurnId:"question-turn",source:{type:"worktree-integration"}}];
+  const operations = [{operationId:"original",status:"cancelled",targetTurnId:"question-turn",source:{type:"worktree-integration"}}];
   store.listAgentTasksForSession = (_, options) => options?.statuses ? [] : operations;
   store.getSession = id => ({ id, status:"complete" });
   store.getMessageDelivery = () => ({bindingId:"binding"});
   store.getSessionTurn = (_session,_binding,turn) => ({execution_status:turn === "answer-turn" ? "completed" : "cancelled"});
-  operations.push({taskId:"answer",status:"completed",targetTurnId:"answer-turn",
+  operations.push({operationId:"answer",status:"completed",targetTurnId:"answer-turn",
     source:{type:"desktop",userInputItemId:"question",userInputTurnId:"question-turn",deliveryId:"answer"}});
-  operations.push({taskId:"other",status:"completed",targetTurnId:"other-turn",source:{type:"desktop",deliveryId:"other"}});
+  operations.push({operationId:"other",status:"completed",targetTurnId:"other-turn",source:{type:"desktop",deliveryId:"other"}});
   const resumed = await service.get(plan.id);
   assert.equal(resumed.phase,"conflict_resolution_resume_queued",resumed.error);
   await waitForJob(service, plan.id, "completed");

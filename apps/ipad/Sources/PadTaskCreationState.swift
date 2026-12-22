@@ -20,11 +20,12 @@ struct PadConversationCreationReceipt {
     }
 
     @MainActor init?(task: PadTaskCreationState) {
-        guard let result = task.result, let pending = task.pending, pending.sourceSessionID.isEmpty,
+        guard !task.recoveryBlocked, let result = task.result, let pending = task.pending, pending.sourceSessionID.isEmpty,
+              let logicalID = try? ClientSessionOwnershipContract.requireLogicalID(result.workerSessionId),
               result.projectId == pending.input.projectId, !result.sessionId.isEmpty else { return nil }
         requestID = pending.input.requestId
         sessionID = result.sessionId
-        owner = result.logicalSessionId
+        owner = logicalID
     }
 }
 
@@ -43,9 +44,10 @@ struct PadTaskDraft: Codable {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let legacy = try decoder.container(keyedBy: LegacyKeys.self)
-        parentWorkerSessionId = try values.decodeIfPresent(String.self, forKey: .parentWorkerSessionId)
-            ?? legacy.decodeIfPresent(String.self, forKey: .parentLogicalSessionId)
-            ?? legacy.decodeIfPresent(String.self, forKey: .parentTaskId)
+        parentWorkerSessionId = try ClientWorkerSessionCreation.restoredParent(
+            worker: values.decodeIfPresent(String.self, forKey: .parentWorkerSessionId),
+            logical: legacy.decodeIfPresent(String.self, forKey: .parentLogicalSessionId),
+            legacy: legacy.decodeIfPresent(String.self, forKey: .parentTaskId))
         title = try values.decode(String.self, forKey: .title)
         roleID = try values.decode(String.self, forKey: .roleID)
         providerID = try values.decode(String.self, forKey: .providerID)
@@ -103,6 +105,11 @@ final class PadTaskCreationState {
         if let data = defaults.data(forKey: storageKey) {
             if let record = try? JSONDecoder().decode(Record.self, from: data) {
                 draft = record.draft; pending = record.pending; result = record.result
+                if let parent = record.pending?.input.parentWorkerSessionId,
+                   (try? ClientSessionOwnershipContract.requireLogicalID(parent)) == nil {
+                    recoveryBlocked = true
+                    notice = "旧请求的父会话无法确认，已在本机保留请求和草稿。"
+                }
             } else {
                 recoveryBlocked = true
                 notice = "无法读取本地创建记录。为避免重复创建，已停止提交，请保留记录并检查。"
@@ -280,7 +287,7 @@ final class PadTaskCreationState {
     }
 
     func reconcile(_ connection: PadConnection) async {
-        guard matches(connection), let pending, result == nil, !checking else { return }
+        guard !recoveryBlocked, matches(connection), let pending, result == nil, !checking else { return }
         checking = true
         defer { checking = false }
         do {
@@ -302,7 +309,7 @@ final class PadTaskCreationState {
     }
 
     func acceptPushed(_ receipt: ClientCommandReceipt) {
-        guard pending?.input.requestId == receipt.requestId else { return }
+        guard !recoveryBlocked, pending?.input.requestId == receipt.requestId else { return }
         accept(receipt)
     }
 
@@ -316,7 +323,7 @@ final class PadTaskCreationState {
             notice = ClientSessionStartup.failureReasonKey(receipt.errorCode)
             return
         }
-        if receipt.status == "failed", let value = receipt.taskResult, value.projectId == projectID,
+        if receipt.status == "failed", let value = receipt.creationResult, value.projectId == projectID,
            let owner = try? ClientSessionOwnershipContract.requireLogicalID(value.workerSessionId), value.startupOperationId != nil {
             failedWorkerSessionID = owner
             notice = "会话已保存，尚未启动。请查看启动状态与恢复，不要重复创建。"
@@ -346,6 +353,7 @@ final class PadTaskCreationState {
 
     func flush() {
         saveTask?.cancel(); saveTask = nil
+        if let result, result.workerSessionId == nil { return }
         guard !recoveryBlocked, let data = try? JSONEncoder().encode(
             Record(draft: preservedTaskDraft ?? draft, pending: pending, result: result)
         ) else { return }

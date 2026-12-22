@@ -35,7 +35,7 @@ enum PadControlPresentation {
             locale: locale, timeZone: timeZone))
     }
     static func automationID(_ value: ClientInspectorValue) -> String? {
-        guard let id = value["taskId"].text, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        guard let id = value["automationId"].text, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         return id
     }
 }

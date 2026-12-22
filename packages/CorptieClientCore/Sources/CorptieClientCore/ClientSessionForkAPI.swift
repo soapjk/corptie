@@ -8,6 +8,9 @@ public struct SessionForkSelection: Identifiable, Sendable {
 }
 
 public struct SessionForkPreview: Decodable, Sendable {
+    public let schemaVersion: Int
+    public let sourceSessionId: String
+    public let sourceItemId: String
     public let sourceBindingId: String
     public let kind: String
     public let suggestedTitle: String
@@ -45,7 +48,12 @@ public struct ClientSessionForkAPI: Sendable {
     public func preview(_ selection: SessionForkSelection) async throws -> SessionForkPreview {
         let request = try transport.endpoint.request(path: path(selection), query: [.init(name: "itemId", value: selection.itemID)])
         let (data, _) = try await transport.data(for: request)
-        return try JSONDecoder().decode(SessionForkPreview.self, from: data)
+        let preview = try JSONDecoder().decode(SessionForkPreview.self, from: data)
+        guard preview.schemaVersion == 1, preview.sourceSessionId == selection.sessionID,
+              preview.sourceItemId == selection.itemID, !preview.sourceBindingId.isEmpty else {
+            throw ClientConnectionError.invalidResponse
+        }
+        return preview
     }
 
     public func create<Result: Decodable>(_ selection: SessionForkSelection, requestID: String, sourceBindingID: String,
@@ -57,7 +65,11 @@ public struct ClientSessionForkAPI: Sendable {
         request.httpBody = try JSONEncoder().encode(["requestId": requestID, "itemId": selection.itemID,
             "sourceBindingId": sourceBindingID, "title": title, "priority": priority])
         let (data, _) = try await transport.data(for: request)
-        return try JSONDecoder().decode(Result.self, from: data)
+        let result = try JSONDecoder().decode(Result.self, from: data)
+        if let created = result as? Created, created.sessionID.isEmpty || created.sessionID == selection.sessionID {
+            throw ClientConnectionError.invalidResponse
+        }
+        return result
     }
 
     public struct Created: Decodable, Sendable {

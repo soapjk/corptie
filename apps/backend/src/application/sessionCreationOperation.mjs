@@ -56,8 +56,8 @@ export function createSessionCreationOperation({
     const releaseTitle = await reserveSessionTitle(title, reserved?.id);
     try {
       const createdSession = await sessionApplicationService.createSession(providerId, prepared, context);
-      // A worker is reserved in the fork claim. Only Chat needs to record a
-      // target here. Neither path can publish a worker before startup commits.
+      // Worker targets were reserved in the fork claim. Chat learns its target
+      // here. Both publish SessionStarted only after the history commit.
       if (context.forkSource && context.forkRequestId && input.sessionKind === "assistantChat") {
         await sessionForkService.recordTarget(context.forkRequestId, createdSession.id);
       }
@@ -69,7 +69,7 @@ export function createSessionCreationOperation({
           })
         : createdSession;
       if (bindBeforeReady) session = await bindBeforeReady(session) ?? session;
-      if (!shadow) emitEvent("SessionStarted", {
+      if (!shadow && !context.forkSource) emitEvent("SessionStarted", {
         session,
         provider: providerId,
         source: { type: context.source ?? "application" }

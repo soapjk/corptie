@@ -4,6 +4,10 @@ import CorptieConversation
 
 struct SessionForkResponse: Decodable {
     let session: TaskSession
+    let workerSessionId: String?
+    let sourceSessionId: String
+    let sourceItemId: String
+    let schemaVersion: Int
 }
 
 struct SessionForkSheet: View {

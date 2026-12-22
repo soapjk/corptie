@@ -117,7 +117,7 @@ export function routeUnavailable(dispatch, scope, row, child, request, reason) {
 // Explicit rejection is a different fact from a timeout or a lost reply.
 // Do not clear any old binding until both the queue and receipt agree.
 export function recoverRejectedInstruction(dispatch,row,work) {
-  if (!row || !work || row.operation_id!==work.taskId || work.status!=="failed" || work.targetTurnId
+  if (!row || !work || row.operation_id!==work.operationId || work.status!=="failed" || work.targetTurnId
       || work.executionEvidence?.cancellation || work.source?.liveDispatchReserved || dispatchPaused(dispatch,row)) return false;
   const block=work.source?.dispatchBlock;
   if (!["rejected","settled"].includes(block?.kind) || !["CHILD_RECLAMATION_IN_PROGRESS","RECIPIENT_SESSION_NOT_FOUND",
@@ -125,9 +125,9 @@ export function recoverRejectedInstruction(dispatch,row,work) {
   const {store}=dispatch;
   const mail=store.records.sessionMailbox.byId(row.mailbox_message_id);
   const receipt=store.getMessageDelivery(work.source?.deliveryId);
-  if (mail?.disposition!=="pending" || mail.adopted_turn_id || mail.operation_id!==work.taskId
+  if (mail?.disposition!=="pending" || mail.adopted_turn_id || mail.operation_id!==work.operationId
       || mail.source_id!==row.dispatch_id || JSON.parse(mail.authorization_json).purpose!=="child_instruction"
-      || !receipt || receipt.messageId!==work.taskId || receipt.sessionId!==work.sessionId
+      || !receipt || receipt.messageId!==work.operationId || receipt.sessionId!==work.sessionId
       || receipt.providerTurnId || receipt.providerAcknowledgedAt) return false;
   const unsent=!work.source.mailboxDispatchAttempted && !work.source.runtimeDispatchAttempted && dispatch.mailbox.hasUnsentReceipt(work);
   if (!unsent && !["rejected","not_sent"].includes(receipt.status)) return false;
@@ -153,9 +153,9 @@ export function recoverRejectedInstruction(dispatch,row,work) {
     return true;
   }
   if (route==="restored" && (!unsent || dispatch.mailbox.resumeUnsentReceipt(work))) {
-    store.updateAgentTask(work.taskId,{status:"queued",lastError:null,source:{...work.source,dispatchBlock:null}});
+    store.updateAgentTask(work.operationId,{status:"queued",lastError:null,source:{...work.source,dispatchBlock:null}});
     dispatch.update(row.dispatch_id,{status:"queued",error_code:null,error_message:null});
-    dispatch.mailbox.wake(work.sessionId,work.taskId);
+    dispatch.mailbox.wake(work.sessionId,work.operationId);
     return true;
   }
   return false;

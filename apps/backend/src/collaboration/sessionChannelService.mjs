@@ -456,7 +456,7 @@ export class SessionChannelService {
       idempotencyKey: requiredText(input.idempotencyKey, "idempotencyKey"),
       createdAt: timestamp
     });
-    this.store.records.sessionChannel.attachSenderOperation(senderOperation?.taskId ?? null, senderTurnId, senderRoute.legacySessionId, senderRoute.activeBinding?.bindingId ?? null, messageId);
+    this.store.records.sessionChannel.attachSenderOperation(senderOperation?.operationId ?? null, senderTurnId, senderRoute.legacySessionId, senderRoute.activeBinding?.bindingId ?? null, messageId);
     this.store.records.sessionChannel.insertDelivery(deliveryId, messageId, recipientSessionId, timestamp, timestamp);
     if(normalizeDeliveryIntent(input.deliveryIntent)==="acknowledgement") {
       this.store.records.sessionChannel.markDelivered(timestamp, timestamp, deliveryId);

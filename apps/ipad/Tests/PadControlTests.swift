@@ -112,7 +112,7 @@ struct PadControlTests {
         let other = PadControlSelection(kind: .roles, id: "agent:keep")
         store.routes[.settings] = other
         let task = try JSONDecoder().decode(ClientInspectorValue.self, from:
-            Data(#"{"taskId":"scheduled:one","logicalSessionId":"logical:target","name":"检查"}"#.utf8))
+            Data(#"{"automationId":"scheduled:one","logicalSessionId":"logical:target","name":"检查"}"#.utf8))
         let id = try #require(PadControlPresentation.automationID(task))
         #expect(store.selectAutomation(id: id) == .automations)
         #expect(store.selections[.automations] == "scheduled:one")
@@ -125,6 +125,9 @@ struct PadControlTests {
         #expect(store.automationNavigationRevision == 2)
         #expect(store.selections[.automations] == "scheduled:one")
         #expect(PadControlPresentation.automationID(.null) == nil)
+        let retired = try JSONDecoder().decode(ClientInspectorValue.self, from:
+            Data(#"{"taskId":"scheduled:one","workerSessionId":"logical:target"}"#.utf8))
+        #expect(PadControlPresentation.automationID(retired) == nil)
     }
 
     @Test func scheduleDatesUseLocalZoneForFractionalUTCAndOffsetTimestamps() throws {

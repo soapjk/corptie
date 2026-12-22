@@ -1377,7 +1377,7 @@ struct PadProjectOutline: View {
 
             Button {
                 Task {
-                    _ = await entityCommands.run(connection, target: .task(task.id), kind: "task_restart", label: "重启会话") { api, requestID in
+                    _ = await entityCommands.run(connection, target: .task(task.logicalSessionId ?? task.id), kind: "task_restart", label: "重启会话") { api, requestID in
                         try await api.workerSessionCommand(logicalSessionID: task.logicalSessionId, command: .restart, body: ClientEntityRequest(requestId: requestID))
                     }
                 }
@@ -1422,7 +1422,7 @@ struct PadProjectOutline: View {
         guard !entityCommands.isBusy, task.deletionStatus != "deleting" else { return }
         let willArchive = !task.archived
         Task {
-            _ = await entityCommands.run(connection, target: .task(task.id), kind: "task_archive",
+            _ = await entityCommands.run(connection, target: .task(task.logicalSessionId ?? task.id), kind: "task_archive",
                                           label: willArchive ? "归档会话" : "恢复会话") { api, requestID in
                 try await api.workerSessionCommand(logicalSessionID: task.logicalSessionId, command: .archive,
                     body: ClientWorkerSessionArchive(requestId: requestID, archived: willArchive))

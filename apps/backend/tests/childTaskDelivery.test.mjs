@@ -28,13 +28,13 @@ async function fixture(t,provider="codex-app-server",nested=false) {
   t.after(async()=>{await artifacts.close();await store.close();await rm(directory,{recursive:true,force:true});});
   const agent=store.createAgent({name:"Delivery",provider});
   const project=store.createProject({name:"Delivery",contributorAgentIds:[agent.agentId]});
-  const grandparent=nested ? store.createWorkerSession({projectId:project.id,title:"Grandparent",mainAgentId:agent.agentId}) : null;
+  const grandparent=nested ? store.createWorkerSession({id:"session:root",projectId:project.id,title:"Grandparent",mainAgentId:agent.agentId}) : null;
   const parent=store.createWorkerSession({id:"session:parent",projectId:project.id,title:"Parent",mainAgentId:agent.agentId,...(nested ? {parentWorkerSessionId:grandparent.id} : {})},{},
     nested ? {expectedParentResourceVersion:grandparent.ownership_revision} : {});
-  const child=store.createWorkerSession({projectId:project.id,title:"Child",parentWorkerSessionId:parent.id,mainAgentId:agent.agentId},{},
+  const child=store.createWorkerSession({id:"session:child",projectId:project.id,title:"Child",parentWorkerSessionId:parent.id,mainAgentId:agent.agentId},{},
     {expectedParentResourceVersion:store.getWorkerSession(parent.id).ownership_revision});
-  store.upsertSession({id:"session:main",title:"Parent",provider,status:"idle",sessionKind:"worker",projectId:project.id,logicalSessionId:parent.id,workerSessionId:parent.id,agentId:agent.agentId});
-  store.bindSessionToWorkerSession("session:main",parent.id,project.id);
+  store.upsertSession({id:"session:parent",title:"Parent",provider,status:"idle",sessionKind:"worker",projectId:project.id,logicalSessionId:parent.id,workerSessionId:parent.id,agentId:agent.agentId});
+  store.bindSessionToWorkerSession("session:parent",parent.id,project.id);
   store.upsertSession({id:"session:child",title:"Child",provider,status:"idle",sessionKind:"worker",projectId:project.id,logicalSessionId:child.id,workerSessionId:child.id,agentId:agent.agentId});
   store.bindSessionToWorkerSession("session:child",child.id,project.id);
   const artifacts=new ArtifactService({store:projectWorkspaceTestStore(store),contentRoot:store.layout.artifactsDirectory});await artifacts.initialize({performMaintenance:false});
@@ -96,9 +96,9 @@ function reply(f, text, id = "final", sessionId = "session:child") {
 
 function reviewedDispatch(f, text="Completed child work") {
   const now=new Date().toISOString();
-  const operation=f.store.enqueueAgentTask({taskId:"operation:reviewed",sessionId:"session:child",
+  const operation=f.store.enqueueAgentTask({operationId:"operation:reviewed",sessionId:"session:child",
     agentId:f.agent.agentId,kind:"user",priority:50,text:"Implement"});
-  f.store.updateAgentTask(operation.taskId,{status:"completed",targetTurnId:"turn:reviewed"});
+  f.store.updateAgentTask(operation.operationId,{status:"completed",targetTurnId:"turn:reviewed"});
   f.store.upsertTimelineItemProjection("session:child",{id:"final",turnId:"turn:reviewed",type:"agentMessage",
     presentationRole:"final_answer",status:"completed",text,createdAt:now});
   f.store.db.run(`INSERT INTO session_coordination_dispatches
@@ -106,7 +106,7 @@ function reviewedDispatch(f, text="Completed child work") {
      target_worker_session_id,operation_id,status,created_at,updated_at)
     VALUES('dispatch:reviewed','session:parent',?,?,'reviewed',?,'{}',1,?,?,'completed',?,?)`,
     [f.parent.id,f.agent.agentId,JSON.stringify({action:"create",closeoutMode:"model_review",reviewCriteria:"Review child result"}),
-      f.child.id,operation.taskId,now,now]);
+      f.child.id,operation.operationId,now,now]);
   return JSON.stringify({latestDispatchId:"dispatch:reviewed",evidence:["final"]});
 }
 
@@ -199,7 +199,7 @@ test("recovering independent deliveries pins successive Artifact versions and re
     assert.ok(f.store.getSession("session:child"));
     assert.equal(f.store.getArtifact(file.artifactId).boundSessionId,"session:child");
     const references = f.store.listArtifactReferences({artifactId:file.artifactId});
-    assert.ok(references.some(ref=>ref.sessionId==="session:main" && ref.pinnedVersion===version));
+    assert.ok(references.some(ref=>ref.sessionId==="session:parent" && ref.pinnedVersion===version));
   }
 });
 
@@ -248,17 +248,17 @@ for(const provider of ["codex-app-server","claude-code"]) {
     f.store.db.run("DELETE FROM child_artifact_lifecycle WHERE artifact_id IN (?,?)", [owned.artifactId, privateFile.artifactId]);
     const shared=await f.artifacts.create(f.context,{scope:"project",title:"Shared",content:"shared"});
     const before=f.store.listArtifactVersions(owned.artifactId).map(v=>[v.version,v.contentHash]);
-    (await f.artifacts.createReference(f.context,owned.artifactId,{sessionId:"session:main",relation:"research_evidence",versionPolicy:"fixed",version:1}));
+    (await f.artifacts.createReference(f.context,owned.artifactId,{sessionId:"session:parent",relation:"research_evidence",versionPolicy:"fixed",version:1}));
     const receipt=await f.issue(); const result=await f.accept(receipt);
     const final=await settled(f,result.childDelivery.operationId);
     assert.equal(final.state,"completed",final.errorMessage);
     assert.equal(f.store.getWorkerSession(f.child.id),null);
     assert.ok(f.store.getWorkerSession(f.parent.id));
-    assert.equal(f.store.getArtifact(owned.artifactId).boundSessionId,"session:main");
-    assert.equal(f.store.getArtifact(privateFile.artifactId).boundSessionId,"session:main");
+    assert.equal(f.store.getArtifact(owned.artifactId).boundSessionId,"session:parent");
+    assert.equal(f.store.getArtifact(privateFile.artifactId).boundSessionId,"session:parent");
     assert.equal(f.store.getArtifact(shared.artifactId).scope,"project");
     assert.deepEqual(f.store.listArtifactVersions(owned.artifactId).map(v=>[v.version,v.contentHash]),before);
-    const parentRefs=f.store.listArtifactReferences({artifactId:owned.artifactId}).filter(r=>r.sessionId==="session:main");
+    const parentRefs=f.store.listArtifactReferences({artifactId:owned.artifactId}).filter(r=>r.sessionId==="session:parent");
     assert.ok(parentRefs.some(r=>r.pinnedVersion===1 && r.relation==="research_evidence"));
     assert.ok(parentRefs.some(r=>r.pinnedVersion===2 && r.versionPolicy==="fixed" && r.relation==="handoff"));
     assert.equal((await f.service.listParentDeliveries(f.parent.id)).items[0].state,"completed");
@@ -298,26 +298,33 @@ test("child acceptance waits for the active turn and replays the same delivery w
   await f.service.onRuntimeEvent("AgentTurnCompleted", { sessionId });
   const final = await settled(f, id);
   assert.equal(final.state, "completed", final.errorMessage);
-  assert.equal(f.store.getArtifact(file.artifactId).boundSessionId, "session:main");
+  assert.equal(f.store.getArtifact(file.artifactId).boundSessionId, "session:parent");
   assert.equal(f.store.getWorkerSession(f.child.id), null);
   assert.ok(f.store.getWorkerSession(f.parent.id));
 });
+
+function openSummary(f) {
+  f.store.createOwnedSession({ logicalSessionId: "logical:shadow", title: "Summary", providerId: "codex-app-server",
+    agentId: f.agent.agentId, sessionKind: "worker", projectId: f.project.id });
+  f.store.createLogicalSessionRoute({ logicalSessionId: "logical:shadow", legacySessionId: "logical:shadow",
+    sessionKind: "worker", projectId: f.project.id, providerId: "codex-app-server", providerThreadId: "shadow",
+    providerSessionId: "session:shadow", boundCwd: "/tmp" });
+}
 
 test("shadow reclamation cleans working files without a user completion approval", async t => {
   const f = await fixture(t);
   const owned = await workingFile(f, "Result", "delivered result");
   const evidence=reviewedDispatch(f,fileLink(f,owned));
   const now = new Date().toISOString();
-  f.store.createLogicalSessionRoute({ logicalSessionId: "session:parent", legacySessionId: "session:main", providerId: "codex-app-server",
-    providerThreadId: "main", providerSessionId: "session:main", boundCwd: "/tmp", projectId:f.project.id, sessionKind:"worker" });
+  f.store.createLogicalSessionRoute({ logicalSessionId: "session:parent", legacySessionId: "session:parent", providerId: "codex-app-server",
+    providerThreadId: "main", providerSessionId: "session:parent", boundCwd: "/tmp", projectId:f.project.id, sessionKind:"worker" });
+  openSummary(f);
   f.store.db.run(`INSERT INTO coordination_shadow_sessions(main_session_id,parent_worker_session_id,shadow_session_id,state,scope_json,created_at,updated_at)
     VALUES(?,?,?,'ready','["deliver_children"]',?,?)`, ["session:parent", f.parent.id, "logical:shadow", now, now]);
   f.store.db.run(`INSERT INTO coordination_shadow_reports(report_id,main_session_id,shadow_session_id,source_turn_id,requirement_revision,body,created_at)
     VALUES(?,?,?,?,0,?,?)`, ["review:one", "session:parent", "logical:shadow", "review-turn", "技术验收通过", now]);
   f.store.db.run(`INSERT INTO coordination_shadow_reclamation(worker_session_id,main_session_id,shadow_session_id,report_id,phase,recovery_json,created_at,updated_at)
     VALUES(?,?,?,?,'delivery',?,?,?)`, [f.child.id, "session:parent", "logical:shadow", "review:one", evidence, now, now]);
-  f.store.createSession({id:'session:shadow',title:'Summary',provider:'codex-app-server',agentId:f.agent.agentId,sessionKind:'worker',projectId:f.project.id,logicalSessionId:'logical:shadow',workerSessionId:'logical:shadow',deferWorkerSessionProjection:true});
-  f.store.createLogicalSessionRoute({logicalSessionId:'logical:shadow',legacySessionId:'session:shadow',sessionKind:'worker',projectId:f.project.id,providerId:'codex-app-server',providerThreadId:'shadow',providerSessionId:'session:shadow',boundCwd:'/tmp'});
   const route = f.store.createLogicalSessionRoute({logicalSessionId:f.child.id,legacySessionId:'session:child',
     providerThreadId:'delivery-child',providerId:'codex-app-server',sessionKind:'worker',projectId:f.project.id,boundCwd:'/tmp'});
   assert.equal(route.parentLogicalSessionId, 'session:parent');
@@ -339,7 +346,7 @@ test("changed Artifact inventory is captured at the actual approval click and de
   const accepted=await f.accept(receipt);
   const final=await settled(f,accepted.childDelivery.operationId);
   assert.equal(final.state,"completed",final.errorMessage);
-  assert.equal(f.store.getArtifact(artifact.artifactId).boundSessionId,"session:main");
+  assert.equal(f.store.getArtifact(artifact.artifactId).boundSessionId,"session:parent");
   assert.equal(f.store.getWorkerSession(f.child.id),null);
 });
 test("ownership write followed by a coordinator crash recovers without duplicating ownership or references",async t=>{
@@ -350,7 +357,7 @@ test("ownership write followed by a coordinator crash recovers without duplicati
   f.artifacts.transferChildDeliveryArtifact=async(...args)=>{const result=await transfer(...args);if(failOnce){failOnce=false;throw new Error("simulated crash");}return result;};
   const accepted=await f.accept(await f.issue()),id=accepted.childDelivery.operationId;
   assert.equal((await settled(f,id)).state,"blocked");assert.ok(f.store.getWorkerSession(f.child.id));
-  assert.equal(f.store.getArtifact(artifact.artifactId).boundSessionId,"session:main");
+  assert.equal(f.store.getArtifact(artifact.artifactId).boundSessionId,"session:parent");
   (await f.service.retry(id));
   assert.equal((await settled(f,id)).state,"completed");
   assert.equal(f.store.selectOne("SELECT COUNT(*) AS count FROM artifact_ownership_operations").count,1);
@@ -390,8 +397,8 @@ test("new Artifact writes into an approved child are frozen, but parent writes a
   const f=await fixture(t);const wake=f.service.wake;override(f.service,"wake",()=>{});
   const accepted=await f.accept(await f.issue());
   await assert.rejects(async ()=>(await f.artifacts.create(f.context,{scope:"session",boundSessionId:"session:child",title:"Late",content:"late"})),{code:"CHILD_DELIVERY_IN_PROGRESS"});
-  const parentArtifact=await f.artifacts.create(f.context,{scope:"session",boundSessionId:"session:main",title:"Parent",content:"safe"});
-  assert.equal(parentArtifact.boundSessionId,"session:main");
+  const parentArtifact=await f.artifacts.create(f.context,{scope:"session",boundSessionId:"session:parent",title:"Parent",content:"safe"});
+  assert.equal(parentArtifact.boundSessionId,"session:parent");
   f.service.wake=wake;await f.service.wake(accepted.childDelivery.operationId);
 });
 test("native route rejects unknown approval fields and does not accept a caller-supplied actor",async t=>{
@@ -474,7 +481,7 @@ test("cleanup recovery delivers missing Artifacts before deleting, using the ori
   assert.ok(result.operation);
   await f.deletion.resumeChildDeliveryDeletion(result.operation.operationId,id);
   assert.equal((await f.deletion.getOperation(result.operation.operationId)).state,"succeeded");
-  assert.equal(f.store.getArtifact(artifact.artifactId).boundSessionId,"session:main");
+  assert.equal(f.store.getArtifact(artifact.artifactId).boundSessionId,"session:parent");
   assert.equal(f.store.getWorkerSession(f.child.id),null);
 });
 
@@ -504,7 +511,7 @@ test("startup resumes original deletion after worktree removal and artifact clea
   assert.equal(completed.state, "completed", completed.errorMessage);
   assert.equal(completed.progress.deletionOperationId, deletionId);
   assert.equal((await f.deletion.getOperation(deletionId)).state, "succeeded");
-  assert.equal(f.store.getArtifact(retained.artifactId)?.boundSessionId, "session:main");
+  assert.equal(f.store.getArtifact(retained.artifactId)?.boundSessionId, "session:parent");
 });
 
 test("startup resumes the original delivery and deletion after integration occupancy clears", async t => {
@@ -572,10 +579,9 @@ test('reviewed preparation is single-flight and resumes from the same record aft
 
 async function shadowReviewFixture(t) {
  const f=await fixture(t),now=new Date().toISOString();
- f.store.createLogicalSessionRoute({logicalSessionId:'session:parent',legacySessionId:'session:main',providerId:'codex-app-server',providerThreadId:'main',providerSessionId:'session:main',boundCwd:'/tmp'});
- f.store.createSession({id:'session:shadow',title:'Summary',provider:'codex-app-server',agentId:f.agent.agentId,sessionKind:'worker',projectId:f.project.id,logicalSessionId:'logical:shadow',workerSessionId:'logical:shadow',deferWorkerSessionProjection:true});
- f.store.createLogicalSessionRoute({logicalSessionId:'logical:shadow',legacySessionId:'session:shadow',sessionKind:'worker',projectId:f.project.id,providerId:'codex-app-server',providerThreadId:'shadow',providerSessionId:'session:shadow',boundCwd:'/tmp'});
- f.store.db.run(`INSERT INTO coordination_shadow_sessions(main_session_id,parent_worker_session_id,shadow_session_id,state,scope_json,created_at,updated_at) VALUES(?,?,?,'ready','["deliver_children"]',?,?)`,['session:parent',f.parent.id,'logical:shadow',now,now]);
+ f.store.createLogicalSessionRoute({logicalSessionId:'session:parent',legacySessionId:'session:parent',providerId:'codex-app-server',providerThreadId:'main',providerSessionId:'session:parent',boundCwd:'/tmp'});
+ openSummary(f);
+  f.store.db.run(`INSERT INTO coordination_shadow_sessions(main_session_id,parent_worker_session_id,shadow_session_id,state,scope_json,created_at,updated_at) VALUES(?,?,?,'ready','["deliver_children"]',?,?)`,['session:parent',f.parent.id,'logical:shadow',now,now]);
  f.store.db.run(`INSERT INTO coordination_shadow_reports(report_id,main_session_id,shadow_session_id,source_turn_id,requirement_revision,body,created_at) VALUES(?,?,?,?,0,?,?)`,['review:auto','session:parent','logical:shadow','auto-turn','结果已检查',now]);
  f.store.db.run(`INSERT INTO coordination_shadow_reclamation(worker_session_id,main_session_id,shadow_session_id,report_id,phase,recovery_json,created_at,updated_at) VALUES(?,?,?,?,'delivery',?,?,?)`,[f.child.id,'session:parent','logical:shadow','review:auto',reviewedDispatch(f),now,now]);
  return f;
@@ -729,7 +735,7 @@ test("resource release resumes only the bound Git job; queued child input surviv
     assert.equal(includeQueued, false);
   };
   f.store.createWorktreeIntegrationJob({id:job.id,repositoryId:git.repositoryId,status:job.status,phase:job.phase,planFingerprint:'original',details:{plan:job.plan,waitingForSession:job.waitingForSession}});
-  f.store.enqueueAgentTask({taskId:'operation:queued-during-delivery',sessionId:'session:child',agentId:f.agent.agentId,kind:'user',priority:10,text:'queued child input',source:{type:'desktop'}});
+  f.store.enqueueAgentTask({operationId:'operation:queued-during-delivery',sessionId:'session:child',agentId:f.agent.agentId,kind:'user',priority:10,text:'queued child input',source:{type:'desktop'}});
   (await f.service.assertDeliveryIdle(operation));
   (await assert.rejects(async () => (await f.service.assertDeliveryIdle({...operation, phase:"artifacts"})), {code:"TASK_HIERARCHY_BUSY"}));
   assert.equal(await f.service.ensureCodeDelivered(operation), false);
@@ -820,7 +826,7 @@ test("thirty child files deliver one fixed report, protect a screenshot and phys
   const files = [];
   for (let i = 0; i < 30; i++) files.push(await workingFile(f, `File${i}`, `payload-${i}`));
   const paths = files.map(file => join(f.artifacts.contentRoot, f.store.getArtifactVersion(file.artifactId, 1).storageKey));
-  const parentSession = "session:main";
+  const parentSession = "session:parent";
   reply(f, fileLink(f, files[1]), "original-link", parentSession);
   reply(f, fileLink(f, files[2]), "interim");
   reply(f, fileLink(f, files[0]));
@@ -852,7 +858,7 @@ test("thirty child files deliver one fixed report, protect a screenshot and phys
   assert.deepEqual((await api.list(new URLSearchParams({status:"delivered"}))).items.map(item=>[item.id,item.matchedVersion]),
     [[files[0].artifactId,1]]);
   assert.equal(f.store.getArtifact(files[1].artifactId).boundSessionId, "session:child");
-  assert.ok(!f.store.listArtifactReferences({artifactId:files[1].artifactId}).some(ref=>ref.relation==="handoff" && ref.sessionId==="session:main"));
+  assert.ok(!f.store.listArtifactReferences({artifactId:files[1].artifactId}).some(ref=>ref.relation==="handoff" && ref.sessionId==="session:parent"));
   const retained = f.store.getArtifactVersion(files[1].artifactId,1);
   assert.equal(await readFile(join(f.artifacts.contentRoot,retained.storageKey),"utf8"), "payload-1");
   for (const [index, file] of files.entries()) {
@@ -948,7 +954,7 @@ test("the parent receives v3 while v1 and v4 remain distinct, and a legacy v1 op
   f.store.upsertTimelineItemProjection("session:child",{id:"final",type:"agentMessage",presentationRole:"final_answer",
     status:"completed",text:"Versions",createdAt:new Date().toISOString(),
     rawMetadataJSON:JSON.stringify({artifacts:[{artifactId:file.artifactId,version:3}]})});
-  (await f.artifacts.createReference(f.context,file.artifactId,{sessionId:"session:main",relation:"research_evidence",versionPolicy:"fixed",version:1}));
+  (await f.artifacts.createReference(f.context,file.artifactId,{sessionId:"session:parent",relation:"research_evidence",versionPolicy:"fixed",version:1}));
   const legacy=await f.service.captureVersion(f.child.id,1);
   assert.equal(legacy.version,1);
   assert.equal(legacy.artifacts.length,2);
@@ -958,7 +964,7 @@ test("the parent receives v3 while v1 and v4 remain distinct, and a legacy v1 op
   assert.equal(final.state,"completed",final.errorMessage);
   const [pinned]=(await f.service.read(final.operationId)).artifacts;
   assert.deepEqual([pinned.artifactId,pinned.version],[file.artifactId,3]);
-  assert.deepEqual(f.store.listArtifactReferences({artifactId:file.artifactId}).filter(r=>r.sessionId==="session:main").map(r=>r.pinnedVersion).sort(),[1,3]);
+  assert.deepEqual(f.store.listArtifactReferences({artifactId:file.artifactId}).filter(r=>r.sessionId==="session:parent").map(r=>r.pinnedVersion).sort(),[1,3]);
   assert.equal(f.store.getArtifact(file.artifactId).currentVersion,4);
 });
 
@@ -1002,7 +1008,7 @@ test("grandparent message survives two levels of reclamation without inheriting 
   reply(f,[fileLink(f,saved),fileLink(f,transient)].join("\n"));
   const accepted=await f.accept(await f.issue("child"));
   assert.equal((await settled(f,accepted.childDelivery.operationId)).state,"completed");
-  reply(f,"代码改动已交付。","middle-final","session:main");
+  reply(f,"代码改动已交付。","middle-final","session:parent");
   const intent=await f.completion.issueUserIntent(f.parent.id,{requestId:"request:parent",interactionId:"click:parent",
     uiSurface:"child_delivery_confirmation",displayedWorkerSessionId:f.parent.id,displayedTaskTitle:f.parent.title},actor);
   const parent=await f.completion.approveFromUser(f.parent.id,{requestId:intent.requestId,intentToken:intent.intentToken,idempotencyKey:"accept-parent"},actor);
@@ -1045,8 +1051,8 @@ test('a replaced shadow cannot prepare a previously reviewed child delivery',asy
 
 test('native reclamation skips file delivery and purges without a shadow or a completion approval', async t => {
   const f=await fixture(t);
-   f.store.createLogicalSessionRoute({logicalSessionId:'session:parent',legacySessionId:'session:main',
-    providerId:'codex-app-server',providerThreadId:'main',providerSessionId:'session:main',boundCwd:'/tmp'});
+   f.store.createLogicalSessionRoute({logicalSessionId:'session:parent',legacySessionId:'session:parent',
+    providerId:'codex-app-server',providerThreadId:'main',providerSessionId:'session:parent',boundCwd:'/tmp'});
   await assert.rejects(f.service.store.command('requestNativeChildReclamation',[f.child.id,{type:'agent',id:f.agent.agentId}]),{code:'TASK_DELETE_FORBIDDEN'});
   const history=()=>f.service.store.query('previewChildReclamationHistory',[f.parent.id,""]);
   assert.equal((await history()).items[0].disposition,'no_reclamation_request');
@@ -1069,18 +1075,18 @@ test('native reclamation skips file delivery and purges without a shadow or a co
   assert.deepEqual(await f.service.store.command('requestNativeChildReclamation',[f.child.id,actor]),receipt);
   assert.equal(f.store.selectOne('SELECT COUNT(*) n FROM session_coordination_dispatches').n,0);
   // A queued child action after reclamation admission is stopped only after the delivery result is recorded.
-  const queued=f.store.enqueueAgentTask({taskId:"op:queued-closeout",agentId:f.agent.agentId,sessionId:"session:child",
+  const queued=f.store.enqueueAgentTask({operationId:"op:queued-closeout",agentId:f.agent.agentId,sessionId:"session:child",
     kind:"user",priority:10,text:"later",source:{type:"desktop"}});
   f.deletion.stopSession=async sessionId=>{
     assert.equal(sessionId,"session:child");
     const delivered = await f.service.repository.getOperation(operationId);
     assert.equal(delivered.progress.codeDelivered, true);
     assert.equal(delivered.phase, "cleanup");
-    f.store.updateAgentTask(queued.taskId,{status:"cancelled"});
+    f.store.updateAgentTask(queued.operationId,{status:"cancelled"});
   };
   const final=await settled(f,operationId);
   assert.equal(final.state,'completed',final.errorMessage);
-  assert.notEqual(f.store.getArtifact(file.artifactId)?.boundSessionId,"session:main");
+  assert.notEqual(f.store.getArtifact(file.artifactId)?.boundSessionId,"session:parent");
   assert.equal(f.store.selectOne('SELECT COUNT(*) n FROM coordination_shadow_reports').n,0);
   const {ChildTaskReclamationService}=await import('../src/application/childTaskReclamationService.mjs');
   const purge=new ChildTaskReclamationService({store:f.service.store,resources:{reclaimDeletedWorkerSession:async()=>{}}});
@@ -1117,7 +1123,7 @@ for (const mode of ['manual','startup','new','compensatedSession']) test(`unboun
   f.store.db.run("UPDATE logical_sessions SET creation_state='failed' WHERE session_kind='worker' AND logical_session_id=?",[task.id]);
   f.store.db.run(`INSERT INTO project_session_startup_operations(startup_operation_id,project_id,worker_session_id,assignee_agent_id,
     provider_id,repository_id,source_session_id,idempotency_key,request_fingerprint,correlation_id,allocated_at,updated_at,state,error_stage,compensation_state)
-    VALUES('startup:legacy',?,?,?,'codex-app-server','repo:legacy','session:main','key','fingerprint','correlation',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'failed_compensated','worktree_preparation','completed')`,
+    VALUES('startup:legacy',?,?,?,'codex-app-server','repo:legacy','session:parent','key','fingerprint','correlation',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'failed_compensated','worktree_preparation','completed')`,
     [f.project.id,task.id,f.agent.agentId]);
   const audit=(id,event,details)=>f.store.db.run(`INSERT INTO project_session_startup_audit(audit_id,startup_operation_id,event,correlation_id,resource_version,details_json,created_at)
     VALUES(?,'startup:legacy',?,'correlation',1,?,CURRENT_TIMESTAMP)`,[id,event,JSON.stringify(details)]);
@@ -1275,7 +1281,7 @@ test("session release commits the original cleanup continuation, including relea
   const {childDelivery}=await f.accept(await f.issue("session-wait"));
   const id=childDelivery.operationId;
   let current=await f.service.getOperation(id);
-  const work=f.store.enqueueAgentTask({taskId:"op:hold-cleanup",agentId:f.agent.agentId,sessionId:"session:child",
+  const work=f.store.enqueueAgentTask({operationId:"op:hold-cleanup",agentId:f.agent.agentId,sessionId:"session:child",
     kind:"user",priority:10,text:"pending",source:{type:"desktop"}});
   const wait={condition:"session_idle"};
   current=await f.service.park(current,{phase:"cleanup",errorCode:"SESSION_BUSY",errorMessage:"waiting"},wait);
@@ -1283,10 +1289,10 @@ test("session release commits the original cleanup continuation, including relea
   assert.equal(subscription().subject,"session:child");
   assert.equal(subscription().resource,"BACKGROUND_OPERATION");
   assert.throws(()=>f.store.runInTransaction(()=>{
-    f.store.updateAgentTask(work.taskId,{status:"cancelled"});throw Error("rollback");
+    f.store.updateAgentTask(work.operationId,{status:"cancelled"});throw Error("rollback");
   }),/rollback/);
   assert.ok(subscription());
-  f.store.updateAgentTask(work.taskId,{status:"cancelled"});
+  f.store.updateAgentTask(work.operationId,{status:"cancelled"});
   assert.equal(subscription(),null);
   current=await f.service.park(current,{errorCode:"SESSION_BUSY"},wait);
   assert.equal(subscription(),null);

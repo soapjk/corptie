@@ -10,7 +10,7 @@ struct ScheduledSessionModelTests {
         let data = Data(
             """
             {
-              "taskId":"scheduled_task:1",
+              "automationId":"scheduled_task:1",
               "logicalSessionId":"session:1",
               "message":{"text":"检查状态","type":"scheduled_session_message","payload":{}},
               "scheduleType":"interval",
@@ -28,11 +28,12 @@ struct ScheduledSessionModelTests {
               "createdAt":"2026-08-22T12:00:00.000Z",
               "updatedAt":"2026-08-22T12:01:00.000Z",
               "runs":[{
-                "runId":"scheduled_run:1","taskId":"scheduled_task:1",
+                "runId":"scheduled_run:1","automationId":"scheduled_task:1",
                 "scheduledFor":"2026-08-22T13:00:00.000Z",
                 "triggerKind":"scheduled","triggerReason":"schedule_due",
                 "status":"queued","attemptCount":1,
-                "agentCorptieTaskId":"agent_work:1","targetTurnId":null,
+                "agentOperationId":"agent_work:1","targetTurnId":null,
+                "actionResults":[{"type":"queueSessionMessage","status":"queued","agentOperationId":"agent_work:1"}],
                 "errorCode":null,"errorMessage":null,
                 "claimedAt":"2026-08-22T13:00:00.000Z",
                 "queuedAt":"2026-08-22T13:00:01.000Z",
@@ -48,7 +49,10 @@ struct ScheduledSessionModelTests {
 
         #expect(task.message == "检查状态")
         #expect(task.presentationStatus == .queued)
-        #expect(task.runs.first?.agentCorptieTaskId == "agent_work:1")
+        #expect(task.id == "scheduled_task:1")
+        #expect(task.runs.first?.automationId == task.id)
+        #expect(task.runs.first?.agentOperationId == "agent_work:1")
+        #expect(task.runs.first?.actionResults?.first?.agentOperationId == "agent_work:1")
         #expect(task.runs.first?.status.presentation == .queued)
         #expect(task.createdAt == "2026-08-22T12:00:00.000Z")
         #expect(task.lastRunAt == "2026-08-23T00:30:00.000Z")
@@ -180,7 +184,7 @@ struct ScheduledSessionModelTests {
     @Test func automationListSortsActiveFirstThenByUpdatedTimeDescending() {
         func task(_ id: String, status: ScheduledSessionTaskStatus, updatedAt: String) -> ScheduledSessionTask {
             ScheduledSessionTask(
-                taskId: id,
+                automationId: id,
                 logicalSessionId: "session:1",
                 name: id,
                 message: "Run",
@@ -282,7 +286,7 @@ struct ScheduledSessionBackendClientTests {
 
     @Test func permanentBackendDiagnosticsDisableInvalidOperations() {
         let failed = ScheduledSessionTask(
-            taskId: "scheduled_task:failed",
+            automationId: "scheduled_task:failed",
             logicalSessionId: "session:1",
             message: "检查",
             scheduleType: .once,
@@ -305,7 +309,7 @@ struct ScheduledSessionBackendClientTests {
     @Test func stateEventsResolveLogicalSessionFromTaskPayload() {
         let data = Data(
             """
-            {"payload":{"task":{"taskId":"scheduled_task:1","logicalSessionId":"session:1"}}}
+            {"payload":{"task":{"automationId":"scheduled_task:1","logicalSessionId":"session:1"}}}
             """.utf8
         )
 
@@ -517,7 +521,7 @@ private func makeTask(
     nextRunAt: String?
 ) -> ScheduledSessionTask {
     ScheduledSessionTask(
-        taskId: id,
+        automationId: id,
         logicalSessionId: sessionId,
         message: "检查状态",
         scheduleType: .interval,

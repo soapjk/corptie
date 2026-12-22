@@ -15,6 +15,12 @@ final class PadEntityCommandState {
         case task(String)
         case project(String)
 
+        var ownerID: String? {
+            switch self {
+            case let .task(id), let .session(id): return id
+            case .chats, .project: return nil
+            }
+        }
     }
     struct Pending: Codable, Equatable {
         let requestID: String
@@ -59,6 +65,10 @@ final class PadEntityCommandState {
         if let data = defaults.data(forKey: storageKey) {
             if let record = try? JSONDecoder().decode(Pending.self, from: data) {
                 pending = record
+                if let id = record.target.ownerID, (try? ClientSessionOwnershipContract.requireLogicalID(id)) == nil {
+                    recoveryBlocked = true
+                    notice = "旧操作的目标会话无法确认，已在本机保留原请求。"
+                }
             } else {
                 recoveryBlocked = true
                 notice = "无法读取本地操作记录。为避免重复执行，已停止项目和会话管理操作。"
@@ -94,11 +104,9 @@ final class PadEntityCommandState {
             flush()
             let receipt = try await send(api, requestID)
             guard matches(connection) else { return nil }
-            if kind == "task_delete", let operation = receipt.entityResult?.operationId {
-                PadOperationNotifications.shared.track(operation, kind: "task_delete")
-                PadOperationNotifications.shared.recover(connection: connection)
-            }
             if pending?.requestID == requestID { accept(receipt) }
+            guard outcome?.pending.requestID == requestID else { return nil }
+            trackDeletion(connection)
             return receipt
         } catch {
             guard matches(connection) else { return nil }
@@ -116,7 +124,7 @@ final class PadEntityCommandState {
 
     /// Queries the receipt only; never re-sends.
     func reconcile(_ connection: PadConnection) async {
-        guard matches(connection), let pending, !checking else { return }
+        guard !recoveryBlocked, matches(connection), let pending, !checking else { return }
         checking = true
         defer { checking = false }
         do {
@@ -124,12 +132,9 @@ final class PadEntityCommandState {
             guard matches(connection), !Task.isCancelled else { return }
             let receipt = try await api.receipt(requestId: pending.requestID)
             guard matches(connection), !Task.isCancelled else { return }
-            if pending.kind == "task_delete", let operation = receipt.entityResult?.operationId {
-                PadOperationNotifications.shared.track(operation, kind: "task_delete")
-                PadOperationNotifications.shared.recover(connection: connection)
-            }
             reconciliationDenied = false
             accept(receipt)
+            if outcome?.pending.requestID == pending.requestID { trackDeletion(connection) }
         } catch {
             guard matches(connection), !Task.isCancelled else { return }
             if let failure = error as? ClientServiceFailure, failure.code == "INVALID_CREDENTIAL" {
@@ -143,12 +148,19 @@ final class PadEntityCommandState {
     }
 
     func acceptPushed(_ receipt: ClientCommandReceipt) {
-        guard pending?.requestID == receipt.requestId else { return }
+        guard !recoveryBlocked, pending?.requestID == receipt.requestId else { return }
         accept(receipt)
     }
 
+    private func trackDeletion(_ connection: PadConnection) {
+        if outcome?.pending.kind == "task_delete", let operation = outcome?.result?.operationId {
+            PadOperationNotifications.shared.track(operation, kind: "task_delete")
+            PadOperationNotifications.shared.recover(connection: connection)
+        }
+    }
+
     private func accept(_ receipt: ClientCommandReceipt) {
-        guard let pending, receipt.requestId == pending.requestID, receipt.kind == pending.kind else {
+        guard let pending, receipt.schemaVersion == 1, receipt.requestId == pending.requestID, receipt.journalKind == pending.kind else {
             notice = "操作回执不匹配，已保留原请求。"; return
         }
         // POST, push, and receipt recovery must all check the same captured Session.
@@ -160,6 +172,14 @@ final class PadEntityCommandState {
         }
         switch receipt.status {
         case "completed":
+            if let owner = pending.target.ownerID {
+                guard let result = receipt.entityResult,
+                      (result.logicalSessionId ?? result.workerSessionId) == owner,
+                      result.workerSessionId == nil || result.workerSessionId == owner else {
+                    notice = "操作回执与目标会话不匹配，已保留原请求。"
+                    return
+                }
+            }
             outcome = Outcome(pending: pending, status: "completed", errorCode: nil, result: receipt.entityResult)
             self.pending = nil
             flush()
@@ -244,7 +264,7 @@ enum PadSuperMode {
             guard owner == mode.ownerID, !commands.isBusy, isCurrent() else { return "当前会话暂时无法切换模式" }
             let label = "切换 Super Agent 模式"
             var submittedID: String?
-            let receipt = await commands.run(connection, target: .task(mode.workerSessionID ?? mode.sessionID),
+            let receipt = await commands.run(connection, target: .task(owner),
                 kind: ClientWorkerSessionCommand.update.kind, label: label, canSubmit: isCurrent, validate: { [weak connection] receipt in
                     guard let connection, let submittedID,
                           connection.businessDisplayScope(sessionID: mode.sessionID, workerSessionID: mode.workerSessionID,

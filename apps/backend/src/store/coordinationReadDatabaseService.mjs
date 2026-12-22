@@ -154,8 +154,8 @@ export class CoordinationReadDatabaseService {
   executionSnapshot(task,session) {
     const latest=this.store.selectOne("SELECT operation_id FROM agent_operations WHERE session_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1",[session.id]);
     const operation=this.store.getRunningAgentTaskForSession(session.id) ?? (latest && this.store.getAgentTask(latest.operation_id));
-    const dispatch=operation && this.store.selectOne("SELECT * FROM session_coordination_dispatches WHERE operation_id=?",[operation.taskId]);
-    const adopted=operation && this.store.selectOne("SELECT * FROM session_mailbox_messages WHERE operation_id=? AND disposition='adopted' AND adopted_turn_id IS NOT NULL",[operation.taskId]);
+    const dispatch=operation && this.store.selectOne("SELECT * FROM session_coordination_dispatches WHERE operation_id=?",[operation.operationId]);
+    const adopted=operation && this.store.selectOne("SELECT * FROM session_mailbox_messages WHERE operation_id=? AND disposition='adopted' AND adopted_turn_id IS NOT NULL",[operation.operationId]);
     const logical=this.store.getLogicalSessionByLegacySessionId(session.id);
     const turnId=adopted?.adopted_turn_id ?? operation?.targetTurnId ?? session.external?.activeTurnId ?? null;
     const bindingId=adopted?.adopted_binding_id ?? logical?.activeBinding?.bindingId;
@@ -173,7 +173,7 @@ export class CoordinationReadDatabaseService {
     const duration=(start,end)=>{const a=Date.parse(start),b=Date.parse(end);return Number.isFinite(a)&&Number.isFinite(b)&&b>=a?b-a:null;};
     const dispatchBlock=adopted && !turn ? {kind:"blocked",code:"DISPATCH_RECEIPT_NOT_FOUND",message:"接手该消息的执行缺少有效回执，保留原消息。"}
       : operation?.source?.dispatchBlock ?? null;
-    return {workerSessionId:task.id,sessionId:session.id,operationId:operation?.taskId??null,dispatchId:dispatch?.dispatch_id??null,
+    return {workerSessionId:task.id,sessionId:session.id,operationId:operation?.operationId??null,dispatchId:dispatch?.dispatch_id??null,
       turnId,status,targetOutcome:"not_assessed",acceptanceState:task.lifecycle_state,
       phase:['completed','failed','cancelled'].includes(status) ? status : dispatchBlock?.kind==='paused' ? 'paused' : dispatchBlock ? "waiting_dispatch" : ["queued","accepted"].includes(status) ? "queued" : status === "running" ? "executing" : status,
       timestamps:{acceptedAt,startedAt,endedAt,lastActivityAt:session.external?.lastOutputAt ?? activity?.created_at ?? operation?.updatedAt ?? null,observedAt},
@@ -184,7 +184,7 @@ export class CoordinationReadDatabaseService {
       manualChildHold:manualChildHold(this.store,task.id),
       latestResult:final?{messageId:final.id,excerpt:final.text}:null,
       queueDepth:this.store.listQueuedAgentTasksForSession(session.id,100).length,dispatchBlock,
-      verification:this.verificationBudget?.stateForOperation(operation?.taskId)??null,
+      verification:this.verificationBudget?.stateForOperation(operation?.operationId)??null,
       instruction:"状态为running不能证明测试命令已启动。时间只来自记录，未知阶段不得推断。执行结束不代表目标完成；结果全文按messageId读取。"};
   }
   diagnostics(reference,rootWorkerSessionId) {
@@ -203,7 +203,7 @@ export class CoordinationReadDatabaseService {
       const latest=this.store.selectOne("SELECT operation_id,status,updated_at FROM agent_operations WHERE session_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1",[session.id]);
       const mailbox=input.tool==="read_mailbox" ? this.store.selectOne("SELECT MAX(sequence) AS sequence,MAX(updated_at) AS updatedAt FROM session_mailbox_messages WHERE recipient_session_id=?",[this.store.getLogicalSessionByLegacySessionId(session.id)?.logicalSessionId??session.id]):null;
       const verification=input.tool==="read_execution" ? this.verificationBudget?.stateForOperation(
-        this.store.getRunningAgentTaskForSession(session.id)?.taskId ?? latest?.operation_id) : null;
+        this.store.getRunningAgentTaskForSession(session.id)?.operationId ?? latest?.operation_id) : null;
       return JSON.stringify([session.status,session.updatedAt,latest,this.store.sessionTimelineRevision(session.id),mailbox,verification,
         input.tool==="read_execution"?manualChildHold(this.store,task.id):null]);
     }

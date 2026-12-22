@@ -146,7 +146,7 @@ final class SessionOrganizationController {
                     input.titleSessionId = route.owner
                     let receipt = try await ClientSessionAPI(transport: route.transport)
                         .workerSessionCommand(logicalSessionID: route.owner, command: .update, body: input)
-                    guard receipt.requestId == requestID, receipt.kind == "task_update", receipt.status == "completed",
+                    guard receipt.requestId == requestID, receipt.journalKind == ClientWorkerSessionCommand.update.kind, receipt.status == "completed",
                           var current = AppStateStore.shared.session(session.id),
                           try AppStateStore.shared.deviceProjects.route(for: session.id) === route.transport else {
                         throw BackendError.message(receipt.errorCode ?? L10n("Could not rename session."))

@@ -44,7 +44,7 @@ async function fixture(t, provider = "codex-app-server", Service = AsyncArtifact
   const core = new CollaborationCore(store);
   function open(name) {
     const sessionId = `session:${name}`;
-    const worker = store.createWorkerSession({ id: "session:owner-" + name, projectId: project.id, title: name, mainAgentId: agent.agentId });
+    const worker = store.createWorkerSession({ id: sessionId, projectId: project.id, title: name, mainAgentId: agent.agentId });
     store.createSession({ id: sessionId, agentId: agent.agentId, provider, title: name, sessionKind: "worker", projectId: project.id, workerSessionId: worker.id });
     store.createLogicalSessionRoute({ logicalSessionId: worker.id, legacySessionId: sessionId,
       providerId: provider, providerThreadId: name, providerSessionId: name, boundCwd: dir, sessionName: name,

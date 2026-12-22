@@ -95,13 +95,24 @@ test("task creation uses paired-device identity, Project scope, shared callback 
     assert.equal(f.calls(), 0);
     const result = await api.createWorkerSession(identity, "session:test", input);
     assert.equal(result.status, "completed");
-    assert.equal(result.kind, "create_task");
-    assert.deepEqual(result.taskResult, { workerSessionId: "session:new", sessionId: "session:new", projectId: "work:test" });
+    assert.equal(result.kind, "create_worker_session");
+    assert.deepEqual(result.workerSessionResult, { workerSessionId: "session:new", sessionId: "session:new", projectId: "work:test" });
+    assert.equal(result.taskResult, undefined);
     assert.equal(result.commandResult, undefined);
     assert.equal(JSON.stringify(result).includes("PRIVATE"), false);
     assert.deepEqual(await f.make().createWorkerSession(identity, "session:test", input), result);
     assert.equal(f.calls(), 1);
     await assert.rejects(api.createWorkerSession(identity, "session:test", { ...input, model: "different" }), { code: "IDEMPOTENCY_CONFLICT" });
+    // A receipt journaled by the previous client contract retains its original
+    // envelope. Looking it up must not issue another creation request.
+    f.store.db.run("UPDATE client_command_receipts SET kind='create_task' WHERE device_id=? AND request_id=?",
+      [identity.deviceId, input.requestId]);
+    const legacy = await f.make().receipt(identity, input.requestId);
+    assert.equal(legacy.kind, "create_task");
+    assert.deepEqual(legacy.taskResult, result.workerSessionResult);
+    assert.equal(legacy.commandResult, undefined);
+    assert.equal(legacy.workerSessionResult, undefined);
+    assert.equal(f.calls(), 1);
   } finally { await f.close(); }
 });
 
@@ -123,7 +134,7 @@ test("worker validation passes the normalized create fields unchanged to preflig
   assert.equal(preflight, undefined);
   const receipt = await api.createWorkerSession(identity, "session:test", request);
   assert.equal(receipt.status, "completed");
-  assert.deepEqual(receipt.taskResult, { workerSessionId: "session:new", sessionId: "session:projection", projectId: input.projectId });
+  assert.deepEqual(receipt.workerSessionResult, { workerSessionId: "session:new", sessionId: "session:projection", projectId: input.projectId });
 });
 
 test("a reservation or another worker's projection cannot complete a paired creation receipt", async t => {
@@ -137,6 +148,7 @@ test("a reservation or another worker's projection cannot complete a paired crea
     f.taskCreation.create = async () => ({ session: { ...createdWorker("session:new", input), ...patch } });
     const receipt = await api.createWorkerSession(identity, "session:test", { ...input, requestId: `mismatch_${index}` });
     assert.equal(receipt.status, "failed");
+    assert.equal(receipt.workerSessionResult, undefined);
     assert.equal(receipt.taskResult, undefined);
   }
 });
@@ -164,7 +176,7 @@ test("a proven saved Task with failed startup has a durable recoverable receipt,
     const receipt = await f.make().createWorkerSession(identity, "session:test", input);
     assert.equal(receipt.status, "failed");
     assert.equal(receipt.errorCode, "PARENT_WORKTREE_DIRTY");
-    assert.deepEqual(receipt.taskResult, { workerSessionId: task.id, projectId: input.projectId, sessionId: "", startupOperationId: "startup:failed" });
+    assert.deepEqual(receipt.workerSessionResult, { workerSessionId: task.id, projectId: input.projectId, sessionId: "", startupOperationId: "startup:failed" });
     assert.equal(JSON.stringify(receipt).includes("PRIVATE"), false);
     assert.deepEqual(await f.make().createWorkerSession(identity, "session:test", input), receipt);
     assert.equal(calls, 1);
@@ -179,6 +191,7 @@ test("proven pre-persistence rejection is distinct from an unknown or partial ou
     const receipt = await f.make().createWorkerSession(identity, "session:test", input);
     assert.equal(receipt.status, "rejected");
     assert.equal(receipt.errorCode, "PARENT_WORKTREE_DIRTY");
+    assert.equal(receipt.workerSessionResult, undefined);
     assert.equal(receipt.taskResult, undefined);
   } finally { await f.close(); }
 });
@@ -278,7 +291,7 @@ test("a paired user can create the first task without a synthetic source session
     const value = await api.createProjectWorkerSession(identity, projectId, request, () => identity);
     assert.equal(value.status, "completed");
     assert.equal(value.sessionId, "");
-    assert.deepEqual(value.taskResult, { workerSessionId: "session:first", sessionId: "session:first", logicalSessionId: "session:first", projectId });
+    assert.deepEqual(value.workerSessionResult, { workerSessionId: "session:first", sessionId: "session:first", logicalSessionId: "session:first", projectId });
     assert.deepEqual(await f.make().createProjectWorkerSession(identity, projectId, request, () => identity), value);
     await assert.rejects(api.createProjectWorkerSession(identity, projectId, { ...request, title: "New" }), { code: "IDEMPOTENCY_CONFLICT" });
     await assert.rejects(api.createWorkerSession(identity, "session:test", request), { code: "IDEMPOTENCY_CONFLICT" });

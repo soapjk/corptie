@@ -24,19 +24,23 @@ export const projectSeed = `
   INSERT INTO projects(id,workspace_id,name,created_at,updated_at) VALUES('p','ws','Project','now','now');`;
 
 // Seed the historical schema, never the implementation being exercised.
-export async function v48(t) {
-  const db = emptyDatabase(t);
+export function installV48(db) {
   db.run(baselineSql());
   db.run("PRAGMA user_version=45");
   upgrade(db, loadMigrationSteps().filter(entry => entry.version <= 48));
   db.run(projectSeed);
+}
+
+export async function v48(t) {
+  const db = emptyDatabase(t);
+  installV48(db);
   return db;
 }
 
-export function addWorker(db, task, projection, logical, title = projection) {
+export function addWorker(db, task, projection, logical, title = projection, projectId = "p") {
   db.run(`INSERT INTO sessions(id,title,agent,agent_id,provider,status,project_id,task_id,session_kind,created_at,updated_at)
-    VALUES(?,?,'One','agent:1','test','idle','p',?,'worker','now','now')`, [projection,title,task]);
+    VALUES(?,?,'One','agent:1','test','idle',?,?,'worker','now','now')`, [projection,title,projectId,task]);
   if (logical) db.run(`INSERT INTO logical_sessions(logical_session_id,legacy_session_id,project_id,session_kind,
-      title,lifecycle_state,created_at,updated_at) VALUES(?,?,'p','worker',?,'in_progress','now','now')`,
-    [logical,projection,title]);
+      title,lifecycle_state,created_at,updated_at) VALUES(?,?,?,'worker',?,'in_progress','now','now')`,
+    [logical,projection,projectId,title]);
 }

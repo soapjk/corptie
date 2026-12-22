@@ -55,14 +55,14 @@ struct MessageQueueTests {
             case ("GET", "message-queue"):
                 let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
                 if query.isEmpty {
-                    result = #"{"schemaVersion":1,"revision":2,"generation":0,"count":2,"paused":false,"items":[{"taskId":"b:1","text":"B","createdAt":"now","imageCount":0}],"next":"b:1"}"#
+                    result = #"{"schemaVersion":1,"revision":2,"generation":0,"count":2,"paused":false,"items":[{"operationId":"b:1","text":"B","createdAt":"now","imageCount":0}],"next":"b:1"}"#
                 } else {
                     #expect(query == [URLQueryItem(name: "after", value: "b:1")])
-                    result = #"{"schemaVersion":1,"revision":2,"generation":0,"count":2,"paused":false,"items":[{"taskId":"c:2","text":"C","createdAt":"now","imageCount":1}]}"#
+                    result = #"{"schemaVersion":1,"revision":2,"generation":0,"count":2,"paused":false,"items":[{"operationId":"c:2","text":"C","createdAt":"now","imageCount":1}]}"#
                 }
             case ("POST", "cancel-queued-message"):
                 let body = try JSONDecoder().decode([String: String].self, from: #require(request.httpBody))
-                #expect(body == ["taskId": "b:1"])
+                #expect(body == ["operationId": "b:1"])
                 result = #"{"schemaVersion":1,"status":"cancelled"}"#
             case ("POST", "message-queue"):
                 let body = try JSONDecoder().decode(SyncValue.self, from: #require(request.httpBody))
@@ -82,7 +82,7 @@ struct MessageQueueTests {
         #expect((first.items + rest.items).map(\.id) == ["b:1", "c:2"])
         #expect(rest.next == nil)
         let paused = try await api.setMessageQueuePaused(sessionId: "session", paused: true, generation: first.summary.generation)
-        try await api.cancelQueuedMessage(sessionId: "session", taskId: "b:1")
+        try await api.cancelQueuedMessage(sessionId: "session", operationId: "b:1")
         // The peer cancels C while we still hold the same pause generation.
         let resumed = try await api.setMessageQueuePaused(sessionId: "session", paused: false, generation: paused.generation)
         #expect(!resumed.isVisible && resumed.generation == 2)
@@ -204,7 +204,7 @@ struct MessageQueueTests {
     }
 
     @Test func previewPageValidatesIdentityVersionAndImageOnlyMessages() throws {
-        let json = #"{"schemaVersion":1,"revision":8,"generation":1,"paused":true,"count":2,"items":[{"taskId":"b","text":"","createdAt":"now","imageCount":1},{"taskId":"c","text":"text","createdAt":"now","imageCount":0}]}"#
+        let json = #"{"schemaVersion":1,"revision":8,"generation":1,"paused":true,"count":2,"items":[{"operationId":"b","text":"","createdAt":"now","imageCount":1},{"operationId":"c","text":"text","createdAt":"now","imageCount":0}]}"#
         let page = try value(json).decode(ClientMessageQueuePage.self)
         #expect(page.items.first?.imageCount == 1)
         #expect(page.items.first?.text == "")

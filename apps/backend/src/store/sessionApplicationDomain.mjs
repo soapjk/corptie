@@ -312,23 +312,19 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       return store.createLogicalSessionRoute(routeInput);
     },
     persistCreatedProviderSession({ providerId, session, input, context }) {
-      coordinationCreationPolicy(store, context);
+      if (["coordination-request", "coordination-shadow"].includes(context.source)) fail("COORDINATION_RESERVATION_INVALID");
       const agentId = context.actorId ?? input.actorId ?? null;
-      const shadow = ["coordination-request", "coordination-shadow"].includes(context.source);
       const sessionKind = input.sessionKind ?? session.sessionKind;
       if (input.actorId && input.actorId !== agentId) fail("SESSION_ACTOR_MISMATCH");
-      if (sessionKind === "worker" && !shadow) {
+      if (sessionKind === "worker") {
         const worker = context.workerSessionId && store.getWorkerSession(context.workerSessionId);
         if (!worker || worker.legacy_session_id !== session.id || worker.role_id !== agentId
             || worker.project_id !== context.projectId || worker.active_thread_id || worker.deletion_status
             || worker.archived || !store.getSession(session.id)?.awaitingStartupBinding) fail("SESSION_BINDING_CHANGED");
       }
-      if (shadow && (session.id === context.shadowOwnerSessionId || session.id === context.workerSessionId)) {
-        fail("COORDINATION_RESERVATION_INVALID");
-      }
       // Provider output cannot assign the owner, attach a parent or replace
       // the shadow's delegation. Only the trusted creation context can do so.
-      const workerSessionId = sessionKind === "worker" && !shadow ? context.workerSessionId : null;
+      const workerSessionId = sessionKind === "worker" ? context.workerSessionId : null;
       const projectId = context.projectId ?? null;
       const value = persistProviderSessionProjection(store, { ...session, projectId, workerSessionId }, {
         providerId, agentId, sessionKind, projectId, workerSessionId
@@ -340,31 +336,50 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       return value;
     },
     commitCreatedSessionReservation(reference, context) {
-      const logical = currentRoute(reference);
-      if (!["coordination-request", "coordination-shadow"].includes(context.source)) return store.getSession(reference.sessionId);
-      coordinationCreationPolicy(store, context);
-      const owner = store.getLogicalSession(context.shadowOwnerSessionId);
-      if (!owner || owner.logicalSessionId === logical.logicalSessionId || owner.legacySessionId === reference.sessionId
-          || logical.parentLogicalSessionId || logical.projectId !== owner.projectId
-          || (context.expectedOwnerBindingId && owner.activeBinding?.bindingId !== context.expectedOwnerBindingId)) {
-        fail("COORDINATION_RESERVATION_INVALID");
+      if (!["coordination-request", "coordination-shadow"].includes(context.source)) {
+        currentRoute(reference);
+        return store.getSession(reference.sessionId);
       }
-      if (context.source === "coordination-request") {
-        const request = store.selectOne("SELECT * FROM coordination_requests WHERE request_id=?", [context.requestId]);
-        if (!request || request.main_session_id !== context.shadowOwnerSessionId || request.parent_worker_session_id !== context.workerSessionId || request.shadow_session_id) fail("REQUEST_RESERVATION_CHANGED");
-        store.db.run("UPDATE coordination_requests SET shadow_session_id=?,updated_at=? WHERE request_id=? AND shadow_session_id IS NULL",
-          [logical.logicalSessionId, new Date().toISOString(), context.requestId]);
-      } else {
-        const delegation = store.selectOne("SELECT * FROM coordination_shadow_sessions WHERE main_session_id=?", [context.shadowOwnerSessionId]);
-        if (!delegation || delegation.parent_worker_session_id !== context.workerSessionId || delegation.shadow_session_id !== (context.previousShadowId ?? null)
-          || context.expectedRequirementRevision != null && delegation.requirement_revision !== context.expectedRequirementRevision) fail("SHADOW_RESERVATION_CHANGED");
-        // Ready belongs to the owning shadow command, after its original
-        // binding and requirement revision have been revalidated.
-        store.db.run("UPDATE coordination_shadow_sessions SET shadow_session_id=?,updated_at=? WHERE main_session_id=? AND shadow_session_id IS ?",
-          [logical.logicalSessionId, new Date().toISOString(), context.shadowOwnerSessionId, context.previousShadowId ?? null]);
-      }
-      store.scheduleSave();
-      return store.getSession(reference.sessionId);
+      // A shadow must never be visible as an ordinary worker between writes.
+      // Bind the new route and its exact delegation in one writer transaction.
+      return store.runInTransaction(() => {
+        coordinationCreationPolicy(store, context);
+        const { routeInput, snapshot, session } = reference;
+        const owner = store.getLogicalSession(context.shadowOwnerSessionId);
+        const id = session?.id;
+        if (!id || id === context.workerSessionId || id !== routeInput?.logicalSessionId || id !== routeInput.legacySessionId
+            || routeInput.sessionKind !== "worker" || routeInput.projectId !== context.projectId || routeInput.parentLogicalSessionId
+            || (context.expectedOwnerBindingId && owner.activeBinding?.bindingId !== context.expectedOwnerBindingId)
+            || store.selectOne("SELECT 1 FROM logical_sessions WHERE logical_session_id=? OR legacy_session_id=?", [id,id])) {
+          fail("COORDINATION_RESERVATION_INVALID");
+        }
+        const { actorId: agentId, projectId } = context;
+        const { providerId, sessionKind, title } = routeInput;
+        if (snapshot) store.upsertGitWorkspaceSnapshot(snapshot);
+        store.createOwnedSession({logicalSessionId:id, projectId, title, sessionKind, providerId, agentId});
+        persistProviderSessionProjection(store, { ...session, logicalSessionId:id, parentLogicalSessionId:null,
+          parentWorkerSessionId:null }, { providerId, agentId, sessionKind, projectId, workerSessionId:id });
+        core.bindSession({ agentId, sessionId:id });
+        const logical = store.createLogicalSessionRoute(routeInput);
+        const now = new Date().toISOString();
+        if (context.source === "coordination-request") {
+          store.db.run(`UPDATE coordination_requests SET shadow_session_id=?,updated_at=?
+            WHERE request_id=? AND main_session_id=? AND parent_worker_session_id=? AND shadow_session_id IS NULL`,
+            [id, now, context.requestId, context.shadowOwnerSessionId, context.workerSessionId]);
+          if (store.db.getRowsModified() !== 1) fail("REQUEST_RESERVATION_CHANGED");
+        } else {
+          store.db.run(`UPDATE coordination_shadow_sessions SET shadow_session_id=?,updated_at=?
+            WHERE main_session_id=? AND parent_worker_session_id=? AND shadow_session_id IS ?
+              AND (? IS NULL OR requirement_revision=?)`, [id, now, context.shadowOwnerSessionId, context.workerSessionId,
+              context.previousShadowId ?? null, context.expectedRequirementRevision ?? null, context.expectedRequirementRevision ?? null]);
+          if (store.db.getRowsModified() !== 1) fail("SHADOW_RESERVATION_CHANGED");
+        }
+        const shadowSession = store.getSession(id);
+        if (shadowSession?.workerSessionId !== context.workerSessionId || shadowSession.sessionPurpose !== "coordinationShadow")
+          fail("COORDINATION_RESERVATION_INVALID");
+        store.scheduleSave();
+        return { ...logical, shadowSession };
+      });
     },
     persistSessionModelConfiguration(input) { currentRoute(input.reference); return persistSessionModelSelection(store, input); },
     applyProviderChoicePrompt({sessionId, threadId, text, options, updatedAt}) {

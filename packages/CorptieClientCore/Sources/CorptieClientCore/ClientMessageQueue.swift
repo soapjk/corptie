@@ -20,11 +20,11 @@ public struct ClientMessageQueueSummary: Codable, Equatable, Sendable {
 }
 
 public struct ClientQueuedMessage: Decodable, Equatable, Sendable, Identifiable {
-    public let taskId: String
+    public let operationId: String
     public let text: String
     public let createdAt: String
     public let imageCount: Int
-    public var id: String { taskId }
+    public var id: String { operationId }
 }
 
 public struct ClientMessageQueuePage: Decodable, Sendable {

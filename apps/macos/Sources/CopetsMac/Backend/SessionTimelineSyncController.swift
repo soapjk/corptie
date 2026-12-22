@@ -276,7 +276,7 @@ extension CodexThreadItem {
         messageHandlers = m.messageHandlers
         syncWithdrawn = m.withdrawn
         withdrawalAvailable = m.withdrawalAvailable
-        taskId = m.queuedMessageTaskId ?? m.receiptWaitTaskId
+        taskId = m.queuedMessageOperationId ?? m.receiptWaitOperationId
         coordinationProgress = m.coordinationProgress
         executionPlan = m.executionPlan
         subagentActivity = m.subagentActivity

@@ -40,12 +40,22 @@ async function fixture(t, { forkWhileBusy = true } = {}) {
       routingVersion: store.getLogicalSessionByLegacySessionId(id).routingVersion,
       bindingId: store.getLogicalSessionByLegacySessionId(id).activeBinding.bindingId, providerId: "test", providerSessionId: id }) },
     startProjectSession: async () => { throw new Error("Unexpected Task creation"); },
-    createChat: async () => { creates++; return session("target"); } });
+    createChat: async ({ input }) => {
+      creates++;
+      const target = session("target");
+      await service.recordTarget(input.requestId, target.id);
+      return target;
+    } });
   const input = { requestId: "request-12345678", itemId: "a1", sourceBindingId: binding.bindingId, title: "测试分支" };
   return { root, store, service, input, session, creates: () => creates };
 }
 test("Chat fork is idempotent and includes only the selected completed turn", async t => {
   const { store, service, input, creates } = await fixture(t);
+  const events = [];
+  service.onChanged = type => {
+    assert.equal(store.getItems("target").length, 2);
+    events.push(type);
+  };
   const [a, b] = await Promise.all([service.create("source", input, desktop), service.create("source", input, desktop)]);
   assert.equal(a.session.id, b.session.id); assert.equal(creates(), 1); assert.equal(a.workerSessionId, null);
   assert.deepEqual(store.getItems("target").map(item => item.text).sort(), ["first", "one"]);
@@ -57,6 +67,8 @@ test("Chat fork is idempotent and includes only the selected completed turn", as
     [{ turn_id: "t1", execution_status: "completed" }]
   );
   assert.equal((await service.create("source", input, desktop)).session.id, "target");
+  assert.deepEqual(events, ["SessionStarted", "SessionForked"]);
+  assert.equal(store.listSessionPage({ sessionId: "target" }).items[0].id, "target");
   await assert.rejects(service.create("source", { ...input, title: "另一个分支" }, desktop), { code: "FORK_IDEMPOTENCY_CONFLICT" });
 });
 test("fork rejects stale binding and pending turns before allocating", async t => {
@@ -130,9 +142,15 @@ test("fork users are authenticated out of band, including in-flight and stored r
   }
   assert.equal(creates(), 0);
   const paired = { actorId: "user:paired-device:device:one" };
-  const first = service.create("source", input, paired);
+  const grant = { revalidate() {}, publish: action => action() };
+  await assert.rejects(service.create("source", input, paired), { code: "FORK_USER_REQUIRED" });
+  const first = service.create("source", input, paired, grant);
+  await assert.rejects(service.create("source", input, paired), { code: "FORK_USER_REQUIRED" });
   await assert.rejects(service.create("source", input, desktop), { code: "FORK_IDEMPOTENCY_CONFLICT" });
   await first;
+  await assert.rejects(service.create("source", input, paired), { code: "FORK_USER_REQUIRED" });
+  await assert.rejects(service.create("source", input, { actorId: "user:paired-device:device:two" }, grant),
+    { code: "FORK_IDEMPOTENCY_CONFLICT" });
   await assert.rejects(service.create("source", input, desktop), { code: "FORK_IDEMPOTENCY_CONFLICT" });
   assert.equal(creates(), 1);
 });
@@ -147,14 +165,18 @@ test("a Provider with no fork capability cannot reserve a target", async t => {
 
 test("a retry cannot copy history into a different target binding", async t => {
   const { store, service, input, creates } = await fixture(t);
+  const events = [];
+  service.onChanged = type => events.push(type);
   service.copyMetadata = async () => { throw Object.assign(new Error("interrupted"), { code: "COPY_INTERRUPTED" }); };
   await assert.rejects(service.create("source", input, desktop), { code: "COPY_INTERRUPTED" });
   const operation = await service.operation(input.requestId);
   assert.equal(operation.state, "finalizing");
   assert.equal(operation.target_session_id, "target");
+  assert.deepEqual(store.listSessionPage({ sessionId: "target" }).items, []);
   store.db.run("UPDATE provider_thread_bindings SET binding_id='binding:replacement' WHERE logical_session_id='logical:target'");
   service.copyMetadata = async () => assert.fail("metadata must not be copied to a different binding");
   await assert.rejects(service.create("source", input, desktop), { code: "FORK_TARGET_CHANGED" });
+  assert.deepEqual(events, []);
   assert.equal(creates(), 1);
   assert.equal(store.getItems("target").length, 0);
 });

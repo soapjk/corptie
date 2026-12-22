@@ -311,6 +311,7 @@ test("ambiguous v48 owners leave the live database and the protected backup at v
       assert.equal(db.prepare("SELECT count(*) AS n FROM sessions WHERE task_id='task:old'").get().n,2);
       assert.equal(db.prepare("SELECT rowid FROM session_items WHERE text='preserve'").get().rowid,93);
       assert.equal(db.prepare("SELECT MAX(version) AS v FROM schema_migration_history").get().v,48);
+      assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
       assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(),[]);
     } finally { db.close(); }
   }

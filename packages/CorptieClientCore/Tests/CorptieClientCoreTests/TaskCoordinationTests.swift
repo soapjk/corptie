@@ -37,6 +37,11 @@ struct TaskCoordinationTests {
             return mode.confirms(receipt, requestID: "update_123", enabled: false)
         }
         #expect(try confirms(body))
+        let current = body.replacingOccurrences(of: "task_update", with: "worker_session_update")
+            .replacingOccurrences(of: "resourceVersion", with: "ownershipRevision")
+        #expect(try confirms(current))
+        #expect(try !confirms(current.replacingOccurrences(of: "logical:a", with: "logical:b")))
+        #expect(try !confirms(current.replacingOccurrences(of: ":8}", with: ":7}")))
         for (from, to) in [(#""logicalSessionId":"logical:a""#,#""logicalSessionId":"logical:b""#),
                            (#""workerSessionId":"logical:a""#,#""workerSessionId":"logical:b""#), ("session:a","session:b"),
                            ("update_123","update_456"), ("completed","rejected"), ("false","true"),

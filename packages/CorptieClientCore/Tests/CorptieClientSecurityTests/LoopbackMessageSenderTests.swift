@@ -141,6 +141,36 @@ final class LoopbackMessageSenderTests: XCTestCase {
         }
     }
 
+    func testRetiredTaskOnlyAddressStaysSealedAndCannotBeRetriedAsASession() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let key = SymmetricKey(size: .bits256)
+        let base = URL(string: "http://localhost")!
+        let requestID = UUID().uuidString
+        let messageID = "message:" + requestID
+        func sender() -> LoopbackMessageSender {
+            LoopbackMessageSender(outbox: ReliableMessageOutbox(directory: directory, key: key),
+                synchronizedSend: { _, _, _ in XCTFail("Unexpected send"); throw URLError(.cancelled) },
+                synchronizedReceipt: { _ in XCTFail("Unexpected receipt lookup"); throw URLError(.cancelled) },
+                transport: { _ in XCTFail("Unexpected fallback"); throw URLError(.cancelled) })
+        }
+        do {
+            _ = try await sender().submitMessage(baseURL: base, sessionID: "task:retired", messageID: messageID,
+                deliveryID: "delivery", text: "local only", managedImages: [], images: [])
+            XCTFail("Retired target was admitted")
+        } catch ReliableOutboxError.invalidIdentity { }
+        let file = directory.appendingPathComponent(requestID + ".sealed")
+        let bytes = try Data(contentsOf: file)
+        let reopened = sender()
+        let confirmed = try await reopened.confirmedAfterRestart(baseURL: base, sessionID: "task:retired", messageID: messageID)
+        XCTAssertFalse(confirmed)
+        do {
+            _ = try await reopened.resend(baseURL: base, sessionID: "task:retired", messageID: messageID)
+            XCTFail("Retired target was retried")
+        } catch ReliableOutboxError.invalidIdentity { }
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+    }
+
     func testScopedSessionCannotUseLocalFallbackOrAnotherOwner() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

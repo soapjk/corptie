@@ -93,6 +93,7 @@ public actor LoopbackMessageSender {
             record = previous
         } else { record = candidate; try await outbox.save(record) }
         await onPersisted()
+        guard record.hasSessionTarget else { throw ReliableOutboxError.invalidIdentity }
         var routedRequest = request
         routedRequest.url = baseURL.appending(path: "sessions/\(record.sessionID)/messages")
         do { return try await deliver(record, request: routedRequest, baseURL: baseURL, outbox: outbox, fresh: previous == nil) }
@@ -167,7 +168,8 @@ public actor LoopbackMessageSender {
         if !voices.isEmpty, !ordinaryText || choice {
             throw ReliableOutboxError.invalidIdentity
         }
-        if voices.isEmpty, freshlyAllocated, let synchronizedSend, request.value(forHTTPHeaderField: "X-Corptie-Session-Sync") == "1",
+        let hasTarget = ReliableOutgoingMessage.isSessionTarget(targetSessionID)
+        if hasTarget, voices.isEmpty, freshlyAllocated, let synchronizedSend, request.value(forHTTPHeaderField: "X-Corptie-Session-Sync") == "1",
            let id = messageID.split(separator: ":").last.map(String.init), UUID(uuidString: id) != nil,
            let body = request.httpBody, let payload = String(data: body, encoding: .utf8) {
             // Only the composer that just allocated this UUID can take this path.
@@ -200,7 +202,7 @@ public actor LoopbackMessageSender {
                 throw (error as? MessageDeliveryFailure)?.cause ?? error
             }
         }
-        if scoped || initial || ordinaryText || !images.isEmpty {
+        if !hasTarget || scoped || initial || ordinaryText || !images.isEmpty {
             return try await send(request, baseURL: baseURL, sessionID: sessionID, logicalSessionID: targetSessionID, messageID: messageID,
                                   images: images, voices: voices, onPersisted: onPersisted)
         }
@@ -271,7 +273,7 @@ public actor LoopbackMessageSender {
         try await ensureFailureSaved(id: id, server: baseURL, sessionID: sessionID)
         let outbox = try await resolveOutbox()
         guard let record = try await outbox.record(id: id), record.serverID == baseURL.absoluteString,
-              record.deviceID == identity, record.displaySessionID == sessionID, record.needsReceiptCheck,
+              record.deviceID == identity, record.displaySessionID == sessionID, record.hasSessionTarget, record.needsReceiptCheck,
               try failure(record).messageID == messageID else { return false }
         let receipt = try await synchronizedReceipt(record)
         guard receipt.matchesSend(requestID: id, sessionID: record.sessionID) else { throw ClientConnectionError.invalidResponse }

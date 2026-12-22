@@ -791,7 +791,7 @@ for (const mode of ["direct", "continue", "interrupted", "stalled"]) test("one c
   jobs.store = Object.create(jobs.store, {
     getSession: { value: id => ({ id, status: "complete" }) },
     listAgentTasksForSession: { value: (_, options) => options?.statuses ? [] : turns.map(({ instructionId }) => ({
-      taskId: instructionId, status: "completed", targetTurnId: instructionId, source: { deliveryId: instructionId }
+      operationId: instructionId, status: "completed", targetTurnId: instructionId, source: { deliveryId: instructionId }
     })) },
     getMessageDelivery: { value: () => ({ bindingId: "binding:resolve" }) },
     getSessionTurn: { value: () => ({ execution_status: "completed" }) }

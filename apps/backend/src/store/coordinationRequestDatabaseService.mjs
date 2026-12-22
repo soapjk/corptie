@@ -42,13 +42,13 @@ export class CoordinationRequestDatabaseService {
     const messageId = source.messageId ?? delivery?.messageId ?? randomUUID();
     const previous = this.store.selectOne("SELECT * FROM coordination_requests WHERE main_session_id=? AND message_id=?", [reference.logicalSessionId, messageId]);
     if (previous) {
-      if (operation) this.store.updateAgentTask(operation.taskId, { status: "completed", lastError: null });
+      if (operation) this.store.updateAgentTask(operation.operationId, { status: "completed", lastError: null });
       this.schedule(previous.request_id); return previous;
     }
     // An admission can race a cancellation or a mode change while the
     // gateway resolves its route. Never reclaim a retired transport row.
     if (operation) {
-      const current = this.store.getAgentTask(operation.taskId);
+      const current = this.store.getAgentTask(operation.operationId);
       if (!current || current.sessionId !== reference.sessionId ||
           !["queued","running"].includes(current.status) || current.source?.liveDispatchReserved)
         throw fault("SESSION_BUSY");
@@ -58,13 +58,13 @@ export class CoordinationRequestDatabaseService {
       this.store.db.run(`INSERT INTO coordination_requests
         (request_id,main_session_id,parent_worker_session_id,message_id,delivery_id,operation_id,message_json,source_json,config_json,created_at,updated_at)
         VALUES(?,?,?,?,?,?,?,?,?,?,?)`, [id, reference.logicalSessionId, this.turns.taskFor(reference).id,
-        messageId, delivery?.deliveryId ?? source.deliveryId ?? null, operation?.taskId ?? null,
+        messageId, delivery?.deliveryId ?? source.deliveryId ?? null, operation?.operationId ?? null,
         JSON.stringify(message), JSON.stringify(source), JSON.stringify(shadowCreationDefaults(
           this.store.settings?.().newSessionDefaults, reference.providerId,
           this.store.getSession(reference.sessionId).external)), timestamp, timestamp]);
       // Transport work has handed off to a durable independent request; it must
       // not keep the main Session's ordinary work queue occupied.
-      if (operation) this.store.updateAgentTask(operation.taskId, { status: "completed", lastError: null });
+      if (operation) this.store.updateAgentTask(operation.operationId, { status: "completed", lastError: null });
     });
     this.store.scheduleSave();
     const deliveryId = delivery?.deliveryId ?? source.deliveryId;
@@ -81,7 +81,7 @@ export class CoordinationRequestDatabaseService {
       if (operation.kind !== "user" || source.liveDispatchReserved || source.runtimeDispatchAttempted || !["desktop", "remote-client", "feishu"].includes(source.type)) continue;
       this.admit(reference, source.messageContent ?? { text: operation.text, images: [] }, source,
         source.deliveryId && this.store.getMessageDelivery(source.deliveryId), operation);
-      this.forgetQueued(reference.sessionId, operation.taskId);
+      this.forgetQueued(reference.sessionId, operation.operationId);
     }
   }
   index(mainId, exclude = null, { activeOnly = false, offset = 0, limit = 20 } = {}) {
@@ -96,7 +96,7 @@ export class CoordinationRequestDatabaseService {
   // successor without serializing already running Super Mode turns.
   wakeQueued(sessionId, { fromRequest = false } = {}) {
     const next = queueHead(this.store,sessionId);
-    if (!next?.task_id || next.paused) return;
+    if (!next?.operation_id || next.paused) return;
     if (!next.request_id) {
       // A concurrent admission may not yet have handed off to its
       // executor. Wake registered work without taking ownership of it.
@@ -111,7 +111,7 @@ export class CoordinationRequestDatabaseService {
     if (row.status === "accepted" && row.operation_id && this.store.selectOne(`SELECT 1
       FROM logical_sessions l JOIN session_message_queues s ON s.session_id=l.legacy_session_id
       JOIN pending_user_messages q ON q.session_id=s.session_id
-      WHERE l.logical_session_id=? AND s.paused=1 AND q.task_id=?`, [row.main_session_id,row.operation_id])) return null;
+      WHERE l.logical_session_id=? AND s.paused=1 AND q.operation_id=?`, [row.main_session_id,row.operation_id])) return null;
     return this.enqueueEffect('coordination.request' ,{requestId:id,attempt:row.attempt},{requestId:id,attempt:row.attempt});
   }
   prepareRun(id) {
@@ -120,7 +120,7 @@ export class CoordinationRequestDatabaseService {
     const main=this.owner(row),session=this.store.getSession(main.sessionId);
     const operation = row.operation_id && this.store.getAgentTask(row.operation_id);
     if (operation && row.status === "accepted" && this.store.selectOne(
-      "SELECT 1 FROM pending_user_messages WHERE session_id=? AND task_id=?", [main.sessionId,operation.taskId])) {
+      "SELECT 1 FROM pending_user_messages WHERE session_id=? AND operation_id=?", [main.sessionId,operation.operationId])) {
       if (queueBlock(this.store, operation, row.main_session_id)) return null;
       const hold = manualChildHold(this.store,session.workerSessionId);
       if (hold && (!isDirectUserOperation(operation) || operation.createdAt < hold.stoppedAt)) return null;
@@ -247,7 +247,7 @@ export class CoordinationRequestDatabaseService {
     // An explicit retry starts a fresh execution while retaining original input identity.
     if (isUserConversation(operation)) {
       this.store.db.run("UPDATE session_items SET queue_visibility=1 WHERE session_id=? AND id=? AND queue_visibility=0",
-        [operation.sessionId,operation.taskId]);
+        [operation.sessionId,operation.operationId]);
       this.store.notifyTimelineDirty(operation.sessionId);
     }
     this.update(id, { status: "accepted", phase: "reading", shadow_session_id: null,
@@ -283,7 +283,7 @@ export class CoordinationRequestDatabaseService {
     // shortcut card. Keep it hidden on both paths, including after recovery.
     const pending = row.status === "accepted" && !row.shadow_session_id && row.operation_id;
     if (queuedOnly || (pending && this.store.selectOne(
-      "SELECT 1 FROM pending_user_messages WHERE session_id=? AND task_id=?", [main.sessionId,row.operation_id]))) {
+      "SELECT 1 FROM pending_user_messages WHERE session_id=? AND operation_id=?", [main.sessionId,row.operation_id]))) {
       if (!pending) throw fault("SESSION_BUSY");
       this.store.db.run(`UPDATE session_items SET queue_visibility=2 WHERE session_id=? AND id=? AND queue_visibility=1`,
         [main.sessionId,row.operation_id]);

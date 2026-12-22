@@ -54,7 +54,7 @@ test("candidates are settled in bounded batches, each its own short transaction"
 test("a candidate settled by another writer between read and write is skipped", () => {
   const { writes, ports } = recordingPorts({
     rows: new Map([
-      ["settled", { task_id: "settled", status: "completed" }],
+      ["settled", { operation_id: "settled", status: "completed" }],
       ["gone", null]
     ])
   });
@@ -70,8 +70,8 @@ test("startup recovery scans nothing: the live set is one partial-index probe", 
   assert.match(source,
     /CREATE INDEX IF NOT EXISTS \$\{LIVE_OPERATIONS_INDEX\}[\s\S]{0,120}WHERE \$\{LIVE_OPERATION_PREDICATE\}/,
     "the recovery index must be partial on the live statuses");
-  assert.match(source, /SELECT task_id FROM agent_operations WHERE \$\{LIVE_OPERATION_PREDICATE\} ORDER BY task_id/);
-  assert.doesNotMatch(source, /SELECT \* FROM agent_operations WHERE status IN \('queued','running'\)\s*\n\s*AND task_id > \? ORDER BY task_id LIMIT 512/,
+  assert.match(source, /SELECT operation_id FROM agent_operations WHERE \$\{LIVE_OPERATION_PREDICATE\} ORDER BY operation_id/);
+  assert.doesNotMatch(source, /SELECT \* FROM agent_operations WHERE status IN \('queued','running'\)\s*\n\s*AND operation_id > \? ORDER BY operation_id LIMIT 512/,
     "the sweep must not page whole rows out of the table");
 });
 
