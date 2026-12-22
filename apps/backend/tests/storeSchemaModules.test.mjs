@@ -1,4 +1,5 @@
 import { prepareLegacySchemaFixture } from "./helpers/legacySchemaFixture.mjs";
+import { baselineSql } from "../../../scripts/database-upgrades/baselines.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
@@ -35,7 +36,9 @@ test("extracted schema migrations run directly on the caller connection without 
     manageProcessEnvironment: false
   });
   try {
-    await store.initialize({ resolveDataPath: false });
+    await store.initialize({ performMigrations: false, resolveDataPath: false, initializeRuntimeIndexes: false });
+    store.db.run(baselineSql());
+    store.db.run("PRAGMA user_version=45");
     const context = {
       db: store.db, selectOne: store.selectOne.bind(store),
       selectAll: store.selectAll.bind(store), ensureColumn: store.ensureColumn.bind(store),

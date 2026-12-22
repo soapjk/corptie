@@ -39,7 +39,7 @@ export function snapshotSchema(db) {
         const key = `${object.name}.${name}`;
         schema.set(`column ${key}`, JSON.stringify(attributes));
         // v45 adds this column at the end and accesses it by name. Other
-        // tables can use positional INSERTs (e.g. task_start_sessions).
+        // tables can use positional INSERTs (e.g. execution_checklist_plans).
         if (key !== "project_session_startup_operations.requested_service_tier") order.push(name);
       }
       schema.set(`column order ${object.name}`, JSON.stringify(order));

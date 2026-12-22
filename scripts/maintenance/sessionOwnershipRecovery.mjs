@@ -1,12 +1,19 @@
-import { existsSync } from 'node:fs';
+import { closeSync, openSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
+import { backup, DatabaseSync } from 'node:sqlite';
 
 // The caller must hold the service maintenance lock and drain all writers.
 // SQLite provides a consistent backup including committed WAL content.
-export function backupSessionOwnershipDatabase(db, destination) {
-  if (!destination || existsSync(destination)) throw new Error('BACKUP_DESTINATION_MUST_BE_NEW');
-  db.prepare('VACUUM INTO ?').run(destination);
+export async function backupSessionOwnershipDatabase(db, destination) {
+  if (!destination) throw new Error('BACKUP_DESTINATION_MUST_BE_NEW');
+  try { closeSync(openSync(destination, 'wx', 0o600)); }
+  catch (error) {
+    if (error.code === 'EEXIST') throw new Error('BACKUP_DESTINATION_MUST_BE_NEW');
+    throw error;
+  }
+  // A page backup preserves session_items.rowid, including holes used by
+  // timeline, quick-message and search cursors. VACUUM may renumber them.
+  await backup(db, destination);
   return { destination, createdAt: new Date().toISOString() };
 }
 
@@ -15,8 +22,8 @@ export function backupSessionOwnershipDatabase(db, destination) {
 // the pre-cutover backup and the failed database are never overwritten. Run with
 // writers drained. Recovery must use the matching/newer application version,
 // never an older binary that cannot understand the checkpoint schema.
-export function createSessionRecoveryCheckpoint(db, checkpointPath) {
-  const backup = backupSessionOwnershipDatabase(db, checkpointPath);
+export async function createSessionRecoveryCheckpoint(db, checkpointPath) {
+  const backup = await backupSessionOwnershipDatabase(db, checkpointPath);
   const checkpoint = new DatabaseSync(checkpointPath, { readOnly: true });
   try {
     const integrity = checkpoint.prepare('PRAGMA integrity_check').all();
@@ -28,12 +35,12 @@ export function createSessionRecoveryCheckpoint(db, checkpointPath) {
   } finally { checkpoint.close(); }
 }
 
-export function restoreSessionRecoveryCheckpoint({ checkpointPath, destination, expectedFingerprint }) {
+export async function restoreSessionRecoveryCheckpoint({ checkpointPath, destination, expectedFingerprint }) {
   if (!expectedFingerprint) throw new Error('RECOVERY_CHECKPOINT_RECEIPT_REQUIRED');
   const checkpoint = new DatabaseSync(checkpointPath, { readOnly: true });
   try {
     if (ownershipDataFingerprint(checkpoint) !== expectedFingerprint) throw new Error('RECOVERY_CHECKPOINT_CHANGED');
-    backupSessionOwnershipDatabase(checkpoint, destination);
+    await backupSessionOwnershipDatabase(checkpoint, destination);
   } finally { checkpoint.close(); }
   const restored = new DatabaseSync(destination, { readOnly: true });
   try {
@@ -70,11 +77,14 @@ export function ownershipDataFingerprint(db) {
   for (const { name } of tables) {
     const quoted = '"' + name.replaceAll('"', '""') + '"';
     hash.update(name);
-    // Sort serialized rows so WITHOUT ROWID tables and physical page movement
-    // do not change the comparison. This offline guard is not a hot-path query.
-    const rows = db.prepare(`SELECT * FROM ${quoted}`).all().map(row => JSON.stringify(row,
-      (_, value) => typeof value === 'bigint' ? String(value) : value)).sort();
-    for (const row of rows) hash.update(row + '\n');
+    // Stream in primary-key order, retaining the physical item cursor as data.
+    const columns = name === 'session_items' ? 'rowid AS timeline_rowid,*' : '*';
+    const order = db.prepare(`PRAGMA table_info(${quoted})`).all().filter(c => c.pk)
+      .sort((a,b) => a.pk-b.pk).map(c => '"' + c.name.replaceAll('"','""') + '"');
+    const query = db.prepare(`SELECT ${columns} FROM ${quoted} ORDER BY ${order.join(',') || 'rowid'}`);
+    query.setReadBigInts(true);
+    for (const row of query.iterate()) hash.update(JSON.stringify(row,
+      (_, value) => typeof value === 'bigint' ? String(value) : value) + '\n');
   }
   return hash.digest('hex');
 }
@@ -90,11 +100,12 @@ export function replayRecoveryAdditions({ baseline, current, destination, tables
   const quote = name => '"' + name.replaceAll('"', '""') + '"';
   const serialize = value => JSON.stringify(value, (_, item) => typeof item === 'bigint' ? String(item) : item);
   const plans = [];
+  const projection = table => table === 'session_items' ? 'rowid,*' : '*';
   const tableNames = db => db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map(r => r.name);
   if (serialize(tableNames(baseline)) !== serialize(tableNames(current))) throw new Error('RECOVERY_SCHEMA_ADAPTER_REQUIRED');
   for (const table of tableNames(current)) {
     if (tables.includes(table)) continue;
-    const rows = db => db.prepare(`SELECT * FROM ${quote(table)}`).all().map(serialize).sort();
+    const rows = db => db.prepare(`SELECT ${projection(table)} FROM ${quote(table)}`).all().map(serialize).sort();
     if (serialize(rows(baseline)) !== serialize(rows(current))) throw new Error(`RECOVERY_UNLISTED_TABLE_CHANGED:${table}`);
   }
   for (const table of tables) {
@@ -107,7 +118,7 @@ export function replayRecoveryAdditions({ baseline, current, destination, tables
     const keys = columns.filter(c => c.pk).sort((a,b) => a.pk-b.pk).map(c => c.name);
     if (!keys.length) throw new Error(`RECOVERY_PRIMARY_KEY_REQUIRED:${table}`);
     const key = row => serialize(keys.map(k => row[k]));
-    const read = db => new Map(db.prepare(`SELECT * FROM ${tableName}`).all().map(row => [key(row), row]));
+    const read = db => new Map(db.prepare(`SELECT ${projection(table)} FROM ${tableName}`).all().map(row => [key(row), row]));
     const before = read(baseline), after = read(current), restored = read(destination);
     for (const [id, row] of before) {
       if (!after.has(id) || serialize(after.get(id)) !== serialize(row))
@@ -119,7 +130,9 @@ export function replayRecoveryAdditions({ baseline, current, destination, tables
         if (serialize(restored.get(id)) !== serialize(row)) throw new Error(`RECOVERY_ID_CONFLICT:${table}:${id}`);
         continue;
       }
-      plans.push({ tableName, columns: columns.map(c => c.name), row });
+      const names = columns.map(c => c.name);
+      if (table === 'session_items') names.unshift('rowid');
+      plans.push({ tableName, columns: names, row });
     }
   }
   destination.exec('BEGIN IMMEDIATE; PRAGMA defer_foreign_keys=ON');

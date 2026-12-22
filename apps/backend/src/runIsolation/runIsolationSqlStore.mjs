@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { mkdir, open } from "node:fs/promises";
 import { dirname } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { backup, DatabaseSync } from "node:sqlite";
 import { isMainThread } from "node:worker_threads";
 import { contractError } from "./receiptContracts.mjs";
 import { ensureStoreWriteReceiptTable } from "../store/storeWriteReceipts.mjs";
@@ -17,21 +17,87 @@ if (isMainThread) {
   throw Object.assign(new Error("Run isolation SQLite is available only inside a dedicated Worker."), { code: "DATABASE_WORKER_REQUIRED" });
 }
 
+// This Worker owns control/isolation.sqlite. It never shares the Store's
+// user_version or its migration transaction. Inspect the actual table so a
+// fresh installation and a restarted Worker never replay the conversion.
+function needsOwnerUpgrade(db) {
+  const columns = new Set(db.prepare("PRAGMA table_info(isolation_runs)").all().map(row => row.name));
+  if (!columns.size) return false;
+  if (!columns.has("logical_session_id") || columns.has("task_id") === columns.has("worker_session_id"))
+    throw contractError("RUN_OWNER_SCHEMA_INVALID", "Isolation Run owner columns are ambiguous.");
+  return columns.has("task_id");
+}
+
+async function backupOwners(db, path) {
+  const version = db.prepare("PRAGMA data_version").get().data_version;
+  const target = path + ".before-session-identity-" + randomUUID() + ".sqlite";
+  const file = await open(target, "wx", 0o600);
+  await file.close();
+  await backup(db, target);
+  const copy = new DatabaseSync(target,{readOnly:true});
+  try {
+    if (copy.prepare("PRAGMA quick_check").get().quick_check !== "ok" || !needsOwnerUpgrade(copy))
+      throw contractError("RUN_OWNER_BACKUP_INVALID", "Isolation Run backup could not be verified.");
+  } finally { copy.close(); }
+  return version;
+}
+
+function upgradeOwners(db) {
+  // An isolated Run records its authenticated startup Session. The old task
+  // key cannot stand in for that Session. Refuse conflicting ownership evidence
+  // rather than choosing a principal from multiple possible routes.
+  const conflict = db.prepare(`SELECT 1 FROM isolation_runs
+    WHERE NULLIF(trim(logical_session_id),'') IS NULL OR NULLIF(trim(task_id),'') IS NULL
+      OR (run_context_json IS NOT NULL AND (
+        json_type(run_context_json)<>'object'
+        OR (json_type(run_context_json,'$.logicalSessionId') IS NOT NULL
+          AND json_extract(run_context_json,'$.logicalSessionId') IS NOT logical_session_id)
+        OR (json_type(run_context_json,'$.taskId') IS NOT NULL AND json_extract(run_context_json,'$.taskId') IS NOT task_id)
+        OR (json_type(run_context_json,'$.workerSessionId') IS NOT NULL
+          AND json_extract(run_context_json,'$.workerSessionId') IS NOT logical_session_id)))
+    UNION ALL SELECT 1 FROM isolation_runs GROUP BY task_id HAVING COUNT(DISTINCT logical_session_id)>1
+    UNION ALL SELECT 1 FROM isolation_runs GROUP BY logical_session_id HAVING COUNT(DISTINCT task_id)>1
+    LIMIT 1`).get();
+  if (conflict) throw contractError("RUN_OWNER_CONFLICT", "Cannot resolve the authenticated owner of an isolation Run.");
+  // Only the live context changes. Signed receipts, request hashes, process
+  // leases, fences and execution evidence remain byte-for-byte intact.
+  db.exec(`ALTER TABLE isolation_runs RENAME COLUMN task_id TO worker_session_id;
+    UPDATE isolation_runs SET worker_session_id=logical_session_id,
+      run_context_json=CASE WHEN run_context_json IS NOT NULL THEN json_set(
+        json_remove(run_context_json,'$.taskId'),'$.logicalSessionId',logical_session_id,
+        '$.workerSessionId',logical_session_id) END`);
+  if (db.prepare("PRAGMA foreign_key_check").get())
+    throw contractError("RUN_OWNER_INTEGRITY", "Isolation Run references failed validation.");
+}
+
 export class RunIsolationSqlStore {
   constructor(path, { clock = () => new Date() } = {}) { this.path = path; this.clock = clock; this.db = null; this.depth = 0; }
 
   async initialize() {
+    if (this.db) return;
     await mkdir(dirname(this.path), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(this.path);
-    this.db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;");
-    this.db.exec(SCHEMA);
-    // The transport recovers a lost write response from this table, so it must
-    // exist before the Worker reports itself ready.
-    ensureStoreWriteReceiptTable(this.db);
-    this.db.exec(`CREATE TABLE IF NOT EXISTS run_execution_evidence(
-      run_id TEXT NOT NULL REFERENCES isolation_runs(run_id) ON DELETE CASCADE,
-      generation INTEGER NOT NULL,evidence_json TEXT NOT NULL,created_at TEXT NOT NULL,output_taken INTEGER NOT NULL DEFAULT 0,
-      PRIMARY KEY(run_id,generation));`);
+    try {
+      this.db.exec("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;");
+      const version = needsOwnerUpgrade(this.db) ? await backupOwners(this.db, this.path) : null;
+      this.transaction(() => {
+        if (needsOwnerUpgrade(this.db)) {
+          if (version !== this.db.prepare("PRAGMA data_version").get().data_version)
+            throw contractError("RUN_OWNER_SOURCE_CHANGED", "Isolation Run database changed during backup.");
+          upgradeOwners(this.db);
+        }
+        this.db.exec(SCHEMA);
+        // The transport must recover lost write responses before reporting ready.
+        ensureStoreWriteReceiptTable(this.db);
+        this.db.exec(`CREATE TABLE IF NOT EXISTS run_execution_evidence(
+          run_id TEXT NOT NULL REFERENCES isolation_runs(run_id) ON DELETE CASCADE,
+          generation INTEGER NOT NULL,evidence_json TEXT NOT NULL,created_at TEXT NOT NULL,output_taken INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY(run_id,generation));`);
+      });
+    } catch (error) {
+      this.close();
+      throw error;
+    }
   }
 
   saveExecutionEvidence(runId, generation, evidence) {
@@ -59,8 +125,8 @@ export class RunIsolationSqlStore {
   // together, and the domain methods below open their own transactions.
   transaction(callback) {
     if (this.depth > 0) return callback();
-    this.depth++;
     this.db.exec("BEGIN IMMEDIATE");
+    this.depth++;
     try { const result = callback(); this.db.exec("COMMIT"); return result; }
     catch (error) { try { this.db.exec("ROLLBACK"); } catch {} throw error; }
     finally { this.depth--; }
@@ -71,7 +137,10 @@ export class RunIsolationSqlStore {
       const replay = this.db.prepare("SELECT request_hash, run_id FROM run_idempotency WHERE logical_session_id=? AND operation=? AND idempotency_key=?").get(input.logicalSessionId, "prepare", input.idempotencyKey);
       if (replay) {
         if (replay.request_hash !== input.requestHash) throw contractError("IDEMPOTENCY_CONFLICT", "prepareRun idempotency key was reused with different input.");
-        return { run: this.getRun(replay.run_id), replay: true };
+        const run = this.getRun(replay.run_id);
+        if (!run || run.logicalSessionId !== input.logicalSessionId || run.workerSessionId !== input.workerSessionId)
+          throw contractError("RUN_UNAUTHORIZED", "Isolation Run belongs to a different Session.");
+        return { run, replay: true };
       }
       this.db.prepare(`INSERT INTO isolation_runs
         (run_id,mode,logical_session_id,worker_session_id,repository_id,worktree_id,state,outcome,generation,root_relative_path,

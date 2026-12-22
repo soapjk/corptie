@@ -1,4 +1,5 @@
 import { retireArtifactReferenceTarget } from "./artifactRetention.mjs";
+import { retireSessionProjection } from "../sessionErasure.mjs";
 import { randomUUID } from "node:crypto";
 import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
 import { inferSessionKind, assertExplicitSessionKind, SESSION_KIND } from "../../utils/sessionKinds.mjs";
@@ -321,15 +322,6 @@ export class SessionMutationRepository {
          WHERE session_id = ? AND status IN ('queued', 'running')`,
         [timestamp, timestamp, id]
       );
-      // Retain the public key as deletion evidence. The worker deletion
-      // workflow owns its own tombstone while it is reclaiming the workspace.
-      this.db.run(`UPDATE provider_thread_bindings SET state='invalid',updated_at=?
-        WHERE state='active' AND logical_session_id=(SELECT logical_session_id FROM logical_sessions WHERE legacy_session_id=?)`,
-      [timestamp,id]);
-      this.db.run(`UPDATE logical_sessions SET active_thread_id=NULL,active_workspace_id=NULL,
-        deleted_at=?,updated_at=?,archived=1,pinned=0,routing_version=routing_version+1
-        WHERE legacy_session_id=? AND deleted_at IS NULL AND deletion_status IS NOT 'deleting'`,
-      [timestamp,timestamp,id]);
       this.db.run(
         `UPDATE agent_sessions SET unbound_at = COALESCE(unbound_at, ?)
          WHERE session_id = ? AND unbound_at IS NULL`,
@@ -344,6 +336,9 @@ export class SessionMutationRepository {
          WHERE id = ? AND deleted_at IS NULL`,
         [timestamp, timestamp, id]
       );
+      // Keep the public key until the projection has actually retired. Both
+      // sides and the provider binding change in this writer transaction.
+      retireSessionProjection(this.db, id);
       this.notifyTimelineDirty(id, { quickMessagesChanged: true, quickMessagesGlobalChanged: true });
     });
     this.scheduleSave();
