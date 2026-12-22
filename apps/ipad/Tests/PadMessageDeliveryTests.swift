@@ -442,6 +442,31 @@ struct PadMessageDeliveryTests {
         #expect(workspace.visibleMessages.isEmpty)
     }
 
+    @Test func reconnectDoesNotSubstituteTheDisplayRowForALegacyTaskKey() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outbox = ReliableMessageOutbox(directory: directory, key: SymmetricKey(size: .bits256))
+        let message = ReliableOutgoingMessage(serverID: "server", deviceID: "device", sessionID: "task:old",
+            displaySessionID: "session:other", text: "keep locally")
+        try await outbox.save(message)
+        let workspace = PadWorkspace(messageOutbox: outbox)
+        workspace.selection = message.displaySessionID
+        let probe = FailedDeliveryProbe()
+        let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
+            data: { _ in try await probe.fail() }, bytes: { _ in throw URLError(.cancelled) })
+        let connection = PadConnection(transportOverride: transport, credentials: .init(serverId: "server",
+            deviceId: "device", accessToken: "test", refreshToken: "test",
+            accessExpiresAt: .greatestFiniteMagnitude, refreshExpiresAt: .greatestFiniteMagnitude))
+        connection.serverID = "server"
+        connection.connected = true
+        await workspace.runMessageDelivery(connection)
+        let retained = try #require(try await outbox.all().first)
+        #expect(retained.id == message.id && retained.sessionID == "task:old")
+        #expect(retained.text == message.text && retained.submissionStartedAt == nil)
+        #expect(workspace.outgoingStates[message.messageID] == "无法确认目标会话，消息已留在本机")
+        #expect(await probe.count == 0)
+    }
+
     @Test func offlineDeliveryWaitsWithoutConsumingAnyAttempt() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

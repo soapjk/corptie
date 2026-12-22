@@ -113,13 +113,13 @@ enum ScheduledSessionRunPresentation: Equatable, Sendable {
 struct ScheduledSessionRun: Identifiable, Codable, Equatable, Sendable {
     var id: String { runId }
     let runId: String
-    let taskId: String
+    let automationId: String
     let scheduledFor: String
     let triggerKind: String
     let triggerReason: String
     let status: ScheduledSessionRunStatus
     let attemptCount: Int
-    let agentCorptieTaskId: String?
+    let agentOperationId: String?
     let targetTurnId: String?
     let bindingId: String?
     let providerSessionId: String?
@@ -138,13 +138,13 @@ struct ScheduledSessionRun: Identifiable, Codable, Equatable, Sendable {
 
     init(
         runId: String,
-        taskId: String,
+        automationId: String,
         scheduledFor: String,
         triggerKind: String,
         triggerReason: String,
         status: ScheduledSessionRunStatus,
         attemptCount: Int,
-        agentCorptieTaskId: String? = nil,
+        agentOperationId: String? = nil,
         targetTurnId: String? = nil,
         bindingId: String? = nil,
         providerSessionId: String? = nil,
@@ -162,13 +162,13 @@ struct ScheduledSessionRun: Identifiable, Codable, Equatable, Sendable {
         updatedAt: String
     ) {
         self.runId = runId
-        self.taskId = taskId
+        self.automationId = automationId
         self.scheduledFor = scheduledFor
         self.triggerKind = triggerKind
         self.triggerReason = triggerReason
         self.status = status
         self.attemptCount = attemptCount
-        self.agentCorptieTaskId = agentCorptieTaskId
+        self.agentOperationId = agentOperationId
         self.targetTurnId = targetTurnId
         self.bindingId = bindingId
         self.providerSessionId = providerSessionId
@@ -196,7 +196,7 @@ struct AutomationRunStage: Codable, Equatable, Sendable {
 struct AutomationActionResult: Codable, Equatable, Sendable {
     let type: String
     let status: String
-    let taskId: String?
+    let agentOperationId: String?
     let completedAt: String?
 }
 
@@ -230,8 +230,8 @@ struct AutomationRisk: Decodable, Equatable, Sendable {
 }
 
 struct ScheduledSessionTask: Identifiable, Decodable, Equatable, Sendable {
-    var id: String { taskId }
-    let taskId: String
+    var id: String { automationId }
+    let automationId: String
     let logicalSessionId: String
     let name: String
     let message: String
@@ -285,7 +285,7 @@ struct ScheduledSessionTask: Identifiable, Decodable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case taskId, logicalSessionId, name, message, trigger, actions, policy, risk
+        case automationId, logicalSessionId, name, message, trigger, actions, policy, risk
         case scheduleType, runAt, nextRunAt, expiresAt, intervalSeconds
         case timezone, status, missedPolicy, lastRunId, lastRunStatus, lastErrorCode
         case lastErrorMessage, lastRunAt, resourceVersion, createdAt, updatedAt, pausedAt
@@ -294,7 +294,7 @@ struct ScheduledSessionTask: Identifiable, Decodable, Equatable, Sendable {
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        taskId = try values.decode(String.self, forKey: .taskId)
+        automationId = try values.decode(String.self, forKey: .automationId)
         logicalSessionId = try values.decode(String.self, forKey: .logicalSessionId)
         if let text = try? values.decode(String.self, forKey: .message) {
             message = text
@@ -337,7 +337,7 @@ struct ScheduledSessionTask: Identifiable, Decodable, Equatable, Sendable {
     }
 
     init(
-        taskId: String,
+        automationId: String,
         logicalSessionId: String,
         name: String? = nil,
         message: String,
@@ -366,7 +366,7 @@ struct ScheduledSessionTask: Identifiable, Decodable, Equatable, Sendable {
         completedAt: String? = nil,
         runs: [ScheduledSessionRun] = []
     ) {
-        self.taskId = taskId
+        self.automationId = automationId
         self.logicalSessionId = logicalSessionId
         self.name = name ?? message
         self.message = message

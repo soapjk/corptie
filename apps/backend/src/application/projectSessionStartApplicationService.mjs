@@ -21,7 +21,7 @@ export class ProjectSessionStartApplicationService {
     }
   }
 
-  async start(input) {
+  async start(input, authorizeFork) {
     const command = decodeProjectSessionStartCommand(input);
     const authorized = await this.authorize(command);
     if (authorized.executionStrategy === "managedSandbox") {
@@ -33,7 +33,11 @@ export class ProjectSessionStartApplicationService {
       }
       return this.managedSandboxCoordinator.start(command, authorized);
     }
-    return this.coordinator.start({ ...command, providerId: authorized.providerId }, authorized);
+    return this.coordinator.start({ ...command, providerId: authorized.providerId }, authorized, authorizeFork);
+  }
+
+  notifyPublishedStartup(ready) {
+    return this.coordinator.notifyPublishedStartup(ready);
   }
 
   async cancelForWorkerSessionDeletion(workerSessionId) {

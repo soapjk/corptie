@@ -38,11 +38,16 @@ try {
       providerId: "codex-app-server", idempotencyKey: key, ...(tier && { serviceTier: tier })
     };
     const first = allocate(command);
+    assert.equal(first.worker_session_id, worker.id);
+    assert.equal(Object.hasOwn(first, "task_id"), false);
     assert.equal(first.requested_service_tier, tier, `requested_service_tier for ${key}`);
     assert.equal(first.reserved_session_id, worker.id);
     const retry = allocate(command);
     assert.equal(retry.startup_operation_id, first.startup_operation_id);
     assert.equal(retry.reserved_session_id, first.reserved_session_id);
+    assert.deepEqual(store.db.all(`SELECT startup_operation_id, worker_session_id, reserved_session_id
+      FROM project_session_startup_operations WHERE worker_session_id=?`, [worker.id]),
+      [{ startup_operation_id: first.startup_operation_id, worker_session_id: worker.id, reserved_session_id: worker.id }]);
   }
 } finally {
   await store.close();

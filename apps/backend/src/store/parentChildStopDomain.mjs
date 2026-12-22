@@ -3,9 +3,9 @@ import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 import { isDirectUserOperation, manualChildHold } from "../application/manualChildStop.mjs";
 
 function save(store, operation, value) {
-  const current = store.getAgentTask(operation.taskId);
+  const current = store.getAgentTask(operation.operationId);
   store.db.run("UPDATE agent_operations SET execution_evidence_json=? WHERE operation_id=?",
-    [JSON.stringify({ ...current.executionEvidence, parentChildStop: value }), operation.taskId]);
+    [JSON.stringify({ ...current.executionEvidence, parentChildStop: value }), operation.operationId]);
   store.scheduleSave();
 }
 function getActive(store, session) {
@@ -54,7 +54,7 @@ export function beginParentChildStop(store, scope, command, occurredAt) {
       const session = child.legacy_session_id && store.getSession(child.legacy_session_id);
       const active = getActive(store, session);
       return { workerSessionId: child.id, sessionId: session?.id ?? null, active: Boolean(active),
-        operationId: active?.work?.taskId ?? null, turnId: active?.turnId ?? null };
+        operationId: active?.work?.operationId ?? null, turnId: active?.turnId ?? null };
     })
   };
   if (!existing) save(store, operation, intent);
@@ -73,7 +73,7 @@ export function inspectParentChildStopTarget(store, scope, target) {
   const queued = session ? store.selectOne("SELECT COUNT(*) AS count FROM agent_operations WHERE session_id=? AND status='queued'", [session.id]).count : 0;
   const active = getActive(store, session);
   if (!active) return { ...base, child, state:"paused_idle", queued };
-  if (!target.active || target.sessionId !== session.id || target.operationId !== (active.work?.taskId ?? null)
+  if (!target.active || target.sessionId !== session.id || target.operationId !== (active.work?.operationId ?? null)
       || target.turnId !== active.turnId || !manualChildHold(store, child.id)) return {...base,child,state:"target_changed",queued};
   const binding = store.getLogicalSessionByLegacySessionId(session.id)?.activeBinding;
   if (binding?.state !== "active") return {...base,child,state:"stop_unconfirmed",code:"RECIPIENT_SESSION_UNAVAILABLE",queued};

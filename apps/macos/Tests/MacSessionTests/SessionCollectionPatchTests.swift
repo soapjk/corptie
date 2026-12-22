@@ -1,10 +1,34 @@
 import Combine
+import CorptieClientCore
 import Foundation
 import Testing
 @testable import CorptieMac
 
 @MainActor
 struct SessionCollectionPatchTests {
+    @Test func cachedShadowKeepsItsOwnRouteAndRequiresOneConsistentOwner() throws {
+        var shadow = makeSession(id: "session:shadow", sessionKind: .worker,
+                                 workerSessionId: "logical:owner", projectId: "work:p")
+        shadow.sessionPurpose = .coordinationShadow
+        shadow.shadowOwnerSessionId = "logical:owner"
+        shadow.logicalSessionId = "session:shadow"
+        func restore(_ row: TaskSession) throws -> TaskSession {
+            try JSONDecoder().decode(TaskSession.self, from: JSONEncoder().encode(row))
+        }
+        let restored = try restore(shadow)
+        #expect(restored.logicalSessionId == shadow.id)
+        #expect(restored.workerSessionId == "logical:owner")
+        #expect(restored.isCoordinationShadow)
+        shadow.logicalSessionId = nil
+        let partial = try restore(shadow)
+        #expect(partial.logicalSessionId == nil)
+        shadow.logicalSessionId = "logical:owner"
+        #expect(throws: ClientConnectionError.self) { try restore(shadow) }
+        shadow.logicalSessionId = "session:shadow"
+        shadow.shadowOwnerSessionId = "logical:other"
+        #expect(throws: ClientConnectionError.self) { try restore(shadow) }
+    }
+
     @Test func sidebarPreparesStableHierarchyAndRejectsSupersededSearch() async throws {
         let index = SessionIndexStore()
         let store = ConsoleOutlineProjectionStore()

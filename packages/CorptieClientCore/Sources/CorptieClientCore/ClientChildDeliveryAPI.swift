@@ -53,6 +53,20 @@ public struct ClientChildDeliveryStatus: Decodable, Sendable {
     public let operation: ClientChildDelivery?
     public var retryReviewId: String? = nil
     public var canPreviewArtifacts: Bool? = nil
+
+    func checked(for child: String?) throws -> Self {
+        guard workerSessionId == child, logicalSessionId == nil || logicalSessionId == child,
+              parentLogicalSessionId == nil || parentLogicalSessionId == parentWorkerSessionId,
+              parentWorkerSessionId != child else { throw ClientConnectionError.invalidResponse }
+        if let operation {
+            guard operation.workerSessionId == child, operation.parentWorkerSessionId == parentWorkerSessionId,
+                  operation.logicalSessionId == nil || operation.logicalSessionId == child else {
+                throw ClientConnectionError.invalidResponse
+            }
+        }
+        return self
+    }
+
     public init(workerSessionId: String,title: String,parentWorkerSessionId: String?,operation: ClientChildDelivery?, logicalSessionId: String? = nil, parentLogicalSessionId: String? = nil) {
         self.workerSessionId=workerSessionId; self.title=title; self.parentWorkerSessionId=parentWorkerSessionId; self.operation=operation
         self.logicalSessionId=logicalSessionId; self.parentLogicalSessionId=parentLogicalSessionId
@@ -123,23 +137,33 @@ extension ClientWorkerSessionHierarchyAPI {
     }
     public func retryReview(logicalSessionID: String?,dispatchID: String) async throws {
         struct Receipt: Decodable { let workerSessionId: String }
-        let _: Receipt = try await deliveryRequest(path:ClientSessionOwnershipContract.path(logicalSessionID, operation:"child-delivery", paired:false),
+        let result: Receipt = try await deliveryRequest(path:ClientSessionOwnershipContract.path(logicalSessionID, operation:"child-delivery", paired:false),
             body:JSONEncoder().encode(["action":"retry_review","dispatchId":dispatchID]))
+        guard result.workerSessionId == logicalSessionID else { throw ClientConnectionError.invalidResponse }
     }
     public func reclaimFromHistory(logicalSessionID: String?,parentLogicalSessionID:String?) async throws {
         struct Receipt: Decodable { let workerSessionId: String }
-        let _: Receipt = try await deliveryRequest(path:ClientSessionOwnershipContract.path(logicalSessionID, operation:"child-delivery", paired:false),
+        let result: Receipt = try await deliveryRequest(path:ClientSessionOwnershipContract.path(logicalSessionID, operation:"child-delivery", paired:false),
             body:JSONEncoder().encode(["action":"request_reclamation","parentLogicalSessionId":try ClientSessionOwnershipContract.requireLogicalID(parentLogicalSessionID)]))
+        guard result.workerSessionId == logicalSessionID else { throw ClientConnectionError.invalidResponse }
     }
     public func childArtifactPreview(logicalSessionID: String?) async throws -> ClientChildArtifactPreview {
         try await deliveryRequest(path: ClientSessionOwnershipContract.path(logicalSessionID, operation:"child-delivery", paired:false), query: [.init(name: "preview", value: "artifacts")])
     }
     public func childDelivery(logicalSessionID: String?) async throws -> ClientChildDeliveryStatus {
-        try await deliveryRequest(path:ClientSessionOwnershipContract.path(logicalSessionID, operation:"child-delivery", paired:false))
+        let result: ClientChildDeliveryStatus = try await deliveryRequest(
+            path: ClientSessionOwnershipContract.path(logicalSessionID, operation: "child-delivery", paired: false))
+        return try result.checked(for: logicalSessionID)
     }
     public func childDeliveries(logicalSessionID: String?, cursor: String? = nil) async throws -> ClientChildDeliveryPage {
-        try await deliveryRequest(path:ClientSessionOwnershipContract.path(logicalSessionID, operation:"child-deliveries", paired:false),
-            query:cursor.map { [URLQueryItem(name:"cursor",value:$0)] } ?? [])
+        let page: ClientChildDeliveryPage = try await deliveryRequest(
+            path: ClientSessionOwnershipContract.path(logicalSessionID, operation: "child-deliveries", paired: false),
+            query: cursor.map { [URLQueryItem(name: "cursor", value: $0)] } ?? [])
+        guard page.items.allSatisfy({ $0.parentWorkerSessionId == logicalSessionID && $0.workerSessionId != logicalSessionID
+            && ($0.logicalSessionId == nil || $0.logicalSessionId == $0.workerSessionId) }) else {
+            throw ClientConnectionError.invalidResponse
+        }
+        return page
     }
     public func withdrawChildReclamation(_ delivery: ClientChildDelivery) async throws -> ClientChildDelivery {
         guard let version = delivery.withdrawalVersion else { throw ClientConnectionError.invalidResponse }
@@ -157,7 +181,7 @@ extension ClientWorkerSessionHierarchyAPI {
         guard workerSessionID == logicalSessionID else { throw ClientConnectionError.invalidResponse }
         let intent: ClientChildCompletionIntent = try await deliveryRequest(path:ClientSessionOwnershipContract.path(logicalSessionID, operation:"child-acceptance-intents", paired:false),body:JSONEncoder().encode(
             Body(requestId:requestID,interactionId:requestID,displayedWorkerSessionId:workerSessionID,displayedTaskTitle:title)))
-        guard intent.logicalSessionId == (try ClientSessionOwnershipContract.requireLogicalID(logicalSessionID)), intent.workerSessionId == workerSessionID else {
+        guard intent.requestId == requestID, !intent.intentToken.isEmpty, intent.logicalSessionId == (try ClientSessionOwnershipContract.requireLogicalID(logicalSessionID)), intent.workerSessionId == workerSessionID else {
             throw ClientConnectionError.invalidResponse
         }
         return intent
@@ -165,9 +189,14 @@ extension ClientWorkerSessionHierarchyAPI {
     public func acceptChild(_ intent: ClientChildCompletionIntent) async throws -> ClientChildDelivery {
         struct Body: Encodable { let intentToken: String; let requestId: String; let idempotencyKey: String }
         struct Envelope: Decodable { let childDelivery: ClientChildDelivery }
+        guard intent.logicalSessionId == intent.workerSessionId, !intent.intentToken.isEmpty else {
+            throw ClientConnectionError.invalidResponse
+        }
         let result: Envelope = try await deliveryRequest(path:ClientSessionOwnershipContract.path(intent.logicalSessionId, operation:"child-acceptance-confirmations", paired:false),body:JSONEncoder().encode(
             Body(intentToken:intent.intentToken,requestId:intent.requestId,idempotencyKey:"child-acceptance:\(intent.requestId)")))
-        guard result.childDelivery.workerSessionId == intent.workerSessionId else { throw ClientConnectionError.invalidResponse }
+        guard result.childDelivery.workerSessionId == intent.workerSessionId,
+              result.childDelivery.parentWorkerSessionId != intent.workerSessionId,
+              result.childDelivery.logicalSessionId == nil || result.childDelivery.logicalSessionId == intent.workerSessionId else { throw ClientConnectionError.invalidResponse }
         return result.childDelivery
     }
 }

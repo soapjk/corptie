@@ -3,7 +3,7 @@ import {join,resolve} from 'node:path';
 import {isMainThread} from 'node:worker_threads';
 import { reserveStartupSession, failReservedSession, publishStartupWorker } from './startupSessionIdentity.mjs';
 import {authorizeStartupDatabase} from './projectSessionStartupDomain.mjs';
-import {canonicalJson, verifyStartupReceipt} from '../contracts/projectSessionStartupReceipt.mjs';
+import {canonicalJson, startupReceiptWorkerId, verifyStartupReceipt} from '../contracts/projectSessionStartupReceipt.mjs';
 import {parseJson} from './storedJson.mjs';
 class ManagedSandboxDatabase {
  constructor(store,{root,now}){if(isMainThread)throw new Error('Sandbox data requires database Worker.');this.store=store;this.root=root;this.clock=()=>now;}
@@ -57,7 +57,7 @@ class ManagedSandboxDatabase {
     this.store.enqueueEventOutbox({ outboxId: operationId, topic: "sandbox-initial-turn", sessionId,
       eventType: "dispatch", payload: { initialPrompt: command.initialPrompt ?? null }, createdAt: now });
   }
-  this.store.db.run('UPDATE agents SET current_session_id=?,updated_at=? WHERE agent_id=?',[sessionId,now,command.assigneeAgentId]);this.settle(effect,{ready:true});return this.#view(this.#row(operationId),false);
+  this.settle(effect,{ready:true});return this.#view(this.#row(operationId),false);
  }
   pendingTurns() {
     return this.store.selectAll("SELECT outbox_id AS id FROM event_outbox WHERE topic='sandbox-initial-turn' AND status='pending'");
@@ -148,7 +148,7 @@ class ManagedSandboxDatabase {
     }
     const receipt = parseJson(row.receipt_json, null);
     if (!verifyStartupReceipt(receipt) || receipt.startupOperationId !== row.execution_space_id
-        || receipt.workerSessionId !== row.worker_session_id || receipt.logicalSessionId !== row.worker_session_id
+        || startupReceiptWorkerId(receipt) !== row.worker_session_id || receipt.logicalSessionId !== row.worker_session_id
         || receipt.projectId !== row.project_id || receipt.canonicalWorkingDirectory !== row.root_path) {
       throw coded("START_READY_COMMIT_CONFLICT", "Managed Sandbox receipt does not match its startup.", 409);
     }

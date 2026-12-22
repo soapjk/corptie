@@ -48,6 +48,7 @@ export function publishStartupWorker(store, { workerSessionId, sessionId, projec
   if (store.db.getRowsModified() !== 1) throw Object.assign(new Error("Worker Session ownership changed before startup commit."), {
     code: "START_READY_COMMIT_CONFLICT", statusCode: 409, retryable: true
   });
+  store.db.run("UPDATE agents SET current_session_id=?,updated_at=? WHERE agent_id=?", [sessionId, now, agentId]);
 }
 
 export function failReservedSession(store, id, reason) {

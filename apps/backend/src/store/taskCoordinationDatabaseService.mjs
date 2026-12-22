@@ -502,7 +502,7 @@ export class TaskCoordinationDatabaseService {
       const parent = child?.parent_logical_session_id && this.store.getWorkerSession(child.parent_logical_session_id);
       const main = parent?.legacy_session_id && this.store.getLogicalSessionByLegacySessionId(parent.legacy_session_id);
       if (!child || child.legacy_session_id !== session.id || child.id !== authorization.childWorkerSessionId || child.project_id !== parent?.project_id
-        || row.source_id !== work.taskId || main?.logicalSessionId !== authorization.mainSessionId) fail("COORDINATION_REPORT_SCOPE_INVALID");
+        || row.source_id !== work.operationId || main?.logicalSessionId !== authorization.mainSessionId) fail("COORDINATION_REPORT_SCOPE_INVALID");
       this.shadow?.assertRecipient(row, main.logicalSessionId);
       return;
     }
@@ -616,9 +616,9 @@ export class TaskCoordinationDatabaseService {
     return !result || !this.pendingShadowReviewTargets(mail.recipient_session_id, result.message_id).includes(block.workerSessionId);
   }
   adoptedExecution(operation) {
-    if (!operation?.taskId) return operation;
+    if (!operation?.operationId) return operation;
     const message = this.store.selectOne(`SELECT * FROM session_mailbox_messages
-      WHERE operation_id=? AND disposition='adopted' AND adopted_turn_id IS NOT NULL`, [operation.taskId]);
+      WHERE operation_id=? AND disposition='adopted' AND adopted_turn_id IS NOT NULL`, [operation.operationId]);
     if (!message) return operation;
     const turn = this.store.getSessionTurn(message.adopted_provider_session_id,message.adopted_binding_id,message.adopted_turn_id);
     const status = turn?.executionStatus ?? turn?.execution_status;
@@ -653,10 +653,10 @@ export class TaskCoordinationDatabaseService {
     const managementSettled = managementWork && ["failed", "cancelled"].includes(managementWork.status)
       && ["rejected", "settled"].includes(managementWork.source?.dispatchBlock?.kind);
     if (managementMessage?.disposition === "pending" && awaitingSummary && managementSettled && !managementWork.targetTurnId && !managementWork.source?.mailboxDispatchAttempted && this.mailbox.resumeUnsentReceipt(managementWork)) {
-      this.store.updateAgentTask(managementWork.taskId, { status: "queued", lastError: null,
+      this.store.updateAgentTask(managementWork.operationId, { status: "queued", lastError: null,
         source: { ...managementWork.source, dispatchBlock: null } });
       this.update(id,{status:"waiting_dispatch",error_code:"SHADOW_REVIEW_PENDING",error_message:"正在恢复汇总处理，子任务尚未收到指令。"});
-      this.mailbox.wake(managementWork.sessionId,managementWork.taskId);
+      this.mailbox.wake(managementWork.sessionId,managementWork.operationId);
       return {...this.receipt(this.get(id)),reused:true,retryAction:"resume_summary_management"};
     }
     if (row.error_code === "SHADOW_REVIEW_PENDING") {
@@ -674,25 +674,25 @@ export class TaskCoordinationDatabaseService {
         const blocked=operation.status==="blocked";
         this.update(id,blocked ? {status:'blocked',error_code:'DISPATCH_RECEIPT_NOT_FOUND',error_message:'接手该消息的执行缺少有效回执，保留原消息。'}
           : {status:inspectable.has(operation.status)?operation.status:"running",error_code:null,error_message:null});
-        return {...this.receipt(this.get(id)),reused:true, retryAction: blocked || terminal.has(operation.status) ? "inspect_original_result" : "reuse_running", originalOperationId: operation.taskId, originalTurnId: turnId ?? null};
+        return {...this.receipt(this.get(id)),reused:true, retryAction: blocked || terminal.has(operation.status) ? "inspect_original_result" : "reuse_running", originalOperationId: operation.operationId, originalTurnId: turnId ?? null};
       }
       if(operation.status==="queued" && !operation.source?.mailboxDispatchAttempted && !operation.executionEvidence?.cancellation) {
         this.update(id,{status:"queued",error_code:null,error_message:null});
-        this.mailbox.wake(operation.sessionId,operation.taskId);
-        return {...this.receipt(this.get(id)),reused:true, retryAction:"reuse_queued", originalOperationId:operation.taskId, originalTurnId:null};
+        this.mailbox.wake(operation.sessionId,operation.operationId);
+        return {...this.receipt(this.get(id)),reused:true, retryAction:"reuse_queued", originalOperationId:operation.operationId, originalTurnId:null};
       }
       const neverAttempted=operation.source?.mailboxDispatchAttempted!==true && this.mailbox.hasUnsentReceipt(operation);
       const rejected=delivery && ["rejected","not_sent"].includes(delivery.status) && !delivery.providerTurnId;
       if(message.disposition==="pending" && !operation.executionEvidence?.cancellation && ["failed","cancelled"].includes(operation.status) && (neverAttempted || rejected)) {
         if (neverAttempted) this.mailbox.resumeUnsentReceipt(operation);
-        this.store.updateAgentTask(operation.taskId,{status:"queued",lastError:null});
+        this.store.updateAgentTask(operation.operationId,{status:"queued",lastError:null});
         this.update(id,{status:"queued",error_code:null,error_message:null});
-        this.mailbox.wake(operation.sessionId,operation.taskId);
+        this.mailbox.wake(operation.sessionId,operation.operationId);
       } else {
         this.update(id,{status:"blocked",error_code:"DISPATCH_RECEIPT_NOT_FOUND",
           error_message:"原指令是否已被接收尚未确认；已保留原消息，等待现有投递恢复核对，不重复发送。"});
       }
-      return {...this.receipt(this.get(id)),reused:true, retryAction:this.get(id).status === "queued" ? "requeue_unaccepted" : "inspect_original_result", originalOperationId:operation.taskId, originalTurnId:null};
+      return {...this.receipt(this.get(id)),reused:true, retryAction:this.get(id).status === "queued" ? "requeue_unaccepted" : "inspect_original_result", originalOperationId:operation.operationId, originalTurnId:null};
     }
     if(row.status!=="failed") return {...this.receipt(row),reused:true,retryAction:"reuse_existing",originalOperationId:row.operation_id};
     const request = readDispatchRequest(row);
@@ -774,7 +774,7 @@ export class TaskCoordinationDatabaseService {
         this.resumeWorkspace(row,payload);
     }
     const receivedWork = payload?.task;
-    const currentWork = receivedWork?.taskId ? this.adoptedExecution(this.store.getAgentTask(receivedWork.taskId)) : null;
+    const currentWork = receivedWork?.operationId ? this.adoptedExecution(this.store.getAgentTask(receivedWork.operationId)) : null;
     // Events are notifications about stored state, not a second state authority.
     // A late started/cancelled event must not roll a newer operation back.
     const work = currentWork ?? receivedWork;
@@ -801,18 +801,18 @@ export class TaskCoordinationDatabaseService {
         this.store.scheduleSave();this.shadow.changed(shadow.main_session_id);
       }
     }
-    if (work?.taskId && ["AgentWorkFailed", "AgentWorkCompleted"].includes(type)
+    if (work?.operationId && ["AgentWorkFailed", "AgentWorkCompleted"].includes(type)
       && ["failed", "cancelled"].includes(work.status)) {
       for (const pending of this.store.selectAll(`SELECT d.* FROM session_coordination_dispatches d
         JOIN session_mailbox_messages m ON m.message_id=d.mailbox_message_id
-        WHERE m.operation_id=? AND d.error_code='SHADOW_REVIEW_PENDING'`, [work.taskId])) {
+        WHERE m.operation_id=? AND d.error_code='SHADOW_REVIEW_PENDING'`, [work.operationId])) {
         this.update(pending.dispatch_id, { status: "blocked",
           error_code: work.source?.dispatchBlock?.code ?? "SHADOW_EXECUTION_FAILED",
           error_message: work.lastError ?? "汇总处理失败，子任务尚未收到指令。" });
       }
     }
-    if(work?.taskId && ["AgentWorkDispatchBlocked","AgentWorkDispatchReady"].includes(type)) {
-      const row=this.store.selectOne("SELECT * FROM session_coordination_dispatches WHERE operation_id=?",[work.taskId]);
+    if(work?.operationId && ["AgentWorkDispatchBlocked","AgentWorkDispatchReady"].includes(type)) {
+      const row=this.store.selectOne("SELECT * FROM session_coordination_dispatches WHERE operation_id=?",[work.operationId]);
       if(row && !terminal.has(row.status)) {
         const reason=payload.reason ?? work.source?.dispatchBlock;
         this.update(row.dispatch_id,{status:type==="AgentWorkDispatchReady" ? "queued" : reason?.kind==="waiting" ? "waiting_dispatch" : "blocked",
@@ -821,8 +821,8 @@ export class TaskCoordinationDatabaseService {
         this.scheduleReports();
       }
     }
-    if (work?.taskId && ["AgentWorkStarted", "AgentWorkCompleted", "AgentWorkFailed"].includes(type)) {
-      const row = this.store.selectOne("SELECT * FROM session_coordination_dispatches WHERE operation_id=?", [work.taskId]);
+    if (work?.operationId && ["AgentWorkStarted", "AgentWorkCompleted", "AgentWorkFailed"].includes(type)) {
+      const row = this.store.selectOne("SELECT * FROM session_coordination_dispatches WHERE operation_id=?", [work.operationId]);
       if (row) {
         const status = currentWork?.status ?? (type === "AgentWorkStarted" ? "running" : type === "AgentWorkFailed" ? "failed" : work.status === "cancelled" ? "cancelled" : "completed");
         const held = type !== "AgentWorkStarted" && manualChildHold(this.store, row.target_worker_session_id);
@@ -840,7 +840,7 @@ export class TaskCoordinationDatabaseService {
         const operation = latest && this.adoptedExecution(this.store.getAgentTask(latest.operation_id));
         if (operation) {
           const status = session.status === "blocked" && operation.status === "running" ? "waiting_input" : operation.status;
-          const row = this.store.selectOne("SELECT dispatch_id FROM session_coordination_dispatches WHERE operation_id=?", [operation.taskId]);
+          const row = this.store.selectOne("SELECT dispatch_id FROM session_coordination_dispatches WHERE operation_id=?", [operation.operationId]);
           if (row && inspectable.has(status)) this.update(row.dispatch_id, { status });
           else this.observeChildOperation({ ...operation, status });
         }
@@ -855,24 +855,24 @@ export class TaskCoordinationDatabaseService {
     const session = this.store.getSession(work.sessionId), child = session?.workerSessionId && this.store.getWorkerSession(session.workerSessionId);
     if (child?.legacy_session_id !== session?.id || !child?.parent_logical_session_id || child.archived || child.deletion_status || !inspectable.has(work.status)) return;
     if (manualChildHold(this.store, child.id) || this.store.selectOne('SELECT 1 FROM child_reclamation_receipts WHERE worker_session_id=?',[child.id])) return;
-    if (this.store.selectOne("SELECT 1 FROM session_coordination_dispatches WHERE operation_id=? LIMIT 1", [work.taskId])) return;
+    if (this.store.selectOne("SELECT 1 FROM session_coordination_dispatches WHERE operation_id=? LIMIT 1", [work.operationId])) return;
     // Ignore an obsolete execution if another operation now owns this child.
     const latest = this.store.selectOne("SELECT operation_id FROM agent_operations WHERE session_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1", [work.sessionId]);
-    if (latest?.operation_id !== work.taskId) return;
+    if (latest?.operation_id !== work.operationId) return;
     const parent = this.store.getWorkerSession(child.parent_logical_session_id);
     const main = parent?.legacy_session_id && this.store.getLogicalSessionByLegacySessionId(parent.legacy_session_id);
     if (!main || parent.project_id !== child.project_id) return;
     const target = this.shadow.mailboxRecipient(main.logicalSessionId);
     if (!target.sessionId) return;
-    const key = `child-stop:${work.taskId}:${work.targetTurnId ?? "none"}:${work.status}`;
-    if (this.store.selectOne("SELECT 1 FROM session_mailbox_messages WHERE source_type='background' AND source_id=? AND json_extract(authorization_json,'$.idempotencyKey')=? LIMIT 1", [work.taskId,key])) {
+    const key = `child-stop:${work.operationId}:${work.targetTurnId ?? "none"}:${work.status}`;
+    if (this.store.selectOne("SELECT 1 FROM session_mailbox_messages WHERE source_type='background' AND source_id=? AND json_extract(authorization_json,'$.idempotencyKey')=? LIMIT 1", [work.operationId,key])) {
       this.shadow.reconcileMailbox(this.mailbox,main.logicalSessionId); return;
     }
-    this.mailbox.receiveEvent({ recipientSessionId: target.sessionId, sourceType: "background", sourceId: work.taskId,
+    this.mailbox.receiveEvent({ recipientSessionId: target.sessionId, sourceType: "background", sourceId: work.operationId,
       intent: "response_required", priority: 5, idempotencyKey: key,
-      body: `${CHILD_TASK_RESULT_NOTICE_PREFIX}宿主检测到子会话停止或需要输入，请检查当前状态和结果；执行结束不代表目标完成。\n${JSON.stringify({ targetWorkerSessionId: child.id, childSessionId: work.sessionId, operationId: work.taskId, turnId: work.targetTurnId, status: work.status, targetOutcome: "not_assessed" })}`,
-      authorization: { ownerLogicalSessionId: target.sessionId, sourceId: work.taskId, purpose: "shadow_report",
-        observedOperationId: work.taskId, childWorkerSessionId: child.id, mainSessionId: main.logicalSessionId } });
+      body: `${CHILD_TASK_RESULT_NOTICE_PREFIX}宿主检测到子会话停止或需要输入，请检查当前状态和结果；执行结束不代表目标完成。\n${JSON.stringify({ targetWorkerSessionId: child.id, childSessionId: work.sessionId, operationId: work.operationId, turnId: work.targetTurnId, status: work.status, targetOutcome: "not_assessed" })}`,
+      authorization: { ownerLogicalSessionId: target.sessionId, sourceId: work.operationId, purpose: "shadow_report",
+        observedOperationId: work.operationId, childWorkerSessionId: child.id, mainSessionId: main.logicalSessionId } });
   }
   activateShadow(workerSessionId) { this.handleModeChanged(workerSessionId); }
   handleModeChanged(workerSessionId) {
@@ -1135,7 +1135,7 @@ export class TaskCoordinationDatabaseService {
           AND COALESCE(json_extract(channel_op.source_json,'$.mailboxDispatchAttempted'),0)=0)
         AND NOT EXISTS(SELECT 1 FROM session_collaboration_batch_items bi WHERE bi.delivery_id=d.delivery_id)))
       AND d.status IN ('pending','queued','delivered') AND mm.disposition IN ('pending','adopted')
-      ORDER BY m.created_at LIMIT 1`,[row.source_session_id,operation.sessionId,operation.targetTurnId,operation.taskId,result.text]);
+      ORDER BY m.created_at LIMIT 1`,[row.source_session_id,operation.sessionId,operation.targetTurnId,operation.operationId,result.text]);
     if (!channel) return false;
     this.store.runInTransaction(() => {
       this.recordResultReceipt(row,{childSessionId:operation.sessionId,turnId:operation.targetTurnId,finalMessageId:result.id},channel.mailbox_message_id,channel.message_id);
@@ -1273,7 +1273,7 @@ export class TaskCoordinationDatabaseService {
       }
       else if (!work) this.update(row.dispatch_id, { status: "blocked", error_code: "DISPATCH_RECEIPT_NOT_FOUND",error_message:"缺少原投递记录，未重发指令。" });
       else if (!work.targetTurnId && work.source?.mailboxDispatchAttempted) {
-        if (work.status === "queued") this.store.updateAgentTask(work.taskId, { status: "cancelled", lastError: "已尝试投递但缺少接收回执，未重发指令。" });
+        if (work.status === "queued") this.store.updateAgentTask(work.operationId, { status: "cancelled", lastError: "已尝试投递但缺少接收回执，未重发指令。" });
         this.update(row.dispatch_id, { status: "blocked", error_code: "DISPATCH_RECEIPT_NOT_FOUND",error_message:"已尝试投递但缺少接收回执，未重发指令。" });
       }
       else if (["completed", "failed", "cancelled"].includes(work.status)) this.update(row.dispatch_id, { status: work.status, error_message: work.lastError ?? null });

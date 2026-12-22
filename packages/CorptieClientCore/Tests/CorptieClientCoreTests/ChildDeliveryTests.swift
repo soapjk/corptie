@@ -97,6 +97,43 @@ struct ChildDeliveryTests {
             #expect(first.id == retry.id)
         }
     }
+    @Test func deliveryStatusCannotSubstituteAnotherChildParentOrOperation() async throws {
+        let valid = #"""
+        {"workerSessionId":"session:child","logicalSessionId":"session:child","parentLogicalSessionId":"session:parent",
+         "parentWorkerSessionId":"session:parent","title":"Result","operation":{"operationId":"delivery:1",
+         "workerSessionId":"session:child","parentWorkerSessionId":"session:parent","state":"waiting","phase":"code",
+         "gitJobId":"job:original","title":"Result","canRetry":false,"artifacts":[]}}
+        """#
+        for paired in [false, true] {
+            for key in ["", "logicalSessionId", "parentLogicalSessionId", "operation.workerSessionId", "operation.parentWorkerSessionId"] {
+                var row = try #require(JSONSerialization.jsonObject(with: Data(valid.utf8)) as? [String: Any])
+                if key.hasPrefix("operation.") {
+                    var operation = try #require(row["operation"] as? [String: Any])
+                    operation[String(key.dropFirst("operation.".count))] = "session:other"
+                    row["operation"] = operation
+                } else if !key.isEmpty {
+                    row[key] = "session:other"
+                }
+                let data = try JSONSerialization.data(withJSONObject: row)
+                let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://localhost")!), data: { request in
+                    let url = try #require(request.url)
+                    #expect(url.path == (paired ? "/client/v1" : "") + "/sessions/session:child/child-delivery")
+                    return (data, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+                }, bytes: { _ in throw CancellationError() })
+                let api = ClientWorkerSessionHierarchyAPI(transport: transport, surface: paired ? .pairedDevice : .local)
+                if key.isEmpty {
+                    let status = try await api.childDelivery(logicalSessionID: "session:child")
+                    #expect(status.operation?.gitJobId == "job:original")
+                    #expect(status.operation?.id == "delivery:1")
+                } else {
+                    await #expect(throws: ClientConnectionError.self) {
+                        try await api.childDelivery(logicalSessionID: "session:child")
+                    }
+                }
+            }
+        }
+    }
+
     @Test func deliveredGitIdentifiesCommitAndParentBranch() throws {
         let record = try JSONDecoder().decode(ClientChildDelivery.self, from: Data(
             #"{"operationId":"d","workerSessionId":"c","parentWorkerSessionId":"p","title":"Child","state":"completed","phase":"completed","canRetry":false,"artifacts":[],"deliveredGit":{"headOid":"abc123","targetBranch":"task/parent"}}"#.utf8))

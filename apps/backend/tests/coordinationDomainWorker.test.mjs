@@ -17,10 +17,10 @@ async function fixture(t,{fault=null}={}){
   const seed=new CorptieStore({...paths,manageProcessEnvironment:false});await seed.initialize({resolveDataPath:false});
   const agent=seed.createAgent({id:'agent:one',name:'Worker'}),work=seed.createProject({id:'work:one',name:'Coordination',contributorAgentIds:[agent.agentId]});
   const task=seed.createWorkerSession({id:'session:one',projectId:work.id,title:'Parent',mainAgentId:agent.agentId});
-  seed.createSession({id:'provider:one',provider:'codex-app-server',title:'Parent',agentId:agent.agentId,projectId:work.id,workerSessionId:task.id,sessionKind:'worker',status:'idle'});
-  seed.createLogicalSessionRoute({logicalSessionId:'session:one',legacySessionId:'provider:one',providerId:'codex-app-server',providerSessionId:'native:one',providerThreadId:'native:one',boundCwd:directory,sessionName:'Parent'});
-  seed.db.run("UPDATE logical_sessions SET coordination_enabled=1,legacy_session_id=? WHERE session_kind='worker' AND logical_session_id=?",['provider:one',task.id]);
-  new CollaborationCore(seed).bindSession({agentId:agent.agentId,sessionId:'provider:one'});
+  seed.createSession({id:'session:one',provider:'codex-app-server',title:'Parent',agentId:agent.agentId,projectId:work.id,workerSessionId:task.id,sessionKind:'worker',status:'idle'});
+  seed.createLogicalSessionRoute({logicalSessionId:'session:one',legacySessionId:'session:one',providerId:'codex-app-server',providerSessionId:'native:one',providerThreadId:'native:one',boundCwd:directory,sessionName:'Parent'});
+  seed.db.run("UPDATE logical_sessions SET coordination_enabled=1,legacy_session_id=? WHERE session_kind='worker' AND logical_session_id=?",['session:one',task.id]);
+  new CollaborationCore(seed).bindSession({agentId:agent.agentId,sessionId:'session:one'});
   let runtimeConfiguration={config:seed.config,defaultProviderId:'codex-app-server'};
   let port=new AsyncCorptieStore({...paths,readRuntimeConfiguration:()=>runtimeConfiguration,readConcurrency:1,startupTimeoutMs:10000,...(fault?{
     createWorker: testWorkerAt(new URL('./fixtures/messageDomainDelayedAcknowledgementWorker.mjs',import.meta.url)),writeTimeoutMs:150,
@@ -30,7 +30,7 @@ async function fixture(t,{fault=null}={}){
   return {seed,get port(){return port;},task,work,agent,setRuntimeConfiguration:value=>{runtimeConfiguration=value;},
     async restart(){await port.close();port=new AsyncCorptieStore({...paths,readRuntimeConfiguration:()=>runtimeConfiguration,readConcurrency:1,startupTimeoutMs:10000});await port.initialize();return port;}};
 }
-const mailInput=id=>[{taskId:id,sessionId:'provider:one',agentId:'agent:one',kind:'user',priority:10,text:'Durable work',source:{type:'mailbox_event'}},
+const mailInput=id=>[{operationId:id,sessionId:'session:one',agentId:'agent:one',kind:'user',priority:10,text:'Durable work',source:{type:'mailbox_event'}},
   {sourceType:'system',authorization:{sourceId:id,ownerLogicalSessionId:'session:one'}}];
 
 test('central coordination services reject main-thread construction',()=>{
@@ -106,7 +106,7 @@ test('long external effects cannot occupy runtime wake capacity',async t=>{
 
 
 test('each admitted command carries current settings and default Provider into its Worker',async t=>{
-  const f=await fixture(t),metadata={sessionId:'provider:one',providerBindingId:f.seed.getLogicalSession('session:one').activeBinding.bindingId};
+  const f=await fixture(t),metadata={sessionId:'session:one',providerBindingId:f.seed.getLogicalSession('session:one').activeBinding.bindingId};
   const scope=await f.port.query('sessionCollaborationCoordinationScope',[metadata]);
   const item=key=>({action:'create',text:'Implement child',idempotencyKey:key,creation:{title:`Child_${key}`,roleId:f.agent.agentId}});
   f.setRuntimeConfiguration({config:{...f.seed.config,newSessionDefaults:{taskCreation:{providerId:'claude-sdk',model:'model:first',reasoningLevel:'high'}}},defaultProviderId:'codex-app-server'});
@@ -123,20 +123,20 @@ test('each admitted command carries current settings and default Provider into i
 test('message handlers follow the owning request through shadow execution and settlement', async t => {
   const {seed} = await fixture(t);
   for (const id of ['origin', 'unrelated']) {
-    seed.upsertTimelineItemProjection('provider:one', {id, type:'userMessage', text:id});
+    seed.upsertTimelineItemProjection('session:one', {id, type:'userMessage', text:id});
   }
   seed.db.run(`INSERT INTO coordination_requests(request_id,main_session_id,parent_worker_session_id,message_id,
       status,created_at,updated_at) VALUES('request:test','session:one','session:one','origin','running','now','now')`);
-  const messages = seed.getItems('provider:one');
+  const messages = seed.getItems('session:one');
   assert.equal(messages.find(item => item.id === 'origin').messageHandlers[0].title, '影子会话');
   assert.equal(messages.find(item => item.id === 'unrelated').messageHandlers, undefined);
   seed.db.run("UPDATE coordination_requests SET status='completed' WHERE request_id='request:test'");
-  assert.equal(seed.getSessionItem('provider:one','origin').messageHandlers, undefined);
+  assert.equal(seed.getSessionItem('session:one','origin').messageHandlers, undefined);
 });
 
 test('completed parent replies keep only the exact child dispatches still processing the message', async t => {
   const {seed} = await fixture(t);
-  const session = 'provider:one';
+  const session = 'session:one';
   for (const [message, state] of [['first','completed'], ['second','running']]) {
     seed.upsertTimelineItemProjection(session, {id:message, type:'userMessage', text:message});
     const dispatchId = 'dispatch:' + message;
@@ -180,7 +180,7 @@ test("startup mailbox discovery consumes recovery and dispatch pages without ano
 
 test("paused task requests survive restart, respect budget and start in order without affecting mailbox work",async t=>{
   const f=await fixture(t);
-  const sessionId="provider:one",logical="session:one";
+  const sessionId="session:one",logical="session:one";
   const ref=await f.port.readCoordinationRequestReference(logical);
   const binding=f.seed.getLogicalSession(logical).activeBinding;
   const admit=async name=>{
@@ -225,7 +225,7 @@ test("paused task requests survive restart, respect budget and start in order wi
   assert.equal((await f.port.decideRuntimeQueueOperation(ordinary.task)).decision.code,"MESSAGE_QUEUE_PREDECESSOR");
   assert.equal((await prepare(c)).row.message_id,"operation:C");
   assert.equal(await prepare(d),null);
-  assert.equal((await f.port.cancelQueuedUserMessage({sessionId,taskId:ordinary.task.taskId})).status,"cancelled");
+  assert.equal((await f.port.cancelQueuedUserMessage({sessionId,operationId:ordinary.task.operationId})).status,"cancelled");
   const effects=await f.port.readPendingCoordinationEffects({kinds:["coordination.request"]});
   assert.ok(effects.some(row=>row.input.requestId===d));
   await assert.rejects(cancel(c),{code:"SESSION_BUSY"});
@@ -237,7 +237,7 @@ test("paused task requests survive restart, respect budget and start in order wi
 
 test("Super Mode cannot replay a failed request through a Stop or recover a cancelled retry", async t=>{
   const f=await fixture(t);
-  const sessionId="provider:one", logical="session:one";
+  const sessionId="session:one", logical="session:one";
   const ref=await f.port.readCoordinationRequestReference(logical);
   const binding=f.seed.getLogicalSession(logical).activeBinding;
   const messageId="operation:retry", message={text:"retry",images:[]};
@@ -255,7 +255,7 @@ test("Super Mode cannot replay a failed request through a Stop or recover a canc
   const stopped=await f.port.setMessageQueuePaused(sessionId,true,null,target);
   assert.ok(stopped.paused);
   await f.port.command("coordinationRequestRetry",[logical,id]);
-  assert.deepEqual((await f.port.readMessageQueue(sessionId)).items.map(i=>i.taskId),[messageId]);
+  assert.deepEqual((await f.port.readMessageQueue(sessionId)).items.map(i=>i.operationId),[messageId]);
   assert.equal(await prepare(),null);
   await f.restart();
   await f.port.command("coordinationRequestRecover",[]);
@@ -281,7 +281,7 @@ test('non-channel authorization and an aligned shadow mailbox stay readable whil
     await port.sessionMailboxValidate(row);
     await port.sessionMailboxValidateOperation(task);
     await port.coordinationShadowReconcileMailbox("session:one");
-    assert.equal((await port.decideRuntimeQueueOperation(task)).task.taskId, task.taskId);
+    assert.equal((await port.decideRuntimeQueueOperation(task)).task.operationId, task.operationId);
   } finally { seed.db.run("ROLLBACK"); }
   assert.equal(count(), before);
 });

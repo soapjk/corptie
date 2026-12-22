@@ -222,7 +222,7 @@ export class CoordinationShadowDatabaseService {
     const dispatch = source?.coordinationDispatchId && this.store.selectOne("SELECT source_session_id FROM session_coordination_dispatches WHERE dispatch_id=?", [source.coordinationDispatchId]);
     if (dispatch?.source_session_id === sessionId && ["parent_report", "shadow_report"].includes(source.coordinationPurpose)) return { childManagementMainSessionId: sessionId };
     if (source?.type === "scheduled_session_task") {
-      const previous = this.store.getScheduledSessionTask(source.scheduledTaskId);
+      const previous = this.store.getScheduledSessionTask(source.automationId);
       const owner = this.automationOwner(previous);
       if (owner) return { childManagementMainSessionId: owner };
     }
@@ -432,9 +432,9 @@ export class CoordinationShadowDatabaseService {
       || !work.lastError?.endsWith(RESTART_INTERRUPTION)
       || !mailbox.resumeUnsentReceipt(work)) return;
     const { dispatchBlock, ...restoredSource } = source;
-    this.store.updateAgentTask(work.taskId, { status: "queued", source: restoredSource, completedAt: null, lastError: null });
+    this.store.updateAgentTask(work.operationId, { status: "queued", source: restoredSource, completedAt: null, lastError: null });
     mailbox.notify(logical);
-    mailbox.wakeAfterCommit(work.sessionId, work.taskId);
+    mailbox.wakeAfterCommit(work.sessionId, work.operationId);
   }
   deliveryBlockContext(row, authorization) {
     const operation = new ChildTaskDeliveryRepository(this.store).getOperation(authorization.shadowDeliveryId);

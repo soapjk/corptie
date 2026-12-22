@@ -1,4 +1,4 @@
-import { canonicalJson, verifyStartupReceipt } from "../contracts/projectSessionStartupReceipt.mjs";
+import { canonicalJson, startupReceiptWorkerId, verifyStartupReceipt } from "../contracts/projectSessionStartupReceipt.mjs";
 import { parseJson } from "./storedJson.mjs";
 import { authorizeForkStartup } from "./sessionForkDomain.mjs";
 import { coordinationExecutionPolicy } from "../domain/coordinationDelegation.mjs";
@@ -59,7 +59,9 @@ class ProjectSessionStartupDatabase {
     return result;
   }
   listActive(workerSessionId) { return this.store.selectAll("SELECT startup_operation_id FROM project_session_startup_operations WHERE worker_session_id=? AND state IN ('allocated','worktree_prepared','session_bound','provider_bound','compensating')",[workerSessionId]); }
-  listRecoverable() { return this.store.selectAll(`SELECT startup_operation_id,lease_expires_at FROM project_session_startup_operations WHERE state IN ('allocated','worktree_prepared','session_bound','provider_bound','compensating') OR (state='ready' AND dispatch_initial_turn=1 AND initial_turn_state='pending')
+  listRecoverable() { return this.store.selectAll(`SELECT startup_operation_id,lease_expires_at FROM project_session_startup_operations
+    WHERE state='compensating' OR (idempotency_key NOT GLOB 'fork:*' AND state IN ('allocated','worktree_prepared','session_bound','provider_bound'))
+    OR (state='ready' AND dispatch_initial_turn=1 AND initial_turn_state='pending')
     OR (state IN ('failed_manual_cleanup','failed_compensated') AND initial_turn_state<>'accepted'
         AND EXISTS (SELECT 1 FROM logical_sessions t WHERE t.logical_session_id=project_session_startup_operations.worker_session_id
           AND t.session_kind='worker' AND t.deleted_at IS NULL
@@ -199,7 +201,7 @@ class ProjectSessionStartupDatabase {
     if (!operation || (workerSessionId && operation.worker_session_id !== workerSessionId)) {
       throw coded("START_REFERENCE_INVALID", "Startup operation was not found in the requested Task.", 404, false);
     }
-    if (operation.state === "ready") return this.#readyView(operation, true);
+    if (operation.state === "ready") return this.#publishedReadyView(operation);
     if (TERMINAL_FAILURE_STATES.has(operation.state)) return this.#failureView(operation);
     return this.#pendingView(operation);
   }
@@ -218,7 +220,17 @@ class ProjectSessionStartupDatabase {
       [id]
     );
     if (!operation) throw coded("START_REFERENCE_INVALID", "No ready startup binding exists for this logical Session.", 404, false);
-    return this.#readyView(operation, true);
+    return this.#publishedReadyView(operation);
+  }
+
+  #publishedReadyView(operation) {
+    const ready = this.#readyView(operation, true);
+    // Published workers remain usable after erasure of the fork source. A
+    // migrated worker can also have distinct public and logical identifiers.
+    if (operation.idempotency_key.startsWith("fork:") && ready.task?.creation_state !== "ready") {
+      throw coded("FORK_NOT_READY", "分支历史尚未提交。", 409, false);
+    }
+    return ready;
   }
 
   acceptProviderProof(proof) {
@@ -332,6 +344,7 @@ class ProjectSessionStartupDatabase {
         if (!sameRequest) {
           throw coded("START_IDEMPOTENCY_CONFLICT", "The startup idempotency key is already associated with different input.", 409, false);
         }
+        if (idempotencyKey.startsWith("fork:")) authorizeStartupDatabase(this.store, command);
         result = existing;
         return;
       }
@@ -527,7 +540,7 @@ class ProjectSessionStartupDatabase {
       || !binding.instruction_sources_hash || !binding.activation_proof_json) {
       throw coded("START_READY_COMMIT_CONFLICT", "Authoritative identity changed before ready commit.", 409, true);
     }
-    authorizeForkStartup(this.store, task, this.#inputFor(operation), { allocation, session, binding: logical.activeBinding });
+    const forkRequestId = authorizeForkStartup(this.store, task, this.#inputFor(operation), { allocation, session, binding: logical.activeBinding });
     const now = this.clock();
     const nextVersion = operation.resource_version + 1;
     const compensation = compensationFor(operation);
@@ -590,15 +603,21 @@ class ProjectSessionStartupDatabase {
         [now, nextVersion, now, operation.startup_operation_id, operation.resource_version]
       );
       requireSingleRowChange(this.store, "Startup operation changed before ready commit.");
-      publishStartupWorker(this.store, {
+      // A fork can resume from this receipt, but only its history commit publishes the worker.
+      if (forkRequestId) {
+        // Pin the exact runtime route with the receipt, even if this reply is lost
+        // before the first history page. The startup binding has a different ID.
+        this.store.db.run(`UPDATE session_fork_operations SET state='finalizing',
+          input_json=json_set(input_json,'$.targetBindingId',?,'$.targetRoutingVersion',?)
+          WHERE request_id=? AND target_session_id=? AND state='creating'`,
+          [logical.activeBinding.bindingId, logical.routingVersion, forkRequestId, operation.worker_session_id]);
+        requireSingleRowChange(this.store, "Fork target changed before ready commit.");
+      } else publishStartupWorker(this.store, {
         workerSessionId: operation.worker_session_id, sessionId: session.id, projectId: operation.project_id,
         agentId: operation.assignee_agent_id, now, running: operation.initial_turn_state === "accepted"
       });
       this.store.bindWorkerSessionDeliveryWorktree?.({ workerSessionId:operation.worker_session_id,repositoryId:allocation.repositoryId,
         worktreeId:allocation.worktreeId,startupOperationId:operation.startup_operation_id,baseContext:allocation.baseContext ?? null });
-      this.store.db.run("UPDATE agents SET current_session_id=?, updated_at=? WHERE agent_id=?", [
-        session.id, now, operation.assignee_agent_id
-      ]);
       this.#insertAudit(operation, "startup.ready", operation.resource_version, nextVersion, {
         receiptHash: receipt.receiptHash,
         bindingGeneration: binding.binding_generation
@@ -734,7 +753,7 @@ class ProjectSessionStartupDatabase {
     if (!this.verifyReceipt(receipt) || receipt.receiptHash !== row.receipt_hash
         || receipt.startupOperationId !== operation.startup_operation_id || receipt.providerBindingId !== operation.provider_binding_id
         || receipt.bindingGeneration !== operation.binding_generation || receipt.worktreeId !== operation.worktree_id
-        || receipt.workerSessionId !== operation.worker_session_id || receipt.logicalSessionId !== operation.worker_session_id
+        || startupReceiptWorkerId(receipt) !== operation.worker_session_id || receipt.logicalSessionId !== operation.worker_session_id
         || receipt.projectId !== operation.project_id) {
       throw coded("START_READY_COMMIT_CONFLICT", "Persisted startup receipt does not match the operation.", 409, false);
     }

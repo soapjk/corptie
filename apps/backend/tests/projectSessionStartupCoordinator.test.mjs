@@ -312,9 +312,9 @@ async function fixture(overrides = {}) {
   }));
   const parent = overrides.child ? (await projectService.createWorkerSession({ projectId: project.id, title: "Parent", mainAgentId: agent.agentId })) : null;
   if (overrides.parentRoute) {
-    store.createSession({ id:"provider:parent", agentId:agent.agentId, title:"Parent", provider:"codex-app-server",
+    store.createSession({ id:parent.id, agentId:agent.agentId, title:"Parent", provider:"codex-app-server",
       sessionKind:"worker", projectId:project.id, workerSessionId:parent.id, cwd:directory });
-    store.createLogicalSessionRoute({ logicalSessionId:parent.id, legacySessionId:"provider:parent",
+    store.createLogicalSessionRoute({ logicalSessionId:parent.id, legacySessionId:parent.id, providerSessionId:"provider:parent",
       providerThreadId:"thread:parent", providerId:"codex-app-server", sessionKind:"worker", projectId:project.id, boundCwd:directory });
   }
   const task = (await projectService.createWorkerSession({

@@ -15,7 +15,8 @@ export function createSessionForkOperations({
 }) {
 const sessionForkService = new SessionForkService({
   store, registry: agentProviderRegistry, sessionService: sessionApplicationService,
-  startProjectSession: (command) => projectSessionStartApplicationService.start(command),
+  startProjectSession: (command, authorizeFork) => projectSessionStartApplicationService.start(command, authorizeFork),
+  onWorkerPublished: ready => projectSessionStartApplicationService.notifyPublishedStartup(ready),
   copyMetadata: (...args) => chatResourceService.copyForkMetadata(...args),
   createChat: async ({ source, input }) => {
     const logical = await store.getLogicalSessionByLegacySessionId(source.session.id);

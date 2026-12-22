@@ -24,12 +24,14 @@ async function fixture(t, setup) {
   try {
     seed.createAgent({ id: "agent", name: "Agent" });
     seed.createProject({id:"work:shadow", name:"Recovery", contributorAgentIds:["agent"]});
-    seed.createWorkerSession({id:"logical:main", projectId:"work:shadow", title:"Main", mainAgentId:"agent"});
     for (const id of ["main", "shadow"]) {
-      seed.upsertSession({ id, agentId: "agent", title: id, provider: "test", status: "complete",
-        projectId:"work:shadow", sessionKind:"worker", logicalSessionId:"logical:" + id, workerSessionId:"logical:" + id, deferWorkerSessionProjection:id === "shadow" });
-      seed.createLogicalSessionRoute({ logicalSessionId: "logical:" + id, legacySessionId: id, sessionKind:"worker", projectId:"work:shadow", bindingId: "b:" + id,
-        providerThreadId: id, providerId: "test", providerSessionId: id, boundCwd: dataRoot });
+      const logicalSessionId = "logical:" + id;
+      seed.createOwnedSession({ logicalSessionId, projectId: "work:shadow", sessionKind: "worker",
+        title: id, agentId: "agent", providerId: "test" });
+      seed.upsertSession({ ...seed.getSession(logicalSessionId), status: "complete" });
+      seed.createLogicalSessionRoute({ logicalSessionId, legacySessionId: logicalSessionId, sessionKind: "worker",
+        projectId: "work:shadow", bindingId: "b:" + id, providerThreadId: id, providerId: "test",
+        providerSessionId: id, boundCwd: dataRoot });
     }
     seed.db.run(`INSERT INTO coordination_shadow_sessions
       (main_session_id,parent_worker_session_id,shadow_session_id,state,scope_json,created_at,updated_at)
@@ -47,7 +49,7 @@ async function fixture(t, setup) {
 }
 
 function channelTask(seed, id, waiting = false) {
-  const taskId = "delivery:" + id, messageId = "message:" + id;
+  const operationId = "delivery:" + id, messageId = "message:" + id;
   seed.db.run(`INSERT OR IGNORE INTO session_collaboration_channels
     (channel_id,session_a_id,session_b_id,status,requested_by_session_id,created_at,updated_at)
     VALUES ('channel','logical:main','logical:shadow','active','logical:main',?,?)`, [timestamp, timestamp]);
@@ -57,13 +59,13 @@ function channelTask(seed, id, waiting = false) {
   seed.db.run(`INSERT INTO session_collaboration_deliveries
     (delivery_id,message_id,recipient_session_id,status,created_at,updated_at)
     VALUES (?,?,'logical:shadow','queued',?,?)`, [id, messageId, timestamp, timestamp]);
-  seed.enqueueAgentTask({ taskId, channelDeliveryId: id, sessionId: "shadow", agentId: "agent", kind: "collaboration",
+  seed.enqueueAgentTask({ operationId, channelDeliveryId: id, sessionId: "logical:shadow", agentId: "agent", kind: "collaboration",
     priority: 50, text: "text", source: { type: "session_channel", deliveryId: id, messageId, runtimeDispatchAttempted: true,
       ...(waiting && { dispatchBlock: { code: "PROVIDER_RECEIPT_PENDING" } }) } });
   seed.db.run(`UPDATE agent_operations SET status='running',started_at=?,execution_evidence_json=? WHERE operation_id=?`,
     [timestamp, JSON.stringify(waiting ? { restartRecovery: {
-      state: "awaiting_provider_receipt", reason: "DISPATCH_ACKNOWLEDGMENT_UNAVAILABLE" } } : {}), taskId]);
-  return seed.getAgentTask(taskId);
+      state: "awaiting_provider_receipt", reason: "DISPATCH_ACKNOWLEDGMENT_UNAVAILABLE" } } : {}), operationId]);
+  return seed.getAgentTask(operationId);
 }
 
 test("Channel resume fails before admission, releases the lane and never sends", async t => {
@@ -76,7 +78,7 @@ test("Channel resume fails before admission, releases the lane and never sends",
     resumeSession: async () => { throw Object.assign(new Error("Internal error"), { code: -32603 }); },
     sendMessage: async () => { sends++; }
   });
-  const error = await dispatchSessionChannelDelivery("resume", { providerSessionId: "shadow" }).catch(e => e);
+  const error = await dispatchSessionChannelDelivery("resume", { providerSessionId: "logical:shadow" }).catch(e => e);
   assert.equal(error.dispatchState, "not_sent");
   assert.equal(error.code, "CHANNEL_PREPARATION_FAILED");
   const result = await store.settleRuntimeQueueDispatch(task, { state: "failed", code: error.code, message: error.message });
@@ -94,7 +96,7 @@ test("a lost admission acknowledgment is never classified as a resume failure", 
   const operation = createSessionChannelDeliveryOperation({
     store: { query: async () => "idle", command: async () => { throw loss; } }
   });
-  await assert.rejects(operation.dispatchSessionChannelDelivery("id", { providerSessionId: "shadow" }),
+  await assert.rejects(operation.dispatchSessionChannelDelivery("id", { providerSessionId: "logical:shadow" }),
     error => error === loss && !error.dispatchState);
 });
 
@@ -123,12 +125,12 @@ for (const id of ["old", "batch", "attempt"]) {
 test("repeated mailbox checks do not advance the dependency version or append duplicate events", async t => {
   let task;
   const f = await fixture(t, seed => {
-    task = seed.enqueueAgentTask({ taskId: "queued", sessionId: "shadow", agentId: "agent", kind: "user",
+    task = seed.enqueueAgentTask({ operationId: "queued", sessionId: "logical:shadow", agentId: "agent", kind: "user",
       priority: 50, text: "work", source: { type: "mailbox_event", mailboxMessageId: "mailbox:queued" } });
   });
   const store = await f.worker();
   const facts = () => f.db.prepare(`SELECT archive_dependency_version,
-    (SELECT count(*) FROM session_events WHERE type='SessionMailboxChanged') AS events FROM sessions WHERE id='shadow'`).get();
+    (SELECT count(*) FROM session_events WHERE type='SessionMailboxChanged') AS events FROM sessions WHERE id='logical:shadow'`).get();
   const reason = { kind: "waiting", code: "SESSION_BUSY", message: "busy" };
   const first = await store.recordRuntimeQueueBlock(task, reason);
   const after = facts();
@@ -144,20 +146,20 @@ test("recent history uses the per-session time index, retains failures, and leav
     function turn(i, code) {
       const time = new Date(Date.parse(timestamp) + i * 1000).toISOString();
       seed.db.run(`INSERT INTO session_turns(session_id,binding_id,routing_version,turn_id,execution_status,started_at,ended_at,failure_json,updated_at)
-        VALUES ('shadow','b:shadow',1,?,?,?,?,?,?)`, ["coordination:" + i, code ? "failed" : "completed", time, time,
+        VALUES ('logical:shadow','b:shadow',1,?,?,?,?,?,?)`, ["coordination:" + i, code ? "failed" : "completed", time, time,
         code ? JSON.stringify({ code, message: "diagnostic " + i }) : null, time]);
     }
     for (let i = 0; i < 21; i++) turn(i);
     turn(21, "CHECKLIST_CONTINUATION_RETIRED");
-    assert.equal(seed.getSession("shadow").executionTurn.status, "cancelled");
-    const retired = turnOperation(seed.getSessionTurn("shadow", "b:shadow", "coordination:21"));
+    assert.equal(seed.getSession("logical:shadow").executionTurn.status, "cancelled");
+    const retired = turnOperation(seed.getSessionTurn("logical:shadow", "b:shadow", "coordination:21"));
     assert.equal(retired.outcome, "stopped");
     assert.equal(retired.error, undefined);
     turn(22, "COORDINATION_MODEL_TIMEOUT");
-    assert.equal(seed.getSession("shadow").executionStatus, "failed");
-    assert.equal(turnOperation(seed.getSessionTurn("shadow", "b:shadow", "coordination:22")).outcome, "failed");
+    assert.equal(seed.getSession("logical:shadow").executionStatus, "failed");
+    assert.equal(turnOperation(seed.getSessionTurn("logical:shadow", "b:shadow", "coordination:22")).outcome, "failed");
     turn(23);
-    assert.equal(seed.getSession("shadow").executionStatus, "completed");
+    assert.equal(seed.getSession("logical:shadow").executionStatus, "completed");
   });
   const store = await f.worker();
   const progress = new AsyncCoordinationProgressService({ store });
@@ -166,16 +168,16 @@ test("recent history uses the per-session time index, retains failures, and leav
   assert.equal(turns[0].turnId, "coordination:23");
   assert.equal(turns[1].reason, "diagnostic 22");
   assert.equal(turns[2].failureCode, "CHECKLIST_CONTINUATION_RETIRED");
-  assert.deepEqual(await progress.recentTurns("main"), []);
+  assert.deepEqual(await progress.recentTurns("logical:main"), []);
   const response = await new Promise(resolve => handleSessionTimelineHttpRequest({
-    request: { method: "GET" }, url: new URL("http://localhost/sessions/shadow/coordination-history"), store,
+    request: { method: "GET" }, url: new URL("http://localhost/sessions/logical%3Ashadow/coordination-history"), store,
     sendJson: (_, status, body) => resolve({ status, body }), unifiedErrorStatus: () => 500
   }));
   assert.deepEqual(response, { status: 200, body: { turns } });
   assert.equal(f.db.prepare("SELECT count(*) n FROM session_items").get().n, 0);
   const explain = createCoordinationProgressRecords({
     selectAll: (sql, params) => f.db.prepare("EXPLAIN QUERY PLAN " + sql).all(...params)
-  }).recentTurns("shadow").map(row => row.detail).join("\n");
+  }).recentTurns("logical:shadow").map(row => row.detail).join("\n");
   assert.match(explain, /idx_session_latest_settled_time/);
   assert.doesNotMatch(explain, /SCAN session_turns|TEMP B-TREE/);
 });

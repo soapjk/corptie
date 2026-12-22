@@ -314,7 +314,7 @@ test("a stale tool call at turn end leaves the next user instruction queued and 
     tool: "corptie_tool_call", arguments: { tool: "corptie_task_complete", arguments: f.input }
   });
   const {sessionId, logicalSessionId} = f.metadata;
-  f.store.enqueueAgentTask({taskId:"next",agentId:f.agent.agentId,sessionId,kind:"user",
+  f.store.enqueueAgentTask({operationId:"next",agentId:f.agent.agentId,sessionId,kind:"user",
     text:"中英文",source:{type:"desktop"},priority:100});
   await assert.rejects(invoke(), { code: "SESSION_TOOL_FORBIDDEN" });
   assert.equal(f.service.completeFromSession,undefined);

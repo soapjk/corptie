@@ -108,7 +108,7 @@ struct AutomationNotificationTests {
     private func envelope(eventID: String, scheduleType: String, willRetry: Bool? = nil) -> String {
         var payload: [String: Any] = [
             "task": [
-                "taskId": "scheduled_task:one",
+                "automationId": "scheduled_task:one",
                 "logicalSessionId": "session:one",
                 "name": "Nightly review",
                 "message": ["text": "Review the latest state"],

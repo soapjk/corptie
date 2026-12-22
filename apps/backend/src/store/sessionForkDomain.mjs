@@ -6,6 +6,7 @@ import { isDirectTaskCreator } from "../contracts/projectSessionStartCommand.mjs
 import { verifyStartupReceipt } from "../contracts/projectSessionStartupReceipt.mjs";
 import { projectGitHandlers } from "./projectGitDomain.mjs";
 import { parseJson } from "./storedJson.mjs";
+import { publishStartupWorker } from "./startupSessionIdentity.mjs";
 
 function fail(code, message = code, statusCode = 409) {
   throw Object.assign(new Error(message), { code, statusCode });
@@ -125,6 +126,14 @@ function savedSource(store, op) {
   return { ...source, reference, saved };
 }
 
+function requireForkActor(op, actorId) {
+  const saved = parseJson(op.input_json, null);
+  if (!isDirectTaskCreator(actorId) || saved?.actorId !== actorId) {
+    fail("FORK_USER_REQUIRED", "请使用原分支请求的用户身份继续。", 403);
+  }
+  return saved;
+}
+
 // The fork key is not a grant. The writer rechecks the immutable user claim,
 // the exact source and the independent reservation at admission and publication.
 export function authorizeForkStartup(store, worker, command, target = null) {
@@ -166,6 +175,7 @@ function readyWorkerStartup(store, op, sessionId) {
       AND l.legacy_session_id=s.legacy_session_id AND l.project_id=s.project_id AND l.active_workspace_id=b.worktree_id
     JOIN provider_thread_bindings p ON p.logical_session_id=l.logical_session_id AND p.provider_thread_id=l.active_thread_id
       AND p.state='active' AND p.provider_id=b.provider_id AND p.provider_session_id=b.provider_resource_id
+      AND p.routing_version=l.routing_version AND p.worktree_id=b.worktree_id AND p.bound_cwd=b.provider_cwd_proof
     WHERE s.worker_session_id=? AND s.logical_session_id=s.worker_session_id AND s.legacy_session_id=?
       AND s.reserved_session_id=s.legacy_session_id AND s.source_session_id=json_extract(?, '$.actorId')
       AND s.state='ready' AND s.dispatch_initial_turn=0 AND s.idempotency_key=?
@@ -173,11 +183,12 @@ function readyWorkerStartup(store, op, sessionId) {
       AND b.retired_at IS NULL`,
     [op.target_session_id, sessionId, op.input_json, `fork:${op.request_id}`]);
   const receipt = row && parseJson(row.receipt_json, null);
-  return verifyStartupReceipt(receipt) && receipt.receiptHash === row.receipt_hash
+  const matches = verifyStartupReceipt(receipt) && receipt.receiptHash === row.receipt_hash
     && receipt.workerSessionId === op.target_session_id && receipt.logicalSessionId === op.target_session_id
     && receipt.startupOperationId === row.startup_operation_id && receipt.providerBindingId === row.provider_binding_id
     && receipt.bindingGeneration === row.binding_generation && receipt.worktreeId === row.worktree_id
     && receipt.projectId === row.project_id;
+  return matches ? receipt : null;
 }
 
 function checkedTarget(store, op, sessionId, requireReady) {
@@ -189,6 +200,7 @@ function checkedTarget(store, op, sessionId, requireReady) {
   if (!session || session.id === source.session.id || session.archived || session.awaitingStartupBinding
       || !binding || binding.state !== "active" || target.archived || target.transitionState
       || (source.saved.targetBindingId && binding.bindingId !== source.saved.targetBindingId)
+      || (source.saved.targetRoutingVersion != null && target.routingVersion !== source.saved.targetRoutingVersion)
       || binding.routingVersion !== target.routingVersion || target.agentId !== session.agentId
       || target.sessionKind !== session.sessionKind || target.projectId !== session.projectId
       || binding.providerId !== source.reference.providerId || binding.providerSessionId === source.reference.providerSessionId
@@ -196,16 +208,23 @@ function checkedTarget(store, op, sessionId, requireReady) {
       || session.projectId !== source.session.projectId || target.parentLogicalSessionId
       || (source.scope.repositoryId && (target.repositoryId !== source.scope.repositoryId
         || !target.activeWorkspaceId || target.activeWorkspaceId === source.scope.worktreeId))) fail("FORK_TARGET_CHANGED");
+  let pendingWorker = false;
+  let receipt;
   if (session.sessionKind === "worker") {
     const worker = store.getWorkerSession(target.logicalSessionId);
+    pendingWorker = worker?.creation_state === "pending" && worker.lifecycle_state === "todo";
     assertWorkerForkPermissions(source.scope, session, binding);
     if (!worker || worker.id !== session.workerSessionId || worker.legacy_session_id !== sessionId
         || worker.role_id !== session.agentId || worker.project_id !== session.projectId || worker.deletion_status
-        || (requireReady && (worker.creation_state !== "ready" || !readyWorkerStartup(store, op, sessionId)))) {
+        || (requireReady && !pendingWorker && worker.creation_state !== "ready")) {
       fail("FORK_NOT_READY", "分支尚未取得完整的启动回执。");
     }
+    if (requireReady) {
+      receipt = readyWorkerStartup(store, op, sessionId);
+      if (!receipt) fail("FORK_NOT_READY", "分支尚未取得完整的启动回执。");
+    }
   }
-  return { session, bindingId: binding.bindingId, routingVersion: target.routingVersion };
+  return { session, bindingId: binding.bindingId, routingVersion: target.routingVersion, pendingWorker, source, receipt };
 }
 
 // Copies arrive as items only, so the copied `inProgress` snapshots would stay
@@ -260,22 +279,28 @@ export const sessionForkDomainHandlers = Object.freeze({
   recordSessionForkTarget(store, id, sessionId) {
     const op = sessionForkDomainHandlers.readSessionForkOperation(store, id);
     if (op?.state !== "creating") fail("FORK_TARGET_CHANGED");
-    const { session, bindingId } = checkedTarget(store, op, sessionId, false);
+    const { session, bindingId, routingVersion } = checkedTarget(store, op, sessionId, false);
     if (!op.target_session_id) {
       if (session.sessionKind !== "assistantChat") fail("FORK_TARGET_CHANGED");
+      store.db.run(`UPDATE logical_sessions SET creation_state='pending'
+        WHERE legacy_session_id=? AND session_kind='assistantChat' AND creation_state='ready'`, [sessionId]);
+      if (store.db.getRowsModified() !== 1) fail("FORK_TARGET_CHANGED");
       store.db.run(`UPDATE session_fork_operations SET target_session_id=?,
-        input_json=json_set(input_json,'$.targetBindingId',?) WHERE request_id=? AND state='creating'`, [sessionId, bindingId, id]);
+        input_json=json_set(input_json,'$.targetBindingId',?,'$.targetRoutingVersion',?)
+        WHERE request_id=? AND state='creating'`, [sessionId, bindingId, routingVersion, id]);
     }
     return session;
   },
-  beginSessionForkFinalization(store, id, sessionId) {
+  beginSessionForkFinalization(store, id, sessionId, actorId) {
     const op = sessionForkDomainHandlers.readSessionForkOperation(store, id);
     if (!["creating", "finalizing"].includes(op?.state)) fail("FORK_TARGET_CHANGED");
-    const { session, bindingId } = checkedTarget(store, op, sessionId, true);
+    const saved = requireForkActor(op, actorId);
+    const { session, bindingId, routingVersion } = checkedTarget(store, op, sessionId, true);
     if (session.sessionKind === "worker" && !op.target_session_id) fail("FORK_TARGET_CHANGED");
-    if (op.state === "finalizing" && parseJson(op.input_json, null)?.targetBindingId) return op;
+    if (op.state === "finalizing" && saved.targetBindingId && saved.targetRoutingVersion != null) return op;
     store.db.run(`UPDATE session_fork_operations SET target_session_id=?,state='finalizing',
-      input_json=json_set(input_json,'$.targetBindingId',?) WHERE request_id=? AND state=?`, [sessionId, bindingId, id, op.state]);
+      input_json=json_set(input_json,'$.targetBindingId',?,'$.targetRoutingVersion',?)
+      WHERE request_id=? AND state=?`, [sessionId, bindingId, routingVersion, id, op.state]);
     return sessionForkDomainHandlers.readSessionForkOperation(store, id);
   },
   recordSessionForkFailure(store, id, error) {
@@ -301,15 +326,20 @@ export const sessionForkDomainHandlers = Object.freeze({
       ) ORDER BY rowid LIMIT 128`,
       [session.id, reference.bindingId, after, endOrdinal, session.id, reference.bindingId, startOrdinal]);
   },
-  appendSessionForkTimeline(store, source, targetId, bindingId, copies) {
-    currentSource(store, source.reference);
+  appendSessionForkTimeline(store, source, targetId, bindingId, copies, actorId) {
+    const { session, route } = currentSource(store, source.reference);
+    const scope = sourceScope(store, session, route);
+    if (session.agentId !== source.session.agentId || scope.worktreeId !== source.scope.worktreeId
+        || !samePermissions(source.scope, scope)) fail("FORK_SOURCE_CHANGED");
     const target = store.getLogicalSessionByLegacySessionId(targetId);
     if (target?.activeBinding?.bindingId !== bindingId) fail("FORK_BINDING_MISSING");
     const op = store.selectOne("SELECT * FROM session_fork_operations WHERE target_session_id=?", [targetId]);
     if (!op || op.source_session_id !== source.session.id || op.source_item_id !== source.item.id
         || op.source_binding_id !== source.reference.bindingId) fail("FORK_TARGET_CHANGED");
+    const saved = requireForkActor(op, actorId);
     if (op.state === "ready") return { appended: 0 };
-    if (op.state !== "finalizing" || parseJson(op.input_json, null)?.targetBindingId !== bindingId
+    if (op.state !== "finalizing" || saved.targetBindingId !== bindingId || saved.targetRoutingVersion !== target.routingVersion
+        || target.activeBinding.routingVersion !== target.routingVersion
         || target.archived || target.transitionState || target.projectId !== source.session.projectId
         || target.agentId !== source.session.agentId || target.parentLogicalSessionId) fail("FORK_TARGET_CHANGED");
     if (!Array.isArray(copies) || copies.length > 128) fail("FORK_PAGE_TOO_LARGE");
@@ -326,24 +356,44 @@ export const sessionForkDomainHandlers = Object.freeze({
     store.notifyTimelineDirty(targetId);
     return { appended: copies.length };
   },
-  commitSessionFork(store, id, source, targetId) {
+  commitSessionFork(store, id, source, targetId, actorId) {
     const op = sessionForkDomainHandlers.readSessionForkOperation(store, id);
-    if (op?.state === "ready") return JSON.parse(op.result_json);
-    if (op?.state !== "finalizing" || op.target_session_id !== targetId) fail("FORK_TARGET_CHANGED");
+    if (!op || op.target_session_id !== targetId) fail("FORK_TARGET_CHANGED");
+    requireForkActor(op, actorId);
     if (op.source_session_id !== source.session.id || op.source_binding_id !== source.reference.bindingId
         || op.source_item_id !== source.item.id) fail("FORK_SOURCE_CHANGED");
-    const { session, bindingId, routingVersion } = checkedTarget(store, op, targetId, true);
+    if (op.state === "ready") return JSON.parse(op.result_json);
+    if (op.state !== "finalizing") fail("FORK_TARGET_CHANGED");
+    const { session, bindingId, routingVersion, pendingWorker, source: current, receipt } = checkedTarget(store, op, targetId, true);
+    if (current.end.ordinal !== source.endOrdinal || current.end.start_ordinal !== source.startOrdinal) fail("FORK_SOURCE_CHANGED");
+    if (store.selectOne(`SELECT 1 FROM session_items s WHERE s.session_id=? AND s.binding_id=? AND s.rowid<=?
+        AND s.turn_id IN (SELECT turn_id FROM session_items WHERE session_id=? AND binding_id=? AND rowid<=?)
+        AND s.type NOT IN ('approval','choice','userInput','collaborationConfirmation')
+        AND NOT EXISTS (SELECT 1 FROM session_items t WHERE t.session_id=? AND t.id=? || s.id
+          AND t.binding_id=? AND t.turn_id=s.turn_id AND t.type=s.type) LIMIT 1`,
+      [op.source_session_id, op.source_binding_id, current.end.ordinal, op.source_session_id, op.source_binding_id,
+        current.end.start_ordinal, targetId, `fork:${targetId}:`, bindingId])) {
+      fail("FORK_NOT_READY", "分支历史尚未复制完整。");
+    }
     materializeForkTurns(store, targetId, bindingId, routingVersion);
+    if (pendingWorker) {
+      publishStartupWorker(store, { workerSessionId: session.workerSessionId, sessionId: targetId,
+        projectId: session.projectId, agentId: session.agentId, now: new Date().toISOString() });
+    } else if (session.sessionKind === "assistantChat") {
+      store.db.run(`UPDATE logical_sessions SET creation_state='ready'
+        WHERE legacy_session_id=? AND session_kind='assistantChat' AND creation_state='pending'`, [targetId]);
+    }
     const eventId = `fork:${targetId}`;
     if (!store.selectOne("SELECT event_id FROM session_events WHERE event_id=?", [eventId])) {
       store.appendSessionEvent({ eventId, sessionId: targetId, type: "session/forked", producer: "system", surface: false,
         payload: { sourceSessionId: source.session.id, sourceItemId: source.item.id, sourceTurnId: source.item.turn_id } });
     }
-    const result = { schemaVersion: 1, session, workerSessionId: session.workerSessionId ?? null,
+    const result = { schemaVersion: 1, session: pendingWorker ? store.getSession(targetId) : session, workerSessionId: session.workerSessionId ?? null,
       sourceSessionId: source.session.id, sourceItemId: source.item.id };
     store.db.run(`UPDATE session_fork_operations SET state='ready',result_json=?,error_code=NULL,error_message=NULL
       WHERE request_id=? AND state='finalizing'`, [JSON.stringify(result), id]);
     store.notifyTimelineDirty(targetId);
-    return result;
+    return pendingWorker ? { ...result, publishedStartup: { receipt, activeProviderBindingId: bindingId,
+      session: result.session, task: store.getWorkerSession(session.workerSessionId) } } : result;
   }
 });

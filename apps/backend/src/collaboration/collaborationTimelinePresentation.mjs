@@ -10,18 +10,18 @@ import { isMailboxOperation } from "../application/mailboxTimelinePolicy.mjs";
 export function createCollaborationTimelinePresentation({ store, sessionChannelService }) {
   function agentWorkTimelineItem(task, sessionId, queuePosition = null) {
     if (isMailboxOperation(task)) return null;
-    if (!task?.taskId || task.source?.deleted === true || task.source?.batchedInto || task.source?.mailboxDisposition) return null;
+    if (!task?.operationId || task.source?.deleted === true || task.source?.batchedInto || task.source?.mailboxDisposition) return null;
     const presentation = collaborationPresentationForTask(task, sessionId);
     const userMessageStatus = userMessageStatusForAgentWork(task.status, task.targetTurnId ?? null,task.source?.dispatchBlock);
     const canonicalId = task.kind === "user"
-      ? (task.source?.messageId ?? task.taskId)
-      : `work:${task.taskId}`;
+      ? (task.source?.messageId ?? task.operationId)
+      : `work:${task.operationId}`;
     return {
       id: canonicalId,
       ...(task.kind === "user" && task.source?.syncCommandId && {
         commandId: task.source.syncCommandId, clientMessageId: task.source.syncClientMessageId
       }),
-      turnId: task.targetTurnId ?? `work:${task.taskId}`,
+      turnId: task.targetTurnId ?? `work:${task.operationId}`,
       turnStatus: userMessageStatus,
       type: "userMessage",
       title: presentation.presentationRole === "collaboration"
@@ -46,7 +46,7 @@ export function createCollaborationTimelinePresentation({ store, sessionChannelS
       sourceChannel: task.source?.type ?? null,
       localVisibility: task.localVisibility,
       feishuVisibility: task.source?.type === "feishu" ? "hidden" : null,
-      taskId: task.taskId,
+      operationId: task.operationId,
       ...(task.kind === "user" && task.source?.type === "scheduled_session_task" ? {
         messageOrigin: "scheduled_task",
         automationId: task.source.automationId ?? task.source.scheduledTaskId,

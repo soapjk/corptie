@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
+import { startupReceiptWorkerId, verifyStartupReceipt } from "../contracts/projectSessionStartupReceipt.mjs";
 import { ARTIFACT_DOCUMENT_LOCATION_INSTRUCTIONS } from "./artifactRuntimePolicy.mjs";
 import { EXECUTION_CHECKLIST_ENTRY_INSTRUCTIONS, DEVELOPMENT_WORKFLOW_INSTRUCTIONS } from "./executionChecklistInstructions.mjs";
 
@@ -28,12 +29,10 @@ export function buildProjectSessionContext({
   }
   const startupWorkingDirectory = startupReceipt?.canonicalWorkingDirectory
     ?? startupReceipt?.canonicalWorktreePath;
-  if (startupReceipt && (startupReceipt.schemaVersion !== 2
-    || startupReceipt.status !== "ready"
-    || startupReceipt.workerSessionId !== task.id
+  if (startupReceipt && (startupReceiptWorkerId(startupReceipt) !== task.id
     || (startupReceipt.logicalSessionId != null && startupReceipt.logicalSessionId !== logicalSessionId)
     || (startupReceipt.projectId ?? startupReceipt.workId) !== task.project_id
-    || !validReceiptHash(startupReceipt)
+    || !verifyStartupReceipt(startupReceipt)
     || !startupWorkingDirectory
     || (session.external?.cwd
       && resolve(session.external.cwd) !== resolve(startupWorkingDirectory)))) {
@@ -241,22 +240,6 @@ function projectCodeInstructions(toolDomains) {
     "- Use corptie_project_code_read with path and optional start_line and line_count. Omit snapshot_receipt_id for current files, including peer reads with target_session_id. For an exact snapshot supply its snapshot_receipt_id; if unavailable, report the limitation without substituting current content.",
     "- This preference does not apply to builds, tests, Git operations, process inspection, or log inspection."
   ].join("\n");
-}
-
-function validReceiptHash(receipt) {
-  if (!/^[0-9a-f]{64}$/.test(String(receipt?.receiptHash ?? ""))) return false;
-  const { receiptHash, ...unsigned } = receipt;
-  return createHash("sha256").update(canonicalJson(unsigned)).digest("hex") === receiptHash;
-}
-
-function canonicalJson(value) {
-  return JSON.stringify(sortValue(value));
-}
-
-function sortValue(value) {
-  if (Array.isArray(value)) return value.map(sortValue);
-  if (!value || typeof value !== "object") return value;
-  return Object.fromEntries(Object.keys(value).sort().map((key) => [key, sortValue(value[key])]));
 }
 
 function text(value) {

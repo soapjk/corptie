@@ -52,24 +52,34 @@ export class ProjectSessionStartupCoordinator {
     if (typeof this.onReady !== "function") throw new TypeError("ProjectSessionStartupCoordinator onReady must be a function.");
   }
 
-  async start(input = {}, authorization = null) {
+  async start(input = {}, authorization = null, authorizeFork) {
+    const fork = typeof input?.idempotencyKey === "string" && input.idempotencyKey.trim().startsWith("fork:");
+    if (fork && (!authorization?.forkRequestId || input.idempotencyKey !== `fork:${authorization.forkRequestId}`
+        || typeof authorizeFork !== "function" || authorizeFork() !== input.sourceSessionId)) {
+      throw coded("FORK_START_FORBIDDEN", "请通过原分支请求重新授权启动。", 403, false);
+    }
     const operation = (await this.#allocate(input));
     if (TERMINAL_FAILURE_STATES.has(operation.state)) return this.#failureView(operation);
     const id = operation.startup_operation_id;
     return this.#runOnce(id, () => operation.state === "ready"
       ? this.#finishReady(operation, true)
-      : this.#drive(id, authorization));
+      : this.#drive(id, fork ? { ...authorization, authorizeFork } : authorization), fork);
   }
 
   // The receipt commits before tool attachment and first-Turn admission. A
   // retry in that window must join the producer, even if SQLite says ready.
   // Register recovery before its first read so two callers cannot both bump
   // the lease generation. Store claims still arbitrate across processes.
-  #runOnce(id, run) {
+  #runOnce(id, run, fork = false) {
     const running = this.inFlight.get(id);
-    if (running) return running;
+    if (running) {
+      // Generic recovery cannot join a fork producer and obtain its private receipt.
+      if (running.fork === fork) return running.promise;
+      if (!fork) throw coded("FORK_START_FORBIDDEN", "请通过原分支请求重新授权启动。", 403, false);
+      throw coded("FORK_START_PENDING", "正在核对分支启动状态，请重试原请求。", 409, true);
+    }
     const promise = Promise.resolve().then(run).finally(() => this.inFlight.delete(id));
-    this.inFlight.set(id, promise);
+    this.inFlight.set(id, { promise, fork });
     return promise;
   }
 
@@ -77,7 +87,7 @@ export class ProjectSessionStartupCoordinator {
     const operations = await this.#database("listActiveWorkerSessionStartups",workerSessionId);
     for (const row of operations) {
       const running = this.inFlight.get(row.startup_operation_id);
-      if (running) await running.catch(() => {});
+      if (running) await running.promise.catch(() => {});
       const operation = (await this.#operation(row.startup_operation_id));
       if (operation && ACTIVE_STATES.has(operation.state)) await this.#failAndCompensate(operation,
         coded("START_CANCELLED_FOR_DELETION", "启动已因删除任务而中断。", 409, false));
@@ -95,6 +105,10 @@ export class ProjectSessionStartupCoordinator {
   async #recover(startupOperationId) {
     const operation = await this.#operation(startupOperationId);
     if (!operation) throw coded("START_REFERENCE_INVALID", "Startup operation was not found.", 404, false);
+    if (operation.idempotency_key.startsWith("fork:") && operation.state !== "compensating") {
+      if (operation.state === "ready") return this.getReceipt({ startupOperationId });
+      throw coded("FORK_START_FORBIDDEN", "请通过原分支请求重新授权启动。", 403, false);
+    }
     if (operation.state === "ready") {
       if (operation.dispatch_initial_turn && operation.initial_turn_state !== "accepted") {
         const pending = await this.#database("readPendingProjectSessionStartupEffect", operation);
@@ -190,6 +204,7 @@ export class ProjectSessionStartupCoordinator {
       let sessionContext;
       let allocation = jsonObject(operation.allocation_json);
       if (operation.state === "allocated") {
+        context.authorizeFork?.();
         try {
           operation = await this.#runEffect(operation,"prepare_worktree",async()=>{
           sessionContext = this.providerProjectSessionPort.prepareSessionContext?.({
@@ -229,6 +244,7 @@ export class ProjectSessionStartupCoordinator {
       (await this.#assertNotDeleting(operation));
       let session = operation.legacy_session_id ? (await this.store.getSession(operation.legacy_session_id)) : null;
       if (operation.state === "worktree_prepared") {
+        context.authorizeFork?.();
         let logical;
         try {
           if (!session) {
@@ -287,10 +303,7 @@ export class ProjectSessionStartupCoordinator {
         }
         (await this.#assertNotDeleting(operation));
         const ready = (await this.#commitReady(operation, allocation));
-        await this.providerProjectSessionPort.sessionReady?.({ startupOperationId: operationId, session, providerBindingId: ready.activeProviderBindingId, workerSessionId: operation.worker_session_id }).catch(error =>
-          console.warn("[task-start] Tool attachment failed", error.code, error.message));
-        this.onChanged("WorkerSessionChanged",{action:"startup-ready",entity:ready.task});
-        this.#notifyReady(ready);
+        if (ready.task?.creation_state !== "pending") await this.notifyPublishedStartup(ready);
         return this.#finishReady((await this.#operation(operationId)), ready.idempotentReplay);
       }
       if (operation.state === "ready") return this.#finishReady(operation, true);
@@ -501,7 +514,12 @@ export class ProjectSessionStartupCoordinator {
   }
 
   async #readyView(operation, replay) { return this.#database("readProjectSessionStartupReady", operation, replay); }
-  #notifyReady(ready) {
+  async notifyPublishedStartup(ready) {
+    await this.providerProjectSessionPort.sessionReady?.({
+      startupOperationId: ready.receipt.startupOperationId, session: ready.session,
+      providerBindingId: ready.activeProviderBindingId, workerSessionId: ready.receipt.workerSessionId
+    }).catch(error => console.warn("[task-start] Tool attachment failed", error.code, error.message));
+    this.onChanged("WorkerSessionChanged", { action: "startup-ready", entity: ready.task });
     try {
       void Promise.resolve(this.onReady(ready)).catch(() => {});
     } catch {

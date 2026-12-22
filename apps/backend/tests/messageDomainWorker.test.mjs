@@ -1817,7 +1817,7 @@ for (const version of [37, 38]) test(`version ${version} upgrade hides only unat
     local.db.run(`PRAGMA user_version=${version}`);
     assert.equal(local.migrate(),true);
     assert.equal(local.migrate(),false);
-    assert.deepEqual(local.selectAll("SELECT task_id FROM pending_user_messages").map(row=>row.task_id),["message:pending"]);
+    assert.deepEqual(local.selectAll("SELECT operation_id FROM pending_user_messages").map(row=>row.operation_id),["message:pending"]);
     assert.equal(local.selectOne("SELECT COUNT(*) n FROM session_items WHERE session_id='session'").n,4);
   } finally {await local.close();}
 });

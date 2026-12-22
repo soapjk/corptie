@@ -272,14 +272,14 @@ for (const own of [true, false]) test("conflict cleanup checks the owner of proc
      status,source_type,source_id,environment,created_at,updated_at)
      VALUES ('test-exit',?,'{}','process','UTC','completed','session',?,'test',?,?)`,[owner,owner,now,now]);
    seed.upsertTimelineItemProjection("worker",{id:"question",turnId:"turn",type:"userInput",status:"submitted"});
-   for (const [taskId,source] of [
+   for (const [operationId,source] of [
      ["merge",{type:"worktree-integration"}],
      ["checklist",{type:"mailbox_event",checklistContinuation:{instructionId:"merge"}}],
      ["answer",{type:"desktop",userInputItemId:"question",userInputTurnId:"turn"}],
-     ["wake",{type:"scheduled_session_task",scheduledTaskId:"test-exit",triggerKind:"process"}]
+     ["wake",{type:"scheduled_session_task",automationId:"test-exit",triggerKind:"process"}]
    ]) {
-     seed.enqueueAgentTask({taskId,sessionId:"worker",agentId:"agent:worker",kind:"user",text:taskId,priority:100,source});
-     seed.updateAgentTask(taskId,{status:"completed"});
+     seed.enqueueAgentTask({operationId,sessionId:"worker",agentId:"agent:worker",kind:"user",text:operationId,priority:100,source});
+     seed.updateAgentTask(operationId,{status:"completed"});
    }
  });
  try {
@@ -296,7 +296,7 @@ for (const status of ["queued","running","completed"]) test("conflict cleanup pr
  const f=await fixture(null,workerSessionId,seed=>{
    seed.db.run("UPDATE sessions SET status='idle' WHERE id='worker'");
    seed.db.run("UPDATE logical_sessions SET active_workspace_id='worktree:one',repository_id='repository:one',processing_source='worktree_management', processing_job_id=? WHERE logical_session_id=?",[id,workerSessionId]);
-   seed.enqueueAgentTask({taskId:"follow-up",sessionId:"worker",agentId:"agent:worker",kind:"user",text:"继续",priority:100,source:{type:"desktop"}});
+   seed.enqueueAgentTask({operationId:"follow-up",sessionId:"worker",agentId:"agent:worker",kind:"user",text:"继续",priority:100,source:{type:"desktop"}});
    if(status!=="queued")seed.updateAgentTask("follow-up",{status});
  });
  try {

@@ -20,6 +20,15 @@ import { clientWorkerSessionManagement, clientWorkerSessionDeletionPlan, clientP
 import { clientProjectLocalState } from "./clientEntityCommands.mjs";
 import { validateInteractionAnswers } from "./interactionInput.mjs";
 
+function commandResultKey(kind) {
+  if (kind === "create_worker_session") return "workerSessionResult";
+  if (kind === "create_task") return "taskResult";
+  if (kind === "open_project_discussion") return "discussionResult";
+  if (kind.startsWith("inspector:")) return "inspectorResult";
+  if (/^(worker_session|project|chat)_/.test(kind) || /^task_(update|archive|restart|delete)$/.test(kind)) return "entityResult";
+  return "commandResult";
+}
+
 function approvalMetadata(item) {
   try {
     const value = JSON.parse(item.rawMetadataJSON ?? "{}");
@@ -871,9 +880,7 @@ export class ClientSessionAPI {
       errorCode: row.error_code, updatedAt: row.updated_at,
       ...(row.kind === "send" && row.status === "accepted" && await this.messageStore.getMessageDelivery(`delivery:client:${createHash("sha256").update(key).digest("hex")}`)
         ? { messageId: `client:${createHash("sha256").update(key).digest("hex")}` } : {}),
-      ...(row.result_json ? { [row.kind === "create_worker_session" ? "workerSessionResult" : row.kind === "open_project_discussion" ? "discussionResult"
-        : row.kind.startsWith("inspector:") ? "inspectorResult"
-        : /^(worker_session|project|chat)_/.test(kind) ? "entityResult" : "commandResult"]: result } : {}) };
+      ...(row.result_json ? { [commandResultKey(kind)]: result } : {}) };
   }
 
   async commandCatalog(identity, id) {

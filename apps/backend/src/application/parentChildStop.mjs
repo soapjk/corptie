@@ -15,7 +15,7 @@ export function createParentChildStop({ store, interrupt, notifyChild, readOnly 
   const flights = new Map();
   async function execute(reference, operation, command) {
     if (readOnly) return {results:[], message:"当前会话无法停止子任务。"};
-    const scope = { operationId:operation.taskId, sessionId:operation.sessionId,
+    const scope = { operationId:operation.operationId, sessionId:operation.sessionId,
       workerSessionId:reference.metadata.session.workerSessionId, logicalSessionId:reference.logicalSessionId, bindingId:reference.bindingId };
     const intent = await store.beginParentChildStop(scope, command, now());
     if (intent.results) return intent;
@@ -52,9 +52,9 @@ export function createParentChildStop({ store, interrupt, notifyChild, readOnly 
     if (!operation || operation.sessionId !== reference.sessionId || !isDirectUserOperation(operation)) {
       throw Object.assign(new Error("子任务停止操作需要当前用户指令。"), { code: "CHILD_STOP_USER_REQUIRED" });
     }
-    if (flights.has(operation.taskId)) return flights.get(operation.taskId);
-    const flight = execute(reference, operation, command).finally(() => flights.delete(operation.taskId));
-    flights.set(operation.taskId, flight);
+    if (flights.has(operation.operationId)) return flights.get(operation.operationId);
+    const flight = execute(reference, operation, command).finally(() => flights.delete(operation.operationId));
+    flights.set(operation.operationId, flight);
     return flight;
   };
 }

@@ -27,11 +27,11 @@ export function createTaskDeletionBackgroundWork({ store, managedProcesses = asy
       const spec = automation.processSpec;
       const expectedStart = spec?.expectedStartTime ?? automation.processState?.lastObservation?.startedAt;
       if (!spec?.pid || !expectedStart || !processes.some(p => p.pid === spec.pid)) continue;
-      const observed = await identity(spec.pid, automation.taskId);
+      const observed = await identity(spec.pid, automation.automationId);
       if (!observed || Math.abs(Date.parse(observed.kernelStartTime) - Date.parse(expectedStart)) > 1000
         || !Number.isFinite(Date.parse(expectedStart))) continue;
       owners.push({ pid: observed.pid, pgid: processGroups.get(observed.pid) === observed.pid ? observed.pid : null,
-        kernelStartTime: observed.kernelStartTime, executableHash: observed.executableRealpathHash, automationId: automation.taskId, purpose: automation.name ?? null });
+        kernelStartTime: observed.kernelStartTime, executableHash: observed.executableRealpathHash, automationId: automation.automationId, purpose: automation.name ?? null });
     }
     // An explicit stop choice may include unregistered same-user processes.
     // Scope is their inspected working directory, never an unproven group.

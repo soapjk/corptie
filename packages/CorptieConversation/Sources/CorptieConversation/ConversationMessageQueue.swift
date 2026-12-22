@@ -148,7 +148,7 @@ public struct ConversationMessageQueue: View {
                         paused: true, generation: summary.generation)
                     if connected { state.accept(updated) }
                 case .cancel(let id):
-                    try await client.cancelQueuedMessage(sessionId: state.sessionID, taskId: id)
+                    try await client.cancelQueuedMessage(sessionId: state.sessionID, operationId: id)
                     if state.summary?.revision == summary.revision { await load() }
                 }
             } catch {

@@ -289,6 +289,18 @@ function validateOwnership(db) {
           AND EXISTS(SELECT 1 FROM sessions WHERE id=op.reserved_session_id)) LIMIT 1`);
     if (conflict) reject("STARTUP_SCOPE", conflict.id);
   }
+  // Check the old owner while it still exists. The receipt bytes (including
+  // the old field name) must remain identical to the original hash input.
+  const mismatch = db.get(`WITH receipts(id,owner,logical,body) AS (
+      SELECT o.startup_operation_id,o.task_id,o.logical_session_id,r.receipt_json
+      FROM project_session_startup_operations o JOIN project_session_startup_receipts r USING(startup_operation_id)
+      UNION ALL SELECT execution_space_id,task_id,logical_session_id,receipt_json FROM execution_spaces
+        WHERE strategy='managedSandbox' AND status='ready'
+    ) SELECT id FROM receipts WHERE json_type(body,'$.taskId') IS NOT NULL AND (
+      json_extract(body,'$.taskId') IS NOT owner OR json_type(body,'$.workerSessionId') IS NOT NULL
+      OR json_extract(body,'$.logicalSessionId') IS NOT logical
+      OR json_extract(body,'$.startupOperationId') IS NOT id) LIMIT 1`);
+  if (mismatch) reject("STARTUP_SCOPE", mismatch.id);
   const invalid = db.get(`SELECT id FROM memories WHERE
     (owner_type='task' AND (task_id IS NULL OR owner_id IS NOT task_id))
     OR (owner_type<>'task' AND task_id IS NOT NULL) LIMIT 1`);
@@ -475,13 +487,17 @@ function deliveryPin(pin, workers) {
   return result;
 }
 
-function convertBody(value, workers, table) {
+function convertBody(value, workers, table, agentOperation = false) {
   if (Array.isArray(value)) return value.map(item => convertBody(item, workers, table));
   if (!value || typeof value !== "object") return value;
   const converted = Object.create(null);
   for (const [name, field] of Object.entries(value)) {
     let key = name, item = field;
-    if (name === "taskId" && value.type === "scheduled_session_task") key = "automationId";
+    if (agentOperation && name === "taskId") key = "operationId";
+    else if (name === "work" && table === "coordination_effect_queue"
+      && ["AgentWorkStarted","AgentWorkCompleted","AgentWorkFailed"].includes(value.type))
+      item = convertBody(field, workers, table, true);
+    else if (name === "taskId" && value.type === "scheduled_session_task") key = "automationId";
     else if (/^(?:task|[a-z]\w*Task)Ids?$/.test(name) && !["agentTaskId","scheduledTaskId"].includes(name)) {
       key = name.replace(/^taskId/, "workerSessionId").replace(/TaskId/, "WorkerSessionId");
       const translate = id => {
@@ -584,7 +600,6 @@ function migrateLiveState(db, workers) {
     ["execution_checklist_waits", ["body_json"]],
     ["verification_budgets", ["pause_targets_json"]],
     ["project_session_startup_operations", ["worktree_base_context_json","allocation_json"]],
-    ["execution_spaces", ["receipt_json"]],
     ["workspace_creation_requests", ["request_json","result_json"]],
     ["worktree_integration_jobs", ["details_json"]],
     ["agent_operations", ["source_json"], "status IN ('queued','running')"],
