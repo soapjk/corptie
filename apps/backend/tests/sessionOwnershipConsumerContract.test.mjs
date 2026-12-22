@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { baselineSql } from '../../../scripts/database-upgrades/baselines.mjs';
+import { addWorker, projectSeed, upgrade } from './helpers/sessionIdentityFixture.mjs';
+import { loadMigrationSteps } from '../src/store/migrations/runVersionedMigrations.mjs';
 import { CorptieStore } from '../src/store/corptieStore.mjs';
 import { readWorkerSession } from '../src/store/repositories/sessionOwnershipRepository.mjs';
 import { clientProjectionFixture } from './helpers/clientProjectionFixture.mjs';
@@ -33,17 +36,27 @@ test('deletion without a resource lifecycle flow never falls through to a tombst
   },()=>({})),{code:'SESSION_DELETION_FLOW_REQUIRED'});
 });
 
-async function fixture(t) {
+async function fixture(t, historicalRoot = null) {
   const store = new CorptieStore({dbPath:":memory:",configPath:"/unused-ownership-config",manageProcessEnvironment:false});
   t.after(()=>store.close());
-  await store.initialize({resolveDataPath:false});
-  const agent = store.createAgent({name:"Worker"});
-  const project = store.createProject({name:"Project",contributorAgentIds:[agent.agentId]});
+  await store.initialize({resolveDataPath:false, performMigrations:!historicalRoot, initializeRuntimeIndexes:!historicalRoot});
+  // Only migrated workers may have a public key distinct from the logical ID.
+  if (historicalRoot) {
+    store.db.run(baselineSql());
+    store.db.run("PRAGMA user_version=45");
+    upgrade(store.db, loadMigrationSteps().filter(step => step.version <= 48));
+    store.db.run(projectSeed);
+    store.db.run("INSERT INTO tasks(id,project_id,main_agent_id,created_at,updated_at) VALUES('t:root','p','agent:1','then','now')");
+    addWorker(store.db, "t:root", "public:"+historicalRoot, "session:"+historicalRoot, historicalRoot);
+    store.migrate();
+  }
+  const agent = historicalRoot ? {agentId:"agent:1"} : store.createAgent({name:"Worker"});
+  const project = historicalRoot ? {id:"p"} : store.createProject({name:"Project",contributorAgentIds:[agent.agentId]});
   const other = store.createProject({name:"Outside",contributorAgentIds:[agent.agentId]});
   const worker = (name, parent = null, projectId = project.id) => {
     const input = {id:"session:"+name,projectId,title:name,mainAgentId:agent.agentId,parentWorkerSessionId:parent?.id ?? null};
     const created = store.createWorkerSession(input);
-    store.createSession({id:"public:"+name,workerSessionId:created.id,agentId:agent.agentId,projectId,
+    store.createSession({id:created.id,workerSessionId:created.id,agentId:agent.agentId,projectId,
       status:"idle",provider:"test"});
     return store.getWorkerSession(created.id);
   };
@@ -51,8 +64,8 @@ async function fixture(t) {
 }
 
 test("metadata targets the exact runtime projection and rejects siblings, foreign projects and stale routes", async t => {
-  const {store,worker,other} = await fixture(t);
-  const owner=worker("One"), sibling=worker("Two"), foreign=worker("Foreign",null,other.id);
+  const {store,worker,other} = await fixture(t, "One");
+  const owner=store.getWorkerSession("session:One"), sibling=worker("Two"), foreign=worker("Foreign",null,other.id);
   const updated=store.patchOwnedSessionMetadata(owner.id,{title:"Renamed",titleSessionId:owner.legacy_session_id},1);
   assert.equal(updated.id,owner.id);
   assert.equal(updated.ownershipRevision,owner.ownership_revision+1);
@@ -66,13 +79,13 @@ test("metadata targets the exact runtime projection and rejects siblings, foreig
   assert.throws(()=>store.patchOwnedSessionMetadata(owner.id,{title:"Stale"},2),{statusCode:409});
   assert.equal(store.getSessionOwnership(owner.id).ownershipRevision,updated.ownershipRevision);
   assert.equal(store.getSessionOwnership(owner.id).priority,"medium");
-  assert.equal(store.resolveHistoricalSessionOwner("session",owner.legacy_session_id).logicalSessionId,owner.id);
-  assert.equal(store.resolveHistoricalSessionOwner("session",owner.id).status,"missing");
+  assert.equal(store.sessionOwnershipRepository.resolveHistoricalSessionOwner("session",owner.legacy_session_id).logicalSessionId,owner.id);
+  assert.equal(store.sessionOwnershipRepository.resolveHistoricalSessionOwner("session",owner.id).status,"missing");
 });
 
 test("hierarchy pages use logical edges and never infer a parent from a projection", async t => {
-  const {store,project,other,worker}=await fixture(t);
-  const root=worker("Parent"), child=worker("Child",root), leaf=worker("Leaf",child);
+  const {store,project,other,worker}=await fixture(t, "Parent");
+  const root=store.getWorkerSession("session:Parent"), child=worker("Child",root), leaf=worker("Leaf",child);
   const children=()=>store.readOwnedSessionHierarchyPage(project.id,[["parentLogicalSessionId",root.id]]);
   const page=children();
   assert.deepEqual(page.workerSessions.map(row=>row.id),[child.id]);
@@ -175,11 +188,16 @@ test('project-scoped hierarchy accepts only live worker parents in the same proj
   assert.equal(page.workerSessions[0].parentWorkerSessionId, parent.logicalSessionId);
   assert.equal(page.ancestors[0].parentWorkerSessionId, null);
   assert.throws(() => children('work:other'), {code:'SESSION_PARENT_UNAVAILABLE',statusCode:404});
-  for (const change of ["session_kind='projectChat'", "deleted_at='2026-10-01T00:00:00Z'"]) {
+  const standalone = create('standalone');
+  for (const [change, error] of [["session_kind='projectChat'", /SESSION_CHILD_PROJECT_MISMATCH/],
+    ["deleted_at='2026-10-01T00:00:00Z'", /SESSION_CHILDREN_EXIST/]]) {
+    const changeParent = id => f.seed.db.run('UPDATE logical_sessions SET ' + change + ' WHERE logical_session_id=?', [id]);
+    assert.throws(() => changeParent(parent.logicalSessionId), error);
     f.seed.db.run('SAVEPOINT invalid');
     try {
-      f.seed.db.run('UPDATE logical_sessions SET ' + change + ' WHERE logical_session_id=?', [parent.logicalSessionId]);
-      assert.throws(() => children(f.project.id), {code:'SESSION_PARENT_UNAVAILABLE',statusCode:404});
+      changeParent(standalone.logicalSessionId);
+      assert.throws(() => f.seed.readOwnedSessionHierarchyPage(f.project.id,
+        [['parentLogicalSessionId', standalone.logicalSessionId]]), {code:'SESSION_PARENT_UNAVAILABLE',statusCode:404});
     } finally {
       f.seed.db.run('ROLLBACK TO invalid');
       f.seed.db.run('RELEASE invalid');
