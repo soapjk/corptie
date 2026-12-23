@@ -1182,7 +1182,7 @@ struct PadProjectOutline: View {
 
 /// The name and count share the disclosure action. Badge and discussion taps
 /// are independent buttons, so neither one changes the next creation target.
-private struct PadGroupHeader<Avatar: View, Title: View, Trailing: View>: View {
+struct PadGroupHeader<Avatar: View, Title: View, Trailing: View>: View {
     let expanded: Bool?
     let count: Int
     let compact: Bool
@@ -1216,7 +1216,8 @@ private struct PadGroupHeader<Avatar: View, Title: View, Trailing: View>: View {
 
     var body: some View {
         let edge: CGFloat = phone ? 31 : 26
-        HStack(spacing: 8) {
+        let height: CGFloat = phone ? 55 : 48
+        ProjectOutlineHeaderRow(minimumHeight: height, toggleExpanded: { action?() }) {
             Button { action?() } label: {
                 HStack(spacing: 0) {
                     ProjectOutlineDisclosureChevron(isExpanded: expanded == true)
@@ -1227,30 +1228,29 @@ private struct PadGroupHeader<Avatar: View, Title: View, Trailing: View>: View {
                         .multilineTextAlignment(.leading).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                         .padding(.leading, 10)
                     if unread { UnreadSessionDot().padding(.leading, 5) }
-                    Spacer(minLength: 6)
-                    detail.font(.footnote).monospacedDigit().foregroundStyle(.secondary)
-                        .lineLimit(1).layoutPriority(1)
                 }
                 .padding(.vertical, 4)
-                .frame(maxWidth: .infinity, minHeight: phone ? 55 : 48, alignment: .leading)
+                .frame(minHeight: height, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(ProjectOutlineTitleButtonStyle())
             .disabled(action == nil)
             .accessibilityValue(expanded.map { $0 ? PadL10n("已展开") : PadL10n("已折叠") } ?? "")
             .accessibilityIdentifier(identifier)
-            .overlay(alignment: .leading) {
-                if let device {
-                    ProjectTitleDeviceBadge(device, onAvatar: true)
-                        .accessibilityIdentifier(deviceIdentifier)
-                        .padding(.leading, phone ? 12 : 9)
-                }
+        } discussion: {
+            if let device {
+                ProjectTitleDeviceBadge(device)
+                    .accessibilityIdentifier(deviceIdentifier)
             }
-            trailing()
+        } actions: {
+            HStack(spacing: 8) {
+                detail.font(.footnote).monospacedDigit().foregroundStyle(.secondary)
+                    .lineLimit(1).allowsHitTesting(false)
+                trailing()
+            }
         }
         .padding(.leading, phone ? 9 : 6)
         .padding(.trailing, phone ? 16 : 12)
-        .projectOutlineRowFeedback(selected: false)
         .overlay(alignment: .bottom) {
             Rectangle().fill(.primary.opacity(0.10)).frame(height: pixel)
                 .padding(.leading, phone ? 68 : 60).allowsHitTesting(false)

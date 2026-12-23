@@ -336,11 +336,14 @@ final class ConversationNavigationTests: XCTestCase {
         XCTAssertTrue(second.waitForExistence(timeout: 5))
         let titleFrame = header.frame
         let closed = first.frame
+        XCTAssertGreaterThanOrEqual(closed.minX, titleFrame.maxX - 1)
+        let disclosure = header.value as? String
         XCTAssertEqual(closed.width, 44, accuracy: 1)
         XCTAssertEqual(closed.height, 44, accuracy: 1)
         XCTAssertFalse(first.label.isEmpty)
 
         first.tap()
+        XCTAssertEqual(header.value as? String, disclosure)
         XCTAssertGreaterThan(first.frame.width, closed.width)
         XCTAssertEqual(first.frame.minX, closed.minX, accuracy: 1)
         XCTAssertEqual(first.frame.height, closed.height, accuracy: 1)

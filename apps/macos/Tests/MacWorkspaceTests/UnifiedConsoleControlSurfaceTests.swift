@@ -435,7 +435,9 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(mobile.contains("PadGroupHeader(expanded: isExpanded"))
         #expect(mobile.contains("detail.font(.footnote).monospacedDigit()"))
         #expect(mobile.components(separatedBy: titleStyle).count == 2) // All devices use the same project header.
-        #expect(mobile.contains("ProjectTitleDeviceBadge(device, onAvatar: true)"))
+        #expect(mobile.contains("ProjectOutlineHeaderRow(minimumHeight: height"))
+        #expect(mobile.contains("ProjectTitleDeviceBadge(device)"))
+        #expect(!mobile.contains("onAvatar:"))
         #expect(mobile.contains(".accessibilityValue(expanded.map"))
         #expect(!mobile.contains("project-header-empty-"))
         #expect(mobile.contains("compact || typeSize.isAccessibilitySize"))

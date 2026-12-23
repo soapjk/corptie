@@ -6,6 +6,17 @@ import XCTest
 @testable import CorptieMobile
 
 @MainActor final class DeviceAdditionLayoutTests: XCTestCase {
+    func testRoleAvatarsLoadFromAppBundleAndReuseImagesAcrossSizes() throws {
+        for id in BuiltinRoleAvatarCatalog.ids {
+            let reference = BuiltinRoleAvatarCatalog.reference(for: id)
+            let image = try XCTUnwrap(PadRoleAvatar(roleID: "bot", reference: reference, size: 31).image, id)
+            XCTAssertGreaterThan(image.size.width, 0)
+            XCTAssertTrue(image === PadRoleAvatar(roleID: "bot", reference: reference, size: 16).image)
+        }
+        let fallback = try XCTUnwrap(PadRoleAvatar(roleID: "bot", reference: nil, size: 31).image)
+        XCTAssertTrue(fallback === PadRoleAvatar(roleID: "bot", reference: "/private/avatar.png", size: 31).image)
+    }
+
     func testLocalRetryRemainsBoundToTheFailedHostAndDoesNotResizeOtherRows() throws {
         let gateway = PadConnection(fixtureData: { _ in throw ClientConnectionError.invalidResponse },
                                     fixtureBytes: { _ in throw ClientConnectionError.invalidResponse })
@@ -75,6 +86,35 @@ import XCTest
         install(.init(hostId: hostID, name: "Linux"))
         XCTAssertFalse(workbench.devices[1].ready)
         XCTAssertNotNil(workbench.devices[1].directoryOnly)
+    }
+
+    func testGroupHeadersFitWithIndependentDeviceAndLongNames() {
+        let device = ProjectTitleDevice(id: "mini", icon: .macMini, name: "Mac mini")
+        let longName = String(repeating: "开发工程师", count: 10)
+        for width in [CGFloat(280), 350, 680] {
+            for project in [true, false] {
+                let header = PadGroupHeader(expanded: false, count: 12, compact: width < 350,
+                                            unread: true, device: device, identifier: "group",
+                                            deviceIdentifier: "device", action: {}) { size in
+                    PadRoleAvatar(roleID: "bot", reference: nil, size: size)
+                } title: {
+                    if project {
+                        ProjectTitleLabel(ClientProjectTitle(longName, maintenanceBranch: "release/2026"),
+                                          branchBelowName: true)
+                    } else {
+                        Text(verbatim: longName)
+                    }
+                } trailing: {
+                    if project { Color.clear.frame(width: 44, height: 44) }
+                }
+                for type in [DynamicTypeSize.large, .accessibility2] {
+                    let host = UIHostingController(rootView: header.dynamicTypeSize(type))
+                    let size = host.sizeThatFits(in: CGSize(width: width, height: 800))
+                    XCTAssertLessThanOrEqual(size.width, width + 1)
+                    XCTAssertGreaterThanOrEqual(size.height, 44)
+                }
+            }
+        }
     }
 
     func testProjectTitleKeepsDeviceTouchTargetAtPhoneAndSplitViewWidths() {

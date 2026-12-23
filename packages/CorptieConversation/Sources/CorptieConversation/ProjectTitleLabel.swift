@@ -112,20 +112,18 @@ public struct ProjectTitleDevice: Equatable, Sendable {
 
 public struct ProjectTitleDeviceBadge: View {
     private let device: ProjectTitleDevice
-    private let onAvatar: Bool
     #if os(iOS)
     @Environment(\.projectDeviceSelection) private var selection
     @State private var localSelection: Namespace.ID?
     #endif
 
-    public init(_ device: ProjectTitleDevice, onAvatar: Bool = false) {
+    public init(_ device: ProjectTitleDevice) {
         self.device = device
-        self.onAvatar = onAvatar
     }
 
     public var body: some View {
         #if os(iOS)
-        ProjectDeviceNameButton(device: device, selection: selection ?? $localSelection, onAvatar: onAvatar)
+        ProjectDeviceNameButton(device: device, selection: selection ?? $localSelection)
         #else
         DeviceBadge(id: device.id, icon: device.icon, side: 20)
             .contentShape(Rectangle())
@@ -144,7 +142,6 @@ private extension EnvironmentValues {
 struct ProjectDeviceNameButton: View {
     let device: ProjectTitleDevice
     @Binding var selection: Namespace.ID?
-    var onAvatar = false
     // The same device can appear beside several different projects.
     @Namespace private var badge
     @State private var tap = 0
@@ -156,7 +153,7 @@ struct ProjectDeviceNameButton: View {
     var body: some View {
         let id = badge
         let dark = scheme == .dark
-        let icon = DeviceBadge(id: device.id, icon: device.icon, side: onAvatar ? 16 : 20)
+        let icon = DeviceBadge(id: device.id, icon: device.icon, side: 20)
         Button {
             tap += 1
             withAnimation(animation) { selection = id }
@@ -186,8 +183,7 @@ struct ProjectDeviceNameButton: View {
                         if selection == id { withAnimation(animation) { selection = nil } }
                     }
                 } else {
-                    icon.offset(x: onAvatar ? 11 : 0, y: onAvatar ? 10 : 0)
-                        .frame(width: 44, height: 44)
+                    icon.frame(width: 44, height: 44)
                 }
             }
             .frame(height: 44)
