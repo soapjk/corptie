@@ -47,8 +47,7 @@ final class ChecklistContinuationTests: XCTestCase {
         XCTAssertEqual(plan.steps[0].phase, "verification")
         XCTAssertEqual(plan.steps[0].dependsOnStepIds, ["implement"])
         XCTAssertEqual(plan.continuation?.state, "waiting_dependency")
-        var command = ExecutionChecklistCommand(action: "pause", revision: 2)
-        command.planId = plan.planId
+        let command = ExecutionChecklistCommand(action: "pause", planID: plan.planId, revision: plan.revision)
         let fields = try JSONSerialization.jsonObject(with: JSONEncoder().encode(command)) as! [String: Any]
         XCTAssertEqual(fields["planId"] as? String, "plan")
         XCTAssertEqual(fields["action"] as? String, "pause")

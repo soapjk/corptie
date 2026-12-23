@@ -19,8 +19,8 @@ export class ExecutionChecklistRepository {
   }
   get(workerSessionId, {planId, instructionId} = {}) {
     const row = planId ? this.store.selectOne(`SELECT body_json FROM execution_checklist_plans
-      WHERE plan_id=? AND worker_session_id=? AND (? IS NULL OR instruction_id=?)`,
-      [planId,workerSessionId,instructionId??null,instructionId??null])
+      WHERE plan_id=? AND worker_session_id=? AND owner_session_id=worker_session_id`,
+      [planId,workerSessionId])
       : instructionId ? this.store.selectOne(`SELECT body_json FROM execution_checklist_plans
           WHERE worker_session_id=? AND instruction_id=? ORDER BY updated_at DESC,rowid DESC LIMIT 1`,
         [workerSessionId,instructionId]) : null;
@@ -40,7 +40,7 @@ export class ExecutionChecklistRepository {
   }
   verificationCharge(workerSessionId, { budgetSessionId, executionId, operationId, logicalSessionId }) {
     return this.store.selectOne(`SELECT status, created_at AS createdAt FROM verification_budget_charges
-      WHERE instruction_id=? AND execution_id=? AND operation_id=? AND executor_session_id=? AND executor_worker_session_id=?`,
+      WHERE instruction_id=? AND execution_id=? AND operation_id IS ? AND executor_session_id=? AND executor_worker_session_id=?`,
     [budgetSessionId, executionId, operationId, logicalSessionId, workerSessionId]);
   }
   integrationCoversVerification(workerSessionId, receiptId, snapshotId, verifiedAt) {

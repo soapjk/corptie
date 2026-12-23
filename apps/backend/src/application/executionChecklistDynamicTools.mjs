@@ -5,7 +5,8 @@ const inputSchema = {
     expectedRevision: { type: "integer", minimum: 0 }, operationId: { type: "string", minLength: 1, maxLength: 200 },
     itemIds: { type: "array", minItems: 1, maxItems: 200, items: { type: "string" } },
     workerSessionId: { type: "string", maxLength: 200 }, dispatchId: { type: "string", maxLength: 200 },
-    planId:{type:"string",maxLength:200},executionEnabled:{type:"boolean"},fixed:{type:"boolean",description:"Set true on create for a user-specified fixed checklist. Only the user may change its scope."},
+    planId: { type: "string", minLength: 1, maxLength: 200, description: "Use the planId from get for every update. On create, supply it only to explicitly replace that plan." },
+    executionEnabled:{type:"boolean"},fixed:{type:"boolean",description:"Set true on create for a user-specified fixed checklist. Only the user may change its scope."},
     phase:{type:"string",enum:["implementation","verification","delivery"]},
     dependsOnStepIds:{type:"array",maxItems:200,items:{type:"string",maxLength:200}},
     itemId: { type: "string" }, text: { type: "string", maxLength: 2000 }, condition: { type: "string", maxLength: 2000 },
@@ -16,8 +17,10 @@ const inputSchema = {
     steps: { type: "array", minItems: 1, maxItems: 200, items: { type: "object", additionalProperties: false,
       properties: { text: { type: "string", minLength: 1, maxLength: 2000 }, condition: { type: "string", maxLength: 2000 },phase:{type:"string",enum:["implementation","verification","delivery"]},dependsOnStepIds:{type:"array",maxItems:200,items:{type:"string"}} }, required: ["text"] } }
   }, required: ["action"],
-  allOf: [{ if: { properties: { action: { enum: ["create", "add", "edit", "remove", "move", "status", "assign", "unassign", "close"] } }, required: ["action"] },
-    then: { required: ["expectedRevision", "operationId"] } },
+  allOf: [{ if: { properties: { action: { const: "create" } } },
+    then: { required: ["expectedRevision", "operationId", "steps"] } },
+    { if: { properties: { action: { enum: ["add", "edit", "remove", "move", "status", "assign", "unassign", "close"] } } },
+      then: { required: ["planId", "expectedRevision", "operationId"] } },
     { if: { properties: { action: { enum: ["assign", "unassign"] } }, required: ["action"] },
       then: { anyOf: [{ required: ["itemId"] }, { required: ["itemIds"] }] },
       else: { not: { anyOf: [{ required: ["workerSessionId"] }, { required: ["dispatchId"] }, { required: ["itemIds"] }] } } },
@@ -26,7 +29,7 @@ const inputSchema = {
 };
 export const executionChecklistDynamicTools = Object.freeze([{
   type: "function", name: "corptie_execution_checklist_manage", deferLoading: false, inputSchema,
-  description: "Maintain the finite execution checklist for the current worker Session and original instruction. First get, then create a checklist of authorized actions with completion conditions. After each item use status completed; undo with pending. Use close to hide the current batch without stopping work. Use create for a new instruction; unrelated active plans remain independent. Keep fixed checklists in the original order. Use add/edit/remove/move only for adjustable scope. Never recreate a Goal. Give the completion evidence in reason for verification and Goal acceptance. assign/unassign links itemIds to an existing child Session by workerSessionId or dispatchId from corptie_child_create or corptie_child_instruct. Assigning does not dispatch work or complete items; edits do not expand execution authority. Updates return remaining items. Do not rebuild after every item: keep final verification as an item. Completion is a progress claim, not acceptance. New execution plans continue unfinished authorized work through the host. Legacy progress-only plans stay inactive. Closing hides only; user stop/pause and verification budgets take priority. Set phase=verification for checks after all development. There is no additional continuation turn quota."
+  description: "Manage checklists in this Session across turns. First get the relevant plan (default: the explicit continuation or current plan). Reuse it for answers, follow-ups and wake-ups. Update with its planId, latest expectedRevision and a unique operationId. Create without planId for independent work; only replace a named plan when explicitly requested. Use status completed after each item, pending to undo, close to hide without stopping. Keep fixed scope and order. Never recreate a Goal. For verification set phase=verification and pass the same planId to the verification run. Give actual evidence in reason for verification and Goal acceptance. Link itemIds to a child Session with assign/unassign using workerSessionId or dispatchId. Assignment does not dispatch work or expand authority. Updates return remaining items. Completion is a progress claim, not acceptance. The host continues unfinished authorized work. Legacy progress-only plans stay inactive. User stop/pause and verification budgets take priority."
 }]);
 export async function callExecutionChecklistTool(service,input) {
   const live=await input.context?.revalidate?.()??input.context;

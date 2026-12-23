@@ -58,6 +58,7 @@ struct TaskExecutionChecklistTests {
         try await Task.sleep(for: .milliseconds(100))
         #expect(commands.count == 1)
         #expect(commands.first?.itemId == "item:0")
+        #expect(commands.first?.planId == value.planId)
         #expect(commands.first?.expectedRevision == 1)
         #expect(commands.first?.status == "completed")
     }
@@ -205,6 +206,7 @@ struct TaskExecutionChecklistTests {
         try await Task.sleep(for: .milliseconds(60))
         #expect(commands.count == 1)
         #expect(commands.first?.action == "close")
+        #expect(commands.first?.planId == value.planId)
         #expect(commands.first?.expectedRevision == 1)
         #expect(commands.first?.itemId == nil)
     }

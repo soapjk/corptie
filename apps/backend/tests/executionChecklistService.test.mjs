@@ -39,7 +39,11 @@ async function fixture(t, providerId = "codex-app-server", dbPath = ":memory:", 
     wake: (...args) => wakes.push(args), changed: value => changes.push(structuredClone(value)) });
   const context = { logicalSessionId: logical.logicalSessionId, turnId: "initial", bindingId: logical.activeBinding.bindingId, model: true };
   let serial = 0;
-  const update = (input, ctx = context) => service.mutate(task.id, { operationId: `op:${++serial}`, expectedRevision: service.read(task.id)?.revision ?? 0, ...input }, ctx);
+  const update = (input, ctx = context) => {
+    const plan = service.read(task.id, { planId: input.planId });
+    return service.mutate(task.id, { operationId: `op:${++serial}`, expectedRevision: plan?.revision ?? 0,
+      ...(input.action !== "create" && { planId: plan.planId }), ...input }, ctx);
+  };
   const create = () => update({ action: "create", steps: [{ text: "Inspect" }, { text: "Implement" }, { text: "Validate" }] });
   return { store, service, task, logical, context, mailbox, wakes, changes, update, create,
     setDate: value => { date = value; }, unsupported: () => { supported = false; } };
@@ -71,12 +75,19 @@ test("Session scope and model tool schema cannot target another worker Session o
   assert.equal(validate({ action: "get" }), true);
   assert.equal(validate({ action: "status", itemId: "item" }), false);
   assert.equal(validate({ action: "get", workerSessionId: "other" }), false);
-  assert.equal(validate({ action: "assign", operationId: "link", expectedRevision: 1, itemId: "item", workerSessionId: "session:child" }), true);
-  assert.equal(validate({ action: "assign", operationId: "link", expectedRevision: 1, itemId: "item", taskId: "task:legacy" }), false);
+  const assign = { action: "assign", operationId: "link", expectedRevision: 1, itemId: "item", planId: "plan" };
+  assert.equal(validate({ ...assign, workerSessionId: "session:child" }), true);
+  assert.equal(validate({ ...assign, taskId: "task:legacy" }), false);
+  for (const action of ["status", "add", "remove", "edit", "move", "assign", "unassign", "close"]) {
+    const edit = { action, operationId: "edit", expectedRevision: 1, itemId: "item",
+      ...(action === "assign" && {workerSessionId: "session:child"}) };
+    assert.equal(validate(edit), false, action);
+    assert.equal(validate({ ...edit, planId: "plan" }), true, action);
+  }
   assert.equal(executeChecklistTool(f.service, { context: metadata, arguments: { action: "get" } }).checklist.revision, 0);
 });
 
-test("the active instruction selects its own checklist and cannot address another worker's plan", async t => {
+test("the current Session selects a plan across instructions and isolates other Sessions", async t => {
   const f = await fixture(t, "codex-app-server", ":memory:", true);
   const { logicalSessionId, legacySessionId } = f.logical;
   assert.equal(logicalSessionId, f.task.id);
@@ -92,22 +103,76 @@ test("the active instruction selects its own checklist and cannot address anothe
   assert.equal(f.service.read(logicalSessionId).planId, second.planId);
   const selected = executeChecklistTool(f.service, {context, arguments:{action:"get"}}).checklist;
   assert.equal(selected.workerSessionId, logicalSessionId);
-  assert.equal(selected.planId, first.planId);
+  assert.equal(selected.planId, second.planId);
   assert.equal(f.service.read(logicalSessionId, {instructionId:"original"}).planId, first.planId);
-  assert.equal(f.service.read(logicalSessionId, {instructionId:"independent",planId:first.planId}), null);
-  assert.throws(() => executeChecklistTool(f.service, {context, arguments:{action:"close",planId:second.planId,
-    expectedRevision:second.revision,operationId:"cross-plan"}}), {code:"CHECKLIST_NOT_FOUND"});
-  const changed = executeChecklistTool(f.service, {context, arguments:{action:"status",itemId:first.steps[0].stepId,
-    status:"inProgress",expectedRevision:first.revision,operationId:"advance-first"}}).checklist;
+  assert.equal(f.service.read(logicalSessionId, {instructionId:"independent",planId:first.planId}).planId, first.planId);
+  const change = {action:"status",itemId:first.steps[0].stepId, status:"inProgress",
+    expectedRevision:first.revision,operationId:"advance-first"};
+  assert.throws(() => executeChecklistTool(f.service,{context,arguments:change}), {code:"CHECKLIST_PLAN_ID_REQUIRED"});
+  f.store.updateAgentTask("original", {status:"completed"});
+  f.store.enqueueAgentTask({operationId:"answer",sessionId:legacySessionId,agentId:f.task.role_id,kind:"user",
+    priority:10,text:"Answer",source:{type:"remote-client",userInputTurnId:"initial",userInputItemId:"question"}});
+  f.store.claimAgentTask("answer");
+  f.service.instructionRoot = () => assert.fail("ordinary checklist reads and edits must not walk the instruction chain");
+  const call = args => executeChecklistTool(f.service, {context,arguments:args}).checklist;
+  assert.equal(call({action:"get",planId:first.planId}).revision,first.revision);
+  const changed = call({...change,planId:first.planId});
   assert.equal(changed.planId,first.planId);
+  f.store.updateAgentTask("answer", {status:"completed"});
+  f.store.enqueueAgentTask({operationId:"continue",sessionId:legacySessionId,agentId:f.task.role_id,kind:"user",
+    priority:10,text:"Continue",source:{type:"mailbox_event",checklistContinuation:{planId:first.planId}}});
+  f.store.claimAgentTask("continue");
+  assert.equal(call({action:"get"}).planId,first.planId);
+  assert.equal(call({action:"get",planId:second.planId}).planId,second.planId);
+  assert.equal(call({...change,planId:first.planId}).revision,changed.revision);
+  assert.throws(() => call({...change,planId:second.planId}),{code:"CHECKLIST_OPERATION_CONFLICT"});
+  assert.throws(() => call({...change,planId:second.planId,expectedRevision:second.revision,
+    operationId:"wrong-item"}),{code:"CHECKLIST_ITEM_NOT_FOUND"});
+  assert.throws(() => call({...change,planId:first.planId,operationId:"outdated"}),{code:"CHECKLIST_STALE_REVISION"});
   assert.equal(f.service.read(logicalSessionId).planId,second.planId);
   assert.equal(f.service.read(logicalSessionId).closed,false);
   assert.equal(f.service.read(legacySessionId, {planId:first.planId}), null);
   const child = f.store.createWorkerSession({projectId:f.task.project_id,parentWorkerSessionId:logicalSessionId,
     mainAgentId:f.task.role_id,title:"Child"});
   assert.equal(f.service.read(child.id, {planId:first.planId}), null);
+  assert.throws(() => f.service.mutate(child.id, {...change,planId:first.planId}),{code:"CHECKLIST_NOT_FOUND"});
   assert.equal(f.service.repository.runtime(first.planId).budgetSessionId,logicalSessionId);
   assert.equal(f.service.repository.runtime(first.planId).sourceOperationId,"original");
+});
+
+test("follow-ups can edit the same plan without replacing it or changing its origin", async t => {
+  const f = await fixture(t);
+  const first = f.create().checklist;
+  const second = f.create().checklist;
+  assert.equal(f.service.read(f.task.id, {planId:first.planId}).closed, false);
+  assert.equal(f.service.repository.runtime(first.planId).state, "idle");
+  let turn = 0;
+  const update = input => f.update({planId:first.planId, ...input},
+    {...f.context, turnId:`turn:${++turn}`, instructionId:`follow-up:${turn}`}).checklist;
+  const itemId = update({action:"add",text:"New"}).steps.at(-1).stepId;
+  update({action:"edit",itemId,text:"Revised"});
+  assert.equal(update({action:"move",itemId,position:0}).steps[0].text, "Revised");
+  assert.equal(update({action:"status",itemId,status:"completed"}).completedCount, 1);
+  const updated = update({action:"remove",itemId});
+  assert.deepEqual(updated.steps, first.steps);
+  assert.equal(updated.instructionId, first.instructionId);
+  assert.equal(updated.anchorTurnId, first.anchorTurnId);
+  assert.equal(f.service.read(f.task.id).planId, second.planId);
+  assert.equal(f.service.read(f.task.id).revision, second.revision);
+  assert.equal(f.store.getItems(f.logical.legacySessionId).filter(i=>i.type==="executionChecklist").length, 2);
+});
+
+test("a follow-up cannot change fixed scope or replace a paused plan", async t => {
+  const f = await fixture(t);
+  const other = {...f.context,turnId:"answer",instructionId:"answer"};
+  const fixed = f.update({action:"create",fixed:true,steps:[{text:"Original"}]}).checklist;
+  assert.throws(() => f.update({action:"add",planId:fixed.planId,text:"extra"},other),{code:"CHECKLIST_FIXED_SCOPE"});
+  assert.throws(() => f.update({action:"create",planId:fixed.planId,steps:[{text:"new"}]},other),{code:"CHECKLIST_FIXED_SCOPE"});
+  const plan = f.create().checklist;
+  f.service.control(f.task.id,{action:"pause",planId:plan.planId,expectedRevision:plan.revision},{authenticated:true});
+  assert.throws(() => f.update({action:"create",planId:plan.planId,steps:[{text:"new"}]},other),
+    {code:"CHECKLIST_CONTINUATION_RETIRED"});
+  assert.equal(f.service.repository.runtime(plan.planId).state,"paused_user");
 });
 
 test("SQLite reopen retains progress and dedup receipts without any continuation", async t => {
@@ -117,7 +182,7 @@ test("SQLite reopen retains progress and dedup receipts without any continuation
   const f = await fixture(t, "codex-app-server", dbPath); f.create();
   const child = f.store.createWorkerSession({ projectId: f.task.project_id, parentWorkerSessionId: f.task.id, mainAgentId: f.task.role_id, title: "Durable_child" });
   f.update({ action: "assign", itemIds: [f.service.read(f.task.id).steps[0].stepId], workerSessionId: child.id });
-  const value = f.service.read(f.task.id), command = { action: "status", itemId: value.steps[0].stepId,
+  const value = f.service.read(f.task.id), command = { action: "status", planId: value.planId, itemId: value.steps[0].stepId,
     status: "completed", operationId: "durable-completion", expectedRevision: value.revision };
   f.update(command);
   // A second real connection exercises durable state rather than a JS cache.
@@ -150,9 +215,12 @@ test("desktop HTTP mutations require local user authority and preview remains re
   preview = true;
   assert.equal((await fetch(url, { method: "POST", body: "{}" })).status, 403);
   preview = false;
-  const response = await fetch(url, { method: "POST", body: JSON.stringify({ action: "add", text: "User addition", operationId: "http-add", expectedRevision: 1 }) });
+  const add = { action: "add", text: "User addition", operationId: "http-add", expectedRevision: 1 };
+  assert.equal((await fetch(url, { method: "POST", body: JSON.stringify(add) })).status, 400);
+  const planId = snapshot.checklist.planId;
+  const response = await fetch(url, { method: "POST", body: JSON.stringify({ ...add, planId }) });
   assert.equal(response.status, 200); assert.equal((await response.json()).checklist.steps.length, 4);
-  const closed = await fetch(url, { method: "POST", body: JSON.stringify({ action: "close", operationId: "http-close", expectedRevision: 2 }) });
+  const closed = await fetch(url, { method: "POST", body: JSON.stringify({ action: "close", planId, operationId: "http-close", expectedRevision: 2 }) });
   assert.equal(closed.status, 200);
   assert.equal((await closed.json()).checklist.closed, true);
 });
@@ -169,7 +237,7 @@ test("model tool creates through authenticated binding and returns bounded remai
 
 });
 
-for (const provider of ["codex-app-server", "claude-agent-sdk", "openclacky"]) {
+for (const provider of ["codex-app-server", "claude-sdk", "openclacky", "antigravity"]) {
   test(`${provider}: checklist records obstacles and completion without execution controls`, async t => {
     const f = await fixture(t, provider); f.create();
     const plan = f.service.read(f.task.id);
@@ -178,7 +246,8 @@ for (const provider of ["codex-app-server", "claude-agent-sdk", "openclacky"]) {
     f.setDate("2030-01-01T00:00:00Z"); f.unsupported();
     f.mailbox.setPaused(f.logical.logicalSessionId, true);
     f.update({ action: "status", itemId: plan.steps[0].stepId, status: "blocked", reason: "Waiting for dependency" });
-    f.update({ action: "status", itemId: plan.steps[1].stepId, status: "inProgress" });
+    f.update({ action: "status", planId: plan.planId, itemId: plan.steps[1].stepId, status: "inProgress" },
+      { ...f.context, turnId: "follow-up", instructionId: "follow-up" });
     assert.equal(f.service.read(f.task.id).lifecycle, "active");
     assert.equal(f.service.read(f.task.id).stopReason, null);
     for (const step of plan.steps) f.update({ action: "status", itemId: step.stepId, status: "completed" });
@@ -262,7 +331,7 @@ test("successive batches preserve closed history and never control model executi
   const f = await fixture(t); f.create();
   const first = f.service.read(f.task.id);
   f.update({ action: "status", itemId: first.steps[0].stepId, status: "completed" });
-  const command = { action: "create", steps: [{ text: "Second batch" }],
+  const command = { action: "create", planId: first.planId, steps: [{ text: "Second batch" }],
     expectedRevision: f.service.read(f.task.id).revision, operationId: "second-batch" };
   const second = f.update(command).checklist;
   assert.notEqual(second.planId, first.planId);
@@ -294,6 +363,7 @@ test("manual close and closed batch history survive a SQLite reopen", async t =>
   const dbPath = join(dir, "state.sqlite");
   const f = await fixture(t, "codex-app-server", dbPath); f.create();
   const first = f.service.read(f.task.id).planId;
+  f.update({ action: "close" });
   f.create(); f.update({ action: "close" });
   const reopened = new CorptieStore({ dbPath, configPath: "/unused-batch-config", manageProcessEnvironment: false });
   await reopened.initialize({ resolveDataPath: false }); t.after(() => reopened.close());

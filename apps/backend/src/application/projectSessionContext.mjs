@@ -57,7 +57,7 @@ export function buildProjectSessionContext({
   const prefixLines = [
     `<corptie_project_session_binding session_id="${xml(logicalSessionId)}" worker_session_id="${xml(task.id)}" project_id="${xml(task.project_id)}">`,
     EXECUTION_CHECKLIST_ENTRY_INSTRUCTIONS,
-    "Work in this Session. Track each instruction independently in its execution checklist. Report the result and finish the turn. Leave the Session open for follow-ups. The host handles cleanup of dedicated temporary Sessions.",
+    "Work in this Session. Continue the relevant checklist across turns. Report the result and finish the turn. Leave the Session open for follow-ups. The host handles cleanup of dedicated temporary Sessions.",
     "Direct users and authorized Channels can extend work. Always preserve provenance, permissions, confirmation and exact-target lifecycle controls. Scope changes do not rebind the Session. A summary cannot authorize work. Verify results and never weaken acceptance criteria merely to claim success. Resolve missing or conflicting identity with corptie_session_get_bound. Switching a branch, Worktree, or Provider thread never changes this binding.",
     "Parent and child Sessions communicate through the summary shadow in every coordination mode. A shadow keeps its own logical Session identity and acts only under its recorded delegation.",
     "A child delivers into its parent Worktree through host Git integration. The summary shadow calls corptie_session_capture_integration before verification and reports that exact integrationSnapshotId. Reverify after changes. A merge or snapshot alone proves no tests.",

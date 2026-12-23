@@ -138,7 +138,7 @@ test("Worker Session context preserves normal handling for in-scope requests", (
   assert.match(context.prompt, /Generated documents in every format/);
   assert.match(context.prompt, /Never leave deliverables in project output\/ or outputs\//);
   assert.equal(context.prompt.split("Corptie programmatically binds the Session Worktree.").length - 1, 1);
-  assert.match(context.prompt, /Track each instruction independently/);
+  assert.match(context.prompt, /Continue the relevant checklist across turns/);
   assert.match(context.prompt, /Strict association validation/);
   assert.doesNotMatch(context.prompt, /No partial writes/);
   assert.doesNotMatch(context.prompt, /"goal":/);
@@ -371,7 +371,8 @@ test("essential checklist instructions remain in the leading context when a Prov
   const head = context.corePrompt.slice(0, 1400);
   assert.ok(head.includes(EXECUTION_CHECKLIST_ENTRY_INSTRUCTIONS));
   assert.match(head, /action=get/);
-  assert.match(head, /create or reuse the relevant plan/);
+  assert.match(head, /Reuse the relevant plan across answers, follow-ups and wake-ups/);
+  assert.match(head, /planId and latest expectedRevision/);
   assert.match(head, /load the exact execution-checklist domain/);
   assert.ok(context.corePrompt.indexOf(EXECUTION_CHECKLIST_ENTRY_INSTRUCTIONS)
     < context.corePrompt.indexOf("Work in this Session"));

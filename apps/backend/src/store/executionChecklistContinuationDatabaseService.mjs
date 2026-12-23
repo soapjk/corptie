@@ -260,7 +260,7 @@ export class ExecutionChecklistContinuationDatabaseService {
         const instruction=[
           runtime.goal && `用户明确指定的 Goal 为「${runtime.goal.objective}」。只补目标内的缺口，保留已通过的结果。对照原目标逐项列出依据，在验收项的 reason 中说明。不得调用原生 /goal。`,
           runtime.fixed && "按固定清单顺序执行，不增删、改序或修改验收条件。",
-          verify && "实施已完成，核对原定验证。复用当前仍有效的结果，失败时仅修复并复查实际缺口。用 reason 记录验证依据。",
+          verify && "实施已完成，核对原定验证。复用仍有效的结果，需验证时在 run 中传入本清单的 planId。失败时仅修复并复查实际缺口。用 reason 记录验证依据。",
           verify && target.logicalSessionId!==plan.logicalSessionId && "集成验证前先取得原父工作树的 integrationSnapshotId，验证后报告同一版本的验收依据。",
           `读取原清单 planId=${planId}，从事项 ${next.stepId} 继续。不要重建清单或重复已完成的工作、验证及 Git 操作。遵守用户暂停与验证预算。`
         ].filter(Boolean).join("\n");
@@ -325,7 +325,7 @@ export class ExecutionChecklistContinuationDatabaseService {
     const runtime=link&&this.repository.runtime(link.planId),plan=link&&this.store.selectOne('SELECT worker_session_id FROM execution_checklist_plans WHERE plan_id=?',[link.planId]);
     const logical=this.store.getLogicalSessionByLegacySessionId(operation?.sessionId);
     if(!runtime||!plan||!runtime.enabled||runtime.generation!==link.generation||runtime.pauseReason||runtime.operationId!==operation.operationId
-      ||runtime.instructionId!==link.instructionId||runtime.responsibleSessionId!==row.recipient_session_id
+      ||runtime.responsibleSessionId!==row.recipient_session_id
       ||authorization.planId!==link.planId||authorization.generation!==link.generation||logical?.logicalSessionId!==row.recipient_session_id)
       throw fault('CHECKLIST_CONTINUATION_RETIRED','原清单续作已暂停、被替换或会话发生变化。');
     const current=this.checklists.read(plan.worker_session_id,{planId:link.planId});
@@ -371,14 +371,17 @@ export class ExecutionChecklistContinuationDatabaseService {
     const session=this.store.getSession(operation.sessionId),target=this.store.getLogicalSessionByLegacySessionId(operation.sessionId);
     const continuation = operation.source?.verificationContinuation;
     if(!session?.workerSessionId || !target || !continuation?.sourceOperationId || continuation.instructionId!==instructionId)return;
-    // A balance spans multiple instructions. Only the interrupted operation
-    // identifies the plan a resume is allowed to take over.
-    const rows=this.store.selectAll(`SELECT p.plan_id FROM execution_checklist_plans p JOIN execution_checklist_runtime r USING(plan_id)
+    // A follow-up may verify a different plan from the one it created.
+    const rows=this.store.selectAll(`SELECT p.plan_id,
+        json_extract(r.body_json,'$.verification.operationId') IS ? AS verified
+      FROM execution_checklist_plans p JOIN execution_checklist_runtime r USING(plan_id)
       WHERE p.worker_session_id=? AND r.enabled=1 AND r.state NOT IN ('completed','cancelled','paused_user')
         AND COALESCE(json_extract(r.body_json,'$.budgetSessionId'),p.owner_session_id)=?
-        AND (r.operation_id=? OR (r.operation_id IS NULL AND json_extract(r.body_json,'$.sourceOperationId')=?))
-      LIMIT 2`,[session.workerSessionId,instructionId,continuation.sourceOperationId,continuation.sourceOperationId]);
-    if(rows.length===1)this.bindDecisionAnswer({planId:rows[0].plan_id},{operationId:operation.operationId},{sessionId:target.logicalSessionId});
+        AND (verified OR r.operation_id=? OR (r.operation_id IS NULL AND json_extract(r.body_json,'$.sourceOperationId')=?))
+      ORDER BY verified DESC LIMIT 2`,
+    [continuation.sourceOperationId,session.workerSessionId,instructionId,continuation.sourceOperationId,continuation.sourceOperationId]);
+    if (rows.length === 1 || rows.length === 2 && rows[0].verified && !rows[1].verified)
+      this.bindDecisionAnswer({planId:rows[0].plan_id},{operationId:operation.operationId},{sessionId:target.logicalSessionId});
   }
   retargetOperation(operationId,logicalId){
     for(const row of this.store.selectAll('SELECT plan_id FROM execution_checklist_runtime WHERE operation_id=?',[operationId])){

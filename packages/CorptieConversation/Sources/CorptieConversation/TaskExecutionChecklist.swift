@@ -109,7 +109,7 @@ public struct TaskExecutionChecklist: View {
                 if !isClosed && canEdit {
                     if let state = plan.continuation, state.canPause || state.canResume {
                         Button {
-                            send(.init(action: state.canResume ? "resume" : "pause", revision: plan.revision))
+                            send(.init(action: state.canResume ? "resume" : "pause", planID: plan.planId, revision: plan.revision))
                         } label: {
                             Label {
                                 Text(state.canResume ? "继续" : "暂停", bundle: .module)
@@ -124,7 +124,7 @@ public struct TaskExecutionChecklist: View {
                         .font(.caption)
                         .disabled(busy)
                     }
-                    Button { send(.init(action: "close", revision: plan.revision)) } label: {
+                    Button { send(.init(action: "close", planID: plan.planId, revision: plan.revision)) } label: {
                         Image(systemName: "xmark").frame(width: 18, height: 20).contentShape(Rectangle())
                     }
                     .help(Text("关闭本批清单，继续执行", bundle: .module)).accessibilityLabel(Text("关闭本批清单", bundle: .module))
@@ -170,7 +170,7 @@ public struct TaskExecutionChecklist: View {
         .disabled(busy)
         .sheet(item: $editor) { entry in
             ChecklistEditor(entryText: entry.text, entryCondition: entry.condition) { title, condition in
-                send(.init(action: entry.itemID == nil ? "add" : "edit", revision: plan.revision,
+                send(.init(action: entry.itemID == nil ? "add" : "edit", planID: plan.planId, revision: plan.revision,
                            itemID: entry.itemID, text: title, condition: condition))
                 editor = nil
             }
@@ -179,9 +179,9 @@ public struct TaskExecutionChecklist: View {
             get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } })) {
             if let item = pendingRemoval {
                 if item.assignment != nil {
-                    Button(strings("解除子会话关联")) { send(.init(action: "unassign", revision: plan.revision, itemID: item.stepId)) }
+                    Button(strings("解除子会话关联")) { send(.init(action: "unassign", planID: plan.planId, revision: plan.revision, itemID: item.stepId)) }
                 }
-                Button(strings("删除事项"), role: .destructive) { send(.init(action: "remove", revision: plan.revision, itemID: item.stepId)); pendingRemoval = nil }
+                Button(strings("删除事项"), role: .destructive) { send(.init(action: "remove", planID: plan.planId, revision: plan.revision, itemID: item.stepId)); pendingRemoval = nil }
             }
             Button(strings("取消"), role: .cancel) { pendingRemoval = nil }
         }
@@ -204,7 +204,7 @@ public struct TaskExecutionChecklist: View {
     private func itemRow(_ item: ConversationExecutionPlan.Step) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Button {
-                send(.init(action: "status", revision: plan.revision, itemID: item.stepId,
+                send(.init(action: "status", planID: plan.planId, revision: plan.revision, itemID: item.stepId,
                            status: item.status == "completed" ? "pending" : "completed"))
             } label: {
                 Text(Image(systemName: symbol(item.status))).font(.system(size: 12))
@@ -267,10 +267,10 @@ public struct TaskExecutionChecklist: View {
         .contextMenu {
             if canEdit && !isClosed {
                 Button(strings("编辑事项（已完成项将撤销完成）")) { editor = Editor(itemID: item.stepId, text: item.text, condition: item.condition ?? "") }
-                if item.ordinal > 0 { Button(strings("上移")) { send(.init(action: "move", revision: plan.revision, itemID: item.stepId, position: item.ordinal - 1)) } }
-                if item.ordinal + 1 < plan.steps.count { Button(strings("下移")) { send(.init(action: "move", revision: plan.revision, itemID: item.stepId, position: item.ordinal + 1)) } }
+                if item.ordinal > 0 { Button(strings("上移")) { send(.init(action: "move", planID: plan.planId, revision: plan.revision, itemID: item.stepId, position: item.ordinal - 1)) } }
+                if item.ordinal + 1 < plan.steps.count { Button(strings("下移")) { send(.init(action: "move", planID: plan.planId, revision: plan.revision, itemID: item.stepId, position: item.ordinal + 1)) } }
                 if item.assignment != nil {
-                    Button(strings("解除子会话关联")) { send(.init(action: "unassign", revision: plan.revision, itemID: item.stepId)) }
+                    Button(strings("解除子会话关联")) { send(.init(action: "unassign", planID: plan.planId, revision: plan.revision, itemID: item.stepId)) }
                 }
                 Button(strings("删除事项"), role: .destructive) { pendingRemoval = item }
             }
@@ -302,8 +302,6 @@ public struct TaskExecutionChecklist: View {
         guard canEdit, !isClosed, !busy else { return }
         busy = true; error = nil
         Task {
-            var command = command
-            command.planId = plan.planId
             do { try await submit(command) } catch { self.error = error.localizedDescription }
             busy = false
         }

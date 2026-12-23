@@ -30,10 +30,10 @@ export function createHostToolCatalog({
   getProjectChatOperationService, getSessionMailboxService, contextReadService, mcpRegistryService, onIntegrationChanged
 }) {
   return new HostToolCatalog([
-    ...(verificationBudgetService ? [{ id: "verification", tools: verificationBudgetDynamicTools,
+    ...(verificationBudgetService ? [{ id: "verification", domainRevision: "2", tools: verificationBudgetDynamicTools,
       authorizeDiscover: hasBoundWorkerSession, authorize: hasBoundWorkerSession,
       execute: input => callVerificationBudgetTool(verificationBudgetService, input) }] : []),
-    { id: "execution-checklist", tools: executionChecklistDynamicTools,
+    { id: "execution-checklist", domainRevision: "2", tools: executionChecklistDynamicTools,
       authorizeDiscover: hasBoundWorkerSession, authorize: hasBoundWorkerSession,
       execute: input => callExecutionChecklistTool(executionChecklistService, input) },
     { id: "mailbox", tools: sessionMailboxDynamicTools,

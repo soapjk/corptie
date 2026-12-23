@@ -2,13 +2,16 @@ export const verificationBudgetDynamicTools = [{ type: "function", name: "corpti
   description: "Run one coordinated verification batch after ALL development and test-code edits for the instruction are complete. First get the current session admission. admission.canStart is the host budget gate for a new batch. unlimited allows verification with no count limit; disabled and remaining:null indicate the cap is off. Only report an actual blocking code for the current session. budget:null means the session has no recorded runs. An executionId on get is a read-only lookup and cannot change the session balance. Budget limits are off unless the user enables them; run records one round, retrying the same executionId never re-executes. Collect failures and fix together before the next round. Native Shell is not blocked by this entry; do not claim global enforcement or bypass exhausted budgets. Each command defaults to a 120-second timeout, configurable with timeoutSeconds. A long run returns its executionId before the transport deadline. Use get with the same executionId to collect its result. Never resubmit an unknown execution. Outputs remain in ordinary tool results. Only the user can extend a budget.",
   inputSchema: { type: "object", additionalProperties: false, required: ["action"], properties: {
     action: { type: "string", enum: ["get", "run"] }, executionId: { type: "string", minLength: 1, maxLength: 512 },
+    planId: { type: "string", minLength: 1, maxLength: 200,
+      description: "On run, supply the checklist planId to record evidence for its eligible verification steps. Omit for a standalone check." },
     timeoutSeconds: { type: "integer", minimum: 1, maximum: 3600 },
     developmentComplete: { type: "boolean" }, commands: { type: "array", minItems: 1, maxItems: 20,
       items: { type: "object", additionalProperties: false, required: ["file", "args"], properties: {
         file: { type: "string", minLength: 1, maxLength: 4096 }, args: { type: "array", maxItems: 1000, items: { type: "string", maxLength: 16000 } }
       } } }
   }, allOf: [{ if: { properties: { action: { const: "run" } }, required: ["action"] },
-    then: { required: ["executionId", "developmentComplete", "commands"] } }] }
+    then: { required: ["executionId", "developmentComplete", "commands"] },
+    else: { not: { required: ["planId"] } } }] }
 }];
 
 // Only deferred tool responses live here. The durable ledger holds execution

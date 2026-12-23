@@ -37,7 +37,7 @@ export const coordinationDomainServices = Object.freeze({
   }),
   budget: Object.freeze({
     prefix: "VerificationBudget",
-    read: Object.freeze(['defaultLimit', 'defaultEnabled', 'operationRoot', 'current', 'policy', 'read', 'list', 'instructionState', 'stateForOperation', 'inspectScope', 'inspect', 'contextForSession', 'records', 'pausedForSession', 'snapshot', 'taskCanManage', 'pendingNotices', 'notice']),
+    read: Object.freeze(['defaultLimit', 'defaultEnabled', 'operationRoot', 'current', 'policy', 'read', 'list', 'instructionState', 'stateForOperation', 'inspectScope', 'inspect', 'contextForSession', 'records', 'pausedForSession', 'snapshot', 'workerSessionCanManage', 'pendingNotices', 'notice']),
     write: Object.freeze(['setDefault', 'updatePolicy', 'reserve', 'finish', 'extend', 'stop', 'requestResume', 'recover', 'control', 'notifyPaused', 'resumeBudget', 'onRuntimeEvent'])
   }),
   shadow: Object.freeze({

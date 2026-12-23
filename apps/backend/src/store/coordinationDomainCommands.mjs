@@ -492,12 +492,12 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
     }
     return { queued, nextCursor: page.nextCursor };
   };
-  handlers.admitVerificationExecution = ({ context, expected, executionId }) => {
+  handlers.admitVerificationExecution = ({ context, expected, executionId, planId }) => {
     const scope = budget.current(context);
     if (scope.bindingId !== expected?.bindingId || scope.turnId !== expected.turnId || scope.executorWorkerSessionId !== expected.executorWorkerSessionId || scope.executorSessionId !== expected.executorSessionId
       || scope.instructionId !== expected.instructionId) fail("VERIFICATION_EXECUTION_CHANGED");
     const receipt=budget.reserve(scope, executionId);
-    if (receipt.launch) checklists.bindVerification(scope,executionId);
+    if (receipt.launch && planId !== undefined) checklists.bindVerification(scope, executionId, planId);
     return receipt;
   };
   handlers.readVerificationInterruptAuthority = input => {
@@ -523,7 +523,7 @@ function validateExternal(store, { core, budget, continuations, decisions, shado
     const operation = store.getAgentTask(row.operation_id), id = operation?.source?.verificationContinuation?.instructionId;
     const current = id && budget.read(id);
     const session = operation && store.getSession(operation.sessionId), task = session?.workerSessionId && store.getWorkerSession(session.workerSessionId);
-    if (!current || !task || !budget.taskCanManage(task.id, current) || !current.resumeOperationIds.includes(operation.operationId)) fail("VERIFICATION_RESUME_RETIRED");
+    if (!current || !task || !budget.workerSessionCanManage(task.id, current) || !current.resumeOperationIds.includes(operation.operationId)) fail("VERIFICATION_RESUME_RETIRED");
     const link = operation.source?.checklistContinuation;
     if (link) continuations.validate(row, { ...authorization, planId: link.planId, generation: link.generation });
     return;

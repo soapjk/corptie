@@ -18,6 +18,8 @@ import {coordinationProgressSchema} from '../src/application/coordinationProgres
 import {publicUserInput} from '../src/application/interactionInput.mjs';
 import {ShadowSessionService,SHADOW_SCOPE} from '../src/application/shadowSessionService.mjs';
 import {VerificationBudgetService} from '../src/application/verificationBudgetService.mjs';
+import {callExecutionChecklistTool} from '../src/application/executionChecklistDynamicTools.mjs';
+import {callVerificationBudgetTool} from '../src/application/verificationBudgetDynamicTools.mjs';
 import {readConflictDecisionWait} from '../src/store/projectWorkspaceDataQueries.mjs';
 import {sessionToolTestContext} from './helpers/sessionToolTestAuthority.mjs';
 
@@ -99,7 +101,7 @@ test('a stale event cannot mutate runtime or publish wakeups after an intervenin
   assert.equal((await f.repository.runtime(plan.planId)).state, runtime.state);
 });
 
-for(const provider of ['codex-app-server','claude-sdk','openclacky'])test(`${provider}: hidden unfinished plans enqueue once and never replay after recovery`,async t=>{
+for(const provider of ['codex-app-server','claude-sdk','openclacky','antigravity'])test(`${provider}: hidden unfinished plans enqueue once and never replay after recovery`,async t=>{
   const f=await fixture(t,provider),plan=(await f.create());(await f.change(plan,{action:'close'}));
   await Promise.all([f.continuation.reconcile(plan.planId),f.continuation.reconcile(plan.planId)]);
   const runtime=(await f.repository.runtime(plan.planId)),op=f.store.getAgentTask(runtime.operationId);
@@ -195,6 +197,25 @@ test('independent inputs keep separate plans and late updates cannot steal the c
   (await f.change(first,{action:'status',itemId:first.steps[0].stepId,status:'inProgress'}));
   assert.equal((await f.checklists.read(f.task.id)).planId,second.planId);
   assert.equal((await f.checklists.read(f.task.id,{planId:first.planId})).steps[0].status,'inProgress');
+});
+
+test("adding work to a completed checklist reopens the same plan and finalizes only the new work", async t => {
+  const f = await fixture(t);
+  const plan = await f.create();
+  await f.change(plan,{action:"status",itemId:plan.steps[0].stepId,status:"completed"});
+  await f.continuation.reconcile(plan.planId);
+  assert.equal((await f.repository.runtime(plan.planId)).finalized,true);
+  const current = await f.checklists.read(f.task.id);
+  const {checklist:extended} = await f.checklists.mutate(f.task.id,{action:"add",planId:plan.planId,
+    operationId:"extend",text:"Follow-up",expectedRevision:current.revision},
+    {model:true,logicalSessionId:f.logicalId,instructionId:"follow-up",turnId:"other"});
+  assert.equal(extended.planId,plan.planId);
+  assert.equal(extended.completedCount,1);
+  assert.equal((await f.repository.runtime(plan.planId)).finalized,false);
+  await f.change(extended,{action:"status",itemId:extended.steps[1].stepId,status:"completed"});
+  await f.continuation.reconcile(plan.planId);
+  assert.equal((await f.repository.runtime(plan.planId)).finalized,true);
+  assert.equal(f.store.listAgentTasksForSession(f.sessionId).length,0);
 });
 
 test('verification waits until every implementation step is complete and cannot inherit old assignment revision',async t=>{
@@ -782,7 +803,7 @@ test("verification requires the actual run, summary and current implementation",
   await assert.rejects(f.change(plan,{...finish,reason:"only text"}),{code:"CHECKLIST_VERIFICATION_REQUIRED"});
   const context=sessionToolTestContext(f.store,{sessionId:f.logicalId,providerBindingId:f.route.activeBinding.bindingId});
   const budget=new VerificationBudgetService({store:f.namedStore,workingDirectory:()=>"/tmp",run:async()=>({stdout:"ok",stderr:""})});
-  const request={executionId:"verify:batch",developmentComplete:true,commands:[{file:"check",args:[]}]};
+  const request={planId:plan.planId,executionId:"verify:batch",developmentComplete:true,commands:[{file:"check",args:[]}]};
   const receipt=await budget.execute(context,request);
   assert.equal(receipt.results[0].ok,true);
   const { verification } = await f.repository.runtime(plan.planId);
@@ -802,6 +823,99 @@ test("verification requires the actual run, summary and current implementation",
   assert.equal(updated.steps[1].completionEvidence,undefined);
   await f.change(plan,{...finish,itemId:plan.steps[0].stepId});
   await assert.rejects(f.change(plan,{...finish,reason:"old run"}),{code:"CHECKLIST_VERIFICATION_REQUIRED"});
+});
+
+test("answer, verification and automation wake-up keep the same plan even when another plan is current", async t => {
+  const f = await fixture(t);
+  const plan = await f.create([{text:"Implement"},{text:"Verify",phase:"verification"}]);
+  const context = sessionToolTestContext(f.store, {sessionId:f.logicalId,providerBindingId:f.route.activeBinding.bindingId});
+  const tool = args => callExecutionChecklistTool(f.checklists, {context,arguments:args});
+  const start = (operationId, source) => {
+    f.store.enqueueAgentTask({operationId,agentId:f.agent.agentId,sessionId:f.sessionId,kind:"user",priority:10,
+      text:"Continue",source});
+    assert.ok(f.store.claimAgentTask(operationId));
+  };
+  start("answer",{type:"desktop",userInputTurnId:"initial",userInputItemId:"question"});
+  const {checklist} = await tool({action:"get"});
+  assert.equal(checklist.planId,plan.planId);
+  let launches = 0;
+  const budget = new VerificationBudgetService({store:f.namedStore,workingDirectory:()=>"/tmp",
+    run:async()=>{ launches++; return {stdout:"ok",stderr:""}; }});
+  const run = (executionId, planId) => callVerificationBudgetTool(budget,{context,arguments:{
+    action:"run",executionId,planId,developmentComplete:true,commands:[{file:"check",args:[]}]}});
+  await assert.rejects(run("absent","plan:foreign"),{code:"CHECKLIST_NOT_FOUND"});
+  await assert.rejects(run("early",plan.planId),{code:"CHECKLIST_PREREQUISITES_PENDING"});
+  assert.equal((await budget.inspect(context)).currentState.used,0);
+  const changed = (await tool({action:"status",planId:checklist.planId,itemId:checklist.steps[0].stepId,
+    status:"completed",operationId:"answer:done",expectedRevision:checklist.revision})).checklist;
+  const other = await f.create([{text:"Other verification",phase:"verification"}],{turnId:"answer",sourceOperationId:"answer"});
+  await f.checklists.control(f.task.id,{action:"pause",planId:other.planId,expectedRevision:other.revision},{authenticated:true});
+  await assert.rejects(run("paused",other.planId),{code:"CHECKLIST_CONTINUATION_RETIRED"});
+  const paused = (await tool({action:"get",planId:other.planId})).checklist;
+  assert.equal(paused.continuation.state,"paused_user");
+  await run("standalone");
+  assert.equal((await f.repository.runtime(other.planId)).verification,undefined);
+  const result = await run("verify:answer",plan.planId);
+  assert.equal(result.results[0].ok,true);
+  assert.equal((await f.repository.runtime(plan.planId)).verification.operationId,"answer");
+  assert.equal((await run("verify:answer",other.planId)).launch,false);
+  assert.equal((await f.repository.runtime(other.planId)).verification,undefined);
+  f.store.updateAgentTask("answer",{status:"completed"});
+  start("wakeup",{type:"scheduled_session_task",triggerKind:"process"});
+  const finish = {action:"status",status:"completed",reason:"check passed",operationId:"wake:finish"};
+  await assert.rejects(tool({...finish,planId:other.planId,itemId:other.steps[0].stepId,expectedRevision:paused.revision}),
+    {code:"CHECKLIST_VERIFICATION_REQUIRED"});
+  const command = {...finish,planId:plan.planId,itemId:plan.steps[1].stepId,expectedRevision:changed.revision};
+  const completed = await tool(command);
+  assert.equal(completed.checklist.completedCount,2);
+  assert.equal(completed.checklist.steps[1].completionEvidence.executionId,"verify:answer");
+  assert.deepEqual((await tool(command)).receipt,completed.receipt);
+  assert.equal((await tool({action:"get"})).checklist.planId,other.planId);
+  assert.equal((await f.checklists.read(f.task.id,{planId:other.planId})).completedCount,0);
+  assert.equal(launches,2);
+  await f.continuation.reconcile(plan.planId);
+  assert.equal((await f.repository.runtime(plan.planId)).state,"completed");
+  assert.equal(f.store.listAgentTasksForSession(f.sessionId).length,2);
+});
+
+test("a verification without a live operation still requires the exact receipt for this Session and plan", async t => {
+  const f = await fixture(t);
+  const plan = await f.create([{text:"Check",phase:"verification"}]);
+  const context = sessionToolTestContext(f.store,{sessionId:f.logicalId,providerBindingId:f.route.activeBinding.bindingId});
+  const budget = new VerificationBudgetService({store:f.namedStore,workingDirectory:()=>"/tmp",
+    run:async()=>({stdout:"ok",stderr:""})});
+  const request = {planId:plan.planId,executionId:"verify:idle",developmentComplete:true,commands:[{file:"check",args:[]}]};
+  await budget.execute(context,request);
+  const {verification} = await f.repository.runtime(plan.planId);
+  assert.equal(verification.operationId,null);
+  const completed = await f.change(plan,{action:"status",itemId:plan.steps[0].stepId,status:"completed",reason:"check passed"});
+  assert.equal(completed.steps[0].completionEvidence.executionId,request.executionId);
+  await assert.rejects(budget.execute(context,{...request,executionId:"verify:done"}),{code:"CHECKLIST_VERIFICATION_STEP_REQUIRED"});
+  assert.equal((await budget.inspect(context)).currentState.used,1);
+});
+
+test("budget resume follows the plan that was verified by a follow-up, leaving its independent plan untouched", async t => {
+  const f = await fixture(t);
+  const plan = await f.create([{text:"Verify",phase:"verification"}]);
+  f.store.enqueueAgentTask({operationId:"follow-up",agentId:f.agent.agentId,sessionId:f.sessionId,kind:"user",priority:10,
+    text:"Verify the first plan",source:{type:"remote-client"}});
+  f.store.claimAgentTask("follow-up");
+  const other = await f.create([{text:"Other"}],{sourceOperationId:"follow-up",turnId:"follow-up"});
+  const context = sessionToolTestContext(f.store,{sessionId:f.logicalId,providerBindingId:f.route.activeBinding.bindingId});
+  const budget = new VerificationBudgetService({store:f.namedStore,workingDirectory:()=>"/tmp",
+    run:async()=>{throw Object.assign(new Error("failed"),{code:1});}});
+  await budget.setDefault(1);
+  const request = {planId:plan.planId,executionId:"verify:failed",developmentComplete:true,commands:[{file:"check",args:[]}]};
+  assert.equal((await budget.execute(context,request)).budget.pauseReason,"budget");
+  await assert.rejects(f.change(plan,{action:"status",itemId:plan.steps[0].stepId,status:"completed",reason:"failed"}),
+    {code:"CHECKLIST_VERIFICATION_REQUIRED"});
+  await f.continuation.reconcile(plan.planId);
+  f.store.updateAgentTask("follow-up",{status:"completed"});
+  await budget.control(f.logicalId,{action:"extend",instructionId:f.logicalId,amount:1,resume:true},{requestId:"resume:first"});
+  const resumed = f.store.getAgentTask((await f.repository.runtime(plan.planId)).operationId);
+  assert.equal(resumed.source.executionPlanId,plan.planId);
+  assert.equal((await f.repository.runtime(other.planId)).operationId,null);
+  await f.mailbox.validateOperation(resumed);
 });
 
 test("integration evidence covers only its own worker, receipt, snapshot and verification interval", async t => {

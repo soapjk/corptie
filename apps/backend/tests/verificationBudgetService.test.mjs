@@ -94,9 +94,13 @@ test("long verification detaches, uses the original receipt and delivers output 
   f.service.execute = (...args) => (completion = original(...args));
   const keepAlive = setTimeout(() => command.resolve({ stdout: "too late", stderr: "" }), 5000);
   t.after(() => clearTimeout(keepAlive));
+  // Start the detach deadline after the Worker has actually entered the command.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const pending = submit();
   await entered.promise;
+  t.mock.timers.tick(150);
   const receipt = await pending;
+  t.mock.timers.reset();
   assert.equal(receipt.executionId, executionId);
   assert.equal(receipt.executionReceipt.matches[0].status, "running");
   assert.equal((await query()).results, undefined);
@@ -261,14 +265,19 @@ test("SQLite reopen preserves charges and existing limits despite changed defaul
   assert.equal((await service.defaultLimit()), 7);
 });
 
-test("Codex, Claude, and OpenClacky share the exact entry contract", async t => {
-  for (const provider of ["codex-app-server", "claude-agent-sdk", "openclacky"]) {
+test("all Providers share the same verification entry contract", async t => {
+  for (const provider of ["codex-app-server", "claude-sdk", "openclacky", "antigravity"]) {
     const f = await fixture(t, { provider });
     const result = await callVerificationBudgetTool(f.service, { context: f.metadata, arguments: { action: "run", ...f.input("r") } });
     assert.equal(result.budget.used, 1); assert.match(result.budget.limitation, /绕过/);
   }
   const validate = new Ajv({ strict: false }).compile(verificationBudgetDynamicTools[0].inputSchema);
   assert.equal(validate({ action: "get" }), true); assert.equal(validate({ action: "run" }), false);
+  const batch = { action:"run",executionId:"batch",developmentComplete:true,commands:[{file:"check",args:[]}] };
+  assert.equal(validate(batch), true);
+  assert.equal(validate({...batch,planId:"plan"}), true);
+  assert.equal(validate({...batch,planId:""}), false);
+  assert.equal(validate({action:"get",planId:"plan"}), false);
   assert.equal(validate({ action: "extend", amount: 100 }), false);
 });
 
