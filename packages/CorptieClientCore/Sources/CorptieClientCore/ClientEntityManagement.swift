@@ -89,7 +89,14 @@ public struct ClientWorkerSessionDeletionPlan: Decodable, Sendable {
 /// Mirrors the server's conservative risk classification on every client.
 public enum TaskDeletionConfirmationPolicy {
     public static func isTaskLevelBlocker(_ code: String) -> Bool {
-        !["MAIN_WORKTREE", "SHARED_WITH_ACTIVE_TASK", "GIT_OPERATION_IN_PROGRESS", "UNRESOLVED_CONFLICTS", "WORKTREE_LOCKED"].contains(code)
+        switch code {
+        case "MAIN_WORKTREE", "PROJECT_MAINTENANCE_WORKTREE", "SHARED_WITH_ACTIVE_TASK",
+             "GIT_OPERATION_IN_PROGRESS", "UNRESOLVED_CONFLICTS", "WORKTREE_LOCKED",
+             "TASK_BACKGROUND_WORK_RUNNING", "TASK_BACKGROUND_IDENTITY_UNPROVEN":
+            false
+        default:
+            true
+        }
     }
 
     public static func canForceDelete(riskCodes: [String], branchName: String?) -> Bool {

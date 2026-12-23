@@ -1,4 +1,7 @@
+import AppKit
+import CorptieClientCore
 import Foundation
+import SwiftUI
 import Testing
 @testable import CorptieMac
 
@@ -33,6 +36,7 @@ struct CorptieTaskDeletionInteractionTests {
     }
     @Test func forceDeletionUsesRiskConfirmationWithoutTextEntry() throws {
         let desktop = try warRoomSource("WorkTasks/TaskDeletionConfirmation.swift")
+            + warRoomSource("WorkTasks/TaskDeletionReview.swift")
         let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let mobile = try String(contentsOf: package.appendingPathComponent("../ipad/Sources/PadEntityMenus.swift"), encoding: .utf8)
         for source in [desktop, mobile] {
@@ -40,7 +44,6 @@ struct CorptieTaskDeletionInteractionTests {
             #expect(source.contains("删除此会话及其子会话；已合入父分支的代码不受影响。"))
         }
         #expect(!desktop.contains("TextField("))
-        #expect(desktop.contains("onDelete(true, deleteWorktree, artifactDisposition, options)"))
         #expect(mobile.contains("request.acknowledgeDataLoss = true"))
         let mobileDeletion = try #require(mobile.components(separatedBy: "struct PadDeleteTaskSheet: View").last)
         #expect(!mobileDeletion.contains("TextField("))
@@ -118,28 +121,43 @@ struct CorptieTaskDeletionInteractionTests {
     }
 
     @Test
-    func deletionFailureEnvelopeKeepsTheBackendReasonForPresentation() throws {
+    func deletionFailureEnvelopeKeepsTheBackendReasonForPresentation() async throws {
         let data = Data(#"{"error":"CorptieTask 仍绑定不可随之删除的 Artifact：验收证据。","code":"TASK_DELETE_BLOCKED"}"#.utf8)
         let envelope = try JSONDecoder().decode(EntityErrorEnvelope.self, from: data)
         #expect(envelope.code == "TASK_DELETE_BLOCKED")
         #expect(envelope.displayMessage == "CorptieTask 仍绑定不可随之删除的 Artifact：验收证据。")
 
-        let clientSource = try entityAPIClientSource()
-        #expect(clientSource.contains("envelope?.displayMessage ?? L10n(\"Unable to inspect CorptieTask deletion.\")"))
-        #expect(clientSource.contains("envelope?.displayMessage ?? L10n(\"Unable to delete CorptieTask.\")"))
+        let transport = try BackendTransport(endpoint: BackendEndpoint(URL(string: "http://127.0.0.1:47321")!), data: { request in
+            (data, HTTPURLResponse(url: request.url!, statusCode: 409, httpVersion: nil, headerFields: nil)!)
+        }, bytes: { _ in throw ClientConnectionError.invalidResponse })
+        let api = try ClientDesktopWorkerSessionAPI(transport: transport)
+        for inspect in [true, false] {
+            do {
+                if inspect {
+                    _ = try await api.inspectDeletion("session:a")
+                } else {
+                    _ = try await api.delete("session:a", expectedWorkerSessionID: "session:a", projectID: "p",
+                                             force: true, deleteWorktree: true, artifactDisposition: "delete", options: .init())
+                }
+                Issue.record("A rejected deletion must surface the service failure")
+            } catch let failure as ClientServiceFailure {
+                #expect(failure.code == envelope.code)
+                #expect(failure.localizedDescription.contains(envelope.displayMessage))
+            }
+        }
     }
 
-    @Test
+    @MainActor @Test
     func deletionConfirmationWarnsThatSessionsAndConversationHistoryArePermanent() throws {
         let contents = try warRoomSource("WorkTasks/TaskDeletionConfirmation.swift")
-
-        #expect(contents.contains("plan.associatedSessionCount"))
-        #expect(contents.contains("关联会话及完整会话历史"))
-        #expect(contents.contains("此操作无法撤销"))
-        #expect(contents.contains("@State private var deleteWorktree = true"))
-        #expect(contents.contains("@State private var artifactDisposition: CorptieWorkerSessionArtifactDisposition = .delete"))
-        #expect(contents.contains("移入项目层级"))
-        #expect(contents.contains("留在原地"))
+        #expect(contents.contains("删除后无法撤销"))
+        let plan = deletionPlan()
+        #expect(plan.linkedDeletionSummary == [L10nFormat("%d 个子任务", 2),
+                                               L10nFormat("%d 个会话及全部历史", 1)].joined(separator: L10n("、")))
+        let empty = try JSONDecoder().decode(CorptieWorkerSessionDeletionPlan.self, from: Data(
+            #"{"workerSessionId":"session:a","status":"safe","retryable":true,"associatedSessionCount":0,"risks":[],"blockers":[]}"#.utf8))
+        #expect(empty.linkedDeletionSummary == nil)
+        #expect(empty.codeWarning == nil)
     }
 
     @Test
@@ -153,6 +171,176 @@ struct CorptieTaskDeletionInteractionTests {
         #expect(source.contains("bindingVerificationSessionIDs.insert(session.id)"))
         #expect(source.contains("bindingVerificationSessionIDs.contains(id) { return false }"))
         #expect(source.contains("await AppStateSyncController.shared.refreshSnapshot()"))
+    }
+
+    private func deletionPlan(risks: [CorptieWorkerSessionDeletionRisk] = [],
+                              blockers: [CorptieWorkerSessionDeletionRisk] = [],
+                              branch: String = "task/example", artifactCount: Int = 8) -> CorptieWorkerSessionDeletionPlan {
+        let artifacts = (0..<artifactCount).map {
+            CorptieWorkerSessionDeletionArtifact(artifactId: "artifact:\($0)", title: "Design \($0)",
+                                                  visibility: nil, status: nil)
+        }
+        let tree = CorptieWorkerSessionDeletionWorktree(
+            worktreeId: "tree", path: "/fixtures/\(branch)", branchName: branch, isMain: false,
+            dirty: risks.contains { $0.files != nil }, mergedIntoMain: risks.isEmpty, aheadOfMain: risks.isEmpty ? 0 : 9)
+        return CorptieWorkerSessionDeletionPlan(
+            workerSessionId: "session:a", status: blockers.isEmpty ? (risks.isEmpty ? "safe" : "risky") : "blocked",
+            retryable: true, associatedSessionCount: 1, childWorkerSessionIds: ["child:1", "child:2"],
+            artifacts: artifacts, worktree: tree, risks: risks, blockers: blockers)
+    }
+
+    private func risk(_ code: String, files: [String]? = nil, commits: Int? = nil) -> CorptieWorkerSessionDeletionRisk {
+        .init(code: code, message: code, files: files, commitCount: commits)
+    }
+
+    private var changes: [CorptieWorkerSessionDeletionRisk] {
+        [risk("UNCOMMITTED_CHANGES", files: [" M App.swift", "A  View.swift"]),
+         risk("UNTRACKED_FILES", files: ["New.swift"]), risk("NOT_MERGED_INTO_MAIN", commits: 2)]
+    }
+
+    @MainActor @Test func codeSummaryUsesTheInspectedTargetAndIncludesUntrackedFiles() {
+        #expect(deletionPlan().codeWarning == nil)
+        let main = deletionPlan(risks: changes)
+        #expect(main.codeWarning == [L10nFormat("%d 个文件未提交", 3),
+                                     L10nFormat("%d 个提交未合并", 2)].joined(separator: L10n("，")))
+        var child = deletionPlan(risks: [risk("NOT_DELIVERED_TO_PARENT", commits: 1)])
+        child.parentWorkerSessionId = "parent"
+        #expect(child.codeWarning == L10nFormat("%d 个提交未交付到父分支", 1))
+        var delivered = deletionPlan(risks: [risk("UNTRACKED_FILES", files: ["draft.swift"])])
+        delivered.parentWorkerSessionId = "parent"
+        #expect(delivered.codeWarning == L10nFormat("%d 个文件未提交", 1))
+    }
+
+    @Test func keepingWorkspaceNeverStopsItsProcessesOrDeletesSharingTasks() {
+        let plan = deletionPlan(blockers: [risk("TASK_BACKGROUND_WORK_RUNNING"), risk("SHARED_WITH_ACTIVE_TASK")])
+        let blocked = TaskDeletionReview(plan: plan, deleteWorktree: true, selection: .init())
+        #expect(blocked.blockers.map(\.code) == ["SHARED_WITH_ACTIVE_TASK"])
+        var selection = ClientWorkerSessionDeletionOptions()
+        selection.deleteAssociatedWorkerSessions = true
+        let deleting = TaskDeletionReview(plan: plan, deleteWorktree: true, selection: selection)
+        #expect(deleting.blockers.isEmpty)
+        #expect(deleting.options.deleteAssociatedWorkerSessions && deleting.options.stopRunning)
+        let keeping = TaskDeletionReview(plan: plan, deleteWorktree: false, selection: selection)
+        #expect(keeping.blockers.isEmpty)
+        #expect(!keeping.controls.stopBackground && !keeping.controls.deleteAssociatedWorkerSessions)
+        #expect(!keeping.options.deleteAssociatedWorkerSessions && !keeping.options.stopRunning)
+    }
+
+    @Test func stoppingBackgroundWorkDoesNotOverrideOtherDeletionConditions() {
+        let plan = deletionPlan(blockers: ["TASK_BACKGROUND_WORK_RUNNING", "SESSION_BUSY", "START_IN_PROGRESS",
+                                            "ACTIVE_WORKTREE_INTEGRATION_JOB", "TASK_DELETE_SCOPE_INVALID"].map { risk($0) })
+        let initial = TaskDeletionReview(plan: plan, deleteWorktree: true, selection: .init())
+        #expect(initial.requiresSessionStop && !initial.options.stopRunning)
+        #expect(initial.controls.cancelStartup && initial.controls.cancelIntegration)
+        var accepted = ClientWorkerSessionDeletionOptions()
+        accepted.stopRunning = true
+        accepted.cancelStartup = true
+        accepted.cancelIntegration = true
+        for delete in [true, false] {
+            let review = TaskDeletionReview(plan: plan, deleteWorktree: delete, selection: accepted)
+            #expect(review.blockers.map(\.code) == ["TASK_DELETE_SCOPE_INVALID"])
+            #expect(review.blockingMessages == ["TASK_DELETE_SCOPE_INVALID"])
+        }
+        let denied = deletionPlan(blockers: [risk("TASK_BACKGROUND_IDENTITY_UNPROVEN")])
+        let review = TaskDeletionReview(plan: denied, deleteWorktree: true, selection: accepted)
+        #expect(!review.controls.stopBackground && !review.options.stopRunning)
+        #expect(review.blockingMessages == ["TASK_BACKGROUND_IDENTITY_UNPROVEN"])
+    }
+
+    @MainActor @Test func deletionSheetKeepsLargeActionsAndSubmitsOnlyTheVisibleChoices() async throws {
+        _ = NSApplication.shared
+        let process = try JSONDecoder().decode(CorptieWorkerSessionDeletionRisk.self, from: Data(
+            #"{"code":"TASK_BACKGROUND_WORK_RUNNING","message":"running","processes":[{"pid":123,"applicationName":"Example","state":"waiting","canStop":true}]}"#.utf8))
+        let cases: [CorptieWorkerSessionArtifactDisposition?] = [.delete, .project, .retain, nil]
+        for disposition in cases {
+            let long = disposition == .retain
+            let dark = disposition == .project
+            var task = try JSONDecoder().decode(CorptieWorkerSession.self, from: Data(
+                #"{"id":"session:a","projectId":"p","title":"设备管理与本机共享开发验证","lifecycleState":"active","resourceVersion":1,"revision":1,"createdAt":"","updatedAt":""}"#.utf8))
+            if long { task.title = String(repeating: task.title, count: 20) }
+            let inaccessible = CorptieWorkerSessionDeletionRisk(code: "WORKTREE_UNAVAILABLE",
+                message: String(repeating: "Cannot access the working directory. ", count: 80), files: nil, commitCount: nil)
+            let plan = deletionPlan(risks: changes, blockers: disposition == nil ? [inaccessible] : [process],
+                                    branch: long ? String(repeating: "task/branch-", count: 50) : "task/c1e4",
+                                    artifactCount: long ? 1000 : 8)
+            var cancelled = false
+            var submissions: [(Bool, Bool, CorptieWorkerSessionArtifactDisposition, ClientWorkerSessionDeletionOptions)] = []
+            let host = NSHostingView(rootView: CorptieTaskDeletionConfirmationView(
+                task: task, plan: plan, onCancel: { cancelled = true }, onMergeFirst: { Issue.record("Unexpected merge") },
+                onDelete: { submissions.append(($0, $1, $2, $3)) }
+            ).environment(\.accessibilityEnabled, true).environment(\.colorScheme, dark ? .dark : .light))
+            let size = host.fittingSize
+            #expect(size.width == 548 && size.height >= 400)
+            if disposition == nil {
+                #expect(size.height <= 592)
+            } else {
+                #expect(size.height < 590)
+            }
+            let window = NSWindow(contentRect: NSRect(origin: .init(x: -10000, y: -10000), size: size),
+                                  styleMask: .borderless, backing: .buffered, defer: false)
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            window.orderBack(nil)
+            defer { window.contentView = nil; window.close() }
+
+            func control(_ id: String, in node: NSObject) -> NSObject? {
+                if node.responds(to: #selector(NSAccessibilityProtocol.accessibilityIdentifier)),
+                   node.value(forKey: "accessibilityIdentifier") as? String == "task.deletion.\(id)" { return node }
+                guard node.responds(to: #selector(NSAccessibilityProtocol.accessibilityChildren)) else { return nil }
+                for child in node.value(forKey: "accessibilityChildren") as? [NSObject] ?? [] {
+                    if let match = control(id, in: child) { return match }
+                }
+                return nil
+            }
+            func press(_ id: String) async throws {
+                _ = host.accessibilityChildrenInNavigationOrder()
+                let button = try #require(control(id, in: host), "Missing \(id)")
+                let pressed = (button as AnyObject).accessibilityPerformPress?()
+                #expect(pressed == true)
+                try await Task.sleep(for: .milliseconds(60))
+                host.layoutSubtreeIfNeeded()
+            }
+
+            host.layoutSubtreeIfNeeded()
+            _ = host.accessibilityChildrenInNavigationOrder()
+            try await Task.sleep(for: .milliseconds(60))
+            #expect(window.defaultButtonCell == nil)
+            for (id, width) in [("cancel", CGFloat(106)), ("confirm", CGFloat(166))] {
+                let button = try #require(control(id, in: host))
+                let frame = try #require((button as AnyObject).accessibilityFrame?())
+                #expect(frame.height >= 44 && frame.width >= width)
+            }
+            let started = ContinuousClock.now
+            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            print("Task deletion sheet \(disposition?.rawValue ?? "cancel") \(size), render and readback \(started.duration(to: .now))")
+            guard let disposition else {
+                let confirm = try #require(control("confirm", in: host))
+                #expect((confirm as AnyObject).isAccessibilityEnabled?() == false)
+                try await press("cancel")
+                #expect(cancelled && submissions.isEmpty)
+                continue
+            }
+            let key = dark ? "CORPTIE_DELETION_DARK_PNG" : "CORPTIE_DELETION_LIGHT_PNG"
+            if !long, let path = ProcessInfo.processInfo.environment[key] {
+                let png = try #require(bitmap.representation(using: .png, properties: [:]))
+                try png.write(to: URL(fileURLWithPath: path))
+            }
+
+            if disposition != .delete {
+                try await press("worktree.keep")
+                try await press("artifact.\(disposition.rawValue)")
+            }
+            #expect(submissions.isEmpty)
+            try await press("confirm")
+            #expect(submissions.count == 1)
+            let submission = try #require(submissions.first)
+            #expect(submission.0)
+            #expect(submission.1 == (disposition == .delete))
+            #expect(submission.2 == disposition)
+            #expect(submission.3.stopRunning == submission.1)
+        }
     }
 
     private func warRoomSource(_ fileName: String = "WarRoomView.swift") throws -> String {
