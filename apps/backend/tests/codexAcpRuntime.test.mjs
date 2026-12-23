@@ -183,6 +183,48 @@ test("an idle response racing a new prompt cannot settle or cancel it", async t 
   await pending;
 });
 
+test("upgrade stops only a live Codex permission, once per prompt, and never approves it", async t => {
+  const prompt = Promise.withResolvers();
+  const f = fixture(method => method === "session/prompt" ? prompt.promise : undefined);
+  t.after(() => f.runtime.close());
+  const registry = createProviderRuntimeRegistryComposition(new Proxy({
+    claudeProviderRuntime: { descriptor: { id: "claude-sdk", displayName: "Claude", transport: "acp" } },
+    openClackyManager: {}, codexRuntime: f.runtime
+  }, { get: (target, key) => target[key] ?? (() => assert.fail(String(key))) }));
+  await f.runtime.startThread({ cwd: "/work" });
+  const pending = f.runtime.startTurn("session", "work");
+  await new Promise(resolve => setImmediate(resolve));
+  const turn = f.runtime.sessions.get("session").turn;
+  const options = f.connections[0].options;
+  options.onUpdate({ sessionId: "session", update: { sessionUpdate: "session_info_update",
+    _meta: { corptie: { turnStarted: { turnId: turn.id, nativeTurnId: "native" } } } } });
+  await pending;
+  const request = () => options.onPermission({ params: { sessionId: "session", toolCall: { title: "Read" },
+    options: [{ optionId: "once", kind: "allow_once", name: "Allow" }] } });
+  const accepted = request();
+  f.runtime.respondToApproval("session", { itemId: f.events.at(-1).params.item.id, approved: true });
+  await accepted;
+  assert.equal(await registry.interruptApprovalTurns(), 0);
+  const unrelated = new Map([
+    ["form", { item: { turnId: turn.id }, submit() {} }],
+    ["previous", { item: { turnId: "previous" }, finish() {} }]
+  ]);
+  f.runtime.serverRequestsByThread.set("session", unrelated);
+  assert.equal(await registry.interruptApprovalTurns(), 0);
+  f.runtime.serverRequestsByThread.delete("session");
+  const permissions = [request(), request()];
+  const itemId = f.events.at(-1).params.item.id;
+  const stopped = registry.interruptApprovalTurns();
+  assert.throws(() => f.runtime.respondToApproval("session", { itemId, approved: true }), { code: "APPROVAL_NOT_PENDING" });
+  assert.equal(await stopped, 1);
+  assert.equal(await registry.interruptApprovalTurns(), 0);
+  for (const response of permissions) assert.deepEqual(await response, { outcome: { outcome: "cancelled" } });
+  assert.equal(f.calls.filter(([method]) => method === "session/cancel").length, 1);
+  prompt.resolve({ stopReason: "cancelled" });
+  await turn.done;
+  assert.equal(f.events.at(-1).params.turn.status, "interrupted");
+});
+
 test("child replacement cancels only commands still active on the exact native turn", async () => {
   const prompt = Promise.withResolvers();
   const f = fixture(method => method === "session/prompt" ? prompt.promise : undefined);

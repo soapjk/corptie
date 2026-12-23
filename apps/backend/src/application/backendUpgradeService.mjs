@@ -4,7 +4,7 @@ import { lstat, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import timers from "node:timers/promises";
 import { compareBackendRelease, currentBuild, isRelease, releaseSource } from "./backendBuildInfo.mjs";
-import { archiveName, verifyManifest } from "../runtime/backendUpgradeRunner.mjs";
+import { archiveName, assertUpgradeTarget, verifyManifest } from "../runtime/backendUpgradeRunner.mjs";
 
 const id = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 const phases = new Set(["draining", "backing_up", "switching", "migrating", "starting"]);
@@ -189,7 +189,7 @@ export class BackendUpgradeService {
       setTimeout(() => {
         if (this.#inspections.get(key) === plan) this.#inspections.delete(key);
       }, 300000).unref();
-      return { ...view, state: "available", inspectionId, adoption };
+      return { ...view, state: "available", inspectionId, adoption, canInterruptApprovals: info.canInterruptApprovals === true };
     } catch (error) { return { ...view, state: failure(error.upgradeCode) }; }
   }
 
@@ -227,22 +227,22 @@ export class BackendUpgradeService {
 
   // Wait only for workload blockers reported by the inspected owner. Other
   // busy states (startup, maintenance, a competing upgrade) are not an offer.
-  async #waitForIdle({ host, info }, signal, report) {
+  async #waitForIdle({ host, info, expectedServerId }, job, report) {
+    const { signal } = job.abort;
+    const { operationId } = job;
     for (;;) {
       signal.throwIfAborted();
-      const checked = await this.#remote(host, { action: "inspect", checkIdle: true }, { signal });
+      const checked = await this.#remote(host, { action: "wait", current: info, expectedServerId, operationId }, { signal });
       signal.throwIfAborted();
       const busy = checked.state === "busy" && Array.isArray(checked.blockers) && checked.blockers.length > 0;
       if (!busy && checked.state !== "inspected") fail(checked.state);
-      if (info.ownershipId !== checked.ownershipId || checked.serverId !== info.serverId ||
-          checked.current?.buildId !== info.current.buildId || checked.release !== info.release ||
-          checked.pid !== info.pid || checked.manager !== info.manager) fail("inspection_changed");
+      assertUpgradeTarget(checked, info, operationId, expectedServerId);
       if (!busy) return;
       const blockers = checked.blockers.slice(0, 12)
         .filter(b => typeof b?.kind === "string" && /^[a-z_]{1,48}$/.test(b.kind) && Number.isSafeInteger(b.count) && b.count > 0)
         .map(({ kind, count }) => ({ kind, count }));
       report({ state: "waiting_for_idle", blockers });
-      await timers.setTimeout(30000, undefined, { signal });
+      await timers.setTimeout(checked.interrupted > 0 ? 1000 : 30000, undefined, { signal });
     }
   }
 
@@ -253,7 +253,7 @@ export class BackendUpgradeService {
     const { signal } = job.abort;
     let supplied = false, transferError, response;
     try {
-      if (info.pid) await this.#waitForIdle(plan, signal, report);
+      if (info.pid) await this.#waitForIdle(plan, job, report);
       signal.throwIfAborted();
       report({ state: "transferring", progress: 0 });
       if (!release.file) {
@@ -277,7 +277,7 @@ export class BackendUpgradeService {
       if (!supplied) fail("invalid_archive");
       // A long upload can overlap new work. Keep the verified staging directory
       // and wait here, before handing off to the non-cancellable supervisor.
-      if (info.pid) await this.#waitForIdle(plan, signal, report);
+      if (info.pid) await this.#waitForIdle(plan, job, report);
       signal.throwIfAborted();
       // After this point closing a view or losing a transport must never
       // interrupt the supervisor or cause automatic resubmission.
@@ -307,12 +307,12 @@ export async function handleBackendUpgrade(path, input, response, relay, localSe
   const start = path === "/internal/client-devices/backend-upgrade";
   const cancel = path === "/internal/client-devices/backend-upgrade-cancel";
   const { connectionId, expectedHostIdentity, inspectionId, operationId } = input ?? {};
-  const fields = ["connectionId", "expectedHostIdentity", ...(check ? [] : ["operationId"]), ...(start ? ["inspectionId"] : [])];
+  const fields = ["connectionId", "expectedHostIdentity", ...(check ? [] : ["operationId"]), ...(start ? ["inspectionId", "approvalPolicy"] : [])];
   if (!(check || start || cancel) || !input || Object.keys(input).length !== fields.length ||
       !fields.every(k => typeof input[k] === "string") ||
       !connectionId.startsWith("ssh-connection:") || !id.test(connectionId.slice("ssh-connection:".length)) ||
       !/^ssh-host:[a-f0-9]{64}$/u.test(expectedHostIdentity) ||
-      (!check && !id.test(operationId)) || (start && !id.test(inspectionId))) {
+      (!check && !id.test(operationId)) || (start && (!id.test(inspectionId) || input.approvalPolicy !== "interruptPending"))) {
     return reply(response, 400, { code: "INVALID_BACKEND_UPGRADE" });
   }
   const host = { connectionId, expectedHostIdentity };

@@ -3293,6 +3293,7 @@ function startBackendRuntime() {
     onReady: gateway => {
       if (gateway) {
         gateway.maintenance = maintenance;
+        gateway.interruptUpgradeApprovals = maintenance.guard(() => agentProviderRegistry.interruptApprovalTurns());
         gateway.inspectUpgradeBlockers = async () => {
           const blockers = await inspectDataRootMigrationBlockers();
           if (!backendStoreReady || dataRootMigrationCoordinator.isMaintaining() || !domainStore.writerIdle) {

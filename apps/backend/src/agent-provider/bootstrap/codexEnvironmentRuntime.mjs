@@ -192,6 +192,9 @@ export function createCodexEnvironmentRuntime({ registry, environment, prepare, 
       runtime[method](threadId, await attach(account, input), ...rest));
   };
   const target = {
+    interruptApprovalTurns() {
+      return [...runtimes.values()].flatMap(runtime => runtime.interruptApprovalTurns());
+    },
     worktreeProcesses(threadId, options) {
       const profile = registry.forThread(threadId);
       return runtimes.get(profile.profileId)?.worktreeProcesses(threadId, options) ?? [];

@@ -2423,7 +2423,9 @@
 "正在等待远端空闲，随后自动升级" = "Waiting for the remote host to become idle before upgrading automatically";
 "正在检查远端是否空闲" = "Checking whether the remote host is idle";
 "取消等待" = "Cancel wait";
-"远端忙时将等待空闲后自动升级。" = "If the remote host is busy, the upgrade will start automatically when it becomes idle. ";
+"确认后，等待权限审批的轮次可能被中断，原审批将失效，取消升级也无法恢复。" = "Confirming may interrupt turns waiting for permission. Their approval requests will expire, even if you cancel the upgrade. ";
+"远端不支持自动中断审批。若有待审批的轮次，请先在会话中处理或停止。" = "This host cannot automatically interrupt turns waiting for permission. Respond to pending requests or stop those turns in their sessions. ";
+"正在执行的轮次会继续运行，远端空闲后自动升级。" = "Running turns will continue. The upgrade will start automatically when the host is idle. ";
 "执行中或阻塞的会话" = "Running or blocked sessions";
 "会话队列" = "Queued or running operations";
 "工作树合并" = "Worktree merges";

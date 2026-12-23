@@ -154,6 +154,7 @@ export function createClaudeAcpProvider(manager, options = {}) {
     }),
     clearConversation: (reference) => manager.clear(reference.providerSessionId),
     interrupt: (reference, context) => manager.interrupt(reference.providerSessionId, context?.expectedExecution?.turnId),
+    interruptApprovalTurns: () => manager.interruptApprovalTurns(),
     respondToApproval: (reference, approval) => manager.respondToChoice(reference.providerSessionId, approval),
     ...(typeof manager.respondToUserInput === "function" ? {
       respondToUserInput: (reference, input) => manager.respondToUserInput(reference.providerSessionId, input)

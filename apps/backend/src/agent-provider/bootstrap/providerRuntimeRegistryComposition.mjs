@@ -76,6 +76,7 @@ export function createProviderRuntimeRegistryComposition({
         reference.sessionId, reference.metadata.session, context.source
       ),
       interrupt: interruptCodexProviderSession,
+      interruptApprovalTurns: () => codexRuntime.interruptApprovalTurns(),
       respondToApproval: respondCodexProviderApproval,
       respondToUserInput: respondCodexProviderUserInput,
       manageTurnChanges: manageCodexTurnChanges,

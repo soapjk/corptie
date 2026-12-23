@@ -9,7 +9,7 @@ struct BackendUpgradeTests {
 
     private func offer() throws -> BackendUpgradePacket {
         let json = """
-        {"state":"available","inspectionId":"\(id)","adoption":false,
+        {"state":"available","inspectionId":"\(id)","adoption":false,"canInterruptApprovals":true,
          "current":{"version":"0.5.4","commit":"aaaaaaaa","buildId":"first","schemaVersion":43},"target":\(target)}
         """
         return try JSONDecoder().decode(BackendUpgradePacket.self, from: Data(json.utf8))
@@ -25,6 +25,7 @@ struct BackendUpgradeTests {
     @Test func offerDistinguishesBuildsWithTheSameVersion() throws {
         let result = try offer()
         #expect(result.canUpgrade)
+        #expect(result.canInterruptApprovals == true)
         #expect(result.needsBackup)
         #expect(result.current?.label != result.target?.label)
         let missing = try JSONDecoder().decode(BackendUpgradePacket.self, from: Data(#"{"state":"available"}"#.utf8))
@@ -50,6 +51,7 @@ struct BackendUpgradeTests {
                 #expect(request.timeoutInterval == 90)
                 let body = try JSONDecoder().decode([String: String].self, from: #require(request.httpBody))
                 #expect(body == ["connectionId": "machine", "expectedHostIdentity": "identity",
+                                 "approvalPolicy": "interruptPending",
                                  "inspectionId": inspection.uuidString.lowercased(),
                                  "operationId": operation.uuidString.lowercased()])
                 return (reply, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
