@@ -177,17 +177,26 @@ async function fixture() {
   return { directory, dbPath, configPath, store, deletion, changed };
 }
 
+async function finishDeletion(deletion, options, actor) {
+  const {operation} = await deletion.request("session:worker-delete",options,actor);
+  await deletion.inFlight.get(operation.operationId);
+  const result = await deletion.getOperation(operation.operationId);
+  assert.equal(result.state,"succeeded",result.errorMessage);
+  return result.result;
+}
+
 test("authorized deletion removes Task from detail and list and remains deleted after Store reload", async () => {
   const f = await fixture();
   try {
-    const result = await f.deletion.delete("session:worker-delete", { mode: "safe" }, localUser);
+    const result = await finishDeletion(f.deletion, { mode: "safe" }, localUser);
     assert.equal(result.ok, true);
     assert.equal(f.store.getWorkerSession("session:worker-delete"), null);
     assert.equal(f.store.listWorkerSessions().some((item) => item.id === "session:worker-delete"), false);
-    assert.deepEqual(f.changed, [{
-      type: "WorkerSessionChanged",
-      payload: { action: "deleted", entity: { id: "session:worker-delete" } }
-    }]);
+    assert.deepEqual(f.changed.map(event=>event.payload.action),["deletion-started","deleted"]);
+    assert.equal(f.changed[1].payload.entity.id,"session:worker-delete");
+    const receipt = f.store.selectOne("SELECT title, creation_intent_json FROM logical_sessions WHERE logical_session_id=?",["session:worker-delete"]);
+    assert.equal(receipt.title,"");
+    assert.equal(receipt.creation_intent_json,null);
 
     await f.store.close();
     f.store = new CorptieStore({ dbPath: f.dbPath, configPath: f.configPath });
@@ -211,16 +220,42 @@ test("deletion request returns a durable operation before slow cleanup completes
       await cleanupGate;
       return f.store.deleteSession(sessionId);
     };
-    attachProjection(f);
+    const {id} = attachProjection(f);
+    f.store.upsertSession({...f.store.getSession(id),status:"running"});
+    const {selection} = await f.deletion.review(id,localUser);
+    let stops=0;
+    f.deletion.store = Object.create(f.deletion.store, {
+      listSessionsByWorkerSession:{value:assert.fail}, getSessionRuntimeBlocker:{value:assert.fail}
+    });
+    f.deletion.stopSession = async (sessionId,owner) => {
+      assert.equal(sessionId,id);
+      const scope = await f.deletion.store.prepareWorkerSessionDeletionSessionStop(sessionId,owner);
+      assert.equal(scope.active,true);
+      stops++;
+      return f.deletion.store.commitWorkerSessionDeletionSessionStop(scope);
+    };
+    f.store.renameSession(id,"Renamed before clicking");
+    const inspect = f.deletion.inspect.bind(f.deletion);
+    let inspections = 0;
+    f.deletion.inspect = (...args) => { inspections++; return inspect(...args); };
     const accepted = await f.deletion.request("session:worker-delete", {
-      mode: "safe", idempotencyKey: "delete:slow"
+      selection,stopRunning:true,mode: "safe", idempotencyKey: "delete:slow"
     }, localUser);
     assert.equal(accepted.accepted, true);
     assert.equal(accepted.operation.state, "queued");
     assert.equal(f.store.getWorkerSession("session:worker-delete").deletion_status, "deleting");
-    await cleanupStarted;
-    assert.equal((await f.deletion.getOperation(accepted.operation.operationId)).state, "running");
-    releaseCleanup();
+    await Promise.race([cleanupStarted, f.deletion.inFlight.get(accepted.operation.operationId).then(result => assert.fail(result.errorMessage))]);
+    try {
+      assert.equal((await f.deletion.getOperation(accepted.operation.operationId)).state,"running");
+      assert.equal(inspections,0);
+      assert.equal(stops,1);
+      assert.deepEqual((await f.deletion.getOperation(accepted.operation.operationId)).input.target,accepted.operation.input.target);
+      assert.equal(f.store.listSessions().some(s=>s.id===id),false);
+      assert.equal(f.store.upsertTimelineItemProjection(id,{id:"late",type:"agentMessage",text:"late"}),false);
+      assert.equal(f.store.upsertSession({...f.store.getSession(id),title:"late"}),false);
+      assert.equal(f.store.getSessionItem(id,"late"),null);
+      assert.equal(f.store.getSession(id).title,"Renamed before clicking");
+    } finally { releaseCleanup(); }
     await f.deletion.inFlight.get(accepted.operation.operationId);
     assert.equal((await f.deletion.getOperation(accepted.operation.operationId)).state, "succeeded");
     const replay = await f.deletion.request("session:worker-delete", {
@@ -248,7 +283,7 @@ test("a bound Artifact can move to Project scope while deleting its Task", async
       actorId: localUser.id,
       createdAt: "2026-08-26T00:00:00.000Z"
     });
-    await f.deletion.delete("session:worker-delete", {
+    await finishDeletion(f.deletion, {
       mode: "safe", artifactDisposition: "project"
     }, localUser);
     const artifact = f.store.getArtifact("artifact:blocker");
@@ -285,7 +320,7 @@ test("deletion removes associated Worker Session history instead of detaching it
 
     const plan = await f.deletion.inspect("session:worker-delete", localUser);
     assert.equal(plan.associatedSessionCount, 1);
-    const result = await f.deletion.delete("session:worker-delete", { mode: "safe" }, localUser);
+    const result = await finishDeletion(f.deletion, { mode: "safe" }, localUser);
 
     assert.deepEqual(result.resources.deletedSessionIds, ["session:worker-delete"]);
     assert.equal(f.store.getSession("session:worker-delete"), null);
@@ -309,7 +344,7 @@ test("deletion retires a Task while preserving a legacy immutable cancellation a
       'user', 'user:local-macos', 'Legacy audit', 'legacy-cancellation', 'fingerprint',
       1, 2, '2026-08-30T00:00:00.000Z', '2026-08-30T00:00:00.000Z')`);
 
-    const result = await f.deletion.delete("session:worker-delete", { mode: "safe" }, localUser);
+    const result = await finishDeletion(f.deletion, { mode: "safe" }, localUser);
 
     assert.equal(result.ok, true);
     assert.equal(f.store.getWorkerSession("session:worker-delete"), null);
@@ -407,12 +442,24 @@ test('a new client request key resumes the same failed operation when disposal o
     const first = await f.deletion.request('session:worker-delete', { idempotencyKey: 'client:first' }, localUser);
     await f.deletion.inFlight.get(first.operation.operationId);
     assert.equal((await f.deletion.getOperation(first.operation.operationId)).state, 'failed');
-    let receivedOperation;
-    f.deletion.inspectWorktree = async (_workerSessionId, operation) => { receivedOperation = operation; return { status: 'none', worktree: null }; };
+    let retried;
+    f.deletion.inspectWorktree = assert.fail;
+    f.deletion.removeWorktree = async ({target}) => { retried = target; return {removed:true}; };
     const retry = await f.deletion.request('session:worker-delete', { idempotencyKey: 'client:retry' }, localUser);
     assert.equal(retry.operation.operationId, first.operation.operationId);
-    assert.equal(receivedOperation.operationId, first.operation.operationId);
     await f.deletion.inFlight.get(retry.operation.operationId);
+    assert.deepEqual(retried,first.operation.input.target);
     assert.equal((await f.deletion.getOperation(retry.operation.operationId)).state, 'succeeded');
   } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
+});
+
+test("a replacement session is never stopped by a previous selection", async t => {
+  const f=await fixture();
+  t.after(async()=>{await f.store.close();await rm(f.directory,{recursive:true,force:true});});
+  const {id}=attachProjection(f);
+  const {selection}=await f.deletion.review(id,localUser);
+  f.deletion.stopSession=assert.fail;
+  await assert.rejects(f.deletion.request(id,{stopRunning:true,selection:{...selection,sessionIds:["session:previous"]}},localUser),
+    {code:"TASK_DELETE_SCOPE_INVALID"});
+  assert.equal(f.store.getWorkerSession(id).deletion_status,null);
 });

@@ -37,6 +37,16 @@ async function fixture(t, checkpoint = true) {
   return { main, path, root, operation, manager, git, updates, partiallyRemove, rebind: () => { binding = { worktree_id: 'other', binding_revision: 2 }; } };
 }
 
+test('a prior cleanup cannot be replayed after the maintenance binding changed', async t => {
+  const f = await fixture(t);
+  const binding = {projectId:'project:test',repositoryId:'repo',worktreeId:'main',branchName:'main',revision:1,status:'ready'};
+  f.operation.input.target.projectGitBinding = binding;
+  f.manager.store.getProjectGitBinding = () => ({...binding,revision:2,branchName:'new-main'});
+  await assert.rejects(inspectTaskDeletionRecovery(f.manager,f.operation),{code:'PROJECT_GIT_BINDING_CHANGED'});
+  await access(f.path);
+  assert.deepEqual(f.updates,[]);
+});
+
 test('partial Git removal preserves inode and resumes through native deletion with a branch CAS', async t => {
   const f = await fixture(t); await f.partiallyRemove();
   const recovery = await inspectTaskDeletionRecovery(f.manager, f.operation);

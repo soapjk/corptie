@@ -164,7 +164,7 @@ for (const { dispatchInitialTurn, refuse } of [
         retireSessionProjection(store.db, id, { erasing: true });
       },
       cleanupExecutionSpaces: async (id, operationId) => {
-        assert.equal(await port.getWorkerSession(id), null);
+        assert.equal((await port.getWorkerSession(id)).deletion_status, "deleting");
         const denied = {code: "TASK_DELETE_FORBIDDEN"};
         await assert.rejects(coordinator.cleanupForWorkerSessionDeletion(id, "wrong"), denied);
         await assert.rejects(coordinator.cleanupForWorkerSessionDeletion("logical:source", operationId), denied);

@@ -23,7 +23,7 @@ struct TaskDeletionReview {
         // conversation still needs the separate user choice, even when both are present.
         var options = selection
         if !requiresSessionStop { options.stopRunning = controls.stopBackground }
-        if !controls.deleteAssociatedWorkerSessions { options.deleteAssociatedWorkerSessions = false }
+        options.selection = plan.selection
         self.options = options
         blockers = active.filter { !options.resolves($0.code) }
     }
@@ -32,7 +32,7 @@ struct TaskDeletionReview {
     var blockingMessages: [String] {
         blockers.compactMap { blocker in
             switch blocker.code {
-            case "SESSION_BUSY", "TASK_BACKGROUND_WORK_RUNNING", "SHARED_WITH_ACTIVE_TASK",
+            case "SESSION_BUSY", "TASK_BACKGROUND_WORK_RUNNING",
                  "START_IN_PROGRESS", "ACTIVE_WORKTREE_INTEGRATION_JOB":
                 nil
             default:

@@ -85,7 +85,8 @@ for (const delegated of [false,true]) test("worker deletion keeps the primary ro
     handleArtifacts:({artifacts})=>assert.deepEqual(artifacts,[]),
     deleteSession:(...args)=>app.deleteSessionForWorkerSessionDeletion(...args),
     cleanupExecutionSpaces:async (id,operationId)=>{
-      assert.equal(await f.store.getWorkerSession(id),null);
+      assert.equal((await f.store.getWorkerSession(id)).deletion_status,"deleting");
+      if (delegated) assert.equal(f.seed.upsertTimelineItemProjection(shadowId,{id:"late",type:"agentMessage",text:"Late"}),false);
       await sandbox.cleanupForWorkerSessionDeletion(id,operationId);
     }});
   const actor={type:"user",id:"user:local-macos"}, input={idempotencyKey:"delete-worker",mode:"force",acknowledgeDataLoss:true};
@@ -218,7 +219,7 @@ for (const finished of [false,true]) test("restart after " + (finished ? "erasur
   assert.ok(f.seed.getSession("session:unrelated"));
 });
 
-test("quick cleanup uses real worker transactions, freezes only the selected version and deduplicates receipts",async t=>{
+test("quick cleanup ignores title and version changes, preserves new user input and deduplicates receipts",async t=>{
   const {f,api,add,actor,projectId}=await cleanupFixture(t);
   const clean=add("ready"), changed=add("changed"), busy=add("busy");
   f.seed.db.run("UPDATE session_turns SET execution_status='running' WHERE session_id='session:busy'");
@@ -227,7 +228,9 @@ test("quick cleanup uses real worker transactions, freezes only the selected ver
   assert.equal(items.find(i=>i.workerSessionId===busy).state,"retained");
   const requestId="test-cleanup-001";
   const targets=items.filter(i=>i.stamp).map(({workerSessionId,logicalSessionId,stamp})=>({workerSessionId,logicalSessionId,stamp}));
-  f.seed.db.run("UPDATE logical_sessions SET ownership_revision=ownership_revision+1 WHERE logical_session_id=?",[changed]);
+  f.seed.renameSession(clean,"A harmless title change");
+  f.seed.db.run("UPDATE logical_sessions SET ownership_revision=ownership_revision+1,updated_at=? WHERE logical_session_id=?",[new Date().toISOString(),clean]);
+  f.seed.upsertTimelineItemProjection(changed,{id:"new-input",type:"userMessage",text:"keep this new request"});
   assert.equal((await api.handle("submit",{projectId,targets,requestId},actor)).finished,false);
   await api.handle("submit",{projectId,targets,requestId},actor);
   await assert.rejects(api.handle("submit",{projectId,targets:targets.slice(1),requestId},actor),{code:"CLEANUP_REQUEST_CONFLICT"});
@@ -321,7 +324,8 @@ test('failed final erasure page leaves a fenced, resumable job; retry retires ex
  assert.equal(seed.getItems(input.id).length,0);
  const pending=await f.store.readSessionErasure(input.id);
  assert.ok(pending.historyPage != null);
- assert.deepEqual(f.calls,[]);
+ assert.deepEqual(pending.threads,[]);
+ assert.deepEqual(f.calls,['native:delete']);
  const result=await service.deleteSession('logical:delete');assert.equal(result.deleted,true);
  assert.deepEqual(f.calls,['native:delete']);assert.equal(seed.getSession(input.id),null);assert.equal(seed.getLogicalSession('logical:delete'),null);
  assert.equal(seed.getLogicalSessionByName('Delete_test'),null);assert.equal(await f.resolve(input.id),null);

@@ -31,7 +31,12 @@ struct InventoryTests {
         #expect(legacySession.lastReadMessageSequence == 0)
         #expect(legacySession.needsUserAttention == false)
         let session = try decoder.decode(ClientSession.self,
-            from: Data(#"{"id":"session:1","title":"S","projectId":"project:1","workerSessionId":"task:1","sessionKind":"task","executionStatus":"completed","activityStatus":null,"lastAgentMessageSequence":7,"lastReadMessageSequence":3,"updatedAt":"now"}"#.utf8))
+            from: Data(#"{"id":"session:1","title":"S","projectId":"project:1","workerSessionId":"task:1","sessionKind":"task","executionStatus":"completed","providerId":"p1","replyPreview":"最新回复","sandbox":"workspace-write","approvalPolicy":"on-request","awaitingStartupBinding":true,"activityStatus":null,"lastAgentMessageSequence":7,"lastReadMessageSequence":3,"updatedAt":"now"}"#.utf8))
+        #expect(session.providerId == "p1")
+        #expect(session.replyPreview == "最新回复")
+        #expect(session.sandbox == "workspace-write")
+        #expect(session.approvalPolicy == "on-request")
+        #expect(session.awaitingStartupBinding)
         #expect(session.needsUserAttention == true)
         #expect(session.lastAgentMessageSequence == 7)
     }

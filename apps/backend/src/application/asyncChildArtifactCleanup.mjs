@@ -19,7 +19,9 @@ export class AsyncChildArtifactCleanup {
     this.timer.unref?.();
   }
   drain(workerSessionId = null) {
-    if (this.closed || this.paused) return Promise.resolve({ releasedFiles: 0, releasedBytes: 0 });
+    if (this.closed || this.paused) return workerSessionId
+      ? Promise.reject(Object.assign(new Error("宿主已暂停物理回收"), {code:"CHILD_ARTIFACT_CLEANUP_PAUSED"}))
+      : Promise.resolve({ releasedFiles: 0, releasedBytes: 0 });
     const next = this.tail.then(() => this.sweep(workerSessionId));
     this.tail = next.catch(() => {}); return next;
   }
@@ -48,7 +50,7 @@ export class AsyncChildArtifactCleanup {
       if (!found || error) break;
     }
     let after = "";
-    for (let page = 0; page < 16; page++) {
+    for (let page = 0; workerSessionId || page < 16; page++) {
       const files = await this.store.readChildArtifactCleanupFiles({ workerSessionId, after });
       for (const file of files) {
         after = file.storage_key;

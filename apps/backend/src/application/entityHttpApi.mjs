@@ -1,3 +1,4 @@
+import { validDeletionSelection } from "../domain/taskDeletionUser.mjs";
 import { validateProjectDraft } from "./projectInitializationService.mjs";
 import { resolveCreationParent } from "./clientTaskCreation.mjs";
 import { requireSessionOwner } from './clientSessionOwnershipCommands.mjs';
@@ -1570,7 +1571,7 @@ export { validateMemoryInput } from "./memoryUserValidation.mjs";
 
 const deletionOptions = new Set([
   "mode", "acknowledgeDataLoss", "deleteWorktree", "artifactDisposition",
-  "stopRunning", "cancelStartup", "deleteAssociatedWorkerSessions", "cancelIntegration", "idempotencyKey"
+  "stopRunning", "cancelStartup", "selection", "cancelIntegration", "idempotencyKey"
 ]);
 
 function validateDeletionOptions(input) {
@@ -1578,9 +1579,7 @@ function validateDeletionOptions(input) {
       || Object.keys(input).some(key => !deletionOptions.has(key))) {
     throw apiError("INVALID_INPUT", "删除请求格式不受支持，请升级客户端后重试。", 400);
   }
-  if (Object.hasOwn(input, "deleteAssociatedWorkerSessions") && typeof input.deleteAssociatedWorkerSessions !== "boolean") {
-    throw apiError("INVALID_INPUT", "关联会话删除选项必须为布尔值。", 400);
-  }
+  if (!validDeletionSelection(input.selection)) throw apiError("INVALID_INPUT", "缺少确认的会话范围。", 400);
 }
 
 function rejectUnknownFields(input, allowed) {

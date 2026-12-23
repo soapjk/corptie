@@ -30,13 +30,14 @@ export function createWorkerSessionExecutionComposition({
     cancelStartup: cancelWorkerSessionStartup,
     cleanupExecutionSpaces: cleanupWorkerSessionExecutionSpaces,
     cancelIntegration: cancelWorkerSessionIntegration,
-    stopSession: async sessionId => {
-      const scope=await store.prepareWorkerSessionDeletionSessionStop(sessionId);
-      if(scope.active){
+    stopSession: async (sessionId,workerSessionId) => {
+      const scope=await store.prepareWorkerSessionDeletionSessionStop(sessionId,workerSessionId);
+      if (!scope.active && !scope.deliveries.length && !scope.running.length) return {stopped:true};
+      if (scope.active) {
         await sessionApplicationService.interrupt(sessionId,{source:'task-deletion',expectedExecution:scope.expectedExecution});
         await sessionApplicationService.disconnectSession(sessionId,{source:'task-deletion'});
       }
-      await store.commitWorkerSessionDeletionSessionStop(scope);
+      return store.commitWorkerSessionDeletionSessionStop(scope);
     },
     canEraseSession: (id, providers) => sessionApplicationService.canEraseSession(id, providers),
     inspectWorktree: inspectWorkerSessionWorktree,
@@ -44,12 +45,12 @@ export function createWorkerSessionExecutionComposition({
     deleteSession: (id, context) => sessionApplicationService.deleteSessionForWorkerSessionDeletion(id, context),
     pendingSessionErasures: workerSessionId => store.listSessionErasures(workerSessionId),
     handleArtifacts: async ({ task, artifacts, disposition, actor, operationId }) => {
-      if (actor?.type === "parent_session" && (disposition === "retain" || !artifacts.length)) return { disposition, preserved: true };
+      if (actor?.type !== "child_delivery" && (disposition === "retain" || !artifacts.length)) return { disposition, preserved: true };
       if (actor?.type === "parent_session") return artifactService.disposeBoundArtifactsForWorkerSessionDeletion(
         { kind: "parent_task_deletion", operationId, actorId: actor.id, projectId: task.project_id }, task.id, disposition);
       const delivery=actor?.type==="child_delivery" ? await projectService.childTaskDeliveryService.assertAuthority(actor.id) : null;
       return artifactService.disposeBoundArtifactsForWorkerSessionDeletion({
-        kind:isSessionDelivery(delivery?.actor) ? "child_delivery" : "local_user",actorId:delivery?.actor.id ?? actor?.id,projectId:task.project_id,
+        operationId, kind:isSessionDelivery(delivery?.actor) ? "child_delivery" : "local_user",actorId:delivery?.actor.id ?? actor?.id,projectId:task.project_id,
         ...(delivery ? {childDeliveryOperationId:delivery.operationId,
           revalidateUser:()=>projectService.childTaskDeliveryService.assertAuthority(delivery.operationId)} : {})
       },task.id,disposition);

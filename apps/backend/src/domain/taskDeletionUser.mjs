@@ -6,11 +6,20 @@ export function isTaskDeletionUser(actor) {
 // A durable removalStarted checkpoint precedes Git removal. After it exists
 // the original pass must be reconciled against its own effect receipts.
 export function canInspectInterruptedDeletion(operation) {
-  const { actor, target, deleteWorktree, resumeCleanup, deleteAssociatedWorkerSessions } = operation.input ?? {};
+  const { actor, target, deleteWorktree, resumeCleanup } = operation.input ?? {};
   return operation.state === "running" && (operation.stage === "cleanup"
-      || operation.stage === "outcome_unknown" && operation.errorCode === "TASK_DELETE_RECEIPT_MISSING")
-    && isTaskDeletionUser(actor) && deleteWorktree === true && !deleteAssociatedWorkerSessions
+      || operation.stage === "receipt_missing" && operation.errorCode === "TASK_DELETE_RECEIPT_MISSING")
+    && isTaskDeletionUser(actor) && deleteWorktree === true
     && !resumeCleanup && !operation.result?.cleanup && target?.version === 1
     && target.workerSessionId === operation.workerSessionId && !!target.worktreeId && !!target.repositoryId
     && !!target.path && !!target.branchName && !!target.headOid && Array.isArray(target.sessionIds) && target.sessionIds.length > 0;
+}
+
+const lists = ["sessionIds","childIds","jobIds","artifactIds","processKeys"];
+const fields = new Set(["workerSessionId","projectId","worktreeId","branchName","headOid","directory", ...lists]);
+export function validDeletionSelection(value) {
+  const id = v => typeof v === "string" && v.length > 0 && v.length <= 1024;
+  return value && id(value.workerSessionId) && id(value.projectId)
+    && lists.every(key => Array.isArray(value[key]) && value[key].every(id))
+    && Object.keys(value).every(k => fields.has(k) && (lists.includes(k) || value[k] == null || id(value[k])));
 }

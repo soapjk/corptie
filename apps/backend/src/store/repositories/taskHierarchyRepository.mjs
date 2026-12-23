@@ -1,9 +1,10 @@
+import { assertWorktreeAssignable } from "./sessionOwnershipRepository.mjs";
 import { readChildOutlineActivity } from "./childOutlineActivity.mjs";
 import { workerSessionSQL } from "../storedSessionProjection.mjs";
 import { integrationRollbackTargets } from "../../domain/integrationRollbackPlan.mjs";
 import { createHash } from "node:crypto";
 
-const active = `${workerSessionSQL("w")} AND deleted_at IS NULL AND deletion_status IS NOT 'deleted' AND creation_state='ready'`;
+const active = `${workerSessionSQL("w")} AND deleted_at IS NULL AND COALESCE(deletion_status,'') NOT IN ('deleted','deleting') AND creation_state='ready'`;
 export function taskHierarchyError(code, message = code, statusCode = 409) {
   return Object.assign(new Error(message), { code, statusCode });
 }
@@ -365,6 +366,7 @@ export class TaskHierarchyRepository {
       if (existing.worktree_id !== worktreeId || existing.repository_id !== repositoryId) throw taskHierarchyError("TASK_DELIVERY_BINDING_CHANGED");
       return existing;
     }
+    assertWorktreeAssignable(this, worktreeId);
     const proof = this.selectOne(`SELECT o.worker_session_id,o.repository_id,o.worktree_id FROM project_session_startup_operations o
       JOIN project_session_startup_receipts r ON r.startup_operation_id=o.startup_operation_id
       WHERE o.startup_operation_id=? AND o.state='ready' AND o.project_id=? AND o.logical_session_id=?`, [startupOperationId,workerSession.project_id,workerSession.id]);

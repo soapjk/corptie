@@ -85,16 +85,18 @@ public struct ClientDesktopWorkerSessionAPI: Sendable {
         struct Deletion: Encodable {
             let expectedWorkerSessionId, expectedProjectId, mode, artifactDisposition, idempotencyKey: String
             let acknowledgeDataLoss: Bool?
-            let deleteWorktree, stopRunning, cancelStartup, deleteAssociatedWorkerSessions, cancelIntegration: Bool
+            let deleteWorktree, stopRunning, cancelStartup, cancelIntegration: Bool
+            let selection: ClientDeletionSelection
         }
         let path = try owner(id, "actions", "delete")
-        guard id == expectedWorkerSessionID, !projectID.isEmpty else { throw ClientConnectionError.invalidResponse }
+        guard let selection = options.selection, id == expectedWorkerSessionID, !projectID.isEmpty,
+              selection.workerSessionId == expectedWorkerSessionID, selection.projectId == projectID
+        else { throw ClientConnectionError.invalidResponse }
         let body = Deletion(expectedWorkerSessionId: expectedWorkerSessionID, expectedProjectId: projectID,
             mode: force ? "force" : "safe", artifactDisposition: artifactDisposition,
             idempotencyKey: "task-delete:\(expectedWorkerSessionID):\(UUID().uuidString)",
             acknowledgeDataLoss: force ? true : nil, deleteWorktree: deleteWorktree, stopRunning: options.stopRunning,
-            cancelStartup: options.cancelStartup, deleteAssociatedWorkerSessions: options.deleteAssociatedWorkerSessions,
-            cancelIntegration: options.cancelIntegration)
+            cancelStartup: options.cancelStartup, cancelIntegration: options.cancelIntegration, selection: selection)
         return try await send(path, method: "POST", body: JSONEncoder().encode(body))
     }
 

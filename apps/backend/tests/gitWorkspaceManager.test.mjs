@@ -120,7 +120,7 @@ test("accepted automatic delivery removes the exact child Worktree and branch, w
 });
 
 test("child deletion uses parent delivery and safely retries partial Git cleanup without touching parent or main", async () => {
-  for (const mode of ["empty", "delivered", "force", "branch_retry", "changed", "locked"]) {
+  for (const mode of ["empty", "delivered", "force", "branch_retry", "changed", "locked", "shared"]) {
     const f = await createFixture(`child-delete-${mode}`);
     try {
       const manager = new GitWorkspaceManager({ store: projectWorkspaceTestStore(f.store), transitions: {} });
@@ -160,7 +160,7 @@ test("child deletion uses parent delivery and safely retries partial Git cleanup
         inspectWorktree: ops.inspectWorkerSessionWorktree, removeWorktree: ops.removeWorkerSessionDeletionWorktree,
         deleteSession: async () => assert.fail("No Sessions in this fixture"), handleArtifacts: async () => ({}) });
       const actor = { type: "user", id: "user:paired-device:fixture" };
-      const plan = await deletion.inspect(child.id, actor);
+      const plan = await deletion.review(child.id, actor);
       assert.equal(plan.risks.some(r => r.code === "NOT_DELIVERED_TO_PARENT"), ["force", "branch_retry"].includes(mode));
       assert.equal(plan.risks.some(r => r.code === "NOT_MERGED_INTO_MAIN"), false);
       const parentHead = (await gitOutput(["rev-parse", "HEAD"], parentPath)).trim();
@@ -168,23 +168,19 @@ test("child deletion uses parent delivery and safely retries partial Git cleanup
       const originalRun = manager.runGit.bind(manager);
       let injected = false;
       manager.runGit = async (path, args, ...rest) => {
-        if (mode === "branch_retry" && args[0] === "branch" && !injected) {
+        if (mode === "branch_retry" && args[0] === "update-ref" && args[1] === "-d" && !injected) {
           injected = true;
           throw Object.assign(new Error("simulated ref lock"), { code: "TEST_REF_LOCK" });
         }
         return originalRun(path, args, ...rest);
       };
       const originalInspect = deletion.inspectWorktree;
-      if (mode === "changed") {
-        let inspections = 0;
-        deletion.inspectWorktree = async id => {
-          const value = await originalInspect(id);
-          if (++inspections === 1) await git(["commit", "--allow-empty", "-m", "changed after preflight"], childPath);
-          return value;
-        };
-      }
+      deletion.inspectWorktree = () => assert.fail("must not repeat preflight after confirmation");
+      if (mode === "changed") await git(["commit", "--allow-empty", "-m", "changed after preflight"], childPath);
+      if (mode === "shared") f.store.db.run("UPDATE logical_sessions SET active_workspace_id=? WHERE logical_session_id=?",
+        [childTree.worktreeId,parent.id]);
       if (mode === "locked") await git(["worktree", "lock", childPath], f.repository);
-      const input = { mode: plan.risks.length ? "force" : "safe", acknowledgeDataLoss: true,
+      const input = { selection:plan.selection, mode: plan.risks.length ? "force" : "safe", acknowledgeDataLoss: true,
         idempotencyKey: `delete-${mode}` };
       let accepted = await deletion.request(child.id, input, actor);
       await deletion.inFlight.get(accepted.operation.operationId);
@@ -197,11 +193,21 @@ test("child deletion uses parent delivery and safely retries partial Git cleanup
         await deletion.inFlight.get(accepted.operation.operationId);
         result = (await deletion.getOperation(accepted.operation.operationId));
       }
-      assert.equal(result.state, "succeeded", result.errorMessage);
-      assert.equal(f.store.getWorkerSession(child.id), null);
-      assert.equal(f.store.getWorkerSessionDeliveryBinding(child.id), null);
-      assert.equal(await manager.gitSucceeds(f.repository, ["show-ref", "--verify", "refs/heads/child-deletion"]), false);
-      assert.equal((await deletion.inspect(parent.id, actor)).blockers.some(b => b.code === "TASK_HAS_CHILDREN"), false);
+      deletion.inspectWorktree = originalInspect;
+      const failed = mode === "changed" || mode === "locked";
+      if (failed) {
+        assert.equal(result.state, "failed");
+        assert.equal(result.errorCode,mode === "locked" ? "WORKTREE_LOCKED" : "TASK_DELETE_SCOPE_INVALID");
+        assert.ok(f.store.getWorkerSessionDeliveryBinding(child.id));
+      } else {
+        assert.equal(result.state, "succeeded", result.errorMessage);
+        assert.equal(f.store.getWorkerSession(child.id), null);
+        assert.equal(f.store.getWorkerSessionDeliveryBinding(child.id), null);
+        assert.equal((await deletion.inspect(parent.id, actor)).blockers.some(b => b.code === "TASK_HAS_CHILDREN"), false);
+      }
+      const kept = failed || mode === "shared";
+      assert.equal(await manager.gitSucceeds(f.repository, ["show-ref", "--verify", "refs/heads/child-deletion"]), kept);
+      if (kept) assert.ok((await lstat(childPath)).isDirectory());
       assert.equal((await gitOutput(["rev-parse", "HEAD"], parentPath)).trim(), parentHead);
       assert.equal((await gitOutput(["rev-parse", "HEAD"], f.repository)).trim(), mainHead);
       assert.deepEqual(f.store.selectAll("PRAGMA foreign_key_check"), []);
@@ -538,7 +544,7 @@ test("conflict cleanup follows the actual task branch as it advances, independen
       getWorkerSession: () => task, getWorkerSessionDeletionOperation: () => operation, updateWorkerSessionDeletionOperation: () => {},
       getWorktreeIntegrationJob: () => job, listLogicalSessionsByWorkspaceId: () => [],
       getGitWorktree: id => worktrees.find(tree => tree.worktreeId === id), listGitWorktrees: () => worktrees,
-      getWorkerSessionDeliveryBinding: () => ({ worktree_id: source.worktreeId, repository_id: f.repositoryId }),
+      getWorkerSessionDeliveryBinding: () => ({ worker_session_id: task.id, worktree_id: source.worktreeId, repository_id: f.repositoryId }),
       readWorkerSessionWorktreeOccupancy: () => ({}), readWorkerSessionDeletionRecoveryScope: () => ({ source, main, sessions: [] })
     };
     const manager = new GitWorkspaceManager({ store });
@@ -895,32 +901,15 @@ test("project status excludes stale logical routes whose Sessions were deleted",
   });
   try {
     const repository = fixture.store.getLogicalSession("logical:one");
-    const live = fixture.store.createLogicalSessionRoute({
-      logicalSessionId: "logical:live",
-      legacySessionId: "codex:live-thread",
-      providerThreadId: "live-thread",
-      repositoryId: repository.repositoryId,
-      worktreeId: repository.activeWorkspaceId,
-      boundCwd: fixture.repository,
-      title: "Live session"
-    });
-    fixture.store.upsertSession({
-      id: live.legacySessionId,
-      title: "Live session",
-      agent: "Codex",
-      provider: "codex-app-server",
-      cwd: fixture.repository,
-      status: "complete"
-    });
-    fixture.store.createLogicalSessionRoute({
-      logicalSessionId: "logical:deleted",
-      legacySessionId: "codex:deleted-thread",
-      providerThreadId: "deleted-thread",
-      repositoryId: repository.repositoryId,
-      worktreeId: repository.activeWorkspaceId,
-      boundCwd: fixture.repository,
-      title: "Deleted session"
-    });
+    for (const name of ["live","deleted"]) {
+      const id = `codex:${name}-thread`;
+      fixture.store.upsertSession({id, title:name, provider:"codex-app-server", cwd:fixture.repository, status:"complete"});
+      fixture.store.createLogicalSessionRoute({
+        logicalSessionId: `logical:${name}`, legacySessionId:id, providerThreadId:`${name}-thread`,
+        repositoryId:repository.repositoryId, worktreeId:repository.activeWorkspaceId, boundCwd:fixture.repository
+      });
+    }
+    fixture.store.db.run("UPDATE sessions SET deleted_at='now' WHERE id='codex:deleted-thread'");
 
     const project = await manager.repositoryStatus("logical:one");
     const main = project.worktrees.find((worktree) => worktree.isMain);

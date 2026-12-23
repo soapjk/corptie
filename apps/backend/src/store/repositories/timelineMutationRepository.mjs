@@ -82,8 +82,9 @@ export class TimelineMutationRepository {
         id, session_id, turn_id, turn_status, type, title, text, options_json, raw_metadata_json,
         binding_id, presentation_role, presentation_text, status, created_at, logical_session_id, queue_visibility
       ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-        (SELECT logical_session_id FROM logical_sessions WHERE legacy_session_id=? AND deleted_at IS NULL), ?
-        FROM sessions WHERE id=? AND deleted_at IS NULL
+        l.logical_session_id, ?
+        FROM sessions s LEFT JOIN logical_sessions l ON l.legacy_session_id=s.id
+        WHERE s.id=? AND s.deleted_at IS NULL AND l.deleted_at IS NULL AND l.deletion_status IS NULL
       ON CONFLICT(session_id, id) DO UPDATE SET
         logical_session_id=COALESCE(session_items.logical_session_id,excluded.logical_session_id),
         created_at=CASE WHEN excluded.type='coordinationProgress' THEN excluded.created_at ELSE session_items.created_at END,
@@ -125,7 +126,6 @@ export class TimelineMutationRepository {
         item.presentationText || null,
         item.status || null,
         createdAt,
-        sessionId,
         item.queuePending === true ? 1 : 0,
         sessionId
       ]

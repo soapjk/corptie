@@ -13,7 +13,7 @@ import { isUserConversation } from "../application/conversationMessage.mjs";
 import { voiceLabel } from "../application/voiceClip.mjs";
 // Live dispatch already has a claim. Archive state belongs to this Session.
 function liveDispatchSession(store, sessionId) {
-  return store.selectOne(`SELECT s.status, (s.archived OR COALESCE(t.archived,0)) AS archived, t.deletion_status='deleting' AS deleting
+  return store.selectOne(`SELECT s.status, (s.archived OR COALESCE(t.archived,0)) AS archived, t.deletion_status IS NOT NULL AS deleting
     FROM sessions s LEFT JOIN logical_sessions t ON t.legacy_session_id=s.id AND t.session_kind='worker'
     AND t.project_id=s.project_id WHERE s.id=? AND s.deleted_at IS NULL AND t.deleted_at IS NULL
     AND (s.session_kind IS NOT 'worker' OR t.logical_session_id IS NOT NULL)`, [sessionId]);
@@ -191,7 +191,7 @@ export const messageDomainHandlers = Object.freeze({
           const route = input.binding?.logicalSessionId ? store.getLogicalSession(input.binding.logicalSessionId)
             : store.getLogicalSessionByLegacySessionId(input.sessionId);
           const owner = store.getSession(input.sessionId);
-          if (!owner || owner.archived || owner.deletedAt || route?.legacySessionId !== input.sessionId || route?.archived || route?.transitionState
+          if (!owner || owner.deleting || owner.archived || owner.deletedAt || route?.legacySessionId !== input.sessionId || route?.archived || route?.transitionState
               || route?.activeBinding?.state !== "active" || route.activeBinding.bindingId !== delivery.bindingId
               || route.activeBinding.routingVersion !== input.binding.routingVersion) fail("STALE_WORKSPACE_ROUTE");
           const images = task.source?.messageContent?.images;
@@ -238,7 +238,7 @@ export const messageDomainHandlers = Object.freeze({
   stageActiveMessageAudits(store, { sessionId, deliveryId, startedAt, auditRecords }) {
     const session = store.getSession(sessionId);
     const delivery = store.getMessageDelivery(deliveryId);
-    if (!session || session.archived || session.deletedAt || delivery?.sessionId !== sessionId
+    if (!session || session.deleting || session.archived || session.deletedAt || delivery?.sessionId !== sessionId
         || !delivery.attemptCount || delivery.lastAttemptAt !== startedAt) fail("MESSAGE_DELIVERY_CLOSED");
     stageDispatchAudits(store, auditRecords, session, delivery, startedAt);
     return true;

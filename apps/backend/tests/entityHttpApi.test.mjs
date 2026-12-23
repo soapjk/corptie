@@ -369,6 +369,10 @@ test("Task Worktree endpoints inspect and reclaim through the project service", 
   }
 });
 
+const selectionFor = (workerSessionId,projectId="p",sessionIds=[workerSessionId]) => ({
+  workerSessionId,projectId,sessionIds,childIds:[],artifactIds:[],jobIds:[],processKeys:[]
+});
+
 test("desktop deletion keeps the selected logical and historical IDs and rejects a changed target", async () => {
   const owner = { logicalSessionId: "logical:chosen", historicalSessionId: "session:old", sessionKind: "worker", workerSessionId: "logical:chosen", projectId: "p" };
   const seen = [];
@@ -384,21 +388,23 @@ test("desktop deletion keeps the selected logical and historical IDs and rejects
     await response.finished;
     return { status: response.statusCode, body: JSON.parse(response.body) };
   }
-  const expected = { expectedWorkerSessionId: "logical:chosen", expectedProjectId: "p" };
+  const selection = selectionFor(owner.workerSessionId,owner.projectId,[owner.historicalSessionId]);
+  const expected = { selection, expectedWorkerSessionId: "logical:chosen", expectedProjectId: "p" };
   assert.equal((await send("GET")).body.workerSessionId, expected.expectedWorkerSessionId);
   const accepted = await send("POST", { ...expected, mode: "safe" });
   assert.equal(accepted.status, 202);
-  assert.deepEqual(accepted.body.input, { mode: "safe" });
-  const included = await send("POST", { ...expected, deleteAssociatedWorkerSessions: true });
+  assert.deepEqual(accepted.body.input, { selection, mode: "safe" });
+  const included = await send("POST", { ...expected, stopRunning: true });
   assert.equal(included.status, 202);
-  assert.deepEqual(included.body.input, { deleteAssociatedWorkerSessions: true });
-  for (const flags of [{ deleteAssociatedTasks: false }, { deleteAssociatedWorkerSessions: "false" },
+  assert.deepEqual(included.body.input, { selection, stopRunning: true });
+  for (const flags of [{ selection:undefined },{ selection:{...selection,path:"/foreign"} },
+    { deleteAssociatedTasks: false }, { deleteAssociatedWorkerSessions: true },
     { deleteAssociatedTasks: false, deleteAssociatedWorkerSessions: true }, { deleteEverything: true }]) {
     const result = await send("POST", { ...expected, ...flags });
     assert.equal(result.status, 400);
     assert.equal(result.body.code, "INVALID_INPUT");
   }
-  assert.equal((await send("POST", { ...expected, expectedProjectId: "other", deleteAssociatedWorkerSessions: true })).status, 409);
+  assert.equal((await send("POST", { ...expected, expectedProjectId: "other" })).status, 409);
   owner.workerSessionId = "session:different";
   const changed = await send("POST", expected);
   assert.equal(changed.status, 409);
@@ -428,10 +434,11 @@ test("macOS deletion submits the default options, polls completion and preserves
       inspectWorktree: async () => ({ status: "none", worktree: null }), removeWorktree: assert.fail,
       deleteSession: async id => store.deleteSession(id), handleArtifacts: async () => ({ artifactIds: [] })
     });
+    const {selection} = await deletion.review(task.id,{type:"user",id:"user:local-macos"});
     const accepted = await callApi({ ...services, method: "POST",
       pathname: "/sessions/" + encodeURIComponent(task.id) + "/actions/delete",
       body: { mode: "safe", deleteWorktree: true, artifactDisposition: "delete", stopRunning: false,
-        cancelStartup: false, deleteAssociatedWorkerSessions: false, cancelIntegration: false,
+        cancelStartup: false, selection, cancelIntegration: false,
         expectedWorkerSessionId: task.id, expectedProjectId: projectId, idempotencyKey: "task-delete:chosen" },
       deleteWorkerSessionSafely: (...args) => deletion.request(...args) });
     assert.equal(accepted.statusCode, 202, JSON.stringify(accepted.body));
@@ -443,7 +450,7 @@ test("macOS deletion submits the default options, polls completion and preserves
       getWorkerSessionDeletionOperation: id => deletion.getOperation(id) });
     assert.equal(status.statusCode, 200);
     assert.equal(status.body.operation.state, "succeeded", status.body.operation.errorMessage);
-    assert.equal(status.body.operation.input.deleteAssociatedWorkerSessions, false);
+    assert.deepEqual(status.body.operation.input.target.sessionIds, ["session:chosen"]);
     assert.equal(store.getSession("session:chosen"), null);
     assert.deepEqual(store.getSession("session:other"), other);
     assert.equal(store.getSessionItem("session:other", "message:other").text, "keep");
@@ -482,7 +489,7 @@ test("Task deletion endpoints expose preflight and execute only through the safe
       method: "POST",
       pathname: "/worker-sessions/session%3Aone/actions/delete",
       body: {
-        mode: "force", acknowledgeDataLoss: true,
+        selection:selectionFor("session:one"), mode: "force", acknowledgeDataLoss: true,
         deleteWorktree: true, artifactDisposition: "project"
       },
       deleteWorkerSessionSafely: async (workerSessionId, input, actor) => {
@@ -507,7 +514,7 @@ test("Task deletion endpoints expose preflight and execute only through the safe
     assert.deepEqual(calls, [
       ["inspect", "session:one", { type: "user", id: "user:local-macos" }],
       ["delete", "session:one", {
-        mode: "force", acknowledgeDataLoss: true,
+        selection:selectionFor("session:one"), mode: "force", acknowledgeDataLoss: true,
         deleteWorktree: true, artifactDisposition: "project"
       }, { type: "user", id: "user:local-macos" }]
     ]);
@@ -554,7 +561,7 @@ test("Task deletion HTTP errors preserve forbidden, missing, and association blo
     const forbidden = await callApi({
       method: "POST",
       pathname: "/worker-sessions/session%3Aforbidden/actions/delete",
-      body: { mode: "safe" },
+      body: { mode: "safe", selection:selectionFor("session:forbidden") },
       deleteWorkerSessionSafely: async () => {
         throw Object.assign(new Error("You do not have permission to delete this Task."), {
           code: "TASK_DELETE_FORBIDDEN", statusCode: 403
@@ -591,7 +598,7 @@ test("Task deletion HTTP errors preserve forbidden, missing, and association blo
     const blocked = await callApi({
       method: "POST",
       pathname: "/worker-sessions/session%3Ablocked/actions/delete",
-      body: { mode: "safe" },
+      body: { mode: "safe", selection:selectionFor("session:blocked") },
       deleteWorkerSessionSafely: async () => {
         throw Object.assign(new Error(deletion.blockers[0].message), {
           code: "ACTIVE_WORKTREE_INTEGRATION_JOB", statusCode: 409, deletion

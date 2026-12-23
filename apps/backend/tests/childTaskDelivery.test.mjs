@@ -518,11 +518,14 @@ test("startup resumes original deletion after worktree removal and artifact clea
 test("startup resumes the original delivery and deletion after integration occupancy clears", async t => {
   const f = await fixture(t);
   reply(f, "已交付");
-  const remove = f.deletion.delete.bind(f.deletion);
   let occupied = true;
-  f.deletion.delete = async (...args) => {
+  f.deletion.inspectWorktree = async () => ({status:"available",repositoryId:"repo",
+    worktree:{worktreeId:"child",branchName:"child",headOid:"original",mergedIntoMain:true}});
+  f.deletion.removeWorktree = async ({force,target}) => {
+    assert.equal(force,false);
+    assert.equal(target.worktreeId,"child");
     if (occupied) throw Object.assign(new Error("旧集成作业占用工作树"), {code:"ACTIVE_WORKTREE_INTEGRATION_JOB"});
-    return remove(...args);
+    return {worktreeRemoved:true};
   };
   const {childDelivery} = await f.accept(await f.issue("integration-cleanup-recovery"));
   const blocked = await settled(f, childDelivery.operationId);

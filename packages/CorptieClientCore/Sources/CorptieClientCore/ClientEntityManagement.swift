@@ -51,6 +51,13 @@ public struct ClientWorkerSessionManagement: Decodable, Sendable {
     }
 }
 
+/// Only identities cross the wire. The host resolves ownership and paths at admission.
+public struct ClientDeletionSelection: Codable, Sendable, Equatable {
+    public let workerSessionId, projectId: String
+    public let sessionIds, childIds, jobIds, artifactIds, processKeys: [String]
+    public let worktreeId, branchName, headOid, directory: String?
+}
+
 /// Deletion confirmation includes process paths needed for an informed stop decision.
 public struct ClientWorkerSessionDeletionPlan: Decodable, Sendable {
     public var recoveryAvailable: Bool? = nil
@@ -78,7 +85,9 @@ public struct ClientWorkerSessionDeletionPlan: Decodable, Sendable {
     /// `blocked` / `risky` / `safe`.
     public let status: String
     public let associatedSessionCount: Int
-    public let associatedWorkerSessionIds: [String]?
+    public let selection: ClientDeletionSelection?
+    public let sharedWorktree: Bool?
+    public let preservedArtifactCount: Int?
     public let childWorkerSessionIds: [String]?
     public let artifacts: [Artifact]
     public let worktree: Worktree?
@@ -170,14 +179,13 @@ public struct ClientWorkerSessionArchive: Codable, Sendable, Equatable {
 public struct ClientWorkerSessionDeletionOptions: Codable, Sendable, Equatable {
     public var stopRunning = false
     public var cancelStartup = false
-    public var deleteAssociatedWorkerSessions = false
+    public var selection: ClientDeletionSelection?
     public var cancelIntegration = false
     public init() {}
     public func resolves(_ code: String) -> Bool {
         switch code {
         case "SESSION_BUSY", "TASK_BACKGROUND_WORK_RUNNING": return stopRunning
         case "START_IN_PROGRESS": return cancelStartup
-        case "SHARED_WITH_ACTIVE_TASK": return deleteAssociatedWorkerSessions
         case "ACTIVE_WORKTREE_INTEGRATION_JOB": return cancelIntegration
         case "GIT_OPERATION_IN_PROGRESS", "UNRESOLVED_CONFLICTS", "WORKTREE_LOCKED": return true
         default: return false
@@ -195,7 +203,7 @@ public struct ClientWorkerSessionDeletion: Codable, Sendable, Equatable {
     public var acknowledgeDataLoss: Bool?
     public var stopRunning = false
     public var cancelStartup = false
-    public var deleteAssociatedWorkerSessions = false
+    public var selection: ClientDeletionSelection?
     public var cancelIntegration = false
     public init(requestId: String) { self.requestId = requestId }
 }

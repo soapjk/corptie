@@ -214,8 +214,12 @@ test("clean parent cleanup asks once if a cascaded descendant still has unmerged
 });
 
 test("new edits arriving after admission stop deletion and generate user confirmation", async t => {
-  const f = await fixture(t); let reads = 0;
-  f.setInspection(() => delivered(++reads >= 5 ? { dirty: true, statusSummary: "?? late.ts" } : {}));
+  const f = await fixture(t);
+  f.setInspection(delivered());
+  f.deletion.removeWorktree = async () => {
+    f.setInspection(delivered({dirty:true,statusSummary:"?? late.ts"}));
+    throw Object.assign(new Error("late edit"),{code:"UNCOMMITTED_CHANGES"});
+  };
   const result = await f.request();
   await f.deletion.inFlight.get(result.operation.operationId);
   await t.waitFor(async () => assert.ok((await f.service.pendingNotices()).length));

@@ -1,9 +1,11 @@
 import { isUserConversation } from "./conversationMessage.mjs";
 
 export function taskLifecycleDispatchBlocker(store, reference, operation) {
-  if (isUserConversation(operation)) return null;
   const logical = reference.logicalSession ?? (reference.logicalSessionId ? store.getLogicalSession?.(reference.logicalSessionId) : null)
     ?? store.getLogicalSessionByLegacySessionId?.(reference.sessionId);
+  if (logical?.deleting) return {reason:"TASK_DELETION_IN_PROGRESS", worktreeId:logical.activeWorkspaceId ?? null,
+    message:"会话正在删除，无法启动新的执行。"};
+  if (isUserConversation(operation)) return null;
   if (logical?.lifecycleState != null) {
     return logical.lifecycleState === 'canceled' || logical.deletedAt
       ? { reason: 'SESSION_UNAVAILABLE', worktreeId: logical.activeWorkspaceId ?? null,

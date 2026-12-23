@@ -127,17 +127,7 @@ export class ChildArtifactCleanup {
         store.records.childArtifactCleanup.finishSweep(id);
         return false;
       }
-      store.records.childArtifactCleanup.enqueueFiles(child, id);
-      store.records.childArtifactCleanup.clearDocumentPins(id);
-      store.records.childArtifactCleanup.deleteArtifactRecords(id);
-      store.records.childArtifactCleanup.clearSearchIndex(id);
-      store.records.childArtifactCleanup.clearSearchRows(id);
-      store.records.childArtifactCleanup.clearSupersededVersions(id);
-      // Delete queue and membership before cascading inbound pin deletion.
-      store.records.childArtifactCleanup.finishSweep(id);
-      store.records.childArtifactCleanup.finishLifecycle(id);
-      store.records.childArtifactCleanup.deleteArtifact(id);
-      store.records.childArtifactCleanup.clearDirectory(id);
+      store.records.childArtifactCleanup.purge(child,id);
       return false;
     });
   }

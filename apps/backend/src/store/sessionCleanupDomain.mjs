@@ -9,19 +9,16 @@ function reject(code) {
 
 // This query also runs for one item in the writer transaction that freezes it.
 // No external work, history materialisation or project-wide scan in that case.
-function candidates(store, projectId, targets, cursor = "", claimed = null) {
+function candidates(store, projectId, targets, cursor = "") {
   const rows = store.selectAll(`SELECT t.logical_session_id AS workerSessionId, t.logical_session_id AS logicalSessionId,
-      s.id AS sessionId, t.title, s.updated_at AS updatedAt, s.status, (s.pinned OR t.pinned) AS pinned,
-      t.ownership_revision - ${claimed ? 1 : 0} AS taskRevision, t.lifecycle_state AS lifecycle, t.parent_logical_session_id AS parentId,
-      t.routing_version AS routing, t.active_thread_id AS thread,
-      t.active_workspace_id AS workspace, w.worktree_id AS deliveryTree, w.binding_revision AS deliveryRevision,
-      r.turn_id AS lastTurn, r.execution_status AS lastState, r.updated_at AS lastTurnAt,
-      (SELECT id FROM session_items WHERE session_id=s.id ORDER BY created_at DESC,id DESC LIMIT 1) AS latestItem,
+      s.id AS sessionId, t.title, (s.pinned OR t.pinned) AS pinned, t.lifecycle_state AS lifecycle,
+      t.active_workspace_id AS workspace, w.worktree_id AS deliveryTree, r.execution_status AS lastState,
+      (SELECT id FROM session_items WHERE session_id=s.id AND type='userMessage'
+        ORDER BY created_at DESC,id DESC LIMIT 1) AS latestUserMessage,
       (SELECT json_group_array(provider_id) FROM provider_thread_bindings
         WHERE logical_session_id=t.logical_session_id AND provider_session_id IS NOT NULL) AS providers,
-      g.repository_id AS repositoryId, g.branch_name AS branchName, g.canonical_path AS path,
       CASE
-        WHEN ${claimed ? "t.deletion_status IS NOT 'deleting'" : "t.deletion_status IS NOT NULL"}
+        WHEN t.deletion_status IS NOT NULL
           OR t.creation_state IS NOT 'ready' OR t.transition_state IS NOT NULL
           OR t.processing_source IS NOT NULL OR t.execution_status IN ('running','blocked','queued')
           THEN 'RESOURCE_BUSY'
@@ -58,9 +55,7 @@ function candidates(store, projectId, targets, cursor = "", claimed = null) {
           OR EXISTS (SELECT 1 FROM artifact_session_publish_operations WHERE logical_session_id IN (t.logical_session_id,s.id))
           THEN 'ARTIFACT_ATTACHED'
         WHEN EXISTS (SELECT 1 FROM session_erasure_jobs WHERE worker_session_id=t.logical_session_id)
-          OR ${claimed
-            ? "NOT EXISTS (SELECT 1 FROM session_deletion_operations WHERE worker_session_id=t.logical_session_id AND state='running' AND operation_id=?)"
-            : "EXISTS (SELECT 1 FROM session_deletion_operations WHERE worker_session_id=t.logical_session_id AND state IN ('queued','running'))"}
+          OR EXISTS (SELECT 1 FROM session_deletion_operations WHERE worker_session_id=t.logical_session_id AND state IN ('queued','running'))
           THEN 'RESOURCE_BUSY'
       END AS reason
     FROM logical_sessions t JOIN sessions s ON s.id=t.legacy_session_id AND s.project_id=t.project_id
@@ -71,7 +66,7 @@ function candidates(store, projectId, targets, cursor = "", claimed = null) {
     WHERE ${primaryWorker} AND t.project_id=? AND s.session_kind='worker' AND s.deleted_at IS NULL AND t.deleted_at IS NULL
       AND t.deletion_status IS NOT 'deleted' AND t.archived=0 AND s.archived=0
       ${targets ? "AND t.logical_session_id IN (SELECT value FROM json_each(?))" : "AND t.logical_session_id>?"}
-    ORDER BY t.logical_session_id ${targets ? "" : "LIMIT 101"}`, targets ? [...(claimed ? [claimed] : []),projectId, JSON.stringify(targets.map(t => t.workerSessionId))] : [projectId,cursor]);
+    ORDER BY t.logical_session_id ${targets ? "" : "LIMIT 101"}`, targets ? [projectId, JSON.stringify(targets.map(t => t.workerSessionId))] : [projectId,cursor]);
   return rows.map(row => {
     const { workerSessionId, logicalSessionId, sessionId, title, workspace, deliveryTree, lastState } = row;
     const reason = row.reason ?? (workspace && deliveryTree && workspace !== deliveryTree ? "WORKSPACE_CHANGED"
@@ -79,7 +74,8 @@ function candidates(store, projectId, targets, cursor = "", claimed = null) {
       : lastState === "completed" || row.lifecycle === "done"
         ? null : "TASK_NOT_FINISHED");
     return { workerSessionId, logicalSessionId, sessionId, title, providers:JSON.parse(row.providers), pinned:row.pinned, reason, workspace: deliveryTree ?? workspace,
-      stamp: createHash("sha256").update(JSON.stringify(row)).digest("hex") };
+      // Only a replacement target or new user input invalidates an undo window.
+      stamp: createHash("sha256").update(JSON.stringify([sessionId,deliveryTree ?? workspace,row.latestUserMessage])).digest("hex") };
   });
 }
 
@@ -132,8 +128,8 @@ export const sessionCleanupHandlers = {
     const key = "quick:" + actor.id + ":" + requestId;
     const op = store.beginWorkerSessionDeletionOperation(item.workerSessionId, {
       actor, target, mode:"safe", quickCleanup:true, deleteWorktree:!!target.worktreeId,
-      expected:{projectId:row.projectId,stamp:current.stamp,logicalSessionId:current.logicalSessionId},
-      artifactDisposition:"retain", deleteAssociatedWorkerSessions:false, acknowledgeDataLoss:false
+      expected:{projectId:row.projectId,logicalSessionId:current.logicalSessionId},
+      artifactDisposition:"retain", acknowledgeDataLoss:false
     },key,{selectedSession:{id:current.sessionId, logicalSessionId:current.logicalSessionId, projectId:row.projectId}});
     if (op.idempotencyKey !== key || !op.input.quickCleanup) reject("CLEANUP_SCOPE_CHANGED");
     store.db.run(`UPDATE session_cleanup_items SET operation_id=? WHERE actor_id=? AND request_id=? AND worker_session_id=?`,

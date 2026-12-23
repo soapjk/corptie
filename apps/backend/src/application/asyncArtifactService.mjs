@@ -460,7 +460,11 @@ export class AsyncArtifactService {
   }
   async disposeBoundArtifactsForWorkerSessionDeletion(contextInput, workerSessionId, disposition) {
     const context = await artifactAuthorityDTO(contextInput);
-    if (disposition !== "project") return knowledgeCommand(this.store, "artifactCommitWorkerSessionDisposalDatabase", [context, workerSessionId, disposition]);
+    if (disposition !== "project") {
+      const result = await knowledgeCommand(this.store, "artifactCommitWorkerSessionDisposalDatabase", [context, workerSessionId, disposition]);
+      if (disposition === "delete") await this.childCleanup.drain(workerSessionId);
+      return result;
+    }
     const plan = await this.store.artifactWorkerSessionDisposalPlanDatabase(context, workerSessionId, disposition);
     for (const artifact of plan.artifacts) await this.transferOwnership(contextInput, artifact.artifactId, {
       scope: "project", expectedResourceVersion: artifact.resourceVersion,

@@ -41,7 +41,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
         stored = store.getSession(session.id);
       }
     }
-    if (!stored) return null;
+    if (!stored || stored.deleting) return null;
     const managed = mergeStoredSessionPresentation(session, stored);
     const sessionKind = stored?.sessionKind ?? managed.sessionKind;
     if (!isProductSessionKind(sessionKind)) return null;

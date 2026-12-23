@@ -64,7 +64,7 @@ export class SessionMutationRepository {
          projection_logical.session_kind AS owner_kind, ${projectedWorkerSessionIdSQL} AS worker_session_id
        FROM sessions ${sessionOwnershipJoinsSQL} WHERE sessions.id=?`, [session.id]);
     if ((!existing && !allowCreate) || existing?.deleted_at || existing?.owner_deleted_at
-        || existing?.deletion_status === "deleted") return false;
+        || existing?.deletion_status) return false;
     const suppliedKind = session.sessionKind == null ? null
       : assertExplicitSessionKind(session.sessionKind, { allowLegacy:true });
     const effectiveSessionKind = suppliedKind && suppliedKind !== SESSION_KIND.legacy ? suppliedKind
@@ -251,10 +251,10 @@ export class SessionMutationRepository {
   }
 
   pinSession(id, pinned = true) {
-    this.db.run(`UPDATE logical_sessions SET pinned=?,updated_at=? WHERE legacy_session_id=? AND deleted_at IS NULL`,
+    this.db.run(`UPDATE logical_sessions SET pinned=?,updated_at=? WHERE legacy_session_id=? AND deleted_at IS NULL AND deletion_status IS NULL`,
       [Number(pinned),createdAtFromOrNow(),id]);
     if (!this.db.getRowsModified())
-      this.db.run("UPDATE sessions SET pinned=? WHERE id=? AND deleted_at IS NULL", [Number(pinned),id]);
+      this.db.run("UPDATE sessions SET pinned=? WHERE id=? AND deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM logical_sessions WHERE legacy_session_id=sessions.id)", [Number(pinned),id]);
     this.scheduleSave();
     return this.getSession(id);
   }
@@ -277,7 +277,7 @@ export class SessionMutationRepository {
       const logical = this.getLogicalSessionByLegacySessionId(id) ?? this.getLogicalSession(id);
       const storageSessionId = logical?.legacySessionId ?? id;
       if (logical) {
-        this.db.run('UPDATE logical_sessions SET title=?,ownership_revision=ownership_revision+1,updated_at=? WHERE logical_session_id=? AND deleted_at IS NULL',
+        this.db.run('UPDATE logical_sessions SET title=?,ownership_revision=ownership_revision+1,updated_at=? WHERE logical_session_id=? AND deleted_at IS NULL AND deletion_status IS NULL',
           [sessionName, new Date().toISOString(), logical.logicalSessionId]);
         this.scheduleSave();
         return this.getSession(storageSessionId);

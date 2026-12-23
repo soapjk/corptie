@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { normalizeSessionTitle } from "../../utils/sessionTitles.mjs";
 import { SESSION_KIND, assertExplicitSessionKind } from "../../utils/sessionKinds.mjs";
 import { requiredText, storeDomainError } from "../validation.mjs";
-import { assertWorkerSessionScope, attachWorkerProjection } from "./sessionOwnershipRepository.mjs";
+import { assertWorkerSessionScope, assertWorktreeAssignable, attachWorkerProjection } from "./sessionOwnershipRepository.mjs";
 import { ordinarySessionSQL } from "../storedSessionProjection.mjs";
 import { parseJson } from "../storedJson.mjs";
 
@@ -53,6 +53,7 @@ export class SessionRouteRepository {
         FROM sessions WHERE id=? AND deleted_at IS NULL`, [legacySessionId]);
       const fail = () => { throw storeDomainError("SESSION_BINDING_CHANGED", "Session reservation or route changed.", 409); };
       if (legacySessionId && !projection) fail();
+      assertWorktreeAssignable(this, input.worktreeId);
       const kind = assertExplicitSessionKind(input.sessionKind ?? projection?.session_kind ?? SESSION_KIND.assistantChat);
       const projectId = input.projectId ?? projection?.project_id ?? null;
       const roleId = input.agentId ?? input.mainAgentId ?? projection?.agent_id ?? null;
@@ -149,7 +150,7 @@ export class SessionRouteRepository {
   // evidence or second trip to resolve a public projection.
   #readLogicalSession(column, id) {
     const row = this.selectOne(
-      `SELECT l.logical_session_id,l.project_id,l.parent_logical_session_id,l.lifecycle_state,
+      `SELECT l.logical_session_id,l.project_id,l.parent_logical_session_id,l.lifecycle_state,l.deletion_status,
         l.session_kind,l.role_id,l.legacy_session_id,l.active_thread_id,l.active_workspace_id,l.repository_id,
         l.routing_version,l.ownership_revision,l.transition_state,l.title,l.pinned,l.archived,l.created_at,l.updated_at,
         b.binding_id,b.provider_id,b.provider_session_id,b.provider_thread_id,b.worktree_id,b.bound_cwd,
@@ -169,6 +170,7 @@ export class SessionRouteRepository {
       projectId: row.project_id ?? null,
       parentLogicalSessionId: row.parent_logical_session_id ?? null,
       lifecycleState: row.lifecycle_state,
+      ...(row.deletion_status && {deleting:true}),
       sessionKind: row.session_kind ?? null,
       agentId: row.role_id ?? null,
       legacySessionId: row.legacy_session_id,

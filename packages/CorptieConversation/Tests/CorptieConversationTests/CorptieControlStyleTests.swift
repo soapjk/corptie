@@ -21,11 +21,11 @@ struct CorptieControlStyleTests {
         #expect(running.hasContent && running.stopRunning && !running.stopBackground)
         let background = TaskDeletionOptionVisibility(blockerCodes: ["TASK_BACKGROUND_WORK_RUNNING"], childCount: 0)
         #expect(background.hasContent && background.stopRunning && background.stopBackground)
-        for code in ["START_IN_PROGRESS", "SHARED_WITH_ACTIVE_TASK", "ACTIVE_WORKTREE_INTEGRATION_JOB"] {
+        #expect(!TaskDeletionOptionVisibility(blockerCodes: ["SHARED_WITH_ACTIVE_TASK"], childCount: 0).hasContent)
+        for code in ["START_IN_PROGRESS", "ACTIVE_WORKTREE_INTEGRATION_JOB"] {
             let options = TaskDeletionOptionVisibility(blockerCodes: [code], childCount: 0)
             #expect(options.hasContent && !options.stopRunning)
             #expect(options.cancelStartup == (code == "START_IN_PROGRESS"))
-            #expect(options.deleteAssociatedWorkerSessions == (code == "SHARED_WITH_ACTIVE_TASK"))
             #expect(options.cancelIntegration == (code == "ACTIVE_WORKTREE_INTEGRATION_JOB"))
         }
     }

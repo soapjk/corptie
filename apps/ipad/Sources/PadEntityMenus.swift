@@ -803,6 +803,12 @@ struct PadDeleteTaskSheet: View {
             Text("删除会永久清除所有关联会话及完整会话历史，无法撤销。Worktree 和 Artifact 仅按下方选项处理。")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.red)
+            if let count = plan.preservedArtifactCount, count > 0 {
+                Text("保留 \(count) 个原件、共享或已固定的 Artifact。").foregroundStyle(.secondary)
+            }
+            if plan.sharedWorktree == true {
+                Text("其他会话仍在使用此工作区，将保留工作区和分支。").foregroundStyle(.secondary)
+            }
             if plan.associatedSessionCount > 0 {
                 LabeledContent("关联会话数", value: "\(plan.associatedSessionCount)")
             }
@@ -871,10 +877,6 @@ struct PadDeleteTaskSheet: View {
                 }
                 if visible.cancelStartup {
                     Toggle("中断启动后删除", isOn: $deletionOptions.cancelStartup)
-                }
-                if visible.deleteAssociatedWorkerSessions {
-                    Toggle("一并删除共用 Worktree 的关联任务", isOn: $deletionOptions.deleteAssociatedWorkerSessions)
-                    ForEach(plan.associatedWorkerSessionIds ?? [], id: \.self) { Text($0).font(.caption) }
                 }
                 if visible.cancelIntegration {
                     Toggle("取消占用的集成作业后删除", isOn: $deletionOptions.cancelIntegration)
@@ -985,7 +987,7 @@ struct PadDeleteTaskSheet: View {
                 request.artifactDisposition = artifactDisposition
                 request.stopRunning = stopBackground || deletionOptions.stopRunning
                 request.cancelStartup = deletionOptions.cancelStartup
-                request.deleteAssociatedWorkerSessions = deletionOptions.deleteAssociatedWorkerSessions
+                request.selection = plan.selection
                 request.cancelIntegration = deletionOptions.cancelIntegration
                 if force {
                     request.acknowledgeDataLoss = true

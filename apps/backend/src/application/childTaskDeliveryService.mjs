@@ -417,7 +417,7 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     await this.deletionService.resumeChildDeliveryDeletion(accepted.operation.operationId, operation.operationId,
       { retryFailed: existing?.state === "failed" });
     const result=(await this.deletionService.getOperation(accepted.operation.operationId));
-    if(result.stage==='outcome_unknown'||/OUTCOME_UNKNOWN/.test(result.errorCode??''))throw Object.assign(
+    if(result.stage==='receipt_missing'||/OUTCOME_UNKNOWN/.test(result.errorCode??''))throw Object.assign(
       failure(DELIVERY_RECEIPT_MISSING,`清理作业 ${result.operationId}：${result.errorMessage || '缺少资源清理完成回执'}`),{outcome:'unknown'});
     if (result.errorCode === "ACTIVE_WORKTREE_INTEGRATION_JOB" && git && result.retryable)
       throw waiting({condition:"worktree_free",resource:git.worktreeId},result.errorCode,result.errorMessage);

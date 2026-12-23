@@ -116,7 +116,8 @@
 "Worktree 暂不可用" = "Worktree is unavailable";
 "Worktree 状态已变化，等待重新检查" = "Worktree state changed; waiting to recheck.";
 "Worktree" = "Worktree";
-"一并删除共用 Worktree 的关联任务" = "Also delete linked tasks sharing this Worktree";
+"其他会话仍在使用此工作区，将保留工作区和分支。" = "Other sessions use this worktree. The worktree and branch will be kept.";
+"保留 %lld 个原件、共享或已固定的 Artifact。" = "Original, shared, or pinned artifacts to keep: %lld";
 "上一次 Git 操作的结果尚未确认，提交已被暂停。请先核对下面的证据，再选择结果；不会自动重新提交。" = "The previous Git operation is unconfirmed, so commits are paused. Review the evidence and choose the outcome; nothing is resubmitted automatically.";
 "上一级" = "Up";
 "上次失败" = "Last failure";

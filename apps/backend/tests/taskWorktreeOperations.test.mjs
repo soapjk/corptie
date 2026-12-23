@@ -78,37 +78,23 @@ test("reclamation removes before retiring routes and emits the completed operati
   assert.deepEqual(result.cleanup, { removed: true });
 });
 
-test("safe deletion preserves ignored local files before calling Git removal", async () => {
+test("deletion uses only an admitted target and leaves route retirement to erasure", async () => {
   const f = fixture();
-  f.worktree.path = "/repo/local";
-  const inspection = await f.operations.inspectWorkerSessionWorktree(f.task.id);
-  f.gitWorkspaces.checkCleanupFiles = async () => { throw Object.assign(new Error("local files"), {code:"IGNORED_FILES_PRESENT"}); };
-  await assert.rejects(f.operations.removeWorkerSessionDeletionWorktree({workerSessionId:f.task.id, inspection, force:false}),
-    {code:"IGNORED_FILES_PRESENT"});
-  assert.deepEqual(f.calls, []);
-});
-
-test("deletion forwards explicit force confirmation and only retires matching routes", async () => {
-  const f = fixture();
-  const inspection = await f.operations.inspectWorkerSessionWorktree(f.task.id);
-  f.logical.activeWorkspaceId = "tree:replacement";
-  const input = {workerSessionId:f.task.id, inspection, force:true,
-    target:{workerSessionId:f.task.id,repositoryId:inspection.repositoryId,worktreeId:f.worktree.worktreeId,sessionIds:[f.session.id]}};
-  await assert.rejects(f.operations.removeWorkerSessionDeletionWorktree(input),{code:"TASK_DELETE_SCOPE_INVALID"});
-  assert.deepEqual(f.calls,[]);
-  f.logical.activeWorkspaceId = "tree:one";
-  for (const change of [{sessionIds:[]}, {path:"/different"}, {repositoryId:"another"}]) {
-    await assert.rejects(f.operations.removeWorkerSessionDeletionWorktree({...input,target:{...input.target,...change}}),
-      {code:"TASK_DELETE_SCOPE_INVALID"});
+  const target = {workerSessionId:f.task.id,repositoryId:"repository:one",worktreeId:"tree:one"};
+  const input = {workerSessionId:f.task.id, operationId:"delete:one", target};
+  for (const change of [{operationId:null}, {workerSessionId:"another"}, {target:{...target,worktreeId:null}},
+    {target:{...target,repositoryId:null}}]) {
+    await assert.rejects(f.operations.removeWorkerSessionDeletionWorktree({...input,...change}),{code:"TASK_DELETE_SCOPE_INVALID"});
   }
   assert.deepEqual(f.calls,[]);
-  await f.operations.removeWorkerSessionDeletionWorktree(input);
-  assert.deepEqual(f.calls, [["remove", {
-    repositoryId: "repository:one", workingDirectory: "/repository",
-    sourceWorktreeId: "tree:one", ignoreLogicalSessionIds: ["logical:one"],
-    deleteBranch: true, safeOnly:false, forceDeleteUnmerged: true,
-    acknowledgeIrrecoverable: true
-  }],["retire","logical:one","tree:one"]]);
+  for (const force of [false,true]) {
+    await f.operations.removeWorkerSessionDeletionWorktree({...input,force});
+    assert.deepEqual(f.calls.splice(0), [["remove", {
+      repositoryId: target.repositoryId, workingDirectory: "/repository", projectGitBinding:undefined,
+      sourceWorktreeId: target.worktreeId, taskDeletionOperationId:input.operationId,
+      deleteBranch:true, safeOnly:!force, forceDeleteUnmerged:force, acknowledgeIrrecoverable:force
+    }]]);
+  }
 });
 
 test("a logical route without a materialized Session blocks cleanup and still returns a preview", () => {

@@ -27,6 +27,7 @@ export async function inspectFailedStartupDeletion({ task, session, store, gitWo
       canReclaim: false,
       blocker: worktree.dirty ? "UNCOMMITTED_CHANGES"
         : worktree.mergedIntoMain === true ? null : "NOT_MERGED_INTO_MAIN",
+      startupHeadOid: allocation.sourceCommitOid,
       unchangedStartupBranch: Boolean(allocation.sourceCommitOid && worktree.headOid === allocation.sourceCommitOid),
       ownershipSource: "failed-startup-allocation", startupOperationId: owner.startup_operation_id
     };

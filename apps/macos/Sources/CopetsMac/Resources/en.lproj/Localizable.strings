@@ -1044,8 +1044,8 @@
 "删除范围" = "Deletion scope";
 "仅删除此任务" = "Only this task";
 "一并删除" = "Also deleted";
-"共用 Worktree 的关联任务" = "Tasks sharing this Worktree";
-"一并删除共用 Worktree 的 %d 个关联任务" = "Also delete tasks sharing the Worktree (%d)";
+"其他会话仍在使用此工作区，将保留工作区和分支。" = "Other sessions use this worktree. The worktree and branch will be kept.";
+"保留 %d 个原件、共享或已固定的 Artifact。" = "Original, shared, or pinned artifacts to keep: %d";
 "%d 个 Artifact" = "Artifacts (%d)";
 "%d 个子任务" = "Subtasks (%d)";
 "%d 个会话及全部历史" = "Sessions (%d) and their full history";
@@ -2848,7 +2848,6 @@
 "iPad 可访问的 HTTPS 地址（含端口）" = "HTTPS address accessible from iPad, including port";
 "“%@”不是 Git 仓库。办公类项目可以直接使用；需要代码版本管理时也可以现在初始化 Git。" = "“%@” is not a Git repository. Use it directly for office projects or initialize Git now for version control.";
 "「把 Corptie 的工作台拆成三个模块，说明重构目标和验收标准」" = "“Split the Corptie workspace into three modules and describe the refactoring goals and acceptance criteria.”";
-"一并删除共用 Worktree 的关联任务" = "Also delete linked tasks sharing this Worktree";
 "一次性" = "One-time";
 "一次性配对二维码，请使用手机或 iPad 上的 Corptie 扫描" = "Scan this single-use pairing code with Corptie on your phone or iPad";
 "一次性配对信息（请勿公开分享）" = "Single-use pairing details. Keep them private.";

@@ -131,7 +131,11 @@ test("a rolled-back checkpoint retries only the write, never the Provider or res
   let pages=0,provider=0,threads=0,reclaim=0,finishes=0;
   const rollback=()=>{throw Object.assign(new Error("rolled back"),{code:"STORE_WRITE_NOT_COMMITTED"});};
   const store={
-    drainSessionErasurePage(){if(!pages++)rollback();return {...job,historyPage:null};},
+    drainSessionErasurePage(){
+      assert.deepEqual({provider,reclaim},{provider:1,reclaim:1});
+      if(!pages++)rollback();
+      return {...job,historyPage:null};
+    },
     advanceSessionErasure(id,target){
       assert.equal(id,job.sessionId);
       if(target!=="complete"){if(!threads++)rollback();return;}
@@ -156,7 +160,7 @@ test("uncertain or permanently failing checkpoints stop before reporting deletio
   }
 });
 
-test("a changed erasure owner stops the resumed job before provider deletion", async () => {
+test("a changed erasure owner stops history removal before the next page", async () => {
   const job={sessionId:"public",logicalSessionId:"session:owner",workerSessionId:"session:owner",historyPage:1};
   const store={drainSessionErasurePage:()=>({...job,logicalSessionId:"session:other",historyPage:null,threads:[]})};
   await assert.rejects(createSessionErasure({store}).drain(job),{code:"CLEANUP_SCOPE_CHANGED"});
