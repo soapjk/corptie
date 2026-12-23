@@ -1,9 +1,30 @@
 import XCTest
 import UIKit
+import SwiftUI
 import CorptieConversation
 @testable import CorptieMobile
 
 @MainActor final class ComposerPlaceholderTests: XCTestCase {
+    func testCompactToolbarKeepsPermissionAndSendControlsWhenNarrow() {
+        let toolbar = SessionComposerToolbar(compact: true) {
+            ComposerPermissionMenu(selection: .init(sandbox: "read-only", approval: "on-request"),
+                                   disabled: false, compact: true) { _ in }
+            Color.clear.frame(width: 64, height: 44)
+        } usage: {
+            Color.clear.frame(width: 116, height: 44)
+        } voice: {
+            Color.clear.frame(width: 44, height: 44)
+        } action: {
+            Color.clear.frame(width: 44, height: 44)
+        }
+        let host = UIHostingController(rootView: toolbar)
+        let narrow = host.sizeThatFits(in: CGSize(width: 268, height: 400))
+        let wide = host.sizeThatFits(in: CGSize(width: 600, height: 400))
+        XCTAssertLessThanOrEqual(narrow.width, 268)
+        XCTAssertGreaterThanOrEqual(narrow.height, wide.height + 44)
+        XCTAssertEqual(wide.height, 44, accuracy: 1)
+    }
+
     func testMobileAppBundlesBothControlLanguages() {
         XCTAssertTrue(Bundle.main.localizations.contains("en"))
         XCTAssertTrue(Bundle.main.localizations.contains("zh-Hans"))

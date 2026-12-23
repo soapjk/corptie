@@ -135,7 +135,7 @@ extension BackendClient {
         try Task.checkCancellation()
         guard (value.logicalSessionId ?? value.sessionId) == route.owner,
               var current = appState.session(session.id),
-              (value.workspace?.routingVersion ?? 0) >= (current.external?.routingVersion ?? current.routingVersion ?? 0) else {
+              (value.routingVersion ?? 0) >= (current.external?.routingVersion ?? current.routingVersion ?? 0) else {
             throw ClientConnectionError.invalidResponse
         }
         if route.transport.workspaceScope != nil {

@@ -93,9 +93,10 @@ private actor RemoteRequests {
             let data = """
             {"schemaVersion":1,"sessionId":"session:thread","logicalSessionId":"logical:thread","providerId":"\(switched ? "other" : "engine")",
              "currentModel":"remote-model","switchModel":{"available":true},"switchReasoning":{"available":true},
-             "switchServiceTier":{"available":true},"workspace":{"routingVersion":\(switched ? 3 : 2),
+             "switchServiceTier":{"available":true},"routingVersion":\(switched ? 3 : 2),
+             "updatePermissions":{"available":true},"sandbox":"read-only","approvalPolicy":"on-request","workspace":{
                 "roleId":"remote-agent","roleName":"Remote role","workerSessionId":"logical:thread","superAgentEnabled":false,"superAgentRevision":4,
-                "switchProvider":{"available":true},"updatePermissions":{"available":true},"sandbox":"read-only","approvalPolicy":"on-request",
+                "switchProvider":{"available":true},
                 "providers":[{"id":"engine","name":"Engine","available":true,"capabilities":["session.create","configuration.model.list",
                   "configuration.model.switch","configuration.reasoning.switch","configuration.serviceTier.switch","usage.account.read","usage.session.read"]},
                   {"id":"other","name":"Other","available":true,"capabilities":["session.create","configuration.model.list","configuration.model.switch"]}]},
@@ -110,6 +111,7 @@ private actor RemoteRequests {
             }
             if let settings = body?["permissions"] as? [String: String] {
                 XCTAssertEqual(settings, ["sandbox": "workspace-write", "approvalPolicy": "on-request"])
+                XCTAssertEqual(body?["expectedPermissions"] as? [String: String], ["sandbox": "read-only", "approvalPolicy": "on-request"])
                 return try json(#"{"schemaVersion":1,"sessionId":"session:thread","logicalSessionId":"logical:thread","routingVersion":2,"sandbox":"workspace-write","approvalPolicy":"on-request"}"#)
             }
             if let target = body?["switchProvider"] as? [String: Any] {

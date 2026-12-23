@@ -444,6 +444,25 @@ test("Claude permissions can change after session creation and reconfigure the n
   assert.equal(updated.external.approvalPolicy, "never");
 });
 
+test("a rejected permission edit preserves Claude's pending approval and next-turn settings", async () => {
+  const manager = new ClaudeAgentManager();
+  manager.start({ id: "pending-change", cwd: "/tmp/project", sandbox: "workspace-write", approvalPolicy: "on-request" });
+  const session = manager.get("pending-change");
+  session.turnState = "running";
+  const query = session.query = { close: () => assert.fail("must not close the active query") };
+  const change = { sandbox: "danger-full-access", approvalPolicy: "never" };
+  await assert.rejects(manager.updatePermissions(session.id, change, async value => {
+    assert.equal(value.permissionMode, "bypassPermissions");
+    throw Object.assign(new Error("conflict"), { code: "SESSION_PERMISSIONS_CHANGED" });
+  }), { code: "SESSION_PERMISSIONS_CHANGED" });
+  assert.equal(session.sandbox, "workspace-write");
+  assert.equal(session.approvalPolicy, "on-request");
+  assert.equal(session.query, query);
+  await manager.updatePermissions(session.id, change, async () => {});
+  assert.equal(session.refreshPermissionsOnSend, true);
+  assert.equal(session.query, query);
+});
+
 test("Claude operations restore a persisted session before changing permissions", async () => {
   const manager = new ClaudeAgentManager();
   let restored = false;

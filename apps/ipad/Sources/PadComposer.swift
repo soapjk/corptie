@@ -185,6 +185,41 @@ private struct PadComposerSuperMode: View {
     }
 }
 
+private struct PadComposerPermissions: View {
+    let connection: PadConnection
+    let workspace: PadWorkspace
+    let sessionID: String
+    let compact: Bool
+
+    private func restriction(_ info: ClientSessionCapabilities?) -> String? {
+        guard connection.canWriteWorkspace else { return PadL10n("恢复连接后可更改权限") }
+        guard let info else {
+            guard let current = workspace.capabilities else { return PadL10n("正在读取会话权限") }
+            guard current.updatePermissions != nil else { return PadL10n("主机未提供权限配置，请更新主机") }
+            return current.notReadyReason?.message ?? PadL10n("当前会话暂时无法更改权限")
+        }
+        guard let action = info.updatePermissions else { return PadL10n("主机未提供权限配置，请更新主机") }
+        if !action.available {
+            return ComposerPermissionMenu.restriction(action.reason, detail: info.notReadyReason?.message, localize: PadL10n)
+        }
+        return workspace.configuringComposer || workspace.pending != nil || workspace.outboxSaving
+            ? PadL10n("当前会话暂时无法更改权限") : nil
+    }
+
+    var body: some View {
+        let info = workspace.permissionTarget(for: sessionID)
+        let reason = restriction(info)
+        let state = SessionExecutionState(executionStatus: workspace.syncExecutionStatus ?? workspace.detailSession(sessionID)?.executionStatus)
+        ComposerPermissionMenu(selection: info?.permissionChoice, disabled: workspace.savingPermissions, compact: compact,
+            unavailableReason: reason,
+            note: state == .running || state == .blocked ? PadL10n("下轮生效，当前审批仍需单独确认") : nil) { choice in
+            guard let info, reason == nil else { return }
+            Task { await workspace.changePermissions(choice, from: info, sessionID: sessionID, connection: connection) }
+        }
+        .accessibilityIdentifier("conversation-composer-permissions")
+    }
+}
+
 struct PadComposer: View {
     let connection: PadConnection
     @Bindable var workspace: PadWorkspace
@@ -245,9 +280,11 @@ struct PadComposer: View {
             editorRow
             SessionComposerToolbar(compact: toolbarCompact) {
                 PadComposerSuperMode(connection: connection, workspace: workspace, sessionID: sessionID, compact: toolbarCompact)
+                PadComposerPermissions(connection: connection, workspace: workspace, sessionID: sessionID, compact: toolbarCompact)
                 if workspace.capabilities?.composer == true {
                     PadModelMenu(connection: connection, workspace: workspace, sessionID: sessionID,
                                  maxWidth: ComposerShellMetrics.modelMenuMaxWidth(composerWidth: composerWidth))
+                        .disabled(workspace.savingPermissions)
                 }
             } usage: {
                 moreMenu.disabled(voiceDraft.busy)
@@ -534,7 +571,7 @@ private struct PadModelMenu: View {
         let environment = store.snapshot?.environment
         return .init(sessionID: sessionID, provider: environment?["provider"].text ?? configuration?.providerId,
                      routingVersion: environment?["routingVersion"].number.flatMap { Int(exactly: $0) }
-                        ?? workspace.capabilities?.workspace?.routingVersion ?? configuration?.routingVersion,
+                        ?? workspace.capabilities?.routingVersion ?? configuration?.routingVersion,
                      modelID: currentModelID)
     }
     private var pendingReasoningLevel: String? {

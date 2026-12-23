@@ -15,20 +15,18 @@ struct SessionComposerPermissionControl: View {
             return session.workspaceSessionID == nil ? L10n("正在读取会话权限") : L10n("主机未提供权限配置，请更新主机")
         }
         guard !action.available else { return nil }
-        switch action.reason {
-        case "CAPABILITY_UNSUPPORTED": return L10n("当前模型服务不支持更改权限")
-        case "SESSION_BUSY": return L10n("主机要求本轮结束后再更改权限")
-        default: return session.notReadyReason?.message ?? action.reason ?? L10n("当前会话暂时无法更改权限")
-        }
+        return ComposerPermissionMenu.restriction(action.reason, detail: session.notReadyReason?.message, localize: L10n)
     }
 
     var body: some View {
         let busy = session.executionTaskStatus == .running || session.executionTaskStatus == .blocked
-        ComposerPermissionMenu(selection: session.external?.sandbox.map {
-            .init(sandbox: $0, approval: session.external?.approvalPolicy ?? "on-request")
-        }, disabled: saving, compact: compact, unavailableReason: unavailableReason,
+        let selection = session.external.flatMap { external -> ComposerPermissionChoice? in
+            guard let sandbox = external.sandbox, let policy = external.approvalPolicy else { return nil }
+            return .init(sandbox: sandbox, approval: policy)
+        }
+        ComposerPermissionMenu(selection: selection, disabled: saving, compact: compact, unavailableReason: unavailableReason,
             note: busy ? L10n("下轮生效，当前审批仍需单独确认") : nil) { choice in
-                guard !saving, unavailableReason == nil else { return }
+                guard !saving, unavailableReason == nil, choice != selection else { return }
                 saving = true
                 Task { @MainActor in
                     defer { saving = false }

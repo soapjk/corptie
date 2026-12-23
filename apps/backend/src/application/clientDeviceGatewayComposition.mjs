@@ -227,14 +227,11 @@ export function startClientDeviceGateway({
         writable: !developmentPreview,
         models: provider => sessionApplicationService.listModels(provider),
         switchProvider: developmentPreview ? null : switchSessionProvider,
-        updatePermissions: developmentPreview ? null : async (id, permissions, routingVersion) => {
-          const reference = await requireAsyncSessionReference(id);
-          const session = await sessionApplicationService.updatePermissions(id, permissions,
-            { source: { type: "device" }, expectedRoutingVersion: routingVersion,
-              expectedProviderBindingId: reference.bindingId, expectedLogicalSessionId: reference.logicalSessionId });
+        updatePermissions: developmentPreview ? null : async (id, permissions, context) => {
+          const session = await sessionApplicationService.updatePermissions(id, permissions, { source: { type: "device" }, ...context });
           emitEvent("SessionPermissionsChanged", {
-            sessionId: reference.sessionId, logicalSessionId: reference.logicalSessionId, ...permissions
-          }, { sessionId: reference.sessionId });
+            sessionId: id, logicalSessionId: context.expectedLogicalSessionId, ...permissions
+          }, { sessionId: id });
           return session;
         },
         scope: provider => modelCatalogScope?.(agentProviderRegistry.resolveId(provider)) ?? null,

@@ -73,15 +73,33 @@ public struct SessionComposerToolbar<Configuration: View, Usage: View, Voice: Vi
         #endif
     }
 
-    public var body: some View {
+    @ViewBuilder private var trailingControls: some View {
+        configuration
+        voice.fixedSize()
+            .padding(.trailing, recordingGrid ? RecordingGrid.gap - spacing : 0)
+        action.fixedSize()
+    }
+
+    @ViewBuilder private var controls: some View {
+        #if os(iOS)
+        ComposerEditorRowLayout(minimumEditorWidth: 0, preservesLeadingContentWidth: true, compact: compact) {
+            HStack(spacing: spacing) {
+                usage.foregroundStyle(ComposerPalette.secondaryText)
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: spacing) { trailingControls }
+        }
+        #else
         HStack(spacing: spacing) {
             usage.foregroundStyle(ComposerPalette.secondaryText)
             Spacer(minLength: 0)
-            configuration
-            voice.fixedSize()
-                .padding(.trailing, recordingGrid ? RecordingGrid.gap - spacing : 0)
-            action.fixedSize()
+            trailingControls
         }
+        #endif
+    }
+
+    public var body: some View {
+        controls
         .frame(height: recordingGrid ? RecordingGrid.rowHeight : nil)
         .lineLimit(1)
         .accessibilityElement(children: .contain)

@@ -6,6 +6,71 @@ import CorptieClientCore
 
 @MainActor
 struct PadModelPickerTests {
+    @Test(arguments: [false, true])
+    func pairedPermissionEditUsesTheSelectedRouteAndNeverReplaysAConflict(conflict: Bool) async throws {
+        let suite = "permission-picker-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let workspace = PadWorkspace(defaults: defaults)
+        let decoder = JSONDecoder()
+        func inventory(_ revision: Int, _ sandbox: String) throws -> ClientStateSnapshot {
+            try decoder.decode(ClientStateSnapshot.self, from: Data("""
+            {"schemaVersion":2,"revision":\(revision),"projects":[],"workerSessions":[],"sessions":[
+             {"id":"session:one","logicalSessionId":"logical:one","sessionKind":"assistantChat","routingVersion":7,
+              "title":"Test","updatedAt":"now","executionStatus":"running","sandbox":"\(sandbox)","approvalPolicy":"on-request"}]}
+            """.utf8))
+        }
+        workspace.applyRealtimeState(try inventory(1, "read-only"))
+        let id = "session:one"
+        workspace.selection = id
+        workspace.capabilities = try decoder.decode(ClientSessionCapabilities.self, from: Data("""
+        {"schemaVersion":1,"sessionId":"session:one","logicalSessionId":"logical:one","routingVersion":7,
+         "readMessages":true,"send":{"available":true},"stop":{"available":true},"updatePermissions":{"available":true},
+         "sandbox":"read-only","approvalPolicy":"on-request"}
+        """.utf8))
+        let original = try #require(workspace.permissionTarget(for: id))
+        #expect(workspace.permissionTarget(for: "session:other") == nil)
+        let change = ComposerPermissionChoice(sandbox: "workspace-write", approval: "on-request")
+        let endpoint = try BackendEndpoint(URL(string: "https://paired.invalid")!)
+        actor Requests {
+            var count = 0
+            func record() { count += 1 }
+        }
+        let requests = Requests()
+        let transport = BackendTransport(endpoint: endpoint, data: { request in
+            await requests.record()
+            let url = try #require(request.url)
+            #expect(url.path == "/client/v1/sessions/logical:one/composer")
+            #expect(request.httpMethod == "POST")
+            let data = try #require(request.httpBody)
+            let body = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(body["expectedRoutingVersion"] as? Int == 7)
+            #expect(body["expectedPermissions"] as? [String: String] == ["sandbox": "read-only", "approvalPolicy": "on-request"])
+            #expect(body["permissions"] as? [String: String] == ["sandbox": "workspace-write", "approvalPolicy": "on-request"])
+            let reply = conflict ? #"{"code":"SESSION_PERMISSIONS_CHANGED"}"# :
+                #"{"schemaVersion":1,"sessionId":"session:one","logicalSessionId":"logical:one","routingVersion":7,"sandbox":"workspace-write","approvalPolicy":"on-request"}"#
+            return (Data(reply.utf8), try #require(HTTPURLResponse(url: url, statusCode: conflict ? 409 : 200, httpVersion: nil, headerFields: nil)))
+        }, bytes: { _ in throw URLError(.unsupportedURL) })
+        let connection = PadConnection(transportOverride: transport)
+        await workspace.changePermissions(change, from: original, sessionID: id, connection: connection)
+        #expect(await requests.count == 0)
+        connection.connected = true
+        let refresh = workspace.capabilityRefreshRevision
+        await workspace.changePermissions(change, from: original, sessionID: id, connection: connection)
+        #expect(await requests.count == 1)
+        #expect(!workspace.savingPermissions)
+        #expect(workspace.capabilities?.permissionChoice == (conflict ? original.permissionChoice : change))
+        #expect(workspace.capabilityRefreshRevision == refresh + (conflict ? 1 : 0))
+        #expect(workspace.conversationNotice.isEmpty != conflict)
+        if !conflict {
+            workspace.applyRealtimeState(try inventory(2, "workspace-write"))
+            #expect(workspace.capabilityRefreshRevision == refresh)
+            workspace.applyRealtimeState(try inventory(3, "read-only"))
+            workspace.applyRealtimeState(try inventory(4, "read-only"))
+            #expect(workspace.capabilityRefreshRevision == refresh + 1)
+        }
+    }
+
     @Test func returningToTheOriginalChoiceRestoresImplicitValues() {
         let initial = SessionModelSelection(providerId: "codex", model: "a")
         var draft = ModelPickerDraft(initial)

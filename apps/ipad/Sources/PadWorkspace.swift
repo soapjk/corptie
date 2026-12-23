@@ -1863,6 +1863,8 @@ final class PadWorkspace {
     var commandCatalog: ClientConversationCommandCatalog?
     @ObservationIgnored private var composerWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     var configuringComposer = false
+    private var permissionWrite: UUID?
+    var savingPermissions: Bool { permissionWrite != nil }
     var composerGeneration = 0
     var importingImagesForSession: String?
     private(set) var isLoadingDetail = false
@@ -2243,6 +2245,7 @@ final class PadWorkspace {
         timelineGeneration += 1
         composerGeneration += 1
         configuringComposer = false
+        permissionWrite = nil
         status = ""
         conversationNotice = ""
         navigationEpoch = UUID()
@@ -2476,6 +2479,8 @@ final class PadWorkspace {
 
     func applyInventory(_ delta: ClientInventoryDelta) throws {
         try delta.validate(after: realtimeStateRevision)
+        let previous = selection.flatMap(detailSession)
+        defer { refreshPermissionsIfChanged(from: previous) }
         inventoryGeneration += 1
         inventoryComplete = true
         hasReceivedRealtimeState = true
@@ -2499,6 +2504,8 @@ final class PadWorkspace {
     @discardableResult
     func applyRealtimeState(_ snapshot: ClientStateSnapshot) -> Bool {
         guard snapshot.schemaVersion == 2, snapshot.revision >= realtimeStateRevision else { return false }
+        let previous = selection.flatMap(detailSession)
+        defer { refreshPermissionsIfChanged(from: previous) }
         hasReceivedRealtimeState = true
         realtimeStateRevision = snapshot.revision
         let residentSessionIDs = Set(snapshot.sessions.map(\.id))
@@ -2977,6 +2984,7 @@ final class PadWorkspace {
         commandCatalog = nil
         composerGeneration += 1
         configuringComposer = false
+        permissionWrite = nil
         status = ""
         conversationNotice = ""
         navigationEpoch = UUID()
@@ -3032,7 +3040,7 @@ final class PadWorkspace {
     func sendControlEnabled(_ connection: PadConnection, sessionID: String) -> Bool {
         selection == sessionID && connection.canWriteWorkspace
             && connection.recoveryBlockedMessage == nil && !connection.busy
-            && pending == nil && !outboxSaving && capabilities?.send.available == true
+            && pending == nil && !outboxSaving && !savingPermissions && capabilities?.send.available == true
             && importingImagesForSession != sessionID
     }
 
@@ -3138,7 +3146,7 @@ final class PadWorkspace {
         let scope = presentationScope(connection)
         // Keep explicit mutation submissions single-flight. Only presentation
         // reads wait; they never retry a POST or acquire the global connection busy.
-        if update != nil, configuringComposer { return false }
+        if update != nil, configuringComposer || savingPermissions { return false }
         while configuringComposer {
             await waitForComposerReader()
             guard !Task.isCancelled, selection == id, presentationScope(connection) == scope else { return false }
@@ -3182,6 +3190,66 @@ final class PadWorkspace {
         }
     }
 
+    // Inventory deltas are already ordered and replayed after reconnect. A permission
+    // edit only invalidates the selected Session, never the model catalog or timeline.
+    private func refreshPermissionsIfChanged(from previous: ClientSession?) {
+        guard let previous, let selection, let row = detailSession(selection), row.id == previous.id,
+              row.routingVersion != previous.routingVersion || row.sandbox != previous.sandbox
+                || row.approvalPolicy != previous.approvalPolicy,
+              row.routingVersion != capabilities?.routingVersion || row.sandbox != capabilities?.sandbox
+                || row.approvalPolicy != capabilities?.approvalPolicy else { return }
+        capabilityRefreshRevision &+= 1
+    }
+
+    func permissionTarget(for id: String) -> ClientSessionCapabilities? {
+        guard selection == id, let binding = commandBinding(for: id), let info = capabilities,
+              info.sessionId == binding.sessionID, info.logicalSessionId == binding.logicalID,
+              let version = info.routingVersion, binding.routingVersion == nil || binding.routingVersion == version else { return nil }
+        return info
+    }
+
+    func changePermissions(_ choice: ComposerPermissionChoice, from original: ClientSessionCapabilities,
+                           sessionID: String, connection: PadConnection) async {
+        guard connection.canWriteWorkspace, !savingPermissions, !configuringComposer, pending == nil, !outboxSaving,
+              let owner = original.logicalSessionId, let version = original.routingVersion,
+              let current = permissionTarget(for: sessionID), current.logicalSessionId == owner,
+              current.sessionId == original.sessionId, current.routingVersion == version,
+              current.updatePermissions?.available == true, choice != original.permissionChoice else { return }
+        let scope = presentationScope(connection)
+        let token = UUID()
+        func stillSelected() -> Bool {
+            selection == sessionID && permissionWrite == token && presentationScope(connection) == scope
+        }
+        permissionWrite = token
+        defer { if permissionWrite == token { permissionWrite = nil } }
+        do {
+            let api = ClientSessionAPI(transport: try await connection.transport())
+            guard stillSelected(), !Task.isCancelled else { return }
+            try await api.setSessionPermissions(choice, owner: owner, sessionID: original.sessionId, version: version,
+                expectedSandbox: original.sandbox, expectedApprovalPolicy: original.approvalPolicy)
+            guard stillSelected(), let latest = permissionTarget(for: sessionID),
+                  latest.logicalSessionId == owner, latest.routingVersion == version,
+                  latest.permissionChoice == original.permissionChoice else { return }
+            capabilities?.acceptPermissions(choice)
+            saveResidentState(for: sessionID)
+            if capabilityRequestToken != nil { capabilityRefreshRevision &+= 1 }
+        } catch {
+            guard stillSelected() else { return }
+            // Never replay a write after a lost reply. The selected capability
+            // task reconciles both a rejected edit and a committed one.
+            capabilityRefreshRevision &+= 1
+            let code = (error as? ClientServiceFailure)?.code
+            switch code {
+            case "SESSION_PERMISSIONS_CHANGED":
+                reportNoticeError(PadL10n("权限已在其他设备上更改，请重新选择。"))
+            case "SESSION_BINDING_CHANGED", "STALE_SESSION_ROUTE":
+                reportNoticeError(PadL10n("会话已切换，请核对当前权限。"))
+            default:
+                reportNoticeError(PadL10n("未能确认权限更改，请核对当前权限。"))
+            }
+        }
+    }
+
     private func commandBinding(for id: String) -> PadCommandBinding? {
         guard let session = detailSession(id), !session.archived,
               let logicalID = try? ClientSessionOwnershipContract.requireLogicalID(session.logicalSessionId),
@@ -3193,7 +3261,7 @@ final class PadWorkspace {
 
     func command(_ connection: PadConnection, schedule: ClientMessageSchedule? = nil,
                  confirmation: CommandConfirmation? = nil, suggestedReply: String? = nil, expectedSessionID: String? = nil) async {
-        guard connection.canWriteWorkspace, expectedSessionID == nil || selection == expectedSessionID else { return }
+        guard connection.canWriteWorkspace, !savingPermissions, expectedSessionID == nil || selection == expectedSessionID else { return }
         if let confirmation, !confirmationMatches(confirmation, connection: connection) {
             commandConfirmation = nil
             status = "命令、草稿或连接已变化，请重新发送并确认。"

@@ -3365,6 +3365,8 @@
 "BOT" = "BOT";
 "BOT…" = "BOT…";
 "当前会话暂时无法更改权限" = "Permissions cannot be changed right now.";
+"权限已在其他设备上更改，请重新选择。" = "Permissions changed on another device. Select again.";
+"正在切换执行引擎，请稍后再试。" = "Wait for the provider switch to finish.";
 "正在读取会话权限" = "Loading permissions…";
 "主机未提供权限配置，请更新主机" = "Update the host to configure permissions.";
 "当前模型服务不支持更改权限" = "This provider does not support permission changes.";

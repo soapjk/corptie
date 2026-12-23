@@ -853,6 +853,10 @@ extension TaskSession {
         activeScheduledTaskCount = row.activeScheduledTaskCount
         summary = row.summary ?? ""
         routingVersion = row.routingVersion
+        if external?.routingVersion == row.routingVersion, let sandbox = row.sandbox, let policy = row.approvalPolicy {
+            external?.sandbox = sandbox
+            external?.approvalPolicy = policy
+        }
         hasRunningRequestShadow = row.hasRunningRequestShadow
         runningRequestShadowCount = row.runningRequestShadowCount
         superAgentEnabled = row.superAgentEnabled ?? superAgentEnabled
@@ -901,19 +905,19 @@ extension TaskSession {
             send: action(result.send), interrupt: action(result.stop), approve: action(configuration?.approve),
             switchModel: action(result.switchModel), switchReasoning: action(result.switchReasoning),
             switchServiceTier: result.switchServiceTier.map { action($0) },
-            updatePermissions: configuration.map { action($0.updatePermissions) },
+            updatePermissions: action(result.updatePermissions),
             switchWorkspace: actions?.switchWorkspace ?? action(nil), switchProvider: action(configuration?.switchProvider))
         let providerID = result.providerId ?? provider ?? external?.provider ?? ""
         let binding = external.flatMap {
-            $0.provider == providerID && $0.routingVersion == configuration?.routingVersion ? $0 : nil
+            $0.provider == providerID && $0.routingVersion == result.routingVersion ? $0 : nil
         }
         external = ExternalSession(provider: providerID,
             threadId: binding?.threadId, sessionId: binding?.sessionId, agentSessionId: binding?.agentSessionId,
             connectionStatus: binding?.connectionStatus,
             currentModel: result.currentModel, currentReasoningLevel: result.currentReasoningLevel,
-            currentServiceTier: result.currentServiceTier, cwd: external?.cwd, sandbox: configuration?.sandbox,
-            approvalPolicy: configuration?.approvalPolicy, source: external?.source,
-            logicalSessionId: scoped ? id : result.logicalSessionId, workspace: external?.workspace, routingVersion: configuration?.routingVersion,
+            currentServiceTier: result.currentServiceTier, cwd: external?.cwd, sandbox: result.sandbox,
+            approvalPolicy: result.approvalPolicy, source: external?.source,
+            logicalSessionId: scoped ? id : result.logicalSessionId, workspace: external?.workspace, routingVersion: result.routingVersion,
             providerSwitchInFlight: configuration?.providerSwitchInFlight ?? (configuration?.switchProvider.reason == "PROVIDER_SWITCH_IN_FLIGHT"), providerTransition: nil)
     }
 }

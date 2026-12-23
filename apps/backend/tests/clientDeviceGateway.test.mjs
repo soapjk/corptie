@@ -137,6 +137,8 @@ test("authenticated relay peer shares LAN identity without rotating tokens; forg
       socket: { encrypted, remoteAddress }
     });
     assert.equal(gateway.authenticateRequest(request(a.adminToken)).deviceId, grant.deviceId);
+    assert.equal(gateway.authenticateRequest(request(a.adminToken)).pairedDevice, true);
+    assert.equal(gateway.authenticateRequest({ headers: { authorization: "Bearer " + grant.accessToken }, socket: { encrypted: true } }).pairedDevice, true);
     assert.throws(() => gateway.authenticateRequest(request(a.adminToken, true)), { code: "DEVICE_AUTH_REQUIRED" });
     assert.throws(() => gateway.authenticateRequest(request(a.adminToken, false, "192.168.1.3")), { code: "DEVICE_AUTH_REQUIRED" });
     assert.throws(() => gateway.authenticateRequest(request(grant.accessToken)), { code: "DEVICE_AUTH_REQUIRED" });

@@ -358,7 +358,7 @@ export class ClaudeAgentManager {
     return this.toSessionSummary(session);
   }
 
-  async updatePermissions(id, permissions = {}) {
+  async updatePermissions(id, permissions = {}, commitPermissions) {
     const session = await this.sessionForOperation(id);
     const sandbox = String(permissions.sandbox ?? "").trim();
     const approvalPolicy = String(permissions.approvalPolicy ?? "").trim();
@@ -373,7 +373,9 @@ export class ClaudeAgentManager {
     // A mode change belongs to the next prompt. Never answer an outstanding
     // permission request or change the running process's authorization.
     if (session.turnState === "idle") await this.closeIdleQuery(session);
-    else session.refreshPermissionsOnSend = true;
+    // Do not widen the live configuration when another client won the write.
+    if (commitPermissions) await commitPermissions({ sandbox, approvalPolicy, permissionMode });
+    if (session.turnState !== "idle") session.refreshPermissionsOnSend = true;
     session.sandbox = sandbox;
     session.approvalPolicy = approvalPolicy;
     session.permissionMode = permissionMode;

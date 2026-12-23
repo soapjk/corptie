@@ -442,19 +442,28 @@ public struct ClientSessionCapabilities: Decodable, Sendable {
         public let providers: [Provider]
         public let roleId: String?
         public let roleName: String?
-        public let routingVersion: Int?
         public let switchProvider: Action
         public let providerSwitchInFlight: Bool?
         public let prepareExecution: Action?
         public let approve: Action?
-        public let updatePermissions: Action
-        public let sandbox: String?
-        public let approvalPolicy: String?
         public let workerSessionId: String?
         public let superAgentEnabled: Bool?
         public let superAgentRevision: Int?
     }
     public let workspace: Workspace?
+    public let routingVersion: Int?
+    public let updatePermissions: Action?
+    public private(set) var sandbox: String?
+    public private(set) var approvalPolicy: String?
+    public var permissionChoice: ComposerPermissionChoice? {
+        guard let sandbox, let approvalPolicy else { return nil }
+        return .init(sandbox: sandbox, approval: approvalPolicy)
+    }
+
+    public mutating func acceptPermissions(_ choice: ComposerPermissionChoice) {
+        sandbox = choice.sandbox
+        approvalPolicy = choice.approval
+    }
     public let schemaVersion: Int
     public let sessionId: String
     public let readMessages: Bool
@@ -923,11 +932,11 @@ public struct ClientSessionAPI: Sendable {
         let status: ProviderSwitchStatus?
     }
 
-    private func workspaceUpdate(owner: String, sessionID: String, version: Int, key: String,
-                                 value: [String: ClientInspectorValue]) async throws -> WorkspaceUpdate {
-        guard transport.workspaceScope != nil || transport.endpoint.isLoopback else { throw ClientConnectionError.outsideEndpoint }
+    private func sessionUpdate(owner: String, sessionID: String, version: Int,
+                               fields: [String: ClientInspectorValue]) async throws -> WorkspaceUpdate {
         let id = try ClientSessionOwnershipContract.requireLogicalID(owner)
-        let fields: [String: ClientInspectorValue] = [key: .object(value), "expectedRoutingVersion": .number(Double(version))]
+        var fields = fields
+        fields["expectedRoutingVersion"] = .number(Double(version))
         let result: WorkspaceUpdate = try await read(postRequest(path: ["client", "v1", "sessions", id, "composer"], body: fields))
         guard result.logicalSessionId == id, result.sessionId == sessionID, result.routingVersion == version else {
             throw ClientConnectionError.invalidResponse
@@ -937,8 +946,9 @@ public struct ClientSessionAPI: Sendable {
 
     public func switchWorkspaceProvider(owner: String, sessionID: String, version: Int,
                                         to provider: String) async throws -> ProviderSwitchStatus {
-        let result = try await workspaceUpdate(owner: owner, sessionID: sessionID, version: version,
-            key: "switchProvider", value: ["providerId": .string(provider), "confirmed": .bool(true)])
+        guard transport.workspaceScope != nil || transport.endpoint.isLoopback else { throw ClientConnectionError.outsideEndpoint }
+        let result = try await sessionUpdate(owner: owner, sessionID: sessionID, version: version,
+            fields: ["switchProvider": .object(["providerId": .string(provider), "confirmed": .bool(true)])])
         guard result.providerId == provider, let status = result.status else { throw ClientConnectionError.invalidResponse }
         return status
     }
@@ -955,11 +965,14 @@ public struct ClientSessionAPI: Sendable {
         }
     }
 
-    public func setWorkspacePermissions(owner: String, sessionID: String, version: Int,
-                                         sandbox: String, approvalPolicy: String) async throws {
-        let result = try await workspaceUpdate(owner: owner, sessionID: sessionID, version: version,
-            key: "permissions", value: ["sandbox": .string(sandbox), "approvalPolicy": .string(approvalPolicy)])
-        guard result.sandbox == sandbox, result.approvalPolicy == approvalPolicy else { throw ClientConnectionError.invalidResponse }
+    public func setSessionPermissions(_ choice: ComposerPermissionChoice, owner: String, sessionID: String, version: Int,
+                                      expectedSandbox: String?, expectedApprovalPolicy: String?) async throws {
+        let result = try await sessionUpdate(owner: owner, sessionID: sessionID, version: version, fields: [
+            "permissions": .object(["sandbox": .string(choice.sandbox), "approvalPolicy": .string(choice.approval)]),
+            "expectedPermissions": .object(["sandbox": expectedSandbox.map(ClientInspectorValue.string) ?? .null,
+                                            "approvalPolicy": expectedApprovalPolicy.map(ClientInspectorValue.string) ?? .null])
+        ])
+        guard result.sandbox == choice.sandbox, result.approvalPolicy == choice.approval else { throw ClientConnectionError.invalidResponse }
     }
 
     private func fetchComposer(sessionId: String, update: [String: String]? = nil) async throws -> ClientComposerConfiguration {

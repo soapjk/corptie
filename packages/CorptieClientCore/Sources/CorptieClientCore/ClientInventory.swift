@@ -133,6 +133,8 @@ public struct ClientWorkerSession: Codable, Sendable, Identifiable, Equatable {
     }
 }
 public struct ClientSession: Codable, Sendable, Identifiable, Equatable {
+    public let sandbox: String?
+    public let approvalPolicy: String?
     public let roleId: String?
     public let superAgentEnabled: Bool?
     public let superAgentRevision: Int?
@@ -171,6 +173,7 @@ public struct ClientSession: Codable, Sendable, Identifiable, Equatable {
     public let processingSource: String?
 
     enum CodingKeys: String, CodingKey {
+        case sandbox, approvalPolicy
         case processingSource, sessionPurpose, syncRevision, roleId, awaitingStartupBinding
         case archived, lifecycleState, parentLogicalSessionId, routingVersion, bindingId
         case id, logicalSessionId, title, projectId, workerSessionId, sessionKind, executionStatus, activityStatus, summary
@@ -180,6 +183,8 @@ public struct ClientSession: Codable, Sendable, Identifiable, Equatable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         roleId = try container.decodeIfPresent(String.self, forKey: .roleId)
+        sandbox = try container.decodeIfPresent(String.self, forKey: .sandbox)
+        approvalPolicy = try container.decodeIfPresent(String.self, forKey: .approvalPolicy)
         syncRevision = try container.decodeIfPresent(String.self, forKey: .syncRevision)
         executionTurn = try container.decodeIfPresent(ConversationExecutionTurn.self, forKey: .executionTurn)
         enum Links: CodingKey { case shadowOwnerSessionId, parentWorkerSessionId }
