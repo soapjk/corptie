@@ -48,6 +48,10 @@ struct TaskHierarchyTests {
         #expect(options.resolves("TASK_BACKGROUND_WORK_RUNNING"))
         #expect(!options.resolves("TASK_BACKGROUND_IDENTITY_UNPROVEN"))
         #expect(!options.resolves("TASK_DELETE_SCOPE_INVALID"))
+        for code in ["TASK_BACKGROUND_WORK_RUNNING", "TASK_BACKGROUND_IDENTITY_UNPROVEN", "PROJECT_MAINTENANCE_WORKTREE"] {
+            #expect(!TaskDeletionConfirmationPolicy.isTaskLevelBlocker(code))
+        }
+        #expect(TaskDeletionConfirmationPolicy.isTaskLevelBlocker("TASK_BACKGROUND_INSPECTION_FAILED"))
     }
     @Test func childDeletionKeepsUnknownRisksAndAmbiguousTargetsBlocked() {
         #expect(TaskDeletionConfirmationPolicy.canForceDelete(riskCodes: ["NOT_DELIVERED_TO_PARENT", "UNTRACKED_FILES"], branchName: "task/child"))
