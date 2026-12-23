@@ -102,9 +102,17 @@ final class BackendUpgradeController {
     var waiting: Bool { packet?.state == .waitingForIdle }
     var needsResult: Bool { pendingResult != nil || packet?.state == .inProgress }
     var warning: String {
-        let first = offer?.adoption == true ? "将接管已停机的旧版服务并启动新版本。" : "升级时远端服务会短暂中断。"
-        return L10n("远端忙时将等待空闲后自动升级。") + L10n(first) + (offer?.needsBackup == true ? L10n("迁移前将备份数据库。") : "") +
-            L10n("请保持连接，版本切换开始后无法取消。")
+        var text = ""
+        if offer?.adoption == true {
+            text = L10n("将接管已停机的旧版服务并启动新版本。")
+        } else {
+            text = offer?.canInterruptApprovals == true
+                ? L10n("确认后，等待权限审批的轮次可能被中断，原审批将失效，取消升级也无法恢复。")
+                : L10n("远端不支持自动中断审批。若有待审批的轮次，请先在会话中处理或停止。")
+            text += L10n("正在执行的轮次会继续运行，远端空闲后自动升级。") + L10n("升级时远端服务会短暂中断。")
+        }
+        if offer?.needsBackup == true { text += L10n("迁移前将备份数据库。") }
+        return text + L10n("请保持连接，版本切换开始后无法取消。")
     }
 
     private func arguments(_ host: SSHConnectionResource) -> [String: String] {

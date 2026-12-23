@@ -557,6 +557,35 @@ test('a next-turn permission change cannot resolve an outstanding ACP request', 
   await manager.close();
 });
 
+test('upgrade cancels pending Claude permissions without stopping other running sessions', async t => {
+  const settled = [];
+  const peer = claudeAcpConnection({ prompt: ({ record }) => new Promise(resolve => { record.finish = resolve; }) });
+  const manager = new ClaudeAgentManager({ connect: peer.connect, onTurnSettled: event => settled.push(event) });
+  t.after(() => manager.close());
+  for (const id of ['running', 'waiting']) {
+    manager.start({ id });
+    await manager.send(id, 'hello');
+  }
+  await tick();
+  const running = manager.get('running');
+  const accepted = manager.requestAcpPermission(running, permission);
+  manager.respondToChoice('running', { choiceId: running.pendingChoice.id, optionId: 'yes' });
+  await accepted;
+  const waiting = manager.get('waiting');
+  const pending = manager.requestAcpPermission(waiting, permission);
+  const stops = manager.interruptApprovalTurns();
+  assert.equal(stops.length, 1);
+  assert.equal(waiting.pendingChoices.size, 0);
+  assert.deepEqual(await pending, { outcome: { outcome: 'cancelled' } });
+  await Promise.all(stops);
+  await tick();
+  assert.equal(manager.interruptApprovalTurns().length, 0);
+  assert.deepEqual(settled.map(event => [event.turnId, event.status]), [[waiting.currentTurnId, 'cancelled']]);
+  assert.equal(peer.connections[0].closed, false);
+  peer.connections[0].finish({ stopReason: 'end_turn' });
+  await running.queryTask;
+});
+
 test('ACP interrupt closes the connection and the next send resumes the same native session', async () => {
   let count = 0;
   const peer = claudeAcpConnection({ prompt: ({ record }) => ++count === 1

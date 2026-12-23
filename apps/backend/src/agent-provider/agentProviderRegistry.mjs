@@ -127,6 +127,14 @@ export class AgentProviderRegistry {
     return { provider, method };
   }
 
+  // A process-local maintenance operation. Providers without an exact live
+  // permission handle remain subject to the normal idle barrier.
+  async interruptApprovalTurns() {
+    const stops = [...this.providers.values()].flatMap(provider => provider.interruptApprovalTurns?.() ?? []);
+    await Promise.all(stops);
+    return stops.length;
+  }
+
   assertExecutionAllowed(providerId) {
     this.executionPolicy?.assertAllowed(this.get(providerId).descriptor.id);
   }

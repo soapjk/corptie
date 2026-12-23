@@ -75,9 +75,10 @@ public struct BackendUpgradePacket: Decodable, Sendable {
     public let lastState: State?
     public let progress: Int?
     public let adoption: Bool?
+    public let canInterruptApprovals: Bool?
 
     public var canUpgrade: Bool {
-        state == .available && inspectionId != nil && current != nil && target?.buildId != nil
+        state == .available && inspectionId != nil && current != nil && target?.buildId != nil && canInterruptApprovals != nil
     }
 
     public var needsBackup: Bool {
@@ -98,7 +99,8 @@ public struct BackendUpgradePacket: Decodable, Sendable {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode([
             "connectionId": connectionID, "expectedHostIdentity": expectedHostIdentity,
-            "inspectionId": inspection.uuidString.lowercased(), "operationId": operation.uuidString.lowercased()
+            "inspectionId": inspection.uuidString.lowercased(), "operationId": operation.uuidString.lowercased(),
+            "approvalPolicy": "interruptPending"
         ])
         let (stream, _) = try await transport.bytes(for: request)
         return try await receive(stream, operation: operation, target: target, progress: progress)

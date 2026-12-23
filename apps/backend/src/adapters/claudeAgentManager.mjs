@@ -381,6 +381,18 @@ export class ClaudeAgentManager {
     return this.toSessionSummary(session);
   }
 
+  interruptApprovalTurns() {
+    const stops = [];
+    for (const session of this.sessions.values()) {
+      const turnId = session.currentTurnId;
+      if (!turnId || !session.query || session.interruptRequested || session.phase !== "waiting_approval" ||
+          ![...session.pendingChoices.values()].some(entry => entry.turnId === turnId)) continue;
+      stops.push(this.interrupt(session.id, turnId));
+      this.resolveAllPendingChoices(session);
+    }
+    return stops;
+  }
+
   async interrupt(id, expectedTurnId) {
     const session = this.get(id);
     const currentTurnId = session?.currentTurnId;
@@ -844,7 +856,7 @@ export class ClaudeAgentManager {
         session.pendingDecision = latestPendingDecision(session);
         resolve(cancelled);
       };
-      const pending = { choice, resolve: selection => {
+      const pending = { choice, turnId: session.currentTurnId, resolve: selection => {
         signal?.removeEventListener("abort", abort);
         resolve(choice.options.some(entry => entry.id === selection?.optionId)
           ? { outcome: { outcome: "selected", optionId: selection.optionId } } : cancelled);

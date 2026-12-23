@@ -1250,17 +1250,22 @@ export class ClientDeviceGateway {
     throw deviceError("ROUTE_NOT_AVAILABLE", 404);
   }
 
-  async maintainBackend({ action, operationId, buildId, serverId }) {
+  async maintainBackend({ action, operationId, buildId, serverId, expectedPid }) {
     if (!this.maintenance || !this.inspectUpgradeBlockers || !currentBuild.buildId ||
         !this.resourceWritesAllowed || process.platform !== "linux") throw deviceError("MAINTENANCE_UNAVAILABLE", 409);
     const identity = this.authority.state.serverId;
     if (buildId !== currentBuild.buildId || (serverId && identity !== serverId)) throw deviceError("RELEASE_CHANGED", 409);
     if (action === "inspect" || action === "identity") {
       const blockers = action === "inspect" ? await this.inspectUpgradeBlockers() : [];
-      return { pid: process.pid, serverId: identity, blockers };
+      return { pid: process.pid, serverId: identity, blockers,
+        canInterruptApprovals: typeof this.interruptUpgradeApprovals === "function" };
     }
     if (serverId !== identity || typeof operationId !== "string" || !/^[0-9a-f-]{36}$/u.test(operationId)) {
       throw deviceError("INVALID_UPGRADE", 400);
+    }
+    if (action === "interruptApprovals") {
+      if (expectedPid !== process.pid) throw deviceError("RELEASE_CHANGED", 409);
+      return { interrupted: await this.interruptUpgradeApprovals() };
     }
     if (action === "prepare") return this.maintenance.prepare(operationId, this.inspectUpgradeBlockers);
     if (action === "release") {

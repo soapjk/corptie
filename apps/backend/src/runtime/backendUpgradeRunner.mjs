@@ -109,7 +109,7 @@ async function local(path) {
 }
 
 // Only the service owner's Unix socket can prepare the maintenance lease.
-async function admin(action, buildId, serverId, operationId) {
+async function admin(action, buildId, serverId, operationId, expectedPid) {
   const { socketPath } = await local("/client/v1/host-grants/owner-endpoint");
   if (typeof socketPath !== "string" || !/^\/tmp\/corptie-enroll-[\w-]+\/owner\.sock$/u.test(socketPath)) {
     fail("gateway_unavailable");
@@ -136,7 +136,7 @@ async function admin(action, buildId, serverId, operationId) {
         });
       });
       request.on("error", reject);
-      request.end(JSON.stringify({ action, buildId, serverId, operationId }));
+      request.end(JSON.stringify({ action, buildId, serverId, operationId, expectedPid }));
     });
   } catch { fail("gateway_unavailable"); }
 }
@@ -216,6 +216,7 @@ async function inspect(checkIdle = false) {
   const identity = live && await admin(checkIdle ? "inspect" : "identity", current.buildId);
   if (identity && identity.pid !== owner.pid) fail("service_mismatch");
   const inspected = { ...base, manager, pid: owner?.pid ?? null,
+    canInterruptApprovals: identity?.canInterruptApprovals === true,
     serverId: identity?.serverId ?? null, ownershipId: owner?.ownershipId ?? null };
   if (identity?.blockers?.length) return { ...inspected, state: "busy", blockers: identity.blockers };
   return { ...inspected, state: "inspected" };
@@ -372,11 +373,7 @@ async function activate(input) {
   // Avoid interrupting it even briefly with a maintenance lease.
   const info = await inspect(true);
   if (info.state !== "inspected") fail(info.state);
-  if (info.release !== current.release || info.lastOperation === operationId ||
-      info.current.buildId !== current.current.buildId || info.current.version !== current.current.version ||
-      info.ownershipId !== current.ownershipId || info.serverId !== current.serverId ||
-      info.manager !== current.manager || info.pid !== current.pid ||
-      (expectedServerId && info.serverId && expectedServerId !== info.serverId)) fail("inspection_changed");
+  assertUpgradeTarget(info, current, operationId, expectedServerId);
   const originalMode = (await privatePath(launcher)).mode & 0o777;
   const source = await readFile(launcher, "utf8");
   const replacement = replaceRelease(source, target.buildId);
@@ -497,9 +494,28 @@ async function supervise(input, report) {
   return { state: "reconciling" };
 }
 
+export function assertUpgradeTarget(info, current, operationId, expectedServerId) {
+  if (info.release !== current.release || info.lastOperation === operationId ||
+      info.current?.buildId !== current.current.buildId || info.current?.version !== current.current.version ||
+      info.ownershipId !== current.ownershipId || info.serverId !== current.serverId ||
+      info.manager !== current.manager || info.pid !== current.pid ||
+      (expectedServerId && info.serverId && expectedServerId !== info.serverId)) fail("inspection_changed");
+}
+
+export async function waitForUpgradeTarget(input, info, owner = admin) {
+  if (info.state !== "busy" || !input.current.canInterruptApprovals || !info.canInterruptApprovals ||
+      !info.blockers?.some(b => b.kind === "active_session_turns")) return info;
+  assertUpgradeTarget(info, input.current, input.operationId, input.expectedServerId);
+  const result = await owner("interruptApprovals", info.current.buildId, info.serverId, input.operationId, info.pid);
+  // Cancellation is not proof of idleness. Let the normal terminal events
+  // settle both the turn and its queue entry before checking again.
+  return result.interrupted > 0 ? { ...info, interrupted: result.interrupted } : info;
+}
+
 export async function remoteBackendTask(input, report) {
-  if (input.action === "inspect") return inspect(input.checkIdle);
+  if (input.action === "inspect") return inspect();
   if (!uuid.test(input.operationId)) fail("invalid_request");
+  if (input.action === "wait") return waitForUpgradeTarget(input, await inspect(true));
   const metadata = verifyManifest(input.manifest, input.key, input.target, process.arch);
   if (!input.current.current.buildId && !metadata.supersedes.includes(input.current.release)) fail("release_conflict");
   await mkdir(work, { mode: 0o700, recursive: true });

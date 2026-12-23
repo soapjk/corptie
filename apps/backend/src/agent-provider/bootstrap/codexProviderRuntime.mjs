@@ -593,6 +593,21 @@ export class CodexProviderRuntime {
     request.finish({ outcome: { outcome: "selected", optionId: option.id } });
   }
   expirePermissions(id) { for (const request of this.serverRequestsByThread.get(id)?.values() ?? []) request.abort(); }
+
+  interruptApprovalTurns() {
+    const stops = [];
+    for (const [id, requests] of this.serverRequestsByThread) {
+      const turn = this.sessions.get(id)?.turn;
+      // Forms share this map with permissions. Only an unresolved permission
+      // owned by the current prompt authorizes a stop, never a saved status.
+      if (!turn) continue;
+      const permissions = [...requests.values()].filter(r => r.finish && r.item.turnId === turn.id);
+      if (!permissions.length) continue;
+      stops.push(this.interruptTurn(id, turn.id));
+      for (const request of permissions) request.abort();
+    }
+    return stops;
+  }
   // Resume restores the thread, not the previous process's prompt handle.
   // Only the owning connection can distinguish idle from unloaded. Never
   // start a fresh client to query status or cancel an unidentified prompt.
