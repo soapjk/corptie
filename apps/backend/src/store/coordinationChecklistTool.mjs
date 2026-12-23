@@ -1,6 +1,6 @@
 export function executeChecklistTool(service, input) {
-  const { task, logical, session, ownerLogicalSessionId,instructionId,planId,sourceOperationId } = service.scope(input.context);
   const args = input.arguments ?? {};
+  const { task, logical, session, ownerLogicalSessionId, planId, sourceOperationId } = service.scope(input.context, args);
   const compact = result => {
     const value = result.checklist;
     const offset = args.action === "get" ? args.offset ?? 0 : 0;
@@ -11,7 +11,10 @@ export function executeChecklistTool(service, input) {
       remaining: result.remaining.slice(0, 8),
       nextOffset: offset + limit < value.steps.length ? offset + limit : null };
   };
-  if (args.action === "get") return compact(service.result(service.read(task.id,(args.planId??planId)?{planId:args.planId??planId}:{}) ?? { steps: [], revision: 0, lifecycle: "not_created" }));
-  return compact(service.mutate(task.id, {...args,...(!args.planId&&planId&&args.action!=='create'?{planId}:{})}, { model: true, logicalSessionId: logical.logicalSessionId,ownerLogicalSessionId,instructionId,sourceOperationId,
+  if (args.action === "get") {
+    const plan = service.read(task.id, { planId: args.planId ?? planId });
+    return compact(service.result(plan ?? { steps: [], revision: 0, lifecycle: "not_created" }));
+  }
+  return compact(service.mutate(task.id, args, { model: true, logicalSessionId: logical.logicalSessionId, ownerLogicalSessionId, sourceOperationId,
     turnId: session.external?.activeTurnId ?? session.rawStatus?.activeTurnId, bindingId: logical.activeBinding.bindingId }));
 }

@@ -2,7 +2,8 @@ import Foundation
 
 public struct ExecutionChecklistCommand: Encodable, Sendable {
     public var action: String
-    public var expectedRevision: Int
+    public let planId: String
+    public let expectedRevision: Int
     public var operationId: String
     public var itemId: String?
     public var text: String?
@@ -13,10 +14,9 @@ public struct ExecutionChecklistCommand: Encodable, Sendable {
     public var itemIds: [String]?
     public var workerSessionId: String?
     public var dispatchId: String?
-    public var planId: String? = nil
-    public init(action: String, revision: Int, itemID: String? = nil, text: String? = nil,
+    public init(action: String, planID: String, revision: Int, itemID: String? = nil, text: String? = nil,
                 condition: String? = nil, status: String? = nil, reason: String? = nil, position: Int? = nil, itemIDs: [String]? = nil, workerSessionID: String? = nil, dispatchID: String? = nil) {
-        self.action = action; expectedRevision = revision; operationId = UUID().uuidString
+        self.action = action; planId = planID; expectedRevision = revision; operationId = UUID().uuidString
         itemId = itemID; self.text = text; self.condition = condition; self.status = status
         self.reason = reason; self.position = position
         self.itemIds = itemIDs; self.workerSessionId = workerSessionID; self.dispatchId = dispatchID

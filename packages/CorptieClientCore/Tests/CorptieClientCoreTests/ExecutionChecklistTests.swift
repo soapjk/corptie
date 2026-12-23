@@ -39,11 +39,12 @@ struct ExecutionChecklistTests {
     }
 
     @Test func mutationPreservesOperationIdentityForSafeRetry() throws {
-        let command = ExecutionChecklistCommand(action: "status", revision: 7, itemID: "item:one", status: "pending")
+        let command = ExecutionChecklistCommand(action: "status", planID: "plan:one", revision: 7, itemID: "item:one", status: "pending")
         let first = try JSONEncoder().encode(command), second = try JSONEncoder().encode(command)
         let firstObject = try #require(JSONSerialization.jsonObject(with: first) as? NSDictionary)
         let secondObject = try #require(JSONSerialization.jsonObject(with: second) as? NSDictionary)
         #expect(firstObject == secondObject)
+        #expect(firstObject["planId"] as? String == "plan:one")
         #expect(firstObject["expectedRevision"] as? Int == 7)
         #expect(firstObject["workerSessionId"] == nil)
     }
@@ -54,7 +55,7 @@ struct ExecutionChecklistTests {
         #expect(plan.steps[0].assignment?.workerSessionId == "logical:child")
         #expect(plan.steps[0].assignment?.destinationSessionID == "logical:child")
         #expect(plan.steps[1].assignment == nil)
-        let command = ExecutionChecklistCommand(action: "assign", revision: 1, itemIDs: ["one", "two"], dispatchID: "dispatch:one")
+        let command = ExecutionChecklistCommand(action: "assign", planID: plan.planId, revision: plan.revision, itemIDs: ["one", "two"], dispatchID: "dispatch:one")
         let fields = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(command)) as? [String: Any])
         #expect(fields["itemIds"] as? [String] == ["one", "two"])
         #expect(fields["dispatchId"] as? String == "dispatch:one")
@@ -77,9 +78,7 @@ struct ExecutionChecklistTests {
 
     @Test func checklistCommandsPinOwnerPlanRevisionAndOperationAcrossTransports() async throws {
         let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1")!)
-        var mutation = ExecutionChecklistCommand(action: "status", revision: 7, itemID: "item:one", status: "completed")
-        mutation.planId = "checklist:stable"
-        let command = mutation
+        let command = ExecutionChecklistCommand(action: "status", planID: "checklist:stable", revision: 7, itemID: "item:one", status: "completed")
         for route in [ClientDetailAPI.Route.desktop, .pairedDevice] {
             for scenario in ["match", "wrongEnvelope", "wrongOwner", "wrongPlan", "taskOnly"] {
                 let transport = BackendTransport(endpoint: endpoint, data: { request in

@@ -13,6 +13,7 @@ import { workspaceDynamicTools } from "../src/runtime/workspaceDynamicTools.mjs"
 import { executionChecklistDynamicTools, callExecutionChecklistTool } from "../src/application/executionChecklistDynamicTools.mjs";
 import { handleSessionToolHttpRequest } from "../src/application/sessionToolHttpApi.mjs";
 import { sessionToolTestAuthority } from "./helpers/sessionToolTestAuthority.mjs";
+import { migrateWorkerFixture, retireWorkerFixture } from "./helpers/sessionIdentityFixture.mjs";
 import { createSessionToolBindingProjection } from "../src/application/sessionToolBindingProjection.mjs";
 import { createSessionToolContextResolver } from "../src/application/sessionToolScope.mjs";
 import { collaborationMcpEnvironment } from "../src/utils/collaborationRuntime.mjs";
@@ -20,17 +21,13 @@ import { collaborationMcpEnvironment } from "../src/utils/collaborationRuntime.m
 async function fixture(t, providerId) {
   const dir = await mkdtemp(join(tmpdir(), "session-tool-contract-"));
   const store = new CorptieStore({ dataRoot: dir, dbPath: join(dir, "test.sqlite"), configPath: join(dir, "config.json"), manageProcessEnvironment: false });
-  await store.initialize({ resolveDataPath: false });
+  await store.initialize({ resolveDataPath: false, performMigrations: false, initializeRuntimeIndexes: false });
   t.after(async () => { await store.close(); await rm(dir, { recursive: true, force: true }); });
-  const agent = store.createAgent({ name: "ContractWorker" });
-  const project = store.createProject({ name: "Contracts", contributorAgentIds: [agent.agentId] });
-  const task = store.createWorkerSession({ id: "logical:contract", projectId: project.id, title: "Tool_contract", mainAgentId: agent.agentId });
   const sessionId = "session:contract";
-  store.createSession({ id: sessionId, agentId: agent.agentId, title: "Contract", provider: providerId,
-    projectId: project.id, workerSessionId: task.id, sessionKind: "worker", raw: { activeTurnId: "turn:contract" } });
-  store.createLogicalSessionRoute({ logicalSessionId: "logical:contract", legacySessionId: sessionId,
+  const { agent, task } = migrateWorkerFixture(store, { sessionId, provider: providerId, turnId: "turn:contract" });
+  store.createLogicalSessionRoute({ logicalSessionId: task.id, legacySessionId: sessionId,
     providerThreadId: "thread:contract", providerSessionId: "native:contract", providerId, boundCwd: "/tmp", sessionName: "Contract" });
-  const logical = store.getLogicalSession("logical:contract");
+  const logical = store.getLogicalSession(task.id);
   const bindingId = logical.activeBinding.bindingId;
   const checklist = { store: projectWorkspaceTestStore(store) };
   const workspace = createWorkspaceSessionToolAuthority({ store, collaborationCore: {}, getSessionWorkspaceOperations: () => ({
@@ -118,30 +115,37 @@ test("fixed gateway scope reads current SQLite rows once per resolution and neve
   assert.ok(measurements[1].reads > 0 && measurements[1].reads < measurements[0].reads);
 });
 
-for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
+for (const provider of ["codex-app-server", "claude-sdk", "openclacky", "antigravity"]) {
   test(`Provider evidence → authority → catalog → domain contract (${provider})`, async t => {
     const f = await fixture(t, provider);
-    assert.deepEqual(await f.invoke("corptie_project_code_snapshot"), { logicalSessionId: "logical:contract", cancelled: false });
-    assert.deepEqual(await f.invoke("corptie_list_workspaces"), { logicalSessionId: "logical:contract", workerSessionId: f.task.id });
+    assert.notEqual(f.sessionId, f.task.id);
+    assert.deepEqual(await f.invoke("corptie_project_code_snapshot"), { logicalSessionId: f.task.id, cancelled: false });
+    assert.deepEqual(await f.invoke("corptie_list_workspaces"), { logicalSessionId: f.task.id, workerSessionId: f.task.id });
     const plan = await f.invoke("corptie_execution_checklist_manage", { action: "get" });
     assert.equal(plan.checklist.lifecycle, "not_created");
+    const checklist = args => f.invoke(TOOL_RESTRICTED_GATEWAY, { tool:"corptie_execution_checklist_manage", arguments:args });
+    const { checklist: created } = await checklist({ action:"create", operationId:"create", expectedRevision:0, steps:[{text:"Work"}] });
+    const update = { action:"status", operationId:"finish", expectedRevision:created.revision, itemId:created.steps[0].stepId, status:"completed" };
+    await assert.rejects(checklist(update), { code:"TOOL_ARGUMENT_SCHEMA_INVALID" });
+    assert.equal((await checklist({...update,planId:created.planId})).checklist.completedCount, 1);
     const gateway = await f.invoke(TOOL_RESTRICTED_GATEWAY, {
       tool: "corptie_project_code_snapshot", arguments: {}
     });
-    assert.equal(gateway.logicalSessionId, "logical:contract");
+    assert.equal(gateway.logicalSessionId, f.task.id);
     assert.equal(f.domainCalls(), 2);
     await assert.rejects(f.invoke("corptie_project_code_search", { query: 42 }), { code: "TOOL_ARGUMENT_SCHEMA_INVALID" });
-    assert.equal((await f.invoke("corptie_project_code_snapshot", {}, { actorId: "foreign" })).logicalSessionId, "logical:contract");
+    assert.equal((await f.invoke("corptie_project_code_snapshot", {}, { actorId: "foreign" })).logicalSessionId, f.task.id);
     assert.equal(f.domainCalls(), 3);
-    f.store.db.run("UPDATE logical_sessions SET legacy_session_id=NULL WHERE session_kind='worker' AND logical_session_id=?", [f.task.id]);
-    await assert.rejects(f.invoke("corptie_project_code_snapshot"), { code: "SESSION_TOOL_EXECUTION_FORBIDDEN" });
+    retireWorkerFixture(f.store, f.sessionId);
+    await assert.rejects(f.invoke("corptie_project_code_snapshot"), { code: "SESSION_TOOL_SCOPE_REQUIRED" });
+    await assert.rejects(checklist({action:"get",planId:created.planId}), { code:"SESSION_TOOL_SCOPE_REQUIRED" });
     assert.equal(f.domainCalls(), 3);
   });
 
   for (const boundary of ["Provider observation", "Skill definitions", "catalog revision"]) {
     test(`catalog reauthorizes after asynchronous ${boundary} (${provider})`, async t => {
       const f = await fixture(t, provider);
-      const revoke = () => f.store.db.run("UPDATE logical_sessions SET legacy_session_id=NULL WHERE session_kind='worker' AND logical_session_id=?", [f.task.id]);
+      const revoke = () => retireWorkerFixture(f.store, f.sessionId);
       let skillCalls = 0;
       f.host.coordinator.observeGeneratedMcpToolsList = async () => {
         await Promise.resolve();
@@ -161,7 +165,7 @@ for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
         }
       };
       await assert.rejects(f.host.observeGeneratedMcpToolsList({ actorId: f.agent.agentId, evidence: f.evidence }),
-        { code: "SESSION_TOOL_EXECUTION_FORBIDDEN" });
+        { code: "SESSION_TOOL_SCOPE_REQUIRED" });
       assert.equal(skillCalls, boundary === "Provider observation" ? 0 : 1);
     });
   }

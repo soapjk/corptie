@@ -3146,8 +3146,11 @@ for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
     const logical = f.store.getLogicalSessionByLegacySessionId(f.source.sessionId);
     const context = { logicalSessionId: logical.logicalSessionId, bindingId: f.source.providerBindingId, turnId: "parent-turn" };
     let serial = 0;
-    const update = input => checklist.mutate(f.parent.id, { operationId: `link:${++serial}`,
-      expectedRevision: checklist.read(f.parent.id)?.revision ?? 0, ...input }, context);
+    const update = input => {
+      const plan = checklist.read(f.parent.id);
+      return checklist.mutate(f.parent.id, { operationId: `link:${++serial}`, planId: plan?.planId,
+        expectedRevision: plan?.revision ?? 0, ...input }, context);
+    };
     update({ action: "create", steps: [{ text: "API" }, { text: "UI" }, { text: "Final verification" }] });
     const steps = checklist.read(f.parent.id).steps;
     const receipt = (await f.coordinator.acceptDispatch(f.source, { items: [f.item("api"), f.item("ui")] }));
