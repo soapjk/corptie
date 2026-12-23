@@ -213,7 +213,6 @@ export const platformDynamicTools = Object.freeze([
       session_id: id("Exact logical or Provider Session id."), project_id: id("Explicit target Project id."),
       agent_id: id("Role resource used to configure a Worker Session; never a message recipient."),
       worker_session_id: id("Target TaskSession id."), title: { type: "string", minLength: 1 },
-      priority: { type: "string", enum: ["low", "medium", "high", "urgent"] },
       provider_id: id("Provider resource for Worker Session creation."),
       logical_session_id: id("Authoritative logical Session from the current direct-user evidence block."),
       user_message_event_id: id("Authoritative direct-user message event id from the current turn."),

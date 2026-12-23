@@ -2764,12 +2764,12 @@ struct MobileMessageBubble: View {
             ConversationForkSheet(selection: selection, localize: PadL10n, load: {
                 let api = ClientSessionForkAPI(transport: try await connection.transport(), route: .pairedDevice)
                 return try await api.preview($0)
-            }) { source, requestID, binding, title, priority in
+            }) { source, requestID, binding, title in
                 let scope = connection.operationScope
                 do {
                     let api = ClientSessionForkAPI(transport: try await connection.transport(), route: .pairedDevice)
                     let created = try await api.create(source, requestID: requestID, sourceBindingID: binding,
-                        title: title, priority: priority, returning: ClientSessionForkAPI.Created.self)
+                        title: title, returning: ClientSessionForkAPI.Created.self)
                     connection.operationNotifications.complete(.init(category: .environment, outcome: .succeeded,
                         name: "Session fork", summary: title, sessionID: created.sessionID), expectedScope: scope)
                 } catch {

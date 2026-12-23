@@ -116,7 +116,7 @@ export class SessionOwnershipRepository {
       (${current} AND l.session_kind='worker' AND s.archived=0 AND l.archived=0
         AND l.deletion_status IS NULL AND l.creation_state='ready' AND l.transition_state IS NULL) AS isCurrentWorker,
       l.parent_logical_session_id AS parentLogicalSessionId,l.parent_logical_session_id AS parentWorkerSessionId,
-      l.session_kind AS sessionKind,l.priority,l.role_id AS mainAgentId,l.auto_title_enabled AS autoTitleEnabled,
+      l.session_kind AS sessionKind,l.role_id AS mainAgentId,l.auto_title_enabled AS autoTitleEnabled,
       l.ownership_revision AS ownershipRevision,l.revision,l.creation_state AS creationState,l.deletion_status AS deletionStatus,
       l.coordination_enabled AS coordinationEnabled,l.updated_at AS updatedAt,
       COALESCE(s.status,l.execution_status) AS executionStatus,
@@ -194,7 +194,7 @@ export class SessionOwnershipRepository {
   }
 
   patchOwnedSessionMetadata(logicalSessionId, input, expectedRoutingVersion) {
-    const columns = { title: 'title', priority: 'priority',
+    const columns = { title: 'title',
       mainAgentId: 'role_id', autoTitleEnabled: 'auto_title_enabled', coordinationEnabled: 'coordination_enabled', archived: 'archived' };
     const titleSessionId = input?.titleSessionId;
     if (titleSessionId !== undefined && (typeof titleSessionId !== 'string' || !titleSessionId.trim() || typeof input.title !== 'string'))
@@ -204,7 +204,6 @@ export class SessionOwnershipRepository {
       throw Object.assign(new Error('INVALID_SESSION_COMMAND'), { statusCode: 400 });
     for (const [key,value] of entries) {
       const valid = key === 'title' ? typeof value === 'string' && value.trim().length > 0 && value.length <= 512
-        : key === 'priority' ? ['low','medium','high','urgent'].includes(value)
         : key === 'mainAgentId' ? value === null || typeof value === 'string' && value.length > 0
         : typeof value === 'boolean';
       if (!valid) throw Object.assign(new Error('INVALID_SESSION_COMMAND'), { statusCode: 400 });
@@ -323,7 +322,7 @@ export class SessionOwnershipRepository {
       l.project_id AS projectId,l.title,l.lifecycle_state AS lifecycleState,
       l.parent_logical_session_id AS parentLogicalSessionId,l.parent_logical_session_id AS parentWorkerSessionId,
       l.session_kind AS sessionKind,l.routing_version AS routingVersion,l.role_id AS mainAgentId,
-      l.priority,l.auto_title_enabled AS autoTitleEnabled,l.coordination_enabled AS coordinationEnabled,
+      l.auto_title_enabled AS autoTitleEnabled,l.coordination_enabled AS coordinationEnabled,
       l.created_at AS createdAt,l.updated_at AS updatedAt,l.revision,l.ownership_revision AS ownershipRevision,
       s.sort_at AS sortAt,l.archived,COALESCE(s.status,l.execution_status) AS executionStatus`;
     const source = `FROM logical_sessions l JOIN sessions s ON s.id=l.legacy_session_id

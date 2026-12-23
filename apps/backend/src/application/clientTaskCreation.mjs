@@ -2,11 +2,10 @@ import { createHash } from "node:crypto";
 import { requireSessionOwner } from "./clientSessionOwnershipCommands.mjs";
 import { deviceError, pairedDeviceActor } from "./clientDeviceAuthority.mjs";
 import { validateWorkerSessionInput } from "../domain/projectTaskValidation.mjs";
-import { TASK_PRIORITIES } from "../domain/taskToolSchema.mjs";
 import { taskHierarchyCapabilities } from "./taskHierarchyService.mjs";
 import { normalizeSelection } from "../utils/newSessionDefaults.mjs";
 
-const legacyTaskFields = ["projectId", "title", "priority", "mainAgentId"];
+const legacyTaskFields = ["projectId", "title", "mainAgentId"];
 const taskFields = [...legacyTaskFields, "parentLogicalSessionId"];
 const providerFields = ["providerId", "model", "reasoningLevel"];
 const legacyFields = ["requestId", ...legacyTaskFields, ...providerFields];
@@ -76,8 +75,7 @@ export async function clientWorkerSessionCreationCatalog(api, identity, sourceID
     defaultProviderId: options.configuredDefaultProviderId
       ?? (providers.some(row => row.id === options.defaultProviderId && row.available) ? options.defaultProviderId : null),
     models, currentModel: typeof options.currentModel === "string" ? options.currentModel : null,
-    currentReasoningLevel: typeof options.currentReasoningLevel === "string" ? options.currentReasoningLevel : null,
-    priorities: [...TASK_PRIORITIES] };
+    currentReasoningLevel: typeof options.currentReasoningLevel === "string" ? options.currentReasoningLevel : null };
   if (Buffer.byteLength(JSON.stringify(result)) > 1024 * 1024) throw deviceError("CATALOG_TOO_LARGE", 413);
   return result;
 }
@@ -106,7 +104,7 @@ export async function createClientWorkerSession(api, identity, sourceID, input, 
   // Keep the positional receipt format for requests that already omitted the
   // retired fields. Retired keys are rejected above, never persisted again.
   const fingerprint = createHash("sha256").update(JSON.stringify([direct ? null : sourceID, "create_task",
-    ...(input.parentLogicalSessionId ? fields : legacyFields).flatMap(key => key === "title" ? [input[key] ?? null, null, null, null] : [input[key] ?? null])])).digest("hex");
+    ...(input.parentLogicalSessionId ? fields : legacyFields).flatMap(key => key === "title" ? [input[key] ?? null, null, null, null, null] : [input[key] ?? null])])).digest("hex");
   const existing = await api.messageStore.readClientCommandReceipt(identity.deviceId, input.requestId);
   if (existing) {
     if (existing.payload_hash !== fingerprint) throw deviceError("IDEMPOTENCY_CONFLICT", 409);

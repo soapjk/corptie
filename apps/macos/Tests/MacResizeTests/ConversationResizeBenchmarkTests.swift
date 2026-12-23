@@ -3013,7 +3013,7 @@ extension ConversationResizeBenchmarkTests {
                 let workerSessionID = project.id + ":task:\(index)"
                 let rowID = workerSessionID + ":session"
                 let date = "2026-12-01"
-                var task = CorptieWorkerSession(id: workerSessionID, projectId: project.id, title: "Sidebar task \(index)", priority: "medium",
+                var task = CorptieWorkerSession(id: workerSessionID, projectId: project.id, title: "Sidebar task \(index)",
                     lifecycleState: "in_progress", mainRoleId: nil, currentSessionId: rowID, executionStatus: "idle",
                     createdAt: date, updatedAt: date)
                 task.logicalSessionId = rowID

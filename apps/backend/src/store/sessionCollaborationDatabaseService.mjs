@@ -6,10 +6,7 @@ import { collaborationScope, coordinationScope, assertCollaborationCreationSourc
 import { createHash, randomUUID } from "node:crypto";
 import { isMainThread } from "node:worker_threads";
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
-import {
-  COLLABORATION_RELATION_TYPES,
-  TASK_PRIORITIES
-} from "../domain/taskToolSchema.mjs";
+import { COLLABORATION_RELATION_TYPES } from "../domain/taskToolSchema.mjs";
 import { projectSessionStartupDomainHandlers } from "./projectSessionStartupDomain.mjs";
 import { authorizeDirectUserTaskCreation } from "../application/directUserTaskCreationAuthorization.mjs";
 import { validateEntityName, validateWorkerSessionInput } from "../domain/projectTaskValidation.mjs";
@@ -139,7 +136,7 @@ export class SessionCollaborationDatabaseService {
     const keys = new Set();
     for (const item of input.items) {
       if (!item || typeof item !== "object" || Array.isArray(item)) throw coded("INVALID_TASK_BATCH_ITEM", "Every batch item must be an object.", 400);
-      assertKnown(item, ["title", "priority", "agentId",
+      assertKnown(item, ["title", "agentId",
         "providerId", "artifactReference", "fileReference", "idempotencyKey"]);
       const key = required(item.idempotencyKey, "items[].idempotencyKey");
       if (keys.has(key)) throw coded("DUPLICATE_TASK_BATCH_KEY", "Each child Task must have a distinct stable idempotency key.", 400);
@@ -226,7 +223,7 @@ export class SessionCollaborationDatabaseService {
   // Internal metadata primitive retained for existing callers. Transport uses
   // createWorkerSessionAndSession; child persistence additionally requires prepared intent.
   createWorkerSession(metadata, actorId, input = {}, creationAuthorization = null, prepared = null) {
-    assertKnown(input, ["title", "priority", "agentId",
+    assertKnown(input, ["title", "agentId",
       "parentWorkerSessionId",
       "providerId", "artifactReference", "fileReference", "logicalSessionId",
       "userMessageEventId", "userMessageSequence", "turnId", "idempotencyKey"]);
@@ -272,8 +269,6 @@ export class SessionCollaborationDatabaseService {
       artifactId: artifactReference.artifactId, relation: artifactReference.relation, required: artifactReference.required,
       versionPolicy: artifactReference.versionPolicy, version: artifactReference.pinnedVersion, hash: artifactReference.pinnedHash
     };
-    const priority = optional(input.priority) ?? "medium";
-    if (!TASK_PRIORITIES.includes(priority)) throw coded("INVALID_PRIORITY", `Unsupported Task priority: ${priority}`);
     let item;
     this.store.runInTransaction(() => {
       if (creationAuthorization && !input.parentWorkerSessionId) {
@@ -282,8 +277,6 @@ export class SessionCollaborationDatabaseService {
       item = this.projectService.createWorkerSession(prepared?.taskInput ?? {
         projectId: scope.session.projectId,
         title,
-
-        priority,
         lifecycleState: "todo",
         mainAgentId: targetAgentId
       }, {
@@ -333,7 +326,7 @@ export class SessionCollaborationDatabaseService {
   }
 
   #creationIntent(scope, input, authorization) {
-    assertKnown(input, ["title", "priority", "agentId", "providerId",
+    assertKnown(input, ["title", "agentId", "providerId",
       "parentWorkerSessionId", "artifactReference", "fileReference", "logicalSessionId",
       "userMessageEventId", "userMessageSequence", "turnId", "idempotencyKey"]);
     this.#assertCreationSource(scope);
@@ -343,8 +336,7 @@ export class SessionCollaborationDatabaseService {
     const agentId = required(input.agentId, "agentId");
     this.#requireContributor(scope.session.projectId, agentId);
     const taskInput = validateWorkerSessionInput({ projectId: scope.session.projectId, title: validateEntityName(input.title, "title", "Task"),
-
-      priority: input.priority ?? "medium", mainAgentId: agentId, parentWorkerSessionId: input.parentWorkerSessionId ?? null });
+      mainAgentId: agentId, parentWorkerSessionId: input.parentWorkerSessionId ?? null });
     if (input.artifactReference != null && input.fileReference != null) throw coded("TASK_REFERENCE_CONFLICT", "Choose one creation reference.", 400);
     const request = { ...taskInput, providerId: optional(input.providerId),
       referenceFingerprint: fingerprintCreationReference(input), eventId: authorization.eventId };
@@ -377,7 +369,7 @@ export class SessionCollaborationDatabaseService {
       // as a child or silently accept changed persisted definition fields.
       if (intent.taskInput.parentWorkerSessionId || prior.parent_logical_session_id || prior.project_id !== scope.session.projectId
         || prior.title !== intent.taskInput.title
-        || prior.priority !== intent.taskInput.priority || prior.role_id !== intent.taskInput.mainAgentId
+        || prior.role_id !== intent.taskInput.mainAgentId
         || (prior.creation_reference_fingerprint ?? null) !== intent.request.referenceFingerprint) throw coded("IDEMPOTENCY_CONFLICT", "Legacy creation intent cannot be changed.", 409);
     }
     if (prior.archived || prior.deletion_status) throw coded("TASK_PARENT_UNAVAILABLE", "Created Task is no longer available.", 409);
@@ -520,16 +512,14 @@ export class SessionCollaborationDatabaseService {
       requireAccess(scope,"create_child");
       if (request.workerSessionId !== null) throw coded("INVALID_DISPATCH", "create cannot target an existing Task.", 400);
       const creation = item.creation ?? {};
-      assertKnown(creation, ["title", "priority", "roleId", "providerId", "artifactReference", "fileReference"]);
+      assertKnown(creation, ["title", "roleId", "providerId", "artifactReference", "fileReference"]);
       const roleId = required(creation.roleId ?? scope.parent.role_id, "roleId");
       if (!replay) this.#requireContributor(scope.session.projectId, roleId);
-      const normalized = validateWorkerSessionInput({ title: creation.title, projectId: scope.parent.project_id, mainAgentId: roleId,
-           priority: creation.priority ?? "medium" });
+      const normalized = validateWorkerSessionInput({ title: creation.title, projectId: scope.parent.project_id, mainAgentId: roleId });
       if (!replay && creation.artifactReference != null) this.#prepareArtifactReference(scope, creation.artifactReference);
       if (!replay && creation.fileReference != null) this.#prepareFileReference(scope, creation.fileReference);
       if (creation.artifactReference && creation.fileReference) throw coded("TASK_REFERENCE_CONFLICT", "Choose one reference.", 400);
-      request.creation = { title: normalized.title,
-         priority: normalized.priority, roleId,
+      request.creation = { title: normalized.title, roleId,
         ...(creation.providerId ? { providerId: creation.providerId } : {}),
         ...(creation.artifactReference ? { artifactReference: creation.artifactReference } : {}),
         ...(creation.fileReference ? { fileReference: creation.fileReference } : {}) };
@@ -739,8 +729,6 @@ export class SessionCollaborationDatabaseService {
         id: `session:${randomUUID()}`,
         projectId: targetProjectId,
         title: request.title,
-
-        priority: "medium",
         lifecycleState: "todo",
         mainAgentId: agent.agentId
       }, {

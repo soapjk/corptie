@@ -135,7 +135,7 @@ const command = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('approval'), itemId: id, optionId: id })
 ])
 const create = z.strictObject({ projectId: id.nullable(), title: key.trim().min(1), providerId: id, agentId: id,
-  model: key.max(200).optional(), priority: key.optional(), requestId: request })
+  model: key.max(200).optional(), requestId: request })
 type Context = { hub: Hub; reader: number; label?: Boot['label']; win: BrowserWindow; key: string | null }
 type Operation = Exclude<keyof Desktop, 'onEvent'>
 const threads = new Set<Operation>(['acknowledge','subscribe','unsubscribe','history','quick','composer','command','initialPermissions',

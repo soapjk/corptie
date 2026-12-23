@@ -117,10 +117,10 @@ test("management projections are available to every paired device and mirror the
     const management = await api.workerSessionManagement(workerSessions, f.task.id);
     assert.equal(management.schemaVersion, 1);
     assert.deepEqual(management.workerSession, { id: f.task.id, logicalSessionId: f.task.id, workerSessionId: f.task.id, projectId: "work:test", title: "Worker",
-       priority: "medium", lifecycleState: "todo", archived: false,
+      lifecycleState: "todo", archived: false,
       autoTitleEnabled: true, coordinationEnabled: false, mainAgentId: "agent:test", deletionStatus: null });
     assert.deepEqual(management.agents, [{ id: "agent:test", name: "Test" }]);
-    assert.deepEqual(management.priorities, ["low", "medium", "high", "urgent"]);
+    assert.equal("priorities" in management, false);
     assert.deepEqual(management.actions, {
       rename: { available: true, reason: null }, edit: { available: true, reason: null }, restart: { available: true, reason: null },
       archive: { available: true, reason: null }, unarchive: { available: false, reason: "TASK_NOT_ARCHIVED" }, delete: { available: true, reason: null } });
@@ -186,7 +186,7 @@ test("task commands validate closed DTOs before any receipt is journaled", async
     const bad = [
       ["update", { requestId: "short", title: "X" }], ["update", { requestId: "req_00000001" }],
       ["update", { requestId: "req_00000001", title: "bad name!" }], ["update", { requestId: "req_00000001", title: "" }],
-      ["update", { requestId: "req_00000001", priority: "critical" }], ["update", { requestId: "req_00000001", executionStatus: "running" }],
+      ["update", { requestId: "req_00000001", title: "Renamed", priority: "high" }], ["update", { requestId: "req_00000001", executionStatus: "running" }],
       ["update", { requestId: "req_00000001", lifecycleState: "done" }], ["update", { requestId: "req_00000001", description: "x".repeat(16_001) }],
       ["update", { requestId: "req_00000001", autoTitleEnabled: "false" }],
       ["archive", { requestId: "req_00000001", archived: "yes" }], ["archive", { requestId: "req_00000001" }],
@@ -214,16 +214,16 @@ test("commands dispatch through shared services once, replay receipts and classi
   const f = await fixture();
   try {
     const api = f.make();
-    const update = await api.workerSessionCommand(workerSessions, f.task.id, "update", { requestId: "req_update_1", title: "Renamed", priority: "high", autoTitleEnabled: false });
+    const update = await api.workerSessionCommand(workerSessions, f.task.id, "update", { requestId: "req_update_1", title: "Renamed", autoTitleEnabled: false });
     assert.equal(update.status, "completed");
     assert.equal(update.kind, "worker_session_update");
     assert.deepEqual(update.entityResult, { workerSessionId: f.task.id, title: "Renamed" });
     assert.equal(update.workerSessionResult, undefined);
-    assert.equal(f.store.getWorkerSession(f.task.id).priority, "high");
+    assert.equal("priority" in f.store.getWorkerSession(f.task.id), false);
     assert.equal(f.store.getWorkerSession(f.task.id).auto_title_enabled, 0);
-    assert.deepEqual(f.calls.pop(), ["updateWorkerSession", f.task.id, { title: "Renamed", autoTitleEnabled: false, priority: "high" }]);
+    assert.deepEqual(f.calls.pop(), ["updateWorkerSession", f.task.id, { title: "Renamed", autoTitleEnabled: false }]);
     // Same request replays the receipt; a changed payload is a conflict; neither re-dispatches.
-    assert.deepEqual(await f.make().workerSessionCommand(workerSessions, f.task.id, "update", { requestId: "req_update_1", title: "Renamed", priority: "high", autoTitleEnabled: false }), update);
+    assert.deepEqual(await f.make().workerSessionCommand(workerSessions, f.task.id, "update", { requestId: "req_update_1", title: "Renamed", autoTitleEnabled: false }), update);
     await assert.rejects(async () => api.workerSessionCommand(workerSessions, f.task.id, "update", { requestId: "req_update_1", title: "Other" }), { code: "IDEMPOTENCY_CONFLICT", status: 409 });
     assert.equal(f.calls.length, 0);
     assert.deepEqual(await api.receipt(workerSessions, "req_update_1"), update);

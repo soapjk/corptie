@@ -118,7 +118,6 @@ struct CorptieWorkerSession: Identifiable, Codable, Hashable {
     var parentWorkerSessionId: String? = nil
     var hierarchy: TaskHierarchySummary? = nil
     var title: String
-    var priority: String
     var lifecycleState: String
     var autoTitleEnabled: Bool? = nil
     var coordinationEnabled: Bool? = nil
@@ -148,7 +147,6 @@ struct CorptieWorkerSession: Identifiable, Codable, Hashable {
         case parentWorkerSessionId
         case hierarchy
         case title
-        case priority
         case lifecycleState
         case autoTitleEnabled
         case coordinationEnabled
@@ -177,7 +175,7 @@ struct CorptieWorkerSession: Identifiable, Codable, Hashable {
 extension CorptieWorkerSession {
     init(hierarchyTask item: ClientWorkerSession, existing: CorptieWorkerSession?) {
         self = existing ?? CorptieWorkerSession(id: item.id, projectId: item.projectId, title: item.title,
-            priority: item.priority ?? "medium", lifecycleState: item.lifecycleState,
+            lifecycleState: item.lifecycleState,
             createdAt: item.createdAt ?? item.updatedAt, updatedAt: item.updatedAt)
         sessionPurpose = item.sessionPurpose
         processingSource = item.processingSource
@@ -187,7 +185,6 @@ extension CorptieWorkerSession {
         parentWorkerSessionId = item.parentWorkerSessionId
         hierarchy = item.hierarchy
         title = item.title
-        priority = item.priority ?? priority
         lifecycleState = item.lifecycleState
         executionStatus = item.executionStatus
         mainRoleId = item.mainAgentId
@@ -212,7 +209,6 @@ extension CorptieWorkerSession {
             logicalSessionID: values.decodeIfPresent(String.self, forKey: .parentLogicalSessionId))
         hierarchy = try values.decodeIfPresent(TaskHierarchySummary.self, forKey: .hierarchy)
         title = try values.decode(String.self, forKey: .title)
-        priority = try values.decode(String.self, forKey: .priority)
         lifecycleState = try values.decode(String.self, forKey: .lifecycleState)
         autoTitleEnabled = try values.decodeIfPresent(Bool.self, forKey: .autoTitleEnabled)
         coordinationEnabled = try values.decodeIfPresent(Bool.self, forKey: .coordinationEnabled)
@@ -261,7 +257,6 @@ struct WorkerManagementReceipt: Decodable {
     let logicalSessionId: String
     let projectId: String
     let title: String
-    let priority: String
     let mainAgentId: String?
     let autoTitleEnabled: Bool
     let coordinationEnabled: Bool
@@ -272,7 +267,6 @@ struct WorkerManagementReceipt: Decodable {
               projectId == current.projectId else { throw ClientConnectionError.invalidResponse }
         var result = current
         if changes.title != nil { result.title = title }
-        if changes.priority != nil { result.priority = priority }
         if changes.mainRoleId != nil { result.mainRoleId = mainAgentId }
         if changes.autoTitleEnabled != nil { result.autoTitleEnabled = autoTitleEnabled }
         if changes.coordinationEnabled != nil { result.coordinationEnabled = coordinationEnabled }

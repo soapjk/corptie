@@ -30,6 +30,7 @@ function assertFinalSchema(db) {
   assert.deepEqual(db.all("SELECT name FROM sqlite_temp_schema WHERE name GLOB 'v49_*'"),[]);
   const columns = table => db.all(`PRAGMA table_info(${table})`).map(row=>row.name);
   assert.ok(!columns("logical_sessions").includes("resource_id"));
+  assert.ok(!columns("logical_sessions").includes("priority"));
   assert.ok(columns("logical_sessions").includes("source_worker_session_id"));
   assert.ok(columns("sessions").includes("id"));
   assert.ok(!columns("sessions").includes("worker_session_id"));
@@ -79,6 +80,57 @@ test("empty installation creates only final schema and reserves a single worker 
   const before = db.get("PRAGMA schema_version");
   assert.equal(upgrade(db),false);
   assert.deepEqual(db.get("PRAGMA schema_version"),before);
+});
+
+test("v51 removes session priority atomically and preserves replay, messages and sync", t => {
+  const db = emptyDatabase(t);
+  const steps = loadMigrationSteps();
+  upgrade(db, steps.filter(step => step.version <= 50));
+  db.run(projectSeed);
+  const hash = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  const definition = { projectId: "p", title: "Original", mainAgentId: "agent:1", parentWorkerSessionId: null,
+    providerId: null, referenceFingerprint: null };
+  const intent = { version: 1, request: { ...definition, eventId: "event" }, runtime: { serviceTier: "priority" } };
+  db.run(`INSERT INTO logical_sessions(logical_session_id,session_kind,project_id,title,role_id,priority,
+      creation_intent_json,creation_intent_fingerprint,created_at,updated_at)
+    VALUES('session:root','worker','p','Renamed','agent:1','urgent',?,?,'then','now')`,
+    [JSON.stringify({ ...intent, request: { ...intent.request, priority: "urgent" } }), "old"]);
+  db.run(`INSERT INTO sessions(id,title,agent,agent_id,provider,status,project_id,session_kind,created_at,updated_at)
+      VALUES('session:root','Renamed','One','agent:1','test','idle','p','worker','then','now');
+    INSERT INTO session_items(session_id,id,turn_id,turn_status,type,title,text,created_at)
+      VALUES('session:root','answer','turn','completed','agentMessage','','Keep priority: high','then');
+    INSERT INTO logical_sessions(logical_session_id,session_kind,project_id,title,role_id,
+      parent_logical_session_id,priority,created_at,updated_at)
+      VALUES('session:child','worker','p','Child','agent:1','session:root','low','then','now');
+    INSERT INTO session_coordination_dispatches(dispatch_id,source_session_id,parent_worker_session_id,
+      source_role_id,idempotency_key,request_json,runtime_json,mode_at_admission,created_at,updated_at)
+      VALUES('d','session:root','session:root','agent:1','key',
+        '{"creation":{"title":"Child","priority":"high","roleId":"agent:1"},"text":"priority","action":"create"}',
+        '{}',0,'then','now')`);
+  const fork = { requestId: "old_fork", itemId: "answer", sourceBindingId: "binding", title: "Fork", actorId: "user:local-macos" };
+  db.run(`INSERT INTO session_fork_operations(request_id,fingerprint,source_session_id,source_binding_id,source_item_id,
+    state,input_json,created_at) VALUES('old_fork','old','session:root','binding','answer','creating',?,'then')`,
+    [JSON.stringify({ ...fork, priority: "high" })]);
+  const before = db.get("SELECT * FROM logical_sessions WHERE logical_session_id='session:root'");
+  const broken = steps.map(step => step.version === 51 ? { ...step, verify: () => false } : step);
+  assert.throws(() => upgrade(db, broken), /Migration v51/);
+  assert.equal(db.get("PRAGMA user_version").user_version, 50);
+  assert.deepEqual(db.get("SELECT * FROM logical_sessions WHERE logical_session_id='session:root'"), before);
+  assert.equal(upgrade(db), true);
+  assertFinalSchema(db);
+  const { priority, creation_intent_json, creation_intent_fingerprint, ...rest } = before;
+  assert.deepEqual(db.get("SELECT * FROM logical_sessions WHERE logical_session_id='session:root'"),
+    { ...rest, creation_intent_json: JSON.stringify(intent), creation_intent_fingerprint: hash(definition) });
+  assert.equal(db.get("SELECT parent_logical_session_id FROM logical_sessions WHERE title='Child'").parent_logical_session_id, "session:root");
+  assert.equal(db.get("SELECT text FROM session_items").text, "Keep priority: high");
+  assert.deepEqual(JSON.parse(db.get("SELECT request_json FROM session_coordination_dispatches").request_json),
+    { creation: { title: "Child", roleId: "agent:1" }, text: "priority", action: "create" });
+  assert.deepEqual(db.get("SELECT input_json,fingerprint FROM session_fork_operations"),
+    { input_json: JSON.stringify(fork), fingerprint: hash(["session:root","old_fork","answer","binding","Fork"]) });
+  const revision = db.get("SELECT revision FROM state_sync_clock").revision;
+  db.run("UPDATE logical_sessions SET title='Changed' WHERE logical_session_id='session:root'");
+  assert.ok(db.get("SELECT 1 FROM state_change_log WHERE revision>? AND entity_type='workerSession' AND entity_id='session:root'", [revision]));
+  assert.equal(upgrade(db), false);
 });
 
 test("a failed fresh install rolls back the schema and user_version together before retry", t => {
@@ -216,8 +268,8 @@ test("v48 inventory preserves 342 owners, 283 reservations, three main/shadow pa
   assert.equal(db.get("SELECT count(*) n FROM logical_sessions WHERE session_kind='worker'").n,345);
   assert.equal(db.get("SELECT count(*) n FROM logical_sessions WHERE legacy_session_id IS NULL").n,283);
   const root = db.get("SELECT * FROM logical_sessions WHERE logical_session_id='l1'");
-  assert.deepEqual([root.legacy_session_id,root.title,root.role_id,root.ownership_revision,root.priority,root.archived,
-    root.active_thread_id],["s1","Owner title","agent:2",12,"low",1,"thread"]);
+  assert.deepEqual([root.legacy_session_id,root.title,root.role_id,root.ownership_revision,root.archived,
+    root.active_thread_id],["s1","Owner title","agent:2",12,1,"thread"]);
   assert.equal(db.get("SELECT provider_session_id FROM provider_thread_bindings").provider_session_id,"native");
   assert.deepEqual(db.get("SELECT project_id,legacy_session_id,session_kind FROM logical_sessions WHERE logical_session_id='lh'"),
     {project_id:"removed-project",legacy_session_id:"history",session_kind:"legacy"});
@@ -232,7 +284,7 @@ test("v48 inventory preserves 342 owners, 283 reservations, three main/shadow pa
   const reserved = db.get("SELECT * FROM logical_sessions WHERE title='Reserved t60'");
   assert.match(reserved.logical_session_id,/^session:[a-f0-9-]{36}$/);
   assert.deepEqual([reserved.parent_logical_session_id,reserved.source_worker_session_id,reserved.ownership_revision,
-    reserved.role_id,reserved.auto_reclaim_on_completion,reserved.priority],["l1","l2",9,"agent:1",1,"high"]);
+    reserved.role_id,reserved.auto_reclaim_on_completion],["l1","l2",9,"agent:1",1]);
   assert.equal(db.get("SELECT archived FROM logical_sessions WHERE title='Reserved t61'").archived,1);
   const occupied = () => db.get(`SELECT w.*,l.title,l.legacy_session_id FROM session_delivery_worktrees w
     JOIN logical_sessions l ON l.logical_session_id=w.worker_session_id WHERE w.worktree_id='occupied'`);

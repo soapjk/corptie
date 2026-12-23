@@ -66,10 +66,10 @@ extension ClientSessionOwnershipContract {
     }
     public static let endpoints: [Endpoint] = [
         .init(method: "GET", route: "sessions/:logicalSessionId/management", requestFields: [],
-              responseFields: ["schemaVersion", "logicalSessionId", "routingVersion", "workerSession", "agents", "priorities", "actions"],
+              responseFields: ["schemaVersion", "logicalSessionId", "routingVersion", "workerSession", "agents", "actions"],
               consumers: ["ClientSessionAPI.workerSessionManagement", "PadEntityMenus"]),
         .init(method: "PATCH", route: "sessions/:logicalSessionId/management",
-              requestFields: ["title", "priority", "mainAgentId", "autoTitleEnabled", "coordinationEnabled"],
+              requestFields: ["title", "mainAgentId", "autoTitleEnabled", "coordinationEnabled"],
               responseFields: ["id", "logicalSessionId", "projectId", "title", "lifecycleState", "executionStatus"],
               consumers: ["EntityAPIClient.updateWorkerSession"]),
         .init(method: "POST", route: "sessions/:logicalSessionId/:command",

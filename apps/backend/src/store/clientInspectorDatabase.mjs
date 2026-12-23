@@ -156,7 +156,7 @@ function overview(store, { projectId, task }) {
       projectId, workerSessionId: task?.id ?? null, taskDefinition: task ? {
 
          summary: parseSummary(task.user_summary_json),
-        title: task.title, revision: task.revision, priority: task.priority, mainAgentId: task.role_id, lifecycleState: task.lifecycle_state,
+        title: task.title, revision: task.revision, mainAgentId: task.role_id, lifecycleState: task.lifecycle_state,
         autoTitleEnabled: task.auto_title_enabled !== 0,
         coordinationEnabled: task.coordination_enabled === 1,
         coordinationDispatches: store.listWorkerSessionCoordinationDispatches?.(task.id) ?? [],

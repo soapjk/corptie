@@ -312,7 +312,6 @@ export function projectCreationMatches(existing, input) {
 
 function workerSessionCreationMatches(existing, input) {
   return existing.project_id === input.projectId && existing.title === input.title
-    && existing.priority === (input.priority ?? "medium")
     && existing.lifecycle_state === (input.lifecycleState ?? "todo")
     && existing.auto_title_enabled === Number(input.autoTitleEnabled !== false)
     && existing.role_id === (input.mainAgentId ?? null)

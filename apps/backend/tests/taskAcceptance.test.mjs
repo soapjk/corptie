@@ -46,7 +46,6 @@ test("invalid acceptance objects are rejected without changing the canonical Tas
     description: "Description",
     acceptance_criteria: "Acceptance",
     verification_criteria: "Verification",
-    priority: 3,
     lifecycle_state: "in_progress",
     role_id: "agent:1",
     legacy_session_id: "session:1",
@@ -67,8 +66,6 @@ test("invalid acceptance objects are rejected without changing the canonical Tas
     logicalSessionId: "session:worker-canonical",
     parentLogicalSessionId:null,
     title: "Canonical Task",
-
-    priority: 3,
     lifecycleState: "in_progress",
     autoTitleEnabled: true,
     coordinationEnabled: false,

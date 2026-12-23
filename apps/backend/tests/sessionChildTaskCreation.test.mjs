@@ -93,6 +93,7 @@ test("ordinary Worker creates and replays a child without platform administratio
     f.store.updateWorkerSession(created.task.id, { title: "Automatically_updated_title"});
     assert.equal((await f.service.createWorkerSessionAndSession(f.source, f.agent.agentId, input)).task.id, created.task.id);
     assert.equal(f.starts.length, 1);
+    assert.equal("priority" in replay.task, false);
     assert.equal(replay.task.creation_intent_json, undefined);
     await assert.rejects(f.service.createWorkerSessionAndSession(f.source, f.agent.agentId, { ...input, parentWorkerSessionId: null }), { code: "IDEMPOTENCY_CONFLICT" });
     await assert.rejects(f.service.createWorkerSessionAndSession(f.source, f.agent.agentId, { ...input, title: "Other" }), { code: "IDEMPOTENCY_CONFLICT" });
@@ -123,7 +124,13 @@ test("child schemas omit evidence requirements while independent creation keeps 
   assert.equal(single(input),false);
   assert.equal(single({...input,parent_worker_session_id:null}),false);
   const batch=ajv.compile(collaborationDynamicTools.find(tool=>tool.name==="corptie_child_create").inputSchema);
-  assert.equal(batch({items:[{title:"Child",role_id:"agent:a",text:"Implement",idempotency_key:"stable"}]}),true);
+  const child={title:"Child",role_id:"agent:a",text:"Implement",idempotency_key:"stable"};
+  assert.equal(batch({items:[child]}),true);
+  assert.equal(batch({items:[{...child,priority:"high"}]}),false);
+  const root={title:"Root",agent_id:"agent:a",idempotency_key:"key",logical_session_id:"session:p",
+    user_message_event_id:"event",user_message_sequence:1,turn_id:"turn"};
+  assert.equal(single(root),true);
+  assert.equal(single({...root,priority:"medium"}),false);
 });
 
 test("child creation does not treat expired, planning or Automation message context as an authorization grant",async t=>{
@@ -417,7 +424,7 @@ for (const provider of ['codex-app-server','claude-sdk','openclacky']) test(`chi
  TaskWorktreeHierarchyService.prototype.validateCreate=async function(...args){
   const result=await original.apply(this,args);
   if(++checked===1){
-   await f.projectService.updateWorkerSession(f.root.id,{title:'Renamed_parent',priority:'low'});
+   await f.projectService.updateWorkerSession(f.root.id,{title:'Renamed_parent'});
    f.store.db.run("UPDATE logical_sessions SET user_summary_json=?,ownership_revision=ownership_revision+1 WHERE session_kind='worker' AND logical_session_id=?",['{"state":"stale"}',f.root.id]);
    f.store.createWorkerSession({projectId:f.project.id,title:'Concurrent_sibling',parentWorkerSessionId:f.root.id});
   }

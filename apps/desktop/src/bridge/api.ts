@@ -17,7 +17,7 @@ export type SessionChange = { action: 'rename'; title: string } | { action: 'arc
 export type Files = { items: { title: string; version?: number }[]; next?: number }
 export type Details = {
   summary?: string; directory?: string; branch?: string; role?: string; projectDescription?: string
-  task?: { title: string; revision?: number; priority?: string; lifecycleState?: string; coordinationEnabled?: boolean }
+  task?: { title: string; revision?: number; lifecycleState?: string; coordinationEnabled?: boolean }
   abilities?: Ability[]; files?: Files; schedules?: { name: string; next?: string }[]
   focus?: string[]; missing: string[]
 }
@@ -25,8 +25,8 @@ export type Control = { id: string; name: string; description?: string; status?:
 export type Category = 'automations' | 'repositories' | 'agents' | 'skills'
 export type Hit = { id: string; title: string; snippet: string; sessionId?: string | null; projectId?: string | null; resourceId: string; kind: string }
 export type Choice = { id: string; name: string; available?: boolean }
-export type Catalog = { providers: Choice[]; agents: Choice[]; models: Choice[]; defaultProviderId?: string; priorities: string[] }
-export type Draft = { projectId: string | null; title: string; agentId: string; providerId: string; model?: string; priority?: string; requestId: string }
+export type Catalog = { providers: Choice[]; agents: Choice[]; models: Choice[]; defaultProviderId?: string }
+export type Draft = { projectId: string | null; title: string; agentId: string; providerId: string; model?: string; requestId: string }
 export type Option = { id: string; label: string; selected?: boolean }
 export type Question = {
   id: string; header?: string; question: string; isOther?: boolean; isSecret?: boolean

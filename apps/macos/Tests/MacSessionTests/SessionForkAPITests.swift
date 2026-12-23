@@ -12,7 +12,7 @@ struct SessionForkAPITests {
             #expect(request.url?.path == "/sessions/source/fork")
             let body = try requestBody(request)
             let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: String])
-            #expect(Set(json.keys) == Set(["requestId", "itemId", "sourceBindingId", "title", "priority"]))
+            #expect(Set(json.keys) == Set(["requestId", "itemId", "sourceBindingId", "title"]))
             #expect(json["requestId"] == "request-123")
             #expect(json["itemId"] == "answer")
             #expect(json["sourceBindingId"] == "binding")
@@ -20,15 +20,14 @@ struct SessionForkAPITests {
             #expect(json["description"] == nil)
             #expect(json["acceptanceCriteria"] == nil)
             #expect(json["verificationCriteria"] == nil)
-            #expect(json["priority"] == "high")
+            #expect(json["priority"] == nil)
             return (200, #"{"schemaVersion":1,"sourceSessionId":"source","sourceItemId":"answer","session":{"id":"session:target","sessionKind":"worker","logicalSessionId":"session:target","workerSessionId":"session:target","title":"Branch","agent":"Agent","status":"complete","progress":0,"summary":"","suggestedOptions":null,"suggestedPrompt":null,"activityStatus":null,"updatedAt":"2026-09-28T00:00:00Z","accent":"cyan"},"workerSessionId":"session:target"}"#)
         }
         let transport = try BackendTransport(endpoint: BackendEndpoint(URL(string: "http://127.0.0.1:9999")!),
                                               configuration: makeSession().configuration)
         let result = try await SessionForkAPI(sdk: ClientSessionForkAPI(transport: transport, route: .desktop)).createSessionFork(
             .init(sessionID: "source", itemID: "answer"), requestID: "request-123",
-            sourceBindingID: "binding", title: "Branch",
-             priority: "high"
+            sourceBindingID: "binding", title: "Branch"
         )
         #expect(result.session.id == "session:target")
         #expect(result.workerSessionId == "session:target")

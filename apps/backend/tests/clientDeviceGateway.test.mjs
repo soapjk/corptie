@@ -954,7 +954,7 @@ test("paired session fork uses the confirmed source and returns only the new ses
     const headers = { authorization: "Bearer test", "content-type": "application/json" };
     const preview = await fetch(path + "?itemId=reply", { headers });
     assert.deepEqual(await preview.json(), { sourceBindingId: "source", sourceItemId: "reply" });
-    const input = { itemId: "reply", requestId: "fork-test", sourceBindingId: "source", title: "Branch", priority: "high" };
+    const input = { itemId: "reply", requestId: "fork-test", sourceBindingId: "source", title: "Branch" };
     assert.equal((await fetch(path + "?itemId=reply&actorId=forged", { headers })).status, 400);
     for (const forged of [{ actorId: "user:local" }, { actor: { actorId: "user:local" } }, { deviceId: "other" }]) {
       const rejected = await fetch(path, { method: "POST", headers, body: JSON.stringify({ ...input, ...forged }) });

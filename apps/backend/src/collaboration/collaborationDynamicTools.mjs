@@ -2,8 +2,7 @@ import {
   agentIdSchema,
   COLLABORATION_RELATION_TYPES,
   sessionIdSchema,
-  projectIdSchema,
-  taskFieldsSchema
+  projectIdSchema
 } from "../domain/taskToolSchema.mjs";
 
 const artifactRelations = [
@@ -79,7 +78,7 @@ export const collaborationDynamicTools = Object.freeze([
       properties: {
         title: { type: "string", minLength: 1 }, role_id: { ...agentIdSchema, description: "Optional contributor Role. Defaults to the parent TaskSession role." },
         text: instructionSchema, idempotency_key: requestKeySchema,
-        priority: taskFieldsSchema.priority, provider_id: { type: "string", minLength: 1 },
+        provider_id: { type: "string", minLength: 1 },
         artifact_reference: artifactReferenceSchema, file_reference: fileReferenceSchema,
         conflict_job_id: conflictJobSchema,
         after_delivery_of: { ...sessionIdSchema, description: "Direct sibling TaskSession ID whose result must reach this parent before creating the child worktree. A final reply alone does not release it." },
@@ -103,7 +102,6 @@ export const collaborationDynamicTools = Object.freeze([
   },["worker_session_id","enabled","request_key"]),
   tool("corptie_collaboration_tasks_create", "Create an independent TaskSession with authoritative current direct-user turn evidence.", {
     title: { type: "string", minLength: 1 },
-    priority: taskFieldsSchema.priority,
     agent_id: agentIdSchema,
     provider_id: { type: "string", minLength: 1, description: "Optional explicit Provider override. Omit to use the user's TaskSession creation defaults, including configured model and reasoning. Do not infer this from the calling Session's Provider." },
     artifact_reference: artifactReferenceSchema,
@@ -193,10 +191,10 @@ export async function callCollaborationDynamicTool(client, name, input = {}) {
     corptie_collaboration_tasks_list: () => client.get("/internal/collaboration/worker-sessions"),
     corptie_collaboration_tasks_get: () => client.get(`/internal/collaboration/worker-sessions/${encodeURIComponent(input.worker_session_id)}`),
     corptie_child_create: () => client.post("/internal/collaboration/worker-sessions/children/create", { items: input.items.map(item => {
-      const { title, priority, provider_id, artifact_reference, file_reference } = item;
+      const { title, provider_id, artifact_reference, file_reference } = item;
       return compact({
         text: item.text, idempotencyKey: item.idempotency_key,
-        creation: { ...taskCreationBody({ title, priority, provider_id, artifact_reference, file_reference }), roleId: item.role_id },
+        creation: { ...taskCreationBody({ title, provider_id, artifact_reference, file_reference }), roleId: item.role_id },
         afterDeliveryOf: item.after_delivery_of, closeoutMode: item.closeout_mode, reviewCriteria: item.review_criteria, conflictJobId: item.conflict_job_id
       });
     }) }),
@@ -320,10 +318,7 @@ function compact(value) {
 }
 
 function taskCreationBody(input) {
-  return compact({ title: input.title,
-
-
-    priority: input.priority, agentId: input.agent_id, providerId: input.provider_id,
+  return compact({ title: input.title, agentId: input.agent_id, providerId: input.provider_id,
     artifactReference: input.artifact_reference ? { artifactId: input.artifact_reference.artifact_id,
       relation: input.artifact_reference.relation, required: input.artifact_reference.required,
       versionPolicy: input.artifact_reference.version_policy, version: input.artifact_reference.version } : undefined,

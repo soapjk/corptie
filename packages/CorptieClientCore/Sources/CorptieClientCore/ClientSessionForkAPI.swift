@@ -22,7 +22,6 @@ public struct SessionForkPreview: Decodable, Sendable {
     public let sourceSessionTitle: String
     public let sourceTurnNumber: Int
     public let sourceExcerpt: String
-    public let priority: String
     public let hasWorktree: Bool
 
 }
@@ -57,13 +56,13 @@ public struct ClientSessionForkAPI: Sendable {
     }
 
     public func create<Result: Decodable>(_ selection: SessionForkSelection, requestID: String, sourceBindingID: String,
-                                          title: String, priority: String, returning: Result.Type) async throws -> Result {
+                                          title: String, returning: Result.Type) async throws -> Result {
         var request = try transport.endpoint.request(path: path(selection))
         request.httpMethod = "POST"
         request.timeoutInterval = 180
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(["requestId": requestID, "itemId": selection.itemID,
-            "sourceBindingId": sourceBindingID, "title": title, "priority": priority])
+            "sourceBindingId": sourceBindingID, "title": title])
         let (data, _) = try await transport.data(for: request)
         let result = try JSONDecoder().decode(Result.self, from: data)
         if let created = result as? Created, created.sessionID.isEmpty || created.sessionID == selection.sessionID {

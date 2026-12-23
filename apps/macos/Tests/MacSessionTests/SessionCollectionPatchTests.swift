@@ -273,7 +273,7 @@ struct SessionCollectionPatchTests {
         // The Session projection carries both identities. presentTaskAcceptance
         // carries the current row ID and a potentially older execution status.
         let task = """
-        {"id":"task:a","projectId":"work:a","title":"Task","priority":"medium","lifecycleState":"in_progress",
+        {"id":"task:a","projectId":"work:a","title":"Task","lifecycleState":"in_progress",
          "currentSessionId":"session:a","executionStatus":"idle","resourceVersion":1,"revision":1,
          "createdAt":"now","updatedAt":"now"}
         """
@@ -1434,7 +1434,6 @@ private func makeCorptieTask(id: String, lifecycleState: String) -> CorptieWorke
         projectId: "project:1",
         title: id,
 
-        priority: "medium",
         lifecycleState: lifecycleState,
         mainRoleId: nil,
         currentSessionId: nil,

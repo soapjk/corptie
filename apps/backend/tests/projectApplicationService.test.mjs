@@ -118,9 +118,10 @@ test("稳定创建 ID 使项目和 WorkerSession 重试幂等，冲突输入明�
     assert.equal(retriedWorkerSession.id, firstWorkerSession.id);
     assert.equal(firstWorkerSession.logical_session_id,workerSessionInput.id);
     assert.equal(firstWorkerSession.legacy_session_id,null);
-    for (const changed of [{autoTitleEnabled:false},{mainAgentId:"agent:test-worker"},{priority:"high"}]) {
+    for (const changed of [{autoTitleEnabled:false},{mainAgentId:"agent:test-worker"}]) {
       await assert.rejects(service.createWorkerSession({...workerSessionInput,...changed}),EntityCreationConflictError);
     }
+    await assert.rejects(service.createWorkerSession({...workerSessionInput,priority:"high"}),{code:"UNKNOWN_FIELD"});
     await assert.rejects(service.createWorkerSession(workerSessionInput, {
       creationOrigin:{originType:"session",creatorSessionId:"session:different"}
     }),EntityCreationConflictError);
@@ -191,20 +192,21 @@ test("Session 归属接线：upsertSession 写归属 + bindSession 绑定 + 按 
     const item = (await service.createWorkerSession({ projectId: project.id, title: "建实体表" }));
 
     store.upsertSession({
-      id:"s1", title:"Provider", agent:"a", provider:"codex-app-server",
+      id:item.id, title:"Provider", agent:"a", provider:"codex-app-server",
       status:"complete", projectId:project.id, workerSessionId:item.id
     });
-    const s1 = store.getSession("s1");
+    const s1 = store.getSession(item.id);
     assert.equal(s1.projectId, project.id);
     assert.equal(s1.workerSessionId, item.id);
     assert.equal(s1.logicalSessionId, item.id);
     assert.equal(s1.title, item.title);
+    assert.equal("priority" in s1, false);
 
     store.upsertSession({ id:"s2", title:"Chat", provider:"codex-app-server", status:"complete" });
     await assert.rejects(service.bindSession("s2",item.id), {code:"SESSION_BINDING_CHANGED"});
     assert.equal(store.getSession("s2").workerSessionId,null);
-    assert.equal((await service.bindSession("s1",item.id)).id,"s1");
-    assert.deepEqual((await service.listSessionsByWorkerSession(item.id)).map(s=>s.id),["s1"]);
+    assert.equal((await service.bindSession(item.id,item.id)).id,item.id);
+    assert.deepEqual((await service.listSessionsByWorkerSession(item.id)).map(s=>s.id),[item.id]);
 
     // 不存在的归属与运行投影分别报错。
     (await assert.rejects(async () => (await service.bindSession("s2", "missing-wi")), TaskNotFoundError));
@@ -223,14 +225,16 @@ test("按当前活跃 session 反查 WorkerSession（session 落定自动推进�
     const item = (await service.createWorkerSession({ projectId: project.id, title: "建实体表" }));
 
     // 未绑定任何 session 时反查为空
-    assert.equal(store.getWorkerSessionBySessionId("s1"), null);
+    assert.equal(store.getWorkerSessionBySessionId(item.id), null);
 
     // 运行投影只通过公开 ID 反查原逻辑会话。
-    store.upsertSession({ id: "s1", title: "跑实体表", agent: "a", provider: "codex-app-server", status: "running" });
-    (await service.bindSession("s1", item.id));
-    const found = store.getWorkerSessionBySessionId("s1");
+    store.upsertSession({ id: item.id, title: "跑实体表", agent: "a", provider: "codex-app-server", status: "running",
+      projectId: project.id, workerSessionId: item.id });
+    (await service.bindSession(item.id, item.id));
+    const found = store.getWorkerSessionBySessionId(item.id);
     assert.ok(found);
     assert.equal(found.id, item.id);
+    assert.equal("priority" in found, false);
 
     // 非当前活跃 session 反查为空
     assert.equal(store.getWorkerSessionBySessionId("other"), null);

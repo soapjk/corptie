@@ -92,7 +92,6 @@ struct EntityRefreshGenerationTests {
             projectId: "project:performance",
             title: "Performance",
 
-            priority: "medium",
             lifecycleState: "in_progress",
             mainRoleId: nil,
             currentSessionId: "session:performance",

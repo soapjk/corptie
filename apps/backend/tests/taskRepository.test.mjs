@@ -31,12 +31,12 @@ test("WorkerSession origin and revision writes retain shared transaction rollbac
     assert.equal(notifications, 0);
     const workerSession = store.createWorkerSession({ id: "session:retry", projectId: project.id, title: "Original" }, { originType: "direct_user" });
     assert.equal(store.getWorkerSessionCreationOrigin(workerSession.id).originType, "direct_user");
-    store.upsertSession({ id: "session:revision-rollback", title: "Revision", provider: "test", status: "idle" });
-    store.bindSessionToWorkerSession("session:revision-rollback", workerSession.id, project.id);
+    store.createSession({ workerSessionId: workerSession.id, projectId: project.id, agentId: agent.agentId,
+      title: "Revision", provider: "test", status: "idle" });
     const before = store.getWorkerSession(workerSession.id);
     const revision = store.stateRevision();
     notifications = 0;
-    const input = { expectedRevision: 1, createdBySessionId: "session:revision-rollback", next: { title: "Revised" } };
+    const input = { expectedRevision: 1, createdBySessionId: workerSession.id, next: { title: "Revised" } };
     failOn("UPDATE logical_sessions SET current_snapshot_id");
     try {
       assert.throws(() => store.reviseWorkerSession(workerSession.id, input), error => error === failure);
@@ -50,8 +50,10 @@ test("WorkerSession origin and revision writes retain shared transaction rollbac
     const result = store.reviseWorkerSession(workerSession.id, input);
     assert.equal(result.workerSession.revision, 2);
     assert.equal(result.snapshot.title, "Original");
+    assert.equal("priority" in result.workerSession, false);
+    assert.equal("priority" in result.snapshot, false);
     assert.equal(result.snapshot.workerSessionId, workerSession.id);
-    assert.equal(store.getSession("session:revision-rollback").title, "Revised");
+    assert.equal(store.getSession(workerSession.id).title, "Revised");
     assert.equal(notifications, 1);
     assert.deepEqual(store.selectAll("PRAGMA foreign_key_check"), []);
   } finally {
@@ -84,7 +86,10 @@ test("a worker reservation is the only business identity before and after startu
   assert.equal(store.getSession(worker.id), null);
   assert.deepEqual(store.listWorkerSessionsByProject(project.id).map(row=>row.id),[parent.id]);
   assert.throws(()=>store.setWorkerSessionCreationState(worker.id,"ready"),{code:"TASK_SESSION_BINDING_INCOMPLETE"});
-  const renamed = store.updateWorkerSession(worker.id,{title:"Published",priority:"urgent"});
+  assert.equal("priority" in worker, false);
+  assert.throws(()=>store.createWorkerSession({...input,id:"session:old",priority:"medium"}),{code:"UNKNOWN_FIELD"});
+  assert.throws(()=>store.updateWorkerSession(worker.id,{title:"Ignored",priority:"urgent"}),{code:"UNKNOWN_PATCH_FIELD"});
+  const renamed = store.updateWorkerSession(worker.id,{title:"Published"});
   assert.equal(renamed.ownership_revision,worker.ownership_revision+1);
   const projection = store.createSession({workerSessionId:worker.id,projectId:project.id,agentId:agent.agentId,
     title:"Ignored",provider:"test",status:"idle"});

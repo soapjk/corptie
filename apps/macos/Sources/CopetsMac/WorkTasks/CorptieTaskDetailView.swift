@@ -264,7 +264,6 @@ struct CorptieTaskDetailView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 7) {
                 statusBadgeLabel(currentSession?.status ?? task.executionStatus ?? "idle")
-                metadataPill(priorityLabel, systemImage: "flag")
                 if let origin = task.creationOrigin {
                     metadataPill(creationOriginLabel(origin), systemImage: "arrow.turn.down.right")
                         .help(creationOriginHelp(origin))
@@ -703,15 +702,6 @@ struct CorptieTaskDetailView: View {
                 guard currentSession?.id == id else { return }
                 executionError = EntityLaunchError(message: error.localizedDescription, code: nil)
             }
-        }
-    }
-
-    private var priorityLabel: String {
-        switch task.priority {
-        case "low": L10n("Low")
-        case "medium": L10n("Medium")
-        case "high": L10n("High")
-        default: task.priority
         }
     }
 

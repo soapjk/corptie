@@ -61,9 +61,9 @@ function sourceScope(store, session, route) {
   if (!agent || route.agentId !== session.agentId) {
     fail("FORK_ROLE_UNAVAILABLE", "源会话的当前 BOT 不可用。", 403);
   }
-  let project, worker;
+  let project;
   if (session.sessionKind === "worker") {
-    worker = store.getWorkerSession(route.logicalSessionId);
+    const worker = store.getWorkerSession(route.logicalSessionId);
     if (!worker || worker.id !== session.workerSessionId || worker.legacy_session_id !== session.id
         || worker.project_id !== session.projectId || worker.archived || worker.deletion_status
         || worker.creation_state !== "ready" || worker.role_id !== session.agentId || worker.processing_source) {
@@ -87,7 +87,7 @@ function sourceScope(store, session, route) {
     fail("FORK_KIND_UNSUPPORTED");
   }
   return {
-    agentName: agent.name, projectName: project?.name ?? null, priority: worker?.priority ?? "medium",
+    agentName: agent.name, projectName: project?.name ?? null,
     repositoryId: route.repositoryId ?? null, worktreeId: route.activeWorkspaceId ?? null,
     ...forkPermissions(session, route.activeBinding)
   };
@@ -264,7 +264,7 @@ export const sessionForkDomainHandlers = Object.freeze({
     const { session, scope } = sourceSnapshot(store, reference, input.itemId);
     // Reservation and request claim share the central writer transaction.
     const target = session.sessionKind === "worker" ? store.createWorkerSession({
-      projectId: session.projectId, title: input.title, priority: input.priority ?? scope.priority, mainAgentId: session.agentId
+      projectId: session.projectId, title: input.title, mainAgentId: session.agentId
     }, { originType: "direct_user", operationId: input.requestId }, { creationPending: true }) : null;
     const saved = { ...input, actorId, sourceLogicalSessionId: reference.logicalSessionId,
       roleId: session.agentId, projectId: session.projectId, providerId: reference.providerId,

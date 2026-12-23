@@ -213,7 +213,6 @@ function assertWorkerSessionCreationReplay(existing, input) {
   const comparisons = [
     ["projectId", existing.project_id, input.projectId],
     ["title", request?.title ?? existing.title, input.title],
-    ["priority", existing.priority, input.priority],
     ["mainAgentId", existing.role_id, input.mainAgentId]
   ];
   const mismatch = comparisons.find(([, stored, requested]) =>

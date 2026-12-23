@@ -127,7 +127,6 @@ private func makeCorptieTask(currentSessionId: String?, executionStatus: String?
         projectId: "project:one",
         title: "CorptieTask",
 
-        priority: "medium",
         lifecycleState: "in_progress",
         mainRoleId: "agent:one",
         currentSessionId: currentSessionId,

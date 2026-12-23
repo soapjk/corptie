@@ -31,7 +31,7 @@ struct AssistFormDraft: Decodable, Equatable {
         case AssistFormType.project.rawValue:
             expected = ["name", "description", "profile", "tags"]
         case AssistFormType.workerSession.rawValue:
-            expected = ["title", "priority"]
+            expected = ["title"]
         default:
             throw DecodingError.dataCorruptedError(
                 forKey: .formType,
@@ -50,20 +50,8 @@ struct AssistFormDraft: Decodable, Equatable {
 }
 
 enum FormAssistOverwritePolicy {
-    static func hasMeaningfulExistingContent(formType: AssistFormType, values: [String: String]) -> Bool {
-        let defaults: [String: String]
-        switch formType {
-        case .agent:
-            defaults = [:]
-        case .project:
-            defaults = [:]
-        case .workerSession:
-            defaults = ["priority": "medium"]
-        }
-        return values.contains { key, value in
-            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-            return !trimmed.isEmpty && defaults[key] != trimmed
-        }
+    static func hasMeaningfulExistingContent(values: [String: String]) -> Bool {
+        values.values.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 
     static func formChanged(since snapshot: [String: String], current: [String: String]) -> Bool {
@@ -254,7 +242,7 @@ struct FormAssistPanel: View {
     private func requestGeneration() {
         guard !trimmedIntent.isEmpty else { return }
         let values = currentValues()
-        if FormAssistOverwritePolicy.hasMeaningfulExistingContent(formType: formType, values: values) {
+        if FormAssistOverwritePolicy.hasMeaningfulExistingContent(values: values) {
             confirmation = .overwrite
         } else {
             performGeneration(snapshot: values)

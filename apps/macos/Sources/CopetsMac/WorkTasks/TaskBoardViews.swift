@@ -206,16 +206,12 @@ struct CorptieTaskCard: View {
                     .font(.body.weight(isSelected ? .semibold : .medium))
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                HStack(spacing: 4) {
-                    Text(item.priority)
-                    if let roleId = item.mainRoleId {
-                        Text("·")
-                        Text(roleId)
-                            .lineLimit(1)
-                    }
+                if let roleId = item.mainRoleId {
+                    Text(roleId)
+                        .lineLimit(1)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                .font(.caption)
-                .foregroundStyle(.secondary)
 
                 if isDeletionPending || item.deletionStatus == "deleting" {
                     HStack(spacing: 5) {

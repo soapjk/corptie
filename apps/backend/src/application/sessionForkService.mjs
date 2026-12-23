@@ -6,8 +6,7 @@ import { verifyStartupReceipt } from "../contracts/projectSessionStartupReceipt.
 import { validateEntityName } from "../domain/projectTaskValidation.mjs";
 import { generatedEntityTitle } from "../domain/entityTitlePolicy.mjs";
 
-const priorities = new Set(["low", "medium", "high"]);
-const fields = ["requestId", "itemId", "sourceBindingId", "title", "priority"];
+const fields = ["requestId", "itemId", "sourceBindingId", "title"];
 function fail(code, message, statusCode = 409) { throw Object.assign(new Error(message), { code, statusCode }); }
 function json(value) { try { return JSON.parse(value ?? "null"); } catch { return null; } }
 
@@ -55,7 +54,7 @@ export class SessionForkService {
       reasoningLevel: session.external?.currentReasoningLevel ?? null,
       sourceSessionTitle: session.title, sourceTurnNumber: turnNumber,
       sourceExcerpt: String(item.presentation_text || item.text || "").trim().slice(0, 280),
-      priority: scope.priority, hasWorktree: Boolean(scope.worktreeId) };
+      hasWorktree: Boolean(scope.worktreeId) };
   }
 
   async create(sessionId, input, { actorId } = {}, { revalidate, publish } = {}) {
@@ -75,7 +74,6 @@ export class SessionForkService {
       || typeof input.itemId !== "string" || !input.itemId.trim()
       || typeof input.sourceBindingId !== "string" || !input.sourceBindingId.trim()) fail("INVALID_FORK_INPUT", "分叉请求不完整。", 400);
     if (typeof input.title !== "string" || input.title.length > 16000) fail("INVALID_FORK_INPUT", "分支信息无效。", 400);
-    if (input.priority !== undefined && !priorities.has(input.priority)) fail("INVALID_FORK_INPUT", "分支优先级无效。", 400);
     validateEntityName(input.title, "title", "分支");
     const fingerprint = createHash("sha256").update(JSON.stringify([sessionId, ...fields.map(key => input[key] ?? null)])).digest("hex");
     const running = this.inFlight.get(input.requestId);

@@ -88,7 +88,6 @@ export function createWorktreeIntegrationServices({
       const task = await projectService.createWorkerSession({
         projectId: project.id,
         title,
-        priority: "high",
         mainAgentId: agent.agentId
       }, { creationPending: true, processingSource: "worktree_management", processingJobId: integrationRunId });
       let session;
@@ -406,7 +405,6 @@ export function createWorktreeIntegrationServices({
         projectId: project.id,
         title,
         autoTitleEnabled: false,
-        priority: "high",
         mainAgentId: agent.agentId
       }, { creationPending: true, processingSource: /^child-delivery:(.+):merge:([a-f0-9]+)$/.test(job.idempotencyKey ?? "")
         ? "child_reclamation" : "worktree_management", processingJobId: job.id });

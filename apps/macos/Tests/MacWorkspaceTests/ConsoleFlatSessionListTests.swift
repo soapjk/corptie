@@ -9,7 +9,7 @@ final class ConsoleFlatSessionListTests: XCTestCase {
         let project = Project(id: "p", workspaceId: "w", name: "P", description: "", status: "active",
             profile: "", tags: [], contributorRoleIds: [], createdAt: "", updatedAt: "")
         func task(_ id: String) -> ConsoleNativeOutlineEntry {
-            .task(CorptieWorkerSession(id: id, projectId: "p", title: id, priority: "medium",
+            .task(CorptieWorkerSession(id: id, projectId: "p", title: id,
                 lifecycleState: "in_progress", mainRoleId: nil, currentSessionId: nil, executionStatus: nil,
                 acceptanceAssessment: nil, completionSuggestion: nil, createdAt: "", updatedAt: "2099-01-01"))
         }

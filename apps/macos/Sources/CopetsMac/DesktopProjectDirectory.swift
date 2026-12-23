@@ -654,7 +654,7 @@ final class DesktopProjectDirectory: ObservableObject {
     private func store(_ session: TaskSession, hierarchy: ClientWorkerSession? = nil) {
         guard let task = session.workerSessionId, let project = session.projectId else { return }
         sessions[session.id] = session
-        var item = tasks[task] ?? CorptieWorkerSession(id: task, projectId: project, title: session.title, priority: "medium",
+        var item = tasks[task] ?? CorptieWorkerSession(id: task, projectId: project, title: session.title,
             lifecycleState: "active", createdAt: session.updatedAt, updatedAt: session.updatedAt)
         item.sessionPurpose = session.sessionPurpose
         item.processingSource = session.processingSource

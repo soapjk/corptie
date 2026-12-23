@@ -72,9 +72,10 @@ struct PadInspectorTests {
         #expect(store.sections["references"] == nil)
     }
     @Test func taskDefinitionFromPushRetainsAllVisibleFields() throws {
-        let value = try JSONDecoder().decode(ClientInspectorSnapshot.self, from: Data(#"{"schemaVersion":1,"sessionId":"s","resolvedSessionId":"s","projectId":"w","workerSessionId":"t","taskDefinition":{"title":"Task","priority":"high"},"summary":null,"projectDescription":null,"environment":{},"sections":{},"errors":{}}"#.utf8))
+        let value = try JSONDecoder().decode(ClientInspectorSnapshot.self, from: Data(#"{"schemaVersion":1,"sessionId":"s","resolvedSessionId":"s","projectId":"w","workerSessionId":"t","taskDefinition":{"title":"Task"},"summary":null,"projectDescription":null,"environment":{},"sections":{},"errors":{}}"#.utf8))
         let store = PadInspectorStore()
         store.apply(value, sessionID: "s")
+        #expect(store.snapshot?.taskDefinition?["title"].text == "Task")
         #expect(store.snapshot?.taskDefinition?["description"].text == nil)
         #expect(store.snapshot?.taskDefinition?["acceptanceCriteria"].text == nil)
         #expect(store.snapshot?.taskDefinition?["verificationCriteria"].text == nil)

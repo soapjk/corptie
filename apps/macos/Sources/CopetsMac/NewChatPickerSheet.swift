@@ -70,9 +70,7 @@ struct NewSessionCreationSheet: View {
     @State private var selectedRoleId: String?
     @State private var selectedWorkerSessionId: String?
     @State private var selectedProjectId: String?
-    @State private var sessionTitle = ""
     @State private var selectedProviderId = ""
-    @State private var titleWasEdited = false
     @State private var tasks: [CorptieWorkerSession] = []
     @State private var isLoadingCorptieTasks = false
     @State private var isCreating = false
@@ -104,11 +102,6 @@ struct NewSessionCreationSheet: View {
         _selectedRoleId = State(initialValue: fixedAgent?.roleId)
         _selectedProjectId = State(initialValue: fixedProject?.id)
         _selectedWorkerSessionId = State(initialValue: fixedCorptieTask?.id)
-        _sessionTitle = State(initialValue: SessionCreationTitlePolicy.defaultTitle(
-            taskTitle: fixedCorptieTask?.title,
-            suggestedAgentTitle: fixedAgent?.suggestedSessionTitle,
-            agentName: fixedAgent?.name
-        ))
     }
 
     var body: some View {
@@ -132,7 +125,6 @@ struct NewSessionCreationSheet: View {
                 )
             }
 
-            sessionIdentitySection
             providerSection
 
             switch kind {
@@ -180,7 +172,6 @@ struct NewSessionCreationSheet: View {
             _ = await (roles, projects)
             reconcileProviderSelection()
             normalizeAgentSelection()
-            applySuggestedTitle()
         }
         .task(id: kind) {
             creationError = nil
@@ -193,10 +184,8 @@ struct NewSessionCreationSheet: View {
                 if selectedProjectId == nil { selectedProjectId = client.projects.first?.id }
             }
         }
-        .onChange(of: selectedRoleId) { _, _ in applySuggestedTitle() }
         .onChange(of: selectedWorkerSessionId) { _, _ in
             normalizeAgentSelection()
-            applySuggestedTitle()
         }
         .onChange(of: selectedProjectId) { _, _ in
             if kind == .projectChat { normalizeAgentSelection() }
@@ -205,20 +194,6 @@ struct NewSessionCreationSheet: View {
         .onChange(of: creationScene) { _, _ in
             selectedProviderId = ""
             reconcileProviderSelection()
-        }
-    }
-
-    private var sessionIdentitySection: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            TextField(L10n("会话名称"), text: Binding(
-                get: { sessionTitle },
-                set: {
-                    sessionTitle = $0
-                    titleWasEdited = true
-                }
-            ))
-                .corptieTextField()
-            if titleWasEdited { EntityNameValidationMessage(value: sessionTitle) }
         }
     }
 
@@ -398,7 +373,6 @@ struct NewSessionCreationSheet: View {
     }
 
     private var canCreate: Bool {
-        guard !titleWasEdited || sessionTitle.isEmpty || EntityNamePolicy.isValid(sessionTitle) else { return false }
         guard selectedRoleId != nil, !selectedProviderId.isEmpty,
               modelCatalog.agentProviders.descriptor(matching: selectedProviderId)?.isExecutionEnabled != false else { return false }
         switch kind {
@@ -517,20 +491,6 @@ struct NewSessionCreationSheet: View {
         }
     }
 
-    private func applySuggestedTitle() {
-        guard !titleWasEdited, let agent = selectedAgent else { return }
-        sessionTitle = SessionCreationTitlePolicy.defaultTitle(
-            taskTitle: selectedCorptieTask?.title,
-            suggestedAgentTitle: agent.suggestedSessionTitle,
-            agentName: agent.name
-        )
-    }
-
-    private var selectedAgent: Role? {
-        if let fixedAgent { return client.roles.first(where: { $0.roleId == fixedAgent.roleId }) ?? fixedAgent }
-        return client.roles.first(where: { $0.roleId == selectedRoleId })
-    }
-
     private var selectedCorptieTask: CorptieWorkerSession? {
         let id = fixedCorptieTask?.id ?? selectedWorkerSessionId
         return id.flatMap { selectedID in
@@ -542,14 +502,11 @@ struct NewSessionCreationSheet: View {
 
     private func createSession() {
         guard canCreate, let roleId = selectedRoleId, !isCreating else { return }
-        let trimmedTitle = sessionTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        let requestedTitle = titleWasEdited && !trimmedTitle.isEmpty ? trimmedTitle : nil
         if submitsInBackground, kind == .worker, let task = selectedCorptieTask {
             enqueueWorkerSession(
                 task: task,
                 roleId: roleId,
-                providerId: selectedProviderId,
-                title: requestedTitle
+                providerId: selectedProviderId
             )
             return
         }
@@ -561,8 +518,7 @@ struct NewSessionCreationSheet: View {
             case .assistantChat:
                 result = await client.startRoleSession(
                     roleId: roleId,
-                    providerId: selectedProviderId,
-                    title: requestedTitle
+                    providerId: selectedProviderId
                 )
             case .projectChat:
                 guard let projectId = selectedProjectId else {
@@ -572,8 +528,7 @@ struct NewSessionCreationSheet: View {
                 result = await client.startProjectChat(
                     projectId: projectId,
                     roleId: roleId,
-                    providerId: selectedProviderId,
-                    title: requestedTitle
+                    providerId: selectedProviderId
                 )
             case .worker:
                 guard let workerSessionId = selectedWorkerSessionId else {
@@ -583,8 +538,7 @@ struct NewSessionCreationSheet: View {
                 result = await client.createSession(
                     workerSessionId: workerSessionId,
                     roleId: roleId,
-                    providerId: selectedProviderId,
-                    title: requestedTitle
+                    providerId: selectedProviderId
                 )
             }
             isCreating = false
@@ -601,8 +555,7 @@ struct NewSessionCreationSheet: View {
     private func enqueueWorkerSession(
         task: CorptieWorkerSession,
         roleId: String,
-        providerId: String,
-        title: String?
+        providerId: String
     ) {
         let baselineSessionId = ConsoleTaskSelectionPolicy.session(for: task, in: BackendClient.shared.sessions)?.bindingId
         let taskId = "task-session:\(task.id):\(baselineSessionId ?? "none")"
@@ -622,8 +575,7 @@ struct NewSessionCreationSheet: View {
             let result = await client.createSession(
                 workerSessionId: task.id,
                 roleId: roleId,
-                providerId: providerId,
-                title: title
+                providerId: providerId
             )
             guard let session = result.session else {
                 return .failure(L10nFormat(

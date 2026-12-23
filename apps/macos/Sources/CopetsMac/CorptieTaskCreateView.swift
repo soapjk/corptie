@@ -54,8 +54,10 @@ struct CorptieTaskCreateView: View {
     let initialProjectId: String?
     let onCreated: (CorptieWorkerSession) -> Void
 
-    @State private var title = ""
-    @State private var priority = "medium"
+    @State private var generatedTitle = ""
+    private var title: String {
+        generatedTitle.isEmpty ? "新任务_" + creationId.prefix(6) : generatedTitle
+    }
     @State private var selectedProjectId: String?
     @State private var selectedRoleId: String?
     @State private var selectedProviderId = ""
@@ -66,7 +68,7 @@ struct CorptieTaskCreateView: View {
     @State private var modelLoading = false
     @State private var modelError: String?
     @State private var defaultReasoningLevel: String?
-    @State private var creationId = "session:\(UUID().uuidString.lowercased())"
+    @State private var creationId = UUID().uuidString.lowercased()
     @State private var submissionError: String?
     @State private var isSubmitting = false
     @State private var showsAdvanced = false
@@ -98,13 +100,8 @@ struct CorptieTaskCreateView: View {
                         formType: .workerSession,
                         promptHint: L10n("例如：重构三个创建页，共享一键生成协议和错误处理，并补充测试。"),
                         currentValues: {
-                            ["title": title, "priority": priority]
+                            ["title": generatedTitle]
                         }, onApply: applyGeneratedFields)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(L10n("标题 *")).font(.caption).foregroundStyle(.secondary)
-                        TextField(L10n("会话标题"), text: $title)
-                        EntityNameValidationMessage(value: title)
-                    }
                     projectSection
                     agentSection
                     if let parentWorkerSessionId, let parent = parentChoices.first(where: { $0.id == parentWorkerSessionId }) {
@@ -118,11 +115,6 @@ struct CorptieTaskCreateView: View {
                                     Text(L10n("独立会话")).tag(String?.none)
                                     ForEach(parentChoices) { Text($0.title).tag(Optional($0.id)) }
                                 }
-                            }
-                            CorptiePicker(L10n("优先级"), selection: $priority) {
-                                Text(L10n("低")).tag("low")
-                                Text(L10n("中")).tag("medium")
-                                Text(L10n("高")).tag("high")
                             }
                         }.padding(.top, 10)
                     }
@@ -410,10 +402,9 @@ struct CorptieTaskCreateView: View {
         }
 
         submissionError = nil
-        let requestId = creationId
+        let requestId = "session:\(creationId)"
         let requestProjectId = selectedProjectId
-        let requestTitle = trimmedTitle
-        let requestPriority = priority
+        let requestTitle = title
         let parent=parentChoices.first{$0.id == parentWorkerSessionId}
         guard parentWorkerSessionId == nil || (parent != nil && parent?.resourceVersion != nil) else {
             submissionError = L10n("父会话已变化，请重新选择父会话。")
@@ -436,7 +427,6 @@ struct CorptieTaskCreateView: View {
                     projectId: requestProjectId,
                     title: requestTitle,
                     mainRoleId: selectedRoleId,
-                    priority: requestPriority,
                     providerId: providerId,
                     model: model.isEmpty ? nil : model,
                     reasoningLevel: reasoningLevel.isEmpty ? nil : reasoningLevel,
@@ -455,12 +445,7 @@ struct CorptieTaskCreateView: View {
         if !started { isSubmitting = false }
     }
 
-    private var trimmedTitle: String {
-        title.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
     private func applyGeneratedFields(_ fields: [String: String]) {
-        title = fields["title"] ?? title
-        priority = fields["priority"] ?? priority
+        generatedTitle = fields["title"] ?? ""
     }
 }

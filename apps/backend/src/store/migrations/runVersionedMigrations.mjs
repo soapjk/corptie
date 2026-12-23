@@ -30,7 +30,9 @@ export function loadMigrationSteps() {
 }
 
 function invoke(fn, db, progress) {
-  const result = fn(db, progress);
+  // Versioned steps cannot import modules. Supply the Node primitive for
+  // recomputing persisted request fingerprints inside the same transaction.
+  const result = fn(db, progress, createHash);
   if (result?.then) throw new TypeError("A schema migration must be synchronous");
   if (result === false) throw new Error("Migration check failed");
 }

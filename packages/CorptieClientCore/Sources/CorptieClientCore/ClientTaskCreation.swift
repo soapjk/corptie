@@ -6,7 +6,6 @@ public struct ClientWorkerSessionCreation: Codable, Sendable {
     public let title: String
     public let mainRoleId: String
     public let providerId: String
-    public var priority: String?
     public var model: String?
     public var reasoningLevel: String?
     public var parentWorkerSessionId: String?
@@ -64,7 +63,6 @@ public struct ClientWorkerSessionCreation: Codable, Sendable {
         try values.encode(title, forKey: .title)
         try values.encode(mainRoleId, forKey: .mainRoleId)
         try values.encode(providerId, forKey: .providerId)
-        try values.encodeIfPresent(priority, forKey: .priority)
         try values.encodeIfPresent(model, forKey: .model)
         try values.encodeIfPresent(reasoningLevel, forKey: .reasoningLevel)
         if let parentWorkerSessionId {
@@ -86,7 +84,6 @@ public struct ClientWorkerSessionCreation: Codable, Sendable {
         case title
         case mainRoleId = "mainAgentId"
         case providerId
-        case priority
         case model
         case reasoningLevel
         case parentWorkerSessionId
@@ -140,7 +137,6 @@ public struct ClientWorkerSessionCreationOptions: Decodable, Sendable {
     public let models: [ClientComposerConfiguration.Model]
     public let currentModel: String?
     public let currentReasoningLevel: String?
-    public let priorities: [String]
     public let taskHierarchyCapabilities: TaskHierarchyCapabilities?
     // Legacy transport names remain stable; business code uses Role.
     enum CodingKeys: String, CodingKey {
@@ -155,7 +151,6 @@ public struct ClientWorkerSessionCreationOptions: Decodable, Sendable {
         case models
         case currentModel
         case currentReasoningLevel
-        case priorities
         case taskHierarchyCapabilities
     }
 }
@@ -168,7 +163,6 @@ extension ClientWorkerSessionCreation {
         title = try values.decode(String.self, forKey: .title)
         mainRoleId = try values.decode(String.self, forKey: .mainRoleId)
         providerId = try values.decode(String.self, forKey: .providerId)
-        priority = try values.decodeIfPresent(String.self, forKey: .priority)
         model = try values.decodeIfPresent(String.self, forKey: .model)
         reasoningLevel = try values.decodeIfPresent(String.self, forKey: .reasoningLevel)
         parentWorkerSessionId = try Self.restoredParent(
@@ -212,7 +206,6 @@ extension ClientWorkerSessionCreationOptions {
         models = try values.decode([ClientComposerConfiguration.Model].self, forKey: .models)
         currentModel = try values.decodeIfPresent(String.self, forKey: .currentModel)
         currentReasoningLevel = try values.decodeIfPresent(String.self, forKey: .currentReasoningLevel)
-        priorities = try values.decode([String].self, forKey: .priorities)
         taskHierarchyCapabilities = try values.decodeIfPresent(TaskHierarchyCapabilities.self, forKey: .taskHierarchyCapabilities)
     }
 }

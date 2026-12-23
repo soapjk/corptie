@@ -83,7 +83,6 @@
 "Operation partially completed" = "Operation partially completed";
 "Operation result unconfirmed" = "Operation result unconfirmed";
 "Pairing ID" = "Pairing ID";
-"Priority" = "Priority";
 "Project" = "Project";
 "Project…" = "Project…";
 "Provider 切换尚未确认，请在切换完成后选择模型。" = "Wait for the provider switch to finish before selecting a model.";
@@ -157,7 +156,6 @@
 "任务会话" = "Task session";
 "任务列表" = "Task list";
 "任务通知" = "Task notifications";
-"优先级" = "Priority";
 "会话" = "Session";
 "会话、自动化、Worktree 与 BOT 数据均由已配对的 Mac 通过长连接主动推送。" = "Your paired Mac sends sessions, automations, Worktrees and BOTs over a persistent connection.";
 "会话信息" = "Session Information";

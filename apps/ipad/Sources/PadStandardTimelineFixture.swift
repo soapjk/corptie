@@ -30,7 +30,7 @@ private struct OutlineFixture: View {
         case ("GET", "/client/v1/projects/project:fixture/worker-sessions"):
             body = """
                 {"schemaVersion":1,"sourceSessionId":"","project":{"id":"project:fixture","name":"示例项目"},
-                 "agents":[{"id":"role","name":"Role"}],"priorities":["medium"],
+                 "agents":[{"id":"role","name":"Role"}],
                  "providers":[{"id":"local","name":"Local","available":true}],"defaultProviderId":"local"}
                 """
         case ("GET", "/client/v1/chats/create"):

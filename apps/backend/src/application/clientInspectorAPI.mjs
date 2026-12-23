@@ -26,7 +26,7 @@ const ACTION_FIELDS = {
   "memory.rollback": ["id", "auditId", "confirmed", "expectedVersion"],
   "memory.confirm": ["id", "content", "confirmed", "expectedVersion"],
   "memory.reject": ["id", "reason", "confirmed", "expectedVersion"],
-  "workerSession.update": ["title", "priority", "mainAgentId", "autoTitleEnabled", "coordinationEnabled"],
+  "workerSession.update": ["title", "mainAgentId", "autoTitleEnabled", "coordinationEnabled"],
   "workerSession.reclaimWorktree": ["confirmed"],
   "worktree.autoFollow": ["enabled", "expectedWorktreeId", "expectedTargetWorktreeId", "expectedHierarchyRevision", "expectedBindingRevision"],
 };

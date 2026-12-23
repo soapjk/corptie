@@ -22,9 +22,9 @@ const control = z.object({ id, name, description: field, status: field, sessionI
   updatedAt: field, sourceType: field, installationMode: field, worktreeCount: z.number().nullish().transform(n => n ?? undefined) })
 const choice = z.object({ id: z.string(), name, available: z.boolean().optional() })
 const catalog = z.object({ agents: z.array(choice), providers: z.array(choice), models: z.array(choice).default([]),
-  defaultProviderId: field, priorities: z.array(z.string()).default([]) })
+  defaultProviderId: field })
 const created = z.object({ sessionId: id, logicalSessionId: id.nullish(), workerSessionId: id.nullish(), projectId: id.nullish() })
-const receipt = z.object({ status: z.string(), requestId: field, sessionId: field, taskResult: created.nullish(), entityResult: created.nullish() })
+const receipt = z.object({ status: z.string(), requestId: field, sessionId: field, workerSessionResult: created.nullish(), entityResult: created.nullish() })
 const number = z.number().nonnegative().nullish().transform(n => n ?? undefined)
 const windowLimit = z.object({ usedPercent: number, windowDurationMins: number }).nullish()
 const usage = z.object({ schemaVersion: z.literal(1), sessionId: z.string(),
@@ -43,7 +43,7 @@ const schedules = z.union([z.array(schedule), z.object({ items: z.array(schedule
 const overview = z.object({
   schemaVersion: z.literal(1), sessionId: z.string(), summary: field.catch(undefined), projectDescription: field,
   environment: z.object({ cwd: field, agentId: field }).optional(),
-  taskDefinition: z.object({ title: name, revision: z.int().optional(), mainAgentId: field, priority: field,
+  taskDefinition: z.object({ title: name, revision: z.int().optional(), mainAgentId: field,
     lifecycleState: field, coordinationEnabled: z.boolean().optional(), agents: z.array(choice).optional() }).nullish(),
   sections: z.object({ artifacts: filePage.optional().catch(undefined), abilities: abilityList.optional().catch(undefined),
     schedules: schedules.optional().catch(undefined),
@@ -157,14 +157,14 @@ export class Remote implements Source {
     return catalog.parse(await this.connection.call(url))
   }
   async create(draft: Draft) {
-    const { projectId, agentId, title, providerId, model, requestId, priority } = draft
+    const { projectId, agentId, title, providerId, model, requestId } = draft
     if (!(projectId ? this.host.tasks : this.host.chat)) throw new Error('CAPABILITY_UNSUPPORTED')
     const input = { title, providerId, model, requestId }
     const value = projectId
-      ? await this.connection.call(workerSessionURL(projectId), { ...input, projectId, mainAgentId: agentId, priority })
+      ? await this.connection.call(workerSessionURL(projectId), { ...input, projectId, mainAgentId: agentId })
       : await this.connection.call('chats/create', { ...input, agentId })
     const result = receipt.parse(value)
-    const entity = projectId ? result.taskResult : result.entityResult
+    const entity = projectId ? result.workerSessionResult : result.entityResult
     if (result.status !== 'completed' || !entity?.sessionId) throw new Error('CREATION_UNCERTAIN')
     const key = entity.sessionId
     const workerSessionId = entity.workerSessionId ?? undefined
@@ -238,7 +238,7 @@ export class Remote implements Source {
     return { summary: data.summary, projectDescription: data.projectDescription, directory: header?.cwd ?? environment?.cwd,
       role: task?.agents?.find(a => a.id === roleId)?.name, branch: header?.branchName,
       focus: sections.focusTasks?.map(row => row.title), files: sections.artifacts, abilities: sections.abilities?.abilities,
-      task: task ? { title: task.title, revision: task.revision, priority: task.priority,
+      task: task ? { title: task.title, revision: task.revision,
         lifecycleState: task.lifecycleState, coordinationEnabled: task.coordinationEnabled } : undefined,
       schedules: sections.schedules?.map(s => ({ name: s.name || s.title || '定时任务', next: s.nextRunAt ?? s.runAt })),
       missing }

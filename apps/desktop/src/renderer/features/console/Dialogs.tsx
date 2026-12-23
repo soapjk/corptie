@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { MessageSquare, Folder, ChevronRight, ChevronDown, Cpu, UserRound, Boxes } from 'lucide-react'
 import type { Draft, Hit, Project, Sandbox } from '../../../bridge/api'
-import { Badge, Modal, Status, useLoad } from '../../ui/common'
+import { Modal, Status, useLoad } from '../../ui/common'
 
 import type { Device } from '../../../bridge/devices'
 import { rawID } from '../../../bridge/devices'
@@ -52,7 +52,7 @@ export function Create({ project, device, close, submit, retry, initialRoleId }:
   const [permission, setPermission] = useState<Sandbox>()
   const withDraft = !device.readOnly && device.messages !== false
   const [message, write] = useState(withDraft ? retry?.message ?? '' : '')
-  const [title, setTitle] = useState(retry?.draft.title ?? '')
+  const [title] = useState(() => retry?.draft.title ?? (project ? '新任务_' + crypto.randomUUID().slice(0, 6) : '新对话'))
   const [agent, setAgent] = useState(initialRoleId ?? retry?.draft.agentId ?? '')
   const [provider, setProvider] = useState(retry?.draft.providerId ?? '')
   const [model, setModel] = useState(retry?.draft.model ?? '')
@@ -64,20 +64,15 @@ export function Create({ project, device, close, submit, retry, initialRoleId }:
   const available = options?.providers.filter(p => p.available !== false) ?? []
   const active = provider || available.find(p => p.id === options?.defaultProviderId)?.id || available[0]?.id
   const role = agent ? options?.agents.find(a => a.id === agent)?.id : options?.agents[0]?.id
-  const canCreate = !!title.trim() && available.some(p => p.id === active) && options?.agents.some(a => a.id === role)
+  const canCreate = available.some(p => p.id === active) && options?.agents.some(a => a.id === role)
   function create() {
     if (!options || !canCreate || !role || !active) return
-    submit({ title: title.trim(), agentId: role, projectId, providerId: active,
-      model: model || undefined, priority: options.priorities.includes('normal') ? 'normal' : options.priorities[0] }, withDraft ? message : '', permission)
+    submit({ title, agentId: role, projectId, providerId: active,
+      model: model || undefined }, withDraft ? message : '', permission)
   }
   return <Modal close={close} label={project ? '新建会话 · ' + project.name : '新建聊天'}>
     <form className="creation" onSubmit={e => { e.preventDefault(); create() }}>
       <fieldset>
-        <div className="creation-title">
-          {project ? <Badge project={project}/> : <MessageSquare size={18}/>}
-          <input aria-label="名称" autoFocus required maxLength={180} value={title}
-            onChange={e => setTitle(e.target.value)} placeholder="会话名称"/>
-        </div>
         {withDraft && <textarea aria-label="首条消息草稿" aria-describedby="draft-hint" value={message}
           onChange={e => write(e.target.value)} placeholder={project ? '输入一些文字…' : '这次想聊什么？'}/>}
         {!options ? <Status error={loadError} retry={() => { setProvider(''); reload(x => x + 1) }}/> : <>

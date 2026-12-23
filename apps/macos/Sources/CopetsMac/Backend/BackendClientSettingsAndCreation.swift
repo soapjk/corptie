@@ -89,10 +89,10 @@ extension BackendClient {
     }
 
     func createSessionFork(_ selection: SessionForkSelection, requestID: String, sourceBindingID: String,
-                           title: String, priority: String) async throws -> SessionForkResponse {
+                           title: String) async throws -> SessionForkResponse {
         try await sessionForkAPI.createSessionFork(
             selection, requestID: requestID, sourceBindingID: sourceBindingID,
-            title: title, priority: priority
+            title: title
         )
     }
 }

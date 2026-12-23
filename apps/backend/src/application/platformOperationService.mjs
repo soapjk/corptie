@@ -286,7 +286,7 @@ export class PlatformOperationService {
   }
 
   async #collaboration(args, binding) {
-    assertKnown(args, ["action", "session_id", "project_id", "agent_id", "worker_session_id", "resource_version", "title", "priority", "provider_id",
+    assertKnown(args, ["action", "session_id", "project_id", "agent_id", "worker_session_id", "resource_version", "title", "provider_id",
       "logical_session_id", "user_message_event_id", "user_message_sequence", "turn_id", "idempotency_key"]);
     switch (required(args.action, "action")) {
       case "discover_sessions": return { sessions: await this.store.listPlatformSessionDescriptors(args.project_id ?? null, args.agent_id ?? null) };
@@ -304,7 +304,6 @@ export class PlatformOperationService {
           taskInput: {
             projectId,
             title: required(args.title, "title"),
-            priority: args.priority ?? "medium",
             mainAgentId: agentId
           },
           providerId: optional(args.provider_id),
