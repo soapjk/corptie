@@ -19,6 +19,25 @@ struct PadSessionSwipeTests {
         #expect(archived.actions(leading: false) == [.restore, .delete])
     }
 
+    @Test func conflictSwipeOnlyRevealsDeleteAndNeverCommitsIt() {
+        for unread in [true, false] {
+            let options = PadSessionSwipeOptions(kind: .conflict, unread: unread)
+            #expect(options.actions(leading: true).isEmpty)
+            #expect(options.actions(leading: false) == [.delete])
+            var pan = PadSessionSwipeMotion()
+            pan.drag(220, options: options)
+            #expect(pan.offset == 0)
+            #expect(pan.release(velocity: 900, options: options).offset == 0)
+            pan.drag(-500, options: options)
+            let result = pan.release(velocity: -1000, options: options)
+            #expect(result.offset == -PadSessionSwipeMotion.width(1))
+            #expect(result.action == nil && !pan.armed)
+            pan.settle(at: result.offset)
+            pan.drag(120, options: options)
+            #expect(pan.release(velocity: 500, options: options).offset == 0)
+        }
+    }
+
     @Test func distanceAndReleaseDirectionSettleAtTheCorrectEdge() {
         var pan = PadSessionSwipeMotion()
         pan.drag(-26, options: task)

@@ -58,6 +58,7 @@ public struct ClientWorkerSessionManagement: Decodable, Sendable {
 /// Deletion confirmation includes process paths needed for an informed stop decision.
 public struct ClientWorkerSessionDeletionPlan: Decodable, Sendable {
     public var recoveryAvailable: Bool? = nil
+    public let conflictCleanup: ClientWorktreeConflictCleanup?
     public let parentWorkerSessionId: String?
     public struct Artifact: Decodable, Sendable, Identifiable, Equatable {
         public let id: String

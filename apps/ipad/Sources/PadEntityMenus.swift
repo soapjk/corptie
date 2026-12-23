@@ -807,7 +807,7 @@ struct PadDeleteTaskSheet: View {
 
         Section("Task") {
             Text(task.title).font(.headline)
-            if let cleanupReason {
+            if let cleanupReason = plan.conflictCleanup?.statusTitle ?? cleanupReason {
                 Text(cleanupReason).font(.callout.weight(.medium)).foregroundStyle(.orange)
             }
             if plan.parentWorkerSessionId != nil {
@@ -899,9 +899,11 @@ struct PadDeleteTaskSheet: View {
             }
         }
 
-        if let notice = deleteNotice {
+        if deleteNotice != nil || blockers.contains(where: { $0.code == "CONFLICT_PROCESSING_ACTIVE" }) {
             Section {
-                Text(notice).font(.footnote).foregroundStyle(.red)
+                if let notice = deleteNotice {
+                    Text(notice).font(.footnote).foregroundStyle(.red)
+                }
                 Button("重新检查删除条件") {
                     Task { await loadPlan() }
                 }
@@ -977,7 +979,11 @@ struct PadDeleteTaskSheet: View {
             return
         } catch {
             guard !Task.isCancelled else { return }
-            inspectError = PadConnection.explain(error)
+            if let failure = error as? ClientServiceFailure {
+                inspectError = PadEntityCommandState.explain(failure, label: "删除会话")
+            } else {
+                inspectError = PadConnection.explain(error)
+            }
             loading = false
         }
     }

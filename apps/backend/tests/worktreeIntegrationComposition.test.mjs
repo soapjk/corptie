@@ -485,6 +485,36 @@ test("an ambiguous or missing recorded owner cannot create a replacement conflic
   assert.deepEqual(calls,[]);
 });
 
+test("startup reports a missing cleanup callback and retries only cleanup after the service returns", async () => {
+  const { id, plan, conflictAutomation } = conflictInput().job;
+  let current = { id, status: "completed", phase: "completed", repositoryId: "repo", details: {
+    plan, conflictAutomation: { ...conflictAutomation, status: "completed", workspaceId: "integration",
+      scopeWorktreeIds: [], completedWorktreeIds: [] } } };
+  function startup(overrides) {
+    const { store, worktreeIntegrationJobService: service, calls } = fixture(overrides);
+    store.listIntegrationRecoveryIds = () => [id];
+    store.getWorktreeIntegrationJob = () => current;
+    store.recordConflictSessionCleanup = (_, cleanup) => current = { ...current, details: { ...current.details,
+      conflictAutomation: { ...current.details.conflictAutomation, cleanup } } };
+    return { service, calls };
+  }
+  const missing = startup({});
+  await missing.service.recover();
+  assert.equal(current.status, "completed");
+  assert.equal(current.details.conflictAutomation.cleanup.state, "blocked");
+  assert.equal(current.details.conflictAutomation.cleanup.code, "CONFLICT_CLEANUP_UNAVAILABLE");
+  const reclaimed = [];
+  const restored = startup({ reclaimConflictWorkerSession: async job => {
+    reclaimed.push(job.details.conflictAutomation.workerSessionId);
+    return { operationId: "delete:restored" };
+  } });
+  await restored.service.recover();
+  await restored.service.recover();
+  assert.deepEqual(reclaimed, ["task"]);
+  assert.deepEqual(current.details.conflictAutomation.cleanup, { state: "completed", operationId: "delete:restored" });
+  assert.ok([...missing.calls, ...restored.calls].every(([name]) => name === "event"));
+});
+
 test("a concurrent idle event rechecks only the completed job and the production callback is wired",async()=>{
   let ran=0,release,notify;
   const started=new Promise(resolve=>{notify=resolve;});

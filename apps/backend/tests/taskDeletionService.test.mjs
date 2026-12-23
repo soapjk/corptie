@@ -197,6 +197,39 @@ test("main and shared Worktrees can never be force deleted", async () => {
   }
 });
 
+test("manual conflict deletion cannot stop or cancel a live integration, even when keeping its worktree", async () => {
+  const actor = { type: "user", id: "user:paired-device:mobile" };
+  for (const [active, status, integrationJob] of [[true, "idle"], [false, "running"], [false, "idle", { id: "job", status: "paused" }]]) {
+    const f = fixture({ task: { processing_source: "worktree_management", processing_job_id: "job" },
+      associations: { conflict: { active } }, sessions: [{ id: "session:one", status }], integrationJob });
+    f.service.stopSession = f.service.cancelIntegration = () => assert.fail("must not stop the merge");
+    const plan = await f.service.inspect("session:worker-one", actor);
+    assert.equal(plan.status, "blocked");
+    assert.deepEqual(plan.blockers.map(b => [b.code, b.action]), [["CONFLICT_PROCESSING_ACTIVE", undefined]]);
+    for (const deleteWorktree of [false, true]) {
+      await assert.rejects(f.service.delete("session:worker-one", { mode: "force", acknowledgeDataLoss: true,
+        deleteWorktree, stopRunning: true, cancelIntegration: true }, actor), { code: "CONFLICT_PROCESSING_ACTIVE" });
+    }
+    assert.deepEqual(f.calls, []);
+  }
+});
+
+test("a failed cleanup explains retention without overriding the current manual deletion risks", async () => {
+  const actor = { type: "user", id: "user:paired-device:mobile" };
+  const cleanup = { state: "blocked", code: "CONFLICT_CLEANUP_WORKTREE_CHANGED" };
+  const f = fixture({ task: { processing_source: "child_reclamation" }, associations: { conflict: { active: false, cleanup } },
+    inspection: { status: "available", worktree: { worktreeId: "tree:conflict", branchName: "integration/job",
+      mergedIntoMain: true, dirty: true, statusSummary: " M local.txt" } } });
+  const plan = await f.service.inspect("session:worker-one", actor);
+  assert.deepEqual(plan.conflictCleanup, cleanup);
+  assert.equal(plan.status, "risky");
+  await assert.rejects(f.service.delete("session:worker-one", { mode: "safe" }, actor),
+    { code: "TASK_DELETE_USER_CONFIRMATION_REQUIRED" });
+  assert.deepEqual(f.calls, []);
+  assert.equal((await f.service.delete("session:worker-one", { mode: "safe", deleteWorktree: false }, actor)).ok, true);
+  assert.deepEqual(f.calls.map(([name]) => name), ["mark", "finalize"]);
+});
+
 test("an unfinished Worktree integration owns its conflict Task and Worktree", async () => {
   const { service, calls } = fixture({
     integrationJob: { id: "worktree_integration:one", status: "paused" },

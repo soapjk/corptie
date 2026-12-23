@@ -221,6 +221,32 @@ struct PadEntityCommandTests {
         #expect(PadEntityCommandState(connection: connection, defaults: defaults).pending == nil)
     }
 
+    @Test func cleanupWinsRaceWithManualDeletionWithoutLeavingAPendingCommand() async throws {
+        let (state, connection, defaults, name) = try fixture()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let receipt = await state.run(connection, target: .task("logical:a"), kind: "task_delete", label: "删除会话") { _, _ in
+            throw ClientServiceFailure(statusCode: 404, code: "SESSION_NOT_FOUND")
+        }
+        #expect(receipt == nil && !state.isBusy)
+        #expect(state.notice.contains("回收"))
+        #expect(PadEntityCommandState(connection: connection, defaults: defaults).pending == nil)
+    }
+
+    @Test func conflictDeletionSeparatesPastCleanupFailureFromCurrentBlockingState() throws {
+        let plan = try JSONDecoder().decode(ClientWorkerSessionDeletionPlan.self, from: Data("""
+        {"schemaVersion":1,"workerSessionId":"logical:a","status":"safe","associatedSessionCount":1,
+         "conflictCleanup":{"state":"blocked","reason":"后台进程仍在使用工作区。"},
+         "artifacts":[],"risks":[],"blockers":[]}
+        """.utf8))
+        #expect(plan.conflictCleanup?.statusTitle == "已合入，等待回收。后台进程仍在使用工作区。")
+        #expect(plan.blockers.isEmpty)
+        var options = ClientWorkerSessionDeletionOptions()
+        options.stopRunning = true
+        options.cancelIntegration = true
+        #expect(!options.resolves("CONFLICT_PROCESSING_ACTIVE"))
+        #expect(TaskDeletionConfirmationPolicy.isTaskLevelBlocker("CONFLICT_PROCESSING_ACTIVE"))
+    }
+
     @Test func preDispatchRejectionReleasesTheStateWithoutARecord() async throws {
         let (state, connection, defaults, name) = try fixture()
         defer { defaults.removePersistentDomain(forName: name) }

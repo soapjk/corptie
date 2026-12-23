@@ -609,6 +609,25 @@ struct PadMentionMenuPlacement {
     }
 }
 
+extension ClientWorkerSession {
+    /// The host checks the owning merge again before accepting a deletion.
+    func canRequestConflictDeletion(for session: ClientSession) -> Bool {
+        guard sessionPurpose == .temporaryProcessing, session.sessionPurpose == .temporaryProcessing,
+              let processingSource, session.processingSource == processingSource,
+              SessionPurpose.temporaryProcessing.isVisibleInSessionList(workerSessionID: id, processingSource: processingSource),
+              session.sessionKind == "worker", session.workerSessionId == id, session.projectId == projectId,
+              logicalSessionId == id, session.logicalSessionId == id, currentSessionId == session.id,
+              !archived, !session.archived, deletionStatus != "deleting" else { return false }
+        func finished(_ status: String) -> Bool {
+            switch SessionExecutionState(executionStatus: status) {
+            case .complete, .failed, .cancelled: true
+            case .running, .blocked, nil: false
+            }
+        }
+        return finished(session.executionStatus) && finished(executionStatus)
+    }
+}
+
 typealias PadOutlineSort = ProjectOutlineSort
 
 extension ProjectOutlineSort {
@@ -625,7 +644,7 @@ extension ProjectOutlineSort {
                   let projectID = session.projectId else { return false }
             if let focusedProjectID, projectID != focusedProjectID { return false }
             let purpose = session.sessionPurpose ?? .ordinary
-            // The archive offers task recovery. Temporary helpers have no user-managed task.
+            // Dedicated conflict sessions stay outside the ordinary archive workflow.
             guard purpose.isVisibleInSessionList(workerSessionID: session.workerSessionId, processingSource: session.processingSource),
                   !showingArchived || purpose == .ordinary else { return false }
             return query.isEmpty || session.title.localizedCaseInsensitiveContains(query)

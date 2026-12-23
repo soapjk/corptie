@@ -1,5 +1,6 @@
 import { readDeletionChildWorkerSessions } from "../projectWorkspaceDataQueries.mjs";
 import { primaryWorker } from "../projectWorkspaceDataOwnership.mjs";
+import { sessionArchiveBlocked } from "../sessionArchiveGuard.mjs";
 import { releaseStartupReservation, removeSessionReceipts } from "../sessionErasure.mjs";
 import { emptyFailedStartup } from "../startupSessionIdentity.mjs";
 import { randomUUID } from "node:crypto";
@@ -58,6 +59,11 @@ export class TaskDeletionRepository {
         error.code = "TASK_NOT_FOUND";
         error.statusCode = 404;
         throw error;
+      }
+      // A new conflict step may have started after the user opened the deletion sheet.
+      if (input.actor?.type === "user" && task.processing_source && this.#conflictDeletion(id).active) {
+        throw Object.assign(new Error("合并作业或会话仍在处理中，请等待结束后重新检查。"),
+          { code: "CONFLICT_PROCESSING_ACTIVE", statusCode: 409 });
       }
       // The selected row can move while the worktree is being inspected.
       // Validate its mapping again in the transaction that freezes deletion.
@@ -196,8 +202,29 @@ export class TaskDeletionRepository {
     this.scheduleSave();
   }
 
-  listWorkerSessionDeletionBlockingAssociations(id) {
+  #conflictDeletion(id) {
+    // A finished turn can be followed by more steps in the same integration.
+    // Terminal jobs may already have been retired, leaving only the Session.
+    const row = this.selectOne(`SELECT j.status AS jobStatus, r.status AS runStatus,
+        t.execution_status AS executionStatus, ${sessionArchiveBlocked} AS busy,
+        CASE WHEN j.status='completed'
+          AND json_extract(j.details_json,'$.conflictAutomation.workerSessionId')=t.logical_session_id
+          AND json_extract(j.details_json,'$.conflictAutomation.sessionId')=t.legacy_session_id
+          THEN json_extract(j.details_json,'$.conflictAutomation.cleanup') END AS cleanup
+      FROM logical_sessions t
+      LEFT JOIN sessions s ON s.id=t.legacy_session_id AND s.project_id=t.project_id
+      LEFT JOIN worktree_integration_jobs j ON j.id=t.processing_job_id
+      LEFT JOIN repository_integration_runs r ON r.id=t.processing_job_id
+      WHERE t.logical_session_id=? AND ${primaryWorker} AND t.processing_source IS NOT NULL`, [id]);
+    const active = !row || Boolean(row.busy) || ["running","blocked","queued"].includes(row.executionStatus)
+      || (row.jobStatus != null && !["completed","canceled"].includes(row.jobStatus))
+      || ["conflict_resolution_preparing","conflict_resolution_running"].includes(row.runStatus);
+    return { active, cleanup: parseJson(row?.cleanup, null) };
+  }
+
+  listWorkerSessionDeletionBlockingAssociations(id, { inspectConflict = false } = {}) {
     return {
+      ...(inspectConflict && { conflict: this.#conflictDeletion(id) }),
       // Artifacts use the public runtime ID, which may differ from the worker ID.
       artifacts: this.selectAll(
         `SELECT artifact_id, title, visibility, status
