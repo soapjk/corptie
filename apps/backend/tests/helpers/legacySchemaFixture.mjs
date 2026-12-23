@@ -71,6 +71,8 @@ export function prepareLegacySchemaFixture(db) {
     for (const {name} of tables) {
       if (source(name)) raw.exec(`ALTER TABLE ${source(name)} RENAME TO rewind_${source(name)}`);
     }
+    // Both legacy tasks and logical_sessions read this v45 default, removed in v51.
+    raw.exec("ALTER TABLE rewind_logical_sessions ADD COLUMN priority TEXT NOT NULL DEFAULT 'medium'");
     for (const {sql} of tables) raw.exec(sql);
     if (!startup.includes("requested_service_tier"))
       raw.exec("ALTER TABLE project_session_startup_operations DROP COLUMN requested_service_tier");

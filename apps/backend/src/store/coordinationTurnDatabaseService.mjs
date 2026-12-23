@@ -100,12 +100,13 @@ export class CoordinationTurnDatabaseService {
     if(stepIds)return {plan:current,stepIds};
     if (!request && source?.type==="mailbox_event" && (source.coordinationPurpose || source.checklistContinuation)) return null;
     const owner=this.store.getLogicalSession(ownerId),latest=this.checklists.read(task.id);
-    const steps=work.map(item=>({text:(item.title||this.store.getWorkerSession(item.workerSessionId)?.title||item.text).slice(0,120),condition:item.text.slice(0,2000),phase:'implementation'}));
-    if(output.verificationRequired)steps.push({text:'集中集成验证与交付',condition:'全部开发完成后统一验证，复用仍有效的通过结果，并完成交付。',phase:'verification'});
+    const steps=work.map(item=>({text:(item.title||this.store.getWorkerSession(item.workerSessionId)?.title||item.text).slice(0,120),condition:item.text.slice(0,2000)}));
+    const finalStep = output.verificationRequired
+      ? { text: '集中集成验证与交付', condition: '全部开发完成后统一验证，复用仍有效的通过结果，并完成交付。' } : null;
     const sourceOperationId=request?.operation_id??this.store.getRunningAgentTaskForSession(reference.sessionId)?.operationId??null;
     const created = this.checklists.mutate(task.id,{action:'create',operationId:`${turnId}:execution-plan`,expectedRevision:latest?.revision??0,steps},
       {model:true,logicalSessionId:reference.logicalSessionId,ownerLogicalSessionId:ownerId,instructionId:request?.message_id??sourceOperationId??turnId,
-        sourceOperationId,turnId,bindingId:owner.activeBinding.bindingId}).checklist;
+        sourceOperationId,turnId,finalStep,bindingId:owner.activeBinding.bindingId}).checklist;
     let index=0;
     return {plan:created,stepIds:output.items.map(item=>item.action==="request_reclamation"?null:created.steps[index++].stepId)};
   }

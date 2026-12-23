@@ -10,32 +10,6 @@ public struct ConversationExecutionPlan: Codable, Sendable, Hashable {
         return steps.isEmpty ? "暂无事项" : "清单已完成"
     }
 
-    public struct Verification: Codable, Sendable, Hashable {
-        public let state: String
-        public let candidateLabel: String?
-        public let developerTitle: String?
-        public let evidence: String?
-        public let executionId: String?
-
-        public var statusTitle: String {
-            switch state {
-            case "ready": "待测"
-            case "testing": "测试中"
-            case "needs_triage": "待定位"
-            case "rework": "修复中"
-            case "waiting_candidate": "等待可测版本"
-            case "retest_ready": "待复测"
-            case "retesting": "复测中"
-            case "waiting_dependency": "等待依赖"
-            case "paused_user": "已暂停"
-            case "paused_budget": "验证预算已用尽"
-            case "unknown": "结果待核对"
-            case "passed": "验证通过"
-            default: "状态待确认"
-            }
-        }
-    }
-
     public struct Assignment: Codable, Sendable, Hashable {
         public let workerSessionId: String?
         public var logicalSessionId: String? = nil
@@ -57,9 +31,7 @@ public struct ConversationExecutionPlan: Codable, Sendable, Hashable {
         public let condition: String?
         public let reason: String?
         public let assignment: Assignment?
-        public var phase: String? = nil
         public var dependsOnStepIds: [String]? = nil
-        public var verification: Verification? = nil
         public var id: String { stepId }
 
         public var marker: String {

@@ -218,8 +218,8 @@ test("adding work to a completed checklist reopens the same plan and finalizes o
   assert.equal(f.store.listAgentTasksForSession(f.sessionId).length,0);
 });
 
-test('verification waits until every implementation step is complete and cannot inherit old assignment revision',async t=>{
-  const f=await fixture(t),plan=(await f.create([{text:'Implement'},{text:'Verify',phase:'verification'}]));
+test('continuation follows list order and cannot inherit an old assignment revision',async t=>{
+  const f=await fixture(t),plan=(await f.create([{text:'Implement'},{text:'Verify'}]));
   decisionService(f);
   const child=f.store.createWorkerSession({projectId:f.project.id,title:'Child',mainAgentId:f.agent.agentId,parentWorkerSessionId:f.task.id});
   (await f.change(plan,{action:'assign',itemId:plan.steps[0].stepId,workerSessionId:child.id}));
@@ -438,7 +438,7 @@ test('stale answers and untrusted senders cannot resolve or replace a changed de
 });
 
 test('one plan card replaces updates across children and carries an honest overall state',async t=>{
-  const f=await fixture(t),plan=(await f.create([{text:'Backend'},{text:'Client'},{text:'Validate',phase:'verification'}]));
+  const f=await fixture(t),plan=(await f.create([{text:'Backend'},{text:'Client'},{text:'Validate'}]));
   for(const step of plan.steps.slice(0,2)){
     const child=f.store.createWorkerSession({projectId:f.project.id,title:step.text,mainAgentId:f.agent.agentId,parentWorkerSessionId:f.task.id});
     (await f.change(plan,{action:'assign',itemId:step.stepId,workerSessionId:child.id}));
@@ -497,7 +497,7 @@ test('retained delivery corrects the first parent and child delta and wakes only
   }
   const prior=await f.create([{text:'Earlier request'}],{turnId:'earlier',instructionId:'instruction:earlier'});
   await f.change(prior,{action:'assign',itemId:prior.steps[0].stepId,dispatchId:'previous'});
-  const plan=await f.create([{text:'Layout'},{text:'Logo'},{text:'Review',phase:'verification'}]);
+  const plan=await f.create([{text:'Layout'},{text:'Logo'},{text:'Review'}]);
   await f.change(plan,{action:'assign',itemIds:plan.steps.slice(0,2).map(s=>s.stepId),dispatchId:'current'});
   const claim=await claimRetainedDelivery(f,child);
   const progress=new CoordinationProgressService({store:f.namedStore});
@@ -536,7 +536,7 @@ for(const status of ['completed','failed'])test(`retained delivery after a ${sta
   const f=await fixture(t);
   decisionService(f);
   const child=f.store.createWorkerSession({projectId:f.project.id,title:'Assigned',mainAgentId:f.agent.agentId,parentWorkerSessionId:f.task.id});
-  const plan=await f.create([{text:'Implement'},{text:'Verify',phase:'verification'}]);
+  const plan=await f.create([{text:'Implement'},{text:'Verify'}]);
   await f.change(plan,{action:'assign',itemId:plan.steps[0].stepId,workerSessionId:child.id});
   await f.flush();
   const op=f.store.getAgentTask((await f.repository.runtime(plan.planId)).operationId);
@@ -584,10 +584,10 @@ test('a manual child refreshes its cached card while the parent checklist remain
   assert.equal(f.store.listAgentTasksForSession('logical:shadow').length,0);
 });
 
-test('a delivery receipt survives reclamation but cannot certify verification or a later delivery phase',async t=>{
-  const f=await fixture(t),plan=await f.create([{text:'Implement'},{text:'Verify',phase:'verification'},{text:'Deliver',phase:'delivery'}]);
+test('a delivery receipt survives reclamation and only advances assigned work',async t=>{
+  const f=await fixture(t),plan=await f.create([{text:'Implement'},{text:'Verify'},{text:'Deliver'}]);
   const child=f.store.createWorkerSession({projectId:f.project.id,title:'Delivered_child',mainAgentId:f.agent.agentId,parentWorkerSessionId:f.task.id});
-  await f.change(plan,{action:'assign',itemIds:plan.steps.map(step=>step.stepId),workerSessionId:child.id});
+  await f.change(plan,{action:'assign',itemId:plan.steps[0].stepId,workerSessionId:child.id});
   const now=new Date(Date.now()+1000).toISOString();
   f.store.db.run(`INSERT INTO child_session_delivery_operations(operation_id,child_worker_session_id,parent_worker_session_id,project_id,approval_operation_id,snapshot_json,actor_json,state,created_at,updated_at)
     VALUES(?,?,?,?,?,'{}','{}','completed',?,?)`,['delivered',child.id,f.task.id,f.project.id,'approval:delivery',now,now]);
@@ -717,6 +717,8 @@ test("a fixed instruction cannot be expanded or silently reordered by a model",a
   const {checklist:plan}=await f.checklists.mutate(f.task.id,{action:"create",fixed:true,
     operationId:"start-fixed",expectedRevision:0,steps:[{text:"one"},{text:"two"}]},context);
   assert.equal((await f.repository.runtime(plan.planId)).fixed,true);
+  await assert.rejects(f.change(plan,{action:"status",itemId:plan.steps[1].stepId,status:"inProgress"}),
+    {code:"CHECKLIST_PREREQUISITES_PENDING"});
   await assert.rejects(f.change(plan,{action:"add",text:"extra"}),{code:"CHECKLIST_FIXED_SCOPE"});
   await assert.rejects(f.change(plan,{action:"move",itemId:plan.steps[0].stepId,position:1}),{code:"CHECKLIST_FIXED_SCOPE"});
   await assert.rejects(f.change(plan,{action:"status",itemId:plan.steps[1].stepId,status:"completed"}),
@@ -792,42 +794,30 @@ test("a Goal accepts only the final item with evidence after its own remaining w
   assert.equal(f.store.listAgentTasksForSession(f.sessionId).length,0);
 });
 
-test("verification requires the actual run, summary and current implementation",async t=>{
-  const f=await fixture(t);
-  const plan=await f.create([{text:"write"},{text:"verify",phase:"verification"}]);
-  const finish={action:"status",itemId:plan.steps[1].stepId,status:"completed"};
-  await f.change(plan,{...finish,itemId:plan.steps[0].stepId});
-  await f.continuation.reconcile(plan.planId);
-  const op=f.store.claimAgentTask((await f.repository.runtime(plan.planId)).operationId);
-  assert.equal(op.source.checklistContinuation.executeStep,finish.itemId);
-  await assert.rejects(f.change(plan,{...finish,reason:"only text"}),{code:"CHECKLIST_VERIFICATION_REQUIRED"});
-  const context=sessionToolTestContext(f.store,{sessionId:f.logicalId,providerBindingId:f.route.activeBinding.bindingId});
-  const budget=new VerificationBudgetService({store:f.namedStore,workingDirectory:()=>"/tmp",run:async()=>({stdout:"ok",stderr:""})});
-  const request={planId:plan.planId,executionId:"verify:batch",developmentComplete:true,commands:[{file:"check",args:[]}]};
-  const receipt=await budget.execute(context,request);
-  assert.equal(receipt.results[0].ok,true);
-  const { verification } = await f.repository.runtime(plan.planId);
-  const charge = (changes = {}, worker = f.task.id) =>
-    f.store.records.executionChecklistPlans.verificationCharge(worker, { ...verification, ...changes });
-  assert.equal(charge().status, "passed");
-  assert.ok(charge().createdAt);
-  for (const key of ["budgetSessionId", "executionId", "operationId", "logicalSessionId"]) {
-    assert.ok(!charge({ [key]: "another" }), key);
-  }
-  assert.ok(!charge({}, "another"));
-  await assert.rejects(f.change(plan,finish),{code:"CHECKLIST_EVIDENCE_REQUIRED"});
-  const final=await f.change(plan,{...finish,reason:"check passed"});
-  assert.equal(final.steps[1].completionEvidence.executionId,request.executionId);
-  const updated=await f.change(plan,{action:"status",itemId:plan.steps[0].stepId,status:"pending"});
-  assert.equal(updated.steps[1].status,"pending");
-  assert.equal(updated.steps[1].completionEvidence,undefined);
-  await f.change(plan,{...finish,itemId:plan.steps[0].stepId});
-  await assert.rejects(f.change(plan,{...finish,reason:"old run"}),{code:"CHECKLIST_VERIFICATION_REQUIRED"});
+test("a fixed design checklist can finish visual review and archive without a verification run", async t => {
+  const f = await fixture(t);
+  const context = sessionToolTestContext(f.store,{sessionId:f.logicalId,providerBindingId:f.route.activeBinding.bindingId});
+  const tool = args => callExecutionChecklistTool(f.checklists, {context,arguments:args});
+  const {checklist:plan} = await f.checklists.mutate(f.task.id,{action:"create",fixed:true,operationId:"design",expectedRevision:0,
+    steps:[{text:"设计"},{text:"目检浅色与深色"},{text:"归档"}]},
+    {model:true,logicalSessionId:f.logicalId,turnId:"design",bindingId:f.route.activeBinding.bindingId});
+  const complete = (item, revision, reason = "") => tool({action:"status",planId:plan.planId,
+    operationId:"done:"+item.stepId,expectedRevision:revision,itemId:item.stepId,status:"completed",reason});
+  const first = await complete(plan.steps[0],plan.revision);
+  const review = await complete(plan.steps[1],first.receipt.revision,"浅色与深色布局均已目检");
+  assert.equal(review.checklist.steps[1].reason,"浅色与深色布局均已目检");
+  assert.equal(review.checklist.steps[1].completionEvidence,undefined);
+  const archived = await complete(plan.steps[2],review.receipt.revision);
+  await f.flush();
+  assert.equal(archived.checklist.lifecycle,"completed");
+  assert.equal((await f.repository.runtime(plan.planId)).state,"completed");
+  assert.equal(f.store.selectOne("SELECT count(*) AS n FROM verification_budget_charges").n,0);
+  assert.equal(f.store.listAgentTasksForSession(f.sessionId).length,0);
 });
 
 test("answer, verification and automation wake-up keep the same plan even when another plan is current", async t => {
   const f = await fixture(t);
-  const plan = await f.create([{text:"Implement"},{text:"Verify",phase:"verification"}]);
+  const plan = await f.create([{text:"Implement"},{text:"Verify"}]);
   const context = sessionToolTestContext(f.store, {sessionId:f.logicalId,providerBindingId:f.route.activeBinding.bindingId});
   const tool = args => callExecutionChecklistTool(f.checklists, {context,arguments:args});
   const start = (operationId, source) => {
@@ -841,74 +831,65 @@ test("answer, verification and automation wake-up keep the same plan even when a
   let launches = 0;
   const budget = new VerificationBudgetService({store:f.namedStore,workingDirectory:()=>"/tmp",
     run:async()=>{ launches++; return {stdout:"ok",stderr:""}; }});
-  const run = (executionId, planId) => callVerificationBudgetTool(budget,{context,arguments:{
-    action:"run",executionId,planId,developmentComplete:true,commands:[{file:"check",args:[]}]}});
-  await assert.rejects(run("absent","plan:foreign"),{code:"CHECKLIST_NOT_FOUND"});
-  await assert.rejects(run("early",plan.planId),{code:"CHECKLIST_PREREQUISITES_PENDING"});
-  assert.equal((await budget.inspect(context)).currentState.used,0);
+  const run = executionId => callVerificationBudgetTool(budget,{context,arguments:{
+    action:"run",executionId,developmentComplete:true,commands:[{file:"check",args:[]}]}});
   const changed = (await tool({action:"status",planId:checklist.planId,itemId:checklist.steps[0].stepId,
     status:"completed",operationId:"answer:done",expectedRevision:checklist.revision})).checklist;
-  const other = await f.create([{text:"Other verification",phase:"verification"}],{turnId:"answer",sourceOperationId:"answer"});
+  const other = await f.create([{text:"Other verification"}],{turnId:"answer",sourceOperationId:"answer"});
   await f.checklists.control(f.task.id,{action:"pause",planId:other.planId,expectedRevision:other.revision},{authenticated:true});
-  await assert.rejects(run("paused",other.planId),{code:"CHECKLIST_CONTINUATION_RETIRED"});
   const paused = (await tool({action:"get",planId:other.planId})).checklist;
   assert.equal(paused.continuation.state,"paused_user");
-  await run("standalone");
-  assert.equal((await f.repository.runtime(other.planId)).verification,undefined);
-  const result = await run("verify:answer",plan.planId);
+  const result = await run("verify:answer");
   assert.equal(result.results[0].ok,true);
-  assert.equal((await f.repository.runtime(plan.planId)).verification.operationId,"answer");
-  assert.equal((await run("verify:answer",other.planId)).launch,false);
+  assert.equal((await run("verify:answer")).launch,false);
+  assert.equal((await f.repository.runtime(plan.planId)).verification,undefined);
   assert.equal((await f.repository.runtime(other.planId)).verification,undefined);
   f.store.updateAgentTask("answer",{status:"completed"});
   start("wakeup",{type:"scheduled_session_task",triggerKind:"process"});
   const finish = {action:"status",status:"completed",reason:"check passed",operationId:"wake:finish"};
-  await assert.rejects(tool({...finish,planId:other.planId,itemId:other.steps[0].stepId,expectedRevision:paused.revision}),
-    {code:"CHECKLIST_VERIFICATION_REQUIRED"});
   const command = {...finish,planId:plan.planId,itemId:plan.steps[1].stepId,expectedRevision:changed.revision};
   const completed = await tool(command);
   assert.equal(completed.checklist.completedCount,2);
-  assert.equal(completed.checklist.steps[1].completionEvidence.executionId,"verify:answer");
+  assert.equal(completed.checklist.steps[1].reason,"check passed");
+  assert.equal(completed.checklist.steps[1].completionEvidence,undefined);
   assert.deepEqual((await tool(command)).receipt,completed.receipt);
   assert.equal((await tool({action:"get"})).checklist.planId,other.planId);
   assert.equal((await f.checklists.read(f.task.id,{planId:other.planId})).completedCount,0);
-  assert.equal(launches,2);
+  assert.equal(launches,1);
   await f.continuation.reconcile(plan.planId);
   assert.equal((await f.repository.runtime(plan.planId)).state,"completed");
   assert.equal(f.store.listAgentTasksForSession(f.sessionId).length,2);
 });
 
-test("a verification without a live operation still requires the exact receipt for this Session and plan", async t => {
+test("verification admission is independent of checklist creation and completion", async t => {
   const f = await fixture(t);
-  const plan = await f.create([{text:"Check",phase:"verification"}]);
   const context = sessionToolTestContext(f.store,{sessionId:f.logicalId,providerBindingId:f.route.activeBinding.bindingId});
   const budget = new VerificationBudgetService({store:f.namedStore,workingDirectory:()=>"/tmp",
     run:async()=>({stdout:"ok",stderr:""})});
-  const request = {planId:plan.planId,executionId:"verify:idle",developmentComplete:true,commands:[{file:"check",args:[]}]};
+  const request = {executionId:"verify:idle",developmentComplete:true,commands:[{file:"check",args:[]}]};
+  await assert.rejects(budget.execute(context,{...request,planId:"old"}),{code:"VERIFICATION_INVALID_ARGUMENT"});
   await budget.execute(context,request);
-  const {verification} = await f.repository.runtime(plan.planId);
-  assert.equal(verification.operationId,null);
-  const completed = await f.change(plan,{action:"status",itemId:plan.steps[0].stepId,status:"completed",reason:"check passed"});
-  assert.equal(completed.steps[0].completionEvidence.executionId,request.executionId);
-  await assert.rejects(budget.execute(context,{...request,executionId:"verify:done"}),{code:"CHECKLIST_VERIFICATION_STEP_REQUIRED"});
-  assert.equal((await budget.inspect(context)).currentState.used,1);
+  const plan = await f.create([{text:"Check"}]);
+  await f.change(plan,{action:"status",itemId:plan.steps[0].stepId,status:"completed"});
+  await budget.execute(context,{...request,executionId:"verify:done"});
+  assert.equal((await budget.inspect(context)).currentState.used,2);
+  assert.equal((await f.checklists.read(f.task.id)).completedCount,1);
 });
 
-test("budget resume follows the plan that was verified by a follow-up, leaving its independent plan untouched", async t => {
+test("budget resume uses the follow-up operation’s explicit plan without changing its independent plan", async t => {
   const f = await fixture(t);
-  const plan = await f.create([{text:"Verify",phase:"verification"}]);
+  const plan = await f.create([{text:"Verify"}]);
   f.store.enqueueAgentTask({operationId:"follow-up",agentId:f.agent.agentId,sessionId:f.sessionId,kind:"user",priority:10,
-    text:"Verify the first plan",source:{type:"remote-client"}});
+    text:"Verify the first plan",source:{type:"remote-client",executionPlanId:plan.planId}});
   f.store.claimAgentTask("follow-up");
   const other = await f.create([{text:"Other"}],{sourceOperationId:"follow-up",turnId:"follow-up"});
   const context = sessionToolTestContext(f.store,{sessionId:f.logicalId,providerBindingId:f.route.activeBinding.bindingId});
   const budget = new VerificationBudgetService({store:f.namedStore,workingDirectory:()=>"/tmp",
     run:async()=>{throw Object.assign(new Error("failed"),{code:1});}});
   await budget.setDefault(1);
-  const request = {planId:plan.planId,executionId:"verify:failed",developmentComplete:true,commands:[{file:"check",args:[]}]};
+  const request = {executionId:"verify:failed",developmentComplete:true,commands:[{file:"check",args:[]}]};
   assert.equal((await budget.execute(context,request)).budget.pauseReason,"budget");
-  await assert.rejects(f.change(plan,{action:"status",itemId:plan.steps[0].stepId,status:"completed",reason:"failed"}),
-    {code:"CHECKLIST_VERIFICATION_REQUIRED"});
+  assert.equal((await f.checklists.read(f.task.id,{planId:plan.planId})).completedCount,0);
   await f.continuation.reconcile(plan.planId);
   f.store.updateAgentTask("follow-up",{status:"completed"});
   await budget.control(f.logicalId,{action:"extend",instructionId:f.logicalId,amount:1,resume:true},{requestId:"resume:first"});
@@ -916,26 +897,6 @@ test("budget resume follows the plan that was verified by a follow-up, leaving i
   assert.equal(resumed.source.executionPlanId,plan.planId);
   assert.equal((await f.repository.runtime(other.planId)).operationId,null);
   await f.mailbox.validateOperation(resumed);
-});
-
-test("integration evidence covers only its own worker, receipt, snapshot and verification interval", async t => {
-  const { store, task } = await fixture(t);
-  const start = "2026-12-22T12:00:00.000Z", end = "2026-12-22T12:30:00.000Z";
-  store.db.run(`INSERT INTO session_integration_snapshots
-    (snapshot_id,worker_session_id,worktree_id,parent_head_oid,hierarchy_revision,binding_revision,scope_hash,payload_json,content_hash,created_at)
-    VALUES ('snapshot',?,'tree','head',1,1,'scope','{}','hash',?)`, [task.id, start]);
-  store.db.run(`INSERT INTO session_integration_acceptances
-    (receipt_id,snapshot_id,worker_session_id,assessment_hash,evidence_json,created_at)
-    VALUES ('receipt','snapshot',?,'assessment','{}',?)`, [task.id, end]);
-  const covers = (time, worker = task.id, receipt = "receipt", snapshot = "snapshot") =>
-    store.records.executionChecklistPlans.integrationCoversVerification(worker, receipt, snapshot, time);
-  assert.equal(covers(start), true);
-  assert.equal(covers(end), true);
-  assert.equal(covers("2026-12-22T11:59:59.999Z"), false);
-  assert.equal(covers("2026-12-22T12:30:00.001Z"), false);
-  assert.equal(covers(start, "other"), false);
-  assert.equal(covers(start, task.id, "other"), false);
-  assert.equal(covers(start, task.id, "receipt", "other"), false);
 });
 
 test("a conflict decision reads the original instruction even when the card is hidden or another plan is open",async t=>{

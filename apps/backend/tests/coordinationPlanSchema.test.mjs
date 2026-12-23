@@ -7,7 +7,7 @@ import { shadowPlanSchema, validateCoordinationPlan } from "../src/domain/coordi
 test("shadow output is constrained to this plan's eligible steps without mutating the shared schema", () => {
   const plan = { planId: "parent", steps: [
     {stepId:"done",status:"completed"}, {stepId:"current",status:"pending"},
-    {stepId:"later",status:"pending",dependsOnStepIds:["current"]}, {stepId:"verify",phase:"verification"}
+    {stepId:"later",status:"pending",dependsOnStepIds:["current"]}, {stepId:"verify",dependsOnStepIds:["later"]}
   ] };
   const base = {kind:"discussion",reply:"",items:[],queries:[],progressUpdates:[],focus:"",requestRelation:null,
     decisionRequest:null,continuationPlans:[],verificationRequired:false};

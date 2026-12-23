@@ -492,13 +492,11 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
     }
     return { queued, nextCursor: page.nextCursor };
   };
-  handlers.admitVerificationExecution = ({ context, expected, executionId, planId }) => {
+  handlers.admitVerificationExecution = ({ context, expected, executionId }) => {
     const scope = budget.current(context);
     if (scope.bindingId !== expected?.bindingId || scope.turnId !== expected.turnId || scope.executorWorkerSessionId !== expected.executorWorkerSessionId || scope.executorSessionId !== expected.executorSessionId
       || scope.instructionId !== expected.instructionId) fail("VERIFICATION_EXECUTION_CHANGED");
-    const receipt=budget.reserve(scope, executionId);
-    if (receipt.launch && planId !== undefined) checklists.bindVerification(scope, executionId, planId);
-    return receipt;
+    return budget.reserve(scope, executionId);
   };
   handlers.readVerificationInterruptAuthority = input => {
     const operation = store.getAgentTask(input.operationId), current = budget.read(input.instructionId);

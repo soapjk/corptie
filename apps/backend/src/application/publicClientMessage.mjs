@@ -39,7 +39,7 @@ function publicExecutionPlan(value) {
       ordinal,
       text: boundedUnicodeText(step?.text ?? "", 2_000),
       status: typeof step?.status === "string" ? step.status : "unknown",
-      ...(step.phase?{phase:step.phase}:{}),...(Array.isArray(step.dependsOnStepIds)?{dependsOnStepIds:step.dependsOnStepIds}:{}),
+      ...(Array.isArray(step.dependsOnStepIds)?{dependsOnStepIds:step.dependsOnStepIds}:{}),
       ...(isChecklist ? {
         condition: typeof step?.condition === "string" ? boundedUnicodeText(step.condition, 2000) : null,
         reason: typeof step?.reason === "string" ? boundedUnicodeText(step.reason, 2000) : null,

@@ -41,10 +41,12 @@ final class ChecklistContinuationTests: XCTestCase {
         let resolved = value.replacingOccurrences(of: "pending", with: "answered")
         XCTAssertFalse(try decoder.decode(ClientCoordinationDecision.self, from: Data(resolved.utf8)).isPending)
     }
-    func testPhasesAndExecutionStateSurviveTheSharedTimelineContract() throws {
-        let data = Data(#"{"schemaVersion":1,"planId":"plan","workerSessionId":"task","revision":2,"lifecycle":"active","updatedAt":"now","steps":[{"stepId":"verify","ordinal":1,"text":"Verify","status":"pending","phase":"verification","dependsOnStepIds":["implement"]}],"continuation":{"enabled":true,"state":"waiting_dependency","generation":1,"nextStepIds":["verify"],"canPause":true,"canResume":false}}"#.utf8)
+    func testDependenciesAndExecutionStateSurviveTheSharedTimelineContract() throws {
+        let data = Data(#"{"schemaVersion":1,"planId":"plan","workerSessionId":"task","revision":2,"lifecycle":"active","updatedAt":"now","steps":[{"stepId":"verify","ordinal":1,"text":"Verify","status":"pending","dependsOnStepIds":["implement"]}],"continuation":{"enabled":true,"state":"waiting_dependency","generation":1,"nextStepIds":["verify"],"canPause":true,"canResume":false}}"#.utf8)
         let plan = try JSONDecoder().decode(ConversationExecutionPlan.self, from: data)
-        XCTAssertEqual(plan.steps[0].phase, "verification")
+        let step = try JSONSerialization.jsonObject(with: JSONEncoder().encode(plan.steps[0])) as! [String: Any]
+        XCTAssertNil(step["phase"])
+        XCTAssertNil(step["verification"])
         XCTAssertEqual(plan.steps[0].dependsOnStepIds, ["implement"])
         XCTAssertEqual(plan.continuation?.state, "waiting_dependency")
         let command = ExecutionChecklistCommand(action: "pause", planID: plan.planId, revision: plan.revision)

@@ -6,6 +6,7 @@ import { isDirectUserMessageSource } from "../application/directUserTaskCreation
 import { parseJson } from "./storedJson.mjs";
 import { ExecutionChecklistService } from "../application/executionChecklistService.mjs";
 import { ExecutionChecklistContinuationDatabaseService } from "./executionChecklistContinuationDatabaseService.mjs";
+import { retireChecklistPhases } from "./migrations/executionChecklistMigrations.mjs";
 import { repairRetiredToolDomainIds } from "./migrations/retiredToolDomainRepair.mjs";
 import { failUnsubmittedChannel } from "./coordinationDeliveryDomain.mjs";
 import { isMainThread } from "node:worker_threads";
@@ -172,6 +173,7 @@ export function reconcileStartupExecution(store, coordinationTurns) {
   }
   const startedAt = Date.now();
   ensureStartupRecoveryIndexes(store);
+  retireChecklistPhases(store);
 
   // A renamed Tool Domain must reach the stored intent before anything is
   // dispatched, otherwise the row replays the retired id on every Turn. This is

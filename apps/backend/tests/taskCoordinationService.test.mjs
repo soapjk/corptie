@@ -4979,19 +4979,20 @@ test("legacy cleanup of an empty child admits deletion without inventing a pendi
   assert.equal((await composition.childTaskDiscardService.pendingNotices()).length, 0);
 });
 
-for(const provider of ['codex-app-server','claude-sdk','openclacky'])test(`${provider}: dispatch admission creates one instruction plan and binds later verification to its own phase`,async t=>{
+for(const provider of ['codex-app-server','claude-sdk','openclacky'])test(`${provider}: dispatch admission schedules final integrated work after the assigned items`,async t=>{
   const f=await restrictedFixture(t,provider);
   const checklists=new ExecutionChecklistService({store:f.store});
   f.turns.checklists=checklists;f.turns.readOnly.checklists=checklists;f.coordinator.progress.checklists=checklists;
   f.store.db.run("UPDATE logical_sessions SET legacy_session_id=? WHERE session_kind='worker' AND logical_session_id=?",[f.source.sessionId,f.parent.id]);
   const reference=f.reference(),output={...f.instruction(),verificationRequired:true};
-  const plan=checklists.mutate(f.parent.id,{action:'create',operationId:'dispatch:implementation:execution-plan',expectedRevision:0,steps:[...output.items.map(item=>({text:item.title||item.text,condition:item.text,phase:'implementation'})),{text:'集中集成验证与交付',phase:'verification'}]},{model:true,logicalSessionId:'session:parent',ownerLogicalSessionId:'session:parent',instructionId:'dispatch:implementation',turnId:'dispatch:implementation',bindingId:reference.bindingId}).checklist;
-  assert.deepEqual(plan.steps.map(s=>s.phase),['implementation','verification']);
+  const plan=checklists.mutate(f.parent.id,{action:'create',operationId:'dispatch:implementation:execution-plan',expectedRevision:0,steps:[...output.items.map(item=>({text:item.title||item.text,condition:item.text})),{text:'集中集成验证与交付'}]},{model:true,logicalSessionId:'session:parent',ownerLogicalSessionId:'session:parent',instructionId:'dispatch:implementation',turnId:'dispatch:implementation',bindingId:reference.bindingId}).checklist;
   f.output(output);
   await f.application.sendMessage(f.source.sessionId,{text:'Implement',images:[]},{source:{type:'desktop'},idempotencyKey:'plan-implementation'});
   const saved=checklists.read(f.parent.id),batches=f.store.selectAll('SELECT * FROM execution_plan_batches WHERE plan_id=?',[saved.planId]);
   assert.notEqual(saved.planId,plan.planId);assert.equal(checklists.read(f.parent.id,{planId:plan.planId}).steps[0].assignment,undefined);
   assert.equal(batches.length,1);assert.ok(saved.steps[0].assignment.dispatchId);assert.equal(saved.steps[1].assignment,undefined);
+  assert.deepEqual(saved.steps[1].dependsOnStepIds,[saved.steps[0].stepId]);
+  assert.ok(saved.steps.every(step => !Object.hasOwn(step,"phase")));
   assert.throws(()=>checklists.mutate(f.parent.id,{action:'assign',planId:plan.planId,operationId:'foreign-dispatch',expectedRevision:plan.revision,
     itemId:plan.steps[0].stepId,dispatchId:saved.steps[0].assignment.dispatchId},{logicalSessionId:'session:parent'}),{code:'CHECKLIST_ASSIGNMENT_SCOPE_INVALID'});
   const implementationDispatch=(await f.coordinator.get(saved.steps[0].assignment.dispatchId));await f.coordinator.runDispatch(implementationDispatch.dispatch_id);
