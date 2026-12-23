@@ -119,6 +119,129 @@ import AppKit
         }
     }
 
+    @Test func mobileDeviceNamesStayInTheirRowAndRenewOnRepeatTap() async throws {
+        _ = NSApplication.shared
+        let capture = DeviceRowCapture()
+        // The workbench supplies a fixed column. Don't let the test window
+        // resize to the content's ideal size while a badge is opening.
+        let host = NSHostingView(rootView: DeviceRows(capture: capture)
+            .frame(width: 360, height: 240, alignment: .topLeading)
+            .coordinateSpace(name: "column"))
+        let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 360, height: 240),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+        host.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        try await Task.sleep(for: .milliseconds(80))
+        func bounds(_ key: String) throws -> CGRect {
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            return try #require(capture.frames[key])
+        }
+        func waitForWidth(_ key: String, expanded: Bool) async throws {
+            let deadline = ContinuousClock.now + .milliseconds(650)
+            while ContinuousClock.now < deadline {
+                let width = try bounds(key).width
+                if expanded ? width > 44 : width == 44 { return }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            Issue.record("Device name did not settle for \(key), expanded=\(expanded), frames=\(capture.frames)")
+        }
+        func tap(_ key: String) async throws {
+            let rect = try bounds(key)
+            let point = host.convert(CGPoint(x: rect.minX + 22, y: rect.midY), to: nil)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
+                window.sendEvent(event)
+            }
+            try await Task.sleep(for: .milliseconds(220))
+        }
+        let title = try bounds("title-phone")
+        let compact = try bounds("phone")
+        #expect(compact.size == CGSize(width: 44, height: 44))
+        try await tap("phone")
+        try await waitForWidth("phone", expanded: true)
+        let expanded = try bounds("phone")
+        #expect(expanded.width > compact.width)
+        #expect(expanded.minX == compact.minX && expanded.height == compact.height)
+        #expect(try bounds("title-phone") == title)
+        #expect(capture.hint == nil)
+
+        try await tap("tablet")
+        try await waitForWidth("tablet", expanded: true)
+        #expect(try bounds("phone") == compact)
+        #expect(try bounds("tablet").width > 44)
+        try await Task.sleep(for: .milliseconds(500))
+        try await tap("tablet")
+        try await Task.sleep(for: .milliseconds(1000))
+        #expect(try bounds("tablet").width > 44)
+        try await waitForWidth("tablet", expanded: false)
+        #expect(try bounds("tablet").size == compact.size)
+
+        for key in ["narrow", "longDevice"] {
+            let previous = try bounds("title-" + key)
+            try await tap(key)
+            #expect(try bounds("title-" + key) == previous)
+            #expect(try bounds(key).size == compact.size)
+            #expect(capture.hint == DeviceRows.deviceName(key))
+        }
+        try await tap("phone")
+        try await waitForWidth("phone", expanded: true)
+        #expect(try bounds("phone").width > 44)
+    }
+
+    @MainActor private final class DeviceRowCapture {
+        var frames: [String: CGRect] = [:]
+        var hint: String?
+    }
+
+    private struct DeviceRows: View {
+        let capture: DeviceRowCapture
+        @State private var selection: Namespace.ID?
+
+        static func deviceName(_ row: String) -> String {
+            row == "longDevice" ? String(repeating: "上海 Linux 开发机 ", count: 4) : "Linux 开发机"
+        }
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 8) {
+                row("phone")
+                row("tablet")
+                row("narrow").frame(width: 240).environment(\.colorScheme, .dark)
+                row("longDevice")
+            }
+            .backgroundPreferenceValue(ProjectDeviceHintKey.self) { hint in
+                Color.clear.onChange(of: hint?.name, initial: true) { _, name in capture.hint = name }
+            }
+            .projectDeviceNameHints(selection: $selection)
+        }
+
+        func row(_ name: String) -> some View {
+            let narrow = name == "narrow"
+            let device = ProjectTitleDevice(id: "linux", icon: .linux, name: Self.deviceName(name))
+            return ProjectOutlineHeaderRow(minimumHeight: 44, trailingDiscussion: name != "phone", toggleExpanded: {}) {
+                Text(narrow ? String(repeating: "较长项目", count: 6) : "Corptie").lineLimit(1)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("column")) } action: {
+                        capture.frames["title-" + name] = $0
+                    }
+                ProjectDeviceNameButton(device: device, selection: $selection)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("column")) } action: {
+                        capture.frames[name] = $0
+                    }
+                if name == "phone" {
+                    Text("2")
+                    ProjectOutlineDisclosureChevron(isExpanded: true)
+                }
+            } discussion: {
+                if name != "phone" { Color.clear.frame(width: 44, height: 44) }
+            } actions: { EmptyView() }
+        }
+    }
+
     @Test func blankTitleDiscussionAndCreateClicksAreIndependent() throws {
         _ = NSApplication.shared
         let capture = FrameCapture()

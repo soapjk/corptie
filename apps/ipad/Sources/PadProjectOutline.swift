@@ -367,6 +367,7 @@ struct PadProjectOutline: View {
     @AppStorage("corptie.mobile.projectOutlineSort") private var sortRaw = PadOutlineSort.standard.rawValue
     @AppStorage("corptie.mobile.projectOutlineView") private var viewMode = "groups"
     @State private var activeSwipeID: String?
+    @State private var activeDeviceBadge: Namespace.ID?
     @State private var isSearching = false
     @State private var searchText = ""
     @State private var showingArchived = false
@@ -596,6 +597,7 @@ struct PadProjectOutline: View {
         .accessibilityIdentifier("project-outline-scroll")
         .onScrollPhaseChange { _, phase in
             if phase == .interacting { activeSwipeID = nil }
+            if phase == .interacting || phase == .animating { activeDeviceBadge = nil }
         }
         .simultaneousGesture(TapGesture().onEnded { activeSwipeID = nil }, isEnabled: isPhone)
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -603,6 +605,7 @@ struct PadProjectOutline: View {
         }
         .environment(\.layoutDirection, isPhone ? .leftToRight : .rightToLeft)
         .scrollIndicators(.automatic)
+        .projectDeviceNameHints(selection: $activeDeviceBadge)
     }
 
     private var phoneToolbar: some View {
@@ -1333,6 +1336,7 @@ private struct PadOutlineRow: View {
             .accessibilityValue(isExpanded ? PadL10n("已展开") : PadL10n("已折叠"))
             .accessibilityIdentifier("project-header-\(project.id)")
             ProjectTitleDeviceBadge(source.titleDevice)
+                .accessibilityIdentifier("project-device-\(project.id)")
             if source.directoryOnly != nil {
                 Image(systemName: "lock").foregroundStyle(.secondary).accessibilityLabel("仅共享项目目录")
             } else if isPhone {
@@ -1986,9 +1990,10 @@ struct PadHostProjectWorkspace: View {
                     .font(.headline).lineLimit(1)
                 ProjectTitleDeviceBadge(.init(id: PadWorkspaceDevice.key(connection.serverID),
                     icon: connection.currentHostIcon, name: PadManagedDevice.displayName(hostName, icon: connection.currentHostIcon)))
-                Spacer()
+                Spacer().layoutPriority(-1)
                 Button("完成") { dismiss() }.buttonStyle(.corptieAction)
             }.padding(.horizontal).padding(.vertical, 8)
+                .projectDeviceNameHints()
             WorkspaceView(connection: connection, workspace: workspace, compactOpenSessionRequest: openRequest,
                 onOpenWorktrees: { controlTab = .worktrees },
                 openAutomation: { id, preview in controlTab = controls.selectAutomation(id: id, preview: preview) },
