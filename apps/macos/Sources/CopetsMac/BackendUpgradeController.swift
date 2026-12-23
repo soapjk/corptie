@@ -9,7 +9,8 @@ private extension BackendUpgradePacket.State {
         case .available: "有可用更新"
         case .current: "已是当前版本"
         case .newer: "远端版本较新，已阻止降级"
-        case .busy: "远端有任务执行中，空闲后再检查"
+        case .busy: "远端服务暂时繁忙，请稍后重试"
+        case .waitingForIdle: "正在等待远端空闲，随后自动升级"
         case .transferring: "正在传输安装包"
         case .verifying: "正在校验安装包"
         case .activating: "正在准备切换"
@@ -54,8 +55,25 @@ private extension BackendUpgradePacket.State {
     }
 }
 
+private extension BackendUpgradePacket.Blocker {
+    var title: String {
+        switch kind {
+        case "active_session_turns": "执行中或阻塞的会话"
+        case "agent_work_queue": "会话队列"
+        case "scheduled_tasks": "定时任务"
+        case "worktree_integrations": "工作树合并"
+        case "artifact_writes": "文件写入"
+        case "background_memory_tasks": "记忆处理"
+        case "background_choice_tasks": "选项处理"
+        case "store_busy": "数据库写入"
+        case "provider_executions", "live_provider_turns": "模型执行"
+        default: "后台任务"
+        }
+    }
+}
+
 @MainActor @Observable
-private final class BackendUpgradeController {
+final class BackendUpgradeController {
     // Retain only active operations, never a device's token or its check result
     // in UserDefaults. Returning to the device page rejoins the same operation.
     private static var running: [String: BackendUpgradeController] = [:]
@@ -64,6 +82,7 @@ private final class BackendUpgradeController {
     private var requestRoot: String?
     private var packet: BackendUpgradePacket?
     private var offer: BackendUpgradePacket?
+    private var confirmAfterCheck = false
     private(set) var checking = false
     private(set) var cancelling = false
     private(set) var message = ""
@@ -80,15 +99,26 @@ private final class BackendUpgradeController {
     var installing: Bool { operation != nil }
     var canUpgrade: Bool { !checking && !installing && offer?.canUpgrade == true }
     var canCancel: Bool { installing && packet?.state.canCancel == true && !cancelling }
+    var waiting: Bool { packet?.state == .waitingForIdle }
     var needsResult: Bool { pendingResult != nil || packet?.state == .inProgress }
     var warning: String {
         let first = offer?.adoption == true ? "将接管已停机的旧版服务并启动新版本。" : "升级时远端服务会短暂中断。"
-        return L10n(first) + (offer?.needsBackup == true ? L10n("迁移前将备份数据库。") : "") +
+        return L10n("远端忙时将等待空闲后自动升级。") + L10n(first) + (offer?.needsBackup == true ? L10n("迁移前将备份数据库。") : "") +
             L10n("请保持连接，版本切换开始后无法取消。")
     }
 
     private func arguments(_ host: SSHConnectionResource) -> [String: String] {
         ["connectionId": host.id, "expectedHostIdentity": host.hostIdentity]
+    }
+
+    func requestUpgrade(_ host: SSHConnectionResource) {
+        guard !installing, !confirming else { return }
+        if canUpgrade, let checkedAt, Date().timeIntervalSince(checkedAt) < 300 {
+            confirming = true
+            return
+        }
+        confirmAfterCheck = true
+        if !checking { check(host) }
     }
 
     func check(_ host: SSHConnectionResource) {
@@ -100,7 +130,10 @@ private final class BackendUpgradeController {
         packet = nil
         version = ""
         Task {
-            defer { checking = false }
+            defer {
+                checking = false
+                confirmAfterCheck = false
+            }
             do {
                 guard let root = BackendClient.shared.settings?.dataRoot else { throw ClientConnectionError.invalidCredential }
                 let data = try await LocalDeviceAdminClient.request(dataRoot: root, action: "backend-check", body: arguments(host))
@@ -119,6 +152,7 @@ private final class BackendUpgradeController {
                 if result.canUpgrade, let target = result.target {
                     version += " → " + target.label
                     offer = result
+                    confirming = confirmAfterCheck
                 }
             } catch { message = L10n("无法检查本机管理服务，请稍后重试") }
         }
@@ -137,7 +171,7 @@ private final class BackendUpgradeController {
         operation = id
         requestRoot = root
         Self.running[key] = self
-        message = L10n("正在请求安装包")
+        message = L10n("正在检查远端是否空闲")
         Task {
             defer {
                 operation = nil
@@ -188,6 +222,9 @@ private final class BackendUpgradeController {
         packet = update
         if cancelling && update.state.canCancel { return }
         message = L10n(update.state.title)
+        if waiting, let blockers = update.blockers, !blockers.isEmpty {
+            message += " · " + blockers.map { L10n($0.title) + " ×\($0.count)" }.joined(separator: "、")
+        }
         if let progress = update.progress { message += " \(progress)%" }
     }
 
@@ -238,7 +275,7 @@ private final class BackendUpgradeController {
 
 struct BackendUpgradeControls: View {
     let host: SSHConnectionResource
-    @State private var upgrade = BackendUpgradeController()
+    let upgrade: BackendUpgradeController
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -253,15 +290,11 @@ struct BackendUpgradeControls: View {
                 }
                 Spacer(minLength: 0)
                 if upgrade.canCancel {
-                    Button(L10n("取消传输")) { upgrade.cancel(host) }.buttonStyle(.corptieAction)
+                    Button(L10n(upgrade.waiting ? "取消等待" : "取消传输")) { upgrade.cancel(host) }.buttonStyle(.corptieAction)
                 } else if !upgrade.installing && !upgrade.confirming {
                     Button(L10n(upgrade.needsResult ? "核对结果" : "检查更新")) { upgrade.check(host) }
                         .buttonStyle(.corptieAction)
                         .disabled(upgrade.checking)
-                    if upgrade.canUpgrade {
-                        Button(L10n("升级后端")) { upgrade.confirming = true }
-                            .buttonStyle(.corptieAction)
-                    }
                 }
             }
             if upgrade.confirming {
@@ -278,9 +311,5 @@ struct BackendUpgradeControls: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(host.label + " · " + L10n("后端升级"))
-        .onAppear {
-            if let active = BackendUpgradeController.active(for: host) { upgrade = active }
-        }
-        .onDisappear { upgrade.confirming = false }
     }
 }

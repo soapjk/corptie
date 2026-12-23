@@ -7,6 +7,7 @@ public struct BackendUpgradePacket: Decodable, Sendable {
         case available, current, newer, busy, transferring, verifying, activating
         case draining, switching, starting, migrating, completed, cancelling, cancelled, failed, reconciling
         case backingUp = "backing_up"
+        case waitingForIdle = "waiting_for_idle"
         case inProgress = "in_progress"
         case releaseUnavailable = "release_unavailable"
         case channelMismatch = "channel_mismatch"
@@ -35,11 +36,11 @@ public struct BackendUpgradePacket: Decodable, Sendable {
         case cancelUnavailable = "cancel_unavailable"
         case rolledBack = "rolled_back"
 
-        public var canCancel: Bool { self == .transferring || self == .verifying }
+        public var canCancel: Bool { self == .waitingForIdle || self == .transferring || self == .verifying }
 
         public var isProgress: Bool {
             switch self {
-            case .transferring, .verifying, .activating, .draining, .backingUp, .switching,
+            case .waitingForIdle, .transferring, .verifying, .activating, .draining, .backingUp, .switching,
                  .starting, .migrating, .cancelling: true
             default: false
             }
@@ -57,7 +58,13 @@ public struct BackendUpgradePacket: Decodable, Sendable {
         }
     }
 
+    public struct Blocker: Decodable, Sendable {
+        public let kind: String
+        public let count: Int
+    }
+
     public let state: State
+    public let blockers: [Blocker]?
     public let reason: State?
     public let current: Version?
     public let target: Version?

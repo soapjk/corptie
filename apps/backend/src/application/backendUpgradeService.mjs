@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants, createReadStream } from "node:fs";
 import { lstat, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import timers from "node:timers/promises";
 import { compareBackendRelease, currentBuild, isRelease, releaseSource } from "./backendBuildInfo.mjs";
 import { archiveName, verifyManifest } from "../runtime/backendUpgradeRunner.mjs";
 
@@ -181,12 +182,6 @@ export class BackendUpgradeService {
       } else {
         const state = compareBackendRelease(info.current, this.build, release.metadata.supersedes);
         if (state !== "available") return { ...view, state };
-        // Only eligible releases need a workload query. An idle result is advisory;
-        // a second gate is taken under the installation lock right before stopping.
-        const checked = await this.#remote(host, { action: "inspect", checkIdle: true });
-        if (checked.state !== "inspected") return { ...view, state: failure(checked.state) };
-        if (info.ownershipId !== checked.ownershipId || checked.serverId !== info.serverId ||
-            checked.current.buildId !== info.current.buildId) fail("inspection_changed");
       }
       const inspectionId = randomUUID();
       const plan = { host, inspectionId, info, release, expectedServerId, expires: Date.now() + 300000 };
@@ -230,6 +225,27 @@ export class BackendUpgradeService {
     return job.result;
   }
 
+  // Wait only for workload blockers reported by the inspected owner. Other
+  // busy states (startup, maintenance, a competing upgrade) are not an offer.
+  async #waitForIdle({ host, info }, signal, report) {
+    for (;;) {
+      signal.throwIfAborted();
+      const checked = await this.#remote(host, { action: "inspect", checkIdle: true }, { signal });
+      signal.throwIfAborted();
+      const busy = checked.state === "busy" && Array.isArray(checked.blockers) && checked.blockers.length > 0;
+      if (!busy && checked.state !== "inspected") fail(checked.state);
+      if (info.ownershipId !== checked.ownershipId || checked.serverId !== info.serverId ||
+          checked.current?.buildId !== info.current.buildId || checked.release !== info.release ||
+          checked.pid !== info.pid || checked.manager !== info.manager) fail("inspection_changed");
+      if (!busy) return;
+      const blockers = checked.blockers.slice(0, 12)
+        .filter(b => typeof b?.kind === "string" && /^[a-z_]{1,48}$/.test(b.kind) && Number.isSafeInteger(b.count) && b.count > 0)
+        .map(({ kind, count }) => ({ kind, count }));
+      report({ state: "waiting_for_idle", blockers });
+      await timers.setTimeout(30000, undefined, { signal });
+    }
+  }
+
   async #install(job, plan, report) {
     const { info, release, host, expectedServerId } = plan;
     const input = { operationId: job.operationId, manifest: release.envelope, key: this.source.publicKey,
@@ -237,6 +253,8 @@ export class BackendUpgradeService {
     const { signal } = job.abort;
     let supplied = false, transferError, response;
     try {
+      if (info.pid) await this.#waitForIdle(plan, signal, report);
+      signal.throwIfAborted();
       report({ state: "transferring", progress: 0 });
       if (!release.file) {
         response = await fetchAsset(this.fetcher, release.url, {
@@ -257,6 +275,9 @@ export class BackendUpgradeService {
       const staged = await this.#remote(host, { ...input, action: "stage" }, { signal, stream });
       if (staged.state !== "staged") fail(staged.state);
       if (!supplied) fail("invalid_archive");
+      // A long upload can overlap new work. Keep the verified staging directory
+      // and wait here, before handing off to the non-cancellable supervisor.
+      if (info.pid) await this.#waitForIdle(plan, signal, report);
       signal.throwIfAborted();
       // After this point closing a view or losing a transport must never
       // interrupt the supervisor or cause automatic resubmission.
@@ -306,9 +327,17 @@ export async function handleBackendUpgrade(path, input, response, relay, localSe
   response.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store",
     "x-content-type-options": "nosniff" });
   const write = text => { if (!response.destroyed && !response.writableEnded) response.write(text + "\n"); };
-  const notify = packet => write(JSON.stringify({ ...packet, operationId }));
+  let waiting = false;
+  const notify = packet => {
+    waiting = packet.state === "waiting_for_idle";
+    if (waiting && response.destroyed) service.cancel(host, operationId);
+    else write(JSON.stringify({ ...packet, operationId }));
+  };
   const keepAlive = setInterval(() => write(""), 15000);
-  response.once("close", () => clearInterval(keepAlive));
+  response.once("close", () => {
+    clearInterval(keepAlive);
+    if (waiting) service.cancel(host, operationId);
+  });
   try { notify(await service.run(host, serverId, inspectionId, operationId, notify)); }
   catch { notify({ state: "reconciling" }); }
   finally {
