@@ -101,13 +101,13 @@ public struct ClientCreationConfiguration: Sendable {
         let route = info.logicalSessionId ?? sessionID
         if let permission {
             if workspace {
-                guard let target = info.workspace, let version = target.routingVersion else {
+                guard info.workspace != nil, let version = info.routingVersion else {
                     throw ClientConnectionError.invalidResponse
                 }
-                if target.sandbox != permission.sandbox || target.approvalPolicy != permission.approval {
-                    try require(target.updatePermissions)
-                    try await api.setWorkspacePermissions(owner: route, sessionID: sessionID, version: version,
-                        sandbox: permission.sandbox, approvalPolicy: permission.approval)
+                if info.permissionChoice != permission {
+                    try require(info.updatePermissions)
+                    try await api.setSessionPermissions(permission, owner: route, sessionID: sessionID, version: version,
+                        expectedSandbox: info.sandbox, expectedApprovalPolicy: info.approvalPolicy)
                 }
             } else {
                 try await api.setInitialPermissions(permission, requestID: requestID, owner: route,
@@ -116,7 +116,7 @@ public struct ClientCreationConfiguration: Sendable {
         }
         func configure(_ setting: ClientHostSessionSetting, _ fields: [String: String]) async throws -> ClientComposerConfiguration {
             if workspace {
-                guard let version = info.workspace?.routingVersion else { throw ClientConnectionError.invalidResponse }
+                guard info.workspace != nil, let version = info.routingVersion else { throw ClientConnectionError.invalidResponse }
                 return try await api.workspaceComposer(owner: route, sessionID: sessionID, provider: provider,
                     version: version, setting: setting)
             }

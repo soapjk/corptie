@@ -22,6 +22,8 @@ import { ClientDeviceGateway } from "../src/application/clientDeviceGateway.mjs"
 import { sessionSyncRequestId, SessionSyncSocketServer } from "../src/application/sessionSyncSocket.mjs";
 import { createSessionInteractionCommands } from "../src/application/sessionInteractionCommands.mjs";
 import { ClientSessionAPI } from "../src/application/clientSessionAPI.mjs";
+import { ClientReadAPI } from "../src/application/clientReadAPI.mjs";
+import { createCodexSessionCommands } from "../src/adapters/codexSessionCommands.mjs";
 import { createSessionApplicationComposition } from "../src/application/sessionApplicationComposition.mjs";
 import { AsyncSessionContextReferenceService } from "../src/application/asyncSessionContextReferenceService.mjs";
 import { AsyncMemoryRecallService } from "../src/application/asyncMemoryRecallService.mjs";
@@ -242,7 +244,37 @@ test("a paired creation receipt only configures its empty session before the fir
   assert.equal((await edit()).sandbox, "workspace-write");
   await store.admitUserMessage(f.input("first"));
   await assert.rejects(edit(), { code: "STALE_SESSION_ROUTE" });
-  assert.deepEqual(calls, [["session", permissions, f.reference.routingVersion]]);
+  assert.deepEqual(calls, [["session", permissions, { expectedLogicalSessionId: "logical", expectedRoutingVersion: f.reference.routingVersion,
+    expectedPermissions: { sandbox: null, approvalPolicy: null } }]]);
+});
+
+test("permission edits compare the observed settings atomically and publish the winning pair in inventory", async t => {
+  const f = await fixture();
+  t.after(f.close);
+  const { store, reference } = f;
+  const initial = { sandbox: null, approvalPolicy: null };
+  const { updateCodexProviderPermissions } = createCodexSessionCommands({ store });
+  const change = (value, expected, route = reference) => updateCodexProviderPermissions(route, value, {
+    commitPermissions: permissions => store.persistSessionPermissions({ reference: route, permissions, expected })
+  });
+  const read = { sandbox: "read-only", approvalPolicy: "on-request" };
+  const full = { sandbox: "danger-full-access", approvalPolicy: "never" };
+  const inventory = new ClientReadAPI(store);
+  const before = await inventory.realtimeSnapshot();
+  const results = await Promise.allSettled([change(read, initial), change(full, initial)]);
+  assert.equal(results.filter(r => r.status === "fulfilled").length, 1);
+  assert.equal(results.find(r => r.status === "rejected").reason.code, "SESSION_PERMISSIONS_CHANGED");
+  const winner = results[0].status === "fulfilled" ? read : full;
+  const snapshot = await inventory.realtimeSnapshot();
+  assert.ok(snapshot.revision > before.revision);
+  const session = snapshot.sessions.find(item => item.id === reference.sessionId);
+  assert.equal(session.title, "Messages");
+  assert.deepEqual({ sandbox: session.sandbox, approvalPolicy: session.approvalPolicy }, winner);
+  await assert.rejects(change(full, winner, { ...reference, routingVersion: reference.routingVersion + 1 }),
+    { code: "SESSION_BINDING_CHANGED" });
+  const updated = await change({ sandbox: "workspace-write", approvalPolicy: "ask-risky" }, winner);
+  assert.equal(updated.external.approvalPolicy, "ask-risky");
+  assert.equal(updated.external.provider, "provider:test");
 });
 
 test("workspace capabilities opt into a role label without enlarging normal message reads", async t => {

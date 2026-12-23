@@ -30,6 +30,7 @@ public struct ConversationProviderIcon {
 public struct ComposerPermissionMenu: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.compactCreationControls) private var compactCreation
+    @Environment(\.conversationStrings) private var strings
     private let selection: ComposerPermissionChoice?
     private let disabled: Bool
     private let compact: Bool
@@ -56,6 +57,29 @@ public struct ComposerPermissionMenu: View {
         }
     }
 
+    public static func restriction(_ reason: String?, detail: String?, localize: (String) -> String) -> String {
+        switch reason {
+        case "CAPABILITY_UNSUPPORTED": localize("当前模型服务不支持更改权限")
+        case "SESSION_BUSY": localize("主机要求本轮结束后再更改权限")
+        case "PROVIDER_SWITCH_IN_FLIGHT": localize("正在切换执行引擎，请稍后再试。")
+        default: detail ?? localize("当前会话暂时无法更改权限")
+        }
+    }
+
+    // Mac Session settings can combine a sandbox and approval policy outside
+    // the three presets. Do not mark one of the presets as selected in that case.
+    private var customSelection: Text? {
+        guard let selection, !ComposerPermissionChoice.choices.contains(selection) else { return nil }
+        let policy = switch selection.approval {
+        case "on-request": strings("请求时询问")
+        case "ask-risky": strings("风险操作时询问")
+        case "on-failure": strings("失败时询问")
+        case "never": strings("从不询问")
+        default: selection.approval
+        }
+        return Text("\(title(selection)) · \(policy)", bundle: .module)
+    }
+
     private var minimumHitSize: CGFloat? {
         #if os(iOS)
         creationTouchTarget
@@ -66,8 +90,10 @@ public struct ComposerPermissionMenu: View {
 
     public var body: some View {
         let label = title(selection)
-        let description = (unavailableReason ?? note).map { Text(verbatim: $0) } ?? label
+        let value = customSelection ?? label
+        let description = (unavailableReason ?? note).map { Text(verbatim: $0) } ?? value
         Menu {
+            if let customSelection { customSelection }
             if let message = unavailableReason ?? note { Text(verbatim: message) }
             ForEach(ComposerPermissionChoice.choices, id: \.sandbox) { choice in
                 Button { select(choice) } label: {
@@ -91,7 +117,8 @@ public struct ComposerPermissionMenu: View {
         .fixedSize().disabled(disabled)
         .help(description)
         .accessibilityLabel(Text("权限", bundle: .module))
-        .accessibilityValue(description)
+        .accessibilityValue(value)
+        .accessibilityHint((unavailableReason ?? note).map { Text(verbatim: $0) } ?? Text(""))
     }
 }
 

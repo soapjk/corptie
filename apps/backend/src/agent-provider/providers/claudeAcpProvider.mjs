@@ -166,7 +166,8 @@ export function createClaudeAcpProvider(manager, options = {}) {
     ...(typeof options.listModels === "function" ? { listModels: options.listModels } : {}),
     switchModel: (reference, modelId) => manager.switchModel(reference.providerSessionId, modelId),
     switchReasoning: (reference, reasoningLevel) => manager.switchReasoning(reference.providerSessionId, reasoningLevel),
-    updatePermissions: (reference, permissions) => manager.updatePermissions(reference.providerSessionId, permissions),
+    updatePermissions: (reference, permissions, context) =>
+      manager.updatePermissions(reference.providerSessionId, permissions, context.commitPermissions),
     ...(typeof options.prepareWorkspaceTransition === "function"
       ? { prepareWorkspaceTransition: options.prepareWorkspaceTransition }
       : {}),

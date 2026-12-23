@@ -159,7 +159,7 @@ export class ClientDeviceGateway {
     const value = bearer(request);
     if (isLocalAdmin(request, this.authority, value)) {
       const peer = request.headers["x-corptie-relay-cloud-device-id"];
-      if (peer !== undefined) return this.authority.authenticateCloudRelayPeer(peer);
+      if (peer !== undefined) return { ...this.authority.authenticateCloudRelayPeer(peer), pairedDevice: true };
       if (isDesktopRequest(request)) {
         const hostRoute = request.url === "/client/v1/hosts" || request.url?.startsWith("/client/v1/hosts/");
         return { deviceId: hostRoute ? this.authority.state.serverId : "desktop-session-sync", name: "Corptie Desktop", serverId: this.authority.state.serverId, desktopOwner: true };
@@ -169,7 +169,7 @@ export class ClientDeviceGateway {
       return { deviceId: "cloud-relay-connector", name: "Corptie Cloud Relay", serverId: this.authority.state.serverId };
     }
     if (request.headers["x-corptie-relay-cloud-device-id"] !== undefined) throw deviceError("DEVICE_AUTH_REQUIRED");
-    return this.authority.authenticate(value);
+    return { ...this.authority.authenticate(value), pairedDevice: true };
   }
 
   localGrantChannel(request) {

@@ -38,6 +38,7 @@ export class SessionApplicationService {
     this.resolveRenameReference = options.resolveRenameReference ?? (id => this.referenceFor(id));
     this.persistRenamedSession = options.persistRenamedSession ?? null;
     this.persistModelSelection = options.persistModelSelection ?? null;
+    this.persistPermissions = options.persistPermissions;
     this.publishedContexts = options.publishedContexts;
     this.ordinaryContexts = new WeakMap();
     this.resolveMessageContext = options.resolveMessageContext ?? null;
@@ -1215,7 +1216,7 @@ export class SessionApplicationService {
       AGENT_PROVIDER_CAPABILITIES.PERMISSIONS_UPDATE,
       reference,
       permissions,
-      context
+      { ...context, commitPermissions: value => this.persistPermissions(reference, value, context.expectedPermissions) }
     );
   }
 

@@ -41,7 +41,7 @@ register("retireRepositoryWorktreeSessions", ([workspace, bindings]) =>
 register("upsertSession upsertManagedProviderSession", ([value]) => [resource("session", value?.id)]);
 register("coordinationCoreBindSession", ([value]) => [resource("session", value?.sessionId), resource("logical", value?.sessionId)]);
 register("commitProviderSessionRoute", ([value]) => [resource("session", value?.routeInput?.legacySessionId)]);
-register("persistSessionModelConfiguration", ([value]) => identity(value?.reference));
+register("persistSessionModelConfiguration persistSessionPermissions", ([value]) => identity(value?.reference));
 register("updateProviderHistoryDelivery", id("binding"));
 
 // These receipts and live projections already have in-memory authorities.

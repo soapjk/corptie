@@ -382,6 +382,20 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       });
     },
     persistSessionModelConfiguration(input) { currentRoute(input.reference); return persistSessionModelSelection(store, input); },
+    persistSessionPermissions({ reference, permissions, expected }) {
+      const route = currentRoute(reference);
+      if (route.transitionState || route.activeBinding?.state !== "active") fail("STALE_SESSION_ROUTE");
+      const stored = store.getSession(reference.sessionId);
+      if (!stored || stored.archived || route.archived || route.deletedAt) fail("SESSION_NOT_AVAILABLE");
+      if (expected && (expected.sandbox !== (stored.external?.sandbox ?? null)
+          || expected.approvalPolicy !== (stored.external?.approvalPolicy ?? null))) fail("SESSION_PERMISSIONS_CHANGED");
+      // Only patch the next turn's settings. A provider snapshot can predate a
+      // new turn, an approval, or another device's unrelated configuration edit.
+      const { sandbox, approvalPolicy, permissionMode } = permissions;
+      store.db.run(`UPDATE sessions SET raw_json=json_patch(COALESCE(raw_json, '{}'), ?), updated_at=? WHERE id=?`,
+        [JSON.stringify({ sandbox, approvalPolicy, permissionMode }), new Date().toISOString(), reference.sessionId]);
+      return store.getSession(reference.sessionId);
+    },
     applyProviderChoicePrompt({sessionId, threadId, text, options, updatedAt}) {
       const session = store.getSession(sessionId);
       const route = store.getLogicalSessionByProviderThreadId(threadId);

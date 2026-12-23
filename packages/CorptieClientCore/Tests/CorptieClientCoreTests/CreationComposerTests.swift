@@ -39,8 +39,8 @@ struct CreationComposerTests {
                     body = #"""
                     {"schemaVersion":1,"sessionId":"session:target","logicalSessionId":"logical:target","providerId":"engine",
                      "readMessages":true,"send":{"available":true},"stop":{"available":false},"switchReasoning":{"available":true},
-                     "workspace":{"providers":[],"routingVersion":4,"switchProvider":{"available":false},
-                      "updatePermissions":{"available":\#(available),"reason":"SESSION_BUSY"},"sandbox":"workspace-write"}}
+                     "workspace":{"providers":[],"switchProvider":{"available":false}},"routingVersion":4,
+                     "updatePermissions":{"available":\#(available),"reason":"SESSION_BUSY"},"sandbox":"workspace-write"}
                     """#
                 } else {
                     #expect(url.path.hasSuffix("/composer"))
@@ -51,6 +51,9 @@ struct CreationComposerTests {
                     if let permission = fields["permissions"] as? [String: String] {
                         calls.append("permissions")
                         #expect(permission["sandbox"] == "read-only")
+                        let expected = try #require(fields["expectedPermissions"] as? [String: Any])
+                        #expect(expected["sandbox"] as? String == "workspace-write")
+                        #expect(expected["approvalPolicy"] is NSNull)
                         body = #"{"schemaVersion":1,"sessionId":"session:target","logicalSessionId":"logical:target","routingVersion":4,"sandbox":"read-only","approvalPolicy":"on-request"}"#
                     } else {
                         calls.append("reasoning")

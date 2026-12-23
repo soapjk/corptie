@@ -1,4 +1,4 @@
-import { withCodexSessionPermissions } from "../utils/codexPermissions.mjs";
+import { codexPermissionsForSession } from "../utils/codexPermissions.mjs";
 
 // Native command acknowledgements never infer turn progress; durable Provider
 // events remain responsible for execution status.
@@ -76,20 +76,8 @@ export function createCodexSessionCommands({
     return nextSession;
   }
 
-  async function updateCodexProviderPermissions(reference, permissions) {
-    const previous = reference.metadata?.session
-      ?? await store.getSession(reference.sessionId);
-    if (!previous) {
-      const error = new Error("Session not found.");
-      error.code = "SESSION_NOT_FOUND";
-      throw error;
-    }
-    const session = withCodexSessionPermissions({
-      ...previous,
-      updatedAt: now()
-    }, permissions);
-    await upsertManagedCodexSession(session);
-    return session;
+  async function updateCodexProviderPermissions(_reference, permissions, { commitPermissions }) {
+    return commitPermissions(codexPermissionsForSession(permissions));
   }
 
   async function respondCodexProviderApproval(reference, input = {}, context = {}) {

@@ -20,10 +20,11 @@ struct ClientHostSessionSettingTests {
                 #expect(request.httpMethod == "POST")
                 let data = try #require(request.httpBody)
                 let fields = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
-                #expect(fields.count == 2)
+                #expect(fields.count == (key == "permissions" ? 3 : 2))
                 #expect(fields["expectedRoutingVersion"] as? Int == 7)
                 if key == "permissions" {
                     #expect(fields[key] as? [String: String] == ["sandbox": value, "approvalPolicy": "on-request"])
+                    #expect(fields["expectedPermissions"] as? [String: String] == ["sandbox": "workspace-write", "approvalPolicy": "ask-risky"])
                 } else {
                     #expect(fields[key] as? String == value)
                 }
@@ -33,13 +34,33 @@ struct ClientHostSessionSettingTests {
             let route = remote ? try base.workspaceTransport(to: host) : base
             let api = ClientSessionAPI(transport: route)
             if case let .permissions(sandbox, policy) = setting {
-                try await api.setWorkspacePermissions(owner: "logical:one", sessionID: "session:one", version: 7,
-                                                       sandbox: sandbox, approvalPolicy: policy)
+                try await api.setSessionPermissions(.init(sandbox: sandbox, approval: policy), owner: "logical:one",
+                    sessionID: "session:one", version: 7, expectedSandbox: "workspace-write", expectedApprovalPolicy: "ask-risky")
             } else {
                 let result = try await api.workspaceComposer(owner: "logical:one", sessionID: "session:one",
                     provider: "engine", version: 7, setting: setting)
                 #expect(result.routingVersion == 7)
             }
+        }
+    }
+
+    @Test func pairedPermissionChangeKeepsExplicitNullsAndDoesNotEnableProviderSwitching() async throws {
+        let endpoint = try BackendEndpoint(URL(string: "https://paired.invalid")!)
+        let api = ClientSessionAPI(transport: .init(endpoint: endpoint, data: { request in
+            let url = try #require(request.url)
+            #expect(url.path == "/client/v1/sessions/logical:one/composer")
+            let data = try #require(request.httpBody)
+            let fields = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let expected = try #require(fields["expectedPermissions"] as? [String: Any])
+            #expect(expected["sandbox"] is NSNull)
+            #expect(expected["approvalPolicy"] is NSNull)
+            let reply = #"{"schemaVersion":1,"sessionId":"session:one","logicalSessionId":"logical:one","routingVersion":7,"sandbox":"read-only","approvalPolicy":"on-request"}"#
+            return (Data(reply.utf8), try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
+        }, bytes: { _ in throw URLError(.unsupportedURL) }))
+        try await api.setSessionPermissions(.init(sandbox: "read-only", approval: "on-request"), owner: "logical:one",
+            sessionID: "session:one", version: 7, expectedSandbox: nil, expectedApprovalPolicy: nil)
+        await #expect(throws: ClientConnectionError.outsideEndpoint) {
+            try await api.switchWorkspaceProvider(owner: "logical:one", sessionID: "session:one", version: 7, to: "other")
         }
     }
 
@@ -63,8 +84,8 @@ struct ClientHostSessionSettingTests {
                                             version: nil, setting: .model("m"))
         }
         await #expect(throws: ClientConnectionError.invalidResponse) {
-            try await api.setWorkspacePermissions(owner: "logical:one", sessionID: "session:one", version: 7,
-                                                   sandbox: "read-only", approvalPolicy: "on-request")
+            try await api.setSessionPermissions(.init(sandbox: "read-only", approval: "on-request"), owner: "logical:one",
+                sessionID: "session:one", version: 7, expectedSandbox: "workspace-write", expectedApprovalPolicy: "on-request")
         }
         await #expect(throws: ClientConnectionError.invalidResponse) {
             try await api.respondToApproval(sessionId: "logical:one", itemId: "choice:cat", optionId: "permit-once")

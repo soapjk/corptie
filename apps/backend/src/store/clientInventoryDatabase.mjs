@@ -59,6 +59,9 @@ const projectors = {
     hasRunningRequestShadow: row.hasRunningRequestShadow === true,
     ...(row.logicalSessionId ? { parentLogicalSessionId: row.parentLogicalSessionId ?? null,
       routingVersion: row.external?.routingVersion ?? null, lifecycleState: row.lifecycleState ?? null } : {}),
+    ...(row.external?.sandbox && row.external?.approvalPolicy && {
+      sandbox: row.external.sandbox, approvalPolicy: row.external.approvalPolicy
+    }),
     activityStatus: typeof row.activityStatus === "string" ? row.activityStatus : null,
     // Same read-receipt inputs the desktop unread policy consumes; the device applies the identical rule.
     lastAgentMessageSequence: context.messageCursors.get(row.id)?.lastAgentMessageSequence ?? 0,
