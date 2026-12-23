@@ -427,6 +427,47 @@ final class ConversationNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testOutlineExpandedBotOverridesProjectAndPreselectsItsRole() {
+        let app = launchOutline()
+        let project = app.buttons["project-header-project:fixture"]
+        XCTAssertTrue(project.waitForExistence(timeout: 5))
+        if project.value as? String == "已展开" { project.tap() }
+        project.tap()
+        let section = app.buttons["outline-chat-header"]
+        if section.value as? String == "已折叠" { section.tap() }
+        let bot = app.buttons.matching(NSPredicate(format: "identifier ENDSWITH %@", "bot:local:role:role")).firstMatch
+        XCTAssertTrue(bot.waitForExistence(timeout: 3))
+        if bot.value as? String == "已展开" { bot.tap() }
+        bot.tap()
+        let chat = app.buttons["outline-session-existing"]
+        XCTAssertTrue(chat.waitForExistence(timeout: 3))
+        XCTAssertTrue(chat.label.contains("这是聊天回复。"))
+        app.buttons["project-outline-create"].tap()
+        let role = app.buttons["BOT"]
+        XCTAssertTrue(role.waitForExistence(timeout: 3))
+        wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Role"), object: role)],
+             timeout: 3)
+    }
+
+    @MainActor
+    func testOutlinePlusFollowsManualProjectExpansionAndIgnoresCollapse() {
+        let app = launchOutline(deviceRows: true)
+        let first = app.buttons["project-header-project:fixture"]
+        let second = app.buttons["project-header-project:device-1"]
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        if first.value as? String != "已展开" { first.tap() }
+        if second.value as? String == "已展开" { second.tap() }
+        second.tap()
+        XCTAssertEqual(second.value as? String, "已展开")
+        first.tap()
+        XCTAssertEqual(first.value as? String, "已折叠")
+        app.buttons["project-outline-create"].tap()
+        let title = app.staticTexts["conversation-creation-title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 3))
+        XCTAssertTrue(title.label.contains("项目 1"), title.label)
+    }
+
+    @MainActor
     func testOutlinePlusOpensCreationComposerDirectly() throws {
         let app = launchOutline()
         let plus = app.buttons["project-outline-create"]

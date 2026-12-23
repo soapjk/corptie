@@ -73,13 +73,14 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
             }
             return nil
         }
-        for kind in [SessionKind.projectChat, .worker] {
+        for kind in [SessionKind.assistantChat, .projectChat, .worker] {
             for expandedControl in [false, true] where kind == .worker || !expandedControl {
                 var opens = 0
                 var disclosures = 0
                 let session = TaskSession(id: "session:avatar", title: String(repeating: "长标题", count: 30),
                     agent: "Fixture", roleId: "role:avatar", sessionKind: kind, status: .complete,
-                    progress: 0, summary: "", suggestedOptions: nil, suggestedPrompt: nil,
+                    progress: 0, summary: "", replyPreview: String(repeating: "回复", count: 30),
+                    suggestedOptions: nil, suggestedPrompt: nil,
                     activityStatus: nil, updatedAt: "", accent: .cyan, archived: false, pinned: false,
                     sortOrder: 0, capabilities: nil, external: nil)
                 let row = ConsoleSessionListItem(showsHoverFeedback: false, inProjectOutline: kind == .projectChat,
@@ -109,7 +110,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
                 }
                 if expandedControl {
                     for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                        try sendMouse(type, in: window, at: .init(x: 417, y: 16))
+                        try sendMouse(type, in: window, at: .init(x: 379, y: 16))
                         settle(0.03)
                     }
                     XCTAssertEqual(disclosures, 1)
@@ -191,7 +192,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         XCTAssertEqual(opens, 3)
     }
 
-    func testBotRowsKeepCreationSeparateFromDisclosureAndUseOneAvatarPerGroup() throws {
+    func testBotRowsKeepCreationSeparateFromDisclosureAndShowSessionIdentity() throws {
         _ = NSApplication.shared
         let state = AppStateStore()
         var toggled: [String] = []
@@ -205,10 +206,10 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
             let rows = titles.map { title in
                 SessionRowModel(session: TaskSession(id: title, title: title, agent: "fixture", roleId: name,
                     sessionKind: .assistantChat, status: .complete, progress: 1, summary: "",
-                    suggestedOptions: nil, suggestedPrompt: nil, activityStatus: nil, updatedAt: "",
+                    replyPreview: "已经整理好这次讨论的要点。", suggestedOptions: nil, suggestedPrompt: nil, activityStatus: nil, updatedAt: "",
                     accent: .cyan, archived: false, pinned: false, sortOrder: 0, capabilities: nil, external: nil))
             }
-            let header = ConsoleChatSection.header(state: state, key: key, firstID: rows.first?.id,
+            let header = ConsoleChatSection.header(state: state, key: key, firstID: rows.first?.id, count: rows.count,
                 expanded: expanded, canCreate: canCreate, toggle: searching ? nil : { toggled.append(name) },
                 create: { created.append($0) })
             return ConsoleChatSection.group(id: key.outlineID, header: AnyView(header), rows: rows,
@@ -230,7 +231,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
                 ConsoleSidebarSessionRow(row: row, isActive: true, isSelected: selected, select: { _ in },
                     menuContent: { _, _ in EmptyView() })
                     .modifier(ConsoleSessionCardSurface(isSelected: selected))
-                    .botChatChild()
+                    .outlineGroupChild()
             }
         }.background(WorkbenchStyle.sidebarColor))
         let window = NSWindow(contentRect: .init(x: -10000, y: 0, width: 318, height: 400),
@@ -252,8 +253,9 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
             host.layoutSubtreeIfNeeded()
             settle(0.05)
             let images = avatars(host)
-            XCTAssertEqual(images.count, 6)
-            XCTAssertTrue(images.allSatisfy { !$0.animates && abs($0.bounds.width - 22) < 0.5 })
+            XCTAssertEqual(images.filter { abs($0.bounds.width - 22) < 0.5 }.count, 6)
+            XCTAssertEqual(images.filter { abs($0.bounds.width - 17) < 0.5 }.count, 3)
+            XCTAssertTrue(images.allSatisfy { !$0.animates })
             XCTAssertEqual(outline.rect(ofRow: 2).minY - outline.rect(ofRow: 1).minY, 35, accuracy: 0.5)
             XCTAssertEqual(outline.rect(ofRow: 6).minY - outline.rect(ofRow: 5).minY, 35, accuracy: 0.5)
             if let path = ProcessInfo.processInfo.environment["CORPTIE_BOT_PREVIEW_\(width)"] {
@@ -272,8 +274,8 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
             }
         }
         try click(1)
-        try click(2, fromRight: 15) // disclosure
-        try click(2, fromRight: 38) // new chat
+        try click(2, fromRight: 38) // title
+        try click(2, fromRight: 15) // count switches to new chat
         try click(5) // empty, whole row creates
         try click(6, fromRight: 38) // read-only history
         try click(7) // empty, offline

@@ -61,7 +61,7 @@ extension UnifiedConsoleView {
             language: AppLanguageController.shared.languageCode, search: searchText,
             fullyExpandedProjectIDs: outlineFullyExpandedProjectIDs, expandedWorkerSessionIDs: expandedParentWorkerSessionIDs,
             showingArchive: isShowingWorkerArchive, sidebarActive: sidebarState.isSelected,
-            collapsedChatGroups: collapsedGroupKeys, fullChatGroups: fullChatGroups, flatLayout: navigationMode == .sessionList,
+            collapsedChatGroups: collapsedGroupKeys, fullChatGroups: fullChatGroups, flatLayout: navigationMode == .sessionList, narrowProjectHeaders: narrowProjectHeaders,
             childPresentationRevision: entityClient.childPresentationRevision, sidebarVersion: outlineProjectionStore.sidebarVersion,
             processingProjectIDs: sessionIndexStore.processingProjectIDs,
             expandedProjects: outlineExpansionPreferences.expandedProjectIDs, expandedDevices: deviceProjects.expanded,
@@ -74,7 +74,10 @@ extension UnifiedConsoleView {
                     .id(entry.id)
                     .padding(.trailing, 3)
                 if case .session(let row) = entry, row.session.isPersonalChat {
-                    card.botChatChild()
+                    card.outlineGroupChild(narrow: narrowProjectHeaders)
+                } else if navigationMode == .projectOutline {
+                    card.outlineGroupChild(narrow: narrowProjectHeaders)
+                        .environment(\.consoleHasProjectHeader, true)
                 } else {
                     card
                 }
@@ -83,6 +86,7 @@ extension UnifiedConsoleView {
             }
         }
         .equatable()
+        .onGeometryChange(for: Bool.self) { $0.size.width < 280 } action: { narrowProjectHeaders = $0 }
         .task(id: sidebarRequest) {
             let request = sidebarRequest
             // Sleep until the first visible task ages out. A new request cancels this wait.
@@ -146,7 +150,7 @@ extension UnifiedConsoleView {
             ConsoleChatPreviewButton(showsAll: fullChatGroups.contains(groupID)) {
                 if !fullChatGroups.insert(groupID).inserted { fullChatGroups.remove(groupID) }
             }
-            .botChatChild()
+            .outlineGroupChild(narrow: narrowProjectHeaders)
         }
     }
 
@@ -270,8 +274,10 @@ extension UnifiedConsoleView {
             if needsDevicePageControl(project.id) { rows.append(.devicePage(project.id)) }
             if isShowingWorkerArchive && rows.isEmpty { rows.append(.empty("archive-empty", L10n("No Archived Sessions"))) }
             if !isShowingWorkerArchive, projectChatSession(for: project.id) != nil { rows.insert(.projectChat(project), at: 0) }
+            let branchBelowName = narrowProjectHeaders && project.projectTitle.badge != nil
             groups.append(.init(id: project.id,
                 header: AnyView(outlineProjectHeader(project, workspaceRoot: roots[project.workspaceId],
+                    sessionCount: group.sessionCount, branchBelowName: branchBelowName,
                     hasUnread: unreadSummary.projectIDs.contains(project.id),
                     isWorking: processingProjectIDs.contains(project.id) || group.hasRunningSession)
                     .contextMenu { projectContextMenuContent(for: project) }
@@ -286,7 +292,7 @@ extension UnifiedConsoleView {
                     &+ Int(truncatingIfNeeded: entityClient.childPresentationRevision)
                     &+ (ClientWorkspaceScope.isScoped(project.id) ? Int(truncatingIfNeeded: deviceProjects.revision) : 0),
                 dataRevision: outlineProjectionStore.computationCount &+ Int(truncatingIfNeeded: outlineProjectionStore.sidebarVersion),
-                rowHeight: { $0.cardRowHeight ?? 30 }, headerHeight: 34,
+                rowHeight: { $0.cardRowHeight ?? 30 }, headerHeight: branchBelowName ? 49 : 35,
                 childRows: { entry in
                     guard case .session(let row) = entry else { return [] }
                     let logicalID = row.session.logicalSessionId ?? row.session.external?.logicalSessionId ?? row.id
@@ -421,16 +427,9 @@ extension UnifiedConsoleView {
             guard let first = group.rows.first else { return deviceProjects.includesLocal }
             return deviceProjects.includes(first)
         }
-        let ids = visible.lazy.flatMap(\.rows)
-        let header = outlineChatHeader(hasUnread: ids.contains { id in
-            index.row(id: id).map { isSessionUnread($0.session) } ?? false
-        }, isProcessing: ids.contains { index.row(id: $0)?.session.executionTaskStatus == .running })
-        var result: [ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry>] = [
-            .init(id: "assistant", header: AnyView(header),
-                  rows: visible.isEmpty ? [.empty("assistant-empty", L10n("No Chats"))] : [],
-                  isExpanded: visible.isEmpty, isSection: !visible.isEmpty, usesSectionStyle: true,
-                  allowsCollapse: false, showsDisclosureIndicator: false)
-        ]
+        var anyUnread = false
+        var anyRunning = false
+        var result: [ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry>] = []
         for group in visible {
             let id = group.id.outlineID
             let expanded = searching || !collapsedGroupKeys.contains(id)
@@ -442,11 +441,27 @@ extension UnifiedConsoleView {
             let change: (Bool) -> Void = { value in
                 if !searching { setChatGroup(id, expanded: value) }
             }
-            let title = ConsoleChatSection.header(key: group.id, firstID: group.rows.first,
-                expanded: expanded, canCreate: canCreateBotChat, toggle: searching ? nil : { change(!expanded) }, create: beginBotChat)
+            var unread = false
+            var running = false
+            for rowID in group.rows {
+                if (expanded && anyUnread && anyRunning) || (unread && running) { break }
+                guard let session = index.row(id: rowID)?.session else { continue }
+                unread = unread || isSessionUnread(session)
+                running = running || session.executionTaskStatus == .running
+            }
+            anyUnread = anyUnread || unread
+            anyRunning = anyRunning || running
+            let title = ConsoleChatSection.header(key: group.id, firstID: group.rows.first, count: group.rows.count,
+                expanded: expanded, canCreate: canCreateBotChat,
+                hasUnread: unread, isProcessing: running, isActive: sidebarState.isSelected, toggle: searching ? nil : { change(!expanded) }, create: beginBotChat)
             result.append(ConsoleChatSection.group(id: id, header: AnyView(title), rows: rows, showsAll: all,
                 expanded: expanded, expansionChanged: change, searching: searching, totalCount: group.rows.count))
         }
+        let heading = outlineChatHeader(hasUnread: anyUnread, isProcessing: anyRunning)
+        result.insert(.init(id: "assistant", header: AnyView(heading),
+            rows: visible.isEmpty ? [.empty("assistant-empty", L10n("No Chats"))] : [],
+            isExpanded: visible.isEmpty, isSection: !visible.isEmpty, usesSectionStyle: true,
+            allowsCollapse: false, showsDisclosureIndicator: false), at: 0)
         return result
     }
 
@@ -515,6 +530,7 @@ extension UnifiedConsoleView {
 
     func outlineProjectHeader(
         _ project: Project, workspaceRoot: String?,
+        sessionCount: Int, branchBelowName: Bool,
         hasUnread: Bool,
         isWorking: Bool
     ) -> some View {
@@ -524,7 +540,7 @@ extension UnifiedConsoleView {
             isExpanded: isExpanded,
             isSelected: selectedProjectId == project.id,
             isWorking: isWorking,
-            hasUnread: hasUnread,
+            hasUnread: hasUnread, sessionCount: sessionCount, branchBelowName: branchBelowName,
             toggleExpanded: {
                 let expanded = outlineProjectExpandedBinding(project.id)
                 expanded.wrappedValue = !expanded.wrappedValue

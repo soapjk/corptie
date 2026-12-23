@@ -1,3 +1,4 @@
+import { readReplyHeads } from "./sessionReplyPreview.mjs";
 import { readSessionSync, turnOperation } from "./sessionSyncRead.mjs";
 import {ClientResourceDatabase} from "./clientResourceDatabase.mjs";
 import {isMainThread} from 'node:worker_threads';
@@ -212,9 +213,10 @@ export function createClientProjectionDomain(store) {
   readClientSessionList(options={},input={}){const sessions=visibleStoredSessionProjections(store,store.listSessions({archived:options.archived===true,includeCoordinationShadows:true})),read=context(input,sessions);return sessions.map(session=>({...session,__clientReadiness:read.facts(session)}));},
   readClientSessionPage(options={},input={}){
    const page=store.listSessionPage({...options,includeCoordinationShadows:true}),read=context(input,page.items),ids=page.items.map(session=>session.id);
+   const replies=readReplyHeads(store,ids);
    const times=store.listLatestSessionMessageTimes(ids),cursors=store.listSessionMessageCursors(ids),revisions=store.listSessionTimelineRevisions(ids);
    const schedules=store.sessionScheduleIndicators({environment:input.environment,sessionIds:ids});
-   return {...page,items:page.items.map(session=>read.projection.presentControlPlaneSession(session,{schedules,latestMessageTime:times.get(session.id),messageCursor:cursors.get(session.id),timelineRevision:revisions.get(session.id)}))};
+   return {...page,items:page.items.map(session=>read.projection.presentControlPlaneSession(session,{schedules,replyHead:replies.get(session.id),latestMessageTime:times.get(session.id),messageCursor:cursors.get(session.id),timelineRevision:revisions.get(session.id)}))};
   },
   readClientGatewaySessionDescription(id){const session=store.getSession(id);if(!session)return {agentName:null,taskTitle:null};const task=session.workerSessionId?store.getWorkerSession(session.workerSessionId):store.getWorkerSessionBySessionId(id),agentId=session.agentId??task?.role_id??null,agent=agentId?store.getAgent(agentId):null;return {agentName:agent?.name??agentId,taskTitle:task?.title??null};},
   readClientGatewayWorkspaceCandidates(){return visibleStoredSessionProjections(store,[...store.listSessions({archived:false}),...store.listSessions({archived:true})]).map(session=>({cwd:session.external?.cwd??null,updatedAt:session.updatedAt,createdAt:session.createdAt}));},

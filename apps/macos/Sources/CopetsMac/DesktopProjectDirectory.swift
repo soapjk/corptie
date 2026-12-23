@@ -494,7 +494,8 @@ final class DesktopProjectDirectory: ObservableObject {
                     let sameRow = rowID != nil && rowID == (previous?.workspaceSessionID ?? inventorySessionIDs[key])
                     var session = TaskSession.workspace(scope, owner: raw, project: task.projectId,
                         title: task.title, role: task.mainAgentId, updated: task.updatedAt, status: task.executionStatus,
-                        parent: task.parentLogicalSessionId, existing: sameRow ? previous : nil)
+                        parent: task.parentLogicalSessionId, existing: sameRow ? previous : nil, provider: task.providerId)
+                    session.replyPreview = task.replyPreview
                     session.awaitingStartupBinding = rowID?.isEmpty != false
                     session.sortAt = task.sortAt
                     session.sessionPurpose = task.sessionPurpose
@@ -581,7 +582,8 @@ final class DesktopProjectDirectory: ObservableObject {
             if let previous, previous.updatedAt > item.updatedAt { continue }
             var chat = TaskSession.workspace(scope, owner: owner, project: item.projectId,
                 title: item.title, role: item.roleId, updated: item.updatedAt, status: item.executionStatus,
-                existing: previous, kind: kind)
+                existing: previous, kind: kind, provider: item.providerId)
+            chat.replyPreview = item.replyPreview
             chat.lastMessageAt = item.lastMessageAt
             chat.sortAt = item.sortAt
             chat.lastAgentMessageSequence = item.lastAgentMessageSequence
@@ -678,10 +680,10 @@ final class DesktopProjectDirectory: ObservableObject {
 extension TaskSession {
     static func workspace(_ scope: ClientWorkspaceScope, owner: String, project: String?, title: String,
                           role: String?, updated: String, status: String, parent: String? = nil,
-                          existing: TaskSession? = nil, kind: SessionKind = .worker) -> TaskSession {
+                          existing: TaskSession? = nil, kind: SessionKind = .worker, provider: String? = nil) -> TaskSession {
         let id = scope.scopedID(owner)
         var value = TaskSession(logicalSessionId: id, parentLogicalSessionId: parent.map(scope.scopedID),
-            id: id, title: title, agent: role ?? "", roleId: role, sessionKind: kind,
+            id: id, title: title, agent: provider ?? "", roleId: role, sessionKind: kind,
             projectId: project.map(scope.scopedID), workerSessionId: kind == .worker ? id : nil,
             status: TaskStatus(rawValue: status) ?? .complete, executionStatus: status,
             readiness: existing?.readiness, notReadyReason: existing?.notReadyReason,

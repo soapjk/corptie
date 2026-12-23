@@ -1,6 +1,7 @@
 import { sessionArchiveBlocked } from "../sessionArchiveGuard.mjs";
 import { createHash } from 'node:crypto';
-import { ordinarySessionSQL, workerSessionSQL } from '../storedSessionProjection.mjs';
+import { readReplyHeads, replyPreview } from "../sessionReplyPreview.mjs";
+import { ordinarySessionSQL, projectedTurnRowSQL, workerSessionSQL } from '../storedSessionProjection.mjs';
 import { storeDomainError } from '../validation.mjs';
 
 // Reservations and deletion receipts are addressed by the logical ID, even
@@ -324,8 +325,13 @@ export class SessionOwnershipRepository {
       l.session_kind AS sessionKind,l.routing_version AS routingVersion,l.role_id AS mainAgentId,
       l.auto_title_enabled AS autoTitleEnabled,l.coordination_enabled AS coordinationEnabled,
       l.created_at AS createdAt,l.updated_at AS updatedAt,l.revision,l.ownership_revision AS ownershipRevision,
-      s.sort_at AS sortAt,l.archived,COALESCE(s.status,l.execution_status) AS executionStatus`;
+      s.sort_at AS sortAt,l.archived,COALESCE(s.status,l.execution_status) AS executionStatus,
+      COALESCE(binding.provider_id,s.provider) AS providerId,
+      turn.turn_id AS turnId,turn.binding_id AS bindingId`;
     const source = `FROM logical_sessions l JOIN sessions s ON s.id=l.legacy_session_id
+      LEFT JOIN provider_thread_bindings binding ON binding.provider_thread_id=l.active_thread_id
+        AND binding.logical_session_id=l.logical_session_id AND binding.state='active'
+      LEFT JOIN session_turns turn ON turn.rowid=${projectedTurnRowSQL("s.id")}
       WHERE l.project_id=? AND s.project_id=l.project_id AND s.session_kind='worker' AND ${workerSessionSQL("l")}
       AND l.deleted_at IS NULL AND s.deleted_at IS NULL AND l.creation_state='ready'
       AND l.deletion_status IS NOT 'deleted' AND l.processing_source IS NULL`;
@@ -354,7 +360,9 @@ export class SessionOwnershipRepository {
     if ([...owners.values()].some(row => row.parentLogicalSessionId && !owners.has(row.parentLogicalSessionId)))
       throw storeDomainError('SESSION_PARENT_UNAVAILABLE','SESSION_PARENT_UNAVAILABLE',409);
     const hierarchy = owners.size ? this.hierarchySummaries?.([...owners.keys()]) : null;
-    const present = row => ({ ...row, archived: Boolean(row.archived),
+    const heads = readReplyHeads(this, Array.from(owners.values(), row => row.legacySessionId));
+    const present = ({turnId, bindingId, ...row}) => ({ ...row, archived: Boolean(row.archived),
+      replyPreview: replyPreview(turnId ? {turnId, bindingId} : null, heads.get(row.legacySessionId)),
       hierarchy: hierarchy?.get(row.logicalSessionId) ?? null,
       autoTitleEnabled: Boolean(row.autoTitleEnabled), coordinationEnabled: Boolean(row.coordinationEnabled) });
     return { schemaVersion: 1, scope: { projectId, parentLogicalSessionId: parent,

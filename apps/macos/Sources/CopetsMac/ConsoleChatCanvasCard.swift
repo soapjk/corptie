@@ -36,7 +36,7 @@ struct ConsoleChatCanvasCard: View {
             ForEach(sessions) { group in
                 let id = group.id.outlineID
                 let expanded = searching || !collapsed.contains(id)
-                ConsoleChatSection.header(key: group.id, firstID: group.rows.first?.id,
+                ConsoleChatSection.header(key: group.id, firstID: group.rows.first?.id, count: group.rows.count,
                     expanded: expanded, canCreate: createBotChat != nil, toggle: searching ? nil : {
                         if expanded { collapsed.insert(id) } else { collapsed.remove(id) }
                     }, create: { createBotChat?($0) })
@@ -47,7 +47,7 @@ struct ConsoleChatCanvasCard: View {
                                 isActive: isActive, openChat: openChat)
                         }
                     }
-                    .botChatChild()
+                    .outlineGroupChild()
                 }
             }
         }

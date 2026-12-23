@@ -304,6 +304,8 @@ struct ConsoleProjectOutlineHeader: View {
     let isSelected: Bool
     let isWorking: Bool
     let hasUnread: Bool
+    var sessionCount = 0
+    var branchBelowName = false
     let toggleExpanded: () -> Void
     let createTask: () -> Void
     // Equal display values may retain actions only within the same Console
@@ -314,7 +316,7 @@ struct ConsoleProjectOutlineHeader: View {
     @Environment(\.controlActiveState) private var controlActiveState
 
     @State private var isHovering = false
-    @FocusState private var isCreateTaskFocused: Bool
+    @FocusState private var titleFocused: Bool
 
     var body: some View {
         let _ = SessionSwitchTrace.shared.recordProjectHeader(projectID: project.id, inputs: .init(
@@ -324,13 +326,17 @@ struct ConsoleProjectOutlineHeader: View {
             unreadChat: false, active: isActive))
         ProjectOutlineHeaderRow(toggleExpanded: toggleExpanded) {
             Button(action: toggleExpanded) {
-                HStack(spacing: 7) {
+                HStack(spacing: 0) {
+                    ProjectOutlineDisclosureChevron(isExpanded: isExpanded)
                     ConsoleProjectIcon(source: .init(avatar: project.avatarPath, root: workspaceRoot),
                         isExpanded: isExpanded)
-                    ProjectTitleLabel(project.projectTitle, isWorking: isWorking && isExpanded, isActive: isActive, fontSize: 14, weight: .semibold)
-                        .font(.system(size: 14, weight: .semibold))
+                        .frame(width: ProjectOutlineMetrics.headerIconSize)
+                    ProjectTitleLabel(project.projectTitle, isWorking: isWorking && isExpanded, isActive: isActive,
+                        fontSize: 13.5, weight: .semibold, branchBelowName: branchBelowName, device: device)
+                        .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1).truncationMode(.middle)
+                        .padding(.leading, 8)
                 }
                 .padding(.vertical, 3)
                 .contentShape(Rectangle())
@@ -339,28 +345,20 @@ struct ConsoleProjectOutlineHeader: View {
             .accessibilityLabel(project.displayName)
             .accessibilityValue(accessibilityValue)
             .help(isExpanded ? L10n("Collapse Project") : L10n("Expand Project"))
-            if let device { ProjectTitleDeviceBadge(device).padding(.leading, 7) }
+            .focused($titleFocused)
         } discussion: {
-            EmptyView()
-        } actions: {
             ConsoleGroupStatusIndicators(isExpanded: isExpanded, isProcessing: isWorking,
                 hasUnread: hasUnread)
-
-            Button(action: createTask) {
-                Image(systemName: "plus")
-                    .font(.system(size: 10, weight: .regular))
-                    .foregroundStyle(Color(nsColor: WorkbenchStyle.sidebarControlTint))
-                    .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.corptieContainer)
-            .consoleHoverFeedback()
-            .focused($isCreateTaskFocused)
-            .opacity(isHovering || isCreateTaskFocused ? 1 : 0)
-            .accessibilityLabel(L10nFormat("Create Task in %@", project.displayName))
-            .help(L10nFormat("Create Task in %@", project.displayName))
+                .padding(.leading, !isExpanded && (isWorking || hasUnread) ? 5 : 0)
+                .fixedSize().layoutPriority(2)
+        } actions: {
+            OutlineGroupAction(count: sessionCount, hovering: isHovering || titleFocused,
+                label: Text(L10nFormat("Create Task in %@", project.displayName)), create: createTask)
         }
+        .padding(.trailing, 3)
         .onHover { isHovering = $0 }
+        .onDisappear { isHovering = false }
+        .background(Color.primary.opacity(isHovering ? 0.05 : 0), in: RoundedRectangle(cornerRadius: 8))
     }
 
     private var accessibilityValue: String {
@@ -393,6 +391,8 @@ extension ConsoleProjectOutlineHeader: Equatable {
             && lhs.isSelected == rhs.isSelected
             && lhs.isWorking == rhs.isWorking
             && lhs.hasUnread == rhs.hasUnread
+            && lhs.sessionCount == rhs.sessionCount
+            && lhs.branchBelowName == rhs.branchBelowName
             && lhs.isActive == rhs.isActive
     }
 }

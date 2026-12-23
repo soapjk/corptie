@@ -311,10 +311,10 @@ struct PadControlTests {
         let layout = PadSessionListRow(grouped: true, selected: false, showsSeparator: true)
         var opens = 0
         var toggles = 0
-        let host = NSHostingView(rootView: layout.phoneContent("双端工作台与账号界面改版", dynamicTypeSize: .large) {
+        let host = NSHostingView(rootView: layout.groupedContent("双端工作台与账号界面改版", dynamicTypeSize: .large) {
             Text("09:03")
         } status: {
-            Text("已完成")
+            Label("布局已更新", systemImage: "checkmark").lineLimit(1)
         } actions: {
             Button { toggles += 1 } label: {
                 HStack(spacing: 6) {
@@ -363,7 +363,7 @@ struct PadControlTests {
     @Test func narrowPhoneGroupReservesTheSameTrailingInsetAtLargeTextSizes() throws {
         let layout = PadSessionListRow(grouped: true, selected: false, showsSeparator: false, depth: 1)
         for large in [false, true] {
-            let row = layout.phoneContent(String(repeating: "长标题", count: 12),
+            let row = layout.groupedContent(String(repeating: "长标题", count: 12),
                                           dynamicTypeSize: large ? .accessibility2 : .large) {
                 Color.primary.frame(width: 42, height: 12)
             } status: {
@@ -389,11 +389,11 @@ struct PadControlTests {
 
     @Test func sessionListDrawsOnlyOneInsetPixelBetweenRows() throws {
         for (scheme, scale, grouped, tablet, showsAvatar, depth, nextDepth, titleEdge) in [
-            (ColorScheme.light, CGFloat(2), true, false, false, 0, 0, CGFloat(16)),
-            (.dark, 3, true, false, false, 0, 1, 40),
-            (.light, 2, true, false, false, 1, 0, 16),
+            (ColorScheme.light, CGFloat(2), true, false, false, 0, 0, CGFloat(46)),
+            (.dark, 3, true, false, false, 0, 1, 70),
+            (.light, 2, true, false, false, 1, 0, 46),
             (.dark, 3, false, false, false, 0, 0, 30),
-            (.light, 2, true, true, false, 0, 0, 66),
+            (.light, 2, true, true, false, 0, 0, 37),
             (.dark, 3, false, false, true, 0, 0, 56)
         ] {
             let rows = VStack(spacing: 0) {

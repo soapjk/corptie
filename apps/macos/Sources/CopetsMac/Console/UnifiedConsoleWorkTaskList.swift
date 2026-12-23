@@ -16,11 +16,11 @@ extension UnifiedConsoleView {
                 ForEach(groups) { group in
                     let id = group.id.outlineID
                     let expanded = searching || !collapsedGroupKeys.contains(id)
-                    ConsoleChatSection.header(key: group.id, firstID: group.rows.first?.id,
+                    ConsoleChatSection.header(key: group.id, firstID: group.rows.first?.id, count: group.rows.count,
                         expanded: expanded, canCreate: canCreateBotChat,
                         toggle: searching ? nil : { setChatGroup(id, expanded: !expanded) }, create: beginBotChat)
                     if expanded {
-                        ForEach(group.rows) { row in sessionRow(row).botChatChild() }
+                        ForEach(group.rows) { row in sessionRow(row).outlineGroupChild() }
                     }
                 }
             }

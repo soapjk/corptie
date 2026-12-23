@@ -97,6 +97,48 @@ test('real Worker inventory exposes logical identity and activity but no raw Pro
  }
 });
 
+test("mobile, desktop and paired task lists only preview the current visible reply", async t => {
+  const {seed, store, addSession} = await clientProjectionFixture(t);
+  const task = addSession();
+  const chat = addSession("session:chat", {sessionKind: "assistantChat", provider: "claude-code"});
+  const api = new ClientReadAPI(store);
+  const insert = (session, index, type, text, extra = {}) => seed.upsertTimelineItemProjection(session.id, {
+    id: "message:" + index, turnId: "turn:one", type, text, createdAt: `2026-09-30T10:00:0${index}Z`, ...extra
+  });
+  insert(task, 1, "userMessage", "PRIVATE prompt");
+  insert(task, 2, "agentMessage", "PRIVATE raw", {
+    presentationRole: "final_answer", presentationText: "## **完成**\n请看 [结果](https://example.com)"
+  });
+  insert(task, 3, "agentMessage", "PRIVATE notes", {presentationRole: "commentary"});
+  insert(task, 4, "agentMessage", "PRIVATE reasoning", {presentationRole: "reasoning"});
+  insert(task, 5, "toolCall", "PRIVATE tool");
+  insert(chat, 1, "agentMessage", "文字".repeat(100));
+  const page = (await api.list("sessions", new URLSearchParams())).items;
+  for (const rows of [page, (await api.realtimeSnapshot()).sessions, (await store.readClientInventoryChanges(null)).upserts.sessions]) {
+    assert.equal(rows.find(row => row.id === task.id).replyPreview, "完成 请看 结果");
+    const bot = rows.find(row => row.id === chat.id);
+    assert.equal(bot.providerId, "claude-code");
+    assert.equal(bot.replyPreview.length, 96);
+    assert.ok(bot.replyPreview.endsWith("…"));
+    assert.equal(JSON.stringify(rows).includes("PRIVATE"), false);
+  }
+  const desktop = (await store.readClientControlPlaneSnapshot({})).state.sessions;
+  assert.equal(desktop.find(row => row.id === chat.id).replyPreview, page.find(row => row.id === chat.id).replyPreview);
+  const hierarchy = () => seed.readOwnedSessionHierarchyPage(task.projectId).workerSessions
+    .find(row => row.logicalSessionId === task.logicalSessionId);
+  assert.equal(hierarchy().providerId, task.external.provider);
+  assert.equal(hierarchy().replyPreview, "完成 请看 结果");
+  assert.equal(Object.hasOwn(hierarchy(), "bindingId"), false);
+  assert.equal(desktop.find(row => row.id === task.id).replyPreview, "完成 请看 结果");
+  const desktopPage = await store.readClientSessionPage({limit: 50}, {});
+  assert.equal(desktopPage.items.find(row => row.id === task.id).replyPreview, "完成 请看 结果");
+  insert(task, 6, "userMessage", "PRIVATE next question", {turnId: "turn:two"});
+  assert.equal((await store.readClientControlPlaneEntity("session", task.id, {})).replyPreview, null);
+  assert.equal(hierarchy().replyPreview, null);
+  const next = (await api.list("sessions", new URLSearchParams())).items;
+  assert.equal(next.find(row => row.id === task.id).replyPreview, null);
+});
+
 test('real Worker device inventory projects task deletion flags and authoritative message cursors',async t=>{
  const f=await clientProjectionFixture(t),session=f.addSession();
  f.seed.upsertTimelineItemProjection(session.id,{id:'answer:1',type:'agentMessage',text:'reply',createdAt:'2026-09-30T10:00:00Z'});

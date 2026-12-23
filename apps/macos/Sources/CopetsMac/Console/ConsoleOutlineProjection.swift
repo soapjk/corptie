@@ -225,6 +225,7 @@ struct ConsoleSidebarSnapshot: Sendable {
         var roots: [String] = []
         var visibleRoots: [String] = []
         var earlier: Set<String> = []
+        var sessionCount = 0
         var hasRunningSession = false
         var children: [String: [String]] = [:]
         var structureRevision = 0
@@ -298,7 +299,7 @@ actor ConsoleSidebarPlanner {
             guard !Task.isCancelled else { return nil }
             let sorted = ordered(rows, request.sort)
             let byOwner = Dictionary(sorted.map { (owner($0), $0.id) }, uniquingKeysWith: { first, _ in first })
-            var group = ConsoleSidebarSnapshot.Group()
+            var group = ConsoleSidebarSnapshot.Group(sessionCount: sorted.count)
             for row in sorted {
                 if row.executionTaskStatus == .running { group.hasRunningSession = true }
                 if !request.archive, let parent = row.parentLogicalSessionId.flatMap({ byOwner[$0] }), parent != row.id {

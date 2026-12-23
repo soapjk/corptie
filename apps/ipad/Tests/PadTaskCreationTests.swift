@@ -7,6 +7,38 @@ import CorptieClientSecurity
 
 @MainActor @Suite(.serialized)
 struct PadTaskCreationTests {
+    @Test func manualExpansionOverridesSelectionUntilNextOpenOnTheRightDevice() throws {
+        let local = UUID(), remote = UUID()
+        let project = try JSONDecoder().decode(ClientSession.self, from: Data("""
+            {"id":"discussion","sessionKind":"projectChat","projectId":"A","roleId":"lead",
+             "title":"A","executionStatus":"idle","updatedAt":"now"}
+            """.utf8))
+        let chat = try JSONDecoder().decode(ClientSession.self, from: Data("""
+            {"id":"chat","sessionKind":"assistantChat","roleId":"writer","title":"Write",
+             "executionStatus":"completed","updatedAt":"now","providerId":"claude-code","replyPreview":"摘要"}
+            """.utf8))
+        var focus = PadCreationFocus()
+        #expect(focus.target(on: local, selected: nil) == nil)
+        #expect(focus.target(on: local, selected: project) == .project("A"))
+        focus.disclose(.project("B"), on: local, expanded: true)
+        #expect(focus.target(on: local, selected: project) == .project("B"))
+        focus.disclose(.project("A"), on: local, expanded: false)
+        #expect(focus.target(on: local, selected: project) == .project("B"))
+        focus.disclose(.bot("writer"), on: remote, expanded: true)
+        #expect(focus.expansion?.device == remote)
+        #expect(focus.target(on: remote, selected: project) == .bot("writer"))
+        #expect(focus.target(on: local, selected: chat) == nil)
+        focus.disclose(.project("B"), on: remote, expanded: true)
+        #expect(focus.target(on: remote, selected: chat) == .project("B"))
+        focus.openedSession()
+        #expect(focus.expansion == nil)
+        #expect(focus.target(on: local, selected: project) == .project("A"))
+        #expect(focus.target(on: remote, selected: chat) == .bot("writer"))
+        #expect(chat.providerId == "claude-code")
+        #expect(chat.replyPreview == "摘要")
+        #expect(project.replyPreview == nil)
+    }
+
     @MainActor private final class DraftFixture {
         let name = "background-creation-\(UUID())"
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

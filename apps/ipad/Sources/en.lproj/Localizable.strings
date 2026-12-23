@@ -550,6 +550,10 @@
 "新建会话" = "New Session";
 "新建子会话" = "New child session";
 "新建聊天" = "New chat";
+"开始聊天" = "Start chat";
+"仅目录" = "Directory only";
+"%lld 个会话" = "%lld sessions";
+"讨论" = "Discuss";
 "新建 BOT" = "New BOT";
 "新建项目" = "New Project";
 "无代码改动" = "No code changes";

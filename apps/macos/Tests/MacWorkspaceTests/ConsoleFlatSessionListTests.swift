@@ -112,15 +112,16 @@ final class ConsoleFlatSessionListTests: XCTestCase {
         }
     }
 
-    func testBotChatOnlyObservesItsExecutionWhileProjectRowsKeepTheirIdentity() throws {
+    func testBotAndProjectRowsObserveIdentityAndOnlyTheirOwnExecution() throws {
         let state = AppStateStore()
         let catalog = ProviderCatalogStore(baseURL: URL(fileURLWithPath: "/"), publishError: { _ in })
         var chat = try session("chat")
         chat.executionTurn = try JSONDecoder().decode(ConversationExecutionTurn.self,
             from: Data(#"{"turnId":"turn","bindingId":"bound","status":"running"}"#.utf8))
         let key = ConsoleRowPresentation.Key(chat)
-        XCTAssertNil(key.identity)
-        XCTAssertNotNil(ConsoleRowPresentation.Key(try session("project-chat", projectID: "p")).identity)
+        XCTAssertEqual(key.identity.provider, chat.agent)
+        let project = try session("project-chat", projectID: "p")
+        XCTAssertEqual(ConsoleRowPresentation.Key(project).identity.provider, project.agent)
         var values: [String?] = []
         let observation = ConsoleRowPresentation.updates(key, state: state, catalog: catalog)
             .sink { values.append($0?.status) }
@@ -129,6 +130,54 @@ final class ConsoleFlatSessionListTests: XCTestCase {
         XCTAssertEqual(values.count, 1)
         state.applyLiveTerminal(.init(sessionId: chat.id, bindingId: "bound", turnId: "turn", status: "completed"))
         XCTAssertEqual(values, [nil, "completed"])
+    }
+
+    func testReplyPreviewPatchesUpdateOnlyTheSessionWithoutRegrouping() throws {
+        var chat = try JSONDecoder().decode(TaskSession.self, from: Data("""
+        {"id":"chat","title":"Title","agent":"codex","sessionKind":"assistantChat","status":"complete",
+         "progress":1,"summary":"Not the reply","replyPreview":"First reply","updatedAt":"","accent":"cyan"}
+        """.utf8))
+        XCTAssertEqual(chat.replyPreview, "First reply")
+        let index = SessionIndexStore()
+        index.replaceAll(with: [chat])
+        let row = try XCTUnwrap(index.row(id: chat.id))
+        let revision = index.sidebarRevision
+        chat.replyPreview = "Second reply"
+        index.replaceAll(with: [chat])
+        XCTAssertTrue(row === index.row(id: chat.id))
+        XCTAssertEqual(row.changedFields, .replyPreview)
+        XCTAssertEqual(row.session.replyPreview, "Second reply")
+        chat.timelineRevision = 2
+        chat.replyPreview = nil
+        index.replaceAll(with: [chat])
+        XCTAssertNil(row.session.replyPreview)
+        XCTAssertEqual(index.sidebarRevision, revision)
+        let worker = try JSONDecoder().decode(ClientWorkerSession.self, from: Data("""
+        {"id":"logical:abc","logicalSessionId":"logical:abc","title":"Task","projectId":"p",
+         "lifecycleState":"todo","executionStatus":"completed","updatedAt":"now",
+         "providerId":"claude-code","replyPreview":"Remote reply"}
+        """.utf8))
+        XCTAssertEqual(worker.replyPreview, "Remote reply")
+        XCTAssertEqual(worker.providerId, "claude-code")
+    }
+
+    func testHeaderCountIncludesEarlierAndNestedWorkersButNotProjectChat() async throws {
+        var sessions = try (0..<7).map { i in
+            var worker = try session("session:\(i)", projectID: "p", workerSessionID: "session:\(i)")
+            worker.sortAt = "2020-01-01T00:00:00Z"
+            return worker
+        }
+        sessions[1].parentLogicalSessionId = sessions[0].id
+        sessions.append(try session("chat", projectID: "p"))
+        let index = SessionIndexStore()
+        index.replaceAll(with: sessions)
+        let store = ConsoleOutlineProjectionStore()
+        await store.prepareSidebar(.init(sessionRevision: 1, entityRevision: 1, deviceRevision: 1,
+            sort: .standard, archive: false, flat: false, discussionTitle: "Chat"), index: index, tasks: [])
+        let group = try XCTUnwrap(store.sidebar?.projects["p"])
+        XCTAssertEqual(group.sessionCount, 7)
+        XCTAssertEqual(group.roots.count, 6)
+        XCTAssertEqual(group.earlier.count, 6)
     }
 
     func testProjectDiscussionHeaderReflectsSessionWakeWithoutTask() throws {

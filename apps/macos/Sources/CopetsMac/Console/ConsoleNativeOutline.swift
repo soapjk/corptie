@@ -151,6 +151,7 @@ struct ConsoleOutlinePresentationStamp: Equatable {
     var collapsedChatGroups: Set<String> = []
     var fullChatGroups: Set<String> = []
     var flatLayout = false
+    var narrowProjectHeaders = false
     var childPresentationRevision: UInt64 = 0
     var sidebarVersion: UInt64 = 0
     var processingProjectIDs: Set<String> = []
@@ -234,6 +235,7 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
             let oldStructure = historyChanges.isEmpty ? [:] : oldRoots.compactMapValues { $0.group?.structureRevision }
             let rootIDsChanged = roots.map(\.id) != parent.groups.map(\.id)
             var changedChildren: [Node] = []
+            var resizedHeaders = IndexSet()
             var previousChildren: [String: [String]] = [:]
             roots = parent.groups.map { group in
                 let node = oldRoots[group.id] ?? Node(id: group.id)
@@ -246,6 +248,10 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
                     return child
                 }
                 if node.children.map(\.id) != children.map(\.id) || node.group?.structureRevision != group.structureRevision { changedChildren.append(node) }
+                if !rootIDsChanged, node.group?.headerHeight != group.headerHeight {
+                    let index = outline.row(forItem: node)
+                    if index >= 0 { resizedHeaders.insert(index) }
+                }
                 node.group = group
                 node.children = children
                 return node
@@ -255,6 +261,12 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
             if rootIDsChanged {
                 outline.reloadData()
             } else {
+                if !resizedHeaders.isEmpty {
+                    NSAnimationContext.runAnimationGroup { context in
+                        context.duration = 0
+                        outline.noteHeightOfRows(withIndexesChanged: resizedHeaders)
+                    }
+                }
                 for node in changedChildren where outline.isItemExpanded(node) {
                     let before = previousChildren[node.id] ?? []
                     let after = node.children.map(\.id)

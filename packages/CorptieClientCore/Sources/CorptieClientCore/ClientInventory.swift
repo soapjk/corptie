@@ -72,6 +72,8 @@ public struct ClientWorkerSession: Codable, Sendable, Identifiable, Equatable {
     public let resourceVersion: Int?
     public let id: String
     public let mainAgentId: String?
+    public let providerId: String?
+    public let replyPreview: String?
     public let revision: Int?
     public let createdAt: String?
     public let sortAt: String?
@@ -96,7 +98,7 @@ public struct ClientWorkerSession: Codable, Sendable, Identifiable, Equatable {
     public let processingSource: String?
 
     enum CodingKeys: String, CodingKey {
-        case mainAgentId, revision, createdAt, sortAt
+        case mainAgentId, providerId, replyPreview, revision, createdAt, sortAt
         case processingSource, sessionPurpose
         case parentLogicalSessionId, parentWorkerSessionId, hierarchy, resourceVersion, coordinationEnabled, coordinationDispatches
         case logicalSessionId
@@ -105,6 +107,8 @@ public struct ClientWorkerSession: Codable, Sendable, Identifiable, Equatable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         mainAgentId = try container.decodeIfPresent(String.self, forKey: .mainAgentId)
+        providerId = try container.decodeIfPresent(String.self, forKey: .providerId)
+        replyPreview = try container.decodeIfPresent(String.self, forKey: .replyPreview)
         revision = try container.decodeIfPresent(Int.self, forKey: .revision)
         createdAt = try container.decodeIfPresent(String.self, forKey: .createdAt)
         sortAt = try container.decodeIfPresent(String.self, forKey: .sortAt)
@@ -134,6 +138,8 @@ public struct ClientWorkerSession: Codable, Sendable, Identifiable, Equatable {
 }
 public struct ClientSession: Codable, Sendable, Identifiable, Equatable {
     public let roleId: String?
+    public let providerId: String?
+    public let replyPreview: String?
     public let superAgentEnabled: Bool?
     public let superAgentRevision: Int?
     public var syncRevision: String? = nil
@@ -170,7 +176,7 @@ public struct ClientSession: Codable, Sendable, Identifiable, Equatable {
     public let processingSource: String?
 
     enum CodingKeys: String, CodingKey {
-        case processingSource, sessionPurpose, syncRevision, roleId
+        case processingSource, sessionPurpose, syncRevision, roleId, providerId, replyPreview
         case archived, lifecycleState, parentLogicalSessionId, routingVersion, bindingId
         case id, logicalSessionId, title, projectId, workerSessionId, sessionKind, executionStatus, activityStatus, summary
         case hasRunningRequestShadow, runningRequestShadowCount, superAgentEnabled, superAgentRevision, activeScheduledTaskCount
@@ -179,6 +185,8 @@ public struct ClientSession: Codable, Sendable, Identifiable, Equatable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         roleId = try container.decodeIfPresent(String.self, forKey: .roleId)
+        providerId = try container.decodeIfPresent(String.self, forKey: .providerId)
+        replyPreview = try container.decodeIfPresent(String.self, forKey: .replyPreview)
         syncRevision = try container.decodeIfPresent(String.self, forKey: .syncRevision)
         executionTurn = try container.decodeIfPresent(ConversationExecutionTurn.self, forKey: .executionTurn)
         enum Links: CodingKey { case shadowOwnerSessionId, parentWorkerSessionId }

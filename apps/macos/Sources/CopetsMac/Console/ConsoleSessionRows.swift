@@ -222,16 +222,16 @@ enum ConsoleSessionItemLayout {
 /// SessionRowModel continues to own title, unread state and session metadata.
 struct ConsoleRowPresentation: Equatable {
     struct Key: Equatable {
-        let identity: SessionTitleIdentity.Request?
+        let identity: SessionTitleIdentity.Request
         let terminal: String?
 
         @MainActor init(_ session: TaskSession) {
-            identity = session.isPersonalChat ? nil : .init(session: session)
+            identity = .init(session: session)
             terminal = AppStateStore.runningTerminalKey(session)
         }
     }
     let key: Key
-    let identity: SessionTitleIdentity?
+    let identity: SessionTitleIdentity
     let status: String?
 
     @MainActor static func updates(_ key: Key?, state: AppStateStore, catalog: ProviderCatalogStore)
@@ -240,15 +240,10 @@ struct ConsoleRowPresentation: Equatable {
         let terminal = key.terminal.map { id in
             state.$liveTerminals.map { $0[id]?.status }.removeDuplicates().eraseToAnyPublisher()
         } ?? Just<String?>(nil).eraseToAnyPublisher()
-        // The BOT header already owns the avatar. Its sessions need only live status.
-        guard let request = key.identity else {
-            return terminal.map { status -> Self? in Self(key: key, identity: nil, status: status) }
-                .eraseToAnyPublisher()
-        }
         let identity = state.$commitToken.map(\.roles).removeDuplicates()
             .combineLatest(catalog.$agentProviders)
             .map { _, providers in
-                SessionTitleIdentity.resolve(request, roles: state.state.roles, providers: providers)
+                SessionTitleIdentity.resolve(key.identity, roles: state.state.roles, providers: providers)
             }.removeDuplicates()
         return identity.combineLatest(terminal)
             .map { identity, status -> Self? in Self(key: key, identity: identity, status: status) }
@@ -256,10 +251,15 @@ struct ConsoleRowPresentation: Equatable {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var consoleHasProjectHeader = false
+}
+
 /// Shared interactive row in grouped and flat navigation. The container owns
 /// hierarchy disclosure, selection routing and resource-specific menus.
 struct ConsoleSessionListItem: View {
     @State private var presentation: ConsoleRowPresentation?
+    @Environment(\.consoleHasProjectHeader) private var hasProjectHeader
     @Environment(\.consoleTrailingDisclosure) private var trailingDisclosure
     @Environment(\.consoleSessionCardHandlesFeedback) private var inCard
     var showsHoverFeedback = true
@@ -306,17 +306,12 @@ struct ConsoleSessionListItem: View {
         }
     }
 
-    private var roleAvatar: SessionRoleAvatar? {
-        guard layout != .chat, let identity, let roleID = identity.roleID else { return nil }
-        return SessionRoleAvatar(identity: identity, roleID: roleID, size: 17)
-    }
-
     @ViewBuilder private var contextLabels: some View {
         if let projectName {
             ProjectTitleLabel(projectName).font(.caption).foregroundStyle(.secondary)
                 .lineLimit(1).frame(maxWidth: projectName.badge == nil ? 76 : 144)
         }
-        if let id = session?.id ?? task?.id, let device = AppStateStore.shared.deviceProjects.titleDevice(for: id) {
+        if !hasProjectHeader, let id = session?.id ?? task?.id, let device = AppStateStore.shared.deviceProjects.titleDevice(for: id) {
             ProjectTitleDeviceBadge(device)
         }
     }
@@ -406,21 +401,32 @@ struct ConsoleSessionListItem: View {
         ConsoleSessionLines(title: title, timestamp: session?.lastMessageAt, inProjectOutline: inProjectOutline) {
             HStack(spacing: 4) {
                 HStack(spacing: 4) {
-                    TaskActivityIndicator(activity: activity, lifecycleState: task?.lifecycleState ?? "",
-                        label: status, isActive: isActive, runningColor: .green)
+                    TaskActivityIndicator.sessionList(activity: activity, lifecycleState: task?.lifecycleState ?? "",
+                        isActive: isActive)
+                        .frame(width: TaskActivityIndicator.size)
                         .accessibilityHidden(true)
-                    Text(status)
-                        .foregroundStyle(activity == .processing ? Color.green : activity.color)
-                        .accessibilityHidden(true)
-                        .layoutPriority(1)
                     if isUnread { UnreadSessionDot(label: L10n("Unread Session"), color: .blue) }
                     statusContents
                     contextLabels
                 }
                 .allowsHitTesting(false)
-                Spacer(minLength: 0)
+                if let preview = session?.replyPreview {
+                    Text(verbatim: preview).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .layoutPriority(-1).allowsHitTesting(false)
+                } else {
+                    Spacer(minLength: 0)
+                }
                 rowActions
-                if let roleAvatar { roleAvatar.allowsHitTesting(false) }
+                if let identity {
+                    if let icon = CorptieBrandAssets.appIcon {
+                        Image(nsImage: icon).resizable().frame(width: 16, height: 16)
+                            .accessibilityHidden(true).allowsHitTesting(false)
+                    }
+                    SessionTitleIdentityIcons(identity: identity, size: 17, providerSize: 14)
+                        .allowsHitTesting(false)
+                }
             }
             .font(.system(size: 12))
             .frame(height: 16)

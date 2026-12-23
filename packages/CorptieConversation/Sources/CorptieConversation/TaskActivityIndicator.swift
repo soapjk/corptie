@@ -35,6 +35,23 @@ public struct TaskActivityIndicator: View {
         self.label = label ?? activity.labelKey
     }
 
+    /// A compact status beside a one-line reply. Both workbenches use the
+    /// same symbols, including when the user needs to respond.
+    @ViewBuilder public static func sessionList(activity: TaskSessionActivity, lifecycleState: String,
+                                                isActive: Bool) -> some View {
+        switch activity {
+        case .idle:
+            Image(systemName: "checkmark").foregroundStyle(.secondary)
+        case .failed:
+            Image(systemName: "exclamationmark.circle").foregroundStyle(.red)
+        case .waitingForInput:
+            Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
+        default:
+            TaskActivityIndicator(activity: activity, lifecycleState: lifecycleState,
+                                  isActive: isActive, runningColor: .green)
+        }
+    }
+
     private var color: Color {
         switch activity.indicatorTone(lifecycleState: lifecycleState) {
         case .connected:
