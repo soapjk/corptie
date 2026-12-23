@@ -371,7 +371,7 @@ struct CorptieTaskDetailView: View {
                             .foregroundStyle(.white)
                             .frame(width: 22, height: 22)
                             .background(Color.blue, in: Circle())
-                        Text(currentAgent?.name ?? L10n("Select a Role"))
+                        Text(currentAgent?.name ?? L10n("Select a BOT"))
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(currentAgent == nil ? .secondary : .primary)
                             .lineLimit(1)
@@ -678,7 +678,7 @@ struct CorptieTaskDetailView: View {
     private func createExecutionSession(roleId: String) async {
         if client.roles.isEmpty { await client.refreshRoles() }
         guard let agent = client.roles.first(where: { $0.roleId == roleId }) else {
-            executionError = EntityLaunchError(message: L10n("角色不存在"), code: "AGENT_NOT_FOUND")
+            executionError = EntityLaunchError(message: L10n("BOT 不存在"), code: "AGENT_NOT_FOUND")
             return
         }
         sessionCreationAgent = agent

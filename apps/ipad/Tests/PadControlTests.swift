@@ -38,7 +38,8 @@ struct PadControlTests {
         for key in PadSettingsTab.allCases.map(\.titleKey) + ["归档", "取消", "删除"] {
             #expect(english[key]?.isEmpty == false)
             #expect(chinese[key] == key)
-            #expect(english[key] != chinese[key])
+            if key == "BOT" { #expect(english[key] == "BOT") }
+            else { #expect(english[key] != chinese[key]) }
         }
         #expect(PadControlPresentation.status("paused") == PadL10n("已暂停"))
         #expect(PadControlPresentation.status("custom") == "custom")
@@ -570,7 +571,7 @@ struct PadControlTests {
         ])
         #expect(PadSettingsGroup.allCases.flatMap(\.tabs) == PadSettingsTab.allCases)
         #expect(PadSettingsTab.allCases.map(\.titleKey) == ["通用", "执行引擎", "外观", "通知", "设备管理",
-            "代理", "网关", "角色", "记忆", "已归档会话"])
+            "代理", "网关", "BOT", "记忆", "已归档会话"])
     }
 
     @Test func roleAvatarsReuseControlPushWithoutReadingPerRow() async throws {

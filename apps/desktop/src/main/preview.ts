@@ -87,7 +87,7 @@ export class Preview implements Source {
   private mediaStore = new Map<string, Media>()
   private receipts = new Map<string, string>()
   constructor(private stress = false) {
-    this.all.push({ id: 'chat', title: '随手记', projectId: null, sessionKind: 'assistantChat' },
+    this.all.push({ id: 'chat', title: '随手记', projectId: null, roleId: roles[0].id, sessionKind: 'assistantChat' },
       { id: 'discussion', title: '项目讨论', projectId: 'corptie', sessionKind: 'projectChat' })
     if (stress) this.all.push({ id: 'stress', title: '离线性能回放', projectId: 'corptie', parentLogicalSessionId: 'session:corptie-1' })
   }
@@ -121,7 +121,7 @@ export class Preview implements Source {
   async create(draft: Draft) {
     const key = 'session:' + randomUUID()
     this.all.unshift({ id: key, logicalSessionId: key, workerSessionId: draft.projectId ? key : undefined,
-      title: draft.title, sessionKind: draft.projectId ? 'worker' : 'assistantChat', updatedAt: new Date().toISOString(), projectId: draft.projectId })
+      title: draft.title, roleId: draft.agentId, sessionKind: draft.projectId ? 'worker' : 'assistantChat', updatedAt: new Date().toISOString(), projectId: draft.projectId })
     if (draft.model) this.selections.set(key, { model: draft.model })
     this.created.add(key)
     this.logs.set(key, [])

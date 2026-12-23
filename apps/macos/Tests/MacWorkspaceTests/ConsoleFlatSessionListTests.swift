@@ -40,13 +40,21 @@ final class ConsoleFlatSessionListTests: XCTestCase {
         _ = NSApplication.shared
         let chats = try (0..<8).map { SessionRowModel(session: try session("chat-\($0)")) }
         let project = SessionRowModel(session: try session("worker", projectID: "project", workerSessionID: "task"))
-        let collapsed = ConsoleChatSection.group(header: AnyView(Text("聊天")), rows: chats, showsAll: false)
-        let expanded = ConsoleChatSection.group(header: AnyView(Text("聊天")), rows: chats, showsAll: true)
+        func bot(_ id: String, all: Bool = false, expanded: Bool = true, searching: Bool = false)
+            -> ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry> {
+            ConsoleChatSection.group(id: id, header: AnyView(Text(id)), rows: chats, showsAll: all,
+                expanded: expanded, expansionChanged: { _ in }, searching: searching)
+        }
+        let collapsed = bot("bot:a")
+        let expanded = bot("bot:a", all: true)
         XCTAssertEqual(collapsed.rows.count, 6)
         XCTAssertEqual(expanded.rows.count, 9)
         XCTAssertEqual(collapsed.rows.last?.id, expanded.rows.last?.id)
         XCTAssertEqual(collapsed.chatPreviewExpanded, false)
         XCTAssertEqual(expanded.chatPreviewExpanded, true)
+        XCTAssertFalse(bot("bot:b", expanded: false).isExpanded)
+        XCTAssertNotEqual(collapsed.rows.last?.id, bot("bot:b").rows.last?.id)
+        XCTAssertEqual(bot("bot:b", searching: true).rows.count, chats.count)
         let projects = ConsoleNativeOutlineGroup(id: "projects-heading", header: AnyView(Text("项目")),
             rows: [ConsoleNativeOutlineEntry.session(project)], isExpanded: true,
             usesSectionStyle: true, allowsCollapse: false, showsDisclosureIndicator: false,
@@ -73,7 +81,7 @@ final class ConsoleFlatSessionListTests: XCTestCase {
         let chatRow = try XCTUnwrap(outline.view(atColumn: 0, row: 1, makeIfNecessary: true))
         let groupedProjects = ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry>(id: "projects-heading",
             header: AnyView(Text("项目")), isSection: true, showsDisclosureIndicator: false)
-        let groupedChats = ConsoleChatSection.group(header: AnyView(Text("聊天")), rows: chats, showsAll: false)
+        let groupedChats = bot("bot:a")
         let groupedHost = NSHostingView(rootView: ConsoleNativeOutline(groups: { [groupedChats, groupedProjects] }) { Text($0.id) })
         let groupedWindow = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 300, height: 500),
             styleMask: [.borderless], backing: .buffered, defer: false)

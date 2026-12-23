@@ -10,7 +10,7 @@ import { DeviceNotice, DevicePickerScope, useDevices } from '../console/Devices'
 import { Library } from './Library'
 
 type Props = { type: 'automations' | 'resources' | 'worktrees'; host: Host; open: (id: string) => void }
-const groups = { library: '交付物', agents: '角色', skills: '技能' } as const
+const groups = { library: '交付物', agents: 'BOT', skills: '技能' } as const
 type Group = keyof typeof groups
 export function Manage(props: Props) {
   return <DevicePickerScope><Inventory {...props}/></DevicePickerScope>
@@ -74,7 +74,7 @@ function Controls({ category, title, host, open, tabs, operation }: Omit<Props, 
   return <Panel name={title} refresh={refresh} tools={createButton} navigation={<>
     {draft && <button disabled={operation.busy} onClick={() => create(true)}>继续编辑未提交的自动化</button>}
     {tabs}
-    <Field value={q} onChange={search} label={{ automations:'搜索自动化', repositories:'搜索仓库', agents:'搜索角色', skills:'搜索技能' }[category]}/>
+    <Field value={q} onChange={search} label={{ automations:'搜索自动化', repositories:'搜索仓库', agents:'搜索 BOT', skills:'搜索技能' }[category]}/>
     {category === 'automations' && <div className="segmented narrow">{filters.map(f =>
       <button key={f} aria-pressed={f === filter} onClick={() => setFilter(f)}>{f}</button>)}</div>}
     <div className="scroller">

@@ -18,7 +18,7 @@ async function createStore() {
   return { store, directory };
 }
 
-test("assistant.chat 建目标要求先选择 Contributor Agent", async () => {
+test("assistant.chat 建目标要求先选择 Contributor BOT", async () => {
   const { store, directory } = await createStore();
   try {
     const projectService = new ProjectApplicationService({ store:projectWorkspaceTestStore(store) });
@@ -29,7 +29,7 @@ test("assistant.chat 建目标要求先选择 Contributor Agent", async () => {
     assert.equal(result.messages[0].role, "user");
     const response = result.messages[1];
     assert.equal(response.role, "assistant");
-    assert.match(response.content, /至少一个 Contributor Agent/);
+    assert.match(response.content, /至少一个 Contributor BOT/);
     assert.deepEqual(store.listProjects(), []);
   } finally {
     await store.close();
@@ -46,7 +46,7 @@ test("assistant.chat 建工作项在没有项目时要求先创建带 Contributo
     const result = await assistant.chat("建工作项 拆巨文件");
     const response = result.messages[1];
     assert.equal(response.role, "assistant");
-    assert.match(response.content, /先新建项目并选择 Contributor Agent/);
+    assert.match(response.content, /先新建项目并选择 Contributor BOT/);
     assert.deepEqual(store.listWorkerSessions(), []);
   } finally {
     await store.close();
@@ -80,7 +80,7 @@ test("intentResolver 注入：LLM 识别的项目创建仍遵守 Contributor 门
     const assistant = new AssistantService({ store, projectService, intentResolver: mockLLM });
 
     const result = await assistant.chat("随便说点什么");
-    assert.match(result.messages[1].content, /至少一个 Contributor Agent/);
+    assert.match(result.messages[1].content, /至少一个 Contributor BOT/);
     assert.deepEqual(store.listProjects(), []);
   } finally {
     await store.close();
@@ -98,7 +98,7 @@ test("intentResolver 失败回退规则版仍遵守 Contributor 门禁", async (
     const assistant = new AssistantService({ store, projectService, intentResolver: failingLLM });
 
     const result = await assistant.chat("建目标 回退测试");
-    assert.match(result.messages[1].content, /至少一个 Contributor Agent/);
+    assert.match(result.messages[1].content, /至少一个 Contributor BOT/);
     assert.deepEqual(store.listProjects(), []);
   } finally {
     await store.close();

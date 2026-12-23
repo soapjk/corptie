@@ -24,7 +24,7 @@ final class CorptieTaskCreateFormTests: XCTestCase {
             roleId: nil
         )
 
-        XCTAssertEqual(message, L10n("请选择负责该会话的角色。"))
+        XCTAssertEqual(message, L10n("请选择负责该会话的 BOT。"))
     }
 
     func testCompleteFormPassesValidation() {

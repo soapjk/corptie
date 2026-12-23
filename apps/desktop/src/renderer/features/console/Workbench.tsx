@@ -9,17 +9,17 @@ import { Create, Find } from './Dialogs'
 import { Boundary, useSidebar } from '../../app/Sidebar'
 import { DeviceNotice, DeviceSelector, useDevices } from './Devices'
 import { rawID, scoped, scopeOf } from '../../../bridge/devices'
-import { useInventory, readProjects, readArchive, readSessions } from './useInventory'
+import { useInventory, readChatBots, readProjects, readArchive, readSessions } from './useInventory'
 import { sessionRow } from './inventory'
 import { OutlineOptions } from './OutlineOptions'
 import { AccountIdentity } from '../settings/Account'
 import { ChangeDialog, SessionMenu, type MenuPoint, type MenuAction } from './SessionMenu'
 import { SessionOutline, type Reveal } from './SessionOutline'
-import type { Mode, Order } from './outline'
+import type { ChatBot, Mode, Order } from './outline'
 
 const api = window.desktop
 const chat: Project = { id: '', name: '聊天' }
-type Creation = { scope: string; project?: Project }
+type Creation = { scope: string; project?: Project; roleId?: string }
 export type Navigation = { id?: string; query?: boolean; archive?: boolean; token: number }
 export function Workbench({ host, navigation, account }: { host: Host; navigation?: Navigation; account: () => void }) {
   const { active, revision, directory, busy: discovering, remote } = useDevices()
@@ -28,6 +28,8 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
   const projects = useInventory<Project>(active, revision, readProjects)
   const sessions = useInventory<Session>(active, revision, readSessions)
   const history = useInventory<Session>(active, revision, readArchive, archive)
+  const chatDevices = useMemo(() => active.filter(d => d.chat), [active])
+  const bots = useInventory<ChatBot>(chatDevices, revision, readChatBots)
   const visible = archive ? history : sessions
   const [selection, select] = useState<Session>()
   const [reveal, setReveal] = useState<Reveal>()
@@ -87,8 +89,9 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
   const refresh = useCallback(() => {
     void projects.refresh()
     void sessions.refresh()
+    void bots.refresh()
     if (archive) void history.refresh()
-  }, [projects.refresh, sessions.refresh, history.refresh, archive])
+  }, [projects.refresh, sessions.refresh, bots.refresh, history.refresh, archive])
   useEffect(() => {
     navVersion.current++
     hideMenu()
@@ -167,18 +170,18 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
     if (row.kind === 'message') setAnchor({ session: item.id, id: row.resourceId, nonce: Date.now() })
   }
   const creating = notice?.phase === 'busy'
-  const chatDevices = useMemo(() => active.filter(d => d.chat), [active])
   const canCreateChat = !archive && !!chatDevices.length && !creating
   const canCreateTask = !archive && active.some(d => d.tasks) && !creating
-  const beginChat = useCallback(() => {
-    if (chatDevices.length === 1) setCreation({ scope: chatDevices[0].scope })
+  const beginChat = useCallback((bot?: ChatBot) => {
+    if (bot) setCreation({ scope: scopeOf(bot.id), roleId: rawID(bot.id) })
+    else if (chatDevices.length === 1) setCreation({ scope: chatDevices[0].scope })
     else pickDevice(true)
   }, [chatDevices])
   const beginTask = useCallback((p: Project) => setCreation({ project: p, scope: scopeOf(p.id) }), [])
   const start = archive || creating ? undefined :
     current?.projectId ? (project?.canCreate && device?.tasks ? () => beginTask(project) : undefined) :
     device ? (device.chat ? () => setCreation({ scope: device.scope }) : undefined) :
-    canCreateChat ? beginChat : undefined
+    canCreateChat ? () => beginChat() : undefined
 
   async function create(input: Omit<Draft,'requestId'>, message: string, permission?: Sandbox) {
     if (creating || !creatingOn || !creation || (creation.project ? !creatingOn.tasks : !creatingOn.chat)) return
@@ -197,7 +200,7 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
       const id = scoped(scope, raw)
       seedDraft(id, message)
       attempt.current = null
-      const item = sessionRow(creatingOn, { id: raw, title: input.title, projectId: input.projectId,
+      const item = sessionRow(creatingOn, { id: raw, title: input.title, projectId: input.projectId, roleId: input.agentId,
         sessionKind: input.projectId ? 'worker' : 'assistantChat', updatedAt: new Date().toISOString() })
       let warning = ''
       if (permission) {
@@ -290,7 +293,8 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
           <Status error={projects.error} retry={projects.refresh}/>}
         {(visible.error || (visible.busy && !visible.items.length)) &&
           <Status error={visible.error} retry={visible.refresh}/>}
-        {!!active.length && <SessionOutline projects={projects.items} rows={visible.items} current={archive ? summary : current}
+        {bots.error && <Status error={bots.error} retry={bots.refresh}/>}
+        {!!active.length && <SessionOutline bots={bots.items} projects={projects.items} rows={visible.items} current={archive ? summary : current}
           mode={archive && remote && mode === 'cards' ? 'groups' : mode} order={order}
           archived={archive} pins={pins} menu={menu} choose={archive ? inspect : choose} reveal={archive ? undefined : reveal}
           createChat={canCreateChat ? beginChat : undefined} createTask={canCreateTask ? beginTask : undefined}/>}
@@ -333,7 +337,8 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
       {chatDevices.map(d => <button key={d.scope} onClick={() => { pickDevice(false); setCreation({ scope: d.scope }) }}>{d.name}</button>)}
     </Modal>}
     {creation && creatingOn && (creation.project ? creatingOn.tasks : creatingOn.chat) && <Create project={creation.project} device={creatingOn} close={() => setCreation(undefined)} submit={create}
-      retry={attempt.current?.scope === creation.scope && attempt.current.draft.projectId ===
+      initialRoleId={creation.roleId}
+      retry={attempt.current?.scope === creation.scope && (!creation.roleId || creation.roleId === attempt.current.draft.agentId) && attempt.current.draft.projectId ===
         (creation.project ? rawID(creation.project.id) : null) ? attempt.current : undefined}/>}
     {notice && createPortal(<div className={cn('notification', notice.phase)} role={notice.phase === 'error' ? 'alert' : 'status'}>
       <span>{notice.text}</span>

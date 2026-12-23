@@ -31,6 +31,7 @@ struct PadProjectOutline: View {
     let isActive: Bool
     @Binding var expandedProjectIDs: Set<String>
     @Binding var isChatExpanded: Bool
+    @Binding var collapsedBots: Set<BotChatKey>
     let showsPersistentSelection: Bool
     let onOpenSession: (String) -> Void
     let openCreation: (String?) -> Void
@@ -70,7 +71,7 @@ struct PadProjectOutline: View {
     @State private var deletingChat = false
     @State private var modifyingChat = false
     @State private var activeSwipeID: String?
-    @State private var visibleChats: [ClientSession] = []
+    @State private var chatGroups: [BotChatGroup<ClientSession>] = []
     @State private var isSearching = false
     @State private var searchText = ""
     @State private var showingArchived = false
@@ -141,6 +142,10 @@ struct PadProjectOutline: View {
         .onChange(of: workspace.selection, initial: true) { _, _ in
             revealedSelection = nil
             revealSelectedChild()
+            if let id = workspace.selection, let chat = workspace.sessionsByID[id], chat.isPersonalChat {
+                isChatExpanded = true
+                collapsedBots.remove(.init(roleID: chat.roleId))
+            }
         }
         .onChange(of: "\(connection.automationNotificationScope)|\(connection.address)", initial: true) { _, _ in
             activeSwipeID = nil
@@ -155,6 +160,9 @@ struct PadProjectOutline: View {
         .onChange(of: searchText) { _, _ in activeSwipeID = nil; rebuildOrder() }
         .onChange(of: showingArchived) { _, _ in activeSwipeID = nil; rebuildOrder() }
         .onChange(of: workspace.sessions) { _, _ in rebuildOrder() }
+        .onChange(of: controls.roleNames) { _, _ in
+            rebuildChatGroups(query: searchText.trimmingCharacters(in: .whitespacesAndNewlines), creating: creatingSessionIDs)
+        }
         .onChange(of: workspace.cleanup.revision) { _, _ in rebuildOrder() }
         .onChange(of: creatingSessionIDs) { previous, current in
             if previous.symmetricDifference(current).contains(where: { workspace.sessionsByID[$0] != nil }) {
@@ -326,7 +334,7 @@ struct PadProjectOutline: View {
     }
 
     @ViewBuilder private var currentDeviceRows: some View {
-        if !showingArchived, focusedProject == nil, !isPhone || !workspace.independentSessions.isEmpty {
+        if !showingArchived, focusedProject == nil, !isPhone || !chatGroups.isEmpty {
             chatGroup
         }
         if showingArchived && archiveLoaded && workerSessions.isEmpty && (!isPhone || otherDevices.isEmpty) {
@@ -335,7 +343,7 @@ struct PadProjectOutline: View {
                 .frame(maxWidth: .infinity).padding()
         }
         if isPhone, otherDevices.isEmpty, !showingArchived, !connection.busy, workspace.sessionCursor == nil,
-           workerSessions.isEmpty, visibleChats.isEmpty, creationRows.isEmpty, isFlat || orderedProjects.isEmpty {
+           workerSessions.isEmpty, chatGroups.isEmpty, creationRows.isEmpty, isFlat || orderedProjects.isEmpty {
             ContentUnavailableView(hasSearch ? PadL10n("没有匹配的会话") : PadL10n("暂无任务会话"),
                                    systemImage: hasSearch ? "magnifyingglass" : "bubble.left")
         }
@@ -420,12 +428,20 @@ struct PadProjectOutline: View {
                 workersByProject[$0.id] != nil || (!showingArchived && $0.name.localizedCaseInsensitiveContains(query))
             }
         }
-        let chats = showingArchived ? [] : workspace.independentSessions.filter {
+        rebuildChatGroups(query: query, creating: creating)
+    }
+
+    private func rebuildChatGroups(query: String, creating: Set<String>) {
+        guard !showingArchived, focusedProject == nil else { chatGroups = []; return }
+        let chats = workspace.independentSessions.filter {
             !creating.contains($0.id) && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query))
         }
-        visibleChats = isPhone ? workspace.orderedPhoneSessions(chats, sort: sort)
+        let ordered = isPhone ? workspace.orderedPhoneSessions(chats, sort: sort)
             : sort.ordered(chats, id: { $0.id }, title: { $0.title },
                            updatedAt: { $0.updatedAt }, activityAt: { $0.lastMessageAt })
+        chatGroups = BotChatGroup<ClientSession>.ordered(ordered,
+            availableRoleIDs: query.isEmpty ? controls.visibleItems(.roles).map(\.id) : [],
+            key: { BotChatKey(roleID: $0.roleId) }, row: { $0 })
     }
 
     private func revealSelectedChild() {
@@ -657,35 +673,58 @@ struct PadProjectOutline: View {
             .accessibilityIdentifier("outline-chat-header")
             .contextMenu {
                 Button {
-                    onEntityRoute(.createChat)
+                    onEntityRoute(.createChat(roleID: nil))
                 } label: {
                     Label("新建 Chat", systemImage: "plus.bubble")
                 }
-                .disabled(!connection.connected || entityCommands.isBusy)
+                .disabled(!canCreateHere)
                 .accessibilityIdentifier("outline-create-chat")
             }
             if isChatExpanded || hasSearch {
-                if visibleChats.isEmpty {
+                if chatGroups.isEmpty {
                     emptyRow(showingArchived ? "归档会话显示在项目分组中" : "暂无匹配聊天")
                 } else {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(visibleChats.enumerated(), id: \.element.id) { index, session in
-                            sessionRow(session, layout: sessionListRow(session, grouped: true, showsSeparator: index + 1 < visibleChats.count))
-                                .contextMenu {
-                                    Button {
-                                        renameChat(session)
-                                    } label: { Label("重命名", systemImage: "pencil") }
-                                    .disabled(!connection.connected || modifyingChat)
-                                    Button(role: .destructive) {
-                                        confirmChatDeletion(session)
-                                    } label: { Label("删除", systemImage: "trash") }
-                                    .disabled(!connection.connected || modifyingChat)
-                                }
-                                .modifier(sessionSwipe(session))
-                        }
-                    }
-                    .phoneSessionCard(isPhone, radius: 18)
+                    ForEach(chatGroups) { group in botGroup(group) }
                 }
+            }
+        }
+    }
+
+    private func botGroup(_ group: BotChatGroup<ClientSession>) -> some View {
+        let key = group.id
+        let expanded = hasSearch || !collapsedBots.contains(key)
+        let title = key.roleID.flatMap { controls.roleNames[$0] } ?? key.roleID ?? PadL10n("未绑定 BOT")
+        let create: (() -> Void)? = key.roleID.flatMap { roleID in
+            guard canCreateHere, controls.roleNames[roleID] != nil else { return nil }
+            return {
+                collapsedBots.remove(key)
+                onEntityRoute(.createChat(roleID: roleID))
+            }
+        }
+        return LazyVStack(alignment: .leading, spacing: 0) {
+            BotChatHeader(title: title, expanded: expanded, hasChats: !group.rows.isEmpty, toggle: {
+                guard !hasSearch else { return }
+                activeSwipeID = nil
+                if expanded { collapsedBots.insert(key) } else { collapsedBots.remove(key) }
+            }, create: create)
+            .font(.subheadline.weight(.medium))
+            .accessibilityIdentifier("outline-" + key.outlineID)
+            if expanded && !group.rows.isEmpty {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(group.rows.enumerated(), id: \.element.id) { index, session in
+                        sessionRow(session, layout: sessionListRow(session, grouped: true, showsSeparator: index + 1 < group.rows.count))
+                            .contextMenu {
+                                Button { renameChat(session) } label: { Label("重命名", systemImage: "pencil") }
+                                    .disabled(!connection.connected || modifyingChat)
+                                Button(role: .destructive) { confirmChatDeletion(session) } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
+                                .disabled(!connection.connected || modifyingChat)
+                            }
+                            .modifier(sessionSwipe(session))
+                    }
+                }
+                .phoneSessionCard(isPhone, radius: 18)
             }
         }
     }
@@ -1550,6 +1589,8 @@ struct PadPhoneHostSessions: View {
     @State private var source: PadConnection?
     @State private var sessions: [ClientSession] = []
     @State private var opened: ClientSession?
+    @State private var collapsedBots: Set<BotChatKey> = []
+    @State private var creatingWith: PadChatPreset?
     @State private var cursor: String?
     @State private var next: String?
     @State private var revision = 0
@@ -1620,6 +1661,11 @@ struct PadPhoneHostSessions: View {
                 PadHostProjectWorkspace(connection: source, project: nil, hostName: device.name, initialSession: session.id)
             }
         }
+        .sheet(item: $creatingWith) { bot in
+            if let source, device.supportsManagement, bot.matches(source), PadWorkspaceDevice.key(source.serverID) == device.id {
+                PadCreateChatSheet(connection: source, commands: source.projectCommands(), initialRoleID: bot.roleID)
+            }
+        }
     }
 
     @ViewBuilder private func rows(_ source: PadConnection) -> some View {
@@ -1628,6 +1674,40 @@ struct PadPhoneHostSessions: View {
             Text(query.isEmpty ? (archived ? PadL10n("没有归档会话") : PadL10n("暂无任务会话")) : PadL10n("没有匹配的会话"))
                 .font(.footnote).foregroundStyle(.secondary)
         }
+        if !archived, workspace == nil {
+            let groups = BotChatGroup<ClientSession>.ordered(visible.filter(\.isPersonalChat),
+                key: { .init(roleID: $0.roleId) }, row: { $0 })
+            ForEach(groups) { group in
+                hostChatGroup(group, source: source)
+            }
+            hostRows(visible.filter { !$0.isPersonalChat }, source: source)
+        } else {
+            hostRows(visible, source: source)
+        }
+    }
+
+    private func hostChatGroup(_ group: BotChatGroup<ClientSession>, source: PadConnection) -> some View {
+        let id = group.id
+        let expanded = !query.isEmpty || !collapsedBots.contains(id)
+        let name = id.roleID.flatMap { source.pairedControls().roleNames[$0] }
+        let title = name ?? id.roleID ?? PadL10n("未绑定 BOT")
+        let create: (() -> Void)?
+        if let roleID = id.roleID, name != nil, device.supportsManagement, source.connected, !source.projectCommands().isBusy,
+           source.recoveryBlockedMessage == nil {
+            create = { creatingWith = PadChatPreset(roleID: roleID, connection: source) }
+        } else {
+            create = nil
+        }
+        return LazyVStack(spacing: 0) {
+            BotChatHeader(title: title, expanded: expanded, hasChats: true, toggle: {
+                guard query.isEmpty else { return }
+                if expanded { collapsedBots.insert(id) } else { collapsedBots.remove(id) }
+            }, create: create).font(.subheadline.weight(.medium))
+            if expanded { hostRows(group.rows, source: source) }
+        }
+    }
+
+    private func hostRows(_ visible: [ClientSession], source: PadConnection) -> some View {
         ForEach(visible) { session in
             if archived {
                 PadArchivedSessionRow(session: session, connection: source, active: active && source.connected)

@@ -1,5 +1,56 @@
 import SwiftUI
 
+/// Keep disclosure and creation as separate keyboard and touch targets.
+public struct BotChatHeader: View {
+    private let title: String
+    private let expanded: Bool
+    private let hasChats: Bool
+    private let toggle: () -> Void
+    private let create: (() -> Void)?
+
+    public init(title: String, expanded: Bool, hasChats: Bool, toggle: @escaping () -> Void,
+                create: (() -> Void)?) {
+        self.title = title
+        self.expanded = expanded
+        self.hasChats = hasChats
+        self.toggle = toggle
+        self.create = create
+    }
+
+    public var body: some View {
+        #if os(macOS)
+        let size: CGFloat = 24
+        #else
+        let size: CGFloat = 44
+        #endif
+        HStack(spacing: 4) {
+            Button(action: toggle) {
+                HStack(spacing: 4) {
+                    ProjectOutlineDisclosureChevron(isExpanded: expanded).opacity(hasChats ? 1 : 0)
+                    Text(verbatim: title).lineLimit(1).truncationMode(.tail)
+                }
+                .frame(maxWidth: .infinity, minHeight: size, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(ProjectOutlineRowButtonStyle())
+            .projectOutlineRowFeedback(selected: false)
+            .disabled(!hasChats)
+            .accessibilityLabel(Text(verbatim: title))
+            .accessibilityValue(hasChats ? (expanded ? Text("Expanded", bundle: .module) : Text("Collapsed", bundle: .module)) : Text(""))
+            if let create {
+                Button(action: create) {
+                    Image(systemName: "plus")
+                        .frame(width: size, height: size).contentShape(Rectangle())
+                }
+                .buttonStyle(ProjectOutlineRowButtonStyle())
+                .projectOutlineRowFeedback(selected: false)
+                .accessibilityLabel(Text("New chat with \(title)", bundle: .module))
+                .help(Text("New chat with \(title)", bundle: .module))
+            }
+        }
+    }
+}
+
 /// Both disclosure targets belong to the same header. On touch screens
 /// they report presses to the header instead of drawing two separate fills.
 #if os(iOS)

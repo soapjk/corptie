@@ -72,14 +72,14 @@ struct RoleDetailView: View {
                 .frame(minHeight: 580, idealHeight: 680)
             }
         }
-        .alert(L10n("删除 角色"), isPresented: $showDeleteConfirm) {
+        .alert(L10n("删除 BOT"), isPresented: $showDeleteConfirm) {
             Button(L10n("删除"), role: .destructive) {
                 Task { await client.deleteRole(roleId: agent.roleId) }
                 close()
             }
             Button(L10n("取消"), role: .cancel) {}
         } message: {
-            Text(L10n("删除后该 角色 的历史会话会解绑保留，但此操作不可撤销。"))
+            Text(L10n("删除后该 BOT 的历史会话会解绑保留，但此操作不可撤销。"))
         }
         .sheet(isPresented: $showSessionCreation) {
             NewSessionCreationSheet(fixedAgent: agent) { session in
@@ -98,7 +98,7 @@ struct RoleDetailView: View {
         .sheet(isPresented: $showMemoryManager) {
             VStack(alignment: .leading, spacing: 16) {
                 HStack {
-                    Text(L10n("Role Long-term Memory")).font(.headline)
+                    Text(L10n("BOT Long-term Memory")).font(.headline)
                     Spacer()
                     Button(L10n("Close")) { showMemoryManager = false }.buttonStyle(.corptieInline)
                         .keyboardShortcut(.cancelAction)
@@ -133,7 +133,7 @@ struct RoleDetailView: View {
             if embedded {
                 // The registry toolbar belongs in its own viewport. Keep the
                 // narrow profile bounded and defer Memory loading until opened.
-                Button(L10n("Role Long-term Memory")) { showMemoryManager = true }
+                Button(L10n("BOT Long-term Memory")) { showMemoryManager = true }
                     .buttonStyle(.corptieAction)
                     .accessibilityIdentifier("role-memory-\(agent.roleId)")
             } else {
@@ -236,7 +236,7 @@ struct RoleDetailView: View {
                     .lineLimit(2...5)
                     .accessibilityIdentifier("role-editor-description")
             } trailing: {
-                AgentAssistButton(fieldLabel: "描述", text: $draft.detail, selectedRoleId: $assistRoleId, context: "角色 名称：\(draft.name)")
+                AgentAssistButton(fieldLabel: "描述", text: $draft.detail, selectedRoleId: $assistRoleId, context: "BOT 名称：\(draft.name)")
             }
             field("System Prompt") {
                 TextEditor(text: $draft.systemPrompt)
@@ -245,7 +245,7 @@ struct RoleDetailView: View {
                     .padding(6)
                     .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
             } trailing: {
-                AgentAssistButton(fieldLabel: "System Prompt", text: $draft.systemPrompt, selectedRoleId: $assistRoleId, context: "角色 名称：\(draft.name)；描述：\(draft.detail)")
+                AgentAssistButton(fieldLabel: "System Prompt", text: $draft.systemPrompt, selectedRoleId: $assistRoleId, context: "BOT 名称：\(draft.name)；描述：\(draft.detail)")
             }
             RoleInstalledSkillsView(
                 skills: client.skills,
@@ -255,7 +255,7 @@ struct RoleDetailView: View {
             )
             field("MCP") {
                 HStack {
-                    Text(L10n("Manage MCP assignments, tool permissions, and credentials for this role."))
+                    Text(L10n("Manage MCP assignments, tool permissions, and credentials for this BOT."))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -349,7 +349,7 @@ struct RoleDetailView: View {
             Button {
                 showDeleteConfirm = true
             } label: {
-                Label(L10n("删除 角色"), systemImage: "trash")
+                Label(L10n("删除 BOT"), systemImage: "trash")
                     .foregroundStyle(.red)
             }
             .buttonStyle(.corptieAction)

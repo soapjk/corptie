@@ -7,6 +7,25 @@ import CorptieConversation
 /// Project / Task management commands: one persisted request id, no replay, receipt-driven outcome.
 @MainActor @Suite(.serialized)
 struct PadEntityCommandTests {
+    @Test func botPresetUsesTheSelectedIDOnlyOnItsOriginalConnection() throws {
+        let (state, connection, defaults, name) = try fixture()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let preset = PadChatPreset(roleID: "b", connection: connection)
+        #expect(preset.matches(connection))
+        let options = try JSONDecoder().decode(ClientChatCreationOptions.self, from: Data("""
+        {"schemaVersion":1,"agents":[{"id":"a","name":"Same"},{"id":"b","name":"Same"}],
+         "providers":[{"id":"p","name":"Provider","available":true}],"defaultProviderId":"p"}
+        """.utf8))
+        #expect(options.initialRoleID(requested: nil) == "a")
+        #expect(options.initialRoleID(requested: preset.roleID) == "b")
+        #expect(options.initialRoleID(requested: "removed") == nil)
+        #expect(options.preferredProvider == "p")
+        #expect(!state.isBusy)
+        let other = PadConnection(additionalHost: true)
+        other.serverID = "different-host"
+        #expect(!preset.matches(other))
+    }
+
     private func modeWorkspace(_ defaults: UserDefaults) throws -> PadWorkspace {
         let workspace = PadWorkspace(defaults: defaults)
         let data = #"{"id":"session:a","logicalSessionId":"logical:a","workerSessionId":"logical:a","sessionKind":"worker","title":"T","executionStatus":"idle","superAgentEnabled":false,"superAgentRevision":2,"updatedAt":"now"}"#

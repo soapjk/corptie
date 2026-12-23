@@ -4,7 +4,7 @@ import CorptieConversation
 
 /// Dialogs and sheets for touch-based Project / Task management actions.
 enum PadEntityRoute: Identifiable {
-    case createChat
+    case createChat(roleID: String?)
     case createProject
     case editProject(ClientProject)
     case renameTask(ClientWorkerSession, ClientSession?)
@@ -14,7 +14,7 @@ enum PadEntityRoute: Identifiable {
 
     var id: String {
         switch self {
-        case .createChat: return "create-chat"
+        case .createChat(let id): return "create-chat-" + (id ?? "")
         case .createProject: return "create-project"
         case .editProject(let project): return "edit-project-\(project.id)"
         case .renameTask(let t, let session): return "rename-task-\(session?.id ?? t.id)"
@@ -56,16 +56,20 @@ struct PadCreateChatSheet: View {
                 }
                 if let options {
                     Section("执行配置") {
-                        Picker("角色", selection: $roleID) {
+                        Picker("BOT", selection: $roleID) {
+                            if roleID.isEmpty { Text("选择 BOT").tag("") }
                             ForEach(options.roles) { Text($0.name).tag($0.id) }
                         }
                         .corptiePickerStyle()
+                        if roleID.isEmpty, initialRoleID != nil, !options.roles.isEmpty {
+                            Text("此 BOT 已不可用，请重新选择。").foregroundStyle(.secondary)
+                        }
                         Picker("Provider", selection: $providerID) {
                             ForEach(options.providers.filter(\.available)) { Text($0.name).tag($0.id) }
                         }
                         .corptiePickerStyle()
                         if options.roles.isEmpty || !options.providers.contains(where: \.available) {
-                            Text("暂无可用的角色或 Provider，请先在 Mac 上配置。")
+                            Text("暂无可用的 BOT 或 Provider，请先在 Mac 上配置。")
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -115,14 +119,7 @@ struct PadCreateChatSheet: View {
             let next = try await ClientSessionAPI(transport: connection.transport()).chatCreationOptions()
             guard !Task.isCancelled else { return }
             options = next
-            if let initialRoleID, roleID.isEmpty {
-                guard next.roles.contains(where: { $0.id == initialRoleID }) else {
-                    error = "此角色已不可用，请返回刷新角色列表。"
-                    return
-                }
-                roleID = initialRoleID
-            }
-            if !next.roles.contains(where: { $0.id == roleID }) { roleID = next.roles.first?.id ?? "" }
+            roleID = next.initialRoleID(requested: roleID.isEmpty ? initialRoleID : roleID) ?? ""
             if !next.providers.contains(where: { $0.id == providerID && $0.available }) {
                 providerID = next.preferredProvider ?? ""
             }
@@ -232,8 +229,8 @@ struct PadCreateProjectSheet: View {
                 }
                 .disabled(journal.isBusy || submitted)
                 if let options {
-                    Section("参与角色（至少选择一个）") {
-                        if options.roles.isEmpty { Text("请先在目标设备配置角色。").foregroundStyle(.secondary) }
+                    Section("参与 BOT（至少选择一个）") {
+                        if options.roles.isEmpty { Text("请先在目标设备配置 BOT。").foregroundStyle(.secondary) }
                         ForEach(options.roles) { agent in
                             Toggle(agent.name, isOn: Binding(get: { selectedRoles.contains(agent.id) }, set: {
                                 if $0 { selectedRoles.insert(agent.id) } else { selectedRoles.remove(agent.id) }
@@ -675,7 +672,7 @@ struct PadEditTaskSheet: View {
                             ForEach(["low", "medium", "high", "urgent"], id: \.self) { Text($0).tag($0) }
                         }
                         .corptiePickerStyle()
-                        Picker("角色", selection: $mainRoleID) {
+                        Picker("BOT", selection: $mainRoleID) {
                             Text("保留当前设置").tag(definition["mainAgentId"].text ?? "")
                             ForEach(roleChoices) { agent in Text(agent.name).tag(agent.id) }
                         }

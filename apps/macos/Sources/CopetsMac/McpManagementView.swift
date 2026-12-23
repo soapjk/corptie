@@ -921,7 +921,7 @@ struct McpManagementView: View {
                         .font(WorkbenchTypography.font(for: .cardTitle))
                     Text("Tool Host：\(availability.toolHostStatus)")
                     Text(
-                        "Role：\(availability.roleId ?? "—") · Binding：\(availability.bindingId ?? "—")"
+                        "BOT：\(availability.roleId ?? "—") · Binding：\(availability.bindingId ?? "—")"
                     )
                     .textSelection(.enabled)
                     if let reason = availability.toolError { Text(reason).foregroundStyle(.red) }
@@ -1063,7 +1063,7 @@ private struct ComputerUseStatusView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(L10n("Computer Use · App 自带 · 默认启用"))
                 .font(WorkbenchTypography.font(for: .cardTitle))
-            Text(L10n("无需安装、@ 或角色分配。可在 Session 能力面板中关闭；普通聊天不受影响。"))
+            Text(L10n("无需安装、@ 或 BOT 分配。可在 Session 能力面板中关闭；普通聊天不受影响。"))
             Text(L10n("优先使用兼容的官方 App 引擎；只有未安装兼容官方 App 时才使用独立引擎。官方引擎缺少组件、未授权或启动失败时会显示原因，不自动切换。"))
             DisclosureGroup(L10n("运行状态与系统权限"), isExpanded: $expanded) {
                 VStack(alignment: .leading, spacing: 8) {
@@ -1255,11 +1255,11 @@ private struct McpAssignmentCredentialView: View {
     var body: some View {
         Form {
             Text("\(target.server.name) · \(target.agentName)").font(.title3.bold())
-            Text(L10n("这里的凭据只供此角色使用，会覆盖 Server 安装级凭据。已有秘密不会回填；保存时需填写全部字段的新值。"))
+            Text(L10n("这里的凭据只供此 BOT 使用，会覆盖 Server 安装级凭据。已有秘密不会回填；保存时需填写全部字段的新值。"))
                 .font(.caption).foregroundStyle(.secondary)
             McpCredentialFields(kind: target.server.transport, rows: $rows)
             if target.detail?.hasOwnCredentials == true {
-                Text("当前已有角色专属凭据：\(target.detail?.credentialNames.joined(separator: "、") ?? "")")
+                Text("当前已有 BOT 专属凭据：\(target.detail?.credentialNames.joined(separator: "、") ?? "")")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if let error = model.errorMessage {
@@ -1269,7 +1269,7 @@ private struct McpAssignmentCredentialView: View {
                 Button(L10n("取消")) { dismiss() }.buttonStyle(.corptieInline).keyboardShortcut(.cancelAction)
                 Spacer()
                 if target.detail?.hasOwnCredentials == true {
-                    Button(L10n("清除角色覆盖"), role: .destructive) {
+                    Button(L10n("清除 BOT 覆盖"), role: .destructive) {
                         Task {
                             if await model.setAssignmentCredentials(target.server, roleId: target.roleId,
                                                                     credentials: nil, clear: true) {
@@ -1279,9 +1279,9 @@ private struct McpAssignmentCredentialView: View {
                     }
                     .buttonStyle(.corptieAction)
                     .disabled(model.isWorking)
-                    .help(L10n("清除后回退到安装级凭据；若安装时未提供凭据，则该角色不使用凭据"))
+                    .help(L10n("清除后回退到安装级凭据；若安装时未提供凭据，则该 BOT 不使用凭据"))
                 }
-                Button(L10n("保存角色凭据")) {
+                Button(L10n("保存 BOT 凭据")) {
                     Task {
                         let credentials = mcpCredentialConfig(rows, transport: target.server.transport)
                         if await model.setAssignmentCredentials(target.server, roleId: target.roleId,
@@ -1325,7 +1325,7 @@ private struct McpAssignmentToolView: View {
                 Text(L10n("暂不允许工具")).tag("none")
             }
             .pickerStyle(.segmented)
-            Text(L10n("保存后立即影响该角色的旧会话；先前目录里的未授权工具名不能继续调用。"))
+            Text(L10n("保存后立即影响该 BOT 的旧会话；先前目录里的未授权工具名不能继续调用。"))
                 .font(.caption).foregroundStyle(.secondary)
             if mode == "selected" {
                 if target.server.observedToolNames.isEmpty {
@@ -1387,7 +1387,7 @@ private func mcpAvailabilityLabel(_ status: String) -> String {
     case "assigned_mcp_unresolved": return "已开启但未解析出 MCP"
     case "gateway_available_host_unverified": return "网关可用，Tool Host 待验证"
     case "no_active_binding": return "无活跃会话绑定"
-    case "agent_unavailable": return "角色不可用"
+    case "agent_unavailable": return "BOT 不可用"
     default: return "诊断失败"
     }
 }

@@ -26,7 +26,7 @@ enum CorptieTaskCreateFormPolicy {
             return L10n("请选择项目。")
         }
         if roleId == nil {
-            return L10n("请选择负责该会话的角色。")
+            return L10n("请选择负责该会话的 BOT。")
         }
         return nil
     }
@@ -245,11 +245,11 @@ struct CorptieTaskCreateView: View {
     @ViewBuilder
     private var agentSection: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(L10n("负责角色 *"))
+            Text(L10n("负责 BOT *"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            CorptiePicker(L10n("负责角色"), selection: $selectedRoleId) {
-                Text(L10n("请选择角色")).tag(String?.none)
+            CorptiePicker(L10n("负责 BOT"), selection: $selectedRoleId) {
+                Text(L10n("请选择 BOT")).tag(String?.none)
                 ForEach(availableAgents) { agent in
                     Text(agent.name).tag(String?.some(agent.roleId))
                 }
@@ -258,7 +258,7 @@ struct CorptieTaskCreateView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             if defaultsLoaded && selectedProjectId != nil && availableAgents.isEmpty {
-                Text(L10n("当前项目没有可用角色，请先在项目详情中添加角色。"))
+                Text(L10n("当前项目没有可用 BOT，请先在项目详情中添加 BOT。"))
                     .font(.caption)
                     .foregroundStyle(.red)
             }
@@ -401,7 +401,7 @@ struct CorptieTaskCreateView: View {
         guard validationMessage == nil,
               let selectedProjectId,
               let selectedRoleId else {
-            submissionError = validationMessage ?? L10n("请选择负责该会话的角色。")
+            submissionError = validationMessage ?? L10n("请选择负责该会话的 BOT。")
             return
         }
         guard !selectedProviderId.isEmpty else {

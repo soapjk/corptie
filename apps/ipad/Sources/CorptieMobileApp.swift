@@ -256,8 +256,10 @@ struct WorkspaceView: View {
     var focusedProject: ClientProject?
     @State private var expandedProjectIDs = PadProjectExpansionStore().load()
     @State private var isChatExpanded = PadProjectExpansionStore().loadChat()
+    @State private var collapsedBots: Set<BotChatKey> = []
     @State private var creatingConversation = false
     @State private var creationProjectID: String?
+    @State private var chatPreset: PadChatPreset?
     @State private var taskCreationRoute: PadTaskCreationRoute?
     @State private var taskCreationStates: [String: PadTaskCreationState] = [:]
     @State private var compactPath: [CompactWorkspacePage] = []
@@ -275,7 +277,8 @@ struct WorkspaceView: View {
             // present the same pages one at a time instead of squeezing cards.
             if creatingConversation {
                 PadConversationCreationPage(primary: connection, primaryWorkspace: workspace, primaryCommands: commands,
-                    primaryAvatars: projectAvatars, projectID: $creationProjectID, close: { creatingConversation = false },
+                    primaryAvatars: projectAvatars, projectID: $creationProjectID, preset: chatPreset,
+                    close: { creatingConversation = false },
                     open: { id in
                         creatingConversation = false
                         openCompactSession(id)
@@ -339,8 +342,8 @@ struct WorkspaceView: View {
         }
         .sheet(item: $entityRoute) { route in
             switch route {
-            case .createChat:
-                PadCreateChatSheet(connection: connection, commands: commands)
+            case .createChat(let roleID):
+                PadCreateChatSheet(connection: connection, commands: commands, initialRoleID: roleID)
             case .createProject:
                 PadCreateProjectSheet(connection: connection, commands: commands)
             case .editProject(let project):
@@ -377,6 +380,7 @@ struct WorkspaceView: View {
         .onChange(of: isChatExpanded) { _, expanded in
             if focusedProject == nil { PadProjectExpansionStore().saveChat(expanded) }
         }
+        .onChange(of: connection.automationNotificationScope) { _, _ in collapsedBots.removeAll() }
         .task(id: "\(commands.pending?.requestID ?? ""):active=\(scenePhase == .active)") {
             guard scenePhase == .active, let request = commands.pending?.requestID,
                   !workspace.creations.contains(where: { $0.ownsChatRequest(request) }) else { return }
@@ -532,7 +536,7 @@ struct WorkspaceView: View {
                             onOpenSession: @escaping (String) -> Void) -> some View {
         PadProjectOutline(connection: connection, workspace: workspace, projectAvatars: projectAvatars,
             entityCommands: commands, isActive: scenePhase == .active, expandedProjectIDs: $expandedProjectIDs,
-            isChatExpanded: $isChatExpanded, showsPersistentSelection: showsPersistentSelection,
+            isChatExpanded: $isChatExpanded, collapsedBots: $collapsedBots, showsPersistentSelection: showsPersistentSelection,
             onOpenSession: onOpenSession,
             openCreation: { showCreation($0) },
             createTask: { project in
@@ -545,7 +549,7 @@ struct WorkspaceView: View {
             }, createChild:{task in
                 if let project=workspace.projects.first(where:{$0.id == task.projectId}) {openTaskCreation(project,parent:task)}
             }, onEntityRoute: { route in
-                if case .createChat = route { showCreation(nil) } else { entityRoute = route }
+                if case .createChat(let roleID) = route { showCreation(nil, roleID: roleID) } else { entityRoute = route }
             }, reviewDeletion: { task, reason in
                 guard scenePhase == .active, entityRoute == nil, taskCreationRoute == nil else { return false }
                 entityRoute = .deleteTask(task, reason: reason)
@@ -603,7 +607,8 @@ struct WorkspaceView: View {
             lastAgentMessageSequence: session?.lastAgentMessageSequence ?? 0, isActive: scenePhase == .active)
     }
 
-    private func showCreation(_ projectID: String?) {
+    private func showCreation(_ projectID: String?, roleID: String? = nil) {
+        chatPreset = roleID.map { PadChatPreset(roleID: $0, connection: connection) }
         creationProjectID = projectID
         workspace.selection = nil
         compactPath = []

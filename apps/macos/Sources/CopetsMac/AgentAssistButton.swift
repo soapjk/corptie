@@ -47,7 +47,7 @@ struct AgentAssistButton: View {
         .foregroundStyle(.tint)
         .conversationCard(isPresented: $isPresented, above: true) {
             VStack(alignment: .leading, spacing: 12) {
-                Text(L10nFormat("Ask a Role to write “%@”", fieldLabel))
+                Text(L10nFormat("Ask a BOT to write “%@”", fieldLabel))
                     .font(.headline)
 
                 if isGenerating {
@@ -85,7 +85,7 @@ struct AgentAssistButton: View {
                         .keyboardShortcut(.defaultAction)
                     }
                 } else {
-                    Text(L10n("简单描述你想让角色填写的内容，例如："))
+                    Text(L10n("简单描述你想让 BOT 填写的内容，例如："))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Text(L10n("「把 Corptie 的工作台拆成三个模块，说明重构目标和验收标准」"))
@@ -108,7 +108,7 @@ struct AgentAssistButton: View {
                             showAgentPicker = true
                         } label: {
                             HStack(spacing: 4) {
-                                Text(selectedAgentName ?? L10n("Select a Role"))
+                                Text(selectedAgentName ?? L10n("Select a BOT"))
                                     .foregroundStyle(selectedAgentName == nil ? .secondary : .primary)
                                 Image(systemName: "chevron.up.chevron.down")
                                     .font(.caption2)
@@ -124,7 +124,7 @@ struct AgentAssistButton: View {
                                     .foregroundStyle(.secondary)
                             }
                             .buttonStyle(.corptieShaped)
-                            .help(L10n("清除，使用默认角色"))
+                            .help(L10n("清除，使用默认 BOT"))
                         }
                     }
 

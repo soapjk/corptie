@@ -1,4 +1,5 @@
 import SwiftUI
+import CorptieClientCore
 import CorptieConversation
 
 /// One source-list section for both navigation modes, including empty and reveal rows.
@@ -6,17 +7,37 @@ import CorptieConversation
     static let rowHeight: CGFloat = 26
     static let headerHeight: CGFloat = 24
 
-    static func group(header: AnyView, rows: [SessionRowModel], showsAll: Bool,
+    static func group(id: String, header: AnyView, rows: [SessionRowModel], showsAll: Bool,
+                      expanded: Bool, expansionChanged: @escaping (Bool) -> Void,
                       searching: Bool = false, totalCount: Int? = nil) -> ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry> {
         let total = totalCount ?? rows.count
         let count = ConsoleChatPreviewPolicy.visibleCount(total: total, showsAll: showsAll || searching)
         var entries = rows.prefix(count).map { ConsoleNativeOutlineEntry.session($0) }
-        if entries.isEmpty { entries = [.empty("assistant-empty", L10n("No Chats"))] }
-        if !searching, total > 5 { entries.append(.moreChats) }
-        return .init(id: "assistant", header: header, rows: entries, isExpanded: true,
-            usesSectionStyle: true, allowsCollapse: false, showsDisclosureIndicator: false,
+        if !searching, total > ConsoleChatPreviewPolicy.limit { entries.append(.moreChats(id)) }
+        return .init(id: id, header: header, rows: entries, isExpanded: expanded && total > 0,
+            isSection: total == 0, usesSectionStyle: true, allowsCollapse: !searching, showsDisclosureIndicator: false,
+            expansionChanged: expansionChanged,
             structureRevision: entries.count, chatPreviewExpanded: showsAll,
             rowHeight: { $0.cardRowHeight ?? Self.rowHeight }, headerHeight: Self.headerHeight)
+    }
+
+    static func header(key: BotChatKey, firstID: String?, expanded: Bool, canCreate: Bool,
+                       toggle: @escaping () -> Void, create: @escaping (String) -> Void) -> some View {
+        let state = AppStateStore.shared
+        let local = key.workspace == nil ? key.roleID.flatMap { state.agent($0) } : nil
+        let device = firstID.flatMap { state.deviceProjects.deviceName(for: $0) }
+        let name = local?.name ?? key.roleID ?? L10n("未绑定 BOT")
+        let title = device.map { name + " · " + $0 } ?? name
+        let action: (() -> Void)?
+        if canCreate, let local, local.status == "available" {
+            action = { create(local.roleId) }
+        } else {
+            action = nil
+        }
+        return BotChatHeader(title: title, expanded: expanded, hasChats: firstID != nil,
+            toggle: toggle, create: action)
+            .font(.system(size: 12, weight: .medium))
+            .help(title)
     }
 }
 

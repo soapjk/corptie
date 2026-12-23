@@ -1820,7 +1820,7 @@ struct WorktreeManagementView: View {
                             ? L10n("The Session stopped before the merge was confirmed. Open the Session to review its progress or resume.")
                             : L10nFormat(
                                 "Session %@ is resolving conflicts in %@. Corptie will check the merged commits and continue automatically.",
-                                resolution.agentName ?? L10n("Role"),
+                                resolution.agentName ?? L10n("BOT"),
                                 resolution.workspace.branchName ?? resolution.workspace.path
                             )))
                     .font(.caption)
@@ -1938,15 +1938,15 @@ struct WorktreeManagementView: View {
         HStack(spacing: 7) {
             if resolution.status == "running" {
                 ProgressView().controlSize(.small)
-                Text(L10n("Role is resolving conflicts…"))
+                Text(L10n("BOT is resolving conflicts…"))
             } else if resolution.status == "ready" {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
                 Text(job.phase == "failed"
-                    ? L10n("Role finished; automatic validation needs attention")
+                    ? L10n("BOT finished; automatic validation needs attention")
                     : L10n("Session resolved the conflicts; validating and continuing automatically…"))
             } else {
                 Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.red)
-                Text(L10n("Role stopped before resolving the conflicts"))
+                Text(L10n("BOT stopped before resolving the conflicts"))
             }
         }
         .font(.caption.weight(.semibold))
@@ -2028,7 +2028,7 @@ struct WorktreeManagementView: View {
                 .font(.caption)
                 .foregroundStyle(.red)
                 .textSelection(.enabled)
-            Text(L10n("The Integration Worktree, conflict files, and completed merge progress were preserved. Restart the Role, inspect the failed Session, continue manually, or cancel safely."))
+            Text(L10n("The Integration Worktree, conflict files, and completed merge progress were preserved. Restart the BOT, inspect the failed Session, continue manually, or cancel safely."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -2921,8 +2921,8 @@ private func localizedIntegrationPhase(_ value: String) -> String {
     case "fast_forwarding": L10n("Publishing the unified commit")
     case "partial_completed": L10n("Partially completed")
     case "conflict": L10n("Waiting for conflict resolution")
-    case "conflict_resolution_preparing": L10n("Preparing the Role conflict workspace")
-    case "conflict_resolution_running": L10n("Role is resolving conflicts")
+    case "conflict_resolution_preparing": L10n("Preparing the BOT conflict workspace")
+    case "conflict_resolution_running": L10n("BOT is resolving conflicts")
     case "conflict_resolution_resume_queued": L10n("Conflict resolved; continuing automatically")
     case "validating_resolution": L10n("Validating the Session result")
     case "retry_queued": L10n("Retry queued")
@@ -2945,7 +2945,7 @@ private func localizedIntegrationRecovery(_ job: WorktreeIntegrationJob) -> Stri
     switch job.recovery?.kind {
     case "resolve_commit_policy": L10n("Choose an action for every blocked Markdown file, then continue.")
     case "repreflight": L10n("Repository state changed. Generate and review a fresh integration plan.")
-    case "resolve_conflict_with_agent": L10n("Resolve the preserved conflict with a Role or manually, then retry.")
+    case "resolve_conflict_with_agent": L10n("Resolve the preserved conflict with a BOT or manually, then retry.")
     case "retry": L10n("The operation is paused and can be retried from its preserved state.")
     default: job.recovery?.message ?? L10n("The integration state changed. Generate a new merge plan.")
     }

@@ -199,7 +199,7 @@ enum PadSettingsTab: String, CaseIterable, Hashable, Identifiable {
         case .devices: "设备管理"
         case .proxy: "代理"
         case .gateway: "网关"
-        case .roles: "角色"
+        case .roles: "BOT"
         case .memory: "记忆"
         case .archivedSessions: "已归档会话"
         }

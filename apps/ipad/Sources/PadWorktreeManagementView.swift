@@ -883,7 +883,7 @@ struct PadWorktreeManagementView: View {
                     .buttonStyle(.corptieAction)
                     }
                     if job.supports("resolve_conflict_with_agent") {
-                        Button("交给角色解决冲突", systemImage: "person.crop.circle.badge.gearshape") {
+                        Button("交给 BOT 解决冲突", systemImage: "person.crop.circle.badge.gearshape") {
                             Task { await manager.jobAction("resolve-conflict", connection: connection) }
                         }
                         .buttonStyle(.corptieAction)

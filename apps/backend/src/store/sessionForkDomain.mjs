@@ -59,7 +59,7 @@ function sourceScope(store, session, route) {
   const agent = session.agentId && store.selectOne(
     "SELECT name FROM agents WHERE agent_id=? AND status<>'inactive'", [session.agentId]);
   if (!agent || route.agentId !== session.agentId) {
-    fail("FORK_ROLE_UNAVAILABLE", "源会话的当前角色不可用。", 403);
+    fail("FORK_ROLE_UNAVAILABLE", "源会话的当前 BOT 不可用。", 403);
   }
   let project, worker;
   if (session.sessionKind === "worker") {
@@ -67,13 +67,13 @@ function sourceScope(store, session, route) {
     if (!worker || worker.id !== session.workerSessionId || worker.legacy_session_id !== session.id
         || worker.project_id !== session.projectId || worker.archived || worker.deletion_status
         || worker.creation_state !== "ready" || worker.role_id !== session.agentId || worker.processing_source) {
-      fail("FORK_SOURCE_CHANGED", "源任务会话的归属或角色已变更。");
+      fail("FORK_SOURCE_CHANGED", "源任务会话的归属或 BOT 已变更。");
     }
     const workspace = store.getWorkerSessionWorkspaceContext(worker);
     project = workspace?.project;
     if (!project || project.status !== "active" || project.id !== worker.project_id
         || !project.contributorAgentIds?.includes(worker.role_id)) {
-      fail("FORK_PROJECT_FORBIDDEN", "当前项目或角色不可用于创建分支。", 403);
+      fail("FORK_PROJECT_FORBIDDEN", "当前项目或 BOT 不可用于创建分支。", 403);
     }
     const tree = route.activeWorkspaceId && store.getGitWorktree(route.activeWorkspaceId);
     if (!route.repositoryId || workspace.repository?.id !== route.repositoryId
@@ -121,7 +121,7 @@ function savedSource(store, op) {
       || saved.providerId !== binding.providerId || saved.providerSessionId !== binding.providerSessionId
       || saved.routingVersion !== route.routingVersion || saved.worktreeId !== source.scope.worktreeId
       || !samePermissions(saved, source.scope))) {
-    fail("FORK_SOURCE_CHANGED", "分支来源、角色或权限发生变化。");
+    fail("FORK_SOURCE_CHANGED", "分支来源、BOT 或权限发生变化。");
   }
   return { ...source, reference, saved };
 }

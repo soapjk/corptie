@@ -34,7 +34,7 @@ struct ProjectCanvasSnapshot: Sendable {
     var members: [String: [String]] = [:]
     var order: [String] = []
     var projects: [Project] = []
-    var chats: [TaskSession] = []
+    var chats: [BotChatGroup<TaskSession>] = []
     var runningDiscussions: Set<String> = []
     var discussionIDs: [String: String] = [:]
     var hierarchy: [String: CanvasTaskHierarchyProjection] = [:]
@@ -49,7 +49,8 @@ struct ProjectCanvasSnapshot: Sendable {
 actor ProjectCanvasPlanner {
     func prepare(_ request: ProjectCanvasRequest, projects: [Project], tasks: [CorptieWorkerSession],
                  orderedIDs: [String], lookup: TaskSessionLookup,
-                 previous: ProjectCanvasSnapshot, deferred: [String: ConsoleAttentionPolicy.Receipt])
+                 previous: ProjectCanvasSnapshot, deferred: [String: ConsoleAttentionPolicy.Receipt],
+                 availableRoleIDs: [String] = [])
         -> ProjectCanvasSnapshot? {
         guard !Task.isCancelled else { return nil }
         var next = ProjectCanvasSnapshot()
@@ -66,13 +67,16 @@ actor ProjectCanvasPlanner {
             if session.resolvedSessionKind == .projectChat, let projectID = session.projectId {
                 if next.discussionIDs[projectID] == nil { next.discussionIDs[projectID] = id }
                 if session.executionTaskStatus == .running { next.runningDiscussions.insert(projectID) }
-            } else if session.resolvedSessionKind == .assistantChat,
+            } else if session.isPersonalChat,
                       request.query.isEmpty || session.title.localizedCaseInsensitiveContains(request.query) {
                 chats.append(session)
             }
         }
-        next.chats = request.sort.ordered(chats, id: { $0.id }, title: { $0.title },
+        let orderedChats = request.sort.ordered(chats, id: { $0.id }, title: { $0.title },
             updatedAt: { $0.updatedAt }, activityAt: { $0.lastMessageAt })
+        next.chats = BotChatGroup<TaskSession>.ordered(orderedChats,
+            availableRoleIDs: request.archive || !request.query.isEmpty ? [] : availableRoleIDs,
+            key: \.botChatKey, row: { $0 })
         next.deferred = deferred.filter { !request.fixed.contains($0.key) }
         next.tasksByID = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         let grouped = Dictionary(grouping: tasks.filter { ($0.sessionPurpose ?? .ordinary) == .ordinary }, by: \.projectId)
@@ -156,6 +160,9 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
     @Binding var attentionCount: Int
     let openChat: (TaskSession) -> Void
     let createChat: () -> Void
+    var availableRoleIDs: [String] = []
+    @Binding var collapsedChatGroups: Set<String>
+    var createBotChat: ((String) -> Void)?
     let openTask: (CorptieWorkerSession, TaskSession?) -> Void
     let clearSelection: () -> Void
     let discuss: (Project) -> Void
@@ -293,7 +300,8 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
                                 ) {
                                     if !showsArchive {
                                     ConsoleChatCanvasCard(sessions: canvas.chats, selectedSessionID: selectedSessionID,
-                                        isActive: isActive, openChat: openChat, createChat: createChat)
+                                        isActive: isActive, openChat: openChat, createChat: createChat,
+                                        searching: !query.isEmpty, collapsed: $collapsedChatGroups, createBotChat: createBotChat)
                                         .modifier(groupInteraction(for: Self.chatCardID, availableWidth: max(1, viewport.size.width - 20)))
                                         .modifier(ProjectCanvasMotionModifier(motion: canvasDrag.motion(for: Self.chatCardID),
                                             frozenSize: canvasDrag.snapshot[Self.chatCardID]?.size))
@@ -325,7 +333,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
             let hidden = cleanup.hiddenWorkerSessionIDs
             let result = await planner.prepare(request, projects: projects, tasks: hidden.isEmpty ? tasks : tasks.filter { !hidden.contains($0.id) },
                 orderedIDs: sessionIndex.orderedIDs.filter { AppStateStore.shared.deviceProjects.includes($0) }, lookup: sessionIndex.taskSessionLookup,
-                previous: canvas, deferred: deferred)
+                previous: canvas, deferred: deferred, availableRoleIDs: availableRoleIDs)
             guard !Task.isCancelled, let result, request == canvasRequest else { return }
             canvas = result
             hasPreparedCanvas = true

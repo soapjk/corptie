@@ -73,7 +73,7 @@ struct PadConversationInspector: View {
             if let project { LabeledContent("项目", value: project.displayName) }
             LabeledContent("主机", value: connection.connectedCloudMacName ?? connection.address)
             if let role = session.roleId, let name = controls.roleNames[role] {
-                LabeledContent("角色", value: name)
+                LabeledContent("BOT", value: name)
             }
         }
         .padding(16).background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))

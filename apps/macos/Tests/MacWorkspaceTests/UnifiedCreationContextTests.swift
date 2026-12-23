@@ -3,6 +3,30 @@ import CorptieClientCore
 @testable import CorptieMac
 
 final class UnifiedCreationContextTests: XCTestCase {
+    @MainActor func testBotChatClearsProjectKeepsProviderChoiceAndDoesNotSubstituteAnotherBot() {
+        let draft = UnifiedCreationDraft()
+        draft.prepare(.init(projectID: "p", roleID: "first"), parentWorkerSessionID: "parent")
+        draft.prepare(.botChat(roleID: "other"))
+        XCTAssertNil(draft.projectID)
+        XCTAssertNil(draft.parentWorkerSessionID)
+        XCTAssertEqual(draft.creationScene, .chat)
+        XCTAssertEqual(draft.roleID, "other")
+        draft.applyDefaults(.init(providerId: "provider", model: "m"))
+        XCTAssertEqual(draft.providerID, "provider")
+        XCTAssertEqual(draft.modelID, "m")
+        let catalog = ProviderCatalogStore(baseURL: URL(fileURLWithPath: "/"), publishError: { _ in })
+        let first = Role(roleId: "first", name: "Same", description: "", status: "available",
+                         systemPrompt: "", capabilities: [], createdAt: "", updatedAt: "")
+        draft.reconcile(roles: [first], catalog: catalog)
+        XCTAssertNil(draft.roleID)
+        draft.roleID = first.id
+        draft.prompt = "unfinished"
+        draft.prepare(.botChat(roleID: "other"))
+        XCTAssertEqual(draft.roleID, first.id)
+        XCTAssertEqual(draft.prompt, "unfinished")
+        XCTAssertNotNil(draft.error)
+    }
+
     @MainActor func testSceneDefaultsReplaceNavigationHintsOnceAndNeverOverwriteDraftEdits() {
         let draft = UnifiedCreationDraft()
         draft.prepare(.init(projectID: "p", providerID: "previous", modelID: "old"), parentWorkerSessionID: "parent")

@@ -21,12 +21,12 @@ struct RoleSinglePickerView: View {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
-                TextField(L10n("搜索 角色 名称"), text: $searchText)
+                TextField(L10n("搜索 BOT 名称"), text: $searchText)
                     .corptieTextField()
                 Button {
                     showCreate = true
                 } label: {
-                    Label(L10n("新建 角色"), systemImage: "plus")
+                    Label(L10n("新建 BOT"), systemImage: "plus")
                 }
                 .buttonStyle(.corptieAction)
             }
@@ -37,7 +37,7 @@ struct RoleSinglePickerView: View {
             if filteredAgents.isEmpty {
                 VStack {
                     Spacer()
-                    Text(L10n(searchText.isEmpty ? "No Roles" : "No Matching Roles"))
+                    Text(L10n(searchText.isEmpty ? "No BOTs" : "No Matching BOTs"))
                         .foregroundStyle(.secondary)
                     Spacer()
                 }
@@ -68,13 +68,13 @@ struct RoleSinglePickerView: View {
                     HStack(spacing: 4) {
                         Image(systemName: selectedId == nil ? "checkmark.circle.fill" : "circle")
                             .foregroundStyle(selectedId == nil ? Color.accentColor : Color.secondary)
-                        Text(L10n("使用默认 角色"))
+                        Text(L10n("使用默认 BOT"))
                     }
                 }
                 .buttonStyle(.corptieInline)
                 .foregroundStyle(selectedId == nil ? Color.accentColor : Color.secondary)
                 Spacer()
-                Text(L10n(selectedId == nil ? "Default" : "1 Role Selected"))
+                Text(L10n(selectedId == nil ? "Default" : "1 BOT Selected"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Button(L10n("完成")) {

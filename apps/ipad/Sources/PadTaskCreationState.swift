@@ -3,6 +3,24 @@ import CryptoKit
 import Observation
 import CorptieClientCore
 
+/// The same role identifier on another host is a different BOT.
+struct PadChatPreset: Identifiable {
+    let roleID: String
+    var id: String { roleID }
+    private let scope: String
+    private let address: String
+
+    @MainActor init(roleID: String, connection: PadConnection) {
+        self.roleID = roleID
+        scope = connection.automationNotificationScope
+        address = connection.address
+    }
+
+    @MainActor func matches(_ connection: PadConnection) -> Bool {
+        scope == connection.automationNotificationScope && address == connection.address
+    }
+}
+
 /// Pin the verified creation receipt before applying settings. Shared command
 /// history can advance while the user retries the first message.
 struct PadConversationCreationReceipt {

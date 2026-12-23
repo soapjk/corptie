@@ -16,7 +16,7 @@ const messages = {
   MAILBOX_ROUTE_UNAVAILABLE:"接收会话没有有效的活动绑定。",
   MAILBOX_PAUSED:"接收会话的邮箱已暂停自动处理。",
   MAILBOX_PASSIVE_MESSAGE:"通知或回执默认不单独启动执行。",
-  SESSION_ROLE_UNBOUND:"接收会话没有绑定可用的执行角色。",
+  SESSION_ROLE_UNBOUND:"接收会话没有绑定可用的 BOT。",
   SESSION_BUSY:"接收会话正在执行其他指令，当前消息等待执行结束。",
   SESSION_STATE_UNAVAILABLE:"无法确认接收会话的旧执行是否已经结束。",
   SESSION_RECOVERING:"正在核对或恢复接收会话的旧执行。",

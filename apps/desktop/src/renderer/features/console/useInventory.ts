@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Listing, SessionChange } from '../../../bridge/api'
-import { scopeOf, type Device } from '../../../bridge/devices'
+import { scoped, scopeOf, type Device } from '../../../bridge/devices'
 import { explain } from '../../ui/common'
 import { combine, projectRow, sessionRow } from './inventory'
 
@@ -17,6 +17,11 @@ function sessions(archived: boolean) {
 }
 export const readSessions = sessions(false)
 export const readArchive = sessions(true)
+export async function readChatBots(d: Device) {
+  const { agents } = await window.desktop.catalog(null, undefined, d.scope)
+  return { items: agents.map(a => ({ id: scoped(d.scope, a.id), name: a.name,
+    deviceName: d.demo ? undefined : d.name })), nextCursor: null }
+}
 type Page<T> = { items: T[]; cursor?: string | null; busy?: boolean; error?: string }
 type Row = { id: string }
 

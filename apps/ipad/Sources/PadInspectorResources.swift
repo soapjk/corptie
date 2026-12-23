@@ -248,7 +248,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
             Menu {
                 Button("导入本机文件…") { importAsArtifact = false; importing = true }
                 ForEach([("localFile", "Mac 本地文件"), ("webURL", "网页链接"), ("project", "项目"),
-                         ("task", "当前会话"), ("agent", "角色"), ("session", "其他会话")], id: \.0) { type, title in
+                         ("task", "当前会话"), ("agent", "BOT"), ("session", "其他会话")], id: \.0) { type, title in
                     Button(PadL10n(title)) { editor = referenceEditor(type: type, title: title) }
                 }
             } label: { ConversationDetailHeaderIcon(systemName: "plus") }
@@ -495,7 +495,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                         editor = .init(title: PadL10n("编辑会话"), action: "task.update", fields: definition.fields,
                             inputs: [.init(key: "title", label: PadL10n("标题")),
                                      .init(key: "priority", label: PadL10n("优先级"), choices: ["low", "medium", "high", "urgent"].map { ($0, PadL10n($0.capitalized)) }),
-                                     .init(key: "mainAgentId", label: PadL10n("角色"), choices: definition["agents"].items.compactMap {
+                                     .init(key: "mainAgentId", label: PadL10n("BOT"), choices: definition["agents"].items.compactMap {
                                          guard let id = $0["id"].text else { return nil }; return (id, $0["name"].text ?? id)
                                      })])
                         editor?.fields.removeValue(forKey: "summary"); editor?.fields.removeValue(forKey: "agents")

@@ -36,8 +36,8 @@ struct CorptieTaskEditView: View {
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(L10n("Role")).font(.caption).foregroundStyle(.secondary)
-                CorptiePicker("Role", selection: $mainRoleID) {
+                Text(L10n("BOT")).font(.caption).foregroundStyle(.secondary)
+                CorptiePicker("BOT", selection: $mainRoleID) {
                     Text(L10n("保留当前设置")).tag(task.mainRoleId ?? "")
                     ForEach(AppStateStore.shared.project(task.projectId)?.contributorRoleIds ?? [], id: \.self) { id in
                         if id != task.mainRoleId { Text(AppStateStore.shared.agent(id)?.name ?? id).tag(id) }

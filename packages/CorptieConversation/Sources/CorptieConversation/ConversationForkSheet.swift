@@ -54,7 +54,7 @@ public struct ConversationForkSheet: View {
                             TextField(localize("Name"), text: $title).focused($titleFocused)
                             if !title.isEmpty && !EntityTitlePolicy.isValid(title) { Text(localize(EntityTitlePolicy.guidance)).font(.caption).foregroundStyle(.red) }
                             if let project = preview.projectName { LabeledContent("Project", value: project) }
-                            if let agent = preview.agentName { LabeledContent("Role", value: agent) }
+                            if let agent = preview.agentName { LabeledContent("BOT", value: agent) }
                             LabeledContent(localize("Model"), value: [preview.providerName, preview.model, preview.reasoningLevel]
                                 .compactMap { $0 }.joined(separator: " · "))
                             if preview.kind == "worker" {

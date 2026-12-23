@@ -61,7 +61,7 @@ extension UnifiedConsoleView {
             language: AppLanguageController.shared.languageCode, search: searchText,
             fullyExpandedProjectIDs: outlineFullyExpandedProjectIDs, expandedWorkerSessionIDs: expandedParentWorkerSessionIDs,
             showingArchive: isShowingWorkerArchive, sidebarActive: sidebarState.isSelected,
-            showsAllChats: showsAllChatSessions, flatLayout: navigationMode == .sessionList,
+            collapsedChatGroups: collapsedGroupKeys, fullChatGroups: fullChatGroups, flatLayout: navigationMode == .sessionList,
             childPresentationRevision: entityClient.childPresentationRevision, sidebarVersion: outlineProjectionStore.sidebarVersion,
             processingProjectIDs: sessionIndexStore.processingProjectIDs,
             expandedProjects: outlineExpansionPreferences.expandedProjectIDs, expandedDevices: deviceProjects.expanded,
@@ -84,6 +84,7 @@ extension UnifiedConsoleView {
             while !Task.isCancelled {
                 await outlineProjectionStore.prepareSidebar(request, index: visibleSessionIndexStore, tasks: entityClient.tasks,
                     repositories: entityClient.repositories, workspaces: entityClient.workspaces,
+                    availableRoleIDs: availableChatRoleIDs,
                     isCurrent: { sidebarRequest == request })
                 guard let snapshot = outlineProjectionStore.sidebar, snapshot.request == request,
                       let expiry = snapshot.nextExpiry else { return }
@@ -136,8 +137,10 @@ extension UnifiedConsoleView {
             devicePageControl(id)
         case .deviceArchive(_, let item):
             DesktopArchiveSummary(item: item)
-        case .moreChats:
-            chatPreviewToggleButton
+        case .moreChats(let groupID):
+            ConsoleChatPreviewButton(showsAll: fullChatGroups.contains(groupID)) {
+                if !fullChatGroups.insert(groupID).inserted { fullChatGroups.remove(groupID) }
+            }
         }
     }
 
@@ -147,8 +150,10 @@ extension UnifiedConsoleView {
             return groups.filter { $0.id.hasPrefix("device-group:") }
         }
         guard navigationMode == .sessionList else { return groups }
-        let projectGroups = groups.dropFirst(2).prefix { !$0.id.hasPrefix("device-group:") }
-        let deviceGroups = groups.dropFirst(2 + projectGroups.count)
+        let chatGroups = groups.prefix { $0.id != "projects-heading" }
+        let remaining = groups.dropFirst(chatGroups.count + 1)
+        let projectGroups = remaining.prefix { !$0.id.hasPrefix("device-group:") }
+        let deviceGroups = remaining.dropFirst(projectGroups.count)
         let byProject = Dictionary(projectGroups.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         func owner(_ entry: ConsoleNativeOutlineEntry) -> ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry>? {
             switch entry {
@@ -188,7 +193,7 @@ extension UnifiedConsoleView {
             rowIsExpanded: { owner($0)?.rowIsExpanded($0) ?? false },
             rowExpansionChanged: { entry, expanded in owner(entry)?.rowExpansionChanged(entry, expanded) },
             rowIsExpandable: { owner($0)?.rowIsExpandable($0) ?? false })
-        return [groups[0], flat] + deviceGroups
+        return Array(chatGroups) + [flat] + deviceGroups
     }
 
     var nativeOutlineGroups: [ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry>] {
@@ -197,16 +202,7 @@ extension UnifiedConsoleView {
         let prepared = preparedSidebar
         let index = visibleSessionIndexStore
         let queryIsActive = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let chats = (prepared?.assistantIDs ?? []).filter { deviceProjects.includes($0) }
-        let count = ConsoleChatPreviewPolicy.visibleCount(total: chats.count, showsAll: showsAllChatSessions || queryIsActive)
-        let assistantRows = chats.prefix(count).compactMap { index.row(id: $0) }.filter {
-            !$0.session.isCoordinationShadow && $0.session.resolvedSessionKind == .assistantChat
-        }
-        var groups = [ConsoleChatSection.group(
-            header: AnyView(outlineChatHeader(hasUnread: chats.contains { id in
-                index.row(id: id).map { isSessionUnread($0.session) } ?? false
-            }, isProcessing: chats.contains { index.row(id: $0)?.session.executionTaskStatus == .running })),
-            rows: assistantRows, showsAll: showsAllChatSessions, searching: queryIsActive, totalCount: chats.count)]
+        var groups = outlineChatGroups(prepared?.chatGroups ?? [], index: index, searching: queryIsActive)
         groups.append(.init(id: "projects-heading",
             header: AnyView(ConsolePrimarySectionHeading(title: L10n("Projects"))),
             isSection: true, showsDisclosureIndicator: false))
@@ -399,8 +395,48 @@ extension UnifiedConsoleView {
             isProcessing: isProcessing, hasUnread: hasUnread, isActive: sidebarState.isSelected)
     }
 
-    var chatPreviewToggleButton: some View {
-        ConsoleChatPreviewButton(showsAll: showsAllChatSessions) { showsAllChatSessions.toggle() }
+    var availableChatRoleIDs: [String] {
+        guard deviceProjects.includesLocal, !isShowingWorkerArchive, sidebarRequest.search.isEmpty else { return [] }
+        return entityClient.roles.compactMap { $0.status == "available" ? $0.roleId : nil }
+    }
+
+    func setChatGroup(_ id: String, expanded: Bool) {
+        if expanded { collapsedGroupKeys.remove(id) } else { collapsedGroupKeys.insert(id) }
+    }
+
+    private func outlineChatGroups(_ chats: [BotChatGroup<String>], index: SessionIndexStore,
+                                   searching: Bool) -> [ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry>] {
+        let visible = chats.filter { group in
+            guard let first = group.rows.first else { return deviceProjects.includesLocal }
+            return deviceProjects.includes(first)
+        }
+        let ids = visible.lazy.flatMap(\.rows)
+        let header = outlineChatHeader(hasUnread: ids.contains { id in
+            index.row(id: id).map { isSessionUnread($0.session) } ?? false
+        }, isProcessing: ids.contains { index.row(id: $0)?.session.executionTaskStatus == .running })
+        var result: [ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry>] = [
+            .init(id: "assistant", header: AnyView(header),
+                  rows: visible.isEmpty ? [.empty("assistant-empty", L10n("No Chats"))] : [],
+                  isExpanded: visible.isEmpty, isSection: !visible.isEmpty, usesSectionStyle: true,
+                  allowsCollapse: false, showsDisclosureIndicator: false, headerHeight: ConsoleChatSection.headerHeight)
+        ]
+        for group in visible {
+            let id = group.id.outlineID
+            let expanded = searching || !collapsedGroupKeys.contains(id)
+            let all = fullChatGroups.contains(id)
+            let count = ConsoleChatPreviewPolicy.visibleCount(total: group.rows.count, showsAll: all || searching)
+            let rows = group.rows.prefix(count).compactMap { index.row(id: $0) }.filter {
+                $0.session.isPersonalChat && $0.session.botChatKey == group.id
+            }
+            let change: (Bool) -> Void = { value in
+                if !searching { setChatGroup(id, expanded: value) }
+            }
+            let title = ConsoleChatSection.header(key: group.id, firstID: group.rows.first,
+                expanded: expanded, canCreate: canCreateBotChat, toggle: { change(!expanded) }, create: beginBotChat)
+            result.append(ConsoleChatSection.group(id: id, header: AnyView(title), rows: rows, showsAll: all,
+                expanded: expanded, expansionChanged: change, searching: searching, totalCount: group.rows.count))
+        }
+        return result
     }
 
     func outlineGroupEmptyRow(_ title: String) -> some View {
@@ -628,7 +664,7 @@ extension UnifiedConsoleView {
     }
 
     var assistantSessionRows: [SessionRowModel] {
-        let rows = searchFilteredRows.filter { $0.session.resolvedSessionKind == .assistantChat }
+        let rows = searchFilteredRows.filter { $0.session.isPersonalChat }
         return ProjectOutlineSort.updated.ordered(rows, id: { $0.session.id }, title: { $0.session.title },
                                    updatedAt: { $0.session.updatedAt },
                                    activityAt: { $0.session.lastMessageAt })
@@ -668,7 +704,7 @@ enum ConsoleNativeOutlineEntry: Identifiable {
     case projectChat(Project)
     case empty(String, String)
     case more(String, Int)
-    case moreChats
+    case moreChats(String)
     case devicePage(String)
     case deviceArchive(String, ClientSession)
 
@@ -731,7 +767,7 @@ enum ConsoleNativeOutlineEntry: Identifiable {
         case .more(let projectID, _): "more:" + projectID
         case .devicePage(let id): "device-page:" + id
         case .deviceArchive(let host, let item): "device-archive:" + host + ":" + item.id
-        case .moreChats: "more-chats"
+        case .moreChats(let groupID): "more-chats:" + groupID
         }
     }
 }

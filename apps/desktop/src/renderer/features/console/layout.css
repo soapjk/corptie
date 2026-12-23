@@ -50,10 +50,14 @@
 .project-group {transition:transform .16s ease-out}
 .project-group.moving {position:relative;z-index:2;transition:none;background:var(--column);border-radius:7px;box-shadow:var(--raised)}
 .project-heading {height:30px}
-.project-name {flex:1;justify-content:flex-start;gap:7px;padding:3px 4px;text-align:left;font-weight:500;touch-action:none;border-radius:5px}
+.project-name,.bot-name {flex:1;justify-content:flex-start;gap:7px;padding:3px 4px;text-align:left;font-weight:500;border-radius:5px}
+.project-name {touch-action:none}
 .project-heading .icon,.section-label .icon {width:24px;height:24px;opacity:0;transition:opacity .12s ease,background-color .12s ease}
 :is(.project-heading,.section-label):is(:hover,:focus-within) .icon {opacity:1}
 .project-heading .icon svg {stroke-width:2}
+.bot-heading .icon {opacity:1}
+.bot-name {min-width:0}
+.bot-name:disabled .chevron {visibility:hidden}
 .no-rows,.reveal {color:var(--soft);margin-left:13px;font-size:11px;padding:5px 4px}
 .reveal {font-weight:500}
 .session-row {display:flex;align-items:stretch;position:relative;height:32px;padding-left:5px;

@@ -525,14 +525,14 @@ public struct ConversationCreationDestination<Role, Avatar: View, Project: View>
                         Text(role[keyPath: name]).lineLimit(1).truncationMode(.tail)
                     } else {
                         Image(systemName: "person.crop.circle")
-                        Text("角色", bundle: .module).lineLimit(1)
+                        Text("BOT", bundle: .module).lineLimit(1)
                     }
                 }
                 .frame(minHeight: compact ? 24 : creationControlHeight).contentShape(Rectangle())
             }
             .buttonStyle(.corptieAttribute(minimumHitSize: compact ? creationTouchTarget : nil))
             .controlSize(compact ? .small : controlSize)
-            .accessibilityLabel(Text("角色", bundle: .module))
+            .accessibilityLabel(Text("BOT", bundle: .module))
             .accessibilityValue(role?[keyPath: name] ?? "")
             .disabled(roles.isEmpty)
             .conversationCard(isPresented: $choosingRole) {

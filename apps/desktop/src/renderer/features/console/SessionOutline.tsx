@@ -2,7 +2,7 @@ import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'r
 import { ChevronRight, Clock, MessageCircle, Plus, Pin } from 'lucide-react'
 import type { Project, Session } from '../../../bridge/api'
 import { Badge, cn, IconButton, relative } from '../../ui/common'
-import { outline, previewCount, type Mode, type Order } from './outline'
+import { chatGroups, outline, previewCount, type ChatBot, type Mode, type Order } from './outline'
 import type { MenuPoint } from './SessionMenu'
 import { ProjectGroups } from './ProjectGroups'
 
@@ -63,16 +63,18 @@ type Props = {
   projects: Project[]; rows: Session[]; mode: Mode; order: Order; archived: boolean
   current?: Session; choose: (row: Session) => void; reveal?: Reveal
   pins: Set<string>; menu: (point: MenuPoint) => void
-  createChat?: () => void; createTask?: (p: Project) => void
+  bots: ChatBot[]; createChat?: (bot?: ChatBot) => void; createTask?: (p: Project) => void
 }
-export const SessionOutline = memo(function SessionOutline({ projects, rows, current, archived, mode, order, choose, createChat, createTask, reveal, pins, menu }: Props) {
+export const SessionOutline = memo(function SessionOutline({ projects, rows, current, archived, mode, order, choose, bots, createChat, createTask, reveal, pins, menu }: Props) {
   const [custom, reorder] = useState<string[]>([])
   const [expanded, expand] = useState(new Set<string>())
   const [all, showAll] = useState(new Set<string>())
   const [openParents, setParents] = useState(new Set<string>())
-  const [allChats, showChats] = useState(false)
+  const [collapsedBots, collapse] = useState(new Set<string>())
+  const [fullBots, showChats] = useState(new Set<string>())
   const root = useRef<HTMLDivElement>(null)
   const model = useMemo(() => outline(projects, rows, order, custom, archived ? undefined : pins), [projects, rows, order, custom, pins, archived])
+  const chats = useMemo(() => chatGroups(model.chats, bots, archived), [model.chats, bots, archived])
   const known = useMemo(() => new Set(projects.filter(p => p.canCreate !== false).map(p => p.id)), [projects])
   const focus = useRef<Reveal | undefined>(undefined)
   const previousSelection = useRef<string | undefined>(undefined)
@@ -90,7 +92,15 @@ export const SessionOutline = memo(function SessionOutline({ projects, rows, cur
       if (path.size && (changed || requested)) setParents(prev => new Set([...prev, ...path]))
       if ((model.projects.get(project)?.tasks.findIndex(s => s.id === id) ?? -1) >= previewCount)
         showAll(prev => prev.has(project) ? prev : new Set(prev).add(project))
-    } else if (model.chats.findIndex(s => s.id === current?.id) >= previewCount) showChats(true)
+    } else if (current && (changed || requested)) {
+      for (const group of chats) {
+        const index = group.rows.findIndex(s => s.id === current.id)
+        if (index < 0) continue
+        collapse(prev => prev.has(group.id) ? toggle(prev, group.id) : prev)
+        if (index >= previewCount) showChats(prev => new Set(prev).add(group.id))
+        break
+      }
+    }
     if (!requested) return
     const frame = requestAnimationFrame(() => {
       const el = requested.session ? root.current?.querySelector('.session-item[aria-pressed=true]') :
@@ -98,7 +108,7 @@ export const SessionOutline = memo(function SessionOutline({ projects, rows, cur
       el?.scrollIntoView({ block: 'nearest' })
     })
     return () => cancelAnimationFrame(frame)
-  }, [current?.id, current?.projectId, mode, model, reveal])
+  }, [current?.id, current?.projectId, mode, model, reveal, chats])
   const disclose = useCallback((id: string) => setParents(prev => toggle(prev, id)), [])
   function renderRows(items: Session[]) {
     const result = []
@@ -115,14 +125,32 @@ export const SessionOutline = memo(function SessionOutline({ projects, rows, cur
     }
     return result
   }
-  const { chats, listed } = model
+  const { listed } = model
   const groups = archived ? model.groups.filter(group => group.tasks.length || group.discussions.length) : model.groups
   if (archived && !rows.length) return <p className="no-rows">暂无归档会话</p>
   return <div ref={root} className={cn('session-outline', mode === 'cards' && 'cards')}>
     <div className="section-label"><h3>{archived ? '已归档的聊天' : '聊天'}</h3>
-      {createChat && <IconButton label="新建聊天" onClick={createChat}><Plus size={14}/></IconButton>}</div>
-    {chats.length ? renderRows(allChats ? chats : chats.slice(0,previewCount)) : <p className="no-rows">暂无聊天</p>}
-    {chats.length > previewCount && <button className="reveal" onClick={() => showChats(!allChats)}>{allChats ? '收起' : '展示更多'}</button>}
+      {createChat && <IconButton label="新建聊天" onClick={() => createChat()}><Plus size={14}/></IconButton>}</div>
+    {!chats.length && <p className="no-rows">暂无聊天</p>}
+    {chats.map(({ id, name, deviceName, rows, bot }) => {
+      const open = !collapsedBots.has(id), full = fullBots.has(id)
+      return <section key={id}>
+        <div className="project-heading bot-heading">
+          <button className="bot-name" title={name} aria-expanded={open && !!rows.length} disabled={!rows.length}
+            onClick={() => collapse(prev => toggle(prev, id))}>
+            <ChevronRight size={13} className="chevron"/><span className="clip">{name}</span>
+            {deviceName && <span className="device-name clip">{deviceName}</span>}
+          </button>
+          {bot && createChat && <IconButton label={'与「' + name + '」新建聊天'} onClick={() => createChat(bot)}>
+            <Plus size={14}/>
+          </IconButton>}
+        </div>
+        {open && renderRows(full ? rows : rows.slice(0, previewCount))}
+        {open && rows.length > previewCount && <button className="reveal" onClick={() => showChats(prev => toggle(prev, id))}>
+          {full ? '收起' : '展示更多'}
+        </button>}
+      </section>
+    })}
     <div className="section-label"><h3>{archived ? '已归档的项目会话' : '项目'}</h3></div>
     {mode === 'cards' ? groups.map(({ project, discussions, tasks }) =>
       <section key={project.id} className="project-card" data-project={project.id}>
