@@ -41,7 +41,7 @@ public struct TaskActivityIndicator: View {
                                                 isActive: Bool) -> some View {
         switch activity {
         case .idle:
-            Image(systemName: "checkmark").foregroundStyle(.secondary)
+            Image(systemName: "checkmark.circle").foregroundStyle(.secondary)
         case .failed:
             Image(systemName: "exclamationmark.circle").foregroundStyle(.red)
         case .waitingForInput:
