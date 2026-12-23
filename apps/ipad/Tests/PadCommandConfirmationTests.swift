@@ -16,6 +16,7 @@ struct PadCommandConfirmationTests {
             bearerToken: "fixture", configuration: config)
         let connection = PadConnection(transportOverride: transport)
         connection.serverID = "server:a"
+        connection.connected = true
         connection.address = "https://confirmation.invalid"
         let workspace = PadWorkspace(defaults: defaults)
         try workspace.installCommandSession()

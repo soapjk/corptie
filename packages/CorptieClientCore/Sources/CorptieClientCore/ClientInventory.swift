@@ -6,7 +6,7 @@ public struct ClientInventoryPage<Item: Decodable & Sendable>: Decodable, Sendab
     public let hasMore: Bool
     public let nextCursor: String?
 }
-public struct ClientProject: Decodable, Sendable, Identifiable, Equatable, ClientProjectNaming {
+public struct ClientProject: Codable, Sendable, Identifiable, Equatable, ClientProjectNaming {
     public var maintenanceBranch: String?
     public var maintenanceBranchIsMain: Bool?
 
@@ -65,7 +65,7 @@ public struct ClientWorkerSessionCoordinationDispatch: Codable, Sendable, Identi
 
 /// Inventory metadata for a worker logical session, including reservations
 /// without a runtime projection. The optional currentSessionId is a row link.
-public struct ClientWorkerSession: Decodable, Sendable, Identifiable, Equatable {
+public struct ClientWorkerSession: Codable, Sendable, Identifiable, Equatable {
     public let parentLogicalSessionId: String?
     public let parentWorkerSessionId: String?
     public let hierarchy: TaskHierarchySummary?
@@ -132,7 +132,7 @@ public struct ClientWorkerSession: Decodable, Sendable, Identifiable, Equatable 
         updatedAt = try container.decode(String.self, forKey: .updatedAt)
     }
 }
-public struct ClientSession: Decodable, Sendable, Identifiable, Equatable {
+public struct ClientSession: Codable, Sendable, Identifiable, Equatable {
     public let roleId: String?
     public let superAgentEnabled: Bool?
     public let superAgentRevision: Int?
@@ -167,8 +167,8 @@ public struct ClientSession: Decodable, Sendable, Identifiable, Equatable {
     public let processingSource: String?
 
     enum CodingKeys: String, CodingKey {
-        case processingSource, sessionPurpose, shadowOwnerSessionId, syncRevision, roleId
-        case archived, lifecycleState, parentLogicalSessionId, parentWorkerSessionId, routingVersion, bindingId
+        case processingSource, sessionPurpose, syncRevision, roleId
+        case archived, lifecycleState, parentLogicalSessionId, routingVersion, bindingId
         case id, logicalSessionId, title, projectId, workerSessionId, sessionKind, executionStatus, activityStatus, summary
         case hasRunningRequestShadow, runningRequestShadowCount, superAgentEnabled, superAgentRevision, activeScheduledTaskCount
         case lastAgentMessageSequence, lastReadMessageSequence, lastMessageAt, updatedAt, verificationPause, executionTurn
@@ -178,7 +178,9 @@ public struct ClientSession: Decodable, Sendable, Identifiable, Equatable {
         roleId = try container.decodeIfPresent(String.self, forKey: .roleId)
         syncRevision = try container.decodeIfPresent(String.self, forKey: .syncRevision)
         executionTurn = try container.decodeIfPresent(ConversationExecutionTurn.self, forKey: .executionTurn)
-        let shadowOwner = try container.decodeIfPresent(String.self, forKey: .shadowOwnerSessionId)
+        enum Links: CodingKey { case shadowOwnerSessionId, parentWorkerSessionId }
+        let links = try decoder.container(keyedBy: Links.self)
+        let shadowOwner = try links.decodeIfPresent(String.self, forKey: .shadowOwnerSessionId)
         sessionPurpose = shadowOwner == nil ? try container.decodeIfPresent(SessionPurpose.self, forKey: .sessionPurpose) : .coordinationShadow
         processingSource = try container.decodeIfPresent(String.self, forKey: .processingSource)
         superAgentEnabled = try container.decodeIfPresent(Bool.self, forKey: .superAgentEnabled)
@@ -192,7 +194,7 @@ public struct ClientSession: Decodable, Sendable, Identifiable, Equatable {
         archived = try container.decodeIfPresent(Bool.self, forKey: .archived) ?? false
         lifecycleState = try container.decodeIfPresent(String.self, forKey: .lifecycleState)
         parentLogicalSessionId = try ClientSessionOwnershipContract.workerOwner(
-            id: container.decodeIfPresent(String.self, forKey: .parentWorkerSessionId),
+            id: links.decodeIfPresent(String.self, forKey: .parentWorkerSessionId),
             logicalSessionID: container.decodeIfPresent(String.self, forKey: .parentLogicalSessionId))
         routingVersion = try container.decodeIfPresent(Int.self, forKey: .routingVersion)
         bindingId = try container.decodeIfPresent(String.self, forKey: .bindingId)
@@ -249,6 +251,28 @@ public struct ClientInventory: Sendable {
     public func projects(cursor: String? = nil) async throws -> ClientInventoryPage<ClientProject> { try await page("projects", cursor: cursor) }
     public func workerSessions(cursor: String? = nil) async throws -> ClientInventoryPage<ClientWorkerSession> { try await page("worker-sessions", cursor: cursor) }
     public func sessions(cursor: String? = nil, archived: Bool = false) async throws -> ClientInventoryPage<ClientSession> { try await page("sessions", cursor: cursor, archived: archived) }
+    public func completeInventory() async throws -> (projects: [ClientProject], tasks: [ClientWorkerSession], sessions: [ClientSession]) {
+        (try await allPages("projects"), try await allPages("worker-sessions"), try await allPages("sessions"))
+    }
+
+    private func allPages<Row: Decodable & Identifiable & Sendable>(_ kind: String) async throws -> [Row] where Row.ID == String {
+        var rows: [Row] = []
+        var offsets: [String: Int] = [:]
+        var cursor: String?
+        var seen = Set<String>()
+        repeat {
+            try Task.checkCancellation()
+            let response: ClientInventoryPage<Row> = try await page(kind, cursor: cursor)
+            for row in response.items {
+                if let index = offsets[row.id] { rows[index] = row }
+                else { offsets[row.id] = rows.count; rows.append(row) }
+            }
+            cursor = response.nextCursor
+            if let cursor, !seen.insert(cursor).inserted { throw ClientConnectionError.invalidResponse }
+        } while cursor != nil
+        return rows
+    }
+
     /// Raw managed avatar bytes for an active Project (`nil` when the host has none). Callers decode off-main.
     public func projectAvatar(id: String) async throws -> (data: Data, contentType: String?)? {
         let request = try transport.endpoint.request(path: ["client", "v1", "projects", id, "avatar"])

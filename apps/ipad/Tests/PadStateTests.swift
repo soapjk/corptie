@@ -678,6 +678,7 @@ struct PadStateTests {
         let transport = try BackendTransport(endpoint: BackendEndpoint(URL(string: "https://slow-command.invalid")!),
             bearerToken: "fixture", configuration: config)
         let connection = PadConnection(transportOverride: transport)
+        connection.connected = true
         let workspace = PadWorkspace(defaults: defaults)
         try workspace.installCommandSession()
         workspace.drafts["session:a"] = "/goal test"
@@ -705,6 +706,7 @@ struct PadStateTests {
         let transport = try BackendTransport(endpoint: BackendEndpoint(URL(string: "https://command.invalid")!),
             bearerToken: "fixture", configuration: config)
         let connection = PadConnection(transportOverride: transport)
+        connection.connected = true
         let workspace = PadWorkspace(defaults: defaults)
         try workspace.installCommandSession()
         workspace.messages = [ClientMessage(id: "history", text: "保留历史")]
@@ -715,6 +717,7 @@ struct PadStateTests {
         #expect(workspace.drafts["session:a"] == "")
         #expect(workspace.visibleMessages.map(\.id) == ["history", "command:result"])
         #expect(workspace.visibleMessages.last?.type == "commandExecution")
+        #expect(workspace.refreshWorker == nil && !workspace.inventoryDirty)
         #expect(workspace.outgoingStates.isEmpty)
         #expect(workspace.status.isEmpty)
         #expect(connection.notice.isEmpty)
@@ -753,7 +756,9 @@ struct PadStateTests {
             #"{"schemaVersion":1,"sessionId":"session:a","readMessages":true,"send":{"available":true},"stop":{"available":false},"sendImages":true}"#.utf8))
         workspace.drafts["session:a"] = "/goal test"
         workspace.draftImages["session:a"] = [ClientDraftImage(fileName: "test.png", data: Data([1]))]
-        await workspace.command(PadConnection())
+        let connection = PadConnection()
+        connection.connected = true
+        await workspace.command(connection)
         #expect(workspace.pending == nil)
         #expect(workspace.status.contains("单独发送"))
         #expect(workspace.drafts["session:a"] == "/goal test")
@@ -926,9 +931,9 @@ struct PadStateTests {
 
     @Test func missingSessionIsOnlyUnavailableAfterInventoryIsComplete() throws {
         let workspace = PadWorkspace()
-        workspace.sessionCursor = "more"
+        workspace.inventoryComplete = false
         #expect(!workspace.sessionIsKnownUnavailable("session:missing"))
-        workspace.sessionCursor = nil
+        workspace.inventoryComplete = true
         #expect(workspace.sessionIsKnownUnavailable("session:missing"))
         let session = try JSONDecoder().decode(ClientSession.self, from: Data(#"{"id":"session:known","title":"Known","sessionKind":"worker","executionStatus":"completed","updatedAt":"now"}"#.utf8))
         workspace.sessions = [session]
@@ -1045,6 +1050,7 @@ struct PadStateTests {
         let transport = try BackendTransport(endpoint: BackendEndpoint(URL(string: "https://command.invalid")!),
             bearerToken: "fixture", configuration: config)
         let connection = PadConnection(transportOverride: transport)
+        connection.connected = true
         let workspace = PadWorkspace(defaults: defaults)
         try workspace.installCommandSession()
         workspace.drafts["session:a"] = "/goal test"

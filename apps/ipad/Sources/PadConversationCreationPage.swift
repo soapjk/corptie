@@ -106,8 +106,7 @@ struct PadConversationCreationPage: View {
         return commands.creationBlock(projectID: projectID, parentID: parent?.logicalSessionId, workspace: workspace)
     }
     private var deviceReady: Bool {
-        primary.includesDevice(connection.serverID) && target?.ready != false && connection.connected
-            && connection.networkAvailable && connection.recoveryBlockedMessage == nil
+        primary.includesDevice(connection.serverID) && target?.ready != false && connection.canWriteWorkspace
     }
     private var canSubmit: Bool {
         guard !loading, loadedScope == scope, provider != nil, deviceReady, destinationIssue == nil,
@@ -340,7 +339,7 @@ struct PadConversationCreationPage: View {
         let sources = workbench?.devices.filter(\.ready) ?? []
         let choices = sources.map { source in
             DeviceProjectGroup(id: source.device.id, name: source.device.name, route: source.connection,
-                items: source.workspace.projects, cursor: source.workspace.projectCursor) { _, cursor in
+                items: source.workspace.projects, cursor: nil) { _, cursor in
                 let api = ClientInventory(transport: try await source.connection.transport())
                 return (source.connection, try await api.projects(cursor: cursor))
             } choose: { device, item in select(device, item.id, item.projectTitle, item.inventoryProject) }

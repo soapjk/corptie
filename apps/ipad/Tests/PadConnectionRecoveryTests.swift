@@ -30,7 +30,7 @@ import CorptieClientSecurity
         }
         #expect(workspace.realtimeConnected)
         #expect(!workspace.realtimeReconnectFailed)
-        #expect(workspace.taskCursor == "next-worker-page")
+        #expect(workspace.inventoryComplete && workspace.realtimeStateRevision == 1)
         #expect(workspace.selection == "session:kept")
         #expect(workspace.drafts["session:kept"] == "unsent draft")
         #expect(workspace.messages.first?.id == "kept")
@@ -188,7 +188,7 @@ actor RecoveryChannel: CloudRelaySecureChannel {
         data: {"schemaVersion":2,"pushPayloads":true,"eventRecovery":"server-snapshot"}
 
         event: inventory-delta
-        data: {"revision":1,"baseRevision":null,"reset":true,"cursors":{"projects":null,"workerSessions":"next-worker-page","sessions":null},"upserts":{"projects":[],"workerSessions":[],"sessions":[]},"deletes":{"projects":[],"workerSessions":[],"sessions":[]}}
+        data: {"revision":1,"baseRevision":null,"reset":true,"upserts":{"projects":[],"workerSessions":[],"sessions":[{"id":"session:kept","title":"Kept","executionStatus":"idle","updatedAt":"now"}]},"deletes":{"projects":[],"workerSessions":[],"sessions":[]}}
 
 
         """ : (replies[message.path ?? ""] ?? "{}")

@@ -247,7 +247,23 @@ struct PadEntityCommandTests {
             bearerToken: "fixture", configuration: config)
         let connection = PadConnection(transportOverride: transport)
         connection.serverID = "server:a"; connection.address = "https://entity.invalid"
+        connection.connected = true
         return (PadDeviceCommands(connection: connection, defaults: defaults)[keyPath: path], connection, defaults, name)
+    }
+
+    @Test func offlineCannotQueueWritesOrSubmitCommands() async throws {
+        let (state, connection, defaults, name) = try fixture()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let workspace = PadWorkspace(defaults: defaults)
+        connection.streamInterrupted = true
+        #expect(!connection.canWriteWorkspace)
+        let receipt = await archive(state, connection)
+        #expect(receipt == nil && state.pending == nil && EntityProtocol.posts == 0)
+        let enqueued = await workspace.enqueueReliableMessage(connection, sessionID: "logical:a",
+            displaySessionID: "session:a", text: "offline", images: [], mentions: [], clearsDraft: false)
+        #expect(!enqueued)
+        connection.streamInterrupted = false
+        #expect(connection.canWriteWorkspace)
     }
 
     private func archive(_ state: PadEntityCommandState, _ connection: PadConnection) async -> ClientCommandReceipt? {
@@ -563,9 +579,9 @@ private final class EntityProtocol: URLProtocol, @unchecked Sendable {
     #expect(p.projectTitle.badge == nil)
     #expect(p.maintenanceBranch == "main")
     workspace.projects = [p, other]
-    workspace.projectCursor = "more"
+    workspace.inventoryComplete = true
     workspace.acceptMaintenanceBranch(.init(name: "release/2", isMain: false), for: p)
-    #expect(workspace.projectCursor == "more")
+    #expect(workspace.inventoryComplete)
     #expect(workspace.projects.map(\.displayName) == ["Repo (release/2)", "Repo (next)"])
     #expect(workspace.projects[0].projectTitle.badge == "release/2")
     workspace.acceptMaintenanceBranch(.init(name: "trunk", isMain: true), for: workspace.projects[0])

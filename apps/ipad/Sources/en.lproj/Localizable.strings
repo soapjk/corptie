@@ -1008,3 +1008,7 @@
 "此 BOT 已不可用，请重新选择。" = "This BOT is no longer available. Choose another BOT.";
 "此项目没有可用 BOT。" = "No BOTs are available for this project.";
 "没有可用的 BOT 或执行引擎。" = "No BOT or provider is available.";
+
+"离线只读" = "Offline · Read only";
+
+"此会话未缓存，连接后可查看" = "This conversation is not cached. Connect to view it.";

@@ -92,8 +92,7 @@ final class PadConversationCreation: Identifiable {
     }
 
     func canStart(in workspace: PadWorkspace) -> Bool {
-        matchesDevice && gateway.includesDevice(connection.serverID) && connection.connected
-            && connection.networkAvailable && connection.recoveryBlockedMessage == nil
+        matchesDevice && gateway.includesDevice(connection.serverID) && connection.canWriteWorkspace
             && (remoteWorkspace == nil) == (connection === gateway)
             && creationBlock(in: workspace) == nil && (task?.canSubmit ?? !chatRole.isEmpty)
             && prompt.utf16.count <= 16000
@@ -187,7 +186,9 @@ final class PadConversationCreation: Identifiable {
 
     private func submit(in workspace: PadWorkspace) async {
         if let task {
-            await task.submit(connection) { self.matchesDevice && self.creationBlock(in: workspace) == nil }
+            await task.submit(connection) {
+                self.matchesDevice && self.connection.canWriteWorkspace && self.creationBlock(in: workspace) == nil
+            }
         } else {
             chatRequestID = nil
             chatOutcome = nil

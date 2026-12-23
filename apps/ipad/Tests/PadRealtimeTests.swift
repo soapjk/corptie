@@ -86,10 +86,12 @@ struct PadRealtimeTests {
         #expect(workspace.lastTimelineRevision == nil)
         #expect(workspace.before == nil)
         #expect(workspace.directControlSnapshot != nil)
+        await workspace.inventory(connection)
         #expect(PushRealtimeProtocol.requests.count == 1)
         #expect(PushRealtimeProtocol.requests.first?.hasPrefix("/client/v2/events") == true)
         #expect(PushRealtimeProtocol.requests.first?.contains("sessionId=") == false)
         #expect(PushRealtimeProtocol.requests.first?.contains("backgroundTimelineLimit=0") == true)
+        #expect(PushRealtimeProtocol.requests.first?.contains("inventoryMode=complete") == true)
         #expect(PushRealtimeProtocol.requests.first?.contains("timelineCoalescing=true") == true)
 
         live.cancel()
@@ -150,6 +152,7 @@ struct PadRealtimeTests {
             try await Task.sleep(for: .milliseconds(20))
         }
         #expect(workspace.realtimeReconnectFailed)
+        #expect(!connection.canWriteWorkspace)
         #expect(workspace.capabilityRefreshRevision == 0)
         #expect(!workspace.realtimeConnected)
         for _ in 0..<250 where !workspace.realtimeConnected {
@@ -161,6 +164,7 @@ struct PadRealtimeTests {
         #expect(!workspace.realtimeReconnectFailed)
         #expect(workspace.realtimePausedAt == nil)
         #expect(workspace.capabilityRefreshRevision == 1)
+        #expect(connection.canWriteWorkspace)
         live.cancel(); await live.value
     }
 
@@ -204,13 +208,15 @@ struct PadRealtimeTests {
         }
         #expect(workspace.realtimeReconnectFailed)
         #expect(!workspace.realtimeConnected)
+        #expect(!connection.canWriteWorkspace)
         RealtimeProtocol.rejectStreams = false
         PushRealtimeProtocol.rejectStreams = false
         for _ in 0..<120 {
-            if workspace.realtimeConnected { break }
+            if workspace.realtimeConnected && connection.canWriteWorkspace { break }
             try await Task.sleep(for: .milliseconds(50))
         }
         #expect(workspace.realtimeConnected)
+        #expect(connection.canWriteWorkspace)
         #expect(!workspace.realtimeReconnectFailed)
         live.cancel(); await live.value
     }
@@ -267,7 +273,7 @@ private final class PushRealtimeProtocol: URLProtocol, @unchecked Sendable {
             }
             return
         }
-        send("state-snapshot", #"{"schemaVersion":2,"revision":7,"projects":[],"workerSessions":[],"sessions":[{"id":"session:test","title":"Test","executionStatus":"running","updatedAt":"now"}]}"#)
+        send("inventory-delta", #"{"revision":7,"reset":true,"upserts":{"projects":[],"workerSessions":[],"sessions":[{"id":"session:test","title":"Test","executionStatus":"running","updatedAt":"now"}]},"deletes":{"projects":[],"workerSessions":[],"sessions":[]}}"#)
         send("control-snapshot", #"{"schemaVersion":2,"automations":[],"repositories":[],"agents":[],"skills":[]}"#)
         send("timeline-snapshot", #"{"schemaVersion":2,"kind":"snapshot","sessionId":"session:test","revision":3,"messages":{"schemaVersion":1,"sessionId":"session:test","items":[{"id":"item:1","type":"agentMessage","text":"pushed response"}],"hasEarlier":true,"nextBefore":"item:1","revision":3},"capabilities":{"schemaVersion":1,"sessionId":"session:test","readMessages":true,"send":{"available":true},"stop":{"available":true}},"usage":null,"composer":null}"#)
     }

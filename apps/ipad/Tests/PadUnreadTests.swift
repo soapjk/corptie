@@ -61,6 +61,7 @@ struct PadUnreadTests {
         let transport = try BackendTransport(endpoint: BackendEndpoint(URL(string: "https://read-receipt.invalid")!),
             bearerToken: "fixture", configuration: config)
         let connection = PadConnection(transportOverride: transport)
+        connection.connected = true
         workspace.sessions = try Self.sessions("""
         [{"id":"session:ok","title":"OK","projectId":"w1","executionStatus":"completed","lastAgentMessageSequence":5,"lastReadMessageSequence":1,"updatedAt":"now"}]
         """)
@@ -71,6 +72,10 @@ struct PadUnreadTests {
         workspace.acknowledgeOpenedSession(connection, isActive: false)
         #expect(workspace.unreadSessionIDs == ["session:ok"], "inactive scene never acknowledges")
 
+        connection.streamInterrupted = true
+        workspace.acknowledgeOpenedSession(connection, isActive: true)
+        #expect(workspace.unreadSessionIDs == ["session:ok"])
+        connection.streamInterrupted = false
         workspace.acknowledgeOpenedSession(connection, isActive: true)
         #expect(workspace.unreadSessionIDs.isEmpty, "the dot clears immediately")
         #expect(workspace.unreadProjectIDs.isEmpty)
@@ -105,6 +110,7 @@ struct PadUnreadTests {
         let transport = try BackendTransport(endpoint: BackendEndpoint(URL(string: "https://read-receipt.invalid")!),
             bearerToken: "fixture", configuration: config)
         let connection = PadConnection(transportOverride: transport)
+        connection.connected = true
         workspace.sessions = try Self.sessions("""
         [{"id":"session:gone","title":"Gone","executionStatus":"completed","lastAgentMessageSequence":2,"lastReadMessageSequence":0,"updatedAt":"now"}]
         """)

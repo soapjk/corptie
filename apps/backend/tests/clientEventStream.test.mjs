@@ -231,6 +231,8 @@ test("v2 pushes authoritative payloads and receipts without legacy invalidations
     assert.deepEqual(response.frames.map(frame => frame.match(/event: ([^\n]+)/)?.[1]),
       ["stream-ready", "state-snapshot", "timeline-delta", "control-snapshot"]);
     assert.equal(data(response.frames[1]).after, 0);
+    assert.deepEqual(data(response.frames[1]).workerSessions, []);
+    assert.equal(Object.hasOwn(data(response.frames[1]), "tasks"), false);
 
     hub.invalidate({ inventory: true, control: true, sessionId: "session:one" });
     hub.flush();
@@ -562,5 +564,45 @@ test("inventory refresh coalesces during drain and preserves same-revision chang
     await Promise.all([...hub.clients].map(c => c.tail));
     assert.equal(reads.get("one"), atDrain + 1);
     assert.deepEqual(states(slow).map(s => s.revision), [1, 1, 4]);
+  } finally { hub.close(); }
+});
+
+test("complete mobile inventory keeps the revision until all fragments have been sent", async () => {
+  const options = parseRealtimeResumeQuery(new URLSearchParams("inventoryMode=complete&backgroundTimelineLimit=0"));
+  assert.throws(() => parseRealtimeResumeQuery(new URLSearchParams("inventoryMode=paged")), { code: "INVALID_QUERY" });
+  const response = new Response();
+  const reads = [];
+  const rows = { projects: [], workerSessions: [], sessions: [] };
+  const title = "讨论🗨".repeat(900000);
+  const hub = new ClientEventStream({ inventoryChanges: async after => {
+    reads.push(after);
+    return { reset: after === null, baseRevision: after, revision: after === null ? 10 : 11,
+      upserts: after === null ? { ...rows, workerSessions: [{ id: "w" }], sessions: [{ id: "old", title }] } : rows,
+      deletes: after === null ? rows : { ...rows, sessions: ["old"] } };
+  } });
+  try {
+    hub.attachV2(response, () => identity, { ...options, workspaceOnly: true });
+    const [client] = hub.clients;
+    await client.tail;
+    const parts = response.frames.filter(frame => frame.includes("event: inventory-part")).map(data);
+    assert.ok(parts.length > 8);
+    let offset = 0;
+    const bytes = parts.map(part => {
+      const chunk = Buffer.from(part.bytes, "base64");
+      assert.equal(part.offset, offset);
+      offset += chunk.length;
+      return chunk;
+    });
+    assert.equal(offset, parts[0].total);
+    const result = JSON.parse(Buffer.concat(bytes));
+    assert.equal(result.upserts.sessions[0].title, title);
+    assert.deepEqual(result.upserts.workerSessions, [{ id: "w" }]);
+    assert.equal(Object.hasOwn(result.upserts, "tasks"), false);
+    assert.equal(client.stateRevision, 10);
+    hub.publishState();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    await client.tail;
+    assert.deepEqual(reads, [null, 10]);
+    assert.deepEqual(data(response.frames.at(-1)).deletes, { projects: [], workerSessions: [], sessions: ["old"] });
   } finally { hub.close(); }
 });

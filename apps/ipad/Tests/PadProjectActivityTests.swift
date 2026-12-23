@@ -89,7 +89,7 @@ struct PadProjectActivityTests {
         #expect(workspace.latestSessionActivityByProject["w"] == "2026-12-21")
     }
 
-    @Test func partialInventoryWaitsForTheCurrentRowAndDropsItOnArchive() throws {
+    @Test func inventoryWaitsForTheCurrentRowAndDropsItOnArchive() throws {
         let workspace = PadWorkspace()
         let decoder = JSONDecoder()
         func delta(_ revision: Int, ids: [String], removed: [String] = []) throws {
@@ -100,7 +100,6 @@ struct PadProjectActivityTests {
                                   "executionStatus":"running", "updatedAt":"now"] }
             let payload: [String: Any] = [
                 "baseRevision": revision - 1, "revision": revision, "reset": revision == 1,
-                "cursors": revision == 1 ? ["sessions":"more"] : [:],
                 "upserts": ["projects": [], "workerSessions": [task], "sessions": rows],
                 "deletes": ["projects": [], "workerSessions": [], "sessions": removed]
             ]
@@ -337,5 +336,45 @@ struct PadProjectActivityTests {
         workspace.rebuildGroups()
         #expect(workspace.latestSessionActivityByTask["t3"] == "2026-10-04T15:00:00Z")
         #expect(PadOutlineSort.updated.tasks(workspace.tasks, latestSessionActivity: workspace.latestSessionActivityByTask).map(\.id) == ["t3", "t1", "t2"])
+    }
+}
+
+extension PadProjectActivityTests {
+    @Test(arguments: [false, true])
+    func discussionAndTasksBeyondFirstPageRemainSearchable(phone: Bool) throws {
+        let workspace = PadWorkspace()
+        let rows = (0..<1000).map { i in
+            ["id":"row\(i)", "sessionKind":"worker", "workerSessionId":"task:\(i)", "projectId":"p",
+             "title":"Task-\(i)", "executionStatus":"completed", "updatedAt":"now"]
+        }
+        let discussion = ["id":"discussion", "title":"Discussion", "projectId":"p",
+                          "sessionKind":"projectChat", "executionStatus":"idle", "updatedAt":"now"]
+        let chat = ["id":"personal", "title":"Personal", "sessionKind":"assistantChat",
+                    "executionStatus":"completed", "updatedAt":"now"]
+        let initial: [String: Any] = ["reset":true, "revision":3,
+            "upserts":["projects":[["id":"p","name":"Project","status":"active","updatedAt":"now"]],
+                       "workerSessions":[], "sessions":rows + [discussion, chat]],
+            "deletes":["projects":[], "workerSessions":[], "sessions":[]]]
+        try workspace.applyInventory(JSONDecoder().decode(ClientInventoryDelta.self,
+            from: JSONSerialization.data(withJSONObject: initial)))
+        func visible(_ query: String) -> PadDeviceRows {
+            PadDeviceRows(workspace: workspace, sort: .standard, searchText: query, showingArchived: false,
+                          archivedSessions: [], isPhone: phone, focusedProject: nil, expandedParentIDs: [], creatingSessionIDs: [])
+        }
+        let all = visible("")
+        #expect(all.workersByProject["p"]?.count == 1000)
+        #expect(all.visibleChats.first?.id == "personal")
+        #expect(visible("Task-999").workerSessions.map(\.id) == ["row999"])
+        #expect(workspace.discussionsByProject["p"]?.first?.id == "discussion")
+        let version = workspace.outlineRevision
+        try workspace.applyInventory(JSONDecoder().decode(ClientInventoryDelta.self, from: Data("""
+        {"reset":false,"baseRevision":3,"revision":4,
+         "upserts":{"projects":[],"workerSessions":[],"sessions":[{"id":"discussion","title":"Discussion","projectId":"p",
+         "sessionKind":"projectChat","executionStatus":"completed","lastAgentMessageSequence":3,"updatedAt":"now"}]},
+         "deletes":{"projects":[],"workerSessions":[],"sessions":[]}}
+        """.utf8)))
+        #expect(workspace.unreadProjectIDs == ["p"])
+        #expect(workspace.outlineRevision == version)
+        #expect(workspace.discussionsByProject["p"]?.first?.executionStatus == "completed")
     }
 }

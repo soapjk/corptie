@@ -65,6 +65,10 @@ struct PadTaskCreationTests {
         let request = try #require(f.commands.deletions.pending)
         let item = try f.item(chat: chat)
         let duplicate = try f.item(chat: chat)
+        f.device.streamInterrupted = true
+        #expect(!f.workspace.startCreation(item, delays: []))
+        #expect(f.workspace.creations.isEmpty && f.commands.deletions.pending == request)
+        f.device.streamInterrupted = false
         #expect(f.workspace.startCreation(item, delays: []))
         #expect(!f.workspace.startCreation(duplicate, delays: []))
         await item.waitForCurrentAttempt()

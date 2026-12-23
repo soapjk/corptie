@@ -9,7 +9,7 @@ import CorptieConversation
 struct PadAppShell: View {
     @Environment(\.scenePhase) private var scenePhase
     let connection: PadConnection
-    @State private var workspace = PadWorkspace()
+    let workspace: PadWorkspace
     @State private var controls = PadControlStore()
     @AppStorage("corptie.mobile.appearance") private var appearance = PadAppearance.system.rawValue
     @State private var navigation = PadMobileNavigation()
@@ -135,7 +135,9 @@ struct PadAppShell: View {
         .onChange(of: workspace.deliveryKey(connection), initial: true) {
             workspace.scheduleMessageDelivery(connection)
         }
-        .task(id: connection.recoveryRevision) {
+        .task(id: [connection.automationNotificationScope, String(connection.recoveryRevision)]) {
+            await workspace.restoreInventory(connection)
+            guard !Task.isCancelled else { return }
             guard connection.networkAvailable, connection.recoveryBlockedMessage == nil else {
                 workspace.prepareForegroundRealtime()
                 return

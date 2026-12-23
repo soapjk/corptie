@@ -16,6 +16,7 @@ struct PadMessageDeliveryTests {
                 accessToken: "test", refreshToken: "test", accessExpiresAt: .greatestFiniteMagnitude,
                 refreshExpiresAt: .greatestFiniteMagnitude))
         connection.serverID = "server"
+        connection.connected = true
         return connection
     }
 
@@ -526,7 +527,8 @@ struct PadMessageDeliveryTests {
         #expect(await probe.count == 0)
     }
 
-    @Test func offlineDeliveryWaitsWithoutConsumingAnyAttempt() async throws {
+    @Test(arguments: [false, true])
+    func offlineDeliveryWaitsWithoutConsumingAnyAttempt(interrupted: Bool) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let outbox = ReliableMessageOutbox(directory: directory, key: SymmetricKey(size: .bits256))
@@ -541,7 +543,8 @@ struct PadMessageDeliveryTests {
             deviceId: "device", accessToken: "test", refreshToken: "test",
             accessExpiresAt: .greatestFiniteMagnitude, refreshExpiresAt: .greatestFiniteMagnitude))
         connection.serverID = "server"
-        connection.connected = false
+        connection.connected = interrupted
+        connection.streamInterrupted = interrupted
         await workspace.runMessageDelivery(connection)
         let waiting = try #require(try await outbox.all().first)
         #expect(waiting.state == .waiting)

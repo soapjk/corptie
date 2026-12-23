@@ -74,6 +74,93 @@ final class PadConnection {
     private var cloudPrincipalMacID: UUID? {
         cloudTargetMacID ?? (credentials?.cloudValidatedAt != nil ? savedLinkID : nil)
     }
+    // A saved credential can identify local read-only data before a network
+    // handshake. It never makes the connection ready or authorizes a request.
+    private var restoredInventory: (server: String, scope: String)?
+    var inventoryScope: String? {
+        guard recoveryBlockedMessage == nil, !serverID.isEmpty else { return nil }
+        if !connected {
+            guard restoredInventory?.server == serverID else { return nil }
+            return restoredInventory?.scope
+        }
+        if let host = relayHost {
+            guard host.canOperate, let gateway = relayGateway, gateway.connected,
+                  gateway.automationNotificationScope == relayScope,
+                  gateway.sharedHosts.contains(where: host.sameRoute) else { return nil }
+            return gateway.sharedInventoryScope(host)
+        }
+        if let mac = cloudPrincipalMacID, let owner = cloudCurrentDeviceID {
+            return Self.cloudScope(owner, mac)
+        }
+        guard let credentials, credentials.serverId == serverID, credentials.cloudValidatedAt == nil else { return nil }
+        return Self.lanScope(credentials)
+    }
+
+    private static func lanScope(_ saved: DeviceCredentials) -> String? {
+        guard !saved.deviceId.isEmpty, !saved.serverId.isEmpty else { return nil }
+        return "lan|\(saved.serverId.utf8.count)|\(saved.serverId)|\(saved.deviceId)"
+    }
+
+    private static func cloudScope(_ owner: UUID, _ host: UUID) -> String {
+        "cloud|\(owner.uuidString)|\(host.uuidString)"
+    }
+
+    private func sharedInventoryScope(_ host: ClientSharedHost) -> String? {
+        guard let parent = inventoryScope, let principal = host.principalId else { return nil }
+        return "\(parent)|relay|\(host.id.uuidString)|\(principal.uuidString)"
+    }
+
+    nonisolated private static let cacheKeys = ReliableMessageOutbox()
+    nonisolated private static func messageCache(_ scope: String) async -> SessionSyncCache? {
+        do {
+            let key = try await cacheKeys.timelinePersistenceKey()
+            return try SessionSyncCache(scope: scope, key: key)
+        }
+        catch {
+            ClientFailureDiagnostics.log(error, operation: "sessionCache.key")
+            return nil
+        }
+    }
+
+    func offlinePage(id: String) async -> SessionViewUpdate? {
+        guard let scope = inventoryScope, let cache = await Self.messageCache(scope) else { return nil }
+        let page = await SessionSyncClient.cachedPage(cache, id: id)
+        return inventoryScope == scope ? page : nil
+    }
+
+    func discardMessages(_ ids: Set<String>, scope: String) async {
+        if inventoryScope == scope { await pageBinding.removeSessions(ids) }
+        if let cache = await Self.messageCache(scope) { await SessionSyncClient.discard(cache, ids: ids) }
+    }
+
+    private func purgeInventory(_ scope: String) {
+        let active = inventoryScope == scope || restoredInventory?.scope == scope
+        if restoredInventory?.scope == scope { restoredInventory = nil }
+        let shutdown = active ? pageBinding.retire() : nil
+        Task {
+            await shutdown?.value
+            let store = ClientInventoryStore.shared
+            let children = (try? await store.scopes(withPrefix: scope + "|relay|")) ?? []
+            for key in [scope] + children {
+                try? await store.remove(scope: key)
+                if let cache = await Self.messageCache(key) { await SessionSyncClient.discard(cache) }
+            }
+        }
+    }
+
+    private func purgeCloudInventories() {
+        guard let owner = cloudCurrentDeviceID else { return }
+        let prefix = "cloud|\(owner.uuidString)|"
+        let current = inventoryScope
+        if let current, current.hasPrefix(prefix) { purgeInventory(current) }
+        Task {
+            for scope in (try? await ClientInventoryStore.shared.scopes(withPrefix: prefix)) ?? []
+                where scope != current && !scope.contains("|relay|") {
+                purgeInventory(scope)
+            }
+        }
+    }
+
     var automationNotificationScope: String {
         let principal = cloudPrincipalMacID != nil ? cloudCredential?.identity.id.uuidString : deviceID
         let server = cloudPrincipalMacID.map { "cloud-mac:\($0.uuidString)" } ?? serverID
@@ -273,6 +360,9 @@ final class PadConnection {
                 if discoveringSharedHosts { discoveringSharedHosts = false }
                 if !receivedDirectory || hosts != sharedHosts {
                     receivedDirectory = true
+                    for old in sharedHosts where old.canOperate && !hosts.contains(where: { $0.canOperate && $0.id == old.id && $0.principalId == old.principalId }) {
+                        if let scope = sharedInventoryScope(old) { purgeInventory(scope) }
+                    }
                     if hosts != sharedHosts { sharedHosts = hosts }
                     if let phoneScope, phoneScope.selection.ids != nil {
                         phoneScope.reconcile(available: Set(workspaceDevices.map(\.id)), gateway: scope)
@@ -282,7 +372,7 @@ final class PadConnection {
                 guard !Task.isCancelled, automationNotificationScope == scope else { return }
                 discoveringSharedHosts = false
                 receivedDirectory = false
-                sharedHosts = []
+                if Self.isAuthorizationFailure(error) { sharedHosts = [] }
                 if let failure = error as? ClientServiceFailure,
                    failure.statusCode == 404 || failure.statusCode == 405 { return }
             }
@@ -295,10 +385,17 @@ final class PadConnection {
     var claim: DevicePairingClaim?
     @ObservationIgnored private var pairingOrigin: (address: String, server: String, saved: Bool)?
     private(set) var disconnectedHost: PadPairingTarget?
+    var streamInterrupted = false
+    var canWriteWorkspace: Bool {
+        connected && networkAvailable && recoveryBlockedMessage == nil && !streamInterrupted
+            && (relayHost == nil || (relayHost?.canOperate == true && relayGateway?.canWriteWorkspace == true))
+    }
     var connected = false {
         didSet {
             if connected {
+                streamInterrupted = false
                 disconnectedHost = nil
+                restoredInventory = nil
                 pairingOrigin = nil
             }
         }
@@ -788,7 +885,10 @@ final class PadConnection {
 
     func stopRecoveryIfUnauthorized(_ error: Error) -> Bool {
         let denied = Self.isAuthorizationFailure(error)
-        if denied { recoveryBlockedMessage = "连接授权已失效，请在设置中重新登录或配对。" }
+        if denied {
+            if let scope = inventoryScope { purgeInventory(scope) }
+            recoveryBlockedMessage = "连接授权已失效，请在设置中重新登录或配对。"
+        }
         let code = ConnectionDiagnostic.failure(error)
         Self.recoveryLog.info("Recovery failure: category=\(code, privacy: .public), authorization=\(denied, privacy: .public)")
         return denied
@@ -1273,6 +1373,7 @@ final class PadConnection {
     }
 
     private func retireCloudMac(_ macID: UUID) {
+        if let owner = cloudCurrentDeviceID { purgeInventory(Self.cloudScope(owner, macID)) }
         let active = cloudPrincipalMacID == macID || connectedCloudMacID == macID
         if let owner = cloudCurrentDeviceID { routePreferences.forget(registration: macID, owner: owner) }
         if hostLink?.registrationID == macID { hostLink = nil }
@@ -1435,6 +1536,7 @@ final class PadConnection {
         // Only a separately paired LAN session can outlive a Cloud sign-out.
         let keepLAN = hasIndependentLANPairing
         let signingOutID = cloudCurrentDeviceID
+        purgeCloudInventories()
         resetCloudAuthGeneration()
         if !keepLAN {
             invalidateRealtimeTransport()
@@ -1502,6 +1604,17 @@ final class PadConnection {
             }
             guard generation == cloudAuthGeneration else { return }
             cloudCredential = saved
+            if !connected, !serverID.isEmpty, defaults.string(forKey: "connectionMode") == "cloud",
+               let mac = defaults.string(forKey: "cloudMacID").flatMap(UUID.init(uuidString:)),
+               !paused(mac), !removedCloudDeviceIDs.contains(mac),
+               let savedEndpoint = try? configuredEndpoint(),
+               let grant = try? await grantVault(saved.identity.id).load(endpoint: savedEndpoint, serverId: serverID),
+               grant.serverId == serverID, generation == cloudAuthGeneration, !connected,
+               let link = routePreferences.links(for: saved.identity.id)[PadWorkspaceDevice.key(serverID)],
+               link.registration == mac, link.certificate == grant.certificate,
+               (try? Self.validateCloudGrant(grant)) != nil {
+                restoredInventory = (serverID, Self.cloudScope(saved.identity.id, mac))
+            }
             cloudAccountState = .restoring
             Self.recoveryLog.info("Cloud credential restore: result=present")
             let credential = try await validCloudCredential(configuration)
@@ -1584,6 +1697,7 @@ final class PadConnection {
 
     private func recordCloudAuthFailure(_ error: Error) {
         if error as? CloudOAuthRefreshError == .invalidGrant || error as? ClientConnectionError == .invalidCredential {
+            purgeCloudInventories()
             disconnectProfile()
             cloudAccountState = .reauthenticationRequired
         } else if cloudCredential == nil {
@@ -1840,6 +1954,14 @@ final class PadConnection {
             guard saved.serverId == expectedServer else { throw CredentialVaultError.invalidIdentity }
             fallbackCredential = saved
             if saved.cloudValidatedAt != nil { try Self.validateCloudGrant(saved) }
+            if !connected, generation == connectionGeneration, expectedServer == serverID,
+               saved.refreshExpiresAt > Date().timeIntervalSince1970 * 1000 {
+                if saved.cloudValidatedAt == nil, let scope = Self.lanScope(saved) {
+                    restoredInventory = (serverID, scope)
+                } else if let owner = cloudCurrentDeviceID, let mac = savedLinkID {
+                    restoredInventory = (serverID, Self.cloudScope(owner, mac))
+                }
+            }
             var refreshed = false
             if saved.accessExpiresAt <= Date().timeIntervalSince1970 * 1000 + 30_000 {
                 phase = "refresh"; lanConnectionNotice = "正在刷新设备授权…"
@@ -1916,6 +2038,7 @@ final class PadConnection {
                 }
             }
             if Self.lanCredentialRejected(error) {
+                if !connected, let scope = inventoryScope { purgeInventory(scope) }
                 lanConnectionNotice = "设备授权无法恢复或已被撤销，请重新扫码配对。原配对记录已保留。"
             } else if (error as? ClientServiceFailure)?.code == "LAN_IDENTITY_MISMATCH" {
                 lanConnectionNotice = "Mac 或设备身份与保存的配对不一致，未切换连接。请核对配对地址。"
@@ -2118,15 +2241,19 @@ final class PadConnection {
     var sessionStopGate: SessionStopGate { pageBinding.stopGate }
 
     private func pageTransport(scope: String) async throws -> BackendTransport {
-        guard connected, automationNotificationScope + "|" + address == scope else { throw CancellationError() }
+        guard canWriteWorkspace, automationNotificationScope + "|" + address == scope else { throw CancellationError() }
         let value = try await transport()
-        guard connected, automationNotificationScope + "|" + address == scope else { throw CancellationError() }
+        guard canWriteWorkspace, automationNotificationScope + "|" + address == scope else { throw CancellationError() }
         return value
     }
 
     func sessionSyncClient() async -> SessionSyncClient {
         let scope = automationNotificationScope + "|" + address
-        return await pageBinding.client(scope: scope, transport: { [weak self] in
+        let inventory = inventoryScope
+        return await pageBinding.client(scope: scope, cache: {
+            guard let inventory else { return nil }
+            return await Self.messageCache(inventory)
+        }, transport: { [weak self] in
             guard let self else { throw CancellationError() }
             return try await self.pageTransport(scope: scope)
         })
@@ -2142,6 +2269,7 @@ final class PadConnection {
             }
         }
         setConnectionIntent(.disconnected)
+        restoredInventory = nil
         alternateRouteIssue = nil
         lanRouteUnreachable = false
         startupRetry?.cancel(); startupRetry = nil

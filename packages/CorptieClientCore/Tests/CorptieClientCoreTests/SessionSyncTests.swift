@@ -23,7 +23,9 @@ struct SessionSyncTests {
             const db = new ClientInventoryDatabase({
               stateRevision: () => 3, oldestStateChangeRevision: () => 1,
               listClientProjectPage: empty, listSessionPage: empty, sessionScheduleIndicators: () => new Map(),
-              listWorkerSessionPage: ({cursor}) => cursor ? empty() : {items:[row],hasMore:true,
+              listWorkerSessionPage: ({cursor}) => cursor
+                ? {items:[{...row, id:'logical:b', logical_session_id:'logical:b'}],hasMore:false}
+                : {items:[row],hasMore:true,
                 nextCursor:{id:row.id,updatedAt:row.updated_at,completionRank:0}},
               stateChangesAfter: () => [{entityType:'workerSession',entityId:row.id}], selectAll: () => []
             });
@@ -42,9 +44,9 @@ struct SessionSyncTests {
             let initial, removal, unchanged: ClientInventoryDelta
         }
         let payload = try JSONDecoder().decode(Payload.self, from: data)
-        #expect(payload.snapshot.workerSessions.map(\.id) == ["logical:a"])
+        #expect(payload.snapshot.workerSessions.map(\.id) == ["logical:a", "logical:b"])
         #expect(payload.initial.upserts.workerSessions == payload.snapshot.workerSessions)
-        #expect(payload.initial.cursors?.workerSessions != nil)
+        #expect(payload.initial.reset && payload.initial.revision == payload.snapshot.revision)
         #expect(payload.removal.deletes.workerSessions == ["logical:a"])
         try payload.unchanged.validate(after: 3)
         #expect(payload.unchanged.upserts.workerSessions.isEmpty)
@@ -184,7 +186,7 @@ struct SessionSyncTests {
         #expect(throws: SyncMergeError.self) { try SyncRevision(.number(1)) }
     }
 
-    @Test func encryptedCheckpointRetainsWholeBaselineInItsScope() throws {
+    @Test func encryptedCheckpointRetainsWholeBaselineInItsScope() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let key = SymmetricKey(size: .bits256)
@@ -200,7 +202,15 @@ struct SessionSyncTests {
         #expect(restored.view.activeTurnID == "t")
         #expect(restored.view.messages.first?.text == "正文")
         #expect(try other.load("s") == nil)
-        try cache.remove("s")
+        let offline = await SessionSyncClient.cachedPage(cache, id: "s")
+        #expect(offline?.messages.first?.text == "正文")
+        let socket = TestSessionSocket()
+        let client = SessionSyncClient(connect: { socket }, history: { _, _ in throw CancellationError() }, cache: cache)
+        let handle = await client.openSession("s")
+        _ = try await socket.handshake(after: "9007199254740993")
+        await handle.close()
+        await client.shutdown()
+        await SessionSyncClient.discard(cache, ids: ["s"])
         #expect(try cache.load("s") == nil)
     }
 
@@ -720,5 +730,54 @@ private final class TestSessionSocket: SessionSyncSocket {
         #expect(sub?["scope"].text == "session")
         #expect(sub?["afterRevision"].text == after)
         return try #require(sub?["subscriptionId"].text)
+    }
+}
+
+extension SessionSyncTests {
+    @Test func inventoryFragmentsAndSQLiteCommitOneCompleteRevisionPerHost() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ClientInventoryStore(directory: directory)
+        let payload = Data("""
+        {"revision":4,"reset":true,
+         "upserts":{"projects":[{"id":"p","name":"项目","status":"active","updatedAt":"now"}],
+         "workerSessions":[{"id":"t","title":"T","projectId":"p","lifecycleState":"ready","executionStatus":"idle","updatedAt":"now"}],
+         "sessions":[{"id":"s","title":"讨论","sessionKind":"projectChat","projectId":"p","executionStatus":"running","updatedAt":"now"}]},
+         "deletes":{"projects":[],"workerSessions":[],"sessions":[]}}
+        """.utf8)
+        func fragment(_ range: Range<Int>) throws -> Data {
+            try JSONSerialization.data(withJSONObject: ["offset":range.lowerBound, "total":payload.count,
+                "bytes":payload[range].base64EncodedString()] as [String: Any])
+        }
+        var receiver = InventoryAssembly()
+        let split = try #require(payload.firstIndex(of: 0xe9)) + 1
+        let last = try fragment(split..<payload.count)
+        #expect(throws: ClientConnectionError.self) { try receiver.consume(last, partial: true) }
+        #expect(try receiver.consume(fragment(0..<split), partial: true) == nil)
+        let full = try #require(try receiver.consume(last, partial: true))
+        try await store.apply(full, scope: "a")
+        try await store.apply(full, scope: "b")
+        let restarted = ClientInventoryStore(directory: directory)
+        let cached = try #require(try await restarted.load(scope: "a"))
+        #expect(cached.revision == 4)
+        #expect(cached.upserts.workerSessions == full.upserts.workerSessions)
+        #expect(cached.upserts.sessions == full.upserts.sessions)
+        #expect(cached.upserts.projects == full.upserts.projects)
+        let change = try JSONDecoder().decode(ClientInventoryDelta.self, from: Data("""
+        {"revision":5,"reset":false,"baseRevision":4,"upserts":{"projects":[],"workerSessions":[],"sessions":[]},
+         "deletes":{"projects":[],"workerSessions":[],"sessions":["s"]}}
+        """.utf8))
+        try await restarted.apply(change, scope: "a")
+        await #expect(throws: (any Error).self) { try await restarted.apply(change, scope: "a") }
+        let updated = try #require(try await restarted.load(scope: "a"))
+        #expect(updated.upserts.sessions.isEmpty && updated.revision == 5)
+        #expect(try await restarted.load(scope: "b")?.upserts.sessions.count == 1)
+        try await restarted.remove(scope: "a")
+        #expect(try await restarted.load(scope: "a") == nil)
+        let obsolete = String(decoding: payload, as: UTF8.self).replacingOccurrences(of: #""revision":4"#,
+            with: #""revision":4,"cursors":{"sessions":"next"}"#)
+        #expect(throws: ClientConnectionError.self) {
+            try JSONDecoder().decode(ClientInventoryDelta.self, from: Data(obsolete.utf8))
+        }
     }
 }
