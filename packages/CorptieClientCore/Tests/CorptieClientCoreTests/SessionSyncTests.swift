@@ -77,6 +77,26 @@ struct SessionSyncTests {
         #expect(delta.applying(\.projects, removing: \.projects, to: []) == nil)
     }
 
+    @Test func inventoryPrependsOnlyNewSessionsInReverseArrivalOrder() throws {
+        let decoder = JSONDecoder()
+        let old = try decoder.decode([ClientSession].self, from: Data("""
+        [{"id":"a","title":"A","executionStatus":"running","updatedAt":"now"},
+         {"id":"b","title":"B","executionStatus":"running","updatedAt":"now"},
+         {"id":"c","title":"C","executionStatus":"running","updatedAt":"now"}]
+        """.utf8))
+        let delta = try decoder.decode(ClientInventoryDelta.self, from: Data("""
+        {"baseRevision":3,"revision":7,"reset":false,"upserts":{"projects":[],"workerSessions":[],"sessions":[
+          {"id":"new1","title":"First","executionStatus":"running","updatedAt":"now"},
+          {"id":"c","title":"Changed","executionStatus":"blocked","updatedAt":"now"},
+          {"id":"new2","title":"Second","executionStatus":"running","updatedAt":"now"}]},
+         "deletes":{"projects":[],"workerSessions":[],"sessions":["b"]}}
+        """.utf8))
+        let rows = delta.applying(\.sessions, removing: \.sessions, to: old, prependInsertions: true)
+        #expect(rows?.map(\.id) == ["new2", "new1", "a", "c"])
+        #expect(rows?.last?.title == "Changed")
+        #expect(delta.applying(\.sessions, removing: \.sessions, to: old)?.map(\.id) == ["a", "c", "new1", "new2"])
+    }
+
     @MainActor @Test func routeSharesOneClientUntilRetired() async {
         let binding = SessionSyncBinding()
         var preparations = 0

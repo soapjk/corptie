@@ -508,9 +508,9 @@ struct PadControlTests {
         """.utf8))
         func sessions(_ latest: String, progressUpdate: String = "2026-10-01") throws -> [ClientSession] {
             try JSONDecoder().decode([ClientSession].self, from: Data("""
-            [{"id":"a1","title":"A","projectId":"a","workerSessionId":"task:a","executionStatus":"complete","lastMessageAt":"2026-09-02","updatedAt":"\(progressUpdate)"},
-             {"id":"b1","title":"B","projectId":"b","workerSessionId":"task:b","executionStatus":"complete","lastMessageAt":"2026-09-01","updatedAt":"2026-09-01"},
-             {"id":"b2","title":"Discussion","projectId":"b","sessionKind":"projectChat","executionStatus":"complete","lastMessageAt":"\(latest)","updatedAt":"2026-10-01"},
+            [{"id":"a1","title":"A","projectId":"a","workerSessionId":"task:a","executionStatus":"complete","lastMessageAt":"2026-09-02","sortAt":"2026-09-02","updatedAt":"\(progressUpdate)"},
+             {"id":"b1","title":"B","projectId":"b","workerSessionId":"task:b","executionStatus":"complete","lastMessageAt":"2026-09-01","sortAt":"2026-09-01","updatedAt":"2026-09-01"},
+             {"id":"b2","title":"Discussion","projectId":"b","sessionKind":"projectChat","executionStatus":"complete","lastMessageAt":"\(latest)","sortAt":"\(latest)","updatedAt":"2026-10-01"},
              {"id":"chat","title":"Chat","executionStatus":"complete","updatedAt":"2026-10-01"}]
             """.utf8))
         }
@@ -541,9 +541,9 @@ struct PadControlTests {
         #expect(PadOutlineSort.updated.projects(projects).map(\.id) == ["c", "a", "b"])
         #expect(PadOutlineSort.name.projects(projects).map(\.id) == ["a", "b", "c"])
         let tasks = try JSONDecoder().decode([ClientWorkerSession].self, from: Data("""
-        [{"id":"b","title":"B","projectId":"w","lifecycleState":"todo","executionStatus":"idle","updatedAt":"2026-01-01"},
-         {"id":"a","title":"A","projectId":"w","lifecycleState":"todo","executionStatus":"idle","updatedAt":"2026-01-02"},
-         {"id":"c","title":"C","projectId":"w","lifecycleState":"todo","executionStatus":"idle","updatedAt":"2026-01-03","archived":true}]
+        [{"id":"b","title":"B","projectId":"w","lifecycleState":"todo","executionStatus":"idle","createdAt":"2026-01-01","updatedAt":"2026-01-01"},
+         {"id":"a","title":"A","projectId":"w","lifecycleState":"todo","executionStatus":"idle","createdAt":"2026-01-02","updatedAt":"2026-01-02"},
+         {"id":"c","title":"C","projectId":"w","lifecycleState":"todo","executionStatus":"idle","createdAt":"2026-01-03","updatedAt":"2026-01-03","archived":true}]
         """.utf8))
         #expect(PadOutlineSort.standard.tasks(tasks).map(\.id) == ["b", "a"])
         #expect(PadOutlineSort.updated.tasks(tasks).map(\.id) == ["a", "b"])

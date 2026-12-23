@@ -61,7 +61,7 @@ struct ConsoleOutlineProjection {
 }
 
 struct ConsoleOutlineTaskRecord: Equatable, Sendable {
-    let id: String, projectID: String, parentID: String?, title: String, updatedAt: String
+    let id: String, projectID: String, parentID: String?, title: String, createdAt: String
     let archived: Bool
     var pendingChildIDs: [String] = []
 }
@@ -108,7 +108,7 @@ struct ConsoleOutlineSnapshot: Sendable {
         self.tasks = tasks.lazy.filter { ($0.sessionPurpose ?? .ordinary) == .ordinary }.map {
             ConsoleOutlineTaskRecord(id: $0.id, projectID: $0.projectId, parentID: $0.outlineParentID,
                 title: searching || key.sort == .name ? $0.title : "",
-                updatedAt: key.sort == .updated ? $0.updatedAt : "", archived: $0.archived == true,
+                createdAt: key.sort == .updated ? $0.createdAt : "", archived: $0.archived == true,
                 pendingChildIDs: $0.hierarchy?.pendingChildren?.map(\.id) ?? [])
         }
         self.projects = projects.map { ProjectRecord(id: $0.id) }
@@ -121,8 +121,8 @@ struct ConsoleOutlineSnapshot: Sendable {
         let query = key.search.trimmingCharacters(in: .whitespacesAndNewlines)
         let byID = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         var taskActivity: [String: String] = [:]
-        for session in sessions {
-            guard let date = session.lastMessageAt else { continue }
+        for session in sessions where !session.isCoordinationShadow {
+            guard let date = session.sortAt else { continue }
             if let id = session.workerSessionId { taskActivity[id] = max(taskActivity[id] ?? "", date) }
         }
         var rebuilt: Set<String> = []
@@ -153,8 +153,8 @@ struct ConsoleOutlineSnapshot: Sendable {
                     sort: key.sort, activity: activity)
                 if let cached = old[projectID], cached.source == source { result[projectID] = cached; continue }
                 rebuilt.insert(projectID)
-                let ordered = key.sort.ordered(direct, id: { $0.id }, title: { $0.title }, updatedAt: { $0.updatedAt },
-                    activityAt: { activity[$0.id] }, prioritizesActivity: true) + parents
+                let ordered = key.sort.ordered(direct, id: { $0.id }, title: { $0.title },
+                    sortAt: { activity[$0.id] ?? $0.createdAt }) + parents
                 let nodes = ordered.map { TaskHierarchyIndex.Node(id: $0.id, projectId: $0.projectID, parentWorkerSessionId: $0.parentID) }
                 let hierarchy = TaskHierarchyIndex(nodes: nodes)
                 let orderedIDs = TaskHierarchyIndex.visibleOrder(nodes: nodes, expanded: source.expanded)
@@ -257,7 +257,7 @@ actor ConsoleSidebarPlanner {
         var chats: [TaskSession] = []
         var workers: [String: [TaskSession]] = [:]
         var shadows: [String: [String]] = [:]
-        var flat: [(id: String, title: String, activity: String?, updated: String)] = []
+        var flat: [(id: String, title: String, sortAt: String, pinned: Bool)] = []
         let sortsFlat = request.flat && request.sort != .standard
         for id in orderedIDs {
             guard !Task.isCancelled else { return nil }
@@ -268,7 +268,7 @@ actor ConsoleSidebarPlanner {
             guard !row.isCoordinationShadow else { continue }
             if sortsFlat, !request.archive, row.resolvedSessionKind == .projectChat,
                let projectID = row.projectId, lookup.projectChat(for: projectID)?.id == id {
-                flat.append(("project-chat:" + projectID, request.discussionTitle, row.lastMessageAt, row.updatedAt))
+                flat.append(("project-chat:" + projectID, request.discussionTitle, row.sortAt ?? "", row.pinned == true))
             }
             guard matchesSessionSearch(row, trimmedQuery: request.search) else { continue }
             if row.isPersonalChat {
@@ -286,7 +286,7 @@ actor ConsoleSidebarPlanner {
         }
         func ordered(_ rows: [TaskSession], _ sort: ProjectOutlineSort) -> [TaskSession] {
             sort.ordered(rows, id: { $0.id }, title: { $0.title },
-                         updatedAt: { $0.updatedAt }, activityAt: { $0.lastMessageAt })
+                         sortAt: { $0.sortAt ?? "" }, pinned: { $0.pinned == true })
         }
         func owner(_ row: TaskSession) -> String { row.logicalSessionId ?? row.external?.logicalSessionId ?? row.id }
         var groups: [String: ConsoleSidebarSnapshot.Group] = [:]
@@ -305,8 +305,8 @@ actor ConsoleSidebarPlanner {
                     group.children[parent, default: []].append(row.id)
                 } else {
                     group.roots.append(row.id)
-                    if groupByAge, !row.needsSidebarAttention,
-                       let updated = (try? fractional.parse(row.updatedAt)) ?? (try? standard.parse(row.updatedAt)) {
+                    if groupByAge, row.pinned != true, !row.needsSidebarAttention, let time = row.sortAt,
+                       let updated = (try? fractional.parse(time)) ?? (try? standard.parse(time)) {
                         let expiry = updated.addingTimeInterval(Self.recentInterval)
                         if expiry <= now {
                             group.earlier.insert(row.id)
@@ -317,7 +317,7 @@ actor ConsoleSidebarPlanner {
                     if groupByAge { group.visibleRoots.append(row.id) }
                     if sortsFlat {
                         let title = request.sort == .name ? SessionRowModel.makeListTitle(for: row) : ""
-                        flat.append(("session:" + row.id, title, row.lastMessageAt, row.updatedAt))
+                        flat.append(("session:" + row.id, title, row.sortAt ?? "", row.pinned == true))
                     }
                 }
             }
@@ -330,8 +330,8 @@ actor ConsoleSidebarPlanner {
             groups[project] = group
         }
         guard !Task.isCancelled else { return nil }
-        let flatIDs = request.sort.ordered(flat, id: { $0.id }, title: { $0.title }, updatedAt: { $0.updated },
-            activityAt: { $0.activity.flatMap { $0.isEmpty ? nil : $0 } }, prioritizesActivity: true).map(\.id)
+        let flatIDs = request.sort.ordered(flat, id: { $0.id }, title: { $0.title },
+            sortAt: { $0.sortAt }, pinned: { $0.pinned }).map(\.id)
         let chatGroups = BotChatGroup<String>.ordered(ordered(chats, .updated),
             availableRoleIDs: request.archive || !request.search.isEmpty ? [] : availableRoleIDs,
             key: \.botChatKey, row: \.id)

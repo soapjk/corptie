@@ -667,6 +667,7 @@ final class AppStateStore: ObservableObject {
         let leftOrder = left.sortOrder ?? .greatestFiniteMagnitude
         let rightOrder = right.sortOrder ?? .greatestFiniteMagnitude
         if leftOrder != rightOrder { return leftOrder < rightOrder }
-        return left.updatedAt > right.updatedAt
+        if left.sortAt != right.sortAt { return (left.sortAt ?? "") > (right.sortAt ?? "") }
+        return left.id < right.id
     }
 }

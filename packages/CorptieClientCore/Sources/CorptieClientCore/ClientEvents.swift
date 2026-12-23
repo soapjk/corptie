@@ -228,7 +228,7 @@ public struct ClientInventoryDelta: Decodable, Sendable {
     /// Nil leaves an unaffected collection and its observation untouched.
     public func applying<Row: Identifiable>(_ incoming: KeyPath<Rows, [Row]>,
                                             removing deleted: KeyPath<Removed, [String]>,
-                                            to rows: [Row]) -> [Row]? where Row.ID == String {
+                                            to rows: [Row], prependInsertions: Bool = false) -> [Row]? where Row.ID == String {
         let changes = upserts[keyPath: incoming]
         if reset { return changes }
         let deletedIDs = deletes[keyPath: deleted]
@@ -238,9 +238,12 @@ public struct ClientInventoryDelta: Decodable, Sendable {
         var result = rows.compactMap { row in
             removed.contains(row.id) ? nil : replacements.removeValue(forKey: row.id) ?? row
         }
-        for row in changes {
-            if let inserted = replacements.removeValue(forKey: row.id) { result.append(inserted) }
-        }
+        guard !replacements.isEmpty else { return result }
+        // Changes arrive in ascending revision order. Insert new Sessions as
+        // one batch at the front, leaving every existing row in its slot.
+        let inserted = changes.compactMap { replacements.removeValue(forKey: $0.id) }
+        if prependInsertions { result.insert(contentsOf: inserted.reversed(), at: 0) }
+        else { result.append(contentsOf: inserted) }
         return result
     }
 

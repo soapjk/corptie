@@ -20,8 +20,8 @@ export function agentMessageEventSQL(tableAlias) {
 }
 
 // A formal message is either a user message or a durably confirmed final
-// model reply. Commentary, reasoning, tools, plans, status traffic, streaming
-// output, and legacy assistant surface rows never advance ordering by themselves.
+// model reply. Only those events advance lastMessageAt. Execution state
+// transitions advance sortAt independently of the formal message projection.
 export function formalMessageEventSQL(tableAlias = null) {
   const prefix = tableAlias ? `${tableAlias}.` : "";
   return `(${prefix}type IN (

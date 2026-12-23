@@ -184,6 +184,10 @@ public struct TaskHierarchySummary: Codable, Sendable, Hashable {
 }
 
 public struct ClientWorkerSessionHierarchyPage: Decodable, Sendable {
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, scope, ancestors, hasMore, nextCursor, taskHierarchyCapabilities
+        case tasks = "workerSessions"
+    }
     public struct Scope: Decodable, Sendable, Equatable {
         public let projectId: String
         public let mode: String

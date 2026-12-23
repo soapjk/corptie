@@ -79,7 +79,7 @@ export class SessionReadRepository {
        WHERE ${liveProjectionSQL()}
          ${visibleSessionScope(options)}
          AND ${effectiveSessionArchivedSQL()} = ?
-       ORDER BY sessions.pinned DESC, sessions.sort_order ASC, sessions.updated_at DESC`,
+       ORDER BY sessions.pinned DESC, sessions.sort_order ASC, sessions.sort_at DESC, sessions.id ASC`,
       [archived]
     );
     return rows.map((row) => this.rowToSession(row));
@@ -108,7 +108,11 @@ export class SessionReadRepository {
     const queryTerms = typeof options.query === "string"
       ? options.query.trim().split(/\s+/u).filter(Boolean).slice(0, 8)
         .map((term) => `%${term.replaceAll("%", "\\%").replaceAll("_", "\\_")}%`) : [];
-    const hasCursor = typeof cursor?.updatedAt === "string" && typeof cursor?.id === "string";
+    const hasCursor = typeof cursor?.sortAt === "string" && cursor.sortAt.length > 0
+      && typeof cursor.id === "string" && cursor.id.length > 0 && !Object.hasOwn(cursor, "updatedAt");
+    if (cursor && !hasCursor) throw Object.assign(new Error("Invalid Session cursor."), {
+      code: "INVALID_SESSION_CURSOR", statusCode: 400
+    });
     const rows = this.selectAll(
       `${sessionProjectionSelectSQL()}
        WHERE ${liveProjectionSQL()}
@@ -120,10 +124,10 @@ export class SessionReadRepository {
          ${queryTerms.length ? `AND (${queryTerms.map(() => "COALESCE(projection_logical.title,sessions.title) LIKE ? ESCAPE '\\' OR sessions.summary LIKE ? ESCAPE '\\'").join(" OR ")})` : ""}
          ${sessionKind ? "AND sessions.session_kind = ?" : ""}
          ${hasCursor ? `AND (
-           sessions.updated_at < ?
-           OR (sessions.updated_at = ? AND sessions.id < ?)
+           sessions.sort_at < ?
+           OR (sessions.sort_at = ? AND sessions.id > ?)
          )` : ""}
-       ORDER BY sessions.updated_at DESC, sessions.id DESC
+       ORDER BY sessions.sort_at DESC, sessions.id ASC
        LIMIT ?`,
       [
         ...(includeArchived ? [] : [archived]),
@@ -132,7 +136,7 @@ export class SessionReadRepository {
         ...(workerSessionId ? [workerSessionId] : []),
         ...queryTerms.flatMap((term) => [term, term]),
         ...(sessionKind ? [sessionKind] : []),
-        ...(hasCursor ? [cursor.updatedAt, cursor.updatedAt, cursor.id] : []),
+        ...(hasCursor ? [cursor.sortAt, cursor.sortAt, cursor.id] : []),
         limit + 1
       ]
     );
@@ -143,7 +147,7 @@ export class SessionReadRepository {
       items,
       hasMore,
       nextCursor: hasMore && tail
-        ? { updatedAt: tail.updatedAt, id: tail.id }
+        ? { sortAt: tail.sortAt, id: tail.id }
         : null
     };
   }
@@ -327,6 +331,7 @@ export class SessionReadRepository {
         updatedAt: row.updated_at }),
       updatedAt: row.updated_at,
       createdAt: row.created_at,
+      sortAt: row.sort_at,
       accent: row.accent,
       archived: archiveState.archived,
       archiveReason: archiveState.reason,

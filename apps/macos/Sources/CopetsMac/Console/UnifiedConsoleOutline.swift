@@ -593,18 +593,21 @@ extension UnifiedConsoleView {
     var outlineTasksByProjectID: [String: [CorptieWorkerSession]] { outlineProjection.tasksByProjectID }
 
     var outlineTaskActivity: [String: String] {
-        outlineSort == .updated
-            ? Dictionary(grouping: backendClient.sessions, by: { $0.workerSessionId ?? "" })
-                .mapValues { $0.compactMap(\.lastMessageAt).max() ?? "" } : [:]
+        guard outlineSort == .updated else { return [:] }
+        var activity: [String: String] = [:]
+        for row in backendClient.sessions where !row.isCoordinationShadow {
+            if let id = row.workerSessionId, let time = row.sortAt {
+                activity[id] = max(time, activity[id] ?? "")
+            }
+        }
+        return activity
     }
 
     func sortedOutlineTasks(_ tasks: [CorptieWorkerSession], activity: [String: String]? = nil) -> [CorptieWorkerSession] {
         guard outlineSort != .standard else { return tasks }
         let activity = activity ?? outlineTaskActivity
         return outlineSort.ordered(tasks, id: { $0.id }, title: { $0.title },
-                                   updatedAt: { $0.updatedAt },
-                                   activityAt: { activity[$0.id].flatMap { $0.isEmpty ? nil : $0 } },
-                                   prioritizesActivity: true)
+                                   sortAt: { activity[$0.id] ?? $0.createdAt })
     }
 
     var outlineWorkerRowsByProjectID: [String: [SessionRowModel]] {
@@ -666,8 +669,7 @@ extension UnifiedConsoleView {
     var assistantSessionRows: [SessionRowModel] {
         let rows = searchFilteredRows.filter { $0.session.isPersonalChat }
         return ProjectOutlineSort.updated.ordered(rows, id: { $0.session.id }, title: { $0.session.title },
-                                   updatedAt: { $0.session.updatedAt },
-                                   activityAt: { $0.session.lastMessageAt })
+                                   sortAt: { $0.session.sortAt ?? "" }, pinned: { $0.session.pinned == true })
     }
 
     var projectChatRows: [SessionRowModel] {
@@ -681,16 +683,12 @@ extension UnifiedConsoleView {
     var visibleProjectTasks: [CorptieWorkerSession] {
         guard let selectedProjectId else { return [] }
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        return entityClient.tasks
+        return sortedOutlineTasks(entityClient.tasks
             .filter { ($0.sessionPurpose ?? .ordinary) == .ordinary && $0.projectId == selectedProjectId && $0.archived != true }
             .filter { task in
                 query.isEmpty
                     || task.title.localizedCaseInsensitiveContains(query)
-            }
-            .sorted { lhs, rhs in
-                if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
-                return lhs.id < rhs.id
-            }
+            })
     }
 }
 
@@ -721,26 +719,25 @@ enum ConsoleNativeOutlineEntry: Identifiable {
                 case .session(let row): row.listTitle
                 default: ""
                 }
-            }, updatedAt: { _ in "" })
+            }, sortAt: { _ in "" })
         case .updated:
             break
         }
-        let dated = rows.map { entry -> (row: Self, activity: String?, updated: String) in
+        let dated = rows.map { entry -> (row: Self, sortAt: String, pinned: Bool) in
             switch entry {
             case .task(let task):
-                return (entry, taskActivity[task.id], task.updatedAt)
+                return (entry, taskActivity[task.id] ?? task.createdAt, false)
             case .projectChat(let project):
                 let session = discussion(project.id)
-                return (entry, session?.lastMessageAt, session?.updatedAt ?? "")
+                return (entry, session?.sortAt ?? "", session?.pinned == true)
             case .session(let row):
-                return (entry, row.session.lastMessageAt, row.session.updatedAt)
+                return (entry, row.session.sortAt ?? "", row.session.pinned == true)
             default:
-                return (entry, nil, "")
+                return (entry, "", false)
             }
         }
         return ProjectOutlineSort.updated.ordered(dated, id: { $0.row.id }, title: { _ in "" },
-            updatedAt: { $0.updated }, activityAt: { $0.activity.flatMap { $0.isEmpty ? nil : $0 } },
-            prioritizesActivity: true).map(\.row)
+            sortAt: { $0.sortAt }, pinned: { $0.pinned }).map(\.row)
     }
 
     @MainActor var cardRowHeight: CGFloat? {

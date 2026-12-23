@@ -37,6 +37,8 @@ const projectors = {
       deletionStatus: ["deleting", "delete_failed"].includes(row.deletion_status) ? row.deletion_status : null,
       // The desktop outline hides archived workers; the device needs the flag to apply the same filter.
       archived: Boolean(row.archived),
+      createdAt: row.created_at,
+      sortAt: boundSession?.sortAt ?? row.created_at,
       updatedAt: row.updated_at
     };
   },
@@ -59,6 +61,8 @@ const projectors = {
     lastAgentMessageSequence: context.messageCursors.get(row.id)?.lastAgentMessageSequence ?? 0,
     lastReadMessageSequence: context.messageCursors.get(row.id)?.lastReadMessageSequence ?? 0,
     lastMessageAt: context.messageTimes.get(row.id) ?? null,
+    sortAt: row.sortAt,
+    pinned: row.pinned,
     updatedAt: row.updatedAt }),
 };
 
@@ -85,8 +89,10 @@ export class ClientInventoryDatabase {
         if (!/^[A-Za-z0-9_-]{1,2048}$/.test(encoded)) throw new Error();
         const value = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
         cursor = value.position;
+        const time = kind === "sessions" ? cursor?.sortAt : cursor?.updatedAt;
         if ((value.archived ?? false) !== archived || value.kind !== kind || value.version !== 1 || typeof cursor?.id !== "string" || cursor.id.length > 512
-          || typeof cursor.updatedAt !== "string" || cursor.updatedAt.length > 64
+          || typeof time !== "string" || !time || time.length > 64
+          || (kind === "sessions" && Object.hasOwn(cursor, "updatedAt"))
           || (kind === "workerSessions" && ![0, 1].includes(cursor.completionRank))) throw new Error();
       } catch { throw deviceError("INVALID_CURSOR", 400); }
     }

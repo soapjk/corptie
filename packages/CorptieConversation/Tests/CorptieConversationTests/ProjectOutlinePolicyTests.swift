@@ -25,18 +25,21 @@ struct ProjectOutlinePolicyTests {
     }
 
     @Test func sortAppliesToProjectsTasksAndChatsWithStableTies() {
-        struct Item { let id: String; let name: String; let updated: String; let message: String? }
-        let items = [Item(id: "b", name: "B", updated: "2026-10-02", message: nil),
-                     Item(id: "a", name: "A", updated: "2026-10-02", message: nil),
-                     Item(id: "c", name: "C", updated: "2026-10-01", message: "2026-10-03")]
-        func ordered(_ mode: ProjectOutlineSort, activity: Bool = false) -> [String] {
-            mode.ordered(items, id: { $0.id }, title: { $0.name }, updatedAt: { $0.updated },
-                         activityAt: { $0.message }, prioritizesActivity: activity).map(\.id)
+        struct Item { let id: String; let name: String; let sortAt: String }
+        let items = [Item(id: "b", name: "B", sortAt: "2026-10-02"),
+                     Item(id: "a", name: "A", sortAt: "2026-10-02"),
+                     Item(id: "c", name: "C", sortAt: "2026-10-03")]
+        var reads = 0
+        func ordered(_ mode: ProjectOutlineSort, pin: String? = nil) -> [String] {
+            mode.ordered(items, id: { $0.id }, title: { $0.name },
+                         sortAt: { reads += 1; return $0.sortAt }, pinned: { $0.id == pin }).map(\.id)
         }
         #expect(ordered(.standard) == ["b", "a", "c"])
         #expect(ordered(.name) == ["a", "b", "c"])
-        #expect(ordered(.updated) == ["c", "a", "b"])
-        #expect(ordered(.updated, activity: true) == ["c", "a", "b"])
+        #expect(reads == 0)
+        #expect(ordered(.initial) == ["c", "a", "b"])
+        #expect(reads == items.count)
+        #expect(ordered(.updated, pin: "b") == ["b", "c", "a"])
     }
 
     @Test func activeProjectGroupsRevealFiveTasksBeforeShowingAll() {

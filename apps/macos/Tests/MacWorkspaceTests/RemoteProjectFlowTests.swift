@@ -89,7 +89,7 @@ private actor RemoteRequests {
         if path.hasSuffix("/session-hierarchy") {
             let data = """
             {"schemaVersion":1,"scope":{"projectId":"p","mode":"roots","queryHash":"abc"},
-             "tasks":[{"id":"logical:saved","projectId":"p","title":"Existing","logicalSessionId":"logical:saved",
+             "workerSessions":[{"id":"logical:saved","projectId":"p","title":"Existing","logicalSessionId":"logical:saved",
                        "executionStatus":"complete","lifecycleState":"active","updatedAt":"now","archived":false}],
              "ancestors":[],"hasMore":false}
             """

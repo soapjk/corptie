@@ -195,7 +195,7 @@ struct TaskHierarchyTests {
                 #expect(query.first(where: { $0.name == "parentLogicalSessionId" })?.value == "logical:p")
                 #expect(query.first(where: { $0.name == "limit" })?.value == (surface == .local ? "100" : "50"))
                 #expect(query.first(where: { $0.name == "q" })?.value == "中 文&x")
-                let data = Data(#"{"schemaVersion":1,"scope":{"projectId":"project:w","mode":"search","parentLogicalSessionId":"logical:p","queryHash":"hash"},"tasks":[],"ancestors":[],"hasMore":false,"nextCursor":null}"#.utf8)
+                let data = Data(#"{"schemaVersion":1,"scope":{"projectId":"project:w","mode":"search","parentLogicalSessionId":"logical:p","queryHash":"hash"},"workerSessions":[],"ancestors":[],"hasMore":false,"nextCursor":null}"#.utf8)
                 return (data, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
             }, bytes: { _ in throw ClientConnectionError.invalidResponse })
             let page = try await ClientWorkerSessionHierarchyAPI(transport: transport, surface: surface).page(projectID: "project:w", parentLogicalSessionID: "logical:p", query: "中 文&x", pageSize: surface == .local ? 100 : 50)
@@ -213,8 +213,8 @@ struct TaskHierarchyTests {
                     let url = try #require(request.url)
                     let response = """
                     {"schemaVersion":1,"scope":{"projectId":"work:p","mode":"children","parentLogicalSessionId":"logical:p","queryHash":"hash"},
-                    "tasks":[{"id":"logical:c","logicalSessionId":"logical:c","parentLogicalSessionId":"\(parent)","projectId":"\(project)",
-                    "title":"Child","lifecycleState":"in_progress","executionStatus":"idle","updatedAt":"now"}],
+                    "workerSessions":[{"id":"logical:c","logicalSessionId":"logical:c","parentLogicalSessionId":"\(parent)","projectId":"\(project)",
+                    "title":"Child","lifecycleState":"in_progress","executionStatus":"idle","updatedAt":"now","sortAt":"2026-12-22"}],
                     "ancestors":[],"hasMore":false,"nextCursor":null}
                     """
                     return (Data(response.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
@@ -224,6 +224,7 @@ struct TaskHierarchyTests {
                     let page = try await api.page(projectID: "work:p", parentLogicalSessionID: "logical:p")
                     #expect(accepted)
                     #expect(page.tasks.first?.logicalSessionId == "logical:c")
+                    #expect(page.tasks.first?.sortAt == "2026-12-22")
                 } catch ClientConnectionError.invalidResponse {
                     #expect(!accepted)
                 }

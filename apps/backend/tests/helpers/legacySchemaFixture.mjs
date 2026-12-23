@@ -15,6 +15,7 @@ function legacyDefinitions() {
     const names = new Set(tables.map(o => o.name));
     const dependencies = objects.filter(o => o.type !== "table" &&
       (names.has(o.tbl_name) || o.name === "task_presentation" || o.name === "artifact_pin_released"
+        || o.name === "state_sync_turn_insert" || o.name === "state_sync_turn_status"
         || (o.tbl_name === "session_items" && /task_id/.test(o.sql))));
     definitions = { tables, dependencies };
     return definitions;
@@ -58,7 +59,11 @@ export function prepareLegacySchemaFixture(db) {
   if (raw.isTransaction && fk) throw new Error("Cannot prepare a legacy fixture inside an FK-enabled transaction");
   raw.exec("PRAGMA foreign_keys=OFF; PRAGMA legacy_alter_table=ON; SAVEPOINT legacy_fixture");
   try {
-    raw.exec(`DROP TABLE session_cleanup_items;
+    raw.exec(`DROP TRIGGER IF EXISTS session_sort_formal;
+      DROP TRIGGER IF EXISTS state_sync_user_message;
+      DROP TRIGGER IF EXISTS state_sync_turn_insert;
+      DROP TRIGGER IF EXISTS state_sync_turn_status;
+      DROP TABLE session_cleanup_items;
       DROP TABLE store_write_receipt_owners;
       DROP TRIGGER IF EXISTS artifact_pin_released;
       DROP TRIGGER IF EXISTS queue_add; DROP TRIGGER IF EXISTS queue_release;

@@ -192,7 +192,8 @@ export class SessionMutationRepository {
           input.cwd ?? null, input.status ?? "running", input.progress ?? 0,
           input.summary ?? "", input.accent ?? "cyan", now, now,
           reservation?.archived ?? (input.archived ? 1 : 0), reservation?.pinned ?? (input.pinned ? 1 : 0),
-          input.sortOrder ?? null, input.activeChoiceJson ?? null, JSON.stringify(input.raw ?? {}),
+          input.sortOrder ?? this.nextTopSortOrder(Boolean(reservation?.archived ?? input.archived)),
+          input.activeChoiceJson ?? null, JSON.stringify(input.raw ?? {}),
           input.projectId ?? null, sessionKind, reservation?.role_id ?? input.agentId ?? null
         ]
       );

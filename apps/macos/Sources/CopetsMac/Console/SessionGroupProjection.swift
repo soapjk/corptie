@@ -109,9 +109,10 @@ func makeSessionGroups(
         let session = row.session
         guard session.isVisibleInSessionList, session.hasValidProductClassification,
               SessionCategory(session: session) == category else { continue }
-        candidates.append((row, session, session.lastMessageAt ?? session.updatedAt))
+        candidates.append((row, session, session.sortAt ?? ""))
     }
     candidates.sort { left, right in
+        if (left.session.pinned == true) != (right.session.pinned == true) { return left.session.pinned == true }
         if left.timestamp != right.timestamp { return left.timestamp > right.timestamp }
         return left.row.id < right.row.id
     }

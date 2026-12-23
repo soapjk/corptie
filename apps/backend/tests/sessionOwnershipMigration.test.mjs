@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { canonicalJson, verifyStartupReceipt } from "../src/contracts/projectSessionStartupReceipt.mjs";
 import { buildProjectSessionContext } from "../src/application/projectSessionContext.mjs";
 import { startupAllocationSql } from "../src/store/startupAllocationSql.mjs";
+import { EXPECTED_SCHEMA_VERSION } from "../src/store/schemaVersion.mjs";
 import { loadMigrationSteps } from "../src/store/migrations/runVersionedMigrations.mjs";
 import { inspectSessionOwnershipCutover } from "../src/store/sessionOwnershipCutover.mjs";
 import { SessionMutationRepository } from "../src/store/repositories/sessionMutationRepository.mjs";
@@ -13,7 +14,7 @@ import { baselineSql } from "../../../scripts/database-upgrades/baselines.mjs";
 import { addWorker, emptyDatabase, projectSeed, upgrade, v48 } from "./helpers/sessionIdentityFixture.mjs";
 
 function assertFinalSchema(db) {
-  assert.equal(db.get("PRAGMA user_version").user_version,49);
+  assert.equal(db.get("PRAGMA user_version").user_version,EXPECTED_SCHEMA_VERSION);
   assert.equal(db.get("PRAGMA foreign_keys").foreign_keys,1);
   assert.equal(db.get("PRAGMA integrity_check").integrity_check,"ok");
   assert.deepEqual(db.all("PRAGMA foreign_key_check"),[]);

@@ -355,6 +355,7 @@ final class UnifiedCreationService: UnifiedCreationServing {
         var session = TaskSession.workspace(scope, owner: owner, project: result.projectId,
             title: body.title, role: body.mainRoleId, updated: receipt.updatedAt, status: "complete",
             parent: body.parentWorkerSessionId)
+        session.sortAt = receipt.updatedAt
         guard directory.target(projectID)?.transport === target.transport else { throw ClientConnectionError.invalidCredential }
         directory.accept(session)
         let capabilities = try await api.capabilities(sessionId: owner, includeWorkspace: true)

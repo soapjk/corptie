@@ -75,6 +75,7 @@ public struct ClientWorkerSession: Codable, Sendable, Identifiable, Equatable {
     public let mainAgentId: String?
     public let revision: Int?
     public let createdAt: String?
+    public let sortAt: String?
     public let title: String
     public let autoTitleEnabled: Bool
     public let coordinationEnabled: Bool
@@ -96,7 +97,7 @@ public struct ClientWorkerSession: Codable, Sendable, Identifiable, Equatable {
     public let processingSource: String?
 
     enum CodingKeys: String, CodingKey {
-        case priority, mainAgentId, revision, createdAt
+        case priority, mainAgentId, revision, createdAt, sortAt
         case processingSource, sessionPurpose
         case parentLogicalSessionId, parentWorkerSessionId, hierarchy, resourceVersion, coordinationEnabled, coordinationDispatches
         case logicalSessionId
@@ -108,6 +109,7 @@ public struct ClientWorkerSession: Codable, Sendable, Identifiable, Equatable {
         mainAgentId = try container.decodeIfPresent(String.self, forKey: .mainAgentId)
         revision = try container.decodeIfPresent(Int.self, forKey: .revision)
         createdAt = try container.decodeIfPresent(String.self, forKey: .createdAt)
+        sortAt = try container.decodeIfPresent(String.self, forKey: .sortAt)
         sessionPurpose = try container.decodeIfPresent(SessionPurpose.self, forKey: .sessionPurpose)
         processingSource = try container.decodeIfPresent(String.self, forKey: .processingSource)
         parentWorkerSessionId = try container.decodeIfPresent(String.self, forKey: .parentWorkerSessionId)
@@ -161,6 +163,9 @@ public struct ClientSession: Codable, Sendable, Identifiable, Equatable {
     public let lastReadMessageSequence: Int
     /// Durable user or formal assistant reply time; excludes tool and stream updates.
     public let lastMessageAt: String?
+    /// Host activity time is independent of metadata and progress updates.
+    public let sortAt: String?
+    public let pinned: Bool
     public let updatedAt: String
 
     public let sessionPurpose: SessionPurpose?
@@ -171,7 +176,7 @@ public struct ClientSession: Codable, Sendable, Identifiable, Equatable {
         case archived, lifecycleState, parentLogicalSessionId, routingVersion, bindingId
         case id, logicalSessionId, title, projectId, workerSessionId, sessionKind, executionStatus, activityStatus, summary
         case hasRunningRequestShadow, runningRequestShadowCount, superAgentEnabled, superAgentRevision, activeScheduledTaskCount
-        case lastAgentMessageSequence, lastReadMessageSequence, lastMessageAt, updatedAt, verificationPause, executionTurn
+        case lastAgentMessageSequence, lastReadMessageSequence, lastMessageAt, sortAt, pinned, updatedAt, verificationPause, executionTurn
     }
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -215,6 +220,8 @@ public struct ClientSession: Codable, Sendable, Identifiable, Equatable {
         lastAgentMessageSequence = try container.decodeIfPresent(Int.self, forKey: .lastAgentMessageSequence) ?? 0
         lastReadMessageSequence = try container.decodeIfPresent(Int.self, forKey: .lastReadMessageSequence) ?? 0
         lastMessageAt = try container.decodeIfPresent(String.self, forKey: .lastMessageAt)
+        sortAt = try container.decodeIfPresent(String.self, forKey: .sortAt)
+        pinned = try container.decodeIfPresent(Bool.self, forKey: .pinned) == true
         updatedAt = try container.decode(String.self, forKey: .updatedAt)
     }
 

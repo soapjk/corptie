@@ -35,7 +35,7 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
   const [reveal, setReveal] = useState<Reveal>()
   const [order, sort] = useState<Order>(() => {
     const v = localStorage.getItem('console.workOutline.sort')
-    return v === 'updated' || v === 'name' ? v : 'standard'
+    return v === 'standard' || v === 'name' ? v : 'updated'
   })
   const [mode, setMode] = useState<Mode>(() => {
     const v = localStorage.getItem('console.navigationMode')
@@ -200,8 +200,9 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
       const id = scoped(scope, raw)
       seedDraft(id, message)
       attempt.current = null
+      const createdAt = new Date().toISOString()
       const item = sessionRow(creatingOn, { id: raw, title: input.title, projectId: input.projectId, roleId: input.agentId,
-        sessionKind: input.projectId ? 'worker' : 'assistantChat', updatedAt: new Date().toISOString() })
+        sessionKind: input.projectId ? 'worker' : 'assistantChat', updatedAt: createdAt, sortAt: createdAt })
       let warning = ''
       if (permission) {
         try { await api.initialPermissions(id, permission) }

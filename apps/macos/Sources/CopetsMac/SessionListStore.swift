@@ -189,7 +189,7 @@ final class SessionRowModel: ObservableObject, Identifiable {
         var next = session
         next.timelineRevision = patch.session.timelineRevision
         next.summary = patch.session.summary
-        if session.lastMessageAt != nil { next.updatedAt = patch.session.updatedAt }
+        next.updatedAt = patch.session.updatedAt
         guard next == patch.session else { return false }
         changedFields = patch.changedFields
         session = next
@@ -332,9 +332,9 @@ final class SessionIndexStore: ObservableObject {
             }
             unread(old, delta: -1); unread(new, delta: 1)
             processingAssistant(old, delta: -1); processingAssistant(new, delta: 1)
-            if old?.lastMessageAt != new?.lastMessageAt || old?.projectId != new?.projectId
+            if old?.sortAt != new?.sortAt || old?.pinned != new?.pinned || old?.projectId != new?.projectId
                 || old?.workerSessionId != new?.workerSessionId || old?.archived != new?.archived { activityChanged = true }
-            if old?.title != new?.title || old?.updatedAt != new?.updatedAt
+            if old?.title != new?.title
                 || old?.roleId != new?.roleId
                 || old?.resolvedSessionKind != new?.resolvedSessionKind
                 || old?.isVisibleInSessionList != new?.isVisibleInSessionList

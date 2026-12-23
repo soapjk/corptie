@@ -116,7 +116,7 @@ struct UnifiedConsoleView: View {
     @State private var navigationModeValue = CorptieAppEnvironment.userDefaults.string(
         forKey: "console.navigationCard.navigationMode") ?? ConsoleNavigationMode.projectOutline.rawValue
     @State private var outlineSortValue = CorptieAppEnvironment.userDefaults.string(
-        forKey: "console.workOutline.sort") ?? ProjectOutlineSort.standard.rawValue
+        forKey: "console.workOutline.sort") ?? ProjectOutlineSort.initial.rawValue
     var navigationModeRawValue: String {
         get { navigationModeValue }
         nonmutating set {
@@ -193,7 +193,7 @@ struct UnifiedConsoleView: View {
             object: CorptieAppEnvironment.userDefaults)) { _ in
             let defaults = CorptieAppEnvironment.userDefaults
             let mode = defaults.string(forKey: "console.navigationCard.navigationMode") ?? ConsoleNavigationMode.projectOutline.rawValue
-            let sort = defaults.string(forKey: "console.workOutline.sort") ?? ProjectOutlineSort.standard.rawValue
+            let sort = defaults.string(forKey: "console.workOutline.sort") ?? ProjectOutlineSort.initial.rawValue
             if navigationModeValue != mode { navigationModeValue = mode }
             if outlineSortValue != sort { outlineSortValue = sort }
         }
@@ -444,7 +444,7 @@ struct UnifiedConsoleView: View {
     }
 
     var outlineSort: ProjectOutlineSort {
-        ProjectOutlineSort(rawValue: outlineSortRaw) ?? .standard
+        ProjectOutlineSort(rawValue: outlineSortRaw) ?? .initial
     }
 
     var outlineOptionsMenu: some View {

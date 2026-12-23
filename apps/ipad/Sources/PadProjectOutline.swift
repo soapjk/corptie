@@ -298,7 +298,7 @@ private struct PadDeviceProjection: View {
                 if !source.isPrimary { primary.retireSyncedCreations(remote: workspace, connection: connection) }
                 source.rows = PadDeviceRows(workspace: workspace, sort: sort, searchText: search,
                     showingArchived: archive, archivedSessions: source.archived,
-                    isPhone: UIDevice.current.userInterfaceIdiom == .phone, focusedProject: focused,
+                    focusedProject: focused,
                     expandedParentIDs: source.expandedParents, creatingSessionIDs: input.creating)
                 revealSelectedChild()
             }
@@ -371,7 +371,7 @@ struct PadProjectOutline: View {
     let review: (PadOutlineDevice, ClientWorkerSession, String) -> Bool
     var focusedProject: ClientProject?
     let openAccount: () -> Void
-    @AppStorage("corptie.mobile.projectOutlineSort") private var sortRaw = PadOutlineSort.standard.rawValue
+    @AppStorage("corptie.mobile.projectOutlineSort") private var sortRaw = PadOutlineSort.initial.rawValue
     @AppStorage("corptie.mobile.projectOutlineView") private var viewMode = "groups"
     @State private var activeSwipeID: String?
     @State private var activeDeviceBadge: Namespace.ID?
@@ -390,7 +390,7 @@ struct PadProjectOutline: View {
     }
     private var hostName: String { connection.connectedCloudMacName ?? connection.address }
     private var phoneFonts: PadPhoneTypography { PadPhoneTypography(dynamicTypeSize) }
-    private var sort: PadOutlineSort { PadOutlineSort(rawValue: sortRaw) ?? .standard }
+    private var sort: PadOutlineSort { PadOutlineSort(rawValue: sortRaw) ?? .initial }
     private var hasSearch: Bool { !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var isPhone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
     private var creationSource: PadOutlineDevice? {
@@ -468,8 +468,7 @@ struct PadProjectOutline: View {
             } else { roots.append(item) }
         }
         let sorted = sort.ordered(roots, id: { $0.id }, title: { $0.value.title },
-            updatedAt: { isPhone ? "" : $0.value.updatedAt },
-            activityAt: { isPhone ? $0.source.workspace.phoneMessageTime($0.value) : $0.value.lastMessageAt })
+            sortAt: { $0.source.workspace.sessionSortTime($0.value) }, pinned: { $0.value.pinned })
         guard !children.isEmpty else { return sorted }
         var result: [PadOutlineItem<ClientSession>] = []
         func append(_ row: PadOutlineItem<ClientSession>) {
@@ -644,7 +643,7 @@ struct PadProjectOutline: View {
                 } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }
                 .corptieIconMenuStyle()
                 .accessibilityLabel("更多")
-                .accessibilityValue(viewTitle + " · " + sortTitle(sort))
+                .accessibilityValue(viewTitle + " · " + PadL10n(sort.title))
                 .accessibilityIdentifier("project-outline-more")
             }
             .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
@@ -715,14 +714,10 @@ struct PadProjectOutline: View {
         .pickerStyle(.inline)
     }
 
-    private func sortTitle(_ mode: PadOutlineSort) -> String {
-        isPhone && mode == .updated ? PadL10n("消息时间") : PadL10n(mode.title)
-    }
-
     private var sortOptions: some View {
         Picker("排序方式", selection: $sortRaw) {
             ForEach(PadOutlineSort.allCases, id: \.rawValue) { mode in
-                Text(sortTitle(mode)).tag(mode.rawValue)
+                Text(PadL10n(mode.title)).tag(mode.rawValue)
             }
         }
         .pickerStyle(.inline)
@@ -763,7 +758,7 @@ struct PadProjectOutline: View {
             Menu { sortOptions } label: { PlatformProjectOutlineToolbarGlyph(symbol: "arrow.up.arrow.down") }
             .platformProjectOutlineToolbarControl()
             .accessibilityLabel("排序方式")
-            .accessibilityValue(sortTitle(sort))
+            .accessibilityValue(PadL10n(sort.title))
             .accessibilityIdentifier("project-outline-sort")
             Menu { viewOptions } label: {
                 PlatformProjectOutlineToolbarGlyph(

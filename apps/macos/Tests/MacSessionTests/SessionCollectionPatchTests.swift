@@ -153,6 +153,40 @@ struct SessionCollectionPatchTests {
         #expect(index.sidebarRevision > revision)
     }
 
+    @Test func newRunningWorkerPrecedesMessagesAndOnlyRealTransitionsChangeItsPosition() async throws {
+        let index = SessionIndexStore()
+        let planner = ConsoleSidebarPlanner()
+        let now = try Date.ISO8601FormatStyle().parse("2026-12-19T12:00:00Z")
+        var sessions = (0..<8).map { i in
+            makeSession(id: "s\(i)", sessionKind: .worker, workerSessionId: "t\(i)", projectId: "p",
+                        lastMessageAt: "2026-12-19T08:00:0\(i)Z")
+        }
+        sessions.append(makeSession(id: "new", sessionKind: .worker, workerSessionId: "new", projectId: "p",
+                                    status: .running, updatedAt: "2026-12-19T09:00:00Z"))
+        func visible() async -> [String]? {
+            let request = ConsoleSidebarRequest(sessionRevision: index.sidebarRevision, entityRevision: 1,
+                deviceRevision: 0, sort: .initial, archive: false, flat: false, discussionTitle: "")
+            let snapshot = await planner.prepare(request, orderedIDs: index.orderedIDs,
+                                                 lookup: index.taskSessionLookup, tasks: [], now: now)
+            return snapshot?.projects["p"]?.visibleRoots
+        }
+        index.replaceAll(with: sessions)
+        let initial = await visible()
+        #expect(initial?.first == "new")
+        #expect(initial?.last == "s0")
+        let revision = index.sidebarRevision
+        sessions[0].updatedAt = "2026-12-19T10:00:00Z"
+        index.replaceAll(with: sessions)
+        #expect(index.sidebarRevision == revision)
+        sessions[0].executionStatus = "blocked"
+        sessions[0].sortAt = "2026-12-19T10:01:00Z"
+        index.replaceAll(with: sessions)
+        #expect(index.sidebarRevision > revision)
+        let afterWait = await visible()
+        #expect(afterWait?.first == "s0")
+        #expect(afterWait?.dropFirst().first == "new")
+    }
+
     @Test func sidebarRefreshesOnRenameAndReparentButSkipsStreamingText() async {
         let index = SessionIndexStore()
         var row = makeSession(id: "one", sessionKind: .worker, workerSessionId: "t", projectId: "p", status: .running,
@@ -1350,6 +1384,7 @@ private func makeSession(
         suggestedPrompt: nil,
         activityStatus: nil,
         updatedAt: updatedAt,
+        sortAt: lastMessageAt ?? updatedAt,
         lastMessageAt: lastMessageAt,
         lastAgentMessageSequence: lastAgentMessageSequence,
         lastReadMessageSequence: lastReadMessageSequence,

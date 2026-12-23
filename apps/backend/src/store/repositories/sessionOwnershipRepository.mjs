@@ -48,8 +48,8 @@ export function attachWorkerProjection(db, worker, sessionId, agentId, timestamp
 }
 
 export class SessionOwnershipRepository {
-  constructor({ selectOne, selectAll, getDatabase, runInTransaction, scheduleSave, ensureSessionLog, hierarchySummaries }) {
-    Object.assign(this, { selectOne, selectAll, getDatabase, runInTransaction, scheduleSave, ensureSessionLog, hierarchySummaries });
+  constructor({ selectOne, selectAll, getDatabase, runInTransaction, scheduleSave, ensureSessionLog, hierarchySummaries, nextTopSortOrder }) {
+    Object.assign(this, { selectOne, selectAll, getDatabase, runInTransaction, scheduleSave, ensureSessionLog, hierarchySummaries, nextTopSortOrder });
   }
 
   get db() { return this.getDatabase(); }
@@ -92,8 +92,8 @@ export class SessionOwnershipRepository {
       }
       const roleId = reservation?.role_id ?? agentId;
       db.run(`INSERT INTO sessions(id,title,agent,provider,status,created_at,updated_at,
-        project_id,session_kind,agent_id) VALUES(?,?,?,?,'idle',?,?,?,?,?)`,
-      [logicalSessionId,title.trim(),roleId ?? 'Agent',providerId,now,now,projectId,sessionKind,roleId]);
+        project_id,session_kind,agent_id,sort_order) VALUES(?,?,?,?,'idle',?,?,?,?,?,?)`,
+      [logicalSessionId,title.trim(),roleId ?? 'Agent',providerId,now,now,projectId,sessionKind,roleId,this.nextTopSortOrder()]);
       this.ensureSessionLog(logicalSessionId);
     });
     this.scheduleSave();
@@ -308,14 +308,14 @@ export class SessionOwnershipRepository {
       throw Object.assign(new Error('INVALID_SESSION_PAGE'), { statusCode: 400 });
     const completed = query.get('includeCompleted') !== 'false', archived = query.get('includeArchived') === 'true';
     const queryHash = createHash('sha256').update(JSON.stringify([projectId,parent,search,completed,archived])).digest('hex');
-    let after = '';
+    let cursor = null;
     if (query.has('cursor')) {
       try {
         if (!/^[A-Za-z0-9_-]{1,2048}$/.test(query.get('cursor'))) throw new Error();
-        const cursor = JSON.parse(Buffer.from(query.get('cursor'), 'base64url').toString('utf8'));
-        if (cursor.queryHash !== queryHash || typeof cursor.after !== 'string' || !cursor.after || cursor.after.length > 512)
+        cursor = JSON.parse(Buffer.from(query.get('cursor'), 'base64url').toString('utf8'));
+        if (cursor.queryHash !== queryHash || typeof cursor.after !== 'string' || !cursor.after || cursor.after.length > 512
+            || typeof cursor.sortAt !== 'string' || !cursor.sortAt || cursor.sortAt.length > 64)
           throw new Error();
-        after = cursor.after;
       } catch { throw Object.assign(new Error('INVALID_SESSION_CURSOR'), { statusCode: 400 }); }
     }
     const fields = `l.logical_session_id AS id,l.logical_session_id AS workerSessionId,
@@ -325,7 +325,7 @@ export class SessionOwnershipRepository {
       l.session_kind AS sessionKind,l.routing_version AS routingVersion,l.role_id AS mainAgentId,
       l.priority,l.auto_title_enabled AS autoTitleEnabled,l.coordination_enabled AS coordinationEnabled,
       l.created_at AS createdAt,l.updated_at AS updatedAt,l.revision,l.ownership_revision AS ownershipRevision,
-      l.archived,COALESCE(s.status,l.execution_status) AS executionStatus`;
+      s.sort_at AS sortAt,l.archived,COALESCE(s.status,l.execution_status) AS executionStatus`;
     const source = `FROM logical_sessions l JOIN sessions s ON s.id=l.legacy_session_id
       WHERE l.project_id=? AND s.project_id=l.project_id AND s.session_kind='worker' AND ${workerSessionSQL("l")}
       AND l.deleted_at IS NULL AND s.deleted_at IS NULL AND l.creation_state='ready'
@@ -335,8 +335,10 @@ export class SessionOwnershipRepository {
       ${completed ? '' : "AND l.lifecycle_state<>'done'"}
       ${search && !parent ? '' : 'AND l.parent_logical_session_id IS ?'}
       ${search ? 'AND instr(lower(l.title),lower(?))>0' : ''}
-      AND l.logical_session_id>? ORDER BY l.logical_session_id LIMIT ?`,
-      [projectId,...(search && !parent ? [] : [parent]),...(search ? [search] : []),after,limit+1]);
+      ${cursor ? 'AND (s.sort_at<? OR (s.sort_at=? AND l.logical_session_id>?))' : ''}
+      ORDER BY s.sort_at DESC,l.logical_session_id LIMIT ?`,
+      [projectId,...(search && !parent ? [] : [parent]),...(search ? [search] : []),
+        ...(cursor ? [cursor.sortAt,cursor.sortAt,cursor.after] : []),limit+1]);
     const hasMore = rows.length > limit, page = rows.slice(0,limit);
     const parentIds = parent ? [parent] : page.map(row => row.parentLogicalSessionId).filter(Boolean);
     const returned = new Set(page.map(row => row.logicalSessionId));
@@ -359,6 +361,7 @@ export class SessionOwnershipRepository {
     return { schemaVersion: 1, scope: { projectId, parentLogicalSessionId: parent,
       mode: search ? 'search' : parent ? 'children' : 'roots', queryHash },
       workerSessions: page.map(present), ancestors: ancestors.map(present), hasMore,
-      nextCursor: hasMore ? Buffer.from(JSON.stringify({queryHash,after:page.at(-1).logicalSessionId})).toString('base64url') : null };
+      nextCursor: hasMore ? Buffer.from(JSON.stringify({queryHash,sortAt:page.at(-1).sortAt,
+        after:page.at(-1).logicalSessionId})).toString('base64url') : null };
   }
 }

@@ -568,6 +568,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         var active = session
         active.workerSessionId = tasks[1].id; active.projectId = second.id
         active.lastMessageAt = "2026-12-01"
+        active.sortAt = active.lastMessageAt
         await prepare(3, .updated, [second, first], sessions: [active])
         XCTAssertEqual(store.prepared.projects.map(\.id), [first.id, second.id])
         XCTAssertEqual(store.prepared.projectRowsByProjectID[first.id]?.allRows.map(\.id), [tasks[1].id, tasks[0].id])

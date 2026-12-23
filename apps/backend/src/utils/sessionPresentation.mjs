@@ -18,6 +18,7 @@ export function mergeStoredSessionPresentation(session, stored) {
     archived: stored.archived,
     pinned: stored.pinned,
     sortOrder: stored.sortOrder,
+    sortAt: stored.sortAt,
     suggestedOptions: stored.suggestedOptions ?? session.suggestedOptions ?? null,
     external: {
       ...(session.external ?? {}),

@@ -20,6 +20,7 @@ test('three levels of native workers preserve Work, paginate scoped children and
   const leaf = worker(f,'leaf',child);
   const sibling = worker(f,'sibling',root);
   const discussion = worker(f,'discussion',null,{ sessionKind: 'projectChat' });
+  assert.ok(seed.getSession(sibling.id).sortOrder < seed.getSession(child.id).sortOrder);
   assert.equal(root.workerSessionId,root.logicalSessionId);
   assert.equal(root.parentLogicalSessionId,null);
   assert.equal('resourceKind' in root,false);
@@ -27,11 +28,14 @@ test('three levels of native workers preserve Work, paginate scoped children and
   assert.deepEqual(seed.sessionAssociationIssues(),[]);
   assert.deepEqual(seed.readOwnedSessionHierarchyPage(project.id).workerSessions.map(row => row.logicalSessionId),[root.logicalSessionId]);
   const options = [['parentLogicalSessionId',root.logicalSessionId],['limit','1']];
+  seed.appendSessionEvent({eventId:'first:input',sessionId:sibling.id,type:'SessionUserMessageCreated',
+    payload:{},createdAt:'2099-01-01T10:00:00Z'});
   const first = seed.readOwnedSessionHierarchyPage(project.id,options);
-  assert.equal(first.workerSessions[0].logicalSessionId,child.logicalSessionId);
+  assert.equal(first.workerSessions[0].logicalSessionId,sibling.logicalSessionId);
+  assert.equal(first.workerSessions[0].sortAt,'2099-01-01T10:00:00.000Z');
   assert.equal(first.hasMore,true);
   const second = seed.readOwnedSessionHierarchyPage(project.id,[...options,['cursor',first.nextCursor]]);
-  assert.equal(second.workerSessions[0].logicalSessionId,sibling.logicalSessionId);
+  assert.equal(second.workerSessions[0].logicalSessionId,child.logicalSessionId);
   assert.equal(second.hasMore,false);
   assert.doesNotMatch(JSON.stringify(second),/providerSessionId|providerThread|permissionSnapshot|boundCwd/);
   assert.throws(() => seed.readOwnedSessionHierarchyPage(project.id,[['cursor',first.nextCursor]]),/INVALID_SESSION_CURSOR/);

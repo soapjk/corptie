@@ -209,6 +209,7 @@ export function createStoreRepositories({ getDatabase, getSshWorkspaces, environ
     });
     const sessionOwnershipRepository = new SessionOwnershipRepository({
       getDatabase,
+      nextTopSortOrder: () => sessionMutationRepository.nextTopSortOrder(),
       hierarchySummaries: ids => workerSessionHierarchyRepository.hierarchySummaries(ids),
       ensureSessionLog: (...args) => ports.ensureSessionLog(...args),
       selectOne: (...args) => ports.selectOne(...args),
