@@ -149,6 +149,14 @@ test("one device switch grants only live SSH workspaces and disconnects active s
         assert.equal(identity.deviceId, authenticate().deviceId);
         return { owner, input, provider, principal: identity.deviceId };
       },
+      projectCommand(identity, projectId, action, input, authenticate) {
+        assert.equal(identity.sshWorkspace, true);
+        assert.equal(identity.deviceId, authenticate().deviceId);
+        return { projectId, action, name: input.name, principal: identity.deviceId };
+      },
+      manageChat(id, action, input, authenticate) {
+        return { id, action, title: input.title, principal: authenticate().deviceId };
+      },
       projectWorkerSessionOptions: async (identity, projectId, query) => ({ projectId, providerId: query.get("providerId"), principal: identity.deviceId }),
       createProjectWorkerSession: async (identity, projectId, input, authenticate) => {
         assert.equal(identity.deviceId, authenticate().deviceId);
@@ -247,6 +255,14 @@ test("one device switch grants only live SSH workspaces and disconnects active s
   assert.equal(workspace.scope, "workspace");
   assert.equal(workspace.deviceIcon, await localDeviceIcon);
   assert.ok(workspace.principalId);
+  const updateProject = path + "/work:first/update";
+  const renameChat = path.replace(/projects$/, "chats/chat:first/rename");
+  assert.deepEqual(await mac.call(updateProject, { name: "Edited" }, phone, workspace.principalId),
+    { status: 202, body: { projectId: "work:first", action: "update", name: "Edited", principal: workspace.principalId } });
+  assert.deepEqual(await mac.call(renameChat, { title: "Title" }, phone, workspace.principalId),
+    { status: 200, body: { id: "chat:first", action: "rename", title: "Title", principal: workspace.principalId } });
+  assert.equal((await mac.call(updateProject, { name: "Denied" }, phone, principal)).status, 403);
+  assert.equal((await mac.call(renameChat, { title: "Denied" }, other, workspace.principalId)).status, 403);
   const created = await mac.call(path + "/create", { name: "on A" }, phone);
   assert.deepEqual(created, { status: 202, body: { project: "on A", principal: workspace.principalId } });
   assert.ok((await mac.call(path + "/create", { name: "other" }, other)).status >= 400);
@@ -351,6 +367,18 @@ test("the workspace relay permits the scoped conversation surface only", () => {
   assert.equal(workspacePath("DELETE", "/client/v1/sessions/logical:one/messages"), false);
   assert.equal(workspacePath("POST", "/client/v1/projects/p/session-hierarchy"), false);
   assert.equal(workspacePath("POST", "/client/v1/projects/%2e%2e/worker-sessions"), false);
+  for (const route of ["management", "deletion", "startup-recovery"]) {
+    assert.equal(workspacePath("GET", "/client/v1/sessions/logical:one/" + route), true);
+  }
+  for (const route of ["archive", "delete", "startup-recovery"]) {
+    assert.equal(workspacePath("POST", "/client/v1/sessions/logical:one/" + route), true);
+    assert.equal(workspacePath("POST", "/client/v1/sessions/a%2Fb/" + route), false);
+  }
+  assert.equal(workspacePath("POST", "/client/v1/worker-sessions/logical:one/restart"), true);
+  assert.equal(workspacePath("GET", "/client/v1/worker-session-deletion-operations/job"), true);
+  assert.equal(workspacePath("POST", "/client/v1/chats/chat:one/delete"), true);
+  assert.equal(workspacePath("GET", "/client/v1/chats/chat:one/delete"), false);
+  assert.equal(workspacePath("POST", "/client/v1/session-cleanups"), false);
   assert.equal(workspacePath("POST", "/client/v1/projects/p/delete"), false);
   assert.equal(workspacePath("POST", "/internal/client-devices/share-host"), false);
 });

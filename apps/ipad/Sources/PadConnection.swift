@@ -15,7 +15,6 @@ final class PadPairedHosts {
     private let defaults: UserDefaults
     private let key = "corptie.mobile.pairedLANHosts"
     private(set) var addresses: [String: String]
-    private(set) var projectRevisions: [String: Int] = [:]
     private var deviceIcons: [String: DeviceIcon] = [:]
 
     func icon(for id: String) -> DeviceIcon? { deviceIcons[PadWorkspaceDevice.key(id)] }
@@ -25,8 +24,6 @@ final class PadPairedHosts {
         let key = PadWorkspaceDevice.key(id)
         if deviceIcons[key] != icon { deviceIcons[key] = icon }
     }
-
-    func refreshProjects(on hostID: String) { projectRevisions[hostID, default: 0] += 1 }
 
     @ObservationIgnored private var sessions: [String: PadConnection] = [:]
 
@@ -261,7 +258,7 @@ final class PadConnection {
 
     func observeSharedHosts() async {
         let scope = automationNotificationScope
-        if phoneScope == nil || sharedHostsOwner != scope { sharedHosts = [] }
+        if sharedHostsOwner != scope { sharedHosts = [] }
         sharedHostsOwner = scope
         discoveringSharedHosts = true
         guard connected else { return }

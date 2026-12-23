@@ -44,7 +44,7 @@
 		6BCA6D834AC3E714C5265006 /* ComposerPlaceholderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A355B466756E88DBB021921 /* ComposerPlaceholderTests.swift */; };
 		6C4D891CDB0C629EC7BB49F4 /* PadWorkspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = D74723A4F488D827E4C0CBAA /* PadWorkspace.swift */; };
 		78B01C97518BDA6748125E6B /* PadStandardTimelineFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = F93606752F75DB372EDE86CA /* PadStandardTimelineFixture.swift */; };
-		88CE4B3D38B40D6865094B33 /* PadTaskCreationSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E6C8CFCD0976EDE49F48DA /* PadTaskCreationSheet.swift */; };
+		88CE4B3D38B40D6865094B33 /* PadConversationCreationPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E6C8CFCD0976EDE49F48DA /* PadConversationCreationPage.swift */; };
 		8BA92F35F810762B4783C169 /* PadWorktreeManagementView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 42AD03735DA3F5793C72C028 /* PadWorktreeManagementView.swift */; };
 		A0CD00000000000000000001 /* PadWorktreeMarkdownSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0CD00000000000000000002 /* PadWorktreeMarkdownSheet.swift */; };
 		8E749F6C19EAF2D838959569 /* CorptieClientCore in Frameworks */ = {isa = PBXBuildFile; productRef = A4FC864CD6AC273B7D6D4DAC /* CorptieClientCore */; };
@@ -152,7 +152,7 @@
 		CFC8B0D135AFE387173FC661 /* StandardTimelineLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StandardTimelineLayoutTests.swift; sourceTree = "<group>"; };
 		D26DE1F228EA088DD6BAC839 /* PadTaskCreationState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadTaskCreationState.swift; sourceTree = "<group>"; };
 		8E9B1952D03A4BE2D148CB22 /* PadConversationCreation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadConversationCreation.swift; sourceTree = "<group>"; };
-		D2E6C8CFCD0976EDE49F48DA /* PadTaskCreationSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadTaskCreationSheet.swift; sourceTree = "<group>"; };
+		D2E6C8CFCD0976EDE49F48DA /* PadConversationCreationPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadConversationCreationPage.swift; sourceTree = "<group>"; };
 		D37BB4FB57B211895A177B49 /* PadThreadMetaView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadThreadMetaView.swift; sourceTree = "<group>"; };
 		D74723A4F488D827E4C0CBAA /* PadWorkspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadWorkspace.swift; sourceTree = "<group>"; };
 		D7975CBE598087E4B97F86D1 /* PadMessageImages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadMessageImages.swift; sourceTree = "<group>"; };
@@ -262,7 +262,7 @@
 				3C062FC034BEA6052B09D09B /* PadStandardTimeline.swift */,
 				F93606752F75DB372EDE86CA /* PadStandardTimelineFixture.swift */,
 				1033DC7A5600D936A245B867 /* PadStandardTimelinePolicy.swift */,
-				D2E6C8CFCD0976EDE49F48DA /* PadTaskCreationSheet.swift */,
+				D2E6C8CFCD0976EDE49F48DA /* PadConversationCreationPage.swift */,
 				D26DE1F228EA088DD6BAC839 /* PadTaskCreationState.swift */,
 				8E9B1952D03A4BE2D148CB22 /* PadConversationCreation.swift */,
 				D37BB4FB57B211895A177B49 /* PadThreadMetaView.swift */,
@@ -496,7 +496,7 @@
 				1EBB72F8E52A87B43E6E8DBA /* PadStandardTimeline.swift in Sources */,
 				78B01C97518BDA6748125E6B /* PadStandardTimelineFixture.swift in Sources */,
 				E815B623E222841A470DB377 /* PadStandardTimelinePolicy.swift in Sources */,
-				88CE4B3D38B40D6865094B33 /* PadTaskCreationSheet.swift in Sources */,
+				88CE4B3D38B40D6865094B33 /* PadConversationCreationPage.swift in Sources */,
 				E62B0AE5B1795725822F7D76 /* PadTaskCreationState.swift in Sources */,
 				8E9B1952D03A4BE2D148CB21 /* PadConversationCreation.swift in Sources */,
 				25F551E1B2B000CDFB3D4FF4 /* PadThreadMetaView.swift in Sources */,

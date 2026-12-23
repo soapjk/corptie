@@ -333,7 +333,7 @@ struct PadStateTests {
             .deletingLastPathComponent().appendingPathComponent("Sources")
         let app = try String(contentsOf: sources.appendingPathComponent("CorptieMobileApp.swift"), encoding: .utf8)
         let compact = app.components(separatedBy: "private func compactWorkspace(")[1]
-            .components(separatedBy: "private func openCompactSession(")[0]
+            .components(separatedBy: "private func select(_ source: PadOutlineDevice,")[0]
         #expect(compact.components(separatedBy: ".padWorkspaceNavigationBackground()").count - 1 == 3)
         let root = compact.components(separatedBy: ".navigationDestination(")[0]
         #expect(root.contains(".safeAreaInset(edge: .bottom, spacing: 0) { phoneBar?(bottomSafeArea) }"))
@@ -391,7 +391,13 @@ struct PadStateTests {
         #expect(!app.contains("suppressOutlineTapUntil"))
         #expect(!app.contains("outlineDragActive"))
         #expect(!gesture.contains("onAttachmentChange?(scroll)"))
-        #expect(app.contains("navigationGesturesEnabled && compactPath.last == .detail(id)"))
+        let detailStart = try #require(app.range(of: "case .detail(let key, let id):"))
+        let detailEnd = try #require(app[detailStart.upperBound...].range(of: ".padWorkspaceNavigationBackground()"))
+        let route = String(app[detailStart.upperBound..<detailEnd.lowerBound])
+        #expect(route.contains("workbench.devices.first(where: { $0.id == key })"))
+        #expect(route.contains("inspector(source, id)"))
+        #expect(route.contains("CompactBackSwipe(enabled: navigationGesturesEnabled && compactPath.last == page)"))
+        #expect(route.contains("if compactPath.last == page { compactPath.removeLast() }"))
         let detailSwipe = app.components(separatedBy: "private struct CompactBackSwipe:")[1]
             .components(separatedBy: "/// Edge-only separation")[0]
         #expect(detailSwipe.contains("CompactPageSwipe(onBack: onBack, onOpenDetail: nil,"))

@@ -191,7 +191,6 @@ private struct PadOfflineProjects: View {
     let hostIDs: [String]
     @State private var pairing = false
     @State private var browsingProjects = false
-    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         if primary.disconnectedHost != nil && !browsingProjects {
@@ -201,175 +200,149 @@ private struct PadOfflineProjects: View {
         }
     }
 
+    @State private var controls = PadControlStore()
+
     private var projects: some View {
-        NavigationStack {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
+        WorkspaceView(connection: primary, workspace: workspace, compactOpenSessionRequest: 0,
+                      onOpenWorktrees: {}, openAutomation: { _, _ in }, offlineHostIDs: hostIDs)
+            .environment(controls)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                HStack {
                     if primary.restoringConnection {
                         ProgressView("正在恢复上次连接…")
                     } else {
                         Button("连接设备") { pairing = true }.buttonStyle(.corptieActionRow)
                     }
-                    ForEach(hostIDs.filter { primary.includesDevice($0) }, id: \.self) { id in
-                        if let address = PadPairedHosts.shared.addresses[id] {
-                            PadPairedHostProjects(hostID: id, address: address, query: "", sort: .standard,
-                                grouped: true, active: scenePhase == .active, gateway: primary, relayHost: nil)
-                                .id([id, address])
-                        }
+                    Spacer()
+                    if primary.phoneScope != nil {
+                        PadPhoneDeviceButton(connection: primary, workspace: workspace) { showDevices = true }
                     }
-                }.padding()
+                }.padding(.horizontal)
             }
-            .navigationTitle("项目")
-            .safeAreaInset(edge: .bottom, alignment: .trailing) {
-                if primary.phoneScope != nil {
-                    PadPhoneDeviceButton(connection: primary, workspace: workspace) { showDevices = true }
-                        .padding(.horizontal)
+            .sheet(isPresented: $showDevices) {
+                NavigationStack {
+                    PadDeviceSettingsView(connection: primary, workspace: workspace) { showDevices = false }
+                        .navigationTitle("设备管理")
+                        .navigationBarTitleDisplayMode(.inline)
                 }
             }
-            .navigationDestination(isPresented: $showDevices) {
-                PadDeviceSettingsView(connection: primary, workspace: workspace) { showDevices = false }
-                    .navigationTitle("设备管理")
-                    .navigationBarTitleDisplayMode(.inline)
-            }
             .sheet(isPresented: $pairing) { PairingView(connection: primary, close: { pairing = false }) }
-        }
     }
 }
 
 private enum CompactWorkspacePage: Hashable {
     case account
-    case conversation(String)
-    case detail(String)
+    case conversation(UUID, String)
+    case detail(UUID, String)
 }
 
 struct WorkspaceView: View {
-    @State private var detailPresentation = ConversationDetailPresentationRepository()
     let connection: PadConnection
     @Bindable var workspace: PadWorkspace
     let compactOpenSessionRequest: Int
     var phoneBar: ((CGFloat) -> PadPhoneBottomBar)? = nil
     let onOpenWorktrees: () -> Void
     let openAutomation: (String, ClientControlItem?) -> Void
-    private func onOpenAutomation(_ id: String) { openAutomation(id, nil) }
-    private func openScheduledTask(_ item: ClientControlItem) { openAutomation(item.id, item) }
     var navigationGesturesEnabled = true
     var focusedProject: ClientProject?
-    @State private var expandedProjectIDs = PadProjectExpansionStore().load()
+    var offlineHostIDs: [String]?
+    @State private var workbench = PadWorkbench()
+    @State private var expandedProjectIDs = Set<String>()
     @State private var isChatExpanded = PadProjectExpansionStore().loadChat()
-    @State private var creatingConversation = false
+    @State private var creationTarget: PadOutlineDevice?
+    @State private var creationParent: ClientWorkerSession?
     @State private var creationProjectID: String?
-    @State private var taskCreationRoute: PadTaskCreationRoute?
-    @State private var taskCreationStates: [String: PadTaskCreationState] = [:]
     @State private var compactPath: [CompactWorkspacePage] = []
     @State private var projectAvatars = PadProjectAvatarStore()
-    @State private var messageImages = PadMessageImageStore()
-    @State private var entityRoute: PadEntityRoute?
+    @Environment(PadControlStore.self) private var controls
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var primary: PadOutlineDevice? { workbench.devices.first(where: \.isPrimary) }
+    private var current: PadOutlineDevice? { workbench.selected ?? primary }
+    private var visibleDevices: [PadWorkspaceDevice] {
+        guard let offlineHostIDs else { return connection.visibleWorkspaceDevices }
+        let addresses = PadPairedHosts.shared.addresses
+        return offlineHostIDs.compactMap { id in
+            guard let address = addresses[id], connection.includesDevice(id) else { return nil }
+            return PadWorkspaceDevice(id: PadWorkspaceDevice.key(id), name: address,
+                                      route: .paired(serverID: id, fallback: nil))
+        }
+    }
+
+    private struct Directory: Equatable {
+        let scope: String
+        let devices: [PadWorkspaceDevice]
+    }
+
     var body: some View {
-        let commands = connection.projectCommands()
         GeometryReader { geometry in
-            // Preserve the conversation's minimum usable width. Narrower windows
-            // present the same pages one at a time instead of squeezing cards.
-            if creatingConversation {
-                PadConversationCreationPage(primary: connection, primaryWorkspace: workspace, primaryCommands: commands,
-                    primaryAvatars: projectAvatars, projectID: $creationProjectID, close: { creatingConversation = false },
-                    open: { id in
-                        creatingConversation = false
-                        openCompactSession(id)
-                    })
-                    .environment(\.compactCreationControls, geometry.size.width < ComposerToolbarDensity.collapseBelow)
-                    .safeAreaInset(edge: .bottom, spacing: 0) { phoneBar?(geometry.safeAreaInsets.bottom) }
-            } else if connection.phoneScope == nil, PadWorkspaceLayoutPolicy.showsPersistentOutlineSelection(
-                isRegularWidth: horizontalSizeClass == .regular,
-                width: geometry.size.width
-            ) {
-                HStack(spacing: 0) {
-                    projectColumn(
-                        commands,
-                        showsPersistentSelection: true,
-                        onOpenSession: { workspace.selection = $0 }
-                    )
-                        .frame(width: PadWorkspaceLayoutPolicy.outlineWidth)
-                        .background(PadNavigationColors.sidebar)
-                    Divider()
-                    conversationColumn
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    if let id = workspace.selection {
-                        Divider()
-                        PadConversationInspector(workspace: workspace, connection: connection, sessionID: id,
-                            onOpenAutomation: onOpenAutomation, entityCommands: commands, detailPresentation: detailPresentation)
-                            .id(id)
-                            .frame(width: PadWorkspaceLayoutPolicy.detailsWidth)
-                    }
+            let wide = connection.phoneScope == nil && PadWorkspaceLayoutPolicy.showsPersistentOutlineSelection(
+                isRegularWidth: horizontalSizeClass == .regular, width: geometry.size.width)
+            ZStack {
+                Group {
+                    if wide { columns }
+                    else { compactWorkspace(bottomSafeArea: geometry.safeAreaInsets.bottom) }
                 }
-                .background(Color(uiColor: .systemBackground))
-            } else {
-                compactWorkspace(commands, bottomSafeArea: geometry.safeAreaInsets.bottom)
+                .allowsHitTesting(creationTarget == nil)
+                .accessibilityHidden(creationTarget != nil)
+                if creationTarget != nil {
+                    PadConversationCreationPage(primary: connection, primaryWorkspace: workspace,
+                        primaryCommands: connection.projectCommands(), primaryAvatars: projectAvatars,
+                        workbench: workbench, target: $creationTarget, parent: creationParent,
+                        projectID: $creationProjectID, close: { creationTarget = nil },
+                        open: { device, id in
+                            guard let source = workbench.source(for: device) else { return }
+                            creationTarget = nil
+                            select(source, id, compact: !wide)
+                        })
+                        .environment(\.compactCreationControls, geometry.size.width < ComposerToolbarDensity.collapseBelow)
+                        .safeAreaInset(edge: .bottom, spacing: 0) { phoneBar?(geometry.safeAreaInsets.bottom) }
+                        .background(Color(uiColor: .systemBackground).ignoresSafeArea())
+                }
+            }
+            .background {
+                ForEach(workbench.devices) { source in
+                    if !source.isPrimary {
+                        PadDeviceRuntime(source: source, gateway: connection, workbench: workbench)
+                    }
+                    PadDeviceActions(source: source, workspace: source.workspace, primary: workspace,
+                        expandedProjectIDs: $expandedProjectIDs, open: { id in
+                            isChatExpanded = true
+                            select(source, id, compact: !wide)
+                        })
+                }
+            }
+            .onChange(of: readAcknowledgementKey(wide: wide), initial: true) { _, opened in
+                guard let opened, let current, current.id == opened.source else { return }
+                current.workspace.acknowledgeOpenedSession(current.connection, isActive: opened.isActive)
+            }
+            .onChange(of: compactOpenSessionRequest) {
+                if let primary, let id = workspace.selection {
+                    creationTarget = nil
+                    select(primary, id, compact: !wide)
+                }
             }
         }
-        .environment(commands)
+        .overlay(alignment: .topTrailing) {
+            VStack {
+                ForEach(workbench.devices) { source in TaskSessionCleanupNotices(cleanup: source.workspace.cleanup) }
+            }
+        }
+        .environment(connection.projectCommands())
         .toolbar(removing: .sidebarToggle)
-        // Same trigger set as macOS `markOpenedSessionRead`: open, scene active, new agent output.
-        .onChange(of: readAcknowledgementKey, initial: true) {
-            workspace.acknowledgeOpenedSession(connection, isActive: scenePhase == .active)
-        }
-        .overlay(alignment: .topTrailing) { TaskSessionCleanupNotices(cleanup: workspace.cleanup) }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .background { workspace.cleanup.cancelUnsent() }
-        }
-        .onChange(of: connection.connected) { _, online in
-            if !online { workspace.cleanup.cancelUnsent() }
-        }
-        .onChange(of: connection.automationNotificationScope) { _, _ in
-            workspace.cleanup.cancelUnsent()
-            workspace.cleanupScope = nil
-        }
-        .sheet(item: $workspace.cleanupScope) { scope in
-            TaskSessionCleanupSheet(scope: scope, cleanup: workspace.cleanup,
-                open: { try await workspace.cleanupClient(connection) },
-                protected: { try workspace.protectedCleanupTasks($0, connection: connection) }) { selected in
-                    workspace.beginCleanup(projectId: scope.projectId, items: selected, connection: connection)
-                }
-        }
-        .sheet(item: $taskCreationRoute) { route in
-            PadTaskCreationSheet(route: route, connection: connection, workspace: workspace, state: route.state)
-        }
-        .sheet(item: $entityRoute) { route in
-            switch route {
-            case .createChat:
-                PadCreateChatSheet(connection: connection, commands: commands)
-            case .createProject:
-                PadCreateProjectSheet(connection: connection, commands: commands)
-            case .editProject(let project):
-                PadEditProjectSheet(connection: connection, commands: commands, project: project, onBranchChanged: { branch in
-                    workspace.acceptMaintenanceBranch(branch, for: project)
-                }) { }
-            case .renameTask(let task, let session):
-                PadRenameTaskSheet(connection: connection, commands: commands, task: task, session: session) { }
-            case .editTask(let task):
-                PadEditTaskSheet(connection: connection, commands: commands, task: task) { }
-            case .deleteTask(let task, let reason):
-                PadDeleteTaskSheet(connection: connection, commands: commands, task: task, cleanupReason: reason) {
-                    if let selected = workspace.selection,
-                       workspace.sessionsByID[selected]?.workerSessionId == task.id {
-                        workspace.selection = nil
-                    }
-                }
-            case .deleteProject(let project):
-                PadDeleteProjectSheet(connection: connection, commands: commands, project: project) {
-                    expandedProjectIDs.remove(project.id)
-                    if let selected = workspace.selection,
-                       workspace.sessionsByID[selected]?.projectId == project.id {
-                        workspace.selection = nil
-                    }
-                }
+        .onChange(of: Directory(scope: connection.automationNotificationScope, devices: visibleDevices),
+                  initial: true) { _, directory in
+            let old = current
+            workbench.update(directory.devices, gateway: connection, primary: workspace, controls: controls, avatars: projectAvatars)
+            if let old, !workbench.contains(old) { compactPath = [] }
+            if let creationTarget, !workbench.contains(creationTarget) { self.creationTarget = nil }
+            if let focusedProject, let primary {
+                expandedProjectIDs.insert(primary.key(focusedProject.id))
+            } else if !connection.serverID.isEmpty {
+                expandedProjectIDs = PadProjectExpansionStore().loadMobile(serverID: connection.serverID)
             }
-        }
-        .onAppear {
-            if let focusedProject { expandedProjectIDs.insert(focusedProject.id) }
         }
         .onChange(of: expandedProjectIDs) { _, projectIDs in
             if focusedProject == nil { PadProjectExpansionStore().save(projectIDs) }
@@ -377,106 +350,88 @@ struct WorkspaceView: View {
         .onChange(of: isChatExpanded) { _, expanded in
             if focusedProject == nil { PadProjectExpansionStore().saveChat(expanded) }
         }
-        .task(id: "\(commands.pending?.requestID ?? ""):active=\(scenePhase == .active)") {
-            guard scenePhase == .active, let request = commands.pending?.requestID,
-                  !workspace.creations.contains(where: { $0.ownsChatRequest(request) }) else { return }
-            do { try await Task.sleep(for: .seconds(3)) } catch { return }
-            guard !Task.isCancelled, commands.pending != nil else { return }
-            await commands.reconcile(connection)
-        }
-        .onChange(of: workspace.pushedReceiptRevision) {
-            if let receipt = workspace.pushedReceipt { commands.acceptPushed(receipt) }
-        }
-        .onChange(of: workspace.creations.first?.id) { _, _ in
-            guard let item = workspace.creations.first, item.connection === connection, item.phase == .creating else { return }
-            if let project = item.task?.projectID {
-                expandedProjectIDs.insert(project)
-            } else {
-                isChatExpanded = true
-            }
-        }
-        .onChange(of: commands.outcome) { _, outcome in
-            if let outcome, commands.matches(connection) { workspace.acceptSuperMode(outcome, connection: connection) }
-            guard !creatingConversation, outcome?.pending.backgroundCreation != true,
-                  outcome?.pending.kind == "chat_create", outcome?.status == "completed",
-                  let id = outcome?.result?.sessionId else { return }
-            isChatExpanded = true
-            Task {
-                await workspace.inventory(connection)
-                guard commands.matches(connection) else { return }
-                if horizontalSizeClass == .regular { workspace.selection = id }
-                else { openCompactSession(id) }
-            }
+        .onChange(of: workspace.creations.first?.id) {
+            guard let item = workspace.creations.first, let source = workbench.source(for: item.connection),
+                  item.phase == .creating else { return }
+            if let project = item.task?.projectID { expandedProjectIDs.insert(source.key(project)) }
+            else { isChatExpanded = true }
         }
     }
 
-    private func compactWorkspace(_ commands: PadEntityCommandState, bottomSafeArea: CGFloat) -> some View {
+    private var columns: some View {
+        HStack(spacing: 0) {
+            projectColumn(wide: true)
+                .frame(width: PadWorkspaceLayoutPolicy.outlineWidth)
+                .background(PadNavigationColors.sidebar)
+            Divider()
+            if let current, let id = current.workspace.selection {
+                conversation(current, id, compact: false)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Divider()
+                inspector(current, id).frame(width: PadWorkspaceLayoutPolicy.detailsWidth)
+            } else {
+                ContentUnavailableView("选择一个会话", systemImage: "bubble.left.and.text.bubble.right",
+                    description: Text("消息与状态自动更新。"))
+            }
+        }
+        .background(Color(uiColor: .systemBackground))
+    }
+
+    private func compactWorkspace(bottomSafeArea: CGFloat) -> some View {
         NavigationStack(path: $compactPath) {
-            projectColumn(commands, showsPersistentSelection: false, onOpenSession: openCompactSession)
+            projectColumn(wide: false)
                 .safeAreaInset(edge: .bottom, spacing: 0) { phoneBar?(bottomSafeArea) }
                 .toolbar(.hidden, for: .navigationBar)
-                // The native horizontal pan cancels only its own touch sequence.
-                // Vertical scrolling and the next tap are handled by the scroll view.
                 .modifier(CompactPageSwipe(onBack: nil, onOpenDetail: {
-                    guard compactPath.isEmpty,
-                          let id = workspace.previousMobileTaskSession(connection) else { return }
-                    openCompactSession(id)
-                }, enabled: navigationGesturesEnabled && compactPath.isEmpty))
+                    guard compactPath.isEmpty, let source = workbench.last ?? primary, source.ready,
+                          let id = source.workspace.previousMobileTaskSession(source.connection) else { return }
+                    select(source, id, compact: true)
+                }, enabled: navigationGesturesEnabled && compactPath.isEmpty && creationTarget == nil))
                 .padWorkspaceNavigationBackground()
                 .navigationDestination(for: CompactWorkspacePage.self) { page in
                     switch page {
                     case .account:
                         PadPhoneAccountPage(connection: connection, workspace: workspace)
                             .toolbar(.visible, for: .navigationBar)
-                    case .conversation(let id):
-                        ConversationView(connection: connection, workspace: workspace, sessionID: id,
-                            messageImages: messageImages,
-                            onBack: { if compactPath.last == .conversation(id) { compactPath.removeLast() } },
-                            onOpenDetail: { if compactPath.last == .conversation(id) { compactPath.append(.detail(id)) } },
-                            onOpenWorktrees: onOpenWorktrees,
-                            openScheduledTask: openScheduledTask,
-                            navigationGesturesEnabled: navigationGesturesEnabled && compactPath.last == .conversation(id))
-                            .id(id)
-                            .padWorkspaceNavigationBackground()
-                            .navigationTransition(conversationTransition)
-                    case .detail(let id):
-                        PadConversationInspector(workspace: workspace, connection: connection, sessionID: id,
-                            onOpenAutomation: onOpenAutomation, entityCommands: commands, detailPresentation: detailPresentation)
-                            .safeAreaInset(edge: .top, spacing: 0) { compactDetailHeader }
-                            .toolbar(.hidden, for: .navigationBar)
-                            .modifier(CompactBackSwipe(enabled: navigationGesturesEnabled && compactPath.last == .detail(id)) {
-                                if compactPath.last == .detail(id) { compactPath.removeLast() }
-                            })
-                            .padWorkspaceNavigationBackground()
+                    case .conversation(let key, let id):
+                        if let source = workbench.devices.first(where: { $0.id == key }) {
+                            conversation(source, id, compact: true)
+                                .padWorkspaceNavigationBackground()
+                                .navigationTransition(conversationTransition)
+                        }
+                    case .detail(let key, let id):
+                        if let source = workbench.devices.first(where: { $0.id == key }) {
+                            inspector(source, id)
+                                .safeAreaInset(edge: .top, spacing: 0) { compactDetailHeader }
+                                .toolbar(.hidden, for: .navigationBar)
+                                .modifier(CompactBackSwipe(enabled: navigationGesturesEnabled && compactPath.last == page) {
+                                    if compactPath.last == page { compactPath.removeLast() }
+                                })
+                                .padWorkspaceNavigationBackground()
+                        }
                     }
                 }
         }
         .accessibilityIdentifier("compact-workspace")
-        .onChange(of: [connection.serverID, connection.deviceID ?? ""], initial: true) {
-            if UIDevice.current.userInterfaceIdiom == .phone {
-                workspace.restoreMobileTask(connection, defaults: .standard)
-            }
-        }
-        .onChange(of: compactPath, initial: true) { _, path in
-            if case .conversation(let id) = path.first {
-                workspace.rememberOpenedMobileTask(connection, sessionID: id,
-                    defaults: UIDevice.current.userInterfaceIdiom == .phone ? .standard : nil)
-            }
-        }
-        .onChange(of: workspace.selection) { _, id in
-            guard compactPath.first != .account else { return }
+        .onChange(of: current?.workspace.selection) { _, id in
+            guard compactPath.first != .account, let source = current else { return }
             guard let id else { compactPath = []; return }
-            guard compactPath.last != .conversation(id), compactPath.last != .detail(id) else { return }
-            showCompactConversation(id)
-        }
-        .onChange(of: compactOpenSessionRequest) {
-            if let id = workspace.selection { showCompactConversation(id) }
+            guard compactPath.last != .conversation(source.id, id), compactPath.last != .detail(source.id, id) else { return }
+            showCompactConversation(source, id)
         }
     }
 
-    private func openCompactSession(_ id: String) {
-        workspace.selection = id
-        showCompactConversation(id)
+    private func select(_ source: PadOutlineDevice, _ id: String, compact: Bool) {
+        guard workbench.contains(source), source.directoryOnly == nil else { return }
+        if let previous = current, previous !== source { previous.workspace.selection = nil }
+        workbench.selected = source
+        source.workspace.selection = id
+        if source.workspace.sessionsByID[id]?.workerSessionId != nil {
+            workbench.last = source
+            source.workspace.rememberOpenedMobileTask(source.connection, sessionID: id,
+                defaults: UIDevice.current.userInterfaceIdiom == .phone ? .standard : nil)
+        }
+        if compact { showCompactConversation(source, id) }
     }
 
     // Telegram's chat slide follows UIKit's fluid push. Leave the two screens,
@@ -488,8 +443,8 @@ struct WorkspaceView: View {
         return AnyNavigationTransition(.automatic)
     }
 
-    private func showCompactConversation(_ id: String) {
-        let page = CompactWorkspacePage.conversation(id)
+    private func showCompactConversation(_ source: PadOutlineDevice, _ id: String) {
+        let page = CompactWorkspacePage.conversation(source.id, id)
         if compactPath.isEmpty, UIDevice.current.userInterfaceIdiom == .phone {
             // Only the push gets the transition. A selection change also loads
             // the conversation, which must not animate its initial layout.
@@ -527,109 +482,215 @@ struct WorkspaceView: View {
         .padding(.bottom, 8)
     }
 
-    private func projectColumn(_ commands: PadEntityCommandState,
-                            showsPersistentSelection: Bool,
-                            onOpenSession: @escaping (String) -> Void) -> some View {
-        PadProjectOutline(connection: connection, workspace: workspace, projectAvatars: projectAvatars,
-            entityCommands: commands, isActive: scenePhase == .active, expandedProjectIDs: $expandedProjectIDs,
-            isChatExpanded: $isChatExpanded, showsPersistentSelection: showsPersistentSelection,
-            onOpenSession: onOpenSession,
-            openCreation: { showCreation($0) },
-            createTask: { project in
-                if UIDevice.current.userInterfaceIdiom == .phone,
-                   workspace.sessions.contains(where: { $0.projectId == project.id }) {
-                    openTaskCreation(project)
-                } else {
-                    showCreation(project.id)
-                }
-            }, createChild:{task in
-                if let project=workspace.projects.first(where:{$0.id == task.projectId}) {openTaskCreation(project,parent:task)}
-            }, onEntityRoute: { route in
-                if case .createChat = route { showCreation(nil) } else { entityRoute = route }
-            }, reviewDeletion: { task, reason in
-                guard scenePhase == .active, entityRoute == nil, taskCreationRoute == nil else { return false }
-                entityRoute = .deleteTask(task, reason: reason)
+    private func projectColumn(wide: Bool) -> some View {
+        PadProjectOutline(connection: connection, workspace: workspace, workbench: workbench,
+            isActive: scenePhase == .active && navigationGesturesEnabled && creationTarget == nil && (wide || compactPath.isEmpty),
+            expandedProjectIDs: $expandedProjectIDs, isChatExpanded: $isChatExpanded,
+            showsPersistentSelection: wide, openSession: { select($0, $1, compact: !wide) },
+            openCreation: showCreation, entity: { source, route in
+                if case .createChat = route { showCreation(source, nil, nil) }
+                else { source.entityRoute = route }
+            }, review: { source, task, reason in
+                guard scenePhase == .active, source.entityRoute == nil, creationTarget == nil,
+                      workbench.contains(source) else { return false }
+                source.entityRoute = .deleteTask(task, reason: reason)
                 return true
-            }, focusedProject: focusedProject,
-            openAccount: { compactPath.append(.account) },
-            otherDevices: focusedProject == nil && !connection.additionalHost
-                ? connection.visibleWorkspaceDevices.filter { $0.route != .current } : [])
-        .disabled(connection.busy)
+            }, focusedProject: focusedProject, openAccount: { compactPath.append(.account) })
         .safeAreaInset(edge: .top, spacing: 0) {
-            if !commands.notice.isEmpty, !workspace.creations.contains(where: {
-                $0.ownsChatRequest(commands.pending?.requestID ?? "")
-            }) {
-                HStack(spacing: 8) {
-                    Text(commands.notice).font(.caption2).foregroundStyle(.secondary)
-                    if commands.pending != nil {
-                        Button("核对") { Task { await commands.reconcile(connection) } }
-                            .font(.caption2.weight(.semibold))
-                            .buttonStyle(.corptieInline)
-                            .disabled(commands.checking)
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 4)
-                .background(.ultraThinMaterial, in: Capsule())
-                .padding(.horizontal, 16)
-                .padding(.top, 6)
-                .padding(.bottom, 4)
+            ForEach(workbench.devices) { source in
+                PadDeviceNotice(connection: source.connection, commands: source.connection.projectCommands(), primary: workspace)
             }
         }
     }
 
-    @ViewBuilder private var conversationColumn: some View {
-        if let id = workspace.selection {
-            ConversationView(connection: connection, workspace: workspace, sessionID: id,
-                messageImages: messageImages,
-                onBack: nil, onOpenDetail: nil, onOpenWorktrees: onOpenWorktrees,
-                openScheduledTask: openScheduledTask)
-                .id(id)
-        } else {
-            ContentUnavailableView("选择一个 会话", systemImage: "bubble.left.and.text.bubble.right",
-                description: Text("消息与状态自动更新。"))
+    private func showCreation(_ source: PadOutlineDevice, _ project: ClientProject?, _ parent: ClientWorkerSession?) {
+        guard source.ready, workbench.contains(source) else { return }
+        creationProjectID = project?.id
+        creationParent = parent
+        creationTarget = source
+    }
+
+    private func automation(_ source: PadOutlineDevice, _ id: String, _ preview: ClientControlItem?) {
+        if source.isPrimary { openAutomation(id, preview) }
+        else if source.connection.supportsAutomationList {
+            source.controlTab = source.controls.selectAutomation(id: id, preview: preview)
         }
     }
 
+    private func conversation(_ source: PadOutlineDevice, _ id: String, compact: Bool) -> some View {
+        let page = CompactWorkspacePage.conversation(source.id, id)
+        return ConversationView(connection: source.connection, workspace: source.workspace, sessionID: id,
+            messageImages: source.images, onBack: compact ? {
+                if compactPath.last == page { compactPath.removeLast() }
+            } : nil, onOpenDetail: compact ? {
+                if compactPath.last == page { compactPath.append(.detail(source.id, id)) }
+            } : nil, onOpenWorktrees: {
+                if source.isPrimary { onOpenWorktrees() }
+                else if source.connection.supportsHostManagement { source.controlTab = .worktrees }
+            }, openScheduledTask: source.connection.supportsAutomationList ? { automation(source, $0.id, $0) } : nil,
+            navigationGesturesEnabled: navigationGesturesEnabled && (!compact || compactPath.last == page))
+            .environment(source.controls)
+            .environment(source.connection.projectCommands())
+            .id(page)
+    }
+
+    private func inspector(_ source: PadOutlineDevice, _ id: String) -> some View {
+        PadConversationInspector(workspace: source.workspace, connection: source.connection, sessionID: id,
+            onOpenAutomation: { automation(source, $0, nil) }, entityCommands: source.connection.projectCommands(),
+            detailPresentation: source.details)
+            .environment(source.controls)
+            .environment(source.connection.projectCommands())
+            .id(CompactWorkspacePage.detail(source.id, id))
+    }
+
     private struct ReadAcknowledgementKey: Equatable {
-        let sessionID: String?
+        let source: UUID
+        let sessionID: String
         let lastAgentMessageSequence: Int
         let isActive: Bool
     }
 
-    private var readAcknowledgementKey: ReadAcknowledgementKey {
-        let session = workspace.selection.flatMap { workspace.sessionsByID[$0] }
-        return ReadAcknowledgementKey(sessionID: workspace.selection,
-            lastAgentMessageSequence: session?.lastAgentMessageSequence ?? 0, isActive: scenePhase == .active)
+    private func readAcknowledgementKey(wide: Bool) -> ReadAcknowledgementKey? {
+        guard navigationGesturesEnabled, creationTarget == nil, let source = current,
+              let id = source.workspace.selection,
+              wide || compactPath.first == .conversation(source.id, id) else { return nil }
+        return ReadAcknowledgementKey(source: source.id, sessionID: id,
+            lastAgentMessageSequence: source.workspace.sessionsByID[id]?.lastAgentMessageSequence ?? 0,
+            isActive: scenePhase == .active)
     }
+}
 
-    private func showCreation(_ projectID: String?) {
-        creationProjectID = projectID
-        workspace.selection = nil
-        compactPath = []
-        creatingConversation = true
+private struct PadDeviceActions: View {
+    @Bindable var source: PadOutlineDevice
+    @Bindable var workspace: PadWorkspace
+    let primary: PadWorkspace
+    @Binding var expandedProjectIDs: Set<String>
+    let open: (String) -> Void
+    @Environment(\.scenePhase) private var scenePhase
+    private var connection: PadConnection { source.connection }
+
+    var body: some View {
+        let commands = connection.projectCommands()
+        Color.clear.frame(width: 0, height: 0)
+        .onChange(of: [connection.serverID, connection.deviceID ?? ""], initial: true) {
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                workspace.restoreMobileTask(connection, defaults: .standard)
+            }
+        }
+        .sheet(isPresented: Binding(get: { source.controlTab != nil }, set: { if !$0 { source.controlTab = nil } })) {
+            if let tab = source.controlTab {
+                PadControlView(tab: tab, connection: connection, store: source.controls, openSession: { id in
+                    source.controlTab = nil
+                    open(id)
+                })
+                .task { source.controls.activate(tab, connection: connection) }
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { workspace.cleanup.cancelUnsent() }
+        }
+        .onChange(of: connection.connected) { _, online in
+            if !online { workspace.cleanup.cancelUnsent() }
+        }
+        .onChange(of: connection.automationNotificationScope) { _, _ in
+            workspace.cleanup.cancelUnsent()
+            workspace.cleanupScope = nil
+        }
+        .sheet(item: $workspace.cleanupScope) { scope in
+            TaskSessionCleanupSheet(scope: scope, cleanup: workspace.cleanup,
+                open: { try await workspace.cleanupClient(connection) },
+                protected: { try workspace.protectedCleanupTasks($0, connection: connection) }) { selected in
+                    workspace.beginCleanup(projectId: scope.projectId, items: selected, connection: connection)
+                }
+        }
+        .sheet(item: $source.entityRoute) { route in
+            switch route {
+            case .createChat:
+                PadCreateChatSheet(connection: connection, commands: commands)
+            case .createProject:
+                PadCreateProjectSheet(connection: connection, commands: commands)
+            case .editProject(let project):
+                PadEditProjectSheet(connection: connection, commands: commands, project: project, onBranchChanged: { branch in
+                    workspace.acceptMaintenanceBranch(branch, for: project)
+                }) { }
+            case .renameTask(let task, let session):
+                PadRenameTaskSheet(connection: connection, commands: commands, task: task, session: session) { }
+            case .editTask(let task):
+                PadEditTaskSheet(connection: connection, commands: commands, task: task) { }
+            case .deleteTask(let task, let reason):
+                PadDeleteTaskSheet(connection: connection, commands: commands, task: task, cleanupReason: reason) {
+                    if let selected = workspace.selection,
+                       workspace.sessionsByID[selected]?.workerSessionId == task.id {
+                        workspace.selection = nil
+                    }
+                }
+            case .deleteProject(let project):
+                PadDeleteProjectSheet(connection: connection, commands: commands, project: project) {
+                    expandedProjectIDs.remove(source.key(project.id))
+                    if let selected = workspace.selection,
+                       workspace.sessionsByID[selected]?.projectId == project.id {
+                        workspace.selection = nil
+                    }
+                }
+            }
+        }
+        .task(id: "\(commands.pending?.requestID ?? ""):active=\(scenePhase == .active)") {
+            guard scenePhase == .active, let request = commands.pending?.requestID,
+                  !primary.creations.contains(where: { $0.ownsChatRequest(request) }) else { return }
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            guard !Task.isCancelled, commands.pending != nil else { return }
+            await commands.reconcile(connection)
+        }
+        .onChange(of: workspace.pushedReceiptRevision) {
+            guard let receipt = workspace.pushedReceipt else { return }
+            if !source.isPrimary {
+                for item in primary.creations {
+                    item.acceptPushed(receipt, on: connection, in: primary)
+                }
+            }
+            commands.acceptPushed(receipt)
+        }
+        .onChange(of: commands.outcome) { _, outcome in
+            guard let outcome, commands.matches(connection) else { return }
+            workspace.acceptSuperMode(outcome, connection: connection)
+            if !workspace.realtimeConnected, outcome.status == "completed", outcome.pending.kind != "chat_create" {
+                Task { await workspace.inventory(connection) }
+            }
+            guard outcome.pending.backgroundCreation != true, outcome.pending.kind == "chat_create",
+                  outcome.status == "completed", let id = outcome.result?.sessionId else { return }
+            Task {
+                await workspace.inventory(connection)
+                if commands.matches(connection) { open(id) }
+            }
+        }
     }
+}
 
-    private func openTaskCreation(_ project: ClientProject, parent: ClientWorkerSession? = nil) {
-        let candidates = workspace.sessions.filter {
-            $0.projectId == project.id && !$0.archived && $0.sessionPurpose != .coordinationShadow
+private struct PadDeviceNotice: View {
+    let connection: PadConnection
+    let commands: PadEntityCommandState
+    let primary: PadWorkspace
+
+    var body: some View {
+        if !commands.notice.isEmpty, !primary.creations.contains(where: {
+            $0.ownsChatRequest(commands.pending?.requestID ?? "")
+        }) {
+            HStack(spacing: 8) {
+                Text(commands.notice).font(.caption2).foregroundStyle(.secondary)
+                if commands.pending != nil {
+                    Button("核对") { Task { await commands.reconcile(connection) } }
+                        .font(.caption2.weight(.semibold))
+                        .buttonStyle(.corptieInline)
+                        .disabled(commands.checking)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
+            .background(.ultraThinMaterial, in: Capsule())
+            .padding(.horizontal, 16)
+            .padding(.top, 6)
+            .padding(.bottom, 4)
         }
-        if let existing = taskCreationStates[project.id], existing.matches(connection),
-           existing.pending != nil || candidates.contains(where: { $0.id == existing.sourceSessionID }) {
-            if existing.pending == nil {existing.selectParent(parent)}
-            taskCreationRoute = PadTaskCreationRoute(projectTitle: project.projectTitle, state: existing)
-            return
-        }
-        taskCreationStates[project.id]?.flush()
-        guard let source = candidates.first(where: { $0.id == workspace.selection })
-            ?? candidates.first(where: { $0.sessionKind == "projectChat" }) ?? candidates.first else {
-            connection.notice = "此项目尚无来源会话，暂时无法创建会话。请先在 Mac 上建立项目讨论。"
-            return
-        }
-        let state = PadTaskCreationState(projectID: project.id, sourceSessionID: source.id, connection: connection)
-        if state.pending == nil {state.selectParent(parent)}
-        taskCreationStates[project.id] = state
-        taskCreationRoute = PadTaskCreationRoute(projectTitle: project.projectTitle, state: state)
     }
 }
 

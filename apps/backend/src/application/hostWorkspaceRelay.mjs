@@ -64,13 +64,18 @@ const reads = [
   /^\/client\/v1\/(projects|chats)\/create$/,
   /^\/client\/v1\/projects\/[^/]+\/(avatar|discussion|management|worker-session-hierarchy|session-hierarchy|worker-sessions)$/,
   /^\/client\/v1\/worker-sessions\/[^/]+\/management$/,
+  /^\/client\/v1\/worker-session-deletion-operations\/[^/]+$/,
+  /^\/client\/v1\/sessions\/[^/]+\/(management|deletion|startup-recovery)$/,
   /^\/client\/v1\/sessions\/[^/]+\/(messages|capabilities|composer|resources|audio|worker-sessions|session-startup|images|quick-messages|message-queue|conversation-commands|usage|detail|detail\/(events|capabilities)|preparation|coordination-history)$/,
   /^\/client\/v1\/commands\/[a-zA-Z0-9_-]{8,128}$/
 ];
 const writes = [
   /^\/client\/v1\/projects\/git\/(options|refresh|switch-preview|switch|port-preview|port)$/,
   /^\/client\/v1\/(projects\/(create|browse-directory)|chats\/create)$/,
-  /^\/client\/v1\/projects\/[^/]+\/(discussion|worker-sessions)$/,
+  /^\/client\/v1\/projects\/[^/]+\/(discussion|worker-sessions|update)$/,
+  /^\/client\/v1\/chats\/[^/]+\/(rename|delete)$/,
+  /^\/client\/v1\/sessions\/[^/]+\/(archive|delete|startup-recovery)$/,
+  /^\/client\/v1\/worker-sessions\/[^/]+\/restart$/,
   /^\/client\/v1\/sessions\/[^/]+\/(messages|message-deliveries|message-queue|cancel-queued-message|stop|worker-sessions|read-receipt|image-uploads|approval|user-input|collaboration-confirmation|composer|update|conversation-commands|preparation|preparation\/[^/]+\/cancel|inspector\/read)$/
 ];
 

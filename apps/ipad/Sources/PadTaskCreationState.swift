@@ -69,14 +69,12 @@ final class PadTaskCreationState {
         let result: ClientWorkerSessionCreationResult?
     }
     let projectID: String
-    let sourceSessionID: String
     private let serverID: String
     private let address: String
     private let deviceID: String?
     private let defaults: UserDefaults
     private let storageKey: String
-    // The conversation composer shares pending commands, but must not save its
-    // generated title or parent selection over the task form's draft.
+    // A generated title must never overwrite a saved draft for another parent.
     @ObservationIgnored private var preservedTaskDraft: PadTaskDraft?
     var draft = PadTaskDraft() { didSet { if preservedTaskDraft == nil { scheduleSave() } } }
     private(set) var pending: Pending?
@@ -95,9 +93,9 @@ final class PadTaskCreationState {
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var optionsGeneration = 0
 
-    init(projectID: String, sourceSessionID: String, connection: PadConnection, defaults: UserDefaults = .standard,
+    init(projectID: String, connection: PadConnection, defaults: UserDefaults = .standard,
          forConversation: Bool = false) {
-        self.projectID = projectID; self.sourceSessionID = sourceSessionID
+        self.projectID = projectID
         serverID = connection.serverID; address = connection.address; deviceID = connection.deviceID
         self.defaults = defaults
         let keyData = try! JSONEncoder().encode([serverID, address, deviceID ?? "", projectID])
@@ -119,6 +117,13 @@ final class PadTaskCreationState {
             preservedTaskDraft = draft
             if pending == nil { draft = PadTaskDraft() }
         }
+    }
+
+    func restoreDetailsIfAvailable() -> Bool {
+        guard pending == nil, let saved = preservedTaskDraft, !saved.title.isEmpty,
+              saved.parentWorkerSessionId == draft.parentWorkerSessionId else { return false }
+        draft = saved
+        return true
     }
 
     func matches(_ connection: PadConnection) -> Bool {
@@ -160,10 +165,7 @@ final class PadTaskCreationState {
     }
 
     private func creationOptions(_ api: ClientSessionAPI, provider: String? = nil) async throws -> ClientWorkerSessionCreationOptions {
-        if sourceSessionID.isEmpty {
-            return try await api.projectWorkerSessionOptions(projectID: projectID, providerID: provider)
-        }
-        return try await api.workerSessionCreationOptions(sourceSessionId: sourceSessionID, providerId: provider)
+        try await api.projectWorkerSessionOptions(projectID: projectID, providerID: provider)
     }
 
     /// The card may preview other providers without changing the draft or
@@ -261,14 +263,9 @@ final class PadTaskCreationState {
         do {
             let api = ClientSessionAPI(transport: try await connection.transport())
             guard matches(connection), !Task.isCancelled, pending == nil else { return }
-            pending = Pending(sourceSessionID: sourceSessionID, input: input)
+            pending = Pending(sourceSessionID: "", input: input)
             flush()
-            let receipt: ClientCommandReceipt
-            if sourceSessionID.isEmpty {
-                receipt = try await api.createProjectWorkerSession(input)
-            } else {
-                receipt = try await api.createWorkerSession(sourceSessionId: sourceSessionID, input: input)
-            }
+            let receipt = try await api.createProjectWorkerSession(input)
             guard matches(connection) else { return }
             accept(receipt)
         } catch {
@@ -333,6 +330,10 @@ final class PadTaskCreationState {
             PadOperationNotifications.shared.complete(.init(id: "environment:\(receipt.requestId)", category: .environment,
                 outcome: .succeeded, name: "Environment preparation", sessionID: value.sessionId),
                 expectedScope: "\(serverID)|\(address)")
+            if preservedTaskDraft?.parentWorkerSessionId == pending.input.parentWorkerSessionId,
+               preservedTaskDraft?.title == pending.input.title {
+                preservedTaskDraft = PadTaskDraft()
+            }
             result = value; notice = "会话已创建。"; flush()
         } else {
             notice = receipt.status == "dispatching" ? "正在创建 会话…" : "创建结果尚未确认；请核对已有会话，不要重复提交。"

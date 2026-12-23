@@ -756,6 +756,7 @@ export class ClientDeviceGateway {
           return reply(response, 200, result);
         }
         if (request.method === "POST" && !isRead) {
+          if (identity.sshWorkspace && !this.resourceWritesAllowed) throw deviceError("CAPABILITY_UNAVAILABLE", 403);
           const input = await body(request, 64 * 1024);
           const current = this.authenticateRequest(request);
           const revalidate = () => this.authenticateRequest(request);

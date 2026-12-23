@@ -3,8 +3,42 @@ import CorptieConversation
 import SwiftUI
 import UIKit
 import XCTest
+@testable import CorptieMobile
 
 @MainActor final class DeviceAdditionLayoutTests: XCTestCase {
+    func testRemoteAndPrimaryUseSeparateSelectionsAndRetireStaleGrants() throws {
+        let gateway = PadConnection(fixtureData: { _ in throw ClientConnectionError.invalidResponse },
+                                    fixtureBytes: { _ in throw ClientConnectionError.invalidResponse })
+        let hostID = UUID()
+        let relay = ClientSharedHost(hostId: hostID, name: "Linux", scope: "workspace", principalId: UUID())
+        let current = PadWorkspace(), controls = PadControlStore(), avatars = PadProjectAvatarStore()
+        let workbench = PadWorkbench()
+        func install(_ host: ClientSharedHost) {
+            let devices = PadWorkspaceDevice.directory(serverID: gateway.serverID, name: "Mac", paired: [:], shared: [host])
+            workbench.update(devices, gateway: gateway, primary: current, controls: controls, avatars: avatars)
+        }
+        install(relay)
+        XCTAssertEqual(workbench.devices.count, 2)
+        let mac = workbench.devices[0], linux = workbench.devices[1]
+        XCTAssertTrue(mac.workspace === current)
+        XCTAssertFalse(linux.workspace === current)
+        XCTAssertTrue(linux.ready)
+        XCTAssertNotEqual(mac.key("same"), linux.key("same"))
+        linux.workspace.selection = "same"
+        workbench.selected = linux
+        XCTAssertNil(current.selection)
+        install(relay)
+        XCTAssertTrue(workbench.selected === linux)
+        XCTAssertTrue(workbench.source(for: linux.connection) === linux)
+        install(.init(hostId: hostID, name: "Linux", scope: "workspace", principalId: UUID()))
+        XCTAssertNil(workbench.selected)
+        XCTAssertNil(workbench.source(for: linux.connection))
+        XCTAssertNil(linux.workspace.selection)
+        install(.init(hostId: hostID, name: "Linux"))
+        XCTAssertFalse(workbench.devices[1].ready)
+        XCTAssertNotNil(workbench.devices[1].directoryOnly)
+    }
+
     func testProjectTitleKeepsDeviceTouchTargetAtPhoneAndSplitViewWidths() {
         let device = ProjectTitleDevice(id: "mini", icon: .macMini, name: String(repeating: "工作室的 Mac mini ", count: 10))
         let target = UIHostingController(rootView: ProjectTitleDeviceBadge(device))

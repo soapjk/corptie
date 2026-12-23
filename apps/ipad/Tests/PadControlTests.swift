@@ -158,8 +158,12 @@ struct PadControlTests {
         #expect(inspector.contains("if let id { onOpenAutomation(id) }"))
         #expect(inspector.contains("PadControlPresentation.date(time)"))
         let workspace = try String(contentsOf: sources.appendingPathComponent("CorptieMobileApp.swift"), encoding: .utf8)
-        #expect(workspace.components(separatedBy: "onOpenAutomation: onOpenAutomation").count == 3)
-        #expect(workspace.components(separatedBy: "openScheduledTask: openScheduledTask").count == 4)
+        for entry in ["inspector(current, id)", "inspector(source, id)", "conversation(current, id, compact: false)",
+                      "conversation(source, id, compact: true)", "onOpenAutomation: { automation(source, $0, nil) }",
+                      "automation(source, $0.id, $0)", "source.controls.selectAutomation(id: id, preview: preview)",
+                      "openScheduledTask: openScheduledTask"] {
+            #expect(workspace.contains(entry))
+        }
         let control = try String(contentsOf: sources.appendingPathComponent("PadControlView.swift"), encoding: .utf8)
         #expect(control.contains("NavigationSplitView(preferredCompactColumn: $preferredCompactColumn)"))
         #expect(control.contains("proxy.scrollTo(route, anchor: .center)"))

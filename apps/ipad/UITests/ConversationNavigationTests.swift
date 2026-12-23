@@ -308,12 +308,12 @@ final class ConversationNavigationTests: XCTestCase {
     @MainActor
     func testPhoneProjectHeaderKeepsCreationInLongPressMenu() throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone layout") }
-        let app = XCUIApplication()
-        app.launch()
-        let header = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "project-header-")).firstMatch
-        guard header.waitForExistence(timeout: 10), header.isHittable else {
-            throw XCTSkip("Requires a paired iPhone showing a project group")
-        }
+        let app = launchOutline()
+        let header = app.buttons["project-header-project:fixture"]
+        XCTAssertTrue(header.waitForExistence(timeout: 5))
+        let session = app.buttons["outline-session-fixture-row"]
+        if !session.exists { header.tap() }
+        XCTAssertTrue(session.waitForExistence(timeout: 3))
         XCTAssertTrue(app.buttons["project-outline-create"].isHittable)
         let perProject = NSPredicate(format: "label BEGINSWITH %@ AND label ENDSWITH %@", "在", "新建任务会话")
         XCTAssertFalse(app.buttons.matching(perProject).firstMatch.exists)
@@ -322,6 +322,14 @@ final class ConversationNavigationTests: XCTestCase {
         XCTAssertFalse(menuItem.exists)
         header.press(forDuration: 0.8)
         XCTAssertTrue(menuItem.waitForExistence(timeout: 3))
+        menuItem.tap()
+        let title = app.staticTexts["conversation-creation-title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 3))
+        XCTAssertTrue(title.label.contains("示例项目"))
+        XCTAssertTrue(app.descendants(matching: .any)["conversation-composer-input"].exists)
+        XCTAssertTrue(app.buttons["发送"].exists)
+        app.buttons["返回"].tap()
+        XCTAssertTrue(session.waitForExistence(timeout: 3))
     }
 
     @MainActor

@@ -21,12 +21,26 @@ public struct ClientWorkerSessionCreation: Codable, Sendable {
         return legacy
     }
 
-    // Decode legacy requests, but new requests never use the parent's general
-    // resource revision as a creation precondition.
+    // The journal and desktop bridge store the worker ID. The device gateway
+    // resolves the logical parent against the target project on every new request.
     public func encode(to encoder: Encoder) throws {
+        try encodeRequest(to: encoder, parentKey: .parentWorkerSessionId)
+    }
+
+    struct PairedRequest: Encodable {
+        let input: ClientWorkerSessionCreation
+
+        func encode(to encoder: Encoder) throws {
+            try input.encodeRequest(to: encoder, parentKey: .parentLogicalSessionId)
+        }
+    }
+
+    var pairedRequest: PairedRequest { PairedRequest(input: self) }
+
+    private func encodeRequest(to encoder: Encoder, parentKey: CodingKeys) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(requestId, forKey: .requestId)
-        try encodeFields(to: encoder)
+        try encodeFields(to: encoder, parentKey: parentKey)
     }
 
     /// The desktop bridge derives the actor from the loopback connection.
@@ -38,13 +52,13 @@ public struct ClientWorkerSessionCreation: Codable, Sendable {
             var values = encoder.container(keyedBy: Keys.self)
             try values.encode(input.requestId, forKey: .id)
             try values.encode(input.requestId, forKey: .idempotencyKey)
-            try input.encodeFields(to: encoder)
+            try input.encodeFields(to: encoder, parentKey: .parentWorkerSessionId)
         }
     }
 
     public var directUserRequest: DirectUserRequest { DirectUserRequest(input: self) }
 
-    private func encodeFields(to encoder: Encoder) throws {
+    private func encodeFields(to encoder: Encoder, parentKey: CodingKeys) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(projectId, forKey: .projectId)
         try values.encode(title, forKey: .title)
@@ -54,7 +68,7 @@ public struct ClientWorkerSessionCreation: Codable, Sendable {
         try values.encodeIfPresent(model, forKey: .model)
         try values.encodeIfPresent(reasoningLevel, forKey: .reasoningLevel)
         if let parentWorkerSessionId {
-            try values.encode(ClientSessionOwnershipContract.requireLogicalID(parentWorkerSessionId), forKey: .parentWorkerSessionId)
+            try values.encode(ClientSessionOwnershipContract.requireLogicalID(parentWorkerSessionId), forKey: parentKey)
         }
     }
 
@@ -76,9 +90,9 @@ public struct ClientWorkerSessionCreation: Codable, Sendable {
         case model
         case reasoningLevel
         case parentWorkerSessionId
-        // Read-only keys from persisted requests. A legacy-only parent must
-        // fail the logical ID check on submission, never create a root instead.
-        case parentLogicalSessionId, parentTaskId
+        case parentLogicalSessionId
+        // An unresolved historical parent cannot authorize a new child.
+        case parentTaskId
     }
 }
 

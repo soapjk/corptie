@@ -35,7 +35,7 @@ struct PadTaskCreationTests {
             workspace.realtimeConnected = true
             // Inspect the durable queue before an independent delivery worker can consume it.
             workspace.messageDeliveryLifetime.setActive(false)
-            task = PadTaskCreationState(projectID: "project:a", sourceSessionID: "", connection: device,
+            task = PadTaskCreationState(projectID: "project:a", connection: device,
                                         defaults: defaults, forConversation: true)
             task.draft.title = "新任务"
             await task.loadOptions(device)
@@ -201,6 +201,39 @@ struct PadTaskCreationTests {
         #expect(try await f.workspace.messageOutbox.all().count == 1)
     }
 
+    @Test func synchronizedCreationRetiresOnlyOnItsOwnDeviceProjectAndOwner() async throws {
+        let f = try await DraftFixture()
+        defer { f.cleanup() }
+        let primary = PadConnection()
+        primary.serverID = "gateway"
+        let list = PadWorkspace(defaults: f.defaults)
+        let item = try f.item(primary: primary)
+        #expect(list.startCreation(item, delays: []))
+        await item.waitForCurrentAttempt()
+        try #require(item.phase == .ready)
+        let correct = try padBoundSession("session:new", logicalID: "logical:new",
+                                          workerSessionID: "logical:new", projectID: "project:a")
+        list.sessions = [correct]
+        list.rebuildGroups()
+        #expect(list.creations.count == 1)
+        f.workspace.sessions = [try padBoundSession("session:new", logicalID: "logical:other",
+                                                   workerSessionID: "logical:other", projectID: "project:a")]
+        f.workspace.rebuildGroups()
+        list.retireSyncedCreations(remote: f.workspace, connection: f.device)
+        #expect(list.creations.count == 1)
+        f.workspace.sessions = [try padBoundSession("session:new", logicalID: "logical:new",
+                                                   workerSessionID: "logical:new", projectID: "project:b")]
+        f.workspace.rebuildGroups()
+        list.retireSyncedCreations(remote: f.workspace, connection: f.device)
+        #expect(list.creations.count == 1)
+        f.workspace.sessions = [correct]
+        f.workspace.rebuildGroups()
+        list.retireSyncedCreations(remote: f.workspace, connection: primary)
+        #expect(list.creations.count == 1)
+        list.retireSyncedCreations(remote: f.workspace, connection: f.device)
+        #expect(list.creations.isEmpty)
+    }
+
     @Test func conversationDeliveryOnlyAcceptsItsOwnCompletedChat() throws {
         let result = try JSONDecoder().decode(ClientEntityCommandResult.self, from: Data(#"{"sessionId":"session:chat"}"#.utf8))
         let pending = PadEntityCommandState.Pending(requestID: "own-request", kind: "chat_create", target: .chats, label: "Chat")
@@ -217,7 +250,7 @@ struct PadTaskCreationTests {
         let (_, connection, defaults, name) = try await fixture()
         defer { defaults.removePersistentDomain(forName: name) }
         CreationProtocol.mode = "scenes"
-        let state = PadTaskCreationState(projectID: "project:a", sourceSessionID: "", connection: connection,
+        let state = PadTaskCreationState(projectID: "project:a", connection: connection,
                                          defaults: defaults, forConversation: true)
         state.draft.title = "new"
         await state.loadOptions(connection)
@@ -239,6 +272,35 @@ struct PadTaskCreationTests {
         #expect(CreationProtocol.posts == 1)
     }
 
+    @Test func composerCreatesChildFromProjectAndPreservesAnIndependentDraft() async throws {
+        let (saved, connection, defaults, name) = try await fixture()
+        defer { defaults.removePersistentDomain(forName: name) }
+        saved.draft.title = "Saved"
+        saved.flush()
+        let parent = try JSONDecoder().decode(ClientWorkerSession.self, from: Data("""
+        {"id":"logical:parent","title":"Parent","projectId":"project:a","lifecycleState":"in_progress",
+         "archived":false,"executionStatus":"completed","updatedAt":"now","resourceVersion":1}
+        """.utf8))
+        CreationProtocol.mode = "scenes"
+        let child = PadTaskCreationState(projectID: "project:a", connection: connection, defaults: defaults, forConversation: true)
+        child.selectParent(parent)
+        #expect(!child.restoreDetailsIfAvailable())
+        child.draft.title = "Child"
+        await child.loadOptions(connection)
+        await child.loadOptions(connection)
+        #expect(child.canSubmit)
+        #expect(child.draft.model == "child")
+        await child.submit(connection)
+        #expect(child.pending?.sourceSessionID == "")
+        #expect(child.pending?.input.parentWorkerSessionId == "logical:parent")
+        #expect(child.result?.sessionId == "session:new")
+        let restored = PadTaskCreationState(projectID: "project:a", connection: connection, defaults: defaults, forConversation: true)
+        restored.startAnother()
+        #expect(restored.restoreDetailsIfAvailable())
+        #expect(restored.draft.title == "Saved")
+        #expect(CreationProtocol.posts == 1)
+    }
+
     @Test func changingParentAppliesTheChildModelEvenOnTheSameProvider() async throws {
         let (state, connection, defaults, name) = try await fixture()
         defer { defaults.removePersistentDomain(forName: name) }
@@ -256,7 +318,7 @@ struct PadTaskCreationTests {
     @Test func firstTaskDoesNotNeedAnExistingSession() async throws {
         let (_, connection, defaults, name) = try await fixture()
         defer { defaults.removePersistentDomain(forName: name) }
-        let state = PadTaskCreationState(projectID: "project:a", sourceSessionID: "", connection: connection,
+        let state = PadTaskCreationState(projectID: "project:a", connection: connection,
             defaults: defaults, forConversation: true)
         state.draft.title = "新任务_ABC123"
         await state.loadOptions(connection)
@@ -271,7 +333,7 @@ struct PadTaskCreationTests {
     @Test func directTaskIgnoresUnboundCompletionAfterReconnecting() async throws {
         let (_, connection, defaults, name) = try await fixture()
         defer { defaults.removePersistentDomain(forName: name) }
-        let state = PadTaskCreationState(projectID: "project:a", sourceSessionID: "", connection: connection,
+        let state = PadTaskCreationState(projectID: "project:a", connection: connection,
             defaults: defaults, forConversation: true)
         state.draft.title = "新任务_ABC123"
         await state.loadOptions(connection)
@@ -293,14 +355,14 @@ struct PadTaskCreationTests {
         task.draft.title = "Parent's child"
         task.draft.parentWorkerSessionId = "logical:parent"
         task.flush()
-        let conversation = PadTaskCreationState(projectID: "project:a", sourceSessionID: "session:a",
+        let conversation = PadTaskCreationState(projectID: "project:a",
             connection: connection, defaults: defaults, forConversation: true)
         conversation.selectParent(nil)
         conversation.draft.title = "新任务_ABCDEF"
         await conversation.loadOptions(connection)
         CreationProtocol.mode = "unknown"
         await conversation.submit(connection)
-        let restored = PadTaskCreationState(projectID: "project:a", sourceSessionID: "session:a",
+        let restored = PadTaskCreationState(projectID: "project:a",
             connection: connection, defaults: defaults)
         #expect(restored.draft.title == "Parent's child")
         #expect(restored.draft.parentWorkerSessionId == "logical:parent")
@@ -322,7 +384,7 @@ struct PadTaskCreationTests {
          "result":{"taskId":"task:old","logicalSessionId":"logical:created","sessionId":"session:runtime","projectId":"project:a"}}
         """#
         defaults.set(Data(old.utf8), forKey: key)
-        let restored = PadTaskCreationState(projectID: "project:a", sourceSessionID: "session:other", connection: connection, defaults: defaults)
+        let restored = PadTaskCreationState(projectID: "project:a", connection: connection, defaults: defaults)
         #expect(!restored.recoveryBlocked)
         #expect(restored.draft.parentWorkerSessionId == "logical:p")
         #expect(restored.pending?.input.parentWorkerSessionId == "logical:p")
@@ -350,7 +412,7 @@ struct PadTaskCreationTests {
              "title":"Saved","mainAgentId":"role","providerId":"engine","parentTaskId":"task:old"}}}
         """#.utf8)
         defaults.set(original, forKey: key)
-        let restored = PadTaskCreationState(projectID: "project:a", sourceSessionID: "session:other",
+        let restored = PadTaskCreationState(projectID: "project:a",
             connection: connection, defaults: defaults)
         #expect(restored.recoveryBlocked && !restored.canSubmit)
         await restored.reconcile(connection)
@@ -379,7 +441,7 @@ struct PadTaskCreationTests {
          "result":{"taskId":"task:old","sessionId":"session:runtime","projectId":"project:a"}}
         """#.utf8)
         defaults.set(original, forKey: key)
-        let restored = PadTaskCreationState(projectID: "project:a", sourceSessionID: "",
+        let restored = PadTaskCreationState(projectID: "project:a",
             connection: connection, defaults: defaults, forConversation: true)
         #expect(restored.result?.sessionId == "session:runtime")
         #expect(PadConversationCreationReceipt(task: restored) == nil)
@@ -401,7 +463,7 @@ struct PadTaskCreationTests {
              "title":"Saved","mainAgentId":"role","providerId":"engine",\#(fields)}}}
             """#.utf8)
             defaults.set(original, forKey: key)
-            let restored = PadTaskCreationState(projectID: "project:a", sourceSessionID: "session:other",
+            let restored = PadTaskCreationState(projectID: "project:a",
                                                 connection: connection, defaults: defaults)
             #expect(restored.recoveryBlocked && !restored.canSubmit)
             await restored.submit(connection)
@@ -418,7 +480,7 @@ struct PadTaskCreationTests {
         await state.submit(connection)
         let requestID = try #require(state.pending?.input.requestId)
         let data = try JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "requestId": requestID,
-            "sessionId": "session:a", "kind": "create_task", "status": "failed", "updatedAt": "now",
+            "sessionId": "", "kind": "create_task", "status": "failed", "updatedAt": "now",
             "taskResult": ["workerSessionId": "session:saved", "sessionId": "", "projectId": "project:a", "startupOperationId": "startup:failed"]])
         state.acceptPushed(try JSONDecoder().decode(ClientCommandReceipt.self, from: data))
         #expect(state.failedWorkerSessionID == "session:saved")
@@ -426,7 +488,7 @@ struct PadTaskCreationTests {
         state.acceptRecovered(workerSessionId: "other", sessionId: "new")
         #expect(state.result == nil)
         state.acceptRecovered(workerSessionId: "session:saved", sessionId: "session:recovered")
-        let restored = PadTaskCreationState(projectID: "project:a", sourceSessionID: "session:a", connection: connection, defaults: defaults)
+        let restored = PadTaskCreationState(projectID: "project:a", connection: connection, defaults: defaults)
         #expect(restored.result?.workerSessionId == "session:saved")
         #expect(restored.result?.sessionId == "session:recovered")
         #expect(CreationProtocol.posts == 1)
@@ -439,7 +501,7 @@ struct PadTaskCreationTests {
         await state.submit(connection)
         let requestID = try #require(state.pending?.input.requestId)
         let data = try JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "requestId": requestID,
-            "sessionId": "session:a", "kind": "create_task", "status": "rejected", "updatedAt": "now", "errorCode": "PARENT_WORKTREE_DIRTY"])
+            "sessionId": "", "kind": "create_task", "status": "rejected", "updatedAt": "now", "errorCode": "PARENT_WORKTREE_DIRTY"])
         state.acceptPushed(try JSONDecoder().decode(ClientCommandReceipt.self, from: data))
         #expect(state.pending == nil && state.canSubmit)
         #expect(state.notice.contains("未提交改动"))
@@ -456,7 +518,7 @@ struct PadTaskCreationTests {
             bearerToken: "fixture", configuration: config)
         let connection = PadConnection(transportOverride: transport)
         connection.serverID = "server:a"; connection.address = "https://creation.invalid"
-        let state = PadTaskCreationState(projectID: "project:a", sourceSessionID: "session:a", connection: connection, defaults: defaults)
+        let state = PadTaskCreationState(projectID: "project:a", connection: connection, defaults: defaults)
         state.draft.title = "Task"
         await state.loadOptions(connection)
         #expect(state.canSubmit)
@@ -486,7 +548,7 @@ struct PadTaskCreationTests {
         #expect(CreationProtocol.posts == 1)
         #expect(state.result?.sessionId == "session:new")
         #expect(state.draft.title == "Task")
-        let restored = PadTaskCreationState(projectID: "project:a", sourceSessionID: "session:other", connection: connection, defaults: defaults)
+        let restored = PadTaskCreationState(projectID: "project:a", connection: connection, defaults: defaults)
         #expect(restored.result?.workerSessionId == "logical:new")
         await restored.submit(connection)
         #expect(CreationProtocol.posts == 1)
@@ -500,8 +562,8 @@ struct PadTaskCreationTests {
         CreationProtocol.mode = "unknown"
         await state.submit(connection)
         let requestID = try #require(state.pending?.input.requestId)
-        let restored = PadTaskCreationState(projectID: "project:a", sourceSessionID: "session:other", connection: connection, defaults: defaults)
-        #expect(restored.pending?.sourceSessionID == "session:a")
+        let restored = PadTaskCreationState(projectID: "project:a", connection: connection, defaults: defaults)
+        #expect(restored.pending?.sourceSessionID == "")
         #expect(restored.pending?.input.requestId == requestID)
         await restored.submit(connection)
         #expect(CreationProtocol.posts == 1)
@@ -540,7 +602,7 @@ struct PadTaskCreationTests {
         state.draft.model = ""
         state.draft.priority = "high"
         state.flush()
-        let restored = PadTaskCreationState(projectID: "project:a", sourceSessionID: "session:a", connection: connection, defaults: defaults)
+        let restored = PadTaskCreationState(projectID: "project:a", connection: connection, defaults: defaults)
         #expect(restored.draft.title == "修复任务")
         #expect(restored.draft.priority == "high")
         #expect(CreationProtocol.posts == 0)
@@ -557,7 +619,7 @@ struct PadTaskCreationTests {
         await state.submit(connection)
         await state.reconcile(connection)
         #expect(CreationProtocol.posts == 1 && CreationProtocol.reads == 0)
-        let other = PadTaskCreationState(projectID: "project:a", sourceSessionID: "session:a", connection: connection, defaults: defaults)
+        let other = PadTaskCreationState(projectID: "project:a", connection: connection, defaults: defaults)
         #expect(other.draft.title.isEmpty)
     }
 
@@ -604,6 +666,7 @@ private final class CreationProtocol: URLProtocol, @unchecked Sendable {
                 let models = ["ordinary", "child"].map { ["id": $0, "name": $0, "reasoningLevels": ["low", "high"]] as [String: Any] }
                 respond(200, ["schemaVersion": 1, "sourceSessionId": direct ? "" : "session:a", "project": ["id": "project:a", "name": "Project"],
                     "agents": [["id": "agent:a", "name": "Agent"]], "providers": [["id": "provider:a", "name": "Provider", "available": true, "supportsModels": true]],
+                    "taskHierarchyCapabilities": ["version": 1, "createChild": true, "worktreeOperations": true, "integrationAcceptance": true],
                     "taskDefaults": ["providerId": "provider:a", "model": "ordinary", "reasoningLevel": "low"],
                     "childTaskDefaults": ["providerId": "provider:a", "model": "child", "reasoningLevel": "high"],
                     "defaultProviderId": "provider:a", "providerId": provider as Any? ?? NSNull(), "models": models, "priorities": ["medium"]])
@@ -634,7 +697,7 @@ private final class CreationProtocol: URLProtocol, @unchecked Sendable {
         }
         let reply: @Sendable () -> Void = { [self] in
             let id = mode == "mismatch" ? "other-request" : Self.lock.withLock { Self.requestID }
-            let recovered = mode == "directReceipt"
+            let recovered = mode == "directReceipt" || request.httpMethod == "GET"
             let resultKey = recovered ? "workerSessionResult" : "taskResult"
             respond(200, ["schemaVersion": 1, "requestId": id, "sessionId": direct || recovered ? "" : "session:a",
                 "kind": recovered ? "create_worker_session" : "create_task",
