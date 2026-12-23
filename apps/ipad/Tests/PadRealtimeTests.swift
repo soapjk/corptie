@@ -6,8 +6,23 @@ import CorptieClientSecurity
 import CryptoKit
 @testable import CorptieMobileState
 
+// Hold the first retry until the test has observed the silent recovery state.
+// The retry itself no longer sleeps, so polling just the pause flag races its response.
+private let pendingRetry = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
+
 @Suite(.serialized) @MainActor
 struct PadRealtimeTests {
+    private func takeRetry() async throws -> @Sendable () -> Void {
+        for _ in 0..<200 {
+            if let response = pendingRetry.withLock({ value in
+                defer { value = nil }
+                return value
+            }) { return response }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        throw URLError(.timedOut)
+    }
+
     @Test func switchingServerDiscardsResidentMessagesAndCursor() async throws {
         let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
             data: { _ in throw URLError(.cancelled) }, bytes: { _ in throw URLError(.cancelled) })
@@ -80,7 +95,7 @@ struct PadRealtimeTests {
         #expect(workspace.messages.isEmpty)
         #expect(workspace.sessions.first?.executionStatus == "running")
         #expect(workspace.realtimeConnected)
-        #expect(workspace.lastRealtimePulseAt != nil)
+        #expect(connection.lastRealtimePulseAt != nil)
         #expect(workspace.realtimeStateRevision == 7)
         #expect(workspace.hasReceivedRealtimeState)
         #expect(workspace.lastTimelineRevision == nil)
@@ -142,12 +157,12 @@ struct PadRealtimeTests {
         let live = Task { await workspace.runRealtime(connection) }
         defer { live.cancel(); PushRealtimeProtocol.stream = nil }
 
-        for _ in 0..<100 where workspace.realtimePausedAt == nil {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        let failRetry = try await takeRetry()
         #expect(workspace.realtimePausedAt != nil)
         #expect(!workspace.realtimeConnected)
         #expect(connection.connectionStatusNotice(reconnectFailed: workspace.realtimeReconnectFailed) == nil)
+        #expect(!connection.canWriteWorkspace)
+        failRetry()
         for _ in 0..<200 where !workspace.realtimeReconnectFailed {
             try await Task.sleep(for: .milliseconds(20))
         }
@@ -197,11 +212,11 @@ struct PadRealtimeTests {
             RealtimeProtocol.rejectStreams = true
             RealtimeProtocol.stream?.finishFromServer()
         }
-        for _ in 0..<50 {
-            if workspace.realtimePausedAt != nil { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        let failRetry = try await takeRetry()
+        #expect(workspace.realtimePausedAt != nil)
         #expect(!workspace.realtimeReconnectFailed)
+        #expect(!connection.canWriteWorkspace)
+        failRetry()
         for _ in 0..<100 {
             if workspace.realtimeReconnectFailed { break }
             try await Task.sleep(for: .milliseconds(50))
@@ -251,7 +266,7 @@ private final class PushRealtimeProtocol: URLProtocol, @unchecked Sendable {
         let recorded = path + request.url.map { $0.query.map { "?" + $0 } ?? "" }!
         Self.requests.append(recorded)
         if path.hasSuffix("/events") && Self.rejectStreams {
-            client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
+            pendingRetry.withLock { $0 = { self.client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost)) } }
             return
         }
         #expect(request.httpMethod == "GET")
@@ -266,8 +281,10 @@ private final class PushRealtimeProtocol: URLProtocol, @unchecked Sendable {
         send("stream-ready", #"{"schemaVersion":2,"pushPayloads":true,"eventRecovery":"snapshot"}"#)
         if request.url?.host == "retry.invalid" {
             send("heartbeat", #"{"schemaVersion":2}"#)
-            if Self.requests.count <= 2 {
+            if Self.requests.count == 1 {
                 send("inventory-delta", #"{"revision":8,"reset":false}"#)
+            } else if Self.requests.count == 2 {
+                pendingRetry.withLock { $0 = { self.send("inventory-delta", #"{"revision":8,"reset":false}"#) } }
             } else {
                 send("inventory-delta", #"{"baseRevision":7,"revision":7,"reset":false,"upserts":{"projects":[],"workerSessions":[],"sessions":[]},"deletes":{"projects":[],"workerSessions":[],"sessions":[]}}"#)
             }
@@ -341,7 +358,7 @@ private final class RealtimeProtocol: URLProtocol, @unchecked Sendable {
         #expect(request.httpMethod == "GET") // this workflow must never replay send/stop
         let streaming = path.hasSuffix("/events")
         if streaming && Self.rejectStreams {
-            client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
+            pendingRetry.withLock { $0 = { self.client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost)) } }
             return
         }
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": streaming ? "text/event-stream" : "application/json"])!, cacheStoragePolicy: .notAllowed)

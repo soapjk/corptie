@@ -48,7 +48,7 @@ import CorptieClientSecurity
         #expect(issue() == nil)
     }
 
-    @Test func foregroundRecoveryReplacesSubscriptionWithoutLosingDraftOrMessages() async throws {
+    @Test func foregroundKeepsFreshStreamAndReopensOnlyStaleSubscription() async throws {
         let probe = RecoveryProbe()
         let connection = PadConnection(cloudTargetMacID: UUID(), relayFactory: { _ in try await probe.make() })
         connection.connected = true
@@ -63,8 +63,25 @@ import CorptieClientSecurity
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(workspace.realtimeConnected)
-        workspace.prepareForegroundRealtime()
-        connection.requestRealtimeRecovery()
+        let generation = connection.deliveryTransportGeneration
+        let stream = workspace.realtimeGeneration
+        let channel = try #require(probe.channels.first)
+        let initialRequests = await channel.methods
+        connection.recoverOnForeground()
+        #expect(connection.networkRecoveryTask == nil)
+        #expect(workspace.realtimeConnected && workspace.realtimeGeneration == stream)
+        #expect(connection.recoveryRevision == 0)
+        #expect(await channel.methods == initialRequests)
+
+        connection.lastRealtimePulseAt = .now - .seconds(40)
+        connection.recoverOnForeground()
+        let check = try #require(connection.networkRecoveryTask)
+        connection.recoverOnForeground()
+        #expect(check == connection.networkRecoveryTask)
+        await check.value
+        #expect(connection.recoveryRevision == 1)
+        #expect(connection.deliveryTransportGeneration == generation)
+        #expect(await channel.methods == initialRequests + ["GET"])
         first.cancel(); await first.value
         let resumed = Task { await workspace.runRealtime(connection) }
         for _ in 0..<50 {
@@ -77,10 +94,105 @@ import CorptieClientSecurity
         #expect(workspace.selection == "session:kept")
         #expect(workspace.drafts["session:kept"] == "unsent draft")
         #expect(workspace.messages.first?.id == "kept")
-        #expect(probe.channels.count == 2)
+        #expect(probe.channels.count == 1)
+        #expect(await channel.methods == initialRequests + ["GET", "GET"])
         for channel in probe.channels { #expect(await channel.methods.allSatisfy { $0 == "GET" }) }
         resumed.cancel(); await resumed.value
         connection.disconnect()
+    }
+
+    @Test func freshActivityOnNewPathAvoidsProbeAndStaleRelayIsReplaced() async throws {
+        let probe = RecoveryProbe()
+        let connection = PadConnection(cloudTargetMacID: UUID(), relayFactory: { _ in try await probe.make() })
+        connection.connected = true
+        defer { connection.disconnect() }
+        connection.applyNetworkPath(.init(available: true, interfaces: "cellular"))
+        let original = try await connection.transport()
+        let channel = try #require(probe.channels.first)
+        let generation = connection.deliveryTransportGeneration
+        connection.applyNetworkPath(.init(available: true, interfaces: "wifi"))
+        connection.lastRealtimePulseAt = .now
+        await connection.networkRecoveryTask?.value
+        #expect(await channel.methods == ["GET"])
+        #expect(connection.recoveryRevision == 0)
+
+        // A public Wi-Fi network may have no local route to this Mac. Keep the
+        // relay after a successful round trip, even without a new heartbeat.
+        connection.applyNetworkPath(.init(available: true, interfaces: "wifi,other"))
+        await connection.networkRecoveryTask?.value
+        #expect(connection.recoveryRevision == 0)
+        #expect(await channel.methods == ["GET", "GET"])
+        #expect(try await connection.transport() === original)
+
+        await channel.ignoreIdentityRequests()
+        #expect(await probe.clients[0].isUsable())
+        connection.applyNetworkPath(.init(available: true, interfaces: "cellular"))
+        let check = try #require(connection.networkRecoveryTask)
+        connection.applyNetworkPath(.init(available: true, interfaces: "cellular,other"))
+        #expect(check == connection.networkRecoveryTask)
+        await check.value
+        #expect(await channel.methods == ["GET", "GET", "GET"])
+        #expect(connection.deliveryTransportGeneration != generation)
+        #expect(connection.recoveryRevision == 1)
+        #expect(!connection.canWriteWorkspace)
+        #expect(connection.connectionStatusNotice(reconnectFailed: false) == nil)
+        #expect(try await connection.transport() !== original)
+        #expect(probe.channels.count == 2)
+    }
+
+    @Test func deniedActiveRelayStopsRecoveryInsteadOfOpeningAnotherChannel() async throws {
+        let probe = RecoveryProbe()
+        let connection = PadConnection(cloudTargetMacID: UUID(), relayFactory: { _ in try await probe.make() })
+        connection.connected = true
+        defer { connection.disconnect() }
+        _ = try await connection.transport()
+        let channel = try #require(probe.channels.first)
+        await channel.rejectIdentityRequests()
+        connection.recoverOnForeground()
+        await connection.networkRecoveryTask?.value
+        #expect(connection.recoveryBlockedMessage != nil)
+        #expect(!connection.canWriteWorkspace)
+        connection.applyNetworkPath(.init(available: true, interfaces: "wifi"))
+        connection.recoverOnForeground()
+        #expect(connection.networkRecoveryTask == nil)
+        await #expect(throws: ClientConnectionError.invalidCredential) { try await connection.transport() }
+        #expect(probe.channels.count == 1)
+    }
+
+    @Test func disconnectDuringRelayProbeCannotResumeTheSubscription() async throws {
+        let probe = RecoveryProbe()
+        let connection = PadConnection(cloudTargetMacID: UUID(), relayFactory: { _ in try await probe.make() })
+        connection.connected = true
+        _ = try await connection.transport()
+        let channel = try #require(probe.channels.first)
+        await channel.ignoreIdentityRequests()
+        connection.recoverOnForeground()
+        let check = try #require(connection.networkRecoveryTask)
+        for _ in 0..<100 {
+            if await channel.methods.count == 2 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await channel.methods == ["GET", "GET"])
+        connection.disconnect()
+        let revision = connection.recoveryRevision
+        await check.value
+        #expect(check.isCancelled)
+        #expect(!connection.connected && connection.manuallyDisconnected)
+        #expect(connection.recoveryRevision == revision)
+        #expect(probe.channels.count == 1)
+    }
+
+    @Test func interruptionRetriesImmediatelyAndRapidStreamClosuresStillBackOff() {
+        let now = ContinuousClock.now
+        var retry = PadRealtimeRetry()
+        #expect(retry.delay(failures: 1, now: now, jitter: 1) == .zero)
+        #expect(retry.delay(failures: 2, now: now, jitter: 1) == .seconds(1))
+        #expect(retry.delay(failures: 3, now: now, jitter: 1) == .seconds(2))
+        // A valid inventory immediately followed by EOF must not create a hot loop.
+        #expect(retry.delay(failures: 1, now: now, jitter: 1) == .seconds(4))
+        #expect(retry.delay(failures: 2, now: now, jitter: 1) == .seconds(8))
+        #expect(retry.delay(failures: 3, now: now, jitter: 1.15) == .seconds(15))
+        #expect(retry.delay(failures: 1, now: now + .seconds(15), jitter: 1) == .zero)
     }
 
     @Test func concurrentReadsShareOneRecoveryAndDeadChannelIsReplaced() async throws {
@@ -163,6 +275,7 @@ import CorptieClientSecurity
         #expect(connection.recoveryRevision == 1)
         connection.applyNetworkPath(.init(available: false, interfaces: ""))
         #expect(!connection.networkAvailable)
+        #expect(!connection.canWriteWorkspace)
         #expect(connection.connectionStatusNotice(reconnectFailed: false) == "网络不可用")
         let workspace = PadWorkspace()
         await workspace.runRealtime(connection)
@@ -173,6 +286,7 @@ import CorptieClientSecurity
         }
         #expect(connection.networkAvailable)
         #expect(connection.recoveryRevision == 3)
+        #expect(!connection.canWriteWorkspace)
         #expect(connection.connectionStatusNotice(reconnectFailed: false) == nil)
         connection.disconnect()
     }
@@ -218,13 +332,17 @@ actor RecoveryChannel: CloudRelaySecureChannel {
     private var responses: [Data] = []
     private var waiter: CheckedContinuation<Data, Error>?
     private var closed = false
+    private var identityStatus: Int? = 200
+    func ignoreIdentityRequests() { identityStatus = nil }
+    func rejectIdentityRequests() { identityStatus = 403 }
     func send(_ plaintext: Data) async throws {
         guard !closed else { throw CloudRelayTransportError.disconnected }
         let message = try PropertyListDecoder().decode(CloudRelayApplicationMessage.self, from: plaintext)
         guard message.kind == .request else { return }
         methods.append(message.method!)
         let streaming = message.path?.contains("/events") == true
-        enqueue(try PropertyListEncoder().encode(CloudRelayApplicationMessage.response(id: message.id, status: 200,
+        guard let status = message.path == "/client/v1/me" ? identityStatus : 200 else { return }
+        enqueue(try PropertyListEncoder().encode(CloudRelayApplicationMessage.response(id: message.id, status: status,
             headers: streaming ? ["Content-Type": "text/event-stream"] : [:])))
         let body = streaming ? """
         event: stream-ready
