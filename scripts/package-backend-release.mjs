@@ -67,12 +67,17 @@ async function buildLinuxArchive(output, build) {
 function containerProxy() {
   if (process.platform !== "darwin" || process.env.DOCKER_HOST ||
       execFileSync("docker", ["context", "show"], { encoding: "utf8" }).trim() !== "colima") return [];
-  const settings = execFileSync("/usr/sbin/scutil", ["--proxy"], { encoding: "utf8" });
+  return colimaProxyArgs(execFileSync("/usr/sbin/scutil", ["--proxy"], { encoding: "utf8" }));
+}
+
+export function colimaProxyArgs(settings, run = execFileSync) {
   const port = settings.match(/^\s*HTTPSPort\s*:\s*(\d+)\s*$/m)?.[1];
   if (!port || !/^\s*HTTPSEnable\s*:\s*1\s*$/m.test(settings) ||
       !/^\s*HTTPSProxy\s*:\s*127\.0\.0\.1\s*$/m.test(settings)) return [];
-  const gateway = execFileSync("colima", ["ssh", "--", "getent", "hosts", "host.lima.internal"],
-    { encoding: "utf8" }).trim().split(/\s+/)[0];
+  // Colima changes to the caller's directory inside the VM before running
+  // getent. The checkout or its symlink may exist only on the Mac.
+  const gateway = run("colima", ["ssh", "--", "getent", "hosts", "host.lima.internal"],
+    { cwd: "/", encoding: "utf8" }).trim().split(/\s+/)[0];
   if (!/^\d+(?:\.\d+){3}$/.test(gateway)) throw new Error("Cannot resolve Colima host proxy");
   const proxy = "http://" + gateway + ":" + port;
   return ["-e", "HTTPS_PROXY=" + proxy, "-e", "https_proxy=" + proxy, "-e", "HTTP_PROXY=" + proxy, "-e", "http_proxy=" + proxy];

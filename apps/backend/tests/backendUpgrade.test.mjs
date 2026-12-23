@@ -12,7 +12,7 @@ import { backendReleaseSource, compareBackendRelease } from "../src/application/
 import { BackendRuntimeMaintenance } from "../src/application/backendRuntimeMaintenance.mjs";
 import { BackendUpgradeService, handleBackendUpgrade } from "../src/application/backendUpgradeService.mjs";
 import { archiveName, parseLauncher, replaceRelease, verifyManifest, waitForUpgradeTarget } from "../src/runtime/backendUpgradeRunner.mjs";
-import { bundleLinuxArchive, releaseMetadata, signLinuxArchive } from "../../../scripts/package-backend-release.mjs";
+import { bundleLinuxArchive, colimaProxyArgs, releaseMetadata, signLinuxArchive } from "../../../scripts/package-backend-release.mjs";
 
 const { privateKey, publicKey } = generateKeyPairSync("ed25519");
 const key = publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("base64");
@@ -186,6 +186,25 @@ function fixture({ remote = {}, bytes = archive, signed = envelope(), lost = fal
     { build, source: updateSource, fetcher: download ?? fetcher });
   return { service, calls, info, requests };
 }
+
+test("Colima resolves the proxy from the VM root even when the checkout is not mounted", () => {
+  const settings = "  HTTPSEnable : 1\n  HTTPSPort : 7890\n  HTTPSProxy : 127.0.0.1\n";
+  const args = colimaProxyArgs(settings, (command, argv, options) => {
+    assert.equal(command, "colima");
+    assert.deepEqual(argv, ["ssh", "--", "getent", "hosts", "host.lima.internal"]);
+    assert.equal(options.cwd, "/");
+    return "192.168.5.2   host.lima.internal\n";
+  });
+  assert.deepEqual(args, ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]
+    .flatMap(name => ["-e", name + "=http://192.168.5.2:7890"]));
+  assert.throws(() => colimaProxyArgs(settings, () => ""), /Cannot resolve Colima host proxy/);
+});
+
+test("Colima skips gateway lookup for disabled or non-loopback proxies", () => {
+  const unexpected = () => assert.fail("Unexpected Colima invocation");
+  assert.deepEqual(colimaProxyArgs("HTTPSEnable : 0\nHTTPSPort : 7890\nHTTPSProxy : 127.0.0.1", unexpected), []);
+  assert.deepEqual(colimaProxyArgs("HTTPSEnable : 1\nHTTPSPort : 7890\nHTTPSProxy : proxy.example", unexpected), []);
+});
 
 test("local production upgrades use the bundled pair without network access or a persistent signing seed", async t => {
   const dir = await mkdtemp(join(tmpdir(), "corptie-local-upgrade-"));
