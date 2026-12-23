@@ -381,9 +381,13 @@ final class RemoteProjectFlowTests: XCTestCase {
         XCTAssertEqual(models.models.first?.name, "engine model")
         XCTAssertEqual(other.models.first?.name, "other model")
         XCTAssertTrue(catalog.modelLoadError(ClientServiceFailure(statusCode: 500, code: "ENOENT"), provider: "engine").contains("Device"))
-        let permissions = try await backend.configureComposer(session: session,
+        let blocked = TaskSession.workspace(scope, owner: "logical:thread", project: "p", title: "T",
+            role: "remote-agent", updated: "now", status: "blocked", existing: session)
+        store.deviceProjects.accept(blocked)
+        let permissions = try await backend.configureComposer(session: blocked,
             setting: .permissions(sandbox: "workspace-write", approvalPolicy: "on-request"))
         XCTAssertEqual(permissions.external?.sandbox, "workspace-write")
+        XCTAssertEqual(permissions.executionTaskStatus, .blocked)
         let fast = try await backend.configureComposer(session: permissions, setting: .serviceTier("priority"))
         XCTAssertEqual(fast.external?.currentServiceTier, "priority")
         let reasoning = try await backend.configureComposer(session: fast, setting: .reasoning("high"))
@@ -407,7 +411,9 @@ final class RemoteProjectFlowTests: XCTestCase {
         do {
             _ = try await backend.configureComposer(session: active, setting: .model("stale"))
             XCTFail("stale Session must never submit a model change")
-        } catch ClientConnectionError.invalidResponse {}
+        } catch let failure as ClientServiceFailure {
+            XCTAssertEqual(failure.code, "STALE_SESSION_ROUTE")
+        }
         let paths = await log.paths
         let principals = await log.principals
         XCTAssertEqual(paths.count, 10)

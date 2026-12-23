@@ -351,6 +351,14 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
               AND (a.kind!='user' OR a.status NOT IN ('failed','cancelled')
                 OR a.started_at IS NOT NULL OR a.target_turn_id IS NOT NULL))`, [start,end]);
     });
+    runDataMigrationOnce("interaction-awaiting-confirmation-v1", () => {
+      db.run(`UPDATE session_items SET status='awaiting_confirmation',
+        raw_metadata_json=CASE WHEN NOT json_valid(raw_metadata_json) THEN raw_metadata_json
+          WHEN json_extract(raw_metadata_json,'$.userInputDispatch.outcome')='unknown'
+          THEN json_set(raw_metadata_json,'$.userInputDispatch.outcome','awaiting_confirmation')
+          ELSE raw_metadata_json END
+        WHERE type IN ('choice','approval','userInput') AND status='unknown'`);
+    });
     runDataMigrationOnce("delivered-user-input-cards-v1", () => repairDeliveredUserInputCards({ db, selectAll }));
     steps.repairRegressedTerminalSessionTurns();
     // B3: delivery state is binary. Legacy `delivery_unknown` meant "no

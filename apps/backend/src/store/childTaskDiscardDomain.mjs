@@ -69,9 +69,9 @@ export function recordChildDiscardDecision(store, reference, input, source) {
     if (!item?.id?.startsWith(prefix) || !saved) fail("APPROVAL_NOT_PENDING", "删除确认不存在。");
     const previous = metadata(item).approvalSubmission;
     if (item.status === "submitted" && previous?.optionId === input.optionId) return { replay: true };
-    if (["dispatching", "unknown"].includes(item.status) && previous?.optionId && previous.optionId !== input.optionId)
+    if (["dispatching", "awaiting_confirmation"].includes(item.status) && previous?.optionId && previous.optionId !== input.optionId)
       fail("APPROVAL_IN_PROGRESS", "正在核对已提交的用户决定。");
-    if (!["pending", "dispatching", "unknown"].includes(item.status)) fail("APPROVAL_NOT_PENDING", "删除确认已处理。");
+    if (!["pending", "dispatching", "awaiting_confirmation"].includes(item.status)) fail("APPROVAL_NOT_PENDING", "删除确认已处理。");
     const write = patch => store.upsertTimelineItemProjection(reference.sessionId, { ...item, ...patch });
     if (input.optionId === "reject") {
       write({ status: "submitted", rawMetadataJSON: JSON.stringify({ ...metadata(item), approvalSubmission: { optionId: "reject" } }) });
@@ -85,7 +85,9 @@ export function recordChildDiscardDecision(store, reference, input, source) {
       // Save the explicit click before asynchronous admission. Retrying that
       // click uses the same operation key and never broadens its target.
       write({ status: "dispatching", rawMetadataJSON: JSON.stringify({ ...metadata(item), approvalSubmission: { optionId: "approve" } }) });
-      return {workerSessionId:saved.workerSessionId, options:{ ...saved.options, idempotencyKey: item.id }, actor};
+      // Only the authenticated, target-checked "确认丢弃并删除" selection acknowledges loss.
+      return { workerSessionId: saved.workerSessionId,
+        options: { ...saved.options, idempotencyKey: item.id, acknowledgeDataLoss: true }, actor };
     }
     return { item:store.getSessionItem(reference.sessionId, item.id) };
 }

@@ -39,6 +39,12 @@ enum DesktopSessionSync {
         return (transport, try ClientSessionOwnershipContract.requireLogicalID(scope.resourceID(id)))
     }
 
+    static func route(_ id: String, directory: DesktopProjectDirectory? = nil) async throws
+        -> (transport: BackendTransport, owner: String) {
+        if ClientWorkspaceScope.isScoped(id) { return try workspace(id, directory: directory) }
+        return (try await authenticatedTransport(), id)
+    }
+
     static func owner(of session: TaskSession) throws -> String {
         if ClientWorkspaceScope.isScoped(session.id) { return try workspace(session.id).owner }
         return try ClientSessionOwnershipContract.requireLogicalID(session.logicalSessionId ?? session.external?.logicalSessionId)

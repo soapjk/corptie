@@ -237,8 +237,13 @@ test("one device switch grants only live SSH workspaces and disconnects active s
       body: JSON.stringify({ hostId, principalId: principal }), signal: session.signal
     });
     assert.equal(stream.status, 200);
+    // Keep the desktop publication alive, like BackendTransport.holdConnection.
+    // An unreferenced response body may be cancelled by fetch before the SSH upgrade.
+    const reader = stream.body.getReader();
+    assert.equal((await reader.read()).done, false);
     return async () => {
       const closed = once(mac.relay.connected.get(hostId).response, "close");
+      await reader.cancel();
       session.abort();
       await closed;
     };
@@ -314,8 +319,10 @@ test("one device switch grants only live SSH workspaces and disconnects active s
   const ordinary = await a.call("/client/v1/projects/browse-directory", { path: "/", sshWorkspace: true }, "desktop");
   assert.equal(ordinary.status, 403);
   assert.equal(ordinary.body.code, "DIRECTORY_OUTSIDE_ROOT");
+  assert.equal(mac.relay.workspaceRoute(hostId, deviceId)?.principalId, workspace.principalId);
   const ws = new WebSocket("ws://127.0.0.1:" + mac.port + "/client/v1/hosts/" + hostId + "/api/session-sync", "corptie.session.v1",
-    { headers: { authorization: "Bearer " + mac.authority.adminToken, "x-corptie-relay-cloud-device-id": phone }, handshakeTimeout: 5000 });
+    { headers: { authorization: "Bearer " + mac.authority.adminToken, "x-corptie-relay-cloud-device-id": phone,
+      "x-corptie-host-principal": workspace.principalId }, handshakeTimeout: 5000 });
   await once(ws, "open");
   async function exchange(frame) {
     const next = once(ws, "message");

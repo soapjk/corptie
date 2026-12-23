@@ -2093,88 +2093,20 @@ private struct PadApprovalCard: View {
     let connection: PadConnection
     let sessionID: String
     let onSubmitted: () async -> Void
-    @State private var submitting = false
-    @State private var submitted = false
-    @State private var errorText: String?
-
-    private var displayText: String {
-        ConversationMessageDisplayText.resolve(text: message.text,
-            presentationText: message.presentationText, title: message.title, type: message.type)
-    }
-
-    private var requiresAttention: Bool { message.status == "pending" && !submitted }
-    private var statusSymbol: String {
-        if requiresAttention { return "exclamationmark.circle.fill" }
-        if submitted || ["submitted", "dispatching", "unknown"].contains(message.status ?? "") {
-            return "clock"
-        }
-        if ["selected", "completed", "resolved"].contains(message.status ?? "") {
-            return "checkmark.circle"
-        }
-        return "circle.dashed"
-    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 7) {
-                Image(systemName: statusSymbol)
-                    .foregroundStyle(requiresAttention ? .orange : .secondary)
-                    .accessibilityHidden(true)
-                Text(message.title ?? "需要你的选择").font(.headline)
+        ConversationInlineApproval(title: message.title ?? "",
+            text: ConversationMessageDisplayText.resolve(text: message.text, presentationText: message.presentationText,
+                title: message.title, type: message.type), status: message.status, options: message.options ?? []) { optionID in
+                let api = ClientSessionAPI(transport: try await connection.transport())
+                _ = try await api.respondToApproval(sessionId: sessionID, itemId: message.id, optionId: optionID)
+                await onSubmitted()
             }
-            Text(displayText).font(.subheadline).textSelection(.enabled)
-            if submitting {
-                Text("正在提交，等待确认")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            if message.status == "pending" && !submitted, !(message.options ?? []).isEmpty {
-                ForEach(message.options ?? []) { option in
-                    Button(option.label) { Task { await respond(option) } }.buttonStyle(.corptieActionRow)
-                        .disabled(submitting)
-                        .accessibilityIdentifier("approval-option-\(option.id)")
-                }
-            } else {
-                Text(statusText)
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            if let errorText {
-                Text(errorText).font(.caption).foregroundStyle(.red)
-            }
-        }
-        .frame(maxWidth: 560, alignment: .leading)
-        .padding(14)
-        .modifier(ConversationContentSurface(cornerRadius: 14,
-            tint: requiresAttention ? .orange : .secondary, tintOpacity: requiresAttention ? 0.105 : 0.055, isMessage: true))
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("conversation-approval")
-    }
-
-    private var statusText: String {
-        if ["selected", "completed", "resolved"].contains(message.status ?? "") { return "已处理" }
-        if submitted || message.status == "submitted" { return "已提交，等待会话更新" }
-        switch message.status {
-        case "dispatching": return "正在提交，等待确认"
-        case "unknown": return "提交结果待同步，请勿重复选择"
-        case "pending": return "暂无可用选项"
-        default: return "已处理"
-        }
-    }
-
-    private func respond(_ option: ClientApprovalOption) async {
-        guard !submitting, !submitted else { return }
-        submitting = true
-        errorText = nil
-        defer { submitting = false }
-        do {
-            let api = ClientSessionAPI(transport: try await connection.transport())
-            let response = try await api.respondToApproval(sessionId: sessionID, itemId: message.id, optionId: option.id)
-            guard response.status == "submitted" else { return }
-            submitted = true
-            await onSubmitted()
-        } catch {
-            errorText = PadConnection.explain(error)
-        }
+            .id(message.id)
+            .frame(maxWidth: 560, alignment: .leading)
+            .padding(14)
+            .conversationInputCardSurface()
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

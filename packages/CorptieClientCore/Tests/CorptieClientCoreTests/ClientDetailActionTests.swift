@@ -33,7 +33,7 @@ struct ClientDetailActionTests {
         let expectedOperations: Set<String> = [
             "artifact.content", "detail.collection.page", "detail.refresh", "editor.open",
             "memory.delete", "memory.update", "reference.add", "reference.remove", "resource.open",
-            "schedule.cancel", "task.coordination.update", "task.request.control", "task.shadow.recover",
+            "schedule.cancel", "workerSession.coordination.update", "workerSession.request.control", "workerSession.shadow.recover",
             "verification.control"
         ]
         #expect(fixture.operations.count == expectedOperations.count)
@@ -117,7 +117,7 @@ struct ClientDetailActionTests {
     @Test func explicitCoordinationSettingRecoversMissingReceiptAndWritesDesiredValue() async throws {
         let journal = Journal(), probe = Probe(journal)
         let coordinator = coordinator(journal, probe)
-        var setting = try action("task.coordination.update", id: "task-coordination-setting")
+        var setting = try action("workerSession.coordination.update", id: "task-coordination-setting")
         setting.expectedResourceRevision = nil
         try await journal.save(.init(scope: Self.scope, requestID: "previous-request", documentID: "doc",
                                      cardID: "task-information", actionID: setting.id, operation: setting.operation))
@@ -187,11 +187,11 @@ struct ClientDetailActionTests {
     @Test func repairedCoordinationActionDoesNotReplayOrDiscardLegacyUnknownCommand() async throws {
         let journal = Journal(), probe = Probe(journal), coordinator = coordinator(journal, probe)
         let legacy = ClientDetailPendingAction(scope: Self.scope, requestID: "legacy-unknown", documentID: "doc",
-            cardID: "card", actionID: "task-coordination", operation: "task.coordination.update")
+            cardID: "card", actionID: "task-coordination", operation: "workerSession.coordination.update")
         try await journal.save(legacy)
-        await probe.setReceiptOperation("task.coordination.update")
+        await probe.setReceiptOperation("workerSession.coordination.update")
         _ = try await coordinator.perform(documentID: "doc", cardID: "card",
-            action: action("task.coordination.update", id: "task-coordination-setting"),
+            action: action("workerSession.coordination.update", id: "task-coordination-setting"),
             fields: ["coordinationEnabled": .bool(true)], confirm: { _ in true })
         #expect(await probe.commands.count == 1)
         #expect(await probe.commands.first?.actionId == "task-coordination-setting")

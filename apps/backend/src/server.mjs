@@ -294,7 +294,6 @@ import {
 import { RunIsolationAuthorityResolver, RunIsolationExecutionCoordinator } from "./runIsolation/index.mjs";
 import { handleSessionTimelineHttpRequest } from "./application/sessionTimelineHttpApi.mjs";
 import { handleSessionInteractionHttpRequest } from "./application/sessionInteractionHttpApi.mjs";
-import { handleSessionConfigurationHttpRequest } from "./application/sessionConfigurationHttpApi.mjs";
 import { handleProviderModelsHttpRequest, handleProviderSetupHttpRequest } from "./application/providerSetupHttpApi.mjs";
 import { handleRepositoryWorkspaceHttpRequest } from "./application/repositoryWorkspaceHttpApi.mjs";
 import { handleSessionCollectionHttpRequest } from "./application/sessionCollectionHttpApi.mjs";
@@ -2825,7 +2824,6 @@ const backendHttpPorts = Object.freeze({
   get mcpRegistryService() { return mcpRegistryService; },
   get computerUsePreset() { return computerUsePreset; },
   get mcpSessionAvailabilityService() { return mcpSessionAvailabilityService; },
-  get sessionAbilityPreferences() { return sessionAbilityPreferences; },
   get emitEvent() { return emitEvent; },
   get handleEntityRoutes() { return handleEntityRoutes; },
   get handleDshHttpRequest() { return handleDshHttpRequest; },
@@ -2840,7 +2838,6 @@ const backendHttpPorts = Object.freeze({
   get sendUnifiedSessionMessage() { return sendUnifiedSessionMessage; },
   get cancelQueuedUserMessage() { return cancelQueuedUserMessage; },
   get deleteUserMessage() { return deleteUserMessage; },
-  get withdrawUserMessage() { return withdrawUserMessage; },
   get publishDshPromptFailure() { return publishDshPromptFailure; },
   get handleBackendHealthHttpRequest() { return handleBackendHealthHttpRequest; },
   get projectCodeIndexStore() { return projectCodeIndexStore; },
@@ -2867,11 +2864,6 @@ const backendHttpPorts = Object.freeze({
   get chatResourceService() { return chatResourceService; },
   get requireSessionReference() { return requireAsyncSessionReference; },
   get interruptUnifiedSession() { return interruptUnifiedSession; },
-  get respondUnifiedSessionApproval() { return respondUnifiedSessionApproval; },
-  get respondUnifiedSessionUserInput() { return respondUnifiedSessionUserInput; },
-  get handleSessionConfigurationHttpRequest() { return handleSessionConfigurationHttpRequest; },
-  get normalizeCodexSandbox() { return normalizeCodexSandbox; },
-  get normalizeCodexApprovalPolicy() { return normalizeCodexApprovalPolicy; },
   get handleChoiceParserTestHttpRequest() { return handleChoiceParserTestHttpRequest; },
   get parseChoiceStageWithConfiguredParser() { return parseChoices; },
   get handleProviderSetupHttpRequest() { return handleProviderSetupHttpRequest; },
@@ -2931,8 +2923,6 @@ const backendHttpPorts = Object.freeze({
   get switchSessionWorkspace() { return switchSessionWorkspace; },
   get recoverableAgentWorkDir() { return recoverableAgentWorkDir; },
   get ensureAgentWorkDir() { return ensureAgentWorkDir; },
-  get switchSessionProvider() { return switchSessionProvider; },
-  get decorateSessionForClient() { return decorateSessionForClient; },
   get handleSessionTurnHttpRequest() { return handleSessionTurnHttpRequest; },
   get handleStateSyncHttpRequest() {
     return input => handleStateSyncHttpRequest({
@@ -3284,7 +3274,7 @@ function startBackendRuntime() {
     setWorktreeAutoFollow: (id, input) => worktreeAutoFollowService.set(id, input),
     admitReliableMessage: sessionMessageOperation.admitReliableMessage,
     captureActiveMessageBinding: sessionMessageOperation.captureActiveMessageBinding,
-    interruptUnifiedSession, holdLiveInterrupt, cancelQueuedUserMessage, setMessageQueuePaused, deleteUserMessage, respondUnifiedSessionApproval, respondUnifiedSessionUserInput,
+    interruptUnifiedSession, holdLiveInterrupt, cancelQueuedUserMessage, setMessageQueuePaused, deleteUserMessage, withdrawUserMessage, respondUnifiedSessionApproval, respondUnifiedSessionUserInput,
     resolveSessionChannelRequest,
     publishStateChangesIfNeeded, projectDiscussionService, sessionApplicationService,
     projectSessionStartApplicationService, chatResourceService, launchAgentSession, decorateSessionForClient,

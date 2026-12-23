@@ -135,12 +135,22 @@ extension BackendClient {
         try Task.checkCancellation()
         guard (value.logicalSessionId ?? value.sessionId) == route.owner,
               var current = appState.session(session.id),
-              try appState.deviceProjects.route(for: current.id) === route.transport,
-              (value.workspace?.routingVersion ?? 0) >= (current.external?.routingVersion ?? 0) else {
+              (value.workspace?.routingVersion ?? 0) >= (current.external?.routingVersion ?? current.routingVersion ?? 0) else {
             throw ClientConnectionError.invalidResponse
         }
-        current.applyWorkspaceCapabilities(value)
-        appState.deviceProjects.accept(current)
+        if route.transport.workspaceScope != nil {
+            guard try appState.deviceProjects.route(for: current.id) === route.transport else {
+                throw ClientConnectionError.invalidCredential
+            }
+            current.applyWorkspaceCapabilities(value)
+            appState.deviceProjects.accept(current)
+        } else {
+            guard value.sessionId == current.id, value.workspace != nil,
+                  try DesktopSessionSync.owner(of: current) == route.owner else { throw ClientConnectionError.invalidResponse }
+            current.applyWorkspaceCapabilities(value)
+            appState.acceptSessionWorkspaceTransition(current)
+            SessionTimelineRepository.shared.rebindProviderIdentity(for: current)
+        }
         return current
     }
 

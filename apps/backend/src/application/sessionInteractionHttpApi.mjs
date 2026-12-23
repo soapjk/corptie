@@ -5,8 +5,7 @@ import { logSessionMessageLatency, logSessionMessageFailure, sessionMessageLaten
 
 export function handleSessionInteractionHttpRequest({
   request, response, url, readSessionMessageReceipt, sendUnifiedSessionMessage, userMessageCommandSource,
-  chatResourceService, requireSessionReference, interruptUnifiedSession, cancelQueuedUserMessage, deleteUserMessage, withdrawUserMessage,
-  respondUnifiedSessionApproval, respondUnifiedSessionUserInput,
+  chatResourceService, requireSessionReference, interruptUnifiedSession, cancelQueuedUserMessage, deleteUserMessage,
   readJson, sendJson, unifiedErrorStatus
 }) {
   const sessionMessagesMatch = url.pathname.match(/^\/sessions\/([^/]+)\/messages$/);
@@ -44,13 +43,6 @@ export function handleSessionInteractionHttpRequest({
         response.end(resource.data);
       })
       .catch(error => sendJson(response, error.statusCode ?? 500, { code: error.code ?? "RESOURCE_UNAVAILABLE" }));
-    return true;
-  }
-  const withdrawal = url.pathname.match(/^\/sessions\/([^/]+)\/messages\/([^/]+)\/withdraw$/);
-  if (request.method === "POST" && withdrawal) {
-    Promise.resolve().then(() => withdrawUserMessage(decodeURIComponent(withdrawal[1]), decodeURIComponent(withdrawal[2])))
-      .then(result => sendJson(response, 200, result))
-      .catch(error => sendJson(response, error.status ?? unifiedErrorStatus(error), { error: error.message, code: error.code }));
     return true;
   }
   const deletion = url.pathname.match(/^\/sessions\/([^/]+)\/messages\/([^/]+)$/);
@@ -160,35 +152,6 @@ export function handleSessionInteractionHttpRequest({
       .then((session) => sendJson(response, 200, { session }))
       .catch((error) => sendJson(response, unifiedErrorStatus(error), { error: error.message, code: error.code,
         ...(error.messageQueue && { messageQueue: error.messageQueue }) }));
-    return true;
-  }
-
-  const sessionApprovalMatch = url.pathname.match(/^\/sessions\/([^/]+)\/actions\/approve$/);
-  if (request.method === "POST" && sessionApprovalMatch) {
-    const sessionId = decodeURIComponent(sessionApprovalMatch[1]);
-    readJson(request)
-      .then((input) => respondUnifiedSessionApproval(
-        sessionId,
-        input,
-        input.source && typeof input.source === "object" ? input.source : { type: "desktop" }
-      ))
-      .then((session) => sendJson(response, 200, { session }))
-      .catch((error) => sendJson(response, unifiedErrorStatus(error), {
-        error: error.message,
-        code: error.code ?? null
-      }));
-    return true;
-  }
-
-  const sessionUserInputMatch = url.pathname.match(/^\/sessions\/([^/]+)\/actions\/user-input$/);
-  if (request.method === "POST" && sessionUserInputMatch) {
-    const sessionId = decodeURIComponent(sessionUserInputMatch[1]);
-    readJson(request)
-      .then((input) => respondUnifiedSessionUserInput(sessionId, input, { type: "desktop" }))
-      .then((session) => sendJson(response, 200, { session }))
-      .catch((error) => sendJson(response, unifiedErrorStatus(error), {
-        error: error.message, code: error.code ?? null
-      }));
     return true;
   }
 

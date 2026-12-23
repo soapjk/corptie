@@ -163,7 +163,7 @@ public struct ConversationInlineUserInput: View {
         if submittedLocally || status == "submitted" { return "已提交，答案已显示" }
         switch status {
         case "dispatching": return "正在提交，等待确认"
-        case "unknown": return "提交结果待同步，请勿重复提交"
+        case "awaiting_confirmation": return "提交结果待同步，请勿重复提交"
         case "expired": return "此问题已失效"
         default: return "此问题暂时无法回答"
         }

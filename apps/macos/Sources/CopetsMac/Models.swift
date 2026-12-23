@@ -1509,10 +1509,6 @@ struct CodexSessionLookupResponse: Decodable, Equatable {
 
 typealias CodexModel = ClientCatalogModel
 
-struct SessionConfigurationCommandResponse: Decodable {
-    let session: TaskSession
-}
-
 struct WithdrawnUserMessage: Decodable, Equatable, Sendable {
     let text: String
     let images: [ChatImageReference]
@@ -1675,7 +1671,7 @@ struct CodexFileChange: Decodable, Equatable, Sendable {
     let kind: String
 }
 
-struct CodexApprovalOption: Identifiable, Codable, Equatable, Sendable {
+struct CodexApprovalOption: Identifiable, Codable, Hashable, Sendable {
     let id: String
     let label: String
     let role: String?

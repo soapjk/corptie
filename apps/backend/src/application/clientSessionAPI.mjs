@@ -20,6 +20,16 @@ import { clientWorkerSessionManagement, clientWorkerSessionDeletionPlan, clientP
 import { clientProjectLocalState } from "./clientEntityCommands.mjs";
 import { validateInteractionAnswers } from "./interactionInput.mjs";
 
+// Both markers are issued by the gateway after authentication, never by request bodies.
+function isSessionOwner(identity) {
+  return identity?.desktopOwner === true || identity?.sshWorkspace === true;
+}
+
+function sameSessionOwner(identity, fresh) {
+  return isSessionOwner(fresh) && fresh.deviceId === identity.deviceId && fresh.serverId === identity.serverId
+    && fresh.sshWorkspace === identity.sshWorkspace;
+}
+
 function commandResultKey(kind) {
   if (kind === "create_worker_session") return "workerSessionResult";
   if (kind === "create_task") return "taskResult";
@@ -56,7 +66,7 @@ export class ClientSessionAPI {
   constructor({
     holdLiveInterrupt = null, warmMessageSession = null, liveToolItems = null, fork = null, preparations = null,
     engineSettings = null, providerSettings = null, managementSettings = null, chatManagement = null, chatCreation = null,
-    searchPage = null, deleteUserMessage = null, cancelQueuedMessage = null, setMessageQueuePaused = null,
+    searchPage = null, withdrawUserMessage = null, manageTurnChanges = null, deleteUserMessage = null, cancelQueuedMessage = null, setMessageQueuePaused = null,
     quickMessages = null, /* userMessageNavigation = null, */ messageStore, imageUploads = null,
     store, readWindow, send, stop, actions, resolveSession = id => id,
     readSession = null, composer = null, images = null, audio = null, files = null, schedule = null,
@@ -73,6 +83,8 @@ export class ClientSessionAPI {
     this.chatManagement = chatManagement;
     this.chatCreation = chatCreation;
     this.deleteUserMessage = deleteUserMessage;
+    this.withdrawUserMessage = withdrawUserMessage;
+    this.manageTurnChanges = manageTurnChanges;
     this.cancelQueuedMessageHandler = cancelQueuedMessage;
     this.setMessageQueuePausedHandler = setMessageQueuePaused;
     this.admitReliableMessage = admitReliableMessage;
@@ -151,6 +163,33 @@ export class ClientSessionAPI {
     const session = sessionId ? await this.store.getSession(sessionId) : null;
     if (!session || session.archived === true) throw deviceError("SESSION_NOT_AVAILABLE", 404);
     return { sessionId, session };
+  }
+
+  async ownerOperation(identity, id, resource, action, input, authenticate) {
+    if (!isSessionOwner(identity)) throw deviceError("CAPABILITY_UNSUPPORTED", 403);
+    if (!resource || resource.length > 512 || /[\/\\\x00-\x1f]/.test(resource)) throw deviceError("INVALID_RESOURCE_ID", 400);
+    const { sessionId, logicalSessionId, routingVersion } = await this.session(id);
+    const authorize = () => {
+      if (!sameSessionOwner(identity, authenticate())) throw deviceError("DEVICE_AUTH_CHANGED", 403);
+    };
+    if (action === "withdrawn") {
+      const item = await this.store.getSessionItem(sessionId, resource);
+      authorize();
+      if (item?.type !== "userMessage" || !item.withdrawnMessage) throw deviceError("MESSAGE_NOT_WITHDRAWN", 404);
+      const { text, images } = item.withdrawnMessage;
+      return { schemaVersion: 1, messageId: resource, text,
+        images: (images ?? []).map(({ managedPath, referenceId, artifactId, version, contentHash, pixelWidth, pixelHeight }) =>
+          ({ managedPath, referenceId, artifactId, version, contentHash, pixelWidth, pixelHeight })) };
+    }
+    authorize();
+    if (action === "withdraw" && this.withdrawUserMessage) return this.withdrawUserMessage(sessionId, resource);
+    if (!["review", "undo"].includes(action) || !this.manageTurnChanges) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
+    if (!input || Object.keys(input).length !== 1 || !Number.isSafeInteger(input.expectedRoutingVersion)
+        || input.expectedRoutingVersion !== routingVersion || !logicalSessionId) throw deviceError("STALE_SESSION_ROUTE", 409);
+    const result = await this.manageTurnChanges(sessionId, resource, action,
+      { source: "device", expectedLogicalSessionId: logicalSessionId, expectedRoutingVersion: routingVersion });
+    if (result?.ok !== true) throw deviceError("TURN_CHANGES_FAILED", 409);
+    return { schemaVersion: 1, turnId: resource, action, tool: result.tool ?? null };
   }
 
   async messageQueue(identity, id, after) {
@@ -376,7 +415,8 @@ export class ClientSessionAPI {
       return { schemaVersion: 1, sessionId, itemId: item.id, status: "submitted" };
     }
     const hostDiscardRetry = item.id.startsWith("child-discard:") && previousSubmission?.optionId === input.optionId;
-    if ((item.status === "dispatching" || item.status === "unknown") && !hostDiscardRetry) {
+    if (item.status === "dispatching" && !hostDiscardRetry) throw deviceError("APPROVAL_IN_PROGRESS", 409);
+    if (item.status === "awaiting_confirmation" && !hostDiscardRetry) {
       throw deviceError("APPROVAL_OUTCOME_UNCERTAIN", 409);
     }
     if (item.status !== "pending" && !hostDiscardRetry) throw deviceError("APPROVAL_NOT_PENDING", 409);
@@ -385,7 +425,7 @@ export class ClientSessionAPI {
     if (!this.respondToApproval) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
     if (revalidateIdentity) {
       const current = revalidateIdentity();
-      if (current.deviceId !== identity.deviceId) throw deviceError("INVALID_CREDENTIAL", 401);
+      if (current.deviceId !== identity.deviceId || current.serverId !== identity.serverId) throw deviceError("INVALID_CREDENTIAL", 401);
     }
     const key = `${sessionId}:${item.id}`;
     if (this.approvalsInFlight.has(key)) throw deviceError("APPROVAL_IN_PROGRESS", 409);
@@ -401,15 +441,18 @@ export class ClientSessionAPI {
       await this.respondToApproval(sessionId, {
         itemId: item.id, choiceId: item.id, optionId: option.id,
         approved: option.role === "approve" || option.role === "approve_always"
-      }, { type: "remote-client", deviceId: identity.deviceId });
+      }, identity.desktopOwner && item.id.startsWith("child-discard:")
+        ? { type: "desktop" } : { type: "remote-client", deviceId: identity.deviceId });
       const current = dispatching && await this.store.getSessionItem(sessionId, item.id);
-      if (current?.status === "dispatching") {
+      if (current?.status === "dispatching" && approvalSubmission(current)?.optionId === option.id) {
         await this.messageStore.transitionClientInteraction(sessionId, current, { ...current, status: "submitted" });
       }
     } catch (error) {
       const current = dispatching && await this.store.getSessionItem(sessionId, item.id);
-      if (current?.status === "dispatching") {
-        await this.messageStore.transitionClientInteraction(sessionId, current, { ...current, status: "unknown" });
+      if (current?.status === "dispatching" && approvalSubmission(current)?.optionId === option.id) {
+        await this.messageStore.transitionClientInteraction(sessionId, current, {
+          ...current, status: error?.code === "APPROVAL_NOT_PENDING" ? "expired" : "awaiting_confirmation"
+        });
       }
       throw error;
     } finally { this.approvalsInFlight.delete(key); }
@@ -428,7 +471,7 @@ export class ClientSessionAPI {
     if (item.status === "submitted") {
       return { schemaVersion: 1, sessionId, itemId: item.id, status: "submitted" };
     }
-    if (["dispatching", "unknown"].includes(item.status)) {
+    if (["dispatching", "awaiting_confirmation"].includes(item.status)) {
       throw deviceError("USER_INPUT_OUTCOME_UNCERTAIN", 409);
     }
     if (item.status !== "pending") throw deviceError("USER_INPUT_NOT_PENDING", 409);
@@ -439,7 +482,7 @@ export class ClientSessionAPI {
     if (!this.respondToUserInput) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
     if (revalidateIdentity) {
       const current = revalidateIdentity();
-      if (current.deviceId !== identity.deviceId) throw deviceError("INVALID_CREDENTIAL", 401);
+      if (current.deviceId !== identity.deviceId || current.serverId !== identity.serverId) throw deviceError("INVALID_CREDENTIAL", 401);
     }
     const key = `${sessionId}:${item.id}`;
     if (this.userInputInFlight.has(key)) throw deviceError("USER_INPUT_IN_PROGRESS", 409);
@@ -462,7 +505,7 @@ export class ClientSessionAPI {
       const current = dispatching && await this.store.getSessionItem(sessionId, item.id);
       if (current?.status === "dispatching") {
         await this.messageStore.transitionClientInteraction(sessionId, current, {
-          ...current, status: error?.code === "INVALID_USER_INPUT_ANSWER" ? "pending" : error?.code === "USER_INPUT_NOT_PENDING" ? "expired" : "unknown"
+          ...current, status: error?.code === "INVALID_USER_INPUT_ANSWER" ? "pending" : error?.code === "USER_INPUT_NOT_PENDING" ? "expired" : "awaiting_confirmation"
         });
       }
       throw error;
@@ -582,7 +625,7 @@ export class ClientSessionAPI {
   }
 
   async capabilities(identity, sessionId, { workspace = false } = {}) {
-    const includeWorkspace = workspace && identity?.sshWorkspace === true && Boolean(this.composer?.providers);
+    const includeWorkspace = workspace && isSessionOwner(identity) && Boolean(this.composer?.providers);
     const resolved = await this.session(sessionId, includeWorkspace ? { includeRoleName: true } : undefined);
     sessionId = resolved.sessionId;
     const readiness = this.readiness ? await this.readiness(resolved.session) : null;
@@ -648,6 +691,8 @@ export class ClientSessionAPI {
     return {
       providers: this.composer.providers().map(({ id, name, available, capabilities }) => ({ id, name, available, capabilities })),
       roleId: session.agentId ?? null, roleName: roleName ?? null, routingVersion: routingVersion ?? null,
+      providerSwitchInFlight: session.external?.providerSwitchInFlight === true || session.providerSwitchInFlight === true,
+      prepareExecution: this.preparations ? actions.prepareExecution ?? unavailable : unavailable,
       approve: this.respondToApproval ? actions.approve ?? unavailable : unavailable,
       ...(worker && this.composer.writable && { superAgentEnabled: session.superAgentEnabled,
         superAgentRevision: session.superAgentRevision, workerSessionId: session.workerSessionId ?? null }),
@@ -726,12 +771,12 @@ export class ClientSessionAPI {
     const { sessionId, session } = resolved;
     if (!this.composer) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
     if (browseProvider !== null) {
-      if (!identity?.sshWorkspace || !this.composer.models || !this.composer.switchProvider || input !== null
+      if (!isSessionOwner(identity) || !this.composer.models || !this.composer.switchProvider || input !== null
           || resolved.logicalSessionId !== id || !this.composer.providers().some(p =>
             p.id === browseProvider && p.available && p.supportsModels)) throw deviceError("PROVIDER_CAPABILITY_UNAVAILABLE", 409);
     }
     if (input !== null) {
-      if (identity?.sshWorkspace && !this.composer.writable) throw deviceError("CAPABILITY_UNSUPPORTED", 403);
+      if (isSessionOwner(identity) && !this.composer.writable) throw deviceError("CAPABILITY_UNSUPPORTED", 403);
       if (!input || Array.isArray(input) || typeof input !== "object") throw deviceError("INVALID_CONFIGURATION", 400);
       if (Object.hasOwn(input, "initialPermissions")) {
         if (Object.keys(input).length !== 1) throw deviceError("INVALID_CONFIGURATION", 400);
@@ -740,8 +785,8 @@ export class ClientSessionAPI {
       const keys = Object.keys(input).filter(key => key !== "expectedRoutingVersion");
       if (keys.length !== 1) throw deviceError("INVALID_CONFIGURATION", 400);
       const [key] = keys;
-      if (key === "permissions" || key === "switchProvider" || Object.hasOwn(input, "expectedRoutingVersion")) {
-        if (!identity?.sshWorkspace || !authenticate || !this.composer.writable) throw deviceError("CAPABILITY_UNSUPPORTED", 403);
+      if (isSessionOwner(identity) || key === "permissions" || key === "switchProvider" || Object.hasOwn(input, "expectedRoutingVersion")) {
+        if (!isSessionOwner(identity) || !authenticate || !this.composer.writable) throw deviceError("CAPABILITY_UNSUPPORTED", 403);
         if (resolved.logicalSessionId !== id || !Number.isSafeInteger(input.expectedRoutingVersion)
             || input.expectedRoutingVersion !== resolved.routingVersion) throw deviceError("STALE_SESSION_ROUTE", 409);
         if (key === "permissions" || key === "switchProvider") {
@@ -753,9 +798,9 @@ export class ClientSessionAPI {
           || !input[key].trim() || input[key].length > 256) throw deviceError("INVALID_CONFIGURATION", 400);
       const action = (await this.actions(session))[fields[key]];
       if (action?.available !== true) throw deviceError(action?.reason ?? "CAPABILITY_UNSUPPORTED", 409);
-      if (identity?.sshWorkspace) {
+      if (isSessionOwner(identity)) {
         const fresh = authenticate?.();
-        if (!fresh?.sshWorkspace || fresh.deviceId !== identity.deviceId || fresh.serverId !== identity.serverId) {
+        if (!sameSessionOwner(identity, fresh)) {
           throw deviceError("DEVICE_AUTH_CHANGED", 403);
         }
         await this.composer.update(sessionId, key, input[key], { expectedRoutingVersion: resolved.routingVersion,
@@ -772,7 +817,7 @@ export class ClientSessionAPI {
     const current = input === null ? resolved : await this.session(sessionId);
     const actions = actionsBefore ?? await this.actions(current.session);
     return { schemaVersion: 1, sessionId, modelCatalogScope: initialScope === scope ? scope ?? null : null,
-      ...(identity?.sshWorkspace && { providerId: catalog.providerId, routingVersion: current.routingVersion }),
+      ...(isSessionOwner(identity) && { providerId: catalog.providerId, routingVersion: current.routingVersion }),
       defaultModel: catalog.defaultModel ?? null, defaultReasoningLevel: catalog.defaultReasoningLevel ?? null,
       currentModel: catalog.currentModel ?? null,
       currentReasoningLevel: catalog.currentReasoningLevel ?? null,
@@ -791,7 +836,7 @@ export class ClientSessionAPI {
   // own completed, direct creation while the original session is still empty.
   async setInitialPermissions(identity, resolved, value, authenticate) {
     if (!this.composer.writable || !this.composer.updatePermissions || !authenticate || !this.readSession
-        || identity?.sshWorkspace || identity?.kind === "local_user") throw deviceError("CAPABILITY_UNSUPPORTED", 403);
+        || isSessionOwner(identity) || identity?.kind === "local_user") throw deviceError("CAPABILITY_UNSUPPORTED", 403);
     const { sessionId, logicalSessionId, routingVersion, session } = resolved;
     if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 4
         || typeof value.requestId !== "string" || !/^[A-Za-z0-9_-]{8,128}$/.test(value.requestId)
@@ -815,7 +860,7 @@ export class ClientSessionAPI {
       throw deviceError("STALE_SESSION_ROUTE", 409);
     }
     const fresh = authenticate();
-    if (fresh?.sshWorkspace || clientCommandPrincipalKey(fresh) !== clientCommandPrincipalKey(identity)
+    if (isSessionOwner(fresh) || clientCommandPrincipalKey(fresh) !== clientCommandPrincipalKey(identity)
         || fresh.serverId !== identity.serverId) throw deviceError("DEVICE_AUTH_CHANGED", 403);
     return this.applyPermissions({ schemaVersion: 1, logicalSessionId, sessionId, routingVersion }, value);
   }
@@ -826,7 +871,7 @@ export class ClientSessionAPI {
     const action = (await this.actions(session))[switching ? "switchProvider" : "updatePermissions"];
     if (action?.available !== true) throw deviceError(action?.reason ?? "CAPABILITY_UNSUPPORTED", 409);
     const fresh = authenticate();
-    if (!fresh.sshWorkspace || fresh.deviceId !== identity.deviceId || fresh.serverId !== identity.serverId) {
+    if (!sameSessionOwner(identity, fresh)) {
       throw deviceError("DEVICE_AUTH_CHANGED", 403);
     }
     if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 2) {

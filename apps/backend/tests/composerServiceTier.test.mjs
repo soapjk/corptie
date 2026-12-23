@@ -33,12 +33,13 @@ test('tier validates supported model, explicit standard reset, and capability', 
   assert.deepEqual(unsupported.calls, []);
 });
 
-test('running and approval-blocked sessions allow both Fast selections but keep permission changes locked', async () => {
+test('running and approval-blocked sessions allow Fast and next-turn permissions when supported', async () => {
   for (const status of ['running', 'blocked']) {
     const f = fixture({ status });
+    assert.equal(sessionActionAvailability('updatePermissions', f.session, f.provider).available, false);
     f.provider.descriptor.capabilities.push(C.PERMISSIONS_UPDATE);
     assert.equal(sessionActionAvailability('switchServiceTier', f.session, f.provider).available, true);
-    assert.equal(sessionActionAvailability('updatePermissions', f.session, f.provider).reason, 'SESSION_BUSY');
+    assert.equal(sessionActionAvailability('updatePermissions', f.session, f.provider).available, true);
     await f.service.switchServiceTier('s', 'priority');
     await f.service.switchServiceTier('s', 'default');
     await assert.rejects(f.service.switchServiceTier('s', 'ultrafast'), { code: 'SERVICE_TIER_UNSUPPORTED' });

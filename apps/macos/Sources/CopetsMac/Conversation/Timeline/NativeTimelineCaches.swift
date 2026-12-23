@@ -346,7 +346,7 @@ final class NativeTimelineLayoutCache {
             return min(164, max(120, width - 8))
         } else if let plan = row.executionPlan, plan.isExecutionChecklist {
             return min(780, max(120, width - 14))
-        } else if row.userInput != nil || row.executionPlan != nil {
+        } else if row.hasInputCard || row.executionPlan != nil {
             return min(ChatBubbleWidthPolicy.functionalCardMaximumWidth, max(120, width - 8))
         } else {
             let natural = ChatBubbleWidthPolicy.cardWidth(for: row, availableWidth: max(120, width), typography: typography,
@@ -369,7 +369,7 @@ final class NativeTimelineLayoutCache {
         }
         return row.nativeStyle == .agent && row.contentSurfaceRole == .assistant && skin.surface(for: .assistant) != .legacy
             && row.images.isEmpty && row.actions.isEmpty && row.memoryMarkers.isEmpty
-            && row.scheduledTrigger == nil && row.executionPlan == nil && row.userInput == nil
+            && row.scheduledTrigger == nil && row.executionPlan == nil && !row.hasInputCard
             && row.coordinationProgress == nil && row.messageHandlers?.isEmpty != false
     }
 
@@ -468,7 +468,7 @@ final class NativeTimelineLayoutCache {
                         ?? NSAttributedString(string: ""), textHeight: 0,
                     hasOverflow: structured?.hasOverflow ?? detail?.hasOverflow ?? false)
             } : [])
-        let candidates = reusable == nil && row.nativeStyle != .process && MacSharedMessageTextCard.supports(row) &&
+        let candidates = reusable == nil && !row.hasInputCard && row.nativeStyle != .process && MacSharedMessageTextCard.supports(row) &&
             (row.nativeText.contains("|") || row.nativeText.contains("```corptie-chart"))
             ? ConversationChartBlockCache.shared.locatedBlocks(messageID: row.id, authoritativeText: row.nativeText) : []
         let hasRich = reusable.map { !$0.richBlocks.isEmpty } ?? candidates.contains { block in
@@ -531,7 +531,7 @@ final class NativeTimelineLayoutCache {
             : row.isCollaboration && row.expandableTurnId != nil && !row.isExpanded
             ? NSAttributedString(string: row.nativeText, attributes: [
                 .font: NSFont.systemFont(ofSize: typography.bodySize), .foregroundColor: NSColor.labelColor])
-            : row.userInput != nil || row.executionPlan != nil || row.coordinationProgress != nil || row.isCoordinationCard
+            : row.hasInputCard || row.executionPlan != nil || row.coordinationProgress != nil || row.isCoordinationCard
             || !processBlocks.isEmpty || hasRich || (row.nativeStyle == .process && !row.isExpanded)
             ? NSAttributedString(string: "")
             : NativeMarkdownTextCache.shared.value(text: row.nativeText, style: row.nativeStyle, typography: typography))

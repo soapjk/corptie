@@ -389,14 +389,12 @@ struct ComposerProviderModelPicker: View {
                 case .queued: note = L10n("Provider switch queued. Select the model after this reply."); return
                 case .committed: break
                 }
-                if ClientWorkspaceScope.isScoped(session.id) {
-                    guard let updated = backend.appState.session(session.id), updated.external?.provider == provider else { return }
-                    if let model, model.id == updated.external?.currentModel {
-                        backend.refreshWorkspaceUsageIfSelected(session.id)
-                        return
-                    }
-                    targetSession = updated
+                guard let updated = backend.appState.session(session.id), updated.external?.provider == provider else { return }
+                if let model, model.id == updated.external?.currentModel {
+                    if ClientWorkspaceScope.isScoped(session.id) { backend.refreshWorkspaceUsageIfSelected(session.id) }
+                    return
                 }
+                targetSession = updated
             }
             guard let model, changesProvider || model.id != activeModelID else { return }
             do {

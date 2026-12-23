@@ -1090,26 +1090,46 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
             projection.nativeAppKitRow(original, expandedTurnIds: ["unrelated-process"]).contentRevision)
     }
 
-    func testPendingApprovalKeepsActionsAndIdentityWhenItExpires() throws {
-        let pending = ChatDisplayEntry(kind: .message(try item([
-            "type": "approval", "status": "pending", "presentationRole": ""
-        ])))
-        let expired = ChatDisplayEntry(kind: .message(try item([
-            "type": "approval", "status": "expired", "presentationRole": ""
-        ])))
+    func testPendingApprovalUsesAllDeclaredOptionsAndKeepsIdentityOnExpiry() throws {
+        let longLabel = "Yes, and don't ask again for " + String(repeating: "this long path/", count: 18)
+        let options = [["id": "once", "label": "Yes", "role": "approve"],
+                       ["id": "persist", "label": longLabel, "role": "approve_always"],
+                       ["id": "deny", "label": "No, and tell Codex what to do differently", "role": "deny"]]
         let projection = builder()
-        let first = projection.nativeAppKitRow(pending, expandedTurnIds: [])
-        let second = projection.nativeAppKitRow(expired, expandedTurnIds: [])
+        func row(_ status: String) throws -> AppKitChatTimelineRow {
+            let entry = ChatDisplayEntry(kind: .message(try item([
+                "type": "choice", "status": status, "presentationRole": "", "options": options
+            ])))
+            return projection.nativeAppKitRow(entry, expandedTurnIds: [])
+        }
+        let first = try row("pending")
+        let second = try row("expired")
+        let approval = try XCTUnwrap(first.approval)
         XCTAssertEqual(first.id, second.id)
         XCTAssertTrue(first.isPendingInteraction)
-        XCTAssertEqual(first.actions.count, 2)
-        for action in first.actions {
-            guard case .ptyChoice(_, let choiceID) = action.kind else {
-                return XCTFail("Approval buttons must respond to the original decision request")
-            }
-            XCTAssertEqual(choiceID, "message:one")
-        }
+        XCTAssertTrue(first.actions.isEmpty)
+        XCTAssertTrue(MacSharedMessageTextCard.supports(first))
+        XCTAssertNil(AppKitSharedMessageTextCell.bodyRequest(for: first, skin: .codexFlat))
+        XCTAssertEqual(approval.itemID, "message:one")
+        XCTAssertEqual(approval.options.map(\.id), ["once", "persist", "deny"])
+        XCTAssertEqual(approval.options[1].label, longLabel)
+        XCTAssertEqual(second.approval?.status, "expired")
         XCTAssertFalse(second.isPendingInteraction)
         XCTAssertTrue(second.actions.isEmpty)
+        _ = NSApplication.shared
+        let view = ConversationInlineApproval(title: "Approval", text: "Read file", status: "pending",
+                                              options: approval.options) { _ in XCTFail("Unexpected submission") }
+        let narrow = NSHostingView(rootView: view.frame(width: 260))
+        let wide = NSHostingView(rootView: view.frame(width: 650))
+        XCTAssertGreaterThan(narrow.fittingSize.height, wide.fittingSize.height)
+    }
+
+    func testApprovalWithoutOptionsCannotCreateSyntheticActions() throws {
+        let entry = ChatDisplayEntry(kind: .message(try item([
+            "type": "choice", "status": "pending", "presentationRole": ""
+        ])))
+        let row = builder().nativeAppKitRow(entry, expandedTurnIds: [])
+        XCTAssertEqual(row.approval?.options.count, 0)
+        XCTAssertTrue(row.actions.isEmpty)
     }
 }

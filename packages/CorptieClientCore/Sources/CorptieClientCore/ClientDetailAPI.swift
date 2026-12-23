@@ -65,7 +65,7 @@ public struct ClientDetailAPI: Sendable {
     public func coordinationRetryCommand(sessionID: String, requestID: String) async throws -> ClientDetailActionRequest {
         let document = try await businessSnapshot(sessionID: sessionID)
         for card in document.cards {
-            if let action = card.actions.first(where: { $0.operation == "task.request.control" && $0.available }) {
+            if let action = card.actions.first(where: { $0.operation == "workerSession.request.control" && $0.available }) {
                 return ClientDetailActionRequest(requestId: UUID().uuidString, documentId: document.documentId,
                     cardId: card.id, actionId: action.id, expectedResourceRevision: action.expectedResourceRevision,
                     fields: ["requestId": .string(requestID), "action": .string("retry")])

@@ -194,7 +194,7 @@ struct PadConversationInspector: View {
             if target.resourceType == "artifact" { return detailArtifact(target.id) != nil }
             if target.resourceType == "memory" { return detailMemory(target.id) != nil }
             if target.resourceType == "reference" { return detailReferenceURL(target.id) != nil }
-            if target.resourceType == "task" {
+            if target.resourceType == "workerSession" {
                 return !target.id.isEmpty
             }
             return false
@@ -221,7 +221,7 @@ struct PadConversationInspector: View {
             switch target.resourceType {
             case "schedule": onOpenAutomation(target.id)
             case "session":
-                if let id = permittedDetailSession(target.id, expectedWorkerSessionID: fields["sourceResourceType"]?.text == "task" ? fields["sourceResourceId"]?.text : nil) { workspace.selection = id }
+                if let id = permittedDetailSession(target.id, expectedWorkerSessionID: fields["sourceResourceType"]?.text == "workerSession" ? fields["sourceResourceId"]?.text : nil) { workspace.selection = id }
             case "artifact":
                 if let artifact = detailArtifact(target.id),
                    let focus = ConversationInspectorPolicy.artifactFocus(artifact,
@@ -234,7 +234,7 @@ struct PadConversationInspector: View {
                 if let memory = detailMemory(target.id) {
                     detailDocument = .init(title: PadL10n("记忆审计"), resource: "memory-audit", value: memory, parameters: ["id": memory["id"]])
                 }
-            case "task":
+            case "workerSession":
                 detailOpeningGeneration = UUID()
                 let generation = detailOpeningGeneration
                 Task {
@@ -276,7 +276,7 @@ struct PadConversationInspector: View {
         return destination.id
     }
     private func canOpenTaskEditor(_ action: ClientDetailAction) -> Bool {
-        guard let target = action.target, target.resourceType == "task", target.id == session?.workerSessionId,
+        guard let target = action.target, target.resourceType == "workerSession", target.id == session?.workerSessionId,
               target.id == inspector.snapshot?.workerSessionId, !inspector.busy, inspector.pending == nil, !entityCommands.isBusy,
               workspace.tasks.contains(where: { $0.id == target.id }),
               let revision = inspector.snapshot?.taskDefinition?["revision"].number,
@@ -311,7 +311,7 @@ struct PadConversationInspector: View {
             return ClientDetailActionAPI(transport: try await connection.transport(), route: .pairedDevice, negotiation: selected.negotiation)
         })
         return ClientDetailActionCoordinator(scope: scope, transport: transport, journal: journal,
-            navigation: .init(registrations: ["resource.open": ["session", "task", "schedule"]]))
+            navigation: .init(registrations: ["resource.open": ["session", "workerSession", "schedule"]]))
     }
     @ViewBuilder private func primaryDetail(for session: ClientSession) -> some View {
         if kind == .project, let project = workspace.projects.first(where: { $0.id == session.projectId }) {

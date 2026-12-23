@@ -103,13 +103,7 @@ test("switch aliases retain request fields, waiting status and stale route diagn
     assert.deepEqual(f.calls.at(-1), ["switch", "public/id", "target", "transition", "continue"]);
   }
   for (const path of ["switch-provider", "actions/switch-provider"]) {
-    assert.equal((await f.dispatch(`/sessions/public/${path}`, "POST", { providerId: "test", transitionId: "transition", expectedRoutingVersion: 3 }).result).status, 202);
-    assert.deepEqual(f.calls.at(-1), ["provider", "public", "test", "transition", 3]);
+    assert.equal(f.dispatch("/sessions/public/" + path, "POST").handled, false);
   }
-  f.dependencies.switchSessionProvider = async () => { throw Object.assign(new Error("stale"), { code: "STALE_SESSION_ROUTE", statusCode: 409, expectedRoutingVersion: 3, currentRoutingVersion: 4 }); };
-  const stale = await f.dispatch("/sessions/public/switch-provider", "POST").result;
-  assert.equal(stale.status, 409);
-  assert.equal(stale.body.currentRoutingVersion, 4);
-  assert.deepEqual(stale.body.session, { id: "stored", decorated: true });
   assert.equal(f.dispatch("/other").handled, false);
 });

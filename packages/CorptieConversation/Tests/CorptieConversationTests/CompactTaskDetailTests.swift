@@ -61,12 +61,12 @@ import AppKit
                 "coordinationDispatches": (0..<5).map { ["dispatchId": "dispatch:\($0)", "title": hidden, "status": "completed"] },
                 "summary": ["state": "ready", "focus": focus, "progress": progress, "intervention": "required",
                             "reason": hidden, "nextAction": hidden, "current": true]]
-            let command: [String: Any] = ["id": "coordination", "kind": "command", "operation": "task.coordination.update",
+            let command: [String: Any] = ["id": "coordination", "kind": "command", "operation": "workerSession.coordination.update",
                 "label": ["fallback": "协调模式"], "available": available,
-                "target": ["resourceType": "task", "id": "task:current"], "expectedResourceRevision": "\(revision)"]
+                "target": ["resourceType": "workerSession", "id": "task:current"], "expectedResourceRevision": "\(revision)"]
             let edit: [String: Any] = ["id": "edit", "kind": "navigation", "operation": "editor.open",
                 "label": ["fallback": "REMOVED_EDITOR"], "available": true,
-                "target": ["resourceType": "task", "id": "task:current"]]
+                "target": ["resourceType": "workerSession", "id": "task:current"]]
             let cards: [[String: Any]] = [
                 ["id": "session", "kind": "sessionInfo", "version": 1, "revision": "1", "loadState": "ready",
                  "actions": [], "data": ["sessionId": "session:current", "projectName": "REMOVED_PROJECT"]],

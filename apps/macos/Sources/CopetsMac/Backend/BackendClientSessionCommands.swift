@@ -63,35 +63,14 @@ extension BackendClient {
         )
     }
 
-    func respondToCodexApproval(option: CodexApprovalOption) {
-        sessionChoiceController.respondToCodexApproval(option: option)
-    }
-
     func respondToCodexApproval(option: CodexApprovalOption, to session: TaskSession) {
         sessionChoiceController.respondToCodexApproval(option: option, to: session)
-    }
-
-    func respondToCodexApproval(approved: Bool) {
-        let fallback = CodexApprovalOption(
-            id: approved ? "approve" : "deny",
-            label: approved ? L10n("Approve") : L10n("Deny"),
-            role: approved ? "approve" : "deny",
-            index: approved ? 0 : 1,
-            selected: approved
-        )
-        respondToCodexApproval(option: fallback)
     }
 
     func respondToUserInput(sessionID: String, itemID: String,
                             answers: [String: [String]], action: String = "submit") async throws {
         try await sessionChoiceController.respondToUserInput(
             sessionID: sessionID, itemID: itemID, answers: answers, action: action
-        )
-    }
-
-    func respondToPtyChoice(option: CodexApprovalOption, choiceId: String? = nil, in targetSession: TaskSession? = nil) {
-        sessionChoiceController.respondToPtyChoice(
-            option: option, choiceId: choiceId, in: targetSession
         )
     }
 

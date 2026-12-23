@@ -3,6 +3,7 @@ import { queueBlock, startQueueMessage } from "./messageQueue.mjs";
 import { pinnedMessageGuard } from "./storeUserMessageDelivery.mjs";
 import { stageDispatchAudits } from "./dispatchMemoryAudit.mjs";
 import { withSubmittedUserInputAnswers } from "../application/interactionInput.mjs";
+import { isDecisionItemType } from "../domain/timelineItemContract.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import { sessionSyncRequestId } from "../contracts/sessionSyncWire.mjs";
@@ -70,8 +71,13 @@ export const messageDomainHandlers = Object.freeze({
       store.upsertTimelineItemProjection(sessionId, { ...item, status: next.status });
       return true;
     }
-    if (!isDeepStrictEqual(current, expected)) return false;
-    store.upsertTimelineItemProjection(sessionId, next);
+    // The worker read omits undefined presentation fields. Compare the actual
+    // request inside the transaction, preserving all unrelated projection data.
+    if (!isDecisionItemType(expected.type) || current?.type !== expected.type
+        || current.status !== expected.status || current.bindingId !== expected.bindingId
+        || current.turnId !== expected.turnId || current.title !== expected.title || current.text !== expected.text
+        || current.rawMetadataJSON !== expected.rawMetadataJSON || !isDeepStrictEqual(current.options, expected.options)) return false;
+    store.upsertTimelineItemProjection(sessionId, { ...current, status: next.status, rawMetadataJSON: next.rawMetadataJSON });
     return true;
   },
   initializeReliableMessageSchema(store) {

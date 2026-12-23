@@ -85,13 +85,7 @@ final class ProviderCatalogStore: ObservableObject {
         resolvedSessionID = session.workspaceSessionID
         workspaceProvider = provider
         workspaceVersion = session.external?.routingVersion
-        var descriptors = session.workspaceConfiguration?.providers.map { AgentProviderDescriptor(sessionProvider: $0) } ?? []
-        if let provider, !provider.isEmpty, !descriptors.contains(where: { $0.matches(provider) }) {
-            // Legacy hosts expose only per-Session actions. Usage support is unspecified.
-            descriptors.append(.init(workspaceProvider: provider, name: provider, available: true,
-                models: session.canSwitchModelNow || session.canSwitchReasoningNow || session.actions?.switchServiceTier != nil,
-                reasoning: session.canSwitchReasoningNow))
-        }
+        let descriptors = session.workspaceConfiguration?.providers.map { AgentProviderDescriptor(sessionProvider: $0) } ?? []
         if agentProviders != descriptors { agentProviders = descriptors }
     }
 

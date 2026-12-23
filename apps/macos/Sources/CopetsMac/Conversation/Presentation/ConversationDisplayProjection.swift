@@ -209,6 +209,7 @@ private func detailSourceItemSignature(_ item: CodexThreadItem) -> String {
             item.id,
             item.type,
             item.status ?? "",
+            item.type == "choice" ? String(item.options.hashValue) : "",
             item.userMessageStatus ?? "",
             item.messageHandlers.map { String($0.hashValue) } ?? "",
             item.audio.map { "voice:\($0.map(\.sampleCount))" } ?? "",
@@ -688,6 +689,7 @@ func detailItemSignature(_ item: CodexThreadItem) -> String {
     signatureParts.append(item.id)
     signatureParts.append(item.type)
     signatureParts.append(item.status ?? "")
+    if item.type == "choice" { signatureParts.append(String(item.options.hashValue)) }
     signatureParts.append(item.userMessageStatus ?? "")
     signatureParts.append(item.messageHandlers.map { String($0.hashValue) } ?? "")
     signatureParts.append(item.audio.map { "voice:\($0.map(\.sampleCount))" } ?? "")

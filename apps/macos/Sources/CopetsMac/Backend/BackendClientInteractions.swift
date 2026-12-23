@@ -3,12 +3,9 @@ import CorptieClientCore
 import Foundation
 
 extension BackendClient {
-    private func sessionAPI(_ id: String) async throws -> (api: ClientSessionAPI, owner: String) {
-        if ClientWorkspaceScope.isScoped(id) {
-            let route = try DesktopSessionSync.workspace(id)
-            return (ClientSessionAPI(transport: route.transport), route.owner)
-        }
-        return (ClientSessionAPI(transport: try await DesktopSessionSync.authenticatedTransport()), id)
+    func sessionAPI(_ id: String) async throws -> (api: ClientSessionAPI, owner: String) {
+        let route = try await DesktopSessionSync.route(id, directory: appState.deviceProjects)
+        return (ClientSessionAPI(transport: route.transport), route.owner)
     }
 
     static let quickMessageCache = ClientQuickMessageCache(defaults: CorptieAppEnvironment.userDefaults)
@@ -24,18 +21,10 @@ extension BackendClient {
     }
 
     func withdrawMessage(sessionID: String, messageID: String) async throws {
-        guard !ClientWorkspaceScope.isScoped(sessionID) else {
-            throw ClientServiceFailure(statusCode: 409, code: "CAPABILITY_UNSUPPORTED")
-        }
-        var request = URLRequest(url: baseURL.appendingPathComponent("sessions")
-            .appendingPathComponent(sessionID).appendingPathComponent("messages")
-            .appendingPathComponent(messageID).appendingPathComponent("withdraw"))
-        request.httpMethod = "POST"
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-            throw BackendError.message(Self.errorMessage(from: data) ?? "撤回失败，消息可能已经开始处理。")
-        }
+        let route = try await sessionAPI(sessionID)
+        try await route.api.withdrawMessage(sessionID: route.owner, messageID: messageID)
     }
+
     func deleteUnreceivedMessage(sessionID: String, messageID: String) async throws {
         let route = try await sessionAPI(sessionID)
         try await route.api.deleteUnreceivedMessage(sessionId: route.owner, messageId: messageID)
@@ -61,13 +50,7 @@ extension BackendClient {
             return false
         }
 
-        guard let selectedSession, selectedSession.external?.threadId != nil
-                || ClientWorkspaceScope.isScoped(selectedSession.id) else {
-            lastError = L10n("This task does not expose a Codex thread id.")
-            sendStatusMessage = lastError
-            if let session = selectedSession, let lastError { messageController.recordFailure(lastError, session: session) }
-            return false
-        }
+        guard let selectedSession else { return false }
 
         return sendText(
             text,
@@ -170,31 +153,23 @@ extension BackendClient {
     }
 
     func reviewTurnChanges(sessionId: String, turnId: String) async -> Result<String, Error> {
-        await performTurnChangesAction("review", sessionId: sessionId, turnId: turnId)
+        await performTurnChangesAction(.review, sessionId: sessionId, turnId: turnId)
     }
 
     func undoTurnChanges(sessionId: String, turnId: String) async -> Result<String, Error> {
-        await performTurnChangesAction("undo", sessionId: sessionId, turnId: turnId)
+        await performTurnChangesAction(.undo, sessionId: sessionId, turnId: turnId)
     }
 
-    private func performTurnChangesAction(_ action: String, sessionId: String, turnId: String) async -> Result<String, Error> {
+    private func performTurnChangesAction(_ action: ClientSessionAPI.TurnChangesAction, sessionId: String,
+                                          turnId: String) async -> Result<String, Error> {
         do {
-            guard !ClientWorkspaceScope.isScoped(sessionId) else {
-                throw ClientServiceFailure(statusCode: 409, code: "CAPABILITY_UNSUPPORTED")
+            guard let session = appState.session(sessionId), let version = session.external?.routingVersion ?? session.routingVersion else {
+                throw ClientServiceFailure(statusCode: 409, code: "STALE_SESSION_ROUTE")
             }
-            var request = URLRequest(url: baseURL.appending(path: "sessions/\(sessionId)/turns/\(turnId)/changes/\(action)"))
-            request.httpMethod = "POST"
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let httpResponse = response as? HTTPURLResponse else {
-                throw URLError(.badServerResponse)
-            }
-            guard (200..<300).contains(httpResponse.statusCode) else {
-                let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-                throw BackendError.message(payload?["error"] as? String ?? "The code diff action failed.")
-            }
-            let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            return .success(payload?["tool"] as? String ?? action)
+            let route = try await sessionAPI(sessionId)
+            return .success(try await route.api.performTurnChanges(action, sessionID: route.owner, turnID: turnId, version: version))
         } catch {
+            reportConversationFailure(error.localizedDescription, sessionID: sessionId)
             return .failure(error)
         }
     }

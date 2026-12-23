@@ -108,7 +108,7 @@ public actor ClientDetailActionCoordinator {
             writes[pending.requestID] = nil
         }
     }
-    private static let commands: Set<String> = ["schedule.cancel", "memory.update", "memory.delete", "reference.add", "reference.remove", "task.coordination.update", "task.request.control", "task.shadow.recover", "verification.control"]
+    private static let commands: Set<String> = ["schedule.cancel", "memory.update", "memory.delete", "reference.add", "reference.remove", "workerSession.coordination.update", "workerSession.request.control", "workerSession.shadow.recover", "verification.control"]
     private static let destructive: Set<String> = ["schedule.cancel", "memory.delete", "reference.remove"]
 
     public nonisolated static func supports(_ action: ClientDetailAction) -> Bool {
@@ -149,7 +149,7 @@ public actor ClientDetailActionCoordinator {
                 try await loadRecovery()
                 if let pending = pendingByID.values.first(where: { $0.documentID == key.document && $0.cardID == key.card && $0.actionID == key.action }) {
                     dispatched.insert(key)
-                    if action.operation != "task.coordination.update" { return .receipt(try await reconcile(pending)) }
+                    if action.operation != "workerSession.coordination.update" { return .receipt(try await reconcile(pending)) }
                     do {
                         let previous = try await reconcile(pending)
                         if !["completed", "rejected"].contains(previous.status) { return .receipt(previous) }
@@ -157,7 +157,7 @@ public actor ClientDetailActionCoordinator {
                         forget(pending)
                     }
                 }
-                guard action.operation == "task.coordination.update" || action.expectedResourceRevision?.isEmpty == false else { throw ClientServiceFailure(statusCode: 409, code: "DETAIL_REVISION_UNSUPPORTED") }
+                guard action.operation == "workerSession.coordination.update" || action.expectedResourceRevision?.isEmpty == false else { throw ClientServiceFailure(statusCode: 409, code: "DETAIL_REVISION_UNSUPPORTED") }
                 // Never accept a caller-supplied confirmation boolean.
                 fields.removeValue(forKey: "confirmed")
                 if Self.destructive.contains(action.operation) || ["required", "destructive"].contains(action.confirmation ?? "none") {

@@ -544,16 +544,18 @@ for (const selection of ['yes', 'no', 'cancel']) {
   });
 }
 
-for (const [mode, selected] of [['bypassPermissions', 'yes'], ['dontAsk', 'no']]) {
-  test(`ACP permission mode ${mode} resolves pending option IDs`, async () => {
-    const manager = new ClaudeAgentManager(); manager.start({ id: 'one' });
-    const session = manager.get('one');
-    const pending = manager.requestAcpPermission(session, permission);
-    manager.applyPermissionModeToPendingChoices(session, mode);
-    assert.deepEqual(await pending, { outcome: { outcome: 'selected', optionId: selected } });
-    assert.equal(session.pendingChoices.size, 0);
-  });
-}
+test('a next-turn permission change cannot resolve an outstanding ACP request', async () => {
+  const manager = new ClaudeAgentManager(); manager.start({ id: 'one' });
+  const session = manager.get('one'); session.turnState = 'running';
+  const pending = manager.requestAcpPermission(session, permission);
+  const choiceId = session.pendingChoice.id;
+  await manager.updatePermissions('one', { sandbox: 'danger-full-access', approvalPolicy: 'never' });
+  assert.equal(session.pendingChoices.size, 1);
+  assert.equal(session.turnState, 'requires_action');
+  manager.respondToChoice('one', { choiceId, optionId: 'no' });
+  assert.deepEqual(await pending, { outcome: { outcome: 'selected', optionId: 'no' } });
+  await manager.close();
+});
 
 test('ACP interrupt closes the connection and the next send resumes the same native session', async () => {
   let count = 0;

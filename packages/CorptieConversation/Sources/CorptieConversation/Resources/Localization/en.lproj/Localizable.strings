@@ -1057,3 +1057,11 @@
 "Expanded" = "Expanded";
 "Collapsed" = "Collapsed";
 "New chat with %@" = "New chat with %@";
+"需要你的选择" = "Choose an option";
+"暂无可用选项" = "No options available";
+"已提交，等待会话更新" = "Submitted. Waiting for the session to update.";
+"提交结果待同步，请勿重复提交" = "Waiting for confirmation. Do not submit again.";
+"此请求已失效" = "This request has expired.";
+"已取消请求" = "Request cancelled";
+"已处理" = "Handled";
+"此请求已失效，请查看最新请求。" = "This request has expired. Check the latest request.";

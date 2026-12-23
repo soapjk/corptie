@@ -82,6 +82,13 @@ struct AppKitChatTimelineRow: Identifiable {
     var isCommentary = false
     var showsReplyActions = false
     var replyActionsHeight: CGFloat { showsReplyActions ? 26 : 0 }
+    struct Approval {
+        let itemID: String
+        let status: String?
+        let options: [ClientApprovalOption]
+    }
+    var approval: Approval?
+    var hasInputCard: Bool { userInput != nil || approval != nil }
     var userInput: ConversationUserInput? = nil
     var userInputItemID: String? = nil
     var userInputStatus: String? = nil
@@ -102,7 +109,6 @@ struct AppKitChatTimelineRow: Identifiable {
             case openMessageMemories(itemID: String)
             case forkMessage(itemID: String)
             case codexApproval(CodexApprovalOption)
-            case ptyChoice(CodexApprovalOption, choiceID: String)
             case sendMessage(String)
             case collaborationConfirmation(id: String, approve: Bool)
             case reviewChanges(turnID: String)
@@ -323,7 +329,7 @@ enum AppKitChatRowReusePolicy {
 extension AppKitChatTimelineRow {
     func readingTypography(_ requested: ConversationTypography) -> ConversationTypography {
         guard !isCoordinationCard, contentSurfaceRole != .interaction, nativeStyle != .process, !isWorkspaceCard, !isCollaboration,
-              collaborationRoute == nil, userInput == nil, executionPlan == nil else { return .classic }
+              collaborationRoute == nil, !hasInputCard, executionPlan == nil else { return .classic }
         return requested
     }
 }
@@ -404,7 +410,7 @@ enum ChatBubbleWidthPolicy {
     static func prepareWidth(for row: AppKitChatTimelineRow, typography: ConversationTypography,
                              reusing previous: NaturalWidthMetrics?) -> NaturalWidthMetrics? {
         guard !row.isWorkspaceCard, row.scheduledTrigger == nil, row.automationDisclosure == nil, row.nativeStyle != .process,
-              row.collaborationRoute == nil, row.userInput == nil, row.executionPlan == nil, !row.isCoordinationCard else { return nil }
+              row.collaborationRoute == nil, !row.hasInputCard, row.executionPlan == nil, !row.isCoordinationCard else { return nil }
         let title = row.showsHeader ? row.title : ""
         let metadata = row.showsHeader ? row.metadata : ""
         if let previous, previous.title == title, previous.metadata == metadata { return previous }
@@ -441,7 +447,7 @@ enum ChatBubbleWidthPolicy {
         let contentLaneWidth = row.nativeStyle == .user ? availableWidth * (2.0 / 3.0) : availableWidth
         let laneWidth = MessageBubbleWidthPolicy.fullAvailableWidth(laneWidth: contentLaneWidth)
         let isFunctionalCard = row.nativeStyle == .agent
-            && (row.contentSurfaceRole != .assistant || row.userInput != nil || row.executionPlan != nil)
+            && (row.contentSurfaceRole != .assistant || row.hasInputCard || row.executionPlan != nil)
         let fullAvailableWidth = isFunctionalCard ? min(laneWidth, functionalCardMaximumWidth) : laneWidth
         if row.scheduledTrigger?.receipt != nil || row.automationDisclosure != nil {
             return min(fullAvailableWidth, ConversationAutomationReceiptCard.maximumWidth)
@@ -543,7 +549,7 @@ enum SDKRowContainerResetPolicy {
               previous.images.isEmpty, next.images.isEmpty,
               previous.actions.isEmpty, next.actions.isEmpty,
               previous.executionPlan == nil, next.executionPlan == nil,
-              previous.userInput == nil, next.userInput == nil,
+              !previous.hasInputCard, !next.hasInputCard,
               !previous.isCoordinationCard, !next.isCoordinationCard,
               previous.coordinationProgress == nil, next.coordinationProgress == nil,
               previous.scheduledTrigger == nil, next.scheduledTrigger == nil,

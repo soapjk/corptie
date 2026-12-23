@@ -199,13 +199,13 @@ struct SessionDetailPanel: View {
             SessionDetailSections {
                 sessionDetailContent
             } abilities: {
-                if isPresentationActive && !ClientWorkspaceScope.isScoped(session.id) {
+                if isPresentationActive {
                     SessionAbilityPanel(sessionID: session.id, logicalSessionID: session.external?.logicalSessionId)
                 }
             } management: {
                 if richDetailReady == false && !ClientWorkspaceScope.isScoped(session.id) { nativeDetailContent }
             } checklist: {
-                if !ClientWorkspaceScope.isScoped(session.id), session.resolvedSessionKind == .worker, let owner = session.logicalSessionId ?? session.external?.logicalSessionId {
+                if session.resolvedSessionKind == .worker, let owner = session.logicalSessionId ?? session.external?.logicalSessionId {
                     TaskExecutionChecklistDetailCard(logicalSessionID: owner, workerSessionID: session.workerSessionId, width: railWidth - 28,
                         active: isPresentationActive, readOnly: session.isCoordinationShadow || session.archived == true)
                 }
@@ -220,6 +220,7 @@ struct SessionDetailPanel: View {
                 let task = session.workerSessionId.flatMap { try? scope.resourceID($0) }
                 ConversationServerDetail(scope: scope.key, sessionID: route.owner,
                     context: ClientDetailContext(sessionKind: session.resolvedSessionKind.rawValue, workerSessionID: task, projectID: project),
+                    coordinator: { selected, canonical in try await detailCoordinator(selected: selected, canonicalSessionID: canonical) },
                     repository: backendClient.detailBusinessRepository,
                     displayScope: ClientDetailBusinessScope(serverID: scope.key, ownerID: backendClient.detailBusinessOwnerID,
                         principalID: scope.principalID.uuidString, sessionID: route.owner, workerSessionID: task, projectID: project),
@@ -436,11 +437,11 @@ struct SessionDetailPanel: View {
                   let target = action.target else { return false }
             if action.operation == "editor.open" {
                 if target.resourceType == "worktree" { return !target.id.isEmpty && session.archived != true }
-                return target.resourceType == "task" && target.id == session.workerSessionId
+                return target.resourceType == "workerSession" && target.id == session.workerSessionId
                     && backendClient.appState.task(target.id).map { action.expectedResourceRevision == String($0.revision) } == true
             }
             guard action.operation == "resource.open" else { return false }
-            if target.resourceType == "task" {
+            if target.resourceType == "workerSession" {
                 return !target.id.isEmpty
             }
             if target.resourceType == "session" { return residentDetailSessionID(target.id) != nil }
@@ -463,7 +464,7 @@ struct SessionDetailPanel: View {
                         } catch { if isPresentationActive && token == detailOpeningGeneration { navigationError = L10n("Worktree 绑定已变化或无权读取") } }
                     }
                 }
-                if target.resourceType == "task", target.id == session.workerSessionId,
+                if target.resourceType == "workerSession", target.id == session.workerSessionId,
                    let task = backendClient.appState.task(target.id), action.expectedResourceRevision == String(task.revision) {
                     detailNativeSheet = .task(task)
                 }
@@ -472,10 +473,10 @@ struct SessionDetailPanel: View {
             guard action.operation == "resource.open" else { return }
             switch target.resourceType {
             case "session":
-                if let id = residentDetailSessionID(target.id, expectedWorkerSessionID: fields["sourceResourceType"]?.text == "task" ? fields["sourceResourceId"]?.text : nil) {
+                if let id = residentDetailSessionID(target.id, expectedWorkerSessionID: fields["sourceResourceType"]?.text == "workerSession" ? fields["sourceResourceId"]?.text : nil) {
                     AppTabRouter.shared.openSession(id, source: .userSelection)
                 }
-            case "task":
+            case "workerSession":
                 let token = detailOpeningGeneration
                 Task {
                     do {
@@ -544,9 +545,14 @@ struct SessionDetailPanel: View {
         let generation = activity?.generation ?? 0
         guard isPresentationActive else { throw CancellationError() }
         let origin = CorptieAppEnvironment.backendBaseURL
-        let scope = ClientDetailActionScope(serverID: origin.absoluteString, principalID: "local-user",
+        let target = session.id
+        let workspace = ClientWorkspaceScope.isScoped(target) ? try DesktopSessionSync.workspace(target) : nil
+        if let workspace, workspace.owner != canonicalSessionID { throw ClientConnectionError.outsideEndpoint }
+        let binding = workspace?.transport.workspaceScope
+        let scope = ClientDetailActionScope(serverID: binding?.key ?? origin.absoluteString,
+            principalID: binding?.principalID.uuidString ?? "local-user",
             sessionID: canonicalSessionID, accountID: "os-user:\(NSUserName())",
-            credentialBindingID: "local-loopback:\(NSUserName()):\(Bundle.main.bundleIdentifier ?? "corptie")",
+            credentialBindingID: binding?.key ?? "local-loopback:\(NSUserName()):\(Bundle.main.bundleIdentifier ?? "corptie")",
             catalog: selected.negotiation.catalog, capabilityDigest: selected.negotiation.capabilityDigest)
         let directory = CorptieAppEnvironment.detailActionRecoveryDirectory
         let key = try await MacCredentialServices.store.cacheKey(purpose: "detail-action-recovery",
@@ -554,11 +560,16 @@ struct SessionDetailPanel: View {
         guard !Task.isCancelled, allows(generation) else { throw CancellationError() }
         let journal = ClientDetailActionFileJournal(directory: directory, key: key)
         let transport = ClientDetailDynamicActionTransport(api: {
-            ClientDetailActionAPI(transport: try BackendTransport(endpoint: BackendEndpoint(origin)), route: .desktop,
+            if let workspace {
+                let current = try await DesktopSessionSync.workspace(target)
+                guard current.transport === workspace.transport else { throw ClientConnectionError.invalidCredential }
+                return ClientDetailActionAPI(transport: current.transport, route: .pairedDevice, negotiation: selected.negotiation)
+            }
+            return ClientDetailActionAPI(transport: try BackendTransport(endpoint: BackendEndpoint(origin)), route: .desktop,
                 negotiation: selected.negotiation)
         })
         return ClientDetailActionCoordinator(scope: scope, transport: transport, journal: journal,
-            navigation: .init(registrations: ["resource.open": ["task", "schedule"]]))
+            navigation: .init(registrations: binding == nil ? ["resource.open": ["workerSession", "schedule"]] : [:]))
     }
 
     private var statusCard: some View {

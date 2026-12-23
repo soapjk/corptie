@@ -366,7 +366,7 @@ struct SessionMessageComposerSurface: View {
                         .id(session.id)
                 }
                 SessionComposerPermissionControl(session: session, backend: backendClient,
-                    enabled: allowsActions && !sendingMessage, compact: toolbarCompact)
+                    enabled: allowsActions && online && !viewsHistoricalThread && !sendingMessage, compact: toolbarCompact)
             }
             if allowsModelSwitch && (canSwitchModel || session?.canSwitchProviderNow == true
                 || session?.canSwitchReasoningNow == true || session?.actions?.switchServiceTier?.available == true) {

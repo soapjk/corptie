@@ -4,7 +4,7 @@ export function handleSessionWorkspaceHttpRequest({
   request, response, url, store, sessionApplicationService, requireSessionReference,
   ensureLogicalRouteForProviderSession, reconcileMovedWorkspaceRoutes,
   sessionWorkspaceRecoveryStatus, switchSessionWorkspace, recoverableAgentWorkDir, ensureAgentWorkDir,
-  gitWorkspaces, switchSessionProvider, decorateSessionForClient,
+  gitWorkspaces,
   readJson, sendJson, emitEvent, errorStatus, unifiedErrorStatus
 }) {
   const sessionWorkspacesMatch = url.pathname.match(/^\/sessions\/([^/]+)\/workspaces$/);
@@ -115,46 +115,6 @@ export function handleSessionWorkspaceHttpRequest({
         sendJson(response, errorStatus(error, unifiedErrorStatus(error)), {
           error: error.message,
           code: error.code
-        });
-      });
-    return true;
-  }
-
-  const sessionProviderSwitchMatch = url.pathname.match(/^\/sessions\/([^/]+)\/switch-provider$/);
-  const unifiedSessionProviderSwitchMatch = url.pathname.match(
-    /^\/sessions\/([^/]+)\/actions\/switch-provider$/
-  );
-  if (request.method === "POST" && (sessionProviderSwitchMatch || unifiedSessionProviderSwitchMatch)) {
-    const sessionId = decodeURIComponent((sessionProviderSwitchMatch || unifiedSessionProviderSwitchMatch)[1]);
-    readJson(request)
-      .then(async (input) => {
-        const result = await switchSessionProvider(
-          sessionId,
-          input.providerId,
-          input.transitionId,
-          input.expectedRoutingVersion
-        );
-        sendJson(response, result.status === "waitingForTurn" ? 202 : 200, result);
-      })
-      .catch(async (error) => {
-        let current = null;
-        if (error.code === "STALE_SESSION_ROUTE") {
-          try {
-            const stored = await store.getSession(sessionId);
-            current = stored ? await decorateSessionForClient(stored) : null;
-          } catch (readError) {
-            sendJson(response, errorStatus(readError, 503), {error:readError.message,code:readError.code??"SESSION_READ_FAILED"});
-            return;
-          }
-        }
-        sendJson(response, errorStatus(error, unifiedErrorStatus(error)), {
-          error: error.message,
-          code: error.code,
-          ...(error.code === "STALE_SESSION_ROUTE" ? {
-            expectedRoutingVersion: error.expectedRoutingVersion ?? null,
-            currentRoutingVersion: error.currentRoutingVersion ?? null,
-            session: current
-          } : {})
         });
       });
     return true;

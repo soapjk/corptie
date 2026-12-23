@@ -47,7 +47,7 @@ export function createSessionInteractionDomain(store) {
       return { item, cancelling, claimId };
     },
     settleSessionUserInput({ sessionId, bindingId, itemId, claimId, status, answers = null }) {
-      if (!["submitted", "cancelled", "pending", "expired", "unknown"].includes(status)) fail("USER_INPUT_OUTCOME_INVALID");
+      if (!["submitted", "cancelled", "pending", "expired", "awaiting_confirmation"].includes(status)) fail("USER_INPUT_OUTCOME_INVALID");
       const current = store.getSessionItem(sessionId, itemId);
       if (!current || (current.bindingId && current.bindingId !== bindingId)) fail("USER_INPUT_NOT_PENDING");
       const raw = metadata(current);

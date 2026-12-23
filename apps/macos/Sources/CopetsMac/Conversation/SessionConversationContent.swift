@@ -1204,7 +1204,7 @@ struct SessionConversationSurface: View {
                     if let existing { message = existing }
                     else {
                         // The public timeline only exposes the withdrawal marker.
-                        // Read editable content locally on explicit user action.
+                        // Read editable content from the owning host only on explicit user action.
                         message = try await backendClient.withdrawnMessage(sessionID: target.id, messageID: messageID)
                     }
                     guard acceptsPresentationUpdates, selectedSession?.id == target.id else { return }
@@ -1252,8 +1252,6 @@ struct SessionConversationSurface: View {
             pendingFork = SessionForkSelection(sessionID: sessionId, itemID: itemID)
         case .codexApproval(let option):
             if let selectedSession { backendClient.respondToCodexApproval(option: option, to: selectedSession) }
-        case .ptyChoice(let option, let choiceID):
-            backendClient.respondToPtyChoice(option: option, choiceId: choiceID, in: selectedSession)
         case .sendMessage(let message):
             guard let selectedSession else { return }
             _ = backendClient.sendMessage(message, to: selectedSession)

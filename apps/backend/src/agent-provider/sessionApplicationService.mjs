@@ -1117,6 +1117,7 @@ export class SessionApplicationService {
 
   async manageTurnChanges(sessionId, turnId, action, context = {}) {
     const reference = await this.referenceFor(sessionId);
+    assertExpectedBinding(reference, context);
     return this.registry.invoke(
       reference.providerId,
       AGENT_PROVIDER_CAPABILITIES.TURN_CHANGES_MANAGE,

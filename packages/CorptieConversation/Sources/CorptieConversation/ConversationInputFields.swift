@@ -119,13 +119,13 @@ public struct ConversationInputFields: View {
                     Divider().padding(.leading, 40).padding(.trailing, 12)
                 }
                 if readOnly {
-                    optionContent(option, selected: checked)
+                    ConversationOptionLabel(label: option.label, description: option.description, selected: checked)
                         .background(Color.primary.opacity(checked ? 0.07 : 0))
                         .accessibilityElement(children: .combine)
                         .accessibilityValue(checked ? strings("已选择") : strings("未选择"))
                 } else {
                     Button { toggle(option.label, for: question) } label: {
-                        optionContent(option, selected: checked)
+                        ConversationOptionLabel(label: option.label, description: option.description, selected: checked)
                     }
                     .buttonStyle(.corptieRow(selected: checked))
                     .accessibilityAddTraits(checked ? .isSelected : [])
@@ -136,28 +136,6 @@ public struct ConversationInputFields: View {
         }
         .clipShape(shape)
         .overlay { shape.strokeBorder(border).allowsHitTesting(false) }
-    }
-
-    private func optionContent(_ option: ConversationUserInput.Option, selected: Bool) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                .font(.system(size: 16))
-                .frame(width: 18)
-                .foregroundStyle(selected ? Color.primary : Color.secondary)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(option.label).fontWeight(selected ? .semibold : .regular)
-                if !option.description.isEmpty {
-                    Text(option.description).font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-        .contentShape(Rectangle())
     }
 
     private func toggle(_ label: String, for question: ConversationUserInput.Question) {
@@ -250,5 +228,33 @@ public struct ConversationInputFields: View {
                 selected[id] = []
             }
         })
+    }
+}
+
+struct ConversationOptionLabel: View {
+    let label: String
+    let description: String
+    let selected: Bool
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                .font(.system(size: 16))
+                .frame(width: 18)
+                .foregroundStyle(selected ? Color.primary : Color.secondary)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label).fontWeight(selected ? .semibold : .regular)
+                if !description.isEmpty {
+                    Text(description).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
     }
 }

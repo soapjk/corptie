@@ -3325,3 +3325,9 @@
 "已保留当前草稿。请先发送或清空草稿，再切换 BOT。" = "Draft preserved. Send or clear it before switching BOTs.";
 "BOT" = "BOT";
 "BOT…" = "BOT…";
+"当前会话暂时无法更改权限" = "Permissions cannot be changed right now.";
+"正在读取会话权限" = "Loading permissions…";
+"主机未提供权限配置，请更新主机" = "Update the host to configure permissions.";
+"当前模型服务不支持更改权限" = "This provider does not support permission changes.";
+"主机要求本轮结束后再更改权限" = "This host requires the turn to finish before changing permissions.";
+"下轮生效，当前审批仍需单独确认" = "Applies next turn. Answer pending requests separately.";

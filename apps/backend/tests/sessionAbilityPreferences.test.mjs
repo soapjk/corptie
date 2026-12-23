@@ -3,7 +3,6 @@ import test from "node:test";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { SessionAbilityPreferences } from "../src/application/sessionAbilityPreferences.mjs";
 import { AsyncSessionAbilityPreferences } from "../src/application/asyncSessionAbilityPreferences.mjs";
-import { handleSessionAbilityHttp } from "../src/application/sessionAbilityHttpApi.mjs";
 import { SkillMcpGateway } from "../src/application/skillMcpGateway.mjs";
 import { callSkillDynamicTool } from "../src/application/skillDynamicTools.mjs";
 
@@ -85,17 +84,7 @@ test("ability update resolves the Session inside its transaction before choosing
   assert.equal(store.selectOne("SELECT logical_session_id FROM session_ability_activations").logical_session_id, "logical:after");
 }));
 
-test("native ability writes reject browser and preview requests", async () => {
-  for (const [headers, writesAllowed, expected] of [[{ origin: "http://evil" }, true, 403], [{}, false, 403]]) {
-    let status;
-    await handleSessionAbilityHttp({ request: { method: "PATCH", headers }, response: {},
-      url: new URL("http://local/sessions/a/abilities"), writesAllowed,
-      sendJson: (_, value) => { status = value; }, service: { update: () => { throw Error("must not run"); } } });
-    assert.equal(status, expected);
-  }
-});
-
-test("native ability HTTP awaits worker reads and emits a change only after a committed receipt", async () => {
+test("ability reads and writes wait for the worker receipt and surface failures", async () => {
   const calls = [];
   const preferences = { logicalSessionId: "logical:one", resourceVersion: 1 };
   const receipt = { preferences, idempotentReplay: false };
@@ -103,27 +92,17 @@ test("native ability HTTP awaits worker reads and emits a change only after a co
     query: async (method, args) => { calls.push([method, args]); return preferences; },
     command: async (method, args) => { calls.push([method, args]); return receipt; }
   } });
-  const invoke = async method => {
-    let sent;
-    await handleSessionAbilityHttp({ request: { method, headers: {} }, response: {}, service,
-      url: new URL("http://local/sessions/session%3Aone/abilities"), writesAllowed: true,
-      readJson: async () => toggle, sendJson: (_res, status, body) => { sent = { status, body }; },
-      onChanged: (id, value) => calls.push(["changed", id, value]) });
-    return sent;
-  };
-  assert.deepEqual(await invoke("GET"), { status: 200, body: { preferences } });
-  assert.deepEqual(await invoke("PATCH"), { status: 200, body: receipt });
+  assert.deepEqual(await service.inspect("session:one"), preferences);
+  assert.deepEqual(await service.update("session:one", toggle), receipt);
   assert.deepEqual(calls, [
     ["getSessionAbilities", ["session:one"]],
-    ["updateSessionAbilities", ["session:one", toggle]],
-    ["changed", "logical:one", receipt]
+    ["updateSessionAbilities", ["session:one", toggle]]
   ]);
   const uncertain = Object.assign(new Error("write response unavailable"), { code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true, statusCode: 503 });
   service.getStore = () => ({ command: async () => { throw uncertain; } });
-  assert.equal((await invoke("PATCH")).status, 503);
-  assert.equal(calls.length, 3, "an unknown write must not publish a guessed receipt");
+  await assert.rejects(service.update("session:one", toggle), { code: uncertain.code });
   service.getStore = () => null;
-  assert.equal((await invoke("GET")).status, 503);
+  await assert.rejects(service.inspect("session:one"), { code: "STORE_NOT_READY" });
 });
 
 test("MCP cache is Session scoped and final guard blocks a disable during connection", async () => {

@@ -61,7 +61,6 @@ final class SessionLifecycleController {
     private let baseURL: URL
     private let commands: SessionCommandController
     private let restartActivity: SessionRestartActivityController
-    private let acceptRoute: (TaskSession) -> Void
     private let errorMessage: (Data) -> String?
     private let currentError: () -> String?
     private let reportError: (String?) -> Void
@@ -90,14 +89,12 @@ final class SessionLifecycleController {
 
     init(baseURL: URL, commands: SessionCommandController,
          restartActivity: SessionRestartActivityController,
-         acceptRoute: @escaping (TaskSession) -> Void,
          errorMessage: @escaping (Data) -> String?,
          currentError: @escaping () -> String?,
          reportError: @escaping (String?) -> Void) {
         self.baseURL = baseURL
         self.commands = commands
         self.restartActivity = restartActivity
-        self.acceptRoute = acceptRoute
         self.errorMessage = errorMessage
         self.currentError = currentError
         self.reportError = reportError
@@ -217,40 +214,6 @@ final class SessionLifecycleController {
     }
 
     @discardableResult
-    func switchProvider(session: TaskSession, to providerId: String) async -> Bool {
-        await switchComposerProvider(session: session, to: providerId) != .failed
-    }
-
-    func switchComposerProvider(
-        session: TaskSession,
-        to providerId: String
-    ) async -> ComposerProviderSwitchResult {
-        let target = providerId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !target.isEmpty, target != session.external?.provider else { return .failed }
-        do {
-            let transport = try await DesktopSessionSync.authenticatedTransport()
-            guard transport.endpoint.contains(baseURL) else { throw ClientConnectionError.outsideEndpoint }
-            let (data, http) = try await ClientSessionAPI(transport: transport).switchLocalProvider(
-                id: target, sessionID: session.id, expectedRoutingVersion: session.external?.routingVersion
-            ) { @MainActor (current: TaskSession) in
-                guard current.id == session.id else { return (false, nil) }
-                self.acceptRoute(current)
-                return (current.external?.provider != target, current.external?.routingVersion)
-            }
-            guard (200..<300).contains(http.statusCode) else {
-                throw BackendError.message(errorMessage(data) ?? L10n("Provider 切换失败"))
-            }
-            sendStatusMessage = http.statusCode == 202
-                ? L10n("当前回复完成后切换 Provider")
-                : L10n("Provider 已切换")
-            return http.statusCode == 202 ? .queued : .committed
-        } catch {
-            ClientFailureDiagnostics.log(error, operation: "SessionLifecycleController." + #function)
-            lastError = error.localizedDescription
-            return .failed
-        }
-    }
-
     private func beginRestartActivity(for sessionId: String) {
         restartActivityClearTasks.removeValue(forKey: sessionId)?.cancel()
         restartActivityBySessionId[sessionId] = SessionRestartActivity(

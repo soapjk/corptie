@@ -148,8 +148,8 @@ export function publicClientMessage(item) {
     changeSet: publicChangeSet(item.changeSet),
     userInput: item.type === "userInput" ? publicUserInput(item.userInput) : null,
     options: isDecisionItemType(item.type) && Array.isArray(item.options)
-      ? item.options.slice(0, 12).filter(option => option && typeof option.id === "string" && typeof option.label === "string")
-        .map(option => ({ id: option.id.slice(0, 200), label: option.label.slice(0, 200),
+      ? item.options.filter(option => option && typeof option.id === "string" && typeof option.label === "string")
+        .map(option => ({ id: option.id, label: option.label,
           role: typeof option.role === "string" ? option.role.slice(0, 40) : null,
           selected: option.selected === true })) : null,
   };
