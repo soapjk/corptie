@@ -103,6 +103,7 @@ struct UnifiedConsoleView: View {
         var sourceID: String? = nil
     }
     @State var taskStartupRecoveryTarget: StartupRecoveryTarget?
+    @State var narrowProjectHeaders = false
     @State var expandedParentWorkerSessionIDs: Set<String> = []
     /// 已收起的子分类分组 key 集合（仅内存态，跟随当前页面生命周期）。
     @State var collapsedGroupKeys: Set<String> = []

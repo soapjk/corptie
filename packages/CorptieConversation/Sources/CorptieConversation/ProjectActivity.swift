@@ -144,13 +144,13 @@ struct ProjectTitleFlowLayer: NSViewRepresentable {
     let weight: ConsoleProjectTitleWeight
 
     func makeNSView(context: Context) -> ProjectTitleFlowLayerView {
-        let view = ProjectTitleFlowLayerView()
-        view.configure(title: title, fontSize: fontSize, weight: weight)
-        return view
+        ProjectTitleFlowLayerView()
     }
 
     func updateNSView(_ nsView: ProjectTitleFlowLayerView, context: Context) {
-        nsView.configure(title: title, fontSize: fontSize, weight: weight)
+        nsView.configure(title: title, fontSize: fontSize, weight: weight,
+                         lineLimit: context.environment.lineLimit,
+                         truncationMode: context.environment.truncationMode)
     }
 
     func sizeThatFits(
@@ -264,8 +264,6 @@ final class ProjectTitleFlowLayerView: ProjectActivityFlowView {
         layer?.addSublayer(masked)
 
         textMask.alignmentMode = .left
-        textMask.truncationMode = .end
-        textMask.isWrapped = true
         textMask.contentsGravity = .center
         gradient.startPoint = CGPoint(x: 0, y: 0.5)
         gradient.endPoint = CGPoint(x: 1, y: 0.5)
@@ -282,7 +280,18 @@ final class ProjectTitleFlowLayerView: ProjectActivityFlowView {
         gradient.locations = (0...10).map { NSNumber(value: Double($0) / 10.0) }
     }
 
-    func configure(title: String, fontSize: CGFloat, weight: ConsoleProjectTitleWeight) {
+    func configure(title: String, fontSize: CGFloat, weight: ConsoleProjectTitleWeight,
+                   lineLimit: Int? = nil, truncationMode: Text.TruncationMode = .tail) {
+        // The mask is the only visible text. Wrapping a long name inside a
+        // one-line frame can leave it blank. Task cards still allow two lines.
+        let wraps = lineLimit != 1
+        let truncation: CATextLayerTruncationMode = switch truncationMode {
+        case .head: .start
+        case .middle: .middle
+        default: .end
+        }
+        if textMask.isWrapped != wraps { textMask.isWrapped = wraps }
+        if textMask.truncationMode != truncation { textMask.truncationMode = truncation }
         let nextFont = NSFont.systemFont(ofSize: fontSize, weight: weight.native)
         if title != self.title || nextFont != font {
             self.title = title
@@ -293,11 +302,10 @@ final class ProjectTitleFlowLayerView: ProjectActivityFlowView {
     }
 
     private func updateTextMask() {
-        let attributed = NSAttributedString(string: title, attributes: [
-            .font: font,
-            .foregroundColor: NSColor.white
-        ])
-        textMask.string = attributed
+        // Use the layer's font for both the title and its truncation token.
+        textMask.font = font
+        textMask.fontSize = font.pointSize
+        textMask.string = title
         textMask.contentsScale = window?.backingScaleFactor
             ?? NSScreen.main?.backingScaleFactor ?? 2
     }

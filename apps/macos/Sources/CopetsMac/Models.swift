@@ -129,6 +129,7 @@ struct TaskSession: Identifiable, Codable, Equatable, Sendable {
     var awaitingStartupBinding = false
     let progress: Double
     var summary: String
+    var replyPreview: String? = nil
     let suggestedOptions: [CodexApprovalOption]?
     let suggestedPrompt: String?
     let activityStatus: String?
@@ -271,6 +272,7 @@ struct TaskSession: Identifiable, Codable, Equatable, Sendable {
         case awaitingStartupBinding
         case progress
         case summary
+        case replyPreview
         case suggestedOptions
         case suggestedPrompt
         case activityStatus
@@ -335,6 +337,7 @@ extension TaskSession {
         awaitingStartupBinding = try values.decodeIfPresent(Bool.self, forKey: .awaitingStartupBinding) ?? false
         progress = try values.decode(Double.self, forKey: .progress)
         summary = try values.decode(String.self, forKey: .summary)
+        replyPreview = try values.decodeIfPresent(String.self, forKey: .replyPreview)
         suggestedOptions = try values.decodeIfPresent([CodexApprovalOption].self, forKey: .suggestedOptions)
         suggestedPrompt = try values.decodeIfPresent(String.self, forKey: .suggestedPrompt)
         activityStatus = try values.decodeIfPresent(String.self, forKey: .activityStatus)

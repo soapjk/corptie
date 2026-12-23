@@ -189,7 +189,9 @@ final class DesktopProjectDirectory: ObservableObject {
             var value = TaskSession.workspace(scope, owner: owner, project: worker.projectId, title: worker.title,
                 role: bound?.roleId ?? worker.mainAgentId, updated: bound?.updatedAt ?? worker.updatedAt,
                 status: worker.executionStatus, parent: worker.parentLogicalSessionId, existing: sameBinding ? previous : nil,
-                pinned: bound?.pinned ?? previous?.pinned ?? false, activity: bound?.activityStatus ?? previous?.activityStatus)
+                pinned: bound?.pinned ?? previous?.pinned ?? false, activity: bound?.activityStatus ?? previous?.activityStatus,
+                provider: bound?.providerId ?? worker.providerId)
+            value.replyPreview = bound?.replyPreview ?? worker.replyPreview
             value.sessionPurpose = worker.sessionPurpose
             value.processingSource = worker.processingSource
             value.lifecycleState = worker.lifecycleState
@@ -223,7 +225,8 @@ final class DesktopProjectDirectory: ObservableObject {
             var value = TaskSession.workspace(scope, owner: raw, project: row.projectId, title: row.title,
                 role: row.roleId, updated: row.updatedAt, status: row.executionStatus,
                 parent: row.parentLogicalSessionId, existing: previous, kind: kind,
-                pinned: row.pinned, activity: row.activityStatus)
+                pinned: row.pinned, activity: row.activityStatus, provider: row.providerId)
+            value.replyPreview = row.replyPreview
             value.sessionPurpose = row.sessionPurpose
             value.processingSource = row.processingSource
             value.lifecycleState = row.lifecycleState
@@ -744,7 +747,8 @@ final class DesktopProjectDirectory: ObservableObject {
                   seen.insert(scope.scopedID(owner)).inserted else { continue }
             var row = TaskSession.workspace(scope, owner: owner, project: item.projectId, title: item.title,
                 role: item.roleId, updated: item.updatedAt, status: item.executionStatus,
-                parent: item.parentLogicalSessionId, kind: kind, pinned: item.pinned, archived: true)
+                parent: item.parentLogicalSessionId, kind: kind, pinned: item.pinned, archived: true, provider: item.providerId)
+            row.replyPreview = item.replyPreview
             row.lifecycleState = item.lifecycleState
             row.applyDirectoryRow(item, previous: nil)
             rows.append(row)
@@ -826,10 +830,10 @@ extension TaskSession {
     static func workspace(_ scope: ClientWorkspaceScope, owner: String, project: String?, title: String,
                           role: String?, updated: String, status: String, parent: String? = nil,
                           existing: TaskSession? = nil, kind: SessionKind = .worker, pinned: Bool = false,
-                          activity: String? = nil, archived: Bool = false) -> TaskSession {
+                          activity: String? = nil, archived: Bool = false, provider: String? = nil) -> TaskSession {
         let id = scope.scopedID(owner)
         var value = TaskSession(logicalSessionId: id, parentLogicalSessionId: parent.map(scope.scopedID),
-            id: id, title: title, agent: role ?? "", roleId: role, sessionKind: kind,
+            id: id, title: title, agent: provider ?? "", roleId: role, sessionKind: kind,
             projectId: project.map(scope.scopedID), workerSessionId: kind == .worker ? id : nil,
             status: TaskStatus(rawValue: status) ?? .complete, executionStatus: status,
             readiness: existing?.readiness, notReadyReason: existing?.notReadyReason,

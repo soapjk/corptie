@@ -34,6 +34,14 @@ export const sessionOwnershipJoinsSQL = `LEFT JOIN logical_sessions projection_l
       AND projection_main.deletion_status IS NOT 'deleted'
       AND ${ordinarySessionSQL("projection_main")}`;
 
+export function projectedTurnRowSQL(sessionID) {
+  return `COALESCE(
+      (SELECT rowid FROM session_turns WHERE session_id = ${sessionID} AND execution_status = 'blocked' ORDER BY updated_at DESC, rowid DESC LIMIT 1),
+      (SELECT rowid FROM session_turns WHERE session_id = ${sessionID} AND execution_status = 'running' ORDER BY updated_at DESC, rowid DESC LIMIT 1),
+      (SELECT rowid FROM session_turns WHERE session_id = ${sessionID}
+       ORDER BY COALESCE(ended_at, started_at, updated_at) DESC, rowid DESC LIMIT 1))`;
+}
+
 export function sessionProjectionSelectSQL() {
   return `SELECT sessions.*,
     projection_logical.processing_source AS processing_source,
@@ -84,11 +92,7 @@ export function sessionProjectionSelectSQL() {
     projection_cursor.connection_status AS projection_provider_connection_status,
     projection_cursor.sync_health AS projection_sync_health
     FROM sessions
-    LEFT JOIN session_turns projection_turn ON projection_turn.rowid = COALESCE(
-      (SELECT rowid FROM session_turns WHERE session_id = sessions.id AND execution_status = 'blocked' ORDER BY updated_at DESC, rowid DESC LIMIT 1),
-      (SELECT rowid FROM session_turns WHERE session_id = sessions.id AND execution_status = 'running' ORDER BY updated_at DESC, rowid DESC LIMIT 1),
-      (SELECT rowid FROM session_turns WHERE session_id = sessions.id
-       ORDER BY COALESCE(ended_at, started_at, updated_at) DESC, rowid DESC LIMIT 1))
+    LEFT JOIN session_turns projection_turn ON projection_turn.rowid = ${projectedTurnRowSQL("sessions.id")}
     ${sessionOwnershipJoinsSQL}
     LEFT JOIN provider_thread_bindings projection_binding
       ON projection_binding.provider_thread_id = projection_logical.active_thread_id

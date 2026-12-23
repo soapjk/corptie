@@ -3,6 +3,29 @@ import CryptoKit
 import Observation
 import CorptieClientCore
 
+/// An explicit group expansion takes precedence until the next session open.
+/// The device UUID identifies one authenticated outline, even for identical project/role IDs.
+struct PadCreationFocus {
+    enum Group: Equatable {
+        case project(String)
+        case bot(String)
+    }
+    private(set) var expansion: (device: UUID, group: Group)?
+
+    mutating func disclose(_ group: Group, on device: UUID, expanded: Bool) {
+        if expanded { expansion = (device, group) }
+    }
+
+    mutating func openedSession() { expansion = nil }
+
+    func target(on device: UUID, selected: ClientSession?) -> Group? {
+        if let expansion { return expansion.device == device ? expansion.group : nil }
+        if let project = selected?.projectId { return .project(project) }
+        if let selected, selected.isPersonalChat, let role = selected.roleId { return .bot(role) }
+        return nil
+    }
+}
+
 /// The same role identifier on another host is a different BOT.
 struct PadChatPreset: Identifiable {
     let roleID: String

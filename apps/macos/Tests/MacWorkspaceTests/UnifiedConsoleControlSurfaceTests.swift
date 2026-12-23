@@ -317,9 +317,9 @@ struct UnifiedConsoleControlSurfaceTests {
             return color.redComponent
         }
 
-        // Sample the 7pt gap between the 18pt icon and the title, then the blank hit area.
+        // Sample the gap after the group icon and the blank hit area.
         let baseline = try background(at: 400)
-        for point in [NSPoint(x: 21, y: 14), NSPoint(x: 400, y: 2),
+        for point in [NSPoint(x: 44, y: 14), NSPoint(x: 400, y: 2),
                       NSPoint(x: 400, y: 14), NSPoint(x: 400, y: 26)] {
             let up = try #require(NSEvent.mouseEvent(with: .leftMouseUp, location: point,
                 modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
@@ -339,6 +339,73 @@ struct UnifiedConsoleControlSurfaceTests {
         }
         #expect(toggles == 4)
         #expect(taskCreates == 0)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try #require(NSEvent.mouseEvent(with: type, location: .init(x: 585, y: 14),
+                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            window.sendEvent(event)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+        }
+        #expect(toggles == 4)
+        #expect(taskCreates == 1)
+    }
+
+    @MainActor @Test(arguments: [false, true])
+    func runningProjectNameStaysVisibleWhenSidebarNarrows(remote: Bool) throws {
+        _ = NSApplication.shared
+        let project = Project(maintenanceBranch: "main", maintenanceBranchIsMain: false,
+            id: "project:resize", workspaceId: "workspace:test", name: "factory-process-recognition",
+            description: "", status: "active", profile: "general", tags: [], contributorRoleIds: [],
+            createdAt: "", updatedAt: "")
+        func header(working: Bool, narrow: Bool = false) -> some View {
+            ConsoleProjectOutlineHeader(project: project,
+                device: remote ? .init(id: "device", icon: .mac, name: "Remote Mac") : nil,
+                isExpanded: true, isSelected: false, isWorking: working, hasUnread: false,
+                sessionCount: 12, branchBelowName: narrow, toggleExpanded: {}, createTask: {})
+                .background(Color.white)
+                .environment(\.colorScheme, .light)
+                .environment(\.layoutDirection, .leftToRight)
+        }
+        let host = NSHostingView(rootView: header(working: true))
+        host.sizingOptions = []
+        let window = NSWindow(contentRect: .init(x: -10000, y: 0, width: 460, height: 28),
+            styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+
+        func textMask(in layer: CALayer) -> CATextLayer? {
+            (layer.mask as? CATextLayer) ?? layer.sublayers?.lazy.compactMap(textMask).first
+        }
+        for (width, working) in [(CGFloat(460), true), (276, true), (220, true), (460, true), (220, false)] {
+            let narrow = width < 280
+            host.rootView = header(working: working, narrow: narrow)
+            window.setContentSize(.init(width: width, height: narrow ? 49 : 35))
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            #expect(host.bounds.width == width)
+            if working && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                let mask = try #require(host.layer.flatMap(textMask))
+                #expect(!mask.isWrapped)
+                #expect(mask.truncationMode == .middle)
+                #expect(mask.bounds.width > 50)
+            } else {
+                #expect(host.layer.flatMap(textMask) == nil)
+            }
+
+            // Sample only the name, excluding the folder, branch and device.
+            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            let scale = CGFloat(bitmap.pixelsWide) / width
+            let ink = (Int(50 * scale)..<Int(94 * scale)).filter { x in
+                guard let color = bitmap.colorAt(x: x, y: narrow ? Int(13 * scale) : bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB) else { return false }
+                return color.alphaComponent > 0.5 && min(color.redComponent, color.greenComponent, color.blueComponent) < 0.8
+            }
+            #expect(ink.count > 4, "Empty project name at \(width) pt")
+            if remote, width == 276, let path = ProcessInfo.processInfo.environment["CORPTIE_PROJECT_TITLE_PNG"] {
+                try #require(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: path))
+            }
+        }
     }
 
     @Test
@@ -353,10 +420,10 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(header.contains(titleStyle))
         #expect(header.contains(".accessibilityLabel(project.displayName)"))
         #expect(!header.contains("project-header-empty-"))
-        #expect(header.contains(".opacity(isHovering || isCreateTaskFocused ? 1 : 0)"))
+        #expect(header.contains("OutlineGroupAction(count: sessionCount"))
         #expect(header.contains(".contentShape(Rectangle())"))
         #expect(header.contains("ConsoleGroupStatusIndicators(isExpanded: isExpanded"))
-        #expect(header.contains("Button(action: createTask)"))
+        #expect(header.contains("create: createTask)"))
         #expect(!header.contains(".onTapGesture"))
         #expect(!header.contains(".highPriorityGesture"))
 
@@ -365,14 +432,15 @@ struct UnifiedConsoleControlSurfaceTests {
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("ipad/Sources/PadProjectOutline.swift")
         let mobile = try String(contentsOf: mobileURL, encoding: .utf8)
-        #expect(mobile.contains("trailingDiscussion: !isPhone, toggleExpanded: toggle)"))
+        #expect(mobile.contains("PadGroupHeader(expanded: isExpanded"))
+        #expect(mobile.contains("detail.font(.footnote).monospacedDigit()"))
         #expect(mobile.components(separatedBy: titleStyle).count == 2) // All devices use the same project header.
-        #expect(mobile.contains("ProjectTitleDeviceBadge(source.titleDevice)"))
-        #expect(mobile.contains(".accessibilityLabel(project.displayName)"))
+        #expect(mobile.contains("ProjectTitleDeviceBadge(device, onAvatar: true)"))
+        #expect(mobile.contains(".accessibilityValue(expanded.map"))
         #expect(!mobile.contains("project-header-empty-"))
-        #expect(mobile.contains("ViewThatFits(in: .horizontal)"))
+        #expect(mobile.contains("compact || typeSize.isAccessibilitySize"))
         #expect(mobile.contains("minimumHitHeight: 44"))
-        #expect(mobile.contains(".lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)"))
+        #expect(mobile.contains(".lineLimit(typeSize.isAccessibilitySize ? 2 : 1)"))
         let shared = try sharedSource(named: "ProjectOutlineHeaderRow.swift")
         #expect(shared.contains("title.layoutPriority(1)"))
         #expect(shared.contains("Spacer(minLength: 4).layoutPriority(-1)"))
@@ -1353,7 +1421,7 @@ struct UnifiedConsoleControlSurfaceTests {
         let header = source[headerStart.lowerBound..<headerEnd.lowerBound]
 
         #expect(header.contains("ConsoleGroupStatusIndicators(isExpanded: isExpanded, isProcessing: isWorking,"))
-        #expect(source.contains("if !isExpanded {"))
+        #expect(source.contains("if !isExpanded && (isProcessing || hasUnread) {"))
         #expect(source.contains("UnreadSessionDot(label: L10n(\"Unread Session\"), color: .blue)"))
     }
 
@@ -1414,8 +1482,12 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(item.contains(".truncationMode(.tail)"))
         #expect(item.contains("session?.lastMessageAt"))
         #expect(!item.contains("updatedAt"))
-        #expect(item.contains("TaskActivityIndicator(activity: activity"))
-        #expect(item.contains("Text(status)"))
+        #expect(item.contains("TaskActivityIndicator.sessionList(activity: activity"))
+        #expect(item.contains(".accessibilityValue(Text(status))"))
+        #expect(!item.contains("Text(status)\n"))
+        #expect(item.contains("Text(verbatim: preview)"))
+        #expect(item.contains("if !hasProjectHeader, let id"))
+        #expect(item.contains("SessionTitleIdentityIcons(identity: identity"))
         #expect(!row.contains("ViewThatFits(in: .horizontal)"))
         #expect(!row.contains("L10n(\"Not started\")"))
         #expect(!row.contains("Text(session == nil"))

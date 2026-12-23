@@ -445,6 +445,7 @@ struct WorkspaceView: View {
         guard workbench.contains(source), source.directoryOnly == nil else { return }
         if let previous = current, previous !== source { previous.workspace.selection = nil }
         workbench.selected = source
+        workbench.creationFocus.openedSession()
         source.workspace.selection = id
         if source.workspace.sessionsByID[id]?.workerSessionId != nil {
             workbench.last = source

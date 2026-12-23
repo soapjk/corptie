@@ -20,7 +20,8 @@ import CorptieConversation
             rowHeight: { $0.cardRowHeight ?? Self.rowHeight }, headerHeight: ProjectOutlineMetrics.botHeaderHeight)
     }
 
-    static func header(state: AppStateStore = .shared, key: BotChatKey, firstID: String?, expanded: Bool, canCreate: Bool,
+    static func header(state: AppStateStore = .shared, key: BotChatKey, firstID: String?, count: Int, expanded: Bool, canCreate: Bool,
+                       hasUnread: Bool = false, isProcessing: Bool = false, isActive: Bool = true,
                        toggle: (() -> Void)?, create: @escaping (String) -> Void) -> some View {
         let local = key.workspace == nil ? key.roleID.flatMap { state.agent($0) } : nil
         let device = firstID.flatMap { state.deviceProjects.titleDevice(for: $0)?.name }
@@ -33,7 +34,8 @@ import CorptieConversation
         } else {
             action = nil
         }
-        return BotChatHeader(title: title, expanded: expanded, hasChats: firstID != nil,
+        return BotChatHeader(title: title, expanded: expanded, count: count,
+                             hasUnread: hasUnread, isProcessing: isProcessing, isActive: isActive,
                              toggle: toggle, create: action) {
             if let id = key.roleID {
                 RoleAvatarPicture(roleID: id, path: local?.avatarPath, animates: false)
@@ -43,15 +45,16 @@ import CorptieConversation
             }
         }
         .font(.system(size: 13, weight: expanded && firstID != nil ? .semibold : .medium))
-        .padding(.trailing, 6)
+        .padding(.trailing, 3)
     }
 }
 
 extension View {
-    /// Reserve the avatar column outside the session's selection surface.
-    func botChatChild() -> some View {
+    /// Center the guide under the group icon outside the selectable card.
+    func outlineGroupChild(narrow: Bool = false) -> some View {
         HStack(spacing: 0) {
             Divider().frame(width: ProjectOutlineMetrics.headerIconSize)
+                .padding(.leading, narrow ? 0 : ProjectOutlineMetrics.disclosureChevronSize.width)
             self
         }
     }

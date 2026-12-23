@@ -1,59 +1,99 @@
 import SwiftUI
 
-/// A BOT without history has one action. With history, creation stays independent
-/// of disclosure, including when search results are pinned open.
+#if os(macOS)
+/// The count and creation target share a single slot. Keep the button mounted
+/// for keyboard navigation and VoiceOver, even when the count is visible.
+public struct OutlineGroupAction: View {
+    private let count: Int
+    private let hovering: Bool
+    private let label: Text
+    private let create: (() -> Void)?
+    private let primary: Bool
+    @FocusState private var focused: Bool
+
+    public init(count: Int, hovering: Bool, label: Text, primary: Bool = false, create: (() -> Void)?) {
+        self.count = count
+        self.hovering = hovering
+        self.label = label
+        self.primary = primary
+        self.create = create
+    }
+
+    private var glyph: some View {
+        Group {
+            if create != nil && (hovering || focused) {
+                Image(systemName: "plus").font(.system(size: 13, weight: .medium))
+            } else {
+                Text(verbatim: String(count)).font(.system(size: 12).monospacedDigit())
+                    .lineLimit(1).minimumScaleFactor(0.75)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: 24, height: 24)
+        .contentShape(Rectangle())
+    }
+
+    public var body: some View {
+        if let create, !primary {
+            Button(action: create) { glyph }
+                .buttonStyle(.corptieInline)
+                .focused($focused)
+                .accessibilityLabel(label)
+                .accessibilityValue(Text(verbatim: String(count)))
+                .help(label)
+        } else {
+            glyph.allowsHitTesting(false)
+        }
+    }
+}
+
+/// Empty BOTs have a single create action. Search can pin histories open.
 public struct BotChatHeader<Avatar: View>: View {
     private let title: String
     private let expanded: Bool
-    private let hasChats: Bool
+    private let count: Int
     private let toggle: (() -> Void)?
     private let create: (() -> Void)?
     private let avatar: Avatar
-
-    #if os(macOS)
+    private let hasUnread: Bool
+    private let isProcessing: Bool
+    private let isActive: Bool
     @State private var hovering = false
-    @FocusState private var hasFocus: Bool
-    private let actionSize: CGFloat = 24
-    private var showAction: Bool { hovering || hasFocus }
-    #else
-    private let actionSize: CGFloat = 44
-    private var showAction: Bool { true }
-    #endif
+    @FocusState private var focused: Bool
 
-    public init(title: String, expanded: Bool, hasChats: Bool, toggle: (() -> Void)?,
+    public init(title: String, expanded: Bool, count: Int, hasUnread: Bool, isProcessing: Bool, isActive: Bool, toggle: (() -> Void)?,
                 create: (() -> Void)?, @ViewBuilder avatar: () -> Avatar) {
         self.title = title
         self.expanded = expanded
-        self.hasChats = hasChats
+        self.count = count
         self.toggle = toggle
         self.create = create
         self.avatar = avatar()
+        self.hasUnread = hasUnread
+        self.isProcessing = isProcessing
+        self.isActive = isActive
     }
 
-    private var primaryAction: (() -> Void)? { hasChats ? toggle : create }
     private var createLabel: Text { Text("New chat with \(title)", bundle: .module) }
-
-    private var plus: some View {
-        Image(systemName: "plus")
-            .frame(width: actionSize, height: actionSize)
-            .contentShape(Rectangle())
-    }
-
     private var label: some View {
         HStack(spacing: 0) {
-            avatar
-                .frame(width: ProjectOutlineMetrics.headerIconSize, height: ProjectOutlineMetrics.headerIconSize)
+            ProjectOutlineDisclosureChevron(isExpanded: expanded)
+                .opacity(count > 0 && toggle != nil ? 1 : 0)
                 .accessibilityHidden(true)
-                .allowsHitTesting(false)
-            Text(verbatim: title)
-                .lineLimit(1).truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, 10)
-                .padding(.trailing, hasChats && create != nil ? actionSize + 4 : 0)
-            if hasChats, toggle != nil {
-                ProjectOutlineDisclosureChevron(isExpanded: expanded)
-            } else if !hasChats, create != nil {
-                plus.opacity(showAction ? 1 : 0)
+            avatar.frame(width: ProjectOutlineMetrics.headerIconSize, height: ProjectOutlineMetrics.headerIconSize)
+                .accessibilityHidden(true).allowsHitTesting(false)
+            HStack(spacing: 6) {
+                Text(verbatim: title).lineLimit(1).truncationMode(.tail)
+                if !expanded && isProcessing {
+                    TaskActivityIndicator(activity: .processing, isActive: isActive, runningColor: .green)
+                }
+                if !expanded && hasUnread { UnreadSessionDot(color: .blue) }
+            }
+            .padding(.leading, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if count == 0 {
+                OutlineGroupAction(count: count, hovering: hovering || focused, label: createLabel,
+                                   primary: true, create: create)
             }
         }
         .frame(minHeight: ProjectOutlineMetrics.botHeaderHeight)
@@ -61,40 +101,29 @@ public struct BotChatHeader<Avatar: View>: View {
     }
 
     public var body: some View {
-        ZStack(alignment: .trailing) {
-            if let action = primaryAction {
+        HStack(spacing: 4) {
+            if let action = count == 0 ? create : toggle {
                 Button(action: action) { label }
                     .buttonStyle(.corptieRow)
-                    .accessibilityLabel(hasChats ? Text(verbatim: title) : createLabel)
-                    .accessibilityValue(hasChats ? (expanded ? Text("Expanded", bundle: .module) : Text("Collapsed", bundle: .module)) : Text(""))
-                    .help(hasChats ? Text(verbatim: title) : createLabel)
+                    .focused($focused)
+                    .accessibilityLabel(count == 0 ? createLabel : Text(verbatim: title))
+                    .accessibilityValue(count == 0 ? Text("") : (expanded ? Text("Expanded", bundle: .module) : Text("Collapsed", bundle: .module)))
+                    .help(count == 0 ? createLabel : Text(verbatim: title))
             } else {
-                label.foregroundStyle(hasChats ? Color.primary : Color.secondary)
-                    .help(title)
+                label.foregroundStyle(count > 0 ? Color.primary : Color.secondary).help(title)
             }
-            if hasChats, let create {
-                // Hide only the glyph. The button stays in keyboard and VoiceOver order.
-                Button(action: create) { plus.opacity(showAction ? 1 : 0).contentShape(Rectangle()) }
-                    .buttonStyle(.corptieInline)
-                    #if os(macOS)
-                    .background {
-                        if showAction { RoundedRectangle(cornerRadius: 6).fill(.background) }
-                    }
-                    #endif
-                    .accessibilityLabel(createLabel)
-                    .help(createLabel)
-                    .padding(.trailing, toggle == nil ? 0 : ProjectOutlineMetrics.disclosureChevronSize.width + 2)
+            if count > 0 {
+                OutlineGroupAction(count: count, hovering: hovering || focused, label: createLabel, create: create)
+                    .fixedSize()
             }
         }
-        #if os(macOS)
-        .focused($hasFocus)
         .onHover { hovering = $0 }
         .onDisappear { hovering = false }
-        .background(Color.primary.opacity(hovering && (create != nil || primaryAction != nil) ? 0.05 : 0),
+        .background(Color.primary.opacity(hovering && (create != nil || toggle != nil) ? 0.05 : 0),
                     in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        #endif
     }
 }
+#endif
 
 /// Both disclosure targets belong to the same header. On touch screens
 /// they report presses to the header instead of drawing two separate fills.

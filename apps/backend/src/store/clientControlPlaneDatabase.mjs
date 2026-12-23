@@ -1,3 +1,4 @@
+import { readReplyHeads, replyPreview } from "./sessionReplyPreview.mjs";
 import {isMainThread} from "node:worker_threads";
 import { activeStoredSessionProjections } from "../application/providerSessionProjection.mjs";
 import { sortSessionsForList, withLastMessageTimestamp, withSessionMessageCursors } from "../application/sessionListPresentation.mjs";
@@ -20,6 +21,7 @@ export function createClientControlPlaneDatabase({ store, environmentName, decor
     const persisted = activeStoredSessionProjections(store);
     const residentSessionIds = persisted.map((session) => session.id);
     const latestMessageTimes = store.listLatestSessionMessageTimes(residentSessionIds);
+    const replyHeads = readReplyHeads(store, residentSessionIds);
     const messageCursors = store.listSessionMessageCursors(residentSessionIds);
     const timelineRevisions = store.listSessionTimelineRevisions(residentSessionIds);
     const residentWorkerSessions = store.listWorkerSessions({ includeCompleted: false });
@@ -34,6 +36,7 @@ export function createClientControlPlaneDatabase({ store, environmentName, decor
       session.id,
       presentControlPlaneSession(session, {
         schedules,
+        replyHead: replyHeads.get(session.id),
         latestMessageTime: latestMessageTimes.get(session.id),
         messageCursor: messageCursors.get(session.id),
         timelineRevision: timelineRevisions.get(session.id)
@@ -68,6 +71,7 @@ export function createClientControlPlaneDatabase({ store, environmentName, decor
 
   function presentControlPlaneSession(session, {
     schedules = store.sessionScheduleIndicators({ environment: environmentName, sessionIds: [session.id] }),
+    replyHead,
     latestMessageTime = null,
     messageCursor = null,
     timelineRevision = 0
@@ -75,6 +79,7 @@ export function createClientControlPlaneDatabase({ store, environmentName, decor
     const indicators = schedules.get(session.id);
     return withSessionMessageCursors(
       withLastMessageTimestamp({ ...decorateSessionForClient(session),
+        replyPreview: replyPreview(session.executionTurn, replyHead),
         hasPendingScheduledWake: indicators?.hasPendingScheduledWake ?? false,
         activeScheduledTaskCount: indicators?.activeScheduledTaskCount ?? 0 }, latestMessageTime),
       messageCursor,
@@ -88,6 +93,7 @@ export function createClientControlPlaneDatabase({ store, environmentName, decor
         const session = store.getSession(entityId);
         if (!session || session.archived === true) return null;
         return presentControlPlaneSession(session, {
+          replyHead: readReplyHeads(store, [entityId]).get(entityId),
           latestMessageTime: store.listLatestSessionMessageTimes([entityId]).get(entityId),
           messageCursor: store.listSessionMessageCursors([entityId]).get(entityId),
           timelineRevision: store.sessionTimelineRevision(entityId)

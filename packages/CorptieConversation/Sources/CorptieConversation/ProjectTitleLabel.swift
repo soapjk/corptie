@@ -8,15 +8,20 @@ public struct ProjectTitleLabel: View {
     private let isActive: Bool
     private let fontSize: CGFloat
     private let weight: ConsoleProjectTitleWeight
+    private let branchBelowName: Bool
+    private let device: ProjectTitleDevice?
     @Environment(\.dynamicTypeSize) private var typeSize
 
     public init(_ title: ClientProjectTitle, isWorking: Bool = false, isActive: Bool = true,
-                fontSize: CGFloat = 13, weight: ConsoleProjectTitleWeight = .regular) {
+                fontSize: CGFloat = 13, weight: ConsoleProjectTitleWeight = .regular,
+                branchBelowName: Bool = false, device: ProjectTitleDevice? = nil) {
         self.title = title
         self.isWorking = isWorking
         self.isActive = isActive
         self.fontSize = fontSize
         self.weight = weight
+        self.branchBelowName = branchBelowName
+        self.device = device
     }
 
     private var name: some View {
@@ -25,18 +30,21 @@ public struct ProjectTitleLabel: View {
             .truncationMode(.middle)
     }
 
+    @ViewBuilder private var badges: some View {
+        if let branch = title.badge { ProjectBranchBadge(branch: branch) }
+        if let device { ProjectTitleDeviceBadge(device).fixedSize() }
+    }
+
     public var body: some View {
-        if let branch = title.badge {
-            if typeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 3) {
-                    name
-                    ProjectBranchBadge(branch: branch)
-                }
-            } else {
-                HStack(spacing: 7) {
-                    name
-                    ProjectBranchBadge(branch: branch)
-                }
+        if title.badge != nil && (branchBelowName || typeSize.isAccessibilitySize) {
+            VStack(alignment: .leading, spacing: 2) {
+                name
+                HStack(spacing: 6) { badges }
+            }
+        } else if title.badge != nil || device != nil {
+            HStack(spacing: 7) {
+                name
+                badges
             }
         } else {
             name
@@ -104,18 +112,20 @@ public struct ProjectTitleDevice: Equatable, Sendable {
 
 public struct ProjectTitleDeviceBadge: View {
     private let device: ProjectTitleDevice
+    private let onAvatar: Bool
     #if os(iOS)
     @Environment(\.projectDeviceSelection) private var selection
     @State private var localSelection: Namespace.ID?
     #endif
 
-    public init(_ device: ProjectTitleDevice) {
+    public init(_ device: ProjectTitleDevice, onAvatar: Bool = false) {
         self.device = device
+        self.onAvatar = onAvatar
     }
 
     public var body: some View {
         #if os(iOS)
-        ProjectDeviceNameButton(device: device, selection: selection ?? $localSelection)
+        ProjectDeviceNameButton(device: device, selection: selection ?? $localSelection, onAvatar: onAvatar)
         #else
         DeviceBadge(id: device.id, icon: device.icon, side: 20)
             .contentShape(Rectangle())
@@ -134,6 +144,7 @@ private extension EnvironmentValues {
 struct ProjectDeviceNameButton: View {
     let device: ProjectTitleDevice
     @Binding var selection: Namespace.ID?
+    var onAvatar = false
     // The same device can appear beside several different projects.
     @Namespace private var badge
     @State private var tap = 0
@@ -145,7 +156,7 @@ struct ProjectDeviceNameButton: View {
     var body: some View {
         let id = badge
         let dark = scheme == .dark
-        let icon = DeviceBadge(id: device.id, icon: device.icon, side: 20)
+        let icon = DeviceBadge(id: device.id, icon: device.icon, side: onAvatar ? 16 : 20)
         Button {
             tap += 1
             withAnimation(animation) { selection = id }
@@ -175,7 +186,8 @@ struct ProjectDeviceNameButton: View {
                         if selection == id { withAnimation(animation) { selection = nil } }
                     }
                 } else {
-                    icon.frame(width: 44, height: 44)
+                    icon.offset(x: onAvatar ? 11 : 0, y: onAvatar ? 10 : 0)
+                        .frame(width: 44, height: 44)
                 }
             }
             .frame(height: 44)

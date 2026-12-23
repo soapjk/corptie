@@ -101,21 +101,18 @@ struct PadSessionListRow: ViewModifier {
 
     private func leadingInset(for depth: Int) -> CGFloat {
         let nesting = CGFloat(min(depth, 6)) * ConsoleProjectOutlineMetrics.childIndent
-        if phoneGroup { return Self.phoneGroupInset + nesting }
-        // On iPad, center the status indicator under the start of the project title.
-        let groupInset = ProjectOutlineMetrics.disclosureChevronSize.width + PadOutlineMetrics.avatarSize
-            - TaskActivityIndicator.size / 2
-        return ProjectOutlineMetrics.rowSpacing + (grouped ? groupInset : 0) + nesting
+        if grouped { return (tablet ? 37 : 46) + nesting }
+        return ProjectOutlineMetrics.rowSpacing + nesting
     }
 
     private var separatorInset: CGFloat {
-        if phoneGroup { return leadingInset(for: nextDepth ?? depth) }
+        if grouped { return leadingInset(for: nextDepth ?? depth) }
         return titleLeadingInset(card: false)
     }
 
     func titleLeadingInset(card: Bool) -> CGFloat {
         let inset = leadingInset(for: depth)
-        if phoneGroup || card { return inset }
+        if grouped || card { return inset }
         return inset + (showsProjectAvatar ? Self.avatarSize + ProjectOutlineMetrics.rowSpacing : Self.titleInset)
     }
 
@@ -132,41 +129,40 @@ struct PadSessionListRow: ViewModifier {
         let fonts = PadPhoneTypography(dynamicTypeSize)
         return HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(title)
-                .font(tablet ? PadOutlineMetrics.sessionTitle : fonts.title)
+                .font(tablet ? .subheadline : .system(size: fonts.previewSize, weight: .medium))
                 .multilineTextAlignment(.leading).lineLimit(!tablet && dynamicTypeSize.isAccessibilitySize ? 2 : 1)
             Spacer(minLength: 0)
-            time().font(fonts.date).layoutPriority(1)
+            time().font(.caption).layoutPriority(1)
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 
-    func phoneContent<Time: View, Status: View, Actions: View>(
+    func groupedContent<Time: View, Status: View, Actions: View>(
         _ title: String, dynamicTypeSize: DynamicTypeSize,
         @ViewBuilder time: () -> Time,
         @ViewBuilder status: () -> Status,
         @ViewBuilder actions: () -> Actions
     ) -> some View {
-        let fonts = PadPhoneTypography(dynamicTypeSize)
         let largeText = dynamicTypeSize.isAccessibilitySize
         let metadata = largeText ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 0))
                                  : AnyLayout(HStackLayout(spacing: 6))
-        return VStack(alignment: .leading, spacing: 0) {
+        return VStack(alignment: .leading, spacing: 3) {
             heading(title, dynamicTypeSize: dynamicTypeSize, time: time)
 
             metadata {
                 status()
-                    .font(fonts.preview)
+                    .font(tablet ? .caption : .footnote)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
-                actions().font(fonts.date)
+                actions().font(.caption)
             }
-            .frame(minHeight: PadOutlineMetrics.minimumHeight)
         }
-        .padding(.top, 10)
+        .padding(.vertical, 5)
+        .frame(minHeight: tablet ? 48 : 55)
         .padding(.leading, leadingInset(for: depth))
-        .padding(.trailing, Self.phoneGroupInset)
+        .padding(.trailing, tablet ? 12 : Self.phoneGroupInset)
     }
 
     func body(content: Content) -> some View {

@@ -27,6 +27,12 @@ private struct OutlineFixture: View {
         guard let url = request.url else { throw ClientConnectionError.invalidResponse }
         let body: String
         switch (request.httpMethod, url.path) {
+        case ("GET", "/client/v1/projects/project:device-1/worker-sessions"):
+            body = """
+                {"schemaVersion":1,"sourceSessionId":"","project":{"id":"project:device-1","name":"项目 1"},
+                 "agents":[{"id":"role","name":"Role"}],
+                 "providers":[{"id":"local","name":"Local","available":true}],"defaultProviderId":"local"}
+                """
         case ("GET", "/client/v1/projects/project:fixture/worker-sessions"):
             body = """
                 {"schemaVersion":1,"sourceSessionId":"","project":{"id":"project:fixture","name":"示例项目"},
@@ -35,7 +41,7 @@ private struct OutlineFixture: View {
                 """
         case ("GET", "/client/v1/chats/create"):
             body = """
-                {"schemaVersion":1,"agents":[{"id":"role","name":"Role"}],
+                {"schemaVersion":1,"agents":[{"id":"other","name":"Default"},{"id":"role","name":"Role"}],
                  "providers":[{"id":"local","name":"Local","available":true}],"defaultProviderId":"local"}
                 """
         case ("GET", "/client/v1/provider-settings/task-creation"):
@@ -54,7 +60,8 @@ private struct OutlineFixture: View {
         let workspace = PadWorkspace(defaults: UserDefaults(suiteName: UUID().uuidString)!)
         workspace.sessions = [try! JSONDecoder().decode(ClientSession.self, from: Data("""
             {"id":"existing","logicalSessionId":"logical:existing","sessionKind":"assistantChat",
-             "title":"原有聊天","executionStatus":"idle","updatedAt":"now","routingVersion":1}
+             "title":"原有聊天","executionStatus":"idle","updatedAt":"now","routingVersion":1,
+             "replyPreview":"这是聊天回复。","providerId":"codex","roleId":"role"}
             """.utf8))]
         workspace.projects = [try! JSONDecoder().decode(ClientProject.self, from: Data("""
             {"id":"project:fixture","name":"示例项目","status":"active","updatedAt":"now"}
@@ -70,12 +77,19 @@ private struct OutlineFixture: View {
         workspace.sessions.append(try! JSONDecoder().decode(ClientSession.self, from: Data("""
             {"id":"fixture-row","logicalSessionId":"logical:fixture","sessionKind":"worker",
              "projectId":"project:fixture","workerSessionId":"logical:fixture","title":"已有任务会话",
+             "providerId":"claude-code","roleId":"role","replyPreview":"已经完成移动端工作台布局检查。",
              "executionStatus":"idle","updatedAt":"now","routingVersion":1}
             """.utf8)))
         workspace.rebuildGroups()
         return workspace
     }()
-    @State private var controls = PadControlStore()
+    @State private var controls: PadControlStore = {
+        let store = PadControlStore()
+        let roles = try! JSONDecoder().decode(ClientControlUpdate.self, from:
+            Data(#"{"kind":"agents","items":[{"id":"role","name":"Role"}]}"#.utf8))
+        store.apply([.roles: roles])
+        return store
+    }()
     @State private var defaults = UserDefaults(suiteName: UUID().uuidString)!
     @State private var prepareDeletion = ProcessInfo.processInfo.environment["CORPTIE_OUTLINE_LOST_DELETE"] == "1"
 

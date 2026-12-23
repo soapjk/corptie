@@ -2,6 +2,8 @@ import { clientProjectSelect, projectMaintenanceFields } from "./repositories/pr
 import { activeWorkerSessionSQL } from "./workerSessionScope.mjs";
 import {isMainThread} from "node:worker_threads";
 import {deviceError} from "../application/clientDeviceAuthority.mjs";
+import { readReplyHeads, replyPreview } from "./sessionReplyPreview.mjs";
+
 const projectors = {
   // `hasAvatar` is the only avatar signal; bytes travel through `projectAvatar()` and the path never leaves the host.
   projects: row => ({ id: row.id, name: row.name, ...projectMaintenanceFields(row), status: row.status, hasAvatar: typeof row.avatar_path === "string" && row.avatar_path.length > 0,
@@ -45,6 +47,7 @@ const projectors = {
     };
   },
   sessions: (row, _store, context) => ({ id: row.id, title: row.title, projectId: row.projectId ?? null,
+    providerId: row.external?.provider ?? null,
     ...(typeof row.agentId === "string" && row.agentId.length > 0 ? { roleId: row.agentId } : {}),
     ...(typeof row.logicalSessionId === "string" && row.logicalSessionId.length <= 512
       && row.logicalSessionId.length > 0 ? { logicalSessionId: row.logicalSessionId } : {}),
@@ -145,10 +148,12 @@ export class ClientInventoryDatabase {
     const items = rows.map(row => projectors[kind](row, this.store, context));
     if (kind === "sessions" && items.length) {
       const ids = items.map(item => item.id);
-      const revisions = this.store.selectAll(`SELECT session_id, CAST(MAX(revision) AS TEXT) AS revision
-        FROM session_sync_changes WHERE session_id IN (${ids.map(() => "?").join(",")}) GROUP BY session_id`, ids);
-      const byID = new Map(revisions.map(row => [row.session_id, row.revision]));
-      for (const item of items) item.syncRevision = byID.get(item.id) ?? "0";
+      const byID = readReplyHeads(this.store, ids, { includeRevision: true });
+      for (const item of items) {
+        const head = byID.get(item.id);
+        item.syncRevision = head.revision;
+        item.replyPreview = replyPreview(item.executionTurn, head);
+      }
     }
     return items;
   }

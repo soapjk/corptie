@@ -14,6 +14,7 @@ struct SessionChangedFields: OptionSet, Equatable, Sendable {
     static let ordering = Self(rawValue: 1 << 8)
     static let metadata = Self(rawValue: 1 << 9)
     static let attention = Self(rawValue: 1 << 10)
+    static let replyPreview = Self(rawValue: 1 << 11)
 }
 
 struct SessionContentPatch: Equatable, Sendable {
@@ -96,6 +97,7 @@ enum SessionCollectionDiffer {
             || previous.accent != next.accent {
             fields.insert(.identity)
         }
+        if previous.replyPreview != next.replyPreview { fields.insert(.replyPreview) }
         if previous.summary != next.summary { fields.insert(.summary) }
         if previous.status != next.status
             || previous.executionStatus != next.executionStatus
