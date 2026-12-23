@@ -29,6 +29,7 @@ export class SessionApplicationService {
     this.updateHistoryDelivery = options.updateHistoryDelivery;
     this.resolveExecutionPolicy = options.resolveExecutionPolicy ?? (() => null);
     this.coordinationTurns = options.coordinationTurns ?? null;
+    this.goalCommand = options.goalCommand;
     this.resolveCreationDefaults = options.resolveCreationDefaults ?? ((providerId, input) => ({ providerId, input }));
     this.resolveSessionReference = options.resolveSessionReference;
     this.resolveSessionBinding = options.resolveSessionBinding ?? null;
@@ -684,24 +685,38 @@ export class SessionApplicationService {
       reference, normalizedTitle, context);
   }
 
+  commandAvailable(reference,descriptor,command) {
+    const provider=this.registry.get(reference.providerId).descriptor;
+    if (descriptor.name!=="goal" || reference.metadata.session?.sessionKind!=="worker")
+      return sessionCommandAvailability(descriptor,provider,command);
+    // Worker goals are driven by the host queue. A native /goal command on
+    // its own cannot establish a durable pause or a unique continuation.
+    if (!this.goalCommand || reference.logicalSessionId!==reference.metadata.session.workerSessionId ||
+        reference.metadata.session.superAgentRole==="summary") return false;
+    if (command && ["","pause","clear"].includes(command.arguments)) return true;
+    return ["CONVERSATION_SEND","CONVERSATION_INTERRUPT","TOOL_HOST_ATTACH"].every(name=>
+      this.registry.supports(reference.providerId,AGENT_PROVIDER_CAPABILITIES[name]));
+  }
+
   async listConversationCommands(sessionId) {
     const reference = await this.referenceFor(sessionId);
     assertWorkerSessionNotArchived(reference);
-    const provider = this.registry.get(reference.providerId).descriptor;
-    return SESSION_COMMAND_CATALOG.map(descriptor => ({
+    return SESSION_COMMAND_CATALOG.map(descriptor => {
+      const available=this.commandAvailable(reference,descriptor);
+      return {
       name: descriptor.name, usage: descriptor.usage, summary: descriptor.summary,
-      available: sessionCommandAvailability(descriptor, provider),
-      reason: sessionCommandAvailability(descriptor, provider) ? null : "CAPABILITY_UNSUPPORTED",
+      available, reason: available ? null : "CAPABILITY_UNSUPPORTED",
       requiredPermissions: sessionCommandPermissions({ name: descriptor.name, arguments: "" }),
       requiresConfirmation: descriptor.requiresConfirmation === true
-    }));
+      };
+    });
   }
 
   async validateConversationCommand(sessionId, command) {
     const descriptor = validateSessionCommand(command);
     const reference = await this.referenceFor(sessionId);
     assertWorkerSessionNotArchived(reference);
-    if (!sessionCommandAvailability(descriptor, this.registry.get(reference.providerId).descriptor, command)) {
+    if (!this.commandAvailable(reference,descriptor,command)) {
       throw sessionCommandError("CAPABILITY_UNSUPPORTED", "当前会话不支持此命令。", 409);
     }
     return reference;
@@ -709,13 +724,21 @@ export class SessionApplicationService {
 
   async executeCommand(sessionId, command, context = {}) {
     const reference = await this.referenceFor(sessionId);
-    if ((await this.coordinationTurns?.enabled(reference) || this.coordinationTurns?.active?.has(reference.sessionId)) && !["help", "model", "reasoning", "rename", "stop"].includes(command.name)) {
+    const workerGoal=command.name==="goal" && reference.metadata.session?.sessionKind==="worker";
+    if (!workerGoal && (await this.coordinationTurns?.enabled(reference) || this.coordinationTurns?.active?.has(reference.sessionId)) && !["help", "model", "reasoning", "rename", "stop"].includes(command.name)) {
       throw Object.assign(new Error("协调模式禁止通过原生命令执行开发，请派发给子任务。"), { code: "COORDINATION_COMMAND_DENIED" });
     }
     assertWorkerSessionNotArchived(reference);
     validateSessionCommand(command);
     await this.assertMessageDispatchAllowed?.(reference, context);
     const args = command.arguments;
+    if (workerGoal) {
+      if (!this.commandAvailable(reference,{name:"goal"},command))
+        throw sessionCommandError("CAPABILITY_UNSUPPORTED","此会话无法保证 Goal 的工具调用和暂停控制，仍可使用普通清单。",409);
+      return this.goalCommand({workerSessionId:reference.logicalSessionId,sessionId:reference.sessionId,
+        bindingId:reference.bindingId,commandId:context.commandId,sourceType:context.source?.type,
+        deviceId:context.source?.deviceId,messageGrantRevision:context.source?.messageGrantRevision,args:args.trim()});
+    }
     if (command.name === "help") {
       const commands = await this.listConversationCommands(sessionId);
       return { text: commands.map(item => `${item.usage}：${item.summary}${item.available ? "" : "（当前会话不支持）"}`).join("\n") };

@@ -3,16 +3,18 @@ const fail = (code, message) => { throw Object.assign(new Error(message), { code
 const phaseOrder = { implementation: 0, verification: 1, delivery: 2 };
 
 // Shared by selection, planner gap checks and the final admission transaction.
-export function eligibleChecklistSteps(steps) {
+export function eligibleChecklistSteps(steps, fixed = false) {
   const completed = new Set();
   let phase = phaseOrder.delivery;
   for (const step of steps) {
     if (step.status === "completed") completed.add(step.stepId);
     else phase = Math.min(phase, phaseOrder[step.phase ?? "implementation"]);
   }
-  return steps.filter(step => !completed.has(step.stepId)
+  const eligible = steps.filter(step => !completed.has(step.stepId)
     && phaseOrder[step.phase ?? "implementation"] === phase
     && (step.dependsOnStepIds ?? []).every(id => completed.has(id)));
+  // Keep existing parallel assignments. A fixed list grants no new parallel work.
+  return fixed ? eligible.filter((step, index) => index === 0 || step.assignment) : eligible;
 }
 
 export function validateChecklistDependencies(steps) {
@@ -68,8 +70,8 @@ export function selectChecklistWork({ plan, runtime, operations = [], waits = []
   if (!steps.length) return { kind: "needs_attention", stepIds: [], reason: "An empty checklist does not prove the original request was completed." };
   const unfinished = steps.filter(step => step.status !== "completed");
   if (!unfinished.length) return { kind: "complete", stepIds: [] };
-  if (runtime.state === "needs_attention") return { kind: "needs_attention", stepIds: [], reason:runtime.reason??null };
-  const eligible = eligibleChecklistSteps(steps);
+  if (runtime.state === "needs_attention" && !runtime.blockedStepId) return { kind: "needs_attention", stepIds: [], reason:runtime.reason??null };
+  const eligible = eligibleChecklistSteps(steps, runtime.fixed);
   const covered = [], waiting = [], blocked = [];
   for (const step of eligible) {
     const coverage = checklistStepCoverage(step, operations);
@@ -82,6 +84,9 @@ export function selectChecklistWork({ plan, runtime, operations = [], waits = []
   if (covered.length) return { kind: "covered", stepIds: covered.map(item => item.stepId), coverage: covered };
   if (waiting.length) return { kind: waiting.every(wait => wait.kind === "decision") ? "waiting_user" : "waiting_dependency",
     stepIds: waiting.map(wait => wait.stepId), waits: waiting };
-  if (blocked.length) return { kind: "waiting_user", stepIds: blocked.map(step => step.stepId), reason: blocked[0].reason };
+  if (blocked.length) {
+    const technical=blocked.find(step=>!step.requiresUser);
+    return { kind: technical?"needs_attention":"waiting_user", stepIds: blocked.map(step=>step.stepId), reason:(technical??blocked[0]).reason };
+  }
   return { kind: "needs_attention", stepIds: unfinished.map(step => step.stepId), reason: "No eligible checklist item or recoverable dependency could be resolved." };
 }

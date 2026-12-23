@@ -23,7 +23,7 @@ export const coordinationDomainServices = Object.freeze({
   checklists: Object.freeze({
     prefix: "ExecutionChecklist",
     read: Object.freeze(['read', 'task', 'scope', 'resolveAssignment', 'display', 'result']),
-    write: Object.freeze(['save', 'publish', 'mutate', 'control', 'retireLegacyContinuations'])
+    write: Object.freeze(['save', 'publish', 'mutate', 'control', 'goalCommand', 'retireLegacyContinuations'])
   }),
   checklistRepository: Object.freeze({
     prefix: "ExecutionChecklistRepository",

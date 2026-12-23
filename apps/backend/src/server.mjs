@@ -1997,6 +1997,7 @@ shadowSessionService.decisions = coordinationDecisionService;
 shadowSessionService.continuations = checklistContinuationService;
 shadowSessionService.checklists = executionChecklistService;
 shadowSessionService.progress = taskCoordinationService.progress;
+sessionApplicationService.goalCommand = input => executionChecklistService.goalCommand(input);
 sessionApplicationService.coordinationTurns = new CoordinationTurnService({
   store: domainStore, registry: agentProviderRegistry, planner: backgroundAgentService,
   dispatch: taskCoordinationService, contextRead: contextReadService, artifacts: artifactService,

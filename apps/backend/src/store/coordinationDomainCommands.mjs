@@ -124,6 +124,7 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
   const turns=new CoordinationTurnDatabaseService({store,dispatch,checklists,continuations,emitEvent,resolveReference,effect,settleTerminal:options.settleTerminal});
   const requests=new CoordinationRequestDatabaseService({store,turns,resolveReference,emitEvent,enqueueEffect:effect});
   turns.readOnly=reads;
+  continuations.retryReview = plan => turns.recoverPendingShadowReviews(plan.logicalSessionId,null,plan.planId);
   turns.requests=requests;dispatch.requests=requests;dispatch.unresolvedReviewError=mainId=>turns.recoverableShadowReviews(mainId).next().value?.code;
   const progress = dispatch.progress;
   Object.assign(shadow, { decisions, continuations, checklists, progress });
@@ -495,7 +496,9 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
     const scope = budget.current(context);
     if (scope.bindingId !== expected?.bindingId || scope.turnId !== expected.turnId || scope.executorWorkerSessionId !== expected.executorWorkerSessionId || scope.executorSessionId !== expected.executorSessionId
       || scope.instructionId !== expected.instructionId) fail("VERIFICATION_EXECUTION_CHANGED");
-    return budget.reserve(scope, executionId);
+    const receipt=budget.reserve(scope, executionId);
+    if (receipt.launch) checklists.bindVerification(scope,executionId);
+    return receipt;
   };
   handlers.readVerificationInterruptAuthority = input => {
     const operation = store.getAgentTask(input.operationId), current = budget.read(input.instructionId);

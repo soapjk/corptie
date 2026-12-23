@@ -42,10 +42,11 @@ export class WorktreeIntegrationJobError extends Error {
 export class WorktreeIntegrationJobService {
   constructor(options = {}) {
     this.store = options.store;
-    this.reclaimConflictTask = options.reclaimConflictTask;
-    this.stopConflictTask = options.stopConflictTask;
+    this.reclaimConflictWorkerSession = options.reclaimConflictWorkerSession;
+    this.stopConflictWorkerSession = options.stopConflictWorkerSession;
     this.repositoryBranches = options.repositoryBranches;
     this.conflictCleanupRuns = new Map();
+    this.conflictCleanupTimers = new Map();
     this.conflictJobsBySession = new Map();
     this.assertRepositoryWritable=options.assertRepositoryWritable ?? (()=>{});
     this.hierarchy = new TaskWorktreeHierarchyService({store:this.store});
@@ -1441,7 +1442,7 @@ export class WorktreeIntegrationJobService {
       || job.details.plan.items.some(item => item.mergeStatus === "conflict"));
     if (!isSync) {
       try {
-        await this.stopConflictTask?.(job);
+        await this.stopConflictWorkerSession?.(job);
         const cleanup = replan || shouldRestoreTaskOwnedConflict
           ? await this.#cleanupConflictMerge(job, { preserveTargetChanges: !replan }) : null;
         if (cleanup) {
@@ -3208,20 +3209,54 @@ export class WorktreeIntegrationJobService {
     return this.#cleanupConflictSession(completed);
   }
 
-  async #cleanupConflictSession(job) {
+  async #cleanupConflictSession(job, attempt=0) {
     const owner = job.details.conflictAutomation;
-    if (owner?.cleanup?.state === "completed" || job.status !== "completed" || !owner?.workerSessionId || !owner.sessionId || !this.reclaimConflictTask) return job;
+    if (owner?.cleanup?.state === "completed" || job.status !== "completed" || !owner?.workerSessionId ||
+        !owner.sessionId || !this.reclaimConflictWorkerSession) return job;
     const pending = this.conflictCleanupRuns.get(job.id);
-    if (pending) return pending;
-    const run = this.#recordConflictCleanup(job);
-    this.conflictCleanupRuns.set(job.id, run);
-    try { return await run; } finally { this.conflictCleanupRuns.delete(job.id); }
+    if (pending) {
+      pending.changed=true;
+      return pending.promise;
+    }
+    const transient=result=>["CONFLICT_CLEANUP_BUSY","TASK_BACKGROUND_WORK_RUNNING","SESSION_BUSY"]
+      .includes(result.details.conflictAutomation?.cleanup?.code);
+    const run={changed:false};
+    this.conflictCleanupRuns.set(job.id,run);
+    clearTimeout(this.conflictCleanupTimers.get(job.id));
+    this.conflictCleanupTimers.delete(job.id);
+    run.promise=(async()=>{
+      let result=await this.#recordConflictCleanup(job);
+      // An idle event can arrive during the last busy check. Consume it once.
+      if (run.changed && transient(result)) {
+        const current=await this.store.getWorktreeIntegrationJob(job.id);
+        if (current?.status==="completed" && current.details.conflictAutomation?.sessionId===owner.sessionId &&
+            current.details.conflictAutomation.cleanup?.state!=="completed")
+          result=await this.#recordConflictCleanup(current);
+      }
+      const delay=[500,2000][attempt];
+      if (delay && transient(result)) {
+        const timer=setTimeout(async()=>{
+          this.conflictCleanupTimers.delete(job.id);
+          try {
+            const current=await this.store.getWorktreeIntegrationJob(job.id);
+            if (current?.status==="completed" && current.details.conflictAutomation?.sessionId===owner.sessionId &&
+                transient(current)) await this.#cleanupConflictSession(current,attempt+1);
+          } catch (error) { console.warn("[conflict-cleanup-retry]",job.id,error.code); }
+        },delay);
+        timer.unref?.();
+        this.conflictCleanupTimers.set(job.id,timer);
+      }
+      return result;
+    })();
+    try { return await run.promise; } finally { this.conflictCleanupRuns.delete(job.id); }
   }
 
   async #recordConflictCleanup(job) {
     // This is a terminal side effect. A cleanup failure must never pause or replay the merge.
     try {
-      const receipt = await this.reclaimConflictTask(job);
+      const receipt = await this.reclaimConflictWorkerSession(job);
+      if (!receipt?.preserved && !receipt?.operationId)
+        throw new WorktreeIntegrationJobError("CONFLICT_CLEANUP_RECEIPT_MISSING","未收到原删除作业的回执，已保留现场。");
       const updated = await this.store.recordConflictSessionCleanup?.(job.id, {
         state:"completed", operationId:receipt?.operationId ?? null, ...(receipt?.preserved && {preserved:true})
       });

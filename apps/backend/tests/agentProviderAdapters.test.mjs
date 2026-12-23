@@ -328,3 +328,29 @@ function recordingCodexOperations() {
     manageTurnChanges: () => ({})
   };
 }
+
+for (const providerId of ["codex-app-server","claude-sdk","antigravity","openclacky"]) {
+  test(providerId+" worker Goal only starts through the host and requires pause and tool support",async()=>{
+    const calls=[];
+    const reference={logicalSessionId:"worker",bindingId:"binding",sessionId:"runner",
+      providerSessionId:"thread",providerId,metadata:{session:{sessionKind:"worker",workerSessionId:"worker",status:"complete"}}};
+    let unsupported=null;
+    const service=new SessionApplicationService({registry:{
+      get:()=>({descriptor:{capabilities:{}}}),invoke:assert.fail,
+      supports:(id,capability)=>id===providerId && capability!==unsupported
+    },resolveSessionReference:()=>reference,goalCommand:async input=>{calls.push(input);return {text:"accepted"};}});
+    const run=args=>service.executeCommand("worker",{name:"goal",arguments:args},{source:{type:"desktop"},commandId:"cmd"});
+    await run("deliver");
+    assert.equal(calls[0].bindingId,"binding");
+    assert.equal(calls[0].workerSessionId,"worker");
+    for(const missing of ["CONVERSATION_SEND","CONVERSATION_INTERRUPT","TOOL_HOST_ATTACH"]) {
+      unsupported=AGENT_PROVIDER_CAPABILITIES[missing];
+      assert.ok(unsupported);
+      await assert.rejects(run("deliver"),{code:"CAPABILITY_UNSUPPORTED"});
+    }
+    await run("pause");
+    assert.deepEqual(calls.map(call=>call.args),["deliver","pause"]);
+    reference.logicalSessionId="shadow";
+    await assert.rejects(run("resume"),{code:"CAPABILITY_UNSUPPORTED"});
+  });
+}

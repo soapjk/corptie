@@ -47,7 +47,7 @@ function isDeletedSession(session) {
 export function createWorktreeIntegrationServices({
   store, settings = () => ({}), repositoryApplicationService, gitWorkspaces, gitHubPushes, gitCommitProtection,
   projectService, artifactService, agentProviderRegistry, startPreparedProjectSession,
-  admitReliableSessionMessage, reclaimConflictTask, stopConflictTask, emitEvent, presentTaskForClient,
+  admitReliableSessionMessage, reclaimConflictWorkerSession, stopConflictWorkerSession, emitEvent, presentWorkerSessionForClient,
   authorizeAutomaticFollow
 }) {
   const applyArtifactDecision = createMarkdownArtifactDecision({store,gitWorkspaces,artifactService,
@@ -119,12 +119,12 @@ export function createWorktreeIntegrationServices({
         entity: (await store.getWorkerSession(task.id))
       });
       return {
-        task: await presentTaskForClient(finalized.task),
+        task: await presentWorkerSessionForClient(finalized.task),
         session: finalized.session
       };
     },
     isSessionActive: sessionHasActiveRun,
-    presentTask: presentTaskForClient,
+    presentTask: presentWorkerSessionForClient,
     onEvent: emitEvent
   });
   const worktreeIntegrationJobService = new WorktreeIntegrationJobService({
@@ -230,7 +230,7 @@ export function createWorktreeIntegrationServices({
       targetBranchName:input.targetBranchName, expectedMainHead: input.expectedMainHead,
       jobId: input.jobId
     }),
-    reclaimConflictTask, stopConflictTask,
+    reclaimConflictWorkerSession, stopConflictWorkerSession,
     inspectConflictResolution: (input) => gitWorkspaces.inspectIntegrationConflictResolutionForRepository(input),
     containsMergeHeads: async (target, heads) => {
       for (const head of heads) {
@@ -284,7 +284,7 @@ export function createWorktreeIntegrationServices({
       if (resumeUnstarted && (existingTask.project_id !== context.project.id || existingTask.role_id !== context.agent.agentId)) {
         throw Object.assign(new Error("Conflict Task ownership has changed."), { code: "CONFLICT_PLAN_SESSION_UNAVAILABLE" });
       }
-      const sourceTask = context?.sourceTask ?? existingTask;
+      const sourceWorkerSession = context?.sourceWorkerSession ?? existingTask;
       const project = hasExistingPlanSession || recoverableStartup
         ? (await store.getProject(existingTask.project_id))
         : context.project;
@@ -413,7 +413,7 @@ export function createWorktreeIntegrationServices({
       let session;
       try {
         const providerId = creationSelection(settings().newSessionDefaults, "temporaryProcessing").providerId
-          ?? await providerIdForSourceTask(store, agentProviderRegistry, sourceTask);
+          ?? await providerIdForSourceTask(store, agentProviderRegistry, sourceWorkerSession);
         session = await startPreparedProjectSession({
           assigneeAgentId: agent.agentId,
           workerSessionId: task.id,

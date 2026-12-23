@@ -2753,7 +2753,7 @@ test("an older recovered merge cannot override the current conflict's newer targ
 test("one Agent trigger resolves successive conflicting Worktrees across the complete plan", async () => {
   const { service, calls } = memoryFixture({ conflictAttempts: [1, 1], mainDirty: false, featureDirty: false });
   const cleanups = [];
-  service.reclaimConflictTask = async job => {
+  service.reclaimConflictWorkerSession = async job => {
     cleanups.push(job.id);
     assert.equal(job.status,"completed");
     assert.equal(job.details.plan.items.filter(item => item.resolutionHead && item.mergeMainHead).length,2);

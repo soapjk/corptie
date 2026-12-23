@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import Ajv from "ajv";
 import { COORDINATION_PLAN_SCHEMA } from "../src/application/coordinationTurnService.mjs";
-import { shadowPlanSchema } from "../src/domain/coordinationPlanContract.mjs";
+import { shadowPlanSchema, validateCoordinationPlan } from "../src/domain/coordinationPlanContract.mjs";
 
 test("shadow output is constrained to this plan's eligible steps without mutating the shared schema", () => {
   const plan = { planId: "parent", steps: [
@@ -67,3 +67,14 @@ test("strict coordination output permits unused fields without inventing evidenc
  assert.equal(Object.hasOwn(COORDINATION_PLAN_SCHEMA.properties,'decision'),false);
  assert.equal(COORDINATION_PLAN_SCHEMA.required.includes('decision'),false);
  });
+
+test("the dedicated conflict action cannot choose a recipient, invent a wait or pass as ordinary coordination",()=>{
+  const action={kind:"resume_conflict",reply:"补齐迁移",repairDispatchId:null,items:[],queries:[],progressUpdates:[],
+    focus:"",requestRelation:null,decisionRequest:null,continuationPlans:[],verificationRequired:false};
+  assert.equal(validateCoordinationPlan(action,true),true);
+  assert.equal(validateCoordinationPlan(action,false),false);
+  for (const change of [{receiver:"other"},{reply:" "},{kind:"discussion"},{kind:"wait_repair"},
+    {continuationPlans:[{stepId:"a"}]}])
+    assert.equal(validateCoordinationPlan({...action,...change},true),false);
+  assert.equal(validateCoordinationPlan({...action,kind:"wait_repair",repairDispatchId:"repair"},true),true);
+});

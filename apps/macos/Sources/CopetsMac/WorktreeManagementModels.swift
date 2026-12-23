@@ -628,6 +628,7 @@ enum WorktreeCommitPolicyAction: String, CaseIterable, Identifiable, Sendable {
 }
 
 struct WorktreeConflictAutomation: Decodable, Equatable, Sendable {
+    let cleanup: ClientWorktreeConflictCleanup?
     let status: String
     let scopeWorktreeIds: [String]
     let completedWorktreeIds: [String]
@@ -649,6 +650,7 @@ struct WorktreeConflictAutomation: Decodable, Equatable, Sendable {
     // Legacy transport names remain stable; business code uses Role.
     enum CodingKeys: String, CodingKey {
         case status
+        case cleanup
         case scopeWorktreeIds
         case completedWorktreeIds
         case workerSessionId

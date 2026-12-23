@@ -448,6 +448,7 @@ export class SessionMailboxService {
       const id = `mailbox-event:${randomUUID()}`;
       this.enqueueExternalOperation({ operationId: id, sessionId: logical.logicalSessionId,
         kind: "user", priority, text: body, source: { type: "mailbox_event", sourceType, sourceId,
+          ...(authorization.conflictNoticeId ? { conflictNoticeId:authorization.conflictNoticeId } : {}),
           ...(authorization.coordinationDispatchId ? { coordinationDispatchId: authorization.coordinationDispatchId } : {}),
           ...(authorization.purpose ? { coordinationPurpose: authorization.purpose } : {}) }, createdAt: this.clock() },
         { sourceType, intent, authorization: { ...authorization, idempotencyKey } });

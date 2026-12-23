@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { coordinationDelegation } from "../domain/coordinationDelegation.mjs";
-import { validateChecklistDependencies } from "../domain/executionChecklistPolicy.mjs";
+import { completionSuggestionForTask } from "./taskAcceptance.mjs";
+import { eligibleChecklistSteps, validateChecklistDependencies } from "../domain/executionChecklistPolicy.mjs";
 import { verificationPauseForPlan } from "../store/verificationBudgetDatabaseService.mjs";
 
 const fail = (code, statusCode = 409) => { throw Object.assign(new Error(code), { code, statusCode }); };
@@ -51,6 +52,70 @@ export class ExecutionChecklistService {
     if (task.legacy_session_id !== (delegation?.ownerSessionId ?? session.id)) fail("CHECKLIST_SESSION_LEASE_CHANGED", 403);
     return { task, logical, session, ownerLogicalSessionId };
   }
+  // Only the authenticated command path can create or replace a Goal.
+  // A checklist update, model instruction or ordinary message cannot opt in.
+  goalCommand({workerSessionId,sessionId,bindingId,commandId,sourceType,deviceId,messageGrantRevision,args}) {
+    const worker=this.workerSession(workerSessionId),route=this.store.getLogicalSession(workerSessionId);
+    if (!["desktop","remote-client","feishu"].includes(sourceType) || !commandId || !bindingId ||
+        worker.legacy_session_id!==sessionId || route?.legacySessionId!==sessionId ||
+        route.activeBinding?.bindingId!==bindingId || route.activeBinding.state!=="active" || route.transitionState)
+      fail("GOAL_SESSION_CHANGED",403);
+    if (sourceType==="remote-client" && (!deviceId || !Number.isSafeInteger(messageGrantRevision)))
+      fail("DEVICE_REVOKED",403);
+    const selected=this.store.selectOne(`SELECT p.plan_id FROM execution_checklist_plans p
+      JOIN execution_checklist_runtime r USING(plan_id) WHERE p.owner_session_id=? AND p.worker_session_id=?
+        AND json_extract(r.body_json,'$.goal') IS NOT NULL ORDER BY p.rowid DESC LIMIT 1`,[workerSessionId,workerSessionId]);
+    const plan=selected && this.read(workerSessionId,{planId:selected.plan_id});
+    const runtime=plan && this.repository.runtime(plan.planId);
+    const active=runtime && !["cancelled","completed"].includes(runtime.state);
+    if (!args) return {text:runtime && runtime.state!=="cancelled" ?
+      `${runtime.goal.objective}\n${runtime.reason ?? (active ? runtime.pauseReason ? "已暂停" : "正在推进" : "已完成")}` : "当前会话没有 Goal。"};
+    const replay=this.store.records.executionChecklist.operationReceipt(workerSessionId,commandId);
+    if (replay) {
+      if (replay.request.goalCommand!==args || replay.request.sourceType!==sourceType || replay.request.deviceId!==deviceId)
+        fail("CHECKLIST_OPERATION_CONFLICT");
+      return replay.receipt;
+    }
+    const controlling=["pause","resume","clear"].includes(args);
+    const edit=args.startsWith("edit ");
+    if ((controlling || edit) && !active && !(args==="clear" && runtime)) fail("GOAL_NOT_ACTIVE");
+    if (!controlling && !edit && active) fail("GOAL_ALREADY_ACTIVE");
+    const deviceGrant=sourceType==="remote-client" ? {deviceId,messageGrantRevision} : null;
+    const work=runtime?.operationId && this.store.getAgentTask(runtime.operationId);
+    if (args==="resume" || !controlling) {
+      if ((work && ["accepted","preparing","queued","waiting_dispatch","waiting_workspace","running"].includes(work.status)) || this.store.hasUnsettledSessionTurn(sessionId))
+        fail("GOAL_EXECUTION_IN_FLIGHT");
+      const paused=verificationPauseForPlan(this.store,{workerSessionId,logicalSessionId:workerSessionId},runtime??{});
+      if (paused) fail(paused);
+    }
+    let result;
+    if (controlling || edit) {
+      if (args==="resume" && !["paused_user","needs_attention","paused_budget"].includes(runtime.state)) fail("GOAL_ALREADY_ACTIVE");
+      const cancel=edit || args==="clear",pause=args==="pause";
+      this.repository.saveRuntime(plan.planId,{...runtime,generation:runtime.generation+1,
+        state:cancel?"cancelled":pause?"paused_user":"idle",pauseReason:cancel||pause?"user":null,
+        goal:{...runtime.goal,bindingId,...(args==="resume" && {deviceGrant})},operationId:pause?runtime.operationId:null,
+        reason:null,lastCompletedKey:null,lastNoProgress:null});
+      plan.revision++;
+      this.save(plan);
+      this.publish(plan);
+      result={text:cancel?"Goal 已清除。":pause?"已暂停 Goal 后续执行。":"已恢复原 Goal。",planId:plan.planId};
+    }
+    if (!controlling) {
+      const objective=args.replace(/^edit\s+/,"").trim();
+      if (!objective || [...objective].length>4000) fail("INVALID_COMMAND_ARGUMENTS",400);
+      const current=this.read(workerSessionId);
+      const created=this.mutate(workerSessionId,{action:"create",operationId:commandId+":goal",
+        expectedRevision:current?.revision??0,steps:[{text:"核对原始 Goal 并交付",phase:"delivery",
+          condition:"逐项说明原目标已满足的依据。缺少证据时，只补授权范围内尚未完成的工作。"}]},
+        {model:true,logicalSessionId:workerSessionId,turnId:commandId,bindingId,instructionId:commandId,
+          sourceOperationId:null,goal:{objective,bindingId,sourceType,deviceGrant}});
+      result={text:`已设置 Goal。\n${objective}`,planId:created.checklist.planId};
+    }
+    this.store.records.executionChecklist.recordReceipt(workerSessionId,commandId,{goalCommand:args,sourceType,deviceId},result);
+    return result;
+  }
+
   scope(context) {
     const authorized = this.authorizedSession(context);
     const { session } = authorized;
@@ -115,7 +180,8 @@ export class ExecutionChecklistService {
     const { schemaVersion, planId, workerSessionId, revision, explanation, steps, completedCount, updatedAt } = value;
     const lifecycle = steps.length && steps.every(step => step.status === "completed") ? "completed" : "active";
     const runtime=this.repository.runtime(planId);
-    const continuation=runtime?{enabled:runtime.enabled,state:runtime.state,generation:runtime.generation,pauseReason:runtime.pauseReason??null,
+    const continuation=runtime?{enabled:runtime.enabled,mode:runtime.goal?"goal":runtime.fixed?"fixed":"checklist",
+      driver:runtime.enabled?"host":"none",state:runtime.state,generation:runtime.generation,pauseReason:runtime.pauseReason??null,
       reason:runtime.reason??null,nextStepIds:runtime.nextStepIds??[],canPause:runtime.enabled&&!['completed','cancelled','paused_user'].includes(runtime.state),
       canResume:['paused_user','needs_attention'].includes(runtime.state)}:null;
     return { schemaVersion, planId, workerSessionId, revision, closed: value.closed === true, lifecycle, stopReason: runtime?.pauseReason??null, continuation, explanation, steps: steps.map(step => ({ ...step,
@@ -125,9 +191,55 @@ export class ExecutionChecklistService {
   result(value, receipt = null) {
     return { checklist: value, receipt, remaining: value.steps.filter(step => step.status !== "completed"),
       instruction: this.repository.runtime(value.planId)?.enabled
-        ? "这是持续推进执行清单；未完成事项必须有有效执行或明确依赖。关闭仅隐藏卡片；用户停止和预算暂停优先。完成标记不等于产品验收。"
+        ? "沿原指令推进未完成事项。固定清单不得改序或扩项。验证通过后在 reason 说明本轮实际结果。Goal 验收项须逐条说明完成依据。用户停止和预算暂停优先。"
         : "这是历史进度清单，不会自动激活。继续已授权工作并更新进度；关闭卡片不等于停止。" };
   }
+  bindVerification(scope,executionId) {
+    if (!scope.operationId) return;
+    const root=this.instructionRoot(scope.operationId);
+    const plan=root && this.read(scope.executorWorkerSessionId,{instructionId:root.instructionId});
+    if (!plan || !plan.steps.some(s=>s.phase==="verification")) return;
+    const runtime=this.repository.runtime(plan.planId);
+    if (!runtime?.enabled || ![runtime.operationId,runtime.sourceOperationId].includes(scope.operationId)) return;
+    if (runtime.pauseReason || runtime.state==="cancelled") fail("CHECKLIST_CONTINUATION_RETIRED");
+    const steps=eligibleChecklistSteps(plan.steps,runtime.fixed).filter(s=>s.phase==="verification");
+    if (!steps.length) {
+      if (plan.steps.some(s=>s.phase==="verification" && s.status!=="completed")) fail("CHECKLIST_PREREQUISITES_PENDING");
+      return;
+    }
+    this.repository.saveRuntime(plan.planId,{...runtime,verification:{
+      executionId,operationId:scope.operationId,budgetSessionId:scope.instructionId,bindingId:scope.bindingId,
+      logicalSessionId:scope.logicalSessionId,taskRevision:this.workerSession(plan.workerSessionId).revision,
+      steps:Object.fromEntries(steps.map(s=>[s.stepId,s.executionRevision??0]))
+    }});
+  }
+  confirmVerification(plan,step,runtime,input) {
+    const verification=runtime.verification;
+    const worker=this.workerSession(plan.workerSessionId);
+    const record=verification && this.store.selectOne(`SELECT status, created_at FROM verification_budget_charges
+      WHERE instruction_id=? AND execution_id=? AND operation_id=? AND executor_session_id=? AND executor_worker_session_id=?`,
+      [verification.budgetSessionId,verification.executionId,verification.operationId,verification.logicalSessionId,worker.id]);
+    if (!record || record.status!=="passed" || verification.taskRevision!==worker.revision ||
+        verification.steps[step.stepId] !== (step.executionRevision??0) ||
+        this.store.getLogicalSession(verification.logicalSessionId)?.activeBinding?.bindingId!==verification.bindingId)
+      fail("CHECKLIST_VERIFICATION_REQUIRED");
+    if (!input.reason?.trim()) fail("CHECKLIST_EVIDENCE_REQUIRED");
+    const evidence={executionId:verification.executionId,summary:text(input.reason)};
+    if (plan.steps.some(s=>s.completionEvidence?.deliveryOperationId) && this.store.getWorkerSessionDeliveryBinding(worker.id)) {
+      const assessment=completionSuggestionForTask(worker);
+      const reported=JSON.parse(worker.acceptance_assessment_json || "{}");
+      if (!assessment || !reported.integrationReceiptId || !reported.integrationSnapshotId ||
+          assessment.sourceSessionId!==this.store.getLogicalSession(verification.logicalSessionId)?.legacySessionId ||
+          !this.store.selectOne(`SELECT 1 FROM session_integration_acceptances a
+            JOIN session_integration_snapshots s ON s.snapshot_id=a.snapshot_id AND s.worker_session_id=a.worker_session_id
+            WHERE a.receipt_id=? AND a.snapshot_id=? AND a.worker_session_id=? AND s.created_at<=? AND a.created_at>=?`,
+            [reported.integrationReceiptId,reported.integrationSnapshotId,worker.id,record.created_at,record.created_at]))
+        fail("INTEGRATION_ACCEPTANCE_REQUIRED");
+      evidence.integrationSnapshotId=reported.integrationSnapshotId;
+    }
+    step.completionEvidence=evidence;
+  }
+
   mutate(workerSessionId, input, context = {}) {
     if (input.action === "close") {
       if (!this.store.getWorkerSession(workerSessionId)) fail("WORKER_SESSION_NOT_FOUND", 404);
@@ -135,7 +247,9 @@ export class ExecutionChecklistService {
     if (!["create", "add", "edit", "remove", "move", "status", "assign", "unassign", "close"].includes(input.action)) fail("CHECKLIST_INVALID_ACTION", 400);
     if(context.model&&input.executionEnabled===false)fail('CHECKLIST_USER_CONTROL_REQUIRED',403);
     const operationId = text(input.operationId, 200);
-    const allowed = ["operationId", "expectedRevision", "action", "itemId", "text", "condition", "status", "reason", "position", "steps", "itemIds", "workerSessionId", "dispatchId", "planId", "phase", "dependsOnStepIds", "executionEnabled"];
+    const allowed = ["operationId", "expectedRevision", "action", "itemId", "text", "condition", "status", "reason", "position", "steps", "itemIds", "workerSessionId", "dispatchId", "planId", "phase", "dependsOnStepIds", "executionEnabled", "fixed", "requiresUser"];
+    if (input.requiresUser!==undefined && (input.action!=="status" || input.status!=="blocked" || typeof input.requiresUser!=="boolean"))
+      fail("CHECKLIST_INVALID_ACTION",400);
     if (Object.keys(input).some(key => !allowed.includes(key))) fail("CHECKLIST_UNKNOWN_FIELD", 400);
     let value, receipt, archived, initialRuntime;
     this.store.runInTransaction(() => {
@@ -163,6 +277,14 @@ export class ExecutionChecklistService {
       if (!value && input.action === "create") value = this.read(workerSessionId);
       if ((value?.revision ?? 0) !== input.expectedRevision) fail("CHECKLIST_STALE_REVISION");
       if (value && owner && value.logicalSessionId !== owner) fail("CHECKLIST_SESSION_LEASE_CHANGED", 403);
+      const runtime=value && this.repository.runtime(value.planId);
+      if (input.fixed!==undefined && (input.action!=="create" || typeof input.fixed!=="boolean")) fail("CHECKLIST_INVALID_ACTION",400);
+      if (value && context.model && (input.action!=="create" || value.instructionId===instructionId)) {
+        if (runtime?.fixed && ["create","add","remove","move","edit"].includes(input.action)) fail("CHECKLIST_FIXED_SCOPE",403);
+        if (runtime?.goal && (input.action==="create" ||
+            (input.itemIds??[input.itemId]).includes(runtime.goal.acceptanceStepId) && !["status","close"].includes(input.action)))
+          fail("GOAL_OBJECTIVE_FIXED",403);
+      }
       if (input.action === "create") {
         if (!context.logicalSessionId || !context.turnId || !context.bindingId) fail("CHECKLIST_ACTIVE_TURN_REQUIRED", 403);
         const steps = input.steps;
@@ -190,6 +312,8 @@ export class ExecutionChecklistService {
             status: "pending", reason: null,phase:step.phase??"implementation",dependsOnStepIds:step.dependsOnStepIds??[] })) };
         initialRuntime = {enabled:context.model===true&&input.executionEnabled!==false,state:'idle',generation:0,
           responsibleSessionId:coordinationDelegation(this.store,context.logicalSessionId)?.kind==='request-shadow'?owner:context.logicalSessionId,ownerSessionId:owner,pauseReason:null,nextStepIds:[],
+          ...(context.goal ? {goal:{...context.goal,acceptanceStepId:value.steps[0].stepId}} :
+            input.fixed===true ? {fixed:true} : {}),
           instructionId,sourceOperationId,budgetSessionId};
       } else if (input.action === "close") {
         if (!value) fail("CHECKLIST_NOT_FOUND", 404);
@@ -241,12 +365,30 @@ export class ExecutionChecklistService {
             if(input.dependsOnStepIds!==undefined)step.dependsOnStepIds=input.dependsOnStepIds;
             step.executionRevision=(step.executionRevision??0)+1;
             delete step.completionEvidence;
+            if (step.status==="completed") step.status="pending";
             step.definitionChangedAt=this.clock();
           } else if (input.action === "move") {
             if (!Number.isInteger(input.position) || input.position < 0 || input.position >= value.steps.length) fail("CHECKLIST_INVALID_POSITION", 400);
             value.steps.splice(index, 1); value.steps.splice(input.position, 0, step);
           } else if (input.action === "status") {
             if (!states.has(input.status)) fail("CHECKLIST_INVALID_STATUS", 400);
+            if (input.status==="completed" && step.status!=="completed" && runtime?.enabled) {
+              if ((runtime.fixed || runtime.goal || step.phase==="verification") &&
+                  !eligibleChecklistSteps(value.steps,runtime.fixed).includes(step)) fail("CHECKLIST_PREREQUISITES_PENDING");
+              if (context.model && step.assignment?.dispatchId && !step.completionEvidence?.deliveryOperationId &&
+                  this.store.getWorkerSessionDeliveryBinding(workerSessionId) && step.assignment.workerSessionId &&
+                  this.store.getWorkerSessionDeliveryBinding(step.assignment.workerSessionId))
+                fail("CHECKLIST_DELIVERY_PENDING");
+              if (step.phase==="verification") this.confirmVerification(value,step,runtime,input);
+              if (step.stepId===runtime.goal?.acceptanceStepId) {
+                if (value.steps.some(s=>s!==step && s.status!=="completed")) fail("GOAL_WORK_PENDING");
+                if (!input.reason?.trim()) fail("GOAL_EVIDENCE_REQUIRED");
+                step.completionEvidence={instructionId:value.instructionId,summary:text(input.reason)};
+              }
+            }
+            if (input.status!=="completed") delete step.completionEvidence;
+            if (input.requiresUser) step.requiresUser = true;
+            else delete step.requiresUser;
             step.status = input.status;
             step.reason = input.reason ? text(input.reason) : null;
             if (step.status === "blocked" && !step.reason) fail("CHECKLIST_BLOCK_REASON_REQUIRED", 400);
@@ -257,6 +399,23 @@ export class ExecutionChecklistService {
         value.steps.forEach((step, ordinal) => { step.ordinal = ordinal; });
         value.lifecycle = value.steps.length && value.steps.every(step => step.status === "completed") ? "completed" : "active";
         value.stopReason = null;
+      }
+      if (runtime?.enabled && input.action!=="create" && input.action!=="close") {
+        const affected=input.itemIds??[input.itemId];
+        const implementationChanged=input.action==="add" ? value.steps.at(-1)?.phase==="implementation"
+          : ["edit","assign","unassign","status"].includes(input.action) && value.steps.some(s=>
+            affected.includes(s.stepId) && s.phase==="implementation" && s.status!=="completed");
+        if (implementationChanged && (runtime.verification || runtime.goal)) {
+          delete runtime.verification;
+          for (const step of value.steps) if (step.phase==="verification" && step.completionEvidence?.executionId ||
+              step.stepId===runtime.goal?.acceptanceStepId && step.status==="completed") {
+            step.status="pending";
+            step.reason="实施内容已变更，需核对受影响的检查。";
+            delete step.completionEvidence;
+          }
+          value.lifecycle="active";
+          this.repository.saveRuntime(value.planId,{...runtime,finalized:false,state:runtime.state==="completed"?"idle":runtime.state});
+        }
       }
       value.revision++;
       if(value.steps.some(step=>!['implementation','verification','delivery'].includes(step.phase??'implementation')))fail('CHECKLIST_INVALID_PHASE',400);
@@ -281,11 +440,19 @@ export class ExecutionChecklistService {
       if(value.revision!==expectedRevision)fail('CHECKLIST_STALE_REVISION');
       this.workerSession(workerSessionId);
       const runtime=this.repository.runtime(planId)??{enabled:true,state:'idle',generation:0,responsibleSessionId:value.logicalSessionId,instructionId:value.instructionId};
+      if (runtime.state==="cancelled") fail("CHECKLIST_CONTINUATION_RETIRED");
       if (action === 'resume') {
+        if (runtime.goal) {
+          const work=runtime.operationId && this.store.getAgentTask(runtime.operationId);
+          if (work && ["accepted","preparing","queued","waiting_dispatch","waiting_workspace","running"].includes(work.status) || this.store.hasUnsettledSessionTurn(this.workerSession(workerSessionId).legacy_session_id))
+            fail("GOAL_EXECUTION_IN_FLIGHT");
+          runtime.goal.bindingId=this.store.getLogicalSession(workerSessionId).activeBinding.bindingId;
+        }
         const blocked = verificationPauseForPlan(this.store, value, runtime);
         if (blocked) fail(blocked);
       }
-      this.repository.saveRuntime(planId,{...runtime,enabled:true,generation:runtime.generation+1,operationId:null,lastCompletedKey:null,lastNoProgress:null,
+      this.repository.saveRuntime(planId,{...runtime,enabled:true,generation:runtime.generation+1,
+        operationId:runtime.goal && action==="pause"?runtime.operationId:null,lastCompletedKey:null,lastNoProgress:null,
         state:action==='pause'?'paused_user':'idle',pauseReason:action==='pause'?'user':null,reason:null});
       value.revision++;this.save(value);
       const accepted={operationId:input.operationId??null,planId,revision:value.revision};

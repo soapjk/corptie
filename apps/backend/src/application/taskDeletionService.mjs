@@ -76,6 +76,11 @@ export class TaskDeletionService {
     const owner = job.details.conflictAutomation;
     if (job.status !== "completed" || !owner?.workerSessionId || !owner.sessionId || !owner.workspaceId) return { preserved: true };
     const task = await this.store.getWorkerSession(owner.workerSessionId);
+    if (!task) {
+      const prior=await this.store.getWorkerSessionDeletionOperationByKey(owner.workerSessionId,"conflict-cleanup:"+job.id);
+      if (prior?.state==="succeeded" && prior.workerSessionId===owner.workerSessionId) return prior;
+      return {preserved:true};
+    }
     if (!ownsConflictSession(task,job,owner)) return { preserved: true };
     const actor = {type:"conflict_cleanup",id:job.id};
     let accepted;
@@ -225,14 +230,14 @@ export class TaskDeletionService {
           }
         }
         await this.inFlight.get(replay.operationId);
-        const plan = await this.inspect(workerSessionId, actor, replay.operationId);
+        const plan = await this.#inspectForAdmission(workerSessionId, actor, replay.operationId, original.deleteWorktree);
         this.#assertDeletionAllowed(plan, original, true);
         const operation = (await this.store.beginAuthorizedWorkerSessionDeletion(workerSessionId, original, requestedKey, { retryFailed: true, selectedSession }));
         if (["queued", "running"].includes(operation.state)) this.#schedule(operation.operationId);
         return { accepted: true, operation, idempotentReplay: true };
       }
     }
-    const plan = await this.inspect(workerSessionId, actor, null, input.deleteWorktree);
+    const plan = await this.#inspectForAdmission(workerSessionId, actor, null, input.deleteWorktree);
     const reservation = plan.inspection?.reservation;
     if (actor?.selectedReservationId && (reservation?.sessionId !== actor.selectedReservationId
         || actor.selectedStartupId && reservation?.startupOperationId !== actor.selectedStartupId)) {
@@ -258,6 +263,23 @@ export class TaskDeletionService {
       operation
     });
     return { accepted: true, operation, idempotentReplay: false };
+  }
+
+  async #inspectForAdmission(workerSessionId,actor,operationId,deleteWorktree) {
+    const plan=await this.inspect(workerSessionId,actor,operationId,deleteWorktree);
+    if (actor?.type!=="conflict_cleanup" || !deleteWorktree || plan.blockers.length!==1 ||
+        plan.blockers[0].code!=="TASK_BACKGROUND_WORK_RUNNING" || !plan.worktree?.path || parentDiscardRisk(plan) ||
+        plan.childWorkerSessionIds.length || plan.associatedWorkerSessionIds.length || !this.backgroundProject?.releaseManaged) return plan;
+    // Closing an idle, verified Provider connection can let its helpers exit.
+    // The adapter must establish ownership again. Never signal cwd matches.
+    const task=await this.store.getWorkerSession(workerSessionId);
+    if (!task || await this.authorize({actor,task,operation:"delete"})!==true) throw scopeChanged();
+    const released=await this.backgroundProject.releaseManaged(workerSessionId,plan.worktree.path);
+    if (!released?.length) return plan;
+    const fresh=await this.inspect(workerSessionId,actor,operationId,deleteWorktree);
+    if (fresh.worktree?.worktreeId!==plan.worktree.worktreeId || fresh.worktree?.headOid!==plan.worktree.headOid)
+      throw scopeChanged();
+    return fresh;
   }
 
   async getOperation(operationId) {

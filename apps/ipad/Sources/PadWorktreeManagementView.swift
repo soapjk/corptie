@@ -904,7 +904,12 @@ struct PadWorktreeManagementView: View {
                     .buttonStyle(.corptieAction)
                 }
             }.disabled(manager.jobBusy || manager.planning)
-            if let session = job.conflictResolution?.sessionId ?? job.conflictAutomation?.sessionId {
+            if job.status == "completed", let automation = job.conflictAutomation, automation.workerSessionId != nil {
+                Text(automation.cleanup?.statusTitle ?? "已合入，等待回收")
+                    .font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            if job.conflictAutomation?.cleanup?.didDelete != true,
+               let session = job.conflictResolution?.sessionId ?? job.conflictAutomation?.sessionId {
                 Button("查看合并处理", systemImage: "arrow.triangle.merge") {
                     let notice = job.conflictResolution?.decisionNotice
                     processingTarget = .init(sessionID: session, messageID: notice?.messageId,

@@ -154,7 +154,9 @@ export function createProductEventPublisher({
     // Keep the event pending until the integration job has observed this transition.
     if (sessionId && !broadcast.conflictReconciled &&
         (["AgentWorkCompleted", "AgentWorkFailed", "AgentWorkStarted", "SessionUserInputRequested",
-          "SessionUserInputResponded", "SessionApprovalResponded", "ExecutionChecklistChanged"].includes(type)
+          "SessionUserInputResponded", "SessionApprovalResponded", "ExecutionChecklistChanged","AgentWorkCancelled",
+          "ScheduledSessionRunCompleted","ScheduledSessionRunFailed","ScheduledSessionRunCancelled","ScheduledSessionTaskCancelled"].includes(type)
+          || type==="MessageDeliveryChanged" && ["completed","cancelled","failed"].includes(payload?.delivery?.status)
           || sessionEvent?.item?.type === "userInput" || payload?.item?.type === "userInput")) {
       await reconcileConflictResolutionSession?.(sessionId);
       broadcast.conflictReconciled = true;

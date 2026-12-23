@@ -525,7 +525,26 @@ public struct ClientWorktreeFailureCode: Decodable, Equatable, Sendable {
     }
 }
 
+public struct ClientWorktreeConflictCleanup: Decodable, Equatable, Sendable {
+    public let state: String
+    public let operationId: String?
+    public let preserved: Bool?
+    public let reason: String?
+
+    public var didDelete: Bool {
+        state == "completed" && preserved != true && operationId?.isEmpty == false
+    }
+
+    public var statusTitle: String {
+        if didDelete { return "已合入，冲突处理会话已回收" }
+        if preserved == true { return "已合入，冲突处理会话已保留" }
+        if let reason, !reason.isEmpty { return "已合入，等待回收。\(reason)" }
+        return "已合入，等待回收"
+    }
+}
+
 public struct ClientWorktreeConflictAutomation: Decodable, Equatable, Sendable {
+    public let cleanup: ClientWorktreeConflictCleanup?
     public let status: String
     public let scopeWorktreeIds: [String]
     public let completedWorktreeIds: [String]
@@ -543,6 +562,7 @@ public struct ClientWorktreeConflictAutomation: Decodable, Equatable, Sendable {
     // Legacy transport names remain stable; business code uses Role.
     enum CodingKeys: String, CodingKey {
         case status
+        case cleanup
         case scopeWorktreeIds
         case completedWorktreeIds
         case workerSessionId

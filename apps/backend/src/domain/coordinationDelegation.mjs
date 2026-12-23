@@ -74,7 +74,10 @@ export function coordinationExecutionPolicy(store, logicalSessionId, recordDeleg
 // These host reviews persist a structured decision. Ordinary mailbox messages
 // and requests to repair a blocked delivery use the Session's Provider turn.
 export function requiresCoordinationReview(source) {
+  if (source?.checklistContinuation?.executeStep && source.type==="mailbox_event" &&
+      source.coordinationPurpose==="checklist_continuation") return false;
   if (source?.coordinationContinuation || source?.checklistContinuation) return true;
+  if (source?.coordinationPurpose==="shadow_delivery_blocked" && source.mailboxMessageId && source.conflictNoticeId) return true;
   return Boolean(source?.mailboxMessageId && [
     "shadow_requirement", "shadow_report", "parent_report", "shadow_decision",
     "checklist_continuation", "checklist_decision_answer", "verification_continuation"

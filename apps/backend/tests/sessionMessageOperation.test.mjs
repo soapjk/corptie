@@ -902,3 +902,11 @@ test("a manual retry of reliable confirmation keeps the original card after it l
   assert.deepEqual(decisions, [["B", true], ["B", true]]);
   assert.deepEqual(calls, []);
 });
+
+test("a queued remote Goal cannot outlive the device's message grant",async()=>{
+  const {operation}=fixture({readDeviceMessageGrant:()=>4,sessionApplicationService:{sendMessage:assert.fail}});
+  const source={type:"mailbox_event",coordinationPurpose:"checklist_continuation",
+    checklistContinuation:{deviceGrant:{deviceId:"device",messageGrantRevision:3}}};
+  await assert.rejects(operation.sendUnifiedSessionMessage("session","继续原目标",source,{fromAgentWorkQueue:true}),
+    {code:"DEVICE_REVOKED",dispatchState:"not_sent"});
+});

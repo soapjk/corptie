@@ -33,7 +33,7 @@ export class CoordinationTurnDatabaseService {
         if (dispatch) ids.push(dispatch.dispatch_id);
       }
     }
-    return this.checklists.repository.assignments(task.id, ids, {ownerId});
+    return this.checklists.repository.assignments(task.id, ids, {ownerId,activeOnly:false});
   }
   executionContext(task,ownerId,source,request) {
     if(!this.checklists)return null;
@@ -70,10 +70,13 @@ export class CoordinationTurnDatabaseService {
   boundStepIds(output,current) {
     if (current && current.lifecycle !== "completed") {
       const bound = new Set();
-      const eligible = new Set(eligibleChecklistSteps(current.steps).map(step => step.stepId));
+      const eligible = new Set(eligibleChecklistSteps(current.steps,current.continuation?.mode==="fixed").map(step => step.stepId));
       const steps = output.items.map(item => {
         const binding = item.checklistBinding;
-        if (!binding || item.action === "request_reclamation") return null;
+        if (item.action === "request_reclamation") return null;
+        if (!binding && current.continuation?.mode === "fixed")
+          throw failure("CHECKLIST_FIXED_SCOPE","固定清单的派发必须关联原事项。");
+        if (!binding) return null;
         const step = current.steps.find(step => step.stepId === binding.stepId);
         if (binding.planId !== current.planId || !step || bound.has(step.stepId) || !eligible.has(step.stepId)) {
           throw failure("CHECKLIST_DISPATCH_BINDING_INVALID","派发指定的清单事项不属于本次请求或尚不可执行。");
@@ -91,6 +94,8 @@ export class CoordinationTurnDatabaseService {
     if(!this.checklists)return null;
     const work = output.items.filter(item => item.action !== "request_reclamation");
     if (!work.length) return null;
+    if (current?.lifecycle==="completed" && current.continuation?.mode==="fixed")
+      throw failure("CHECKLIST_FIXED_SCOPE","已完成的固定清单不能继续扩项。");
     const stepIds=this.boundStepIds(output,current);
     if(stepIds)return {plan:current,stepIds};
     if (!request && source?.type==="mailbox_event" && (source.coordinationPurpose || source.checklistContinuation)) return null;
@@ -104,27 +109,29 @@ export class CoordinationTurnDatabaseService {
     let index=0;
     return {plan:created,stepIds:output.items.map(item=>item.action==="request_reclamation"?null:created.steps[index++].stepId)};
   }
-  continuationGaps(task,ownerId,source,output,targets=[],turnId) {
+  continuationGaps(task,ownerId,source,output,targets=[],turnId,scope) {
     if (!this.checklists) return [];
     const context=this.executionContext(task,ownerId,source,null);
+    let proposed;
     // Give the planner actionable feedback before any operation is admitted.
     // Admission repeats the same validation against the current database state.
     try {
       if (output.kind==="dispatch") this.boundStepIds(output,context?.plan);
       this.checkDecisionScope(output,context?.plan);
-      this.checkedWaits(task,ownerId,context,output,turnId);
+      proposed=this.checkedWaits(task,ownerId,context,output,turnId,scope);
     } catch(error) {
       if (!["CHECKLIST_INVALID_DEPENDENCY","CHECKLIST_DEPENDENCY_CYCLE","CHECKLIST_DISPATCH_BINDING_INVALID","CHECKLIST_DECISION_SCOPE_INVALID"].includes(error.code)) throw error;
-      return [{code:error.code,reason:error.message,stepId:null,workerSessionId:task.id}];
+      return [{code:error.code,reason:error.message,stepId:null,workerSessionId:task.id,...error.dependency}];
     }
     if (!context || context.runtime?.pauseReason) return [];
     const {plan,coverage,manualChildWaits,waits}=context;
     const facts=coverage.filter(f=>!turnId || f.turnId!==turnId);
     const held=new Set(manualChildWaits.map(wait=>wait.stepId));
     const existing=new Map(waits.map(wait=>[wait.stepId,wait]));
+    const valid=new Set(proposed.writes.map(w=>w.stepId));
     const reviewed=new Map(targets.map(t=>[t.dispatchId,t]));
     const gaps=[];
-    for (const step of eligibleChecklistSteps(plan.steps)) {
+    for (const step of eligibleChecklistSteps(plan.steps,plan.continuation?.mode==="fixed")) {
       const workerSessionId=step.assignment?.workerSessionId;
       if (held.has(step.stepId) || checklistStepCoverage(step,facts)) continue;
       const target=reviewed.get(step.assignment?.dispatchId);
@@ -135,7 +142,11 @@ export class CoordinationTurnDatabaseService {
           : item.checklistBinding?.planId===plan.planId && item.checklistBinding.stepId===step.stepId)) continue;
       const wait=existing.get(step.stepId);
       if (wait && this.continuations.waitState(wait)==='waiting') continue;
-      if (output.continuationPlans.some(p=>p.stepId===step.stepId && p.action==='wait' && p.resourceId)) continue;
+      if (valid.has(step.stepId)) continue;
+      // A successful dependency is not proof of completion. Leave the next
+      // action to drive() when this review can independently settle a result.
+      if (proposed.resolved.has(step.stepId) && targets.some(t=>output.progressUpdates.some(u=>
+          u.workerSessionId===t.workerSessionId && u.outcome) || output.kind==='deliver' && output.items[0]?.workerSessionId===t.workerSessionId)) continue;
       if (output.decisionRequest && output.decisionRequest.category!=='engineering' && output.decisionRequest.stepIds.includes(step.stepId)) continue;
       gaps.push({stepId:step.stepId,workerSessionId:workerSessionId??null,reason:'未完成事项没有有效执行、可恢复依赖或真实用户问题。请派发实际后续工作；不要只重复汇报。'});
     }
@@ -145,32 +156,54 @@ export class CoordinationTurnDatabaseService {
     if (output.decisionRequest?.stepIds.some(id=>!plan?.steps.some(step=>step.stepId===id)))
       throw failure("CHECKLIST_DECISION_SCOPE_INVALID","决策关联的事项不属于本次请求。");
   }
-  checkedWaits(task,ownerId,context,output,turnId) {
+  checkedWaits(task,ownerId,context,output,turnId,scope) {
+    const writes=[],resolved=new Set();
     const proposed=output.continuationPlans.filter(p=>p.action==='wait');
     const decisionSteps=output.decisionRequest?.stepIds??[];
-    if (!output.continuationPlans.length && !decisionSteps.length) return [];
-    const invalid=message=>{throw failure('CHECKLIST_INVALID_DEPENDENCY',message);};
+    if (!output.continuationPlans.length && !decisionSteps.length) return {writes,resolved};
+    let current=output.continuationPlans[0];
+    const invalid=(message,code='CHECKLIST_INVALID_DEPENDENCY')=>{
+      const {stepId,resourceKind,resourceId}=current??{};
+      throw Object.assign(failure(code,message),{dependency:{stepId,resourceKind,resourceId}});
+    };
     const plan=context?.plan;
-    if (!plan) invalid('当前请求没有可关联的执行清单。');
-    const steps=new Map(eligibleChecklistSteps(plan.steps).map(s=>[s.stepId,s]));
-    if (output.continuationPlans.some(p=>!steps.has(p.stepId) || p.dependencyPlanId && p.dependencyPlanId!==plan.planId))
-      invalid('续作事项不属于当前清单中可执行的事项。');
+    if (!plan || scope && (scope.planId!==plan.planId || scope.generation!==context.runtime?.generation))
+      invalid('当前请求没有可关联的有效执行清单。');
+    const all=new Map(plan.steps.map(s=>[s.stepId,s]));
+    const steps=new Map(eligibleChecklistSteps(plan.steps,plan.continuation?.mode==="fixed").map(s=>[s.stepId,s]));
+    const sameStep=step=>{
+      if (!step) return false;
+      if (!scope) return true;
+      const before=scope.steps?.[step.stepId];
+      return before && before.revision===(step.executionRevision??0) &&
+        before.dispatchId===step.assignment?.dispatchId && before.workerSessionId===step.assignment?.workerSessionId;
+    };
+    for (current of output.continuationPlans) {
+      const step=all.get(current.stepId);
+      if (!sameStep(step) || !steps.has(current.stepId) && step.status!=='completed' ||
+          current.dependencyPlanId && current.dependencyPlanId!==plan.planId)
+        invalid('续作事项不属于本次可执行范围，或定义、派发已经变化。');
+    }
     const active=new Map(context.waits.filter(w=>this.continuations.waitState(w)==='waiting').map(w=>[w.stepId,w]));
     const used=new Set(output.items.filter(i=>i.action!=="request_reclamation").map(i=>i.checklistBinding?.stepId).filter(Boolean));
     for (const id of decisionSteps) {
-      if (!steps.has(id) || used.has(id) || active.has(id) && active.get(id).kind!=='decision')
+      current={stepId:id,resourceKind:"decision"};
+      if (!steps.has(id) || !sameStep(steps.get(id)) || used.has(id) || active.has(id) && active.get(id).kind!=='decision')
         invalid('待答复问题与当前事项或已有依赖冲突。');
       used.add(id);
     }
-    const writes=[];
-    for (const {stepId,resourceId,resourceKind:kind,dependencyPlanId,workerSessionId} of proposed) {
-      const step=steps.get(stepId);
+    const edges=new Map(active);
+    for (current of proposed) {
+      const {stepId,resourceId,resourceKind:kind,dependencyPlanId,workerSessionId}=current;
+      const step=all.get(stepId);
       if (!step || !resourceId || used.has(stepId)) invalid('等待事项须为当前清单中可执行且未重复指定的事项。');
       if (workerSessionId && workerSessionId!==task.id && workerSessionId!==step.assignment?.workerSessionId || dependencyPlanId && dependencyPlanId!==plan.planId)
         invalid('等待的任务或清单与当前事项不匹配。');
       used.add(stepId);
       const assignment=step.assignment;
       const value={stepId,kind,resourceId,workerSessionId:task.id,dependencyPlanId};
+      if (assignment && (assignment.executionRevision??0)!==(step.executionRevision??0) && ['operation','dispatch'].includes(kind))
+        invalid('该派发属于修改前的清单事项。');
       if (kind==='operation') {
         const op=this.store.getAgentTask(resourceId);
         const session=op && this.store.getSession(op.sessionId);
@@ -186,25 +219,37 @@ export class CoordinationTurnDatabaseService {
             assignment?.workerSessionId && assignment.workerSessionId===dispatch.target_worker_session_id && JSON.parse(dispatch.request_json).action==='request_reclamation'))
           invalid('等待的派发不属于当前清单事项。');
       } else if (kind==='step') {
-        if (dependencyPlanId!==plan.planId || !plan.steps.some(s=>s.stepId===resourceId))
+        if (dependencyPlanId!==plan.planId || !sameStep(all.get(resourceId)))
           invalid('只能等待同一清单中的事项。');
       } else if (kind==='decision') {
         const d=this.dispatch.shadow?.decisions?.get(resourceId);
-        if (!d || d.mainId!==ownerId || d.status!=='pending' || d.planId!==plan.planId || !d.stepIds?.includes(stepId))
-          invalid('等待的问题不属于当前事项或已结束。');
+        if (!d || d.mainId!==ownerId || d.planId!==plan.planId || !d.stepIds?.includes(stepId))
+          invalid('等待的问题不属于当前事项。');
       } else invalid('请选择明确的执行、派发、清单或待答复问题。');
       const previous=active.get(stepId);
       if (previous && (previous.kind!==kind || previous.resourceId!==resourceId)) invalid('该事项已有未结束的等待。');
       if (previous) continue;
-      if (this.continuations.waitState(value)!=='waiting') invalid('等待目标已结束或已移除，请依据实际结果继续。');
-      active.set(stepId,value);
+      if (kind==='step') edges.set(stepId,value);
+      const state=this.continuations.waitState(value,all);
+      if (state==='succeeded' || step.status==='completed' && state==='waiting') {
+        resolved.add(stepId);
+        continue;
+      }
+      if (state!=='waiting') invalid(({failed:'等待的执行失败或被拒绝。',cancelled:'等待目标已取消或被替换。',missing:'等待目标已移除。'})[state]);
       writes.push(value);
     }
-    if (writes.some(w=>w.kind==='step')) validateChecklistDependencies(plan.steps.map(step=>{
-      const wait=active.get(step.stepId);
-      return wait?.kind==='step' ? {...step,dependsOnStepIds:[...(step.dependsOnStepIds??[]),wait.resourceId]} : step;
-    }));
-    return writes;
+    if (proposed.some(w=>w.resourceKind==='step')) {
+      try {
+        validateChecklistDependencies(plan.steps.map(step=>{
+          const wait=edges.get(step.stepId);
+          return wait?.kind==='step' ? {...step,dependsOnStepIds:[...(step.dependsOnStepIds??[]),wait.resourceId]} : step;
+        }));
+      } catch(error) {
+        current=proposed.find(p=>p.resourceKind==='step' && p.stepId===error.stepId)??proposed.find(p=>p.resourceKind==='step');
+        invalid(error.message,error.code);
+      }
+    }
+    return {writes,resolved};
   }
   enabled(reference, source = null) {
     if (this.requests?.forShadow(reference.logicalSessionId)) return false;
@@ -286,7 +331,7 @@ export class CoordinationTurnDatabaseService {
       || task?.id !== saved.workerSessionId || task.project_id !== saved.projectId) return null;
     return reference;
   }
-  *recoverableShadowReviews(mainId = null) {
+  *recoverableShadowReviews(mainId = null, planId = null) {
     // Recover a still-current review through its original mailbox receipt.
     const rows = this.store.selectAll(`SELECT op.operation_id, t.failure_json
       FROM coordination_shadow_sessions sh CROSS JOIN logical_sessions l ON l.logical_session_id=sh.shadow_session_id
@@ -294,7 +339,7 @@ export class CoordinationTurnDatabaseService {
       CROSS JOIN session_turns t ON t.session_id=op.session_id AND t.turn_id=op.target_turn_id
         AND t.binding_id=json_extract(op.source_json,'$.coordinationContinuation.rootBindingId')
       WHERE sh.state='ready' ${mainId ? "AND sh.main_session_id=?" : ""}
-        AND t.execution_status='failed' AND json_extract(t.failure_json,'$.code') IN ('COORDINATION_MODEL_TIMEOUT','COORDINATION_TOTAL_TIMEOUT','SHADOW_REQUIREMENT_CHANGED')
+        AND t.execution_status='failed' AND json_extract(t.failure_json,'$.code') IN ('COORDINATION_MODEL_TIMEOUT','COORDINATION_TOTAL_TIMEOUT','SHADOW_REQUIREMENT_CHANGED','CHECKLIST_INVALID_DEPENDENCY')
         AND json_extract(op.source_json,'$.coordinationContinuation.originalSource.coordinationPurpose') IN ('shadow_report','shadow_delivery_blocked')
         AND NOT EXISTS (SELECT 1 FROM agent_operations next
           WHERE next.operation_id=json_extract(op.source_json,'$.coordinationContinuation.rootTurnId') || ':continue:' ||
@@ -302,13 +347,25 @@ export class CoordinationTurnDatabaseService {
     for (const row of rows) {
       const operation = this.store.getAgentTask(row.operation_id);
       const saved = operation.source.coordinationContinuation;
+      if (planId && saved.failedWait?.planId!==planId) continue;
       if (saved.version !== 1 || operation.executionEvidence?.cancellation || (!mainId && saved.segment !== 0)) continue;
       // Older hosts stored only "failed", but stamped this precise diagnostic
       // themselves before any admission. A general failure gives no replay proof.
       const failure = JSON.parse(row.failure_json);
       const legacy = saved.phase === "failed" && saved.segment === 0 && saved.successfulReads === 0
         && /^第 1 轮模型规划超时[（。].*已成功完成 0 次只读查询。本轮尚未受理新的派发或清理操作。$/u.test(failure.message);
-      const revised = failure.code === "SHADOW_REQUIREMENT_CHANGED";
+      const dependency = failure.code==="CHECKLIST_INVALID_DEPENDENCY";
+      if (dependency) {
+        if (!saved.failedWait || saved.originalSource.coordinationPurpose!=="shadow_report") continue;
+        const plan=this.checklists.read(saved.workerSessionId,{planId:saved.failedWait.planId});
+        const runtime=plan && this.checklists.repository.runtime(plan.planId);
+        if (!plan || plan.revision<=saved.failedWait.revision || !runtime || runtime.pauseReason || runtime.state==="cancelled") continue;
+        const failed=this.store.selectAll(`SELECT dispatch_id FROM session_coordination_dispatches
+          WHERE parent_worker_session_id=? AND report_message_id=? AND status='blocked' AND error_code='CHILD_REVIEW_FAILED'`,
+          [saved.workerSessionId,saved.originalSource.mailboxMessageId]);
+        if (!failed.some(row=>this.dispatch.shadow.reviewTarget(row.dispatch_id,saved.workerSessionId,saved.originalSource.mailboxMessageId,true))) continue;
+      }
+      const revised = dependency || failure.code === "SHADOW_REQUIREMENT_CHANGED";
       if (revised) {
         if (saved.segment !== 0 || saved.phase !== "failed") continue;
       } else if (saved.phase !== "review_timeout" && !legacy) continue;
@@ -316,6 +373,7 @@ export class CoordinationTurnDatabaseService {
       if (!reference) continue;
       yield { reference, saved:revised ? {...saved, readResults:[], pendingQueries:[], successfulReads:0} : saved, code:failure.code };
     }
+    if (planId) return;
     // Older startup sweeps failed even untouched system mail. The root may
     // already be completed because it successfully handed off to this segment.
     const interrupted = this.store.selectAll(`SELECT op.operation_id
@@ -335,11 +393,21 @@ export class CoordinationTurnDatabaseService {
       if (reference) yield { reference, saved, operation, code: "PROCESS_RESTART_INTERRUPTED" };
     }
   }
-  recoverPendingShadowReviews(mainId = null, onQueued = null) {
+  recoverPendingShadowReviews(mainId = null, onQueued = null, planId = null) {
     const register=(sessionId,operationId)=>{this.effect("queue.wake",{sessionId,operationId});onQueued?.(sessionId,operationId);};
     let count = 0;
-    for (const {reference, saved, operation} of this.recoverableShadowReviews(mainId)) {
+    for (const {reference, saved, operation} of this.recoverableShadowReviews(mainId,planId)) {
       let next;
+      if (!operation && saved.originalSource.coordinationPurpose==="shadow_report") {
+        // Restore only a host inspection failure with the original result
+        // receipt. An explicit needs_work verdict is never recoverable here.
+        for (const row of this.store.selectAll(`SELECT dispatch_id FROM session_coordination_dispatches
+            WHERE parent_worker_session_id=? AND report_message_id=? AND status='blocked' AND error_code='CHILD_REVIEW_FAILED'`,
+            [saved.workerSessionId,saved.originalSource.mailboxMessageId])) {
+          if (this.dispatch.shadow.reviewTarget(row.dispatch_id,saved.workerSessionId,saved.originalSource.mailboxMessageId,true))
+            this.store.db.run("UPDATE session_coordination_dispatches SET status='completed',error_code=NULL,error_message=NULL WHERE dispatch_id=?",[row.dispatch_id]);
+        }
+      }
       if (operation) {
         const { dispatchBlock, ...source } = operation.source;
         next = this.store.updateAgentTask(operation.operationId, { status: "queued", source, lastError: null });
@@ -464,7 +532,7 @@ export class CoordinationTurnDatabaseService {
     const resultReview = Boolean(shadow && originalSource?.type === "mailbox_event"
       && ["shadow_report","shadow_delivery_blocked"].includes(originalSource.coordinationPurpose) && originalSource.mailboxMessageId);
     const rootFailure = resultReview && saved && this.store.getSessionTurn(reference.sessionId, saved.rootBindingId, rootTurnId)?.failure_json;
-    const revisedReview = rootFailure && JSON.parse(rootFailure).code === "SHADOW_REQUIREMENT_CHANGED";
+    const revisedReview = rootFailure && ["SHADOW_REQUIREMENT_CHANGED","CHECKLIST_INVALID_DEPENDENCY"].includes(JSON.parse(rootFailure).code);
     const reportBatchId = this.dispatch.progress?.reportBatch(originalSource, ownerId);
     const isProgressReport = Boolean(reportBatchId);
     let progressBatchId = reportBatchId;
@@ -547,6 +615,15 @@ export class CoordinationTurnDatabaseService {
     if(request&&['queued','planning','waiting_model','reading'].includes(stage)){this.requests.update(request.request_id,{phase:stage});this.requests.publishStatus(request.request_id);}
     this.emitEvent('SessionCoordinationProgress',{turnId,stage,round,label},{sessionId:reference.sessionId});
   }
+  deliveryBlock(execution) {
+    const {reference,originalSource,shadow}=execution;
+    if (!shadow || originalSource?.coordinationPurpose!=="shadow_delivery_blocked") return null;
+    const notice=this.dispatch.mailbox.raw(reference.logicalSessionId,originalSource.mailboxMessageId);
+    const block=notice && this.dispatch.shadow.deliveryBlockContext(notice,JSON.parse(notice.authorization_json));
+    if (!block || notice.disposition!=="pending" || notice.adopted_turn_id)
+      throw failure("SHADOW_DELIVERY_EVENT_RETIRED","原交付阻塞已变化，当前通知已失效。");
+    return block;
+  }
   planningPayload(execution) {
     this.live(execution);const {reference,task,request,shadow,ownerId,reportBatchId,originalSource,saved,rootTurnId,message}=execution;
     const reads=saved?.readResults??[];
@@ -563,17 +640,15 @@ export class CoordinationTurnDatabaseService {
         FROM logical_sessions t WHERE t.parent_logical_session_id=? AND ${ordinaryWorker()} AND t.deleted_at IS NULL AND archived=0 AND COALESCE(deletion_status,'')='' ORDER BY updated_at DESC LIMIT 20`, [task.id]);
       const executionContext=this.executionContext(task,ownerId,originalSource,request);
       const planId=executionContext?.plan.planId;
-      let deliveryBlock=null,blockedDispatchId=null;
-      if (shadow && originalSource?.coordinationPurpose === "shadow_delivery_blocked") {
-        const notice=this.dispatch.mailbox.raw(reference.logicalSessionId,originalSource.mailboxMessageId);
-        deliveryBlock=this.dispatch.shadow.deliveryBlockContext(notice,JSON.parse(notice.authorization_json));
-        if (!deliveryBlock) throw failure("SHADOW_DELIVERY_EVENT_RETIRED", "原交付阻塞已变化，当前通知已失效。");
+      const deliveryBlock=this.deliveryBlock(execution);
+      let blockedDispatchId=null;
+      if (deliveryBlock) {
         blockedDispatchId=this.store.selectOne(`SELECT json_extract(recovery_json,'$.latestDispatchId') AS id
           FROM coordination_shadow_reclamation WHERE worker_session_id=? AND shadow_session_id=?`,
           [deliveryBlock.workerSessionId,reference.logicalSessionId])?.id;
       }
       const assigned=new Set(executionContext?.plan.steps.map(step=>step.assignment?.dispatchId).filter(Boolean)??[]);
-      const dispatchIds=deliveryBlock ? (blockedDispatchId?[blockedDispatchId]:[])
+      const dispatchIds=deliveryBlock ? [blockedDispatchId,deliveryBlock.repair?.dispatchId].filter(Boolean)
         : this.dispatch.progress?.reportDispatches(originalSource) ?? (planId ? [...assigned] : null);
       const payload = { requestContext, task: { id: task.id, title: task.title}, contributors, children,
         shadowSummary: this.dispatch.shadow && (planId || reportBatchId) ? this.store.selectOne(`SELECT report_id,body,decision_json,requirement_revision,created_at
@@ -606,11 +681,20 @@ export class CoordinationTurnDatabaseService {
   }
   applyPlan(execution,checkpoint,plan) {
     const {decision,...validated}=plan;
-    if(!validateCoordinationPlan(validated))throw failure('COORDINATION_PLAN_INVALID','协调计划不符合执行合同。');
     this.live(execution);
+    const block=this.deliveryBlock(execution);
+    const technical=Boolean(block?.conflictNoticeId);
+    if(!validateCoordinationPlan(validated,technical)) throw failure('COORDINATION_PLAN_INVALID','协调计划不符合本轮执行合同。');
+    if (technical && plan.kind==="dispatch" && (plan.items[0].workerSessionId===block.workerSessionId ||
+        plan.items[0].workerSessionId===block.conflictSessionId || block.repair?.status==="waiting"))
+      throw failure("CONFLICT_REPAIR_INVALID","不可重复派发原交付或指向专用会话。");
     const {reference,task,request,shadow,ownerId,originalSource,rootTurnId,turnId,receipt,isProgressReport}=execution;
     const currentShadow=shadow && this.dispatch.shadow.assertDelegate(reference.logicalSessionId);
     const revised=currentShadow && currentShadow.requirement_revision!==shadow.requirement_revision;
+    const context=this.executionContext(task,ownerId,originalSource,request);
+    const {writes:waits,resolved}=shadow?this.checkedWaits(task,ownerId,context,plan,turnId,execution.waitScope)
+      : {writes:[],resolved:new Set()};
+    const hasWork=plan.continuationPlans.some(p=>!resolved.has(p.stepId));
     const reviewed=new Map();
     if (shadow) {
       // Evidence was resolved before the model call. Recheck in the same
@@ -619,11 +703,11 @@ export class CoordinationTurnDatabaseService {
         if (this.dispatch.shadow.currentReview(target,task.id)) reviewed.set(target.workerSessionId,target);
       }
       if(revised && (!execution.resultReview || !["discussion","deliver"].includes(plan.kind) ||
-          plan.decisionRequest || plan.continuationPlans.length || !reviewed.size))
+          plan.decisionRequest || hasWork || !reviewed.size))
         throw failure("SHADOW_REQUIREMENT_CHANGED","本轮操作依赖的派发已变化，需要重新核对。");
       const stale=new Set((execution.reviewTargets??[]).filter(t=>!reviewed.has(t.workerSessionId)).map(t=>t.workerSessionId));
       if(stale.size) {
-        if(!["discussion","deliver"].includes(plan.kind) || plan.decisionRequest || plan.continuationPlans.length)
+        if(!["discussion","deliver"].includes(plan.kind) || plan.decisionRequest || hasWork)
           throw failure("SHADOW_REQUIREMENT_CHANGED","执行结果已更新，需重新核对后再处理关联事项。");
         plan.progressUpdates=plan.progressUpdates.filter(u=>!stale.has(u.workerSessionId));
         plan.reply=plan.progressUpdates.filter(u=>reviewed.has(u.workerSessionId)).map(u=>u.summary).join("\n");
@@ -644,7 +728,6 @@ export class CoordinationTurnDatabaseService {
     let progressBatchId=execution.reportBatchId,admissionStarted=false,admissionReceipt=null;
     const saveCheckpoint=phase=>this.saveCheckpoint(execution,{...checkpoint,phase});
     const saveTurn=(...args)=>this.saveTurn(execution,...args);
-    const context=this.executionContext(task,ownerId,originalSource,request);
     if (shadow && !execution.resultReview && !request && checklistContinuationCovered(context,originalSource?.checklistContinuation,turnId))
       return this.settle(execution,{...checkpoint,phase:"settled"});
     saveCheckpoint('admitting');
@@ -654,7 +737,14 @@ export class CoordinationTurnDatabaseService {
       let dispatchAdmission;
       let executionPlan=context?.plan??null;
       this.checkDecisionScope(plan,executionPlan);
-      const waits=shadow?this.checkedWaits(task,ownerId,context,plan,turnId):[];
+      if (plan.kind==="resume_conflict") {
+        const admitted=this.dispatch.shadow.resumeConflict(block,plan);
+        this.effect("queue.wake",admitted,admitted);
+        answer=plan.reply="原冲突处理会话已接单，正在继续处理。";
+      } else if (plan.kind==="wait_repair") {
+        const result=this.dispatch.shadow.linkRepair(block,plan.repairDispatchId,this.dispatch.childDelivery);
+        answer=plan.reply=result.status==="waiting" ? "正在等待修复派发的结果，原合入作业已保留。" : "修复派发已有结果，正在重新核对。";
+      }
       if (["set_auto_reclaim","reclaim_all"].includes(plan.kind)) {
         if (shadow || management || isProgressReport) throw failure("RECLAMATION_SCOPE_INVALID","需要父会话的明确管理请求。");
         this.assertCurrent(reference, task);
@@ -698,6 +788,11 @@ export class CoordinationTurnDatabaseService {
           })) }, {sourceTurnId:rootTurnId,batchId:progressBatchId, managementDispatchId: originalSource?.coordinationPurpose === "shadow_requirement" ? originalSource.coordinationDispatchId : null});
         progressBatchId = admitted.batchId;
         dispatchAdmission = admitted;
+        if (technical) {
+          const repair=admitted.dispatches[0];
+          if (!repair?.dispatchId || repair.delivered===false) throw failure("CONFLICT_REPAIR_INVALID","修复派发未获接单回执。");
+          this.dispatch.shadow.linkRepair(block,repair.dispatchId,this.dispatch.childDelivery);
+        }
         if(binding){
           this.checklists.repository.bindBatch(executionPlan.planId,progressBatchId);
           for(const [index,accepted] of admitted.dispatches.entries()){
@@ -740,6 +835,7 @@ export class CoordinationTurnDatabaseService {
       const silent = isProgressReport;
       if (shadow) {
         for (const wait of waits) this.checklists.repository.wait(executionPlan.planId,wait);
+        if (resolved.size) this.continuations.schedule(executionPlan.planId);
         const decision=plan.decisionRequest?this.dispatch.shadow.decisions?.propose({mainId:ownerId,shadowId:reference.logicalSessionId,planId:executionPlan?.planId??null},plan.decisionRequest):null;
         if(decision?.status==='pending'&&executionPlan)for(const stepId of decision.stepIds)if(executionPlan.steps.some(s=>s.stepId===stepId))this.checklists.repository.wait(executionPlan.planId,{stepId,kind:'decision',resourceId:decision.id});
         const ready = plan.progressUpdates.filter(update => update.outcome === "ready" && reviewed.has(update.workerSessionId)
@@ -806,6 +902,12 @@ export class CoordinationTurnDatabaseService {
     this.saveCheckpoint(execution,checkpoint);this.saveTurn(execution,status,null,error);
     if(execution.resultReview && error && error.code!=="SHADOW_REQUIREMENT_CHANGED" && status==="failed") {
       const mailId=execution.originalSource?.mailboxMessageId;
+      if (checkpoint.failedWait && execution.originalSource.coordinationPurpose==="shadow_report") {
+        const {planId,revision}=checkpoint.failedWait;
+        const runtime=this.checklists.repository.runtime(planId);
+        if (runtime && runtime.state!=="cancelled")
+          this.checklists.repository.saveRuntime(planId,{...runtime,retryReviewAfter:revision});
+      }
       const targets=mailId?this.dispatch.pendingShadowReviewTargets(reference.logicalSessionId,mailId):[];
       for(const workerSessionId of targets){
         if(!this.dispatch.shadow.allowsModelReview(workerSessionId))continue;

@@ -193,6 +193,8 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
     assertBindingCurrent?.();
     activeAdmission?.assertBindingCurrent();
     assertDeviceGrantCurrent(source);
+    const grant=source.checklistContinuation?.deviceGrant;
+    if (source.type==="mailbox_event" && grant) assertDeviceGrantCurrent({type:"remote-client",...grant});
   };
   assertDispatchCurrent();
 
@@ -216,8 +218,9 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
       });
     }
     if (slashCommand.name === "compact") scheduleMemoryExtraction?.(routedSessionId, "pre_compaction");
-    const result = await sessionApplicationService.executeCommand(sessionId, slashCommand, { before, source });
-    const id = `command:${randomUUID()}`;
+    const requestId = slashCommand.name === "goal" ? source.syncCommandId ?? source.requestId ?? source.clientReceipt?.requestId : null;
+    const id = `command:${requestId ?? randomUUID()}`;
+    const result = await sessionApplicationService.executeCommand(sessionId, slashCommand, { before, source, commandId:id });
     const item = {
       id, turnId: id, turnStatus: "completed", type: "commandExecution",
       title: `/${slashCommand.name}`, text: result.text, status: "completed", createdAt: now(),
