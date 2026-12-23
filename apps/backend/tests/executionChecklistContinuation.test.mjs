@@ -785,6 +785,15 @@ test("verification requires the actual run, summary and current implementation",
   const request={executionId:"verify:batch",developmentComplete:true,commands:[{file:"check",args:[]}]};
   const receipt=await budget.execute(context,request);
   assert.equal(receipt.results[0].ok,true);
+  const { verification } = await f.repository.runtime(plan.planId);
+  const charge = (changes = {}, worker = f.task.id) =>
+    f.store.records.executionChecklistPlans.verificationCharge(worker, { ...verification, ...changes });
+  assert.equal(charge().status, "passed");
+  assert.ok(charge().createdAt);
+  for (const key of ["budgetSessionId", "executionId", "operationId", "logicalSessionId"]) {
+    assert.ok(!charge({ [key]: "another" }), key);
+  }
+  assert.ok(!charge({}, "another"));
   await assert.rejects(f.change(plan,finish),{code:"CHECKLIST_EVIDENCE_REQUIRED"});
   const final=await f.change(plan,{...finish,reason:"check passed"});
   assert.equal(final.steps[1].completionEvidence.executionId,request.executionId);
@@ -793,6 +802,26 @@ test("verification requires the actual run, summary and current implementation",
   assert.equal(updated.steps[1].completionEvidence,undefined);
   await f.change(plan,{...finish,itemId:plan.steps[0].stepId});
   await assert.rejects(f.change(plan,{...finish,reason:"old run"}),{code:"CHECKLIST_VERIFICATION_REQUIRED"});
+});
+
+test("integration evidence covers only its own worker, receipt, snapshot and verification interval", async t => {
+  const { store, task } = await fixture(t);
+  const start = "2026-12-22T12:00:00.000Z", end = "2026-12-22T12:30:00.000Z";
+  store.db.run(`INSERT INTO session_integration_snapshots
+    (snapshot_id,worker_session_id,worktree_id,parent_head_oid,hierarchy_revision,binding_revision,scope_hash,payload_json,content_hash,created_at)
+    VALUES ('snapshot',?,'tree','head',1,1,'scope','{}','hash',?)`, [task.id, start]);
+  store.db.run(`INSERT INTO session_integration_acceptances
+    (receipt_id,snapshot_id,worker_session_id,assessment_hash,evidence_json,created_at)
+    VALUES ('receipt','snapshot',?,'assessment','{}',?)`, [task.id, end]);
+  const covers = (time, worker = task.id, receipt = "receipt", snapshot = "snapshot") =>
+    store.records.executionChecklistPlans.integrationCoversVerification(worker, receipt, snapshot, time);
+  assert.equal(covers(start), true);
+  assert.equal(covers(end), true);
+  assert.equal(covers("2026-12-22T11:59:59.999Z"), false);
+  assert.equal(covers("2026-12-22T12:30:00.001Z"), false);
+  assert.equal(covers(start, "other"), false);
+  assert.equal(covers(start, task.id, "other"), false);
+  assert.equal(covers(start, task.id, "receipt", "other"), false);
 });
 
 test("a conflict decision reads the original instruction even when the card is hidden or another plan is open",async t=>{

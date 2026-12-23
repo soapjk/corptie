@@ -62,10 +62,7 @@ export class ExecutionChecklistService {
       fail("GOAL_SESSION_CHANGED",403);
     if (sourceType==="remote-client" && (!deviceId || !Number.isSafeInteger(messageGrantRevision)))
       fail("DEVICE_REVOKED",403);
-    const selected=this.store.selectOne(`SELECT p.plan_id FROM execution_checklist_plans p
-      JOIN execution_checklist_runtime r USING(plan_id) WHERE p.owner_session_id=? AND p.worker_session_id=?
-        AND json_extract(r.body_json,'$.goal') IS NOT NULL ORDER BY p.rowid DESC LIMIT 1`,[workerSessionId,workerSessionId]);
-    const plan=selected && this.read(workerSessionId,{planId:selected.plan_id});
+    const plan = this.repository.latestGoalPlan(workerSessionId);
     const runtime=plan && this.repository.runtime(plan.planId);
     const active=runtime && !["cancelled","completed"].includes(runtime.state);
     if (!args) return {text:runtime && runtime.state!=="cancelled" ?
@@ -216,9 +213,7 @@ export class ExecutionChecklistService {
   confirmVerification(plan,step,runtime,input) {
     const verification=runtime.verification;
     const worker=this.workerSession(plan.workerSessionId);
-    const record=verification && this.store.selectOne(`SELECT status, created_at FROM verification_budget_charges
-      WHERE instruction_id=? AND execution_id=? AND operation_id=? AND executor_session_id=? AND executor_worker_session_id=?`,
-      [verification.budgetSessionId,verification.executionId,verification.operationId,verification.logicalSessionId,worker.id]);
+    const record = verification && this.repository.verificationCharge(worker.id, verification);
     if (!record || record.status!=="passed" || verification.taskRevision!==worker.revision ||
         verification.steps[step.stepId] !== (step.executionRevision??0) ||
         this.store.getLogicalSession(verification.logicalSessionId)?.activeBinding?.bindingId!==verification.bindingId)
@@ -230,10 +225,8 @@ export class ExecutionChecklistService {
       const reported=JSON.parse(worker.acceptance_assessment_json || "{}");
       if (!assessment || !reported.integrationReceiptId || !reported.integrationSnapshotId ||
           assessment.sourceSessionId!==this.store.getLogicalSession(verification.logicalSessionId)?.legacySessionId ||
-          !this.store.selectOne(`SELECT 1 FROM session_integration_acceptances a
-            JOIN session_integration_snapshots s ON s.snapshot_id=a.snapshot_id AND s.worker_session_id=a.worker_session_id
-            WHERE a.receipt_id=? AND a.snapshot_id=? AND a.worker_session_id=? AND s.created_at<=? AND a.created_at>=?`,
-            [reported.integrationReceiptId,reported.integrationSnapshotId,worker.id,record.created_at,record.created_at]))
+          !this.repository.integrationCoversVerification(worker.id, reported.integrationReceiptId,
+            reported.integrationSnapshotId, record.createdAt))
         fail("INTEGRATION_ACCEPTANCE_REQUIRED");
       evidence.integrationSnapshotId=reported.integrationSnapshotId;
     }

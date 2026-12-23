@@ -31,6 +31,24 @@ export class ExecutionChecklistRepository {
       WHERE worker_session_id=? AND instruction_id=? ORDER BY updated_at DESC,rowid DESC LIMIT 1`,
     [workerSessionId,instructionId])?.plan_id ?? null;
   }
+  latestGoalPlan(workerSessionId) {
+    const row = this.store.selectOne(`SELECT p.body_json FROM execution_checklist_plans p
+      JOIN execution_checklist_runtime r USING(plan_id)
+      WHERE p.owner_session_id=? AND p.worker_session_id=? AND json_extract(r.body_json,'$.goal') IS NOT NULL
+      ORDER BY p.rowid DESC LIMIT 1`, [workerSessionId, workerSessionId]);
+    return row ? JSON.parse(row.body_json) : null;
+  }
+  verificationCharge(workerSessionId, { budgetSessionId, executionId, operationId, logicalSessionId }) {
+    return this.store.selectOne(`SELECT status, created_at AS createdAt FROM verification_budget_charges
+      WHERE instruction_id=? AND execution_id=? AND operation_id=? AND executor_session_id=? AND executor_worker_session_id=?`,
+    [budgetSessionId, executionId, operationId, logicalSessionId, workerSessionId]);
+  }
+  integrationCoversVerification(workerSessionId, receiptId, snapshotId, verifiedAt) {
+    return Boolean(this.store.selectOne(`SELECT 1 FROM session_integration_acceptances a
+      JOIN session_integration_snapshots s ON s.snapshot_id=a.snapshot_id AND s.worker_session_id=a.worker_session_id
+      WHERE a.receipt_id=? AND a.snapshot_id=? AND a.worker_session_id=? AND s.created_at<=? AND a.created_at>=?`,
+    [receiptId, snapshotId, workerSessionId, verifiedAt, verifiedAt]));
+  }
   save(plan) {
     this.store.db.run(`INSERT INTO execution_checklist_plans
       (plan_id,worker_session_id,owner_session_id,instruction_id,body_json,updated_at) VALUES(?,?,?,?,?,?)
