@@ -275,7 +275,7 @@ test("all Providers share the same verification entry contract", async t => {
   assert.equal(validate({ action: "get" }), true); assert.equal(validate({ action: "run" }), false);
   const batch = { action:"run",executionId:"batch",developmentComplete:true,commands:[{file:"check",args:[]}] };
   assert.equal(validate(batch), true);
-  assert.equal(validate({...batch,planId:"plan"}), true);
+  assert.equal(validate({...batch,planId:"plan"}), false);
   assert.equal(validate({...batch,planId:""}), false);
   assert.equal(validate({action:"get",planId:"plan"}), false);
   assert.equal(validate({ action: "extend", amount: 100 }), false);

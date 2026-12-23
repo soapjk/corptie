@@ -40,7 +40,8 @@ export class VerificationBudgetService extends AsyncCoordinationPort {
       if (!command || typeof command.file !== "string" || !command.file.trim() || !Array.isArray(command.args)
         || command.args.some(arg => typeof arg !== "string" || arg.length > 16000)) fail("VERIFICATION_COMMANDS_INVALID", 400);
     }
-    const { executionId, planId } = input;
+    if (Object.hasOwn(input, "planId")) fail("VERIFICATION_INVALID_ARGUMENT", 400);
+    const { executionId } = input;
     if (typeof executionId !== "string" || !executionId.trim() || executionId.length > 512) fail("VERIFICATION_ID_INVALID", 400);
     const controller = new AbortController();
     const entry = { controller, sessionId: context.metadata?.sessionId, instructionId: context.metadata?.logicalSessionId };
@@ -48,19 +49,19 @@ export class VerificationBudgetService extends AsyncCoordinationPort {
     try {
       const scope = await this.current(context, executionId);
       entry.instructionId = scope.instructionId;
-      return await this.executeBatch(context, scope, { executionId, planId, commands, timeoutSeconds, controller });
+      return await this.executeBatch(context, scope, { executionId, commands, timeoutSeconds, controller });
     } finally {
       this.active.delete(entry);
     }
   }
-  async executeBatch(context, scope, { executionId, planId, commands, timeoutSeconds, controller }) {
+  async executeBatch(context, scope, { executionId, commands, timeoutSeconds, controller }) {
     let receipt = scope.receipt;
     if (!receipt) {
       const cwd = await this.workingDirectory(scope.executorSessionId);
       const revalidated = await context.revalidate();
       try {
         receipt = await this.store.command("admitVerificationExecution", [{
-          context: dataContext(revalidated), expected: scope, executionId, planId
+          context: dataContext(revalidated), expected: scope, executionId
         }]);
       } catch (error) {
         if (error.code === "VERIFICATION_BUDGET_EXHAUSTED") await this.notifyPaused(scope, { interrupt: true });

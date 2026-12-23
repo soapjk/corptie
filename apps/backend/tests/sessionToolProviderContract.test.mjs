@@ -124,7 +124,10 @@ for (const provider of ["codex-app-server", "claude-sdk", "openclacky", "antigra
     const plan = await f.invoke("corptie_execution_checklist_manage", { action: "get" });
     assert.equal(plan.checklist.lifecycle, "not_created");
     const checklist = args => f.invoke(TOOL_RESTRICTED_GATEWAY, { tool:"corptie_execution_checklist_manage", arguments:args });
-    const { checklist: created } = await checklist({ action:"create", operationId:"create", expectedRevision:0, steps:[{text:"Work"}] });
+    const create = { action:"create", operationId:"create", expectedRevision:0, fixed:true };
+    await assert.rejects(checklist({...create,steps:[{text:"Check",phase:"verification"}]}), {code:"TOOL_ARGUMENT_SCHEMA_INVALID"});
+    const { checklist: created } = await checklist({...create, steps:[{text:"目检设计稿"}]});
+    assert.equal(Object.hasOwn(created.steps[0], "phase"), false);
     const update = { action:"status", operationId:"finish", expectedRevision:created.revision, itemId:created.steps[0].stepId, status:"completed" };
     await assert.rejects(checklist(update), { code:"TOOL_ARGUMENT_SCHEMA_INVALID" });
     assert.equal((await checklist({...update,planId:created.planId})).checklist.completedCount, 1);

@@ -47,3 +47,34 @@ export function migrateExecutionChecklist(db) {
   );
   CREATE INDEX IF NOT EXISTS execution_plan_batch_group ON execution_plan_batches(plan_id,batch_id);`);
 }
+
+// Keep historical receipts and user progress. Only live plans drive continuation.
+export function retireChecklistPhases(store) {
+  const { db } = store;
+  if (!db.get("SELECT 1 FROM execution_checklist_plans LIMIT 1")) return;
+  store.runDataMigrationOnce("checklist-without-phases-v1", () => {
+    let cursor = "";
+    for (;;) {
+      const rows = db.all(`SELECT p.plan_id, p.body_json, json_extract(r.body_json,'$.goal.acceptanceStepId') AS acceptance
+        FROM execution_checklist_plans p LEFT JOIN execution_checklist_runtime r USING(plan_id)
+        WHERE p.plan_id > ? ORDER BY p.plan_id LIMIT 64`, [cursor]);
+      if (!rows.length) break;
+      for (const row of rows) {
+        cursor = row.plan_id;
+        const plan = JSON.parse(row.body_json);
+        if (!plan.steps.some(step => step.phase)) continue;
+        const assigned = plan.steps.filter(step => step.assignment && step.phase === "implementation");
+        for (const step of plan.steps) {
+          if (step.stepId === row.acceptance)
+            step.dependsOnStepIds = plan.steps.filter(other => other !== step).map(other => other.stepId);
+          else if (step.phase === "verification" && !step.assignment && assigned.length)
+            step.dependsOnStepIds = [...new Set([...(step.dependsOnStepIds ?? []), ...assigned.map(other => other.stepId)])];
+          delete step.phase;
+        }
+        db.run("UPDATE execution_checklist_plans SET body_json=? WHERE plan_id=?", [JSON.stringify(plan), cursor]);
+      }
+    }
+    db.run(`UPDATE execution_checklist_runtime SET body_json=json_remove(body_json,'$.verification')
+      WHERE json_type(body_json,'$.verification') IS NOT NULL`);
+  });
+}

@@ -6,6 +6,12 @@ import { coordinationDelegation } from "../domain/coordinationDelegation.mjs";
 import { manualChildHold, MANUAL_CHILD_STOP_MESSAGE } from "../application/manualChildStop.mjs";
 
 const fault=(code,message)=>Object.assign(new Error(message),{code,statusCode:409});
+// The summary Session executes unassigned work that depends on delegated items.
+function isParentFollowUp(plan, step) {
+  return !step.assignment && step.dependsOnStepIds?.length > 0
+    && plan.steps.some(other => other.assignment && step.dependsOnStepIds.includes(other.stepId));
+}
+
 const progressKey=plan=>JSON.stringify(plan.steps.map(step=>[step.stepId,step.status,step.executionRevision??0,step.assignment??null]));
 const NO_PROGRESS_REASON='连续执行未推进清单事项。请查看当前结果与阻塞；不会重复执行相同指令。';
 
@@ -175,7 +181,7 @@ export class ExecutionChecklistContinuationDatabaseService {
     let delivered=false;
     if (runtime.state!=='needs_attention' || stalled || runtime.blockedStepId) {
       const decisions=new Set(waits.filter(w=>w.kind==='decision').map(w=>w.stepId));
-      for (const step of eligibleChecklistSteps(plan.steps)) {
+      for (const step of eligibleChecklistSteps(plan.steps, runtime.fixed)) {
         if (heldSteps.has(step.stepId) || decisions.has(step.stepId)) continue;
         if (this.applyDelivery(plan,step)) delivered=true;
       }
@@ -221,8 +227,7 @@ export class ExecutionChecklistContinuationDatabaseService {
     if(selection.kind==='progress_only')return selection;
     if(selection.kind==='execute') {
       const next=plan.steps.find(s=>s.stepId===selection.stepIds[0]);
-      const verify=next.phase==="verification";
-      const acceptance=next.stepId===runtime.goal?.acceptanceStepId;
+      const direct = next.stepId === runtime.goal?.acceptanceStepId || isParentFollowUp(plan, next);
       const source=this.store.getLogicalSession(runtime.responsibleSessionId);
       let target=owner.route;
       if(owner.task.coordination_enabled===1||plan.steps.some(step=>step.assignment)) {
@@ -260,17 +265,16 @@ export class ExecutionChecklistContinuationDatabaseService {
         const instruction=[
           runtime.goal && `用户明确指定的 Goal 为「${runtime.goal.objective}」。只补目标内的缺口，保留已通过的结果。对照原目标逐项列出依据，在验收项的 reason 中说明。不得调用原生 /goal。`,
           runtime.fixed && "按固定清单顺序执行，不增删、改序或修改验收条件。",
-          verify && "实施已完成，核对原定验证。复用仍有效的结果，需验证时在 run 中传入本清单的 planId。失败时仅修复并复查实际缺口。用 reason 记录验证依据。",
-          verify && target.logicalSessionId!==plan.logicalSessionId && "集成验证前先取得原父工作树的 integrationSnapshotId，验证后报告同一版本的验收依据。",
+          direct && target.logicalSessionId !== plan.logicalSessionId && "如需集成验证，先取得父工作树的 integrationSnapshotId，验证后报告同一版本的验收依据。",
           `读取原清单 planId=${planId}，从事项 ${next.stepId} 继续。不要重建清单或重复已完成的工作、验证及 Git 操作。遵守用户暂停与验证预算。`
         ].filter(Boolean).join("\n");
         const result=this.mailbox.enqueueExternalOperation({operationId:id,sessionId:target.logicalSessionId,kind:'user',priority:5,localVisibility:'status_only',
           text:instruction,
-          source:{type:'mailbox_event',coordinationPurpose:'checklist_continuation',executionPlanId:planId,checklistContinuation:{planId,generation:runtime.generation,...((verify||acceptance) && {executeStep:next.stepId}),
+          source:{type:'mailbox_event',coordinationPurpose:'checklist_continuation',executionPlanId:planId,checklistContinuation:{planId,generation:runtime.generation,...(direct && {executeStep:next.stepId}),
             ...(runtime.goal?.deviceGrant && {deviceGrant:runtime.goal.deviceGrant}),
             stepIds:selection.stepIds,stepRevisions:Object.fromEntries(plan.steps.map(s=>[s.stepId,s.executionRevision??0])),instructionId:runtime.instructionId,sourceOperationId:runtime.sourceOperationId}}},
           {sourceType:'system',authorization:{sourceId:id,purpose:'checklist_continuation',ownerLogicalSessionId:target.logicalSessionId,planId,generation:runtime.generation}});
-        this.repository.saveRuntime(planId,{...runtime,state:'queued',operationId:result.task.operationId,responsibleSessionId:target.logicalSessionId,sequence,nextStepIds:selection.stepIds,queuedProgressKey:signature,reason:verify?"实施已完成，待验证":null});
+        this.repository.saveRuntime(planId,{...runtime,state:'queued',operationId:result.task.operationId,responsibleSessionId:target.logicalSessionId,sequence,nextStepIds:selection.stepIds,queuedProgressKey:signature,reason:null});
       });
       return this.publish(plan);
     }
@@ -287,7 +291,7 @@ export class ExecutionChecklistContinuationDatabaseService {
       if(finalizing){
         const operation=updated.operationId&&this.store.getAgentTask(updated.operationId);
         const visible=operation?.sessionId===owner.session.id&&operation.targetTurnId&&this.store.selectOne("SELECT 1 FROM session_items WHERE session_id=? AND turn_id=? AND type='agentMessage' AND COALESCE(presentation_role,'') NOT IN ('commentary','reasoning') LIMIT 1",[owner.session.id,operation.targetTurnId]);
-        if(!visible)notice=this.notice(plan,'delivery','本轮清单已全部完成。交付与验证结果请查看任务进展。',updated.generation);
+        if(!visible)notice=this.notice(plan,'delivery','本轮清单已全部完成。',updated.generation);
       }
     });
     if(notice)this.emitEvent('SessionCoordinationMilestone',{turnId:notice.id,item:notice,hasAgentMessage:true},{sessionId:owner.session.id});
@@ -334,7 +338,7 @@ export class ExecutionChecklistContinuationDatabaseService {
         link.deviceGrant?.deviceId!==runtime.goal.deviceGrant?.deviceId ||
         link.deviceGrant?.messageGrantRevision!==runtime.goal.deviceGrant?.messageGrantRevision) ||
         link.executeStep && (!link.stepIds.includes(link.executeStep) || !eligibleChecklistSteps(current.steps,runtime.fixed).some(step=>
-          step.stepId===link.executeStep && (step.phase==="verification" || step.stepId===runtime.goal?.acceptanceStepId))))
+          step.stepId===link.executeStep && (step.stepId===runtime.goal?.acceptanceStepId || isParentFollowUp(current, step)))))
       throw fault("CHECKLIST_CONTINUATION_RETIRED","原执行绑定或验收范围已变化。");
     if (logical.logicalSessionId !== current.logicalSessionId &&
         coordinationDelegation(this.store,logical.logicalSessionId)?.mainSessionId !== current.logicalSessionId)
@@ -371,16 +375,16 @@ export class ExecutionChecklistContinuationDatabaseService {
     const session=this.store.getSession(operation.sessionId),target=this.store.getLogicalSessionByLegacySessionId(operation.sessionId);
     const continuation = operation.source?.verificationContinuation;
     if(!session?.workerSessionId || !target || !continuation?.sourceOperationId || continuation.instructionId!==instructionId)return;
-    // A follow-up may verify a different plan from the one it created.
-    const rows=this.store.selectAll(`SELECT p.plan_id,
-        json_extract(r.body_json,'$.verification.operationId') IS ? AS verified
+    const source = this.store.getAgentTask(continuation.sourceOperationId)?.source;
+    const planId = source?.checklistContinuation?.planId ?? source?.executionPlanId ?? null;
+    const rows = this.store.selectAll(`SELECT p.plan_id
       FROM execution_checklist_plans p JOIN execution_checklist_runtime r USING(plan_id)
       WHERE p.worker_session_id=? AND r.enabled=1 AND r.state NOT IN ('completed','cancelled','paused_user')
         AND COALESCE(json_extract(r.body_json,'$.budgetSessionId'),p.owner_session_id)=?
-        AND (verified OR r.operation_id=? OR (r.operation_id IS NULL AND json_extract(r.body_json,'$.sourceOperationId')=?))
-      ORDER BY verified DESC LIMIT 2`,
-    [continuation.sourceOperationId,session.workerSessionId,instructionId,continuation.sourceOperationId,continuation.sourceOperationId]);
-    if (rows.length === 1 || rows.length === 2 && rows[0].verified && !rows[1].verified)
+        AND (p.plan_id=? OR (? IS NULL AND (r.operation_id=? OR
+          (r.operation_id IS NULL AND json_extract(r.body_json,'$.sourceOperationId')=?))))
+      LIMIT 2`, [session.workerSessionId, instructionId, planId, planId, continuation.sourceOperationId, continuation.sourceOperationId]);
+    if (rows.length === 1)
       this.bindDecisionAnswer({planId:rows[0].plan_id},{operationId:operation.operationId},{sessionId:target.logicalSessionId});
   }
   retargetOperation(operationId,logicalId){
@@ -434,10 +438,8 @@ export class ExecutionChecklistContinuationDatabaseService {
   }
   applyDelivery(plan,step,receipt=null) {
     const assignment=step.assignment;
-    if (!assignment || step.status==="completed" || step.status==="blocked" || step.phase==="verification" ||
+    if (!assignment || step.status==="completed" || step.status==="blocked" ||
         (assignment.executionRevision??0)!==(step.executionRevision??0)) return false;
-    if(step.phase==="delivery" && (!assignment.dispatchId || plan.steps.some(s=>
-      s!==step && s.phase!=="delivery" && s.assignment?.dispatchId===assignment.dispatchId)))return false;
     const dispatch=assignment.dispatchId && this.store.selectOne(
       "SELECT target_worker_session_id,parent_worker_session_id,created_at,status,json_extract(request_json,'$.action') AS action FROM session_coordination_dispatches WHERE dispatch_id=?", [assignment.dispatchId]);
     if (assignment.dispatchId && (!dispatch || dispatch.parent_worker_session_id!==plan.workerSessionId ||
@@ -471,7 +473,8 @@ export class ExecutionChecklistContinuationDatabaseService {
     const relevant=new Set(links.map(link=>link.step.stepId));
     for(const planId of new Set(links.map(link=>link.planId))){
       const plan=this.checklists.read(delivery.parent_worker_session_id,{planId});let changed=false;
-      for (const step of eligibleChecklistSteps(plan.steps)) if (relevant.has(step.stepId)&&this.applyDelivery(plan,step,delivery)) changed=true;
+      const fixed = this.repository.runtime(planId)?.fixed;
+      for (const step of eligibleChecklistSteps(plan.steps, fixed)) if (relevant.has(step.stepId)&&this.applyDelivery(plan,step,delivery)) changed=true;
       if(changed){plan.revision++;this.checklists.save(plan);this.checklists.publish(plan);this.coordinator?.progress?.refreshGroup(plan.planId);}
     }
   }

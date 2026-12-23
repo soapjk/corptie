@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { SessionMailboxService } from "../src/application/sessionMailboxService.mjs";
+import { retireChecklistPhases } from "../src/store/migrations/executionChecklistMigrations.mjs";
 import { ExecutionChecklistService } from "../src/application/executionChecklistService.mjs";
 import { executionChecklistDynamicTools } from "../src/application/executionChecklistDynamicTools.mjs";
 import { executeChecklistTool } from "../src/store/coordinationChecklistTool.mjs";
@@ -48,6 +49,57 @@ async function fixture(t, providerId = "codex-app-server", dbPath = ":memory:", 
   return { store, service, task, logical, context, mailbox, wakes, changes, update, create,
     setDate: value => { date = value; }, unsupported: () => { supported = false; } };
 }
+
+test("checking off delegated work does not claim a delivery or invalidate an unrelated review",async t=>{
+  const f = await fixture(t);
+  const plan = f.create().checklist;
+  const [work, review] = plan.steps;
+  work.assignment = {workerSessionId:"session:child",dispatchId:"dispatch:work"};
+  f.service.save(plan);
+  const done = f.update({action:"status",itemId:work.stepId,status:"completed"}).checklist;
+  assert.equal(done.steps[0].completionEvidence,undefined);
+  f.update({action:"status",itemId:review.stepId,status:"completed",reason:"已目检"});
+  const reopened = f.update({action:"status",itemId:work.stepId,status:"pending"}).checklist;
+  assert.equal(reopened.steps[1].status,"completed");
+  assert.equal(reopened.steps[1].reason,"已目检");
+});
+
+test("old phases are rejected at both checklist write boundaries",async t=>{
+  const f = await fixture(t);
+  assert.throws(()=>f.update({action:"create",steps:[{text:"Inspect",phase:"verification"}]}),
+    {code:"CHECKLIST_UNKNOWN_FIELD"});
+  const plan = f.create().checklist;
+  assert.throws(()=>f.update({action:"edit",itemId:plan.steps[0].stepId,phase:"delivery"}),
+    {code:"CHECKLIST_UNKNOWN_FIELD"});
+  assert.equal(f.service.read(f.task.id).revision,plan.revision);
+});
+
+test("the one-time migration preserves progress, explicit dependencies, evidence and user pauses", async t => {
+  const f = await fixture(t);
+  const {checklist:plan} = f.create();
+  const [first, second, last] = plan.steps;
+  Object.assign(first, {phase:"implementation",status:"completed",reason:"已交付",
+    assignment:{workerSessionId:"session:child"},completionEvidence:{deliveryOperationId:"delivery"}});
+  second.phase = "implementation";
+  Object.assign(last,{phase:"verification",dependsOnStepIds:[second.stepId]});
+  f.service.save(plan);
+  const repo = f.service.repository;
+  repo.saveRuntime(plan.planId,{...repo.runtime(plan.planId),state:"paused_user",pauseReason:"user",
+    verification:{executionId:"previous"}});
+  retireChecklistPhases(f.store);
+  const saved = f.service.read(f.task.id,{planId:plan.planId});
+  assert.equal(saved.revision,plan.revision);
+  assert.equal(saved.completedCount,1);
+  assert.deepEqual(saved.steps.map(s=>s.stepId),plan.steps.map(s=>s.stepId));
+  assert.ok(saved.steps.every(s=>!Object.hasOwn(s,"phase")));
+  assert.equal(saved.steps[0].reason,first.reason);
+  assert.deepEqual(saved.steps[0].completionEvidence,first.completionEvidence);
+  assert.deepEqual(saved.steps[2].dependsOnStepIds,[second.stepId,first.stepId]);
+  assert.equal(repo.runtime(plan.planId).pauseReason,"user");
+  assert.equal(repo.runtime(plan.planId).verification,undefined);
+  retireChecklistPhases(f.store);
+  assert.deepEqual(f.service.read(f.task.id,{planId:plan.planId}),saved);
+});
 
 test("CRUD, undo, stable IDs, stale revisions and idempotency never overwrite competing changes", async t => {
   const f = await fixture(t); f.create(); const itemId = f.service.read(f.task.id).steps[0].stepId;
