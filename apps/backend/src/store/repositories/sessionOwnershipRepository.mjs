@@ -371,9 +371,9 @@ export class SessionOwnershipRepository {
     if ([...owners.values()].some(row => row.parentLogicalSessionId && !owners.has(row.parentLogicalSessionId)))
       throw storeDomainError('SESSION_PARENT_UNAVAILABLE','SESSION_PARENT_UNAVAILABLE',409);
     const hierarchy = owners.size ? this.hierarchySummaries?.([...owners.keys()]) : null;
-    const heads = readReplyHeads(this, Array.from(owners.values(), row => row.legacySessionId));
+    const heads = readReplyHeads(this, Array.from(owners.values(), row => row.currentSessionId).filter(Boolean));
     const present = ({turnId, bindingId, ...row}) => ({ ...row, archived: Boolean(row.archived),
-      replyPreview: replyPreview(turnId ? {turnId, bindingId} : null, heads.get(row.legacySessionId)),
+      replyPreview: replyPreview(turnId ? {turnId, bindingId} : null, heads.get(row.currentSessionId)),
       hierarchy: hierarchy?.get(row.logicalSessionId) ?? null,
       autoTitleEnabled: Boolean(row.autoTitleEnabled), coordinationEnabled: Boolean(row.coordinationEnabled) });
     return { schemaVersion: 1, scope: { projectId, parentLogicalSessionId: parent,
