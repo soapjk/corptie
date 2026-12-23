@@ -5,7 +5,7 @@ import { handleSessionCollectionHttpRequest } from "../src/application/sessionCo
 function fixture() {
   const calls = [];
   const record = (name, value) => (...args) => { calls.push([name, ...args]); return value; };
-  const cursor = { updatedAt: "2026-01-01", id: "stored" };
+  const cursor = { sortAt: "2026-01-01", id: "stored" };
   const dependencies = {
     sessions: new Map([["mock", { id: "mock", pinned: true }]]),
     store: {
@@ -64,6 +64,8 @@ test("archived pages omit mocks and cursor/filter errors fail before reads", asy
   assert.deepEqual(result.body.sessions.map(({ id }) => id), ["stored"]);
   f.calls.length = 0;
   assert.equal((await f.dispatch("/sessions?cursor=invalid").result).body.code, "INVALID_SESSION_CURSOR");
+  const oldCursor = Buffer.from(JSON.stringify({ id: "stored", updatedAt: "2026-01-01" })).toString("base64url");
+  assert.equal((await f.dispatch(`/sessions?cursor=${oldCursor}`).result).body.code, "INVALID_SESSION_CURSOR");
   assert.equal((await f.dispatch("/sessions?sessionKind=invalid").result).body.code, "INVALID_SESSION_KIND");
   assert.deepEqual(f.calls, []);
 });

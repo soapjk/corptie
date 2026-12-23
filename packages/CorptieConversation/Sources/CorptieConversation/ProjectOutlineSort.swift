@@ -3,6 +3,9 @@ import Foundation
 public enum ProjectOutlineSort: String, CaseIterable, Sendable {
     case standard, updated, name
 
+    /// Respect a saved manual or alphabetical order. New outlines use activity.
+    public static let initial: Self = .updated
+
     public var title: String {
         switch self {
         case .standard: "默认顺序"
@@ -12,25 +15,18 @@ public enum ProjectOutlineSort: String, CaseIterable, Sendable {
     }
 
     public func ordered<Item>(_ items: [Item], id: (Item) -> String,
-                              title: (Item) -> String, updatedAt: (Item) -> String,
-                              activityAt: (Item) -> String? = { _ in nil },
-                              prioritizesActivity: Bool = false) -> [Item] {
+                              title: (Item) -> String, sortAt: (Item) -> String,
+                              pinned: (Item) -> Bool = { _ in false }) -> [Item] {
         guard self != .standard else { return items }
-        let indexed = items.map { (item: $0, id: id($0), title: title($0),
-                                   updatedAt: updatedAt($0), activityAt: activityAt($0)) }
+        // Read each observable value once, outside the comparator.
+        let indexed = items.map { (item: $0, id: id($0), pinned: pinned($0),
+                                   key: self == .updated ? sortAt($0) : title($0)) }
         return indexed.sorted { left, right in
+            if left.pinned != right.pinned { return left.pinned }
             if self == .updated {
-                if prioritizesActivity, left.activityAt != right.activityAt {
-                    return (left.activityAt ?? "") > (right.activityAt ?? "")
-                }
-                let lhs = left.activityAt ?? left.updatedAt
-                let rhs = right.activityAt ?? right.updatedAt
-                if lhs != rhs { return lhs > rhs }
-                if prioritizesActivity, left.updatedAt != right.updatedAt {
-                    return left.updatedAt > right.updatedAt
-                }
+                if left.key != right.key { return left.key > right.key }
             } else {
-                let order = left.title.localizedStandardCompare(right.title)
+                let order = left.key.localizedStandardCompare(right.key)
                 if order != .orderedSame { return order == .orderedAscending }
             }
             return left.id < right.id

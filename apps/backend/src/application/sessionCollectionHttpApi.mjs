@@ -108,9 +108,9 @@ function decodeSessionPageCursor(value) {
   if (!value) return null;
   try {
     const parsed = JSON.parse(Buffer.from(value, "base64url").toString("utf8"));
-    if (typeof parsed?.updatedAt !== "string" || !parsed.updatedAt
+    if (typeof parsed?.sortAt !== "string" || !parsed.sortAt || Object.hasOwn(parsed, "updatedAt")
       || typeof parsed?.id !== "string" || !parsed.id) throw new Error("invalid");
-    return { updatedAt: parsed.updatedAt, id: parsed.id };
+    return { sortAt: parsed.sortAt, id: parsed.id };
   } catch {
     const error = new Error("Invalid Session page cursor.");
     error.code = "INVALID_SESSION_CURSOR";

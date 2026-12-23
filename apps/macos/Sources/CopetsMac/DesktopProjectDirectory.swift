@@ -496,6 +496,7 @@ final class DesktopProjectDirectory: ObservableObject {
                         title: task.title, role: task.mainAgentId, updated: task.updatedAt, status: task.executionStatus,
                         parent: task.parentLogicalSessionId, existing: sameRow ? previous : nil)
                     session.awaitingStartupBinding = rowID?.isEmpty != false
+                    session.sortAt = task.sortAt
                     session.sessionPurpose = task.sessionPurpose
                     session.processingSource = task.processingSource
                     session.hasPendingScheduledWake = task.hasPendingScheduledWake
@@ -582,6 +583,7 @@ final class DesktopProjectDirectory: ObservableObject {
                 title: item.title, role: item.roleId, updated: item.updatedAt, status: item.executionStatus,
                 existing: previous, kind: kind)
             chat.lastMessageAt = item.lastMessageAt
+            chat.sortAt = item.sortAt
             chat.lastAgentMessageSequence = item.lastAgentMessageSequence
             chat.lastReadMessageSequence = max(previous?.lastReadMessageSequence ?? 0, item.lastReadMessageSequence)
             chat.executionTurn = item.executionTurn

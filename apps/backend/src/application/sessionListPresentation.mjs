@@ -8,13 +8,14 @@ export function sortSessionsForList(sessions = []) {
     if (aOrder !== bOrder) {
       return aOrder - bOrder;
     }
-    return String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? ""));
+    return String(b.sortAt ?? "").localeCompare(String(a.sortAt ?? "")) || a.id.localeCompare(b.id);
   });
 }
 
 export function withLastMessageTimestamp(session, persistedMessageAt = null) {
   // Provider output timestamps can advance for every streamed chunk. Only the
-  // canonical formal-message projection (user/final model reply) is a sorting signal.
+  // canonical formal-message projection belongs in lastMessageAt. The Store
+  // maintains sortAt independently, including creation and execution changes.
   return { ...session, lastMessageAt: persistedMessageAt ?? null };
 }
 

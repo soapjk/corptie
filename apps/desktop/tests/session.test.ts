@@ -233,9 +233,14 @@ test('outline handles separate pages, invalid ancestry and cross-project referen
 })
 test('outline orders by activity and keeps an empty project available', () => {
   const model = outline([{id:'p',name:'empty'}], [
-    { id:'a', title:'one', projectId:'q', updatedAt:'2026-10-10' },
-    { id:'b', title:'two', projectId:'q', updatedAt:'2026-10-20' }
+    { id:'c', title:'three', projectId:'q', sortAt:'2026-10-10', updatedAt:'2026-10-31' },
+    { id:'a', title:'one', projectId:'q', sortAt:'2026-10-10', updatedAt:'2026-10-29' },
+    { id:'b', title:'two', projectId:'q', sortAt:'2026-10-20', updatedAt:'2026-10-20' }
   ], 'updated', [])
   assert.deepEqual(model.projects.get('p')?.tasks, [])
-  assert.deepEqual(model.listed.map(s => s.id), ['b','a'])
+  assert.deepEqual(model.listed.map(s => s.id), ['b','a','c'])
+  const pinned = outline([], model.listed, 'updated', [], new Set(['c']))
+  assert.deepEqual(pinned.projects.get('q')?.tasks.map(row => row.id), ['c','b','a'])
+  const partial = outline([], [{ id: 'z', title: 'First' }, { id: 'a', title: 'Second' }], 'standard', [])
+  assert.deepEqual(partial.chats.map(row => row.id), ['z', 'a'])
 })

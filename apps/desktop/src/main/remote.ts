@@ -14,7 +14,7 @@ const session = z.object({ id, title: name, projectId: field, workerSessionId: f
   parentLogicalSessionId: field, parentWorkerSessionId: field, roleId: field,
   lastAgentMessageSequence: z.int().nullish(), lastReadMessageSequence: z.int().nullish(),
   activeScheduledTaskCount: z.int().nullish(), verificationPause: z.object({}).nullish(),
-  executionStatus: field, updatedAt: field, lastMessageAt: field, sessionPurpose: field, shadowOwnerSessionId: field, summary: field, branch: field })
+  executionStatus: field, updatedAt: field, lastMessageAt: field, sortAt: field, sessionPurpose: field, shadowOwnerSessionId: field, summary: field, branch: field })
 const hit = z.object({ id: z.string(), title: name, resourceId: id, kind: z.string(), snippet: field,
   sessionId: id.nullish(), projectId: id.nullish(), archived: z.boolean().optional() }).transform(row => ({ ...row, snippet: row.snippet ?? '' }))
 const control = z.object({ id, name, description: field, status: field, sessionId: field, nextRunAt: field,

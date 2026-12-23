@@ -27,6 +27,14 @@ test("content-only patch does not publish an ordered id replacement", () => {
   assert.ok(patch.updated[0].changedFields.includes("summary"));
 });
 
+test("execution activity alone changes order while progress and metadata do not", () => {
+  const row = session("a", { sortAt: "2026-08-20T01:00:00Z" });
+  const fields = changes => createSessionCollectionPatch([row], [{ ...row, ...changes }],
+    { baseRevision: 1, revision: 2 }).updated[0].changedFields;
+  assert.deepEqual(fields({ sortAt: "2026-08-20T01:01:00Z" }), ["ordering"]);
+  assert.ok(!fields({ progress: 0.5, updatedAt: "2026-08-20T02:00:00Z" }).includes("ordering"));
+});
+
 test("last message timestamp changes invalidate Session list ordering", () => {
   const patch = createSessionCollectionPatch(
     [session("a", { lastMessageAt: "2026-08-20T01:00:00Z" })],

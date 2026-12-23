@@ -299,7 +299,7 @@ export class ProviderEventProjector {
       ? existingTurn?.execution_status
       : null;
     const turnStatus = ["completed", "failed", "cancelled"].includes(priorTurnStatus)
-      ? null : projectedTurnStatus(event, terminalOutcome);
+      ? null : projectedTurnStatus(event, terminalOutcome, existingTurn?.execution_status);
     if (turnStatus && event.turnId) {
       const currentItem = event.payload?.item;
       const finalItem = terminalFinalItem ?? (currentItem?.presentationRole === "final_answer"
@@ -562,7 +562,7 @@ function finiteUsageNumber(value) {
   return Number.isFinite(number) && number >= 0 ? number : null;
 }
 
-function projectedTurnStatus(event, terminalOutcome = null) {
+function projectedTurnStatus(event, terminalOutcome = null, previous = null) {
   if (terminalOutcome) return terminalOutcome.status;
   if (event.type === "execution.notice") return null;
   // Configuration notices belong to the timeline, not to an executing Turn.
@@ -573,6 +573,10 @@ function projectedTurnStatus(event, terminalOutcome = null) {
       && event.payload?.item?.userInput?.isBlocking !== false
       && blockingUserInputMetadata(event.payload?.item?.rawMetadataJSON) !== false)) return "blocked";
   if (event.type.startsWith("interaction.") && event.turnId) return "running";
+  // In-flight output cannot resolve a blocking approval or input request.
+  if (previous === "blocked" && (event.type.startsWith("tool.") || event.type.startsWith("assistant.message."))) {
+    return "blocked";
+  }
   if (event.type === "turn.started" || ITEM_EVENT_TYPES.has(event.type)) return "running";
   return null;
 }

@@ -5,7 +5,7 @@ import XCTest
 
 @MainActor
 final class ConsoleFlatSessionListTests: XCTestCase {
-    func testRecentProjectRowsInterleaveDiscussionAndTasksByLastMessage() throws {
+    func testRecentProjectRowsInterleaveDiscussionAndTasksBySortTime() throws {
         let project = Project(id: "p", workspaceId: "w", name: "P", description: "", status: "active",
             profile: "", tags: [], contributorRoleIds: [], createdAt: "", updatedAt: "")
         func task(_ id: String) -> ConsoleNativeOutlineEntry {
@@ -15,6 +15,7 @@ final class ConsoleFlatSessionListTests: XCTestCase {
         }
         var discussion = try session("discussion", projectID: project.id)
         discussion.lastMessageAt = "2026-12-02"
+        discussion.sortAt = discussion.lastMessageAt
         let rows: [ConsoleNativeOutlineEntry] = [.projectChat(project), task("older"), task("newer")]
         let activity = ["older": "2026-12-01", "newer": "2026-12-03"]
         XCTAssertEqual(ConsoleNativeOutlineEntry.sortedRoots(rows, by: .updated, taskActivity: activity) { _ in discussion }.map(\.id),
@@ -178,6 +179,7 @@ final class ConsoleFlatSessionListTests: XCTestCase {
         let rows = try (0..<9).map { index in
             var value = try session("chat-\(index)")
             value.lastMessageAt = "2026-11-11T00:00:0\(index)Z"
+            value.sortAt = value.lastMessageAt
             return SessionRowModel(session: value)
         }
         let chats = ConsoleFlatSessionList<EmptyView>.partitionedRows(rows, sort: .name).chats
@@ -209,6 +211,7 @@ final class ConsoleFlatSessionListTests: XCTestCase {
         let a = SessionRowModel(session: try session("A"))
         var recent = try session("B")
         recent.lastMessageAt = "2026-11-12T00:00:00Z"
+        recent.sortAt = recent.lastMessageAt
         let b = SessionRowModel(session: recent)
         XCTAssertEqual(ConsoleFlatSessionList<EmptyView>.orderedRows([b, a], sort: .name).map(\.id), ["A", "B"])
         XCTAssertEqual(ConsoleFlatSessionList<EmptyView>.orderedRows([a, b], sort: .updated).map(\.id), ["B", "A"])

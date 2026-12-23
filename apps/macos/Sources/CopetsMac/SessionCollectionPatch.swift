@@ -132,6 +132,7 @@ enum SessionCollectionDiffer {
         }
         if previous.pinned != next.pinned
             || previous.sortOrder != next.sortOrder
+            || previous.sortAt != next.sortAt
             || previous.archived != next.archived
             || previous.lastMessageAt != next.lastMessageAt {
             fields.insert(.ordering)

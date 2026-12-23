@@ -60,7 +60,7 @@ actor ProjectCanvasPlanner {
         for id in orderedIDs {
             guard !Task.isCancelled else { return nil }
             guard let session = lookup.byID[id], !session.isCoordinationShadow else { continue }
-            if let workerSessionID = session.workerSessionId, let date = session.lastMessageAt {
+            if let workerSessionID = session.workerSessionId, let date = session.sortAt {
                 activity[workerSessionID] = max(date, activity[workerSessionID] ?? "")
             }
             guard session.archived != true else { continue }
@@ -73,7 +73,7 @@ actor ProjectCanvasPlanner {
             }
         }
         let orderedChats = request.sort.ordered(chats, id: { $0.id }, title: { $0.title },
-            updatedAt: { $0.updatedAt }, activityAt: { $0.lastMessageAt })
+            sortAt: { $0.sortAt ?? "" }, pinned: { $0.pinned == true })
         next.chats = BotChatGroup<TaskSession>.ordered(orderedChats,
             availableRoleIDs: request.archive || !request.query.isEmpty ? [] : availableRoleIDs,
             key: \.botChatKey, row: { $0 })
@@ -116,8 +116,8 @@ actor ProjectCanvasPlanner {
             }
             guard !visible.isEmpty || (ClientWorkspaceScope.isScoped(projectID) && !request.archive && showAll) else { continue }
             next.projects.append(project)
-            var candidates = request.sort.ordered(visible, id: { $0.id }, title: { $0.title }, updatedAt: { $0.updatedAt },
-                activityAt: { activity[$0.id] }, prioritizesActivity: true)
+            var candidates = request.sort.ordered(visible, id: { $0.id }, title: { $0.title },
+                sortAt: { activity[$0.id] ?? $0.createdAt })
             var seen = Set(candidates.map(\.id))
             var offset = 0
             while offset < candidates.count {

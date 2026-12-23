@@ -25,11 +25,17 @@ export function chatGroups(chats: Session[], bots: ChatBot[], archived: boolean)
   return Array.from(groups.values())
 }
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
-function sorted<T extends { updatedAt?: string }>(rows: T[], order: Order, title: (row: T) => string) {
+function sorted<T extends { id: string }>(rows: T[], order: Order, title: (row: T) => string, time: (row: T) => string | undefined) {
   if (order === 'standard') return rows
-  return [...rows].sort((a,b) => order === 'name' ? collator.compare(title(a), title(b))
-    : (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
+  return [...rows].sort((a,b) => {
+    if (order === 'name') return collator.compare(title(a), title(b))
+    const left = time(a) ?? '', right = time(b) ?? ''
+    // Preserve device order until the inventory has supplied a timestamp.
+    if (!left && !right) return 0
+    return right.localeCompare(left) || a.id.localeCompare(b.id)
+  })
 }
+const sessionsBy = (rows: Session[], order: Order) => sorted(rows, order, s => s.title, s => s.sortAt)
 
 export type Group = { project: Project; unread?: boolean; discussions: Session[]; tasks: Session[] }
 export function outline(projectList: Project[], sessions: Session[], order: Order, custom: string[], pins?: Set<string>) {
@@ -58,7 +64,7 @@ export function outline(projectList: Project[], sessions: Session[], order: Orde
   const children = new Map<string, Session[]>()
   const parents = new Map<string, string>()
   const roots: Session[] = []
-  for (const row of prioritize(sorted(tasks, order, s => s.title))) {
+  for (const row of prioritize(sessionsBy(tasks, order))) {
     const parent = row.parentLogicalSessionId && byLogical.get(row.parentLogicalSessionId)
     if (parent && parent.projectId === row.projectId && parent.id !== row.id) {
       let valid = true
@@ -81,7 +87,7 @@ export function outline(projectList: Project[], sessions: Session[], order: Orde
   const items = [...projects.values()].map(g => g.project)
   if (order === 'standard' && custom.length) items.sort((a,b) =>
     (rank.get(a.id) ?? custom.length) - (rank.get(b.id) ?? custom.length))
-  const groups = sorted(items, order, p => p.name).map(p => projects.get(p.id)!)
-  const listed = sorted([...groups.flatMap(g => g.discussions), ...roots], order, s => s.title)
-  return { groups, chats: prioritize(sorted(chats, order === 'name' ? order : 'updated', s => s.title)), listed: prioritize(listed), projects, children, parents }
+  const groups = sorted(items, order, p => p.name, p => p.updatedAt).map(p => projects.get(p.id)!)
+  const listed = sessionsBy([...groups.flatMap(g => g.discussions), ...roots], order)
+  return { groups, chats: prioritize(sessionsBy(chats, order === 'name' ? order : 'updated')), listed: prioritize(listed), projects, children, parents }
 }

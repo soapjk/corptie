@@ -633,8 +633,8 @@ typealias PadOutlineSort = ProjectOutlineSort
 extension ProjectOutlineSort {
     func projects(_ items: [ClientProject], latestSessionActivity: [String: String] = [:],
                   formalMessagesOnly: Bool = false) -> [ClientProject] {
-        ordered(items, id: { $0.id }, title: { $0.name }, updatedAt: { formalMessagesOnly ? "" : $0.updatedAt },
-                activityAt: { latestSessionActivity[$0.id] })
+        ordered(items, id: { $0.id }, title: { $0.name },
+                sortAt: { latestSessionActivity[$0.id] ?? (formalMessagesOnly ? "" : $0.updatedAt) })
     }
 
     static func filteredWorkerSessions(_ items: [ClientSession], showingArchived: Bool, focusedProjectID: String?,
@@ -661,19 +661,19 @@ extension ProjectOutlineSort {
                 && (term.isEmpty || $0.title.localizedCaseInsensitiveContains(term))
         }
         return ordered(chats + workers, id: { $0.id }, title: { $0.title },
-                       updatedAt: { _ in "" }, activityAt: { $0.lastMessageAt })
+                       sortAt: { $0.sortAt ?? "" }, pinned: { $0.pinned })
     }
 
     func tasks(_ items: [ClientWorkerSession], latestSessionActivity: [String: String] = [:],
                showingArchived: Bool = false) -> [ClientWorkerSession] {
         let visible = items.filter { $0.archived == showingArchived && ($0.sessionPurpose ?? .ordinary) == .ordinary }
-        return ordered(visible, id: { $0.id }, title: { $0.title }, updatedAt: { $0.updatedAt },
-                       activityAt: { latestSessionActivity[$0.id] }, prioritizesActivity: true)
+        return ordered(visible, id: { $0.id }, title: { $0.title },
+                       sortAt: { latestSessionActivity[$0.id] ?? $0.sortAt ?? $0.createdAt ?? "" })
     }
 }
 
-/// Live inventory appends new workers. Index overflow integrations when the
-/// order changes so a read receipt or selection never rescans the whole group.
+/// Index overflow integrations when the order changes so a read receipt
+/// or selection never rescans the whole group.
 struct PadProjectWorkerGroup {
     var count: Int { workers.count }
     private let workers: [ClientSession]
@@ -726,7 +726,7 @@ struct PadDeviceRows {
     init() {}
 
     @MainActor init(workspace: PadWorkspace, sort: PadOutlineSort, searchText: String, showingArchived: Bool,
-                    archivedSessions: [ClientSession], isPhone: Bool, focusedProject: ClientProject?,
+                    archivedSessions: [ClientSession], focusedProject: ClientProject?,
                     expandedParentIDs: Set<String>, creatingSessionIDs: Set<String>) {
         self.init()
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -750,9 +750,7 @@ struct PadDeviceRows {
         if !creating.isEmpty { matching.removeAll { creating.contains($0.id) } }
         let hidden = workspace.cleanup.hiddenWorkerSessionIDs
         if !hidden.isEmpty { matching.removeAll { $0.workerSessionId.map(hidden.contains) == true } }
-        let sorted = isPhone ? workspace.orderedPhoneSessions(matching, sort: sort)
-            : sort.ordered(matching, id: { $0.id }, title: { $0.title },
-                           updatedAt: { $0.updatedAt }, activityAt: { $0.lastMessageAt })
+        let sorted = workspace.orderedSessions(matching, sort: sort)
         let visibleByLogicalID = Dictionary(sorted.map { ($0.logicalSessionId ?? $0.id, $0) },
                                             uniquingKeysWith: { first, _ in first })
         let children = Dictionary(grouping: sorted) { session -> String? in
@@ -784,9 +782,7 @@ struct PadDeviceRows {
         let chats = showingArchived ? [] : workspace.independentSessions.filter {
             !creating.contains($0.id) && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query))
         }
-        visibleChats = isPhone ? workspace.orderedPhoneSessions(chats, sort: sort)
-            : sort.ordered(chats, id: { $0.id }, title: { $0.title },
-                           updatedAt: { $0.updatedAt }, activityAt: { $0.lastMessageAt })
+        visibleChats = sort == .name ? workspace.orderedSessions(chats, sort: sort) : chats
     }
 }
 
@@ -830,7 +826,7 @@ struct PadProjectOrder: Equatable {
                                   project: (T) -> ClientProject, activity: (T) -> String?) -> [T] where T.ID == String {
         if sort != .standard {
             return sort.ordered(items, id: { $0.id }, title: { project($0).name },
-                updatedAt: { phone ? "" : project($0).updatedAt }, activityAt: activity)
+                sortAt: { activity($0) ?? (phone ? "" : project($0).updatedAt) })
         }
         guard !ids.isEmpty else { return items }
         var remaining = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
@@ -1955,9 +1951,13 @@ final class PadWorkspace {
         max(effectiveRecordedFormalMessageActivity(for: session.id), session.lastMessageAt ?? "")
     }
 
-    func orderedPhoneSessions(_ items: [ClientSession], sort: PadOutlineSort) -> [ClientSession] {
-        sort.ordered(items, id: { $0.id }, title: { $0.title }, updatedAt: { _ in "" },
-                     activityAt: { phoneMessageTime($0) })
+    func sessionSortTime(_ session: ClientSession) -> String {
+        max(effectiveRecordedFormalMessageActivity(for: session.id), session.sortAt ?? "")
+    }
+
+    func orderedSessions(_ items: [ClientSession], sort: PadOutlineSort) -> [ClientSession] {
+        sort.ordered(items, id: { $0.id }, title: { $0.title },
+                     sortAt: { sessionSortTime($0) }, pinned: { $0.pinned })
     }
 
     func recordFormalMessageActivity(sessionID: String, messages: [ClientMessage]) {
@@ -2014,26 +2014,10 @@ final class PadWorkspace {
             }
         }
         guard session?.isPersonalChat == true else { return }
-        let updatedIndependent = sortIndependentSessions(independentSessions)
+        let updatedIndependent = orderedSessions(independentSessions, sort: .updated)
         if independentSessions != updatedIndependent {
             independentSessions = updatedIndependent
         }
-    }
-
-    private func sortIndependentSessions(_ items: [ClientSession]) -> [ClientSession] {
-        let enumerated = Array(items.enumerated())
-        return enumerated.sorted { left, right in
-            let leftRecorded = effectiveRecordedFormalMessageActivity(for: left.element.id)
-            let leftAt = max(leftRecorded, left.element.lastMessageAt ?? left.element.updatedAt)
-
-            let rightRecorded = effectiveRecordedFormalMessageActivity(for: right.element.id)
-            let rightAt = max(rightRecorded, right.element.lastMessageAt ?? right.element.updatedAt)
-
-            if leftAt != rightAt {
-                return leftAt > rightAt
-            }
-            return left.offset < right.offset
-        }.map(\.element)
     }
 
     func isSelectedTimeline(_ sessionID: String) -> Bool {
@@ -2500,7 +2484,7 @@ final class PadWorkspace {
         if applySessionUpdates(delta) { return }
         let nextProjects = delta.applying(\.projects, removing: \.projects, to: projects)
         let nextTasks = delta.applying(\.workerSessions, removing: \.workerSessions, to: tasks)
-        let nextSessions = delta.applying(\.sessions, removing: \.sessions, to: sessions)
+        let nextSessions = delta.applying(\.sessions, removing: \.sessions, to: sessions, prependInsertions: true)
         guard nextProjects != nil || nextTasks != nil || nextSessions != nil else { return }
         if let nextProjects { projects = nextProjects }
         if let nextTasks { tasks = nextTasks }
@@ -2646,7 +2630,7 @@ final class PadWorkspace {
                   old.parentLogicalSessionId == row.parentLogicalSessionId, old.lifecycleState == row.lifecycleState,
                   old.sessionKind == row.sessionKind, old.sessionPurpose == row.sessionPurpose,
                   old.archived == row.archived, old.lastMessageAt == row.lastMessageAt,
-                  old.updatedAt == row.updatedAt || row.lastMessageAt != nil || row.sessionKind == "projectChat",
+                  old.sortAt == row.sortAt, old.pinned == row.pinned,
                   old.processingSource == row.processingSource,
                   old.sessionPurpose == .ordinary || old.sessionPurpose == nil else { return false }
         }
@@ -2706,7 +2690,7 @@ final class PadWorkspace {
             return true
         }, by: \.projectId)
         discussionsByProject = Dictionary(grouping: sessions.filter { $0.sessionKind == "projectChat" && $0.projectId != nil }, by: { $0.projectId! })
-        let independent = sortIndependentSessions(sessions.filter { $0.isPersonalChat && !$0.archived })
+        let independent = orderedSessions(sessions.filter { $0.isPersonalChat && !$0.archived }, sort: .updated)
         if independentSessions != independent { independentSessions = independent }
         var execution: [String: String] = [:]
         var activity: [String: TaskSessionActivity] = [:]
@@ -2716,8 +2700,7 @@ final class PadWorkspace {
         var latestActivityByTask: [String: String] = [:]
         for session in sessions where session.sessionPurpose != .coordinationShadow {
             // Include project discussions without letting shadow activity reorder workers.
-            let recorded = effectiveRecordedFormalMessageActivity(for: session.id)
-            let messageAt = max(recorded, session.lastMessageAt ?? "")
+            let messageAt = sessionSortTime(session)
             if !messageAt.isEmpty {
                 if let projectID = session.projectId {
                     latestByProject[projectID] = max(latestByProject[projectID] ?? "", messageAt)
@@ -2733,8 +2716,7 @@ final class PadWorkspace {
             if task.logicalSessionId?.isEmpty == false, let bound = current {
                 let sessionID = bound.id
                 resolvedSessionIDs[task.id] = sessionID
-                let recorded = effectiveRecordedFormalMessageActivity(for: sessionID)
-                let messageAt = max(recorded, bound.lastMessageAt ?? "")
+                let messageAt = sessionSortTime(bound)
                 if !messageAt.isEmpty {
                     latestActivityByTask[task.id] = max(latestActivityByTask[task.id] ?? "", messageAt)
                     latestByProject[task.projectId] = max(latestByProject[task.projectId] ?? "", messageAt)

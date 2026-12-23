@@ -65,7 +65,7 @@ import CorptieConversation
                                                         workerSessionID: "logical:parent", projectID: "project")]
             workspace.rebuildGroups()
             return PadDeviceRows(workspace: workspace, sort: .standard, searchText: "linux", showingArchived: false,
-                archivedSessions: [], isPhone: true, focusedProject: nil, expandedParentIDs: [], creatingSessionIDs: pending)
+                archivedSessions: [], focusedProject: nil, expandedParentIDs: [], creatingSessionIDs: pending)
         }
         let mac = try rows("Mac", [])
         let linux = try rows("Linux", [])
@@ -407,7 +407,7 @@ private actor HierarchyOutlineProbe {
         let cursor = more ? "null" : "\"next\""
         let body = """
         {"schemaVersion":1,"scope":{"projectId":"project","mode":"children","parentLogicalSessionId":"logical:parent","queryHash":"q"},
-        "tasks":[{"id":"logical:\(child)","title":"\(child)","parentWorkerSessionId":"logical:parent","logicalSessionId":"logical:\(child)","projectId":"project",
+        "workerSessions":[{"id":"logical:\(child)","title":"\(child)","parentWorkerSessionId":"logical:parent","logicalSessionId":"logical:\(child)","projectId":"project",
         "lifecycleState":"in_progress","executionStatus":"completed","updatedAt":"now"}],
         "ancestors":[{"id":"logical:parent","logicalSessionId":"logical:parent","title":"parent","projectId":"project",
         "lifecycleState":"in_progress","executionStatus":"completed","updatedAt":"now","resourceVersion":1}],"hasMore":\(!more),"nextCursor":\(cursor)}

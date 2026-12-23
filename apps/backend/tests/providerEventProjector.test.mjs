@@ -182,6 +182,34 @@ const binding = {
   isCurrentRoute: true
 };
 
+test("tool and commentary events cannot advance a blocked Session or its sort time", async () => {
+  const { directory, store, projector } = await fixture();
+  try {
+    function project(type, second) {
+      const time = "2099-01-01T00:00:0" + second + ".000Z";
+      projector.project({ binding, event: event(type, { occurredAt: time, receivedAt: time }) });
+      return store.getSession(binding.sessionId);
+    }
+    project("turn.started", 1);
+    const blocked = project("approval.requested", 2);
+    assert.equal(blocked.executionStatus, "blocked");
+    assert.equal(blocked.sortAt, "2099-01-01T00:00:02.000Z");
+    for (const type of ["tool.started", "tool.progress", "tool.completed", "assistant.message.delta"]) {
+      const row = project(type, 3);
+      assert.equal(row.executionStatus, "blocked");
+      assert.equal(row.sortAt, blocked.sortAt);
+    }
+    const resumed = project("approval.resolved", 4);
+    assert.equal(resumed.executionStatus, "running");
+    assert.equal(resumed.sortAt, "2099-01-01T00:00:04.000Z");
+    assert.equal(project("turn.completed", 5).sortAt, "2099-01-01T00:00:05.000Z");
+    assert.equal(project("tool.progress", 6).sortAt, "2099-01-01T00:00:05.000Z");
+  } finally {
+    await store.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("a structured input request persists as one pending interaction and blocks only its turn", async () => {
   const { directory, store, projector } = await fixture();
   try {

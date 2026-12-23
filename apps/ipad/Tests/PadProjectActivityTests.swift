@@ -69,7 +69,7 @@ struct PadProjectActivityTests {
         workspace.sessions = try decoder.decode([ClientSession].self, from: Data("""
         [{"id":"session:shadow-row","workerSessionId":"session:owner","logicalSessionId":"session:shadow",
           "shadowOwnerSessionId":"session:owner","sessionKind":"worker","title":"Shadow","projectId":"w",
-          "executionStatus":"running","lastAgentMessageSequence":9,"lastMessageAt":"2026-12-22","updatedAt":"now"}]
+          "executionStatus":"running","lastAgentMessageSequence":9,"lastMessageAt":"2026-12-22","sortAt":"2026-12-22","updatedAt":"now"}]
         """.utf8))
         workspace.rebuildGroups()
         #expect(workspace.tasksByProject["w"]?.first?.id == "session:owner")
@@ -81,7 +81,7 @@ struct PadProjectActivityTests {
 
         workspace.sessions.append(try decoder.decode(ClientSession.self, from: Data("""
         {"id":"session:public-row","workerSessionId":"session:owner","sessionKind":"worker",
-         "title":"Worker","projectId":"w","executionStatus":"running","lastMessageAt":"2026-12-21","updatedAt":"now"}
+         "title":"Worker","projectId":"w","executionStatus":"running","lastMessageAt":"2026-12-21","sortAt":"2026-12-21","updatedAt":"now"}
         """.utf8)))
         workspace.rebuildGroups()
         #expect(workspace.sessionIDByWorkerSessionID["session:owner"] == "session:public-row")
@@ -205,10 +205,10 @@ struct PadProjectActivityTests {
         """.utf8))
 
         workspace.sessions = try decoder.decode([ClientSession].self, from: Data("""
-        [{"id":"s1","title":"Task 1 Session","projectId":"w1","workerSessionId":"t1","executionStatus":"running","lastMessageAt":"2026-09-01","updatedAt":"2026-09-01"},
-         {"id":"s2","title":"Task 2 Session","projectId":"w2","workerSessionId":"t2","executionStatus":"running","lastMessageAt":"2026-09-02","updatedAt":"2026-09-02"},
-         {"id":"chat1","title":"Chat 1","executionStatus":"complete","lastMessageAt":"2026-09-01","updatedAt":"2026-09-01"},
-         {"id":"chat2","title":"Chat 2","executionStatus":"complete","lastMessageAt":"2026-09-02","updatedAt":"2026-09-02"}]
+        [{"id":"s1","title":"Task 1 Session","projectId":"w1","workerSessionId":"t1","executionStatus":"running","lastMessageAt":"2026-09-01","sortAt":"2026-09-01","updatedAt":"2026-09-01"},
+         {"id":"s2","title":"Task 2 Session","projectId":"w2","workerSessionId":"t2","executionStatus":"running","lastMessageAt":"2026-09-02","sortAt":"2026-09-02","updatedAt":"2026-09-02"},
+         {"id":"chat1","title":"Chat 1","executionStatus":"complete","lastMessageAt":"2026-09-01","sortAt":"2026-09-01","updatedAt":"2026-09-01"},
+         {"id":"chat2","title":"Chat 2","executionStatus":"complete","lastMessageAt":"2026-09-02","sortAt":"2026-09-02","updatedAt":"2026-09-02"}]
         """.utf8))
 
         workspace.rebuildGroups()
@@ -329,7 +329,7 @@ struct PadProjectActivityTests {
         {"id":"t3","title":"Task 3","projectId":"w1","lifecycleState":"active","executionStatus":"running","logicalSessionId":"logical:three","currentSessionId":"s3","updatedAt":"2026-09-01"}
         """.utf8))
         let workerSession = try decoder.decode(ClientSession.self, from: Data("""
-        {"id":"s3","logicalSessionId":"logical:three","sessionKind":"worker","title":"Task 3 Session","projectId":"w1","executionStatus":"running","lastMessageAt":"2026-10-04T15:00:00Z","updatedAt":"2026-10-04T15:00:00Z"}
+        {"id":"s3","logicalSessionId":"logical:three","sessionKind":"worker","title":"Task 3 Session","projectId":"w1","executionStatus":"running","lastMessageAt":"2026-10-04T15:00:00Z","sortAt":"2026-10-04T15:00:00Z","updatedAt":"2026-10-04T15:00:00Z"}
         """.utf8))
         workspace.tasks.append(unboundTask)
         workspace.sessions.append(workerSession)
@@ -340,8 +340,48 @@ struct PadProjectActivityTests {
 }
 
 extension PadProjectActivityTests {
-    @Test(arguments: [false, true])
-    func discussionAndTasksBeyondFirstPageRemainSearchable(phone: Bool) throws {
+    @Test func newestRunningWorkerEntersCollapsedPreviewOnInsertAndKeepsItsPlaceThroughProgress() throws {
+        let workspace = PadWorkspace()
+        func worker(_ id: String, _ status: String, _ time: String) -> [String: String] {
+            ["id": id, "sessionKind": "worker", "workerSessionId": "task:\(id)", "projectId": "p",
+             "title": id, "executionStatus": status, "sortAt": time, "updatedAt": time]
+        }
+        func apply(_ revision: Int, _ sessions: [[String: String]], reset: Bool = false) throws {
+            let projects = reset ? [["id":"p", "name":"Project", "status":"active", "updatedAt":"now"]] : []
+            let payload: [String: Any] = ["reset": reset, "baseRevision": revision - 1, "revision": revision,
+                "upserts": ["projects": projects, "workerSessions": [], "sessions": sessions],
+                "deletes": ["projects": [], "workerSessions": [], "sessions": []]]
+            try workspace.applyInventory(JSONDecoder().decode(ClientInventoryDelta.self,
+                from: JSONSerialization.data(withJSONObject: payload)))
+        }
+        func preview(_ sort: PadOutlineSort = .initial) -> [String]? {
+            let rows = PadDeviceRows(workspace: workspace, sort: sort, searchText: "", showingArchived: false,
+                archivedSessions: [], focusedProject: nil, expandedParentIDs: [], creatingSessionIDs: [])
+            return rows.workersByProject["p"]?.rows(showsAll: false, selection: nil, unreadIDs: []).items.map(\.id)
+        }
+        var old = (0..<8).map { worker("row\($0)", "completed", "2026-12-19T08:00:0\($0)Z") }
+        for i in old.indices { old[i]["lastMessageAt"] = old[i]["sortAt"] }
+        try apply(1, old, reset: true)
+        let new = worker("new", "running", "2026-12-19T09:00:00Z")
+        try apply(2, [new])
+        #expect(preview() == ["new", "row7", "row6", "row5", "row4"])
+        #expect(preview(.standard) == ["new", "row0", "row1", "row2", "row3"])
+        let version = workspace.outlineRevision
+        old[0]["updatedAt"] = "2026-12-19T10:00:00Z"
+        try apply(3, [old[0]])
+        #expect(workspace.outlineRevision == version)
+        #expect(preview()?.first == "new")
+        old[0]["executionStatus"] = "running"
+        old[0]["sortAt"] = "2026-12-19T10:01:00Z"
+        try apply(4, [old[0]])
+        #expect(preview() == ["row0", "new", "row7", "row6", "row5"])
+        #expect(preview(.standard) == ["new", "row0", "row1", "row2", "row3"])
+        try apply(5, old + [new], reset: true)
+        #expect(preview()?.first == "row0")
+    }
+
+    @Test(arguments: [PadOutlineSort.standard, .updated])
+    func discussionAndTasksBeyondFirstPageRemainSearchable(sort: PadOutlineSort) throws {
         let workspace = PadWorkspace()
         let rows = (0..<1000).map { i in
             ["id":"row\(i)", "sessionKind":"worker", "workerSessionId":"task:\(i)", "projectId":"p",
@@ -358,8 +398,8 @@ extension PadProjectActivityTests {
         try workspace.applyInventory(JSONDecoder().decode(ClientInventoryDelta.self,
             from: JSONSerialization.data(withJSONObject: initial)))
         func visible(_ query: String) -> PadDeviceRows {
-            PadDeviceRows(workspace: workspace, sort: .standard, searchText: query, showingArchived: false,
-                          archivedSessions: [], isPhone: phone, focusedProject: nil, expandedParentIDs: [], creatingSessionIDs: [])
+            PadDeviceRows(workspace: workspace, sort: sort, searchText: query, showingArchived: false,
+                          archivedSessions: [], focusedProject: nil, expandedParentIDs: [], creatingSessionIDs: [])
         }
         let all = visible("")
         #expect(all.workersByProject["p"]?.count == 1000)

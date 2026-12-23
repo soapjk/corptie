@@ -32,6 +32,7 @@ export function verifyStartupSchema(db, version) {
   // adds fields that the current INSERT cannot reference until the last step.
   if (version < EXPECTED_SCHEMA_VERSION) return;
   try {
+    if (version >= 50) db.get("EXPLAIN SELECT sort_at FROM sessions WHERE deleted_at IS NULL ORDER BY sort_at DESC,id");
     if (version >= SESSION_IDENTITY_VERSION) {
       if (db.get(`SELECT 1 FROM sqlite_schema WHERE name IN ('tasks','task_presentation','task_start_sessions',
           'task_start_title_inputs','legacy_session_resolution','scheduled_session_tasks') LIMIT 1`))

@@ -7,6 +7,7 @@ export type Boot = { host: Host; floating: string | null; platform: string; labe
 export type TitleDevice = { id: string; name: string; icon?: string }
 export type Project = { id: string; name: string; device?: TitleDevice; canCreate?: boolean; maintenanceBranch?: string; maintenanceBranchIsMain?: boolean; icon?: string; updatedAt?: string }
 export type Session = {
+  sortAt?: string
   id: string; title: string; projectId?: string | null; workerSessionId?: string | null
   roleId?: string
   unreadThrough?: number; unread?: boolean; scheduled?: number; paused?: boolean; device?: TitleDevice; summary?: string; summaryOnly?: boolean; executionStatus?: string; updatedAt?: string; sessionKind?: string; branch?: string

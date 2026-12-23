@@ -133,6 +133,7 @@ struct TaskSession: Identifiable, Codable, Equatable, Sendable {
     let suggestedPrompt: String?
     let activityStatus: String?
     var updatedAt: String
+    var sortAt: String? = nil
     var lastMessageAt: String? = nil
     var lastAgentMessageSequence: Int? = nil
     var lastReadMessageSequence: Int? = nil
@@ -275,6 +276,7 @@ struct TaskSession: Identifiable, Codable, Equatable, Sendable {
         case activityStatus
         case updatedAt
         case lastMessageAt
+        case sortAt
         case lastAgentMessageSequence
         case lastReadMessageSequence
         case timelineRevision
@@ -338,6 +340,7 @@ extension TaskSession {
         activityStatus = try values.decodeIfPresent(String.self, forKey: .activityStatus)
         updatedAt = try values.decode(String.self, forKey: .updatedAt)
         lastMessageAt = try values.decodeIfPresent(String.self, forKey: .lastMessageAt)
+        sortAt = try values.decodeIfPresent(String.self, forKey: .sortAt)
         lastAgentMessageSequence = try values.decodeIfPresent(Int.self, forKey: .lastAgentMessageSequence)
         lastReadMessageSequence = try values.decodeIfPresent(Int.self, forKey: .lastReadMessageSequence)
         timelineRevision = try values.decodeIfPresent(Int.self, forKey: .timelineRevision)
