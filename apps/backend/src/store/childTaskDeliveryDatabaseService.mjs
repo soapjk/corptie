@@ -177,7 +177,19 @@ export class ChildTaskDeliveryDatabaseService {
   }
   reclaimChild(workerSessionId){return this.effect('child.reclaim',{workerSessionId},{workerSessionId});}
   scheduleCleanupRetry(){/* Failed external deletion requires its original owner receipt; never blind timer replay. */}
-  onShadowBlocked(operation){return this.effect('child.shadow_blocked',{operationId:operation.operationId,updatedAt:operation.updatedAt},{operationId:operation.operationId,updatedAt:operation.updatedAt});}
+  onShadowBlocked(operation,signal=null) {
+    const input={operationId:operation.operationId,updatedAt:operation.updatedAt};
+    return this.effect("child.shadow_blocked",input,signal ? {...input,signal} : input);
+  }
+  repairChanged(parentId,workerSessionId,dispatchId,signal) {
+    // Reuse the original delivery's subscription. The repair is useful before
+    // its own merge can acquire the same target.
+    const rows=this.store.selectAll(`SELECT o.operation_id FROM child_session_delivery_operations o
+      JOIN session_coordination_dispatches d ON d.dispatch_id=json_extract(o.progress_json,'$.conflictRepair.dispatchId')
+      WHERE o.parent_worker_session_id=? AND o.state='waiting' AND o.error_code='CHILD_DELIVERY_CONFLICT_BLOCKED'
+        AND (d.dispatch_id=? OR d.target_worker_session_id=?)`,[parentId,dispatchId,workerSessionId]);
+    for (const row of rows) this.onShadowBlocked(this.getOperation(row.operation_id),{dispatchId,signal});
+  }
   prepareCapture(workerSessionId){
     const task=this.store.getWorkerSession(workerSessionId),parent=task?.parent_logical_session_id&&this.store.getWorkerSession(task.parent_logical_session_id);
     if(!task||!parent||parent.project_id!==task.project_id||!this.parentAllowsChildCleanup(parent,task)||task.archived||task.deletion_status)throw failure('CHILD_DELIVERY_SCOPE_INVALID','子任务或父任务已不可用。');
@@ -221,6 +233,8 @@ export class ChildTaskDeliveryDatabaseService {
     if(review.report_id!==expected.report_id||review.updated_at!==expected.updated_at||!this.reviewMatchesLatestDispatch(review))throw failure('SHADOW_REVIEW_CHANGED','影子验收依据已变化。');
     this.store.db.run('UPDATE coordination_shadow_reclamation SET last_error=NULL WHERE worker_session_id=?',[workerSessionId]);
     const operation=this.repository.createFromApproval({operationId:`${review.report_id}:${workerSessionId}`},snapshot,{type:'shadow_session',id:review.shadow_session_id});
+    if (operation.snapshot.git?.headOid)
+      this.repairChanged(operation.parentWorkerSessionId,workerSessionId,null,[operation.operationId,operation.snapshot.git.headOid]);
     this.wake(operation.operationId);return operation;
   }
   preparationFailed(workerSessionId,error){
@@ -371,6 +385,8 @@ export class ChildTaskDeliveryDatabaseService {
     if(Object.keys(patch).some(key=>!['state','phase','snapshot','progress','errorCode','errorMessage'].includes(key)))throw failure('CHILD_DELIVERY_PATCH_INVALID','Invalid delivery transition.');
     if(!['blocked','waiting'].includes(patch.state)&&['running','waiting'].includes(current?.state))this.assertAuthority(operation.operationId);
     const next=this.repository.advanceOperation(operation,patch);
+    if (next.snapshot.git?.headOid!==current.snapshot.git?.headOid || next.state==="superseded")
+      this.repairChanged(next.parentWorkerSessionId,next.workerSessionId,null,[next.operationId,next.revision,next.state]);
     let reclaimPending = false;
     if (next.state === "completed" && next.progress.purpose === "deliver_only") {
       const request = this.store.selectOne("SELECT * FROM child_reclamation_receipts WHERE operation_id=? AND completed_at IS NULL",[next.operationId]);

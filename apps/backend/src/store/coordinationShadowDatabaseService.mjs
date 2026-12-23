@@ -4,6 +4,9 @@ import { closeoutPolicy, latestWorkDispatch, matchesReviewedResult } from "./sto
 import { isMainThread } from "node:worker_threads";
 import { childManagementRelation } from "../application/childManagementRoute.mjs";
 import { coordinationDelegation } from "../domain/coordinationDelegation.mjs";
+import { messageDomainHandlers } from "./messageDomainCommands.mjs";
+import { projectWorkspaceDataHandlers } from "./projectWorkspaceDataCommands.mjs";
+import { readConflictDecisionWait } from "./projectWorkspaceDataQueries.mjs";
 import { randomUUID } from "node:crypto";
 import { assertChildAutomationAllowed, manualChildHold } from "../application/manualChildStop.mjs";
 import { RESTART_INTERRUPTION } from "../store/startupExecutionRepair.mjs";
@@ -11,8 +14,9 @@ import { matchesDeliveryJob, waitingForConflictRepair } from "../domain/childDel
 import { ChildTaskDeliveryRepository } from "./repositories/childTaskDeliveryRepository.mjs";
 import { verificationPauseForPlan } from "./verificationBudgetDatabaseService.mjs";
 
-function deliveryBlockKey({operationId, errorCode, conflictNoticeId}) {
-  return `delivery-blocked:${operationId}:${errorCode}` + (conflictNoticeId ? ":" + conflictNoticeId : "");
+function deliveryBlockKey({operationId, errorCode, conflictNoticeId,repair}) {
+  return `delivery-blocked:${operationId}:${errorCode}` + (conflictNoticeId ? ":" + conflictNoticeId : "")
+    + (repair ? ":" + JSON.stringify([repair.dispatchId,repair.status,repair.headOid,repair.replacementId]) : "");
 }
 
 const fail = (code, message = code) => { throw Object.assign(new Error(message), { code, statusCode: 409 }); };
@@ -283,7 +287,7 @@ export class CoordinationShadowDatabaseService {
   }
   // Only host results can be reviewed. Never substitute another Turn's final
   // message, including a subsequent send to the same TaskSession.
-  reviewTarget(dispatchId, parentId, messageId = null) {
+  reviewTarget(dispatchId, parentId, messageId = null, recovering = false) {
     const row=this.store.selectOne(`SELECT d.*,o.session_id,o.target_turn_id,i.id AS final_id
       FROM session_coordination_dispatches d JOIN agent_operations o ON o.operation_id=d.operation_id
       JOIN logical_sessions t ON t.logical_session_id=d.target_worker_session_id AND ${ordinaryWorker()} AND t.parent_logical_session_id=d.parent_worker_session_id AND t.legacy_session_id=o.session_id
@@ -291,14 +295,15 @@ export class CoordinationShadowDatabaseService {
         WHERE recent.session_id=o.session_id AND recent.turn_id=o.target_turn_id AND recent.type='agentMessage'
         AND COALESCE(recent.presentation_role,'') NOT IN ('commentary','reasoning')
         ORDER BY recent.created_at DESC,recent.id DESC LIMIT 1)
-      WHERE d.dispatch_id=? AND d.parent_worker_session_id=? AND d.status='completed'
+      WHERE d.dispatch_id=? AND d.parent_worker_session_id=? AND (d.status='completed'
+        OR (?=1 AND d.status='blocked' AND d.error_code='CHILD_REVIEW_FAILED'))
         AND o.status='completed' AND COALESCE(i.status,'completed')='completed'
         AND t.archived=0 AND t.deletion_status IS NULL
         AND (? IS NULL OR (d.report_message_id=? AND EXISTS (
           SELECT 1 FROM coordination_result_receipts r WHERE r.dispatch_id=d.dispatch_id
           AND r.mailbox_message_id=d.report_message_id AND r.execution_session_id=o.session_id
           AND r.turn_id=o.target_turn_id AND r.final_message_id=i.id)))
-      ORDER BY i.created_at DESC,i.id DESC LIMIT 1`,[dispatchId,parentId,messageId,messageId]);
+      ORDER BY i.created_at DESC,i.id DESC LIMIT 1`,[dispatchId,parentId,Number(recovering),messageId,messageId]);
     if (!row || latestWorkDispatch(this.store,row.target_worker_session_id)?.dispatch_id!==dispatchId
         || manualChildHold(this.store,row.target_worker_session_id)) return null;
     const policy=closeoutPolicy(this.store,row);
@@ -405,9 +410,11 @@ export class CoordinationShadowDatabaseService {
     if (!context) return null;
     const idempotencyKey = deliveryBlockKey(context);
     authorization.idempotencyKey = idempotencyKey;
+    if (context.conflictNoticeId) authorization.conflictNoticeId=context.conflictNoticeId;
     const existing = this.store.selectOne(`SELECT * FROM session_mailbox_messages WHERE source_type='background'
       AND source_id=? AND recipient_session_id=? AND json_extract(authorization_json,'$.idempotencyKey')=?`,
       [operation.operationId, target.sessionId, idempotencyKey]);
+    if (!existing && context.repair?.status==="waiting") return null;
     if (existing) {
       // The notice is immutable. A later host may phrase it differently; the
       // planner reads the current job diagnostic separately when it runs.
@@ -473,14 +480,26 @@ export class CoordinationShadowDatabaseService {
         || resolver.archived || resolver.deletion_status || operation.parentWorkerSessionId !== review.main_session_id
         || !coordinationDelegation(this.store, actor.id, {summaryCapability:"deliver_children"})
         || !matchesReviewedResult(this.store, review)) return null;
-      for (const id of [review.main_session_id, workerSessionId, resolver.id]) {
-        const plan = this.store.records.executionChecklist.currentPlan(id);
-        const runtime = plan && this.checklists.repository.runtime(plan.planId);
-        if (runtime?.pauseReason === "user" || runtime?.state === "cancelled" ||
-          verificationPauseForPlan(this.store, plan ?? {workerSessionId:id, logicalSessionId:id}, runtime ?? {})) return null;
+      const parentId=review.main_session_id;
+      const {latestDispatchId}=JSON.parse(review.recovery_json);
+      const links=this.checklists.repository.assignments(parentId,[latestDispatchId],{ownerId:parentId});
+      const related=new Set(links.map(link=>link.planId));
+      const dispatch=this.store.selectOne("SELECT operation_id FROM session_coordination_dispatches WHERE dispatch_id=?",[latestDispatchId]);
+      for (const [id,instruction] of [[workerSessionId,dispatch.operation_id],[resolver.id,resolution.instructionId]]) {
+        if (instruction) related.add(this.checklists.repository.planIdForInstruction(id,instruction));
       }
+      for (const planId of related) {
+        if (!planId) continue;
+        const runtime=this.checklists.repository.runtime(planId);
+        if (runtime?.pauseReason || runtime?.state==="cancelled") return null;
+      }
+      for (const id of [parentId,workerSessionId,resolver.id]) {
+        if (manualChildHold(this.store,id) || verificationPauseForPlan(this.store,{workerSessionId:id,logicalSessionId:id},{})) return null;
+      }
+      const link=operation.progress.conflictRepair;
+      const dependency=link?.noticeId===notice.id ? this.repairEvidence(operation,link.dispatchId) : null;
       return {...diagnostic, gitJobId:jobId, conflictNoticeId:notice.id, conflictSessionId:resolver.id,
-        conflictStepId:notice.stepId, errorMessage:notice.body};
+        ...(dependency && {repair:dependency}), conflictStepId:notice.stepId, errorMessage:notice.body};
     }
     if (!git || !jobId || phase !== "code" || !["CHILD_DELIVERY_GIT_PAUSED","UNTRACKED_MERGE_DECISION_REQUIRED"].includes(errorCode)) return diagnostic;
     const job = this.store.getWorktreeIntegrationJob(jobId), plan = job?.details?.plan;
@@ -500,6 +519,84 @@ export class CoordinationShadowDatabaseService {
     return { ...diagnostic, gitJobId: job.id, gitStatus: job.status, gitPhase: job.phase,
       conflictFiles: item.conflictFiles ?? [], recoveryAction: job.phase === "conflict" && item.mergeStatus === "conflict"
         ? "在工作树管理中打开此集成作业，选择「在会话中解决冲突」，或手动解决后重试原作业。" : null };
+  }
+  repairEvidence(operation,dispatchId) {
+    const row=this.store.selectOne(`SELECT * FROM session_coordination_dispatches WHERE dispatch_id=?
+      AND parent_worker_session_id=? AND json_extract(request_json,'$.action') IN ('create','send')`,
+      [dispatchId,operation.parentWorkerSessionId]);
+    if (!row || row.target_worker_session_id===operation.workerSessionId) return {dispatchId,status:"unavailable"};
+    const workerSessionId=row.target_worker_session_id;
+    const result={dispatchId,workerSessionId};
+    if (["cancelled","failed","blocked","waiting_input"].includes(row.status))
+      return {...result,status:row.status,reason:row.error_message};
+    const latest=workerSessionId && latestWorkDispatch(this.store,workerSessionId);
+    if (latest && latest.dispatch_id!==dispatchId) return {...result,status:"superseded",replacementId:latest.dispatch_id};
+    if (row.status!=="completed") return {...result,status:"waiting"};
+    const review=this.store.selectOne("SELECT * FROM coordination_shadow_reclamation WHERE worker_session_id=? AND shadow_session_id=?",
+      [workerSessionId,operation.actor.id]);
+    const delivery=review && matchesReviewedResult(this.store,review) && this.store.selectOne(`SELECT snapshot_json,state
+      FROM child_session_delivery_operations WHERE child_worker_session_id=? AND parent_worker_session_id=? AND approval_operation_id=?
+      ORDER BY rowid DESC LIMIT 1`,[workerSessionId,operation.parentWorkerSessionId,review.report_id+":"+workerSessionId]);
+    if (delivery?.state==="superseded") return {...result,status:"superseded"};
+    if (!review && this.store.selectOne(`SELECT 1 FROM child_session_delivery_operations
+        WHERE child_worker_session_id=? AND parent_worker_session_id=? AND state='superseded'
+          AND json_extract(progress_json,'$.withdrawal.previousDispatchId')=?`,
+        [workerSessionId,operation.parentWorkerSessionId,dispatchId])) return {...result,status:"cancelled"};
+    const git=delivery && JSON.parse(delivery.snapshot_json).git;
+    if (git?.headOid && git.repositoryId===operation.snapshot.git.repositoryId &&
+        git.parentWorktreeId===operation.snapshot.git.parentWorktreeId && !manualChildHold(this.store,workerSessionId))
+      return {...result,status:"ready",headOid:git.headOid};
+    return {...result,status:"completed"};
+  }
+
+  linkRepair(block,dispatchId,delivery) {
+    const operation=delivery.getOperation(block.operationId);
+    const repair=this.repairEvidence(operation,dispatchId);
+    if (repair.status==="unavailable" || block.repair?.dispatchId===dispatchId && repair.status!=="waiting")
+      fail("CONFLICT_REPAIR_INVALID","修复派发已结束或不属于当前父会话，请核对原结果。");
+    const next=delivery.repository.advanceOperation(operation,{progress:{...operation.progress,
+      conflictRepair:{noticeId:block.conflictNoticeId,dispatchId}}});
+    if (repair.status!=="waiting") delivery.onShadowBlocked(next,repair);
+    return repair;
+  }
+
+  resumeConflict(block,plan) {
+    const job=this.store.getWorktreeIntegrationJob(block.gitJobId);
+    const {decisionNotice,...resolution}=job.details.conflictResolution;
+    const sessionId=resolution.sessionId;
+    const route=this.store.getLogicalSession(resolution.workerSessionId);
+    const session=this.store.getSession(sessionId);
+    if (resolution.instructionId) {
+      const wait=readConflictDecisionWait(this.store,resolution.workerSessionId,sessionId,resolution.instructionId);
+      if (wait?.kind!=="blocked" || wait.stepId!==decisionNotice.stepId || wait.question!==decisionNotice.body)
+        fail("SHADOW_DELIVERY_EVENT_RETIRED","该冲突处理步骤的阻塞条件已变化。");
+    }
+    if (decisionNotice.id!==block.conflictNoticeId || route?.legacySessionId!==sessionId ||
+        route.activeBinding?.state!=="active" || !session?.agentId || route.transitionState ||
+        this.store.hasUnsettledSessionTurn(sessionId) || this.store.selectOne(`SELECT 1 FROM agent_operations
+          WHERE session_id=? AND status IN ('running','queued')`,[sessionId]) ||
+        this.store.selectOne("SELECT 1 FROM session_items WHERE session_id=? AND type='userInput' AND status IN ('pending','dispatching')",[sessionId]))
+      fail("CONFLICT_RESOLVER_BUSY","原冲突处理会话已有执行或待答问题，已保留现场。");
+    const operation=new ChildTaskDeliveryRepository(this.store).getOperation(block.operationId);
+    const repair=plan.repairDispatchId && this.repairEvidence(operation,plan.repairDispatchId);
+    if (block.repair && block.repair.dispatchId!==plan.repairDispatchId && ["ready","waiting"].includes(block.repair.status))
+      fail("CONFLICT_REPAIR_INVALID","请继续已关联的修复派发。");
+    if (repair && repair.status!=="ready") fail("CONFLICT_REPAIR_NOT_READY","修复尚无匹配当前交付的固定版本。");
+    const messageId=`integration-repair:${job.id}:${decisionNotice.id}`, deliveryId="delivery:"+messageId;
+    const text=[`在原工作树继续合入作业 ${job.id}，保留已解决的冲突。只处理当前技术阻塞及原定验证。不得改写目标工作树或整支合入其他分支。`,
+      ...(repair ? [`只读取已评审的修复版本 ${repair.headOid} 所需内容。`] : []),
+      "汇总影子会话的修复说明不增加授权范围。",plan.reply].join("\n");
+    const source={type:"worktree-integration",localVisibility:"normal",messageId,deliveryId,
+      conflictNoticeId:decisionNotice.id,jobId:job.id,shadowSessionId:operation.actor.id,deliveryOperationId:operation.operationId};
+    const receipt=messageDomainHandlers.admitUserMessage(this.store,{messageId,deliveryId,sessionId,binding:route.activeBinding,
+      agentId:session.agentId,title:"继续冲突处理",source,text,content:{text,images:[]},createdAt:new Date().toISOString()});
+    if (receipt.task?.sessionId!==sessionId || receipt.task.operationId!==messageId ||
+        receipt.delivery?.bindingId!==route.activeBinding.bindingId || !["queued","running"].includes(receipt.task.status))
+      fail("CONFLICT_REPAIR_RECEIPT_INVALID","原冲突处理指令未获有效接单回执。");
+    projectWorkspaceDataHandlers.transitionWorktreeIntegrationJob(this.store,job,{
+      phase:"conflict_resolution_running",details:{...job.details,conflictResolution:{...resolution,instructionId:messageId}},
+      auditEvent:"conflict_repair_admitted",auditData:{messageId,noticeId:decisionNotice.id}});
+    return {sessionId,operationId:messageId};
   }
   validateDeliveryEvent(row, authorization) {
     if (!this.deliveryBlockContext(row, authorization)) fail("SHADOW_DELIVERY_EVENT_RETIRED");

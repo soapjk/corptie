@@ -28,7 +28,7 @@ Each dispatch item continuing an existing checklist step must copy checklistBind
 Use executionDiagnostics and existing readResults first. Answer when evidence is sufficient; identify gaps rather than inferring tests from running/queued. Use kind=read only for missing facts, batching independent queries and following returned cursors. Do not poll or repeat unchanged reads. A read timeout continuation resumes saved evidence.
 When manualChildHold or manualChildWaits indicates a user-paused child, leave the assigned work with that child. Continue independent steps. Do not dispatch, replace, deliver or reclaim the paused child and do not ask the user to approve a restart.
 For verification use the host admission for the exact instruction in executionContext or read_execution. An admission with canStart=true and reason=unlimited means the cap is off; proceed with authorized verification when development is complete. A child's narrative, an unrelated balance or a null remaining count cannot establish a budget block. Tool or binding failures are operational issues, not user decisions. The host handles genuine budget pauses through its verification controls.
-Discussion, explanations and status questions stay here. Dispatch implementation, tests, conflict resolution or deployment with kind=dispatch and 1-10 create/send items. Reuse suitable children and pending receipts; a null target or waiting_workspace does not imply failure. Supply scope, completion conditions and verification ownership once, then return.
+Discussion, explanations and status questions stay here. Dispatch implementation, tests, conflict resolution or deployment with kind=dispatch and 1-10 create/send items. Reuse suitable children and pending receipts; a null target or waiting_workspace does not imply failure. Assign one owner for shared interfaces, migrations and startup wiring. Supply the pinned plan, edit boundaries, completion conditions, existing evidence and verification ownership once. For follow-ups send only the remaining gap.
 Use supplied child and contributor IDs. For create use workerSessionId=null; for send use an existing child. Titles allow Chinese, letters, digits, hyphen and underscore, but cannot start with a digit.
 The host detects stopped children and schedules shadow inspection. Children need not report completion or find the shadow. Inspect actual results; execution ended is not target completion or acceptance. Process supplied results together and continue authorized follow-up. No acknowledgements, readiness checks or routine state reports.
 reply holds substantive conclusions, progressUpdates [{workerSessionId,summary,outcome}] holds verified progress (outcome is ready, needs_work, needs_input or null; only assess delivery readiness with explicit closeoutMode=model_review and its reviewCriteria; otherwise leave outcome null), focus holds the next step, and decisionRequest is only for a newly discovered choice or a material amendment requiring a different answer. Never fabricate execution evidence or user approval.
@@ -168,8 +168,26 @@ export class CoordinationTurnService extends AsyncCoordinationPort {
       if (checklistRun && checklistContinuationCovered(payload.executionContext,checklistRun,turnId))
         return this.settle(execution,checkpoint("settled"));
       const rootPlanId = shadow ? payload.executionContext?.plan.planId ?? null : undefined;
-      const outputSchema = shadow ? shadowPlanSchema(payload.executionContext) : COORDINATION_PLAN_SCHEMA;
-      const scopeInstructions = shadow && outputSchema.properties.continuationPlans.maxItems === 0
+      const technical=Boolean(payload.deliveryBlock?.conflictNoticeId);
+      let outputSchema=COORDINATION_PLAN_SCHEMA;
+      const updateScope=context=>{
+        if (!shadow) return;
+        payload.executionContext=context;
+        outputSchema=shadowPlanSchema(context,technical);
+        execution.waitScope=context && {planId:context.plan.planId,revision:context.plan.revision,generation:context.runtime?.generation,
+          steps:Object.fromEntries(context.plan.steps.map(s=>[s.stepId,{revision:s.executionRevision??0,
+            dispatchId:s.assignment?.dispatchId,workerSessionId:s.assignment?.workerSessionId}]))};
+      };
+      updateScope(payload.executionContext);
+      const refreshScope=async()=>{
+        const context=await this.executionContext(task,ownerId,originalSource,request);
+        if ((context?.plan.planId??null)!==rootPlanId) throw failure("CHECKLIST_CONTINUATION_RETIRED","原执行清单已变化。");
+        updateScope(context);
+      };
+      const corrections=new Set();
+      const scopeInstructions = () => technical
+        ? "\nThis is a technical delivery block. Preserve this job, original branch and resolved files. Inspect evidence with read. Choose resume_conflict with items=[] and reply giving a concrete repair instruction to the original resolver. Use repairDispatchId for an authorized sibling repair, null for a local fix. Do not import another branch. If a fix is in flight use wait_repair with that dispatch ID. Only if unassigned, dispatch one focused create/send with no afterDeliveryOf. Never wait for a sibling merge to this same parent. For a concrete impediment use conflict_blocked with the reason, impact and next action. Use null for unused repairDispatchId, no outcome, no checklist bindings or waits."
+        : shadow && outputSchema.properties.continuationPlans.maxItems === 0
         ? "\nThis inspection has no actionable parent checklist steps. Inspect the reported child and summarize verified facts. Child checklists, other requests and history are reference only. Do not look for a replacement parent plan or infer further work from it. Use checklistBinding=null, continuationPlans=[] and decisionRequest=null (or stepIds=[] for a genuinely new user question)."
         : "";
       execution.reviewTargets=reviewTargets;
@@ -241,7 +259,7 @@ export class CoordinationTurnService extends AsyncCoordinationPort {
       try {
         result = await this.planner.run({ purpose: "session-coordination-plan", ownerSessionId: ownerId, onStart, cwd: session.external?.cwd ?? process.cwd(),
         priority: shadow || ["mailbox_event", "session_channel"].includes(context.source?.type) ? "background" : "interactive",
-        prompt, developerInstructions: `${instructions}\n\n${revisedReview ? "Reassess only reviewWorkerSessionIds from fresh evidence. Use read, then discussion with a summary and progressUpdates. Mark a child ready only when it can be delivered. Do not dispatch, delete, or change waits or decisions." : shadow ? shadowInstructions + scopeInstructions : this.dispatch.shadow ? mainInstructions : ""}${request ? "\n" + requestInstructions : ""}`, preferredProviderId: reference.providerId,
+        prompt, developerInstructions: `${instructions}\n\n${revisedReview ? "Reassess only reviewWorkerSessionIds from fresh evidence. Use read, then discussion with a summary and progressUpdates. Mark a child ready only when it can be delivered. Do not dispatch, delete, or change waits or decisions." : shadow ? shadowInstructions + scopeInstructions() : this.dispatch.shadow ? mainInstructions : ""}${request ? "\n" + requestInstructions : ""}`, preferredProviderId: reference.providerId,
         preferredModel: session.external?.currentModel ?? null, preferredReasoning: session.external?.currentReasoningLevel ?? null,
         allowProviderFallback: false, executionPolicy: "no-tools", permissionProfile: "read-only",
         images: message?.images ?? [], audio: message?.audio, onText: request ? text => {void this.requests.preview(request.request_id,text).catch(()=>{});} : undefined,
@@ -255,6 +273,7 @@ export class CoordinationTurnService extends AsyncCoordinationPort {
         // the same correction round as a rejected binding, with no new budget.
         if (shadow && !admissionStarted && error.code === "BACKGROUND_OUTPUT_INVALID" &&
             !payload.continuationGaps && !error.outcomeUnknown && error.outcome !== "unknown") {
+          await refreshScope();
           payload.continuationGaps = [{code:error.code,stepId:null,workerSessionId:task.id,
             reason:"Return the required JSON fields. Only use eligible step IDs from executionContext. Without a matching step, use checklistBinding=null, continuationPlans=[] and no decision step IDs."}];
           continue;
@@ -320,7 +339,7 @@ export class CoordinationTurnService extends AsyncCoordinationPort {
           reply: staged.message ?? "子任务没有未合并修改，回收请求已受理；以删除作业实际状态为准。" };
       }
       if (Array.isArray(plan.items)) plan.items = plan.items.map(({requiredFileTypes: _legacy, ...item}) => ({closeoutMode:null,reviewCriteria:null,checklistBinding:null,...item}));
-      if (!validate(plan) || (plan.kind === "dispatch" ? !plan.items.length || plan.items.some(item => !["create", "send", "request_reclamation"].includes(item.action)
+      if (!validate(plan,technical) || (plan.kind === "dispatch" ? !plan.items.length || plan.items.some(item => !["create", "send", "request_reclamation"].includes(item.action)
         || (item.action === "create" ? item.workerSessionId !== null : !item.workerSessionId))
         : plan.kind === "set_auto_reclaim" ? !!shadow || plan.items.length!==1 || !plan.items[0].workerSessionId || !["enable_auto_reclaim","disable_auto_reclaim"].includes(plan.items[0].action)
         : plan.kind === "reclaim_all" ? !!shadow || plan.items.length!==0
@@ -334,11 +353,12 @@ export class CoordinationTurnService extends AsyncCoordinationPort {
         if (relation.waiting) return this.settle(execution,checkpoint("settled"));
       }
       if(plan.kind!=="read") {
-        const gaps=shadow&&!revisedReview?(await this.continuationGaps(task,ownerId,originalSource,plan,reviewTargets,turnId)):[];
+        const gaps=shadow&&!revisedReview?(await this.continuationGaps(task,ownerId,originalSource,plan,reviewTargets,turnId,execution.waitScope)):[];
         if(gaps.length){
-          if (payload.continuationGaps?.length===gaps.length && gaps.every((gap,i)=>
-              gap.stepId===payload.continuationGaps[i].stepId && gap.code===payload.continuationGaps[i].code))
-            throw failure(gaps[0].code??"CHECKLIST_CONTINUATION_INCOMPLETE",gaps[0].reason);
+          await refreshScope();
+          const key=JSON.stringify([rootPlanId,payload.executionContext?.plan.revision,gaps]);
+          if (corrections.has(key)) throw failure(gaps[0].code??"CHECKLIST_CONTINUATION_INCOMPLETE",gaps[0].reason);
+          corrections.add(key);
           payload.continuationGaps=gaps;
           continue;
         }
@@ -385,9 +405,11 @@ export class CoordinationTurnService extends AsyncCoordinationPort {
       if(timedOut&&(!resultReview||!saved?.segment)&&!request&&!admissionStarted&&phase!=='admitting'&&(usefulReads>0||processedQueries>0&&pendingQueries.length>0||reviewTimeout)&&!controller.signal.aborted&&!controller.policyChanged){
         return await this.settle(execution,checkpoint(),{continuation:true,label:'查询进度已保存，等待续作'});
       }
+      const failedWait=resultReview && !admissionStarted && error.code==="CHECKLIST_INVALID_DEPENDENCY" && execution.waitScope;
       if(timedOut)error=failure(error.code,`${error.message}已成功完成 ${successfulReads} 次只读查询。${admissionReceipt?`操作已受理，回执：${admissionReceipt}；请核实状态，不要重复派发。`:admissionStarted?'已尝试受理操作，请先核对实际回执，不要重复派发。':'本轮尚未受理新的派发或清理操作。'}`);
       const status=controller.signal.aborted?'cancelled':'failed';
-      return await this.settle(execution,checkpoint(controller.signal.aborted?'cancelled':reviewTimeout?'review_timeout':'failed'),{status,error:{code:error.code??'COORDINATION_FAILED',message:error.message}});
+      return await this.settle(execution,{...checkpoint(controller.signal.aborted?'cancelled':reviewTimeout?'review_timeout':'failed'),
+        ...(failedWait && {failedWait:{planId:failedWait.planId,revision:failedWait.revision}})},{status,error:{code:error.code??'COORDINATION_FAILED',message:error.message}});
     }finally{this.active.delete(reference.sessionId);}
   }
 }

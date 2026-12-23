@@ -33,7 +33,7 @@ export function readWorktreeDeliveryOwnerForRemoval(store,p0) { return store.sel
 export function readGitRepositoryForPath(store,p0,p1) { return store.selectOne("SELECT repository_id FROM git_worktrees WHERE path=? OR canonical_path=? LIMIT 1",[p0,p1]); }
 export function readConflictDecisionWait(store, workerSessionId, sessionId, instructionId) {
   if (!workerSessionId || !sessionId || !instructionId) return null;
-  const saved = store.records.executionChecklist.currentPlan(workerSessionId);
+  const saved = store.records.executionChecklistPlans.get(workerSessionId,{instructionId});
   const plan = saved?.instructionId === instructionId && saved.logicalSessionId === workerSessionId &&
     store.getLogicalSession(saved.logicalSessionId)?.legacySessionId === sessionId ? saved : null;
   const completed = plan?.lifecycle === "completed" ? plan : null;
@@ -53,9 +53,9 @@ export function readConflictDecisionWait(store, workerSessionId, sessionId, inst
     if (body) return {stepId:request.id,messageId:request.id,question:body.slice(0,2000)};
   }
   if (completed) return {completedAt:completed.updatedAt};
-  if (!plan || plan.closed) return null;
+  if (!plan) return null;
   const step = plan.steps.find(step => step.status === "blocked" &&
-    (step.reason?.startsWith("需要用户决定：") || /等待用户(?:选择|决定)/u.test(step.reason ?? "")));
+    (step.requiresUser || step.reason?.startsWith("需要用户决定：") || /等待用户(?:选择|决定)/u.test(step.reason ?? "")));
   if (step && conflictStepAnswered(store, sessionId, plan, step)) return {answered:true};
   if (step) return {stepId:step.stepId, question:step.reason.replace(/^需要用户决定：/u,"").trim()};
   const blocked = plan.steps.find(item => item.status === "blocked" && item.reason?.trim());

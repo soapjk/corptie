@@ -540,3 +540,46 @@ test("artifact disposition precedes detaching the runtime projection",async()=>{
   await f.service.delete("session:worker-one",{artifactDisposition:"project"});
   assert.deepEqual(f.calls.map(([name])=>name),["mark","artifacts","deleteSession","finalize"]);
 });
+
+test("conflict cleanup releases only proven managed resources and repeats the live preflight",async()=>{
+  for (const mode of ["external","changed","unproven"]) {
+    const worktree={path:"/integration",worktreeId:"tree",headOid:"merged",branchName:"integration/one",mergedIntoMain:true,dirty:false};
+    const f=fixture({inspection:{status:"available",worktree},sessions:[{id:"resolver",status:"complete"}]});
+    let released=0;
+    f.service.store.getWorktreeIntegrationJob=()=>({id:"job",status:"completed",details:{
+      conflictAutomation:{workspaceId:"tree",workspaceBranch:"integration/one"},
+      plan:{targetWorktreeId:"goal",items:[{mergeStatus:"completed",resolutionHead:"merged",mergeMainHead:"destination"}]}}});
+    f.service.backgroundProject={
+      inspect:async()=>({canStop:mode!=="unproven",processes:released && mode==="changed"?[]:[{pid:released?456:123}]}),
+      releaseManaged:async(id,path)=>{
+        assert.equal(id,"session:worker-one");
+        assert.equal(path,worktree.path);
+        released++;
+        if (mode==="changed") worktree.dirty=true;
+        return [123];
+      },
+      stop:assert.fail
+    };
+    const code={external:"TASK_BACKGROUND_WORK_RUNNING",changed:"CONFLICT_CLEANUP_WORKTREE_CHANGED",
+      unproven:"TASK_BACKGROUND_IDENTITY_UNPROVEN"}[mode];
+    await assert.rejects(f.service.request("session:worker-one",{deleteWorktree:true,stopRunning:false},
+      {type:"conflict_cleanup",id:"job"}),{code});
+    assert.equal(released,mode==="unproven"?0:1);
+    assert.deepEqual(f.calls,[]);
+  }
+});
+
+test("cleanup recovery consults the original deletion before reporting preservation",async()=>{
+  const f=fixture();
+  f.service.store.getWorkerSession=()=>null;
+  const job={id:"one",status:"completed",details:{conflictAutomation:{
+    workerSessionId:"resolver",sessionId:"projection",workspaceId:"worktree"}}};
+  const prior={state:"succeeded",workerSessionId:"resolver",operationId:"delete:one"};
+  f.service.store.getWorkerSessionDeletionOperationByKey=(id,key)=>{
+    assert.equal(id,"resolver");
+    assert.equal(key,"conflict-cleanup:one");
+    return prior;
+  };
+  assert.deepEqual(await f.service.requestConflictCleanup(job),prior);
+  assert.deepEqual(f.calls,[]);
+});

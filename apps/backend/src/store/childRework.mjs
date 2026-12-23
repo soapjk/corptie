@@ -79,6 +79,7 @@ export function withdrawReclamation(service, operationId, version, actor, dispat
       completion_source_type=NULL,updated_at=? WHERE t.logical_session_id=? AND ${ordinaryWorker()} AND completion_operation_id=?`,
       [withdrawal.at,task.id,current.approvalOperationId]);
   }
+  service.repairChanged(retired.parentWorkerSessionId,task.id,null,[operationId,"superseded"]);
   service.onEvent("WorkerSessionChanged",{action:"child-delivery-state",entity:store.getWorkerSession(task.id),delivery:service.present(retired)});
   return retired;
 }

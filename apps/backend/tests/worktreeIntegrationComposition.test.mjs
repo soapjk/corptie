@@ -60,7 +60,7 @@ function fixture(overrides = {}) {
     sendUnifiedSessionMessage: async (...args) => calls.push(["send", ...args]),
     admitReliableSessionMessage: async (...args) => calls.push(["admit", ...args]),
     emitEvent: (...args) => calls.push(["event", ...args]),
-    presentTaskForClient: (task) => task,
+    presentWorkerSessionForClient: (task) => task,
     ...overrides
   };
   return { ...createWorktreeIntegrationServices(dependencies), store, calls };
@@ -483,4 +483,40 @@ test("an ambiguous or missing recorded owner cannot create a replacement conflic
   store.listWorkerSessions=()=>[store.getWorkerSession(),{...store.getWorkerSession(),id:"session:duplicate"}];
   await assert.rejects(jobs.launchConflictResolution(input),{code:"CONFLICT_PLAN_SESSION_UNAVAILABLE"});
   assert.deepEqual(calls,[]);
+});
+
+test("a concurrent idle event rechecks only the completed job and the production callback is wired",async()=>{
+  let ran=0,release,notify;
+  const started=new Promise(resolve=>{notify=resolve;});
+  const hold=new Promise(resolve=>{release=resolve;});
+  const {store,worktreeIntegrationJobService:service,calls}=fixture({
+    reclaimConflictWorkerSession:async job=>{
+      assert.equal(job.id,"worktree_integration:plan");
+      ran++;
+      if (ran===1) {
+        notify();
+        await hold;
+        throw Object.assign(new Error("消息正在投递"),{code:"CONFLICT_CLEANUP_BUSY"});
+      }
+      return {operationId:"delete:one",state:"succeeded"};
+    }
+  });
+  const {id,plan,conflictAutomation}=conflictInput().job;
+  let current={id,status:"completed",phase:"completed",repositoryId:"repo",details:{
+    plan,conflictAutomation:{...conflictAutomation,status:"completed",workspaceId:"integration",scopeWorktreeIds:[],completedWorktreeIds:[]}}};
+  store.getWorktreeIntegrationJob=()=>current;
+  store.recordConflictSessionCleanup=(_,cleanup)=>current={...current,details:{...current.details,
+    conflictAutomation:{...current.details.conflictAutomation,cleanup}}};
+  service.conflictJobsBySession.set("session",new Set([id]));
+  const first=service.reconcileConflictResolutionSession("session");
+  await started;
+  const second=service.reconcileConflictResolutionSession("session");
+  await new Promise(resolve=>setImmediate(resolve));
+  release();
+  await Promise.all([first,second]);
+  assert.equal(current.details.conflictAutomation.cleanup.operationId,"delete:one");
+  assert.equal(current.details.conflictAutomation.cleanup.state,"completed");
+  assert.deepEqual(await service.reconcileConflictResolutionSession("session"),[]);
+  assert.equal(ran,2);
+  assert.equal(calls.some(call=>call[0]==="merge"),false);
 });

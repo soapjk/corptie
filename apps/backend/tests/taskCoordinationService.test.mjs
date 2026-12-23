@@ -4435,6 +4435,31 @@ test("a mixed batch exposes each dispatch once, including pagination and exact p
   assert.equal((await feedback("step",stepId,plan.planId))[0].code,"CHECKLIST_DEPENDENCY_CYCLE");
   assert.equal((await feedback("dispatch",batch.dispatches[1].dispatchId))[0].code,"CHECKLIST_INVALID_DEPENDENCY");
   assert.equal((await feedback("operation","absent"))[0].code,"CHECKLIST_INVALID_DEPENDENCY");
+  const assigned=batch.dispatches[0].dispatchId;
+  const independent={dispatchId:batch.dispatches[1].dispatchId,workerSessionId:second.id};
+  const review={kind:"discussion",items:[],progressUpdates:[{workerSessionId:second.id,outcome:"ready"}],
+    continuationPlans:[{stepId,action:"wait",resourceKind:"dispatch",resourceId:assigned}]};
+  const gaps=()=>f.turns.continuationGaps(f.parent,owner,original,review,[independent]);
+  assert.deepEqual(await gaps(),[]);
+  const setStatus=status=>f.store.db.run("UPDATE session_coordination_dispatches SET status=? WHERE dispatch_id=?",[status,assigned]);
+  setStatus("completed");
+  const operationId=(await f.coordinator.get(assigned)).operation_id;
+  assert.ok(operationId);
+  // A dispatch marker alone does not retire its still-queued operation.
+  assert.deepEqual(await feedback("dispatch",assigned),[]);
+  f.store.updateAgentTask(operationId,{status:"completed",targetTurnId:"turn:assigned"});
+  assert.deepEqual(await gaps(),[]);
+  const [uncovered]=await feedback("dispatch",assigned);
+  assert.equal(uncovered.stepId,stepId);
+  assert.match(uncovered.reason,/没有有效执行/);
+  assert.deepEqual(await feedback("operation",operationId),[uncovered]);
+  for (const status of ["cancelled","failed"]) {
+    setStatus(status);
+    const [gap]=await gaps();
+    assert.equal(gap.code,"CHECKLIST_INVALID_DEPENDENCY");
+    assert.equal(gap.stepId,stepId);
+    assert.equal(gap.resourceId,assigned);
+  }
   assert.deepEqual(checklists.repository.waits(plan.planId),[]);
 });
 
@@ -5016,6 +5041,35 @@ for (const provider of ["codex-app-server","claude-sdk","openclacky"]) test(prov
   assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM coordination_shadow_reports WHERE source_turn_id=?",["summary-plan:"+plan.planId]).n,1);
 });
 
+test("review recovery needs a newer revision and the exact failed inspection, never a needs-work verdict",async t=>{
+  const f=await shadowReviewTimeoutFixture(t),ref=f.reference,rootTurnId="coordination:"+f.root.source.mailboxMessageId;
+  const service=new ExecutionChecklistService({store:f.store});
+  const ctx={model:true,logicalSessionId:f.parent.id,instructionId:"review",turnId:"original",bindingId:f.source.providerBindingId};
+  const plan=service.mutate(f.parent.id,{action:"create",expectedRevision:0,operationId:"review:plan",steps:[{text:"implementation"}]},ctx).checklist;
+  const saved={version:1,rootTurnId,rootBindingId:ref.bindingId,segment:0,workerSessionId:f.parent.id,projectId:f.project.id,
+    logicalSessionId:ref.logicalSessionId,originalSource:f.root.source,message:f.root.text,
+    readResults:[],pendingQueries:[],successfulReads:1,phase:"failed",failedWait:{planId:plan.planId,revision:plan.revision}};
+  f.store.updateAgentTask(f.root.operationId,{status:"failed",targetTurnId:rootTurnId,source:{...f.root.source,coordinationContinuation:saved}});
+  f.store.upsertSessionTurn({sessionId:ref.sessionId,bindingId:ref.bindingId,routingVersion:ref.routingVersion,turnId:rootTurnId,
+    executionStatus:"failed",failure:{code:"CHECKLIST_INVALID_DEPENDENCY",message:"等待目标已失效"}});
+  const mark=code=>f.store.db.run("UPDATE session_coordination_dispatches SET status='blocked',error_code=? WHERE dispatch_id=?",[code,f.dispatch.dispatch_id]);
+  mark("CHILD_REVIEW_FAILED");
+  assert.equal(await f.turns.recoverPendingShadowReviews(),0);
+  service.mutate(f.parent.id,{action:"status",itemId:plan.steps[0].stepId,status:"inProgress",expectedRevision:plan.revision,
+    planId:plan.planId,operationId:"change:review"},ctx);
+  mark("CHILD_REVIEW_NEEDS_ACTION");
+  assert.equal(await f.turns.recoverPendingShadowReviews(),0);
+  mark("CHILD_REVIEW_FAILED");
+  const queued=[];
+  assert.equal(await f.turns.recoverPendingShadowReviews((_s,id)=>queued.push(id)),1);
+  assert.equal(await f.turns.recoverPendingShadowReviews(),0);
+  const retry=f.store.getAgentTask(queued[0]);
+  assert.equal(retry.source.coordinationContinuation.originalSource.mailboxMessageId,f.root.source.mailboxMessageId);
+  assert.equal((await f.coordinator.get(f.dispatch.dispatch_id)).status,"completed");
+  assert.equal((await f.coordinator.listForParent(f.parent.id)).length,1);
+  assert.deepEqual(f.delivered,[]);
+});
+
 test("an unconsumed revision failure rechecks current results once, without redispatching children",async t=>{
   const f=await shadowReviewTimeoutFixture(t),ref=f.reference,rootTurnId="coordination:"+f.root.source.mailboxMessageId;
   const saved={version:1,rootTurnId,rootBindingId:ref.bindingId,segment:0,workerSessionId:f.parent.id,projectId:f.project.id,
@@ -5523,4 +5577,80 @@ test("workspace wait is scoped, is rearmed on restart and honors manual pause",a
   await f.coordinator.recover();
   assert.equal((await f.coordinator.get(late.dispatchId)).mailbox_message_id,null);
   assert.equal(f.starts.length,1);
+});
+
+async function technicalBlock(t) {
+  const f=await conflictRepairFixture(t);
+  const waiting=await f.park(f.update("conflict_resolution_blocked"));
+  const mail=await f.shadow.deliveryBlocked(waiting,f.mailbox);
+  const row=await f.mailbox.raw(f.reference.logicalSessionId,mail.messageId);
+  const work=f.store.getAgentTask(row.operation_id);
+  return {...f,waiting,mail,work};
+}
+
+test("a technical block without a checklist resumes the same resolver even with coordination off",async t=>{
+  const f=await technicalBlock(t);
+  assert.equal(await f.turns.enabled(f.reference,f.work.source),true);
+  let prompt;
+  await f.start(f.work,input=>{
+    prompt=JSON.parse(input.prompt);
+    return {text:JSON.stringify({kind:"resume_conflict",items:[],reply:"补齐缺失的迁移登记",repairDispatchId:null})};
+  });
+  assert.equal(prompt.deliveryBlock.conflictNoticeId,f.notice.id);
+  assert.equal(prompt.executionContext,null);
+  const job=f.store.getWorktreeIntegrationJob(f.job.id);
+  assert.equal(job.phase,"conflict_resolution_running");
+  assert.equal(job.status,"paused");
+  assert.equal(job.details.conflictResolution.decisionNotice,undefined);
+  const op=f.store.getAgentTask(job.details.conflictResolution.instructionId);
+  assert.equal(op.sessionId,f.resolution.sessionId);
+  assert.equal(op.source.type,"worktree-integration");
+  assert.equal(op.source.shadowSessionId,f.reference.logicalSessionId);
+  assert.equal(op.source.deliveryOperationId,f.waiting.operationId);
+  assert.equal(f.store.getMessageDeliveryForMessage(op.operationId).bindingId,f.store.getLogicalSession(f.resolver.id).activeBinding.bindingId);
+  assert.equal(await f.shadow.deliveryBlocked(f.waiting,f.mailbox),null);
+  assert.equal((await f.read()).progress.gitJobId,f.job.id);
+  assert.equal(f.store.listAgentTasksForSession(f.resolution.sessionId).filter(w=>w.source.conflictNoticeId===f.notice.id).length,1);
+});
+
+test("a change to the conflict notice during planning prevents a stale admission",async t=>{
+  const f=await technicalBlock(t);
+  await f.start(f.work,()=>{
+    f.update("conflict_waiting_for_user",{...f.resolution,decisionNotice:{...f.notice,id:"notice:choice"}});
+    return {text:JSON.stringify({kind:"resume_conflict",items:[],reply:"过期修复指令",repairDispatchId:null})};
+  });
+  assert.equal(f.store.getWorktreeIntegrationJob(f.job.id).phase,"conflict_waiting_for_user");
+  assert.equal(f.store.listAgentTasksForSession(f.resolution.sessionId).some(op=>op.source?.conflictNoticeId),false);
+});
+
+test("a sibling's reviewed fixed commit can unblock a resolver before either merge finishes",async t=>{
+  const f=await technicalBlock(t);
+  const repairId=await f.finish("migration",{closeoutMode:"model_review",reviewCriteria:"登记迁移版本"});
+  const repair=await f.coordinator.get(repairId);
+  const workerSessionId=repair.target_worker_session_id,shadowId=f.reference.logicalSessionId;
+  const report=await f.shadow.publish({shadowId,turnId:"repair-review",revision:0,body:"迁移登记通过评审"});
+  await f.shadow.recordDelivery({shadowId,workerSessionId,reportId:report.report_id,
+    evidence:await f.shadow.deliveryEvidence(workerSessionId)});
+  const git={...f.git,worktreeId:"tree:migration",headOid:"c".repeat(40)},now=new Date().toISOString();
+  f.store.db.run(`INSERT INTO child_session_delivery_operations
+    (operation_id,child_worker_session_id,parent_worker_session_id,project_id,approval_operation_id,snapshot_json,actor_json,state,phase,progress_json,created_at,updated_at)
+    VALUES(?,?,?,?,?,?,?,'waiting','code','{}',?,?)`,["delivery:migration",workerSessionId,f.parent.id,f.project.id,
+    report.report_id+":"+workerSessionId,JSON.stringify({git}),JSON.stringify(f.operation.actor),now,now]);
+  await f.start(f.work,()=>({text:JSON.stringify({kind:"wait_repair",items:[],reply:"等待修复",repairDispatchId:repairId})}));
+  const linked=await f.read();
+  assert.deepEqual(linked.progress.conflictRepair,{noticeId:f.notice.id,dispatchId:repairId});
+  const next=await f.shadow.deliveryBlocked(linked,f.mailbox);
+  assert.notEqual(next.messageId,f.mail.messageId);
+  assert.equal((await f.shadow.deliveryBlocked(linked,f.mailbox)).messageId,next.messageId);
+  const row=await f.mailbox.raw(shadowId,next.messageId);
+  await f.start(f.store.getAgentTask(row.operation_id),input=>{
+    const block=JSON.parse(input.prompt).deliveryBlock;
+    assert.equal(block.repair.status,"ready");
+    assert.equal(block.repair.headOid,git.headOid);
+    return {text:JSON.stringify({kind:"resume_conflict",items:[],reply:"只参考登记内容",repairDispatchId:repairId})};
+  });
+  const job=f.store.getWorktreeIntegrationJob(f.job.id);
+  assert.equal(job.phase,"conflict_resolution_running");
+  assert.ok(f.store.getAgentTask(job.details.conflictResolution.instructionId).text.includes(git.headOid));
+  assert.equal(f.store.selectOne("SELECT state FROM child_session_delivery_operations WHERE operation_id='delivery:migration'").state,"waiting");
 });

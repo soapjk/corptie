@@ -1,7 +1,7 @@
 import { primaryWorker } from "./projectWorkspaceDataOwnership.mjs";
 import { coordinationDelegation } from "../domain/coordinationDelegation.mjs";
 import { sessionCleanupHandlers } from "./sessionCleanupDomain.mjs";
-import { sessionArchiveBlocked } from "./sessionArchiveGuard.mjs";
+import { sessionArchiveBusyReason } from "./sessionArchiveGuard.mjs";
 import { projectGitHandlers } from "./projectGitDomain.mjs";
 import { canInspectInterruptedDeletion, isTaskDeletionUser } from "../domain/taskDeletionUser.mjs";
 import { isDescendant } from "../domain/sessionAuthorization.mjs";
@@ -318,7 +318,8 @@ export const projectWorkspaceDataHandlers={
     const updated = store.updateWorktreeIntegrationJob(current.id,patch);
     if (verified) {
       const resolution = current.details.conflictResolution;
-      const plan = store.records.executionChecklist.currentPlan(resolution.workerSessionId);
+      const plan = resolution.instructionId && store.records.executionChecklistPlans.get(resolution.workerSessionId,
+        {instructionId:resolution.instructionId});
       if (plan?.lifecycle === "completed" && plan.logicalSessionId === resolution.workerSessionId && plan.instructionId === resolution.instructionId &&
           store.getLogicalSession(plan.logicalSessionId)?.legacySessionId === resolution.sessionId) {
         const cards = store.selectAll(`SELECT id FROM session_items WHERE session_id=? AND binding_id=?
@@ -490,14 +491,13 @@ export const projectWorkspaceDataHandlers={
     if ((!task.deletion_status && (task.legacy_session_id !== owner.sessionId || task.active_workspace_id !== owner.workspaceId))
         || task.legacy_session_id && task.legacy_session_id !== owner.sessionId ||
         store.selectOne(`SELECT 1 FROM logical_sessions t WHERE t.parent_logical_session_id=? AND ${primaryWorker} AND t.deletion_status IS NOT 'deleted' LIMIT 1`,[workerSessionId])) return false;
-    const sessions = store.selectAll(`SELECT s.id, s.archived, ${sessionArchiveBlocked} AS busy FROM sessions s
+    const sessions = store.selectAll(`SELECT s.id, s.archived, ${sessionArchiveBusyReason} AS busy FROM sessions s
       JOIN logical_sessions t ON t.legacy_session_id=s.id AND t.project_id=s.project_id
       WHERE t.logical_session_id=? AND ${primaryWorker} AND s.deleted_at IS NULL LIMIT 2`,[workerSessionId]);
     if (sessions.some(session => session.id !== owner.sessionId)) return false;
-    if ((!task.deletion_status && sessions.length !== 1) || sessions[0]?.archived || sessions[0]?.busy
-      || store.hasPendingScheduledWakeForWorkerSession(workerSessionId)) {
-      fail("CONFLICT_CLEANUP_BUSY","冲突会话还有待处理的消息或执行，已保留。");
-    }
+    const busy=(!task.deletion_status && sessions.length!==1 && "会话绑定缺失") || (sessions[0]?.archived && "会话已归档")
+      || sessions[0]?.busy || (store.hasPendingScheduledWakeForWorkerSession(workerSessionId) && "计划唤醒");
+    if (busy) fail("CONFLICT_CLEANUP_BUSY",`当前占用原因是${busy}。`);
     // A completed process wake, checklist continuation or answer can be part of
     // the merge itself. Require its original record in this Session, never infer
     // ownership from the message text.
@@ -519,8 +519,8 @@ export const projectWorkspaceDataHandlers={
       END
       LIMIT 1`,[owner.sessionId])) fail("CONFLICT_SESSION_CONTINUED","冲突会话收到其他指令，已保留。");
     const plan = store.records.executionChecklist.currentPlan(workerSessionId);
-    if (plan && !plan.closed && plan.lifecycle !== "completed" &&
-        plan.steps.some(step => step.status === "blocked" && /需要用户决定|等待用户(?:选择|决定)/u.test(step.reason ?? "")
+    if (plan && plan.lifecycle !== "completed" &&
+        plan.steps.some(step => step.status === "blocked" && (step.requiresUser || /需要用户决定|等待用户(?:选择|决定)/u.test(step.reason ?? ""))
           && !conflictStepAnswered(store, owner.sessionId, plan, step))) {
       fail("CONFLICT_CLEANUP_WAITING_INPUT","冲突会话还有待答问题，答复后继续清理。");
     }
@@ -676,14 +676,14 @@ function resolveConflictResolutionAgentContext(item, store) {
     }
   }
   for (const workerSessionId of new Set(workerSessionIds)) {
-    const sourceTask = store.getWorkerSession(workerSessionId);
-    const project = sourceTask?.project_id ? store.getProject(sourceTask.project_id) : null;
-    const agent = sourceTask?.role_id ? store.getAgent(sourceTask.role_id) : null;
-    if (sourceTask && project && agent && !sourceTask.deletion_status
-        && (!item.projectId || item.projectId===sourceTask.project_id)
-        && (!item.worktreeId || sourceTask.active_workspace_id===item.worktreeId
+    const sourceWorkerSession = store.getWorkerSession(workerSessionId);
+    const project = sourceWorkerSession?.project_id ? store.getProject(sourceWorkerSession.project_id) : null;
+    const agent = sourceWorkerSession?.role_id ? store.getAgent(sourceWorkerSession.role_id) : null;
+    if (sourceWorkerSession && project && agent && !sourceWorkerSession.deletion_status
+        && (!item.projectId || item.projectId===sourceWorkerSession.project_id)
+        && (!item.worktreeId || sourceWorkerSession.active_workspace_id===item.worktreeId
           || store.getWorkerSessionDeliveryBinding(workerSessionId)?.worktree_id===item.worktreeId)) {
-      return { sourceTask, project, agent };
+      return { sourceWorkerSession, project, agent };
     }
   }
   return null;

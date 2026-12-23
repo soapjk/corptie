@@ -53,6 +53,8 @@ test("unfinished authorized items are selected even after a model ends or hides 
   assert.deepEqual(selectChecklistWork(value),{kind:"execute",stepIds:["implementation"]});
   value.plan.steps[0].status="blocked";
   value.plan.steps[0].reason="等待设备端信任";
+  assert.equal(selectChecklistWork(value).kind,"needs_attention");
+  value.plan.steps[0].requiresUser=true;
   assert.deepEqual(selectChecklistWork(value),{kind:"waiting_user",stepIds:["implementation"],reason:"等待设备端信任"});
   value.plan.steps.push({stepId:"independent",status:"pending"});
   assert.deepEqual(selectChecklistWork(value),{kind:"execute",stepIds:["independent"]});
@@ -105,4 +107,15 @@ test('delivery is released after verification and cannot be selected first',()=>
   assert.deepEqual(selectChecklistWork(value).stepIds,['implementation']);
   value.plan.steps.find(s=>s.stepId==='implementation').status='completed';
   assert.deepEqual(selectChecklistWork(value).stepIds,['verification']);
+});
+
+test("fixed work starts in order and respects deliberately assigned parallel steps",()=>{
+  const v=input();
+  v.runtime.fixed=true;
+  v.plan.steps.splice(1,0,{stepId:"next",status:"pending"});
+  v.plan.steps[0].status="blocked";
+  v.plan.steps[0].reason="技术阻塞";
+  assert.equal(selectChecklistWork(v).kind,"needs_attention");
+  v.plan.steps[1].assignment={dispatchId:"parallel"};
+  assert.deepEqual(selectChecklistWork(v),{kind:"execute",stepIds:["next"]});
 });

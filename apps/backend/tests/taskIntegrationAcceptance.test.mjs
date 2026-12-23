@@ -796,7 +796,7 @@ for (const mode of ["direct", "continue", "interrupted", "stalled"]) test("one c
     getMessageDelivery: { value: () => ({ bindingId: "binding:resolve" }) },
     getSessionTurn: { value: () => ({ execution_status: "completed" }) }
   });
-  jobs.reclaimConflictTask = async completed => {
+  jobs.reclaimConflictWorkerSession = async completed => {
     assert.equal(completed.details.completionEvidence.mainHead, await git(f.mainPath, ["rev-parse", "HEAD"]));
     return { operationId: "cleanup:resolve" };
   };

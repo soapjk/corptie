@@ -78,6 +78,8 @@ export class TaskCoordinationDatabaseService {
     const keys = Object.keys(fields).filter(key => allowed.includes(key));
     this.store.db.run(`UPDATE session_coordination_dispatches SET ${keys.map(key => `${key}=?`).join(",")},updated_at=? WHERE dispatch_id=?`,
       [...keys.map(key => fields[key]), new Date().toISOString(), id]);
+    if (previous && fields.status!==previous.status && inspectable.has(fields.status))
+      this.childDelivery?.repairChanged(previous.parent_worker_session_id,previous.target_worker_session_id,id,[fields.status,previous.report_generation]);
     if (fields.status === "failed" && previous && !previous.target_worker_session_id) {
       settleUnstartedChildren(this.store, { dispatchId: id });
     }
@@ -98,7 +100,9 @@ export class TaskCoordinationDatabaseService {
       WHERE dispatch_id=? AND report_message_id=?`,[code,message,new Date().toISOString(),id,mailId]);
     if(this.store.db.getRowsModified()){
       this.progress.scheduleDispatch(id);
-      this.changed(this.get(id).parent_worker_session_id);
+      const dispatch=this.get(id);
+      this.childDelivery?.repairChanged(dispatch.parent_worker_session_id,dispatch.target_worker_session_id,id,code);
+      this.changed(dispatch.parent_worker_session_id);
     }
   }
   creationAttempt(row, request) {
@@ -401,6 +405,7 @@ export class TaskCoordinationDatabaseService {
           continue;
         }
         rows.push(this.get(id));
+        if (request.action==="send") this.childDelivery?.repairChanged(scope.parent.id,request.workerSessionId,id,"replacement");
         if (request.action === "send") amendments.push({ id, workerSessionId: request.workerSessionId, text: request.text.slice(0, 2400) });
       }
       for (let index=0; index<rows.length; index++) {

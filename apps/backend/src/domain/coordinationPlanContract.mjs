@@ -33,15 +33,31 @@ export const COORDINATION_PLAN_SCHEMA = {
     } }
   }
 };
-export const validateCoordinationPlan = new Ajv({ strict: false }).compile(COORDINATION_PLAN_SCHEMA);
+const conflictSchema=structuredClone(COORDINATION_PLAN_SCHEMA);
+conflictSchema.properties.kind.enum=["read","resume_conflict","wait_repair","dispatch","conflict_blocked"];
+conflictSchema.required.push("repairDispatchId");
+conflictSchema.properties.repairDispatchId={type:["string","null"],minLength:1,maxLength:512};
+const ajv=new Ajv({strict:false});
+const ordinary=ajv.compile(COORDINATION_PLAN_SCHEMA), conflict=ajv.compile(conflictSchema);
+export function validateCoordinationPlan(plan,technical=false) {
+  if (!technical) return ordinary(plan);
+  if (!conflict(plan) || plan.continuationPlans.length || plan.progressUpdates.some(item=>item.outcome!==null)
+      || plan.requestRelation || plan.decisionRequest && plan.kind!=="conflict_blocked") return false;
+  if (plan.kind==="dispatch") return !plan.repairDispatchId && plan.items.length===1 &&
+    ["create","send"].includes(plan.items[0].action) && !plan.items[0].afterDeliveryOf && !plan.items[0].checklistBinding;
+  if (plan.items.length) return false;
+  if (plan.kind==="wait_repair") return Boolean(plan.repairDispatchId);
+  return (plan.kind==="resume_conflict" || !plan.repairDispatchId) &&
+    (plan.kind==="read" || Boolean(plan.reply.trim()));
+}
 
 // A child's own checklist and the parent's most recent checklist may both be
 // readable without either being the instruction this inspection can advance.
-export function shadowPlanSchema(context) {
+export function shadowPlanSchema(context,technical=false) {
   const plan = context?.plan;
   const ids = plan && plan.lifecycle !== "completed"
-    ? eligibleChecklistSteps(plan.steps).map(step => step.stepId) : [];
-  const schema = structuredClone(COORDINATION_PLAN_SCHEMA);
+    ? eligibleChecklistSteps(plan.steps,plan.continuation?.mode==="fixed").map(step => step.stepId) : [];
+  const schema = structuredClone(technical ? conflictSchema : COORDINATION_PLAN_SCHEMA);
   const { items, decisionRequest, continuationPlans } = schema.properties;
   const dispatch = items.items.properties;
   if (!ids.length) {

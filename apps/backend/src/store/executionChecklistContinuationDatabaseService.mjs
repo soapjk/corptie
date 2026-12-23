@@ -85,7 +85,7 @@ export class ExecutionChecklistContinuationDatabaseService {
     }
     return result;
   }
-  waitState(wait) {
+  waitState(wait,steps) {
     const id=wait.resourceId;
     let status;
     if(wait.kind==='decision')status=this.store.selectOne('SELECT status FROM coordination_decisions WHERE decision_id=?',[id])?.status;
@@ -104,7 +104,7 @@ export class ExecutionChecklistContinuationDatabaseService {
         return ['failed','cancelled'].includes(row.state)?row.state:'waiting';
       }
     }
-    if(wait.kind==='step') status=this.checklists.read(wait.workerSessionId,{planId:wait.dependencyPlanId})?.steps.find(s=>s.stepId===id)?.status;
+    if(wait.kind==='step') status=steps?steps.get(id)?.status:this.checklists.read(wait.workerSessionId,{planId:wait.dependencyPlanId})?.steps.find(s=>s.stepId===id)?.status;
     if (!status) return 'missing';
     if (['completed','answered'].includes(status)) return 'succeeded';
     if (['failed','rejected'].includes(status)) return 'failed';
@@ -151,6 +151,16 @@ export class ExecutionChecklistContinuationDatabaseService {
     const budgetPaused = Boolean(verificationPause);
     if (runtime.pauseReason==='budget' && budgetPaused) return null;
     const previousRuntime=runtime;
+    if (!budgetPaused && runtime.goal && runtime.goal.bindingId!==owner.route.activeBinding.bindingId)
+      return this.update(plan,{...runtime,state:"needs_attention",reason:"Goal 的执行绑定已经变化。确认原执行已停止后，可恢复原目标。"});
+    if (!budgetPaused && runtime.retryReviewAfter!=null && plan.revision>runtime.retryReviewAfter) {
+      delete runtime.retryReviewAfter;
+      this.repository.saveRuntime(planId,runtime);
+      if (this.retryReview(plan)) return;
+    }
+    if (runtime.state==="needs_attention" && runtime.blockedStepId &&
+        !plan.steps.some(s=>s.stepId===runtime.blockedStepId && s.status==="blocked"))
+      runtime={...runtime,state:"idle",reason:null,blockedStepId:null};
     if (runtime.state === "paused_user" && runtime.reason === MANUAL_CHILD_STOP_MESSAGE) {
       runtime={...runtime,state:"idle",reason:null,lastNoProgress:null,lastCompletedKey:null};
     }
@@ -158,10 +168,12 @@ export class ExecutionChecklistContinuationDatabaseService {
     const manualWaits=this.manualChildWaits(plan);
     const heldSteps=new Set(manualWaits.map(wait=>wait.stepId));
     const waits=this.repository.waits(planId);
+    if (runtime.blockedStepId && runtime.state==="needs_attention" && waits.some(w=>w.stepId===runtime.blockedStepId))
+      runtime={...runtime,state:"idle",reason:null,blockedStepId:null};
     const stalled=runtime.state==='needs_attention' && runtime.reason===NO_PROGRESS_REASON &&
       runtime.lastNoProgress===progressKey(plan) && !runtime.pauseReason;
     let delivered=false;
-    if (runtime.state!=='needs_attention' || stalled) {
+    if (runtime.state!=='needs_attention' || stalled || runtime.blockedStepId) {
       const decisions=new Set(waits.filter(w=>w.kind==='decision').map(w=>w.stepId));
       for (const step of eligibleChecklistSteps(plan.steps)) {
         if (heldSteps.has(step.stepId) || decisions.has(step.stepId)) continue;
@@ -184,14 +196,22 @@ export class ExecutionChecklistContinuationDatabaseService {
       for (const wait of resolvedWaits) {
         this.repository.clearWait(planId, wait.stepId);
         const step = plan.steps.find(item => item.stepId === wait.stepId);
-        if (step?.status === 'blocked' && wait.outcome==='succeeded') {
-          step.status = 'pending';
+        if (!step || step.status==="completed") continue;
+        if (wait.outcome !== "succeeded") {
+          const label={missing:"已失效",failed:"失败",cancelled:"已取消"}[wait.outcome];
+          step.status="blocked";
+          step.reason=`依赖 ${wait.resourceId} ${label}，需处理后继续。`;
+          delete step.requiresUser;
+          unblocked=true;
+        } else if (step.status === "blocked") {
+          step.status = "pending";
           step.reason = null;
+          delete step.requiresUser;
           unblocked = true;
         }
       }
       if (unblocked) { plan.revision++; this.checklists.save(plan); }
-      if (runtime.state==='needs_attention' && !runtime.pauseReason && resolvedWaits.some(wait=>wait.outcome==='succeeded'))
+      if (stalled && resolvedWaits.some(wait=>wait.outcome==='succeeded'))
         runtime={...runtime,state:'idle',reason:null};
       runtime = {...runtime, lastNoProgress:null, lastCompletedKey:null};
       this.repository.saveRuntime(planId, runtime);
@@ -200,6 +220,9 @@ export class ExecutionChecklistContinuationDatabaseService {
     const selection=selectChecklistWork({plan,runtime,operations:coverage,waits:[...waits.filter(w=>w.outcome==='waiting'),...manualWaits],budgetPaused});
     if(selection.kind==='progress_only')return selection;
     if(selection.kind==='execute') {
+      const next=plan.steps.find(s=>s.stepId===selection.stepIds[0]);
+      const verify=next.phase==="verification";
+      const acceptance=next.stepId===runtime.goal?.acceptanceStepId;
       const source=this.store.getLogicalSession(runtime.responsibleSessionId);
       let target=owner.route;
       if(owner.task.coordination_enabled===1||plan.steps.some(step=>step.assignment)) {
@@ -234,17 +257,28 @@ export class ExecutionChecklistContinuationDatabaseService {
       const sequence=(runtime.sequence??0)+1,id=`checklist-run:${planId}:${runtime.generation}:${sequence}`;
       this.store.runInTransaction(()=>{
         const live=this.repository.runtime(planId);if(live.generation!==runtime.generation||live.pauseReason==='user')return;
+        const instruction=[
+          runtime.goal && `用户明确指定的 Goal 为「${runtime.goal.objective}」。只补目标内的缺口，保留已通过的结果。对照原目标逐项列出依据，在验收项的 reason 中说明。不得调用原生 /goal。`,
+          runtime.fixed && "按固定清单顺序执行，不增删、改序或修改验收条件。",
+          verify && "实施已完成，核对原定验证。复用当前仍有效的结果，失败时仅修复并复查实际缺口。用 reason 记录验证依据。",
+          verify && target.logicalSessionId!==plan.logicalSessionId && "集成验证前先取得原父工作树的 integrationSnapshotId，验证后报告同一版本的验收依据。",
+          `读取原清单 planId=${planId}，从事项 ${next.stepId} 继续。不要重建清单或重复已完成的工作、验证及 Git 操作。遵守用户暂停与验证预算。`
+        ].filter(Boolean).join("\n");
         const result=this.mailbox.enqueueExternalOperation({operationId:id,sessionId:target.logicalSessionId,kind:'user',priority:5,localVisibility:'status_only',
-          text:`继续执行原指令的未完成清单。先读取 planId=${planId}，从事项 ${selection.stepIds.join('、')} 继续；更新实际完成情况。不要重复已完成的工作、测试或Git操作。若仍未完成，落实后续执行、具体依赖或真正的用户问题，不能只汇报便结束。`,
-          source:{type:'mailbox_event',executionPlanId:planId,checklistContinuation:{planId,generation:runtime.generation,stepIds:selection.stepIds,stepRevisions:Object.fromEntries(plan.steps.map(s=>[s.stepId,s.executionRevision??0])),instructionId:runtime.instructionId,sourceOperationId:runtime.sourceOperationId}}},
+          text:instruction,
+          source:{type:'mailbox_event',coordinationPurpose:'checklist_continuation',executionPlanId:planId,checklistContinuation:{planId,generation:runtime.generation,...((verify||acceptance) && {executeStep:next.stepId}),
+            ...(runtime.goal?.deviceGrant && {deviceGrant:runtime.goal.deviceGrant}),
+            stepIds:selection.stepIds,stepRevisions:Object.fromEntries(plan.steps.map(s=>[s.stepId,s.executionRevision??0])),instructionId:runtime.instructionId,sourceOperationId:runtime.sourceOperationId}}},
           {sourceType:'system',authorization:{sourceId:id,purpose:'checklist_continuation',ownerLogicalSessionId:target.logicalSessionId,planId,generation:runtime.generation}});
-        this.repository.saveRuntime(planId,{...runtime,state:'queued',operationId:result.task.operationId,responsibleSessionId:target.logicalSessionId,sequence,nextStepIds:selection.stepIds,queuedProgressKey:signature,reason:null});
+        this.repository.saveRuntime(planId,{...runtime,state:'queued',operationId:result.task.operationId,responsibleSessionId:target.logicalSessionId,sequence,nextStepIds:selection.stepIds,queuedProgressKey:signature,reason:verify?"实施已完成，待验证":null});
       });
       return this.publish(plan);
     }
     const state={complete:'completed',covered:'running',waiting_user:'waiting_user',waiting_dependency:'waiting_dependency',paused_user:'paused_user',paused_budget:'paused_budget',needs_attention:'needs_attention'}[selection.kind]??runtime.state;
     const old=this.repository.runtime(planId);
+    const blocked=state==="needs_attention" && selection.stepIds.find(id=>plan.steps.some(s=>s.stepId===id && s.status==="blocked" && !s.requiresUser));
     const updated={...old,state,reason:selection.reason??null,nextStepIds:selection.stepIds,
+      ...((blocked || old.blockedStepId) && {blockedStepId:blocked || null}),
       ...(state==='paused_budget'?{pauseReason:'budget'}:{})};
     const finalizing=state==='completed'&&!old.finalized;if(finalizing)updated.finalized=true;
     let result,notice;
@@ -294,7 +328,14 @@ export class ExecutionChecklistContinuationDatabaseService {
       ||runtime.instructionId!==link.instructionId||runtime.responsibleSessionId!==row.recipient_session_id
       ||authorization.planId!==link.planId||authorization.generation!==link.generation||logical?.logicalSessionId!==row.recipient_session_id)
       throw fault('CHECKLIST_CONTINUATION_RETIRED','原清单续作已暂停、被替换或会话发生变化。');
-    const current=this.checklists.read(plan.worker_session_id,{planId:link.planId});this.owner(current);
+    const current=this.checklists.read(plan.worker_session_id,{planId:link.planId});
+    const owner=this.owner(current);
+    if (runtime.goal && (runtime.goal.bindingId!==owner.route.activeBinding.bindingId ||
+        link.deviceGrant?.deviceId!==runtime.goal.deviceGrant?.deviceId ||
+        link.deviceGrant?.messageGrantRevision!==runtime.goal.deviceGrant?.messageGrantRevision) ||
+        link.executeStep && (!link.stepIds.includes(link.executeStep) || !eligibleChecklistSteps(current.steps,runtime.fixed).some(step=>
+          step.stepId===link.executeStep && (step.phase==="verification" || step.stepId===runtime.goal?.acceptanceStepId))))
+      throw fault("CHECKLIST_CONTINUATION_RETIRED","原执行绑定或验收范围已变化。");
     if (logical.logicalSessionId !== current.logicalSessionId &&
         coordinationDelegation(this.store,logical.logicalSessionId)?.mainSessionId !== current.logicalSessionId)
       throw fault('CHECKLIST_CONTINUATION_RETIRED','原清单的委托已失效。');

@@ -18,6 +18,7 @@ import {coordinationProgressSchema} from '../src/application/coordinationProgres
 import {publicUserInput} from '../src/application/interactionInput.mjs';
 import {ShadowSessionService,SHADOW_SCOPE} from '../src/application/shadowSessionService.mjs';
 import {VerificationBudgetService} from '../src/application/verificationBudgetService.mjs';
+import {readConflictDecisionWait} from '../src/store/projectWorkspaceDataQueries.mjs';
 import {sessionToolTestContext} from './helpers/sessionToolTestAuthority.mjs';
 
 const tick=()=>new Promise(r=>setImmediate(r));
@@ -122,7 +123,7 @@ for(const provider of ['codex-app-server','claude-sdk','openclacky'])test(`${pro
 test('device trust blocks automatic delivery across recovery until the item is released',async t=>{
   const f=await fixture(t);
   const plan=await f.create(),itemId=plan.steps[0].stepId;
-  await f.change(plan,{action:'status',itemId,status:'blocked',reason:'等待设备端信任'});
+  await f.change(plan,{action:'status',itemId,status:'blocked',requiresUser:true,reason:'等待设备端信任'});
   await f.change(plan,{action:'close'});
   await f.continuation.recover();
   await f.flush();
@@ -687,4 +688,121 @@ test('startup restores only the confirmed crossed assignment to its previous rec
   assert.equal(restored.steps[0].assignment,undefined);
   assert.equal(restored.steps[0].completionEvidence,undefined);
   assert.equal(restored.completedCount,0);
+});
+
+test("a fixed instruction cannot be expanded or silently reordered by a model",async t=>{
+  const f=await fixture(t);
+  const context={model:true,logicalSessionId:f.logicalId,turnId:"original",bindingId:f.route.activeBinding.bindingId,instructionId:"fixed"};
+  const {checklist:plan}=await f.checklists.mutate(f.task.id,{action:"create",fixed:true,
+    operationId:"start-fixed",expectedRevision:0,steps:[{text:"one"},{text:"two"}]},context);
+  assert.equal((await f.repository.runtime(plan.planId)).fixed,true);
+  await assert.rejects(f.change(plan,{action:"add",text:"extra"}),{code:"CHECKLIST_FIXED_SCOPE"});
+  await assert.rejects(f.change(plan,{action:"move",itemId:plan.steps[0].stepId,position:1}),{code:"CHECKLIST_FIXED_SCOPE"});
+  await assert.rejects(f.change(plan,{action:"status",itemId:plan.steps[1].stepId,status:"completed"}),
+    {code:"CHECKLIST_PREREQUISITES_PENDING"});
+  await f.change(plan,{action:"status",itemId:plan.steps[0].stepId,status:"completed"});
+  await f.flush();
+  assert.deepEqual((await f.repository.runtime(plan.planId)).nextStepIds,[plan.steps[1].stepId]);
+});
+
+test("a technical failure never invents a pending decision or clears the user's pause",async t=>{
+  const f=await fixture(t), plan=await f.create(), itemId=plan.steps[0].stepId;
+  await f.repository.wait(plan.planId,{kind:"operation",resourceId:"retired",stepId:itemId,workerSessionId:f.task.id});
+  await f.flush();
+  const stopped=await f.repository.runtime(plan.planId);
+  assert.equal(stopped.state,"needs_attention");
+  assert.match(stopped.reason,/retired/);
+  assert.equal(f.store.listAgentTasksForSession(f.sessionId).length,0);
+  const current=await f.checklists.read(f.task.id,{planId:plan.planId});
+  await f.checklists.control(f.task.id,{planId:plan.planId,action:"pause",expectedRevision:current.revision},{authenticated:true});
+  await f.change(plan,{action:"status",itemId,status:"pending"});
+  await f.flush();
+  assert.equal((await f.repository.runtime(plan.planId)).state,"paused_user");
+  assert.equal(f.store.listAgentTasksForSession(f.sessionId).length,0);
+});
+
+function hostGoal(f,args,commandId="goal:start",overrides={}) {
+  return f.checklists.goalCommand({workerSessionId:f.task.id,sessionId:f.sessionId,
+    bindingId:f.route.activeBinding.bindingId,commandId,sourceType:"desktop",args,...overrides});
+}
+
+test("goals preserve user ownership, one driver and the exact objective across pause, recovery and other cards",async t=>{
+  const f=await fixture(t);
+  await assert.rejects(hostGoal(f,"deliver","no",{sourceType:"mailbox_event"}),{code:"GOAL_SESSION_CHANGED"});
+  const first=await hostGoal(f,"deliver");
+  assert.deepEqual(await hostGoal(f,"deliver"),first);
+  await assert.rejects(hostGoal(f,"replace"),{code:"CHECKLIST_OPERATION_CONFLICT"});
+  await hostGoal(f,"pause","goal:pause");
+  await f.continuation.recover();
+  await f.flush();
+  assert.equal((await f.repository.runtime(first.planId)).state,"paused_user");
+  assert.equal(f.store.listAgentTasksForSession(f.sessionId).length,0);
+  const other=await f.create();
+  await hostGoal(f,"resume","goal:resume");
+  await f.continuation.reconcile(first.planId);
+  await f.continuation.reconcile(first.planId);
+  const runtime=await f.repository.runtime(first.planId);
+  const work=f.store.getAgentTask(runtime.operationId);
+  assert.match(work.text,/deliver/);
+  assert.equal(work.source.checklistContinuation.executeStep,runtime.goal.acceptanceStepId);
+  assert.equal(work.source.checklistContinuation.instructionId,"goal:start");
+  assert.equal((await f.repository.runtime(other.planId)).goal,undefined);
+  assert.equal(f.store.listAgentTasksForSession(f.sessionId).filter(op=>op.source.checklistContinuation?.planId===first.planId).length,1);
+  await hostGoal(f,"pause","goal:hold");
+  await assert.rejects(hostGoal(f,"resume","goal:resume-busy"),{code:"GOAL_EXECUTION_IN_FLIGHT"});
+  await assert.rejects(hostGoal(f,"resume","goal:stale",{bindingId:"old"}),{code:"GOAL_SESSION_CHANGED"});
+  await hostGoal(f,"clear","goal:clear");
+  assert.equal((await f.repository.runtime(first.planId)).state,"cancelled");
+});
+
+test("a Goal accepts only the final item with evidence after its own remaining work",async t=>{
+  const f=await fixture(t),{planId}=await hostGoal(f,"解释合并受阻的原因");
+  const plan=await f.checklists.read(f.task.id,{planId}), itemId=plan.steps[0].stepId;
+  await assert.rejects(f.change(plan,{action:"edit",itemId,text:"replace"}),{code:"GOAL_OBJECTIVE_FIXED"});
+  const complete={action:"status",itemId,status:"completed"};
+  await assert.rejects(f.change(plan,complete),{code:"GOAL_EVIDENCE_REQUIRED"});
+  const extended=await f.change(plan,{action:"add",text:"核对原始回执"});
+  await assert.rejects(f.change(plan,{...complete,reason:"已完成"}),{code:"CHECKLIST_PREREQUISITES_PENDING"});
+  await f.change(plan,{...complete,itemId:extended.steps.at(-1).stepId});
+  const final=await f.change(plan,{...complete,reason:"已逐项解释原作业和修复派发的相互等待，附原作业回执。"});
+  assert.equal(final.steps[0].completionEvidence.instructionId,plan.instructionId);
+  await f.flush();
+  assert.equal((await f.repository.runtime(planId)).state,"completed");
+  assert.equal(f.store.listAgentTasksForSession(f.sessionId).length,0);
+});
+
+test("verification requires the actual run, summary and current implementation",async t=>{
+  const f=await fixture(t);
+  const plan=await f.create([{text:"write"},{text:"verify",phase:"verification"}]);
+  const finish={action:"status",itemId:plan.steps[1].stepId,status:"completed"};
+  await f.change(plan,{...finish,itemId:plan.steps[0].stepId});
+  await f.continuation.reconcile(plan.planId);
+  const op=f.store.claimAgentTask((await f.repository.runtime(plan.planId)).operationId);
+  assert.equal(op.source.checklistContinuation.executeStep,finish.itemId);
+  await assert.rejects(f.change(plan,{...finish,reason:"only text"}),{code:"CHECKLIST_VERIFICATION_REQUIRED"});
+  const context=sessionToolTestContext(f.store,{sessionId:f.logicalId,providerBindingId:f.route.activeBinding.bindingId});
+  const budget=new VerificationBudgetService({store:f.namedStore,workingDirectory:()=>"/tmp",run:async()=>({stdout:"ok",stderr:""})});
+  const request={executionId:"verify:batch",developmentComplete:true,commands:[{file:"check",args:[]}]};
+  const receipt=await budget.execute(context,request);
+  assert.equal(receipt.results[0].ok,true);
+  await assert.rejects(f.change(plan,finish),{code:"CHECKLIST_EVIDENCE_REQUIRED"});
+  const final=await f.change(plan,{...finish,reason:"check passed"});
+  assert.equal(final.steps[1].completionEvidence.executionId,request.executionId);
+  const updated=await f.change(plan,{action:"status",itemId:plan.steps[0].stepId,status:"pending"});
+  assert.equal(updated.steps[1].status,"pending");
+  assert.equal(updated.steps[1].completionEvidence,undefined);
+  await f.change(plan,{...finish,itemId:plan.steps[0].stepId});
+  await assert.rejects(f.change(plan,{...finish,reason:"old run"}),{code:"CHECKLIST_VERIFICATION_REQUIRED"});
+});
+
+test("a conflict decision reads the original instruction even when the card is hidden or another plan is open",async t=>{
+  const f=await fixture(t),original=await f.create(),itemId=original.steps[0].stepId;
+  await f.change(original,{action:"status",itemId,status:"blocked",requiresUser:true,reason:"请确认保留哪一个版本"});
+  await f.change(original,{action:"close"});
+  await f.create([{text:"other"}],{instructionId:"separate"});
+  assert.deepEqual(readConflictDecisionWait(f.store,f.task.id,f.sessionId,original.instructionId),
+    {stepId:itemId,question:"请确认保留哪一个版本"});
+  await f.change(original,{action:"status",itemId,status:"blocked",reason:"缺少迁移版本"});
+  assert.deepEqual(readConflictDecisionWait(f.store,f.task.id,f.sessionId,original.instructionId),
+    {kind:"blocked",stepId:itemId,question:"缺少迁移版本"});
 });
