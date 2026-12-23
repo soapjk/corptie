@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 public struct ClientResourceSummary: Decodable, Sendable, Identifiable, Equatable {
     public struct Owner: Decodable, Sendable, Equatable { public let type: String; public let id: String? }
@@ -122,12 +123,23 @@ public struct ClientResourceDetail: Decodable, Sendable {
     }
 }
 
-public struct ClientResourceExport: Decodable, Sendable {
-    public let schemaVersion: Int; public let fileName: String; public let mimeType: String
-    public let bytes: Data
-    public let artifactId: String?, version: Int?, referenceId: String?, contentHash: String?
-    public var dataBase64: String { bytes.base64EncodedString() }
-    private enum CodingKeys: String, CodingKey { case schemaVersion, fileName, mimeType, artifactId, version, referenceId, contentHash, bytes = "dataBase64" }
+/// The verified file is only retained for the lifetime of the export or preview.
+public final class ClientResourceExport: Sendable {
+    public let fileName: String
+    public let mimeType: String
+    public let url: URL
+    fileprivate init(url: URL, mimeType: String) {
+        self.url = url
+        self.fileName = url.lastPathComponent
+        self.mimeType = mimeType
+    }
+    deinit { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+}
+
+private struct ResourceDownloadChunk: Decodable {
+    let schemaVersion: Int, version: Int, offset: Int, totalBytes: Int, nextOffset: Int?
+    let artifactId: String, referenceId: String?, contentHash: String, mimeType: String, fileName: String
+    let dataBase64: Data
 }
 
 public struct ClientResourceRead: Decodable, Sendable {
@@ -190,21 +202,63 @@ public struct ClientResourceAPI: Sendable {
         let data = try await post([], input: input)
         return try JSONDecoder().decode(ClientResourceDetail.self, from: data)
     }
-    public func export(_ resource: ClientResourceSummary, version: Int, hash: String? = nil, referenceId: String? = nil) async throws -> ClientResourceExport {
-        var input: [String: ClientInspectorValue] = ["action": .string("export"), "expectedRevision": .number(Double(resource.revision)), "version": .number(Double(version)), "confirmed": .bool(true)]
-        if let hash { input["hash"] = .string(hash) }
-        if let referenceId { input["referenceId"] = .string(referenceId) }
-        let data = try await post([resource.id, "commands"], input: input)
-        guard data.count <= 24 * 1024 * 1024 else { throw ClientConnectionError.invalidResponse }
-        let exported = try JSONDecoder().decode(ClientResourceExport.self, from: data)
-        guard exported.schemaVersion == 1, exported.bytes.count <= 16 * 1024 * 1024,
-              exported.artifactId == nil || exported.artifactId == resource.id,
-              exported.version == nil || exported.version == version,
-              referenceId == nil || (exported.referenceId == referenceId && exported.artifactId == resource.id && exported.version == version),
-              hash == nil || exported.contentHash == nil || hash == exported.contentHash
-        else { throw ClientConnectionError.invalidResponse }
-        try ClientAttachmentIntegrity.verify(exported.bytes, hash: hash ?? exported.contentHash)
-        return exported
+    public func export(_ resource: ClientResourceSummary, selected: ClientResourceDetail.Version,
+                       referenceId: String? = nil) async throws -> ClientResourceExport {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        var result: ClientResourceExport?
+        var output: FileHandle?
+        defer {
+            try? output?.close()
+            if result == nil { try? FileManager.default.removeItem(at: directory) }
+        }
+        var digest = SHA256()
+        var offset = 0
+        var expected = selected.contentHash
+        var destination: URL?
+        repeat {
+            try Task.checkCancellation()
+            var input: [String: ClientInspectorValue] = [
+                "action": .string("export_chunk"), "expectedRevision": .number(Double(resource.revision)),
+                "version": .number(Double(selected.version)), "confirmed": .bool(true), "offset": .number(Double(offset))
+            ]
+            if let expected { input["hash"] = .string(expected) }
+            if let referenceId { input["referenceId"] = .string(referenceId) }
+            let data = try await post([resource.id, "commands"], input: input)
+            try Task.checkCancellation()
+            guard data.count <= 1_100_000 else { throw ClientConnectionError.invalidResponse }
+            let page = try JSONDecoder().decode(ResourceDownloadChunk.self, from: data)
+            let count = page.dataBase64.count
+            guard page.schemaVersion == 2, page.artifactId == resource.id, page.version == selected.version,
+                  page.referenceId == referenceId, page.mimeType == selected.mimeType, page.offset == offset,
+                  expected == nil || page.contentHash == expected, page.contentHash.utf8.count == 64,
+                  page.totalBytes == selected.byteLength, count <= 768 * 1024, count <= selected.byteLength - offset,
+                  count > 0 || selected.byteLength == 0,
+                  page.nextOffset == (offset + count == selected.byteLength ? nil : offset + count),
+                  !page.fileName.isEmpty, ![".", ".."].contains(page.fileName),
+                  !page.fileName.contains(where: { "/\\:\0".contains($0) })
+            else { throw ClientConnectionError.invalidResponse }
+            expected = page.contentHash
+            if destination == nil {
+                let url = directory.appendingPathComponent(page.fileName)
+                try Data().write(to: url, options: .withoutOverwriting)
+                output = try FileHandle(forWritingTo: url)
+                destination = url
+            }
+            guard let output, destination?.lastPathComponent == page.fileName else { throw ClientConnectionError.invalidResponse }
+            try output.write(contentsOf: page.dataBase64)
+            digest.update(data: page.dataBase64)
+            offset += count
+        } while offset < selected.byteLength
+        guard let destination, digest.finalize().map({ String(format: "%02x", $0) }).joined() == expected
+        else { throw URLError(.cannotDecodeContentData) }
+        try output?.close()
+        output = nil
+        try Task.checkCancellation()
+        let verified = ClientResourceExport(url: destination, mimeType: selected.mimeType)
+        result = verified
+        return verified
     }
     public func read(_ id: String, version: Int, hash: String? = nil, referenceId: String? = nil, offset: Int, readId: String) async throws -> ClientResourceRead {
         try await readPage(id, version: version, hash: hash, referenceId: referenceId, offset: offset, readId: readId, verifyingBytes: false)

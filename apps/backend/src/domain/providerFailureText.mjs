@@ -20,6 +20,13 @@ export function publicTurnFailureMessage(error) {
   const failure = normalizeProviderFailure(error);
   const detail = String(failure.message ?? "");
   const code = String(failure.code ?? "").toUpperCase();
+  if (/Incoming ACP data exceeds|exceeds the .*gRPC message limit/i.test(detail)) {
+    return "单条工具消息超过传输上限。交付文件时请使用本地文件引用，避免重发文件内容。";
+  }
+  if (code === "ARTIFACT_STAGE_MISSING") return "找不到当前会话的暂存文件，请检查文件是否已生成。";
+  if (code === "ARTIFACT_STAGE_FORBIDDEN") return "无法读取暂存文件，请检查当前会话的文件权限。";
+  if (code === "ENOSPC") return "磁盘空间不足，请释放空间后重试。";
+  if (["ARTIFACT_RESOURCE_VERSION_CONFLICT", "ARTIFACT_REFERENCE_PIN_CONFLICT"].includes(code)) return "文档版本已变化，请刷新文档后再提交。";
   if (/prompt is too long|context (length|window)|context.*too long|automatic compaction failed|compaction failed/i
     .test(detail)) {
     return "上下文过长，自动压缩未能完成。请开启新会话或裁剪历史后重试。";

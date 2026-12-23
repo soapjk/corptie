@@ -91,6 +91,7 @@ export type Event =
   | { kind: 'host'; host: Host }
   | { kind: 'theme'; theme: Theme }
 export interface Desktop extends Management {
+  exportVersion(scope: string, id: string, version: number, revision: number): Promise<boolean>
   copy(text: string): Promise<void>
   boot(): Promise<Boot>
   accountPicture(revision: string): Promise<string>

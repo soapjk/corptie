@@ -710,10 +710,11 @@ private struct ResourceDetail: View {
     @State private var editedContent = ""
     @State private var targetSession = ""
     @State private var removingReference: String?
-    @State private var exportPresented = false
-    @State private var exportBytes = Data()
-    @State private var exportType = UTType.data
-    @State private var exportName = "Artifact"
+    @State private var exportFile: ClientResourceExport?
+    @State private var exportTask: Task<Void, Never>?
+    #if os(iOS)
+    @State private var sharing: ResourceExportDocument?
+    #endif
     @State private var metadataRefresh = 0
     @State private var editingResource: ClientResourceSummary?
     @State private var approvePublication = false
@@ -761,9 +762,13 @@ private struct ResourceDetail: View {
                     copyResourceText(chunks.map(\.text).joined())
                 }.disabled(binary || chunks.isEmpty)
                 if detail.resource.capabilities.contains("export") {
-                    Button(strings("导出此版本…"), systemImage: "square.and.arrow.up") { Task { await exportVersion() } }
-                        .disabled((selectedVersion?.byteLength ?? 0) > 16 * 1024 * 1024)
-                        .help(Text("导出当前所选版本，直接导出上限 16 MiB", bundle: .module))
+                    Button(strings("导出此版本…"), systemImage: "square.and.arrow.down") { startExport() }
+                        .disabled(selectedVersion == nil || busy)
+                        .help(Text("导出当前所选版本", bundle: .module))
+                    #if os(iOS)
+                    Button(strings("分享此版本…"), systemImage: "square.and.arrow.up") { startExport(share: true) }
+                        .disabled(selectedVersion == nil || busy)
+                    #endif
                 }
                 Divider()
                 if detail.resource.capabilities.contains("keep"), let pin = selectedVersion {
@@ -958,6 +963,12 @@ private struct ResourceDetail: View {
     #endif
 
     @ViewBuilder private func documentContents(_ detail: ClientResourceDetail) -> some View {
+        if exportTask != nil {
+            HStack {
+                ProgressView(strings("正在准备文件…")).controlSize(.small)
+                Button(strings("取消")) { exportTask?.cancel() }.buttonStyle(.corptieInline)
+            }
+        }
         if focus.referenceId != nil, focus.version == version { Text("正在查看会话引用的固定版本，不会自动跟随更新", bundle: .module).font(.caption).foregroundStyle(.secondary) }
         else if focus.referenceId != nil, focus.version != nil { Text("正在预览其他版本，原会话引用未改变", bundle: .module).font(.caption).foregroundStyle(.secondary) }
         if version > 0 && detail.resource.currentVersion > version { Text("有更新版本，可从版本菜单选择；当前阅读内容保持不变", bundle: .module).font(.caption).foregroundStyle(.secondary) }
@@ -1139,7 +1150,8 @@ private struct ResourceDetail: View {
             loading = false; loadedVersion = version; readSelection = nil
             await loadNext()
         }
-        .onDisappear { readTask?.cancel(); readTask = nil }
+        .onChange(of: active) { _, active in if !active { exportTask?.cancel() } }
+        .onDisappear { readTask?.cancel(); readTask = nil; exportTask?.cancel() }
         .confirmationDialog(strings("删除资源将影响现有引用，移除会话引用不会删除资源。是否继续？"), isPresented: $deleteConfirm, titleVisibility: .visible) {
             Button(strings("删除资源"), role: .destructive) { Task { await command("revoke", fields: ["confirmed": .bool(true)]) } }
         }
@@ -1149,10 +1161,10 @@ private struct ResourceDetail: View {
                 removingReference = nil
             }
         }
-        .fileExporter(isPresented: $exportPresented, document: ResourceExportDocument(data: exportBytes), contentType: exportType, defaultFilename: exportName) { result in
-            exportBytes = Data()
-            if case .failure = result { error = "文件导出未完成，请重试" }
-        }
+        .resourceFileExporter($exportFile) { error = strings("文件导出未完成，请重试") }
+        #if os(iOS)
+        .sheet(item: $sharing) { ResourceShareSheet(document: $0) }
+        #endif
         .sheet(item: $editor, onDismiss: { editingResource = nil; editingSelection = nil }) { mode in
             VStack(alignment: .leading, spacing: 14) {
                 Text(mode == .metadata ? strings("编辑资源信息") : strings("发布新版本")).font(.headline)
@@ -1250,10 +1262,10 @@ private struct ResourceDetail: View {
                         error = "此图片超过当前连接的预览大小上限。"
                         return
                     }
-                    let original = try await api().export(resource, version: expectedVersion, hash: selectedVersion.contentHash, referenceId: target.referenceId)
+                    let original = try await api().export(resource, selected: selectedVersion, referenceId: target.referenceId)
                     try Task.checkCancellation()
-                    guard original.bytes.count == selectedVersion.byteLength else { throw ClientConnectionError.invalidResponse }
-                    image = await ResourceImagePreview.load(.bytes(original.bytes))
+                    defer { withExtendedLifetime(original) {} }
+                    image = await ResourceImagePreview.load(.file(original.url))
                 } else {
                     let data = try await api().readImage(resource.id, version: selectedVersion, referenceId: target.referenceId, readId: expectedRead)
                     image = await ResourceImagePreview.load(.bytes(data))
@@ -1325,18 +1337,26 @@ private struct ResourceDetail: View {
         do { try await revealFile(requested) }
         catch { fail(error); self.error = "无法打开所在文件夹：\(error.localizedDescription)" }
     }
-    private func exportVersion() async {
-        guard !busy, let resource = detail?.resource, let selectedVersion else { return }
-        busy = true; defer { busy = false }
-        do {
-            let exported = try await api().export(resource, version: selectedVersion.version, hash: selectedVersion.contentHash,
-                                                  referenceId: detail?.fileFocus(for: selectedVersion, original: focus).referenceId)
-            try Task.checkCancellation()
-            guard version == selectedVersion.version, detail?.resource.id == resource.id,
-                  exported.bytes.count == selectedVersion.byteLength else { throw ClientConnectionError.invalidResponse }
-            exportBytes = exported.bytes; exportType = UTType(mimeType: exported.mimeType) ?? .data; exportName = exported.fileName
-            exportPresented = true
-        } catch is CancellationError { } catch { fail(error) }
+    private func startExport(share: Bool = false) {
+        guard active, !busy, let resource = detail?.resource, let selectedVersion else { return }
+        let reference = detail?.fileFocus(for: selectedVersion, original: focus).referenceId
+        busy = true
+        error = nil
+        exportTask = Task {
+            defer { busy = false; exportTask = nil }
+            do {
+                let exported = try await api().export(resource, selected: selectedVersion, referenceId: reference)
+                try Task.checkCancellation()
+                guard active, version == selectedVersion.version, detail?.resource.id == resource.id,
+                      detail?.resource.revision == resource.revision else { return }
+                #if os(iOS)
+                if share { sharing = ResourceExportDocument(file: exported); return }
+                #endif
+                exportFile = exported
+            } catch {
+                if !Task.isCancelled { fail(error) }
+            }
+        }
     }
     private func fail(_ error: Error) {
         var status = (error as? ClientServiceFailure)?.statusCode
@@ -1344,9 +1364,13 @@ private struct ResourceDetail: View {
         if case let .httpStatus(code)? = connection { status = code }
         if [401, 403, 404, 410].contains(status ?? 0) || connection == .invalidResponse || connection == .invalidCredential ||
             (error as? URLError)?.code == .cannotDecodeContentData {
-            readTask?.cancel(); readTask = nil; loading = false; exportPresented = false
+            readTask?.cancel(); readTask = nil; loading = false; exportFile = nil
+            exportTask?.cancel()
+            #if os(iOS)
+            sharing = nil
+            #endif
             detail = nil; previewImage = nil; chunks = []; offset = nil; version = 0; loadedVersion = 0
-            readID = UUID().uuidString; readSelection = nil; exportBytes = Data()
+            readID = UUID().uuidString; readSelection = nil
         }
         self.error = ResourceBrowserStore.message(error)
     }
@@ -1389,12 +1413,30 @@ enum ResourceImagePreview {
     }
 }
 
-struct ResourceExportDocument: FileDocument {
-    static let readableContentTypes: [UTType] = [.data]
-    let data: Data
-    init(data: Data) { self.data = data }
-    init(configuration: ReadConfiguration) throws { data = configuration.file.regularFileContents ?? Data() }
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: data) }
+#if os(iOS)
+private struct ResourceShareSheet: UIViewControllerRepresentable {
+    let document: ResourceExportDocument
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [document.file.url], applicationActivities: nil)
+    }
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+#endif
+
+private struct ResourceExportDocument: Transferable, Identifiable {
+    let file: ClientResourceExport
+    var id: URL { file.url }
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .data) { item in SentTransferredFile(item.file.url) }
+    }
+}
+
+extension View {
+    func resourceFileExporter(_ file: Binding<ClientResourceExport?>, failed: @escaping () -> Void) -> some View {
+        fileExporter(isPresented: Binding(get: { file.wrappedValue != nil }, set: { if !$0 { file.wrappedValue = nil } }),
+                     item: file.wrappedValue.map(ResourceExportDocument.init), defaultFilename: file.wrappedValue?.fileName,
+                     onCompletion: { result in if case .failure = result { failed() } })
+    }
 }
 
 private struct ResourceCreateForm: View {

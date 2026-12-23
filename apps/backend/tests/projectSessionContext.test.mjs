@@ -148,6 +148,7 @@ test("Worker Session context preserves normal handling for in-scope requests", (
   assert.doesNotMatch(context.prompt, /"verificationCriteria":/);
   assert.match(context.prompt, /"revision":3,"ownershipRevision":7/);
   assert.match(context.prompt, /Switching a branch, Worktree, or Provider thread never changes this binding/);
+  assert.match(context.prompt, /corptie_artifact_stage/);
   assert.match(context.prompt, /corptie_artifact_create/);
   assert.match(context.prompt, /scope=project/);
   assert.match(context.prompt, /scope=session/);
@@ -212,11 +213,12 @@ test("Worker Session context includes its bound Task and Project details", () =>
   assert.doesNotMatch(context.prompt, /No partial writes/);
   assert.doesNotMatch(context.prompt, /"description":|"acceptanceCriteria":/);
   assert.match(context.prompt, /Switching a branch, Worktree, or Provider thread never changes this binding/);
+  assert.match(context.prompt, /corptie_artifact_stage/);
   assert.match(context.prompt, /corptie_artifact_create/);
   assert.match(context.prompt, /scope=session/);
   assert.match(context.prompt, /Discover accessible fixed versions by title, summary, tags, and other metadata/);
   assert.match(context.prompt, /"release\/2\.0" is the current top-level delivery target/);
-  assert.match(context.prompt, /Child tasks still deliver to their parent\. This grants no push permission/);
+  assert.match(context.prompt, /Child Sessions deliver to their parent through the summary shadow\. This grants no push permission/);
 });
 
 test("Worker Session context prefers native navigation and reserves project-code for authorized exceptions", () => {

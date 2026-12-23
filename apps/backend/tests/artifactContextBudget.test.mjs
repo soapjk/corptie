@@ -12,20 +12,20 @@ async function fixture() {
   await store.initialize();
   const agent = store.createAgent({ name: "Budget Worker", provider: "codex-app-server" });
   store.createProject({ id: "work:budget", name: "Budget", contributorAgentIds: [agent.agentId] });
-  store.createWorkerSession({ id: "session:owner-budget", projectId: "work:budget", title: "Budget", mainAgentId: agent.agentId });
+  store.createWorkerSession({ id: "session:budget", projectId: "work:budget", title: "Budget", mainAgentId: agent.agentId });
   store.upsertSession({
     id: "session:budget", title: "Budget", provider: "codex-app-server", status: "running",
-    sessionKind: "worker", agentId: agent.agentId, projectId: "work:budget", workerSessionId: "session:owner-budget"
+    sessionKind: "worker", agentId: agent.agentId, projectId: "work:budget", workerSessionId: "session:budget"
   });
-  store.bindSessionToWorkerSession("session:budget", "session:owner-budget", "work:budget");
-  store.createLogicalSessionRoute({ logicalSessionId: "session:owner-budget", legacySessionId: "session:budget",
+  store.bindSessionToWorkerSession("session:budget", "session:budget", "work:budget");
+  store.createLogicalSessionRoute({ logicalSessionId: "session:budget", legacySessionId: "session:budget",
     providerId: "codex-app-server", bindingId: "binding:budget", providerThreadId: "thread:budget",
     providerSessionId: "native:budget", sessionName: "Budget", boundCwd: directory });
   const service = new ArtifactService({ store, contentRoot: join(directory, "artifacts") });
   await service.initialize();
   const context = {
     actorId: agent.agentId, sessionId: "session:budget", projectId: "work:budget",
-    workerSessionId: "session:owner-budget", providerBindingId: "binding:budget", turnId: "turn:one"
+    workerSessionId: "session:budget", providerBindingId: "binding:budget", turnId: "turn:one"
   };
   return { directory, store, service, context };
 }

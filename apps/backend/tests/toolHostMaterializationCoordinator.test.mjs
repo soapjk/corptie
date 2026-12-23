@@ -1022,8 +1022,8 @@ test("Task creation discovery survives wrong hints and mixed Chinese/English wit
     value.catalog.register({ id: "scheduled-tasks", tools: scheduledSessionTaskDynamicTools, execute: () => null });
     for (const [intent, domainHint] of [
       ["Create a new Task in current Project with description and attach existing research design Artifact references", "tasks"],
-      ["corptie_collaboration_worker_sessions_create", "collaboration-tasks"],
-      ["corptie_collaboration_worker_sessions_create", "totally-wrong"],
+      ["corptie_collaboration_tasks_create", "collaboration-tasks"],
+      ["corptie_collaboration_tasks_create", "totally-wrong"],
       ["新建工作任务 创建Task 非定时任务", "task-management"],
       ["创建独立Task并指定Agent", "collaboration"],
       ["创建子任务", "scheduled-tasks"]
@@ -1031,7 +1031,7 @@ test("Task creation discovery survives wrong hints and mixed Chinese/English wit
       const result = await value.coordinator.search({ logicalSessionId: value.binding.logicalSessionId,
         providerBindingId: value.binding.providerBindingId, intent, domainHint });
       assert.equal(result.domains[0].domainId, "collaboration", intent);
-      assert.equal(result.domains[0].recommendedTool, intent === "创建子任务" ? "corptie_child_create" : "corptie_collaboration_worker_sessions_create", intent);
+      assert.equal(result.domains[0].recommendedTool, intent === "创建子任务" ? "corptie_child_create" : "corptie_collaboration_tasks_create", intent);
       assert.equal(result.domains[0].tools[0].canonicalName, result.domains[0].recommendedTool);
       assert.equal(result.domains[0].tools.filter(tool => tool.recommended).length, 1);
     }

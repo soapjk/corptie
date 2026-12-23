@@ -2,9 +2,13 @@
  * No text substring matching and no caller-supplied directory authority.
  */
 export function messageResourceLinks(text, { limit = 64 } = {}) {
+  return scanResourceLines(String(text ?? "").split("\n"), { limit });
+}
+
+function scanResourceLines(lines, { limit, state = {} }) {
   const links = [];
-  let fence = null;
-  for (const line of String(text ?? "").split("\n")) {
+  let fence = state.fence ?? null;
+  for (const line of lines) {
     const marker = line.trimStart().match(/^(`{3,}|~{3,})(.*)$/u);
     if (marker && (!fence || (marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()))) {
       fence = fence ? null : marker[1];
@@ -17,7 +21,36 @@ export function messageResourceLinks(text, { limit = 64 } = {}) {
       if (links.length >= limit) return links;
     }
   }
+  state.fence = fence;
   return links;
+}
+
+// Keep fence state across I/O boundaries without retaining embedded media.
+export function documentPinScanner() {
+  const state = {}, pins = new Map();
+  let tail = "";
+  const consume = line => {
+    if (!line.includes("artifact:") && !/^\s*(?:`{3}|~{3})/.test(line)) return;
+    for (const destination of scanResourceLines([line], { state, limit: Infinity })) {
+      const pin = parseArtifactDestination(destination);
+      if (pin) pins.set(JSON.stringify(pin), pin);
+      if (pins.size > 1024) throw Object.assign(new Error("Too many document links."), { code: "ARTIFACT_LINK_LIMIT" });
+    }
+  };
+  return {
+    push(text) {
+      const lines = text.split("\n");
+      lines[0] = tail + lines[0];
+      tail = lines.pop();
+      for (const line of lines) consume(line);
+      if (tail.length > 524288) {
+        // Long base64 runs cannot contain Markdown delimiters or URI schemes.
+        tail = tail.replace(/[a-zA-Z0-9+/]{8192,}/g, run => run.slice(0, 32) + "..." + run.slice(-32));
+      }
+      if (tail.length > 8388608) throw Object.assign(new Error("Document line too long to validate links."), { code: "ARTIFACT_LINK_LIMIT" });
+    },
+    finish() { consume(tail); return [...pins.values()]; }
+  };
 }
 
 /** Parse the same immutable destination for the message reader and the

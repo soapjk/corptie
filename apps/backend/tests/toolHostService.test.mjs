@@ -24,8 +24,8 @@ test("coordination catalog distinguishes child dispatch, resource reads and inde
   const {collaborationDynamicTools}=await import("../src/collaboration/collaborationDynamicTools.mjs");
   const catalog=new HostToolCatalog([{id:"collaboration",tools:collaborationDynamicTools,execute:()=>null}]);
   assert.equal(catalog.entry("corptie_child_create").executionEffect,"coordination");
-  assert.equal(catalog.entry("corptie_collaboration_worker_sessions_list").executionEffect,"read");
-  assert.equal(catalog.entry("corptie_collaboration_worker_sessions_create").executionEffect,"write");
+  assert.equal(catalog.entry("corptie_collaboration_tasks_list").executionEffect,"read");
+  assert.equal(catalog.entry("corptie_collaboration_tasks_create").executionEffect,"write");
 });
 
 test("Claude tools/list never eagerly connects or exposes assigned MCP schemas", async () => {
@@ -567,9 +567,9 @@ test("prospective replacement bindings preserve the explicitly requested Tool do
   assert.ok(Array.isArray(attachments[0].tools));
 });
 
-test("Codex, Claude, and OpenClacky receive the same provider-neutral Artifact contracts", async () => {
+test("Codex, Claude, OpenClacky and Antigravity receive the same provider-neutral Artifact contracts", async () => {
   const attachments = new Map();
-  const providerIds = ["codex-app-server", "claude-sdk", "openclacky"];
+  const providerIds = ["codex-app-server", "claude-sdk", "openclacky", "antigravity"];
   const registry = new AgentProviderRegistry(providerIds.map((id) => provider(
     id,
     [AGENT_PROVIDER_CAPABILITIES.TOOL_HOST_ATTACH],
@@ -589,8 +589,13 @@ test("Codex, Claude, and OpenClacky receive the same provider-neutral Artifact c
   const expected = artifactDynamicTools.map((tool) => tool.name);
   for (const id of providerIds) {
     assert.deepEqual(attachments.get(id).tools.map((tool) => tool.name), expected);
-    assert.equal(attachments.get(id).tools.find((tool) => tool.name === "corptie_artifact_create")
-      .inputSchema.properties.idempotency_key.maxLength, 200);
+    for (const name of ["corptie_artifact_create", "corptie_artifact_publish_version"]) {
+      const { properties } = attachments.get(id).tools.find(tool => tool.name === name).inputSchema;
+      assert.equal(properties.idempotency_key.maxLength, 200);
+      assert.equal(properties.source.properties.file_id.type, "string");
+      assert.equal(properties.content, undefined);
+      assert.equal(properties.content_encoding, undefined);
+    }
   }
 });
 
@@ -608,7 +613,7 @@ test("Artifact Host Tool authorization exposes provider-neutral scoped managemen
   };
   assert.deepEqual(catalog.definitions(worker).map((tool) => tool.name), artifactDynamicTools.map((tool) => tool.name));
   assert.deepEqual(await catalog.execute({
-    ...worker, tool: "corptie_artifact_create", arguments: { title: "Evidence" }
+    ...worker, tool: "corptie_artifact_create", arguments: { title: "Evidence", source: { type: "text", text: "body" } }
   }), { ok: true });
   assert.deepEqual(catalog.definitions({
     actorId: "agent:manager",
@@ -881,7 +886,7 @@ test("Codex, Claude, and OpenClacky Tool Host attachments receive one platform-a
   for (const id of ["codex-platform", "claude-platform", "openclacky-platform"]) assert.deepEqual(attachments.get(id).tools.map((tool) => tool.name), expected);
 });
 
-test("Codex, Claude, and OpenClacky receive one provider-neutral Task read and completion contract", async () => {
+test("Codex, Claude, OpenClacky and Antigravity receive one provider-neutral Task read and completion contract", async () => {
   const attachments = new Map();
   const ids = ["codex-completion", "claude-completion", "openclacky-completion"];
   const providers = ids.map((id) => provider(id, [AGENT_PROVIDER_CAPABILITIES.TOOL_HOST_ATTACH], {

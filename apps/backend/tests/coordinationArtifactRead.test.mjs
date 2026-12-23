@@ -2,7 +2,10 @@ import { retireWorkerFixture } from "./helpers/sessionIdentityFixture.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { publicTurnFailureMessage } from "../src/domain/providerFailureText.mjs";
+import { documentPinScanner, linkedArtifactVersions } from "../src/application/messageResourceLinks.mjs";
+import { access, copyFile, link, mkdtemp, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
@@ -75,7 +78,7 @@ const screenshotHash = createHash("sha256").update(screenshot).digest("hex");
 function screenshotTool(f, key, metadata = f.context) {
   return callArtifactDynamicTool(f.artifacts, {
     metadata, tool: "corptie_artifact_create",
-    arguments: { title: "fixed.png", content: screenshot.toString("base64"), content_encoding: "base64",
+    arguments: { title: "fixed.png", source: { type: "image", base64: screenshot.toString("base64") },
       mime_type: "image/png", idempotency_key: key }
   });
 }
@@ -446,7 +449,7 @@ test("Mac sync PNG survives a lost admission receipt, projects to mobile and can
   await assert.rejects(resources.importImageData(reference, screenshot, "fixed.png", { ...pin, contentHash: "0".repeat(64) }),
     { code: "INVALID_MESSAGE" });
   const user = { kind: "local_user", projectId: f.project.id };
-  const exportRequest = { action: "export", referenceId, hash: screenshotHash, version: 1, confirmed: true,
+  const exportRequest = { action: "export_chunk", offset: 0, referenceId, hash: screenshotHash, version: 1, confirmed: true,
     expectedRevision: store.getArtifact(artifactId).resourceVersion };
   const exported = await catalog.command(identity, artifactId, exportRequest);
   assert.equal(exported.referenceId, referenceId);
@@ -963,4 +966,117 @@ test("Reference revocation between pages cannot return a fabricated complete bod
     return page;
   };
   await assert.rejects(f.body(reference.referenceId), { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
+});
+
+
+async function digestFile(path) {
+  const hash = createHash("sha256");
+  for await (const bytes of createReadStream(path)) hash.update(bytes);
+  return hash.digest("hex");
+}
+
+for (const provider of ["codex-app-server", "claude-sdk", "openclacky", "antigravity"]) {
+  test('staged file delivery, failed publication, lost replies and download (' + provider + ')', async t => {
+    const f = await fixture(t, provider);
+    const command = (tool, args, metadata = f.context) => {
+      assert.ok(Buffer.byteLength(JSON.stringify(args)) < 2048);
+      return callArtifactDynamicTool(f.artifacts, { metadata, tool: "corptie_artifact_" + tool, arguments: args });
+    };
+    const stage = () => command("stage", { filename: "annotator.html" });
+    const first = await stage();
+    const sample = process.env.CORPTIE_TEST_ARTIFACT_FILE;
+    if (sample) await copyFile(sample, first.path);
+    else await writeFile(first.path, "<html>" + "a".repeat(850000) + "</html>");
+    const bytes = (await stat(first.path)).size, hash = await digestFile(sample ?? first.path);
+    const create = { title: "annotator.html", source: { type: "file", file_id: first.file_id }, idempotency_key: "file-create" };
+    const other = f.open("second");
+    await assert.rejects(command("create", create, { ...other, providerBindingId: other.bindingId }), { code: "ARTIFACT_STAGE_MISSING" });
+    const created = await command("create", create);
+    const { artifactId, referenceId } = created;
+    assert.equal(created.contentHash, hash);
+    assert.equal(created.byteLength, bytes);
+    assert.ok(created.link.startsWith(artifactId + "?version=1&hash=" + hash));
+    assert.equal(created.versions[0].storageKey, undefined);
+    await assert.rejects(access(first.path), { code: "ENOENT" });
+    assert.equal((await command("create", create)).idempotentReplay, true);
+    await assert.rejects(command("create", { ...create, title: "changed" }), { code: "ARTIFACT_IDEMPOTENCY_CONFLICT" });
+    const next = await stage();
+    if (sample) await copyFile(sample, next.path);
+    else await writeFile(next.path, "<html>" + "b".repeat(900000) + "</html>");
+    const finalHash = await digestFile(next.path);
+    const publish = { artifact_id: artifactId, expected_resource_version: created.resourceVersion, expected_pinned_version: 1,
+      expected_pinned_hash: hash, reference_id: referenceId, source: { type: "file", file_id: next.file_id }, idempotency_key: "file-publish" };
+    await assert.rejects(command("publish_version", { ...publish, expected_resource_version: created.resourceVersion + 7 }),
+      { code: "ARTIFACT_RESOURCE_VERSION_CONFLICT" });
+    assert.equal(await digestFile(next.path), finalHash);
+    const result = await command("publish_version", publish);
+    assert.equal(result.pinnedVersion, 2);
+    assert.equal(result.contentHash, finalHash);
+    assert.equal((await command("publish_version", publish)).idempotentReplay, true);
+    assert.equal(f.store.getArtifact(artifactId).currentVersion, 2);
+    await assert.rejects(access(next.path), { code: "ENOENT" });
+    const api = new ClientResourceAPI({ store: f.artifacts.store, artifacts: f.artifacts });
+    const user = { deviceId: "test-device" };
+    const detail = await api.detail(user, artifactId, 2);
+    const request = { version: 2, referenceId, expectedRevision: detail.resource.revision, confirmed: true };
+    await assert.rejects(api.command(user, artifactId, { action: "export", ...request }), { code: "RESOURCE_ACTION_UNAVAILABLE" });
+    const read = (offset, hash) => api.command(user, artifactId, { action: "export_chunk", ...request, offset, hash });
+    const digest = createHash("sha256");
+    let offset = 0, pages = 0;
+    do {
+      const page = await read(offset, offset ? finalHash : undefined);
+      assert.equal(page.contentHash, finalHash);
+      assert.equal(page.offset, offset);
+      assert.ok(page.dataBase64.length <= 1048576);
+      const chunk = Buffer.from(page.dataBase64, "base64");
+      digest.update(chunk);
+      pages++;
+      offset += chunk.length;
+      assert.equal(page.nextOffset, offset < result.byteLength ? offset : null);
+      if (pages === 1) {
+        await assert.rejects(read(offset, undefined), { code: "ARTIFACT_RANGE_INVALID" });
+        await assert.rejects(read(offset, "f".repeat(64)));
+      }
+    } while (offset < result.byteLength);
+    assert.equal(digest.digest("hex"), finalHash);
+    assert.ok(pages > 1);
+    if (sample) assert.equal(bytes, offset);
+    t.diagnostic(JSON.stringify({ provider, bytes: offset, pages, versions: 2, integrity: "matched" }));
+    await f.artifacts.revokeReference({ kind: "local_user", actorId: "user", projectId: f.project.id }, referenceId, "revoke");
+    await assert.rejects(read(1, finalHash));
+    await assert.rejects(command("publish_version", publish));
+  });
+}
+
+test("stage rejects unsafe paths, non-regular files, stale bindings, extra fields and oversized inline text", async t => {
+  const f = await fixture(t);
+  const run = (tool, args, metadata = f.context) => callArtifactDynamicTool(f.artifacts,
+    { metadata, tool: "corptie_artifact_" + tool, arguments: args });
+  const create = (source, extra) => run("create", { source, title: "file", idempotency_key: "staged", ...extra });
+  await assert.rejects(run("stage", { filename: "../escape" }));
+  await assert.rejects(run("stage", { filename: "x.png" }, { ...f.context, providerBindingId: "binding:retired" }));
+  await assert.rejects(create({ type: "text", text: "字".repeat(100000) }), { code: "ARTIFACT_SOURCE_INVALID" });
+  await assert.rejects(create(undefined, { content: "legacy" }), { code: "ARTIFACT_SOURCE_INVALID" });
+  await assert.rejects(create({ type: "file", file_id: "../escape" }));
+  await assert.rejects(create({ type: "file", file_id: "id", path: "/tmp/a" }));
+  const file = await run("stage", { filename: "test.txt" });
+  const source = { type: "file", file_id: file.file_id };
+  await assert.rejects(create(source), { code: "ARTIFACT_STAGE_MISSING" });
+  const target = join(f.dir, "original.txt");
+  await writeFile(target, "sensitive");
+  for (const substitute of [symlink, link]) {
+    await unlink(file.path);
+    await substitute(target, file.path);
+    await assert.rejects(create(source));
+    await access(target);
+  }
+  assert.match(publicTurnFailureMessage("Incoming ACP data exceeds the configured 33554432 byte limit"), /文件引用/);
+});
+
+test("staged document references preserve fences and UTF-8 split boundaries around embedded video", () => {
+  const text = ["\x60\x60\x60", "[hidden](artifact:ignored)", "\x60\x60\x60", "A".repeat(1100000),
+    "[第一个](artifact:a)", "[第二个](artifact:b)"].join("\n");
+  const scan = documentPinScanner();
+  for (let pos = 0; pos < text.length; pos += 51001) scan.push(text.slice(pos, pos + 51001));
+  assert.deepEqual(scan.finish(), linkedArtifactVersions(text));
 });

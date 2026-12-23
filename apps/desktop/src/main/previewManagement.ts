@@ -100,7 +100,7 @@ export class PreviewManagement implements Management {
   }
   async readVersion(pin: Pin, offset: number) {
     const data = await this.resource(pin.id)
-    if (offset !== 0 || !data.versions.some(v => v.version === pin.version && v.contentHash === pin.hash)) throw new Error('TARGET_CHANGED')
+    if (!pin.hash || offset !== 0 || !data.versions.some(v => v.version === pin.version && v.contentHash === pin.hash)) throw new Error('TARGET_CHANGED')
     return { text: this.texts.get(pin.hash)! }
   }
   async editResource(_scope: string, change: ResourceEdit) {

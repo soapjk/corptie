@@ -62,6 +62,20 @@ function catalogFixture() {
   })));
 }
 
+test("local file delivery discovers staging and shows file references for both writes", () => {
+  const candidates = artifactDynamicTools.map(definition => ({ name: definition.name, definition, domainId: "artifacts" }));
+  for (const intent of ["暂存文件", "大文件交付", "deliver a local file"]) {
+    assert.equal(rankDiscoveryCandidates(candidates, { intent })[0].name, "corptie_artifact_stage");
+  }
+  const { tools } = catalogFixture().domainContract({}, "artifacts");
+  for (const action of ["create", "publish_version"]) {
+    const { minimalExample } = tools.find(tool => tool.canonicalName === "corptie_artifact_" + action);
+    assert.equal(minimalExample.source.type, "file");
+    assert.match(minimalExample.source.file_id, /^staging:/);
+    assert.ok(minimalExample.idempotency_key);
+  }
+});
+
 test("batch Task creation intent recommends the real batch contract", () => {
   const candidates = collaborationDynamicTools.map(definition => ({ name: definition.name, definition, domainId: "collaboration" }));
   for (const intent of ["批量创建多个子任务", "create a batch of child tasks"]) {

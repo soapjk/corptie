@@ -167,7 +167,7 @@ test("resource catalog: scoped metadata, fixed versions, source discovery and au
       const detail = await api.detail(identity, created.artifactId, 1), old = detail.versions.find(v => v.version === 1);
       const page = await api.read(identity, created.artifactId, new URLSearchParams({ version: "1", ...(old.contentHash && { hash: old.contentHash }), readId: "fixed-resource-read" }));
       assert.ok(page.content.includes("夏普比率"));
-      const exported = await api.command(identity, created.artifactId, { action: "export", version: 1, hash: old.contentHash, confirmed: true, expectedRevision: detail.resource.revision });
+      const exported = await api.command(identity, created.artifactId, { action: "export_chunk", offset: 0, version: 1, hash: old.contentHash, confirmed: true, expectedRevision: detail.resource.revision });
       assert.equal(Buffer.from(exported.dataBase64, "base64").toString(), page.content);
       assert.ok((await api.detail(identity, created.artifactId)).references.every(ref => ref.sessionId && !Object.hasOwn(ref, "workerSessionId")));
       await assert.rejects(api.command(identity, created.artifactId, { action: "metadata", title: "bad", expectedRevision: -1 }), { code: "RESOURCE_REVISION_CONFLICT" });
@@ -233,7 +233,7 @@ test("resource catalog: scoped metadata, fixed versions, source discovery and au
       const bytes = Buffer.from([0, 255, 128, 10, 65]);
       const result = await api.create(identity, { projectId: "work:a", title: "Local document", dataBase64: bytes.toString("base64"), mimeType: "application/octet-stream", requestId: "binary-import-123" });
       const version = result.versions[0];
-      const exported = await api.command(identity, result.resource.id, { action: "export", version: version.version, hash: version.contentHash, confirmed: true, expectedRevision: result.resource.revision });
+      const exported = await api.command(identity, result.resource.id, { action: "export_chunk", offset: 0, version: version.version, hash: version.contentHash, confirmed: true, expectedRevision: result.resource.revision });
       assert.deepEqual(Buffer.from(exported.dataBase64, "base64"), bytes);
       await assert.rejects(api.create(identity, { projectId: "work:a", title: "Bad import", dataBase64: "%%%%", requestId: "bad-import-123" }), { status: 400 });
       await assert.rejects(api.create(identity, { projectId: "work:a", title: "Path is not bytes", importPath: "/private/auth.json", requestId: "path-import-123" }), { status: 400 });

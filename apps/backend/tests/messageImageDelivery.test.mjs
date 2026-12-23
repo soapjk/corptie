@@ -96,14 +96,14 @@ test('screenshot SVG wrapper becomes raster bytes; active or external SVG is nev
 test('all Providers use the shared Artifact tool to preserve binary image bytes', async () => {
   const captures = [];
   const service = { create: async (context, input) => { captures.push([context, input]); return { artifactId: 'artifact:one' }; } };
-  for (const provider of ['codex-app-server', 'claude-sdk', 'openclacky']) {
+  for (const provider of ['codex-app-server', 'claude-sdk', 'openclacky', 'antigravity']) {
     await callArtifactDynamicTool(service, { metadata: { provider }, tool: 'corptie_artifact_create', arguments: {
-      title: 'Screenshot', content: PNG.toString('base64'), content_encoding: 'base64', mime_type: 'image/png' } });
+      title: 'Screenshot', source: { type: 'image', base64: PNG.toString('base64') }, mime_type: 'image/png' } });
   }
-  assert.equal(captures.length, 3);
+  assert.equal(captures.length, 4);
   for (const [,input] of captures) assert.deepEqual(input.content, PNG);
   await assert.rejects(callArtifactDynamicTool(service, { tool: 'corptie_artifact_create', arguments: {
-    title: 'Bad', content: '!!!!', content_encoding: 'base64', mime_type: 'image/png' } }));
+    title: 'Bad', source: { type: 'image', base64: '!!!!' }, mime_type: 'image/png' } }));
 });
 
 test('revoking an authored image while host I/O is pending rejects the returned bytes',async t=>{

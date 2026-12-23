@@ -23,6 +23,7 @@ const api: Desktop = {
   syncTree: (scope, request) => invoke('syncTree', scope, request),
   resources: (q, status, cursor) => invoke('resources', q, status, cursor),
   resource: id => invoke('resource', id),
+  exportVersion: (scope, id, version, revision) => invoke('exportVersion', scope, id, version, revision),
   readVersion: (pin, offset, readId) => invoke('readVersion', pin, offset, readId),
   editResource: (scope, input) => invoke('editResource', scope, input),
   addResource: (scope, draft) => invoke('addResource', scope, draft),

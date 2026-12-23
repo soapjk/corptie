@@ -64,17 +64,19 @@ export function Library({ host, open, operation, tabs }: Props) {
       {page.footer}
     </div>
   </>}>
-    {item ? <ResourceView key={JSON.stringify([key,item.id])} id={item.id} open={open} refresh={refresh} busy={operation.busy}
+    {item ? <ResourceView scope={host.scope} key={JSON.stringify([key,item.id])} id={item.id} open={open} refresh={refresh} busy={operation.busy}
       edit={edit} recovering={!!recovery} keep={change => submit({ mode: 'edit', change })}/> :
       page.value && <div className="empty"><FileText size={26}/><p>{q || status !== 'all' ? '没有符合条件的交付物' : '暂无交付物'}</p></div>}
     {editor && <ResourceEditor editor={editor} submit={submit} close={() => { edit(undefined); recover(undefined) }}/>}
   </Panel>
 }
 
-function ResourceView({ id, open, refresh, edit, keep, busy, recovering }: {
-  id: string; open: (id: string) => void; refresh: () => void; edit: (editor: Editor) => void
+function ResourceView({ scope, id, open, refresh, edit, keep, busy, recovering }: {
+  scope: string; id: string; open: (id: string) => void; refresh: () => void; edit: (editor: Editor) => void
   keep: (input: ResourceEdit) => void; busy: boolean; recovering: boolean
 }) {
+  const [saving, setSaving] = useState(false)
+  const [notice, setNotice] = useState('')
   const [chosen, choose] = useState<number>()
   const [preview, show] = useState(false)
   const { value, error } = useLoad(() => window.desktop.resource(id), id)
@@ -103,13 +105,22 @@ function ResourceView({ id, open, refresh, edit, keep, busy, recovering }: {
           {versions.map(v => <option key={v.version} value={v.version}>v{v.version}{v.version === item.currentVersion && ' · 当前'}{v.isKept && ' · 已保留'}</option>)}
         </select>
         <div><strong>{date(version.createdAt)}</strong><span>{label(version.approvalStatus)} · {version.mimeType} · {version.byteLength.toLocaleString()} B</span></div>
+        {can('export') && <button disabled={busy || saving || recovering} onClick={async () => {
+          setSaving(true)
+          setNotice('')
+          try {
+            if (await window.desktop.exportVersion(scope, id, version.version, item.revision)) setNotice('已导出 v' + version.version)
+          } catch { setNotice('导出未完成，请检查连接和文件权限后重试。') }
+          finally { setSaving(false) }
+        }}>{saving ? '正在导出…' : '导出此版本…'}</button>}
         {can('keep') && <button disabled={busy} onClick={() => keep({ id, action: version.isKept ? 'unkeep' : 'keep',
           expectedRevision: item.revision, hash: version.contentHash, version: version.version })}>
           <Bookmark size={13} fill={version.isKept ? 'currentColor' : 'none'}/>{version.isKept ? '取消保留' : '保留版本'}</button>}
       </section></div>
+      {notice && <p role="status" className="caption">{notice}</p>}
       {value.versionsTruncated && <p className="caption">仅列出最近 100 个版本。</p>}
       {can('read') && isText(version.mimeType) ? preview ?
-        <TextPreview key={version.contentHash + version.version} item={item} version={version} edit={edit}
+        <TextPreview key={version.version} item={item} version={version} edit={edit}
           canPublish={!busy && !recovering && can('publish') && version.version === item.currentVersion}/> :
         <button className="preview-btn" onClick={() => show(true)}>预览此版本</button> :
         <p className="caption">当前版本不支持文本预览。</p>}

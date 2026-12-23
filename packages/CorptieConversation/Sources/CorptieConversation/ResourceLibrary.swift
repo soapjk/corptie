@@ -345,12 +345,7 @@ struct ResourceLibrary<Messages: View, Footer: View>: View {
             catch let failure as ResourceLibraryCommand.Failure { actionError = failure.message }
             catch { actionError = ResourceBrowserStore.message(error) }
         }
-        .fileExporter(isPresented: Binding(get: { export != nil }, set: { if !$0 { export = nil } }),
-                      document: export.map { ResourceExportDocument(data: $0.bytes) },
-                      contentType: export.flatMap { UTType(mimeType: $0.mimeType) } ?? .data,
-                      defaultFilename: export?.fileName) { result in
-            if case .failure = result { actionError = "文件导出未完成，请重试" }
-        }
+        .resourceFileExporter($export) { actionError = "文件导出未完成，请重试" }
         .alert("资源操作未完成", isPresented: Binding(get: { actionError != nil }, set: { if !$0 { actionError = nil } })) {
             Button("好") { actionError = nil }
         } message: { Text(actionError ?? "") }
@@ -511,7 +506,6 @@ struct ResourceLibrary<Messages: View, Footer: View>: View {
                 }
                 if item.capabilities.contains("export") {
                     Button("导出此版本…", systemImage: "square.and.arrow.up") { request = .init(item: item, kind: .export) }
-                        .disabled((item.previewByteLength ?? 0) > 16 * 1024 * 1024)
                 }
             } label: {
                 Image(systemName: "ellipsis").frame(width: 24, height: 28).contentShape(Rectangle())
@@ -559,12 +553,11 @@ struct ResourceLibraryCommand: Equatable {
             }
             try await reveal(target)
         case .export:
-            guard detail.resource.capabilities.contains("export"), pin.byteLength <= 16 * 1024 * 1024 else {
+            guard detail.resource.capabilities.contains("export") else {
                 throw ClientConnectionError.invalidResponse
             }
-            let value = try await api.export(detail.resource, version: version, hash: pin.contentHash, referenceId: target.referenceId)
+            let value = try await api.export(detail.resource, selected: pin, referenceId: target.referenceId)
             try Task.checkCancellation()
-            guard value.bytes.count == pin.byteLength else { throw ClientConnectionError.invalidResponse }
             return value
         }
         return nil

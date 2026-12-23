@@ -47,11 +47,11 @@ const syncResult = z.object({ repositoryId: id, workspaceId: id, action: z.liter
 const resource = z.object({ id, title: name, summary: field, projectId: field, projectName: field, sourceSessionId: field,
   sourceTitle: field, updatedAt: field, status: z.string(), revision: z.int().nonnegative(), currentVersion: z.int().positive(),
   capabilities: z.array(z.string()) })
-const version = z.object({ version: z.int().positive(), contentHash: z.string().min(1), byteLength: z.int().nonnegative(),
+const version = z.object({ version: z.int().positive(), contentHash: z.string().min(1).optional(), byteLength: z.int().nonnegative(),
   mimeType: z.string(), approvalStatus: field, createdAt: field, isKept: z.boolean() })
 const detail = z.object({ resource, versions: z.array(version).max(100), versionsTruncated: z.boolean().default(false) })
 const page = z.object({ items: z.array(resource).max(50), capabilities: z.array(z.string()), nextCursor: z.string().nullish() })
-const chunk = z.object({ artifactId: id, version: z.int(), contentHash: z.string(), encoding: z.string(), content: z.string().max(131072),
+const chunk = z.object({ artifactId: id, version: z.int(), contentHash: z.string().optional(), encoding: z.string(), content: z.string().max(131072),
   complete: z.boolean(), range: z.object({ offset: z.int(), byteLength: z.int().nonnegative().max(65536), nextOffset: count }) })
 
 function same(actual: string, expected: string) {
@@ -149,13 +149,21 @@ export class RemoteManagement implements Management {
     return data
   }
   async readVersion(pin: Pin, offset: number, readId: string) {
-    const params = new URLSearchParams({ version: String(pin.version), hash: pin.hash, offset: String(offset), readId })
+    const params = new URLSearchParams({ version: String(pin.version), ...(pin.hash && { hash: pin.hash }), offset: String(offset), readId })
     const data = chunk.parse(await this.connection.call(resourcePath(pin.id) + '/read?' + params))
     const { range } = data
-    if (data.artifactId !== pin.id || data.version !== pin.version || data.contentHash !== pin.hash || range.offset !== offset ||
+    if (data.artifactId !== pin.id || data.version !== pin.version || (pin.hash && data.contentHash !== pin.hash) || range.offset !== offset ||
         (!data.complete && (!range.byteLength || range.nextOffset !== offset + range.byteLength))) throw new Error('TARGET_CHANGED')
     if (!/^utf-?8$/i.test(data.encoding)) throw new Error('RESOURCE_BINARY')
     return { text: data.content, next: data.complete ? undefined : range.nextOffset }
+  }
+  async exportChunk(key: string, expectedRevision: number, version: number, offset: number, hash?: string) {
+    const data = await this.connection.call(resourcePath(key) + '/commands', {
+      action: 'export_chunk', version, offset, expectedRevision, hash, confirmed: true
+    })
+    return z.object({ schemaVersion: z.literal(2), artifactId: z.literal(key), version: z.literal(version),
+      offset: z.literal(offset), totalBytes: z.int().nonnegative(), nextOffset: z.int().positive().nullable(),
+      mimeType: z.string(), contentHash: z.string().regex(/^[a-f0-9]{64}$/), dataBase64: z.string().max(1048576) }).parse(data)
   }
   async editResource(scope: string, input: ResourceEdit) {
     same(scope, this.host.scope)

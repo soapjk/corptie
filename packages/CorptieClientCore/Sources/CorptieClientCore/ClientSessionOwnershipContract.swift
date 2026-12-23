@@ -125,10 +125,10 @@ extension ClientSessionOwnershipContract {
               responseFields: ["artifactId", "referenceId", "version", "contentHash", "mimeType", "content", "encoding", "range", "complete"],
               consumers: ["ClientResourceAPI.read", "ClientResourceAPI.readImage"]),
         .init(method: "POST", route: "resources/:artifactId/commands",
-              requestFields: ["action", "expectedRevision", "version", "hash (export/keep/unkeep)", "logicalSessionId (reference)",
-                              "referenceId (export/unreference)", "confirmed (export/unreference)"],
+              requestFields: ["action", "expectedRevision", "version", "hash (export_chunk/keep/unkeep)", "offset (export_chunk)", "logicalSessionId (reference)",
+                              "referenceId (export_chunk/unreference)", "confirmed (export_chunk/unreference)"],
               responseFields: ["resource detail or export", "schemaVersion", "artifactId", "referenceId", "version", "contentHash",
-                               "fileName", "mimeType", "dataBase64"],
+                               "fileName", "mimeType", "offset", "nextOffset", "totalBytes", "dataBase64"],
               consumers: ["ResourceDetail.command", "ClientResourceAPI.export"]),
         .init(method: "GET", route: "sessions/:logicalSessionId/resources",
               requestFields: ["itemId", "path", "variant"], responseFields: ["image bytes for this authored destination"],
@@ -149,7 +149,7 @@ extension ClientSessionOwnershipContract {
     /// a different caller. New calls do not resolve Task aliases.
     public static let toolAuthorityFields = ["logicalSessionId", "providerBindingId", "routingVersion"]
     public static let toolConsumers: [String: [String]] = [
-        "artifactDynamicTools.mjs": ["corptie_artifact_create", "corptie_artifact_publish_version", "corptie_artifact_get", "corptie_artifact_transfer", "corptie_artifact_reference"],
+        "artifactDynamicTools.mjs": ["corptie_artifact_stage", "corptie_artifact_create", "corptie_artifact_publish_version", "corptie_artifact_get", "corptie_artifact_transfer", "corptie_artifact_reference"],
         "executionChecklistService.mjs": ["corptie_execution_checklist_manage"],
         "verification": ["corptie_verification"],
         "collaboration": ["corptie_child_deliver", "corptie_child_reclaim", "corptie_collaboration_channel_open", "corptie_collaboration_message_send"],
@@ -287,8 +287,8 @@ extension ClientSessionOwnershipContract {
 
 // Wire fields used by consumers:
 // - GET /resources/:id and /client/v1/resources/:id use version + referenceId.
-//   GET .../:id/read adds hash, offset, readId. POST .../:id/commands export
-//   accepts version, referenceId, hash and expectedRevision. Results carry
+//   GET .../:id/read adds hash, offset, readId. POST .../:id/commands export_chunk
+//   accepts offset, version, referenceId, hash and expectedRevision. Results carry
 //   artifactId, referenceId, version, contentHash. Explicit pins never fall back
 //   to other grants. Detail includes an explicit active pin within its 100 rows.
 // - SessionSync submit parameters.imagePins aligns 1:1 with imageUploadIds.

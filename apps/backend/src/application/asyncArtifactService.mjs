@@ -9,13 +9,17 @@ import { integrationTrackingTargets } from "./worktreeIntegrationGraph.mjs";
 import { constants } from "node:fs";
 import { messageImageBytes } from "./messageImageBytes.mjs";
 import { assertArtifactExportOutsideProjects, materializeArtifactBytes, publishArtifactRepositoryFile } from "./artifactMaterialization.mjs";
-import { readArtifactDocumentPages, verifyCreationReplay, verifyArtifactFile, readVerifiedArtifactPage, artifactSuggestedFilename, artifactMimeTypeForFilename } from "./artifactService.mjs";
+import { readDownloadChunk, readArtifactDocumentPages, verifyCreationReplay, verifyArtifactFile, readVerifiedArtifactPage, artifactSuggestedFilename, artifactMimeTypeForFilename } from "./artifactService.mjs";
 import { AsyncChildArtifactCleanup } from "./asyncChildArtifactCleanup.mjs";
 import { artifactAuthorityDTO } from "./artifactAuthorityPort.mjs";
 import { artifactDatabaseMethods } from "../store/artifactDomainContract.mjs";
+import { reserveArtifactFile, snapshotArtifactFile, snapshotLocalImport } from "./artifactStage.mjs";
 import { linkedArtifactVersions } from "./messageResources.mjs";
 import { ensureArtifactStorageParent, safeArtifactStoragePath } from "./artifactStorageLayout.mjs";
 import { knowledgeCommand, requireKnowledgeStore } from "./knowledgeCommandPort.mjs";
+
+// An import snapshot is host-only and cannot be supplied in JSON tool arguments.
+const importedSnapshot = Symbol("local artifact import");
 
 export class AsyncArtifactService {
   constructor({ store, contentRoot = null, contentRootResolver = null, clock = () => new Date().toISOString(), idFactory = randomUUID } = {}) {
@@ -230,12 +234,12 @@ export class AsyncArtifactService {
     this.userDownloads = (this.userDownloads ?? 0) + 1;
     try {
       const context = await artifactAuthorityDTO(contextInput), plan = await this.store.readArtifactDownloadPlan(context, id, input);
-      const bytes = await this.readVersionBytes(plan.version);
-      const contentHash = verifyArtifactBytes(bytes, input.contentHash, plan.version.contentHash);
-      await artifactAuthorityDTO(contextInput);
-      await knowledgeCommand(this.store, "commitArtifactDownload", [context, id, input, { contentHash, byteLength: bytes.length }]);
-      return { schemaVersion: 1, artifactId: id, version: plan.version.version, referenceId: input.referenceId, contentHash,
-        mimeType: plan.version.mimeType, dataBase64: bytes.toString("base64"), fileName: artifactSuggestedFilename(plan.artifact.title, plan.version.mimeType) };
+      const result = await readDownloadChunk(safeArtifactStoragePath(this.contentRoot, plan.version.storageKey), plan, input);
+      const current = await artifactAuthorityDTO(contextInput);
+      if (result.nextOffset == null) await knowledgeCommand(this.store, "commitArtifactDownload",
+        [current, id, input, { contentHash: result.contentHash, byteLength: result.totalBytes }]);
+      else await this.store.readArtifactDownloadPlan(current, id, input);
+      return result;
     } finally { this.userDownloads--; }
   }
   async materialize(contextInput, id, input = {}) {
@@ -490,22 +494,59 @@ export class AsyncArtifactService {
     void operation.finally(() => this.contentFlights.delete(operation)).catch(() => {});
     return operation;
   }
+  async stageFile(context, filename) {
+    return reserveArtifactFile(this.contentRoot, await this.context(context), filename);
+  }
   async performContentMutation(method, contextInput, artifactId, input, patch = null) {
+    if (!Object.hasOwn(input, "stagedFileId")) return this.writeMutation(method, contextInput, artifactId, input, patch);
+    const { stagedFileId, ...metadata } = input;
+    if (!["prepareArtifactCreate", "prepareArtifactPublish"].includes(method) || input.content != null
+        || typeof stagedFileId !== "string" || !input.idempotencyKey || input.visibility === "repository_tracked")
+      throw artifactError("ARTIFACT_SOURCE_INVALID", "File delivery requires a staged file and an idempotency key.", 400);
+    metadata.mimeType ??= artifactMimeTypeForFilename(stagedFileId);
+    const stage = await snapshotArtifactFile(this.contentRoot, await this.context(contextInput), stagedFileId, metadata.mimeType);
+    try {
+      const result = await this.writeMutation(method, contextInput, artifactId, metadata, patch, stage);
+      await stage.consume?.().catch(error => logError("artifact.stage.cleanup", error));
+      return result;
+    } finally {
+      if (stage.temp) await unlink(stage.temp).catch(error => logError("artifact.snapshot.cleanup", error));
+    }
+  }
+  async writeMutation(method, contextInput, artifactId, input, patch, stage = null) {
     const context = await artifactAuthorityDTO(contextInput);
     const bytes = input.content == null ? null : contentBytes(input.content);
-    const { content: _content, ...metadata } = input;
+    const { content: _content, [importedSnapshot]: local, ...metadata } = input;
+    const snapshot = stage ?? local;
     const mutationId = `artifact-mutation:${this.idFactory()}`;
-    const descriptor = bytes ? contentDescriptor(bytes, input.mimeType ?? "text/markdown") : null;
+    const descriptor = snapshot?.descriptor ?? (bytes ? contentDescriptor(bytes, input.mimeType ?? "text/markdown") : null);
     const plan = await knowledgeCommand(this.store, method, [{ mutationId, context, artifactId,
-      input: metadata, content: descriptor, ...(patch ? { patch } : {}) }], { operationId: `prepare:${mutationId}` });
+      input: metadata, content: descriptor, ...(stage && { stageKey: stage.key }), ...(patch ? { patch } : {}) }], { operationId: `prepare:${mutationId}` });
     if (plan.status === "completed") {
       if (method === "prepareArtifactCreate" && descriptor && plan.result?.idempotentReplay)
         await verifyCreationReplay(plan.result, descriptor.contentHash, key => safeArtifactStoragePath(this.contentRoot, key));
+      if (stage) {
+        const hash = plan.stageHash ?? descriptor.contentHash;
+        const version = plan.result.version?.storageKey ? plan.result.version : plan.result.versions?.find(v => v.version === 1);
+        if (!version?.storageKey) throw artifactError("ARTIFACT_NOT_FOUND", "Missing stored version.", 404);
+        await verifyArtifactFile(safeArtifactStoragePath(this.contentRoot, version.storageKey), hash);
+        return stageReceipt(plan.result, hash);
+      }
       return plan.result;
     }
     for (const file of plan.files) {
-      if (file.pinCheck && digest(await readFile(safeArtifactStoragePath(this.contentRoot,file.pinCheck.storageKey))) !== file.pinCheck.hash)
-        throw artifactError('ARTIFACT_REFERENCE_PIN_CONFLICT', 'Pinned content hash changed.', 409);
+      if (file.pinCheck) {
+        try { await verifyArtifactFile(safeArtifactStoragePath(this.contentRoot, file.pinCheck.storageKey), file.pinCheck.hash); }
+        catch { throw artifactError("ARTIFACT_REFERENCE_PIN_CONFLICT", "Pinned content hash changed.", 409); }
+      }
+      if (snapshot) {
+        const path = await ensureArtifactStorageParent(this.contentRoot, file.storageKey);
+        if (!snapshot.temp || path !== resolve(file.finalPath) || file.hash !== descriptor.contentHash)
+          throw artifactError("ARTIFACT_PHASE_INVALID", "Invalid staged content plan.", 409);
+        await link(snapshot.temp, path);
+        await verifyArtifactFile(safeArtifactStoragePath(this.contentRoot, file.storageKey), descriptor.contentHash);
+        continue;
+      }
       const content = file.sourceStorageKey ? await readFile(safeArtifactStoragePath(this.contentRoot, file.sourceStorageKey)) : bytes;
       if (!content) throw Object.assign(new Error("Artifact file plan is missing."), { code: "ARTIFACT_PHASE_INVALID" });
       await this.publishPreparedFile(file, content);
@@ -517,7 +558,7 @@ export class AsyncArtifactService {
       const result = await knowledgeCommand(this.store, "commitArtifactMutation", [mutationId], { operationId: `commit:${mutationId}` });
       if (method === "prepareArtifactCreate" && descriptor && result?.idempotentReplay)
         await verifyCreationReplay(result, descriptor.contentHash, key => safeArtifactStoragePath(this.contentRoot, key));
-      return result;
+      return stage ? stageReceipt(result, descriptor.contentHash) : result;
     }
     catch (error) {
       error.artifactMutationId = mutationId;
@@ -541,9 +582,16 @@ export class AsyncArtifactService {
   async importLocalFile(context, input = {}) {
     const path = resolve(String(input.path ?? "")), info = await stat(path);
     if (!info.isFile()) throw Object.assign(new Error("Import path must be a local regular file."), { code: "ARTIFACT_IMPORT_NOT_FILE" });
-    const content = await readFile(path);
-    const artifact = await this.create(context, { ...input, content, title: input.title ?? basename(path), mimeType: input.mimeType ?? artifactMimeTypeForFilename(path) });
-    return { artifact, receipt: { sourcePath: path, sourcePreserved: true, byteLength: content.byteLength, contentHash: digest(content), remoteWrite: false } };
+    const { path: _path, content: _content, ...metadata } = input;
+    const mimeType = input.mimeType ?? artifactMimeTypeForFilename(path);
+    const snapshot = await snapshotLocalImport(this.contentRoot, await realpath(path), mimeType);
+    try {
+      const artifact = await this.create(context, { ...metadata, title: input.title ?? basename(path), mimeType, [importedSnapshot]: snapshot });
+      const { byteLength, contentHash } = snapshot.descriptor;
+      return { artifact, receipt: { sourcePath: path, sourcePreserved: true, byteLength, contentHash, remoteWrite: false } };
+    } finally {
+      await unlink(snapshot.temp).catch(error => logError("artifact.snapshot.cleanup", error));
+    }
   }
   async suspend() {
     this.paused = true; clearTimeout(this.indexTimer); this.indexTimer = null;
@@ -569,7 +617,7 @@ export class AsyncArtifactService {
 // submit a follow-up commit. New work is rejected before touching any file.
 for (const name of ["get", "readPinnedEvidence", "readDocument", "verifyIntegrity", "readMessageImage",
   "downloadForUser", "materialize", "exportArtifact", "promoteToRepository", "promoteExistingRepositoryFileFromUserDecision",
-  "localFile", "backupProject", "restoreProject", "patch", "importLocalFile", "migrateStorageLayout"]) {
+  "stageFile", "localFile", "backupProject", "restoreProject", "patch", "importLocalFile", "migrateStorageLayout"]) {
   const execute = AsyncArtifactService.prototype[name];
   Object.defineProperty(AsyncArtifactService.prototype, name, { value: function (...args) {
     if (this.closed || this.paused) return Promise.reject(unavailable(this));
@@ -600,6 +648,16 @@ for (const [name, kind] of Object.entries(artifactDatabaseMethods)) {
     return kind === "read" ? this.store.query(method, args) : knowledgeCommand(this.store, method, args);
   } });
 }
+function stageReceipt(result, contentHash) {
+  const id = result.artifactId ?? result.artifact.artifactId;
+  const version = result.version?.version ?? 1;
+  const pin = result.version?.version ? result.version : result.versions.find(entry => entry.version === 1);
+  const query = new URLSearchParams({ version: String(version), hash: contentHash });
+  if (result.referenceId) query.set("referenceId", result.referenceId);
+  return { ...result, artifactId: id, contentHash, byteLength: pin.byteLength, deliveredVersion: version,
+    link: id + "?" + query };
+}
+
 function contentBytes(value) {
   if (Buffer.isBuffer(value)) return value;
   if (value instanceof Uint8Array) return Buffer.from(value);

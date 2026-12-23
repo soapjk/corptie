@@ -63,7 +63,13 @@ export class ClientResourceAPI {
     }
     if (input.expectedRevision !== row.resourceVersion) throw deviceError("RESOURCE_REVISION_CONFLICT", 409);
     if (input.action === "metadata") await this.artifacts.updateMetadata(context, id, { title: input.title, summary: input.summary });
-    else if (input.action === "export") return this.artifacts.downloadForUser(context, id, { version: input.version, contentHash: input.hash, referenceId: input.referenceId, confirmed: input.confirmed });
+    else if (input.action === "export_chunk") {
+      if (!Number.isSafeInteger(input.version) || input.version < 1 || !Number.isSafeInteger(input.offset)
+          || input.offset < 0 || Object.keys(input).some(key => !["action", "expectedRevision", "version", "offset", "hash", "referenceId", "confirmed"].includes(key)))
+        throw deviceError("RESOURCE_INPUT_INVALID", 400);
+      return this.artifacts.downloadForUser(context, id, { version: input.version, contentHash: input.hash, offset: input.offset,
+        referenceId: input.referenceId, confirmed: input.confirmed, expectedRevision: input.expectedRevision });
+    }
     else if (input.action === "publish") {
       if (typeof input.content !== "string" || Buffer.byteLength(input.content) > 131072) throw deviceError("RESOURCE_INPUT_INVALID", 400);
       if ((input.referenceId != null || input.hash != null || input.version != null)
