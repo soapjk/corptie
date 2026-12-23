@@ -26,6 +26,12 @@ private struct OutlineFixture: View {
         guard let url = request.url else { throw ClientConnectionError.invalidResponse }
         let body: String
         switch (request.httpMethod, url.path) {
+        case ("GET", "/client/v1/projects/project:fixture/worker-sessions"):
+            body = """
+                {"schemaVersion":1,"sourceSessionId":"","project":{"id":"project:fixture","name":"示例项目"},
+                 "agents":[{"id":"role","name":"Role"}],"priorities":["medium"],
+                 "providers":[{"id":"local","name":"Local","available":true}],"defaultProviderId":"local"}
+                """
         case ("GET", "/client/v1/chats/create"):
             body = """
                 {"schemaVersion":1,"agents":[{"id":"role","name":"Role"}],
@@ -49,6 +55,14 @@ private struct OutlineFixture: View {
             {"id":"existing","logicalSessionId":"logical:existing","sessionKind":"assistantChat",
              "title":"原有聊天","executionStatus":"idle","updatedAt":"now","routingVersion":1}
             """.utf8))]
+        workspace.projects = [try! JSONDecoder().decode(ClientProject.self, from: Data("""
+            {"id":"project:fixture","name":"示例项目","status":"active","updatedAt":"now"}
+            """.utf8))]
+        workspace.sessions.append(try! JSONDecoder().decode(ClientSession.self, from: Data("""
+            {"id":"fixture-row","logicalSessionId":"logical:fixture","sessionKind":"worker",
+             "projectId":"project:fixture","workerSessionId":"logical:fixture","title":"已有任务会话",
+             "executionStatus":"idle","updatedAt":"now","routingVersion":1}
+            """.utf8)))
         workspace.rebuildGroups()
         return workspace
     }()
@@ -220,7 +234,8 @@ private struct CreationComposerFixture: View {
     var body: some View {
         PadConversationCreationPage(primary: model.connection, primaryWorkspace: model.workspace,
             primaryCommands: model.connection.projectCommands(), primaryAvatars: avatars,
-            projectID: .constant(task ? "fixture-project" : nil), close: {}, open: { _ in })
+            workbench: nil, target: .constant(nil), parent: nil,
+            projectID: .constant(task ? "fixture-project" : nil), close: {}, open: { _, _ in })
             .environment(\.compactCreationControls, UIDevice.current.userInterfaceIdiom == .phone)
     }
 }

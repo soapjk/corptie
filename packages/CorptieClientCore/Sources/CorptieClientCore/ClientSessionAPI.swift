@@ -1300,7 +1300,7 @@ public struct ClientSessionAPI: Sendable {
     }
 
     public func createProjectWorkerSession(_ input: ClientWorkerSessionCreation) async throws -> ClientCommandReceipt {
-        let result = try await post(path: ["client", "v1", "projects", input.projectId, "worker-sessions"], body: input)
+        let result = try await post(path: ["client", "v1", "projects", input.projectId, "worker-sessions"], body: input.pairedRequest)
         guard result.matchesWorkerSessionCreation(input, sourceSessionID: "") else {
             throw ClientConnectionError.invalidResponse
         }
@@ -1308,7 +1308,7 @@ public struct ClientSessionAPI: Sendable {
     }
 
     public func createWorkerSession(sourceSessionId: String, input: ClientWorkerSessionCreation) async throws -> ClientCommandReceipt {
-        try await command(sessionId: sourceSessionId, route: "worker-sessions", body: input)
+        try await command(sessionId: sourceSessionId, route: "worker-sessions", body: input.pairedRequest)
     }
     public func workerSessionCreationOptions(sourceSessionId: String, providerId: String? = nil) async throws -> ClientWorkerSessionCreationOptions {
         let query = providerId.map { [URLQueryItem(name: "providerId", value: $0)] } ?? []

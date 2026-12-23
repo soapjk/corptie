@@ -2,200 +2,7 @@ import SwiftUI
 import CorptieClientCore
 import CorptieConversation
 
-struct PadTaskCreationRoute: Identifiable {
-    let id = UUID()
-    let projectTitle: ClientProjectTitle
-    let state: PadTaskCreationState
-}
 private struct PadTaskStartupRecoveryRoute: Identifiable { let id: String }
-
-struct PadTaskCreationSheet: View {
-    let route: PadTaskCreationRoute
-    let connection: PadConnection
-    let workspace: PadWorkspace
-    @Bindable var state: PadTaskCreationState
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var startupRecoveryTarget: PadTaskStartupRecoveryRoute?
-
-    private var isPhone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
-    private var canCreate: Bool { state.canSubmit && state.matches(connection) }
-    private var provider: Binding<String> {
-        Binding(get: { state.draft.providerID }, set: { state.selectProvider($0) })
-    }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    TextField("会话名称", text: $state.draft.title)
-                        .accessibilityIdentifier("task-create-title")
-                    Text(EntityTitlePolicy.guidance)
-                        .font(.caption).foregroundStyle(.secondary)
-                } header: {
-                    if isPhone { Text("会话名称") }
-                    else { ProjectTitleLabel(route.projectTitle).lineLimit(1).textCase(nil) }
-                }
-                .disabled(state.pending != nil || state.submitting || !state.matches(connection))
-
-                if isPhone {
-                    Section("归属") {
-                        LabeledContent("主机", value: connection.connectedCloudMacName ?? connection.address)
-                        LabeledContent("项目") { ProjectTitleLabel(route.projectTitle).lineLimit(1) }
-                    }
-                }
-                if let options = state.options {
-                    if options.taskHierarchyCapabilities?.supportsChildCreation == true {
-                        Section("父会话") {
-                            Picker("父会话",selection:Binding(get:{state.draft.parentWorkerSessionId},set:{id in
-                                if let id {
-                                    guard let parent=workspace.tasks.first(where:{$0.id == id}),
-                                          parent.hierarchy?.canCreateChild == true else { return }
-                                    state.selectParent(parent)
-                                } else { state.selectParent(nil) }
-                            })) {
-                                Text("独立会话").tag(String?.none)
-                                ForEach(workspace.tasks.filter{$0.projectId == state.projectID && $0.hierarchy?.canCreateChild == true}) {
-                                    Text($0.title).tag(Optional($0.id))
-                                }
-                            }.corptiePickerStyle().disabled(state.pending != nil || state.submitting)
-                        }
-                    }
-                    Section("执行配置") {
-                        Picker("角色", selection: $state.draft.roleID) {
-                            ForEach(options.roles) { Text($0.name).tag($0.id) }
-                        }
-                        .corptiePickerStyle()
-                        Picker(isPhone ? PadL10n("执行引擎") : "Provider", selection: provider) {
-                            ForEach(options.providers) { item in
-                                Text(item.available ? item.name : "\(item.name)（不可用）")
-                                    .tag(item.id).disabled(!item.available)
-                            }
-                            if !state.draft.providerID.isEmpty, !options.providers.contains(where: { $0.id == state.draft.providerID }) {
-                                Text("\(state.draft.providerID)（不可用）").tag(state.draft.providerID)
-                            }
-                        }
-                        .corptiePickerStyle()
-                        Picker("优先级", selection: $state.draft.priority) {
-                            ForEach(options.priorities, id: \.self) { Text($0).tag($0) }
-                        }
-                        .corptiePickerStyle()
-                        Picker("模型", selection: $state.draft.model) {
-                            Text("使用默认模型").tag("")
-                            ForEach(options.models) { Text($0.name).tag($0.id) }
-                        }
-                        .corptiePickerStyle()
-                        if let model = options.models.first(where: { $0.id == state.draft.model }), !model.reasoningLevels.isEmpty {
-                            Picker("推理强度", selection: $state.draft.reasoning) {
-                                Text("使用默认设置").tag("")
-                                ForEach(model.reasoningLevels, id: \.self) { Text($0).tag($0) }
-                            }
-                            .corptiePickerStyle()
-                        }
-                    }
-                    .disabled(state.pending != nil || state.submitting || !state.matches(connection))
-                }
-                Section {
-                    if !state.matches(connection) {
-                        Text("后端或设备身份已改变。此表单保留在原连接下，请关闭后重新打开。")
-                    }
-                    if state.loading || state.submitting || state.checking { ProgressView() }
-                    if !state.notice.isEmpty { Text(state.notice).font(.callout) }
-                    if let result = state.result {
-                        Button("打开新会话") {
-                            guard state.matches(connection) else { return }
-                            workspace.selection = result.sessionId
-                            dismiss()
-                        }.corptieFormRow().fontWeight(.semibold).disabled(!state.matches(connection))
-                        Button("再创建一个会话") { state.startAnother() }.corptieFormRow()
-                            .disabled(!state.matches(connection))
-                    } else if let workerSessionId = state.failedWorkerSessionID {
-                        Button("启动状态与恢复") { startupRecoveryTarget = .init(id: workerSessionId) }
-                            .corptieFormRow()
-                            .disabled(!state.matches(connection))
-                        Text("会话已保留，请在会话列表中查看，不要重复创建。")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Text(workerSessionId).font(.caption2.monospaced()).textSelection(.enabled)
-                    } else if state.pending != nil {
-                        Button("核对创建结果") { Task { await state.reconcile(connection) } }
-                            .corptieFormRow()
-                            .disabled(state.checking || !state.matches(connection))
-                    } else {
-                        Button("重新加载执行选项") { Task { await state.loadOptions(connection, refresh: true) } }
-                            .corptieFormRow()
-                            .disabled(state.loading || !state.matches(connection))
-                        if !isPhone {
-                            Button("创建 会话") { Task { await state.submit(connection) } }
-                                .corptieFormRow().fontWeight(.semibold)
-                                .disabled(!state.canSubmit || !state.matches(connection))
-                                .accessibilityIdentifier("task-create-submit")
-                        }
-                    }
-                }
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if isPhone, state.result == nil, state.failedWorkerSessionID == nil, state.pending == nil {
-                    Button {
-                        Task { await state.submit(connection) }
-                    } label: {
-                        Text("创建任务会话").font(.headline).frame(maxWidth: .infinity, minHeight: 50)
-                            .foregroundStyle(Color(uiColor: .systemBackground))
-                            .background(Color.primary, in: RoundedRectangle(cornerRadius: 15))
-                    }
-                    .buttonStyle(.corptieInline).disabled(!canCreate).opacity(canCreate ? 1 : 0.45)
-                    .accessibilityIdentifier("task-create-submit")
-                    .padding(.horizontal, 20).padding(.vertical, 10)
-                    .background(Color(uiColor: .systemGroupedBackground))
-                }
-            }
-            .navigationTitle(isPhone ? PadL10n("新建任务会话") : PadL10n("创建会话"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar(.visible, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { state.flush(); dismiss() }.buttonStyle(.corptieInline)
-                }
-            }
-            .scrollDismissesKeyboard(.interactively)
-        }
-        .task(id: [state.draft.providerID, state.draft.parentWorkerSessionId == nil ? "task" : "child"]) { await state.loadOptions(connection) }
-        .task(id: "\(state.pending?.input.requestId ?? ""):active=\(scenePhase == .active)") {
-            guard scenePhase == .active else { return }
-            do { try await Task.sleep(for: .seconds(3)) } catch { return }
-            guard !Task.isCancelled, state.matches(connection), state.pending != nil,
-                  state.result == nil, !state.reconciliationDenied else { return }
-            await state.reconcile(connection)
-        }
-        .onChange(of: workspace.pushedReceiptRevision) {
-            if let receipt = workspace.pushedReceipt { state.acceptPushed(receipt) }
-        }
-        .onChange(of: state.draft.model) { _, model in
-            let options = state.options
-            let selected = options?.models.first { $0.id == model }
-            let child = state.draft.parentWorkerSessionId == nil ? nil : options?.childTaskDefaults
-            let saved = child?.providerId == state.draft.providerID ? child : nil
-            if let reason = child == nil ? options?.currentReasoningLevel : saved?.reasoningLevel,
-               (child == nil ? options?.currentModel : saved?.model) == model,
-               selected?.reasoningLevels.contains(reason) == true {
-                state.draft.reasoning = reason
-            } else { state.draft.reasoning = selected?.defaultReasoningLevel ?? "" }
-        }
-        .onDisappear { state.flush() }
-        .sheet(item: $startupRecoveryTarget) { target in
-                ConversationTaskStartupRecovery(workerSessionId: target.id, api: {
-                    guard state.matches(connection) else { throw ClientConnectionError.invalidResponse }
-                    return ClientSessionStartupAPI(transport: try await connection.transport(), route: .paired,
-                        sourceSessionId: state.recoverySourceSessionID, logicalSessionID: state.failedWorkerSessionID)
-                }, openSession: { sessionId in
-                    guard state.matches(connection) else { return }
-                    state.acceptRecovered(workerSessionId: target.id, sessionId: sessionId)
-                    workspace.selection = sessionId
-                }, openParent: { parentId in
-                    if let sessionId = workspace.sessionIDByWorkerSessionID[parentId] { workspace.selection = sessionId }
-                })
-        }
-    }
-}
 
 private struct PadCreationProjectLogo: View {
     let project: ClientProject
@@ -218,9 +25,12 @@ struct PadConversationCreationPage: View {
     let primaryWorkspace: PadWorkspace
     let primaryCommands: PadEntityCommandState
     let primaryAvatars: PadProjectAvatarStore
-    @State private var remote: PadConnection?
-    @State private var remoteWorkspace: PadWorkspace?
-    @State private var remoteAvatars: PadProjectAvatarStore?
+    let workbench: PadWorkbench?
+    @Binding var target: PadOutlineDevice?
+    let parent: ClientWorkerSession?
+    private var remote: PadConnection? { target?.isPrimary == false ? target?.connection : nil }
+    private var remoteWorkspace: PadWorkspace? { remote == nil ? nil : target?.workspace }
+    @State private var editingDetails = false
     @State private var choosingProject = false
     @State private var choosingChatHost = false
     @State private var selectedTitle: ClientProjectTitle?
@@ -230,7 +40,7 @@ struct PadConversationCreationPage: View {
     private var commands: PadEntityCommandState { remote?.projectCommands() ?? primaryCommands }
     @Binding var projectID: String?
     let close: () -> Void
-    let open: (String) -> Void
+    let open: (PadConnection, String) -> Void
 
     @State private var prompt = ""
     @State private var images: [ClientDraftImage] = []
@@ -265,7 +75,7 @@ struct PadConversationCreationPage: View {
         return ConversationCreationTitle(projectTitle: title, chatTitle: PadL10n("这次想聊什么？")) { size in
             if let selected {
                 PadCreationProjectLogo(project: selected, size: size, connection: connection,
-                                       avatars: remoteAvatars ?? primaryAvatars)
+                                       avatars: target?.avatars ?? primaryAvatars)
                     .id(ObjectIdentifier(connection))
             } else if let projectID, let title {
                 ObjectiveAvatarView(objectiveID: projectID, name: title.name, size: size)
@@ -289,8 +99,16 @@ struct PadConversationCreationPage: View {
     private var hostPermission: ComposerPermissionChoice? {
         taskState?.options?.permissionDefaults ?? chat?.permissionDefaults
     }
+    private var parentIsAvailable: Bool {
+        guard let parent else { return true }
+        return parent.projectId == projectID && parent.logicalSessionId != nil && workspace.tasks.contains {
+            $0.id == parent.id && $0.logicalSessionId == parent.logicalSessionId && $0.projectId == projectID &&
+                $0.hierarchy?.canCreateChild == true
+        }
+    }
     private var canSubmit: Bool {
         guard !loading, loadedScope == scope, provider != nil, primary.includesDevice(connection.serverID),
+              target?.ready != false, parentIsAvailable, taskState?.draft.parentWorkerSessionId == parent?.logicalSessionId,
               !importer.importing, !submitted, connection.connected, commands.matches(connection),
               !commands.isBusy, prompt.utf16.count <= 16000,
               !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty else { return false }
@@ -317,6 +135,11 @@ struct PadConversationCreationPage: View {
             ScrollView {
                 ConversationCreationSurface {
                     creationTitle
+                    if let parent {
+                        Label(parent.title, systemImage: "arrow.turn.up.left")
+                            .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                            .accessibilityLabel("父会话，\(parent.title)")
+                    }
                 } composer: {
                     creationComposer
                 } destination: {
@@ -327,7 +150,8 @@ struct PadConversationCreationPage: View {
                             ObjectiveAvatarView(objectiveID: role.id, name: role.name, size: size, style: .appIcon)
                         } project: {
                             CreationProjectButton(project?.projectTitle ?? selectedTitle ?? ClientProjectTitle(PadL10n("选择项目")),
-                                device: remote.map { $0.projectTitleDevice }, presented: $choosingProject)
+                                device: target?.titleDevice ?? connection.projectTitleDevice, presented: $choosingProject)
+                                .disabled(parent != nil)
                                 .conversationCard(isPresented: $choosingProject, above: true, alignLeading: true) {
                                     projectChoices.disabled(submitted)
                                         .frame(idealWidth: 360, maxWidth: 360, idealHeight: 420, maxHeight: 420)
@@ -335,13 +159,19 @@ struct PadConversationCreationPage: View {
                         }
                         .id(loadRevision)
                         .disabled(submitted)
-                } notice: { notices }
+                } notice: {
+                    if let taskState, taskState.options != nil, taskState.pending == nil {
+                        taskDetails(taskState)
+                    }
+                    notices
+                }
                 .frame(maxWidth: 704).padding(.horizontal, 16)
                 .frame(maxWidth: .infinity)
             }
             .defaultScrollAnchor(.center, for: .alignment)
             .scrollDismissesKeyboard(.interactively)
         }
+        .accessibilityIdentifier("conversation-creation-page")
         .task(id: [projectID ?? "", String(loadRevision), scope]) { await load() }
         .onChange(of: workspace.pushedReceiptRevision) {
             if let receipt = workspace.pushedReceipt { taskState?.acceptPushed(receipt) }
@@ -352,13 +182,8 @@ struct PadConversationCreationPage: View {
             }
         }
         .confirmationDialog("选择聊天设备", isPresented: $choosingChatHost, titleVisibility: .visible) {
-            if primary.showsCurrentDevice {
-                Button(primary.connectedCloudMacName ?? primary.address) { select(primary, nil, nil) }
-            }
-            if choosingChatHost {
-                ForEach(PadProjectHost.alternatives(to: primary, forCreation: true)) { host in
-                    Button(host.name) { select(host.resolve(), nil, nil) }
-                }
+            ForEach(workbench?.devices.filter(\.ready) ?? []) { source in
+                Button(source.device.name) { select(source.connection, nil, nil) }
             }
         }
         .sheet(item: $recoveryTask) { target in
@@ -366,8 +191,8 @@ struct PadConversationCreationPage: View {
                 ConversationTaskStartupRecovery(workerSessionId: target.id, api: {
                     ClientSessionStartupAPI(transport: try await connection.transport(), route: .paired, sourceSessionId: state.recoverySourceSessionID, logicalSessionID: state.failedWorkerSessionID)
                 }, openSession: { id in state.acceptRecovered(workerSessionId: target.id, sessionId: id); recoveryTask = nil
-                    if !submitted { open(id) }
-                }, openParent: { parent in if let id = workspace.sessionIDByWorkerSessionID[parent] { open(id) } })
+                    if !submitted { open(connection, id) }
+                }, openParent: { parent in if let id = workspace.sessionIDByWorkerSessionID[parent] { open(connection, id) } })
             }
         }
         .modifier(attachmentPicker)
@@ -436,7 +261,34 @@ struct PadConversationCreationPage: View {
             }
     }
 
+    @ViewBuilder private func taskDetails(_ state: PadTaskCreationState) -> some View {
+        @Bindable var state = state
+        Button {
+            editingDetails.toggle()
+        } label: {
+            Label("名称与优先级", systemImage: editingDetails ? "chevron.up" : "chevron.down")
+                .font(.footnote).frame(minHeight: 44)
+        }
+        .buttonStyle(.corptieInline)
+        if editingDetails {
+            TextField("会话名称", text: $state.draft.title)
+                .textFieldStyle(.plain).padding(8)
+                .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                .accessibilityIdentifier("task-create-title")
+            if !EntityTitlePolicy.isValid(state.draft.title) {
+                Text(EntityTitlePolicy.guidance).font(.caption).foregroundStyle(.secondary)
+            }
+            Picker("优先级", selection: $state.draft.priority) {
+                ForEach(state.options?.priorities ?? [], id: \.self) { Text($0).tag($0) }
+            }.corptiePickerStyle()
+        }
+    }
+
     @ViewBuilder private var notices: some View {
+        if !parentIsAvailable {
+            Text("父会话已变化或无法再创建子会话，请返回项目重新选择。").font(.footnote)
+        }
+
         if !attachmentIssue.isEmpty, !submitted {
             Text(attachmentIssue).font(.footnote).foregroundStyle(.secondary)
         }
@@ -445,7 +297,7 @@ struct PadConversationCreationPage: View {
         if loading {
             ProgressView()
         } else if !submitted, let id = taskState?.result?.sessionId {
-            Button("打开已创建的会话") { open(id) }.buttonStyle(.corptieActionRow)
+            Button("打开已创建的会话") { open(connection, id) }.buttonStyle(.corptieActionRow)
         } else if let id = taskState?.failedWorkerSessionID {
             Button("启动状态与恢复") { recoveryTask = .init(id: id) }.buttonStyle(.corptieActionRow)
         } else if let state = taskState, state.pending != nil, state.result == nil {
@@ -463,30 +315,19 @@ struct PadConversationCreationPage: View {
     }
 
     private var projectChoices: some View {
-        let current = DeviceProjectGroup(id: primary.serverID, name: primary.connectedCloudMacName ?? primary.address,
-            route: primary, items: primaryWorkspace.projects, cursor: primaryWorkspace.projectCursor) { _, cursor in
-            let api = ClientInventory(transport: try await primary.transport())
-            return (primary, try await api.projects(cursor: cursor))
-        } choose: { device, item in select(device, item.id, item.projectTitle, item.inventoryProject) }
-        let hosts = PadProjectHost.alternatives(to: primary, forCreation: true)
-        let others = hosts.map { host in
-            DeviceProjectGroup<PadConnection>(id: host.id, name: host.name) { previous, cursor in
-                let target = previous ?? host.resolve()
-                await target.connectIfNeeded()
-                try Task.checkCancellation()
-                guard target.connected else { throw ClientConnectionError.invalidResponse }
-                let api = ClientInventory(transport: try await target.transport())
-                return (target, try await api.projects(cursor: cursor))
+        let sources = workbench?.devices.filter(\.ready) ?? []
+        let choices = sources.map { source in
+            DeviceProjectGroup(id: source.device.id, name: source.device.name, route: source.connection,
+                items: source.workspace.projects, cursor: source.workspace.projectCursor) { _, cursor in
+                let api = ClientInventory(transport: try await source.connection.transport())
+                return (source.connection, try await api.projects(cursor: cursor))
             } choose: { device, item in select(device, item.id, item.projectTitle, item.inventoryProject) }
         }
-        return ConversationProjectPicker(devices: (primary.showsCurrentDevice ? [current] : []) + others,
-            selectedDevice: connection.serverID,
+        return ConversationProjectPicker(devices: choices, selectedDevice: connection.serverID,
             selectedProject: projectID, create: { choosingProject = false; addingProject = true },
             chat: {
-                if hosts.isEmpty {
-                    select(primary, nil, nil)
-                } else if !primary.showsCurrentDevice, hosts.count == 1, let host = hosts.first {
-                    select(host.resolve(), nil, nil)
+                if sources.count == 1, let source = sources.first {
+                    select(source.connection, nil, nil)
                 } else {
                     choosingProject = false
                     choosingChatHost = true
@@ -496,7 +337,11 @@ struct PadConversationCreationPage: View {
     }
 
     private func select(_ device: PadConnection, _ id: String?, _ title: ClientProjectTitle?, _ snapshot: ClientProject? = nil) {
-        guard !submitted, primary.includesDevice(device.serverID) else { return }
+        guard !submitted, parent == nil, primary.includesDevice(device.serverID),
+              let source = workbench?.source(for: device), source.ready else {
+            issue = "所选设备暂不可用，请重新选择。"
+            return
+        }
         choosingProject = false
         taskState = nil
         chat = nil
@@ -504,9 +349,7 @@ struct PadConversationCreationPage: View {
         selection = .init()
         models = nil
         permission = nil
-        remote = device === primary ? nil : device
-        remoteWorkspace = remote == nil ? nil : PadWorkspace()
-        remoteAvatars = remote == nil ? nil : PadProjectAvatarStore()
+        target = source
         selectedTitle = title
         selectedProject = snapshot
         projectID = id
@@ -547,18 +390,17 @@ struct PadConversationCreationPage: View {
                     issue = "此项目有会话正在创建，可在列表中查看进度。"
                     return
                 }
-                let state = PadTaskCreationState(projectID: projectID, sourceSessionID: "", connection: connection,
-                                                 forConversation: true)
-                if state.result != nil { state.startAnother() }
-                if state.pending == nil {
-                    state.selectParent(nil)
-                    state.draft.title = "新任务_" + UUID().uuidString.prefix(6)
-                } else {
-                    await state.reconcile(connection)
-                    guard !Task.isCancelled else { return }
-                    if state.result != nil { state.startAnother(); state.draft.title = "新任务_" + UUID().uuidString.prefix(6) }
-                }
+                let state = PadTaskCreationState(projectID: projectID, connection: device, forConversation: true)
                 taskState = state
+                if state.pending != nil, state.result == nil {
+                    await state.reconcile(device)
+                    guard !Task.isCancelled, device === connection, state === taskState else { return }
+                }
+                if state.result != nil { state.startAnother() }
+                guard state.pending == nil, parentIsAvailable else { return }
+                state.selectParent(parent)
+                state.draft.title = "新任务_" + UUID().uuidString.prefix(6)
+                if state.restoreDetailsIfAvailable() { editingDetails = true }
                 await state.loadOptions(device)
                 guard !Task.isCancelled, state === taskState, state.matches(device) else { return }
                 let id = state.draft.providerID
@@ -568,7 +410,7 @@ struct PadConversationCreationPage: View {
                     await state.loadOptions(device)
                 }
                 guard !Task.isCancelled, state === taskState, state.matches(device), let options = state.options else { return }
-                let saved = options.taskDefaults
+                let saved = parent == nil ? options.taskDefaults : options.childTaskDefaults
                 if options.providerId == id {
                     models = .init(task: options)
                 } else if options.defaultProviderId == id {

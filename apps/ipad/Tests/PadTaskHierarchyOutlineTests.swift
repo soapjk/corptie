@@ -5,6 +5,77 @@ import CorptieConversation
 @testable import CorptieMobileState
 
 @MainActor struct PadTaskHierarchyOutlineTests {
+    @Test func projectsInterleaveAcrossHostsAndRetainHiddenRanks() throws {
+        struct Row: Identifiable {
+            let id: String
+            let value: ClientProject
+            let time: String
+        }
+        func row(_ host: String, _ resource: String, _ name: String, _ time: String) throws -> Row {
+            let item = try JSONDecoder().decode(ClientProject.self, from: Data("""
+            {"id":"\(resource)","name":"\(name)","updatedAt":"0","status":"active"}
+            """.utf8))
+            return Row(id: PadProjectOrder.key(host, resource), value: item, time: time)
+        }
+        let a = try row("mac", "one", "Alpha", "1")
+        let b = try row("mac", "two", "Delta", "4")
+        let c = try row("linux", "one", "Beta", "3")
+        let d = try row("linux", "two", "Charlie", "2")
+        #expect(a.id != c.id)
+        #expect(PadProjectOrder.key("a:b", "c") != PadProjectOrder.key("a", "b:c"))
+        let host = UUID()
+        #expect(PadProjectOrder.key(host.uuidString, "a") == PadProjectOrder.key(host.uuidString.lowercased(), "a"))
+        let rows = [a,b,c,d]
+        var order = PadProjectOrder()
+        func sorted(_ mode: PadOutlineSort) -> [String] {
+            order.ordered(rows, by: mode, phone: true, project: { $0.value }, activity: { $0.time }).map(\.id)
+        }
+        order.move([c.id], before: b.id, visible: rows.map(\.id))
+        #expect(sorted(.standard) == [a.id,c.id,b.id,d.id])
+        order.move([a.id], before: nil, visible: [a.id,b.id])
+        #expect(sorted(.standard) == [b.id,c.id,a.id,d.id])
+        #expect(sorted(.name) == [a.id,c.id,d.id,b.id])
+        #expect(sorted(.updated) == [b.id,c.id,d.id,a.id])
+        order = PadProjectOrder(order.ids)
+        order.move([c.id], before: "gone", visible: order.ids)
+        #expect(sorted(.standard) == [b.id,c.id,a.id,d.id])
+    }
+
+    @Test func expansionMigrationIsDeviceScopedAndRunsOnce() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = PadProjectExpansionStore(defaults: defaults)
+        store.save(["same"])
+        let mac = PadProjectOrder.key("mac", "same")
+        let linux = PadProjectOrder.key("linux", "same")
+        #expect(store.loadMobile(serverID: "mac", defaults: defaults) == [mac])
+        store.save([mac, linux])
+        #expect(store.loadMobile(serverID: "linux", defaults: defaults) == [mac, linux])
+    }
+
+    @Test func filteringAndPendingSessionsStayWithinTheOwningInventory() throws {
+        func rows(_ title: String, _ pending: Set<String>) throws -> PadDeviceRows {
+            let workspace = PadWorkspace()
+            workspace.projects = [try JSONDecoder().decode(ClientProject.self, from: Data("""
+            {"id":"project","name":"\(title)","status":"active","updatedAt":"now"}
+            """.utf8))]
+            workspace.tasks = [try task()]
+            workspace.sessions = [try padBoundSession("row", logicalID: "logical:parent",
+                                                        workerSessionID: "logical:parent", projectID: "project")]
+            workspace.rebuildGroups()
+            return PadDeviceRows(workspace: workspace, sort: .standard, searchText: "linux", showingArchived: false,
+                archivedSessions: [], isPhone: true, focusedProject: nil, expandedParentIDs: [], creatingSessionIDs: pending)
+        }
+        let mac = try rows("Mac", [])
+        let linux = try rows("Linux", [])
+        #expect(mac.orderedProjects.isEmpty && mac.workerSessions.isEmpty)
+        #expect(linux.orderedProjects.map(\.id) == ["project"])
+        #expect(linux.workersByProject["project"]?.count == 1)
+        let pending = try rows("Linux", ["row"])
+        #expect(pending.workerSessions.isEmpty && pending.orderedProjects.count == 1)
+    }
+
     @Test func disclosureTrailsTheTaskAndProgressWithoutLeadingPlaceholder() throws {
         let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Sources/PadProjectOutline.swift")

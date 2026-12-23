@@ -290,7 +290,6 @@ struct PadCreateProjectSheet: View {
                 guard submitted, outcome?.pending.kind == "project_create" else { return }
                 submitted = false
                 guard outcome?.status == "completed", let id = outcome?.result?.projectId else { return }
-                if target != nil { PadPairedHosts.shared.refreshProjects(on: host.serverID) }
                 let title = outcome?.result?.name ?? name.submittedName
                 onCreated?(host, id, ClientProjectTitle(title, maintenanceBranch: outcome?.result?.maintenanceBranch,
                     maintenanceBranchIsMain: outcome?.result?.maintenanceBranchIsMain))
@@ -466,10 +465,7 @@ struct PadEditProjectSheet: View {
                     } completion: { event, branch in
                         guard commands.matches(connection) else { return }
                         PadOperationNotifications.shared.complete(event, expectedScope: scope)
-                        if let branch {
-                            onBranchChanged(branch)
-                            if connection.additionalHost { PadPairedHosts.shared.refreshProjects(on: connection.serverID) }
-                        }
+                        if let branch { onBranchChanged(branch) }
                     }
                     .id([connection.serverID, connection.address, connection.deviceID ?? "", project.id])
                     .disabled(submitting || commands.isBusy || !commands.matches(connection))
@@ -512,7 +508,7 @@ struct PadEditProjectSheet: View {
                     let api = ClientSessionAPI(transport: try await connection.transport())
                     let management = try await api.projectManagement(projectId: project.id)
                     guard !Task.isCancelled else { return }
-                    supportsLocalState = management.actions.repairLocalState?.available == true
+                    supportsLocalState = connection.supportsHostManagement && management.actions.repairLocalState?.available == true
                     if supportsLocalState { localState = try await api.projectLocalState(projectId: project.id) }
                 } catch { /* Unsupported hosts keep the existing editing UI. */ }
             }

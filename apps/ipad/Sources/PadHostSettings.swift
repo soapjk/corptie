@@ -506,8 +506,7 @@ struct PadArchivedSettings: View {
                     PadPhoneDeviceEmptyState(connection: connection)
                 }
                 ForEach(devices) { device in
-                    PadPhoneHostSessions(device: device, gateway: connection, active: active,
-                                         archived: true, query: "", sort: .standard, workspace: workspace)
+                    PadDeviceArchive(device: device, gateway: connection, active: active, workspace: workspace)
                         .id(device.sessionPageKey(gateway: connection.automationNotificationScope, archived: true))
                 }
             }
@@ -560,7 +559,7 @@ struct PadArchivedSessionRow: View {
                     .font(phoneFonts?.preview ?? .caption).foregroundStyle(.secondary)
             }
             Spacer()
-            if let logicalID = session.logicalSessionId, connection.supportsHostManagement {
+            if let logicalID = session.logicalSessionId {
                 Button("恢复") {
                     Task {
                         _ = await commands.run(connection, target: .session(logicalID),

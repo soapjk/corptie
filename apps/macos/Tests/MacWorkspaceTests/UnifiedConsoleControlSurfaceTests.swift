@@ -234,7 +234,7 @@ struct UnifiedConsoleControlSurfaceTests {
         for (text, rowCall, disclosureCall, end, collapseLabel) in [
             (desktop, "taskRow(task, showsHoverFeedback: showsHoverFeedback, projectName: projectName)",
              "ConsoleRowDisclosureButton(isExpanded:", "func hierarchyTasks(", "收起子会话"),
-            (mobile, "taskRow(task, session: session, layout: layout)", "if !expandedParentIDs.insert(task.id).inserted",
+            (mobile, "taskRow(task, session: session, layout: layout)", "if !source.expandedParents.insert(task.id).inserted",
              "func childrenFooter(", "的子会话")
         ] {
             let start = try #require(text.range(of: "func hierarchyTaskRow("))
@@ -366,7 +366,8 @@ struct UnifiedConsoleControlSurfaceTests {
             .appendingPathComponent("ipad/Sources/PadProjectOutline.swift")
         let mobile = try String(contentsOf: mobileURL, encoding: .utf8)
         #expect(mobile.contains("trailingDiscussion: !isPhone, toggleExpanded: toggle)"))
-        #expect(mobile.components(separatedBy: titleStyle).count == 3) // Local and paired host titles.
+        #expect(mobile.components(separatedBy: titleStyle).count == 2) // All devices use the same project header.
+        #expect(mobile.contains("ProjectTitleDeviceBadge(source.titleDevice)"))
         #expect(mobile.contains(".accessibilityLabel(project.displayName)"))
         #expect(!mobile.contains("project-header-empty-"))
         #expect(mobile.contains("ViewThatFits(in: .horizontal)"))
@@ -1100,7 +1101,7 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(!detail.contains("switchProvider(session:"))
         let creation = try source(named: "UnifiedConversationCreateView.swift")
         #expect(composer.contains("ComposerProviderModelPicker(context: .session"))
-        let mobileCreation = try source(named: "../../../ipad/Sources/PadTaskCreationSheet.swift")
+        let mobileCreation = try source(named: "../../../ipad/Sources/PadConversationCreationPage.swift")
         for entrance in [creation, mobileCreation] {
             #expect(entrance.contains("ConversationCreationComposer("))
             #expect(entrance.contains("ConversationCreationEditor {"))

@@ -695,7 +695,144 @@ struct PadProjectWorkerGroup {
     }
 }
 
+struct PadDeviceRows {
+    var projectsByID: [String: ClientProject] = [:]
+    var hierarchyProjection = PadTaskOutlineHierarchy()
+    var workerSessions: [ClientSession] = []
+    var workersByProject: [String: PadProjectWorkerGroup] = [:]
+    var taskMetadata: [String: ClientWorkerSession] = [:]
+    var visibleChats: [ClientSession] = []
+    var orderedProjects: [ClientProject] = []
+
+    init() {}
+
+    @MainActor init(workspace: PadWorkspace, sort: PadOutlineSort, searchText: String, showingArchived: Bool,
+                    archivedSessions: [ClientSession], isPhone: Bool, focusedProject: ClientProject?,
+                    expandedParentIDs: Set<String>, creatingSessionIDs: Set<String>) {
+        self.init()
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasSearch = !query.isEmpty
+        orderedProjects = workspace.projects
+        if let focusedProject { orderedProjects = orderedProjects.filter { $0.id == focusedProject.id } }
+        let projectsByID = Dictionary(workspace.projects.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        self.projectsByID = projectsByID
+        let orderedTasks = sort.tasks(workspace.tasks, latestSessionActivity: workspace.latestSessionActivityByTask,
+                                 showingArchived: showingArchived).filter {
+            query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)
+                    || (projectsByID[$0.projectId]?.displayName ?? "").localizedCaseInsensitiveContains(query)
+        }
+        hierarchyProjection = PadTaskOutlineHierarchy(filtered: orderedTasks, inventory: workspace.tasks,
+            expanded: expandedParentIDs, searching: !query.isEmpty)
+        taskMetadata = Dictionary(workspace.tasks.map { ($0.id, $0) }, uniquingKeysWith: { _, newer in newer })
+        let creating = creatingSessionIDs
+        var matching = PadOutlineSort.filteredWorkerSessions(
+            showingArchived ? archivedSessions : workspace.sessions, showingArchived: showingArchived,
+            focusedProjectID: focusedProject?.id, query: query, projectName: { projectsByID[$0]?.displayName })
+        if !creating.isEmpty { matching.removeAll { creating.contains($0.id) } }
+        let hidden = workspace.cleanup.hiddenWorkerSessionIDs
+        if !hidden.isEmpty { matching.removeAll { $0.workerSessionId.map(hidden.contains) == true } }
+        let sorted = isPhone ? workspace.orderedPhoneSessions(matching, sort: sort)
+            : sort.ordered(matching, id: { $0.id }, title: { $0.title },
+                           updatedAt: { $0.updatedAt }, activityAt: { $0.lastMessageAt })
+        let visibleByLogicalID = Dictionary(sorted.map { ($0.logicalSessionId ?? $0.id, $0) },
+                                            uniquingKeysWith: { first, _ in first })
+        let children = Dictionary(grouping: sorted) { session -> String? in
+            guard !showingArchived, let owner = session.parentLogicalSessionId,
+                  let parent = visibleByLogicalID[owner], parent.projectId == session.projectId,
+                  parent.id != session.id else { return nil }
+            return parent.id
+        }
+        let roots = children[nil] ?? []
+        let rootWorkerIDs = Set(roots.map(\.id))
+        var ordered: [ClientSession] = []
+        var visited = Set<String>()
+        func append(_ session: ClientSession) {
+            guard visited.insert(session.id).inserted else { return }
+            ordered.append(session)
+            if hasSearch || session.workerSessionId.map(expandedParentIDs.contains) == true {
+                for child in children[session.id] ?? [] { append(child) }
+            }
+        }
+        for root in roots { append(root) }
+        workerSessions = ordered
+        workersByProject = Dictionary(grouping: ordered, by: { $0.projectId ?? "" })
+            .mapValues { PadProjectWorkerGroup($0, rootIDs: rootWorkerIDs) }
+        if !query.isEmpty || showingArchived {
+            orderedProjects = orderedProjects.filter {
+                workersByProject[$0.id] != nil || (!showingArchived && $0.displayName.localizedCaseInsensitiveContains(query))
+            }
+        }
+        let chats = showingArchived ? [] : workspace.independentSessions.filter {
+            !creating.contains($0.id) && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query))
+        }
+        visibleChats = isPhone ? workspace.orderedPhoneSessions(chats, sort: sort)
+            : sort.ordered(chats, id: { $0.id }, title: { $0.title },
+                           updatedAt: { $0.updatedAt }, activityAt: { $0.lastMessageAt })
+    }
+}
+
+/// The key is for presentation only. Requests always use the source's transport and raw ID.
+struct PadProjectOrder: Equatable {
+    static func key(_ host: String, _ resource: String) -> String {
+        let device = PadWorkspaceDevice.key(host)
+        return "\(device.utf8.count):\(device):\(resource)"
+    }
+
+    private(set) var ids: [String]
+    init(_ saved: [String] = []) {
+        var seen = Set<String>()
+        ids = saved.filter { seen.insert($0).inserted }
+    }
+
+    mutating func include(_ inventory: [String]) {
+        var known = Set(ids)
+        for id in inventory where known.insert(id).inserted { ids.append(id) }
+    }
+
+    /// Swap only visible slots. Filtered, offline and later pages keep their ranks.
+    mutating func move(_ sources: [String], before target: String?, visible: [String]) {
+        let moving = Set(sources)
+        guard !moving.isEmpty, moving.count == sources.count, moving.isSubset(of: visible),
+              target.map({ !moving.contains($0) && visible.contains($0) }) ?? true else { return }
+        var result = visible.filter { !moving.contains($0) }
+        let offset = target.flatMap { result.firstIndex(of: $0) } ?? result.endIndex
+        result.insert(contentsOf: visible.filter(moving.contains), at: offset)
+        guard result != visible else { return }
+        include(visible)
+        let shown = Set(visible)
+        var i = 0
+        for index in ids.indices where shown.contains(ids[index]) {
+            ids[index] = result[i]
+            i += 1
+        }
+    }
+
+    func ordered<T: Identifiable>(_ items: [T], by sort: PadOutlineSort, phone: Bool,
+                                  project: (T) -> ClientProject, activity: (T) -> String?) -> [T] where T.ID == String {
+        if sort != .standard {
+            return sort.ordered(items, id: { $0.id }, title: { project($0).name },
+                updatedAt: { phone ? "" : project($0).updatedAt }, activityAt: activity)
+        }
+        guard !ids.isEmpty else { return items }
+        var remaining = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+        let known = ids.compactMap { remaining.removeValue(forKey: $0) }
+        return known + items.filter { remaining[$0.id] != nil }
+    }
+}
+
 typealias PadProjectExpansionStore = ProjectOutlineExpansionStore
+
+extension ProjectOutlineExpansionStore {
+    func loadMobile(serverID: String, defaults: UserDefaults = .standard) -> Set<String> {
+        let marker = "corptie.mobile.projectExpansionScoped"
+        let saved = load()
+        guard !defaults.bool(forKey: marker) else { return saved }
+        let scoped = Set(saved.map { PadProjectOrder.key(serverID, $0) })
+        save(scoped)
+        defaults.set(true, forKey: marker)
+        return scoped
+    }
+}
 
 enum PadProcessClockPolicy {
     static func canAdvance(

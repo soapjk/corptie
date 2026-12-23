@@ -70,6 +70,38 @@ struct WorkspaceProjectTests {
         #expect(ClientWorkspaceScope.parse("workspace:bad") == nil)
     }
 
+    @Test func childCreationUsesLogicalParentOnBothDeviceRoutes() async throws {
+        let host = ClientSharedHost(hostId: UUID(), name: "Linux", scope: "workspace", principalId: UUID())
+        for relay in [false, true] {
+            let base = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
+                data: { request in
+                    let prefix = relay ? "/client/v1/hosts/\(host.id.uuidString.lowercased())/api" : ""
+                    #expect(request.url?.path == prefix + "/client/v1/projects/work:a/worker-sessions")
+                    let principal = relay ? host.principalId?.uuidString.lowercased() : nil
+                    #expect(request.value(forHTTPHeaderField: "X-Corptie-Host-Principal") == principal)
+                    let data = try #require(request.httpBody)
+                    let body = try JSONDecoder().decode([String: String].self, from: data)
+                    #expect(body["parentLogicalSessionId"] == "logical:parent")
+                    #expect(body["parentWorkerSessionId"] == nil && body["parentTaskId"] == nil)
+                    #expect(body["projectId"] == "work:a" && body["mainAgentId"] == "role")
+                    let receipt = """
+                    {"schemaVersion":1,"requestId":"request01","kind":"create_worker_session","sessionId":"",
+                     "status":"completed","updatedAt":"now","workerSessionResult":{"workerSessionId":"logical:new",
+                     "sessionId":"session:new","logicalSessionId":"logical:new","projectId":"work:a"}}
+                    """
+                    return (Data(receipt.utf8), HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
+                }, bytes: { _ in throw ClientConnectionError.invalidResponse })
+            let api = ClientSessionAPI(transport: relay ? try base.workspaceTransport(to: host) : base)
+            var intent = ClientWorkerSessionCreation(requestId: "request01", projectId: "work:a", title: "Child",
+                mainRoleId: "role", providerId: "engine")
+            intent.parentWorkerSessionId = "logical:parent"
+            let receipt = try await api.createProjectWorkerSession(intent)
+            #expect(receipt.completedWorkerSession(in: "work:a")?.deliverySessionID == "logical:new")
+            intent.parentWorkerSessionId = "task:archived"
+            await #expect(throws: ClientServiceFailure.self) { try await api.createProjectWorkerSession(intent) }
+        }
+    }
+
     @Test func projectTaskRequiresMatchingReceiptAndLogicalOwner() async throws {
         let intent = ClientWorkerSessionCreation(requestId: "request01", projectId: "work:a", title: "First",
             mainRoleId: "role", providerId: "engine")

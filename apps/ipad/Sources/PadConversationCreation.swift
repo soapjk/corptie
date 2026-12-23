@@ -90,7 +90,6 @@ final class PadConversationCreation: Identifiable {
         matchesDevice && gateway.includesDevice(connection.serverID) && connection.connected
             && (remoteWorkspace == nil) == (connection === gateway)
             && !commands.isBusy && (task?.canSubmit ?? !chatRole.isEmpty)
-            && (task == nil || task?.sourceSessionID == "")
             && (!prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty)
     }
 
@@ -159,7 +158,7 @@ final class PadConversationCreation: Identifiable {
                 return
             }
             guard let target = resolveReceipt() else { return }
-            await deliver(target, in: output)
+            await deliver(target, in: output, primary: workspace)
         }
     }
 
@@ -217,7 +216,7 @@ final class PadConversationCreation: Identifiable {
         return nil
     }
 
-    private func deliver(_ target: PadConversationCreationReceipt, in output: PadWorkspace) async {
+    private func deliver(_ target: PadConversationCreationReceipt, in output: PadWorkspace, primary: PadWorkspace) async {
         phase = .sending
         do {
             if !configured {
@@ -240,13 +239,9 @@ final class PadConversationCreation: Identifiable {
             prompt = ""
             images = []
             phase = .ready
-            if remoteWorkspace != nil {
-                PadPairedHosts.shared.refreshProjects(on: connection.serverID)
-            } else {
-                output.retireSyncedCreations()
-                if !output.realtimeConnected && output.detailSession(target.sessionID) == nil && matchesDevice {
-                    await output.inventory(connection)
-                }
+            primary.retireSyncedCreations(remote: remoteWorkspace, connection: connection)
+            if !output.realtimeConnected && output.detailSession(target.sessionID) == nil && matchesDevice {
+                await output.inventory(connection)
             }
         } catch {
             issue = PadConnection.explain(error)
@@ -272,11 +267,13 @@ extension PadWorkspace {
         return true
     }
 
-    func retireSyncedCreations() {
+    func retireSyncedCreations(remote: PadWorkspace? = nil, connection: PadConnection? = nil) {
         guard !creations.isEmpty else { return }
         creations.removeAll { item in
-            guard item.remoteWorkspace == nil, item.phase == .ready, item.matchesDevice,
-                  let target = item.receipt, let session = sessionsByID[target.sessionID],
+            guard (item.remoteWorkspace == nil) == (remote == nil),
+                  remote == nil || item.connection.automationNotificationScope == connection?.automationNotificationScope,
+                  item.phase == .ready, item.matchesDevice,
+                  let target = item.receipt, let session = (remote ?? self).sessionsByID[target.sessionID],
                   session.projectId == item.task?.projectID else { return false }
             return target.owner == nil || session.logicalSessionId == target.owner
         }
