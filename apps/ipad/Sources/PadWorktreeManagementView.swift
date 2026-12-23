@@ -32,16 +32,16 @@ private struct PadWorktreeLocalStateSheet: View {
                 }
                 Section {
                     Button("修复本地目录") {
-                        let expectedScope = "\(connection.serverID)|\(connection.address)"
+                        let expectedScope = connection.operationScope
                         dismiss()
                         Task {
                             do {
                                 let api = ClientWorktreeAPI(transport: try await connection.transport())
                                 _ = try await api.localState(repositoryId: repositoryID, worktreeId: worktree.worktreeId, repair: true)
-                                PadOperationNotifications.shared.complete(.init(category: .environment, outcome: .succeeded,
+                                connection.operationNotifications.complete(.init(category: .environment, outcome: .succeeded,
                                     name: "修复本地目录", repositoryID: repositoryID, worktreeID: worktree.worktreeId), expectedScope: expectedScope)
                             } catch {
-                                PadOperationNotifications.shared.complete(.init(category: .environment, outcome: .unconfirmed,
+                                connection.operationNotifications.complete(.init(category: .environment, outcome: .unconfirmed,
                                     name: "修复本地目录", summary: error.localizedDescription,
                                     repositoryID: repositoryID, worktreeID: worktree.worktreeId), expectedScope: expectedScope)
                             }

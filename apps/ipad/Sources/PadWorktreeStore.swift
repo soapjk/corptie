@@ -61,7 +61,7 @@ final class PadWorktreeStore {
     }
 
     func trackDeletion(_ operation: String, connection: PadConnection) {
-        notifications.setScope("\(connection.serverID)|\(connection.address)")
+        notifications.setScope(connection)
         notifications.track(operation, kind: "task_delete")
         notifications.recover(connection: connection)
     }
@@ -104,7 +104,7 @@ final class PadWorktreeStore {
     }
 
     func load(_ repositoryID: String, connection: PadConnection, force: Bool = false, afterOperation: String? = nil) async {
-        notifications.setScope("\(connection.serverID)|\(connection.address)")
+        notifications.setScope(connection)
         let nextKey = "corptie.worktree.job:\(connection.serverID):\(connection.address):\(repositoryID)"
         if jobRecoveryKey != nextKey {
             reset()
@@ -300,7 +300,7 @@ final class PadWorktreeStore {
         var removed: [String] = []
         var failed: [String] = []
         var finished = false
-        let notificationScope = "\(connection.serverID)|\(connection.address)"
+        let notificationScope = connection.operationScope
         defer {
             notifications.complete(.init(category: .worktree,
                 outcome: !finished || Task.isCancelled ? (removed.isEmpty ? .cancelled : .partial)
@@ -352,7 +352,7 @@ final class PadWorktreeStore {
         guard let repositoryID = detail?.repository.id, !serviceBusy else { return }
         serviceBusy = true; errorMessage = nil
         let scope = operationScope
-        let notificationScope = "\(connection.serverID)|\(connection.address)"
+        let notificationScope = connection.operationScope
         defer { if scope == operationScope { serviceBusy = false } }
         do {
             let api = ClientWorktreeAPI(transport: try await connection.transport())
@@ -613,7 +613,7 @@ final class PadWorktreeStore {
         guard detail?.inventory.worktrees.contains(where: { $0.worktreeId == worktree.worktreeId }) == true else { return }
         busyWorktreeIDs.insert(worktree.worktreeId); errorMessage = nil
         let token = operationScope
-        let notificationScope = "\(connection.serverID)|\(connection.address)"
+        let notificationScope = connection.operationScope
         defer { if token == operationScope { busyWorktreeIDs.remove(worktree.worktreeId) } }
         do {
             let api = ClientWorktreeAPI(transport: try await connection.transport())

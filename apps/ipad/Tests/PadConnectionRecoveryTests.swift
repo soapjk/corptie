@@ -5,6 +5,49 @@ import CorptieClientSecurity
 @testable import CorptieMobileState
 
 @MainActor struct PadConnectionRecoveryTests {
+    @Test func onlyAConfirmedPrimaryFailureCanInterruptTheOutline() {
+        let primary = PadConnection()
+        #expect(primary.connectionStatusNotice(reconnectFailed: true) == nil)
+        primary.connected = true
+        primary.streamInterrupted = true
+        primary.notice = "unrelated project failure"
+        #expect(primary.connectionStatusNotice(reconnectFailed: false) == nil)
+        #expect(primary.connectionStatusNotice(reconnectFailed: true) == "主机连接失败，正在自动重试。")
+        #expect(primary.remoteDeviceIssue(reconnectFailed: true, loading: false,
+                                          directoryOnly: false, failure: nil) == nil)
+        primary.streamInterrupted = false
+        #expect(primary.connectionStatusNotice(reconnectFailed: false) == nil)
+        primary.recoveryBlockedMessage = "sign in"
+        #expect(primary.connectionStatusNotice(reconnectFailed: true) == "sign in")
+    }
+
+    @Test func remoteFailuresStayOnTheirDeviceUntilRecovery() {
+        let remote = PadConnection(additionalHost: true)
+        func issue(_ failed: Bool = false, loading: Bool = false, directory: Bool = false,
+                   failure: String? = nil) -> String? {
+            remote.remoteDeviceIssue(reconnectFailed: failed, loading: loading,
+                                     directoryOnly: directory, failure: failure)
+        }
+        #expect(issue() == nil)
+        #expect(issue(loading: true, failure: "old") == nil)
+        #expect(issue(failure: "pairing expired") == "pairing expired")
+        #expect(issue(true, directory: true) == nil)
+        #expect(issue(directory: true, failure: "directory unavailable") == "directory unavailable")
+        remote.connected = true
+        #expect(issue(failure: "old") == nil)
+        #expect(issue(true) == PadL10n("设备连接失败，正在自动重试。"))
+        #expect(remote.connectionStatusNotice(reconnectFailed: true) == nil)
+        remote.recoveryBlockedMessage = "pair again"
+        #expect(issue() == "pair again")
+        #expect(remote.connectionStatusNotice(reconnectFailed: true) == nil)
+        remote.networkAvailable = false
+        #expect(issue(true) == nil)
+        #expect(remote.connectionStatusNotice(reconnectFailed: true) == nil)
+        remote.networkAvailable = true
+        remote.recoveryBlockedMessage = nil
+        #expect(issue() == nil)
+    }
+
     @Test func foregroundRecoveryReplacesSubscriptionWithoutLosingDraftOrMessages() async throws {
         let probe = RecoveryProbe()
         let connection = PadConnection(cloudTargetMacID: UUID(), relayFactory: { _ in try await probe.make() })
