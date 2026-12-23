@@ -119,6 +119,46 @@ struct CloudRelayTransportTests {
         await client.close()
     }
 
+    @Test func invalidInventoryCancelsEachRelayRequestWithoutClosingTheChannel() async throws {
+        let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1")!)
+        let frame = #"{"baseRevision":0,"revision":1,"reset":true,"upserts":{"projects":[],"tasks":[],"sessions":[]},"deletes":{"projects":[],"tasks":[],"sessions":[]}}"#
+        let channel = SilentRelayChannel(sendHead: true, chunk: Data("event: inventory-delta\ndata: \(frame)\n\n".utf8))
+        let client = CloudRelayHTTPClient(endpoint: endpoint, channel: channel)
+        let api = ClientEvents(transport: client.transport())
+        for attempt in 1...3 {
+            do {
+                for try await _ in api.subscribeRealtime(sessionId: nil, backgroundTimelineLimit: 0) {
+                    Issue.record("Unexpected legacy inventory")
+                    break
+                }
+                Issue.record("Expected a missing workerSessions key")
+            } catch DecodingError.keyNotFound(let key, _) {
+                #expect(key.stringValue == "workerSessions")
+            }
+            for _ in 0..<100 {
+                if await channel.cancelCount == attempt { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(await channel.cancelCount == attempt)
+            #expect(await client.isUsable())
+        }
+        await client.close()
+    }
+
+    @Test func fullRelayBufferCancelsTheRemoteProducer() async throws {
+        let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1")!)
+        let channel = SilentRelayChannel(sendHead: true, chunk: Data(repeating: 1, count: 8 * 1024 * 1024 + 1))
+        let client = CloudRelayHTTPClient(endpoint: endpoint, channel: channel)
+        let (bytes, _) = try await client.transport().bytes(for: endpoint.request(path: ["events"]))
+        for _ in 0..<100 {
+            if await channel.cancelCount == 1 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await channel.cancelCount == 1)
+        withExtendedLifetime(bytes) {}
+        await client.close()
+    }
+
     @Test func customBackendTransportMultiplexesDataAndStreamingResponses() async throws {
         let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1:4311")!)
         let channel = RelayLoopbackChannel()
@@ -181,12 +221,13 @@ struct CloudRelayTransportTests {
 
 private actor SilentRelayChannel: CloudRelaySecureChannel {
     let sendHead: Bool
+    let chunk: Data?
     private(set) var requestCount = 0
     private(set) var cancelCount = 0
     private var responses: [Data] = []
     private var waiter: CheckedContinuation<Data, Error>?
     private var closed = false
-    init(sendHead: Bool) { self.sendHead = sendHead }
+    init(sendHead: Bool, chunk: Data? = nil) { self.sendHead = sendHead; self.chunk = chunk }
     func send(_ plaintext: Data) async throws {
         let message = try PropertyListDecoder().decode(CloudRelayApplicationMessage.self, from: plaintext)
         if message.kind == .cancel { cancelCount += 1; return }
@@ -197,6 +238,10 @@ private actor SilentRelayChannel: CloudRelaySecureChannel {
                 id: message.id, status: 200, headers: ["Content-Type": "text/event-stream"]))
             if let waiter { self.waiter = nil; waiter.resume(returning: head) }
             else { responses.append(head) }
+            if let chunk {
+                responses.append(try PropertyListEncoder().encode(CloudRelayApplicationMessage.chunk(
+                    id: message.id, body: chunk, final: false)))
+            }
         }
     }
     func receive() async throws -> Data {

@@ -169,8 +169,7 @@ public actor CloudRelayHTTPClient {
     private struct PendingStream {
         let url: URL
         var response: HTTPURLResponse?
-        let head: CheckedContinuation<(BackendByteStream, HTTPURLResponse), Error>
-        let bytes: BackendByteStream
+        let head: CheckedContinuation<HTTPURLResponse, Error>
         let stream: AsyncThrowingStream<Data, Error>.Continuation
         let idleTimeout: TimeInterval
         var lastActivity = ContinuousClock.now
@@ -276,11 +275,12 @@ public actor CloudRelayHTTPClient {
         pair.continuation.onTermination = { [weak self] _ in
             Task { await self?.cancel(message.id) }
         }
-        return try await withTaskCancellationHandler {
+        // Only the reader owns the stream. Retaining it in pending would prevent
+        // onTermination when an event decoder throws between reads.
+        let response: HTTPURLResponse = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 pending[message.id] = .stream(PendingStream(
-                    url: request.url!, head: continuation,
-                    bytes: BackendByteStream(chunks: pair.stream), stream: pair.continuation,
+                    url: request.url!, head: continuation, stream: pair.continuation,
                     idleTimeout: min(35, request.timeoutInterval)
                 ))
                 armDeadline(message.id, seconds: min(10, request.timeoutInterval))
@@ -288,6 +288,7 @@ public actor CloudRelayHTTPClient {
                 Task { await self.send(messages) }
             }
         } onCancel: { Task { await self.cancel(message.id) } }
+        return (BackendByteStream(chunks: pair.stream), response)
     }
 
     private func startReceiver() throws {
@@ -321,13 +322,13 @@ public actor CloudRelayHTTPClient {
         }
     }
 
-    private func cancel(_ id: UUID) async {
+    private func cancel(_ id: UUID, error: Error = CancellationError()) async {
         guard pending[id] != nil else { return }
-        fail(id, CancellationError())
+        fail(id, error)
         try? await channel.send(PropertyListEncoder().encode(CloudRelayApplicationMessage.cancel(id: id)))
     }
 
-    private func consume(_ payload: Data) throws {
+    private func consume(_ payload: Data) async throws {
         let message = try PropertyListDecoder().decode(CloudRelayApplicationMessage.self, from: payload)
         if message.kind == .syncClose {
             syncStreams.removeValue(forKey: message.id)?.stream.finish(throwing: CloudRelayTransportError.disconnected)
@@ -352,7 +353,7 @@ public actor CloudRelayHTTPClient {
             value.lastActivity = .now
             let response = try response(message, url: value.url)
             value.response = response
-            value.head.resume(returning: (value.bytes, response))
+            value.head.resume(returning: response)
             current = .stream(value)
             armDeadline(message.id, seconds: value.idleTimeout)
         case (.chunk, .data(var value)):
@@ -377,7 +378,8 @@ public actor CloudRelayHTTPClient {
             for start in stride(from: 0, to: body.count, by: 16 * 1_024) {
                 let end = min(body.count, start + 16 * 1_024)
                 if case .dropped = value.stream.yield(body.subdata(in: start..<end)) {
-                    fail(message.id, CloudRelayTransportError.responseTooLarge); return
+                    await cancel(message.id, error: CloudRelayTransportError.responseTooLarge)
+                    return
                 }
             }
             if final {

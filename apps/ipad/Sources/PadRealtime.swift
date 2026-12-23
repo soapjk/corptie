@@ -145,7 +145,7 @@ extension PadWorkspace {
                 realtimePausedAt = Date()
             }
         }
-        var failures = connection.recoveryRevision > 0 ? 1 : 0
+        var failures = 0
         var receivedV2Ready = false
         var consecutiveTransportFailures = 0
         while !Task.isCancelled && connection.connected && connection.networkAvailable
@@ -166,6 +166,28 @@ extension PadWorkspace {
                     automationCursor = PadNotificationManager.shared.automationCursor
                 }
                 #endif
+                // A handshake or heartbeat alone cannot confirm the inventory for this attempt.
+                var bootstrap: Task<Void, Never>?
+                defer { bootstrap?.cancel() }
+                func confirmInventory() {
+                    guard !realtimeConnected else { return }
+                    bootstrap?.cancel()
+                    bootstrap = nil
+                    failures = 0
+                    consecutiveTransportFailures = 0
+                    realtimeConnected = true
+                    realtimeReconnectFailed = false
+                    realtimePausedAt = nil
+                    lastRealtimePulseAt = Date()
+                    liveStatus = "实时连接正常"
+                    Self.realtimeLog.info("Realtime inventory synchronized: generation=\(generation, privacy: .public)")
+                    quickMessageCache.connectionRecovered()
+                    if ownsGlobalNotifications { PadOperationNotifications.shared.recover(connection: connection) }
+                    for item in creations where item.connection === connection && item.phase == .checkNeeded {
+                        item.resume(in: self)
+                    }
+                    capabilityRefreshRevision &+= 1
+                }
                 for try await update in api.subscribeRealtime(
                     sessionId: nil,
                     stateRevision: realtimeStateRevision,
@@ -175,8 +197,6 @@ extension PadWorkspace {
                 ) {
                     try Task.checkCancellation()
                     guard realtimeGeneration == generation, connection.recoveryRevision == connectionRevision else { return }
-                    failures = 0
-                    consecutiveTransportFailures = 0
                     switch update {
                     case .automationNotifications(let batch):
                         guard ownsGlobalNotifications else { continue }
@@ -201,42 +221,31 @@ extension PadWorkspace {
                             PadNotificationManager.shared.setAutomationFeedAvailable(ready.automationNotifications == true)
                         }
                         #endif
-                        quickMessageCache.connectionRecovered()
-                        Self.realtimeLog.info("Realtime ready: generation=\(generation, privacy: .public)")
-                        if ownsGlobalNotifications { PadOperationNotifications.shared.recover(connection: connection) }
                         receivedV2Ready = true
-                        realtimeConnected = true
-                        realtimeReconnectFailed = false
-                        lastRealtimePulseAt = Date()
-                        realtimePausedAt = nil
-                        liveStatus = hasReceivedRealtimeState ? "实时连接正常" : "实时连接已建立，正在同步数据"
-                        scheduleInitialStateRecovery(connection)
-                        for item in creations where item.connection === connection && item.phase == .checkNeeded {
-                            item.resume(in: self)
+                        if !realtimeConnected, bootstrap == nil {
+                            liveStatus = "实时连接已建立，正在同步数据"
+                            bootstrap = scheduleInitialStateRecovery(connection)
                         }
-                        // The visible conversation owns one capability-only
-                        // refresh, independent of cached timeline readiness.
-                        capabilityRefreshRevision &+= 1
                     case .inventory(let delta):
                         try applyInventory(delta)
+                        confirmInventory()
                         if let selected = selection, let row = sessionsByID[selected],
                            let target = row.syncRevision, let handle = syncHandle {
                             await handle.catchUp(to: target)
                             applyTerminalHint(row)
                         }
-                        liveStatus = "实时连接正常"
                     case .state(let snapshot):
                         let selected = selection
                         let previousStatus = selected.flatMap { sessionsByID[$0]?.executionStatus }
                         let previousRevision = realtimeStateRevision
-                        applyRealtimeState(snapshot)
+                        guard applyRealtimeState(snapshot) else { continue }
+                        confirmInventory()
                         if snapshot.revision > previousRevision, let selected, selected == selection,
                            let current = sessionsByID[selected]?.executionStatus,
                            current != previousStatus,
                            SessionExecutionState(executionStatus: current) != SessionExecutionState(executionStatus: syncExecutionStatus) {
                             await syncHandle?.catchUp()
                         }
-                        liveStatus = "实时连接正常"
                     case .controlPage(let page):
                         controlPages[page.kind] = page
                         controlResourceRevision = page.resourceRevision
@@ -262,13 +271,11 @@ extension PadWorkspace {
                         quickMessageCache.invalidate(host: connection.serverID,
                             workerSessionID: change.workerSessionId, sessionID: change.sessionId)
                     case .heartbeat:
-                        realtimeConnected = true
-                        realtimeReconnectFailed = false
                         lastRealtimePulseAt = Date()
-                        realtimePausedAt = nil
-                        liveStatus = hasReceivedRealtimeState ? "实时连接正常" : "实时连接已建立，正在同步数据"
                     }
                 }
+                guard !Task.isCancelled, realtimeGeneration == generation,
+                      connection.recoveryRevision == connectionRevision else { return }
                 Self.realtimeLog.info("Realtime stream ended: generation=\(generation, privacy: .public) reason=end-of-stream")
             } catch {
                 guard !Task.isCancelled, realtimeGeneration == generation,
@@ -296,6 +303,8 @@ extension PadWorkspace {
             failures = min(failures + 1, 5)
             consecutiveTransportFailures = suspectedStalledChannel ? min(consecutiveTransportFailures + 1, 2) : 0
             let rebuilt = await connection.invalidateFailedRealtimeTransport(force: consecutiveTransportFailures >= 2)
+            guard !Task.isCancelled, realtimeGeneration == generation,
+                  connection.recoveryRevision == connectionRevision else { return }
             Self.realtimeLog.info("Recovery scheduled: generation=\(generation, privacy: .public) failures=\(failures) rebuildChannel=\(rebuilt)")
             // The first interruption is recovery, not a user-facing failure.
             if failures >= 2 { realtimeReconnectFailed = true }

@@ -162,11 +162,11 @@ import CorptieConversation
         func update(_ revision: Int, status: String) throws {
             let delta = try decoder.decode(ClientInventoryDelta.self, from: Data("""
             {"baseRevision":\(revision - 1),"revision":\(revision),"reset":false,
-             "upserts":{"projects":[],"tasks":[],"sessions":[
+             "upserts":{"projects":[],"workerSessions":[],"sessions":[
               {"id":"\(sessionID)","logicalSessionId":"\(workerSessionID)","projectId":"project","workerSessionId":"\(workerSessionID)",
                "sessionKind":"worker","sessionPurpose":"temporaryProcessing","processingSource":"worktree_management",
                "title":"合并冲突处理-job","executionStatus":"\(status)","updatedAt":"now","lastAgentMessageSequence":1}]},
-             "deletes":{"projects":[],"tasks":[],"sessions":[]}}
+             "deletes":{"projects":[],"workerSessions":[],"sessions":[]}}
             """.utf8))
             try workspace.applyInventory(delta)
         }

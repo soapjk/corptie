@@ -22,7 +22,7 @@ struct PadProjectActivityTests {
         {"schemaVersion":2,"revision":1,"projects":[
           {"id":"work:1","name":"One","status":"active","updatedAt":"now"},
           {"id":"work:2","name":"Two","status":"active","updatedAt":"now"}],
-         "tasks":[
+         "workerSessions":[
           {"id":"task:a","title":"A","projectId":"work:1","currentSessionId":"session:a","lifecycleState":"in_progress","executionStatus":"running","updatedAt":"now"},
           {"id":"task:b","title":"B","projectId":"work:1","logicalSessionId":"logical:b","lifecycleState":"in_progress","executionStatus":"idle","updatedAt":"now"},
           {"id":"task:c","title":"C","projectId":"work:2","currentSessionId":"session:c","lifecycleState":"in_progress","executionStatus":"idle","updatedAt":"now"}],
@@ -36,8 +36,8 @@ struct PadProjectActivityTests {
             let revision = workspace.realtimeStateRevision
             let delta = try decoder.decode(ClientInventoryDelta.self, from: Data("""
             {"baseRevision":\(revision),"revision":\(revision + 1),"reset":false,
-             "upserts":{"projects":[],"tasks":[],"sessions":[\(worker(id, status))]},
-             "deletes":{"projects":[],"tasks":[],"sessions":[]}}
+             "upserts":{"projects":[],"workerSessions":[],"sessions":[\(worker(id, status))]},
+             "deletes":{"projects":[],"workerSessions":[],"sessions":[]}}
             """.utf8))
             try workspace.applyInventory(delta)
         }
@@ -55,7 +55,7 @@ struct PadProjectActivityTests {
         #expect(workspace.processingProjectIDs == ["work:1"])
         try change("a", "completed")
         #expect(workspace.processingProjectIDs.isEmpty)
-        workspace.applyRealtimeState(snapshot) // an old snapshot cannot resurrect a finished turn
+        #expect(!workspace.applyRealtimeState(snapshot)) // an old snapshot cannot resurrect a finished turn
         #expect(workspace.processingProjectIDs.isEmpty)
     }
 
@@ -101,8 +101,8 @@ struct PadProjectActivityTests {
             let payload: [String: Any] = [
                 "baseRevision": revision - 1, "revision": revision, "reset": revision == 1,
                 "cursors": revision == 1 ? ["sessions":"more"] : [:],
-                "upserts": ["projects": [], "tasks": [task], "sessions": rows],
-                "deletes": ["projects": [], "tasks": [], "sessions": removed]
+                "upserts": ["projects": [], "workerSessions": [task], "sessions": rows],
+                "deletes": ["projects": [], "workerSessions": [], "sessions": removed]
             ]
             let data = try JSONSerialization.data(withJSONObject: payload)
             try workspace.applyInventory(decoder.decode(ClientInventoryDelta.self, from: data))

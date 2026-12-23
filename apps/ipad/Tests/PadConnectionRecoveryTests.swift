@@ -30,6 +30,7 @@ import CorptieClientSecurity
         }
         #expect(workspace.realtimeConnected)
         #expect(!workspace.realtimeReconnectFailed)
+        #expect(workspace.taskCursor == "next-worker-page")
         #expect(workspace.selection == "session:kept")
         #expect(workspace.drafts["session:kept"] == "unsent draft")
         #expect(workspace.messages.first?.id == "kept")
@@ -182,9 +183,15 @@ actor RecoveryChannel: CloudRelaySecureChannel {
         let streaming = message.path?.contains("/events") == true
         enqueue(try PropertyListEncoder().encode(CloudRelayApplicationMessage.response(id: message.id, status: 200,
             headers: streaming ? ["Content-Type": "text/event-stream"] : [:])))
-        let body = streaming
-            ? "event: stream-ready\ndata: {\"schemaVersion\":2,\"pushPayloads\":true,\"eventRecovery\":\"snapshot\"}\n\n"
-            : (replies[message.path ?? ""] ?? "{}")
+        let body = streaming ? """
+        event: stream-ready
+        data: {"schemaVersion":2,"pushPayloads":true,"eventRecovery":"server-snapshot"}
+
+        event: inventory-delta
+        data: {"revision":1,"baseRevision":null,"reset":true,"cursors":{"projects":null,"workerSessions":"next-worker-page","sessions":null},"upserts":{"projects":[],"workerSessions":[],"sessions":[]},"deletes":{"projects":[],"workerSessions":[],"sessions":[]}}
+
+
+        """ : (replies[message.path ?? ""] ?? "{}")
         enqueue(try PropertyListEncoder().encode(CloudRelayApplicationMessage.chunk(id: message.id,
             body: Data(body.utf8), final: !streaming)))
     }
