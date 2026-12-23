@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
@@ -172,6 +172,39 @@ test("lost Artifact commit ACK reconciles the durable receipt without publishing
     assert.equal(submissions, 1);
     assert.equal(created.currentVersion, 1);
     assert.equal(await readFile(join(f.contentRoot, created.versions[0].storageKey), "utf8"), "committed");
+  } finally { await service.close(); await f.close(); }
+});
+
+test("host file delivery and local imports send only descriptors through the SQLite Worker", { timeout: 30000 }, async () => {
+  const f = await fixture({ bindWorker: true });
+  const source = process.env.CORPTIE_TEST_ARTIFACT_FILE ?? join(f.directory, "sample.html");
+  if (!process.env.CORPTIE_TEST_ARTIFACT_FILE) await writeFile(source, "a".repeat(850000));
+  const size = (await stat(source)).size;
+  const observed = [];
+  const proxy = intercept(f.store, async (method, args, options) => {
+    if (method === "prepareArtifactCreate") {
+      assert.ok(Buffer.byteLength(JSON.stringify(args)) < 8192);
+      assert.ok(!JSON.stringify(args).includes(source));
+      observed.push(method);
+    }
+    return f.store.command(method, args, options);
+  });
+  const service = new AsyncArtifactService({ store: proxy, contentRoot: f.contentRoot });
+  try {
+    const file = await service.stageFile(f.worker, "sample.html");
+    await copyFile(source, file.path);
+    const request = { title: "sample.html", stagedFileId: file.file_id, idempotencyKey: "stage-worker" };
+    const result = await service.create(f.worker, request);
+    assert.equal(result.byteLength, size);
+    await assert.rejects(stat(file.path), { code: "ENOENT" });
+    const replay = await f.artifacts.create(f.worker, request);
+    assert.equal(replay.idempotentReplay, true);
+    assert.equal(replay.link, result.link);
+    const { receipt } = await service.importLocalFile(f.local, { path: source, idempotencyKey: "local-import" });
+    assert.equal(receipt.byteLength, size);
+    assert.equal(receipt.contentHash, result.contentHash);
+    assert.equal((await stat(source)).size, size);
+    assert.equal(observed.length, 2);
   } finally { await service.close(); await f.close(); }
 });
 

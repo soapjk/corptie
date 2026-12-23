@@ -1,3 +1,4 @@
+import { artifactSourceSchema } from "./artifactDynamicTools.mjs";
 import { COLLABORATION_RELATION_TYPES, taskPatchSchema } from "../domain/taskToolSchema.mjs";
 
 function tool(name, description, properties, required = [], schemaExtensions = {}) {
@@ -179,13 +180,14 @@ export const platformDynamicTools = Object.freeze([
   ),
   tool(
     "corptie_platform_artifacts_manage",
-    "Manage Artifacts in an explicitly selected Project. Every mutation is attributed to the authorized Session. Document exports must stay outside all projects; local program inputs belong under .corptie/artifacts/ via fixed-version materialization. Project output/ or outputs/ copies are forbidden. Git-tracked document publication requires exact direct-user authorization and the Artifact promotion tool, not ordinary export confirmation.",
+    "Manage Artifacts in an explicitly selected Project. For generated files use action=stage with filename in that Project, then create or publish with only source={type:file,file_id}. Every mutation is attributed to the authorized Session. Document exports must stay outside all projects; local program inputs belong under .corptie/artifacts/ via fixed-version materialization. Project output/ or outputs/ copies are forbidden. Git-tracked document publication requires exact direct-user authorization and the Artifact promotion tool, not ordinary export confirmation.",
     {
-      action: { type: "string", enum: ["list", "get", "search", "create", "update_metadata", "import", "publish", "reference", "revoke_reference", "acknowledge_reference", "change_visibility", "supersede", "revoke", "restore_artifact", "verify_integrity", "export", "backup", "restore"] },
+      action: { type: "string", enum: ["list", "get", "search", "stage", "create", "update_metadata", "publish", "reference", "revoke_reference", "acknowledge_reference", "change_visibility", "supersede", "revoke", "restore_artifact", "verify_integrity", "export", "backup", "restore"] },
       project_id: id("Explicit target Project id."),
       artifact_id: { type: "string", pattern: "^artifact:" },
       reference_id: { type: "string", minLength: 1 },
-      title: { type: "string", minLength: 1 }, summary: { type: "string" }, content: { type: "string" },
+      title: { type: "string", minLength: 1 }, summary: { type: "string" }, source: artifactSourceSchema,
+      filename: { type: "string", minLength: 1, maxLength: 200 },
       query: { type: "string", minLength: 1 }, limit: { type: "integer", minimum: 1, maximum: 65536 },
       offset: { type: "integer", minimum: 0 }, version: { type: "integer", minimum: 1 },
       visibility: artifactVisibility,

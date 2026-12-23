@@ -8,6 +8,16 @@ function tool(name, description, properties = {}, required = [], executionEffect
   });
 }
 
+export const artifactSourceSchema = {
+  type: "object", additionalProperties: false, required: ["type"],
+  description: "Generated files: use {type:'file',file_id} from corptie_artifact_stage. Only short text or small in-memory raster images may be inline (256 KiB).",
+  properties: {
+    type: { type: "string", enum: ["file", "text", "image"] },
+    file_id: { type: "string", maxLength: 80 }, text: { type: "string", maxLength: 262144 },
+    base64: { type: "string", maxLength: 349528 }
+  }
+};
+
 const artifactId = { type: "string", pattern: "^artifact:", description: "Stable Artifact identity; management follows Project or Session ownership." };
 const version = { type: "integer", minimum: 1 };
 
@@ -54,9 +64,11 @@ export const artifactDynamicTools = Object.freeze([
     artifact_id: artifactId, version,
     path: { type: "string", minLength: 1, pattern: "^artifacts/.+", description: "Must start with artifacts/, e.g. artifacts/report.pdf, within project .corptie/artifacts/. No absolute paths or parent traversal." }
   }, ["artifact_id", "version", "path"]),
-  tool("corptie_artifact_create", "Create requested files or final file deliverables. Ordinary code and verification can deliver zero files. Use patch or publish for revisions. Runtime-bound ownership: assistantChat defaults to its own Session, Worker to its bound logical Session, Project Chat to its Project. Workers may also create Project-scoped Artifacts. Other owners' Artifacts are read-only; creation uses a Session-scoped idempotency key. To deliver an image to the user, include ![description](artifact:ID?version=VERSION&hash=CONTENT_HASH) in the final reply using the returned immutable version/hash. Tool image inspection alone is not image delivery; preserve PNG/JPEG bytes rather than wrapping screenshots in SVG.", {
-    title: { type: "string", minLength: 1 }, summary: { type: "string" }, content: { type: "string" },
-    content_encoding: { type: "string", enum: ["utf-8", "base64"], description: "Use base64 for original raster image bytes, bounded to 16 MiB decoded; default utf-8 preserves document creation." },
+  tool("corptie_artifact_stage", "Reserve a writable local file for this Session. Generate the file directly at the returned path on this host, close it, then pass only source={type:'file',file_id} to create or publish_version. Retry the same request on failure. Never read file bytes back into tool arguments. Always include idempotency_key on delivery. Requires shared host filesystem access.", {
+    filename: { type: "string", minLength: 1, maxLength: 200, description: "File name with extension, no directory." }
+  }, ["filename"]),
+  tool("corptie_artifact_create", "Create requested files or final file deliverables. Supply source unless registering a repository_tracked artifact. Ordinary code and verification can deliver zero files. Use patch or publish for revisions. Runtime-bound ownership: assistantChat defaults to its own Session, Worker to its bound logical Session, Project Chat to its Project. Workers may also create Project-scoped Artifacts. Other owners' Artifacts are read-only; creation uses a Session-scoped idempotency key. To deliver an image to the user, include ![description](artifact:ID?version=VERSION&hash=CONTENT_HASH) in the final reply using the returned immutable version/hash. Tool image inspection alone is not image delivery; preserve PNG/JPEG bytes rather than wrapping screenshots in SVG.", {
+    title: { type: "string", minLength: 1 }, summary: { type: "string" }, source: artifactSourceSchema,
     visibility: { type: "string", enum: ["project_private", "session_private", "repository_tracked"] },
     bound_session_id: { type: "string" },
     repository_locator: { type: "string" }, confirmed_repository_tracked: { type: "boolean" },
@@ -69,7 +81,7 @@ export const artifactDynamicTools = Object.freeze([
     relation: { type: "string", enum: ["implementation_spec", "security_requirement", "test_plan", "research_evidence", "handoff", "acceptance_evidence"], description: "Worker Reference relation. Defaults to acceptance_evidence." },
     required: { type: "boolean", description: "Whether the Worker Reference is required. Defaults to false." },
     version_policy: { type: "string", enum: ["fixed", "latest_approved"], description: "Worker Reference version policy. Defaults to fixed; its initial pin is always version 1." },
-    idempotency_key: { type: "string", minLength: 1, maxLength: 200, description: "Required for Worker creation. Stable within the authenticated Session; retry the same input with the same key." }
+    idempotency_key: { type: "string", minLength: 1, maxLength: 200, description: "Required for Worker creation and all staged files. Stable within the authenticated Session; retry the same input with the same key." }
   }, ["title"]),
   tool("corptie_artifact_transfer", "Change ownership of a manageable Artifact within writable scopes. Requires management of both source and destination; read-only access cannot claim ownership. Preserves versions and references, and audits the transfer.", {
     artifact_id: artifactId, expected_resource_version: { type: "integer", minimum: 1 },
@@ -84,14 +96,14 @@ export const artifactDynamicTools = Object.freeze([
     keywords: { type: "array", items: { type: "string" } }
   }, ["artifact_id"]),
   tool("corptie_artifact_publish_version", "Publish a new immutable version. For a private Artifact of the current Session, expected_resource_version, expected_pinned_version, and idempotency_key are required and the active fixed Reference is atomically repinned. Project-public Artifacts use their normal shared management policy.", {
-    artifact_id: artifactId, content: { type: "string" }, summary: { type: "string" },
+    artifact_id: artifactId, source: artifactSourceSchema, summary: { type: "string" },
     attachments, mime_type: { type: "string" }, approval_status: { type: "string", enum: ["draft", "approved"] },
     reference_id: { type: "string", pattern: "^artifact_reference:" },
     expected_resource_version: { type: "integer", minimum: 1 },
     expected_pinned_version: { type: "integer", minimum: 1 },
     expected_pinned_hash: { type: "string", pattern: "^[a-f0-9]{64}$" },
     idempotency_key: { type: "string", minLength: 1, maxLength: 200 }
-  }, ["artifact_id", "content"]),
+  }, ["artifact_id", "source"]),
   tool("corptie_artifact_reference", "Create an explicit versioned Reference. Worker Sessions may target only their current Session.", {
     artifact_id: artifactId, session_id: { type: "string" }, logical_session_id: { type: "string", minLength: 1 },
     relation: { type: "string", enum: ["implementation_spec", "security_requirement", "test_plan", "research_evidence", "handoff", "acceptance_evidence"] },
@@ -161,8 +173,9 @@ async function executeArtifactTool(service, input, options) {
       limit: args.limit, scope: args.scope, kinds: args.kinds,
       categoryPrefix: args.category_prefix, tags: args.tags
     });
+    case "corptie_artifact_stage": return service.stageFile(context, args.filename);
     case "corptie_artifact_create": return service.create(context, {
-      title: args.title, summary: args.summary, content: artifactCreateContent(args), visibility: args.visibility,
+      title: args.title, summary: args.summary, ...artifactSource(args), visibility: args.visibility,
       boundSessionId: args.bound_session_id,
       repositoryLocator: args.repository_locator, confirmedRepositoryTracked: args.confirmed_repository_tracked,
       mimeType: args.mime_type, attachments: attachmentPins(args.attachments), approvalStatus: args.approval_status,
@@ -176,7 +189,7 @@ async function executeArtifactTool(service, input, options) {
       tags: args.tags, aliases: args.aliases, keywords: args.keywords
     });
     case "corptie_artifact_publish_version": return service.publishVersion(context, args.artifact_id, {
-      content: args.content, summary: args.summary, mimeType: args.mime_type, attachments: attachmentPins(args.attachments), approvalStatus: args.approval_status,
+      ...artifactSource(args), summary: args.summary, mimeType: args.mime_type, attachments: attachmentPins(args.attachments), approvalStatus: args.approval_status,
       referenceId: args.reference_id, expectedResourceVersion: args.expected_resource_version,
       expectedPinnedVersion: args.expected_pinned_version, expectedPinnedHash: args.expected_pinned_hash,
       idempotencyKey: args.idempotency_key
@@ -199,20 +212,25 @@ async function executeArtifactTool(service, input, options) {
 export function authorizeArtifactDynamicTool({ tool, metadata } = {}) {
   const scoped = Boolean(metadata?.logicalSessionId || metadata?.sessionId);
   if (!scoped) return false;
-  if (["corptie_artifact_promote_to_repository", "corptie_artifact_materialize", "corptie_artifact_transfer", "corptie_artifact_patch", "corptie_artifact_list", "corptie_artifact_get", "corptie_artifact_search", "corptie_artifact_create",
+  if (["corptie_artifact_stage", "corptie_artifact_promote_to_repository", "corptie_artifact_materialize", "corptie_artifact_transfer", "corptie_artifact_patch", "corptie_artifact_list", "corptie_artifact_get", "corptie_artifact_search", "corptie_artifact_create",
     "corptie_artifact_update_metadata", "corptie_artifact_publish_version", "corptie_artifact_reference",
     "corptie_artifact_revoke_reference", "corptie_artifact_delete", "corptie_artifact_restore"].includes(tool)) return true;
   return metadata.sessionKind === "projectChat";
 }
 
-function artifactCreateContent(args) {
-  if (args.content_encoding == null || args.content_encoding === "utf-8") return args.content;
-  const invalid = () => Object.assign(new Error("Invalid raster image content."), { code: "ARTIFACT_IMAGE_INPUT_INVALID", statusCode: 400 });
-  if (args.content_encoding !== "base64" || typeof args.content !== "string"
-      || args.content.length > 22369624 || !/^[A-Za-z0-9+/]+={0,2}$/.test(args.content)
+export function artifactSource(args) {
+  const invalid = () => Object.assign(new Error("Use one source. For generated or large files use corptie_artifact_stage and source.file_id."),
+    { code: "ARTIFACT_SOURCE_INVALID", statusCode: 400 });
+  const value = args.source;
+  if ("content" in args || "content_encoding" in args || "source_path" in args) throw invalid();
+  if (args.visibility === "repository_tracked" && value === undefined) return {};
+  if (!value || Object.keys(value).length !== 2) throw invalid();
+  if (value.type === "file" && typeof value.file_id === "string") return { stagedFileId: value.file_id };
+  if (value.type === "text" && typeof value.text === "string" && Buffer.byteLength(value.text) <= 262144) return { content: value.text };
+  if (value.type !== "image" || typeof value.base64 !== "string" || value.base64.length > 349528
       || !["image/png", "image/jpeg", "image/gif", "image/webp", "image/heic"].includes(args.mime_type)) throw invalid();
-  const bytes = Buffer.from(args.content, "base64");
-  if (!bytes.length || bytes.length > 16 * 1024 * 1024 || bytes.toString("base64") !== args.content) throw invalid();
-  messageImageBytes(bytes, args.mime_type);
-  return bytes;
+  const content = Buffer.from(value.base64, "base64");
+  if (!content.length || content.length > 262144 || content.toString("base64") !== value.base64) throw invalid();
+  messageImageBytes(content, args.mime_type);
+  return { content };
 }

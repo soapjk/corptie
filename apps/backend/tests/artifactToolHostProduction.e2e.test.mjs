@@ -1,6 +1,6 @@
 import { sessionToolTestAuthority } from "./helpers/sessionToolTestAuthority.mjs";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -16,7 +16,8 @@ import {
   authorizeArtifactDynamicTool,
   callArtifactDynamicTool
 } from "../src/application/artifactDynamicTools.mjs";
-import { ArtifactService } from "../src/application/artifactService.mjs";
+import { AsyncArtifactService } from "../src/application/asyncArtifactService.mjs";
+import { projectWorkspaceTestStore } from "./helpers/projectWorkspaceTestStore.mjs";
 import {
   HostToolCatalog,
   TOOL_CATALOG_SEARCH,
@@ -40,10 +41,10 @@ async function fixture() {
   const agent = store.createAgent({ name: "Artifact E2E", provider: "receipt-provider" });
   store.createProject({ id: "work:e2e", name: "ArtifactE2E", contributorAgentIds: [agent.agentId] });
   store.createWorkerSession({
-    id: "logical:worker-e2e", projectId: "work:e2e", title: "WorkerE2E", mainAgentId: agent.agentId
+    id: "session:worker-e2e", projectId: "work:e2e", title: "WorkerE2E", mainAgentId: agent.agentId
   });
   const sessions = [
-    { id: "session:worker-e2e", kind: "worker", workerSessionId: "logical:worker-e2e" },
+    { id: "session:worker-e2e", kind: "worker", workerSessionId: "session:worker-e2e" },
     { id: "session:work-e2e", kind: "projectChat", workerSessionId: null }
   ];
   for (const session of sessions) {
@@ -58,18 +59,18 @@ async function fixture() {
       store.bindSessionToProject(session.id, "work:e2e");
     }
     store.createLogicalSessionRoute({
-      logicalSessionId: `logical:${session.kind}-e2e`, legacySessionId: session.id,
+      logicalSessionId: session.workerSessionId ?? `logical:${session.kind}-e2e`, legacySessionId: session.id,
       providerThreadId: `thread:${session.kind}-e2e`, providerSessionId: `native:${session.kind}-e2e`,
       bindingId: `binding:${session.kind}-e2e`, providerId: "receipt-provider",
       boundCwd: directory, sessionName: `${session.kind} e2e`
     });
   }
 
-  const artifactService = new ArtifactService({ store, contentRoot: join(directory, "artifacts") });
-  await artifactService.initialize();
+  const artifactService = new AsyncArtifactService({ store: projectWorkspaceTestStore(store), contentRoot: store.layout.artifactsDirectory });
+  await artifactService.initialize({ performMaintenance: false });
   let publicPort;
   const catalog = new HostToolCatalog([{
-    id: "artifacts",
+    id: "artifacts", domainRevision: "3",
     tools: artifactDynamicTools,
     authorize: authorizeArtifactDynamicTool,
     execute: (input) => callArtifactDynamicTool(artifactService, input, {
@@ -151,7 +152,7 @@ async function fixture() {
 test("Worker first Turn eagerly applies artifacts through a Provider-confirmed production receipt", async () => {
   const value = await fixture();
   try {
-    const logicalSessionId = "logical:worker-e2e";
+    const logicalSessionId = "session:worker-e2e";
     const binding = value.currentBinding(logicalSessionId);
     const service = new SessionApplicationService({
       registry: value.registry,
@@ -180,11 +181,12 @@ test("Worker first Turn eagerly applies artifacts through a Provider-confirmed p
     );
     assert.equal(record.status, "applied");
     assert.equal(record.providerReceipt.receiptId, "provider-receipt:1");
-    assert.equal(await value.publicPort.assertCanonicalToolApplied(
-      logicalSessionId, "corptie_artifact_get"
-    ), true);
+    for (const tool of ["corptie_artifact_get", "corptie_artifact_stage"]) {
+      assert.equal(await value.publicPort.assertCanonicalToolApplied(logicalSessionId, tool), true);
+    }
   } finally {
-    value.store.close();
+    await value.artifactService.close();
+    await value.store.close();
     await rm(value.directory, { recursive: true, force: true });
   }
 });
@@ -229,9 +231,25 @@ test("Project Chat search/load applies on demand and gateway dispatch reasserts 
       }
     });
     assert.deepEqual(result, { artifacts: [] });
+    const invoke = (tool, args) => value.toolHost.execute({
+      tool: TOOL_RESTRICTED_GATEWAY, actorId: value.agent.agentId, metadata,
+      evidence: { kind: "session-binding", sessionId: binding.sessionId, providerBindingId: binding.providerBindingId },
+      arguments: { tool: "corptie_artifact_" + tool, expected_catalog_version: search.catalogVersion, arguments: args }
+    });
+    const stage = await invoke("stage", { filename: "report.html" });
+    const sample = process.env.CORPTIE_TEST_ARTIFACT_FILE;
+    if (sample) await copyFile(sample, stage.path);
+    else await writeFile(stage.path, "a".repeat(512000));
+    const size = (await stat(stage.path)).size;
+    const input = { title: "report.html", source: { type: "file", file_id: stage.file_id }, idempotency_key: "gateway-report" };
+    const created = await invoke("create", input);
+    assert.equal(created.byteLength, size);
+    assert.equal((await invoke("create", input)).link, created.link);
+    await assert.rejects(invoke("create", { title: "old format", content: "obsolete" }));
     assert.equal(assertions, 0);
   } finally {
-    value.store.close();
+    await value.artifactService.close();
+    await value.store.close();
     await rm(value.directory, { recursive: true, force: true });
   }
 });

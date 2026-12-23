@@ -140,7 +140,8 @@ test("shared Provider memory has no Task binding; only Worker Turn context binds
   }
   assert.equal(sessionResponsibilityInstructions("worker"), "");
   assert.match(TASK_WORKSPACE_INSTRUCTIONS, /only when the direct user explicitly requests it/);
-  assert.match(TASK_WORKSPACE_INSTRUCTIONS, /Ordinary development is not authorization/);
+  assert.match(TASK_WORKSPACE_INSTRUCTIONS, /does not authorize manual Worktree changes/);
+  assert.match(ARTIFACT_RUNTIME_POLICY, /corptie_artifact_stage.*source=\{type:'file',file_id\}/);
   for (const kind of ["projectChat", "assistantChat"]) assert.ok(sessionResponsibilityInstructions(kind).includes(ARTIFACT_RUNTIME_POLICY));
 });
 

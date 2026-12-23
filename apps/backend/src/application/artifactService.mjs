@@ -1887,6 +1887,26 @@ export class ArtifactService {
     return buildArtifactContextIndex({ store: this.store, session });
   }
 
+  // A lost reply may be retried after the temporary file has already been
+  // consumed. Never return a historical receipt without checking live access.
+  replayStageDatabase(input, result, descriptor) {
+    const context = this.context(input);
+    const id = result.artifactId ?? result.artifact.artifactId;
+    const artifact = this.#readableArtifact(context, id);
+    const number = result.version?.version ?? result.pinnedVersion ?? 1;
+    const version = this.store.getArtifactVersion(id, number);
+    const reference = result.referenceId && this.store.getArtifactAuthorizationRecords(id, result.referenceId, number)?.reference;
+    if (!version?.storageKey || descriptor.byteLength !== version.byteLength ||
+        (result.referenceId && (!reference || reference.revokedAt || reference.pinnedVersion !== number ||
+          reference.sessionId !== context.sessionId))) {
+      throw artifactError("ARTIFACT_REFERENCE_PIN_CONFLICT", "The delivered version is no longer accessible.", 409);
+    }
+    const current = this.present(artifact);
+    if (result.artifact) return { ...result, artifact: current, version: { ...version, contentHash: descriptor.contentHash },
+      ...(reference && { reference }), idempotentReplay: true };
+    return { ...result, ...current, idempotentReplay: true };
+  }
+
   present(artifact) {
     if (!artifact) return null;
     return {
@@ -1914,8 +1934,10 @@ export class ArtifactService {
       version = this.store.getArtifactVersion(artifactId, input.version);
       if (!version) throw artifactError("ARTIFACT_VERSION_HASH_MISMATCH", "An exact immutable Artifact version is required.", 409);
     }
+    if (kind === "download" && input.expectedRevision !== artifact.resourceVersion)
+      throw artifactError("RESOURCE_REVISION_CONFLICT", "Refresh this resource before exporting.", 409);
     if (kind !== "localFile" && !version.storageKey) throw artifactError("ARTIFACT_MATERIALIZE_UNAVAILABLE", "Artifact has no stored content.", 409);
-    if (["download", "materialize", "promote"].includes(kind) && version.byteLength > 16 * 1024 * 1024) throw artifactError("ARTIFACT_EXPORT_LIMIT", "File operation is limited to 16 MiB.", 413);
+    if (["materialize", "promote"].includes(kind) && version.byteLength > 16 * 1024 * 1024) throw artifactError("ARTIFACT_EXPORT_LIMIT", "File operation is limited to 16 MiB.", 413);
     if (kind === "promote") authorization = authorizeArtifactPromotion({ store: this.store, sessionId: context.sessionId,
       currentTurnId: contextInput.turnExecutionId, eventId: input.eventId, sequence: input.sequence, path: input.path });
     const session = context.sessionId ? this.store.getSession(context.sessionId) : null;
@@ -2035,11 +2057,11 @@ export class ArtifactService {
     if ((this.userDownloads ?? 0) >= 2) throw artifactError("ARTIFACT_EXPORT_LIMIT", "Export limit exceeded.", 413);
     this.userDownloads = (this.userDownloads ?? 0) + 1;
     try {
-      const bytes = await readFile(this.#safeStoragePath(version.storageKey));
-      const contentHash = verifyArtifactBytes(bytes, input.contentHash, version.contentHash);
-      this.commitFileAccessDatabase(contextInput, artifactId, input, "download", { contentHash, byteLength: bytes.length });
-      return { schemaVersion: 1, artifactId, version: version.version, referenceId: input.referenceId, contentHash,
-        mimeType: version.mimeType, dataBase64: bytes.toString("base64"), fileName: artifactSuggestedFilename(artifact.title, version.mimeType) };
+      const result = await readDownloadChunk(this.#safeStoragePath(version.storageKey), { artifact, version }, input);
+      if (result.nextOffset == null) this.commitFileAccessDatabase(contextInput, artifactId, input, "download",
+        { contentHash: result.contentHash, byteLength: result.totalBytes });
+      else this.fileAccessDatabase(contextInput, artifactId, input, "download");
+      return result;
     } finally { this.userDownloads -= 1; }
   }
 
@@ -3266,6 +3288,19 @@ export async function verifyArtifactFile(path, expected) {
   finally { await handle.close(); }
 }
 
+// Bounded frames use the authenticated resource transport (including relays).
+// Each read checks the whole-file digest against the immutable file identity.
+export async function readDownloadChunk(path, { artifact, version }, input) {
+  const { offset, contentHash, referenceId } = input;
+  if (!Number.isSafeInteger(offset) || offset < 0 || (offset && (!contentHash || offset >= version.byteLength)))
+    throw artifactError("ARTIFACT_RANGE_INVALID", "Invalid download offset or missing version hash.", 416);
+  const page = await readVerifiedArtifactPage({ path, version, contentHash, offset, limit: 768 * 1024, format: "download" });
+  if (page.totalBytes !== version.byteLength) throw artifactError("ARTIFACT_INTEGRITY_FAILED", "File size changed.", 409);
+  return { schemaVersion: 2, artifactId: artifact.artifactId, version: version.version, referenceId,
+    contentHash: page.contentHash, offset, totalBytes: page.totalBytes, nextOffset: page.nextOffset,
+    mimeType: version.mimeType, dataBase64: page.content, fileName: artifactSuggestedFilename(artifact.title, version.mimeType) };
+}
+
 export async function readVerifiedArtifactPage({ path, version, offset, limit, format, contentHash }) {
   const expected = checkedArtifactHash(contentHash, version.contentHash);
   if (!version.storageKey) {
@@ -3279,7 +3314,7 @@ export async function readVerifiedArtifactPage({ path, version, offset, limit, f
     if (!info.isFile()) throw artifactError("ARTIFACT_LOCAL_FILE_NOT_FOUND", "Artifact path is not a file.", 404);
     if (offset > info.size) throw artifactError("ARTIFACT_RANGE_INVALID", "Artifact offset exceeds total bytes.", 416);
     const requested = Math.min(limit, info.size - offset);
-    const verify = Boolean(expected || version.mimeType?.startsWith("image/"));
+    const verify = Boolean(expected || format === "download" || version.mimeType?.startsWith("image/"));
     const partial = offset !== 0 || requested !== info.size;
     const stamp = verify && partial ? await handle.stat({ bigint: true }) : null;
     const buffer = Buffer.allocUnsafe(requested);

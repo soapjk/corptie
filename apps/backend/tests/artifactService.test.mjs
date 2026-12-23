@@ -1385,7 +1385,7 @@ test("Worker creates one Session-private Artifact and explicit pinned Reference 
         workerSessionId: "session:one", sessionKind: "worker"
       },
       arguments: {
-        title: "Worker evidence", summary: "Completed verification", content: "evidence body",
+        title: "Worker evidence", summary: "Completed verification", source: { type: "text", text: "evidence body" },
         idempotency_key: "worker-evidence-1"
       }
     });

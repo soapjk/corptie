@@ -24,6 +24,8 @@ export function createArtifactContentDomain(store, service, authority) {
     store.db.run(`CREATE TABLE IF NOT EXISTS artifact_mutation_plans(operation_id TEXT PRIMARY KEY, action TEXT NOT NULL,
       request_hash TEXT NOT NULL, request_json TEXT NOT NULL, file_json TEXT, status TEXT NOT NULL,
       result_json TEXT, created_at TEXT NOT NULL);`);
+    store.db.run(`CREATE TABLE IF NOT EXISTS artifact_stage_receipts(
+      stage_key TEXT PRIMARY KEY, operation_id TEXT NOT NULL REFERENCES artifact_mutation_plans(operation_id) ON DELETE CASCADE)`);
   }
   function generator(action, request) {
     let counter = 0;
@@ -61,6 +63,21 @@ export function createArtifactContentDomain(store, service, authority) {
   function prepare(action, request) {
     initialize();
     if (typeof request.mutationId !== "string" || request.mutationId.length > 200) fail("ARTIFACT_OPERATION_INVALID");
+    if (request.stageKey) {
+      const receipt = store.selectOne(`SELECT p.* FROM artifact_stage_receipts s JOIN artifact_mutation_plans p
+        ON p.operation_id=s.operation_id WHERE s.stage_key=?`, [request.stageKey]);
+      if (receipt) {
+        const original = JSON.parse(receipt.request_json);
+        if (action !== receipt.action || request.artifactId !== original.artifactId ||
+            JSON.stringify(request.input) !== JSON.stringify(original.input) ||
+            (request.content && request.content.contentHash !== original.content.contentHash)) fail("ARTIFACT_IDEMPOTENCY_CONFLICT");
+        const plan = present(receipt);
+        plan.result = service.replayStageDatabase(authority(request.context), plan.result, original.content);
+        plan.stageHash = original.content.contentHash;
+        return plan;
+      }
+      if (!request.content) fail("ARTIFACT_STAGE_MISSING");
+    }
     const requestHash = digest(JSON.stringify({ action, request }));
     const previous = store.selectOne("SELECT * FROM artifact_mutation_plans WHERE operation_id=?", [request.mutationId]);
     if (previous) {
@@ -86,8 +103,12 @@ export function createArtifactContentDomain(store, service, authority) {
         (operation_id, action, request_hash, request_json, file_json, status, result_json, created_at) VALUES(?,?,?,?,?,?,?,?)`, [request.mutationId, action,
         requestHash, JSON.stringify(request), JSON.stringify(files), outcome.done ? "completed" : "prepared",
         outcome.done ? JSON.stringify(outcome.value ?? null) : null, new Date().toISOString()]);
+      if (request.stageKey && outcome.done) recordStage(request);
       return present(store.selectOne("SELECT * FROM artifact_mutation_plans WHERE operation_id=?", [request.mutationId]));
     } finally { try { run.steps.return(); } finally { run.restore(); } }
+  }
+  function recordStage(request) {
+    store.db.run("INSERT INTO artifact_stage_receipts(stage_key,operation_id) VALUES(?,?)", [request.stageKey, request.mutationId]);
   }
   function commit(id) {
     const row = store.selectOne("SELECT * FROM artifact_mutation_plans WHERE operation_id=?", [id]);
@@ -95,6 +116,7 @@ export function createArtifactContentDomain(store, service, authority) {
     if (row.status === "completed") return JSON.parse(row.result_json);
     if (row.status !== "prepared") fail("ARTIFACT_OPERATION_CLOSED");
     const request = JSON.parse(row.request_json), files = JSON.parse(row.file_json);
+    if (request.stageKey) recordStage(request);
     const run = generator(row.action, request);
     try {
       let outcome = run.first, index = 0;

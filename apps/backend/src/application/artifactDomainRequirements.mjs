@@ -8,7 +8,7 @@ export class ArtifactDomainRequirements {
       return Object.freeze({
         requiredBeforeFirstTurn: Object.freeze([Object.freeze({
           domainId: ARTIFACT_DOMAIN_ID,
-          minimumDomainVersion: 2,
+          minimumDomainVersion: 3,
           reason: taskContract?.artifactDeliveryRequired === false
             ? "Worker Artifact evidence and pinned-reference reads"
             : "Worker Task delivery contract requires Artifact tools"
@@ -21,7 +21,7 @@ export class ArtifactDomainRequirements {
         requiredBeforeFirstTurn: Object.freeze([]),
         onDemandDomains: Object.freeze([Object.freeze({
           domainId: ARTIFACT_DOMAIN_ID,
-          minimumDomainVersion: 2,
+          minimumDomainVersion: 3,
           reason: "Project Artifact management requested through Tool Host search/load"
         })])
       });

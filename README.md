@@ -142,6 +142,12 @@ Corptie 将会话严格区分为 **项目开发会话** 与 **聊天对话会话
 
 ## Artifacts 资料管理与安全物化
 
+生成文件时，Agent 先调用 `corptie_artifact_stage` 申请当前会话的暂存位置，写完并关闭文件后，用 `source: {type: "file", file_id}` 和稳定的 `idempotency_key` 调用 `corptie_artifact_create` 或 `corptie_artifact_publish_version`。更新已有私有文档时保留原制品 ID、引用和预期版本。使用回执中的 `link` 打开固定版本。同一次交付重试时沿用相同参数和文件引用。若执行环境无法写入主机暂存位置，应明确报告限制。
+
+成功交付后，后端会清理对应的暂存文件。写入冲突时保留暂存文件，刷新版本后可重试。Mac 手动导入会保留选中的原文件。macOS 可通过“打开”使用系统应用，桌面端可选择“导出此版本”。iPhone 和 iPad 可在“更多”中导出到“文件”或打开系统分享面板。
+
+短文本使用 `source: {type: "text", text}`。仅无磁盘文件的小型内存图片可使用 `source: {type: "image", base64}`。两者上限均为 256 KiB。各端需同步升级。导出使用 `export_chunk` 按固定版本和偏移量分段读取，每段最多 768 KiB。后续请求携带首段返回的 SHA-256，客户端完整校验后才提供文件。中断后可重新选择导出。
+
 代码属于 Git，而设计草稿、接口文档、敏感临时数据不宜污染仓库。Corptie 建立了独立的 Artifacts 分层管理体系：
 
 <p align="center">

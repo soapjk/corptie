@@ -74,7 +74,7 @@ export function buildProjectSessionContext({
         ? `Startup binding receipt: operation=${text(startupReceipt.startupOperationId)} strategy=managedSandbox executionSpace=${text(startupReceipt.executionSpaceId)} receiptHash=${text(startupReceipt.receiptHash)}`
         : `Startup binding receipt: operation=${text(startupReceipt.startupOperationId)} generation=${startupReceipt.bindingGeneration} repository=${text(startupReceipt.repositoryId)} worktree=${text(startupReceipt.worktreeId)} receiptHash=${text(startupReceipt.receiptHash)}`
       : "This is a retained pre-startup-receipt Session; do not infer a new Workspace binding from shell state.",
-    "Use corptie_artifact_create with scope=project or scope=session and a stable idempotency key. Discover accessible fixed versions by title, summary, tags, and other metadata.",
+    "Use corptie_artifact_stage for generated files and supply only source={type:'file',file_id} for creation or revision. Use corptie_artifact_create with scope=project or scope=session and a stable idempotency key. Discover accessible fixed versions by title, summary, tags, and other metadata.",
     navigationPrompt,
     "",
     "Current Session scope and verification criteria",

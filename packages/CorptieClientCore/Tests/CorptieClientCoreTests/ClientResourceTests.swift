@@ -75,12 +75,12 @@ import Testing
                 let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
                 if url.lastPathComponent == "commands" {
                     let command = try JSONDecoder().decode(ClientInspectorValue.self, from: #require(request.httpBody))
-                    #expect(command["action"].text == "export")
+                    #expect(command["action"].text == "export_chunk")
                     #expect(command["version"].number == 3)
                     #expect(command["hash"].text == PinnedPNG.hash)
                     #expect(command["referenceId"].text == "fixed")
                     #expect(command["contentHash"] == .null)
-                    let result = #"{"schemaVersion":1,"fileName":"fixed.png","artifactId":"artifact:one","version":3,"referenceId":"fixed","mimeType":"image/png","dataBase64":"\#(PinnedPNG.data.base64EncodedString())"}"#
+                    let result = #"{"schemaVersion":2,"offset":0,"totalBytes":\#(PinnedPNG.data.count),"contentHash":"\#(PinnedPNG.hash)","fileName":"fixed.png","artifactId":"artifact:one","version":3,"referenceId":"fixed","mimeType":"image/png","dataBase64":"\#(PinnedPNG.data.base64EncodedString())"}"#
                     return (Data(result.utf8), response)
                 }
                 #expect(url.lastPathComponent == "read")
@@ -103,9 +103,60 @@ import Testing
             }, bytes: { _ in throw URLError(.unsupportedURL) })
             let api = ClientResourceAPI(transport: transport, route: route)
             let bytes = try await api.readImage(focus.id, version: selected, referenceId: focus.referenceId, readId: "fixed-read")
-            let exported = try await api.export(detail.resource, version: selected.version, hash: selected.contentHash, referenceId: focus.referenceId)
+            let exported = try await api.export(detail.resource, selected: selected, referenceId: focus.referenceId)
             #expect(bytes == PinnedPNG.data)
-            #expect(exported.bytes == bytes)
+            #expect(try Data(contentsOf: exported.url) == bytes)
+        }
+    }
+
+    @Test func fileDeliveryContractIncludesStagingAndBoundedExport() throws {
+        let endpoint = try #require(ClientSessionOwnershipContract.endpoints.first { $0.route == "resources/:artifactId/commands" })
+        #expect(endpoint.requestFields.contains("offset (export_chunk)"))
+        #expect(Set(["offset", "nextOffset", "contentHash", "totalBytes"]).isSubset(of: endpoint.responseFields))
+        #expect(ClientSessionOwnershipContract.toolConsumers["artifactDynamicTools.mjs"]?.contains("corptie_artifact_stage") == true)
+    }
+
+    @Test func downloadChunksVerifyIntegrityAndCleanUpOnBothRoutes() async throws {
+        let sample = ProcessInfo.processInfo.environment["CORPTIE_TEST_ARTIFACT_FILE"].map { URL(fileURLWithPath: $0) }
+        let owner = try detail().resource
+        let bytes = try sample.map { try Data(contentsOf: $0, options: .alwaysMapped) } ?? Data(repeating: 42, count: 860000)
+        let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        let version = try JSONDecoder().decode(ClientResourceDetail.Version.self, from: Data("""
+        {"version":3,"byteLength":\(bytes.count),"mimeType":"text/html","createdAt":"now","approvalStatus":"draft"}
+        """.utf8))
+        for route in [ClientResourceAPI.Route.desktop, .pairedDevice] {
+            for failure in ["", "hash", "network", "range"] {
+                let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!), data: { request in
+                    let url = try #require(request.url)
+                    let command = try JSONDecoder().decode(ClientInspectorValue.self, from: #require(request.httpBody))
+                    let offset = Int(try #require(command["offset"].number))
+                    if offset != 0 {
+                        #expect(command["hash"].text == hash)
+                        if failure == "network" { throw URLError(.networkConnectionLost) }
+                    }
+                    let end = min(bytes.count, offset + 768 * 1024)
+                    let chunk = bytes[offset..<end]
+                    let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                    let next = end == bytes.count ? "null" : String(end)
+                    let actual = failure == "hash" && offset > 0 ? String(repeating: "0", count: 64) : hash
+                    let json = """
+                    {"schemaVersion":2,"fileName":"video.html","artifactId":"artifact:one","version":3,
+                     "contentHash":"\(actual)","mimeType":"text/html","offset":\(failure == "range" ? -1 : offset),
+                     "totalBytes":\(bytes.count),"nextOffset":\(next),"dataBase64":"\(chunk.base64EncodedString())"}
+                    """
+                    return (Data(json.utf8), response)
+                }, bytes: { _ in throw URLError(.unsupportedURL) })
+                let api = ClientResourceAPI(transport: transport, route: route)
+                if !failure.isEmpty {
+                    await #expect(throws: (any Error).self) { try await api.export(owner, selected: version) }
+                    continue
+                }
+                var exported: ClientResourceExport? = try await api.export(owner, selected: version)
+                let url = try #require(exported?.url)
+                #expect(try Data(contentsOf: url, options: .alwaysMapped) == bytes)
+                exported = nil
+                #expect(!FileManager.default.fileExists(atPath: url.path))
+            }
         }
     }
 

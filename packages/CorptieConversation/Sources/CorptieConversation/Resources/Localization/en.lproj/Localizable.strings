@@ -614,7 +614,7 @@
 "完整时间线" = "Full timeline";
 "定位原问题" = "Go to original question";
 "导入本机文件…" = "Import local file…";
-"导出当前所选版本，直接导出上限 16 MiB" = "Export selected version, up to 16 MiB for direct export";
+"导出当前所选版本" = "Export selected version";
 "导出此版本…" = "Export this version…";
 "将恢复合并前的暂存、未暂存和未跟踪文件。" = "Staged, unstaged and untracked files will be restored to their pre-merge state.";
 "尚无资源" = "No resources yet";
@@ -1052,3 +1052,6 @@
 "默认次数" = "Default limit";
 "%lld 次" = "%lld attempts";
 "%lld 台设备" = "Devices — %lld";
+"分享此版本…" = "Share this version…";
+"正在准备文件…" = "Preparing file…";
+"文件导出未完成，请重试" = "Couldn’t export the file. Try again.";

@@ -21,14 +21,14 @@ export type Resource = {
   sourceTitle?: string; updatedAt?: string; status: string; revision: number; currentVersion: number; capabilities: string[]
 }
 export type Version = {
-  version: number; contentHash: string; byteLength: number; mimeType: string; approvalStatus?: string; createdAt?: string; isKept: boolean
+  version: number; contentHash?: string; byteLength: number; mimeType: string; approvalStatus?: string; createdAt?: string; isKept: boolean
 }
 export type ResourceDetail = { resource: Resource; versions: Version[]; versionsTruncated: boolean }
-export type Pin = { id: string; version: number; hash: string }
+export type Pin = { id: string; version: number; hash?: string }
 export type ResourceEdit = { id: string; expectedRevision: number } & (
   { action: 'metadata'; title: string; summary: string } |
-  { action: 'keep' | 'unkeep'; version: number; hash: string } |
-  { action: 'publish'; version: number; hash: string; content: string }
+  { action: 'keep' | 'unkeep'; version: number; hash?: string } |
+  { action: 'publish'; version: number; hash?: string; content: string }
 )
 export type ResourceDraft = { projectId: string; title: string; summary: string; content: string; requestId: string }
 export type Schedule = { sessionId: string; text: string; requestId: string; runAt: string; intervalSeconds?: number; expiresAt?: string }

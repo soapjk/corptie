@@ -4,7 +4,7 @@ const DOMAIN_PROFILES = Object.freeze({
     "corptie_integration_list"
   ),
   artifacts: profile(
-    ["artifact", "artifacts", "artifact management", "project artifact", "产物", "工件", "文档"],
+    ["artifact", "artifacts", "artifact management", "project artifact", "stage file", "deliver local file", "暂存文件", "大文件交付", "交付本地文件", "产物", "工件", "文档"],
     "corptie_artifact_search"
   ),
   mailbox: profile(["mailbox", "inbox", "信箱", "收件箱", "外来消息", "领取消息"], "corptie_mailbox_list"),
@@ -77,9 +77,19 @@ const EXAMPLE_OVERRIDES = Object.freeze({
   corptie_child_auto_reclaim_set: Object.freeze({ worker_session_id:"session:example",enabled:true,request_key:"setting:example" }),
   corptie_child_reclaim: Object.freeze({ worker_session_ids:["session:example"], request_key:"reclaim:example" }),
   corptie_child_create: Object.freeze({ items: [{ title: "Child_task", role_id: "agent:example", text: "Implement the scoped change.", idempotency_key: "child:example" }] }),
-  corptie_collaboration_worker_sessions_create: Object.freeze({
+  corptie_collaboration_tasks_create: Object.freeze({
     title:"Independent_task",agent_id:"agent:example",logical_session_id:"logical:example",
     user_message_event_id:"user-message:example",user_message_sequence:1,turn_id:"turn:example",idempotency_key:"session:example"
+  }),
+  corptie_artifact_stage: Object.freeze({ filename: "report.html" }),
+  corptie_artifact_create: Object.freeze({
+    title: "report.html", mime_type: "text/html", idempotency_key: "report-create",
+    source: { type: "file", file_id: "staging:00000000-0000-4000-8000-000000000001.html" }
+  }),
+  corptie_artifact_publish_version: Object.freeze({
+    artifact_id: "artifact:example", reference_id: "artifact_reference:example",
+    expected_resource_version: 1, expected_pinned_version: 1, idempotency_key: "report-revision",
+    source: { type: "file", file_id: "staging:00000000-0000-4000-8000-000000000002.html" }
   }),
   corptie_artifact_materialize: Object.freeze({
     artifact_id: "artifact:example", version: 1, path: "artifacts/example.md"
@@ -149,7 +159,7 @@ const CAPABILITY_SUMMARIES = Object.freeze({
   "task-acceptance": "读取当前会话范围、记录集成版本和验收证据。",
   "execution-checklist": "保存执行清单、更新事项进度；Markdown 勾选列表不会创建清单卡片。",
   "scheduled-tasks": "Automation：定时、提醒、监控进程退出；不是普通 Task。",
-  artifacts: "管理文档 Artifact 与安全物化；不等于 Git 追踪授权。",
+  artifacts: "用 stage 暂存本地文件，由文件 ID 创建产物或发布新版本。管理文档与安全物化。",
   workspace: "仓库、Workspace、Worktree；保留当前会话绑定。"
 });
 
@@ -191,12 +201,14 @@ export function rankDiscoveryCandidates(candidates, { intent = "", domainHint = 
       return text && query.text.includes(text);
     })) score += 1;
     if (!exact && !aliasExact) {
+      if (name === "corptie_artifact_stage"
+        && /暂存文件|大文件交付|交付本地文件|stage (?:a )?file|deliver (?:a )?local file/iu.test(intent)) score += 100;
       const childIntent = /子任务|child tasks?|subtasks?/iu.test(intent);
       if (childIntent && name === "corptie_child_deliver" && /交付|deliver/iu.test(intent)) score += 125;
       if (childIntent && name === "corptie_child_reclaim" && /回收|reclaim/iu.test(intent)) score += 125;
       if (childIntent && name === "corptie_child_instruct" && /指令|追加|instruct/iu.test(intent)) score += 125;
       if (query.operation === "checklist" && name === "corptie_execution_checklist_manage") score += 100;
-      if (query.operation === "task-create" && name === "corptie_collaboration_worker_sessions_create") score += 100;
+      if (query.operation === "task-create" && name === "corptie_collaboration_tasks_create") score += 100;
       if (query.operation === "task-create" && name === "corptie_child_create"
         && /(?:child|subtask|子任务|批量|多个|[2-9二三四五六七八九十]\s*个)/iu.test(String(intent))) score += 120;
       if (query.operation === "channel" && name === "corptie_collaboration_channel_open") score += 100;
@@ -219,7 +231,7 @@ export function buildCapabilityMap(domainDescriptors = []) {
   let bytes = 0;
   for (const domain of [...domainDescriptors].sort((a, b) => a.domainId.localeCompare(b.domainId))) {
     const summary = domain.domainId === "collaboration" && domain.canonicalToolNames
-      && !domain.canonicalToolNames.includes("corptie_collaboration_worker_sessions_create")
+      && !domain.canonicalToolNames.includes("corptie_collaboration_tasks_create")
       ? "会话 Channel 通信；当前目录未声明 Task 创建入口。"
       : CAPABILITY_SUMMARIES[domain.domainId] ?? (domain.aliases ?? []).slice(0, 3).join(" / ");
     const line = `${domain.domainId}: ${summary}`.replace(/[\u0000-\u001f\u007f<>]/g, " ");

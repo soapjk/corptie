@@ -1,10 +1,10 @@
 import {projectWorkspaceTestStore} from './helpers/projectWorkspaceTestStore.mjs';
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { ArtifactService } from "../src/application/artifactService.mjs";
+import { AsyncArtifactService } from "../src/application/asyncArtifactService.mjs";
 import { HostToolCatalog } from "../src/application/hostToolCatalog.mjs";
 import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
 import { PlatformConfirmationService } from "../src/application/platformConfirmationService.mjs";
@@ -24,8 +24,8 @@ async function fixture() {
     name: "Platform fixture contributor", role: "independentContributor"
   });
   const core = new CollaborationCore(store);
-  const artifactService = new ArtifactService({ store, contentRoot: join(directory, "artifacts") });
-  await artifactService.initialize();
+  const artifactService = new AsyncArtifactService({ store: projectWorkspaceTestStore(store), contentRoot: store.layout.artifactsDirectory });
+  await artifactService.initialize({ performMaintenance: false });
   const confirmationService = new PlatformConfirmationService({ store });
   const started = [];
   const service = new PlatformOperationService({
@@ -64,7 +64,7 @@ test("platform administration is granted to and revoked from the exact Session",
     assert.equal(resolvePlatformAdminSession(f.store, { sessionId: "provider:ordinary" }).actorSessionId, "provider:ordinary");
     f.store.revokeSessionCapability("provider:ordinary", "platform.manage");
     assert.throws(() => resolvePlatformAdminSession(f.store, { actorId: ordinary.agentId, sessionId: "provider:ordinary" }), { code: "PLATFORM_ADMIN_SESSION_REQUIRED" });
-  } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
+  } finally { await f.artifactService.close(); await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
 });
 
 test("platform Artifact create is explicitly Project-scoped, Session-attributed, atomic, strict, and idempotent", async () => {
@@ -78,9 +78,9 @@ test("platform Artifact create is explicitly Project-scoped, Session-attributed,
       name: "OtherProject", contributorAgentIds: [f.contributorAgentId]
     });
     const wrongWorkerSession = await f.projectService.createWorkerSession({ projectId: other.id, title: "Wrong" });
-    const foreign = f.store.createSession({id:"session:foreign", sessionKind:"worker", title:"Wrong",
+    const foreign = f.store.createSession({id:wrongWorkerSession.id, sessionKind:"worker", title:"Wrong",
       workerSessionId: wrongWorkerSession.id, projectId:other.id, agentId:f.contributorAgentId});
-    const input = { actorId: "agent:admin-test", sessionId: "provider:platform", tool: "corptie_platform_artifacts_manage", arguments: { action: "create", project_id: project.id, title: "Platform evidence", content: "immutable", visibility: "project_private", idempotency_key: "artifact-create-1" } };
+    const input = { actorId: "agent:admin-test", sessionId: "provider:platform", tool: "corptie_platform_artifacts_manage", arguments: { action: "create", project_id: project.id, title: "Platform evidence", source: { type: "text", text: "immutable" }, visibility: "project_private", idempotency_key: "artifact-create-1" } };
     const created = await f.service.execute(input);
     assert.equal(created.actorSessionId, "provider:platform");
     assert.match(created.auditId, /^platform_operation:/);
@@ -94,7 +94,29 @@ test("platform Artifact create is explicitly Project-scoped, Session-attributed,
     await assert.rejects(() => f.service.execute({ ...input, arguments: { ...input.arguments, idempotency_key: "bad-ref", visibility: "session_private", bound_session_id: foreign.id } }), { code: "ARTIFACT_CROSS_PROJECT_FORBIDDEN" });
     assert.equal(f.store.listArtifactsByProject(project.id).length, 1);
     await assert.rejects(() => f.service.execute({ ...input, arguments: { ...input.arguments, idempotency_key: "unknown", invented: true } }), { code: "UNKNOWN_FIELD" });
-  } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
+  } finally { await f.artifactService.close(); await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
+});
+
+test("platform file delivery keeps the selected Project boundary and rejects path imports", async () => {
+  const f = await fixture();
+  try {
+    const actorId = "agent:admin-test", sessionId = "provider:platform";
+    bindSession(f, { id: sessionId, logicalId: "session:platform", agentId: actorId, capabilities: ["platform.manage"] });
+    const project = name => f.projectService.createProject({ name, contributorAgentIds: [f.contributorAgentId] });
+    const target = await project("Reports"), other = await project("Another");
+    const send = args => f.service.execute({ actorId, sessionId, tool: "corptie_platform_artifacts_manage",
+      arguments: { project_id: target.id, ...args } });
+    const { result: file } = await send({ action: "stage", filename: "report.html" });
+    await writeFile(file.path, "report");
+    const request = { action: "create", title: "report.html", source: { type: "file", file_id: file.file_id },
+      idempotency_key: "create-by-file" };
+    await assert.rejects(send({ ...request, project_id: other.id }), { code: "ARTIFACT_STAGE_MISSING" });
+    const { result } = await send(request);
+    assert.equal(result.byteLength, 6);
+    assert.equal(result.projectId, target.id);
+    assert.equal((await send(request)).result.link, result.link);
+    await assert.rejects(send({ action: "import", source_path: file.path }));
+  } finally { await f.artifactService.close(); await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
 });
 
 test("high-impact Artifact actions consume a Session-and-digest-bound server confirmation exactly once", async () => {
@@ -104,7 +126,7 @@ test("high-impact Artifact actions consume a Session-and-digest-bound server con
     const project = await f.projectService.createProject({
       name: "ConfirmedProject", contributorAgentIds: [f.contributorAgentId]
     });
-    const created = await f.service.execute({ actorId: "agent:admin-test", sessionId: "provider:platform", tool: "corptie_platform_artifacts_manage", arguments: { action: "create", project_id: project.id, title: "Status", content: "v1", idempotency_key: "create-confirmed" } });
+    const created = await f.service.execute({ actorId: "agent:admin-test", sessionId: "provider:platform", tool: "corptie_platform_artifacts_manage", arguments: { action: "create", project_id: project.id, title: "Status", source: { type: "text", text: "v1" }, idempotency_key: "create-confirmed" } });
     const arguments_ = { action: "supersede", project_id: project.id, artifact_id: created.result.artifactId };
     await assert.rejects(() => f.service.execute({ actorId: "agent:admin-test", sessionId: "provider:platform", tool: "corptie_platform_artifacts_manage", arguments: { ...arguments_, confirmed: true } }), { code: "UNKNOWN_FIELD" });
     const staged = f.confirmationService.issue({ actorId: "agent:admin-test", sessionId: "provider:platform", tool: "corptie_platform_artifacts_manage", arguments: arguments_ });
@@ -112,7 +134,7 @@ test("high-impact Artifact actions consume a Session-and-digest-bound server con
     const superseded = await f.service.execute({ actorId: "agent:admin-test", sessionId: "provider:platform", tool: "corptie_platform_artifacts_manage", arguments: { ...arguments_, confirmation_id: staged.confirmationId } });
     assert.equal(superseded.result.status, "superseded");
     await assert.rejects(() => f.service.execute({ actorId: "agent:admin-test", sessionId: "provider:platform", tool: "corptie_platform_artifacts_manage", arguments: { ...arguments_, confirmation_id: staged.confirmationId } }), { code: "PLATFORM_CONFIRMATION_REPLAYED" });
-  } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
+  } finally { await f.artifactService.close(); await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
 });
 
 test("platform collaboration discovers exact Sessions, starts Workers, and rejects retired request actions", async () => {
@@ -122,7 +144,7 @@ test("platform collaboration discovers exact Sessions, starts Workers, and rejec
     const project = await f.projectService.createProject({ name: "Target", contributorAgentIds: [workerAgent.agentId] });
     const task = await f.projectService.createWorkerSession({ projectId: project.id, title: "TargetProject", mainAgentId: workerAgent.agentId });
     bindSession(f, { id: "provider:platform", logicalId: "session:platform", agentId: "agent:admin-test", capabilities: ["platform.manage"] });
-    bindSession(f, { id: "provider:target", logicalId: task.id, agentId: workerAgent.agentId, kind: "worker", projectId: project.id, workerSessionId: task.id });
+    bindSession(f, { id: task.id, logicalId: task.id, agentId: workerAgent.agentId, kind: "worker", projectId: project.id, workerSessionId: task.id });
     const discovered = await f.service.execute({ actorId: "agent:admin-test", sessionId: "provider:platform", tool: "corptie_platform_collaboration_manage", arguments: { action: "discover_sessions", project_id: project.id } });
     assert.deepEqual(discovered.result.sessions.map((entry) => entry.sessionId), [task.id]);
     await f.service.execute({ actorId: "agent:admin-test", sessionId: "provider:platform", tool: "corptie_platform_collaboration_manage", arguments: { action: "start_worker", worker_session_id: task.id, agent_id: workerAgent.agentId, resource_version: task.ownership_revision, provider_id: "claude-sdk", idempotency_key: "start-worker" } });
@@ -133,7 +155,7 @@ test("platform collaboration discovers exact Sessions, starts Workers, and rejec
     await assert.rejects(f.service.execute({ actorId: "agent:admin-test", sessionId: "provider:platform",
       tool: "corptie_platform_sessions_manage", arguments: { action: "send", session_id: task.id, message: "peer" }
     }), { code: "INVALID_ACTION" });
-  } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
+  } finally { await f.artifactService.close(); await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
 });
 
 test("Tool Host materializes platform tools provider-neutrally and execution rechecks the Session grant", async () => {
@@ -150,7 +172,7 @@ test("Tool Host materializes platform tools provider-neutrally and execution rec
     assert.ok(catalog.definitions({ actorId: ordinary.agentId }).some((tool) => tool.name === "corptie_platform_artifacts_manage"));
     await assert.rejects(() => catalog.execute({ actorId: ordinary.agentId, tool: "corptie_platform_collaboration_manage", metadata: { sessionId: "provider:ordinary", sessionKind: "assistantChat" }, arguments: { action: "discover_sessions" } }), { code: "SESSION_TOOL_FORBIDDEN" });
     await assert.rejects(() => catalog.execute({ actorId: "agent:admin-test", tool: "corptie_platform_collaboration_manage", metadata: { sessionId: "provider:ordinary", sessionKind: "assistantChat" }, arguments: { action: "discover_sessions" } }), { code: "SESSION_TOOL_FORBIDDEN" });
-  } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
+  } finally { await f.artifactService.close(); await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
 });
 
 for(const [tool,action,method,args] of [

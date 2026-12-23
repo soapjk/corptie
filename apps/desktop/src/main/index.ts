@@ -1,5 +1,6 @@
-import { app, BrowserWindow, clipboard, ipcMain, nativeTheme, protocol, session, screen } from 'electron'
+import { app, dialog, BrowserWindow, clipboard, ipcMain, nativeTheme, protocol, session, screen } from 'electron'
 import { readFile } from 'node:fs/promises'
+import { saveResource } from './saveResource'
 import { mkdirSync, mkdtempSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
@@ -141,7 +142,7 @@ const threads = new Set<Operation>(['acknowledge','subscribe','unsubscribe','his
   'changeSession','inspect','files','usage','abilities','prepareVoice','media','receipt','float'])
 const targeted = new Set<Operation>(['projects','sessions','search','catalog','create'])
 const management = new Set<Operation>(['control','schedule','automation','automationAction','inventory','syncTree',
-  'resources','resource','readVersion','editResource','addResource'])
+  'resources','resource','readVersion','exportVersion','editResource','addResource'])
 function register<K extends Operation>(op: K, schema: z.ZodType<Parameters<Desktop[K]>>,
   run: (ctx: Context, ...args: Parameters<Desktop[K]>) => ReturnType<Desktop[K]> | Awaited<ReturnType<Desktop[K]>>) {
   ipcMain.handle('desktop:' + op, async (event, ...raw) => {
@@ -244,7 +245,7 @@ const hash = z.string().min(1).max(160)
 const title = z.string().trim().min(1).max(512)
 const summary = z.string().max(1000)
 const content = z.string().min(1).max(131072).refine(s => Buffer.byteLength(s) <= 131072)
-const pin = z.strictObject({ id, version, hash })
+const pin = z.strictObject({ id, version, hash: hash.optional() })
 const change = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('metadata'), id, expectedRevision: revision, title, summary }),
   pin.extend({ action: z.enum(['keep','unkeep']), expectedRevision: revision }),
@@ -264,6 +265,23 @@ register('syncTree', z.tuple([id, z.strictObject({ repository: id, tree: id, bra
 register('resources', z.tuple([z.string().max(256), z.enum(['all','draft','approved','delivered','kept']), cursor]),
   ({ hub }, q, filter, c) => hub.source.management.resources(q, filter, c))
 register('resource', z.tuple([id]), ({ hub }, k) => hub.source.management.resource(k))
+register('exportVersion', z.tuple([id, id, version, revision]), async ({ hub, win }, scope, key, number, expected) => {
+  if (!(hub.source instanceof Remote)) throw new Error('CAPABILITY_UNSUPPORTED')
+  const current = hub.source.management
+  const assertCurrent = () => {
+    if (win.isDestroyed() || manager(scope) !== current) throw new Error('TARGET_CHANGED')
+  }
+  assertCurrent()
+  const { resource, versions } = await current.resource(key)
+  const selected = versions.find(entry => entry.version === number)
+  if (resource.revision !== expected || !selected || !resource.capabilities.includes('export')) throw new Error('TARGET_CHANGED')
+  assertCurrent()
+  const choice = await dialog.showSaveDialog(win, { title: '导出此版本', defaultPath: resource.title.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_') })
+  if (choice.canceled || !choice.filePath) return false
+  assertCurrent()
+  await saveResource(choice.filePath, selected, (offset, hash) => current.exportChunk(key, expected, number, offset, hash), assertCurrent)
+  return true
+})
 register('readVersion', z.tuple([pin, revision, request]), ({ hub }, p, offset, req) => hub.source.management.readVersion(p, offset, req))
 register('editResource', z.tuple([id, change]), (_, scope, input) => manager(scope).editResource(scope, input))
 register('addResource', z.tuple([id, z.strictObject({ projectId: id, title, summary, content, requestId: request })]),

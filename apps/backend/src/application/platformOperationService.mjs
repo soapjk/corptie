@@ -1,3 +1,4 @@
+import { artifactSource } from "./artifactDynamicTools.mjs";
 import { roleToLegacyAgentWire } from "../store/repositories/roleRepository.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
@@ -10,7 +11,7 @@ const PLATFORM_OPERATIONS = Object.freeze({
   corptie_platform_projects_manage: ["list", "get", "create", "update", "delete"],
   corptie_platform_worker_sessions_manage: ["list", "get", "create", "update", "delete", "dependencies", "add_dependency", "remove_dependency"],
   corptie_platform_sessions_manage: ["list", "get", "create", "interrupt", "resume", "disconnect", "rename", "archive", "pin", "delete", "clear", "restart", "respond_to_approval", "manage_turn_changes", "list_models", "read_account_usage", "read_session_usage", "switch_model", "switch_reasoning", "update_permissions"],
-  corptie_platform_artifacts_manage: ["list", "get", "search", "create", "update_metadata", "import", "publish", "reference", "revoke_reference", "acknowledge_reference", "change_visibility", "supersede", "revoke", "restore_artifact", "verify_integrity", "export", "backup", "restore"],
+  corptie_platform_artifacts_manage: ["list", "get", "search", "stage", "create", "update_metadata", "publish", "reference", "revoke_reference", "acknowledge_reference", "change_visibility", "supersede", "revoke", "restore_artifact", "verify_integrity", "export", "backup", "restore"],
   corptie_platform_collaboration_manage: ["discover_sessions", "get_session", "create_worker_session", "start_worker"]
 });
 
@@ -30,7 +31,7 @@ const PLATFORM_DOMAIN_COVERAGE = Object.freeze([
   { domain: "Settings", tool: null, boundary: "local-user HTTP settings service; model mutation intentionally unavailable" }
 ]);
 
-const MUTATIONS_REQUIRING_IDEMPOTENCY = new Set(["create", "import", "publish", "reference", "create_worker_session", "start_worker"]);
+const MUTATIONS_REQUIRING_IDEMPOTENCY = new Set(["create", "publish", "reference", "create_worker_session", "start_worker"]);
 const CONFIRMED_ARTIFACT_ACTIONS = new Set(["change_visibility", "supersede", "revoke", "revoke_reference", "acknowledge_reference", "export", "backup", "restore"]);
 
 export class PlatformOperationService {
@@ -251,11 +252,12 @@ export class PlatformOperationService {
   }
 
   async #artifacts(args, binding, tool) {
-    assertKnown(args, ["action", "project_id", "artifact_id", "reference_id", "title", "summary", "content", "query", "limit", "offset", "version", "visibility", "scope", "kind", "category_path", "tags", "aliases", "keywords", "kinds", "category_prefix", "bound_session_id", "repository_locator", "mime_type", "approval_status", "session_id", "relation", "required", "version_policy", "reason", "source_path", "destination_path", "confirmation_id", "confirmed_repository_write", "confirmed_overwrite", "include_revoked", "idempotency_key"]);
+    assertKnown(args, ["action", "project_id", "artifact_id", "reference_id", "title", "summary", "source", "filename", "query", "limit", "offset", "version", "visibility", "scope", "kind", "category_path", "tags", "aliases", "keywords", "kinds", "category_prefix", "bound_session_id", "repository_locator", "mime_type", "approval_status", "session_id", "relation", "required", "version_policy", "reason", "source_path", "destination_path", "confirmation_id", "confirmed_repository_write", "confirmed_overwrite", "include_revoked", "idempotency_key"]);
     if (!this.artifactService) throw coded("PLATFORM_ARTIFACTS_UNAVAILABLE", "Artifact platform service is unavailable.");
     const projectId = required(args.project_id, "project_id");
     const context = { kind: "platform_admin", actorId: binding.actorSessionId, sessionId: binding.actorSessionId, projectId };
     const action = required(args.action, "action");
+    if (args.source_path !== undefined && action !== "restore") throw coded("UNKNOWN_FIELD", "Only restore accepts source_path.");
     if (CONFIRMED_ARTIFACT_ACTIONS.has(action) || (action === "create" && args.visibility === "repository_tracked")) {
       if (!this.confirmationService) throw coded("PLATFORM_CONFIRMATION_UNAVAILABLE", "Server confirmation service is unavailable.");
       await this.confirmationService.consume({ confirmationId: args.confirmation_id, actorSessionId: binding.actorSessionId, tool, arguments: args });
@@ -266,8 +268,8 @@ export class PlatformOperationService {
       case "search": return this.artifactService.search(context, required(args.query, "query"), { limit: args.limit, scope: args.scope, kinds: args.kinds, categoryPrefix: args.category_prefix, tags: args.tags });
       case "create": return this.artifactService.create(context, artifactCreateInput(args, args.visibility === "repository_tracked"));
       case "update_metadata": return this.artifactService.updateMetadata(context, required(args.artifact_id, "artifact_id"), { title: args.title, summary: args.summary, kind: args.kind, categoryPath: args.category_path, tags: args.tags, aliases: args.aliases, keywords: args.keywords });
-      case "import": assertAbsolute(args.source_path, "source_path"); return this.artifactService.importLocalFile(context, { ...artifactCreateInput(args, false), path: args.source_path });
-      case "publish": return this.artifactService.publishVersion(context, required(args.artifact_id, "artifact_id"), { content: args.content, summary: args.summary, mimeType: args.mime_type, approvalStatus: args.approval_status });
+      case "stage": return this.artifactService.stageFile(context, required(args.filename, "filename"));
+      case "publish": return this.artifactService.publishVersion(context, required(args.artifact_id, "artifact_id"), { ...artifactSource(args), idempotencyKey: args.idempotency_key, summary: args.summary, mimeType: args.mime_type, approvalStatus: args.approval_status });
       case "reference": return this.artifactService.createReference(context, required(args.artifact_id, "artifact_id"), { sessionId: args.session_id, relation: args.relation, required: args.required, versionPolicy: args.version_policy, version: args.version });
       case "revoke_reference": return this.artifactService.revokeReference(context, required(args.reference_id, "reference_id"), required(args.reason, "reason"));
       case "acknowledge_reference": return this.artifactService.acknowledgePendingReference(context, required(args.reference_id, "reference_id"));
@@ -343,7 +345,7 @@ export class PlatformOperationService {
   #storedUsage(id) { return this.store.readPlatformStoredUsage(id); }
 }
 
-function artifactCreateInput(args, confirmedRepositoryTracked) { return { title: args.title, summary: args.summary, content: args.content, visibility: args.visibility, scope: args.scope, kind: args.kind, categoryPath: args.category_path, tags: args.tags, aliases: args.aliases, keywords: args.keywords, boundSessionId: args.bound_session_id, repositoryLocator: args.repository_locator, confirmedRepositoryTracked, mimeType: args.mime_type, approvalStatus: args.approval_status }; }
+function artifactCreateInput(args, confirmedRepositoryTracked) { return { title: args.title, summary: args.summary, ...artifactSource(args), idempotencyKey: args.idempotency_key, visibility: args.visibility, scope: args.scope, kind: args.kind, categoryPath: args.category_path, tags: args.tags, aliases: args.aliases, keywords: args.keywords, boundSessionId: args.bound_session_id, repositoryLocator: args.repository_locator, confirmedRepositoryTracked, mimeType: args.mime_type, approvalStatus: args.approval_status }; }
 function receiptTarget(tool, args, result) {
   const type = tool.includes("artifacts") ? "Artifact" : tool.includes("collaboration") ? "Collaboration" : tool.includes("worker_sessions") ? "WorkerSession" : tool.includes("sessions") ? "Session" : tool.includes("projects") ? "Project" : tool.includes("agents") ? "Agent" : "Platform";
   const createdId = result?.artifact?.artifactId ?? result?.artifactId ?? result?.task?.id
