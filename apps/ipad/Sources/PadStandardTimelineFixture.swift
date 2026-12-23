@@ -76,12 +76,25 @@ private struct OutlineFixture: View {
     }()
     @State private var controls = PadControlStore()
     @State private var defaults = UserDefaults(suiteName: UUID().uuidString)!
+    @State private var prepareDeletion = ProcessInfo.processInfo.environment["CORPTIE_OUTLINE_LOST_DELETE"] == "1"
 
     var body: some View {
-        WorkspaceView(connection: connection, workspace: workspace, compactOpenSessionRequest: 0,
-                      onOpenWorktrees: {}, openAutomation: { _, _ in })
-            .environment(controls)
-            .defaultAppStorage(defaults)
+        if prepareDeletion {
+            ProgressView().task {
+                let state = connection.deviceCommands().deletions
+                await state.run(connection, target: .task("logical:other"), kind: "task_delete", label: "删除会话") { _, _ in
+                    throw URLError(.networkConnectionLost)
+                }
+                // Keep the pending command in memory only, in this isolated fixture.
+                UserDefaults(suiteName: connection.serverID)?.removePersistentDomain(forName: connection.serverID)
+                if state.pending != nil { prepareDeletion = false }
+            }
+        } else {
+            WorkspaceView(connection: connection, workspace: workspace, compactOpenSessionRequest: 0,
+                          onOpenWorktrees: {}, openAutomation: { _, _ in })
+                .environment(controls)
+                .defaultAppStorage(defaults)
+        }
     }
 }
 
@@ -241,7 +254,7 @@ private struct CreationComposerFixture: View {
 
     var body: some View {
         PadConversationCreationPage(primary: model.connection, primaryWorkspace: model.workspace,
-            primaryCommands: model.connection.projectCommands(), primaryAvatars: avatars,
+            primaryAvatars: avatars,
             workbench: nil, target: .constant(nil), parent: nil,
             projectID: .constant(task ? "fixture-project" : nil), close: {}, open: { _, _ in })
             .environment(\.compactCreationControls, UIDevice.current.userInterfaceIdiom == .phone)

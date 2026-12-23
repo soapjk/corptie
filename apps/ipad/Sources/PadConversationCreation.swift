@@ -27,7 +27,7 @@ final class PadConversationCreation: Identifiable {
     private let gateway: PadConnection
     private let gatewayScope: String
     private let deviceScope: String
-    private let commands: PadEntityCommandState
+    private let commands: PadDeviceCommands
     private let chatRole: String
     private let model: String?
     private let configuration: ClientCreationConfiguration
@@ -43,7 +43,7 @@ final class PadConversationCreation: Identifiable {
     @ObservationIgnored private var delay: Task<Void, Never>?
 
     init(primary: PadConnection, connection: PadConnection, remoteWorkspace: PadWorkspace?,
-         commands: PadEntityCommandState, task: PadTaskCreationState?, projectName: String?,
+         commands: PadDeviceCommands, task: PadTaskCreationState?, projectName: String?,
          chatRole: String, model: String?, configuration: ClientCreationConfiguration,
          prompt: String, images: [ClientDraftImage]) {
         gateway = primary
@@ -83,13 +83,20 @@ final class PadConversationCreation: Identifiable {
 
     private var pending: Bool {
         if let task { return task.pending != nil && task.result == nil && task.failedWorkerSessionID == nil }
-        return chatRequestID != nil && commands.pending?.requestID == chatRequestID
+        return chatRequestID != nil && commands.chats.pending?.requestID == chatRequestID
     }
 
-    var canStart: Bool {
+    private func creationBlock(in workspace: PadWorkspace) -> String? {
+        commands.creationBlock(projectID: task?.projectID, parentID: task?.draft.parentWorkerSessionId,
+                               workspace: remoteWorkspace ?? workspace)
+    }
+
+    func canStart(in workspace: PadWorkspace) -> Bool {
         matchesDevice && gateway.includesDevice(connection.serverID) && connection.connected
+            && connection.networkAvailable && connection.recoveryBlockedMessage == nil
             && (remoteWorkspace == nil) == (connection === gateway)
-            && !commands.isBusy && (task?.canSubmit ?? !chatRole.isEmpty)
+            && creationBlock(in: workspace) == nil && (task?.canSubmit ?? !chatRole.isEmpty)
+            && prompt.utf16.count <= 16000
             && (!prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty)
     }
 
@@ -103,8 +110,8 @@ final class PadConversationCreation: Identifiable {
         if let task {
             task.acceptPushed(value)
         } else {
-            commands.acceptPushed(value)
-            if commands.outcome?.pending.requestID == chatRequestID { chatOutcome = commands.outcome }
+            commands.chats.acceptPushed(value)
+            if commands.chats.outcome?.pending.requestID == chatRequestID { chatOutcome = commands.chats.outcome }
         }
         guard !pending else { return }
         delay?.cancel()
@@ -117,8 +124,8 @@ final class PadConversationCreation: Identifiable {
         guard worker == nil, matchesDevice, phase != .ready, phase != .uncertain,
               workspace.creations.contains(where: { $0 === self }) else { return }
         let create = phase == .creating || phase == .rejected
-        if create && (!canStart || workspace.hasUnresolvedCreation(on: connection, projectID: task?.projectID, except: self)) {
-            issue = "请检查设备连接，或等待正在进行的创建操作完成。"
+        if phase == .rejected && (!canStart(in: workspace) || workspace.hasUnresolvedCreation(on: connection, projectID: task?.projectID, except: self)) {
+            issue = creationBlock(in: workspace) ?? "请检查设备连接，或等待正在进行的创建操作完成。"
             phase = .rejected
             return
         }
@@ -133,7 +140,12 @@ final class PadConversationCreation: Identifiable {
                 worker = nil
             }
             if create {
-                await submit()
+                guard canStart(in: workspace) else {
+                    issue = creationBlock(in: workspace) ?? PadL10n("创建目标已变化，请重新选择。")
+                    phase = .rejected
+                    return
+                }
+                await submit(in: workspace)
             } else if query {
                 await reconcile()
             }
@@ -162,31 +174,30 @@ final class PadConversationCreation: Identifiable {
         }
     }
 
-    private var denied: Bool { task?.reconciliationDenied ?? commands.reconciliationDenied }
+    private var denied: Bool { task?.reconciliationDenied ?? commands.chats.reconciliationDenied }
 
     private func reconcile() async {
         guard matchesDevice, pending else { return }
         if let task { await task.reconcile(connection) }
         else {
-            await commands.reconcile(connection)
-            if commands.outcome?.pending.requestID == chatRequestID { chatOutcome = commands.outcome }
+            await commands.chats.reconcile(connection)
+            if commands.chats.outcome?.pending.requestID == chatRequestID { chatOutcome = commands.chats.outcome }
         }
     }
 
-    private func submit() async {
-        guard canStart else { return }
+    private func submit(in workspace: PadWorkspace) async {
         if let task {
-            await task.submit(connection)
+            await task.submit(connection) { self.matchesDevice && self.creationBlock(in: workspace) == nil }
         } else {
             chatRequestID = nil
             chatOutcome = nil
-            await commands.run(connection, target: .chats, kind: "chat_create", label: "新建聊天",
+            await commands.chats.run(connection, target: .chats, kind: "chat_create", label: "新建聊天",
                                backgroundCreation: true, canSubmit: { self.matchesDevice }) { api, request in
                 self.chatRequestID = request
                 return try await api.createChat(.init(requestId: request, title: "新对话", roleId: self.chatRole,
                     providerId: self.configuration.provider, model: self.model))
             }
-            if commands.outcome?.pending.requestID == chatRequestID { chatOutcome = commands.outcome }
+            if commands.chats.outcome?.pending.requestID == chatRequestID { chatOutcome = commands.chats.outcome }
         }
     }
 
@@ -194,14 +205,14 @@ final class PadConversationCreation: Identifiable {
         if let receipt { return receipt }
         if let task {
             receipt = PadConversationCreationReceipt(task: task)
-        } else if let outcome = chatOutcome ?? commands.outcome, outcome.pending.requestID == chatRequestID {
+        } else if let outcome = chatOutcome ?? commands.chats.outcome, outcome.pending.requestID == chatRequestID {
             chatOutcome = outcome
             receipt = PadConversationCreationReceipt(chat: outcome, matching: chatRequestID)
         }
         guard receipt == nil else { return receipt }
-        issue = task?.notice ?? commands.notice
-        if task == nil, chatRequestID != nil, !commands.isBusy {
-            commands.notice = ""
+        issue = task?.notice ?? commands.chats.notice
+        if task == nil, chatRequestID != nil, !commands.chats.isBusy {
+            commands.chats.notice = ""
         }
         if task?.failedWorkerSessionID != nil {
             phase = .startup
@@ -260,7 +271,7 @@ extension PadWorkspace {
 
     @discardableResult
     func startCreation(_ item: PadConversationCreation, delays: [Duration] = PadConversationCreation.receiptDelays) -> Bool {
-        guard item.canStart, item.phase == .creating,
+        guard item.canStart(in: self), item.phase == .creating,
               !hasUnresolvedCreation(on: item.connection, projectID: item.task?.projectID) else { return false }
         creations.insert(item, at: 0)
         item.resume(in: self, delays: delays)

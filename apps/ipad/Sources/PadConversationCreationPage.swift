@@ -23,7 +23,6 @@ private struct PadCreationProjectLogo: View {
 struct PadConversationCreationPage: View {
     let primary: PadConnection
     let primaryWorkspace: PadWorkspace
-    let primaryCommands: PadEntityCommandState
     let primaryAvatars: PadProjectAvatarStore
     let workbench: PadWorkbench?
     @Binding var target: PadOutlineDevice?
@@ -37,7 +36,7 @@ struct PadConversationCreationPage: View {
     @State private var selectedProject: ClientProject?
     private var connection: PadConnection { remote ?? primary }
     private var workspace: PadWorkspace { remoteWorkspace ?? primaryWorkspace }
-    private var commands: PadEntityCommandState { remote?.projectCommands() ?? primaryCommands }
+    private var commands: PadDeviceCommands { connection.deviceCommands() }
     @Binding var projectID: String?
     var preset: PadChatPreset? = nil
     let close: () -> Void
@@ -100,18 +99,20 @@ struct PadConversationCreationPage: View {
     private var hostPermission: ComposerPermissionChoice? {
         taskState?.options?.permissionDefaults ?? chat?.permissionDefaults
     }
-    private var parentIsAvailable: Bool {
-        guard let parent else { return true }
-        return parent.projectId == projectID && parent.logicalSessionId != nil && workspace.tasks.contains {
-            $0.id == parent.id && $0.logicalSessionId == parent.logicalSessionId && $0.projectId == projectID &&
-                $0.hierarchy?.canCreateChild == true
+    private var destinationIssue: String? {
+        if let parent, parent.projectId != projectID || parent.logicalSessionId != parent.id {
+            return PadL10n("父会话已变化或无法再创建子会话，请返回项目重新选择。")
         }
+        return commands.creationBlock(projectID: projectID, parentID: parent?.logicalSessionId, workspace: workspace)
+    }
+    private var deviceReady: Bool {
+        primary.includesDevice(connection.serverID) && target?.ready != false && connection.connected
+            && connection.networkAvailable && connection.recoveryBlockedMessage == nil
     }
     private var canSubmit: Bool {
-        guard !loading, loadedScope == scope, provider != nil, primary.includesDevice(connection.serverID),
-              target?.ready != false, parentIsAvailable, taskState?.draft.parentWorkerSessionId == parent?.logicalSessionId,
-              !importer.importing, !submitted, connection.connected, commands.matches(connection),
-              !commands.isBusy, prompt.utf16.count <= 16000,
+        guard !loading, loadedScope == scope, provider != nil, deviceReady, destinationIssue == nil,
+              taskState?.draft.parentWorkerSessionId == parent?.logicalSessionId,
+              !importer.importing, !submitted, prompt.utf16.count <= 16000,
               !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty else { return false }
         if taskState != nil {
             return taskState?.projectID == projectID && taskState?.matches(connection) == true && taskState?.canSubmit == true
@@ -178,7 +179,7 @@ struct PadConversationCreationPage: View {
             if let receipt = workspace.pushedReceipt { taskState?.acceptPushed(receipt) }
         }
         .sheet(isPresented: $addingProject) {
-            PadCreateProjectSheet(connection: primary, commands: primaryCommands) { device, id, name in
+            PadCreateProjectSheet(connection: primary, commands: primary.projectCommands()) { device, id, name in
                 select(device, id, name)
             }
         }
@@ -286,8 +287,27 @@ struct PadConversationCreationPage: View {
     }
 
     @ViewBuilder private var notices: some View {
-        if !parentIsAvailable {
-            Text("父会话已变化或无法再创建子会话，请返回项目重新选择。").font(.footnote)
+        if !loading && !submitted && !deviceReady {
+            HStack {
+                Text("设备连接已中断，草稿已保留。").font(.footnote)
+                Button("重新连接") {
+                    let device = connection
+                    Task {
+                        if device.connected { device.retryRealtimeRecovery() }
+                        else { await device.connectIfNeeded() }
+                        if device === connection { loadRevision += 1 }
+                    }
+                }.buttonStyle(.corptieAction).disabled(connection.busy)
+            }
+        } else if !loading, !submitted, let reason = destinationIssue {
+            HStack {
+                Text(reason).font(.footnote)
+                if parent == nil, projectID != nil {
+                    Button("切换项目") { choosingProject = true }.buttonStyle(.corptieAction)
+                }
+            }
+        } else if prompt.utf16.count > 16000 {
+            Text("首条消息过长，请缩短后再发送。").font(.footnote)
         }
 
         if !loading, !submitted, chatRole.isEmpty, chat?.roles.isEmpty == false {
@@ -296,7 +316,7 @@ struct PadConversationCreationPage: View {
         if !attachmentIssue.isEmpty, !submitted {
             Text(attachmentIssue).font(.footnote).foregroundStyle(.secondary)
         }
-        let message = !issue.isEmpty ? issue : ((taskState?.notice.isEmpty == false ? taskState?.notice : nil) ?? commands.notice)
+        let message = deviceReady && destinationIssue == nil ? (!issue.isEmpty ? issue : (taskState?.notice ?? "")) : ""
         if !message.isEmpty { Text(message).font(.footnote).foregroundStyle(.secondary) }
         if loading {
             ProgressView()
@@ -304,15 +324,13 @@ struct PadConversationCreationPage: View {
             Button("打开已创建的会话") { open(connection, id) }.buttonStyle(.corptieActionRow)
         } else if let id = taskState?.failedWorkerSessionID {
             Button("启动状态与恢复") { recoveryTask = .init(id: id) }.buttonStyle(.corptieActionRow)
-        } else if let state = taskState, state.pending != nil, state.result == nil {
+        } else if deviceReady, let state = taskState, state.pending != nil, state.result == nil {
             Button("核对创建结果") { Task { await state.reconcile(connection) } }.buttonStyle(.corptieActionRow)
                 .disabled(state.checking)
-        } else if let request = commands.pending?.requestID,
-                  primaryWorkspace.creations.contains(where: { $0.ownsChatRequest(request) }) {
-            Text("聊天正在创建，可在会话列表中查看进度。").font(.footnote).foregroundStyle(.secondary)
-        } else if commands.pending != nil {
-            Button("核对创建结果") { Task { await commands.reconcile(connection) } }.buttonStyle(.corptieActionRow)
-                .disabled(commands.checking)
+        } else if deviceReady, projectID == nil, let request = commands.chats.pending?.requestID,
+                  !primaryWorkspace.creations.contains(where: { $0.ownsChatRequest(request) }) {
+            Button("核对创建结果") { Task { await commands.chats.reconcile(connection) } }.buttonStyle(.corptieActionRow)
+                .disabled(commands.chats.checking || commands.chats.submitting)
         } else if !submitted && !message.isEmpty {
             Button("重新加载") { loadRevision += 1 }.buttonStyle(.corptieActionRow)
         }
@@ -401,14 +419,17 @@ struct PadConversationCreationPage: View {
                     guard !Task.isCancelled, device === connection, state === taskState else { return }
                 }
                 if state.result != nil { state.startAnother() }
-                guard state.pending == nil, parentIsAvailable else { return }
+                guard state.pending == nil else { return }
                 state.selectParent(parent)
                 state.draft.title = "新任务_" + UUID().uuidString.prefix(6)
                 if state.restoreDetailsIfAvailable() { editingDetails = true }
                 await state.loadOptions(device)
                 guard !Task.isCancelled, state === taskState, state.matches(device) else { return }
                 let id = state.draft.providerID
-                guard !id.isEmpty else { return }
+                guard !id.isEmpty else {
+                    if state.notice.isEmpty { issue = PadL10n("没有可用的 BOT 或执行引擎。") }
+                    return
+                }
                 if state.options?.providerId != id,
                    state.options?.providers.first(where: { $0.id == id })?.supportsModels == true {
                     await state.loadOptions(device)
@@ -426,6 +447,10 @@ struct PadConversationCreationPage: View {
                 selection = .init(providerId: id, model: state.draft.model.isEmpty ? nil : state.draft.model,
                     reasoningLevel: state.draft.reasoning.isEmpty ? nil : state.draft.reasoning, serviceTier: tier)
                 if options.roles.isEmpty { issue = PadL10n("此项目没有可用 BOT。") }
+                else if provider == nil { issue = PadL10n("没有可用的 BOT 或执行引擎。") }
+                else if parent != nil, options.taskHierarchyCapabilities?.supportsChildCreation != true {
+                    issue = PadL10n("父会话已变化或无法再创建子会话，请返回项目重新选择。")
+                }
             } else {
                 let api = ClientSessionAPI(transport: try await device.transport())
                 let options = try await api.chatCreationOptions()

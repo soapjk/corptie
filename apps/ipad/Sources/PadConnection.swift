@@ -573,7 +573,8 @@ final class PadConnection {
         let transport = BackendTransport(endpoint: endpoint, data: fixtureData, bytes: fixtureBytes)
         let identity = DeviceCredentials(serverId: UUID().uuidString, deviceId: "composer-fixture",
             accessToken: "", refreshToken: "", accessExpiresAt: 0, refreshExpiresAt: 0)
-        self.init(additionalHost: true, transportOverride: transport, credentials: identity)
+        self.init(additionalHost: true, transportOverride: transport, credentials: identity,
+                  defaults: UserDefaults(suiteName: identity.serverId)!)
         self.endpoint = endpoint
         serverID = identity.serverId
         connected = true
@@ -1777,7 +1778,7 @@ final class PadConnection {
         }
     }
 
-    @ObservationIgnored private var hostCommands: PadEntityCommandState?
+    @ObservationIgnored private var hostCommands: PadDeviceCommands?
     @ObservationIgnored private var hostControls: PadControlStore?
     func pairedControls() -> PadControlStore {
         if let hostControls { return hostControls }
@@ -1786,12 +1787,14 @@ final class PadConnection {
         return store
     }
 
-    func projectCommands() -> PadEntityCommandState {
+    func deviceCommands() -> PadDeviceCommands {
         if let hostCommands, hostCommands.matches(self) { return hostCommands }
-        let state = PadEntityCommandState(connection: self)
+        let state = PadDeviceCommands(connection: self, defaults: defaults)
         hostCommands = state
         return state
     }
+
+    func projectCommands() -> PadEntityCommandState { deviceCommands().management }
 
     @ObservationIgnored private var pairingRecovery: Task<Void, Never>?
 

@@ -290,7 +290,7 @@ struct WorkspaceView: View {
                 .accessibilityHidden(creationTarget != nil)
                 if creationTarget != nil {
                     PadConversationCreationPage(primary: connection, primaryWorkspace: workspace,
-                        primaryCommands: connection.projectCommands(), primaryAvatars: projectAvatars,
+                        primaryAvatars: projectAvatars,
                         workbench: workbench, target: $creationTarget, parent: creationParent,
                         projectID: $creationProjectID, preset: chatPreset, close: { creationTarget = nil },
                         open: { device, id in
@@ -324,11 +324,6 @@ struct WorkspaceView: View {
                     creationTarget = nil
                     select(primary, id, compact: !wide)
                 }
-            }
-        }
-        .overlay(alignment: .topTrailing) {
-            VStack {
-                ForEach(workbench.devices) { source in TaskSessionCleanupNotices(cleanup: source.workspace.cleanup) }
             }
         }
         .environment(connection.projectCommands())
@@ -499,7 +494,7 @@ struct WorkspaceView: View {
             }, focusedProject: focusedProject, openAccount: { compactPath.append(.account) })
         .safeAreaInset(edge: .top, spacing: 0) {
             ForEach(workbench.devices) { source in
-                PadDeviceNotice(connection: source.connection, commands: source.connection.projectCommands(), primary: workspace)
+                PadDeviceNotice(connection: source.connection, commands: source.connection.projectCommands())
             }
         }
     }
@@ -571,8 +566,21 @@ private struct PadDeviceActions: View {
     @Environment(\.scenePhase) private var scenePhase
     private var connection: PadConnection { source.connection }
 
+    @ViewBuilder private func recovery(_ commands: PadEntityCommandState) -> some View {
+        if let request = commands.pending?.requestID, !commands.submitting, !commands.recoveryBlocked,
+           scenePhase == .active, connection.connected, connection.networkAvailable,
+           connection.recoveryBlockedMessage == nil,
+           commands.pending?.kind != "chat_create" || !primary.creations.contains(where: { $0.ownsChatRequest(request) }) {
+            Color.clear.frame(width: 0, height: 0)
+                .task(id: "\(request):\(connection.recoveryRevision):\(workspace.realtimeConnected)") {
+                    await commands.recover(connection, requestID: request)
+                }
+        }
+    }
+
     var body: some View {
-        let commands = connection.projectCommands()
+        let journals = connection.deviceCommands()
+        let commands = journals.management
         Color.clear.frame(width: 0, height: 0)
         .onChange(of: [connection.serverID, connection.deviceID ?? ""], initial: true) {
             if UIDevice.current.userInterfaceIdiom == .phone {
@@ -597,6 +605,7 @@ private struct PadDeviceActions: View {
         .onChange(of: connection.automationNotificationScope) { _, _ in
             workspace.cleanup.cancelUnsent()
             workspace.cleanupScope = nil
+            workspace.deletionIssues.removeAll()
         }
         .sheet(item: $workspace.cleanupScope) { scope in
             TaskSessionCleanupSheet(scope: scope, cleanup: workspace.cleanup,
@@ -608,7 +617,7 @@ private struct PadDeviceActions: View {
         .sheet(item: $source.entityRoute) { route in
             switch route {
             case .createChat(let id):
-                PadCreateChatSheet(connection: connection, commands: commands, initialRoleID: id)
+                PadCreateChatSheet(connection: connection, commands: journals.chats, initialRoleID: id)
             case .createProject:
                 PadCreateProjectSheet(connection: connection, commands: commands)
             case .editProject(let project):
@@ -620,28 +629,26 @@ private struct PadDeviceActions: View {
             case .editTask(let task):
                 PadEditTaskSheet(connection: connection, commands: commands, task: task) { }
             case .deleteTask(let task, let reason):
-                PadDeleteTaskSheet(connection: connection, commands: commands, task: task, cleanupReason: reason) {
-                    if let selected = workspace.selection,
-                       workspace.sessionsByID[selected]?.workerSessionId == task.id {
-                        workspace.selection = nil
-                    }
-                }
+                PadDeleteTaskSheet(connection: connection, commands: journals.deletions, task: task, cleanupReason: reason)
             case .deleteProject(let project):
-                PadDeleteProjectSheet(connection: connection, commands: commands, project: project) {
-                    expandedProjectIDs.remove(source.key(project.id))
-                    if let selected = workspace.selection,
-                       workspace.sessionsByID[selected]?.projectId == project.id {
-                        workspace.selection = nil
-                    }
-                }
+                PadDeleteProjectSheet(connection: connection, commands: journals.deletions, project: project)
             }
         }
-        .task(id: "\(commands.pending?.requestID ?? ""):active=\(scenePhase == .active)") {
-            guard scenePhase == .active, let request = commands.pending?.requestID,
-                  !primary.creations.contains(where: { $0.ownsChatRequest(request) }) else { return }
-            do { try await Task.sleep(for: .seconds(3)) } catch { return }
-            guard !Task.isCancelled, commands.pending != nil else { return }
-            await commands.reconcile(connection)
+        .background {
+            recovery(commands)
+            recovery(journals.chats)
+            recovery(journals.deletions)
+        }
+        .onChange(of: journals.deletions.outcome) { _, outcome in
+            guard let outcome, journals.deletions.matches(connection) else { return }
+            workspace.applyDeletion(outcome, notice: journals.deletions.notice, connection: connection)
+            if let operation = outcome.result?.operationId {
+                source.controls.worktrees.trackDeletion(operation, connection: connection)
+            }
+            if outcome.status == "completed" || outcome.status == "target_absent",
+               case .project(let id) = outcome.pending.target {
+                expandedProjectIDs.remove(source.key(id))
+            }
         }
         .onChange(of: workspace.pushedReceiptRevision) {
             guard let receipt = workspace.pushedReceipt else { return }
@@ -651,18 +658,21 @@ private struct PadDeviceActions: View {
                 }
             }
             commands.acceptPushed(receipt)
+            journals.chats.acceptPushed(receipt)
         }
         .onChange(of: commands.outcome) { _, outcome in
             guard let outcome, commands.matches(connection) else { return }
             workspace.acceptSuperMode(outcome, connection: connection)
-            if !workspace.realtimeConnected, outcome.status == "completed", outcome.pending.kind != "chat_create" {
+            if !workspace.realtimeConnected, outcome.status == "completed" {
                 Task { await workspace.inventory(connection) }
             }
-            guard outcome.pending.backgroundCreation != true, outcome.pending.kind == "chat_create",
+        }
+        .onChange(of: journals.chats.outcome) { _, outcome in
+            guard let outcome, journals.chats.matches(connection), outcome.pending.backgroundCreation != true,
                   outcome.status == "completed", let id = outcome.result?.sessionId else { return }
             Task {
                 await workspace.inventory(connection)
-                if commands.matches(connection) { open(id) }
+                if journals.chats.matches(connection) { open(id) }
             }
         }
     }
@@ -671,12 +681,9 @@ private struct PadDeviceActions: View {
 private struct PadDeviceNotice: View {
     let connection: PadConnection
     let commands: PadEntityCommandState
-    let primary: PadWorkspace
 
     var body: some View {
-        if !commands.notice.isEmpty, !primary.creations.contains(where: {
-            $0.ownsChatRequest(commands.pending?.requestID ?? "")
-        }) {
+        if !commands.notice.isEmpty {
             HStack(spacing: 8) {
                 Text(commands.notice).font(.caption2).foregroundStyle(.secondary)
                 if commands.pending != nil {

@@ -48,7 +48,7 @@ public struct ClientWorkerSessionManagement: Decodable, Sendable {
     // Legacy transport names remain stable; business code uses Role.
     enum CodingKeys: String, CodingKey {
         case schemaVersion, logicalSessionId
-        case task
+        case task = "workerSession"
         case roles = "agents"
         case priorities
         case actions

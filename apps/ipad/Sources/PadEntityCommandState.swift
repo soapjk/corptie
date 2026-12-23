@@ -4,16 +4,89 @@ import Observation
 import CorptieClientCore
 import CorptieConversation
 
-/// One Project / Task management command at a time (the macOS outline context menus).
+/// Keep the original device identity and receipt checks, but don't let an
+/// outstanding deletion occupy the chat or project management journal.
+@MainActor
+struct PadDeviceCommands {
+    let management: PadEntityCommandState
+    let chats: PadEntityCommandState
+    let deletions: PadEntityCommandState
+
+    init(connection: PadConnection, defaults: UserDefaults = .standard) {
+        let identity = try! JSONEncoder().encode([connection.serverID, connection.address, connection.deviceID ?? ""])
+        let suffix = SHA256.hash(data: identity).map { String(format: "%02x", $0) }.joined()
+        let original = "entityCommand:" + suffix
+        // Move an outstanding request once. A crash between copy and removal
+        // is safe; never overwrite another request or discard unreadable data.
+        var blocked: PadEntityCommandState.Journal?
+        if let data = defaults.data(forKey: original),
+           let record = try? JSONDecoder().decode(PadEntityCommandState.Pending.self, from: data),
+           record.journal != .management, record.target.accepts(record.kind), !record.requestID.isEmpty {
+            let destination = record.journal.rawValue + suffix
+            if defaults.object(forKey: destination) == nil { defaults.set(data, forKey: destination) }
+            if defaults.data(forKey: destination) == data { defaults.removeObject(forKey: original) }
+            else { blocked = record.journal }
+        }
+        func journal(_ kind: PadEntityCommandState.Journal) -> PadEntityCommandState {
+            PadEntityCommandState(connection: connection, defaults: defaults, journal: kind,
+                storageKey: kind.rawValue + suffix, migrationConflict: blocked == kind)
+        }
+        management = journal(.management)
+        chats = journal(.chat)
+        deletions = journal(.deletion)
+    }
+
+    func matches(_ device: PadConnection) -> Bool { management.matches(device) }
+
+    func creationBlock(projectID: String?, parentID: String?, workspace: PadWorkspace) -> String? {
+        guard let projectID else {
+            if chats.recoveryBlocked { return chats.notice }
+            return chats.isBusy ? PadL10n("聊天正在创建，可在会话列表中查看进度。") : nil
+        }
+        if deletions.unavailableForCreation(.project(projectID)) {
+            return PadL10n("当前项目不可用，请切换项目。")
+        }
+        if let parentID {
+            guard !deletions.unavailableForCreation(.task(parentID)), !workspace.cleanup.isPending(parentID),
+                  let parent = workspace.shortcutTaskByID[parentID], parent.logicalSessionId == parentID,
+                  parent.projectId == projectID, !parent.archived, parent.deletionStatus != "deleting",
+                  parent.hierarchy?.canCreateChild == true else {
+                return PadL10n("父会话已变化或无法再创建子会话，请返回项目重新选择。")
+            }
+        }
+        return nil
+    }
+}
+
 /// The request id is persisted before the POST so a lost response is reconciled by
 /// reading the receipt; the POST itself is never replayed (§10.2).
 @MainActor @Observable
 final class PadEntityCommandState {
-    enum Target: Codable, Equatable {
+    enum Journal: String {
+        case management = "entityCommand:"
+        case chat = "chatCreation:"
+        case deletion = "entityDeletion:"
+
+        static func forCommand(_ kind: String) -> Self {
+            switch kind {
+            case "chat_create": .chat
+            case "task_delete", "project_delete": .deletion
+            default: .management
+            }
+        }
+    }
+    enum Target: Codable, Hashable {
         case chats
         case session(String)
         case task(String)
         case project(String)
+
+        func accepts(_ kind: String) -> Bool {
+            switch (kind, self) {
+            case ("chat_create", .chats), ("task_delete", .task), ("project_delete", .project): true
+            default: Journal.forCommand(kind) == .management
+            }
+        }
 
         var ownerID: String? {
             switch self {
@@ -29,6 +102,7 @@ final class PadEntityCommandState {
         /// Human label for notices, e.g. "归档会话".
         let label: String
         var backgroundCreation: Bool? = nil
+        var journal: Journal { .forCommand(kind) }
     }
     struct Outcome: Equatable {
         let pending: Pending
@@ -47,8 +121,10 @@ final class PadEntityCommandState {
     private let deviceID: String?
     private let defaults: UserDefaults
     private let storageKey: String
+    private let journal: Journal
     private(set) var pending: Pending?
-    private(set) var submitting = false
+    private var submittingTarget: Target?
+    var submitting: Bool { submittingTarget != nil }
     private(set) var checking = false
     private(set) var recoveryBlocked = false
     private(set) var reconciliationDenied = false
@@ -57,13 +133,15 @@ final class PadEntityCommandState {
     @ObservationIgnored private var validateCompletion: ((ClientCommandReceipt) -> Bool)?
     var notice = ""
 
-    init(connection: PadConnection, defaults: UserDefaults = .standard) {
+    fileprivate init(connection: PadConnection, defaults: UserDefaults, journal: Journal,
+                     storageKey: String, migrationConflict: Bool) {
         serverID = connection.serverID; address = connection.address; deviceID = connection.deviceID
         self.defaults = defaults
-        let keyData = try! JSONEncoder().encode([serverID, address, deviceID ?? ""])
-        storageKey = "entityCommand:" + SHA256.hash(data: keyData).map { String(format: "%02x", $0) }.joined()
+        self.storageKey = storageKey
+        self.journal = journal
         if let data = defaults.data(forKey: storageKey) {
-            if let record = try? JSONDecoder().decode(Pending.self, from: data) {
+            if !migrationConflict, let record = try? JSONDecoder().decode(Pending.self, from: data),
+               record.journal == journal, record.target.accepts(record.kind), !record.requestID.isEmpty {
                 pending = record
                 if let id = record.target.ownerID, (try? ClientSessionOwnershipContract.requireLogicalID(id)) == nil {
                     recoveryBlocked = true
@@ -82,18 +160,24 @@ final class PadEntityCommandState {
 
     var isBusy: Bool { submitting || pending != nil || recoveryBlocked }
 
-    func isPending(_ target: Target) -> Bool { pending?.target == target }
+    func isPending(_ target: Target) -> Bool { pending?.target == target || submittingTarget == target }
+
+    fileprivate func unavailableForCreation(_ target: Target) -> Bool {
+        if isPending(target) { return true }
+        guard let outcome, outcome.pending.target == target else { return false }
+        return outcome.status == "target_absent" || (outcome.pending.kind == "project_delete" && outcome.status == "completed")
+    }
 
     /// Runs one command. Returns the receipt when the host answered; `nil` when the
-    /// request was refused before dispatch or the outcome is still unknown.
+    /// request was refused before dispatch or is awaiting a receipt.
     @discardableResult
     func run(_ connection: PadConnection, target: Target, kind: String, label: String,
              backgroundCreation: Bool = false,
              canSubmit: () -> Bool = { true }, validate: ((ClientCommandReceipt) -> Bool)? = nil,
              send: (ClientSessionAPI, String) async throws -> ClientCommandReceipt) async -> ClientCommandReceipt? {
-        guard matches(connection), !isBusy else { return nil }
-        submitting = true; notice = ""
-        defer { submitting = false }
+        guard journal == .forCommand(kind), target.accepts(kind), matches(connection), !isBusy else { return nil }
+        submittingTarget = target; notice = ""; reconciliationDenied = false
+        defer { submittingTarget = nil }
         let requestID = UUID().uuidString
         do {
             let api = ClientSessionAPI(transport: try await connection.transport())
@@ -103,20 +187,21 @@ final class PadEntityCommandState {
                               backgroundCreation: backgroundCreation ? true : nil)
             flush()
             let receipt = try await send(api, requestID)
-            guard matches(connection) else { return nil }
-            if pending?.requestID == requestID { accept(receipt) }
-            guard outcome?.pending.requestID == requestID else { return nil }
-            trackDeletion(connection)
-            return receipt
+            guard matches(connection), pending?.requestID == requestID else { return nil }
+            accept(receipt)
+            return outcome?.pending.requestID == requestID && outcome?.status != "unconfirmed" ? receipt : nil
         } catch {
-            guard matches(connection) else { return nil }
+            guard matches(connection), outcome?.pending.requestID != requestID else { return nil }
             // Automatic cleanup can remove the Session before the deletion command is registered.
             if let failure = error as? ClientServiceFailure, Self.preDispatchCodes.contains(failure.code)
                 || (kind == "task_delete" && failure.code == "SESSION_NOT_FOUND") {
                 pending = nil; flush(); notice = Self.explain(failure, label: label)
             } else if let failure = error as? ClientConnectionError,
-                      failure == .httpStatus(401) || failure == .httpStatus(403) || failure == .httpStatus(404) {
+                      failure == .httpStatus(401) || failure == .httpStatus(403) ||
+                        (failure == .httpStatus(404) && journal != .deletion) {
                 pending = nil; flush(); notice = PadConnection.explain(failure)
+            } else if journal == .deletion, pending != nil {
+                notice = ""
             } else {
                 notice = pending == nil ? PadConnection.explain(error) : "\(label)的结果尚未确认；已保留请求，不会重复执行。"
             }
@@ -124,28 +209,49 @@ final class PadEntityCommandState {
         }
     }
 
-    /// Queries the receipt only; never re-sends.
+    // Only a pending request starts a short recovery sequence. A new foreground
+    // or connection can resume it. No timer runs while idle or offline.
+    func recover(_ connection: PadConnection, requestID: String, delays: [Duration]? = nil) async {
+        let intervals = delays ?? (journal == .deletion ? [.seconds(3), .seconds(6), .seconds(12)] : [.seconds(3)])
+        for interval in intervals {
+            do { try await Task.sleep(for: interval) } catch { return }
+            guard !Task.isCancelled, matches(connection), pending?.requestID == requestID,
+                  !recoveryBlocked, connection.connected, connection.networkAvailable,
+                  connection.recoveryBlockedMessage == nil else { return }
+            await reconcile(connection)
+            if pending?.requestID != requestID || reconciliationDenied { return }
+        }
+    }
+
+    /// No recovery path can issue a second mutation.
     func reconcile(_ connection: PadConnection) async {
-        guard !recoveryBlocked, matches(connection), let pending, !checking else { return }
+        guard !recoveryBlocked, matches(connection), let pending, !checking, !submitting else { return }
         checking = true
+        reconciliationDenied = false
         defer { checking = false }
         do {
             let api = ClientSessionAPI(transport: try await connection.transport())
-            guard matches(connection), !Task.isCancelled else { return }
-            let receipt = try await api.receipt(requestId: pending.requestID)
-            guard matches(connection), !Task.isCancelled else { return }
-            reconciliationDenied = false
-            accept(receipt)
-            if outcome?.pending.requestID == pending.requestID { trackDeletion(connection) }
+            guard matches(connection), !Task.isCancelled, self.pending == pending else { return }
+            do {
+                let receipt = try await api.receipt(requestId: pending.requestID)
+                guard matches(connection), !Task.isCancelled, self.pending == pending else { return }
+                accept(receipt)
+                guard journal == .deletion, receipt.status == "unknown", receipt.schemaVersion == 1,
+                      receipt.requestId == pending.requestID, receipt.journalKind == pending.kind else { return }
+            } catch let error as ClientServiceFailure where journal == .deletion
+                    && error.statusCode == 404 && error.code == "COMMAND_NOT_FOUND" {
+                guard matches(connection), !Task.isCancelled, self.pending == pending else { return }
+            }
+            try await resolveDeletionTarget(pending, api: api, connection: connection)
         } catch {
-            guard matches(connection), !Task.isCancelled else { return }
-            if let failure = error as? ClientServiceFailure, failure.code == "INVALID_CREDENTIAL" {
+            guard matches(connection), !Task.isCancelled, self.pending == pending else { return }
+            if let failure = error as? ClientServiceFailure, [401, 403].contains(failure.statusCode) {
                 reconciliationDenied = true
             }
             if let failure = error as? ClientConnectionError, failure == .httpStatus(401) || failure == .httpStatus(403) {
                 reconciliationDenied = true
             }
-            notice = "暂时无法核对\(pending.label)的结果；请求已保留，请勿重复操作。"
+            if journal != .deletion { notice = "暂时无法核对\(pending.label)的结果；请求已保留，请勿重复操作。" }
         }
     }
 
@@ -154,11 +260,32 @@ final class PadEntityCommandState {
         accept(receipt)
     }
 
-    private func trackDeletion(_ connection: PadConnection) {
-        if outcome?.pending.kind == "task_delete", let operation = outcome?.result?.operationId {
-            PadOperationNotifications.shared.track(operation, kind: "task_delete")
-            PadOperationNotifications.shared.recover(connection: connection)
+    /// An expired or inconclusive receipt is not proof that deletion succeeded.
+    /// Only a scoped read of the original target can release this request.
+    private func resolveDeletionTarget(_ record: Pending, api: ClientSessionAPI, connection: PadConnection) async throws {
+        let missing: Bool
+        do {
+            switch record.target {
+            case .task(let id):
+                let detail = try await api.workerSessionManagement(logicalSessionID: id)
+                guard detail.schemaVersion == 1, detail.task.deletionStatus != "deleting" else { return }
+            case .project(let id):
+                let detail = try await api.projectManagement(projectId: id)
+                guard detail.schemaVersion == 1, detail.project.id == id else { return }
+            default: return
+            }
+            missing = false
+        } catch let error as ClientServiceFailure where error.statusCode == 404 {
+            switch (record.target, error.code) {
+            case (.task, "SESSION_NOT_FOUND"), (.project, "PROJECT_NOT_FOUND"): missing = true
+            default: throw error
+            }
         }
+        guard matches(connection), !Task.isCancelled, pending == record else { return }
+        outcome = Outcome(pending: record, status: missing ? "target_absent" : "target_present", errorCode: nil, result: nil)
+        pending = nil
+        flush()
+        notice = missing ? "" : PadL10n("未收到删除结果，该项目或会话仍存在。")
     }
 
     private func accept(_ receipt: ClientCommandReceipt) {
@@ -182,23 +309,20 @@ final class PadEntityCommandState {
                     return
                 }
             }
+            if pending.kind == "project_delete", case .project(let id) = pending.target,
+               receipt.entityResult?.projectId != id { return }
             outcome = Outcome(pending: pending, status: "completed", errorCode: nil, result: receipt.entityResult)
             self.pending = nil
             flush()
-            if pending.backgroundCreation == true {
-                notice = ""
-                return
-            }
-            notice = pending.kind == "task_delete"
-                ? "会话删除请求已提交，后台清理状态会随列表更新。"
-                : "\(pending.label)已完成。"
+            notice = journal == .deletion || pending.backgroundCreation == true ? "" : "\(pending.label)已完成。"
         case "rejected":
             outcome = Outcome(pending: pending, status: "rejected", errorCode: receipt.errorCode, result: nil)
             self.pending = nil; flush()
             notice = Self.explain(ClientServiceFailure(statusCode: 409, code: receipt.errorCode ?? "REJECTED"), label: pending.label)
         case "unknown":
-            // Durable on the host as uncertain; it will not change, so stop polling and tell the user to check.
-            outcome = Outcome(pending: pending, status: "unknown", errorCode: receipt.errorCode, result: nil)
+            // The host has no final receipt. Deletions require a target read.
+            if journal == .deletion { return }
+            outcome = Outcome(pending: pending, status: "unconfirmed", errorCode: receipt.errorCode, result: nil)
             self.pending = nil; flush()
             if pending.kind == "chat_create" {
                 notice = "Mac 未能确认会话创建完成（\(receipt.errorCode ?? "CHAT_CREATION_UNCERTAIN")）。请先核对会话列表，再决定是否重新创建。"
@@ -206,7 +330,7 @@ final class PadEntityCommandState {
             }
             notice = "\(pending.label)的结果不确定，请刷新列表核对；未重复执行。"
         default:
-            notice = "正在执行\(pending.label)…"
+            if journal != .deletion { notice = "正在执行\(pending.label)…" }
         }
     }
 

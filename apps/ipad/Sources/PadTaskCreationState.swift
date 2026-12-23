@@ -268,7 +268,7 @@ final class PadTaskCreationState {
         }
     }
 
-    func submit(_ connection: PadConnection) async {
+    func submit(_ connection: PadConnection, destinationAvailable: () -> Bool = { true }) async {
         guard matches(connection), canSubmit else { return }
         submitting = true; notice = ""
         defer { submitting = false }
@@ -281,6 +281,10 @@ final class PadTaskCreationState {
         do {
             let api = ClientSessionAPI(transport: try await connection.transport())
             guard matches(connection), !Task.isCancelled, pending == nil else { return }
+            guard destinationAvailable() else {
+                notice = PadL10n("创建目标已变化，请重新选择。")
+                return
+            }
             pending = Pending(sourceSessionID: "", input: input)
             flush()
             let receipt = try await api.createProjectWorkerSession(input)
