@@ -112,8 +112,9 @@ struct ConsoleNativeOutlineGroup<Row: Identifiable> where Row.ID == String {
     var rows: [Row] = []
     var isExpanded = false
     var isSection = false
-    // Presentation only: unlike isSection, a section-styled group may own rows.
-    var usesSectionStyle = false
+    // Only headings get source-list section spacing. A leaf such as an empty
+    // BOT can opt out, and a heading with rows can opt in.
+    var usesSectionStyle: Bool?
     var allowsCollapse = true
     var showsDisclosureIndicator = true
     var showsRowDisclosureIndicator = true
@@ -399,7 +400,7 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
 
         func outlineView(_ outlineView: NSOutlineView, isGroupItem item: Any) -> Bool {
             guard let group = (item as? Node)?.group else { return false }
-            return group.isSection || group.usesSectionStyle
+            return group.usesSectionStyle ?? group.isSection
         }
 
         func outlineView(_ outlineView: NSOutlineView, heightOfRowByItem item: Any) -> CGFloat {

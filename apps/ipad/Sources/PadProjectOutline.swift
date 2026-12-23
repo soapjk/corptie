@@ -1051,7 +1051,7 @@ struct PadProjectOutline: View {
                     HStack(spacing: isPhone ? 7 : ProjectOutlineMetrics.rowSpacing) {
                         ChatGroupIcon()
                             .frame(width: isPhone ? ProjectOutlineMetrics.headerIconSize : PadOutlineMetrics.avatarSize)
-                        Text("聊天")
+                        Text("BOT")
                             .font(isPhone ? phoneFonts.title : PadOutlineMetrics.projectTitle)
                             .foregroundStyle(Color.primary)
                             .lineLimit(1)
@@ -1067,7 +1067,7 @@ struct PadProjectOutline: View {
             }
             .buttonStyle(ProjectOutlineRowButtonStyle())
             .projectOutlineRowFeedback(selected: false)
-            .accessibilityLabel("聊天")
+            .accessibilityLabel("BOT")
             .accessibilityValue(isChatExpanded || hasSearch ? PadL10n("已展开") : PadL10n("已折叠"))
             .accessibilityIdentifier("outline-chat-header")
             .contextMenu {
@@ -1108,11 +1108,17 @@ struct PadProjectOutline: View {
         }
         return LazyVStack(alignment: .leading, spacing: 0) {
             BotChatHeader(title: devices.count > 1 ? "\(title) · \(source.device.name)" : title,
-                expanded: expanded, hasChats: !group.rows.isEmpty, toggle: {
-                    guard !hasSearch else { return }
+                expanded: expanded, hasChats: !group.rows.isEmpty, toggle: hasSearch ? nil : {
                     activeSwipeID = nil
                     if expanded { source.collapsedBots.insert(key) } else { source.collapsedBots.remove(key) }
-                }, create: create)
+                }, create: create) {
+                    if let roleID = key.roleID {
+                        PadRoleAvatar(roleID: roleID, reference: source.controls.roleAvatars[roleID],
+                                      size: ProjectOutlineMetrics.headerIconSize)
+                    } else {
+                        ChatGroupIcon()
+                    }
+                }
                 .font(.subheadline.weight(.medium))
                 .accessibilityIdentifier("outline-" + source.key(key.outlineID))
             if expanded && !group.rows.isEmpty {
@@ -1393,7 +1399,7 @@ private struct PadOutlineRow: View {
                 }
                 if workspace.unreadSessionIDs.contains(session.id) { UnreadSessionDot() }
                 indicators()
-                if let roleID = session.roleId {
+                if let roleID = session.roleId, !session.isPersonalChat {
                     Text("·")
                     PadRoleAvatar(roleID: roleID, reference: controls.roleAvatars[roleID], size: 18)
                 }
@@ -1460,7 +1466,7 @@ private struct PadOutlineRow: View {
                             .foregroundStyle(phoneStatusColor(activity)).layoutPriority(1)
                     }
                     trailing()
-                    if let roleID = session.roleId {
+                    if let roleID = session.roleId, !session.isPersonalChat {
                         Text("·")
                         PadRoleAvatar(roleID: roleID, reference: controls.roleAvatars[roleID], size: 18)
                     }
@@ -1527,7 +1533,7 @@ private struct PadOutlineRow: View {
                     isActive: isActive, isUnread: workspace.unreadSessionIDs.contains(session.id),
                     titleFont: PadOutlineMetrics.sessionTitle) {
                         trailing()
-                        if let roleID = session.roleId {
+                        if let roleID = session.roleId, !session.isPersonalChat {
                             PadRoleAvatar(roleID: roleID, reference: controls.roleAvatars[roleID], size: 23)
                         }
                     }

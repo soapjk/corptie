@@ -30,7 +30,7 @@ struct ConsoleConversationCardLabel<Summary: View>: View {
                     if let device = AppStateStore.shared.deviceProjects.titleDevice(for: session.id) {
                         ProjectTitleDeviceBadge(device)
                     }
-                    SessionTitleBadges(session: session)
+                    SessionTitleBadges(session: session, showsRole: !session.isPersonalChat)
                 }
                 if isFixed {
                     Image(systemName: "bookmark.fill")

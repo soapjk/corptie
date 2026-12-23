@@ -20,7 +20,7 @@ struct ConsoleChatCanvasCard: View {
             HStack(spacing: 6) {
                 Image(systemName: "bubble.left.and.bubble.right.fill")
                     .font(.system(size: 10)).foregroundStyle(Color.accentColor)
-                Text(L10n("Chat")).font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
+                Text(L10n("BOT")).font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
                 Button(action: createChat) {
                     Image(systemName: "plus").font(.system(size: 10, weight: .semibold))
                         .frame(width: 20, height: 18)
@@ -37,15 +37,17 @@ struct ConsoleChatCanvasCard: View {
                 let id = group.id.outlineID
                 let expanded = searching || !collapsed.contains(id)
                 ConsoleChatSection.header(key: group.id, firstID: group.rows.first?.id,
-                    expanded: expanded, canCreate: createBotChat != nil, toggle: {
-                        guard !searching else { return }
+                    expanded: expanded, canCreate: createBotChat != nil, toggle: searching ? nil : {
                         if expanded { collapsed.insert(id) } else { collapsed.remove(id) }
                     }, create: { createBotChat?($0) })
-                if expanded {
-                    ForEach(group.rows) { session in
-                        ConsoleChatCanvasRow(session: session, isSelected: selectedSessionID == session.id,
-                            isActive: isActive, openChat: openChat)
+                if expanded && !group.rows.isEmpty {
+                    VStack(spacing: 8) {
+                        ForEach(group.rows) { session in
+                            ConsoleChatCanvasRow(session: session, isSelected: selectedSessionID == session.id,
+                                isActive: isActive, openChat: openChat)
+                        }
                     }
+                    .botChatChild()
                 }
             }
         }

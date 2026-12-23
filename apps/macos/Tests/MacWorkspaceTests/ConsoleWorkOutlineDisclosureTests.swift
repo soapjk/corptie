@@ -191,10 +191,101 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         XCTAssertEqual(opens, 3)
     }
 
+    func testBotRowsKeepCreationSeparateFromDisclosureAndUseOneAvatarPerGroup() throws {
+        _ = NSApplication.shared
+        let state = AppStateStore()
+        var toggled: [String] = []
+        var created: [String] = []
+        func bot(_ name: String, avatar: String, titles: [String], expanded: Bool = false,
+                 searching: Bool = false, canCreate: Bool = true) -> ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry> {
+            let key = BotChatKey(roleID: name)
+            state.hydrate(roles: [Role(roleId: name, name: name, description: "", status: "available",
+                systemPrompt: "", capabilities: [], avatarPath: BuiltinRoleAvatarCatalog.reference(for: avatar),
+                createdAt: "", updatedAt: "")])
+            let rows = titles.map { title in
+                SessionRowModel(session: TaskSession(id: title, title: title, agent: "fixture", roleId: name,
+                    sessionKind: .assistantChat, status: .complete, progress: 1, summary: "",
+                    suggestedOptions: nil, suggestedPrompt: nil, activityStatus: nil, updatedAt: "",
+                    accent: .cyan, archived: false, pinned: false, sortOrder: 0, capabilities: nil, external: nil))
+            }
+            let header = ConsoleChatSection.header(state: state, key: key, firstID: rows.first?.id,
+                expanded: expanded, canCreate: canCreate, toggle: searching ? nil : { toggled.append(name) },
+                create: { created.append($0) })
+            return ConsoleChatSection.group(id: key.outlineID, header: AnyView(header), rows: rows,
+                showsAll: false, expanded: expanded, expansionChanged: { _ in }, searching: searching)
+        }
+        let groups: [ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry>] = [
+            .init(id: "assistant", header: AnyView(ConsolePrimarySectionHeading(title: L10n("BOT"))),
+                  isSection: true, showsDisclosureIndicator: false),
+            bot("长者", avatar: "elderly-man", titles: ["读书笔记"]),
+            bot("CorptieAgent 开发工程师", avatar: "ceramic-robot", titles: ["侧栏分组与交互", "悬浮窗标题布局"], expanded: true),
+            bot("梁子", avatar: "ink-boy", titles: []),
+            bot("Mac mini 运维工程师", avatar: "pixel-robot", titles: ["巡检"], canCreate: false),
+            bot("tim", avatar: "cartoon-dog", titles: [], canCreate: false),
+            bot("搜索结果", avatar: "anime-girl", titles: ["匹配会话"], expanded: true, searching: true)
+        ]
+        let host = NSHostingView(rootView: ConsoleNativeOutline(groups: { groups }) { entry in
+            if case .session(let row) = entry {
+                let selected = row.id == "侧栏分组与交互"
+                ConsoleSidebarSessionRow(row: row, isActive: true, isSelected: selected, select: { _ in },
+                    menuContent: { _, _ in EmptyView() })
+                    .modifier(ConsoleSessionCardSurface(isSelected: selected))
+                    .botChatChild()
+            }
+        }.background(WorkbenchStyle.sidebarColor))
+        let window = NSWindow(contentRect: .init(x: -10000, y: 0, width: 318, height: 400),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        settle(0.1)
+        let outline = try XCTUnwrap(findTable(in: host) as? NSOutlineView)
+        XCTAssertEqual(outline.numberOfRows, 10)
+        func avatars(_ view: NSView) -> [AnimatedAvatarImage.AspectFillAnimatedImageView] {
+            if let avatar = view as? AnimatedAvatarImage.AspectFillAnimatedImageView { return [avatar] }
+            return view.subviews.flatMap(avatars)
+        }
+        for (width, appearance) in [(318, NSAppearance.Name.aqua), (220, .darkAqua)] {
+            window.appearance = NSAppearance(named: appearance)
+            window.setContentSize(.init(width: CGFloat(width), height: 400))
+            host.layoutSubtreeIfNeeded()
+            settle(0.05)
+            let images = avatars(host)
+            XCTAssertEqual(images.count, 6)
+            XCTAssertTrue(images.allSatisfy { !$0.animates && abs($0.bounds.width - 22) < 0.5 })
+            XCTAssertEqual(outline.rect(ofRow: 2).minY - outline.rect(ofRow: 1).minY, 35, accuracy: 0.5)
+            XCTAssertEqual(outline.rect(ofRow: 6).minY - outline.rect(ofRow: 5).minY, 35, accuracy: 0.5)
+            if let path = ProcessInfo.processInfo.environment["CORPTIE_BOT_PREVIEW_\(width)"] {
+                let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: path))
+            }
+        }
+        func click(_ index: Int, fromRight: CGFloat? = nil) throws {
+            let view = try XCTUnwrap(outline.view(atColumn: 0, row: index, makeIfNecessary: false))
+            let x = fromRight.map { view.bounds.maxX - $0 } ?? 45
+            let point = view.convert(CGPoint(x: x, y: view.bounds.midY), to: nil)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                try sendMouse(type, in: window, at: point)
+                settle(0.02)
+            }
+        }
+        try click(1)
+        try click(2, fromRight: 15) // disclosure
+        try click(2, fromRight: 38) // new chat
+        try click(5) // empty, whole row creates
+        try click(6, fromRight: 38) // read-only history
+        try click(7) // empty, offline
+        try click(8) // pinned open while searching
+        XCTAssertEqual(toggled, ["长者", "CorptieAgent 开发工程师", "Mac mini 运维工程师"])
+        XCTAssertEqual(created, ["CorptieAgent 开发工程师", "梁子"])
+    }
+
     func testPeerChatAndProjectHeadingsHaveTheSameNativeLeadingEdge() throws {
         _ = NSApplication.shared
         let groups: [ConsoleNativeOutlineGroup<RefreshProbeRow>] = [
-            .init(id: "assistant", header: AnyView(ConsolePrimarySectionHeading(title: "聊天")),
+            .init(id: "assistant", header: AnyView(ConsolePrimarySectionHeading(title: L10n("BOT"))),
                 rows: [.init(id: "chat-row")], isExpanded: true, usesSectionStyle: true,
                 allowsCollapse: false, showsDisclosureIndicator: false),
             .init(id: "projects-heading", header: AnyView(ConsolePrimarySectionHeading(title: "项目")),

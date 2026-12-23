@@ -53,11 +53,13 @@ struct SessionTitleIdentity: Equatable {
 struct SessionTitleBadges: View {
     let session: TaskSession
     var size: CGFloat = 14
+    let showsRole: Bool
     @State private var identity: SessionTitleIdentity
 
-    init(session: TaskSession, size: CGFloat = 14) {
+    init(session: TaskSession, size: CGFloat = 14, showsRole: Bool = true) {
         self.session = session
         self.size = size
+        self.showsRole = showsRole
         _identity = State(initialValue: Self.resolve(.init(session: session)))
     }
 
@@ -67,7 +69,7 @@ struct SessionTitleBadges: View {
     }
 
     var body: some View {
-        SessionTitleIdentityIcons(identity: identity, size: size)
+        SessionTitleIdentityIcons(identity: identity, size: size, showsRole: showsRole)
             .onReceive(SessionTitleIdentity.updates(session: session,
                 state: AppStateStore.shared.$state.eraseToAnyPublisher(),
                 providers: BackendClient.shared.modelCatalog.$agentProviders.eraseToAnyPublisher())) { identity = $0 }
@@ -81,11 +83,12 @@ struct SessionTitleBadges: View {
 struct SessionTitleIdentityIcons: View {
     let identity: SessionTitleIdentity
     var size: CGFloat = 14
+    var showsRole = true
 
     var body: some View {
         HStack(spacing: 4) {
             SessionProviderIcon(identity: identity, size: size)
-            if let roleID = identity.roleID {
+            if showsRole, let roleID = identity.roleID {
                 SessionRoleAvatar(identity: identity, roleID: roleID, size: size)
             }
         }
