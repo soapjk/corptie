@@ -499,7 +499,7 @@ struct PadEditProjectSheet: View {
                     let api = ClientSessionAPI(transport: try await connection.transport())
                     let management = try await api.projectManagement(projectId: project.id)
                     guard !Task.isCancelled else { return }
-                    supportsLocalState = connection.supportsHostManagement && management.actions.repairLocalState?.available == true
+                    supportsLocalState = management.actions.repairLocalState?.available == true
                     if supportsLocalState { localState = try await api.projectLocalState(projectId: project.id) }
                 } catch { /* Unsupported hosts keep the existing editing UI. */ }
             }
@@ -589,7 +589,7 @@ struct PadRenameTaskSheet: View {
                             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
                             let receipt = await commands.run(connection, target: .task(task.logicalSessionId ?? task.id), kind: "task_update", label: "重命名会话") { api, requestID in
                                 var req = ClientWorkerSessionUpdate(requestId: requestID)
-                                if title != (session?.title ?? task.title) { req.title = trimmed; req.titleSessionId = task.logicalSessionId }
+                                if title != (session?.title ?? task.title) { req.title = trimmed; req.titleSessionId = session?.id ?? task.currentSessionId }
                                 req.autoTitleEnabled = autoTitleEnabled
                                 return try await api.workerSessionCommand(logicalSessionID: task.logicalSessionId, command: .update, body: req)
                             }

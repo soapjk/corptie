@@ -81,7 +81,7 @@ extension ClientSessionOwnershipContract {
               consumers: ["ClientSessionAPI.workerSessionDeletionPlan", "EntityAPIClient"]),
         .init(method: "GET", route: "projects/:projectId/session-hierarchy",
               requestFields: ["parentLogicalSessionId", "cursor", "limit", "q", "includeCompleted", "includeArchived"],
-              responseFields: ["schemaVersion", "scope.projectId", "scope.parentLogicalSessionId", "scope.mode", "scope.queryHash", "tasks[].logicalSessionId", "ancestors", "hasMore", "nextCursor"],
+              responseFields: ["schemaVersion", "scope.projectId", "scope.parentLogicalSessionId", "scope.mode", "scope.queryHash", "workerSessions[].logicalSessionId", "workerSessions[].currentSessionId", "ancestors", "hasMore", "nextCursor"],
               consumers: ["ClientWorkerSessionHierarchyAPI.page", "ClientSessionWorktreeAPI.prepareHierarchy", "PadWorkspace.loadChildren"]),
         .init(method: "GET", route: "sessions/:logicalSessionId/integration-acceptance", requestFields: [],
               responseFields: ["TaskIntegrationAcceptanceStatus", "parentLogicalSessionId", "hierarchyRevision", "bindingRevision"],

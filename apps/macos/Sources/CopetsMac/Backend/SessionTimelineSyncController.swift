@@ -45,6 +45,26 @@ enum DesktopSessionSync {
         return (try await authenticatedTransport(), id)
     }
 
+    static func hierarchy(for source: String, directory: DesktopProjectDirectory? = nil) throws -> ClientWorkerSessionHierarchyAPI {
+        if ClientWorkspaceScope.isScoped(source) {
+            let route = try workspace(source, directory: directory)
+            return ClientWorkerSessionHierarchyAPI(transport: route.transport, surface: .pairedDevice)
+        }
+        return ClientWorkerSessionHierarchyAPI(transport: try BackendTransport(endpoint: CorptieAppEnvironment.backendEndpoint), surface: .local)
+    }
+
+    static func startup(for worker: String, via source: String? = nil, directory: DesktopProjectDirectory? = nil) throws -> ClientSessionStartupAPI {
+        let origin = source ?? worker
+        if ClientWorkspaceScope.isScoped(origin) {
+            let route = try workspace(origin, directory: directory)
+            guard let scope = route.transport.workspaceScope else { throw ClientConnectionError.invalidCredential }
+            return ClientSessionStartupAPI(transport: route.transport, route: .paired, logicalSessionID: try scope.resourceID(worker))
+        }
+        guard !ClientWorkspaceScope.isScoped(worker) else { throw ClientConnectionError.invalidCredential }
+        return ClientSessionStartupAPI(transport: try BackendTransport(endpoint: CorptieAppEnvironment.backendEndpoint),
+            route: .desktop, logicalSessionID: worker)
+    }
+
     static func owner(of session: TaskSession) throws -> String {
         if ClientWorkspaceScope.isScoped(session.id) { return try workspace(session.id).owner }
         return try ClientSessionOwnershipContract.requireLogicalID(session.logicalSessionId ?? session.external?.logicalSessionId)

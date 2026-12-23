@@ -459,7 +459,7 @@ final class ComposerConfigurationTests: XCTestCase {
         let project = RemoteProjectTarget(host: .shared(device), transport: route, id: "p", name: "Test")
         let store = AppStateStore()
         let client = BackendClient(appState: store)
-        _ = try store.deviceProjects.insert(project, created: true)
+        _ = try store.deviceProjects.insert(project)
         var session = TaskSession.workspace(try XCTUnwrap(route.workspaceScope), owner: "logical:slider",
             project: "p", title: "Slider", role: nil, updated: "now", status: "running")
         let capabilities = """

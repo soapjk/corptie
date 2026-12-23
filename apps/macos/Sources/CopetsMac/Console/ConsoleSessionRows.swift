@@ -140,11 +140,6 @@ struct ConsoleProjectChatRowContent: View {
     }
 }
 
-@MainActor
-func outlineDeliveryAPI() throws -> ClientWorkerSessionHierarchyAPI {
-    ClientWorkerSessionHierarchyAPI(transport: try BackendTransport(endpoint: BackendEndpoint(CorptieAppEnvironment.backendBaseURL)), surface: .local)
-}
-
 struct OutlineActivityLabel: View {
     let activity: ChildOutlineActivity
     var body: some View {
@@ -366,14 +361,14 @@ struct ConsoleSessionListItem: View {
 
     @ViewBuilder private var rowActions: some View {
         let action = trailingAction
-        if let activity = action, let target = activity.deliveryTarget {
-            OutlineDeliveryButton(target: target, api: { try outlineDeliveryAPI() }) {
+        if let task, let activity = action, let target = activity.deliveryTarget {
+            OutlineDeliveryButton(target: target, api: { try DesktopSessionSync.hierarchy(for: task.id) }) {
                 OutlineActivityLabel(activity: activity).padding(.vertical, 4)
             }
             .accessibilityIdentifier("task.deliveryStatus." + target.workerSessionId)
         } else if let task, let activity = action, let sessionId = activity.sessionId {
             Button {
-                AppDelegate.shared?.openProcessing(session: sessionId, message: activity.messageId, title: activity.title, reason: activity.reason, jobID: activity.jobId)
+                AppDelegate.shared?.openProcessing(session: sessionId, message: activity.messageId, title: activity.title, reason: activity.reason, jobID: activity.jobId, sourceSessionID: task.id)
             } label: {
                 OutlineActivityLabel(activity: activity).padding(.vertical, 4)
             }

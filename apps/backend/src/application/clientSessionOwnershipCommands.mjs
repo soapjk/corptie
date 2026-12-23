@@ -36,9 +36,9 @@ export async function clientSessionOwnershipCommand(api, identity, id, command, 
     return clientWorkerSessionCommand(api,identity,owner.workerSessionId,'delete',input,revalidate);
   }
   const { requestId, ...rawFields } = input;
-  const order = command === 'update' ? ['title','titleSessionId','autoTitleEnabled','coordinationEnabled','mainAgentId'] : ['archived'];
+  const order = command === 'update' ? ['title','titleSessionId','autoTitleEnabled','coordinationEnabled','mainAgentId','pinned'] : ['archived'];
   const fields = Object.fromEntries(order.filter(key => Object.hasOwn(rawFields,key)).map(key => [key,rawFields[key]]));
-  const allowed = command === 'update' ? ['title','titleSessionId','mainAgentId','autoTitleEnabled','coordinationEnabled']
+  const allowed = command === 'update' ? ['title','titleSessionId','mainAgentId','autoTitleEnabled','coordinationEnabled','pinned']
     : command === 'archive' ? ['archived'] : ['expectedRoutingVersion'];
   if (!Object.keys(fields).length || Object.keys(rawFields).some(key => !allowed.includes(key))) throw deviceError('INVALID_SESSION_COMMAND',400);
   if (typeof id !== 'string' || !/^(logical|session):.+/.test(id)) throw deviceError('LOGICAL_SESSION_ID_REQUIRED',400);

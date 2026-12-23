@@ -148,11 +148,13 @@ export class ClientDeviceGateway {
 
   authenticateRequest(request) {
     if (request.headers["x-corptie-host-key"] !== undefined) {
-      if (!this.localGrantChannel(request) ||
-          !(request.url === sessionSyncPath || workspacePath(request.method, request.url))) throw deviceError("HOST_ACCESS_DENIED", 403);
+      if (!this.localGrantChannel(request)) throw deviceError("HOST_ACCESS_DENIED", 403);
       const grant = this.hostRelay.delegatedGrant(request.headers);
+      const workspaceOwner = Boolean(grant.gatewayId && grant.deviceId === grant.gatewayId);
+      if (request.url !== sessionSyncPath && !workspacePath(request.method, request.url, workspaceOwner))
+        throw deviceError("HOST_ACCESS_DENIED", 403);
       // Workspace enrollment verifies that the SSH login owns the target service.
-      return { deviceId: grant.principalId, serverId: this.authority.state.serverId, name: grant.deviceName, sshWorkspace: true };
+      return { deviceId: grant.principalId, serverId: this.authority.state.serverId, name: grant.deviceName, sshWorkspace: true, workspaceOwner };
     }
     const value = bearer(request);
     if (isLocalAdmin(request, this.authority, value)) {
@@ -247,7 +249,7 @@ export class ClientDeviceGateway {
       const destination = /^\/client\/v1\/hosts\/([a-f0-9-]{36})\/api(\/client\/.*)$/.exec(path);
       if (destination) {
         const target = destination[2] + url.search;
-        if (!workspacePath(request.method, target)) throw deviceError("HOST_OPERATION_UNAVAILABLE", 403);
+        if (!workspacePath(request.method, target, this.authenticateRequest(request).desktopOwner === true)) throw deviceError("HOST_OPERATION_UNAVAILABLE", 403);
         return await this.hostRelay.proxy(request, response, destination[1], target, () => this.authenticateRequest(request));
       }
       const search = path === "/client/v1/search";
@@ -381,7 +383,7 @@ export class ClientDeviceGateway {
       const cleanupRoute = /^\/client\/v1\/session-cleanups(?:\/([A-Za-z0-9_-]+))?$/.exec(path);
       if (cleanupRoute) {
         const cleanup = this.sessionAPI?.entityCommands?.sessionCleanup;
-        if (!this.resourceWritesAllowed || !cleanup || identity.sshWorkspace || identity.deviceId === "cloud-relay-connector")
+        if (!this.resourceWritesAllowed || !cleanup || (identity.sshWorkspace && !identity.workspaceOwner) || identity.deviceId === "cloud-relay-connector")
           throw deviceError("CAPABILITY_UNAVAILABLE",403);
         const id = cleanupRoute[1];
         const action = id === "preview" ? "preview" : id ? "status" : "submit";
@@ -845,6 +847,7 @@ export class ClientDeviceGateway {
         } else if (request.method === "GET" && worktreeJob) {
           result = await this.worktreeAPI.job(decode(worktreeJob[1], "INVALID_JOB_ID"));
         } else if (request.method === "POST") {
+          if (identity.sshWorkspace && !this.resourceWritesAllowed) throw deviceError("CAPABILITY_UNAVAILABLE", 403);
           const input = await body(request, 64 * 1024);
           this.authenticateRequest(request);
           if (worktreeBranches) {
@@ -1105,6 +1108,7 @@ export class ClientDeviceGateway {
       }
       // Pairing readiness is deliberately distinct from business API readiness.
       if (request.method === "GET" && path === "/client/v1/capabilities") {
+        const management = !identity.sshWorkspace || identity.workspaceOwner;
         return reply(response, 200, { schemaVersion: 1, service: "corptie", deviceAuthentication: true,
           deviceIcon: await localDeviceIcon,
           businessAPI: Boolean(this.readAPI), readOnly: !this.sessionAPI && !this.worktreeAPI,
@@ -1115,11 +1119,13 @@ export class ClientDeviceGateway {
           chatCreation: Boolean(this.sessionAPI?.chatCreation),
           search: this.sessionAPI?.search ? { schemaVersion: 1 } : null,
           inventoryLists: Boolean(this.readAPI), messages: Boolean(this.sessionAPI),
-          controlRead: Boolean(this.controlAPI), controlWrite: Boolean(this.worktreeAPI),
-          automationDetails: Boolean(this.controlAPI && this.sessionAPI?.inspector?.schedules),
-          automationCreation: Boolean(this.controlAPI && this.sessionAPI?.schedule && this.resourceWritesAllowed),
-          resourceLibrary: Boolean(this.resourceAPI),
-          worktreeSync: Boolean(this.worktreeAPI && this.resourceWritesAllowed),
+          projectDeletion: Boolean(management && this.resourceWritesAllowed && this.sessionAPI?.entityCommands?.deleteProject),
+          sessionCleanup: Boolean(management && this.resourceWritesAllowed && this.sessionAPI?.entityCommands?.sessionCleanup),
+          controlRead: Boolean(management && this.controlAPI), controlWrite: Boolean(!identity.sshWorkspace && this.worktreeAPI),
+          automationDetails: Boolean(management && this.controlAPI && this.sessionAPI?.inspector?.schedules),
+          automationCreation: Boolean(management && this.controlAPI && this.sessionAPI?.schedule && this.resourceWritesAllowed),
+          resourceLibrary: Boolean(!identity.sshWorkspace && this.resourceAPI),
+          worktreeSync: Boolean(!identity.sshWorkspace && this.worktreeAPI && this.resourceWritesAllowed),
           eventStream: true, eventRecovery: "snapshot-on-connect",
           realtime: { protocol: "sse-v2", pushPayloads: true, serverSnapshots: true, operationNotifications: { schemaVersion: 1 } }, remoteFileAccess: false });
       }

@@ -36,12 +36,11 @@ struct ArchivedSessionsSettingsTab: View {
                 .disabled(directory.discovering || (directory.includesLocal && backendClient.isLoadingArchivedSessions))
             }
 
-            let local = manuallyArchivedSessions
-            let hosts = directory.visibleHosts
+            let rows = manuallyArchivedSessions + directory.visibleArchives.filter(\.isPersonalChat)
             if let error = directory.discoveryError {
                 Text(error).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             }
-            if local.isEmpty && hosts.isEmpty {
+            if rows.isEmpty {
                 ContentUnavailableView(
                     L10n("No archived sessions"),
                     systemImage: "archivebox",
@@ -50,16 +49,12 @@ struct ArchivedSessionsSettingsTab: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List {
-                    ForEach(hosts) { host in
-                        remoteArchive(host)
-                    }
-                    ForEach(local) { session in
-                        localArchiveRow(session)
-                    }
+                    ForEach(rows) { session in archiveRow(session) }
                 }
                 .listStyle(.inset)
             }
 
+            DesktopArchivePagination(directory: directory)
             if directory.includesLocal, backendClient.archivedSessionsHasMore
                 || backendClient.isLoadingMoreArchivedSessions
                 || backendClient.archivedSessionsLoadError != nil {
@@ -74,26 +69,7 @@ struct ArchivedSessionsSettingsTab: View {
         }
     }
 
-    private func remoteArchive(_ host: ProjectDevice) -> some View {
-        let key = DesktopProjectDirectory.archiveKey(host.id)
-        let items = (directory.archives[host.id] ?? []).filter { $0.sessionKind == SessionKind.assistantChat.rawValue }
-        return Section {
-            ForEach(items) { DesktopArchiveSummary(item: $0) }
-            if let page = directory.pages[key], !page.loading {
-                if items.isEmpty && page.loaded { Text(L10n("No archived sessions")).foregroundStyle(.secondary) }
-                if let error = page.error { Text(error).font(.caption).foregroundStyle(.secondary) }
-                if page.error != nil || page.cursor != nil {
-                    Button(L10n(page.error == nil ? "加载更多" : "重试")) {
-                        Task { await directory.load(key, next: page.cursor != nil) }
-                    }.buttonStyle(.corptieActionRow)
-                }
-            }
-        } header: {
-            DesktopArchiveHeading(host: host, directory: directory)
-        }
-    }
-
-    private func localArchiveRow(_ session: TaskSession) -> some View {
+    private func archiveRow(_ session: TaskSession) -> some View {
         HStack(spacing: 12) {
             Image(systemName: "archivebox.fill")
                 .font(.system(size: 18, weight: .semibold))

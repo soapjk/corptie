@@ -367,7 +367,7 @@ struct ProjectCreateView: View {
             defer { isCreating = false }
             do {
                 let target = try await RemoteProjectTarget.create(host: host, route: route, input: input)
-                onCreated(try AppStateStore.shared.deviceProjects.insert(target, created: true))
+                onCreated(try AppStateStore.shared.deviceProjects.insert(target))
                 if dismissOnCreated { dismiss() }
             } catch let error as BackendError where error.code == "PROJECT_REPOSITORY_ROOT_REQUIRED" {
                 directoryError = error.localizedDescription

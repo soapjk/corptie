@@ -100,6 +100,7 @@ struct UnifiedConsoleView: View {
     @State var taskCreationTarget: TaskCreationTarget?
     struct StartupRecoveryTarget: Identifiable {
         let id: String
+        var sourceID: String? = nil
     }
     @State var taskStartupRecoveryTarget: StartupRecoveryTarget?
     @State var expandedParentWorkerSessionIDs: Set<String> = []
@@ -165,7 +166,12 @@ struct UnifiedConsoleView: View {
 
         .task(id: outlinePreparationKey) { await prepareOutline() }
         .task(id: entityGroupingRevision) {
-            await sessionIndexStore.updateProjectTasks(entityClient.tasks)
+            await sessionIndexStore.updateProjectTasks(backendClient.appState.outlineTasks)
+        }
+        .onReceive(router.failedWorkerDeletion) { id in
+            guard let session = deviceProjects.sessions[id], session.status == .failed, session.awaitingStartupBinding,
+                  let task = entityClient.task(id), task.logicalSessionId == session.logicalSessionId else { return }
+            requestTaskSessionDeletion(task, session: session)
         }
         .onReceive(NotificationCenter.default.publisher(for: FailedCreationCleanup.didDelete)) { note in
             guard let receipt = note.object as? ClientDesktopCreation else { return }
@@ -211,11 +217,13 @@ struct UnifiedConsoleView: View {
             await backendClient.refreshArchivedSessions(sessionKind: .worker)
         }
         .onReceive(archivedSessionState.$sessions) { sessions in
-            archivedSessionIndexStore.replaceAll(with: sessions)
+            updateArchiveIndex(sessions)
             guard deviceProjects.includesLocal, !showNewSessionCreation, sidebarState.isSelected, router.pendingSessionId == nil,
                   isShowingWorkerArchive else { return }
             restoreSelection(for: .worker)
         }
+        .onChange(of: deviceProjects.archiveRevision) { _, _ in updateArchiveIndex(archivedSessionState.sessions) }
+        .onChange(of: deviceProjects.selection.ids) { _, _ in updateArchiveIndex(archivedSessionState.sessions) }
         .onChange(of: router.pendingSessionId) { _, _ in
             attemptPendingSelection(backendClient.sessions)
         }
@@ -254,7 +262,7 @@ struct UnifiedConsoleView: View {
             }
         }
         .sheet(item: $cleanupScope) { scope in
-            TaskSessionCleanupSheet(scope: scope, cleanup: taskSessionCleanup, open: openCleanupClient,
+            TaskSessionCleanupSheet(scope: scope, cleanup: taskSessionCleanup, open: { try await openCleanupClient(for: scope.projectId) },
                                     protected: ComposerDraftRepository.shared.protectedWorkerSessionIDs) { selected in
                 beginCleanup(projectId: scope.projectId, items: selected)
             }
@@ -281,15 +289,13 @@ struct UnifiedConsoleView: View {
             CorptieTaskEditView(task: task) {}
         }
         .sheet(item: $taskStartupRecoveryTarget) { task in
-            ConversationTaskStartupRecovery(workerSessionId: task.id, api: {
-                // Local recovery is a desktop user operation. It is valid
-                // before a runtime row or a project discussion exists.
-                ClientSessionStartupAPI(transport: try BackendTransport(endpoint: BackendEndpoint(backendClient.baseURL)),
-                    route: .desktop, logicalSessionID: task.id)
+            ConversationTaskStartupRecovery(workerSessionId: ClientWorkspaceScope.parse(task.id)?.resource ?? task.id, api: {
+                try DesktopSessionSync.startup(for: task.id, via: task.sourceID)
             }, openSession: { sessionId in
-                router.pendingSessionId = sessionId
+                router.pendingSessionId = ClientWorkspaceScope.isScoped(task.id) ? task.id : sessionId
             }, openParent: { parentId in
-                if let parent = entityClient.tasks.first(where: { $0.id == parentId }) {
+                if let id = deviceProjects.presentationID(parentId, from: task.sourceID ?? task.id),
+                   let parent = entityClient.task(id) {
                     openTask(parent, session: workerSession(for: parent))
                 }
             }, localize: L10n)
@@ -406,10 +412,22 @@ struct UnifiedConsoleView: View {
         }
     }
 
+    private func updateArchiveIndex(_ local: [TaskSession]) {
+        var rows = deviceProjects.includesLocal ? local : []
+        rows.append(contentsOf: deviceProjects.visibleArchives.filter { $0.resolvedSessionKind == .worker })
+        archivedSessionIndexStore.replaceAll(with: rows)
+    }
+
     var normalConsoleNavigationContent: some View {
-        let archiveList = isShowingWorkerArchive && deviceProjects.coverage.remote
-        return HStack(spacing: 0) {
-            if navigationMode == .projectOutline || (navigationMode == .taskCards && archiveList) {
+        VStack(spacing: 0) {
+            consoleNavigationBody
+            if isShowingWorkerArchive { DesktopArchivePagination(directory: deviceProjects) }
+        }
+    }
+
+    private var consoleNavigationBody: some View {
+        HStack(spacing: 0) {
+            if navigationMode == .projectOutline {
                 unifiedProjectOutlineSidebar
                     .frame(maxWidth: .infinity)
             }
@@ -419,10 +437,10 @@ struct UnifiedConsoleView: View {
             }
             cardWorkspaceSidebar
                 .frame(maxWidth: .infinity)
-                .frame(width: navigationMode == .taskCards && !archiveList ? nil : 0)
+                .frame(width: navigationMode == .taskCards ? nil : 0)
                 .clipped()
-                .allowsHitTesting(navigationMode == .taskCards && !archiveList)
-                .accessibilityHidden(navigationMode != .taskCards || archiveList)
+                .allowsHitTesting(navigationMode == .taskCards)
+                .accessibilityHidden(navigationMode != .taskCards)
         }
         .frame(maxHeight: .infinity)
         .modifier(ConsoleTopEdgeEffectModifier())
@@ -498,13 +516,6 @@ struct UnifiedConsoleView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 10).padding(.top, 10)
             }
-            if navigationMode == .taskCards && !isShowingWorkerArchive {
-                ForEach(deviceProjects.visibleHosts) { host in
-                    ForEach(deviceControlKeys(host), id: \.self) { key in
-                        deviceHeading(host, key: key).padding(.horizontal, 10)
-                    }
-                }
-            }
             cardWorkspace
         }
     }
@@ -516,13 +527,17 @@ struct UnifiedConsoleView: View {
         var tasks: [CorptieWorkerSession] = local ? entityClient.tasks : []
         if active {
             projects.append(contentsOf: visibleDeviceProjects)
-            tasks.append(contentsOf: deviceProjects.tasks.values.filter { deviceProjects.includes($0.id) })
+            if isShowingWorkerArchive {
+                tasks.append(contentsOf: deviceProjects.visibleArchives.compactMap { deviceProjects.archivedTask($0.id) })
+            } else {
+                tasks.append(contentsOf: deviceProjects.tasks.values.filter { deviceProjects.includes($0.id) })
+            }
         }
         let createBot: ((String) -> Void)? = canCreateBotChat ? { id in beginBotChat(id) } : nil
-        return ConsoleCardWorkspace(isActive: active && !(isShowingWorkerArchive && deviceProjects.coverage.remote),
+        return ConsoleCardWorkspace(isActive: active,
                 projects: projects, tasks: tasks,
-                sessionIndex: sessionIndexStore, entityRevision: entityGroupingRevision, deviceRevision: deviceProjects.revision,
-                sessionRevision: active ? sessionIndexStore.contentRevision : 0,
+                sessionIndex: visibleSessionIndexStore, entityRevision: entityGroupingRevision, deviceRevision: deviceProjects.revision,
+                sessionRevision: active ? visibleSessionIndexStore.contentRevision : 0,
                 selectedWorkerSessionID: selectedWorkerSessionId,
                 selectedSessionID: selectionController.presentationSessionID, query: searchText,
                 sortMode: outlineSort, showsArchive: isShowingWorkerArchive,
@@ -543,8 +558,9 @@ struct UnifiedConsoleView: View {
     }
 
     private func openCardTask(_ task: CorptieWorkerSession, session: TaskSession?) {
-        openTask(task, session: session)
-        guard session == nil, let id = task.logicalSessionId else { return }
+        let current = session ?? deviceProjects.archivedSessions[task.id]
+        openTask(task, session: current)
+        guard current == nil, let id = task.logicalSessionId, !ClientWorkspaceScope.isScoped(id) else { return }
         Task { @MainActor in
             var hydrated = await AppStateSyncController.shared.hydrateSession(id)
             if hydrated == nil { hydrated = await backendClient.loadArchivedSession(id: id) }
@@ -561,13 +577,13 @@ struct UnifiedConsoleView: View {
             return
         }
         if let selectedProjectId,
-           entityClient.projects.contains(where: { $0.id == selectedProjectId }) {
+           backendClient.appState.project(selectedProjectId) != nil && deviceProjects.includes(selectedProjectId) {
             return
         }
         guard selectionController.selectedSessionID == nil else { return }
         restoreInitialSessionIfAvailable(backendClient.sessions)
         guard selectionController.selectedSessionID == nil else { return }
-        selectedProjectId = entityClient.projects.first(where: { deviceProjects.includes($0.id) })?.id
+        selectedProjectId = entityClient.projects.first(where: { deviceProjects.includes($0.id) })?.id ?? visibleDeviceProjects.first?.id
         selectedCategory = selectedProjectId == nil ? .assistant : .worker
         selectDefaultContentForCurrentSpace()
     }
@@ -1073,8 +1089,8 @@ struct UnifiedConsoleView: View {
             makeSessionGroups(
                 rows: searchFilteredRows,
                 roles: entityClient.roles,
-                tasks: entityClient.tasks,
-                projects: entityClient.projects,
+                tasks: backendClient.appState.outlineTasks,
+                projects: (deviceProjects.includesLocal ? entityClient.projects : []) + visibleDeviceProjects,
                 category: selectedCategory,
                 workerScope: workerSessionScope,
                 workerGroupingMode: workerGroupingMode
@@ -1088,7 +1104,7 @@ struct UnifiedConsoleView: View {
         searchText = ""
         sidebarQuery = ""
         if isVisible {
-            if !deviceProjects.includesLocal || archivedSessionIndexStore.rows.isEmpty {
+            if archivedSessionIndexStore.rows.isEmpty {
                 backendClient.closeDetail()
             } else {
                 restoreSelection(for: .worker)
@@ -1275,6 +1291,15 @@ struct MacConflictProcessingPanel: View {
     let target: ConflictProcessingTarget
 
     var body: some View {
+        if let source = target.sourceSessionID, ClientWorkspaceScope.isScoped(source) {
+            ConflictProcessingPanel(target: target, transport: { try DesktopSessionSync.workspace(source).transport })
+                .frame(width: 520, height: 410)
+        } else {
+            localPanel
+        }
+    }
+
+    private var localPanel: some View {
         ConflictProcessingPanel(target: target, recovery: { id, retry in
             let url = BackendClient.shared.baseURL.appending(path: "worktree-management/jobs").appending(path: id)
             @MainActor func request(_ request: URLRequest) async throws -> WorktreeIntegrationJob {

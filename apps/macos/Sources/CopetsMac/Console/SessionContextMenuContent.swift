@@ -20,12 +20,7 @@ struct SessionContextMenuContent: View {
             Label(L10n("Rename"), systemImage: "pencil")
         }
 
-        if ClientWorkspaceScope.isScoped(session.id) {
-            DetachedChatWindowMenuButton(session: session)
-            Button(L10n("刷新会话"), systemImage: "arrow.clockwise") {
-                Task { await backendClient.refreshWorkspaceCapabilities(for: session) }
-            }
-        } else {
+        Group {
             Button {
                 SessionSettingsWindowManager.shared.show(session: session, backendClient: backendClient)
             } label: {
@@ -34,7 +29,7 @@ struct SessionContextMenuContent: View {
 
             DetachedChatWindowMenuButton(session: session)
 
-            if let roleID = session.roleId {
+            if let roleID = session.roleId, !ClientWorkspaceScope.isScoped(session.id) {
                 Button {
                     NotificationCenter.default.post(
                         name: .showAgentOrb,
@@ -73,7 +68,7 @@ struct SessionContextMenuContent: View {
                 }
             }
 
-            if showsDelete {
+            if showsDelete && (!ClientWorkspaceScope.isScoped(session.id) || session.isPersonalChat) {
                 Divider()
                 Button(role: .destructive) {
                     backendClient.delete(session: session)
@@ -97,7 +92,7 @@ struct SessionRestartMenuButton: View {
         Button(action: restart) {
             Label(title, systemImage: "arrow.clockwise")
         }
-        .disabled(session?.actions?.restart?.available != true || isPending
+        .disabled(session?.canRequestRestart != true || isPending
             || session.map { commandState.restartingSessionIds.contains($0.id) } == true)
     }
 }

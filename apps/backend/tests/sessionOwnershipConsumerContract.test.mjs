@@ -89,7 +89,8 @@ test("hierarchy pages use logical edges and never infer a parent from a projecti
   assert.deepEqual(page.workerSessions.map(row=>row.id),[child.id]);
   assert.equal(page.workerSessions[0].parentWorkerSessionId,root.id);
   assert.equal(page.workerSessions[0].parentLogicalSessionId,root.id);
-  assert.equal(page.workerSessions[0].legacySessionId,child.legacy_session_id);
+  assert.equal(page.workerSessions[0].currentSessionId,child.legacy_session_id);
+  assert.equal(Object.hasOwn(page.workerSessions[0],'legacySessionId'),false);
   assert.equal(page.ancestors[0].parentLogicalSessionId,null);
   assert.equal(page.ancestors[0].hierarchy.childCount,1);
   const search=store.readOwnedSessionHierarchyPage(project.id,[["q","Leaf"]]);

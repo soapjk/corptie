@@ -500,8 +500,10 @@ private struct MacOrdinaryMessageCardRegion: View {
                         guard let id = handler.sessionId else { return }
                         if let job = handler.decisionJobId {
                             AppDelegate.shared?.openProcessing(session: id, message: handler.decisionMessageId,
-                                title: handler.title, reason: handler.reason ?? "", jobID: job)
-                        } else { AppTabRouter.shared.openSession(id, source: .userSelection) }
+                                title: handler.title, reason: handler.reason ?? "", jobID: job, sourceSessionID: sessionID)
+                        } else if let destination = AppStateStore.shared.deviceProjects.presentationID(id, from: sessionID) {
+                            AppTabRouter.shared.openSession(destination, source: .userSelection)
+                        }
                     }
                 }
         } resources: {

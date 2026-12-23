@@ -5,7 +5,9 @@ import CorptieClientCore
 
 extension DesktopProjectDirectory {
     func sshStatus(_ host: SSHConnectionResource) -> (text: String, state: DeviceConnectionState?) {
-        if connection(to: .configured(host)) != nil { return (L10n("已连接"), .online) }
+        if connection(to: .configured(host)) != nil {
+            return pages[host.id]?.loaded == true ? (L10n("已连接"), .online) : (L10n("正在同步"), .connecting)
+        }
         if pages[host.id]?.loading == true { return (L10n("正在连接"), .connecting) }
         if intent(host) == .disconnected { return (L10n("已手动断开"), nil) }
         if pages[host.id]?.error != nil { return (L10n("暂时无法连接"), nil) }
@@ -32,9 +34,10 @@ struct ConsoleDeviceFilter: View {
                 status = directory.sshStatus(ssh)
             case .shared:
                 route = .relay
-                status = directory.connection(to: host) == nil ? (L10n("待连接"), nil) : (L10n("已连接"), .online)
+                status = directory.connection(to: host) == nil ? (L10n("待连接"), nil)
+                    : directory.pages[host.id]?.loaded == true ? (L10n("已连接"), .online) : (L10n("正在同步"), .connecting)
             }
-            let error = directory.pages[host.id]?.error ?? directory.pages[DesktopProjectDirectory.chatsKey(host.id)]?.error
+            let error = directory.pages[host.id]?.error ?? directory.pages[DesktopProjectDirectory.archiveKey(host.id)]?.error
             let detail = error.map { status.text + " · " + $0 } ?? status.text
             options.append(.init(id: host.id, name: host.label, icon: host.deviceIcon, detail: detail,
                                  routes: [route], state: status.state))
@@ -97,7 +100,7 @@ struct DesktopDeviceConnection: View {
             if page?.loading == true {
                 ProgressView().controlSize(.small)
             } else {
-                Button(L10n(page?.error == nil ? "连接设备" : "重试连接")) {
+                Button(L10n("连接设备")) {
                     Task { await directory.load(host.id, connect: true) }
                 }
                 .buttonStyle(.corptieLink)
@@ -107,46 +110,20 @@ struct DesktopDeviceConnection: View {
     }
 }
 
-struct DesktopArchiveHeading: View {
-    let host: ProjectDevice
-    let directory: DesktopProjectDirectory
-
+struct DesktopArchivePagination: View {
+    @ObservedObject var directory: DesktopProjectDirectory
     var body: some View {
-        let key = DesktopProjectDirectory.archiveKey(host.id)
-        if directory.connection(to: host) == nil {
-            DesktopDeviceConnection(host: host, directory: directory)
-        } else {
-            HStack(spacing: 6) {
-                ProjectDeviceBadge(name: host.label)
-                Text(L10n("归档 · 只读")).font(.caption).foregroundStyle(.secondary)
-                Spacer(minLength: 0)
-                if directory.pages[key]?.loading == true {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Button { Task { await directory.load(key) } } label: {
-                        Image(systemName: "arrow.clockwise").frame(width: 24, height: 24)
-                    }.buttonStyle(.corptieInline).accessibilityLabel(L10n("刷新归档"))
-                }
-            }
-            .help(L10n("远端仅提供归档摘要，请在对应设备恢复或删除。"))
-            .onAppear {
-                if directory.pages[key] == nil { Task { await directory.load(key) } }
+        ForEach(directory.archiveSources, id: \.self) { host in
+            let key = DesktopProjectDirectory.archiveKey(host)
+            if let page = directory.pages[key], !page.loading, page.cursor != nil {
+                Button(L10n("加载更多")) { Task { await directory.load(key, next: true) } }
+                    .buttonStyle(.corptieLink)
             }
         }
-    }
-}
-
-struct DesktopArchiveSummary: View {
-    let item: ClientSession
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(item.title).font(.body).lineLimit(1)
-            Text(item.summary?.isEmpty == false ? item.summary ?? "" : item.updatedAt)
-                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        .task(id: directory.archiveSources) {
+            for id in directory.archiveSources where directory.pages[DesktopProjectDirectory.archiveKey(id)] == nil {
+                Task { await directory.load(DesktopProjectDirectory.archiveKey(id)) }
+            }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .help([item.title, item.summary, item.updatedAt].compactMap { $0 }.joined(separator: "\n"))
-        .accessibilityElement(children: .combine)
     }
 }

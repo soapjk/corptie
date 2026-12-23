@@ -138,7 +138,7 @@ test("management projections are available to every paired device and mirror the
     assert.ok(Object.values(deleting.actions).every(a => a.available === false && a.reason === "TASK_DELETING"));
     assert.deepEqual((await api.projectManagement(projects, "work:test")).actions, { edit: { available: true, reason: null }, delete: { available: false, reason: "PROJECT_TASK_DELETING" } });
     f.store.db.run("UPDATE logical_sessions SET deletion_status=NULL WHERE session_kind='worker' AND logical_session_id=?", [f.task.id]);
-    assert.deepEqual((await api.projectManagement(projects, "work:test")).project, { id: "work:test", name: "Project", description: "", status: "active" });
+    assert.deepEqual((await api.projectManagement(projects, "work:test")).project, { id: "work:test", name: "Project", description: "", tags: [], status: "active" });
   } finally { await f.close(); }
 });
 
@@ -266,6 +266,14 @@ test("commands dispatch through shared services once, replay receipts and classi
     const project = await api.projectCommand(projects, "work:test", "update", { requestId: "req_work_1", name: "Renamed" });
     assert.deepEqual(project.entityResult, { projectId: "work:test", name: "Renamed" });
     assert.equal(project.kind, "project_update");
+    const updated = await api.projectCommand(projects, "work:test", "update", { requestId: "req_work_tags", tags: [" remote ", "remote"] });
+    assert.equal(updated.status, "completed");
+    assert.deepEqual((await api.projectManagement(projects, "work:test")).project.tags, ["remote"]);
+    const shared = await api.projectManagement({ ...projects, sshWorkspace:true, workspaceOwner:false }, "work:test");
+    assert.equal(shared.actions.delete.available, false);
+    assert.equal(shared.actions.repairLocalState, undefined);
+    await assert.rejects(api.projectCommand(projects, "work:test", "update", { requestId: "req_work_bad_tags", tags: [123] }),
+      { code:"INVALID_PROJECT_COMMAND" });
     f.store.db.run("UPDATE logical_sessions SET deletion_status='deleting' WHERE session_kind='worker' AND logical_session_id=?", [f.task.id]);
     const blocked = await api.projectCommand(projects, "work:test", "delete", { requestId: "req_work_2" });
     assert.equal(blocked.status, "rejected");

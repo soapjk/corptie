@@ -28,9 +28,12 @@ type Row = { id: string }
 // Keep each device's list, error, cursor and request lifetime independent.
 // Filter synchronously during render, before an effect can clean up a removed scope.
 export function useInventory<T extends Row>(devices: Device[], revision: number,
-  read: (d: Device, cursor: string | null) => Promise<Listing<T>>, enabled = true) {
+  read: (d: Device, cursor: string | null) => Promise<Listing<T>>, enabled = true, live = true) {
   const [pages, set] = useState<Map<string, Page<T>>>(new Map())
   const requests = useRef(new Map<string, symbol>())
+  const depth = useRef(new Map<string, number>())
+  const pending = useRef(new Set<string>())
+  const dirty = useRef(new Set<string>())
   const write = useCallback((scope: string, transform: (prev: Page<T>) => Page<T>) => {
     set(old => new Map(old).set(scope, transform(old.get(scope) ?? { items: [] })))
   }, [])
@@ -38,15 +41,31 @@ export function useInventory<T extends Row>(devices: Device[], revision: number,
     const { scope } = device
     const token = Symbol()
     requests.current.set(scope, token)
+    pending.current.add(scope)
     write(scope, prev => ({ ...prev, busy: true, error: undefined }))
     try {
-      const page = await read(device, cursor)
-      if (requests.current.get(scope) !== token) return
-      write(scope, prev => ({ items: combine(cursor ? prev.items : [], page.items),
-        cursor: page.nextCursor === cursor ? null : page.nextCursor }))
+      // Preserve the user's loaded window when an insertion moves page boundaries.
+      let next: string | null = cursor
+      let count = 0
+      const limit = cursor ? 1 : depth.current.get(scope) ?? 1
+      const rows: T[] = []
+      do {
+        const page: Listing<T> = await read(device, next)
+        if (requests.current.get(scope) !== token) return
+        rows.push(...page.items)
+        next = page.nextCursor === next ? null : page.nextCursor
+        count++
+      } while (next && count < limit)
+      depth.current.set(scope, (cursor ? depth.current.get(scope) ?? 1 : 0) + count)
+      write(scope, prev => ({ items: combine(cursor ? prev.items : [], rows), cursor: next }))
     } catch (e) {
       if (requests.current.get(scope) === token)
         write(scope, prev => ({ ...prev, busy: false, error: device.name + ' · ' + explain(e) }))
+    } finally {
+      if (requests.current.get(scope) === token) {
+        pending.current.delete(scope)
+        if (dirty.current.delete(scope)) void fetch(device)
+      }
     }
   }, [read, write])
   const refresh = useCallback(() => {
@@ -55,12 +74,27 @@ export function useInventory<T extends Row>(devices: Device[], revision: number,
   const last = useRef(-1)
   useEffect(() => {
     const keep = new Set(enabled ? devices.map(d => d.scope) : [])
-    for (const scope of requests.current.keys()) if (!keep.has(scope)) requests.current.delete(scope)
+    for (const scope of requests.current.keys()) if (!keep.has(scope)) {
+      requests.current.delete(scope)
+      depth.current.delete(scope)
+      pending.current.delete(scope)
+      dirty.current.delete(scope)
+    }
     set(prev => [...prev.keys()].some(k => !keep.has(k)) ? new Map([...prev].filter(([k]) => keep.has(k))) : prev)
     if (enabled) for (const d of devices)
       if (last.current !== revision || !requests.current.has(d.scope)) void fetch(d)
     last.current = revision
   }, [devices, revision, enabled, fetch])
+  useEffect(() => {
+    if (!enabled || !live) return
+    return window.desktop.onEvent(event => {
+      if (event.kind !== 'inventoryChanged') return
+      const device = devices.find(d => d.scope === event.scope)
+      if (!device) return
+      if (pending.current.has(device.scope)) dirty.current.add(device.scope)
+      else void fetch(device)
+    })
+  }, [devices, enabled, live, fetch])
   useEffect(() => () => requests.current.clear(), [])
   const items = useMemo(() => devices.flatMap(d => pages.get(d.scope)?.items ?? []), [pages, devices])
   function include(row: T) {
@@ -73,6 +107,8 @@ export function useInventory<T extends Row>(devices: Device[], revision: number,
     const scope = scopeOf(id)
     if (!requests.current.has(scope)) return
     requests.current.set(scope, Symbol())
+    pending.current.delete(scope)
+    dirty.current.delete(scope)
     write(scope, prev => ({ ...prev, busy: false, items: change.action === 'archive' ? prev.items.filter(row => row.id !== id) :
       prev.items.map(row => row.id === id ? { ...row, title: change.title } : row) }))
   }

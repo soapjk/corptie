@@ -140,6 +140,7 @@ public struct ClientSession: Codable, Sendable, Identifiable, Equatable {
     public var executionTurn: ConversationExecutionTurn? = nil
     public var hasRunningRequestShadow = false
     public var runningRequestShadowCount = 0
+    public let awaitingStartupBinding: Bool
     public let activeScheduledTaskCount: Int
     public var verificationPause: ClientVerificationPause? = nil
     public let summary: String?
@@ -170,7 +171,7 @@ public struct ClientSession: Codable, Sendable, Identifiable, Equatable {
     public let processingSource: String?
 
     enum CodingKeys: String, CodingKey {
-        case processingSource, sessionPurpose, syncRevision, roleId
+        case processingSource, sessionPurpose, syncRevision, roleId, awaitingStartupBinding
         case archived, lifecycleState, parentLogicalSessionId, routingVersion, bindingId
         case id, logicalSessionId, title, projectId, workerSessionId, sessionKind, executionStatus, activityStatus, summary
         case hasRunningRequestShadow, runningRequestShadowCount, superAgentEnabled, superAgentRevision, activeScheduledTaskCount
@@ -189,6 +190,7 @@ public struct ClientSession: Codable, Sendable, Identifiable, Equatable {
         superAgentEnabled = try container.decodeIfPresent(Bool.self, forKey: .superAgentEnabled)
         superAgentRevision = try container.decodeIfPresent(Int.self, forKey: .superAgentRevision)
         hasRunningRequestShadow = try container.decodeIfPresent(Bool.self, forKey: .hasRunningRequestShadow) ?? false
+        awaitingStartupBinding = try container.decodeIfPresent(Bool.self, forKey: .awaitingStartupBinding) ?? false
         activeScheduledTaskCount = try container.decodeIfPresent(Int.self, forKey: .activeScheduledTaskCount) ?? 0
         runningRequestShadowCount = try container.decodeIfPresent(Int.self, forKey: .runningRequestShadowCount) ?? (hasRunningRequestShadow ? 1 : 0)
         verificationPause = try container.decodeIfPresent(ClientVerificationPause.self, forKey: .verificationPause)

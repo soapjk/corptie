@@ -194,9 +194,11 @@ struct CorptieTaskDetailView: View {
                         if await client.updateWorkerSession(workerSessionId: task.id, coordinationEnabled: enabled) != nil { onRequestReload() }
                         isUpdatingCoordination = false
                     }
-                }, deliveryWorkerSessionID:task.id,deliveryLogicalSessionID:task.logicalSessionId,deliveryRefreshID:String(task.resourceVersion),deliveryAPI:{
-                    ClientWorkerSessionHierarchyAPI(transport:try BackendTransport(endpoint:BackendEndpoint(CorptieAppEnvironment.backendBaseURL)),surface:.local)
-                }, openDeliveryArtifact: { AppTabRouter.shared.openResource($0) }) {
+                }, deliveryWorkerSessionID: ClientWorkspaceScope.parse(task.id)?.resource ?? task.id,
+                deliveryLogicalSessionID: ClientWorkspaceScope.parse(task.id)?.resource ?? task.logicalSessionId,
+                deliveryRefreshID: String(task.resourceVersion), deliveryAPI: {
+                    try DesktopSessionSync.hierarchy(for: task.id)
+                }, openDeliveryArtifact: ClientWorkspaceScope.isScoped(task.id) ? nil : { AppTabRouter.shared.openResource($0) }) {
                 Button { showEdit = true } label: { ConversationDetailHeaderIcon(systemName: "pencil") }
                     .buttonStyle(.corptieInline)
                     .help(L10n("编辑会话"))
@@ -223,7 +225,7 @@ struct CorptieTaskDetailView: View {
                     Button(L10n("Restart"), systemImage: "arrow.clockwise") {
                         backendClient.restart(session: liveSession)
                     }
-                    .disabled(liveSession.actions?.restart?.available != true)
+                    .disabled(!liveSession.canRequestRestart)
                 }
                 Button(task.archived == true ? L10n("恢复会话") : L10n("归档会话"), systemImage: "archivebox") {
                     Task {

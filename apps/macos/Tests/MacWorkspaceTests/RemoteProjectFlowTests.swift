@@ -24,6 +24,12 @@ private actor RemoteRequests {
             (Data(value.utf8), try XCTUnwrap(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)))
         }
         if denied { return try json(#"{"code":"HOST_ACCESS_DENIED"}"#, status: 403) }
+        if path == "/client/v1/sessions/logical:child/child-delivery" {
+            return try json(#"{"logicalSessionId":"logical:child","workerSessionId":"logical:child","parentWorkerSessionId":"logical:saved","title":"Child"}"#)
+        }
+        if path == "/client/v1/sessions/logical:child/startup-recovery" {
+            return try json(#"{"logicalSessionId":"logical:child","workerSessionId":"logical:child","projectId":"p","status":"preparing","canRetry":false}"#)
+        }
         if path == "/client/v1/search" {
             XCTAssertTrue(url.query?.contains("projectId=p") == true)
             XCTAssertFalse(url.query?.contains("workspace") == true)
@@ -42,19 +48,6 @@ private actor RemoteRequests {
               {"id":"active","title":"Active","sessionKind":"assistantChat","executionStatus":"complete","updatedAt":"now"},
               {"id":"shadow","title":"Hidden","sessionKind":"worker","sessionPurpose":"coordinationShadow",
                "archived":true,"executionStatus":"complete","updatedAt":"now"}
-            ],"hasMore":false}
-            """)
-        }
-        if path == "/client/v1/sessions" {
-            return try json("""
-            {"schemaVersion":1,"items":[
-             {"id":"a","logicalSessionId":"logical:shared","title":"Chat","sessionKind":"assistantChat",
-              "lastAgentMessageSequence":4,"lastReadMessageSequence":2,"executionStatus":"complete","updatedAt":"now"},
-             {"id":"b","logicalSessionId":"logical:project","title":"Project Chat","sessionKind":"projectChat",
-              "projectId":"p","executionStatus":"running","updatedAt":"now"},
-             {"id":"c","logicalSessionId":"logical:wrong","title":"Unclassified","sessionKind":"assistantChat",
-              "projectId":"p","executionStatus":"running","updatedAt":"now"},
-             {"id":"d","title":"Missing owner","sessionKind":"assistantChat","executionStatus":"complete","updatedAt":"now"}
             ],"hasMore":false}
             """)
         }
@@ -89,7 +82,7 @@ private actor RemoteRequests {
         if path.hasSuffix("/session-hierarchy") {
             let data = """
             {"schemaVersion":1,"scope":{"projectId":"p","mode":"roots","queryHash":"abc"},
-             "workerSessions":[{"id":"logical:saved","projectId":"p","title":"Existing","logicalSessionId":"logical:saved",
+             "workerSessions":[{"id":"logical:saved","projectId":"p","title":"Existing","logicalSessionId":"logical:saved","currentSessionId":"runtime:saved",
                        "executionStatus":"complete","lifecycleState":"active","updatedAt":"now","archived":false}],
              "ancestors":[],"hasMore":false}
             """
@@ -142,6 +135,15 @@ private actor RemoteRequests {
         var result: [String: Any] = ["schemaVersion": 1, "requestId": id, "status": "completed",
                                      "updatedAt": "now", "sessionId": "source", "kind": "create_task"]
         switch path {
+        case "/client/v1/sessions/logical:saved/update":
+            XCTAssertEqual(input?["titleSessionId"] as? String, "runtime:saved")
+            XCTAssertEqual(input?["title"] as? String, "New title")
+            result["kind"] = "worker_session_update"
+            result["entityResult"] = ["workerSessionId": "logical:saved", "logicalSessionId": "logical:saved"]
+        case "/client/v1/sessions/logical:saved/archive":
+            XCTAssertEqual(input?["archived"] as? Bool, true)
+            result["kind"] = "worker_session_archive"
+            result["entityResult"] = ["logicalSessionId": "logical:saved", "archived": true] as [String: Any]
         case "/client/v1/sessions/logical:thread/update":
             XCTAssertEqual(input?["coordinationEnabled"] as? Bool, true)
             result["sessionId"] = ""
@@ -166,6 +168,31 @@ private actor RemoteRequests {
         return (try JSONSerialization.data(withJSONObject: result),
                 try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
     }
+}
+
+private let savedWorker = #"{"id":"logical:saved","projectId":"p","title":"Existing","currentSessionId":"runtime:saved","executionStatus":"complete","lifecycleState":"active","updatedAt":"now"}"#
+private let savedRuntime = #"{"id":"runtime:saved","workerSessionId":"logical:saved","title":"Existing","sessionKind":"worker","projectId":"p","pinned":true,"lastAgentMessageSequence":6,"lastReadMessageSequence":3,"executionStatus":"complete","updatedAt":"now"}"#
+private let chatRows = """
+             {"id":"a","logicalSessionId":"logical:shared","title":"Chat","sessionKind":"assistantChat",
+              "lastAgentMessageSequence":4,"lastReadMessageSequence":2,"executionStatus":"complete","updatedAt":"now"},
+             {"id":"b","logicalSessionId":"logical:project","title":"Project Chat","sessionKind":"projectChat",
+              "projectId":"p","executionStatus":"running","updatedAt":"now"},
+             {"id":"c","logicalSessionId":"logical:wrong","title":"Unclassified","sessionKind":"assistantChat",
+              "projectId":"p","executionStatus":"running","updatedAt":"now"},
+             {"id":"d","title":"Missing owner","sessionKind":"assistantChat","executionStatus":"complete","updatedAt":"now"}
+             """
+
+private func inventoryFrame(_ revision: Int, after: Int? = nil, workers: String = "", sessions: String = "",
+                            removedWorkers: String = "", removedSessions: String = "") -> String {
+    let projects = after == nil ? #"{"id":"p","name":"Demo","status":"active","updatedAt":"now"}"# : ""
+    return """
+    {"revision":\(revision),"baseRevision":\(after.map(String.init) ?? "null"),"reset":\(after == nil),
+     "upserts":{"projects":[\(projects)],"workerSessions":[\(workers)],"sessions":[\(sessions)]},
+     "deletes":{"projects":[],"workerSessions":[\(removedWorkers)],"sessions":[\(removedSessions)]}}
+    """.replacingOccurrences(of: "\n", with: "")
+}
+private func inventoryDelta(_ frame: String) throws -> ClientInventoryDelta {
+    try JSONDecoder().decode(ClientInventoryDelta.self, from: Data(frame.utf8))
 }
 
 final class RemoteProjectFlowTests: XCTestCase {
@@ -269,7 +296,7 @@ final class RemoteProjectFlowTests: XCTestCase {
         directory.selectDevices([host.id], loadProjects: false)
         XCTAssertTrue(directory.allowsCreation(in: project.id))
         XCTAssertFalse(directory.allowsCreation(in: "p"))
-        await directory.load(DesktopProjectDirectory.chatsKey(host.id))
+        try directory.receive(inventoryDelta(inventoryFrame(1, sessions: chatRows)), on: host.id, route: route)
         let query = UnifiedSearchRequest(query: "Chat", scope: "titles", projectID: project.id)
         let source = try XCTUnwrap(DeviceSearchSource(host: host, route: route, request: query))
         XCTAssertNil(DeviceSearchSource(host: host, route: route,
@@ -281,11 +308,11 @@ final class RemoteProjectFlowTests: XCTestCase {
         XCTAssertEqual(directory.searchTarget(hit, on: host), scope.scopedID("logical:project"))
         let before = store.activeSessions.map(\.id)
         await directory.load(DesktopProjectDirectory.archiveKey(host.id))
-        XCTAssertEqual(directory.archives[host.id]?.map(\.id), ["archived"])
+        XCTAssertEqual(directory.archives[host.id]?.map(\.id), [scope.scopedID("session:1")])
         XCTAssertEqual(store.activeSessions.map(\.id), before)
         XCTAssertTrue(store.state.sessions.isEmpty)
         let principals = await log.principals
-        XCTAssertEqual(principals, Array(repeating: shared.principalId?.uuidString.lowercased(), count: 3))
+        XCTAssertEqual(principals, Array(repeating: shared.principalId?.uuidString.lowercased(), count: 2))
         directory.selectDevices([DesktopProjectDirectory.localID])
         XCTAssertNil(directory.searchTarget(hit, on: host))
         XCTAssertFalse(directory.allowsCreation(in: project.id))
@@ -317,8 +344,8 @@ final class RemoteProjectFlowTests: XCTestCase {
             let route = try base.workspaceTransport(to: host)
             let scope = try XCTUnwrap(route.workspaceScope)
             let project = try directory.insert(.init(host: .shared(host), transport: route, id: "p", name: "Demo"))
-            await directory.load(DesktopProjectDirectory.chatsKey(host.id.uuidString))
-            await directory.load(project.id)
+            try directory.receive(inventoryDelta(inventoryFrame(1, workers: savedWorker, sessions: chatRows)),
+                                  on: host.id.uuidString, route: route)
             let id = scope.scopedID("logical:shared")
             ids.append(id)
             var chat = try XCTUnwrap(store.session(id))
@@ -329,7 +356,8 @@ final class RemoteProjectFlowTests: XCTestCase {
             XCTAssertEqual(chat.lastAgentMessageSequence, 4)
             chat.lastReadMessageSequence = 4
             directory.accept(chat)
-            await directory.load(DesktopProjectDirectory.chatsKey(host.id.uuidString))
+            try directory.receive(inventoryDelta(inventoryFrame(2, after: 1, sessions: chatRows)),
+                                  on: host.id.uuidString, route: route)
             XCTAssertEqual(store.session(id)?.lastReadMessageSequence, 4)
             XCTAssertEqual(store.session(scope.scopedID("logical:project"))?.projectId, project.id)
             XCTAssertNil(store.session(scope.scopedID("logical:wrong")))
@@ -359,7 +387,7 @@ final class RemoteProjectFlowTests: XCTestCase {
         let store = AppStateStore()
         let backend = BackendClient(appState: store)
         let target = RemoteProjectTarget(host: .shared(host), transport: route, id: "p", name: "Demo")
-        _ = try store.deviceProjects.insert(target, created: true)
+        _ = try store.deviceProjects.insert(target)
         let initial = TaskSession.workspace(scope, owner: "logical:thread", project: "p", title: "T",
             role: "remote-agent", updated: "now", status: "complete")
         store.deviceProjects.accept(initial)
@@ -532,8 +560,11 @@ final class RemoteProjectFlowTests: XCTestCase {
         XCTAssertNil(ProjectAccessIssue(URLError(.timedOut)))
         XCTAssertEqual(ProjectAccessIssue(ClientServiceFailure(statusCode: 403, code: "HOST_OPERATION_UNAVAILABLE")), .unsupported)
         await draft.loadWorkspaceOptions(directory: directory, baseURL: base.endpoint.baseURL)
-        await directory.load(project.id)
-        XCTAssertEqual(directory.pages[project.id]?.accessIssue, issue)
+        let api = ClientWorkerSessionHierarchyAPI(transport: route, surface: .pairedDevice)
+        do {
+            _ = try await api.page(projectID: "p", parentLogicalSessionID: nil)
+            XCTFail("Denied hierarchy was returned")
+        } catch { XCTAssertEqual(ProjectAccessIssue(error), issue) }
         let paths = await log.paths
         XCTAssertEqual(paths.count, 2)
         XCTAssertFalse(draft.submissionStarted)
@@ -543,9 +574,8 @@ final class RemoteProjectFlowTests: XCTestCase {
         XCTAssertNil(draft.optionsError)
         XCTAssertTrue(draft.projectCatalog?.workspace?.transport === route)
         XCTAssertEqual(draft.prompt, "unsent")
-        await directory.load(project.id)
-        XCTAssertNil(directory.pages[project.id]?.accessIssue)
-        XCTAssertNil(directory.pages[project.id]?.error)
+        let page = try await api.page(projectID: "p", parentLogicalSessionID: nil)
+        XCTAssertEqual(page.tasks.first?.currentSessionId, "runtime:saved")
     }
 
     @MainActor func testLateOptionsCannotReplaceNewSelectionOfSameProject() async throws {
@@ -600,8 +630,9 @@ final class RemoteProjectFlowTests: XCTestCase {
         XCTAssertNotNil(draft.projectCatalog)
         XCTAssertFalse(draft.projectCatalog === catalog)
         let id = try XCTUnwrap(draft.projectID)
-        await directory.load(id)
-        XCTAssertNil(directory.pages[id]?.error)
+        let active = try directory.route(for: id)
+        _ = try await ClientWorkerSessionHierarchyAPI(transport: active, surface: .pairedDevice)
+            .page(projectID: "p", parentLogicalSessionID: nil)
         let oldPaths = await old.paths, newPaths = await fresh.paths
         XCTAssertEqual(oldPaths.count, 1)
         XCTAssertEqual(newPaths.map { String($0.split(separator: "/").last!) }, ["worker-sessions", "session-hierarchy"])
@@ -828,7 +859,7 @@ final class RemoteProjectFlowTests: XCTestCase {
         }
     }
 
-    @MainActor func testProjectRefreshUsesOneScopedHierarchyReadAndReconcilesRemovedRows() async throws {
+    @MainActor func testInventoryReconcilesBindingsMovesAndRemovalWithoutOpeningProject() async throws {
         let log = RemoteRequests()
         let base = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
             data: { try await log.reply($0) }, bytes: { _ in throw ClientConnectionError.invalidResponse })
@@ -837,23 +868,146 @@ final class RemoteProjectFlowTests: XCTestCase {
         let scope = try XCTUnwrap(route.workspaceScope)
         let store = AppStateStore()
         let directory = store.deviceProjects
-        let project = try directory.insert(.init(host: .shared(host), transport: route, id: "p", name: "Demo"), created: true)
+        let project = try directory.insert(.init(host: .shared(host), transport: route, id: "p", name: "Demo"))
         let old = TaskSession.workspace(scope, owner: "logical:old", project: "p",
             title: "Old", role: "remote-agent", updated: "then", status: "complete")
         directory.accept(old)
         XCTAssertNil(UnifiedCreationContext.resolve(session: old, projectID: "local-project").roleID)
         XCTAssertEqual(UnifiedCreationContext.resolve(session: old, projectID: project.id).roleID, "remote-agent")
-        await directory.load(project.id)
-        XCTAssertNil(directory.pages[project.id]?.error)
+        let key = host.id.uuidString
+        let id = scope.scopedID("logical:saved")
+        try directory.receive(inventoryDelta(inventoryFrame(1, workers: savedWorker, sessions: savedRuntime)), on: key, route: route)
         XCTAssertNil(store.task(scope.scopedID("logical:old")))
         XCTAssertEqual(store.activeSessions.map(\.id), [scope.scopedID("logical:saved")])
         XCTAssertEqual(store.activeSessions.first?.title, "Existing")
         XCTAssertEqual(store.activeSessions.first?.workerSessionId, scope.scopedID("logical:saved"))
-        XCTAssertEqual(store.activeSessions.first?.awaitingStartupBinding, true)
-        XCTAssertNil(store.task(scope.scopedID("logical:saved"))?.currentSessionId)
+        XCTAssertEqual(store.activeSessions.first?.awaitingStartupBinding, false)
+        XCTAssertEqual(store.task(id)?.currentSessionId, id)
+        XCTAssertEqual(store.session(id)?.workspaceSessionID, "runtime:saved")
+        XCTAssertEqual(store.session(id)?.lastReadMessageSequence, 3)
+        XCTAssertEqual(store.session(id)?.pinned, true)
+        XCTAssertEqual(store.outlineTasks.map(\.id), [id])
+        XCTAssertTrue(store.tasks.isEmpty)
+        let moved = savedWorker.replacingOccurrences(of: "Existing", with: "Moved")
+            .replacingOccurrences(of: "}", with: #","parentLogicalSessionId":"logical:parent"}"#)
+        try directory.receive(inventoryDelta(inventoryFrame(2, after: 1, workers: moved)), on: key, route: route)
+        XCTAssertEqual(store.task(id)?.outlineParentID, scope.scopedID("logical:parent"))
+        XCTAssertEqual(store.session(id)?.title, "Moved")
+        XCTAssertEqual(store.session(id)?.lastAgentMessageSequence, 6)
+        XCTAssertThrowsError(try directory.receive(inventoryDelta(inventoryFrame(4, after: 3)), on: key, route: route))
+        let pending = savedWorker.replacingOccurrences(of: #""runtime:saved""#, with: "null")
+        try directory.receive(inventoryDelta(inventoryFrame(3, after: 2, workers: pending)), on: key, route: route)
+        XCTAssertEqual(store.session(id)?.awaitingStartupBinding, true)
+        XCTAssertNil(store.task(id)?.currentSessionId)
+        XCTAssertNil(store.session(id)?.workspaceSessionID)
+        try directory.receive(inventoryDelta(inventoryFrame(4, after: 3, workers: savedWorker, sessions: savedRuntime)), on: key, route: route)
+        XCTAssertEqual(store.session(id)?.awaitingStartupBinding, false)
+        try directory.receive(inventoryDelta(inventoryFrame(5, after: 4, removedWorkers: #""logical:saved""#,
+            removedSessions: #""runtime:saved""#)), on: key, route: route)
+        XCTAssertTrue(store.activeSessions.isEmpty)
+        XCTAssertTrue(store.outlineTasks.isEmpty)
+        await directory.discover(loadProjects: false) { [] }
+        XCTAssertThrowsError(try directory.receive(inventoryDelta(inventoryFrame(6, workers: savedWorker)), on: key, route: route))
+        XCTAssertNil(store.session(id))
         let paths = await log.paths
-        XCTAssertEqual(paths.count, 1)
-        XCTAssertTrue(paths.first?.hasSuffix("/projects/p/session-hierarchy") == true)
+        XCTAssertTrue(paths.isEmpty)
+    }
+
+    @MainActor func testWorkspaceCommandsUseOriginalPrincipalAndNeverRetargetAfterRemoval() async throws {
+        let log = RemoteRequests()
+        let base = BackendTransport(endpoint: try BackendEndpoint(XCTUnwrap(URL(string: "http://127.0.0.1"))),
+            data: { try await log.reply($0) }, bytes: { _ in throw ClientConnectionError.invalidResponse })
+        let device = ClientSharedHost(hostId: UUID(), name: "Test", scope: "workspace", principalId: UUID())
+        let route = try base.workspaceTransport(to: device)
+        let store = AppStateStore()
+        let directory = store.deviceProjects
+        let api = EntityAPIClient(appState: store)
+        try directory.insert(.init(host: .shared(device), transport: route, id: "p", name: "Demo"))
+        try directory.receive(inventoryDelta(inventoryFrame(1, workers: savedWorker, sessions: savedRuntime)),
+                              on: device.id.uuidString, route: route)
+        let id = try XCTUnwrap(store.activeSessions.first?.id)
+        let edit = await api.updateWorkerSession(workerSessionId: id, title: "New title")
+        XCTAssertEqual(edit?.title, "New title")
+        let archive = await api.setTaskArchived(true, workerSessionId: id)
+        XCTAssertEqual(archive?.archived, true)
+        XCTAssertTrue(store.state.tasks.isEmpty)
+        await directory.discover(loadProjects: false) { [] }
+        let stale = await api.updateWorkerSession(workerSessionId: id, title: "Wrong")
+        XCTAssertNil(stale)
+        let principals = await log.principals
+        XCTAssertEqual(principals, Array(repeating: device.principalId?.uuidString.lowercased(), count: 2))
+    }
+
+    @MainActor func testLinkedChildActionsStayOnTheirOriginalDevice() async throws {
+        let log = RemoteRequests()
+        let base = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
+            data: { try await log.reply($0) }, bytes: { _ in throw ClientConnectionError.invalidResponse })
+        let device = ClientSharedHost(hostId: UUID(), name: "Test", scope: "workspace", principalId: UUID())
+        let route = try base.workspaceTransport(to: device)
+        let scope = try XCTUnwrap(route.workspaceScope)
+        let directory = DesktopProjectDirectory()
+        try directory.insert(.init(host: .shared(device), transport: route, id: "p", name: "Demo"))
+        try directory.receive(inventoryDelta(inventoryFrame(1, workers: savedWorker, sessions: savedRuntime)),
+                              on: device.id.uuidString, route: route)
+        let parent = scope.scopedID("logical:saved")
+        let child = try XCTUnwrap(directory.presentationID("logical:child", from: parent))
+        XCTAssertEqual(directory.presentationID("runtime:saved", from: parent), parent)
+        XCTAssertEqual(directory.presentationID("runtime:saved", from: "local"), "runtime:saved")
+        XCTAssertThrowsError(try DesktopSessionSync.startup(for: "logical:child", via: parent, directory: directory))
+        let api = try DesktopSessionSync.hierarchy(for: parent, directory: directory)
+        let delivery = try await api.childDelivery(logicalSessionID: "logical:child")
+        XCTAssertEqual(delivery.parentWorkerSessionId, "logical:saved")
+        let recovery = try DesktopSessionSync.startup(for: child, via: parent, directory: directory)
+        let state = try await recovery.status(workerSessionId: "logical:child")
+        XCTAssertEqual(state.status, "preparing")
+        await directory.discover(loadProjects: false) { [] }
+        XCTAssertNil(directory.presentationID("runtime:saved", from: parent))
+        XCTAssertThrowsError(try DesktopSessionSync.hierarchy(for: parent, directory: directory))
+        XCTAssertThrowsError(try DesktopSessionSync.startup(for: child, via: parent, directory: directory))
+        let principals = await log.principals
+        XCTAssertEqual(principals, Array(repeating: device.principalId?.uuidString.lowercased(), count: 2))
+    }
+
+    @MainActor func testStreamResumesAndCreatesRowWithNoSidebarAction() async throws {
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let cache = ClientInventoryStore(directory: temp)
+        let device = ClientSharedHost(hostId: UUID(), name: "Test", scope: "workspace", principalId: UUID())
+        let endpoint = try BackendEndpoint(XCTUnwrap(URL(string: "http://127.0.0.1")))
+        let base = BackendTransport(endpoint: endpoint, data: { _ in throw ClientConnectionError.invalidResponse },
+            bytes: { request in
+                let url = try XCTUnwrap(request.url)
+                XCTAssertTrue(url.path.hasSuffix("/api/client/v2/events"))
+                XCTAssertEqual(request.value(forHTTPHeaderField: "X-Corptie-Host-Principal"), device.principalId?.uuidString.lowercased())
+                XCTAssertTrue(url.query?.contains("inventoryMode=complete") == true)
+                XCTAssertTrue(url.query?.contains("backgroundTimelineLimit=0") == true)
+                let resumed = url.query?.contains("stateRevision=1") == true
+                let delta = resumed ? inventoryFrame(2, after: 1, workers: savedWorker, sessions: savedRuntime)
+                                    : inventoryFrame(1, sessions: chatRows)
+                let stream = AsyncThrowingStream<Data, Error> { continuation in
+                    continuation.yield(Data("event: inventory-delta\ndata: \(delta)\n\n".utf8))
+                    if !resumed { continuation.finish(throwing: URLError(.networkConnectionLost)) }
+                }
+                return (BackendByteStream(chunks: stream),
+                    try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                                headerFields: ["Content-Type": "text/event-stream"])))
+            })
+        let route = try base.workspaceTransport(to: device)
+        let scope = try XCTUnwrap(route.workspaceScope)
+        let store = AppStateStore()
+        let directory = store.deviceProjects
+        try directory.insert(.init(host: .shared(device), transport: route, id: "p", name: "Demo"))
+        let stream = directory.observeInventory(device.id.uuidString, route: route, cache: cache)
+        defer { stream.cancel() }
+        let key = scope.scopedID("logical:saved")
+        for _ in 0..<200 {
+            if store.session(key) != nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(store.session(key)?.workspaceSessionID, "runtime:saved")
+        XCTAssertEqual(store.activeSessions.count, 3)
+        let cached = try await cache.load(scope: scope.key)
+        XCTAssertEqual(cached?.revision, 2)
     }
 
     @MainActor func testEmptyProjectAndFirstSessionUseNormalDesktopStateWithoutDiscussion() async throws {
@@ -866,10 +1020,10 @@ final class RemoteProjectFlowTests: XCTestCase {
         let store = AppStateStore()
         let directory = store.deviceProjects
         let target = RemoteProjectTarget(host: .shared(device), transport: route, id: "p", name: "Demo")
-        let project = try directory.insert(target, created: true)
+        let project = try directory.insert(target)
         XCTAssertEqual(directory.projects(on: .shared(device)).map(\.id), [project.id])
         XCTAssertEqual(store.project(project.id)?.displayName, "Demo")
-        XCTAssertTrue(directory.expanded.isSuperset(of: [device.id.uuidString, project.id]))
+        XCTAssertTrue(directory.includes(project.id))
         XCTAssertTrue(store.activeSessions.isEmpty)
         XCTAssertTrue(directory.tasks.isEmpty)
         let draft = UnifiedCreationDraft()
@@ -904,11 +1058,11 @@ final class RemoteProjectFlowTests: XCTestCase {
         let other = ClientSharedHost(hostId: UUID(), name: device.name, scope: "workspace", principalId: UUID())
         XCTAssertThrowsError(try directory.insert(.init(host: .shared(other), transport: route, id: "p", name: "Demo")))
         let second = try directory.insert(.init(host: .shared(other), transport: base.workspaceTransport(to: other),
-            id: "p", name: "Demo"), created: true)
+            id: "p", name: "Demo"))
         XCTAssertNotEqual(second.id, project.id)
         let replacement = ClientSharedHost(hostId: device.id, name: device.name, scope: "workspace", principalId: UUID())
         let renewed = try directory.insert(.init(host: .shared(replacement), transport: base.workspaceTransport(to: replacement),
-            id: "p", name: "Demo"), created: true)
+            id: "p", name: "Demo"))
         XCTAssertNotEqual(renewed.id, project.id)
         XCTAssertThrowsError(try directory.route(for: session.id))
         XCTAssertNil(store.session(session.id))

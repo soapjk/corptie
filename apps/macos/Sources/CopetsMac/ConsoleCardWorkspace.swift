@@ -114,7 +114,7 @@ actor ProjectCanvasPlanner {
             let visible = ids.compactMap { next.tasksByID[$0] }.filter {
                 ($0.archived == true) == request.archive && (showAll || $0.title.localizedCaseInsensitiveContains(request.query))
             }
-            guard !visible.isEmpty || (ClientWorkspaceScope.isScoped(projectID) && !request.archive && showAll) else { continue }
+            guard !visible.isEmpty || (!request.archive && showAll) else { continue }
             next.projects.append(project)
             var candidates = request.sort.ordered(visible, id: { $0.id }, title: { $0.title },
                 sortAt: { activity[$0.id] ?? $0.createdAt })
@@ -565,10 +565,8 @@ private struct CompactProjectCard<Content: View>: View {
                 }
                 if let target = AppStateStore.shared.deviceProjects.target(project.id) {
                     ProjectTitleDeviceBadge(target.host.titleDevice)
-                    Button(L10n("加载任务")) {
-                        Task { await AppStateStore.shared.deviceProjects.load(project.id) }
-                    }.buttonStyle(.corptieLink)
-                } else {
+                }
+                Group {
                     Button(action: discuss) {
                         Text(L10n("讨论"))
                             .font(.system(size: 10, weight: isChatSelected ? .semibold : .regular))

@@ -523,10 +523,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         )
     }
 
-    func openProcessing(session: String, message: String?, title: String, reason: String, jobID: String? = nil) {
+    func openProcessing(session: String, message: String?, title: String, reason: String, jobID: String? = nil,
+                        sourceSessionID: String? = nil) {
         openSessionOverview()
         AppTabRouter.shared.processingTarget = ConflictProcessingTarget(sessionID: session, messageID: message,
-            title: title, reason: reason, jobID: jobID)
+            title: title, reason: reason, jobID: jobID, sourceSessionID: sourceSessionID)
     }
 
     private func openSessionOverview() {

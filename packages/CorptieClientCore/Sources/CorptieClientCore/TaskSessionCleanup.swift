@@ -33,6 +33,19 @@ public struct TaskSessionCleanupItem: Decodable, Sendable, Identifiable {
         self.pinned = nil
     }
 
+    // The Mac selection and draft stores use a device-scoped logical ID. The
+    // server stamp still binds the inspected runtime through submit and verify.
+    init(_ item: Self, scope: ClientWorkspaceScope) {
+        workerSessionId = scope.scopedID(item.workerSessionId)
+        logicalSessionId = scope.scopedID(item.logicalSessionId)
+        sessionId = item.sessionId == nil ? nil : logicalSessionId
+        title = item.title
+        state = item.state
+        reason = item.reason
+        stamp = item.stamp
+        pinned = item.pinned
+    }
+
     func retained(_ code: String) -> Self {
         var item = self
         item.state = .retained
@@ -67,6 +80,24 @@ public struct TaskSessionCleanupClient: Sendable {
     public init(transport: BackendTransport, paired: Bool) {
         let api = ClientSessionAPI(transport: transport)
         request = { body, id in try await api.cleanup(body, id: id, paired: paired) }
+    }
+
+    public init(workspace transport: BackendTransport) throws {
+        guard let scope = transport.workspaceScope else { throw ClientConnectionError.invalidCredential }
+        let api = ClientSessionAPI(transport: transport)
+        request = { body, id in
+            let input = try body.map { value in
+                CleanupRequest(projectId: try scope.resourceID(value.projectId),
+                    targets: try value.targets?.map { target in
+                        .init(workerSessionId: try scope.resourceID(target.workerSessionId),
+                              logicalSessionId: try scope.resourceID(target.logicalSessionId), stamp: target.stamp)
+                    }, requestId: value.requestId, verify: value.verify, cursor: value.cursor)
+            }
+            let response = try await api.cleanup(input, id: id, paired: true)
+            return CleanupResponse(requestId: response.requestId,
+                items: response.items.map { TaskSessionCleanupItem($0, scope: scope) },
+                next: response.next, finished: response.finished)
+        }
     }
 
     init(request: @escaping @Sendable (CleanupRequest?, String?) async throws -> CleanupResponse) {

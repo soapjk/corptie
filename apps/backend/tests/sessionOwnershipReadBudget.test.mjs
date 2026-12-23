@@ -68,6 +68,14 @@ test('worker lists and message windows keep a constant ownership read budget as 
     const queries = measure(list, limit);
     assert.equal(queries.length, 1);
     assert.match(queries[0], /JOIN logical_sessions projection_logical/i);
+    const ids = Array.from({length:limit}, (_,i) => i ? 'session:budget-' + i : first.id);
+    const batch = measure(() => {
+      const { items } = seed.listSessionPage({sessionIds:ids, limit});
+      assert.deepEqual(new Set(items.map(row => row.id)), new Set(ids));
+      return items;
+    }, limit);
+    assert.equal(batch.length, 1);
+    assert.match(batch[0], /sessions.id IN \(SELECT value FROM json_each/i);
   }
   for (const read of [
     limit => seed.getItems(first.id, limit),

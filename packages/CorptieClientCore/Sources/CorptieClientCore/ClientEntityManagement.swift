@@ -106,6 +106,7 @@ public struct ClientProjectManagement: Decodable, Sendable {
         public let id: String
         public let name: String
         public let description: String
+        public let tags: [String]?
         public let status: String
     }
     public struct Actions: Decodable, Sendable, Equatable {
@@ -138,6 +139,7 @@ public struct ClientProjectLocalState: Decodable, Sendable, Equatable {
 /// carries the fields the matching macOS action edits.
 public struct ClientWorkerSessionUpdate: Codable, Sendable, Equatable {
     public var titleSessionId: String?
+    public var pinned: Bool?
     public let requestId: String?
     public var title: String?
     public var autoTitleEnabled: Bool?
@@ -148,7 +150,7 @@ public struct ClientWorkerSessionUpdate: Codable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case requestId
         case title
-        case autoTitleEnabled, titleSessionId
+        case autoTitleEnabled, titleSessionId, pinned
         case coordinationEnabled
         case mainRoleId = "mainAgentId"
     }

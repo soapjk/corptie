@@ -9,7 +9,7 @@ const projectors = {
   workerSessions: (row, store, context) => {
     let boundSession = null;
     if (row.legacy_session_id) {
-      const session = store.getSession(row.legacy_session_id);
+      const session = context.bindings.get(row.legacy_session_id);
       if (session && !session.archived && !session.deletedAt && session.sessionKind === "worker"
           && session.workerSessionId === row.id && session.projectId === row.project_id
           && session.sessionPurpose !== "coordinationShadow") {
@@ -19,7 +19,7 @@ const projectors = {
     const executionStatus = boundSession?.executionStatus ?? row.execution_status;
     const hierarchy = context.hierarchySummaries?.get(row.id) ?? null;
     return {
-      id: row.id, workerSessionId: row.id,
+      id: row.id, workerSessionId: row.id, mainAgentId: row.role_id,
       title: row.title,
       projectId: row.project_id,
       sessionPurpose: row.processing_source ? "temporaryProcessing" : "ordinary",
@@ -30,8 +30,10 @@ const projectors = {
       logicalSessionId: row.logical_session_id,
       parentLogicalSessionId: row.parent_logical_session_id ?? null,
       lifecycleState: row.lifecycle_state,
+      autoTitleEnabled: Boolean(row.auto_title_enabled),
+      coordinationEnabled: Boolean(row.coordination_enabled),
       executionStatus,
-      currentSessionId: boundSession ? row.legacy_session_id : null,
+      currentSessionId: boundSession && !boundSession.awaitingStartupBinding ? boundSession.id : null,
       // Presentation-only flags mirrored from the macOS outline (ConsoleScheduledWakeIcon / deleting spinner).
       hasPendingScheduledWake: context.pendingWakeWorkerSessionIds.has(row.id),
       deletionStatus: ["deleting", "delete_failed"].includes(row.deletion_status) ? row.deletion_status : null,
@@ -51,6 +53,7 @@ const projectors = {
       ? { superAgentEnabled: row.superAgentEnabled, superAgentRevision: row.superAgentRevision } : {}),
     ...(row.archived === true ? { archived: true } : {}),
     sessionPurpose: row.sessionPurpose, processingSource: row.processingSource ?? null, workerSessionId: row.workerSessionId ?? null, sessionKind: row.sessionKind, executionStatus: row.executionStatus ?? row.status, executionTurn: row.executionTurn ?? null, verificationPause: context.readVerificationPause?.(row.logicalSessionId ?? row.external?.logicalSessionId ?? row.id) ?? context.readVerificationPause?.(row.id) ?? null,
+    awaitingStartupBinding: row.awaitingStartupBinding === true,
     runningRequestShadowCount: row.runningRequestShadowCount,
     activeScheduledTaskCount: context.schedules.get(row.id)?.activeScheduledTaskCount ?? 0,
     hasRunningRequestShadow: row.hasRunningRequestShadow === true,
@@ -103,6 +106,17 @@ export class ClientInventoryDatabase {
       nextCursor: page.nextCursor ? Buffer.from(JSON.stringify({ version: 1, kind, archived, position: page.nextCursor })).toString("base64url") : null };
   }
 
+  // Use the normal visible-session projection, including ownership and shadow filters.
+  sessionsById(ids) {
+    const result = new Map();
+    for (let i = 0; i < ids.length; i += 100) {
+      const sessionIds = ids.slice(i, i + 100);
+      const { items } = this.store.listSessionPage({ sessionIds, limit: sessionIds.length });
+      for (const item of items) result.set(item.id, item);
+    }
+    return result;
+  }
+
   projectRows(kind, rows) {
     if (rows.length > 100) {
       const result = [];
@@ -111,7 +125,10 @@ export class ClientInventoryDatabase {
     }
     // One wake / read-cursor query per page instead of one per row.
     const context = { readVerificationPause:this.readVerificationPause,pendingWakeWorkerSessionIds: new Set(), messageCursors: new Map(), messageTimes: new Map() };
-    if (kind === "workerSessions") context.hierarchySummaries = this.store.hierarchySummaries?.(rows.map(row => row.id));
+    if (kind === "workerSessions") {
+      context.hierarchySummaries = this.store.hierarchySummaries?.(rows.map(row => row.id));
+      context.bindings = this.sessionsById(rows.map(row => row.legacy_session_id).filter(Boolean));
+    }
     if (kind === "sessions") context.schedules = this.store.sessionScheduleIndicators({ sessionIds: rows.map(row => row.id) });
     if (kind === "workerSessions" && rows.length > 0 && typeof this.store.listWorkerSessionIdsWithPendingScheduledWake === "function") {
       context.pendingWakeWorkerSessionIds = new Set(this.store.listWorkerSessionIdsWithPendingScheduledWake());
@@ -154,9 +171,9 @@ export class ClientInventoryDatabase {
       if (kind) ids[kind].add(row.entityId);
     }
 
+    const changed = this.sessionsById([...ids.sessions]);
     for (const id of ids.sessions) {
-      const page = this.store.listSessionPage({sessionId: id, limit: 1});
-      if (page.items.length) result.upserts.sessions.push(page.items[0]);
+      if (changed.has(id)) result.upserts.sessions.push(changed.get(id));
       else result.deletes.sessions.push(id);
     }
     result.upserts.sessions = this.projectRows("sessions", result.upserts.sessions);

@@ -14,8 +14,8 @@ struct DesktopDeviceCoverage: Equatable {
     let remote: Bool
 }
 
-/// Only the sidebar summaries the user has opened live here. Local State Sync
-/// owns its own revision and must never replace or persist another host's rows.
+/// Device access and the scoped part of AppStateStore. A local State Sync reset
+/// must never replace a different host's inventory or advance its checkpoint.
 @MainActor
 final class DesktopProjectDirectory: ObservableObject {
     struct Page {
@@ -30,16 +30,29 @@ final class DesktopProjectDirectory: ObservableObject {
 
     @Published private(set) var revision: UInt64 = 0
     private(set) var hosts: [ProjectDevice] = []
-    private(set) var expanded = Set<String>()
     private(set) var pages: [String: Page] = [:]
     private(set) var projects: [String: Project] = [:]
     private(set) var tasks: [String: CorptieWorkerSession] = [:]
     private(set) var sessions: [String: TaskSession] = [:]
-    private(set) var archives: [String: [ClientSession]] = [:]
+    private(set) var archives: [String: [TaskSession]] = [:]
+    private(set) var archivedSessions: [String: TaskSession] = [:]
+    private(set) var archiveRevision: UInt64 = 0
+    private var archiveHosts: [String: String] = [:]
+    var archiveSources: [String] { visibleHosts.compactMap { routes[$0.id] == nil ? nil : $0.id } }
+    var visibleArchives: [TaskSession] { archiveSources.flatMap { archives[$0] ?? [] } }
     private(set) var discoveryError: String?
     private var routes: [String: BackendTransport] = [:] {
         didSet {
             guard defaults != nil else { return }
+            for (id, old) in oldValue where routes[id] !== old {
+                inventoryStreams.removeValue(forKey: id)?.cancel()
+                if let scope = old.workspaceScope, routes[id]?.workspaceScope != scope {
+                    Task { try? await ClientInventoryStore.shared.remove(scope: scope.key) }
+                }
+            }
+            for (id, route) in routes where inventoryStreams[id] == nil {
+                inventoryStreams[id] = observeInventory(id, route: route)
+            }
             let scopes = Set(routes.values.compactMap(\.workspaceScope))
             for scope in publishedHosts.keys where !scopes.contains(scope) {
                 publishedHosts.removeValue(forKey: scope)?.cancel()
@@ -51,7 +64,203 @@ final class DesktopProjectDirectory: ObservableObject {
     }
     private var publishedHosts: [ClientWorkspaceScope: Task<Void, Never>] = [:]
 
-    deinit { for task in publishedHosts.values { task.cancel() } }
+    private var inventoryStreams: [String: Task<Void, Never>] = [:]
+    private var inventoryRevisions: [String: Int] = [:]
+    private var runtimeOwners: [String: String] = [:]
+    private var discoveryRetry: Task<Void, Never>?
+
+    deinit {
+        discoveryRetry?.cancel()
+        for task in inventoryStreams.values { task.cancel() }
+        for task in reconnectTasks.values { task.cancel() }
+        for task in publishedHosts.values { task.cancel() }
+    }
+
+    // Keep one stream per authenticated route. Windows and sidebar expansion
+    // never own subscriptions. Route replacement also cancels queued frames.
+    func observeInventory(_ host: String, route: BackendTransport,
+                          cache: ClientInventoryStore = .shared) -> Task<Void, Never> {
+        Task { [weak self] in
+            guard let scope = route.workspaceScope else { return }
+            var checkpoint = self?.inventoryRevisions[host] ?? 0
+            var restored: ClientInventoryDelta?
+            if checkpoint == 0 {
+                restored = try? await cache.load(scope: scope.key)
+                checkpoint = restored?.revision ?? 0
+            }
+            var delay = 1
+            while !Task.isCancelled, self?.routes[host] === route {
+                do {
+                    let stream = ClientEvents(transport: route).subscribeRealtime(
+                        sessionId: nil, stateRevision: checkpoint, backgroundTimelineLimit: 0)
+                    for try await event in stream {
+                        guard !Task.isCancelled, let self, self.routes[host] === route else { return }
+                        guard case .inventory(let delta) = event else { continue }
+                        // Only disclose the cached directory after the target accepts this principal.
+                        try delta.validate(after: checkpoint)
+                        if let restored, !delta.reset { try self.receive(restored, on: host, route: route) }
+                        restored = nil
+                        try self.receive(delta, on: host, route: route)
+                        delay = 1
+                        if delta.reset || delta.revision != checkpoint {
+                            checkpoint = delta.revision
+                            do { try await cache.apply(delta, scope: scope.key) }
+                            catch {
+                                // Losing a disk checkpoint must not stop a healthy live stream.
+                                try? await cache.remove(scope: scope.key)
+                            }
+                        }
+                    }
+                    try Task.checkCancellation()
+                    throw URLError(.networkConnectionLost)
+                } catch {
+                    guard !Task.isCancelled, let self, self.routes[host] === route else { return }
+                    let issue = ProjectAccessIssue(error)
+                    if issue != nil { self.remove(host) }
+                    self.pages[host] = Page(loaded: false, error: issue?.message ?? error.localizedDescription,
+                                            accessIssue: issue, retryable: issue == nil)
+                    self.revision &+= 1
+                    if issue != nil { return }
+                    if error is DecodingError || (error as? ClientConnectionError) != nil {
+                        checkpoint = 0
+                        restored = nil
+                    }
+                }
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                delay = min(60, delay * 2)
+            }
+        }
+    }
+
+    func receive(_ delta: ClientInventoryDelta, on host: String, route: BackendTransport) throws {
+        guard routes[host] === route, let scope = route.workspaceScope else { throw ClientConnectionError.invalidCredential }
+        try delta.validate(after: inventoryRevisions[host] ?? 0)
+        let wasConnected = pages[host]?.loaded == true
+        pages[host] = Page(loaded: true)
+        inventoryRevisions[host] = delta.revision
+        let rows = delta.upserts
+        let removed = delta.deletes
+        if !delta.reset, rows.projects.isEmpty, rows.workerSessions.isEmpty, rows.sessions.isEmpty,
+           removed.projects.isEmpty, removed.sessions.isEmpty, removed.workerSessions.isEmpty {
+            if !wasConnected { revision &+= 1 }
+            return
+        }
+        let key = scope.scopedID
+        var staleProjects = Set(removed.projects.map(key))
+        var stale = Set(removed.workerSessions.map(key))
+        if delta.reset {
+            staleProjects = Set(projectIDs[host] ?? []).subtracting(rows.projects.map { key($0.id) })
+            stale = Set(sessions.keys.filter { $0.hasPrefix(scope.key + ":") })
+        }
+        for id in removed.sessions {
+            if let owner = runtimeOwners[key(id)] { stale.insert(owner) }
+        }
+        for project in rows.projects {
+            var item = upsert(host, scope: scope, id: project.id, project: project,
+                              avatarVersion: project.avatarVersion, first: false)
+            item.status = project.status
+            item.updatedAt = project.updatedAt
+            item.description = project.description ?? ""
+            projects[item.id] = item
+        }
+
+        // Join the two projections by their actual runtime link. An owner ID
+        // is never a substitute for a missing runtime row.
+        var runtime: [String: ClientSession] = [:]
+        for row in rows.sessions {
+            guard let owner = row.logicalSessionId else { continue }
+            if row.archived || row.sessionPurpose == .coordinationShadow {
+                if inventorySessionIDs[key(owner)] == row.id { stale.insert(key(owner)) }
+                continue
+            }
+            if let old = runtimeOwners[key(row.id)], old != key(owner) { stale.insert(old) }
+            runtime[owner] = row
+        }
+        for worker in rows.workerSessions where worker.sessionPurpose != .coordinationShadow {
+            guard let owner = worker.logicalSessionId else { continue }
+            let id = key(owner)
+            if worker.archived { stale.insert(id); continue }
+            guard hostIDs[key(worker.projectId)] == host else { continue }
+            let row = runtime.removeValue(forKey: owner)
+            let bound = row?.id == worker.currentSessionId && row?.workerSessionId == owner
+                && row?.projectId == worker.projectId ? row : nil
+            let previous = sessions[id]
+            let sameBinding = worker.currentSessionId != nil && worker.currentSessionId == (inventorySessionIDs[id] ?? previous?.workspaceSessionID)
+            var value = TaskSession.workspace(scope, owner: owner, project: worker.projectId, title: worker.title,
+                role: bound?.roleId ?? worker.mainAgentId, updated: bound?.updatedAt ?? worker.updatedAt,
+                status: worker.executionStatus, parent: worker.parentLogicalSessionId, existing: sameBinding ? previous : nil,
+                pinned: bound?.pinned ?? previous?.pinned ?? false, activity: bound?.activityStatus ?? previous?.activityStatus)
+            value.sessionPurpose = worker.sessionPurpose
+            value.processingSource = worker.processingSource
+            value.lifecycleState = worker.lifecycleState
+            value.sortAt = worker.sortAt
+            value.hasPendingScheduledWake = worker.hasPendingScheduledWake
+            value.awaitingStartupBinding = worker.currentSessionId?.isEmpty != false
+            if let bound { value.applyDirectoryRow(bound, previous: sameBinding ? previous : nil) }
+            else if sameBinding, let previous { value.keepRuntimeSummary(previous) }
+            value.workspaceSessionID = worker.currentSessionId
+            bindRuntime(worker.currentSessionId, to: id, scope: scope)
+            chatHosts[id] = nil
+            store(value, hierarchy: worker)
+            stale.remove(id)
+        }
+        for (owner, row) in runtime {
+            guard let kind = row.sessionKind.flatMap(SessionKind.init(rawValue:)),
+                  let raw = try? ClientSessionOwnershipContract.requireLogicalID(owner) else { continue }
+            let id = key(raw)
+            let previous = (inventorySessionIDs[id] ?? sessions[id]?.workspaceSessionID) == row.id ? sessions[id] : nil
+            if let project = row.projectId, hostIDs[key(project)] != host { continue }
+            if kind == .worker {
+                guard row.workerSessionId == owner, let project = row.projectId, tasks[id]?.projectId == key(project),
+                      inventorySessionIDs[id] == row.id else { continue }
+            } else {
+                guard row.workerSessionId == nil, row.sessionPurpose == nil || row.sessionPurpose == .ordinary,
+                      (kind == .assistantChat && row.projectId == nil) || (kind == .projectChat && row.projectId != nil)
+                else { continue }
+                tasks[id] = nil
+                chatHosts[id] = host
+            }
+            var value = TaskSession.workspace(scope, owner: raw, project: row.projectId, title: row.title,
+                role: row.roleId, updated: row.updatedAt, status: row.executionStatus,
+                parent: row.parentLogicalSessionId, existing: previous, kind: kind,
+                pinned: row.pinned, activity: row.activityStatus)
+            value.sessionPurpose = row.sessionPurpose
+            value.processingSource = row.processingSource
+            value.lifecycleState = row.lifecycleState
+            value.awaitingStartupBinding = row.awaitingStartupBinding
+            value.applyDirectoryRow(row, previous: previous)
+            bindRuntime(row.id, to: id, scope: scope)
+            if kind == .worker { store(value) } else { sessions[id] = value }
+            stale.remove(id)
+        }
+        if !staleProjects.isEmpty {
+            projectIDs[host]?.removeAll { staleProjects.contains($0) }
+            stale.formUnion(sessions.values.compactMap { staleProjects.contains($0.projectId ?? "") ? $0.id : nil })
+            for id in staleProjects { projects[id] = nil; hostIDs[id] = nil; avatarVersions[id] = nil }
+        }
+        for id in stale {
+            bindRuntime(nil, to: id, scope: scope)
+            chatHosts[id] = nil
+            sessions[id] = nil
+            tasks[id] = nil
+        }
+        let archiveKey = Self.archiveKey(host)
+        if pages[archiveKey] != nil && (delta.reset || !removed.sessions.isEmpty ||
+            rows.workerSessions.contains(where: \.archived) || rows.sessions.contains(where: { $0.logicalSessionId.map { archivedSessions[key($0)] != nil } == true })) {
+            Task { [weak self] in await self?.load(archiveKey) }
+        }
+        revision &+= 1
+        sessionsChanged(delta.reset || !rows.workerSessions.isEmpty || !stale.isEmpty,
+                        delta.reset || !rows.projects.isEmpty || !staleProjects.isEmpty)
+    }
+
+    private func bindRuntime(_ row: String?, to owner: String, scope: ClientWorkspaceScope) {
+        if let old = inventorySessionIDs[owner], old != row, runtimeOwners[scope.scopedID(old)] == owner {
+            runtimeOwners[scope.scopedID(old)] = nil
+        }
+        inventorySessionIDs[owner] = row
+        if let row { runtimeOwners[scope.scopedID(row)] = owner }
+    }
 
     // The backend drops mobile routes when this stream closes, even on app exit.
     private static func publishConnection(_ scope: ClientWorkspaceScope) async {
@@ -156,8 +365,16 @@ final class DesktopProjectDirectory: ObservableObject {
         return route
     }
 
+    // Linked rows can refer to a runtime ID. Never resolve it against another device.
+    func presentationID(_ raw: String, from source: String?) -> String? {
+        guard let source, ClientWorkspaceScope.isScoped(source) else { return raw }
+        guard let scope = try? route(for: source).workspaceScope, !ClientWorkspaceScope.isScoped(raw) else { return nil }
+        let id = scope.scopedID(raw)
+        return runtimeOwners[id] ?? id
+    }
+
     func hostID(for id: String) -> String? {
-        chatHosts[id] ?? hostIDs[sessions[id]?.projectId ?? tasks[id]?.projectId ?? id]
+        chatHosts[id] ?? hostIDs[sessions[id]?.projectId ?? tasks[id]?.projectId ?? id] ?? archiveHosts[id]
     }
 
     func includes(_ id: String) -> Bool {
@@ -189,10 +406,8 @@ final class DesktopProjectDirectory: ObservableObject {
         guard let raw = hit.sessionId else { return nil }
         let id = scope.scopedID(raw)
         if sessions[id] != nil, hostID(for: id) == host.id { return id }
-        return sessions.values.first { session in
-            (session.workspaceSessionID ?? inventorySessionIDs[session.id]) == raw
-                && hostID(for: session.id) == host.id
-        }?.id
+        guard let owner = runtimeOwners[id], hostID(for: owner) == host.id else { return nil }
+        return owner
     }
 
     private func updateSelection(_ ids: Set<String>?) {
@@ -219,7 +434,8 @@ final class DesktopProjectDirectory: ObservableObject {
         for host in visibleHosts {
             // Choosing a scope never grants permission to open a saved SSH route.
             if host.requiresExplicitConnection, routes[host.id] == nil { continue }
-            guard pages[host.id] == nil || (refresh && pages[host.id]?.loading != true) else { continue }
+            guard routes[host.id] == nil, pages[host.id]?.loading != true,
+                  pages[host.id]?.accessIssue == nil || refresh else { continue }
             Task { await load(host.id) }
         }
     }
@@ -231,18 +447,17 @@ final class DesktopProjectDirectory: ObservableObject {
             if routes[host.id] != nil {
                 Task { await load(Self.archiveKey(host.id)) }
             } else if !host.requiresExplicitConnection {
-                // The new connected heading loads its first archive page.
+                // The archive view observes newly connected routes.
                 Task { await load(host.id) }
             }
         }
     }
 
-    static func chatsKey(_ host: String) -> String { "sidebar:chats:" + host }
     static func archiveKey(_ host: String) -> String { "sidebar:archive:" + host }
 
-    private let sessionsChanged: () -> Void
+    private let sessionsChanged: (_ tasks: Bool, _ projects: Bool) -> Void
 
-    init(defaults: UserDefaults? = nil, sessionsChanged: @escaping () -> Void = {}) {
+    init(defaults: UserDefaults? = nil, sessionsChanged: @escaping (Bool, Bool) -> Void = { _, _ in }) {
         self.defaults = defaults
         selection = defaults.map { DeviceScopeSelection.load(from: $0, key: Self.selectionKey) } ?? .init()
         self.sessionsChanged = sessionsChanged
@@ -282,8 +497,22 @@ final class DesktopProjectDirectory: ObservableObject {
             discoveryError = nil
             restoreConfiguredHosts()
             if loadAfterDiscovery { loadVisibleProjects(refresh: refresh) }
+            discoveryRetry?.cancel()
+            discoveryRetry = nil
         } catch is CancellationError { return }
-        catch { discoveryError = error.localizedDescription }
+        catch {
+            discoveryError = error.localizedDescription
+            scheduleDiscovery()
+        }
+    }
+
+    private func scheduleDiscovery() {
+        guard defaults != nil, discoveryRetry == nil else { return }
+        discoveryRetry = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            self?.discoveryRetry = nil
+            await self?.discover()
+        }
     }
 
     func projects(on host: ProjectDevice) -> [Project] {
@@ -320,7 +549,7 @@ final class DesktopProjectDirectory: ObservableObject {
     }
 
     @discardableResult
-    func insert(_ target: RemoteProjectTarget, created: Bool = false) throws -> Project {
+    func insert(_ target: RemoteProjectTarget) throws -> Project {
         let host = target.host
         guard let scope = target.transport.workspaceScope else { throw ClientConnectionError.invalidCredential }
         if case .shared(let device) = host {
@@ -337,13 +566,8 @@ final class DesktopProjectDirectory: ObservableObject {
         }
         let project = upsert(host.id, scope: scope, id: target.id, project: target,
                              avatarVersion: target.avatarVersion, first: true)
-        expanded.insert(host.id)
-        if created {
-            // Let the receipt make an empty project immediately visible.
-            expanded.insert(project.id)
-            pages[project.id] = Page(loaded: true)
-        }
         revision &+= 1
+        sessionsChanged(false, true)
         return project
     }
 
@@ -366,20 +590,23 @@ final class DesktopProjectDirectory: ObservableObject {
 
     private func remove(_ host: String) {
         reconnectTasks.removeValue(forKey: host)?.cancel()
+        if let scope = routes[host]?.workspaceScope {
+            runtimeOwners = runtimeOwners.filter { !$0.key.hasPrefix(scope.key + ":") }
+        }
+        inventoryRevisions[host] = nil
         routes[host] = nil
-        pages[Self.chatsKey(host)] = nil
         pages[Self.archiveKey(host)] = nil
-        archives[host] = nil
+        replaceArchive(nil, on: host)
         let removed = chatHosts.filter { $0.value == host }.keys
         for id in removed {
             chatHosts[id] = nil
             inventorySessionIDs[id] = nil
             sessions[id] = nil
         }
-        if !removed.isEmpty { sessionsChanged() }
         pages[host] = nil
-        expanded.remove(host)
-        removeProjects(Set(projectIDs.removeValue(forKey: host) ?? []))
+        let ids = Set(projectIDs.removeValue(forKey: host) ?? [])
+        removeProjects(ids)
+        if !removed.isEmpty || !ids.isEmpty { sessionsChanged(!ids.isEmpty, !ids.isEmpty) }
     }
 
     private func removeProjects(_ ids: Set<String>) {
@@ -389,24 +616,14 @@ final class DesktopProjectDirectory: ObservableObject {
             hostIDs[id] = nil
             avatarVersions[id] = nil
             pages[id] = nil
-            expanded.remove(id)
         }
         for task in tasks.values where ids.contains(task.projectId) {
             pages[task.id] = nil
             tasks[task.id] = nil
-            expanded.remove(task.id)
         }
-        let previous = sessions.count
         sessions = sessions.filter { !ids.contains($0.value.projectId ?? "") }
         chatHosts = chatHosts.filter { sessions[$0.key] != nil }
         inventorySessionIDs = inventorySessionIDs.filter { sessions[$0.key] != nil }
-        if previous != sessions.count { sessionsChanged() }
-    }
-
-    func toggle(_ id: String) {
-        if !expanded.insert(id).inserted { expanded.remove(id) }
-        else if pages[id]?.loaded != true { Task { await load(id) } }
-        revision &+= 1
     }
 
     func load(_ key: String, next: Bool = false, connect: Bool = false) async {
@@ -434,84 +651,20 @@ final class DesktopProjectDirectory: ObservableObject {
         do {
             if let host = hosts.first(where: { Self.archiveKey($0.id) == key }) {
                 try await loadArchive(on: host.id, cursor: cursor)
-            } else if let host = hosts.first(where: { Self.chatsKey($0.id) == key }) {
-                try await loadChats(on: host.id, cursor: cursor)
             } else if let host = root {
-                let previous = routes[key]
-                let known = Set(projectIDs[key] ?? [])
-                let route: BackendTransport
-                if let cached = routes[key], next || (host.requiresExplicitConnection && !connect) { route = cached }
-                else { route = try await host.connect() }
+                let route = try await host.connect()
                 guard pages[key]?.loadingRequest == request, !Task.isCancelled else { return }
                 guard let scope = route.workspaceScope else { throw ClientConnectionError.invalidCredential }
-                let page = try await ClientInventory(transport: route).projects(cursor: cursor)
-                guard pages[key]?.loadingRequest == request, !Task.isCancelled else { return }
-                guard !page.hasMore || (page.nextCursor != nil && cursor != page.nextCursor) else {
-                    throw ClientConnectionError.invalidResponse
-                }
-                guard previous === routes[key] || routes[key]?.sharesWorkspaceConnection(with: route) == true else { return }
-                if let prior = routes[key], prior.workspaceScope != scope {
-                    let open = expanded.contains(key)
-                    remove(key)
-                    if open { expanded.insert(key) }
-                }
-                if !next, !page.hasMore, previous === routes[key], previous?.workspaceScope == scope {
-                    let stale = known.subtracting(page.items.map { scope.scopedID($0.id) })
-                    projectIDs[key]?.removeAll { stale.contains($0) }
-                    removeProjects(stale)
-                }
+                if let prior = routes[key], prior.workspaceScope != scope { remove(key) }
                 if routes[key]?.sharesWorkspaceConnection(with: route) != true { routes[key] = route }
-                for item in page.items {
-                    _ = upsert(key, scope: scope, id: item.id, project: item,
-                               avatarVersion: item.avatarVersion, first: false)
-                }
-                pages[key] = Page(loaded: true, cursor: page.hasMore ? page.nextCursor : nil)
-                if !next { await load(Self.chatsKey(key)) }
-            } else {
-                let parent = tasks[key]
-                guard let target = target(parent?.projectId ?? key), let scope = target.transport.workspaceScope else {
-                    throw ClientConnectionError.invalidCredential
-                }
-                let owner = try parent.map { try scope.resourceID(parentOwner($0)) }
-                let projectID = scope.scopedID(target.id)
-                let known: [String] = next ? [] : sessions.values.compactMap { session in
-                    session.resolvedSessionKind == .worker && session.projectId == projectID && session.parentLogicalSessionId == parent?.logicalSessionId
-                        ? session.id : nil
-                }
-                let page = try await ClientWorkerSessionHierarchyAPI(transport: target.transport, surface: .pairedDevice)
-                    .page(projectID: target.id, parentLogicalSessionID: owner, cursor: cursor)
-                guard routes[target.host.id] === target.transport, projects[projectID] != nil,
-                      !Task.isCancelled else { return }
-                if !page.hasMore, !known.isEmpty {
-                    let current = Set(page.tasks.filter { !$0.archived && $0.sessionPurpose != .coordinationShadow }.compactMap { $0.logicalSessionId.map(scope.scopedID) })
-                    removeSessions(Set(known).subtracting(current))
-                }
-                for task in page.tasks where !task.archived && task.sessionPurpose != .coordinationShadow {
-                    guard let raw = try? ClientSessionOwnershipContract.requireLogicalID(task.logicalSessionId) else { continue }
-                    let key = scope.scopedID(raw)
-                    let previous = sessions[key]
-                    let rowID = task.currentSessionId
-                    let sameRow = rowID != nil && rowID == (previous?.workspaceSessionID ?? inventorySessionIDs[key])
-                    var session = TaskSession.workspace(scope, owner: raw, project: task.projectId,
-                        title: task.title, role: task.mainAgentId, updated: task.updatedAt, status: task.executionStatus,
-                        parent: task.parentLogicalSessionId, existing: sameRow ? previous : nil)
-                    session.awaitingStartupBinding = rowID?.isEmpty != false
-                    session.sortAt = task.sortAt
-                    session.sessionPurpose = task.sessionPurpose
-                    session.processingSource = task.processingSource
-                    session.hasPendingScheduledWake = task.hasPendingScheduledWake
-                    session.lifecycleState = task.lifecycleState
-                    store(session, hierarchy: task)
-                }
-                pages[key] = Page(loaded: true, cursor: page.hasMore ? page.nextCursor : nil)
-                sessionsChanged()
+                pages[key] = Page(loaded: inventoryRevisions[key] != nil)
             }
         } catch is CancellationError { return }
         catch {
             guard !Task.isCancelled, pages[key]?.loadingRequest == request else { return }
             let issue = ProjectAccessIssue(error)
             if issue == .denied {
-                if let host = hosts.first(where: { Self.archiveKey($0.id) == key }) { archives[host.id] = nil }
+                if let host = hosts.first(where: { Self.archiveKey($0.id) == key }) { remove(host.id) }
                 if routes[key] != nil {
                     remove(key)
                     pages[key] = Page()
@@ -519,6 +672,7 @@ final class DesktopProjectDirectory: ObservableObject {
             }
             pages[key]?.accessIssue = issue
             pages[key]?.error = issue?.message ?? error.localizedDescription
+            if case .shared = root, issue == nil { scheduleDiscovery() }
             if case .configured(let saved) = root, !next {
                 routes[key] = nil
                 let network = (error as? URLError).map {
@@ -533,10 +687,44 @@ final class DesktopProjectDirectory: ObservableObject {
         }
     }
 
-    /// Archived inventory is read-only on a workspace route. Never publish it to
-    /// the active index or give its raw IDs to local restore/delete operations.
+    // Archived rows have their own index. They never participate in the active list.
+    private func replaceArchive(_ rows: [TaskSession]?, on host: String) {
+        guard archives[host] != rows else { return }
+        for row in archives[host] ?? [] {
+            archivedSessions[row.id] = nil
+            archiveHosts[row.id] = nil
+        }
+        archives[host] = rows
+        for row in rows ?? [] {
+            archivedSessions[row.id] = row
+            archiveHosts[row.id] = host
+        }
+        archiveRevision &+= 1
+    }
+
+    func archivedTask(_ id: String) -> CorptieWorkerSession? {
+        guard let row = archivedSessions[id], row.workerSessionId == id, let project = row.projectId else { return nil }
+        return CorptieWorkerSession(logicalSessionId: id, parentLogicalSessionId: row.parentLogicalSessionId,
+            id: id, projectId: project, parentWorkerSessionId: row.parentLogicalSessionId, title: row.title,
+            lifecycleState: row.lifecycleState ?? "done", archived: true, mainRoleId: row.roleId, currentSessionId: id,
+            executionStatus: row.executionStatus, createdAt: row.updatedAt, updatedAt: row.updatedAt)
+    }
+
+    func removeArchivedSession(_ id: String) {
+        guard let host = archiveHosts[id] else { return }
+        replaceArchive(archives[host]?.filter { $0.id != id }, on: host)
+        revision &+= 1
+    }
+
+    static func archive(_ archived: Bool, owner: String, route: BackendTransport) async throws {
+        let request = UUID().uuidString
+        let receipt = try await ClientSessionAPI(transport: route).workerSessionCommand(
+            logicalSessionID: owner, command: .archive, body: ClientWorkerSessionArchive(requestId: request, archived: archived))
+        try receipt.requireCompletion(request, kind: ClientWorkerSessionCommand.archive.kind)
+    }
+
     private func loadArchive(on host: String, cursor: String?) async throws {
-        guard let route = routes[host], route.workspaceScope != nil else {
+        guard let route = routes[host], let scope = route.workspaceScope else {
             throw ClientConnectionError.invalidCredential
         }
         let page = try await ClientInventory(transport: route).sessions(cursor: cursor, archived: true)
@@ -549,82 +737,20 @@ final class DesktopProjectDirectory: ObservableObject {
         var seen = Set(rows.map(\.id))
         for item in page.items where item.archived
             && (item.sessionPurpose ?? .ordinary).isVisibleInSessionList(workerSessionID: item.workerSessionId, processingSource: item.processingSource)
-            && seen.insert(item.id).inserted {
-            rows.append(item)
-        }
-        archives[host] = rows
-        pages[Self.archiveKey(host)] = Page(loaded: true, cursor: page.hasMore ? page.nextCursor : nil)
-    }
-
-    private func loadChats(on host: String, cursor: String?) async throws {
-        guard let route = routes[host], let scope = route.workspaceScope else {
-            throw ClientConnectionError.invalidCredential
-        }
-        let key = Self.chatsKey(host)
-        let page = try await ClientInventory(transport: route).sessions(cursor: cursor)
-        try Task.checkCancellation()
-        guard routes[host] === route else { return }
-        guard !page.hasMore || (page.nextCursor != nil && page.nextCursor != cursor) else {
-            throw ClientConnectionError.invalidResponse
-        }
-        var current = Set<String>()
-        for item in page.items where !item.archived && item.workerSessionId == nil {
+        {
             guard let owner = try? ClientSessionOwnershipContract.requireLogicalID(item.logicalSessionId),
                   let kind = item.sessionKind.flatMap(SessionKind.init(rawValue:)),
-                  (kind == .assistantChat && item.projectId == nil)
-                    || (kind == .projectChat && item.projectId?.isEmpty == false),
-                  item.sessionPurpose == nil || item.sessionPurpose == .ordinary else { continue }
-            let id = scope.scopedID(owner)
-            let previous = sessions[id]
-            guard previous == nil || chatHosts[id] == host else { continue }
-            current.insert(id)
-            if let previous, previous.updatedAt > item.updatedAt { continue }
-            var chat = TaskSession.workspace(scope, owner: owner, project: item.projectId,
-                title: item.title, role: item.roleId, updated: item.updatedAt, status: item.executionStatus,
-                existing: previous, kind: kind)
-            chat.lastMessageAt = item.lastMessageAt
-            chat.sortAt = item.sortAt
-            chat.lastAgentMessageSequence = item.lastAgentMessageSequence
-            chat.lastReadMessageSequence = max(previous?.lastReadMessageSequence ?? 0, item.lastReadMessageSequence)
-            chat.executionTurn = item.executionTurn
-            chat.lifecycleState = item.lifecycleState
-            chat.verificationPause = item.verificationPause
-            chat.activeScheduledTaskCount = item.activeScheduledTaskCount
-            chat.summary = item.summary ?? ""
-            chatHosts[id] = host
-            inventorySessionIDs[id] = item.id
-            sessions[id] = chat
+                  kind == .assistantChat || (kind == .worker && item.workerSessionId == owner),
+                  seen.insert(scope.scopedID(owner)).inserted else { continue }
+            var row = TaskSession.workspace(scope, owner: owner, project: item.projectId, title: item.title,
+                role: item.roleId, updated: item.updatedAt, status: item.executionStatus,
+                parent: item.parentLogicalSessionId, kind: kind, pinned: item.pinned, archived: true)
+            row.lifecycleState = item.lifecycleState
+            row.applyDirectoryRow(item, previous: nil)
+            rows.append(row)
         }
-        if cursor == nil && !page.hasMore {
-            for (id, owner) in chatHosts where owner == host && !current.contains(id) {
-                sessions[id] = nil
-                inventorySessionIDs[id] = nil
-                chatHosts[id] = nil
-            }
-        }
-        pages[key] = Page(loaded: true, cursor: page.hasMore ? page.nextCursor : nil)
-        sessionsChanged()
-    }
-
-    // Only prune rows that were present before a complete, authoritative refresh.
-    // A creation receipt arriving while the page is in flight must survive.
-    private func removeSessions(_ roots: Set<String>) {
-        guard !roots.isEmpty else { return }
-        let children = Dictionary(grouping: sessions.values, by: \.parentLogicalSessionId)
-        var pending = Array(roots)
-        while let id = pending.popLast() {
-            guard let session = sessions.removeValue(forKey: id), let task = session.workerSessionId else { continue }
-            inventorySessionIDs[id] = nil
-            pending.append(contentsOf: (children[id] ?? []).map(\.id))
-            tasks[task] = nil
-            pages[task] = nil
-            expanded.remove(task)
-        }
-    }
-
-    private func parentOwner(_ parent: CorptieWorkerSession) throws -> String {
-        guard let owner = parent.logicalSessionId else { throw ClientConnectionError.invalidResponse }
-        return owner
+        replaceArchive(rows, on: host)
+        pages[Self.archiveKey(host)] = Page(loaded: true, cursor: page.hasMore ? page.nextCursor : nil)
     }
 
     func accept(_ session: TaskSession) {
@@ -634,21 +760,17 @@ final class DesktopProjectDirectory: ObservableObject {
                   session.workerSessionId == nil, (try? route(for: session.id)) != nil else { return }
             sessions[session.id] = session
             revision &+= 1
-            sessionsChanged()
+            sessionsChanged(false, false)
             return
         }
         guard let project = session.projectId, !session.isCoordinationShadow,
               session.workerSessionId == session.id, session.logicalSessionId == session.id,
               let scope = target(project)?.transport.workspaceScope,
               (try? scope.resourceID(session.id)) != nil, sessions[session.id] != session else { return }
-        let isNew = sessions[session.id] == nil
+        bindRuntime(session.workspaceSessionID, to: session.id, scope: scope)
         store(session)
-        if isNew {
-            expanded.insert(project)
-            if pages[project]?.loaded != true { Task { await load(project) } }
-        }
         revision &+= 1
-        sessionsChanged()
+        sessionsChanged(true, false)
     }
 
     private func store(_ session: TaskSession, hierarchy: ClientWorkerSession? = nil) {
@@ -662,11 +784,20 @@ final class DesktopProjectDirectory: ObservableObject {
         item.logicalSessionId = session.logicalSessionId
         item.parentLogicalSessionId = session.parentLogicalSessionId
         item.title = session.title
+        item.projectId = project
+        item.parentWorkerSessionId = session.parentLogicalSessionId
+        item.lifecycleState = session.lifecycleState ?? item.lifecycleState
+        item.hasPendingScheduledWake = session.hasPendingScheduledWake
+        item.mainRoleId = session.roleId
         item.updatedAt = session.updatedAt
         item.executionStatus = session.executionStatus
         if let hierarchy {
-            inventorySessionIDs[session.id] = hierarchy.currentSessionId
             item.hierarchy = hierarchy.hierarchy
+            item.deletionStatus = hierarchy.deletionStatus
+            item.autoTitleEnabled = hierarchy.autoTitleEnabled
+            item.coordinationEnabled = hierarchy.coordinationEnabled
+            item.createdAt = hierarchy.createdAt ?? item.createdAt
+            item.revision = hierarchy.revision ?? item.revision
             item.lifecycleState = hierarchy.lifecycleState
             item.resourceVersion = hierarchy.resourceVersion ?? item.resourceVersion
             item.parentWorkerSessionId = hierarchy.parentWorkerSessionId.flatMap { id in target(project)?.transport.workspaceScope?.scopedID(id) }
@@ -675,23 +806,69 @@ final class DesktopProjectDirectory: ObservableObject {
     }
 }
 
+extension ClientCommandReceipt {
+    @MainActor func requireCompletion(_ request: String, kind expected: String) throws {
+        guard schemaVersion == 1, requestId == request, journalKind == expected else {
+            throw ClientConnectionError.invalidResponse
+        }
+        guard status == "completed" else {
+            throw BackendError.message(errorCode ?? L10n("操作尚未确认，请检查会话状态。"))
+        }
+    }
+}
+
 extension TaskSession {
+    var canRequestRestart: Bool {
+        actions?.restart?.available ?? (ClientWorkspaceScope.isScoped(id) && workerSessionId == id
+            && !awaitingStartupBinding && archived != true && workspaceSessionID != nil)
+    }
+
     static func workspace(_ scope: ClientWorkspaceScope, owner: String, project: String?, title: String,
                           role: String?, updated: String, status: String, parent: String? = nil,
-                          existing: TaskSession? = nil, kind: SessionKind = .worker) -> TaskSession {
+                          existing: TaskSession? = nil, kind: SessionKind = .worker, pinned: Bool = false,
+                          activity: String? = nil, archived: Bool = false) -> TaskSession {
         let id = scope.scopedID(owner)
         var value = TaskSession(logicalSessionId: id, parentLogicalSessionId: parent.map(scope.scopedID),
             id: id, title: title, agent: role ?? "", roleId: role, sessionKind: kind,
             projectId: project.map(scope.scopedID), workerSessionId: kind == .worker ? id : nil,
             status: TaskStatus(rawValue: status) ?? .complete, executionStatus: status,
             readiness: existing?.readiness, notReadyReason: existing?.notReadyReason,
-            progress: 0, summary: "", suggestedOptions: nil, suggestedPrompt: nil, activityStatus: nil,
-            updatedAt: updated, accent: .cyan, archived: false, pinned: false, sortOrder: nil,
+            progress: 0, summary: "", suggestedOptions: nil, suggestedPrompt: nil, activityStatus: activity,
+            updatedAt: updated, accent: .cyan, archived: archived, pinned: pinned, sortOrder: nil,
             capabilities: existing?.capabilities, external: existing?.external, actions: existing?.actions,
             workspaceSessionID: existing?.workspaceSessionID, workspaceConfiguration: existing?.workspaceConfiguration,
             workspaceMode: existing?.workspaceMode)
         value.superAgentEnabled = existing?.superAgentEnabled
         return value
+    }
+
+    mutating func applyDirectoryRow(_ row: ClientSession, previous: TaskSession?) {
+        workspaceSessionID = row.id
+        lastMessageAt = row.lastMessageAt
+        sortAt = row.sortAt ?? sortAt
+        lastAgentMessageSequence = row.lastAgentMessageSequence
+        lastReadMessageSequence = max(previous?.lastReadMessageSequence ?? 0, row.lastReadMessageSequence)
+        executionTurn = row.executionTurn
+        verificationPause = row.verificationPause
+        activeScheduledTaskCount = row.activeScheduledTaskCount
+        summary = row.summary ?? ""
+        routingVersion = row.routingVersion
+        hasRunningRequestShadow = row.hasRunningRequestShadow
+        runningRequestShadowCount = row.runningRequestShadowCount
+        superAgentEnabled = row.superAgentEnabled ?? superAgentEnabled
+    }
+
+    mutating func keepRuntimeSummary(_ previous: TaskSession) {
+        lastMessageAt = previous.lastMessageAt
+        lastAgentMessageSequence = previous.lastAgentMessageSequence
+        lastReadMessageSequence = previous.lastReadMessageSequence
+        executionTurn = previous.executionTurn
+        verificationPause = previous.verificationPause
+        activeScheduledTaskCount = previous.activeScheduledTaskCount
+        summary = previous.summary
+        routingVersion = previous.routingVersion
+        hasRunningRequestShadow = previous.hasRunningRequestShadow
+        runningRequestShadowCount = previous.runningRequestShadowCount
     }
 
     mutating func applyWorkspaceCapabilities(_ result: ClientSessionCapabilities, provider: String? = nil) {

@@ -113,7 +113,7 @@ struct CorptieTaskDeletionConfirmationView: View {
             if let worktree = plan.worktree {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(L10n("关联的专属 Worktree")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                    Text(worktree.path).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    if let path = worktree.path { Text(path).font(.system(.caption, design: .monospaced)).textSelection(.enabled) }
                     Text(worktree.branchName ?? L10n("未知分支")).font(.system(.caption, design: .monospaced))
                 }
                 .padding(10)

@@ -350,10 +350,10 @@ struct CorptieWorkerSessionDeletionRisk: Codable, Equatable, Identifiable {
 }
 
 struct CorptieWorkerSessionDeletionWorktree: Codable, Equatable {
-    let worktreeId: String
-    let path: String
+    let worktreeId: String?
+    let path: String?
     let branchName: String?
-    let isMain: Bool
+    let isMain: Bool?
     let dirty: Bool
     let mergedIntoMain: Bool
     let aheadOfMain: Int

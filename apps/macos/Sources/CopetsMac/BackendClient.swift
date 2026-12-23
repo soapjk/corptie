@@ -931,6 +931,17 @@ final class BackendClient: ObservableObject {
     }
 
     func restart(session: TaskSession) {
+        if ClientWorkspaceScope.isScoped(session.id) {
+            guard session.canRequestRestart, let worker = session.workerSessionId,
+                  sessionCommandController.restartingSessionIds.insert(session.id).inserted else { return }
+            Task {
+                defer { sessionCommandController.restartingSessionIds.remove(session.id) }
+                if !(await EntityAPIClient.shared.restartWorkerSession(workerSessionId: worker)) {
+                    lastError = EntityAPIClient.shared.errorMessage
+                }
+            }
+            return
+        }
         sessionLifecycleController.restart(session: session)
     }
 
@@ -964,6 +975,11 @@ final class BackendClient: ObservableObject {
     }
 
     func delete(session: TaskSession) {
+        if ClientWorkspaceScope.isScoped(session.id), session.awaitingStartupBinding,
+           session.status == .failed, session.workerSessionId == session.id {
+            AppTabRouter.shared.failedWorkerDeletion.send(session.id)
+            return
+        }
         sessionOrganizationController.delete(session: session)
     }
 

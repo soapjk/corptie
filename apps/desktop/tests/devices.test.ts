@@ -91,6 +91,42 @@ class Gateway extends Connection {
   }
 }
 
+test('one inventory listener per selected authorized device, including reconnection and principal rotation', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'corptie-events-'))
+  t.after(() => rm(folder, { recursive:true, force:true }))
+  const streams: { signal: AbortSignal; changed: () => void }[] = []
+  class EventGateway extends Gateway {
+    override workspace(grant: Grant) { return new EventGateway(this.serverID, grant) }
+    override async inventoryEvents(signal: AbortSignal, changed: () => void) {
+      streams.push({ signal, changed })
+      return new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once:true }))
+    }
+  }
+  const gateway = new EventGateway(randomUUID())
+  const grant = { hostId: randomUUID(), principalId: randomUUID(), name: 'Workspace' }
+  gateway.available = [grant, { hostId: randomUUID(), name: 'Read only' }]
+  const updates: string[] = []
+  const directory = new DeviceDirectory(await Remote.create(gateway), folder, s => new Hub(s, () => {}),
+    () => {}, scope => updates.push(scope))
+  t.after(() => directory.close())
+  const all = await directory.list(true)
+  await directory.list(true)
+  assert.equal(streams.length, 2)
+  streams[1].changed()
+  assert.deepEqual(updates, [all.devices[1].scope])
+  await directory.select(['direct'])
+  assert.equal(streams[1].signal.aborted, true)
+  await directory.select(null)
+  assert.equal(streams.length, 3)
+  gateway.available = [{ ...grant, principalId: randomUUID() }]
+  const next = await directory.list(true)
+  assert.equal(streams[2].signal.aborted, true)
+  streams[2].changed()
+  streams[3].changed()
+  assert.notEqual(next.devices[1].scope, all.devices[1].scope)
+  assert.deepEqual(updates, [all.devices[1].scope, next.devices[1].scope])
+})
+
 test('discovery shares in-flight work, isolates same IDs and rotates subscriptions when the principal changes', async t => {
   const folder = await mkdtemp(join(tmpdir(), 'corptie-device-preference-'))
   t.after(() => rm(folder, { recursive: true, force: true }))
@@ -230,7 +266,7 @@ test('filtered project, session, archive and search projections never collide ac
   assert.notEqual(sessions[0].workerSessionId, sessions[1].workerSessionId)
   assert.notEqual(sessions[0].id, sessions[1].id)
   assert.equal(combine(sessions, [child,sessions[0]]).length, 3)
-  assert.equal(sessionRow(a, record, true).summaryOnly, true)
+  assert.equal(sessionRow(a, record, true).summaryOnly, false)
   assert.equal(sessionRow({ ...b, kind: 'direct' }, record, true).summaryOnly, false)
   const result = searchRow(b, { id:'result', kind:'message', title:'x', snippet:'y', sessionId:record.id,
     projectId:record.projectId, resourceId:'message:1' })

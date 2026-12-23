@@ -90,7 +90,24 @@ const writes = [
   /^\/client\/v1\/sessions\/[^/]+\/(messages|message-deliveries|message-queue|cancel-queued-message|stop|worker-sessions|read-receipt|image-uploads|approval|user-input|collaboration-confirmation|composer|update|conversation-commands|preparation|preparation\/[^/]+\/cancel|inspector\/read)$/
 ];
 
-export function workspacePath(method, raw) {
+// A desktop acting on its own enrolled SSH workspace has project management
+// rights. Forwarded device grants retain their narrower operation set.
+const ownerReads = [
+  /^\/client\/v1\/projects\/[^/]+\/local-state$/,
+  /^\/client\/v1\/session-cleanups\/[A-Za-z0-9_-]+$/,
+  /^\/client\/v1\/control\/(?:repositories|automations)(?:\/[^/]+)?$/,
+  /^\/client\/v1\/worktrees\/(?:repositories\/[^/]+(?:\/(?:branches|integration-candidates|integration-jobs))?|jobs\/[^/]+)$/,
+  /^\/client\/v1\/sessions\/[^/]+\/(?:child-deliver(?:y|ies)|integration-acceptance|artifacts)$/
+];
+const ownerWrites = [
+  /^\/client\/v1\/projects\/[^/]+\/(?:delete|repair-local-state)$/,
+  /^\/client\/v1\/session-cleanups(?:\/preview)?$/,
+  /^\/client\/v1\/worktrees\/jobs\/[^/]+\/actions\/retry$/,
+  /^\/client\/v1\/control\/automations(?:\/[^/]+)?$/,
+  /^\/client\/v1\/sessions\/[^/]+\/(?:verification-budgets\/[^/]+\/(?:extend|stop)|integration-acceptance-(?:intents|confirmations)|integration-snapshots|child-acceptance-(?:intents|confirmations)|child-deliver(?:y|ies))$/
+];
+
+export function workspacePath(method, raw, owner = false) {
   if (typeof raw !== "string" || raw.length > 16384 || /[\\#\x00-\x20]/.test(raw)) return false;
   const path = raw.split("?")[0];
   if (path.split("/").some(s => {
@@ -104,7 +121,9 @@ export function workspacePath(method, raw) {
   if (raw === "/client/v1/provider-settings/quotas") return method === "GET";
   if (raw === "/client/v1/provider-settings/quotas/refresh" || raw === "/client/v1/provider-settings/engines/programs") return method === "POST";
   const routes = method === "GET" ? reads : method === "POST" ? writes : [];
-  return routes.some(pattern => pattern.test(path));
+  if (routes.some(pattern => pattern.test(path))) return true;
+  if (!owner) return false;
+  return (method === "GET" ? ownerReads : method === "POST" ? ownerWrites : []).some(pattern => pattern.test(path));
 }
 
 const pick = (headers, names) => Object.fromEntries(names.filter(n => headers[n] !== undefined).map(n => [n, headers[n]]));
