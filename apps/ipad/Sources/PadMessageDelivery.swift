@@ -62,7 +62,8 @@ extension PadWorkspace {
             }
             #endif
             voiceDraft?.removeSubmitted(submittedVoices)
-            if clearsDraft, drafts[displaySessionID] == text,
+            // An image-only draft has no text entry until the first edit.
+            if clearsDraft, (drafts[displaySessionID] ?? "") == text,
                (draftImages[displaySessionID] ?? []).map(\.id) == images.map(\.id),
                (draftMentions[displaySessionID] ?? []).map(\.id) == mentions.map(\.id) {
                 drafts[displaySessionID] = ""; draftImages[displaySessionID] = []; draftMentions[displaySessionID] = []
