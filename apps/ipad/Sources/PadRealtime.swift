@@ -130,6 +130,7 @@ extension PadWorkspace {
         synchronizeTimelineAuthorityScope(connection)
         let generation = UUID()
         let connectionRevision = connection.recoveryRevision
+        let deletions = connection.deviceCommands().deletions
         refreshWorker?.cancel(); refreshWorker = nil
         realtimeGeneration = generation
         realtimeConnected = false
@@ -248,6 +249,8 @@ extension PadWorkspace {
                         // The open page owns its subscription. Background sessions need only their summary.
                         break
                     case .receipt(let receipt):
+                        // SwiftUI may coalesce several pushes into one redraw.
+                        if deletions.matches(connection) { deletions.acceptPushed(receipt) }
                         for creation in creations {
                             creation.acceptPushed(receipt, on: connection, in: self)
                         }

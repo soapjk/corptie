@@ -60,6 +60,12 @@ final class PadWorktreeStore {
         self.notifications = notifications
     }
 
+    func trackDeletion(_ operation: String, connection: PadConnection) {
+        notifications.setScope("\(connection.serverID)|\(connection.address)")
+        notifications.track(operation, kind: "task_delete")
+        notifications.recover(connection: connection)
+    }
+
     var detail: ClientManagedRepositoryDetail?
     var service: ClientDevelopmentServiceStatus?
     var job: ClientWorktreeJob?

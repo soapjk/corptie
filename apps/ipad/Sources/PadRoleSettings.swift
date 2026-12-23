@@ -272,7 +272,7 @@ private struct PadRoleDetail: View {
             }
         }
         .sheet(isPresented: $starting) {
-            PadCreateChatSheet(connection: connection, commands: connection.projectCommands(), initialRoleID: id,
+            PadCreateChatSheet(connection: connection, commands: connection.deviceCommands().chats, initialRoleID: id,
                                onSubmitted: onChatSubmitted)
         }
     }
@@ -297,7 +297,7 @@ private struct PadRoleDetail: View {
                 .background(PadNavigationColors.accent, in: RoundedRectangle(cornerRadius: 12))
         }
         .buttonStyle(.corptieContainer)
-        .disabled(!connection.connected || saving || connection.projectCommands().isBusy)
+        .disabled(!connection.connected || saving || connection.deviceCommands().chats.isBusy)
         .accessibilityIdentifier("settings.role.start")
     }
 

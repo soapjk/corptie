@@ -858,7 +858,7 @@ struct PadProjectOutline: View {
         let name = key.roleID.flatMap { source.controls.roleNames[$0] }
         let title = name ?? key.roleID ?? PadL10n("未绑定 BOT")
         let create: (() -> Void)? = key.roleID.flatMap { id in
-            guard name != nil, source.ready, !source.connection.projectCommands().isBusy else { return nil }
+            guard name != nil, source.ready, !source.connection.deviceCommands().chats.isBusy else { return nil }
             return {
                 source.collapsedBots.remove(key)
                 entity(source, .createChat(roleID: id))
@@ -920,7 +920,11 @@ private struct PadOutlineRow: View {
     private var workersByProject: [String: PadProjectWorkerGroup] { source.rows.workersByProject }
     private var taskMetadata: [String: ClientWorkerSession] { source.rows.taskMetadata }
     private var usesCards: Bool { isPhone && viewMode == "cards" }
-    private var canCreateHere: Bool { source.ready && !entityCommands.isBusy }
+    private var canManageHere: Bool { source.ready && !entityCommands.isBusy }
+    private var deletions: PadEntityCommandState { connection.deviceCommands().deletions }
+    private func canCreate(in projectID: String, parentID: String? = nil) -> Bool {
+        source.ready && connection.deviceCommands().creationBlock(projectID: projectID, parentID: parentID, workspace: workspace) == nil
+    }
     @State private var actionChat: ClientSession?
     @State private var chatTitle = ""
     @State private var renamingChat = false
@@ -1021,22 +1025,23 @@ private struct PadOutlineRow: View {
             requestTaskSessionDeletion(task, session)
         }
         .buttonStyle(.corptieInline)
-        .disabled(task.deletionStatus == "deleting" || !canCreateHere || workspace.cleanup.isPending(task.id)
+        .disabled(task.deletionStatus == "deleting" || !canManageHere || deletions.isBusy || workspace.cleanup.isPending(task.id)
                   || session.logicalSessionId == nil || session.logicalSessionId != task.logicalSessionId)
     }
 
     private func requestTaskSessionDeletion(_ task: ClientWorkerSession, _ session: ClientSession) {
-        guard canCreateHere, task.deletionStatus != "deleting", !workspace.cleanup.isPending(task.id) else { return }
+        guard canManageHere, !deletions.isBusy, task.deletionStatus != "deleting", !workspace.cleanup.isPending(task.id) else { return }
         guard session.workerSessionId == task.id, session.projectId == nil || session.projectId == task.projectId,
               let logicalID = session.logicalSessionId, task.logicalSessionId == logicalID else {
-            entityCommands.notice = "会话绑定已变化，请刷新后再删除。"
+            workspace.deletionIssues[.task(task.id)] = PadL10n("会话绑定已变化，请刷新后再删除。")
             return
         }
+        workspace.deletionIssues[.task(task.id)] = nil
         if session.sessionPurpose == .temporaryProcessing {
             // Quick cleanup excludes integration workers. Always review the host's deletion plan.
             guard let current = workspace.shortcutTaskByID[task.id], current.projectId == task.projectId,
                   let row = workspace.sessionsByID[session.id], current.canRequestConflictDeletion(for: row) else {
-                entityCommands.notice = "冲突处理状态或会话绑定已变化，请刷新后再删除。"
+                workspace.deletionIssues[.task(task.id)] = PadL10n("冲突处理状态或会话绑定已变化，请刷新后再删除。")
                 return
             }
             onEntityRoute(.deleteTask(current))
@@ -1051,7 +1056,8 @@ private struct PadOutlineRow: View {
         workspace.beginCleanup(projectId: task.projectId, items: [
             .init(workerSessionId: task.id, logicalSessionId: logicalID, sessionId: session.id, title: session.title)
         ], connection: connection) { reason in
-            guard scope == connection.automationNotificationScope, canCreateHere, workspace.cleanupScope == nil,
+            guard scope == connection.automationNotificationScope, canManageHere, !deletions.isBusy,
+                  workspace.cleanupScope == nil,
                   let current = workspace.shortcutTaskByID[task.id], current.projectId == task.projectId,
                   current.logicalSessionId == logicalID, current.currentSessionId == session.id,
                   current.deletionStatus != "deleting" else { return false }
@@ -1068,6 +1074,7 @@ private struct PadOutlineRow: View {
         let allowed = isPhone && isActive && source.ready && connection.showsCurrentDevice
             && connection.recoveryBlockedMessage == nil
             && (task == nil ? !modifyingChat : !entityCommands.isBusy && task?.deletionStatus != "deleting"
+                && task.map { deletions.isPending(.task($0.id)) || deletions.isPending(.project($0.projectId)) } != true
                 && task.map { workspace.cleanup.isPending($0.id) } != true)
         return PadSessionSwipe(sessionID: source.key(session.id), options: options, activeID: $activeSwipeID, enabled: allowed) { action in
             switch action {
@@ -1343,6 +1350,9 @@ private struct PadOutlineRow: View {
         let showsAll = source.fullyExpanded.contains(project.id) || hasSearch || showingArchived
         return LazyVStack(alignment: .leading, spacing: 0) {
             projectHeader(project, isExpanded: isExpanded)
+            if let issue = workspace.deletionIssues[.project(project.id)] {
+                Text(issue).font(.caption).foregroundStyle(.secondary).padding(.horizontal, headerPadding)
+            }
             if isExpanded, source.directoryOnly != nil {
                 emptyRow(PadL10n("此设备仅共享项目目录，无法读取会话。"))
             } else if isExpanded, let group = workersByProject[project.id] {
@@ -1448,15 +1458,15 @@ private struct PadOutlineRow: View {
             } label: {
                 Label("新建会话", systemImage: "plus")
             }
-            .disabled(!canCreateHere)
+            .disabled(!canCreate(in: project.id))
             if connection.supportsHostManagement {
                 Divider()
                 Button("批量删除任务会话…", systemImage: "checklist") {
                     workspace.cleanupScope = .init(projectId: project.id, automatic: false)
-                }.disabled(!canCreateHere)
+                }.disabled(!canManageHere || deletions.isPending(.project(project.id)))
                 Button("清理已完成会话…", systemImage: "checkmark.circle") {
                     workspace.cleanupScope = .init(projectId: project.id, automatic: true)
-                }.disabled(!canCreateHere)
+                }.disabled(!canManageHere || deletions.isPending(.project(project.id)))
             }
             Divider()
             Button {
@@ -1464,15 +1474,16 @@ private struct PadOutlineRow: View {
             } label: {
                 Label("编辑", systemImage: "square.and.pencil")
             }
-            .disabled(!canCreateHere)
+            .disabled(!canManageHere || deletions.isPending(.project(project.id)))
             if connection.supportsHostManagement {
                 Divider()
                 Button(role: .destructive) {
+                    workspace.deletionIssues[.project(project.id)] = nil
                     onEntityRoute(.deleteProject(project))
                 } label: {
                     Label("删除", systemImage: "trash")
                 }
-                .disabled(!canCreateHere)
+                .disabled(!canManageHere || deletions.isBusy)
             } else {
                 Text(source.directoryOnly == nil ? "转接授权不含项目删除和批量清理" : "仅共享项目目录")
             }
@@ -1589,6 +1600,10 @@ private struct PadOutlineRow: View {
                 .padding(.trailing, layout.phoneGroup ? PadSessionListRow.phoneGroupInset : ProjectOutlineMetrics.rowSpacing)
                 .padding(.top, layout.phoneGroup ? 10 : 0)
             }
+            if let issue = workspace.deletionIssues[.task(task.id)], !workspace.cleanup.isPending(task.id) {
+                Text(issue).font(.caption).foregroundStyle(.secondary)
+                    .padding(.leading, layout.titleLeadingInset(card: usesCards && session.projectId != nil))
+            }
             if let parentID = hierarchyProjection.footerParentByRowID[task.id],
                let parentTask = hierarchyProjection.taskByID[parentID] {
                 childrenFooter(parentTask)
@@ -1655,6 +1670,8 @@ private struct PadOutlineRow: View {
             ?? .resolve(hasBinding: sessionID != nil, sessionExecutionStatus: session.executionStatus,
                         taskExecutionStatus: task.executionStatus)
         let isDeleting = task.deletionStatus == "deleting"
+        let mutationBlocked = isDeleting || !canManageHere || deletions.isPending(.task(task.id))
+            || deletions.isPending(.project(task.projectId))
         let reclamation = (task.hierarchy?.activity).flatMap {
             ["reclamation", "reclamation_request"].contains($0.phase) ? $0 : nil
         }
@@ -1703,7 +1720,7 @@ private struct PadOutlineRow: View {
             }
             if task.hierarchy?.canCreateChild == true {
                 Button("新建子会话", systemImage: "plus") { createChild(task) }
-                    .disabled(!canCreateHere || task.logicalSessionId == nil)
+                    .disabled(task.logicalSessionId == nil || !canCreate(in: task.projectId, parentID: task.logicalSessionId))
             }
             if let parentID = task.parentLogicalSessionId, let sessionID = workspace.detailSession(parentID)?.id {
                 Button("打开父会话",systemImage:"arrow.turn.up.left") {onOpenSession(sessionID)}
@@ -1713,14 +1730,14 @@ private struct PadOutlineRow: View {
             } label: {
                 Label("重命名", systemImage: "pencil")
             }
-            .disabled(isDeleting || !canCreateHere)
+            .disabled(mutationBlocked)
 
             Button {
                 onEntityRoute(.editTask(task))
             } label: {
                 Label("编辑", systemImage: "square.and.pencil")
             }
-            .disabled(isDeleting || !canCreateHere)
+            .disabled(mutationBlocked)
 
             Button {
                 Task {
@@ -1731,14 +1748,14 @@ private struct PadOutlineRow: View {
             } label: {
                 Label("重启会话", systemImage: "arrow.clockwise")
             }
-            .disabled(isDeleting || !canCreateHere || sessionID == nil || task.logicalSessionId != task.id)
+            .disabled(mutationBlocked || sessionID == nil || task.logicalSessionId != task.id)
 
             Button {
                 toggleTaskArchive(task)
             } label: {
                 Label(task.archived ? PadL10n("恢复会话") : PadL10n("归档会话"), systemImage: "archivebox")
             }
-            .disabled(isDeleting || !canCreateHere)
+            .disabled(mutationBlocked)
 
             Divider()
 
@@ -1762,7 +1779,8 @@ private struct PadOutlineRow: View {
     // MARK: Shared pieces
 
     private func toggleTaskArchive(_ task: ClientWorkerSession) {
-        guard !entityCommands.isBusy, task.deletionStatus != "deleting" else { return }
+        guard canManageHere, task.deletionStatus != "deleting", !deletions.isPending(.task(task.id)),
+              !deletions.isPending(.project(task.projectId)) else { return }
         let willArchive = !task.archived
         Task {
             _ = await entityCommands.run(connection, target: .task(task.logicalSessionId ?? task.id), kind: "task_archive",

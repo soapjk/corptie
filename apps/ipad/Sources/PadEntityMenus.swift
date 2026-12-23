@@ -754,7 +754,6 @@ struct PadDeleteTaskSheet: View {
     let commands: PadEntityCommandState
     let task: ClientWorkerSession
     let cleanupReason: String?
-    let onFinished: () -> Void
 
     @State private var plan: ClientWorkerSessionDeletionPlan?
     @State private var loading = true
@@ -992,7 +991,7 @@ struct PadDeleteTaskSheet: View {
         submitting = true
         deleteNotice = nil
         Task {
-            let receipt = await commands.run(connection, target: .task(task.logicalSessionId ?? task.id), kind: "task_delete", label: "删除会话") { api, requestID in
+            await commands.run(connection, target: .task(task.logicalSessionId ?? task.id), kind: "task_delete", label: "删除会话") { api, requestID in
                 var request = ClientWorkerSessionDeletion(requestId: requestID)
                 request.mode = force ? "force" : "safe"
                 request.deleteWorktree = deleteWorktree
@@ -1007,10 +1006,9 @@ struct PadDeleteTaskSheet: View {
                 return try await api.workerSessionCommand(logicalSessionID: task.logicalSessionId, command: .delete, body: request)
             }
             submitting = false
-            if receipt?.status == "completed" {
-                onFinished()
+            if commands.pending != nil || commands.notice.isEmpty {
                 dismiss()
-            } else if !commands.notice.isEmpty {
+            } else {
                 deleteNotice = commands.notice
             }
         }
@@ -1021,7 +1019,6 @@ struct PadDeleteProjectSheet: View {
     let connection: PadConnection
     let commands: PadEntityCommandState
     let project: ClientProject
-    let onFinished: () -> Void
 
     @State private var submitting = false
     @State private var deleteNotice: String?
@@ -1048,14 +1045,13 @@ struct PadDeleteProjectSheet: View {
                         submitting = true
                         deleteNotice = nil
                         Task {
-                            let receipt = await commands.run(connection, target: .project(project.id), kind: "project_delete", label: "删除项目") { api, requestID in
+                            await commands.run(connection, target: .project(project.id), kind: "project_delete", label: "删除项目") { api, requestID in
                                 try await api.projectCommand(projectId: project.id, command: .delete, body: ClientEntityRequest(requestId: requestID))
                             }
                             submitting = false
-                            if receipt?.status == "completed" {
-                                onFinished()
+                            if commands.pending != nil || commands.notice.isEmpty {
                                 dismiss()
-                            } else if !commands.notice.isEmpty {
+                            } else {
                                 deleteNotice = commands.notice
                             }
                         }

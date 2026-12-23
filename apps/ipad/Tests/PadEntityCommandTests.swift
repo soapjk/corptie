@@ -102,8 +102,8 @@ struct PadEntityCommandTests {
         #expect(EntityProtocol.posts == 1 && EntityProtocol.reads == 1)
     }
 
-    @Test func chatCreationUsesSharedCommandJournalAndRecoversWithoutReposting() async throws {
-        let (state, connection, defaults, name) = try fixture()
+    @Test func chatCreationUsesItsOwnJournalAndRecoversWithoutReposting() async throws {
+        let (state, connection, defaults, name) = try fixture(\.chats)
         defer { defaults.removePersistentDomain(forName: name) }
         EntityProtocol.mode = "drop"
         _ = await state.run(connection, target: .chats, kind: "chat_create", label: "新建 Chat") { api, requestID in
@@ -111,7 +111,7 @@ struct PadEntityCommandTests {
         }
         #expect(EntityProtocol.lastPath == "/client/v1/chats/create")
         #expect(state.pending?.kind == "chat_create")
-        let restored = PadEntityCommandState(connection: connection, defaults: defaults)
+        let restored = PadDeviceCommands(connection: connection, defaults: defaults).chats
         #expect(restored.pending?.target == .chats)
         EntityProtocol.mode = "chat-completed"
         await restored.reconcile(connection)
@@ -120,7 +120,7 @@ struct PadEntityCommandTests {
         #expect(restored.outcome?.result?.sessionId == "session:new")
     }
     @Test func chatCreationFailureReportsHostCodeAndRetainsSingleAttempt() async throws {
-        let (state, connection, defaults, name) = try fixture()
+        let (state, connection, defaults, name) = try fixture(\.chats)
         defer { defaults.removePersistentDomain(forName: name) }
         EntityProtocol.mode = "chat-uncertain"
         await state.run(connection, target: .chats, kind: "chat_create", label: "新建 Chat") { api, requestID in
@@ -129,6 +129,101 @@ struct PadEntityCommandTests {
         #expect(state.pending == nil && state.outcome?.result == nil)
         #expect(state.notice.contains("CHAT_CREATION_UNCERTAIN"))
         #expect(EntityProtocol.posts == 1)
+    }
+
+    private func loseDeletionReply(_ state: PadEntityCommandState, _ connection: PadConnection) async throws -> String {
+        EntityProtocol.mode = "drop"
+        await state.run(connection, target: .task("logical:a"), kind: "task_delete", label: "删除会话") { api, id in
+            try await api.workerSessionCommand(logicalSessionID: "logical:a", command: .delete,
+                                               body: ClientWorkerSessionDeletion(requestId: id))
+        }
+        return try #require(state.pending?.requestID)
+    }
+
+    @Test func legacyDeletionMovesOnceAndRecoversOnReconnectWithoutAnotherPost() async throws {
+        let (state, connection, defaults, name) = try fixture(\.deletions)
+        defer { defaults.removePersistentDomain(forName: name) }
+        let id = try await loseDeletionReply(state, connection)
+        let key = try #require(defaults.dictionaryRepresentation().keys.first { $0.hasPrefix("entityDeletion:") })
+        let oldKey = key.replacingOccurrences(of: "entityDeletion:", with: "entityCommand:")
+        let data = try #require(defaults.data(forKey: key))
+        defaults.set(data, forKey: oldKey)
+        defaults.removeObject(forKey: key)
+
+        let device = PadDeviceCommands(connection: connection, defaults: defaults)
+        #expect(defaults.object(forKey: oldKey) == nil && defaults.data(forKey: key) == data)
+        #expect(device.deletions.pending == state.pending && device.deletions.notice.isEmpty)
+        #expect(!device.chats.isBusy && !device.management.isBusy)
+        let restored = PadDeviceCommands(connection: connection, defaults: defaults).deletions
+        connection.connected = true
+        connection.networkAvailable = false
+        await restored.recover(connection, requestID: id, delays: [.zero])
+        #expect(EntityProtocol.reads == 0)
+        connection.networkAvailable = true
+        EntityProtocol.mode = "forbidden"
+        await restored.recover(connection, requestID: id, delays: [.zero, .zero])
+        #expect(restored.pending?.requestID == id && restored.reconciliationDenied)
+        #expect(EntityProtocol.reads == 1)
+        EntityProtocol.mode = "deletion-complete"
+        await restored.recover(connection, requestID: id, delays: [.zero, .zero])
+        #expect(restored.outcome?.status == "completed" && !restored.isBusy && restored.notice.isEmpty)
+        #expect(EntityProtocol.posts == 1 && EntityProtocol.reads == 2)
+        #expect(EntityProtocol.lastPath == "/client/v1/commands/\(id)")
+        #expect(defaults.object(forKey: key) == nil)
+    }
+
+    @Test func lostDeletionReceiptRequiresExactAuthorizedTargetRead() async throws {
+        let (state, connection, defaults, name) = try fixture(\.deletions)
+        defer { defaults.removePersistentDomain(forName: name) }
+        let request = try await loseDeletionReply(state, connection)
+        EntityProtocol.mode = "missing-denied"
+        await state.reconcile(connection)
+        #expect(state.pending?.requestID == request && state.reconciliationDenied)
+        #expect(EntityProtocol.lastPath == "/client/v1/sessions/logical:a/management")
+        EntityProtocol.mode = "missing-wrong-code"
+        await state.reconcile(connection)
+        #expect(state.pending?.requestID == request && state.outcome == nil)
+        EntityProtocol.mode = "missing-absent"
+        await state.reconcile(connection)
+        #expect(state.pending == nil && state.outcome?.status == "target_absent")
+        #expect(state.notice.isEmpty && EntityProtocol.posts == 1 && EntityProtocol.reads == 6)
+    }
+
+    @Test func hostWithoutFinalReceiptRetainsVisibleTargetAndSelection() async throws {
+        let (state, connection, defaults, name) = try fixture(\.deletions)
+        defer { defaults.removePersistentDomain(forName: name) }
+        _ = try await loseDeletionReply(state, connection)
+        EntityProtocol.mode = "deletion-unconfirmed"
+        await state.reconcile(connection)
+        let result = try #require(state.outcome)
+        #expect(result.status == "target_present" && !state.isBusy)
+        #expect(!state.notice.isEmpty && !state.notice.contains("核对"))
+        #expect(EntityProtocol.posts == 1 && EntityProtocol.reads == 2)
+        let workspace = PadWorkspace(defaults: defaults)
+        workspace.sessions = [try padBoundSession("session:a", logicalID: "logical:a", workerSessionID: "logical:a", projectID: "project:a")]
+        workspace.rebuildGroups()
+        workspace.selection = "session:a"
+        workspace.applyDeletion(result, notice: state.notice, connection: connection)
+        #expect(workspace.deletionIssues[.task("logical:a")] == state.notice && workspace.selection == "session:a")
+    }
+
+    @Test func matchingProjectPushWinsAgainstLostPostAndNeverClearsADifferentTarget() async throws {
+        let (state, connection, defaults, name) = try fixture(\.deletions)
+        defer { defaults.removePersistentDomain(forName: name) }
+        await state.run(connection, target: .project("project:a"), kind: "project_delete", label: "删除项目") { _, id in
+            func completion(_ project: String) throws -> ClientCommandReceipt {
+                try JSONDecoder().decode(ClientCommandReceipt.self, from: Data("""
+                {"schemaVersion":1,"requestId":"\(id)","kind":"project_delete","sessionId":"","status":"completed",
+                 "updatedAt":"now","entityResult":{"projectId":"\(project)"}}
+                """.utf8))
+            }
+            state.acceptPushed(try completion("project:other"))
+            #expect(state.pending?.requestID == id && state.outcome == nil)
+            state.acceptPushed(try completion("project:a"))
+            throw URLError(.networkConnectionLost)
+        }
+        #expect(state.outcome?.status == "completed" && state.notice.isEmpty && !state.isBusy)
+        #expect(PadDeviceCommands(connection: connection, defaults: defaults).deletions.pending == nil)
     }
 
     @Test func pendingProjectCommandPreservesRequestAndEntityID() throws {
@@ -141,7 +236,8 @@ struct PadEntityCommandTests {
         #expect(target == ["project": ["_0": "work:original"]])
     }
 
-    private func fixture() throws -> (PadEntityCommandState, PadConnection, UserDefaults, String) {
+    private func fixture(_ path: KeyPath<PadDeviceCommands, PadEntityCommandState> = \.management) throws
+        -> (PadEntityCommandState, PadConnection, UserDefaults, String) {
         EntityProtocol.reset()
         let name = "pad-entity-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!
@@ -151,7 +247,7 @@ struct PadEntityCommandTests {
             bearerToken: "fixture", configuration: config)
         let connection = PadConnection(transportOverride: transport)
         connection.serverID = "server:a"; connection.address = "https://entity.invalid"
-        return (PadEntityCommandState(connection: connection, defaults: defaults), connection, defaults, name)
+        return (PadDeviceCommands(connection: connection, defaults: defaults)[keyPath: path], connection, defaults, name)
     }
 
     private func archive(_ state: PadEntityCommandState, _ connection: PadConnection) async -> ClientCommandReceipt? {
@@ -169,7 +265,7 @@ struct PadEntityCommandTests {
         let original = Data(#"{"requestID":"saved","kind":"task_archive","target":{"task":{"_0":"task:old"}},"label":"归档会话"}"#.utf8)
         defaults.set(original, forKey: key)
         EntityProtocol.reset()
-        let restored = PadEntityCommandState(connection: connection, defaults: defaults)
+        let restored = PadDeviceCommands(connection: connection, defaults: defaults).management
         #expect(restored.recoveryBlocked && restored.pending?.target == .task("task:old"))
         await restored.reconcile(connection)
         _ = await archive(restored, connection)
@@ -188,7 +284,7 @@ struct PadEntityCommandTests {
         EntityProtocol.mode = "drop"
         _ = await archive(state, connection)
         let pending = try #require(state.pending)
-        let restored = PadEntityCommandState(connection: connection, defaults: defaults)
+        let restored = PadDeviceCommands(connection: connection, defaults: defaults).management
         func completion(_ owner: String) throws -> ClientCommandReceipt {
             let data = try JSONSerialization.data(withJSONObject: [
                 "schemaVersion": 1, "requestId": pending.requestID, "kind": "worker_session_archive",
@@ -199,7 +295,7 @@ struct PadEntityCommandTests {
         }
         restored.acceptPushed(try completion("logical:other"))
         #expect(restored.pending == pending && restored.outcome == nil)
-        #expect(PadEntityCommandState(connection: connection, defaults: defaults).pending == pending)
+        #expect(PadDeviceCommands(connection: connection, defaults: defaults).management.pending == pending)
         restored.acceptPushed(try completion("logical:a"))
         #expect(restored.pending == nil && restored.outcome?.result?.archived == true)
         #expect(EntityProtocol.posts == 1 && EntityProtocol.reads == 0)
@@ -218,18 +314,18 @@ struct PadEntityCommandTests {
         #expect(state.outcome?.result?.archived == true)
         #expect(state.notice == "归档 Task已完成。")
         #expect(EntityProtocol.lastPath == "/client/v1/sessions/logical:a/archive")
-        #expect(PadEntityCommandState(connection: connection, defaults: defaults).pending == nil)
+        #expect(PadDeviceCommands(connection: connection, defaults: defaults).management.pending == nil)
     }
 
     @Test func cleanupWinsRaceWithManualDeletionWithoutLeavingAPendingCommand() async throws {
-        let (state, connection, defaults, name) = try fixture()
+        let (state, connection, defaults, name) = try fixture(\.deletions)
         defer { defaults.removePersistentDomain(forName: name) }
         let receipt = await state.run(connection, target: .task("logical:a"), kind: "task_delete", label: "删除会话") { _, _ in
             throw ClientServiceFailure(statusCode: 404, code: "SESSION_NOT_FOUND")
         }
         #expect(receipt == nil && !state.isBusy)
         #expect(state.notice.contains("回收"))
-        #expect(PadEntityCommandState(connection: connection, defaults: defaults).pending == nil)
+        #expect(PadDeviceCommands(connection: connection, defaults: defaults).deletions.pending == nil)
     }
 
     @Test func conflictDeletionSeparatesPastCleanupFailureFromCurrentBlockingState() throws {
@@ -254,7 +350,7 @@ struct PadEntityCommandTests {
         let receipt = await archive(state, connection)
         #expect(receipt == nil && state.pending == nil && !state.isBusy)
         #expect(state.notice.contains("凭据"))
-        #expect(PadEntityCommandState(connection: connection, defaults: defaults).pending == nil)
+        #expect(PadDeviceCommands(connection: connection, defaults: defaults).management.pending == nil)
         EntityProtocol.mode = "completed"
         _ = await archive(state, connection)
         #expect(EntityProtocol.posts == 2, "a definite pre-dispatch rejection allows a fresh request")
@@ -296,7 +392,7 @@ struct PadEntityCommandTests {
         #expect(EntityProtocol.posts == 1)
 
         // Restart the app: the record survives and reconciliation only reads the receipt.
-        let restored = PadEntityCommandState(connection: connection, defaults: defaults)
+        let restored = PadDeviceCommands(connection: connection, defaults: defaults).management
         #expect(restored.pending == pending)
         EntityProtocol.mode = "dispatching"
         await restored.reconcile(connection)
@@ -321,13 +417,13 @@ struct PadEntityCommandTests {
         EntityProtocol.mode = "unknown"
         await state.reconcile(connection)
         #expect(!state.reconciliationDenied)
-        #expect(state.pending == nil && state.outcome?.status == "unknown")
+        #expect(state.pending == nil && state.outcome?.status == "unconfirmed")
         #expect(state.notice.contains("未重复执行"))
         #expect(EntityProtocol.posts == 1)
     }
 
     @Test func otherConnectionsAreIgnored() async throws {
-        let (state, connection, defaults, name) = try fixture()
+        let (state, connection, defaults, name) = try fixture(\.deletions)
         defer { defaults.removePersistentDomain(forName: name) }
         let other = PadConnection(transportOverride: try await connection.transport())
         other.serverID = "server:b"; other.address = connection.address
@@ -369,6 +465,22 @@ private final class EntityProtocol: URLProtocol, @unchecked Sendable {
         let mode = Self.mode
         switch mode {
         case "forbidden": respond(401, ["code": "INVALID_CREDENTIAL"])
+        case "missing-denied", "missing-wrong-code", "missing-absent":
+            if path.hasPrefix("/client/v1/commands/") { respond(404, ["code": "COMMAND_NOT_FOUND"]) }
+            else if mode == "missing-denied" { respond(403, ["code": "CAPABILITY_UNAVAILABLE"]) }
+            else { respond(404, ["code": mode == "missing-absent" ? "SESSION_NOT_FOUND" : "PROJECT_NOT_FOUND"]) }
+        case "deletion-complete", "deletion-unconfirmed":
+            if path == "/client/v1/sessions/logical:a/management" {
+                respond(200, ["schemaVersion": 1, "logicalSessionId": "logical:a",
+                    "workerSession": ["id": "logical:a", "logicalSessionId": "logical:a", "projectId": "project:a",
+                        "title": "Target", "priority": "medium", "lifecycleState": "done", "archived": false] as [String: Any],
+                    "agents": [], "priorities": ["medium"], "actions": Dictionary(uniqueKeysWithValues:
+                        ["rename", "edit", "restart", "archive", "unarchive", "delete"].map { ($0, ["available": true]) })])
+            } else {
+                respond(200, ["schemaVersion": 1, "requestId": Self.lock.withLock { Self.requestID }, "sessionId": "",
+                    "kind": "worker_session_delete", "status": mode == "deletion-complete" ? "completed" : "unknown",
+                    "updatedAt": "now", "entityResult": ["workerSessionId": "logical:a"]])
+            }
         case "drop":
             client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
         default:

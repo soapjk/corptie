@@ -963,6 +963,17 @@
 "局域网" = "Local network";
 "已断开" = "Disconnected";
 "重新连接" = "Reconnect";
+"设备连接已中断，草稿已保留。" = "Device disconnected. Your draft is still here.";
+"切换项目" = "Switch Project";
+"未收到删除结果，该项目或会话仍存在。" = "No deletion receipt was received. This item still exists.";
+"创建目标已变化，请重新选择。" = "The destination changed. Choose where to create the session again.";
+"当前项目不可用，请切换项目。" = "This project is unavailable. Choose another project.";
+"父会话已变化或无法再创建子会话，请返回项目重新选择。" = "This parent session changed or can no longer have child sessions. Choose another session in the project.";
+"聊天正在创建，可在会话列表中查看进度。" = "A chat is being created. See its progress in the session list.";
+"首条消息过长，请缩短后再发送。" = "Shorten the first message before sending.";
+"删除未完成，原内容仍在。" = "Deletion did not finish. The item is still available.";
+"会话绑定已变化，请刷新后再删除。" = "The session changed. Refresh before deleting it.";
+"冲突处理状态或会话绑定已变化，请刷新后再删除。" = "The conflict or session changed. Refresh before deleting it.";
 "连接主机" = "Connect to host";
 "选择其他主机" = "Choose another host";
 "选择主机" = "Choose a host";

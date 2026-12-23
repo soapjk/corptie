@@ -13,7 +13,7 @@ struct PadTaskCreationTests {
         let defaults: UserDefaults
         let device: PadConnection
         let workspace: PadWorkspace
-        let commands: PadEntityCommandState
+        let commands: PadDeviceCommands
         let task: PadTaskCreationState
 
         init() async throws {
@@ -29,7 +29,7 @@ struct PadTaskCreationTests {
             device.serverID = "server:a"
             device.address = "https://creation.invalid"
             device.connected = true
-            commands = PadEntityCommandState(connection: device, defaults: defaults)
+            commands = PadDeviceCommands(connection: device, defaults: defaults)
             workspace = PadWorkspace(defaults: defaults,
                 messageOutbox: ReliableMessageOutbox(directory: directory, key: SymmetricKey(size: .bits256)))
             workspace.realtimeConnected = true
@@ -54,6 +54,69 @@ struct PadTaskCreationTests {
             defaults.removePersistentDomain(forName: name)
             try? FileManager.default.removeItem(at: directory)
         }
+    }
+
+    @Test(arguments: [false, true])
+    func unrelatedDeletionAllowsExactlyOneCreationAndFirstMessage(chat: Bool) async throws {
+        let f = try await DraftFixture()
+        defer { f.cleanup() }
+        await f.commands.deletions.run(f.device, target: .task("logical:other"), kind: "task_delete",
+                                       label: "删除会话") { _, _ in throw URLError(.networkConnectionLost) }
+        let request = try #require(f.commands.deletions.pending)
+        let item = try f.item(chat: chat)
+        let duplicate = try f.item(chat: chat)
+        #expect(f.workspace.startCreation(item, delays: []))
+        #expect(!f.workspace.startCreation(duplicate, delays: []))
+        await item.waitForCurrentAttempt()
+        #expect(item.phase == .ready && CreationProtocol.posts == 1)
+        let messages = try await f.workspace.messageOutbox.all()
+        #expect(messages.count == 1 && messages.first?.sessionID == (chat ? "logical:chat" : "logical:new"))
+        #expect(f.commands.deletions.pending == request)
+        #expect(f.commands.chats.notice.isEmpty && f.commands.management.notice.isEmpty)
+    }
+
+    @Test func deletingProjectBlocksOnlyItsOwnCreationAndRetry() async throws {
+        let f = try await DraftFixture()
+        defer { f.cleanup() }
+        CreationProtocol.mode = "rejected"
+        let item = try f.item()
+        #expect(f.workspace.startCreation(item, delays: []))
+        await item.waitForCurrentAttempt()
+        #expect(item.phase == .rejected)
+        await f.commands.deletions.run(f.device, target: .project("project:a"), kind: "project_delete",
+                                       label: "删除项目") { _, _ in throw URLError(.networkConnectionLost) }
+        #expect(f.commands.creationBlock(projectID: "project:b", parentID: nil, workspace: f.workspace) == nil)
+        let chat = try f.item(chat: true)
+        #expect(chat.canStart(in: f.workspace))
+        let other = try f.item()
+        #expect(!f.workspace.startCreation(other, delays: []))
+        item.resume(in: f.workspace, delays: [])
+        await item.waitForCurrentAttempt()
+        #expect(item.phase == .rejected && !item.issue.isEmpty && item.prompt == "第一条消息")
+        #expect(CreationProtocol.posts == 1)
+    }
+
+    @Test func childRequiresItsOwnLiveParentAtDispatch() async throws {
+        let f = try await DraftFixture()
+        defer { f.cleanup() }
+        let parent = try JSONDecoder().decode(ClientWorkerSession.self, from: Data("""
+        {"id":"logical:p","logicalSessionId":"logical:p","title":"Parent","projectId":"project:a",
+         "lifecycleState":"in_progress","archived":false,"executionStatus":"completed","updatedAt":"now",
+         "hierarchy":{"version":1,"rootWorkerSessionId":"logical:p","depth":0,"revision":1,
+          "childCount":0,"completedChildCount":0,"activeChildCount":0,"actions":{"createChild":{"available":true}},
+          "acceptance":{"state":"pending"}}}
+        """.utf8))
+        f.workspace.tasks = [parent]
+        func blocked() -> Bool {
+            f.commands.creationBlock(projectID: "project:a", parentID: "logical:p", workspace: f.workspace) != nil
+        }
+        #expect(!blocked())
+        await f.commands.deletions.run(f.device, target: .task(parent.id), kind: "task_delete",
+                                       label: "删除会话") { _, _ in throw URLError(.networkConnectionLost) }
+        #expect(blocked())
+        #expect(f.commands.creationBlock(projectID: "project:a", parentID: nil, workspace: f.workspace) == nil)
+        await f.task.submit(f.device, destinationAvailable: { !blocked() })
+        #expect(f.task.pending == nil && !f.task.notice.isEmpty && CreationProtocol.posts == 0)
     }
 
     @Test func creationImmediatelyAppearsAndDoesNotStealTheNewSelection() async throws {
@@ -162,7 +225,7 @@ struct PadTaskCreationTests {
         #expect(f.workspace.startCreation(item, delays: []))
         f.workspace.selection = "other"
         await item.waitForCurrentAttempt()
-        #expect(f.commands.outcome?.pending.backgroundCreation == true)
+        #expect(f.commands.chats.outcome?.pending.backgroundCreation == true)
         #expect(item.phase == .sendFailed && item.receipt?.sessionID == "session:chat")
         #expect(item.prompt == "第一条消息" && item.images.count == 1)
         #expect(f.workspace.unsavedOutgoingMessages.isEmpty)

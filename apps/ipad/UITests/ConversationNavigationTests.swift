@@ -249,11 +249,12 @@ final class ConversationNavigationTests: XCTestCase {
     }
 
     @MainActor
-    private func launchOutline() -> XCUIApplication {
+    private func launchOutline(lostDeletion: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["CORPTIE_STANDARD_TIMELINE_FIXTURE"] = "1"
         app.launchEnvironment["CORPTIE_OUTLINE_FIXTURE"] = "1"
+        if lostDeletion { app.launchEnvironment["CORPTIE_OUTLINE_LOST_DELETE"] = "1" }
         app.launchArguments += ["-AppleLanguages", "(zh-Hans)"]
         app.launch()
         XCTAssertTrue(app.buttons["project-outline-create"].waitForExistence(timeout: 10))
@@ -386,6 +387,29 @@ final class ConversationNavigationTests: XCTestCase {
         app.buttons["不在项目中工作"].tap()
         app.buttons["返回"].tap()
         XCTAssertTrue(plus.waitForExistence(timeout: 2))
+    }
+
+    @MainActor
+    func testUnrelatedDeletionDoesNotShowABannerOrBlockFirstMessage() {
+        let app = launchOutline(lostDeletion: true)
+        let deletion = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "删除会话")).firstMatch
+        XCTAssertFalse(deletion.exists)
+        XCTAssertFalse(app.buttons["核对"].exists)
+        app.buttons["project-outline-create"].tap()
+        let input = app.descendants(matching: .any)["conversation-composer-input"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 3))
+        XCTAssertFalse(deletion.exists)
+        XCTAssertFalse(app.buttons["核对创建结果"].exists)
+        let send = app.buttons["发送"]
+        XCTAssertFalse(send.isEnabled)
+        input.tap()
+        input.typeText("send during cleanup")
+        XCTAssertTrue(send.wait(for: \.isEnabled, toEqual: true, timeout: 3))
+        send.tap()
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "outline-creation-")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 3))
+        XCTAssertTrue(row.label.contains("send during cleanup"))
+        XCTAssertFalse(deletion.exists)
     }
 
     @MainActor

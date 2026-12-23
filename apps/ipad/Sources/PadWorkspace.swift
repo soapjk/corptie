@@ -1037,6 +1037,30 @@ struct PadAutomationRows {
 final class PadWorkspace {
     let cleanup = TaskSessionCleanup()
     var cleanupScope: TaskSessionCleanupScope?
+    var deletionIssues: [PadEntityCommandState.Target: String] = [:]
+
+    func applyDeletion(_ outcome: PadEntityCommandState.Outcome, notice: String, connection: PadConnection) {
+        let target = outcome.pending.target
+        switch outcome.status {
+        case "target_present", "rejected":
+            deletionIssues[target] = notice
+        case "completed", "target_absent":
+            deletionIssues[target] = nil
+            if let id = selection, let selected = sessionsByID[id] {
+                switch target {
+                case .task(let worker) where selected.workerSessionId == worker: selection = nil
+                case .project(let project) where selected.projectId == project: selection = nil
+                default: break
+                }
+            }
+        default: return
+        }
+        if outcome.status == "target_absent" || outcome.status == "target_present" ||
+           (outcome.status == "completed" && !realtimeConnected) {
+            inventoryDirty = true
+            scheduleRefresh(connection)
+        }
+    }
 
     func cleanupClient(_ connection: PadConnection) async throws -> TaskSessionCleanupClient {
         guard connection.connected, connection.showsCurrentDevice, connection.recoveryBlockedMessage == nil
@@ -1048,8 +1072,12 @@ final class PadWorkspace {
         guard connection.connected, connection.showsCurrentDevice, connection.recoveryBlockedMessage == nil
         else { throw ClientConnectionError.invalidCredential }
         var protected = Set<String>()
+        let deletions = connection.deviceCommands().deletions
         for item in items {
-            guard let id = item.sessionId else { protected.insert(item.id); continue }
+            guard let id = item.sessionId, !deletions.isPending(.task(item.id)) else {
+                protected.insert(item.id)
+                continue
+            }
             let voice = voiceDrafts[connection.automationNotificationScope + "|" + id]
             if drafts[id]?.isEmpty == false || draftImages[id]?.isEmpty == false || draftMentions[id]?.isEmpty == false
                 || voice?.busy == true || voice?.isEmpty == false || pending?.sessionID == id
@@ -1064,6 +1092,7 @@ final class PadWorkspace {
     func beginCleanup(projectId: String, items: [TaskSessionCleanupItem], connection: PadConnection,
                       review: TaskSessionCleanup.Review? = nil) {
         let scope = connection.automationNotificationScope
+        guard !connection.deviceCommands().deletions.isPending(.project(projectId)) else { return }
         cleanup.begin(projectId: projectId, selected: items, open: { [weak self] in
             guard let self, scope == connection.automationNotificationScope else { throw CancellationError() }
             return try await self.cleanupClient(connection)
@@ -1075,9 +1104,15 @@ final class PadWorkspace {
                   sending.contains(where: { $0.sessionId == id && $0.id == self.sessionsByID[id]?.workerSessionId }) else { return }
             self.selection = nil
         }, completed: { [weak self] notice in
-            if notice.deleted + notice.attention > 0, scope == connection.automationNotificationScope {
-                await self?.inventory(connection)
+            guard let self else { return }
+            self.cleanup.dismiss(notice.id)
+            guard scope == connection.automationNotificationScope else { return }
+            var issues = self.deletionIssues
+            for item in notice.items {
+                issues[.task(item.id)] = item.state == .retained ? PadL10n("删除未完成，原内容仍在。") : nil
             }
+            if issues != self.deletionIssues { self.deletionIssues = issues }
+            if notice.deleted + notice.attention > 0 { await self.inventory(connection) }
         })
     }
 
