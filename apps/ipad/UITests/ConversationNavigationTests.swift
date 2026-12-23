@@ -249,11 +249,12 @@ final class ConversationNavigationTests: XCTestCase {
     }
 
     @MainActor
-    private func launchOutline() -> XCUIApplication {
+    private func launchOutline(deviceRows: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["CORPTIE_STANDARD_TIMELINE_FIXTURE"] = "1"
         app.launchEnvironment["CORPTIE_OUTLINE_FIXTURE"] = "1"
+        if deviceRows { app.launchEnvironment["CORPTIE_OUTLINE_DEVICE_ROWS"] = "1" }
         app.launchArguments += ["-AppleLanguages", "(zh-Hans)"]
         app.launch()
         XCTAssertTrue(app.buttons["project-outline-create"].waitForExistence(timeout: 10))
@@ -303,6 +304,37 @@ final class ConversationNavigationTests: XCTestCase {
         XCTAssertTrue(app.buttons["最近更新"].waitForExistence(timeout: 3))
         app.buttons["最近更新"].tap()
         XCTAssertEqual(sort.value as? String, "最近更新")
+    }
+
+    @MainActor
+    func testProjectDeviceNameExpandsInPlaceAndDismissesOnScroll() {
+        let app = launchOutline(deviceRows: true)
+        let header = app.buttons["project-header-project:fixture"]
+        let first = app.buttons["project-device-project:fixture"]
+        let second = app.buttons["project-device-project:device-1"]
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        let titleFrame = header.frame
+        let closed = first.frame
+        XCTAssertEqual(closed.width, 44, accuracy: 1)
+        XCTAssertEqual(closed.height, 44, accuracy: 1)
+        XCTAssertFalse(first.label.isEmpty)
+
+        first.tap()
+        XCTAssertGreaterThan(first.frame.width, closed.width)
+        XCTAssertEqual(first.frame.minX, closed.minX, accuracy: 1)
+        XCTAssertEqual(first.frame.height, closed.height, accuracy: 1)
+        XCTAssertEqual(header.frame, titleFrame)
+        XCTAssertTrue(second.isHittable)
+        second.tap()
+        XCTAssertEqual(first.frame, closed)
+        let expanded = second.frame
+        XCTAssertGreaterThan(expanded.width, closed.width)
+        let scroll = app.scrollViews["project-outline-scroll"]
+        let start = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -54)),
+                    withVelocity: .slow, thenHoldForDuration: 0.15)
+        XCTAssertLessThan(second.frame.minY, expanded.minY - 5)
+        XCTAssertEqual(second.frame.width, closed.width, accuracy: 1)
     }
 
     @MainActor

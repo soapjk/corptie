@@ -58,6 +58,14 @@ private struct OutlineFixture: View {
         workspace.projects = [try! JSONDecoder().decode(ClientProject.self, from: Data("""
             {"id":"project:fixture","name":"示例项目","status":"active","updatedAt":"now"}
             """.utf8))]
+        if ProcessInfo.processInfo.environment["CORPTIE_OUTLINE_DEVICE_ROWS"] == "1" {
+            // Enough projects on one device to scroll even on a full-height iPad.
+            for index in 1...36 {
+                workspace.projects.append(try! JSONDecoder().decode(ClientProject.self, from: Data("""
+                    {"id":"project:device-\(index)","name":"项目 \(index)","status":"active","updatedAt":"now"}
+                    """.utf8)))
+            }
+        }
         workspace.sessions.append(try! JSONDecoder().decode(ClientSession.self, from: Data("""
             {"id":"fixture-row","logicalSessionId":"logical:fixture","sessionKind":"worker",
              "projectId":"project:fixture","workerSessionId":"logical:fixture","title":"已有任务会话",

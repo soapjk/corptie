@@ -499,6 +499,9 @@ public struct CreationProjectButton: View {
             .accessibilityIdentifier("creation-project-button")
             if let device { ProjectTitleDeviceBadge(device) }
         }
+        #if os(iOS)
+        .projectDeviceNameHints()
+        #endif
     }
 }
 

@@ -105,7 +105,8 @@ public struct ProjectTitleDevice: Equatable, Sendable {
 public struct ProjectTitleDeviceBadge: View {
     private let device: ProjectTitleDevice
     #if os(iOS)
-    @State private var showing = false
+    @Environment(\.projectDeviceSelection) private var selection
+    @State private var localSelection: Namespace.ID?
     #endif
 
     public init(_ device: ProjectTitleDevice) {
@@ -113,25 +114,119 @@ public struct ProjectTitleDeviceBadge: View {
     }
 
     public var body: some View {
-        let icon = DeviceBadge(id: device.id, icon: device.icon, side: 20)
         #if os(iOS)
-        Button { showing = true } label: {
-            icon.frame(width: 44, height: 44).contentShape(Rectangle())
-        }
-        .buttonStyle(.corptieContainer)
-        .accessibilityLabel(device.name)
-        .help(device.name)
-        .conversationCard(isPresented: $showing) {
-            Text(verbatim: device.name)
-                .font(.callout).lineLimit(nil).fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 14).padding(.vertical, 10)
-        }
+        ProjectDeviceNameButton(device: device, selection: selection ?? $localSelection)
         #else
-        icon.contentShape(Rectangle())
+        DeviceBadge(id: device.id, icon: device.icon, side: 20)
+            .contentShape(Rectangle())
             .accessibilityHidden(false)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(device.name)
             .help(device.name)
         #endif
+    }
+}
+
+private extension EnvironmentValues {
+    @Entry var projectDeviceSelection: Binding<Namespace.ID?>? = nil
+}
+
+struct ProjectDeviceNameButton: View {
+    let device: ProjectTitleDevice
+    @Binding var selection: Namespace.ID?
+    // The same device can appear beside several different projects.
+    @Namespace private var badge
+    @State private var tap = 0
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var animation: Animation? { reduceMotion ? nil : .easeOut(duration: 0.15) }
+
+    var body: some View {
+        let id = badge
+        let dark = scheme == .dark
+        let icon = DeviceBadge(id: device.id, icon: device.icon, side: 20)
+        Button {
+            tap += 1
+            withAnimation(animation) { selection = id }
+        } label: {
+            Group {
+                if selection == id {
+                    ViewThatFits {
+                        HStack(spacing: 6) {
+                            icon
+                            Text(verbatim: device.name).font(.footnote.weight(.medium)).lineLimit(1)
+                        }
+                        .padding(.leading, 3).padding(.trailing, 10).padding(.vertical, 3)
+                        .foregroundStyle(dark ? Color(red: 0.88, green: 0.87, blue: 1) : Color(red: 0.26, green: 0.25, blue: 0.49))
+                        .background(dark ? Color(red: 0.21, green: 0.20, blue: 0.32) : Color(red: 0.90, green: 0.90, blue: 0.99),
+                                    in: Capsule())
+                        // Keep the icon centered 22 pt from the original leading edge.
+                        .padding(.leading, 9).padding(.trailing, 10)
+                        .fixedSize()
+
+                        icon.frame(width: 44, height: 44)
+                            .anchorPreference(key: ProjectDeviceHintKey.self, value: .bounds) {
+                                ProjectDeviceHintKey.Hint(name: device.name, anchor: $0)
+                            }
+                    }
+                    .task(id: tap) {
+                        do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
+                        if selection == id { withAnimation(animation) { selection = nil } }
+                    }
+                } else {
+                    icon.frame(width: 44, height: 44)
+                }
+            }
+            .frame(height: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.corptieContainer)
+        .accessibilityLabel(device.name)
+        // Use spare space before the outline's spacer (-1), after the title and controls.
+        .layoutPriority(-0.5)
+        .onDisappear { if selection == id { selection = nil } }
+    }
+}
+
+struct ProjectDeviceHintKey: PreferenceKey {
+    struct Hint {
+        let name: String
+        let anchor: Anchor<CGRect>
+    }
+    static var defaultValue: Hint? { nil }
+    static func reduce(value: inout Hint?, nextValue: () -> Hint?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
+public extension View {
+    /// Only the compact alternative contributes an anchor. The surrounding
+    /// column gives a long name room to wrap without resizing the project row.
+    func projectDeviceNameHints(selection: Binding<Namespace.ID?>? = nil) -> some View {
+        environment(\.projectDeviceSelection, selection)
+            .overlayPreferenceValue(ProjectDeviceHintKey.self) { hint in
+                if let hint {
+                    GeometryReader { proxy in
+                        let icon = proxy[hint.anchor]
+                        let width = min(240, proxy.size.width)
+                        let x = min(max(0, icon.midX - width / 2), proxy.size.width - width)
+                        let above = icon.midY > proxy.size.height / 2
+                        Text(verbatim: hint.name)
+                            .font(.footnote.weight(.medium))
+                            .multilineTextAlignment(.center)
+                            .lineLimit(nil)
+                            .foregroundStyle(.background)
+                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .background(Color.primary, in: RoundedRectangle(cornerRadius: 8))
+                            .frame(width: width)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(height: above ? max(0, icon.midY - 16) : nil, alignment: .bottom)
+                            .offset(x: x, y: above ? 0 : icon.midY + 16)
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
+            }
     }
 }
