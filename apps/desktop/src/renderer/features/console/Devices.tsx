@@ -6,7 +6,7 @@ import { includes, toggleDevice, type Device, type Directory, type Selection } f
 import { cn, Field, IconButton } from '../../ui/common'
 
 const notices = {
-  discovery: '共享设备列表暂不可用，已保留选择。请检查直连主机后刷新。',
+  discovery: '设备列表暂不可用，正在恢复连接。',
   authorization: '配对授权已失效，请在设备接入中重新配对。',
   preference: '本次选择已生效，但未能保存到此客户端。'
 }
@@ -30,7 +30,7 @@ function useDirectory(scope: string) {
     } catch {
       if (token === version.current) {
         set(undefined)
-        fail('无法读取设备，请重试。')
+        fail('暂时无法读取设备，正在恢复连接。')
       }
     } finally { if (token === version.current) pending(false) }
   }, [scope])
@@ -42,6 +42,19 @@ function useDirectory(scope: string) {
     return () => { version.current++; window.removeEventListener('online', refresh); off() }
   }, [refresh, load])
   const selected = useMemo(() => directory?.devices.filter(row => includes(directory.selection, row.id)) ?? [], [directory])
+  const retryDelay = useRef(2000)
+  useEffect(() => {
+    if (busy || directory?.error === 'authorization') return
+    if (!error && directory?.error !== 'discovery' && !selected.some(row => !row.online && !row.deferred)) {
+      retryDelay.current = 2000
+      return
+    }
+    const timer = window.setTimeout(() => {
+      retryDelay.current = Math.min(60000, retryDelay.current * 2)
+      refresh()
+    }, retryDelay.current)
+    return () => window.clearTimeout(timer)
+  }, [busy, directory, selected, error, refresh])
   const active = useMemo(() => selected.filter(row => row.online), [selected])
   const issue = error || (directory?.error ? notices[directory.error] : '')
   const direct = selected.find(d => d.kind === 'demo' || d.kind === 'direct')
@@ -58,7 +71,7 @@ export function useDevices() { return useContext(Devices)! }
 
 export function deviceDetail(d: Device) {
   if (d.deferred) return '选择后连接'
-  if (!d.online) return '连接中断，请刷新重试'
+  if (!d.online) return '设备离线'
   if (d.kind === 'demo') return '示例数据 · 未连接主机'
   if (d.kind === 'projects') return '仅读取项目目录'
   if (d.readOnly) return '只读 · 仅提供列表'
@@ -123,11 +136,10 @@ export function DeviceSelector() {
   </Popover.Root>
 }
 export function DeviceNotice() {
-  const { issue, refresh, selected, busy } = useDevices()
+  const { issue, selected } = useDevices()
   const details = selected.filter(d => !d.deferred && (!d.online || d.readOnly))
   if (!issue && !details.length) return null
   return <div className={cn('device-notice', issue && 'warning')} role="status">
     {issue}{details.map(d => <p key={d.id}>{d.name} · {deviceDetail(d)}</p>)}
-    {(issue || selected.some(d => !d.online)) && <button disabled={busy} onClick={refresh}>刷新设备</button>}
   </div>
 }

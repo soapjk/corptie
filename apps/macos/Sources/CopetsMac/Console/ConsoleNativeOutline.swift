@@ -154,7 +154,6 @@ struct ConsoleOutlinePresentationStamp: Equatable {
     var sidebarVersion: UInt64 = 0
     var processingProjectIDs: Set<String> = []
     var expandedProjects: Set<String> = []
-    var expandedDevices: Set<String> = []
     var deviceSelection: Set<String>? = nil
 }
 

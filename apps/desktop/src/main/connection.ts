@@ -171,6 +171,45 @@ export class Connection {
   async call(path: string, body?: unknown) {
     return this.json(path, body, await this.access())
   }
+  // The event stream carries invalidations only. Existing authenticated list
+  // requests remain the source of rows and of per-session authorization.
+  async inventoryEvents(signal: AbortSignal, changed: () => void) {
+    if (this.relay && !this.relay.grant.principalId) throw new Error('CAPABILITY_UNSUPPORTED')
+    const authorization = 'Bearer ' + await this.access()
+    return new Promise<void>((resolve, reject) => {
+      const req = request(this.origin + this.prefix + '/client/v1/events', {
+        ...this.tls, agent: false, signal: AbortSignal.any([signal, this.controller.signal]),
+        headers: { ...this.principalHeader, Authorization: authorization, Accept: 'text/event-stream' }
+      }, res => {
+        res.on('error', reject)
+        if (res.statusCode !== 200 || !res.headers['content-type']?.startsWith('text/event-stream')) {
+          res.destroy()
+          reject(new Error([401, 403].includes(res.statusCode ?? 0) ? 'AUTH_REQUIRED' : 'OFFLINE'))
+          return
+        }
+        res.setEncoding('utf8')
+        let buffer = ''
+        res.on('data', (chunk: string) => {
+          buffer += chunk
+          let end: number
+          while ((end = buffer.indexOf('\n')) >= 0) {
+            const line = buffer.slice(0, end)
+            buffer = buffer.slice(end + 1)
+            if (!line.startsWith('data:')) continue
+            try {
+              const data = JSON.parse(line.slice(5))
+              if (data?.schemaVersion === 1 && data.inventory === true) changed()
+            } catch { res.destroy(new Error('INVALID_RESPONSE')); return }
+          }
+          if (buffer.length > 256 * 1024) res.destroy(new Error('RESPONSE_TOO_LARGE'))
+        })
+        res.on('end', resolve)
+      })
+      req.on('error', reject)
+      req.setTimeout(35000, () => req.destroy(new Error('OFFLINE')))
+      req.end()
+    })
+  }
   async socket() {
     if (this.relay && !this.relay.grant.principalId) throw new Error('CAPABILITY_UNSUPPORTED')
     const authorization = 'Bearer ' + await this.access()

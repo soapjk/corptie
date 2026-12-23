@@ -108,13 +108,14 @@ extension UnifiedConsoleView {
         }.contentShape(Rectangle())
         Group {
             if let target = child.activity.deliveryTarget {
-                OutlineDeliveryButton(target: target, api: { try outlineDeliveryAPI() }) { label }
+                OutlineDeliveryButton(target: target, api: { try DesktopSessionSync.hierarchy(for: parent.id) }) { label }
             } else {
                 Button {
                     if let sessionId = child.activity.sessionId {
-                        AppDelegate.shared?.openProcessing(session: sessionId, message: child.activity.messageId, title: child.activity.title, reason: child.activity.reason, jobID: child.activity.jobId)
+                        AppDelegate.shared?.openProcessing(session: sessionId, message: child.activity.messageId, title: child.activity.title, reason: child.activity.reason, jobID: child.activity.jobId, sourceSessionID: parent.id)
                     } else if ["preparation", "startup_inspection"].contains(child.activity.phase), !child.id.hasPrefix("dispatch:") {
-                        taskStartupRecoveryTarget = .init(id: child.id)
+                        guard let id = deviceProjects.presentationID(child.id, from: parent.id) else { return }
+                        taskStartupRecoveryTarget = .init(id: id, sourceID: parent.id)
                     } else {
                         openTask(parent, session: workerSession(for: parent))
                     }
@@ -257,7 +258,7 @@ extension UnifiedConsoleView {
     /// One resource menu for Worker entries in both flat and grouped navigation.
     @ViewBuilder
     func sessionContextMenuContent(for session: TaskSession, isRenaming: Binding<Bool>) -> some View {
-        if session.awaitingStartupBinding && !ClientWorkspaceScope.isScoped(session.id) {
+        if session.awaitingStartupBinding {
             failedCreationMenu(session)
         } else if session.isCoordinationShadow {
             SessionContextMenuContent(session: session, isRenaming: isRenaming, usesExplicitTargetLabels: true)
@@ -291,7 +292,7 @@ extension UnifiedConsoleView {
         for task: CorptieWorkerSession,
         session: TaskSession?
     ) -> some View {
-        if let session, session.awaitingStartupBinding && !ClientWorkspaceScope.isScoped(session.id) {
+        if let session, session.awaitingStartupBinding {
             failedCreationMenu(session)
         } else {
             boundTaskContextMenuContent(for: task, session: session)
@@ -302,7 +303,7 @@ extension UnifiedConsoleView {
     private func boundTaskContextMenuContent(for task: CorptieWorkerSession, session: TaskSession?) -> some View {
         let currentSession = sessionIndexStore.taskSessionLookup.currentSession(for: task)
         TaskFixedDisplayMenuItem(task: task)
-        if !ClientWorkspaceScope.isScoped(task.id) && (session == nil || task.logicalSessionId == nil) && task.deletionStatus == nil {
+        if (session == nil || task.logicalSessionId == nil) && task.deletionStatus == nil {
             Button(L10n("启动状态与恢复"), systemImage: "arrow.clockwise") { taskStartupRecoveryTarget = .init(id: task.id) }
         }
         if task.hierarchy?.canCreateChild == true {
@@ -318,9 +319,7 @@ extension UnifiedConsoleView {
             if let session { sessionPendingRename = session } else { taskPendingRename = task }
         }
         .disabled(task.deletionStatus == "deleting")
-        if ClientWorkspaceScope.isScoped(task.id) {
-            if let session { DetachedChatWindowMenuButton(session: session) }
-        } else {
+        Group {
             Button(L10n("编辑"), systemImage: "square.and.pencil") {
                 taskPendingEdit = task
             }
@@ -351,7 +350,7 @@ extension UnifiedConsoleView {
         }
     }
 
-    private func requestTaskSessionDeletion(_ task: CorptieWorkerSession, session: TaskSession?) {
+    func requestTaskSessionDeletion(_ task: CorptieWorkerSession, session: TaskSession?) {
         guard canStartSessionCleanup, !pendingTaskDeletionIds.contains(task.id),
               task.deletionStatus != "deleting", !taskSessionCleanup.isPending(task.id) else { return }
         guard let session, session.id == sessionIndexStore.taskSessionLookup.currentSession(for: task)?.id,

@@ -11,6 +11,10 @@ struct AppStateStoreTests {
             #"{"sessions":[],"workerSessions":[\#(workers)],"projects":[],"agents":[],"skills":[],"repositories":[],"integrationRuns":[]}"#
         }
         let data = Data(#"{"revision":1,"state":\#(collections(worker))}"#.utf8)
+        let obsolete = collections(worker).replacingOccurrences(of: "\"workerSessions\"", with: "\"tasks\"")
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(ControlPlaneStatePayload.self, from: Data(obsolete.utf8))
+        }
         let snapshot = try await decoder.decodeSnapshot(data)
         #expect(snapshot.state.tasks.map(\.id) == ["session:one"])
 
@@ -40,7 +44,7 @@ struct AppStateStoreTests {
                 "id":"session:live","title":"Live","agent":"Agent","status":"running","progress":0,
                 "summary":"","accent":"cyan","updatedAt":"2026-12-07T00:00:00Z",
                 "executionTurn":{"turnId":"\(turn)","bindingId":"binding","status":"running"}
-                }],"tasks":[],"projects":[],"agents":[],"skills":[],"repositories":[],"integrationRuns":[]}}
+                }],"workerSessions":[],"projects":[],"agents":[],"skills":[],"repositories":[],"integrationRuns":[]}}
                 """.utf8))
             }
             let old = try await snapshot(1, "A")
@@ -274,7 +278,7 @@ struct AppStateStoreTests {
           "revision": 12,
           "state": {
             "sessions": [],
-            "tasks": [],
+            "workerSessions": [],
             "projects": [],
             "agents": [],
             "skills": [],
@@ -332,7 +336,7 @@ struct AppStateStoreTests {
     @Test func snapshotDecodeErrorNamesTheMissingContractPath() {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let payload = Data(#"{"revision":1,"state":{"sessions":[],"tasks":[],"projects":[],"agents":[],"skills":[],"repositories":[],"integrationRuns":[{}]}}"#.utf8)
+        let payload = Data(#"{"revision":1,"state":{"sessions":[],"workerSessions":[],"projects":[],"agents":[],"skills":[],"repositories":[],"integrationRuns":[{}]}}"#.utf8)
 
         do {
             _ = try decoder.decode(StateSnapshotEnvelope.self, from: payload)
@@ -345,7 +349,7 @@ struct AppStateStoreTests {
     }
 
     @Test func snapshotRejectsLegacyCorptieTaskShape() {
-        let payload = Data(#"{"revision":13,"state":{"sessions":[],"tasks":[{"id":"task:legacy","projectId":"project:1","title":"Legacy collaboration item","description":"","acceptanceCriteria":null,"status":"done","mainAgentId":null,"currentSessionId":null,"executionStatus":null,"acceptanceAssessment":{"status":"passed","source":"collaboration","collaborationWorkerSessionId":"task:1","assessedAt":"2026-08-19T23:59:34.703Z"},"completionSuggestion":null,"createdAt":"2026-08-19T00:00:00Z","updatedAt":"2026-08-19T00:01:00Z"}],"projects":[],"agents":[],"skills":[],"repositories":[],"integrationRuns":[]}}"#.utf8)
+        let payload = Data(#"{"revision":13,"state":{"sessions":[],"workerSessions":[{"id":"task:legacy","projectId":"project:1","title":"Legacy collaboration item","description":"","acceptanceCriteria":null,"status":"done","mainAgentId":null,"currentSessionId":null,"executionStatus":null,"acceptanceAssessment":{"status":"passed","source":"collaboration","collaborationWorkerSessionId":"task:1","assessedAt":"2026-08-19T23:59:34.703Z"},"completionSuggestion":null,"createdAt":"2026-08-19T00:00:00Z","updatedAt":"2026-08-19T00:01:00Z"}],"projects":[],"agents":[],"skills":[],"repositories":[],"integrationRuns":[]}}"#.utf8)
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
 
@@ -355,7 +359,7 @@ struct AppStateStoreTests {
     }
 
     @Test func changeSetDecodesArtifactInvalidationsWithoutEmbeddingArtifactPayloads() throws {
-        let payload = Data(#"{"snapshotRequired":false,"baseRevision":20,"revision":22,"upserts":{"sessions":[],"tasks":[],"projects":[],"agents":[],"skills":[],"repositories":[],"integrationRuns":[]},"deletes":{"sessions":[],"tasks":[],"projects":[],"agents":[],"skills":[],"repositories":[],"integrationRuns":[]},"artifactInvalidations":["artifact:one"]}"#.utf8)
+        let payload = Data(#"{"snapshotRequired":false,"baseRevision":20,"revision":22,"upserts":{"sessions":[],"workerSessions":[],"projects":[],"agents":[],"skills":[],"repositories":[],"integrationRuns":[]},"deletes":{"sessions":[],"workerSessions":[],"projects":[],"agents":[],"skills":[],"repositories":[],"integrationRuns":[]},"artifactInvalidations":["artifact:one"]}"#.utf8)
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
 

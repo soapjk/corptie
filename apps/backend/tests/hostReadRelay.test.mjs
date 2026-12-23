@@ -260,6 +260,12 @@ test("one device switch grants only live SSH workspaces and disconnects active s
   assert.equal(workspace.scope, "workspace");
   assert.equal(workspace.deviceIcon, await localDeviceIcon);
   assert.ok(workspace.principalId);
+  // The target uses a recording stub. Only the enrolled desktop may reach its management command.
+  const deleteProject = path + "/work:first/delete";
+  assert.equal((await mac.call(deleteProject, {}, phone, workspace.principalId)).status, 403);
+  assert.equal((await mac.call(deleteProject, {}, "desktop", workspace.principalId)).status, 403);
+  assert.deepEqual(await mac.call(deleteProject, {}, "desktop", principal),
+    { status: 202, body: { projectId: "work:first", action: "delete", principal } });
   const updateProject = path + "/work:first/update";
   const renameChat = path.replace(/projects$/, "chats/chat:first/rename");
   assert.deepEqual(await mac.call(updateProject, { name: "Edited" }, phone, workspace.principalId),
@@ -387,5 +393,21 @@ test("the workspace relay permits the scoped conversation surface only", () => {
   assert.equal(workspacePath("GET", "/client/v1/chats/chat:one/delete"), false);
   assert.equal(workspacePath("POST", "/client/v1/session-cleanups"), false);
   assert.equal(workspacePath("POST", "/client/v1/projects/p/delete"), false);
+  assert.equal(workspacePath("POST", "/client/v1/projects/p/delete", true), true);
+  assert.equal(workspacePath("GET", "/client/v1/projects/p/delete", true), false);
+  assert.equal(workspacePath("POST", "/client/v1/projects/%2e%2e/delete", true), false);
+  assert.equal(workspacePath("POST", "/client/v1/session-cleanups/preview", true), true);
+  for (const route of ["child-delivery", "child-deliveries"]) {
+    const path = "/client/v1/sessions/logical:one/" + route;
+    for (const method of ["GET", "POST"]) {
+      assert.equal(workspacePath(method, path, true), true);
+      assert.equal(workspacePath(method, path), false);
+    }
+  }
+  const job = "/client/v1/worktrees/jobs/job:one/actions/";
+  assert.equal(workspacePath("POST", job + "retry", true), true);
+  assert.equal(workspacePath("POST", job + "retry"), false);
+  assert.equal(workspacePath("POST", job + "confirm", true), false);
+  assert.equal(workspacePath("POST", "/internal/client-devices/share-host", true), false);
   assert.equal(workspacePath("POST", "/internal/client-devices/share-host"), false);
 });

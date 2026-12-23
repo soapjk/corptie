@@ -1395,25 +1395,7 @@ struct PadConflictProcessingPanel: View {
     let target: ConflictProcessingTarget
     let connection: PadConnection
     var body: some View {
-        ConflictProcessingPanel(target: target, recovery: { id, retry in
-            let api = ClientWorktreeAPI(transport: try await connection.transport())
-            let job = try await api.job(id)
-            guard job.supports("retry"), job.phase != "conflict_waiting_for_user" else {
-                if retry { throw NSError(domain: "CorptieIntegration", code: 409, userInfo: [NSLocalizedDescriptionKey: "作业状态已变化，当前无法重试。"]) }
-                return false
-            }
-            if retry { _ = try await api.retry(jobId: id) }
-            return !retry
-        }) { id in
-            let api = ClientSessionAPI(transport: try await connection.transport())
-            let page = try await api.messages(sessionId: target.sessionID, around: id)
-            guard let item = page.items.first(where: { $0.id == id }) else { throw ClientConnectionError.invalidResponse }
-            return (item.userInput, item.status)
-        } respond: { id, answers, action in
-            let api = ClientSessionAPI(transport: try await connection.transport())
-            let receipt = try await api.respondToUserInput(sessionId: target.sessionID, itemId: id, answers: answers, action: action)
-            guard ["submitted", "cancelled"].contains(receipt.status) else { throw ClientConnectionError.invalidResponse }
-        }
+        ConflictProcessingPanel(target: target, transport: { try await connection.transport() })
     }
 }
 

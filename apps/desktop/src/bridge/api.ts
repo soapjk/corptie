@@ -88,6 +88,7 @@ export type WindowAction = 'close' | 'minimize' | 'maximize' | 'pin'
 export type Event =
   | { kind: 'feed'; value: Update; scope: string }
   | { kind: 'directoryChanged' }
+  | { kind: 'inventoryChanged'; scope: string }
   | { kind: 'availability'; online: boolean }
   | { kind: 'renamed'; id: string; title: string }
   | { kind: 'host'; host: Host }

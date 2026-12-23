@@ -13,27 +13,12 @@ struct ControlPlaneStatePayload: Decodable, Sendable {
     // Legacy transport names remain stable; business code uses Role.
     enum CodingKeys: String, CodingKey {
         case sessions
-        case workerSessions
-        case tasks // Older backends used this key.
+        case tasks = "workerSessions"
         case projects
         case roles = "agents"
         case skills
         case repositories
         case integrationRuns
-    }
-
-}
-
-extension ControlPlaneStatePayload {
-    init(from decoder: Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        sessions = try values.decode([TaskSession].self, forKey: .sessions)
-        tasks = try values.decode([CorptieWorkerSession].self, forKey: values.contains(.workerSessions) ? .workerSessions : .tasks)
-        projects = try values.decode([Project].self, forKey: .projects)
-        roles = try values.decode([Role].self, forKey: .roles)
-        skills = try values.decode([Skill].self, forKey: .skills)
-        repositories = try values.decode([GitRepository].self, forKey: .repositories)
-        integrationRuns = try values.decode([RepositoryIntegrationRun].self, forKey: .integrationRuns)
     }
 }
 
@@ -53,27 +38,12 @@ struct StateEntityDeletes: Decodable, Sendable {
     // Legacy transport names remain stable; business code uses Role.
     enum CodingKeys: String, CodingKey {
         case sessions
-        case workerSessions
-        case tasks // Older backends used this key.
+        case tasks = "workerSessions"
         case projects
         case roles = "agents"
         case skills
         case repositories
         case integrationRuns
-    }
-
-}
-
-extension StateEntityDeletes {
-    init(from decoder: Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        sessions = try values.decode([String].self, forKey: .sessions)
-        tasks = try values.decode([String].self, forKey: values.contains(.workerSessions) ? .workerSessions : .tasks)
-        projects = try values.decode([String].self, forKey: .projects)
-        roles = try values.decode([String].self, forKey: .roles)
-        skills = try values.decode([String].self, forKey: .skills)
-        repositories = try values.decode([String].self, forKey: .repositories)
-        integrationRuns = try values.decode([String].self, forKey: .integrationRuns)
     }
 }
 
@@ -224,12 +194,17 @@ final class AppStateStore: ObservableObject {
         cachedSessions = sorted
         return sorted
     }
-    lazy var deviceProjects = DesktopProjectDirectory(defaults: deviceDefaults) { [weak self] in
+    lazy var deviceProjects = DesktopProjectDirectory(defaults: deviceDefaults) { [weak self] tasksChanged, projectsChanged in
         guard let self else { return }
         cachedActiveSessions = nil
         var next = commitToken
         next.sequence &+= 1
         next.sessions &+= 1
+        if tasksChanged {
+            cachedOutlineTasks = nil
+            next.tasks &+= 1
+        }
+        if projectsChanged { next.projects &+= 1 }
         commitToken = next
     }
 
@@ -240,6 +215,17 @@ final class AppStateStore: ObservableObject {
         cachedActiveSessions = result
         return result
     }
+    // Presentation only. Local snapshots and mutations keep their original device scope.
+    private var cachedOutlineTasks: [CorptieWorkerSession]?
+    var outlineTasks: [CorptieWorkerSession] {
+        if deviceProjects.tasks.isEmpty { return tasks }
+        if let cachedOutlineTasks { return cachedOutlineTasks }
+        var result = tasks
+        result.append(contentsOf: deviceProjects.tasks.values)
+        cachedOutlineTasks = result
+        return result
+    }
+
     var tasks: [CorptieWorkerSession] {
         if let cachedTasks { return cachedTasks }
         let result = state.tasks.values.sorted { $0.createdAt < $1.createdAt }
@@ -288,7 +274,7 @@ final class AppStateStore: ObservableObject {
             cachedActiveSessions = nil
             cachedSessionAliases = nil
         }
-        if scope.contains(.tasks) { cachedTasks = nil }
+        if scope.contains(.tasks) { cachedTasks = nil; cachedOutlineTasks = nil }
         if scope.contains(.projects) { cachedProjects = nil }
         if scope.contains(.roles) { cachedRoles = nil }
         if scope.contains(.skills) { cachedSkills = nil }
@@ -338,7 +324,7 @@ final class AppStateStore: ObservableObject {
     }
 
     func session(_ id: String) -> TaskSession? {
-        if ClientWorkspaceScope.isScoped(id) { return deviceProjects.sessions[id] }
+        if ClientWorkspaceScope.isScoped(id) { return deviceProjects.sessions[id] ?? deviceProjects.archivedSessions[id] }
         if let direct = state.sessions[id] { return direct }
         if cachedSessionAliases == nil {
             cachedSessionAliases = ClientDetailNavigationPolicy.sessionAliases(state.sessions.values
@@ -347,7 +333,7 @@ final class AppStateStore: ObservableObject {
         guard let resolved = cachedSessionAliases?[id] else { return nil }
         return state.sessions[resolved]
     }
-    func task(_ id: String) -> CorptieWorkerSession? { state.tasks[id] ?? deviceProjects.tasks[id] }
+    func task(_ id: String) -> CorptieWorkerSession? { state.tasks[id] ?? deviceProjects.tasks[id] ?? deviceProjects.archivedTask(id) }
     func project(_ id: String) -> Project? { state.projects[id] ?? deviceProjects.projects[id] }
     func agent(_ id: String) -> Role? { state.roles[id] }
 

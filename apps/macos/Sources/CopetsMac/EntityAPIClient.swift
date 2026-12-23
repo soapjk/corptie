@@ -239,6 +239,8 @@ final class EntityAPIClient: ObservableObject {
     }
 
     func loadTaskChildren(_ parent: CorptieWorkerSession, more: Bool = false, force: Bool = false) async {
+        // Workspace inventory includes the complete active tree and its own live updates.
+        guard !ClientWorkspaceScope.isScoped(parent.id) else { return }
         guard let request = childState.begin(id: parent.id, project: parent.projectId, logicalID: parent.logicalSessionId,
             version: parent.hierarchy?.revision ?? parent.resourceVersion, more: more, force: force,
             contains: { [appState] in appState.task($0) != nil }) else { return }
@@ -318,6 +320,7 @@ final class EntityAPIClient: ObservableObject {
     }
 
     func task(id: String) async -> CorptieWorkerSession? {
+        if ClientWorkspaceScope.isScoped(id) { return task(id) }
         do {
             let data = try await workerAPI().detail(id)
             let task = try decoder.decode(CorptieWorkerSession.self, from: data)
@@ -336,6 +339,9 @@ final class EntityAPIClient: ObservableObject {
             let logicalSessionId: String
             let coordinationEnabled: Bool
         }
+        if ClientWorkspaceScope.isScoped(logicalSessionID) {
+            return await updateWorkerSession(workerSessionId: logicalSessionID, coordinationEnabled: enabled) != nil
+        }
         var changes = ClientWorkerSessionUpdate()
         changes.coordinationEnabled = enabled
         guard let receipt = await performWorkerMutation(as: ModeReceipt.self, send: {
@@ -348,12 +354,27 @@ final class EntityAPIClient: ObservableObject {
     @discardableResult
     func updateWorkerSession(workerSessionId: String, title: String? = nil,
                         mainRoleId: String? = nil, autoTitleEnabled: Bool? = nil, coordinationEnabled: Bool? = nil) async -> CorptieWorkerSession? {
-        var body = ClientWorkerSessionUpdate()
+        let scoped = ClientWorkspaceScope.isScoped(workerSessionId)
+        var body = ClientWorkerSessionUpdate(requestId: scoped ? UUID().uuidString : nil)
         body.title = title
         body.mainRoleId = mainRoleId
         body.autoTitleEnabled = autoTitleEnabled
         body.coordinationEnabled = coordinationEnabled
         do {
+            if let request = body.requestId {
+                let route = try DesktopSessionSync.workspace(workerSessionId, directory: appState.deviceProjects)
+                guard var updated = task(workerSessionId) else { throw ClientConnectionError.invalidResponse }
+                if title != nil { body.titleSessionId = appState.session(workerSessionId)?.workspaceSessionID }
+                let receipt = try await ClientSessionAPI(transport: route.transport).workerSessionCommand(
+                    logicalSessionID: route.owner, command: .update, body: body)
+                try receipt.requireCompletion(request, kind: ClientWorkerSessionCommand.update.kind)
+                if let title { updated.title = title }
+                if let mainRoleId { updated.mainRoleId = mainRoleId }
+                if let autoTitleEnabled { updated.autoTitleEnabled = autoTitleEnabled }
+                if let coordinationEnabled { updated.coordinationEnabled = coordinationEnabled }
+                errorMessage = nil
+                return updated
+            }
             let data = try await workerAPI().update(task(workerSessionId)?.logicalSessionId, changes: body)
             guard let current = task(workerSessionId) else { throw ClientConnectionError.invalidResponse }
             let receipt = try decoder.decode(WorkerManagementReceipt.self, from: data)
@@ -371,7 +392,18 @@ final class EntityAPIClient: ObservableObject {
 
     @discardableResult
     func setTaskArchived(_ archived: Bool, workerSessionId: String) async -> CorptieWorkerSession? {
-        await performWorkerMutation(as: CorptieWorkerSession.self) {
+        if ClientWorkspaceScope.isScoped(workerSessionId) {
+            do {
+                let route = try DesktopSessionSync.workspace(workerSessionId, directory: appState.deviceProjects)
+                var value = task(workerSessionId)
+                try await DesktopProjectDirectory.archive(archived, owner: route.owner, route: route.transport)
+                value?.archived = archived
+                if !archived { appState.deviceProjects.removeArchivedSession(workerSessionId) }
+                errorMessage = nil
+                return value
+            } catch { errorMessage = error.localizedDescription; return nil }
+        }
+        return await performWorkerMutation(as: CorptieWorkerSession.self) {
             try await workerAPI().archive(task(workerSessionId)?.logicalSessionId, archived: archived)
         }
     }
@@ -381,6 +413,15 @@ final class EntityAPIClient: ObservableObject {
         do {
             guard task(workerSessionId)?.logicalSessionId == workerSessionId else {
                 throw ClientConnectionError.invalidResponse
+            }
+            if ClientWorkspaceScope.isScoped(workerSessionId) {
+                let route = try DesktopSessionSync.workspace(workerSessionId, directory: appState.deviceProjects)
+                let request = UUID().uuidString
+                let receipt = try await ClientSessionAPI(transport: route.transport).workerSessionCommand(
+                    workerSessionId: route.owner, command: .restart, body: ClientEntityRequest(requestId: request))
+                try receipt.requireCompletion(request, kind: ClientWorkerSessionCommand.restart.kind)
+                errorMessage = nil
+                return true
             }
             try await workerAPI().restart(workerSessionId)
             await AppStateSyncController.shared.refreshSnapshot()
@@ -395,6 +436,26 @@ final class EntityAPIClient: ObservableObject {
 
     func inspectWorkerSessionDeletion(task: CorptieWorkerSession) async -> CorptieWorkerSessionDeletionPlan? {
         do {
+            if ClientWorkspaceScope.isScoped(task.id) {
+                let route = try DesktopSessionSync.workspace(task.id, directory: appState.deviceProjects)
+                guard let scope = route.transport.workspaceScope, self.task(task.id)?.projectId == task.projectId
+                else { throw ClientConnectionError.invalidCredential }
+                let value = try await ClientSessionAPI(transport: route.transport).workerSessionDeletionPlan(logicalSessionID: route.owner)
+                func risk(_ row: ClientWorkerSessionDeletionPlan.Risk) -> CorptieWorkerSessionDeletionRisk {
+                    .init(processes: row.processes, code: row.code, message: row.message, files: row.files, commitCount: row.commitCount)
+                }
+                errorMessage = nil
+                return .init(recoveryAvailable: value.recoveryAvailable,
+                    parentWorkerSessionId: value.parentWorkerSessionId.map(scope.scopedID),
+                    workerSessionId: task.id, status: value.status, retryable: false,
+                    associatedSessionCount: value.associatedSessionCount,
+                    associatedWorkerSessionIds: value.associatedWorkerSessionIds?.map(scope.scopedID),
+                    childWorkerSessionIds: value.childWorkerSessionIds?.map(scope.scopedID),
+                    artifacts: value.artifacts.map { .init(artifactId: $0.id, title: $0.title, visibility: nil, status: nil) },
+                    worktree: value.worktree.map { .init(worktreeId: nil, path: nil, branchName: $0.branchName, isMain: nil,
+                        dirty: $0.dirty, mergedIntoMain: $0.mergedIntoMain, aheadOfMain: $0.aheadOfMain) },
+                    risks: value.risks.map(risk), blockers: value.blockers.map(risk))
+            }
             let data = try await workerAPI().inspectDeletion(task.logicalSessionId)
             let plan = try decoder.decode(CorptieWorkerSessionDeletionPlan.self, from: data)
             guard plan.workerSessionId == task.id else {
@@ -423,6 +484,38 @@ final class EntityAPIClient: ObservableObject {
                 category: .worktree, outcome: notificationOutcome, name: "Task cleanup"))
         }
         do {
+            if ClientWorkspaceScope.isScoped(task.id) {
+                let route = try DesktopSessionSync.workspace(task.id, directory: appState.deviceProjects)
+                guard self.task(task.id)?.projectId == task.projectId, task.logicalSessionId == task.id
+                else { throw ClientConnectionError.invalidCredential }
+                var body = ClientWorkerSessionDeletion(requestId: notificationID)
+                body.mode = force ? "force" : "safe"
+                body.deleteWorktree = deleteWorktree
+                body.artifactDisposition = artifactDisposition.rawValue
+                body.acknowledgeDataLoss = force
+                body.stopRunning = options.stopRunning
+                body.cancelStartup = options.cancelStartup
+                body.deleteAssociatedWorkerSessions = options.deleteAssociatedWorkerSessions
+                body.cancelIntegration = options.cancelIntegration
+                let receipt = try await ClientSessionAPI(transport: route.transport).workerSessionCommand(
+                    logicalSessionID: route.owner, command: .delete, body: body)
+                try receipt.requireCompletion(notificationID, kind: ClientWorkerSessionCommand.delete.kind)
+                guard receipt.entityResult?.workerSessionId == route.owner, let operation = receipt.entityResult?.operationId
+                else { throw ClientConnectionError.invalidResponse }
+                notificationID = operation
+                let api = ClientWorktreeAPI(transport: route.transport)
+                while true {
+                    let snapshot = try await api.deletionNotification(operationId: operation)
+                    guard snapshot.id == operation else { throw ClientConnectionError.invalidResponse }
+                    if snapshot.status == "completed" { break }
+                    guard ["queued", "running"].contains(snapshot.status), snapshot.phase != "outcome_unknown"
+                    else { throw BackendError.message(L10n("删除会话未完成")) }
+                    try await Task.sleep(for: .milliseconds(350))
+                }
+                notificationOutcome = .succeeded
+                errorMessage = nil
+                return true
+            }
             let api = try workerAPI()
             let data = try await api.delete(task.logicalSessionId, expectedWorkerSessionID: task.id,
                 projectID: task.projectId, force: force, deleteWorktree: deleteWorktree,
@@ -1054,6 +1147,25 @@ final class EntityAPIClient: ObservableObject {
     func updateProject(projectId: String, name: String? = nil, description: String? = nil,
                          profile: String? = nil, tags: [String]? = nil, workspaceId: String? = nil,
                          contributorRoleIds: [String]? = nil) async -> Project? {
+        if ClientWorkspaceScope.isScoped(projectId) {
+            do {
+                let target = try remoteProject(projectId)
+                guard var project = appState.project(projectId), workspaceId == nil, profile == nil, contributorRoleIds == nil
+                else { throw ClientConnectionError.invalidResponse }
+                let key = UUID().uuidString
+                var body = ClientProjectUpdate(requestId: key, name: name, description: description)
+                body.tags = tags
+                let receipt = try await ClientSessionAPI(transport: target.transport).projectCommand(
+                    projectId: target.id, command: .update, body: body)
+                try receipt.requireCompletion(key, kind: ClientProjectCommand.update.kind)
+                guard receipt.entityResult?.projectId == target.id else { throw ClientConnectionError.invalidResponse }
+                if let name { project.name = name }
+                if let description { project.description = description }
+                if let tags { project.tags = tags }
+                errorMessage = nil
+                return project
+            } catch { errorMessage = error.localizedDescription; return nil }
+        }
         var request = URLRequest(url: baseURL.appending(path: "projects/\(projectId)"))
         request.httpMethod = "PATCH"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -1070,8 +1182,23 @@ final class EntityAPIClient: ObservableObject {
         return nil
     }
 
-    // 删除 Project：DELETE /projects/:id → { ok }
+    private func remoteProject(_ id: String) throws -> RemoteProjectTarget {
+        guard let target = appState.deviceProjects.target(id) else { throw ClientConnectionError.invalidCredential }
+        return target
+    }
+
     func projectLocalState(projectId: String, repair: Bool = false) async throws -> ClientProjectLocalState {
+        if ClientWorkspaceScope.isScoped(projectId) {
+            let target = try remoteProject(projectId)
+            let api = ClientSessionAPI(transport: target.transport)
+            if repair {
+                let key = UUID().uuidString
+                let receipt = try await api.projectCommand(projectId: target.id, command: .repairLocalState,
+                                                           body: ClientEntityRequest(requestId: key))
+                try receipt.requireCompletion(key, kind: ClientProjectCommand.repairLocalState.kind)
+            }
+            return try await api.projectLocalState(projectId: target.id)
+        }
         var request = URLRequest(url: baseURL.appending(path: "projects/\(projectId)/local-state"))
         if repair {
             request.httpMethod = "POST"
@@ -1087,6 +1214,18 @@ final class EntityAPIClient: ObservableObject {
     }
 
     func deleteProject(projectId: String) async -> Bool {
+        if ClientWorkspaceScope.isScoped(projectId) {
+            do {
+                let target = try remoteProject(projectId)
+                let key = UUID().uuidString
+                let receipt = try await ClientSessionAPI(transport: target.transport).projectCommand(
+                    projectId: target.id, command: .delete, body: ClientEntityRequest(requestId: key))
+                try receipt.requireCompletion(key, kind: ClientProjectCommand.delete.kind)
+                guard receipt.entityResult?.projectId == target.id else { throw ClientConnectionError.invalidResponse }
+                errorMessage = nil
+                return true
+            } catch { errorMessage = error.localizedDescription; return false }
+        }
         var request = URLRequest(url: baseURL.appending(path: "projects/\(projectId)"))
         request.httpMethod = "DELETE"
         do {
@@ -1216,6 +1355,7 @@ final class EntityAPIClient: ObservableObject {
     }
 
     private func patchProjectAvatar(projectId: String, body: [String: Any]) async -> Project? {
+        guard !ClientWorkspaceScope.isScoped(projectId) else { return nil }
         var request = URLRequest(url: baseURL.appending(path: "projects/\(projectId)"))
         request.httpMethod = "PATCH"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")

@@ -3,6 +3,7 @@ import Foundation
 
 extension BackendClient {
     func workspaceHistory(for session: TaskSession) async -> [SessionWorkspaceHistory] {
+        guard !ClientWorkspaceScope.isScoped(session.id) else { return [] }
         do {
             let url = baseURL.appending(path: "sessions/\(session.id)/workspaces")
             let (data, response) = try await URLSession.shared.data(from: url)

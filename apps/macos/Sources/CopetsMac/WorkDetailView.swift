@@ -23,6 +23,9 @@ struct ProjectDetailView: View {
     @State private var assistRoleId: String?
     @State private var localState: ClientProjectLocalState?
     @State private var localStateUnavailable = false
+    @State private var loadedDetails = false
+    private var scoped: Bool { ClientWorkspaceScope.isScoped(project.id) }
+    private var target: RemoteProjectTarget? { AppStateStore.shared.deviceProjects.target(project.id) }
 
     init(project: Project) {
         self.project = project
@@ -40,14 +43,16 @@ struct ProjectDetailView: View {
                     Text(L10n("编辑项目"))
                         .font(.title3.bold())
 
-                    HStack(spacing: 12) {
-                        projectAvatar
-                        Button(L10n("选择头像")) { chooseAvatar() }.buttonStyle(.corptieAction)
-                        if currentAvatarPath != nil {
-                            Button(L10n("清除头像")) {
-                                Task { await client.clearProjectAvatar(projectId: project.id) }
+                    if !scoped {
+                        HStack(spacing: 12) {
+                            projectAvatar
+                            Button(L10n("选择头像")) { chooseAvatar() }.buttonStyle(.corptieAction)
+                            if currentAvatarPath != nil {
+                                Button(L10n("清除头像")) {
+                                    Task { await client.clearProjectAvatar(projectId: project.id) }
+                                }
+                                .buttonStyle(.corptieAction)
                             }
-                            .buttonStyle(.corptieAction)
                         }
                     }
 
@@ -65,25 +70,33 @@ struct ProjectDetailView: View {
                             .padding(6)
                             .corptieFieldBackground()
                     } trailing: {
-                        AgentAssistButton(fieldLabel: "描述", text: $detail, selectedRoleId: $assistRoleId, context: "项目名称：\(name)")
+                        if !scoped { AgentAssistButton(fieldLabel: "描述", text: $detail, selectedRoleId: $assistRoleId, context: "项目名称：\(name)") }
                     }
                     Divider()
 
-                    ProjectResourcesEditor(
-                        workspaceId: $workspaceId,
-                        contributorRoleIds: $contributorRoleIds,
-                        editingProjectId: project.id
-                    )
+                    if !scoped {
+                        ProjectResourcesEditor(
+                            workspaceId: $workspaceId,
+                            contributorRoleIds: $contributorRoleIds,
+                            editingProjectId: project.id
+                        )
+                    }
 
                     if workspaceId != project.workspaceId {
                         Text(L10n("保存后，新会话使用所选文件夹。已有会话继续使用原目录，原文件保留在原处。"))
                             .font(.callout)
                     } else {
-                        ProjectGitSettingsButton(projectID: project.id, name: project.name,
+                        ProjectGitSettingsButton(projectID: target?.id ?? project.id, name: project.name,
                             branch: client.projects.first(where: { $0.id == project.id })?.maintenanceBranch ?? project.maintenanceBranch,
-                            api: { ClientProjectGitAPI(transport: CorptieAppEnvironment.backendTransport, route: .desktop) }) { event, next in
+                            api: {
+                                if scoped {
+                                    guard let target else { throw ClientConnectionError.invalidCredential }
+                                    return ClientProjectGitAPI(transport: target.transport)
+                                }
+                                return ClientProjectGitAPI(transport: CorptieAppEnvironment.backendTransport, route: .desktop)
+                            }) { event, next in
                             OperationNotificationManager.shared.complete(event)
-                            if next != nil { Task { await client.refreshProjects() } }
+                            if !scoped, next != nil { Task { await client.refreshProjects() } }
                         }
                         .disabled(isSaving)
                         HStack {
@@ -114,19 +127,21 @@ struct ProjectDetailView: View {
                         Text(saveError).foregroundStyle(.red)
                     }
 
-                    DisclosureGroup(L10n("Project Memories")) {
-                        MemoryManagementView(scope: .owner(type: "project", id: project.id))
-                            .frame(height: 300)
-                            .padding(.top, 8)
-                    }
+                    if !scoped {
+                        DisclosureGroup(L10n("Project Memories")) {
+                            MemoryManagementView(scope: .owner(type: "project", id: project.id))
+                                .frame(height: 300)
+                                .padding(.top, 8)
+                        }
 
-                    Divider()
+                        Divider()
 
-                    Button(L10n("在资源管理中查看")) {
-                        AppTabRouter.shared.openResource(.init(id: "", projectId: project.id))
-                        dismiss()
+                        Button(L10n("在资源管理中查看")) {
+                            AppTabRouter.shared.openResource(.init(id: "", projectId: project.id))
+                            dismiss()
+                        }
+                        .buttonStyle(.corptieAction)
                     }
-                    .buttonStyle(.corptieAction)
 
                     DisclosureGroup(L10n("高级选项"), isExpanded: $showAdvanced) {
                         VStack(alignment: .leading, spacing: 12) {
@@ -157,21 +172,33 @@ struct ProjectDetailView: View {
                 }
                 .buttonStyle(.corptiePrimary)
                 .keyboardShortcut(.defaultAction)
-                .disabled(!canSaveName)
+                .disabled(!canSaveName || (scoped && !loadedDetails))
             }
             .padding(16)
         }
-        .disabled(isSaving)
+        .disabled(isSaving || (scoped && !loadedDetails && saveError == nil))
         .frame(width: 620, height: 680)
         .task(id: project.id) {
+            if scoped {
+                do {
+                    guard let target else { throw ClientConnectionError.invalidCredential }
+                    let item = try await ClientSessionAPI(transport: target.transport).projectManagement(projectId: target.id).project
+                    guard item.id == target.id, !Task.isCancelled else { throw ClientConnectionError.invalidResponse }
+                    detail = item.description
+                    tagsText = (item.tags ?? []).joined(separator: ", ")
+                    loadedDetails = true
+                } catch { saveError = error.localizedDescription; return }
+            }
             do { localState = try await client.projectLocalState(projectId: project.id) }
             catch is CancellationError { return }
             catch { localStateUnavailable = true }
         }
         .alert(L10n("删除项目"), isPresented: $showDeleteConfirm) {
             Button(L10n("删除"), role: .destructive) {
-                Task { await client.deleteProject(projectId: project.id) }
-                dismiss()
+                Task {
+                    if await client.deleteProject(projectId: project.id) { dismiss() }
+                    else { saveError = client.errorMessage }
+                }
             }
             Button(L10n("取消"), role: .cancel) {}
         } message: {
@@ -196,7 +223,7 @@ struct ProjectDetailView: View {
                 description: detail,
                 tags: tags,
                 workspaceId: workspaceId == project.workspaceId ? nil : workspaceId,
-                contributorRoleIds: Array(contributorRoleIds)
+                contributorRoleIds: scoped ? nil : Array(contributorRoleIds)
             )
             isSaving = false
             if updatedProject != nil {

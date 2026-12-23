@@ -245,8 +245,10 @@ struct CorptieTaskDeletionConfirmationView: View {
         Text(task.title).font(.headline)
         if let tree = plan.worktree {
             if let branch = tree.branchName { Text(branch).font(.system(.body, design: .monospaced)) }
-            Text(tree.path).lineLimit(1).truncationMode(.middle).help(tree.path)
-                .font(.system(.callout, design: .monospaced)).foregroundStyle(.secondary)
+            if let path = tree.path {
+                Text(path).lineLimit(1).truncationMode(.middle).help(path)
+                    .font(.system(.callout, design: .monospaced)).foregroundStyle(.secondary)
+            }
         }
         if !artifacts.isEmpty {
             Divider()

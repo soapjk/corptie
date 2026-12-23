@@ -6,21 +6,24 @@ extension UnifiedConsoleView {
     var taskSessionCleanup: TaskSessionCleanup { BackgroundTaskCenter.shared.taskSessionCleanup }
     var canStartSessionCleanup: Bool { backendClient.isOnline && backendClient.storeReady }
 
-    func openCleanupClient() async throws -> TaskSessionCleanupClient {
+    func openCleanupClient(for projectID: String) async throws -> TaskSessionCleanupClient {
         guard canStartSessionCleanup else { throw URLError(.notConnectedToInternet) }
+        if ClientWorkspaceScope.isScoped(projectID) {
+            return try TaskSessionCleanupClient(workspace: deviceProjects.route(for: projectID))
+        }
         return TaskSessionCleanupClient(transport: CorptieAppEnvironment.backendTransport, paired: false)
     }
 
     func beginCleanup(projectId: String, items: [TaskSessionCleanupItem], review: TaskSessionCleanup.Review? = nil) {
         guard canStartSessionCleanup else { return }
-        taskSessionCleanup.begin(projectId: projectId, selected: items, open: openCleanupClient, protected: { items in
+        taskSessionCleanup.begin(projectId: projectId, selected: items, open: { try await openCleanupClient(for: projectId) }, protected: { items in
             let protected = try await ComposerDraftRepository.shared.protectedWorkerSessionIDs(items)
             guard canStartSessionCleanup else { throw URLError(.notConnectedToInternet) }
             return protected
         }, review: review, submitting: { sending in
             moveSelectionAfterCleanup(projectId: projectId, sending: sending)
         }, completed: { notice in
-            if notice.deleted + notice.attention > 0 {
+            if !ClientWorkspaceScope.isScoped(projectId), notice.deleted + notice.attention > 0 {
                 await AppStateSyncController.shared.refreshSnapshot()
             }
             OperationNotificationManager.shared.complete(.init(id: notice.id, category: .worktree,
@@ -51,13 +54,13 @@ extension UnifiedConsoleView {
             selectedWorkerSessionId = nil
             backendClient.closeDetail()
         }
-        await backendClient.refreshArchivedSessions(sessionKind: .worker)
+        if !ClientWorkspaceScope.isScoped(task.id) { await backendClient.refreshArchivedSessions(sessionKind: .worker) }
     }
 
     func restartTask(_ task: CorptieWorkerSession) {
         guard !pendingTaskRestartIds.contains(task.id), task.deletionStatus != "deleting",
               let current = sessionIndexStore.taskSessionLookup.currentSession(for: task),
-              current.actions?.restart?.available == true,
+              current.canRequestRestart,
               !backendClient.restartingSessionIds.contains(current.id) else { return }
         pendingTaskRestartIds.insert(task.id)
         Task {
@@ -122,7 +125,8 @@ extension UnifiedConsoleView {
         }
         outlineExpansionPreferences.removeProject(project.id)
         if selectedProjectId == project.id {
-            selectedProjectId = entityClient.projects.first?.id
+            selectedProjectId = (entityClient.projects + visibleDeviceProjects)
+                .first { $0.id != project.id && deviceProjects.includes($0.id) }?.id
             selectedWorkerSessionId = nil
             selectDefaultContentForCurrentSpace()
         }

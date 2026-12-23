@@ -159,11 +159,12 @@ export async function clientWorkerSessionDeletionPlan(api, identity, workerSessi
 export async function clientProjectManagement(api, identity, projectId) {
   const commands = requireSupport(api);
   const project = await requireProject(api, projectId);
-  const deleting = (await api.store.listWorkerSessionsByProject(project.id)).some(task => task.deletion_status === "deleting");
-  return { schemaVersion: 1, project: { id: project.id, name: project.name, description: project.description ?? "", status: project.status,
+  const canManage = !identity.sshWorkspace || identity.workspaceOwner === true;
+  const deleting = canManage && (await api.store.listWorkerSessionsByProject(project.id)).some(task => task.deletion_status === "deleting");
+  return { schemaVersion: 1, project: { id: project.id, name: project.name, description: project.description ?? "", tags: project.tags ?? [], status: project.status,
       ...(project.maintenanceBranch && { maintenanceBranch: project.maintenanceBranch, maintenanceBranchIsMain: project.maintenanceBranchIsMain }) },
-    actions: { edit: action(true), delete: action(!deleting, "PROJECT_TASK_DELETING"),
-      ...(typeof commands.repairProjectLocalState === "function" ? { repairLocalState: action(true) } : {}) } };
+    actions: { edit: action(true), delete: action(canManage && !deleting, canManage ? "PROJECT_TASK_DELETING" : "HOST_OPERATION_UNAVAILABLE"),
+      ...(canManage && typeof commands.repairProjectLocalState === "function" ? { repairLocalState: action(true) } : {}) } };
 }
 
 export async function clientProjectLocalState(api, identity, projectId) {
@@ -348,10 +349,15 @@ function validateProjectCommand(command, input, project) {
     knownFields(input, ["requestId"], code);
     return {};
   }
-  knownFields(input, ["requestId", "name", "description"], code);
+  knownFields(input, ["requestId", "name", "description", "tags"], code);
   const fields = {};
   if ("name" in input) fields.name = input.name === project.name ? project.name : name(input.name, "name", "Project", code);
   if ("description" in input) fields.description = text(input.description, code);
+  if ("tags" in input) {
+    if (!Array.isArray(input.tags) || input.tags.length > 100
+        || input.tags.some(tag => typeof tag !== "string" || !tag.trim() || tag.length > 128)) throw deviceError(code, 400);
+    fields.tags = [...new Set(input.tags.map(tag => tag.trim()))];
+  }
   if (Object.keys(fields).length === 0) throw deviceError(code, 400);
   return fields;
 }

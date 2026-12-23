@@ -119,6 +119,7 @@ export class SessionReadRepository {
          ${visibleSessionScope(options)}
          ${includeArchived ? "" : `AND ${effectiveSessionArchivedSQL()} = ?`}
          ${sessionId ? "AND sessions.id = ?" : ""}
+         ${options.sessionIds ? "AND sessions.id IN (SELECT value FROM json_each(?))" : ""}
          ${projectId ? "AND sessions.project_id = ?" : ""}
          ${workerSessionId ? `AND ${projectedWorkerSessionIdSQL} = ?` : ""}
          ${queryTerms.length ? `AND (${queryTerms.map(() => "COALESCE(projection_logical.title,sessions.title) LIKE ? ESCAPE '\\' OR sessions.summary LIKE ? ESCAPE '\\'").join(" OR ")})` : ""}
@@ -132,6 +133,7 @@ export class SessionReadRepository {
       [
         ...(includeArchived ? [] : [archived]),
         ...(sessionId ? [sessionId] : []),
+        ...(options.sessionIds ? [JSON.stringify(options.sessionIds)] : []),
         ...(projectId ? [projectId] : []),
         ...(workerSessionId ? [workerSessionId] : []),
         ...queryTerms.flatMap((term) => [term, term]),

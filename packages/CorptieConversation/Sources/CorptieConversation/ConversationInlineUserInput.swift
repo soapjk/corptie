@@ -201,14 +201,18 @@ public struct ConversationInlineUserInput: View {
 /// The host binds a decision to a specific timeline item. Opening this sheet
 /// does not change the selected conversation or attach its timeline.
 public struct ConflictProcessingTarget: Identifiable, Sendable {
+    /// The scoped row that opened the panel. The target can be a separate processing Session.
+    public let sourceSessionID: String?
     public let sessionID: String
     public let jobID: String?
     public let messageID: String?
     public let title: String
     public let reason: String
-    public var id: String { sessionID + "/" + (messageID ?? "") }
+    public var id: String { (sourceSessionID ?? "") + "/" + sessionID + "/" + (messageID ?? "") }
 
-    public init(sessionID: String, messageID: String?, title: String, reason: String, jobID: String? = nil) {
+    public init(sessionID: String, messageID: String?, title: String, reason: String, jobID: String? = nil,
+                sourceSessionID: String? = nil) {
+        self.sourceSessionID = sourceSessionID
         self.jobID = jobID
         self.sessionID = sessionID
         self.messageID = messageID
@@ -231,6 +235,28 @@ public struct ConflictProcessingPanel: View {
     @State private var canRetry = false
     @State private var retrying = false
     @State private var retryResult: String?
+
+    public init(target: ConflictProcessingTarget, transport: @escaping @MainActor () async throws -> BackendTransport) {
+        self.init(target: target, recovery: { id, retry in
+            let api = ClientWorktreeAPI(transport: try await transport())
+            let job = try await api.job(id)
+            guard job.supports("retry"), job.phase != "conflict_waiting_for_user" else {
+                if retry { throw NSError(domain: "CorptieIntegration", code: 409, userInfo: [NSLocalizedDescriptionKey: "作业状态已变化，当前无法重试。"]) }
+                return false
+            }
+            if retry { _ = try await api.retry(jobId: id) }
+            return !retry
+        }) { id in
+            let api = ClientSessionAPI(transport: try await transport())
+            let page = try await api.messages(sessionId: target.sessionID, around: id)
+            guard let item = page.items.first(where: { $0.id == id }) else { throw ClientConnectionError.invalidResponse }
+            return (item.userInput, item.status)
+        } respond: { id, answers, action in
+            let api = ClientSessionAPI(transport: try await transport())
+            let receipt = try await api.respondToUserInput(sessionId: target.sessionID, itemId: id, answers: answers, action: action)
+            guard ["submitted", "cancelled"].contains(receipt.status) else { throw ClientConnectionError.invalidResponse }
+        }
+    }
 
     public init(target: ConflictProcessingTarget, recovery: @escaping (String, Bool) async throws -> Bool, load: @escaping (String) async throws -> Question,
                 respond: @escaping (String, [String: [String]], String) async throws -> Void) {

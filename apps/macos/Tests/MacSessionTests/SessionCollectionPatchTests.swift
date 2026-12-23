@@ -286,7 +286,7 @@ struct SessionCollectionPatchTests {
         }
         let empty = #""projects":[],"agents":[],"skills":[],"repositories":[],"integrationRuns":[]"#
         let snapshot = try await decoder.decodeSnapshot(Data("""
-        {"revision":1,"state":{"sessions":[\(row("running"))],"tasks":[\(task)],\(empty)}}
+        {"revision":1,"state":{"sessions":[\(row("running"))],"workerSessions":[\(task)],\(empty)}}
         """.utf8))
         // BackendClient receives session commits on DispatchQueue.main.
         func afterCommit() async {
@@ -307,8 +307,8 @@ struct SessionCollectionPatchTests {
         for (step, status) in ["completed", "running", "failed", "running", "cancelled", "running"].enumerated() {
             let json = """
             {"snapshotRequired":false,"baseRevision":\(step + 1),"revision":\(step + 2),
-             "upserts":{"sessions":[\(row(status))],"tasks":[],\(empty)},
-             "deletes":{"sessions":[],"tasks":[],\(empty)}}
+             "upserts":{"sessions":[\(row(status))],"workerSessions":[],\(empty)},
+             "deletes":{"sessions":[],"workerSessions":[],\(empty)}}
             """
             guard case .changes(let delta) = try await decoder.decodeFrame(name: "state-change-set", data: json)
             else { Issue.record("Missing state change"); return }

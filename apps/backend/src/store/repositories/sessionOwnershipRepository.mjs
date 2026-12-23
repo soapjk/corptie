@@ -194,7 +194,7 @@ export class SessionOwnershipRepository {
   }
 
   patchOwnedSessionMetadata(logicalSessionId, input, expectedRoutingVersion) {
-    const columns = { title: 'title',
+    const columns = { title: 'title', pinned: 'pinned',
       mainAgentId: 'role_id', autoTitleEnabled: 'auto_title_enabled', coordinationEnabled: 'coordination_enabled', archived: 'archived' };
     const titleSessionId = input?.titleSessionId;
     if (titleSessionId !== undefined && (typeof titleSessionId !== 'string' || !titleSessionId.trim() || typeof input.title !== 'string'))
@@ -318,7 +318,10 @@ export class SessionOwnershipRepository {
       } catch { throw Object.assign(new Error('INVALID_SESSION_CURSOR'), { statusCode: 400 }); }
     }
     const fields = `l.logical_session_id AS id,l.logical_session_id AS workerSessionId,
-      l.logical_session_id AS logicalSessionId,l.legacy_session_id AS legacySessionId,
+      l.logical_session_id AS logicalSessionId,
+      CASE WHEN l.archived=0 AND s.archived=0 AND COALESCE(
+        CASE WHEN json_valid(s.raw_json) THEN json_extract(s.raw_json,'$.awaitingStartupBinding') END,0)=0
+        THEN s.id END AS currentSessionId,
       l.project_id AS projectId,l.title,l.lifecycle_state AS lifecycleState,
       l.parent_logical_session_id AS parentLogicalSessionId,l.parent_logical_session_id AS parentWorkerSessionId,
       l.session_kind AS sessionKind,l.routing_version AS routingVersion,l.role_id AS mainAgentId,

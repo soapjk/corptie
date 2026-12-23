@@ -91,6 +91,35 @@ test('a moved Session keeps its identity, history and current routing version ac
   assert.deepEqual(seed.listOwnedSessionEventsAfter(root.logicalSessionId,0),[]);
 });
 
+test('inventory and hierarchy agree on ready versus pending workers, pin updates and recovery', async t => {
+  const f = await clientProjectionFixture(t);
+  const { seed, project, store } = f;
+  const before = await store.readClientInventoryChanges(null);
+  const row = worker(f, 'new-worker');
+  const hierarchy = () => seed.readOwnedSessionHierarchyPage(project.id).workerSessions.find(item => item.id === row.id);
+  const task = page => page.upserts.workerSessions.find(item => item.id === row.id);
+  const session = page => page.upserts.sessions.find(item => item.id === row.id);
+  const live = await store.readClientInventoryChanges(before.revision);
+  assert.equal(live.reset, false);
+  assert.equal(task(live).currentSessionId, session(live).id);
+  assert.equal(task(live).mainAgentId, f.agent.agentId);
+  assert.equal(hierarchy().currentSessionId, row.id);
+  assert.ok(!Object.hasOwn(hierarchy(), 'legacySessionId'));
+  seed.patchOwnedSessionMetadata(row.id, { pinned:true }, row.routingVersion);
+  const pinned = await store.readClientInventoryChanges(live.revision);
+  assert.equal(session(pinned).pinned, true);
+  assert.throws(() => seed.patchOwnedSessionMetadata(row.id, { pinned:1 }, row.routingVersion), { statusCode:400 });
+  seed.db.run("UPDATE sessions SET raw_json=? WHERE id=?", [JSON.stringify({awaitingStartupBinding:true}),row.id]);
+  const pending = await store.readClientInventoryChanges(null);
+  assert.equal(task(pending).currentSessionId, null);
+  assert.equal(session(pending).awaitingStartupBinding, true);
+  assert.equal(hierarchy().currentSessionId, null);
+  seed.db.run("UPDATE sessions SET raw_json='{}' WHERE id=?", [row.id]);
+  const resumed = await store.readClientInventoryChanges(null);
+  assert.equal(task(resumed).currentSessionId, row.id);
+  assert.equal(hierarchy().currentSessionId, row.id);
+});
+
 test('authorization must still match the reviewed Session on every asynchronous tool write', async () => {
   const metadata = {logicalSessionId:'logical:one',sessionId:'session:one',providerBindingId:'b',
     routingVersion:1,ownershipRevision:7,roleId:'editor',parentLogicalSessionId:'logical:parent',projectId:'p'};

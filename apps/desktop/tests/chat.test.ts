@@ -218,9 +218,10 @@ test('session changes verify advertised ownership and receipt, inspector and quo
       }
       if (path.startsWith('sessions?')) return { items: [{ id: 's', workerSessionId: owner, title: 'Before', projectId:'p' }] }
       if (path === 'sessions/logical%3Aowner/management') return { logicalSessionId: changed ? 'logical:other' : undefined,
-        task: { id: detailOwner, title: 'Before', archived: false },
+        workerSession: { id: detailOwner, title: 'Before', archived: false },
         actions: { rename: { available: true }, archive: { available: true }, unarchive: { available: false } } }
       if (path === 'sessions/logical%3Aowner/update') {
+        assert.equal(body?.titleSessionId, 's')
         writes++
         return { requestId: body?.requestId, status: 'completed', entityResult: { workerSessionId: owner, title: body?.title, archived: false } }
       }

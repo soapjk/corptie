@@ -18,6 +18,7 @@ struct ConversationToolStrip<QuickMessages: View>: View {
     @ObservedObject private var entities = EntityAPIClient.shared
     @ObservedObject private var sessions = BackendClient.shared.sessionIndexStore
     @State private var columns = 1
+    @State private var schedule: ClientControlItem?
     private var parent: CorptieWorkerSession? { workerSessionID.flatMap(entities.task) }
     private let inbox = OperationNotificationManager.shared
 
@@ -58,12 +59,13 @@ struct ConversationToolStrip<QuickMessages: View>: View {
             case .children:
                 if let parent { ConversationChildList(parent: parent, shadows: shadows, close: close) }
             case .schedules:
-                ConversationScheduledTasks(logicalSessionID: ownerID, count: scheduledTaskCount,
+                ConversationScheduledTasks(logicalSessionID: checklistOwner, count: scheduledTaskCount,
                     connected: connected, api: {
-                        ClientControlAPI(transport: try await DesktopSessionSync.authenticatedTransport())
+                        ClientControlAPI(transport: try await DesktopSessionSync.transport(for: sessionID))
                     }) { task in
                         close()
-                        AppTabRouter.shared.openAutomation(task.id)
+                        if ClientWorkspaceScope.isScoped(sessionID) { schedule = task }
+                        else { AppTabRouter.shared.openAutomation(task.id) }
                     }
             case .notices:
                 ScrollView {
@@ -86,6 +88,15 @@ struct ConversationToolStrip<QuickMessages: View>: View {
                 }.frame(maxHeight: 260).fixedSize(horizontal: false, vertical: true)
             }
         }
+        .sheet(item: $schedule) { task in
+            VStack(alignment: .leading, spacing: 12) {
+                Text(task.name).font(.headline)
+                if let description = task.description { Text(description).textSelection(.enabled) }
+                if let status = task.status { Text(status) }
+                if let next = task.nextRunAt { Text(next).font(.caption).foregroundStyle(.secondary) }
+                Button(L10n("关闭")) { schedule = nil }.buttonStyle(.corptieAction)
+            }.padding(20).frame(minWidth: 320)
+        }
         .environment(\.locale, appLanguage.locale)
         .onGeometryChange(for: Int.self) { TaskExecutionChecklist.columns(for: $0.size.width - 28) } action: { columns = $0 }
     }
@@ -97,6 +108,7 @@ private struct ConversationChildList: View {
     let shadows: [SessionRowModel]
     let close: () -> Void
     @ObservedObject var entities = EntityAPIClient.shared
+    @ObservedObject private var directory = AppStateStore.shared.deviceProjects
     @State private var children: [CorptieWorkerSession] = []
     @State private var loaded = false
 
@@ -137,6 +149,7 @@ private struct ConversationChildList: View {
         }.frame(maxHeight: 260).fixedSize(horizontal: false, vertical: true)
         .task(id: parent.id) { await entities.loadTaskChildren(parent); refresh(); loaded = true }
         .onChange(of: entities.tasksRevision) { refresh() }
+        .onChange(of: directory.revision) { if ClientWorkspaceScope.isScoped(parent.id) { refresh() } }
     }
 
     private func childRow(title: String, status: String, open: @escaping () -> Void) -> some View {
@@ -149,5 +162,9 @@ private struct ConversationChildList: View {
         }.buttonStyle(.corptieRow)
     }
 
-    private func refresh() { children = entities.tasks.filter { $0.parentWorkerSessionId == parent.id } }
+    private func refresh() {
+        children = ClientWorkspaceScope.isScoped(parent.id)
+            ? directory.tasks.values.filter { $0.parentWorkerSessionId == parent.id }.sorted { $0.createdAt < $1.createdAt }
+            : entities.tasks.filter { $0.parentWorkerSessionId == parent.id }
+    }
 }

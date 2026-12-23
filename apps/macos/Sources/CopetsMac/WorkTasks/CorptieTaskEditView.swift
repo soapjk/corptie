@@ -11,6 +11,7 @@ struct CorptieTaskEditView: View {
     @State private var title: String
     @State private var mainRoleID: String
     @State private var saveError: String?
+    @State private var remoteRoles: [ClientWorkerSessionCreationOptions.Resource] = []
 
     init(task: CorptieWorkerSession, onSaved: @escaping () -> Void) {
         self.task = task
@@ -37,8 +38,14 @@ struct CorptieTaskEditView: View {
                 Text(L10n("BOT")).font(.caption).foregroundStyle(.secondary)
                 CorptiePicker("BOT", selection: $mainRoleID) {
                     Text(L10n("保留当前设置")).tag(task.mainRoleId ?? "")
-                    ForEach(AppStateStore.shared.project(task.projectId)?.contributorRoleIds ?? [], id: \.self) { id in
-                        if id != task.mainRoleId { Text(AppStateStore.shared.agent(id)?.name ?? id).tag(id) }
+                    if ClientWorkspaceScope.isScoped(task.id) {
+                        ForEach(remoteRoles, id: \.id) { role in
+                            if role.id != task.mainRoleId { Text(role.name).tag(role.id) }
+                        }
+                    } else {
+                        ForEach(AppStateStore.shared.project(task.projectId)?.contributorRoleIds ?? [], id: \.self) { id in
+                            if id != task.mainRoleId { Text(AppStateStore.shared.agent(id)?.name ?? id).tag(id) }
+                        }
                     }
                 }.labelsHidden()
             }
@@ -64,6 +71,14 @@ struct CorptieTaskEditView: View {
         }
         .frame(width: 440)
         .frame(maxHeight: 720)
+        .task(id: task.id) {
+            guard ClientWorkspaceScope.isScoped(task.id) else { return }
+            do {
+                let route = try DesktopSessionSync.workspace(task.id)
+                let result = try await ClientSessionAPI(transport: route.transport).workerSessionManagement(logicalSessionID: route.owner)
+                if !Task.isCancelled { remoteRoles = result.roles }
+            } catch { saveError = error.localizedDescription }
+        }
     }
 
     private func save() {

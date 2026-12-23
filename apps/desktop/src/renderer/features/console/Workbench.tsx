@@ -22,14 +22,14 @@ const chat: Project = { id: '', name: '聊天' }
 type Creation = { scope: string; project?: Project; roleId?: string }
 export type Navigation = { id?: string; query?: boolean; archive?: boolean; token: number }
 export function Workbench({ host, navigation, account }: { host: Host; navigation?: Navigation; account: () => void }) {
-  const { active, revision, directory, busy: discovering, remote } = useDevices()
+  const { active, revision, directory, busy: discovering } = useDevices()
   const { folded, restore } = useSidebar()
   const [archive, setArchive] = useState(false)
   const projects = useInventory<Project>(active, revision, readProjects)
   const sessions = useInventory<Session>(active, revision, readSessions)
   const history = useInventory<Session>(active, revision, readArchive, archive)
   const chatDevices = useMemo(() => active.filter(d => d.chat), [active])
-  const bots = useInventory<ChatBot>(chatDevices, revision, readChatBots)
+  const bots = useInventory<ChatBot>(chatDevices, revision, readChatBots, true, false)
   const visible = archive ? history : sessions
   const [selection, select] = useState<Session>()
   const [reveal, setReveal] = useState<Reveal>()
@@ -291,12 +291,12 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
       {results && <Find key={query.trim()} query={query.trim()} pick={pick}/>}
       <div className="scroller outline-scroll" hidden={results}>
         {(projects.error || (projects.busy && !projects.items.length)) &&
-          <Status error={projects.error} retry={projects.refresh}/>}
+          <Status error={projects.error}/>}
         {(visible.error || (visible.busy && !visible.items.length)) &&
-          <Status error={visible.error} retry={visible.refresh}/>}
-        {bots.error && <Status error={bots.error} retry={bots.refresh}/>}
+          <Status error={visible.error}/>}
+        {bots.error && <Status error={bots.error}/>}
         {!!active.length && <SessionOutline bots={bots.items} projects={projects.items} rows={visible.items} current={archive ? summary : current}
-          mode={archive && remote && mode === 'cards' ? 'groups' : mode} order={order}
+          mode={mode} order={order}
           archived={archive} pins={pins} menu={menu} choose={archive ? inspect : choose} reveal={archive ? undefined : reveal}
           createChat={canCreateChat ? beginChat : undefined} createTask={canCreateTask ? beginTask : undefined}/>}
         {projects.more && <button className="more" onClick={() => projects.next()}>加载更多项目</button>}
@@ -332,7 +332,7 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
           <span>{!active.length ? '未连接所选设备' : '设备没有开放创建权限'}</span>}</div>}
     </main>
     {point && menuDevice && !menuDevice.readOnly && <SessionMenu point={point} close={hideMenu} busy={creating} archived={archive}
-      pinned={pins.has(point.session.id)} manage={menuDevice.tasks} shared={menuDevice.kind === 'workspace'} run={menuAction}/>}
+      pinned={pins.has(point.session.id)} manage={menuDevice.tasks} run={menuAction}/>}
     {change && owner(change.session.id) && !owner(change.session.id)?.readOnly && <ChangeDialog {...change} close={() => prompt(undefined)} submit={applyChange}/>}
     {chatPicker && <Modal label="选择聊天设备" close={() => pickDevice(false)}>
       {chatDevices.map(d => <button key={d.scope} onClick={() => { pickDevice(false); setCreation({ scope: d.scope }) }}>{d.name}</button>)}

@@ -7,7 +7,7 @@ import type { Source } from './host'
 import type { Hub } from './hub'
 import { Remote } from './remote'
 
-type Route = { id: string; hub: Hub; kind: Device['kind']; deferred?: boolean }
+type Route = { id: string; hub: Hub; kind: Device['kind']; deferred?: boolean; events?: AbortController }
 
 export class DeviceDirectory {
   readonly primary: Hub
@@ -20,7 +20,7 @@ export class DeviceDirectory {
   private file?: string
 
   constructor(source: Source, folder: string, private make: (source: Source) => Hub,
-    private removed: (scope: string) => void) {
+    private removed: (scope: string) => void, private inventory?: (scope: string, denied: boolean) => void) {
     this.primary = make(source)
     this.routes.set(source.host.scope, { id: 'direct', hub: this.primary, kind: source.host.demo ? 'demo' : 'direct' })
     if (source instanceof Remote && source.serverID) {
@@ -47,6 +47,8 @@ export class DeviceDirectory {
 
   private offline(route: Route, revoked = false) {
     const host = route.hub.source.host
+    route.events?.abort()
+    route.events = undefined
     host.online = false
     route.deferred = false
     route.hub.releaseAll()
@@ -65,6 +67,7 @@ export class DeviceDirectory {
   private drop(scope: string) {
     const route = this.routes.get(scope)
     if (!route) return
+    route.events?.abort()
     this.routes.delete(scope)
     this.removed(scope)
     route.hub.close()
@@ -138,11 +141,28 @@ export class DeviceDirectory {
     if (this.error === 'authorization') this.unavailable(this.primary.source.host.scope, 'authorization')
   }
 
+  private syncSubscriptions() {
+    if (!this.inventory || this.closed) return
+    for (const [scope, route] of this.routes) {
+      const source = route.hub.source
+      if (!(source instanceof Remote) || !source.host.online || !includes(this.selection, route.id) || route.kind === 'projects') {
+        route.events?.abort()
+        route.events = undefined
+      } else if (!route.events) {
+        route.events = new AbortController()
+        void source.watchInventory(route.events.signal, () => this.inventory?.(scope, false), () => {
+          this.unavailable(scope, 'authorization')
+          this.inventory?.(scope, true)
+        })
+      }
+    }
+  }
   async list(refresh: boolean) {
     if (refresh && !this.pending) {
       this.pending = this.discover().then(() => this.probe(true)).finally(() => { this.pending = undefined })
     }
     await this.pending
+    this.syncSubscriptions()
     return this.snapshot()
   }
   async select(request: Selection) {
@@ -153,6 +173,7 @@ export class DeviceDirectory {
     this.save(normalize(request, ids, this.complete))
     this.pending = this.probe(false).finally(() => { this.pending = undefined })
     await this.pending
+    this.syncSubscriptions()
     return this.snapshot()
   }
   snapshot(): Directory {

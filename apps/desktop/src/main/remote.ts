@@ -1,5 +1,6 @@
 import { RemoteManagement, readHealth } from './management'
 import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
 import { id, page } from '../client/session'
 import type { Category, Draft, Host, Update, Sandbox, Usage, Session, SessionChange, Details, Files } from '../bridge/api'
@@ -50,7 +51,7 @@ const overview = z.object({
     focusTasks: z.array(z.object({ title: name })).optional().catch(undefined) })
 })
 const management = z.object({ logicalSessionId: id.nullish(),
-  task: z.object({ id, logicalSessionId: id.nullish(), archived: z.boolean(), title: name }),
+  workerSession: z.object({ id, logicalSessionId: id.nullish(), archived: z.boolean(), title: name }),
   actions: z.object({ rename: z.object({ available: z.boolean() }), archive: z.object({ available: z.boolean() }),
     unarchive: z.object({ available: z.boolean() }) }) })
 const workerSessionURL = (projectId: string) => 'projects/' + encodeURIComponent(projectId) + '/worker-sessions'
@@ -178,7 +179,7 @@ export class Remote implements Source {
     return key
   }
   async changeSession(key: string, change: SessionChange) {
-    if (this.grant || this.host.readOnly) throw new Error('CAPABILITY_UNSUPPORTED')
+    if (this.host.readOnly || (this.grant && !this.grant.principalId)) throw new Error('CAPABILITY_UNSUPPORTED')
     const row = this.advertised.get(key)
     if (!row || this.changes.has(key)) throw new Error('TARGET_CHANGED')
     this.changes.add(key)
@@ -190,21 +191,21 @@ export class Remote implements Source {
       } else {
         const owner = row.logicalSessionId
         if (row.workerSessionId && row.workerSessionId !== owner) throw new Error('TARGET_CHANGED')
-        if (row.sessionKind === 'projectChat' || !row.projectId || !owner || !/^(logical|session):/.test(owner)) throw new Error('CAPABILITY_UNSUPPORTED')
+        if (!this.host.tasks || row.sessionKind === 'projectChat' || !row.projectId || !owner || !/^(logical|session):/.test(owner)) throw new Error('CAPABILITY_UNSUPPORTED')
         const path = sessionPath(id.parse(owner))
         const current = management.parse(await this.connection.call(path + 'management'))
         const intent = change.action === 'rename' ? 'rename' : change.archived ? 'archive' : 'unarchive'
-        if (this.advertised.get(key) !== row || current.task.id !== owner ||
-          (current.logicalSessionId ?? owner) !== owner || (current.task.logicalSessionId ?? owner) !== owner ||
-          current.task.archived !== row.archived || !current.actions[intent].available ||
-          (change.action === 'rename' && current.task.title !== row.title)) throw new Error('TARGET_CHANGED')
+        if (this.advertised.get(key) !== row || current.workerSession.id !== owner ||
+          (current.logicalSessionId ?? owner) !== owner || (current.workerSession.logicalSessionId ?? owner) !== owner ||
+          current.workerSession.archived !== row.archived || !current.actions[intent].available ||
+          (change.action === 'rename' && current.workerSession.title !== row.title)) throw new Error('TARGET_CHANGED')
         const requestId = randomUUID()
         const result = change.action === 'rename'
-          ? await this.connection.call(path + 'update', { requestId, title: change.title, autoTitleEnabled: false })
+          ? await this.connection.call(path + 'update', { requestId, title: change.title, titleSessionId: key, autoTitleEnabled: false })
           : await this.connection.call(path + 'archive', { requestId, archived: change.archived })
         const ack = z.object({ requestId: z.literal(requestId), status: z.literal('completed'),
           entityResult: z.object({ workerSessionId: z.literal(owner).nullish(), logicalSessionId: z.literal(owner).nullish(),
-            title: field, archived: z.boolean() }).refine(entity => !!(entity.workerSessionId ?? entity.logicalSessionId)) }).safeParse(result)
+            title: field, archived: z.boolean().optional() }).refine(entity => !!(entity.workerSessionId ?? entity.logicalSessionId)) }).safeParse(result)
         if (!ack.success || (change.action === 'archive' ? ack.data.entityResult.archived !== change.archived
           : ack.data.entityResult.title !== change.title)) throw new Error('COMMAND_OUTCOME_UNCERTAIN')
       }
@@ -287,6 +288,21 @@ export class Remote implements Source {
     if (this.host.messages === false || this.host.readOnly || (this.grant && this.advertised.get(key)?.archived !== false))
       throw new Error('CAPABILITY_UNSUPPORTED')
     return new Stream(this.connection, key, emit)
+  }
+  async watchInventory(signal: AbortSignal, changed: () => void, denied: () => void) {
+    let backoff = 1000
+    while (!signal.aborted) {
+      try {
+        await this.connection.inventoryEvents(signal, () => {
+          if (!signal.aborted) { backoff = 1000; changed() }
+        })
+      } catch (error) {
+        if (signal.aborted) return
+        if (error instanceof Error && error.message === 'AUTH_REQUIRED') { denied(); return }
+      }
+      await delay(backoff, undefined, { signal }).catch(() => {})
+      backoff = Math.min(60000, backoff * 2)
+    }
   }
   close() { this.connection.close() }
 }

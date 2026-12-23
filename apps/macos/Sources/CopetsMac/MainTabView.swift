@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import CorptieConversation
 import CorptieClientCore
 import SwiftUI
@@ -584,6 +585,7 @@ final class AppTabRouter: ObservableObject {
         pendingSettingsTab = .provider
         selectTab(.settings)
     }
+    let failedWorkerDeletion = PassthroughSubject<String, Never>()
     @Published var processingTarget: ConflictProcessingTarget?
     @Published private(set) var pendingWorktreeNavigation: WorktreeNavigationRequest?
     @Published var navigationError: String?

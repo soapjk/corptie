@@ -42,6 +42,35 @@ private actor CleanupHost {
 
 @MainActor
 struct TaskSessionCleanupTests {
+    @Test func workspaceCleanupPreservesStampAndRejectsForeignTargets() async throws {
+        let device = ClientSharedHost(hostId: UUID(), name: "Test", scope: "workspace", principalId: UUID())
+        let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!), data: { request in
+            let url = try #require(request.url)
+            #expect(url.path.hasSuffix("/api/client/v1/session-cleanups/preview"))
+            #expect(request.value(forHTTPHeaderField: "X-Corptie-Host-Principal") == device.principalId?.uuidString.lowercased())
+            let data = try #require(request.httpBody)
+            let input = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(input["projectId"] as? String == "work:one")
+            let targets = try #require(input["targets"] as? [[String: String]])
+            #expect(targets == [["logicalSessionId": "logical:target", "workerSessionId": "logical:target"]])
+            let result = #"{"schemaVersion":1,"items":[{"logicalSessionId":"logical:target","workerSessionId":"logical:target","sessionId":"runtime:1","state":"eligible","stamp":"exact"}]}"#
+            return (Data(result.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }, bytes: { _ in throw ClientConnectionError.invalidResponse })
+        let route = try transport.workspaceTransport(to: device)
+        let scope = try #require(route.workspaceScope)
+        let api = try TaskSessionCleanupClient(workspace: route)
+        let id = scope.scopedID("logical:target")
+        let preview = try await api.request(.init(projectId: scope.scopedID("work:one"),
+            targets: [.init(workerSessionId: id, logicalSessionId: id, stamp: nil)]), nil)
+        #expect(preview.items.first?.id == id)
+        #expect(preview.items.first?.sessionId == id)
+        #expect(preview.items.first?.stamp == "exact")
+        await #expect(throws: ClientConnectionError.self) {
+            _ = try await api.request(.init(projectId: scope.scopedID("work:one"),
+                targets: [.init(workerSessionId: "logical:target", logicalSessionId: id, stamp: nil)]), nil)
+        }
+    }
+
     private func item(_ id: String) -> TaskSessionCleanupItem {
         .init(workerSessionId: id, logicalSessionId: "logical:" + id, sessionId: "session:" + id, title: id)
     }

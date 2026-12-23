@@ -127,33 +127,31 @@ struct SessionNotReadyComposerSurface: View {
                     }
                     .buttonStyle(.corptieAction)
                     .controlSize(.small)
-                    .disabled(!allowsActions || ClientWorkspaceScope.isScoped(session.id))
+                    .disabled(!allowsActions)
                     Button(L10n("启动状态与恢复")) { showingStartupRecovery = true }
                         .buttonStyle(.corptieAction)
                         .controlSize(.small)
                         .disabled(!allowsActions)
                         .sheet(isPresented: $showingStartupRecovery) {
-                            ConversationTaskStartupRecovery(workerSessionId: workerSessionId, api: {
-                                let transport = try BackendTransport(endpoint: BackendEndpoint(backendClient.baseURL))
-                                return ClientSessionStartupAPI(transport: transport, route: .desktop,
-                                    logicalSessionID: session.logicalSessionId ?? session.external?.logicalSessionId)
+                            ConversationTaskStartupRecovery(workerSessionId: ClientWorkspaceScope.parse(workerSessionId)?.resource ?? workerSessionId, api: {
+                                try DesktopSessionSync.startup(for: workerSessionId)
                             }, openSession: { _ in
                                 // The reservation keeps its ID. Updating the snapshot
                                 // also preserves selection if the user moved elsewhere.
-                                Task { await AppStateSyncController.shared.refreshSnapshot() }
+                                if !ClientWorkspaceScope.isScoped(workerSessionId) { Task { await AppStateSyncController.shared.refreshSnapshot() } }
                             }, localize: L10n)
                         }
                 } else {
                     ProgressView().controlSize(.small)
                     Text(L10n("正在准备工作区与会话")).font(.caption).foregroundStyle(.secondary)
                 }
-            } else if reason.shouldOfferRestartRecovery && !ClientWorkspaceScope.isScoped(session.id) {
+            } else if reason.shouldOfferRestartRecovery {
                 Text(reason.presentationMessage)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
-                if session.actions?.restart?.available == true {
+                if session.canRequestRestart {
                     Button(L10n("Restart Session")) {
                         guard allowsActions else { return }
                         backendClient.restart(session: session)

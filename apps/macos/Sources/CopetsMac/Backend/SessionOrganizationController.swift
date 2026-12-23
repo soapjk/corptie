@@ -49,6 +49,14 @@ final class SessionOrganizationController {
     func setArchived(_ archived: Bool, session: TaskSession) {
         Task {
             do {
+                if ClientWorkspaceScope.isScoped(session.id) {
+                    let route = try DesktopSessionSync.workspace(session.id)
+                    try await DesktopProjectDirectory.archive(archived, owner: route.owner, route: route.transport)
+                    if !archived { AppStateStore.shared.deviceProjects.removeArchivedSession(session.id) }
+                    SessionTimelineRepository.shared.remove(session.id)
+                    if selectedSession?.id == session.id { closeDetail() }
+                    return
+                }
                 var request = URLRequest(url: baseURL.appending(path: "sessions/\(session.id)/archive"))
                 request.httpMethod = "POST"
                 request.setValue("application/json", forHTTPHeaderField: "content-type")
@@ -72,6 +80,16 @@ final class SessionOrganizationController {
     func setPinned(_ pinned: Bool, session: TaskSession) {
         Task {
             do {
+                if ClientWorkspaceScope.isScoped(session.id) {
+                    let route = try DesktopSessionSync.workspace(session.id)
+                    let id = UUID().uuidString
+                    var input = ClientWorkerSessionUpdate(requestId: id)
+                    input.pinned = pinned
+                    let receipt = try await ClientSessionAPI(transport: route.transport)
+                        .workerSessionCommand(logicalSessionID: route.owner, command: .update, body: input)
+                    try receipt.requireCompletion(id, kind: ClientWorkerSessionCommand.update.kind)
+                    return
+                }
                 var request = URLRequest(url: baseURL.appending(path: "sessions/\(session.id)/pin"))
                 request.httpMethod = "POST"
                 request.setValue("application/json", forHTTPHeaderField: "content-type")
@@ -105,7 +123,7 @@ final class SessionOrganizationController {
                 var request = URLRequest(url: baseURL.appending(path: "sessions/reorder"))
                 request.httpMethod = "POST"
                 request.setValue("application/json", forHTTPHeaderField: "content-type")
-                request.httpBody = try JSONSerialization.data(withJSONObject: ["sessionIds": orderedIds])
+                request.httpBody = try JSONSerialization.data(withJSONObject: ["sessionIds": orderedIds.filter { !ClientWorkspaceScope.isScoped($0) }])
                 let (data, response) = try await URLSession.shared.data(for: request)
                 guard let httpResponse = response as? HTTPURLResponse, (200..<300).contains(httpResponse.statusCode) else {
                     throw URLError(.badServerResponse)
@@ -143,7 +161,7 @@ final class SessionOrganizationController {
                     let requestID = UUID().uuidString
                     var input = ClientWorkerSessionUpdate(requestId: requestID)
                     input.title = trimmedTitle
-                    input.titleSessionId = route.owner
+                    input.titleSessionId = session.workspaceSessionID
                     let receipt = try await ClientSessionAPI(transport: route.transport)
                         .workerSessionCommand(logicalSessionID: route.owner, command: .update, body: input)
                     guard receipt.requestId == requestID, receipt.journalKind == ClientWorkerSessionCommand.update.kind, receipt.status == "completed",
@@ -181,6 +199,23 @@ final class SessionOrganizationController {
     func delete(session: TaskSession) {
         Task {
             do {
+                if ClientWorkspaceScope.isScoped(session.id) {
+                    let route = try DesktopSessionSync.workspace(session.id)
+                    guard session.isPersonalChat, let runtime = session.workspaceSessionID else {
+                        throw ClientConnectionError.invalidResponse
+                    }
+                    let alert = NSAlert()
+                    alert.messageText = L10nFormat("删除会话“%@”？", session.title)
+                    alert.addButton(withTitle: L10n("删除"))
+                    alert.addButton(withTitle: L10n("取消"))
+                    guard session.archived == true || alert.runModal() == .alertFirstButtonReturn,
+                          try AppStateStore.shared.deviceProjects.route(for: session.id) === route.transport,
+                          AppStateStore.shared.session(session.id)?.workspaceSessionID == runtime else { return }
+                    try await ClientSessionAPI(transport: route.transport).deleteChat(sessionID: runtime)
+                    AppStateStore.shared.deviceProjects.removeArchivedSession(session.id)
+                    await removeLocalSession(session.id)
+                    return
+                }
                 if session.awaitingStartupBinding {
                     guard session.status == .failed, let workerSessionID = session.workerSessionId, let projectID = session.projectId,
                           !ClientWorkspaceScope.isScoped(session.id) else {
