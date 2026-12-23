@@ -209,18 +209,19 @@ struct PadConnectionSettings: View {
         guard !saving else { return }
         saving = true
         failure = nil
+        let scope = connection.operationScope
         Task {
             defer { saving = false }
             do {
                 _ = try await connection.settingsAPI().setBot(bot.id, enabled: !bot.enabled)
                 refresh &+= 1
-                PadOperationNotifications.shared.complete(.init(category: .environment, outcome: .succeeded,
-                    name: "更改网关状态", summary: bot.name))
+                connection.operationNotifications.complete(.init(category: .environment, outcome: .succeeded,
+                    name: "更改网关状态", summary: bot.name), expectedScope: scope)
             } catch {
                 let message = PadSettingsError.message(error, writing: true)
                 failure = message
-                PadOperationNotifications.shared.complete(.init(category: .environment, outcome: .errorOutcome(error),
-                    name: "更改网关状态", summary: message))
+                connection.operationNotifications.complete(.init(category: .environment, outcome: .errorOutcome(error),
+                    name: "更改网关状态", summary: message), expectedScope: scope)
             }
         }
     }

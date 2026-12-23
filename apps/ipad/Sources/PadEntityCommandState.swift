@@ -131,7 +131,27 @@ final class PadEntityCommandState {
     /// Last final outcome; the view refreshes inventory when it changes.
     private(set) var outcome: Outcome?
     @ObservationIgnored private var validateCompletion: ((ClientCommandReceipt) -> Bool)?
-    var notice = ""
+    private var noticeRead = false
+    private(set) var completedNotice = false
+    var notice = "" {
+        didSet {
+            if notice != oldValue {
+                completedNotice = false
+                noticeRead = false
+            }
+        }
+    }
+
+    /// A review always follows the live journal, so a pushed receipt removes
+    /// the action immediately and no second mutation can be submitted here.
+    var reviewNotice: String? {
+        guard !submitting, !completedNotice else { return nil }
+        if !notice.isEmpty { return notice }
+        return pending?.label
+    }
+
+    var hasUnreadNotice: Bool { !noticeRead && reviewNotice != nil }
+    func markNoticeRead() { noticeRead = true }
 
     fileprivate init(connection: PadConnection, defaults: UserDefaults, journal: Journal,
                      storageKey: String, migrationConflict: Bool) {
@@ -316,6 +336,7 @@ final class PadEntityCommandState {
             self.pending = nil
             flush()
             notice = journal == .deletion || pending.backgroundCreation == true ? "" : "\(pending.label)已完成。"
+            completedNotice = !notice.isEmpty
         case "rejected":
             outcome = Outcome(pending: pending, status: "rejected", errorCode: receipt.errorCode, result: nil)
             self.pending = nil; flush()

@@ -185,7 +185,9 @@ extension PadWorkspace {
                     liveStatus = "实时连接正常"
                     Self.realtimeLog.info("Realtime inventory synchronized: generation=\(generation, privacy: .public)")
                     quickMessageCache.connectionRecovered()
-                    if ownsGlobalNotifications { PadOperationNotifications.shared.recover(connection: connection) }
+                    if ownsGlobalNotifications || connection.additionalHost {
+                        connection.operationNotifications.recover(connection: connection)
+                    }
                     for item in creations where item.connection === connection && item.phase == .checkNeeded {
                         item.resume(in: self)
                     }
@@ -216,8 +218,9 @@ extension PadWorkspace {
                         guard ownsGlobalNotifications else { continue }
                         if let event = notice.notification { PadOperationNotifications.shared.complete(event) }
                     case .operation(let job):
-                        guard ownsGlobalNotifications else { continue }
-                        PadOperationNotifications.shared.observe(job)
+                        // Secondary connections only update their own tracked jobs.
+                        guard ownsGlobalNotifications || (connection.additionalHost && job.automaticFollow != true) else { continue }
+                        connection.operationNotifications.observe(job)
                     case .ready:
                         #if canImport(UIKit)
                         if ownsGlobalNotifications, case .ready(let ready) = update {

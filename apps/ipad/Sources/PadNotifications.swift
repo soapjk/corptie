@@ -462,8 +462,9 @@ final class PadNotificationManager {
         }
     }
 
-    func setScope(_ scope: String) {
-        PadOperationNotifications.shared.setScope(scope)
+    func setScope(_ connection: PadConnection) {
+        let scope = connection.operationScope
+        PadOperationNotifications.shared.setScope(connection)
         PadOperationNotifications.shared.deliver = { [weak self] event in self?.enqueueOperation(event) }
         guard self.scope != scope else { return }
         self.scope = scope
@@ -476,6 +477,7 @@ final class PadNotificationManager {
         visibleSessionID = sessionID
         visibleTab = tab
         self.sceneIsActive = sceneIsActive
+        if !sceneIsActive { PadOperationNotifications.shared.banner = nil }
     }
 
     func requestAuthorizationIfNeeded() async {
@@ -528,11 +530,11 @@ final class PadNotificationManager {
         if info["destination"] as? String == "operation" {
             let preferences = PadOperationNotifications.shared.preferences
             if !preferences.enabled { return [] }
-            if let id = info["operationEventId"] as? String, let event = PadOperationNotifications.shared.result(id),
-               !preferences.allows(event) { return [] }
-            if preferences.suppressWhenVisible, sceneIsActive, visibleTab == .worktrees,
-               info["repositoryId"] as? String == visibleOperationRepositoryID,
-               (info["jobId"] == nil || info["jobId"] as? String == visibleOperationJobID) { return [] }
+            guard info["operationScope"] as? String == scope, let id = info["operationEventId"] as? String,
+                  let event = PadOperationNotifications.shared.result(id), preferences.allows(event) else { return [] }
+            if info["inApp"] as? String == "1" {
+                return preferences.sound ? [.list, .sound] : [.list]
+            }
             return preferences.sound ? [.banner, .list, .sound] : [.banner, .list]
         }
         if let sessionID = info["sessionId"] as? String,
@@ -620,6 +622,7 @@ final class PadNotificationManager {
     }
 
     func clearOperation(_ id: String) {
+        PadOperationNotifications.shared.resolve(id)
         let ids = ["operation:\(PadNotificationIdentity.stableDigest(scope)):\(id)"]
         center.removePendingNotificationRequests(withIdentifiers:ids)
         center.removeDeliveredNotifications(withIdentifiers:ids)
@@ -627,9 +630,17 @@ final class PadNotificationManager {
 
     private func enqueueOperation(_ event: OperationNotificationEvent) {
         let eventScope = scope
+        let operations = PadOperationNotifications.shared
+        let inApp = sceneIsActive
+        if inApp {
+            if operations.preferences.suppressWhenVisible, visibleTab == .worktrees,
+               let repository = event.repositoryID, repository == visibleOperationRepositoryID,
+               event.jobID == nil || event.jobID == visibleOperationJobID { return }
+            operations.banner = event
+        }
         Task { [weak self] in
             guard let self, self.scope == eventScope, await self.ensureAuthorization(), self.scope == eventScope,
-                  PadOperationNotifications.shared.preferences.allows(event) else { return }
+                  operations.result(event.id) == event, operations.preferences.allows(event) else { return }
             let preferences = PadOperationNotifications.shared.preferences
             let content = UNMutableNotificationContent()
             content.title = operationNotificationLabel(event.outcome.title)
@@ -638,12 +649,8 @@ final class PadNotificationManager {
             content.body = preferences.hideDetails ? operationNotificationLabel(event.category.title)
                 : ([operationNotificationLabel(event.name)] + summary).joined(separator: "\n")
             if preferences.sound { content.sound = .default }
-            var info = ["destination": "operation", "operationEventId": event.id, "operationScope": eventScope]
-            if let id = event.repositoryID { info["repositoryId"] = id }
-            if let id = event.worktreeID { info["worktreeId"] = id }
-            if let id = event.sessionID { info["sessionId"] = id }
-            if let id = event.jobID { info["jobId"] = id }
-            if let id = event.decisionMessageID { info["decisionMessageId"] = id }
+            var info = event.navigationInfo(scope: eventScope)
+            if inApp { info["inApp"] = "1" }
             content.userInfo = info
             try? await self.center.add(UNNotificationRequest(identifier: "operation:\(PadNotificationIdentity.stableDigest(eventScope)):\(event.id)", content: content, trigger: nil))
         }
@@ -691,35 +698,122 @@ final class PadAppDelegate: NSObject, UIApplicationDelegate, @preconcurrency UNU
 #endif
 
 
-/// Device-scoped operation tracking shared with the desktop policy. It outlives pages.
-@MainActor
-final class PadOperationNotifications {
-    static let shared = PadOperationNotifications()
-    let preferences = OperationNotificationPreferences()
-    private var scope = ""
-    private var ledger: OperationNotificationLedger?
-    private var recovery: Task<Void, Never>?
-    var deliver: ((OperationNotificationEvent) -> Void)?
+extension OperationNotificationEvent {
+    func navigationInfo(scope: String) -> [String: String] {
+        var info = ["destination": "operation", "operationEventId": id, "operationScope": scope]
+        info["repositoryId"] = repositoryID
+        info["worktreeId"] = worktreeID
+        info["sessionId"] = sessionID
+        info["jobId"] = jobID
+        info["decisionMessageId"] = decisionMessageID
+        return info
+    }
+}
 
-    func setScope(_ value: String) {
+extension PadConnection {
+    var operationLedgerKey: String { "\(serverID)|\(address)" }
+    var operationScope: String {
+        let host = operationLedgerKey
+        return "\(host.utf8.count):\(host)\(automationNotificationScope)"
+    }
+}
+
+/// Reuse the bounded operation ledger. Only the IDs and read state of notices
+/// delivered to this principal are indexed, never another copy of their contents.
+@MainActor @Observable
+final class PadOperationNotifications {
+    private static let devicePreferences = OperationNotificationPreferences()
+    static let shared = PadOperationNotifications()
+    let preferences: OperationNotificationPreferences
+    private let defaults: UserDefaults
+    private var scope = ""
+    private var isSecondary = false
+    @ObservationIgnored private var ledger: OperationNotificationLedger?
+    @ObservationIgnored private var recovery: Task<Void, Never>?
+    @ObservationIgnored var deliver: ((OperationNotificationEvent) -> Void)?
+    private var unreadByID: [String: Bool] = [:]
+    private(set) var history: [OperationNotificationEvent] = []
+    var banner: OperationNotificationEvent?
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        preferences = defaults === UserDefaults.standard ? Self.devicePreferences : OperationNotificationPreferences(defaults: defaults)
+    }
+
+    private var inboxKey: String {
+        "corptie.mobile.operationInbox." + scope
+    }
+
+    func matches(_ connection: PadConnection) -> Bool {
+        scope == connection.operationScope &&
+            connection.connected && connection.recoveryBlockedMessage == nil
+    }
+
+    func setScope(_ connection: PadConnection) {
+        let value = connection.operationScope
         guard scope != value else { return }
         recovery?.cancel(); recovery = nil
         scope = value
-        ledger = OperationNotificationLedger(defaults: .standard, scope: value)
+        isSecondary = connection.additionalHost
+        banner = nil
+        ledger = OperationNotificationLedger(defaults: defaults, scope: connection.operationLedgerKey)
+        unreadByID = defaults.dictionary(forKey: inboxKey) as? [String: Bool] ?? [:]
+        refreshHistory()
     }
-    func result(_ id: String) -> OperationNotificationEvent? { ledger?.results.first { $0.id == id } }
+
+    private func refreshHistory() {
+        history = (ledger?.results ?? []).reversed().filter { unreadByID[$0.id] != nil }
+        if unreadByID.count > history.count {
+            let retained = Set(history.map(\.id))
+            unreadByID = unreadByID.filter { retained.contains($0.key) }
+        }
+    }
+
+    var hasUnread: Bool { unreadByID.values.contains(true) }
+    func markRead(_ id: String? = nil) {
+        if let id {
+            guard unreadByID[id] == true else { return }
+            unreadByID[id] = false
+        } else {
+            guard hasUnread else { return }
+            unreadByID = unreadByID.mapValues { _ in false }
+        }
+        defaults.set(unreadByID, forKey: inboxKey)
+    }
+
+    func resolve(_ id: String) {
+        guard unreadByID.removeValue(forKey: id) != nil else { return }
+        if banner?.id == id { banner = nil }
+        history.removeAll { $0.id == id }
+        defaults.set(unreadByID, forKey: inboxKey)
+    }
+
+    func result(_ id: String) -> OperationNotificationEvent? { history.first { $0.id == id } }
     func track(_ jobID: String, resourceName: String? = nil, kind: String? = nil) { ledger?.track(jobID: jobID, resourceName: resourceName, kind: kind) }
     func observe(_ job: OperationJobSnapshot) {
         if let event = ledger?.observe(job) { complete(event) }
     }
     func complete(_ event: OperationNotificationEvent, expectedScope: String? = nil) {
         if let expectedScope, expectedScope != scope { return }
-        guard ledger?.consume(event) == true, preferences.allows(event),
-              event.outcome != .succeeded || Date().timeIntervalSince(event.occurredAt) < 86400 else { return }
-        deliver?(event)
+        guard ledger?.consume(event) == true else { return }
+        guard preferences.allows(event),
+              event.outcome != .succeeded || Date().timeIntervalSince(event.occurredAt) < 86400 else {
+            refreshHistory()
+            return
+        }
+        unreadByID[event.id] = event.outcome != .succeeded && event.outcome != .cancelled
+        refreshHistory()
+        defaults.set(unreadByID, forKey: inboxKey)
+        if isSecondary {
+            // A remote result can be opened locally but must never deep-link
+            // a repository or Session ID into the primary host.
+            banner = event
+        } else {
+            deliver?(event)
+        }
     }
     func recover(connection: PadConnection) {
-        setScope("\(connection.serverID)|\(connection.address)")
+        setScope(connection)
         let deletionIDs = ledger?.deletionJobIDs ?? []
         guard recovery == nil, let ids = ledger?.recoverableJobIDs, !ids.isEmpty || !deletionIDs.isEmpty else { return }
         let originalScope = scope

@@ -13,6 +13,18 @@ struct GlobalDeviceSelectorTests {
         GlobalDeviceOption(id: "c", name: String(repeating: "Remote", count: 40), icon: .ubuntu)
     ]
 
+    @Test func warningIncludesOverflowButNeverAnUnselectedDeviceOrASearchResult() throws {
+        let issue = GlobalDeviceOption(id: "failed", name: "Build", issue: "Directory timed out")
+        let options = devices + [issue]
+        #expect(!GlobalDeviceSelector.preview(options, selection: nil).shown.contains(issue))
+        #expect(GlobalDeviceSelector.hasIssue(options, selection: nil))
+        #expect(GlobalDeviceSelector.hasIssue(options, selection: ["local", "failed"]))
+        #expect(!GlobalDeviceSelector.hasIssue(options, selection: ["local", "a"]))
+        #expect(!GlobalDeviceSelector.hasIssue(devices, selection: nil))
+        #expect(GlobalDeviceOption.matching("timed out", in: options) == [issue])
+        #expect(GlobalDeviceOption.matching("Build", in: options).count == 3)
+    }
+
     @Test func multipleRoutesRemainOneSelectableDeviceRegardlessOfConnection() {
         let mac = GlobalDeviceOption(id: "mac", name: "Studio", detail: "已配对", routes: [.lan, .cloud])
         let server = GlobalDeviceOption(id: "server", name: "Build", detail: "已连接", routes: [.ssh], state: .online)
@@ -109,7 +121,9 @@ struct GlobalDeviceSelectorTests {
     }
 
     @Test func bothButtonSizesAreStableAcrossCountsAndAppearances() throws {
-        for options in [[], Array(devices.prefix(1)), devices] {
+        for options in [[], Array(devices.prefix(1)), devices, devices + [
+            GlobalDeviceOption(id: "offline", name: "Remote", issue: "Offline")
+        ]] {
             for scheme in [ColorScheme.light, .dark] {
                 for diameter: CGFloat in [46, 60] {
                     let ids: Set<String>? = options.count == 1 ? ["local"] : nil

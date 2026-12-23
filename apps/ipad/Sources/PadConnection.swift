@@ -895,14 +895,25 @@ final class PadConnection {
     }
 
     func connectionStatusNotice(reconnectFailed: Bool) -> String? {
-        guard connected else { return "现在已经断开连接" }
+        // A focused project can have its own .current route on a secondary host.
+        guard connected, !additionalHost else { return nil }
         if !networkAvailable { return "网络不可用" }
         if let recoveryBlockedMessage { return recoveryBlockedMessage }
         guard reconnectFailed else { return nil }
         if let alternateRouteIssue { return alternateRouteIssue }
-        return cloudTargetMacID == nil
-            ? "无法连接 Mac，正在重试；请确认当前网络能访问 Mac 地址。"
-            : "连接恢复失败，正在重试"
+        return "主机连接失败，正在自动重试。"
+    }
+
+    func remoteDeviceIssue(reconnectFailed: Bool, loading: Bool, directoryOnly: Bool, failure: String?) -> String? {
+        guard additionalHost, !loading, networkAvailable else { return nil }
+        // A directory grant intentionally has no realtime connection.
+        if directoryOnly || !connected {
+            guard let failure else { return nil }
+            return failure.isEmpty ? PadL10n("暂时无法连接") : PadL10n(failure)
+        }
+        if let recoveryBlockedMessage { return PadL10n(recoveryBlockedMessage) }
+        guard reconnectFailed else { return nil }
+        return alternateRouteIssue ?? PadL10n("设备连接失败，正在自动重试。")
     }
 
     static func recoveryDelay(failures: Int, jitter: Double = 1) -> Duration {
@@ -1892,11 +1903,14 @@ final class PadConnection {
         }
     }
 
+    // A secondary Worktree view must never replace the primary notification ledger.
+    @ObservationIgnored lazy var operationNotifications: PadOperationNotifications = additionalHost
+        ? PadOperationNotifications(defaults: defaults) : .shared
     @ObservationIgnored private var hostCommands: PadDeviceCommands?
     @ObservationIgnored private var hostControls: PadControlStore?
     func pairedControls() -> PadControlStore {
         if let hostControls { return hostControls }
-        let store = PadControlStore(worktrees: PadWorktreeStore(notifications: PadOperationNotifications()))
+        let store = PadControlStore(worktrees: PadWorktreeStore(notifications: operationNotifications))
         hostControls = store
         return store
     }

@@ -5,6 +5,83 @@ import CorptieClientCore
 
 @Suite("iPad notification parity")
 struct PadNotificationTests {
+    @Test @MainActor func operationInboxRespectsPreferencesScopeAndReceiptIdentity() throws {
+        let name = "OperationInbox.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let primary = PadConnection(defaults: defaults)
+        primary.serverID = "main"
+        primary.connected = true
+        let inbox = PadOperationNotifications(defaults: defaults)
+        inbox.setScope(primary)
+        var delivered = [String]()
+        inbox.deliver = { delivered.append($0.id) }
+        let success = OperationNotificationEvent(id: "ok", category: .worktree, outcome: .succeeded, name: "Sync")
+        let attention = OperationNotificationEvent(id: "attention", category: .worktree,
+            outcome: .attention, name: "Resolve", repositoryID: "repo", sessionID: "session", jobID: "job")
+        inbox.complete(success)
+        #expect(!inbox.hasUnread)
+        inbox.complete(attention, expectedScope: "another host")
+        #expect(inbox.result(attention.id) == nil)
+        inbox.complete(attention, expectedScope: primary.operationScope)
+        inbox.complete(attention)
+        #expect(inbox.hasUnread)
+        #expect(delivered == ["ok", "attention"])
+        #expect(inbox.history.map(\.id) == ["attention", "ok"])
+        let info = attention.navigationInfo(scope: primary.operationScope)
+        #expect(info["sessionId"] == "session" && info["jobId"] == "job" && info["repositoryId"] == "repo")
+        #expect(info["operationScope"] == primary.operationScope && info["operationEventId"] == "attention")
+        inbox.preferences.enabled = false
+        let hidden = OperationNotificationEvent(id: "hidden", category: .worktree, outcome: .failed, name: "Hidden")
+        inbox.complete(hidden)
+        inbox.preferences.enabled = true
+        inbox.complete(hidden)
+        #expect(inbox.result("hidden") == nil && delivered.count == 2)
+        inbox.banner = attention
+        let second = PadConnection(defaults: defaults)
+        second.serverID = "second"
+        second.connected = true
+        inbox.setScope(second)
+        #expect(inbox.history.isEmpty && !inbox.hasUnread && inbox.banner == nil)
+        #expect(!inbox.matches(primary) && inbox.matches(second))
+        inbox.setScope(primary)
+        #expect(inbox.hasUnread)
+        inbox.markRead()
+        let restored = PadOperationNotifications(defaults: defaults)
+        restored.setScope(primary)
+        #expect(!restored.hasUnread && restored.result("attention") == attention)
+        restored.resolve(attention.id)
+        restored.complete(attention)
+        #expect(restored.history.map(\.id) == ["ok"])
+        primary.recoveryBlockedMessage = "expired"
+        #expect(!restored.matches(primary))
+    }
+
+    @Test @MainActor func inboxIsBoundedAndSeparatesGrantsForOneRemoteHost() throws {
+        let name = "RemoteInbox.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let gateway = PadConnection(defaults: defaults)
+        let id = UUID()
+        func grant() -> PadConnection {
+            PadConnection(gateway: gateway, host: .init(hostId: id, name: "Remote", scope: "workspace", principalId: UUID()))
+        }
+        let first = grant(), next = grant()
+        let inbox = PadOperationNotifications(defaults: defaults)
+        inbox.setScope(first)
+        for index in 0..<65 {
+            inbox.complete(.init(id: "result-\(index)", category: .worktree,
+                                 outcome: index == 0 ? .failed : .succeeded, name: "Test"))
+        }
+        #expect(inbox.history.count == 64 && !inbox.hasUnread)
+        #expect(inbox.banner?.id == "result-64")
+        inbox.setScope(next)
+        inbox.complete(.init(category: .environment, outcome: .failed, name: "Stale"), expectedScope: first.operationScope)
+        #expect(inbox.history.isEmpty && inbox.banner == nil)
+        inbox.setScope(first)
+        #expect(inbox.history.count == 64)
+    }
+
     @Test func startupAndHistoricalPaginationNeverNotify() throws {
         var reducer = PadAutomationNotificationReducer()
         #expect(reducer.events(for: []).isEmpty)

@@ -22,6 +22,7 @@ struct PadStandardTimelineFixture: View {
 }
 
 private struct OutlineFixture: View {
+    @State private var workbench = PadWorkbench()
     @State private var connection = PadConnection(fixtureData: { request in
         guard let url = request.url else { throw ClientConnectionError.invalidResponse }
         let body: String
@@ -90,10 +91,18 @@ private struct OutlineFixture: View {
                 if state.pending != nil { prepareDeletion = false }
             }
         } else {
-            WorkspaceView(connection: connection, workspace: workspace, compactOpenSessionRequest: 0,
+            WorkspaceView(connection: connection, workspace: workspace, workbench: workbench, compactOpenSessionRequest: 0,
                           onOpenWorktrees: {}, openAutomation: { _, _ in })
                 .environment(controls)
                 .defaultAppStorage(defaults)
+                .onAppear {
+                    guard ProcessInfo.processInfo.environment["CORPTIE_OUTLINE_NOTICES"] == "1" else { return }
+                    workspace.realtimeReconnectFailed = true
+                    let operations = connection.operationNotifications
+                    operations.setScope(connection)
+                    operations.complete(.init(id: "fixture-result", category: .worktree,
+                        outcome: .failed, name: "Worktree synchronization", summary: "fixture-repository"))
+                }
         }
     }
 }

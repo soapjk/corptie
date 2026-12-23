@@ -6,6 +6,44 @@ import XCTest
 @testable import CorptieMobile
 
 @MainActor final class DeviceAdditionLayoutTests: XCTestCase {
+    func testLocalRetryRemainsBoundToTheFailedHostAndDoesNotResizeOtherRows() throws {
+        let gateway = PadConnection(fixtureData: { _ in throw ClientConnectionError.invalidResponse },
+                                    fixtureBytes: { _ in throw ClientConnectionError.invalidResponse })
+        let host = ClientSharedHost(hostId: UUID(), name: "Remote", scope: "workspace", principalId: UUID())
+        let catalog = ClientSharedHost(hostId: UUID(), name: "Directory")
+        let devices = PadWorkspaceDevice.directory(serverID: gateway.serverID, name: "Local",
+                                                   paired: [:], shared: [host, catalog])
+        let workbench = PadWorkbench()
+        let workspace = PadWorkspace()
+        workbench.update(devices, gateway: gateway, primary: workspace,
+                         controls: PadControlStore(), avatars: PadProjectAvatarStore())
+        let remote = workbench.devices[1], directory = workbench.devices[2]
+        remote.workspace.realtimeReconnectFailed = true
+        directory.failure = String(repeating: "远端目录无法读取 ", count: 8)
+        XCTAssertNil(workbench.devices[0].remoteIssue)
+        XCTAssertNotNil(remote.remoteIssue)
+        for width: CGFloat in [210, 350, 680] {
+            for scheme in [ColorScheme.light, .dark] {
+                let host = UIHostingController(rootView: PadRemoteDeviceNotice(source: directory)
+                    .environment(\.colorScheme, scheme).dynamicTypeSize(.accessibility2))
+                let size = host.sizeThatFits(in: CGSize(width: width, height: 3000))
+                XCTAssertLessThanOrEqual(size.width, width + 1)
+                XCTAssertGreaterThanOrEqual(size.height, 44)
+            }
+        }
+        directory.retryRemote()
+        directory.retryRemote()
+        XCTAssertEqual(directory.retry, 1)
+        XCTAssertNil(directory.remoteIssue)
+        XCTAssertNotNil(remote.remoteIssue)
+        remote.retryRemote()
+        XCTAssertEqual(remote.connection.recoveryRevision, 1)
+        XCTAssertNil(remote.remoteIssue)
+        XCTAssertFalse(workspace.realtimeReconnectFailed)
+        XCTAssertEqual(gateway.recoveryRevision, 0)
+        XCTAssertFalse(remote.connection.operationNotifications === gateway.operationNotifications)
+    }
+
     func testRemoteAndPrimaryUseSeparateSelectionsAndRetireStaleGrants() throws {
         let gateway = PadConnection(fixtureData: { _ in throw ClientConnectionError.invalidResponse },
                                     fixtureBytes: { _ in throw ClientConnectionError.invalidResponse })

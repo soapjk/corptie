@@ -200,6 +200,7 @@ private struct PadHostWorkspace: View {
 
 private struct PadOfflineProjects: View {
     let workspace: PadWorkspace
+    @State private var workbench = PadWorkbench()
     @State private var showDevices = false
     let primary: PadConnection
     let hostIDs: [String]
@@ -217,7 +218,7 @@ private struct PadOfflineProjects: View {
     @State private var controls = PadControlStore()
 
     private var projects: some View {
-        WorkspaceView(connection: primary, workspace: workspace, compactOpenSessionRequest: 0,
+        WorkspaceView(connection: primary, workspace: workspace, workbench: workbench, compactOpenSessionRequest: 0,
                       onOpenWorktrees: {}, openAutomation: { _, _ in }, offlineHostIDs: hostIDs)
             .environment(controls)
             .task(id: primary.inventoryScope) { await workspace.restoreInventory(primary) }
@@ -233,7 +234,7 @@ private struct PadOfflineProjects: View {
                     }
                     Spacer()
                     if primary.phoneScope != nil {
-                        PadPhoneDeviceButton(connection: primary, workspace: workspace) { showDevices = true }
+                        PadPhoneDeviceButton(connection: primary, workspace: workspace, workbench: workbench) { showDevices = true }
                     }
                 }.padding(.horizontal)
             }
@@ -257,6 +258,7 @@ private enum CompactWorkspacePage: Hashable {
 struct WorkspaceView: View {
     let connection: PadConnection
     @Bindable var workspace: PadWorkspace
+    let workbench: PadWorkbench
     let compactOpenSessionRequest: Int
     var phoneBar: ((CGFloat) -> PadPhoneBottomBar)? = nil
     let onOpenWorktrees: () -> Void
@@ -264,7 +266,6 @@ struct WorkspaceView: View {
     var navigationGesturesEnabled = true
     var focusedProject: ClientProject?
     var offlineHostIDs: [String]?
-    @State private var workbench = PadWorkbench()
     @State private var expandedProjectIDs = Set<String>()
     @State private var isChatExpanded = PadProjectExpansionStore().loadChat()
     @State private var creationTarget: PadOutlineDevice?
@@ -331,7 +332,7 @@ struct WorkspaceView: View {
                     if !source.isPrimary {
                         PadDeviceRuntime(source: source, gateway: connection, workbench: workbench)
                     }
-                    PadDeviceActions(source: source, workspace: source.workspace, primary: workspace,
+                    PadDeviceActions(source: source, workspace: source.workspace, primary: workspace, workbench: workbench,
                         expandedProjectIDs: $expandedProjectIDs, open: { id in
                             isChatExpanded = true
                             select(source, id, compact: !wide)
@@ -515,11 +516,6 @@ struct WorkspaceView: View {
                 source.entityRoute = .deleteTask(task, reason: reason)
                 return true
             }, focusedProject: focusedProject, openAccount: { compactPath.append(.account) })
-        .safeAreaInset(edge: .top, spacing: 0) {
-            ForEach(workbench.devices) { source in
-                PadDeviceNotice(connection: source.connection, commands: source.connection.projectCommands())
-            }
-        }
     }
 
     private func showCreation(_ source: PadOutlineDevice, _ project: ClientProject?, _ parent: ClientWorkerSession?, roleID: String? = nil) {
@@ -540,6 +536,7 @@ struct WorkspaceView: View {
     private func conversation(_ source: PadOutlineDevice, _ id: String, compact: Bool) -> some View {
         let page = CompactWorkspacePage.conversation(source.id, id)
         return ConversationView(connection: source.connection, workspace: source.workspace, sessionID: id,
+            deviceSource: source,
             messageImages: source.images, onBack: compact ? {
                 if compactPath.last == page { compactPath.removeLast() }
             } : nil, onOpenDetail: compact ? {
@@ -585,6 +582,7 @@ private struct PadDeviceActions: View {
     @Bindable var source: PadOutlineDevice
     @Bindable var workspace: PadWorkspace
     let primary: PadWorkspace
+    let workbench: PadWorkbench
     @Binding var expandedProjectIDs: Set<String>
     let open: (String) -> Void
     @Environment(\.scenePhase) private var scenePhase
@@ -606,6 +604,11 @@ private struct PadDeviceActions: View {
         let journals = connection.deviceCommands()
         let commands = journals.management
         Color.clear.frame(width: 0, height: 0)
+        .onChange(of: [connection.operationScope, String(connection.connected)], initial: true) {
+            if connection.additionalHost, connection.connected {
+                connection.operationNotifications.setScope(connection)
+            }
+        }
         .onChange(of: [connection.serverID, connection.deviceID ?? ""], initial: true) {
             if UIDevice.current.userInterfaceIdiom == .phone {
                 workspace.restoreMobileTask(connection, defaults: .standard)
@@ -686,6 +689,9 @@ private struct PadDeviceActions: View {
         }
         .onChange(of: commands.outcome) { _, outcome in
             guard let outcome, commands.matches(connection) else { return }
+            if commands.completedNotice, outcome.pending.kind != ClientProjectCommand.repairLocalState.kind {
+                workbench.feedback = PadBriefFeedback(commands.notice)
+            }
             workspace.acceptSuperMode(outcome, connection: connection)
             if !workspace.realtimeConnected, outcome.status == "completed" {
                 Task { await workspace.inventory(connection) }
@@ -702,31 +708,6 @@ private struct PadDeviceActions: View {
     }
 }
 
-private struct PadDeviceNotice: View {
-    let connection: PadConnection
-    let commands: PadEntityCommandState
-
-    var body: some View {
-        if !commands.notice.isEmpty {
-            HStack(spacing: 8) {
-                Text(commands.notice).font(.caption2).foregroundStyle(.secondary)
-                if commands.pending != nil {
-                    Button("核对") { Task { await commands.reconcile(connection) } }
-                        .font(.caption2.weight(.semibold))
-                        .buttonStyle(.corptieInline)
-                        .disabled(commands.checking)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 4)
-            .background(.ultraThinMaterial, in: Capsule())
-            .padding(.horizontal, 16)
-            .padding(.top, 6)
-            .padding(.bottom, 4)
-        }
-    }
-}
-
 struct ConversationView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var composerColorScheme
@@ -734,6 +715,7 @@ struct ConversationView: View {
     let connection: PadConnection
     @Bindable var workspace: PadWorkspace
     let sessionID: String
+    var deviceSource: PadOutlineDevice?
     let messageImages: PadMessageImageStore
     let onBack: (() -> Void)?
     let onOpenDetail: (() -> Void)?
@@ -774,7 +756,7 @@ struct ConversationView: View {
     @State private var expandedProcessEntryIDs: Set<String> = []
     @State private var dismissedDeliveryNoticeIDs: Set<String> = []
     @State private var attachmentPreview: PadAttachmentPreview?
-    @State private var quickMessageHintRevision = 0
+    @State private var feedback: PadBriefFeedback?
     // A drop reads the last viewport at event time. This geometry must not
     // invalidate the message projection on every window-size notification.
     private final class DropViewport { var size = CGSize.zero }
@@ -847,7 +829,9 @@ struct ConversationView: View {
                 PadConversationShortcuts(connection: connection, workspace: workspace, sessionID: sessionID,
                     openScheduledTask: openScheduledTask,
                     quickMessageDragScope: quickMessageDragScope,
-                    quickMessageSingleTap: { quickMessageHintRevision &+= 1 }, sendQuickMessage: sendQuickMessage)
+                    quickMessageSingleTap: {
+                        feedback = PadBriefFeedback(PadL10n("双击发送快捷消息"), identifier: "quick-message-tap-hint")
+                    }, sendQuickMessage: sendQuickMessage)
                     .padding(.horizontal, 12)
             }
         } editor: {
@@ -856,6 +840,8 @@ struct ConversationView: View {
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("conversation-composer")
                     .environment(\.padKeyboardViewport, keyboardViewport)
+            } else if let deviceSource, deviceSource.remoteIssue != nil {
+                PadRemoteDeviceNotice(source: deviceSource).padding(.horizontal, 12)
             } else if !connection.connected || !connection.networkAvailable || workspace.realtimeReconnectFailed {
                 Label("离线只读", systemImage: "wifi.slash").font(.footnote).foregroundStyle(.secondary).padding(8)
             }
@@ -946,10 +932,8 @@ struct ConversationView: View {
         }
         .modifier(CompactPageSwipe(onBack: onBack, onOpenDetail: onOpenDetail,
                                   enabled: navigationGesturesEnabled))
-        .overlay(alignment: .top) {
-            PadQuickMessageHintToast(revision: quickMessageHintRevision)
-                .padding(.top, 4)
-                .allowsHitTesting(false)
+        .overlay(alignment: .bottom) {
+            PadFeedbackToast(feedback: $feedback).padding(.bottom, actionsHeight + 8)
         }
         .background(WorkbenchCanvasSurface.color)
         .task(id: [connection.automationNotificationScope, connection.address, sessionID,
@@ -1352,7 +1336,7 @@ struct ConversationView: View {
             }
             Button {
                 UIPasteboard.general.string = title
-                UIAccessibility.post(notification: .announcement, argument: "标题已复制")
+                feedback = PadBriefFeedback(PadL10n("标题已复制"))
             } label: {
                 Text(title)
                     .font(.system(size: 16, weight: .semibold))
@@ -1441,7 +1425,7 @@ struct ConversationView: View {
     private func copyTitleButton(_ title: String) -> some View {
         Button("复制标题", systemImage: "doc.on.doc") {
             UIPasteboard.general.string = title
-            UIAccessibility.post(notification: .announcement, argument: "标题已复制")
+            feedback = PadBriefFeedback(PadL10n("标题已复制"))
         }
     }
 
@@ -1540,25 +1524,35 @@ struct ConversationView: View {
     }
 }
 
-private struct PadQuickMessageHintToast: View {
-    let revision: Int
-    @State private var visible = false
+struct PadBriefFeedback: Identifiable {
+    let id = UUID()
+    let text: String
+    let identifier: String
+
+    init(_ text: String, identifier: String = "brief-feedback") {
+        self.text = text
+        self.identifier = identifier
+    }
+}
+
+struct PadFeedbackToast: View {
+    @Binding var feedback: PadBriefFeedback?
+
     var body: some View {
-        Group {
-            if visible {
-                Text("双击发送快捷消息")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Color(uiColor: .systemBackground))
-                    .padding(.horizontal, 10).padding(.vertical, 5)
-                    .background(Color.primary.opacity(0.88), in: Capsule())
-                    .accessibilityIdentifier("quick-message-tap-hint")
-            }
-        }
-        .task(id: revision) {
-            guard revision > 0 else { visible = false; return }
-            visible = true
-            do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
-            visible = false
+        if let message = feedback {
+            Text(message.text)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(Color(uiColor: .systemBackground))
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                .background(Color.primary.opacity(0.9), in: RoundedRectangle(cornerRadius: 16))
+                .padding(.horizontal, 16)
+                .allowsHitTesting(false)
+                .accessibilityIdentifier(message.identifier)
+                .task(id: message.id) {
+                    UIAccessibility.post(notification: .announcement, argument: message.text)
+                    do { try await Task.sleep(for: .seconds(1.8)) } catch { return }
+                    if feedback?.id == message.id { feedback = nil }
+                }
         }
     }
 }
@@ -2771,15 +2765,16 @@ struct MobileMessageBubble: View {
                 let api = ClientSessionForkAPI(transport: try await connection.transport(), route: .pairedDevice)
                 return try await api.preview($0)
             }) { source, requestID, binding, title, priority in
+                let scope = connection.operationScope
                 do {
                     let api = ClientSessionForkAPI(transport: try await connection.transport(), route: .pairedDevice)
                     let created = try await api.create(source, requestID: requestID, sourceBindingID: binding,
                         title: title, priority: priority, returning: ClientSessionForkAPI.Created.self)
-                    PadOperationNotifications.shared.complete(.init(category: .environment, outcome: .succeeded,
-                        name: "Session fork", summary: title, sessionID: created.sessionID))
+                    connection.operationNotifications.complete(.init(category: .environment, outcome: .succeeded,
+                        name: "Session fork", summary: title, sessionID: created.sessionID), expectedScope: scope)
                 } catch {
-                    PadOperationNotifications.shared.complete(.init(category: .environment,
-                        outcome: OperationNotificationOutcome.errorOutcome(error), name: "Session fork", summary: error.localizedDescription))
+                    connection.operationNotifications.complete(.init(category: .environment,
+                        outcome: OperationNotificationOutcome.errorOutcome(error), name: "Session fork", summary: error.localizedDescription), expectedScope: scope)
                 }
             }
         }

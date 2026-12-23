@@ -88,6 +88,8 @@ final class PadTaskCreationState {
     }
     let projectID: String
     private let serverID: String
+    private let notifications: PadOperationNotifications
+    private let notificationScope: String
     private let address: String
     private let deviceID: String?
     private let defaults: UserDefaults
@@ -114,6 +116,8 @@ final class PadTaskCreationState {
     init(projectID: String, connection: PadConnection, defaults: UserDefaults = .standard,
          forConversation: Bool = false) {
         self.projectID = projectID
+        notifications = connection.operationNotifications
+        notificationScope = connection.operationScope
         serverID = connection.serverID; address = connection.address; deviceID = connection.deviceID
         self.defaults = defaults
         let keyData = try! JSONEncoder().encode([serverID, address, deviceID ?? "", projectID])
@@ -349,9 +353,9 @@ final class PadTaskCreationState {
             return
         }
         if let value = receipt.completedWorkerSession(in: projectID) {
-            PadOperationNotifications.shared.complete(.init(id: "environment:\(receipt.requestId)", category: .environment,
+            notifications.complete(.init(id: "environment:\(receipt.requestId)", category: .environment,
                 outcome: .succeeded, name: "Environment preparation", sessionID: value.sessionId),
-                expectedScope: "\(serverID)|\(address)")
+                expectedScope: notificationScope)
             if preservedTaskDraft?.parentWorkerSessionId == pending.input.parentWorkerSessionId,
                preservedTaskDraft?.title == pending.input.title {
                 preservedTaskDraft = PadTaskDraft()

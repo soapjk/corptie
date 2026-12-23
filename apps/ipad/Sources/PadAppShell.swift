@@ -52,6 +52,11 @@ struct PadAppShell: View {
 
     var body: some View {
         synchronizedContent
+            .overlay(alignment: .topTrailing) {
+                PadOperationBanner(primary: connection, workbench: navigation.workbench) { event in
+                    navigateFromNotification(event.navigationInfo(scope: connection.operationScope))
+                }
+            }
             .preferredColorScheme(PadAppearance(rawValue: appearance)?.scheme)
     }
 
@@ -235,8 +240,8 @@ struct PadAppShell: View {
         .onReceive(NotificationCenter.default.publisher(for: .padNotificationNavigationRequested)) { notification in
             navigateFromNotification(notification.userInfo ?? [:])
         }
-        .task(id: "\(connection.serverID)|\(connection.address)") {
-            notificationManager.setScope("\(connection.serverID)|\(connection.address)")
+        .task(id: connection.operationScope) {
+            notificationManager.setScope(connection)
             notificationManager.updateVisibility(
                 sessionID: workspace.selection,
                 tab: navigation.secondaryTab ?? tab,
@@ -274,8 +279,13 @@ struct PadAppShell: View {
     }
 
     private func navigateFromNotification(_ userInfo: [AnyHashable: Any]) {
-        if let scope = userInfo["operationScope"] as? String,
-           scope != "\(connection.serverID)|\(connection.address)" { return }
+        if let id = userInfo["operationEventId"] as? String {
+            let operations = PadOperationNotifications.shared
+            guard userInfo["operationScope"] as? String == connection.operationScope,
+                  operations.matches(connection), operations.result(id) != nil else { return }
+            operations.markRead(id)
+            if operations.banner?.id == id { operations.banner = nil }
+        }
         if let id = userInfo["operationEventId"] as? String, id.hasPrefix("conflict-decision:"),
            let session = userInfo["sessionId"] as? String {
             let event = PadOperationNotifications.shared.result(id)
@@ -421,6 +431,7 @@ private struct PadNavigationRail: View {
 /// hosting root on message delivery. Business stores remain owned by PadAppShell.
 @MainActor @Observable
 private final class PadMobileNavigation {
+    let workbench = PadWorkbench()
     var quotaDestination: ProviderQuotaDestination?
     var openDevices = false
     var selection = PadTab.workspace
@@ -480,6 +491,7 @@ private struct PadResidentTabPage: View {
         switch page {
         case .workspace:
             WorkspaceView(connection: connection, workspace: workspace,
+                workbench: navigation.workbench,
                 compactOpenSessionRequest: navigation.compactOpenSessionRequest,
                 phoneBar: usesRail ? nil : { bottomSafeArea in
                     PadPhoneBottomBar(navigation: navigation, preferences: preferences, connection: connection, workspace: workspace,
@@ -548,13 +560,16 @@ struct PadPhoneDeviceButton: View {
     @ObservedObject private var profile = AccountProfileStore.shared
     let connection: PadConnection
     let workspace: PadWorkspace
+    let workbench: PadWorkbench
     let manageDevices: () -> Void
 
     var body: some View {
         if let scope = connection.phoneScope {
             let rows = connection.managedDevices(includeCloud: !profile.requiresProfileLogin)
+            let sources = Dictionary(uniqueKeysWithValues: workbench.devices.map { ($0.device.id, $0) })
             let options = rows.compactMap { row -> GlobalDeviceOption? in
                 guard let device = row.host else { return nil }
+                let source = sources[device.id]
                 let status: (text: String, state: DeviceConnectionState?)
                 switch device.route {
                 case .current:
@@ -568,13 +583,19 @@ struct PadPhoneDeviceButton: View {
                 case .relay(let host):
                     status = (PadL10n(host.canOperate ? "转接 · 工作区" : "转接 · 仅项目目录"), nil)
                 }
+                let issue = source?.remoteIssue
                 return GlobalDeviceOption(id: device.id, name: row.name, icon: row.icon,
-                                          detail: status.text, routes: device.routeIcons(using: connection, hasCloud: row.registration != nil),
-                                          state: status.state)
+                    detail: source?.loading == true ? PadL10n("正在连接主机…") : (issue == nil ? status.text : nil),
+                    routes: device.routeIcons(using: connection, hasCloud: row.registration != nil),
+                    state: status.state, issue: issue)
             }
             GlobalDeviceSelector(devices: options, selection: Binding(
                 get: { scope.selection.ids }, set: { connection.selectWorkspaceDevices($0) }
-            ), diameter: PadPhoneBottomBar.height, manageDevices: manageDevices)
+            ), diameter: PadPhoneBottomBar.height, retry: { id in
+                guard let source = sources[id], workbench.contains(source),
+                      source.gatewayScope == connection.automationNotificationScope else { return }
+                source.retryRemote()
+            }, manageDevices: manageDevices)
             .padGlassSurface(in: Circle(), interactive: true)
             .accessibilityIdentifier("phone-device-selector")
         }
@@ -597,7 +618,7 @@ struct PadPhoneBottomBar: View {
         PlatformNavigationGlassContainer {
             HStack(spacing: 10) {
                 PadPhoneTabBar(navigation: navigation, tabs: tabs)
-                PadPhoneDeviceButton(connection: connection, workspace: workspace) {
+                PadPhoneDeviceButton(connection: connection, workspace: workspace, workbench: navigation.workbench) {
                     navigation.openDevices = true
                     navigation.open(.settings, visibleTabs: tabs, usesRail: false)
                 }
@@ -1807,9 +1828,79 @@ private struct PadNotificationSettingsView: View {
     }
 }
 
-private struct PadOperationResultView: View {
+private struct PadOperationBanner: View {
+    let primary: PadConnection
+    let workbench: PadWorkbench
+    let open: (OperationNotificationEvent) -> Void
+    @State private var localResult: OperationNotificationEvent?
+
+    private var activeHost: PadConnection? {
+        func canShow(_ host: PadConnection) -> Bool {
+            let operations = host.operationNotifications
+            guard let event = operations.banner else { return false }
+            return operations.matches(host) && operations.preferences.allows(event)
+        }
+        if canShow(primary) { return primary }
+        return workbench.devices.first {
+            !$0.isPrimary && canShow($0.connection)
+        }?.connection
+    }
+
+    var body: some View {
+        ZStack {
+            if let connection = activeHost, let event = connection.operationNotifications.banner {
+                banner(event, on: connection)
+            }
+        }
+        .sheet(item: $localResult) { PadOperationResultView(event: $0, showsDetails: false) }
+    }
+
+    private func banner(_ event: OperationNotificationEvent, on connection: PadConnection) -> some View {
+        let operations = connection.operationNotifications
+        return HStack(spacing: 8) {
+            Button {
+                guard operations.matches(connection), operations.result(event.id) == event else { return }
+                if connection === primary { open(event) }
+                else {
+                    operations.markRead(event.id)
+                    operations.banner = nil
+                    localResult = event
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(connection.additionalHost && !operations.preferences.hideDetails
+                        ? "\(connection.projectTitleDevice.name) · \(operationNotificationLabel(event.outcome.title))"
+                        : operationNotificationLabel(event.outcome.title))
+                        .font(.subheadline.bold()).lineLimit(2)
+                    Text(operationNotificationLabel(operations.preferences.hideDetails ? event.category.title : event.name))
+                        .font(.footnote).lineLimit(2)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.corptieContainer)
+            Button { operations.banner = nil } label: {
+                Image(systemName: "xmark").frame(width: 44, height: 44)
+            }
+            .buttonStyle(.corptieInline)
+            .accessibilityLabel("关闭")
+        }
+        .padding(.leading, 14).padding(.vertical, 6)
+        .frame(maxWidth: 340)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .padding(12)
+        .accessibilityIdentifier("operation-banner")
+        .task(id: [connection.operationScope, event.id]) {
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            if operations.banner?.id == event.id { operations.banner = nil }
+        }
+    }
+}
+
+struct PadOperationResultView: View {
     @Environment(\.dismiss) private var dismiss
     let event: OperationNotificationEvent
+    var showsDetails = true
     var body: some View {
         NavigationStack {
             Form {
@@ -1823,7 +1914,7 @@ private struct PadOperationResultView: View {
                         LabeledContent("待处理", value: "\(counts.pending)")
                     }
                 }
-                if event.repositoryID != nil || event.sessionID != nil {
+                if showsDetails, event.repositoryID != nil || event.sessionID != nil {
                     Section { Button("查看详情") { dismiss() }.corptieFormRow() }
                 }
             }

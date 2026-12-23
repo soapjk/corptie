@@ -109,8 +109,8 @@ struct PadConversationInspector: View {
                         api: { try await pinnedWorktreeAPI(authority: authority) },
                         onJob: { job in
                             if job.status != "awaiting_confirmation" {
-                                PadOperationNotifications.shared.track(job.id, resourceName: "Worktree")
-                                if let notification = job.notification { PadOperationNotifications.shared.observe(notification) }
+                                connection.operationNotifications.track(job.id, resourceName: "Worktree")
+                                if let notification = job.notification { connection.operationNotifications.observe(notification) }
                             }
                         },openParent:{ id in if let target=permittedDetailSession(id) { workspace.selection=target } })
                         .id("\(connection.serverID):\(connection.address):\(session.id)")
@@ -136,8 +136,8 @@ struct PadConversationInspector: View {
                         api: { try await pinnedWorktreeAPI(expectedWorktreeID: destination.id, authority: destination.authority) },
                         onJob: { job in
                             if job.status != "awaiting_confirmation" {
-                                PadOperationNotifications.shared.track(job.id, resourceName: "Worktree")
-                                if let notification = job.notification { PadOperationNotifications.shared.observe(notification) }
+                                connection.operationNotifications.track(job.id, resourceName: "Worktree")
+                                if let notification = job.notification { connection.operationNotifications.observe(notification) }
                             }
                         },openParent:{ id in if let target=permittedDetailSession(id) { workspace.selection=target } })
                 }.padding()
@@ -171,8 +171,8 @@ struct PadConversationInspector: View {
             readTurnSummary: turn.summary, readTurnTrace: turn.trace,
             worktreeAPI: { try await pinnedWorktreeAPI(expectedWorktreeID: $0, authority: authority) }, onWorktreeJob: { job in
                 if job.status != "awaiting_confirmation" {
-                    PadOperationNotifications.shared.track(job.id, resourceName: "Worktree")
-                    if let notification = job.notification { PadOperationNotifications.shared.observe(notification) }
+                    connection.operationNotifications.track(job.id, resourceName: "Worktree")
+                    if let notification = job.notification { connection.operationNotifications.observe(notification) }
                 }
             }, resident: .init(taskTitle: task?.title ?? "", projectTitle: project?.projectTitle, projectDescription: project?.description ?? "", maintenanceBranch: project?.maintenanceBranch), turnSnapshot: turn.snapshot,
             referenceManagement: references,

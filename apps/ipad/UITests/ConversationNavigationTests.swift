@@ -249,17 +249,37 @@ final class ConversationNavigationTests: XCTestCase {
     }
 
     @MainActor
-    private func launchOutline(deviceRows: Bool = false, lostDeletion: Bool = false) -> XCUIApplication {
+    private func launchOutline(deviceRows: Bool = false, lostDeletion: Bool = false, notices: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["CORPTIE_STANDARD_TIMELINE_FIXTURE"] = "1"
         app.launchEnvironment["CORPTIE_OUTLINE_FIXTURE"] = "1"
         if deviceRows { app.launchEnvironment["CORPTIE_OUTLINE_DEVICE_ROWS"] = "1" }
         if lostDeletion { app.launchEnvironment["CORPTIE_OUTLINE_LOST_DELETE"] = "1" }
+        if notices { app.launchEnvironment["CORPTIE_OUTLINE_NOTICES"] = "1" }
         app.launchArguments += ["-AppleLanguages", "(zh-Hans)"]
         app.launch()
         XCTAssertTrue(app.buttons["project-outline-create"].waitForExistence(timeout: 10))
         return app
+    }
+
+    @MainActor
+    func testRemoteFailureAndOperationResultsDoNotInterruptTheOutline() {
+        let app = launchOutline(notices: true)
+        let more = app.buttons["project-outline-more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 3))
+        XCTAssertFalse(app.descendants(matching: .any)["server-connection-status"].exists)
+        XCTAssertFalse(app.staticTexts["fixture-repository"].exists)
+        more.tap()
+        let notifications = app.buttons["outline-notifications"]
+        XCTAssertTrue(notifications.waitForExistence(timeout: 3))
+        notifications.tap()
+        let result = app.buttons["operation-history-fixture-result"]
+        XCTAssertTrue(result.waitForExistence(timeout: 3))
+        result.tap()
+        XCTAssertTrue(app.navigationBars["操作结果"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["fixture-repository"].exists)
+        XCTAssertFalse(app.buttons["查看详情"].exists)
     }
 
     @MainActor

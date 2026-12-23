@@ -133,15 +133,16 @@ struct PadCreateChatSheet: View {
         guard canCreate else { return }
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let agent = roleID, provider = providerID
+        let scope = connection.operationScope
         if initialRoleID != nil { dismiss(); onSubmitted?() }
         let receipt = await commands.run(connection, target: .chats, kind: "chat_create", label: "新建 Chat") { api, requestID in
             try await api.createChat(ClientChatCreation(requestId: requestID, title: name, roleId: agent, providerId: provider))
         }
         if initialRoleID != nil {
             let success = receipt?.status == "completed"
-            PadOperationNotifications.shared.complete(.init(category: .environment,
+            connection.operationNotifications.complete(.init(category: .environment,
                 outcome: success ? .succeeded : receipt?.status == "rejected" ? .failed : .unconfirmed, name: "新建会话",
-                summary: success ? name : commands.notice))
+                summary: success ? name : commands.notice), expectedScope: scope)
         } else if receipt?.status == "completed" { dismiss() }
     }
 }
@@ -452,7 +453,7 @@ struct PadEditProjectSheet: View {
                     TextField("描述", text: $projectDescription, axis: .vertical).lineLimit(2...6)
                 }
                 Section {
-                    let scope = "\(connection.serverID)|\(connection.address)"
+                    let scope = connection.operationScope
                     ProjectGitSettingsButton(projectID: project.id, name: project.name, branch: project.maintenanceBranch) {
                         guard commands.matches(connection) else { throw ClientConnectionError.invalidCredential }
                         guard connection.connected else { throw URLError(.notConnectedToInternet) }
@@ -461,7 +462,7 @@ struct PadEditProjectSheet: View {
                         return ClientProjectGitAPI(transport: transport)
                     } completion: { event, branch in
                         guard commands.matches(connection) else { return }
-                        PadOperationNotifications.shared.complete(event, expectedScope: scope)
+                        connection.operationNotifications.complete(event, expectedScope: scope)
                         if let branch { onBranchChanged(branch) }
                     }
                     .id([connection.serverID, connection.address, connection.deviceID ?? "", project.id])
@@ -473,7 +474,7 @@ struct PadEditProjectSheet: View {
                             .font(.footnote).foregroundStyle(.secondary)
                         Button("修复本地目录") {
                             submitting = true
-                            let expectedScope = "\(connection.serverID)|\(connection.address)"
+                            let expectedScope = connection.operationScope
                             dismiss()
                             Task { @MainActor in
                                 let receipt = await commands.run(connection, target: .project(project.id),
@@ -483,7 +484,7 @@ struct PadEditProjectSheet: View {
                                 }
                                 let outcome: OperationNotificationOutcome = receipt?.status == "completed" ? .succeeded
                                     : receipt?.status == "rejected" ? .failed : .unconfirmed
-                                PadOperationNotifications.shared.complete(.init(category: .environment,
+                                connection.operationNotifications.complete(.init(category: .environment,
                                     outcome: outcome, name: "修复本地目录"), expectedScope: expectedScope)
                                 if receipt?.status == "completed" { onFinished() }
                             }
