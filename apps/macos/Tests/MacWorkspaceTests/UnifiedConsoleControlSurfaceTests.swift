@@ -350,59 +350,87 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(taskCreates == 1)
     }
 
-    @MainActor @Test(arguments: [false, true])
-    func runningProjectNameStaysVisibleWhenSidebarNarrows(remote: Bool) throws {
+    @MainActor @Test(arguments: [false, true], [ColorScheme.light, .dark])
+    func runningProjectNameStaysVisibleWhenSidebarNarrows(remote: Bool, scheme: ColorScheme) throws {
         _ = NSApplication.shared
         let project = Project(maintenanceBranch: "main", maintenanceBranchIsMain: false,
             id: "project:resize", workspaceId: "workspace:test", name: "factory-process-recognition",
             description: "", status: "active", profile: "general", tags: [], contributorRoleIds: [],
             createdAt: "", updatedAt: "")
-        func header(working: Bool, narrow: Bool = false) -> some View {
+        func header(working: Bool, narrow: Bool = false, active: Bool = true) -> some View {
             ConsoleProjectOutlineHeader(project: project,
                 device: remote ? .init(id: "device", icon: .mac, name: "Remote Mac") : nil,
                 isExpanded: true, isSelected: false, isWorking: working, hasUnread: false,
-                sessionCount: 12, branchBelowName: narrow, toggleExpanded: {}, createTask: {})
-                .background(Color.white)
-                .environment(\.colorScheme, .light)
+                sessionCount: 12, branchBelowName: narrow, toggleExpanded: {}, createTask: {}, isActive: active)
+                .background(scheme == .light ? Color.white : Color.black)
+                .environment(\.colorScheme, scheme)
                 .environment(\.layoutDirection, .leftToRight)
         }
         let host = NSHostingView(rootView: header(working: true))
         host.sizingOptions = []
         let window = NSWindow(contentRect: .init(x: -10000, y: 0, width: 460, height: 28),
             styleMask: [.borderless], backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: scheme == .light ? .aqua : .darkAqua)
         window.contentView = host
         window.orderBack(nil)
         defer { window.orderOut(nil) }
 
-        func textMask(in layer: CALayer) -> CATextLayer? {
-            (layer.mask as? CATextLayer) ?? layer.sublayers?.lazy.compactMap(textMask).first
+        func textMask(in layer: CALayer) -> CALayer? {
+            if layer.sublayers?.contains(where: { $0.animation(forKey: "corptie.project-title.flow") != nil }) == true {
+                return layer.mask
+            }
+            return layer.sublayers?.lazy.compactMap(textMask).first
         }
-        for (width, working) in [(CGFloat(460), true), (276, true), (220, true), (460, true), (220, false)] {
+        var fullWidth: CGFloat = 0
+        var inlineMask: CALayer?
+        // At 280–320 pt the branch and device are still beside the truncated name.
+        // Below 280 pt they move to a second line, giving the name more room again.
+        for (width, working, active) in [
+            (CGFloat(460), true, true), (320, true, true), (300, true, true), (280, true, true),
+            (276, true, true), (220, true, true), (300, true, false), (300, true, true),
+            (460, true, true), (220, false, true)
+        ] {
             let narrow = width < 280
-            host.rootView = header(working: working, narrow: narrow)
+            host.rootView = header(working: working, narrow: narrow, active: active)
             window.setContentSize(.init(width: width, height: narrow ? 49 : 35))
             host.layoutSubtreeIfNeeded()
             window.displayIfNeeded()
             #expect(host.bounds.width == width)
-            if working && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                let mask = try #require(host.layer.flatMap(textMask))
-                #expect(!mask.isWrapped)
-                #expect(mask.truncationMode == .middle)
+            let mask = host.layer.flatMap(textMask)
+            if working && active && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                let mask = try #require(mask)
                 #expect(mask.bounds.width > 50)
+                if width == 460 { fullWidth = mask.bounds.width }
+                if width == 320 { inlineMask = mask }
+                if width == 280 {
+                    #expect(mask === inlineMask)
+                    #expect(mask.bounds.width < fullWidth)
+                }
             } else {
-                #expect(host.layer.flatMap(textMask) == nil)
+                #expect(mask == nil)
             }
 
             // Sample only the name, excluding the folder, branch and device.
             let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: bitmap)
             let scale = CGFloat(bitmap.pixelsWide) / width
-            let ink = (Int(50 * scale)..<Int(94 * scale)).filter { x in
-                guard let color = bitmap.colorAt(x: x, y: narrow ? Int(13 * scale) : bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB) else { return false }
-                return color.alphaComponent > 0.5 && min(color.redComponent, color.greenComponent, color.blueComponent) < 0.8
+            func ink(in range: Range<CGFloat>) -> Int {
+                let y = narrow ? Int(13 * scale) : bitmap.pixelsHigh / 2
+                return (Int(range.lowerBound * scale)..<Int(range.upperBound * scale)).filter { x in
+                    guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+                    let low = min(color.redComponent, color.greenComponent, color.blueComponent)
+                    let high = max(color.redComponent, color.greenComponent, color.blueComponent)
+                    guard color.alphaComponent > 0.5 else { return false }
+                    if working { return high - low > 0.15 }
+                    return scheme == .light ? low < 0.8 : high > 0.2
+                }.count
             }
-            #expect(ink.count > 4, "Empty project name at \(width) pt")
-            if remote, width == 276, let path = ProcessInfo.processInfo.environment["CORPTIE_PROJECT_TITLE_PNG"] {
+            #expect(ink(in: 50..<94) > 4, "Empty project name at \(width) pt")
+            if let mask, !narrow {
+                let end = ProjectOutlineMetrics.disclosureChevronSize.width + ProjectOutlineMetrics.headerIconSize + 8 + mask.bounds.width
+                #expect(ink(in: (end - 32)..<end) > 3, "Missing suffix at \(width) pt")
+            }
+            if remote, scheme == .light, width == 320, let path = ProcessInfo.processInfo.environment["CORPTIE_PROJECT_TITLE_PNG"] {
                 try #require(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: path))
             }
         }

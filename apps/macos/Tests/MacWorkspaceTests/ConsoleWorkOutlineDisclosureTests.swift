@@ -349,6 +349,46 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         XCTAssertEqual(outline.numberOfRows, 3, "Show more changes must not be mistaken for layout-only updates")
     }
 
+    func testRunningProjectTitlesSurviveNativeOutlineScrollingAndResize() throws {
+        _ = NSApplication.shared
+        let device = ProjectTitleDevice(id: "remote", icon: .mac, name: "Remote Mac")
+        let groups = (0..<80).map { index -> ConsoleNativeOutlineGroup<RefreshProbeRow> in
+            let project = Project(maintenanceBranch: "main", maintenanceBranchIsMain: false,
+                id: "project:\(index)", workspaceId: "workspace:test", name: "生产流程识别-factory-process-recognition-\(index)",
+                description: "", status: "active", profile: "general", tags: [], contributorRoleIds: [],
+                createdAt: "", updatedAt: "")
+            let header = ConsoleProjectOutlineHeader(project: project, device: index.isMultiple(of: 2) ? device : nil,
+                isExpanded: true, isSelected: false, isWorking: true, hasUnread: false, toggleExpanded: {}, createTask: {})
+            return .init(id: project.id, header: AnyView(header.background(Color.white)),
+                         showsDisclosureIndicator: false, headerHeight: 35)
+        }
+        let host = NSHostingView(rootView: ConsoleNativeOutline(groups: { groups }) { Text($0.id) })
+        host.sizingOptions = []
+        let window = NSWindow(contentRect: .init(x: -10000, y: 0, width: 320, height: 175),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        settle(0.05)
+        let outline = try XCTUnwrap(findTable(in: host))
+        for (row, width) in [(0, 320), (79, 288), (40, 300), (0, 280)] {
+            window.setContentSize(.init(width: CGFloat(width), height: 175))
+            host.layoutSubtreeIfNeeded()
+            outline.scrollRowToVisible(row)
+            settle(0.04)
+            let cell = try XCTUnwrap(outline.view(atColumn: 0, row: row, makeIfNecessary: false))
+            let image = try XCTUnwrap(cell.bitmapImageRepForCachingDisplay(in: cell.bounds))
+            cell.cacheDisplay(in: cell.bounds, to: image)
+            let scale = CGFloat(image.pixelsWide) / cell.bounds.width
+            let ink = (Int(50 * scale)..<Int(94 * scale)).filter { x in
+                guard let c = image.colorAt(x: x, y: image.pixelsHigh / 2)?.usingColorSpace(.sRGB) else { return false }
+                return max(c.redComponent, c.greenComponent, c.blueComponent) - min(c.redComponent, c.greenComponent, c.blueComponent) > 0.15
+            }
+            XCTAssertGreaterThan(ink.count, 4, "No colored name in recycled row \(row) at \(width) pt")
+        }
+    }
+
     func testRapidDeviceChangesKeepOnlyTheLastSelectionInTheOutline() throws {
         _ = NSApplication.shared
         func root(_ devices: [String]) -> ConsoleNativeOutline<RefreshProbeRow, Text> {
