@@ -66,7 +66,6 @@ final class UnifiedCreationDraft: ObservableObject {
         draftModels = result
     }
     var configurationApplied = false
-    var permissionsApplied = false
     var reasoningApplied = false
     var serviceTierApplied = false
     var operationTask: Task<Void, Never>?
@@ -607,8 +606,8 @@ struct UnifiedConversationCreateView: View {
         draftState.start(UnifiedCreationSubmission(requestID: requestID, messageID: messageID, deliveryID: deliveryID,
             text: prompt, imageURLs: draftState.imageURLs, projectID: projectID, parentWorkerSessionID: parentWorkerSessionID,
             roleID: roleID, providerID: providerID, modelID: modelID,
-            permission: draftState.permission, serviceTier: draftState.serviceTier,
-            supportsPermissions: selectedProvider?.supports("configuration.permissions.update") == true,
+            permission: selectedProvider?.supports("configuration.permissions.update") == true ? draftState.permission : nil,
+            serviceTier: draftState.serviceTier,
             supportsServiceTier: selectedProvider?.supports("configuration.serviceTier.switch") == true,
             reasoningLevel: draftState.reasoningLevel, files: composerDraft.files), service: service)
     }

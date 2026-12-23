@@ -87,6 +87,7 @@ export class ManagedSandboxStartupCoordinator {
       sourcePath,
       providerId: authorization.providerId,
       ...(command.serviceTier && { serviceTier: command.serviceTier }),
+      ...(command.permissions && { permissions: command.permissions }),
       assigneeAgentId: command.assigneeAgentId,
 
       idempotencyKey: command.idempotencyKey,

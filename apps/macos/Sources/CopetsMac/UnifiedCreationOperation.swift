@@ -16,9 +16,8 @@ struct UnifiedCreationSubmission {
     let roleID: String
     let providerID: String
     let modelID: String
-    let permission: ComposerPermissionChoice
+    let permission: ComposerPermissionChoice?
     let serviceTier: String
-    let supportsPermissions: Bool
     let supportsServiceTier: Bool
     var reasoningLevel: String? = nil
     /// Freeze one worker identity for create, progress, retry and discard.
@@ -29,7 +28,7 @@ struct UnifiedCreationSubmission {
 }
 
 enum UnifiedCreationStage: String {
-    case idle, creatingTask, creatingChat, worktreePrepared, sessionBound, providerBound, permissions, reasoning, serviceTier, images, sending, completed
+    case idle, creatingTask, creatingChat, worktreePrepared, sessionBound, providerBound, reasoning, serviceTier, images, sending, completed
 
     var title: String {
         switch self {
@@ -39,7 +38,6 @@ enum UnifiedCreationStage: String {
         case .worktreePrepared: "工作区已就绪，正在创建会话…"
         case .sessionBound: "会话已创建，正在绑定执行引擎…"
         case .providerBound: "正在启用执行引擎…"
-        case .permissions: "正在应用权限…"
         case .reasoning: "正在应用推理强度…"
         case .serviceTier: "正在应用运行模式…"
         case .images: "正在添加图片…"
@@ -62,6 +60,12 @@ extension UnifiedCreationServing { var sendsLocalImages: Bool { false } }
 
 struct TaskCreationFailure: Error {
     let receipt: ClientDesktopCreation
+
+    @MainActor static func detail(_ code: String?) -> String {
+        let reason = code == "PROVIDER_CAPABILITY_UNAVAILABLE"
+            ? L10n("请选择可用执行引擎。") : L10n(ClientSessionStartup.failureReasonKey(code))
+        return [reason, L10n("会话创建失败，首条消息尚未发送。"), code].compactMap { $0 }.joined(separator: "\n")
+    }
 }
 
 extension UnifiedCreationDraft {
@@ -88,15 +92,6 @@ extension UnifiedCreationDraft {
                 else {
                     session = try await service.create(submission) { self.stage = $0 }
                     createdSession = session
-                }
-                if !permissionsApplied {
-                    if submission.supportsPermissions {
-                        stage = .permissions
-                        session = try await service.configure(session, setting: .permissions(
-                            sandbox: submission.permission.sandbox, approvalPolicy: submission.permission.approval))
-                        createdSession = session
-                    }
-                    permissionsApplied = true
                 }
                 if !reasoningApplied, let level = submission.reasoningLevel, session.external?.currentReasoningLevel != level {
                     stage = .reasoning
@@ -141,22 +136,24 @@ extension UnifiedCreationDraft {
                 if let failure = error as? TaskCreationFailure, createdSession == nil,
                    failure.receipt.workerSessionId == submission.workerSessionID,
                    failure.receipt.projectId == submission.projectID, failure.receipt.status == "failed" {
-                    if failure.receipt.failedBeforeStartup {
+                    if failure.receipt.failedBeforeStartup && onDelivery == nil {
                         restoreUnsentDraft(submission)
                     } else {
                         failedCreation = failure.receipt
                     }
                     let code = failure.receipt.error?.code ?? failure.receipt.errorCode
-                    let reason: String? = switch code {
-                    case "START_WORKTREE_PREPARATION_FAILED": L10n(ClientSessionStartup.failureReasonKey(code))
-                    case "PROVIDER_CAPABILITY_UNAVAILABLE": L10n("请选择可用执行引擎。")
-                    default: nil
-                    }
-                    self.error = [L10n("会话创建失败，首条消息尚未发送。"), reason].compactMap { $0 }.joined(separator: "\n")
+                    self.error = TaskCreationFailure.detail(code)
                 } else if ClientWorkspaceScope.isScoped(submission.projectID), let issue = ProjectAccessIssue(error) {
                     self.error = issue.message
                 } else {
-                    self.error = error.localizedDescription
+                    let context: String? = switch stage {
+                    case .reasoning: L10n("会话已创建，未能设置推理强度。")
+                    case .serviceTier: L10n("会话已创建，未能设置运行模式。")
+                    case .images: L10n("会话已创建，未能添加图片。")
+                    case .sending: L10n("会话已创建，首条消息尚未确认。")
+                    default: nil
+                    }
+                    self.error = [error.localizedDescription, context].compactMap { $0 }.joined(separator: "\n")
                 }
             }
         }
@@ -290,6 +287,7 @@ final class UnifiedCreationService: UnifiedCreationServing {
             taskCreationAttempted = true
             var inputBody = ClientWorkerSessionCreation(requestId: input.workerSessionID, projectId: projectID,
                 title: input.initialTitle, mainRoleId: input.roleID, providerId: input.providerID)
+            inputBody.permissions = input.permission
             inputBody.model = input.modelID.isEmpty ? nil : input.modelID
             if let parent = input.parentWorkerSessionID {
                 guard let current = EntityAPIClient.shared.task(parent), current.projectId == projectID else {
@@ -309,7 +307,7 @@ final class UnifiedCreationService: UnifiedCreationServing {
                    failure.startupOperationId == nil || receipt.startupOperationId == failure.startupOperationId {
                     throw TaskCreationFailure(receipt: receipt)
                 }
-                throw BackendError.message(L10n(ClientSessionStartup.failureReasonKey(failure.code)))
+                throw BackendError.message(TaskCreationFailure.detail(failure.code))
             }
             // The response already contains the committed Session. Waiting for
             // a full application snapshot here added a needless serial round trip.
@@ -322,10 +320,12 @@ final class UnifiedCreationService: UnifiedCreationServing {
             return result.session
         }
         let chat = ClientChatCreation(requestId: input.requestID, title: input.initialTitle, roleId: input.roleID,
-                                      providerId: input.providerID, model: input.modelID.isEmpty ? nil : input.modelID)
+                                      providerId: input.providerID, model: input.modelID.isEmpty ? nil : input.modelID,
+                                      permissions: input.permission)
         data = try await post("desktop/chats/create", fields: chat, headers: ["Accept": ClientCreationReceipt.accept])
         let result = try JSONDecoder().decode(CreatedChat.self, from: data)
         guard result.receipt.status == "completed", let session = result.session else {
+            if let code = result.receipt.errorCode { throw BackendError.message(TaskCreationFailure.detail(code)) }
             throw BackendError.message(L10n("创建结果未确认，重试将查询原操作，不会重新创建。"))
         }
         backend.acceptCreatedSession(session, selectImmediately: false)
@@ -339,6 +339,7 @@ final class UnifiedCreationService: UnifiedCreationServing {
         }
         var body = ClientWorkerSessionCreation(requestId: input.requestID, projectId: target.id, title: input.initialTitle,
             mainRoleId: input.roleID, providerId: input.providerID)
+        body.permissions = input.permission
         body.model = input.modelID.isEmpty ? nil : input.modelID
         if let parent = input.parentWorkerSessionID {
             guard let task = directory.tasks[parent], task.projectId == projectID, let owner = task.logicalSessionId else {
@@ -412,7 +413,9 @@ final class UnifiedCreationService: UnifiedCreationServing {
             // Before persistence there may be no receipt. Only the original
             // idempotent create is allowed to resolve an unknown result.
             if let state = try? await api.status(operationId: id, projectId: projectID) {
-                if !state.canRetry && (state.allowsDiscard || state.failedBeforeStartup) {
+                // No reservation exists before startup. An explicit background
+                // retry can submit the same creation ID again.
+                if !state.canRetry && state.allowsDiscard {
                     throw TaskCreationFailure(receipt: state)
                 }
                 guard state.canRetry else { return }
@@ -457,7 +460,9 @@ final class UnifiedCreationService: UnifiedCreationServing {
             if path == "desktop/worker-sessions/create", let failure = try? JSONDecoder().decode(CreationError.self, from: data) {
                 throw failure
             }
-            throw BackendError.message(BackendClient.errorMessage(from: data) ?? L10n("操作未确认，请重试原操作。"))
+            let failure = BackendClient.errorCodeAndMessage(from: data)
+            let reason = failure.message ?? L10n("操作未确认，请重试原操作。")
+            throw BackendError.message([reason, failure.code].compactMap { $0 }.joined(separator: "\n"))
         }
         return data
     }

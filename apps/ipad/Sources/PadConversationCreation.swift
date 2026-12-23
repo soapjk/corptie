@@ -186,7 +186,7 @@ final class PadConversationCreation: Identifiable {
 
     private func submit(in workspace: PadWorkspace) async {
         if let task {
-            await task.submit(connection) {
+            await task.submit(connection, permissions: configuration.permission) {
                 self.matchesDevice && self.connection.canWriteWorkspace && self.creationBlock(in: workspace) == nil
             }
         } else {
@@ -196,7 +196,7 @@ final class PadConversationCreation: Identifiable {
                                backgroundCreation: true, canSubmit: { self.matchesDevice }) { api, request in
                 self.chatRequestID = request
                 return try await api.createChat(.init(requestId: request, title: "新对话", roleId: self.chatRole,
-                    providerId: self.configuration.provider, model: self.model))
+                    providerId: self.configuration.provider, model: self.model, permissions: self.configuration.permission))
             }
             if commands.chats.outcome?.pending.requestID == chatRequestID { chatOutcome = commands.chats.outcome }
         }
@@ -234,8 +234,7 @@ final class PadConversationCreation: Identifiable {
             if !configured {
                 let api = ClientSessionAPI(transport: try await connection.transport())
                 guard matchesDevice else { throw ClientConnectionError.invalidCredential }
-                try await configuration.apply(api: api, requestID: target.requestID,
-                                              sessionID: target.sessionID, owner: target.owner)
+                try await configuration.apply(api: api, sessionID: target.sessionID, owner: target.owner)
                 configured = true
             }
             guard matchesDevice else { throw ClientConnectionError.invalidCredential }

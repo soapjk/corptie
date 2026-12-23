@@ -12,7 +12,8 @@ export async function createAndStartWorkerSession(input) {
   let active = creations.get(store);
   if (!active) { active = new Map(); creations.set(store, active); }
   const key = JSON.stringify([input.sourceSessionId, input.idempotencyKey]);
-  const fingerprint = JSON.stringify([Object.entries(input.taskInput ?? {}).sort(), input.providerId, input.model, input.reasoningLevel, input.runtimeConfiguration]);
+  const fingerprint = JSON.stringify([Object.entries(input.taskInput ?? {}).sort(), input.providerId, input.model, input.reasoningLevel,
+    input.permissions?.sandbox, input.permissions?.approvalPolicy, input.runtimeConfiguration]);
   const existing = active.get(key);
   if (existing) {
     if (existing.fingerprint !== fingerprint) throw coded("IDEMPOTENCY_CONFLICT", "Task creation input changed while creation is pending.", 409);
@@ -35,6 +36,7 @@ async function createAndStartWorkerSessionOnce({
   defaultProviderId,
   model,
   reasoningLevel,
+  permissions,
   idempotencyKey,
   runtimeConfiguration = null,
   revalidate = () => {},
@@ -126,6 +128,7 @@ async function createAndStartWorkerSessionOnce({
       ...(runtime.model != null ? { model: runtime.model } : {}),
       ...(runtime.reasoningLevel != null ? { reasoningLevel: runtime.reasoningLevel } : {}),
       ...(runtime.serviceTier != null ? { serviceTier: runtime.serviceTier } : {}),
+      ...(permissions && { permissions }),
       title: pending.title,
       idempotencyKey: `session-create:${operationKey}`,
       sourceSessionId: source,

@@ -183,12 +183,12 @@ test("v48 signed sandbox receipt survives cutover and only its logical owner can
     assert.throws(() => context(invalid), { code: "PROJECT_SESSION_STARTUP_RECEIPT_MISMATCH" });
   }
   const allocate = id => db.run(startupAllocationSql, ["op", "p", id, "agent:1", "test", "repo",
-    "user:local-macos", "startup", "hash", "Title", "model", "high", "priority", "prompt", 1,
+    "user:local-macos", "startup", "hash", "Title", "model", "high", "priority", null, "prompt", 1,
     "lease", "later", "correlation", "then", "now"]);
   for (const wrong of ["old", row.session_id]) assert.throws(() => allocate(wrong), /FOREIGN KEY/i);
   allocate(task.id);
-  assert.deepEqual(db.get(`SELECT worker_session_id,requested_service_tier,source_session_id,initial_prompt,state
-    FROM project_session_startup_operations`), { worker_session_id: task.id, requested_service_tier: "priority",
+  assert.deepEqual(db.get(`SELECT worker_session_id,requested_service_tier,requested_permissions_json,source_session_id,initial_prompt,state
+    FROM project_session_startup_operations`), { worker_session_id: task.id, requested_service_tier: "priority", requested_permissions_json: null,
     source_session_id: "user:local-macos", initial_prompt: "prompt", state: "allocated" });
   assert.equal(upgrade(db), false);
   assert.equal(db.get("SELECT receipt_json FROM execution_spaces").receipt_json, bytes);

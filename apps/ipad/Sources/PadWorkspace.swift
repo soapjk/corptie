@@ -3201,20 +3201,18 @@ final class PadWorkspace {
         capabilityRefreshRevision &+= 1
     }
 
-    func permissionTarget(for id: String) -> ClientSessionCapabilities? {
-        guard selection == id, let binding = commandBinding(for: id), let info = capabilities,
-              info.sessionId == binding.sessionID, info.logicalSessionId == binding.logicalID,
-              let version = info.routingVersion, binding.routingVersion == nil || binding.routingVersion == version else { return nil }
-        return info
+    func permissionTarget(for id: String) -> PadCommandBinding? {
+        guard selection == id, let binding = commandBinding(for: id) else { return nil }
+        if binding.routingVersion != nil { return binding }
+        guard let info = capabilities, info.sessionId == binding.sessionID,
+              info.logicalSessionId == binding.logicalID, let version = info.routingVersion else { return nil }
+        return PadCommandBinding(logicalID: binding.logicalID, sessionID: binding.sessionID,
+                                 routingVersion: version, bindingID: binding.bindingID)
     }
 
-    func changePermissions(_ choice: ComposerPermissionChoice, from original: ClientSessionCapabilities,
-                           sessionID: String, connection: PadConnection) async {
-        guard connection.canWriteWorkspace, !savingPermissions, !configuringComposer, pending == nil, !outboxSaving,
-              let owner = original.logicalSessionId, let version = original.routingVersion,
-              let current = permissionTarget(for: sessionID), current.logicalSessionId == owner,
-              current.sessionId == original.sessionId, current.routingVersion == version,
-              current.updatePermissions?.available == true, choice != original.permissionChoice else { return }
+    func changePermissions(_ choice: ComposerPermissionChoice, sessionID: String, connection: PadConnection) async {
+        guard connection.canWriteWorkspace, !savingPermissions,
+              let target = permissionTarget(for: sessionID), let version = target.routingVersion else { return }
         let scope = presentationScope(connection)
         let token = UUID()
         func stillSelected() -> Bool {
@@ -3225,11 +3223,8 @@ final class PadWorkspace {
         do {
             let api = ClientSessionAPI(transport: try await connection.transport())
             guard stillSelected(), !Task.isCancelled else { return }
-            try await api.setSessionPermissions(choice, owner: owner, sessionID: original.sessionId, version: version,
-                expectedSandbox: original.sandbox, expectedApprovalPolicy: original.approvalPolicy)
-            guard stillSelected(), let latest = permissionTarget(for: sessionID),
-                  latest.logicalSessionId == owner, latest.routingVersion == version,
-                  latest.permissionChoice == original.permissionChoice else { return }
+            try await api.setSessionPermissions(choice, owner: target.logicalID, sessionID: target.sessionID, version: version)
+            guard stillSelected(), permissionTarget(for: sessionID) == target else { return }
             capabilities?.acceptPermissions(choice)
             saveResidentState(for: sessionID)
             if capabilityRequestToken != nil { capabilityRefreshRevision &+= 1 }
@@ -3240,8 +3235,8 @@ final class PadWorkspace {
             capabilityRefreshRevision &+= 1
             let code = (error as? ClientServiceFailure)?.code
             switch code {
-            case "SESSION_PERMISSIONS_CHANGED":
-                reportNoticeError(PadL10n("权限已在其他设备上更改，请重新选择。"))
+            case "CAPABILITY_UNSUPPORTED", "PROVIDER_CAPABILITY_UNAVAILABLE":
+                reportNoticeError(PadL10n("当前模型服务不支持更改权限"))
             case "SESSION_BINDING_CHANGED", "STALE_SESSION_ROUTE":
                 reportNoticeError(PadL10n("会话已切换，请核对当前权限。"))
             default:

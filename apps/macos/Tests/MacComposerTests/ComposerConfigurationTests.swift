@@ -464,7 +464,7 @@ final class ComposerConfigurationTests: XCTestCase {
             project: "p", title: "Slider", role: nil, updated: "now", status: "running")
         let capabilities = """
         {"schemaVersion":1,"sessionId":"session:slider","providerId":"engine","currentModel":"m","currentReasoningLevel":"medium",
-         "routingVersion":2,"updatePermissions":{"available":false},"workspace":{"providers":[{"id":"engine","name":"Engine","available":true,
+         "routingVersion":2,"workspace":{"providers":[{"id":"engine","name":"Engine","available":true,
           "capabilities":["configuration.reasoning.switch","configuration.model.list","configuration.serviceTier.switch"]}],
           "switchProvider":{"available":false}},
          "readMessages":true,"send":{"available":true},"stop":{"available":true},"switchReasoning":{"available":true},

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Search, SquarePen, X } from 'lucide-react'
-import type { Draft, Hit, Host, Project, Session, Sandbox, SessionChange } from '../../../bridge/api'
+import type { Draft, Hit, Host, Project, Session, SessionChange } from '../../../bridge/api'
 import { cn, explain, Field, IconButton, Modal, Status } from '../../ui/common'
 import { Conversation } from '../conversation/Conversation'
 import { seedDraft } from '../conversation/Composer'
@@ -183,7 +183,7 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
     device ? (device.chat ? () => setCreation({ scope: device.scope }) : undefined) :
     canCreateChat ? () => beginChat() : undefined
 
-  async function create(input: Omit<Draft,'requestId'>, message: string, permission?: Sandbox) {
+  async function create(input: Omit<Draft,'requestId'>, message: string) {
     if (creating || !creatingOn || !creation || (creation.project ? !creatingOn.tasks : !creatingOn.chat)) return
     const { scope } = creatingOn
     const version = navVersion.current
@@ -203,15 +203,10 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
       const createdAt = new Date().toISOString()
       const item = sessionRow(creatingOn, { id: raw, title: input.title, projectId: input.projectId, roleId: input.agentId,
         sessionKind: input.projectId ? 'worker' : 'assistantChat', updatedAt: createdAt, sortAt: createdAt })
-      let warning = ''
-      if (permission) {
-        try { await api.initialPermissions(id, permission) }
-        catch { warning = '，初始权限未确认，请在目标设备核对后再发消息。' }
-      }
       sessions.include(item)
       sessions.reload(creatingOn)
-      if (!warning && version === navVersion.current) { setArchive(false); choose(item) }
-      notify({ phase: warning ? 'error' : 'success', text: '已创建「' + input.title + '」' + warning })
+      if (version === navVersion.current) { setArchive(false); choose(item) }
+      notify({ phase: 'success', text: '已创建「' + input.title + '」' })
     } catch (e) {
       notify({ phase: 'error', text: '「' + input.title + '」' + explain(e) })
     }

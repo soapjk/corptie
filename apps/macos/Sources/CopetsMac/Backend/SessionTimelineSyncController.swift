@@ -223,7 +223,6 @@ extension BackendClient {
                         if ended {
                             let needsConfiguration = current.external?.providerSwitchInFlight == true
                                 || current.actions?.switchServiceTier?.reason == "SESSION_BUSY"
-                                || current.actions?.updatePermissions?.reason == "SESSION_BUSY"
                             Task { [weak self] in
                                 if needsConfiguration { await self?.refreshWorkspaceCapabilities(for: presented) }
                                 self?.refreshWorkspaceUsageIfSelected(sessionID)

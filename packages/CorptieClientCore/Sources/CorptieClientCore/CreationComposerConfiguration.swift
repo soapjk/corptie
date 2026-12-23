@@ -1,6 +1,6 @@
 import Foundation
 
-public struct ComposerPermissionChoice: Decodable, Equatable, Sendable {
+public struct ComposerPermissionChoice: Codable, Equatable, Sendable {
     public let sandbox: String
     public let approval: String
     enum CodingKeys: String, CodingKey { case sandbox, approval = "approvalPolicy" }
@@ -77,8 +77,7 @@ public extension SessionModelSelection {
     }
 }
 
-/// Captured before creating the session. A retry reads back the current
-/// settings and resumes on the same receipt, before the first message.
+/// Permissions travel with creation. Only model settings may need a follow-up.
 public struct ClientCreationConfiguration: Sendable {
     public let provider: String
     public let permission: ComposerPermissionChoice?
@@ -92,28 +91,13 @@ public struct ClientCreationConfiguration: Sendable {
         serviceTier = provider.supports("configuration.serviceTier.switch") ? selection.serviceTier : nil
     }
 
-    public func apply(api: ClientSessionAPI, requestID: String, sessionID: String, owner: String?) async throws {
-        guard permission != nil || reasoning != nil || serviceTier != nil else { return }
+    public func apply(api: ClientSessionAPI, sessionID: String, owner: String?) async throws {
+        guard reasoning != nil || serviceTier != nil else { return }
         let workspace = api.transport.workspaceScope != nil
         let info = try await api.capabilities(sessionId: owner ?? sessionID, includeWorkspace: workspace)
         guard info.sessionId == sessionID, info.providerId == provider,
               owner == nil || info.logicalSessionId == owner else { throw ClientConnectionError.invalidResponse }
         let route = info.logicalSessionId ?? sessionID
-        if let permission {
-            if workspace {
-                guard info.workspace != nil, let version = info.routingVersion else {
-                    throw ClientConnectionError.invalidResponse
-                }
-                if info.permissionChoice != permission {
-                    try require(info.updatePermissions)
-                    try await api.setSessionPermissions(permission, owner: route, sessionID: sessionID, version: version,
-                        expectedSandbox: info.sandbox, expectedApprovalPolicy: info.approvalPolicy)
-                }
-            } else {
-                try await api.setInitialPermissions(permission, requestID: requestID, owner: route,
-                    sessionID: sessionID, provider: provider)
-            }
-        }
         func configure(_ setting: ClientHostSessionSetting, _ fields: [String: String]) async throws -> ClientComposerConfiguration {
             if workspace {
                 guard info.workspace != nil, let version = info.routingVersion else { throw ClientConnectionError.invalidResponse }

@@ -453,8 +453,8 @@ test("a rejected permission edit preserves Claude's pending approval and next-tu
   const change = { sandbox: "danger-full-access", approvalPolicy: "never" };
   await assert.rejects(manager.updatePermissions(session.id, change, async value => {
     assert.equal(value.permissionMode, "bypassPermissions");
-    throw Object.assign(new Error("conflict"), { code: "SESSION_PERMISSIONS_CHANGED" });
-  }), { code: "SESSION_PERMISSIONS_CHANGED" });
+    throw Object.assign(new Error("conflict"), { code: "SESSION_BINDING_CHANGED" });
+  }), { code: "SESSION_BINDING_CHANGED" });
   assert.equal(session.sandbox, "workspace-write");
   assert.equal(session.approvalPolicy, "on-request");
   assert.equal(session.query, query);

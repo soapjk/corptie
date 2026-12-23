@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
 import { id, page } from '../client/session'
-import type { Category, Draft, Host, Update, Sandbox, Usage, Session, SessionChange, Details, Files } from '../bridge/api'
+import type { Category, Draft, Host, Update, Usage, Session, SessionChange, Details, Files } from '../bridge/api'
 import { Connection, type Grant } from './connection'
 import { sessionPath, type Source } from './host'
 import { Stream } from './stream'
@@ -21,7 +21,7 @@ const hit = z.object({ id: z.string(), title: name, resourceId: id, kind: z.stri
 const control = z.object({ id, name, description: field, status: field, sessionId: field, nextRunAt: field,
   availability: field, logicalSessionId: field, scheduleType: field, expiresAt: field, lastRunStatus: field,
   updatedAt: field, sourceType: field, installationMode: field, worktreeCount: z.number().nullish().transform(n => n ?? undefined) })
-const choice = z.object({ id: z.string(), name, available: z.boolean().optional() })
+const choice = z.object({ id: z.string(), name, available: z.boolean().optional(), supportsPermissions: z.boolean().optional() })
 const catalog = z.object({ agents: z.array(choice), providers: z.array(choice), models: z.array(choice).default([]),
   defaultProviderId: field })
 const created = z.object({ sessionId: id, logicalSessionId: id.nullish(), workerSessionId: id.nullish(), projectId: id.nullish() })
@@ -96,7 +96,6 @@ export class Remote implements Source {
   }
   private advertised = new Map<string, Session & { archived: boolean }>()
   private changes = new Set<string>()
-  private creations = new Map<string, { requestId: string; providerId: string }>()
   private icons = new Set<string>()
   icon(key: string) {
     return this.icons.has(key) ? '/avatar/' + this.host.scope + '/' + encodeURIComponent(key) : undefined
@@ -158,9 +157,10 @@ export class Remote implements Source {
     return catalog.parse(await this.connection.call(url))
   }
   async create(draft: Draft) {
-    const { projectId, agentId, title, providerId, model, requestId } = draft
+    const { projectId, agentId, title, providerId, model, requestId, sandbox } = draft
     if (!(projectId ? this.host.tasks : this.host.chat)) throw new Error('CAPABILITY_UNSUPPORTED')
-    const input = { title, providerId, model, requestId }
+    const input = { title, providerId, model, requestId,
+      ...(sandbox && { permissions: { sandbox, approvalPolicy: sandbox === 'danger-full-access' ? 'never' : 'on-request' } }) }
     const value = projectId
       ? await this.connection.call(workerSessionURL(projectId), { ...input, projectId, mainAgentId: agentId })
       : await this.connection.call('chats/create', { ...input, agentId })
@@ -174,8 +174,6 @@ export class Remote implements Source {
       (entity.logicalSessionId && entity.logicalSessionId !== workerSessionId))) throw new Error('CREATION_UNCERTAIN')
     this.advertised.set(key, { id: key, title, projectId, workerSessionId, roleId: agentId,
       logicalSessionId: entity.logicalSessionId ?? workerSessionId, sessionKind: projectId ? 'worker' : 'assistantChat', archived: false })
-    this.creations.set(key, { requestId, providerId })
-    if (this.creations.size > 32) this.creations.delete(this.creations.keys().next().value!)
     return key
   }
   async changeSession(key: string, change: SessionChange) {
@@ -249,16 +247,6 @@ export class Remote implements Source {
     const result = filePage.parse(raw)
     if (result.next && result.next <= offset) throw new Error('INVALID_RESPONSE')
     return result
-  }
-  async initialPermissions(key: string, sandbox: Sandbox) {
-    const creation = this.creations.get(key)
-    if (!creation) throw new Error('CAPABILITY_UNSUPPORTED')
-    this.creations.delete(key)
-    const approvalPolicy = sandbox === 'danger-full-access' ? 'never' : 'on-request'
-    const response = await this.connection.call(sessionPath(key) + 'composer',
-      { initialPermissions: { ...creation, sandbox, approvalPolicy } })
-    const ack = z.object({ sessionId: z.literal(key), sandbox: z.literal(sandbox), approvalPolicy: z.literal(approvalPolicy) })
-    if (!ack.safeParse(response).success) throw new Error('COMMAND_OUTCOME_UNCERTAIN')
   }
   async usage(key: string): Promise<Usage> {
     const raw = usage.parse(await this.connection.call(sessionPath(key) + 'usage'))

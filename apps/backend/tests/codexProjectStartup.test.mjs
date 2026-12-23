@@ -69,15 +69,18 @@ test("Codex project creation claims one ACP connection and never passes it to th
   await assert.rejects(warm({ cwd: "/work", signal: controller.signal }), /disabled/);
   assert.equal(connections.length, 0);
   registry.executionPolicy = null;
-  const runtimeWarmup = warm({ cwd: "/work", signal: controller.signal });
+  const permissions = { sandbox: "read-only", approvalPolicy: "on-request" };
+  const runtimeWarmup = warm({ cwd: "/work", ...permissions, signal: controller.signal });
   await runtimeWarmup;
   assert.equal(connections.length, 1);
   assert.deepEqual(calls, []);
   assert.deepEqual(routes, []);
   const startupOperationId = "startup:codex-warmup";
-  await port.createSession({ workerSessionId: "session:one", assigneeAgentId: "agent", providerId: "codex-app-server",
+  const session = await port.createSession({ permissions, workerSessionId: "session:one", assigneeAgentId: "agent", providerId: "codex-app-server",
     startupOperationId, runtimeWarmup, workspace: { canonicalWorktreePath: "/work" },
     sessionContext: { agent: { name: "Worker" }, task: { title: "Task", project_id: "project" } } });
+  assert.equal(session.external.sandbox, permissions.sandbox);
+  assert.equal(session.external.approvalPolicy, permissions.approvalPolicy);
   controller.abort();
   assert.deepEqual(routes, [[profile, "thread"]]);
   assert.equal(bound, 1);

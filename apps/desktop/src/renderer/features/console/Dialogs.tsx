@@ -46,10 +46,10 @@ function SearchPage({ query, pick, device }: { query: string; pick: (row: Hit) =
 export function Create({ project, device, close, submit, retry, initialRoleId }: {
   device: Device
   initialRoleId?: string
-  project?: Project; close: () => void; submit: (input: Omit<Draft,'requestId'>, message: string, permission?: Sandbox) => void
+  project?: Project; close: () => void; submit: (input: Omit<Draft,'requestId'>, message: string) => void
   retry?: { draft: Draft; message: string }
 }) {
-  const [permission, setPermission] = useState<Sandbox>()
+  const [permission, setPermission] = useState<Sandbox | undefined>(retry?.draft.sandbox)
   const withDraft = !device.readOnly && device.messages !== false
   const [message, write] = useState(withDraft ? retry?.message ?? '' : '')
   const [title] = useState(() => retry?.draft.title ?? (project ? '新任务_' + crypto.randomUUID().slice(0, 6) : '新对话'))
@@ -64,11 +64,12 @@ export function Create({ project, device, close, submit, retry, initialRoleId }:
   const available = options?.providers.filter(p => p.available !== false) ?? []
   const active = provider || available.find(p => p.id === options?.defaultProviderId)?.id || available[0]?.id
   const role = agent ? options?.agents.find(a => a.id === agent)?.id : options?.agents[0]?.id
+  const supportsPermissions = device.demo || available.find(p => p.id === active)?.supportsPermissions === true
   const canCreate = available.some(p => p.id === active) && options?.agents.some(a => a.id === role)
   function create() {
     if (!options || !canCreate || !role || !active) return
     submit({ title, agentId: role, projectId, providerId: active,
-      model: model || undefined }, withDraft ? message : '', permission)
+      model: model || undefined, sandbox: supportsPermissions ? permission : undefined }, withDraft ? message : '')
   }
   return <Modal close={close} label={project ? '新建会话 · ' + project.name : '新建聊天'}>
     <form className="creation" onSubmit={e => { e.preventDefault(); create() }}>
@@ -89,7 +90,7 @@ export function Create({ project, device, close, submit, retry, initialRoleId }:
               {options.models.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
             </select><ChevronDown size={12}/></label>
           </div>
-          <div className="initial-permission">
+          {supportsPermissions ? <div className="initial-permission">
             <span>初始权限</span>
             <div className="segmented" role="group" aria-label="初始权限">
               {([[undefined,'设备默认'],['read-only','只读'],['workspace-write','工作区写入'],['danger-full-access','完全访问']] as const)
@@ -97,7 +98,7 @@ export function Create({ project, device, close, submit, retry, initialRoleId }:
                   onClick={() => setPermission(value)}>{label}</button>)}
             </div>
             {permission === 'danger-full-access' && <p role="alert" className="warning">允许访问工作区外的文件，并关闭操作审批。</p>}
-          </div>
+          </div> : <p className="caption">当前执行引擎不支持更改权限。</p>}
           {(!role || !active) && <p className="warning">请选择目标设备上可用的 BOT 和 Provider。</p>}
         </>}
         {!device.demo && <p className="caption">创建到 · {device.name}</p>}

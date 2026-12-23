@@ -374,8 +374,8 @@ export function createSessionApplicationComposition({
     resolveRenameReference: id => requireSessionReference(id, { storedRead: true }),
     persistRenamedSession: ({ reference, title }) => store.renameSession(reference.sessionId, title),
     persistModelSelection: input => store.persistSessionModelConfiguration({ ...input, reference: referenceIdentity(input.reference) }),
-    persistPermissions: (reference, permissions, expected) =>
-      store.persistSessionPermissions({ reference: referenceIdentity(reference), permissions, expected }),
+    persistPermissions: (reference, permissions) =>
+      store.persistSessionPermissions({ reference: referenceIdentity(reference), permissions }),
     removeSessionBinding: async ({ reference, context, providerResult, providerError }) => {
       const identity = referenceIdentity(reference);
       if (context?.reservedSessionId === reference.sessionId) {

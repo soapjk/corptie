@@ -94,7 +94,7 @@ private actor RemoteRequests {
             {"schemaVersion":1,"sessionId":"session:thread","logicalSessionId":"logical:thread","providerId":"\(switched ? "other" : "engine")",
              "currentModel":"remote-model","switchModel":{"available":true},"switchReasoning":{"available":true},
              "switchServiceTier":{"available":true},"routingVersion":\(switched ? 3 : 2),
-             "updatePermissions":{"available":true},"sandbox":"read-only","approvalPolicy":"on-request","workspace":{
+             "sandbox":"read-only","approvalPolicy":"on-request","workspace":{
                 "roleId":"remote-agent","roleName":"Remote role","workerSessionId":"logical:thread","superAgentEnabled":false,"superAgentRevision":4,
                 "switchProvider":{"available":true},
                 "providers":[{"id":"engine","name":"Engine","available":true,"capabilities":["session.create","configuration.model.list",
@@ -111,7 +111,7 @@ private actor RemoteRequests {
             }
             if let settings = body?["permissions"] as? [String: String] {
                 XCTAssertEqual(settings, ["sandbox": "workspace-write", "approvalPolicy": "on-request"])
-                XCTAssertEqual(body?["expectedPermissions"] as? [String: String], ["sandbox": "read-only", "approvalPolicy": "on-request"])
+                XCTAssertNil(body?["expectedPermissions"])
                 return try json(#"{"schemaVersion":1,"sessionId":"session:thread","logicalSessionId":"logical:thread","routingVersion":2,"sandbox":"workspace-write","approvalPolicy":"on-request"}"#)
             }
             if let target = body?["switchProvider"] as? [String: Any] {
@@ -398,7 +398,6 @@ final class RemoteProjectFlowTests: XCTestCase {
         XCTAssertEqual(session.workspaceConfiguration?.roleName, "Remote role")
         XCTAssertTrue(session.canSwitchProviderNow)
         XCTAssertEqual(session.actions?.switchServiceTier?.available, true)
-        XCTAssertEqual(session.actions?.updatePermissions?.available, true)
         XCTAssertEqual(session.superAgentEnabled, false)
         let catalog = ProviderCatalogStore(baseURL: baseURL, publishError: { _ in })
         catalog.bind(target, session: session)
@@ -1042,8 +1041,7 @@ final class RemoteProjectFlowTests: XCTestCase {
         let input = UnifiedCreationSubmission(requestID: UUID().uuidString, messageID: "message:1",
             deliveryID: "delivery:1", text: draft.prompt, imageURLs: [], projectID: draft.projectID,
             parentWorkerSessionID: nil, roleID: "remote-agent", providerID: "engine", modelID: "",
-            permission: .init(sandbox: "read-only", approval: "on-request"), serviceTier: "default",
-            supportsPermissions: false, supportsServiceTier: false)
+            permission: nil, serviceTier: "default", supportsServiceTier: false)
         let session = try await service.create(input) { _ in }
         XCTAssertEqual(session.id, scope.scopedID("logical:thread"))
         XCTAssertTrue(session.isReady)

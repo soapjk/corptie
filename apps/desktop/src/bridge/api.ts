@@ -24,9 +24,9 @@ export type Details = {
 export type Control = { id: string; name: string; description?: string; status?: string; nextRunAt?: string; sessionId?: string; worktreeCount?: number; availability?: string; logicalSessionId?: string; scheduleType?: string; expiresAt?: string; lastRunStatus?: string; updatedAt?: string; sourceType?: string; installationMode?: string }
 export type Category = 'automations' | 'repositories' | 'agents' | 'skills'
 export type Hit = { id: string; title: string; snippet: string; sessionId?: string | null; projectId?: string | null; resourceId: string; kind: string }
-export type Choice = { id: string; name: string; available?: boolean }
+export type Choice = { id: string; name: string; available?: boolean; supportsPermissions?: boolean }
 export type Catalog = { providers: Choice[]; agents: Choice[]; models: Choice[]; defaultProviderId?: string }
-export type Draft = { projectId: string | null; title: string; agentId: string; providerId: string; model?: string; requestId: string }
+export type Draft = { projectId: string | null; title: string; agentId: string; providerId: string; model?: string; sandbox?: Sandbox; requestId: string }
 export type Option = { id: string; label: string; selected?: boolean }
 export type Question = {
   id: string; header?: string; question: string; isOther?: boolean; isSecret?: boolean
@@ -120,7 +120,6 @@ export interface Desktop extends Management {
   usage(id: string): Promise<Usage>
   abilities(id: string): Promise<Ability[]>
   prepareVoice(id: string): Promise<string>
-  initialPermissions(id: string, sandbox: Sandbox): Promise<void>
   media(id: string, itemId: string, kind: MediaKind, index: number): Promise<Media>
   receipt(id: string, requestId: string): Promise<string>
   quick(id: string): Promise<string[]>

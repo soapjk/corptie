@@ -1,3 +1,4 @@
+import { validPermissions } from "../contracts/sessionPermissions.mjs";
 import { validDeletionSelection } from "../domain/taskDeletionUser.mjs";
 import { validateProjectDraft } from "./projectInitializationService.mjs";
 import { resolveCreationParent } from "./clientTaskCreation.mjs";
@@ -996,8 +997,11 @@ export function handleEntityHttpRequest({
         }
         const idempotencyKey = input.idempotencyKey ?? input.id;
         const { providerId, sourceSessionId: _sourceSessionId,
-          model, reasoningLevel,
+          model, reasoningLevel, permissions,
           idempotencyKey: _idempotencyKey, ...taskInput } = input;
+        if (permissions !== undefined && (!desktopCreate || !validPermissions(permissions))) {
+          throw apiError("INVALID_TASK_CREATION", "Invalid Session permissions.", 400);
+        }
         const created = await createAndStartWorkerSession({
           settings: readSettings,
           defaultProviderId: defaultSessionProviderId,
@@ -1013,6 +1017,7 @@ export function handleEntityHttpRequest({
           providerId,
           model,
           reasoningLevel,
+          permissions,
           idempotencyKey
         });
         const presented = await presentWorkerSessionWithOrigin(projectService, created.task);

@@ -199,6 +199,7 @@ struct BackgroundTaskStatusBar: View {
 
     @ObservedObject var center: BackgroundTaskCenter
     var inHeader = false
+    @State private var showingFailure = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -209,6 +210,7 @@ struct BackgroundTaskStatusBar: View {
                     .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
             }
         }
+        .onChange(of: featuredRecord) { showingFailure = false }
         // Keep animation inside the notification leaf; task updates never animate the page.
         .animation(.easeOut(duration: reduceMotion ? 0.12 : 0.22), value: featuredRecord?.id)
     }
@@ -219,20 +221,53 @@ struct BackgroundTaskStatusBar: View {
                 statusIcon(record.state)
                     .frame(width: 14, height: 14)
 
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(record.title)
-                        .font(.caption.weight(.medium))
-                        .lineLimit(inHeader ? 1 : 2)
-                    if record.state == .failed && !inHeader {
-                        Text(record.detail)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
+                Group {
+                    if inHeader && record.state == .failed {
+                        Button { showingFailure.toggle() } label: {
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(record.title).font(.caption.weight(.medium))
+                                Text(record.detail).font(.caption2).foregroundStyle(.red)
+                            }
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.corptieInline)
+                        .accessibilityLabel(record.title)
+                        .accessibilityValue(record.detail)
+                        .popover(isPresented: $showingFailure, arrowEdge: .bottom) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(record.title).font(.headline)
+                                ScrollView {
+                                    Text(record.detail)
+                                        .textSelection(.enabled)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                .scrollBounceBehavior(.basedOnSize)
+                                .frame(maxHeight: 240)
+                                .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding().frame(width: 340)
+                        }
+                    } else {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(record.title)
+                                .font(.caption.weight(.medium))
+                                .lineLimit(inHeader ? 1 : 2)
+                            if record.state == .failed {
+                                Text(record.detail)
+                                    .font(.caption)
+                                    .foregroundStyle(.red)
+                                    .textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(record.title)
+                        .accessibilityValue(record.detail)
                     }
                 }
-                // Let text absorb the available width before laying out actions,
-                // so the close button keeps only the card's fixed trailing inset.
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
                 .layoutPriority(1)
@@ -245,9 +280,6 @@ struct BackgroundTaskStatusBar: View {
                         .fixedSize(horizontal: true, vertical: false)
                 }
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(record.title)
-            .accessibilityValue(record.detail)
 
             if record.state == .failed {
                 Button {
@@ -292,7 +324,7 @@ struct BackgroundTaskStatusBar: View {
             }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, inHeader ? 2 : 8)
+        .padding(.vertical, inHeader ? 0 : 8)
         .background {
             RoundedRectangle(cornerRadius: inHeader ? 6 : 10, style: .continuous)
                 .fill(.background)

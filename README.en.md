@@ -34,6 +34,8 @@ The desktop app requires an **Apple Silicon Mac running macOS 14 or later** and 
 
 For personal chats, expand a BOT to revisit its conversations or select **+** beside its name to start a separate chat. Project discussions and task sessions stay in their project, even when they use the same BOT.
 
+Permissions selected when creating a chat or task apply from the first message. Later changes save directly, and all devices sync the last saved choice. Changes during a turn apply to the next turn. Pending approvals still require a separate decision.
+
 Project execution and artifacts stay on your Mac by default. Model requests and enabled external tools use the network according to their configuration.
 
 ## iPhone and iPad

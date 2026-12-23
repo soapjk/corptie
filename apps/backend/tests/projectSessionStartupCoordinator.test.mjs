@@ -26,7 +26,7 @@ import { CorptieStore } from "../src/store/corptieStore.mjs";
 const COMMIT = "a".repeat(40);
 const TREE = "b".repeat(40);
 
-async function failBeforeAllocation(f, providerId = "codex-app-server") {
+async function failBeforeAllocation(f, providerId = "codex-app-server", permissions) {
   const store = projectWorkspaceTestStore(f.store);
   await store.markWorkerSessionCreationPending(f.task.id, {
     projectId: f.task.project_id, parentWorkerSessionId: null, agentId: f.task.role_id
@@ -34,7 +34,7 @@ async function failBeforeAllocation(f, providerId = "codex-app-server") {
   const prepare = f.service.prepareWorktree;
   f.service.prepareWorktree = async () => { throw new Error("git rev-parse timed out"); };
   await assert.rejects(f.service.start({ ...input(), sourceSessionId: "user:paired-device:test",
-    providerId, dispatchInitialTurn: false }), { code: "START_WORKTREE_PREPARATION_FAILED" });
+    providerId, ...(permissions && { permissions }), dispatchInitialTurn: false }), { code: "START_WORKTREE_PREPARATION_FAILED" });
   f.service.prepareWorktree = prepare;
   const [session] = await store.listSessionsByWorkerSession(f.task.id);
   assert.equal(session.awaitingStartupBinding, true);
@@ -156,9 +156,11 @@ test("message history or an unverified allocation prevents placeholder-only dele
 
 for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
   test(`${provider}: local recovery of a reserved Worker requires an explicit retry and preserves the Session`, async () => {
-    const f = await fixture();
+    const observed = [];
+    const f = await fixture({ observeSettings: settings => observed.push(settings) });
+    const permissions = provider === "openclacky" ? undefined : { sandbox: "read-only", approvalPolicy: "on-request" };
     try {
-      const { store, session, reservation } = await failBeforeAllocation(f, provider);
+      const { store, session, reservation } = await failBeforeAllocation(f, provider, permissions);
       const service = new ProjectSessionStartApplicationService({ store, coordinator: f.service,
         providerRegistry: { supports: () => true } });
       const request = (method, headers = {}) => new Promise(resolve => {
@@ -182,6 +184,7 @@ for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
       assert.equal(retry.status, 200, JSON.stringify(retry.body));
       assert.equal(retry.body.status, "ready");
       assert.equal(retry.body.sessionId, session.id);
+      assert.deepEqual(observed.map(settings => settings.permissions), [permissions]);
       assert.equal(f.calls.prepare, 1);
       assert.equal(f.calls.create, 1);
       assert.equal(f.calls.activate, 0);
@@ -194,7 +197,8 @@ for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
 }
 
 test("desktop retries a failed role task once and leaves the initial message to the composer", async () => {
-  const f = await fixture({ desktop: true });
+  const observed = [];
+  const f = await fixture({ desktop: true, observeSettings: settings => observed.push(settings) });
   try {
     const store = projectWorkspaceTestStore(f.store);
     const projectService = new ProjectApplicationService({ store });
@@ -208,6 +212,7 @@ test("desktop retries a failed role task once and leaves the initial message to 
     await store.recordWorkerSessionCreationFailure(f.task.id, { pending: false, code: "INVALID_AGENT_ID" });
     assert.equal(f.store.getWorkerSession(f.task.id).creation_state, "failed");
     const body = { id: f.task.id, projectId: f.task.project_id, title: f.task.title,
+      permissions: { sandbox: "read-only", approvalPolicy: "on-request" },
       mainAgentId: f.task.role_id, providerId: "codex-app-server", idempotencyKey: f.task.id };
     const retry = () => new Promise(resolve => {
       handleEntityHttpRequest({
@@ -224,6 +229,7 @@ test("desktop retries a failed role task once and leaves the initial message to 
     const replay = await retry();
     assert.equal(replay.status, 200, replay.body.error);
     assert.equal(replay.body.session.id, first.body.session.id);
+    assert.deepEqual(observed.map(value => value.permissions), [body.permissions]);
     const task = f.store.getWorkerSession(f.task.id);
     assert.equal(task.creation_state, "ready");
     assert.equal(task.legacy_session_id, first.body.session.id);
@@ -353,8 +359,8 @@ async function initializeFixture(store, directory, overrides) {
     repositoryInventoryVersion: "inventory:one", workspaceResourceVersion: 1,
     createdByStartupOperationId: null, reused: false
   };
-  const createSession = overrides.createSession ?? (async ({ assigneeAgentId, providerId, workspace, model, reasoningLevel, serviceTier, reservedSessionId }) => {
-    overrides.observeSettings?.({ model, reasoningLevel, ...(serviceTier && { serviceTier }) });
+  const createSession = overrides.createSession ?? (async ({ assigneeAgentId, providerId, workspace, model, reasoningLevel, serviceTier, permissions, reservedSessionId }) => {
+    overrides.observeSettings?.({ model, reasoningLevel, ...(serviceTier && { serviceTier }), ...(permissions && { permissions }) });
     calls.create += 1;
     const nativeID = `provider:worker:${calls.create}`;
     assert.equal(reservedSessionId, task.id);

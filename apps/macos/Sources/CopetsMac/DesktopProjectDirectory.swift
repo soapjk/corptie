@@ -909,7 +909,6 @@ extension TaskSession {
             send: action(result.send), interrupt: action(result.stop), approve: action(configuration?.approve),
             switchModel: action(result.switchModel), switchReasoning: action(result.switchReasoning),
             switchServiceTier: result.switchServiceTier.map { action($0) },
-            updatePermissions: action(result.updatePermissions),
             switchWorkspace: actions?.switchWorkspace ?? action(nil), switchProvider: action(configuration?.switchProvider))
         let providerID = result.providerId ?? provider ?? external?.provider ?? ""
         let binding = external.flatMap {

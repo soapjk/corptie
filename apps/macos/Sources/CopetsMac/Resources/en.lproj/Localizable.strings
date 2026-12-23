@@ -2383,7 +2383,6 @@
 
 "正在启用执行引擎…" = "Activating the provider…";
 
-"正在应用权限…" = "Applying permissions…";
 
 "正在应用运行模式…" = "Applying execution mode…";
 
@@ -2406,6 +2405,10 @@
 "未发送的内容会放回草稿。" = "Your unsent message will return to the editor.";
 "未能确认删除结果，请重试删除。" = "Couldn’t confirm deletion. Try deleting again.";
 "启动状态已变化，请重新检查会话。" = "The startup status changed. Check the session again.";
+"会话已创建，未能设置推理强度。" = "Session created. Could not set the reasoning level.";
+"会话已创建，未能设置运行模式。" = "Session created. Could not set the service tier.";
+"会话已创建，未能添加图片。" = "Session created. Could not attach the images.";
+"会话已创建，首条消息尚未确认。" = "Session created. The first message has not been confirmed.";
 "会话创建失败，首条消息尚未发送。" = "Couldn’t create the session. Your first message hasn’t been sent.";
 
 "进入会话" = "Open conversation";
@@ -3364,7 +3367,6 @@
 "BOT" = "BOT";
 "BOT…" = "BOT…";
 "当前会话暂时无法更改权限" = "Permissions cannot be changed right now.";
-"权限已在其他设备上更改，请重新选择。" = "Permissions changed on another device. Select again.";
 "正在切换执行引擎，请稍后再试。" = "Wait for the provider switch to finish.";
 "正在读取会话权限" = "Loading permissions…";
 "主机未提供权限配置，请更新主机" = "Update the host to configure permissions.";

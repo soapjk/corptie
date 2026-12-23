@@ -3,7 +3,7 @@ import { isMainThread } from "node:worker_threads";
 
 // One read transaction returns the route and its Session together. Provider
 // aliases/runtime capabilities are resolved by the caller from this data.
-export function getSessionReferenceData(store, requestedSessionId, { includeReadinessContract = false, prepareMessage = false, includeRoleName = false, checkInitialPermissions = false } = {}) {
+export function getSessionReferenceData(store, requestedSessionId, { includeReadinessContract = false, prepareMessage = false, includeRoleName = false } = {}) {
   if (isMainThread) throw new Error("Session route reads require a database Worker.");
   const requested = typeof requestedSessionId === "string" ? requestedSessionId.trim() : "";
   if (!requested) return null;
@@ -19,11 +19,6 @@ export function getSessionReferenceData(store, requestedSessionId, { includeRead
       lifecycleState: logical.lifecycleState, parentLogicalSessionId: logical.parentLogicalSessionId };
   }
   const data = { requestedSessionId: requested, sessionId, session, logical };
-  if (checkInitialPermissions) {
-    data.beforeFirstMessage = logical?.activeBinding?.state === "active" && !logical.transitionState
-      && !store.selectOne("SELECT 1 FROM session_turns WHERE session_id=? LIMIT 1", [sessionId])
-      && !store.selectOne("SELECT 1 FROM session_items WHERE session_id=? AND type='userMessage' LIMIT 1", [sessionId]);
-  }
   if (includeRoleName) {
     if (session.agentId) data.roleName = store.selectOne("SELECT name FROM agents WHERE agent_id = ?", [session.agentId])?.name ?? null;
   }

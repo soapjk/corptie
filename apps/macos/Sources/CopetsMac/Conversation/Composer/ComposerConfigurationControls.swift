@@ -10,12 +10,7 @@ struct SessionComposerPermissionControl: View {
     @State private var saving = false
     @State private var error: String?
     private var unavailableReason: String? {
-        guard enabled else { return L10n("当前会话暂时无法更改权限") }
-        guard let action = session.actions?.updatePermissions else {
-            return session.workspaceSessionID == nil ? L10n("正在读取会话权限") : L10n("主机未提供权限配置，请更新主机")
-        }
-        guard !action.available else { return nil }
-        return ComposerPermissionMenu.restriction(action.reason, detail: session.notReadyReason?.message, localize: L10n)
+        enabled ? nil : L10n("当前会话暂时无法更改权限")
     }
 
     var body: some View {
@@ -26,7 +21,7 @@ struct SessionComposerPermissionControl: View {
         }
         ComposerPermissionMenu(selection: selection, disabled: saving, compact: compact, unavailableReason: unavailableReason,
             note: busy ? L10n("下轮生效，当前审批仍需单独确认") : nil) { choice in
-                guard !saving, unavailableReason == nil, choice != selection else { return }
+                guard !saving else { return }
                 saving = true
                 Task { @MainActor in
                     defer { saving = false }

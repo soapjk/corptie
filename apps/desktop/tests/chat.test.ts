@@ -168,7 +168,7 @@ test('paired decisions, schedule, mentions, media and voice stay scoped to the a
 })
 
 test('worker creation keeps the original runtime key and rejects a conflicting logical owner', async () => {
-  const draft = { requestId: 'request-1', agentId: 'role', providerId: 'p', title: 'Demo', projectId: 'work:p' }
+  const draft = { requestId: 'request-1', agentId: 'role', providerId: 'p', title: 'Demo', projectId: 'work:p', sandbox: 'danger-full-access' as const }
   const workerSessionId = 'session:worker'
   const sessionId = 'session:runtime'
   let owner = workerSessionId
@@ -184,6 +184,7 @@ test('worker creation keeps the original runtime key and rejects a conflicting l
       assert.equal(path, 'projects/work%3Ap/worker-sessions')
       if (!body) return { agents: [{ id: 'role' }], providers: [{ id: 'p' }] }
       assert.equal(body.mainAgentId, draft.agentId)
+      assert.deepEqual(body.permissions, { sandbox: "danger-full-access", approvalPolicy: "never" })
       assert.equal(body.requestId, draft.requestId)
       assert.ok(!('taskId' in body))
       assert.ok(!('priority' in body))
@@ -211,10 +212,9 @@ test('session changes verify advertised ownership and receipt, inspector and quo
     origin: 'https://192.168.0.1',
     async call(path: string, body?: Record<string,unknown>) {
       if (path === 'capabilities') return { service: 'corptie', inventoryLists: true, taskManagement: true, chatCreation: true }
-      if (path === 'chats/create') return { status: 'completed', entityResult: { sessionId:'new' } }
-      if (path === 'sessions/new/composer') {
-        assert.deepEqual(body?.initialPermissions, { requestId:'new-chat', providerId:'p', sandbox:'read-only', approvalPolicy:'on-request' })
-        return { sessionId:'new', sandbox:'read-only', approvalPolicy:'on-request' }
+      if (path === 'chats/create') {
+        assert.deepEqual(body?.permissions, { sandbox:'read-only', approvalPolicy:'on-request' })
+        return { status: 'completed', entityResult: { sessionId:'new' } }
       }
       if (path.startsWith('sessions?')) return { items: [{ id: 's', workerSessionId: owner, title: 'Before', projectId:'p' }] }
       if (path === 'sessions/logical%3Aowner/management') return { logicalSessionId: changed ? 'logical:other' : undefined,
@@ -252,10 +252,8 @@ test('session changes verify advertised ownership and receipt, inspector and quo
   assert.deepEqual(details.missing,['会话能力'])
   assert.equal(quota.windows[0].usedPercent, 0)
   assert.ok(!JSON.stringify([details, quota]).includes('hidden-scope'))
-  await assert.rejects(source.initialPermissions('s','danger-full-access'), /CAPABILITY_UNSUPPORTED/)
-  const id = await source.create({ projectId:null, title:'New', agentId:'a', providerId:'p', requestId:'new-chat' })
-  await source.initialPermissions(id, 'read-only')
-  await assert.rejects(source.initialPermissions(id,'danger-full-access'), /CAPABILITY_UNSUPPORTED/)
+  const id = await source.create({ projectId:null, title:'New', agentId:'a', providerId:'p', requestId:'new-chat', sandbox:'read-only' })
+  assert.equal(id, 'new')
 })
 
 test('window restore keeps windows visible after a monitor disappears', () => {

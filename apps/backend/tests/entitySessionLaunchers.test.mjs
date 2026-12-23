@@ -79,6 +79,16 @@ test('startup Project Chat backfill awaits Project lists and existing Session ch
   await assert.rejects(f.launchers.reconcileProjectChatsAtStartup(),{code:'STORE_UNAVAILABLE'});
 });
 
+test("chat permissions reach the provider on the initial launch", async t => {
+  const f = fixture();
+  const workDir = await mkdtemp(join(tmpdir(), "corptie-chat-permissions-"));
+  t.after(() => rm(workDir, { recursive: true, force: true }));
+  const agent = { agentId: "agent:regular", name: "Writer", workDir };
+  await f.launchers.launchAgentSession({ agent, providerId: "known", sandbox: "read-only", approvalPolicy: "on-request" });
+  assert.equal(f.calls[0][2].sandbox, "read-only");
+  assert.equal(f.calls[0][2].approvalPolicy, "on-request");
+});
+
 test("onboarding authorizes just the guide session, never the role or its next chat", async t => {
   const workDir = await mkdtemp(join(tmpdir(), "corptie-guide-"));
   t.after(() => rm(workDir, { recursive: true, force: true }));

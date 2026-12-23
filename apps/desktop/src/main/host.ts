@@ -9,7 +9,7 @@ export type Channel = {
   media: Desktop['media']
   close(): void
 }
-export interface Source extends Pick<Desktop, 'control' | 'history' | 'quick' | 'receipt' | 'changeSession' | 'inspect' | 'files' | 'usage' | 'abilities' | 'initialPermissions'> {
+export interface Source extends Pick<Desktop, 'control' | 'history' | 'quick' | 'receipt' | 'changeSession' | 'inspect' | 'files' | 'usage' | 'abilities'> {
   // The IPC layer resolves the device before calling its source.
   projects(cursor: string | null): Promise<Listing<Project>>
   sessions(cursor: string | null, archived?: boolean): Promise<Listing<Session>>

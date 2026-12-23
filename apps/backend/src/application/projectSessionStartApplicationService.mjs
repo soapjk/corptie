@@ -97,6 +97,7 @@ export class ProjectSessionStartApplicationService {
         ...(operation.requested_model != null ? { model: operation.requested_model } : {}),
         ...(operation.requested_reasoning_level != null ? { reasoningLevel: operation.requested_reasoning_level } : {}),
         ...(operation.requested_service_tier != null ? { serviceTier: operation.requested_service_tier } : {}),
+        ...(operation.requested_permissions_json && { permissions: JSON.parse(operation.requested_permissions_json) }),
         // Recovery establishes a Session only; it never resends a failed prompt.
         dispatchInitialTurn: false });
     } catch (error) {

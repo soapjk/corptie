@@ -306,11 +306,13 @@ class ProjectSessionStartupDatabase {
       ...(command.model ? { model: command.model } : {}),
       ...(command.reasoningLevel ? { reasoningLevel: command.reasoningLevel } : {}),
       ...(command.serviceTier ? { serviceTier: command.serviceTier } : {}),
+      ...(command.permissions && { permissions: command.permissions }),
       ...(initialPrompt ? { initialPromptHash: sha256(initialPrompt) } : {}),
       // Preserve the pre-policy fingerprint for the default behavior so
       // startup idempotency remains compatible across upgrades.
       ...(dispatchInitialTurn ? {} : { dispatchInitialTurn: false })
     };
+    const permissions = command.permissions ? canonicalJson(command.permissions) : null;
     const fingerprint = sha256(canonicalJson(normalized));
     const operationId = `startup:${sha256(`${workerSessionId}\0${idempotencyKey}`).slice(0, 32)}`;
     let result;
@@ -340,6 +342,7 @@ class ProjectSessionStartupDatabase {
           && existing.requested_model === (command.model ?? null)
           && existing.requested_reasoning_level === (command.reasoningLevel ?? null)
           && existing.requested_service_tier === (command.serviceTier ?? null)
+          && existing.requested_permissions_json === permissions
           && existing.initial_prompt === initialPrompt && (existing.dispatch_initial_turn !== 0) === dispatchInitialTurn;
         if (!sameRequest) {
           throw coded("START_IDEMPOTENCY_CONFLICT", "The startup idempotency key is already associated with different input.", 409, false);
@@ -383,7 +386,7 @@ class ProjectSessionStartupDatabase {
         startupAllocationSql,
         [operationId, projectId, workerSessionId, assigneeAgentId, providerId,
           repositoryId, sourceSessionId, idempotencyKey, fingerprint,
-          normalized.title, command.model ?? null, command.reasoningLevel ?? null, command.serviceTier ?? null,
+          normalized.title, command.model ?? null, command.reasoningLevel ?? null, command.serviceTier ?? null, permissions,
           initialPrompt, dispatchInitialTurn ? 1 : 0, this.leaseOwner,
           expiresAt(now, this.leaseTtlMs), correlationId, now, now]
       );
@@ -823,6 +826,7 @@ class ProjectSessionStartupDatabase {
       ...(operation.requested_model ? { model: operation.requested_model } : {}),
       ...(operation.requested_reasoning_level ? { reasoningLevel: operation.requested_reasoning_level } : {}),
       ...(operation.requested_service_tier ? { serviceTier: operation.requested_service_tier } : {}),
+      ...(operation.requested_permissions_json && { permissions: JSON.parse(operation.requested_permissions_json) }),
       idempotencyKey: operation.idempotency_key,
       sourceSessionId: operation.source_session_id,
       dispatchInitialTurn: operation.dispatch_initial_turn !== 0,

@@ -269,7 +269,7 @@ test("a paired user can create the first task without a synthetic source session
   try {
     const projectId = "work:empty";
     f.store.createProject({ id: projectId, name: "Empty", contributorAgentIds: [input.mainAgentId] });
-    const request = { ...input, projectId };
+    const request = { ...input, projectId, permissions: { sandbox: "read-only", approvalPolicy: "on-request" } };
     let calls = 0;
     f.taskCreation.options = async (source, provider) => {
       assert.equal(source, "");
@@ -281,6 +281,7 @@ test("a paired user can create the first task without a synthetic source session
       assert.equal(source, "");
       assert.deepEqual(intent.actor, { type: "user", id: "user:paired-device:device:test" });
       assert.equal(intent.taskInput.projectId, projectId);
+      assert.deepEqual(intent.permissions, request.permissions);
       intent.revalidate();
       return { session: createdWorker("session:first", intent.taskInput), logicalSessionId: "session:first" };
     };
@@ -288,13 +289,18 @@ test("a paired user can create the first task without a synthetic source session
     const catalog = await api.projectWorkerSessionOptions(identity, projectId, new URLSearchParams({ providerId: input.providerId }));
     assert.equal(catalog.sourceSessionId, "");
     assert.equal(catalog.project.id, projectId);
+    await assert.rejects(api.createProjectWorkerSession(identity, projectId, {
+      ...request, permissions: { sandbox: "read-only", approvalPolicy: "never" }
+    }), { code: "INVALID_TASK_CREATION" });
     const value = await api.createProjectWorkerSession(identity, projectId, request, () => identity);
     assert.equal(value.status, "completed");
     assert.equal(value.sessionId, "");
     assert.deepEqual(value.workerSessionResult, { workerSessionId: "session:first", sessionId: "session:first", logicalSessionId: "session:first", projectId });
     assert.deepEqual(await f.make().createProjectWorkerSession(identity, projectId, request, () => identity), value);
     await assert.rejects(api.createProjectWorkerSession(identity, projectId, { ...request, title: "New" }), { code: "IDEMPOTENCY_CONFLICT" });
-    await assert.rejects(api.createWorkerSession(identity, "session:test", request), { code: "IDEMPOTENCY_CONFLICT" });
+    await assert.rejects(api.createProjectWorkerSession(identity, projectId, { ...request, permissions: undefined }),
+      { code: "IDEMPOTENCY_CONFLICT" });
+    await assert.rejects(api.createWorkerSession(identity, "session:test", request), { code: "INVALID_TASK_CREATION" });
     assert.equal(calls, 1);
   } finally { await f.close(); }
 });

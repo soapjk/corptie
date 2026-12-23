@@ -1,7 +1,7 @@
 import { PreviewManagement } from './previewManagement'
 import { randomUUID } from 'node:crypto'
 import { checkChange, settingsFor } from './composer'
-import type { Category, Command, Control, Draft, Feed, Media, MediaKind, Message, ModelChange, Selection, Session, Update, Sandbox, SessionChange } from '../bridge/api'
+import type { Category, Command, Control, Draft, Feed, Media, MediaKind, Message, ModelChange, Selection, Session, Update, SessionChange } from '../bridge/api'
 import { validAnswers } from '../bridge/answers'
 import type { Source } from './host'
 
@@ -83,7 +83,6 @@ export class Preview implements Source {
   private timers = new Map<string, NodeJS.Timeout>()
   private selections = new Map<string, Selection>()
   private archive = new Set<string>()
-  private created = new Set<string>()
   private mediaStore = new Map<string, Media>()
   private receipts = new Map<string, string>()
   constructor(private stress = false) {
@@ -123,7 +122,6 @@ export class Preview implements Source {
     this.all.unshift({ id: key, logicalSessionId: key, workerSessionId: draft.projectId ? key : undefined,
       title: draft.title, roleId: draft.agentId, sessionKind: draft.projectId ? 'worker' : 'assistantChat', updatedAt: new Date().toISOString(), projectId: draft.projectId })
     if (draft.model) this.selections.set(key, { model: draft.model })
-    this.created.add(key)
     this.logs.set(key, [])
     return key
   }
@@ -144,9 +142,6 @@ export class Preview implements Source {
   }
   async files(id: string, _offset: number) {
     return { items: id === 'corptie-0' ? [{ title: '会话阅读位置与分栏交互', version: 1 }] : [] }
-  }
-  async initialPermissions(id: string, _sandbox: Sandbox) {
-    if (!this.created.delete(id) || this.rows(id).length) throw new Error('TARGET_CHANGED')
   }
   async usage(id: string) {
     const usedTokens = 1200 + this.rows(id).length * 32

@@ -44,7 +44,6 @@ const api: Desktop = {
   usage: id => invoke('usage', id),
   abilities: id => invoke('abilities', id),
   prepareVoice: id => invoke('prepareVoice', id),
-  initialPermissions: (id, sandbox) => invoke('initialPermissions', id, sandbox),
   media: (id, item, kind, index) => invoke('media', id, item, kind, index),
   receipt: (id, requestId) => invoke('receipt', id, requestId),
   quick: id => invoke('quick', id),

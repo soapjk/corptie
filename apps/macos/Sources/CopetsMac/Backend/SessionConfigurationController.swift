@@ -35,26 +35,9 @@ extension BackendClient {
         let resolved = try before.configurationSessionID()
         var current: TaskSession
         if case let .permissions(sandbox, policy) = setting {
-            guard before.actions?.updatePermissions?.available == true else {
-                throw ClientServiceFailure(statusCode: 409, code: before.actions?.updatePermissions?.reason ?? "CAPABILITY_UNSUPPORTED")
-            }
-            do {
-                try await api.setSessionPermissions(.init(sandbox: sandbox, approval: policy),
-                    owner: route.owner, sessionID: resolved, version: version,
-                    expectedSandbox: session.external?.sandbox, expectedApprovalPolicy: session.external?.approvalPolicy)
-            } catch {
-                // A lost reply can follow a committed change. Reconcile without resending.
-                _ = try? await loadWorkspaceConfiguration(session: before, route: route)
-                if (error as? ClientServiceFailure)?.code == "SESSION_PERMISSIONS_CHANGED" {
-                    throw ClientDetailConfigurationFailure.unconfirmed(L10n("权限已在其他设备上更改，请重新选择。"))
-                }
-                throw error
-            }
+            try await api.setSessionPermissions(.init(sandbox: sandbox, approval: policy),
+                owner: route.owner, sessionID: resolved, version: version)
             current = try currentConfiguration(session, transport: route.transport)
-            guard current.external?.sandbox == external.sandbox && current.external?.approvalPolicy == external.approvalPolicy
-                || current.external?.sandbox == sandbox && current.external?.approvalPolicy == policy else {
-                throw ClientDetailConfigurationFailure.unconfirmed(L10n("权限已在其他设备上更改，请重新选择。"))
-            }
             current.external?.sandbox = sandbox
             current.external?.approvalPolicy = policy
         } else {

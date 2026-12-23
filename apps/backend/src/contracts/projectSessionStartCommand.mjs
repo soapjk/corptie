@@ -1,3 +1,5 @@
+import { validPermissions } from "./sessionPermissions.mjs";
+
 // Stored in the startup journal's historical source_session_id column.
 export const DESKTOP_TASK_CREATOR = "user:local-macos";
 
@@ -8,7 +10,7 @@ export function isDirectTaskCreator(source) {
 
 export const PROJECT_SESSION_START_FIELDS = Object.freeze([
   "workerSessionId", "assigneeAgentId", "providerId", "title",
-  "idempotencyKey", "sourceSessionId", "dispatchInitialTurn", "initialPrompt", "model", "reasoningLevel", "serviceTier"
+  "idempotencyKey", "sourceSessionId", "dispatchInitialTurn", "initialPrompt", "model", "reasoningLevel", "serviceTier", "permissions"
 ]);
 
 const FIELDS = new Set(PROJECT_SESSION_START_FIELDS);
@@ -45,6 +47,9 @@ export function decodeProjectSessionStartCommand(input = {}) {
     throw startContractError("INVALID_INPUT", "dispatchInitialTurn must be a boolean.");
   }
   const initialPrompt = optionalPrompt(input.initialPrompt);
+  if (input.permissions !== undefined && (!isDirectTaskCreator(sourceSessionId) || !validPermissions(input.permissions))) {
+    throw startContractError("INVALID_INPUT", "Invalid Session permissions.");
+  }
   if (input.serviceTier != null && !["fast", "priority", "default"].includes(input.serviceTier)) {
     throw startContractError("INVALID_INPUT", "Invalid serviceTier.");
   }
@@ -62,6 +67,7 @@ export function decodeProjectSessionStartCommand(input = {}) {
     ...optionalSetting(input, "model"),
     ...optionalSetting(input, "reasoningLevel"),
     ...optionalSetting(input, "serviceTier"),
+    ...(input.permissions && { permissions: { sandbox: input.permissions.sandbox, approvalPolicy: input.permissions.approvalPolicy } }),
     ...(text(input.title) ? { title: text(input.title) } : {}),
     idempotencyKey: boundedText(input.idempotencyKey, "idempotencyKey", 200),
     sourceSessionId,

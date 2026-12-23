@@ -963,7 +963,6 @@ struct SessionActions: Codable, Equatable, Sendable {
     let switchModel: SessionActionAvailability
     let switchReasoning: SessionActionAvailability
     var switchServiceTier: SessionActionAvailability? = nil
-    let updatePermissions: SessionActionAvailability?
     let switchWorkspace: SessionActionAvailability
     let switchProvider: SessionActionAvailability
 }

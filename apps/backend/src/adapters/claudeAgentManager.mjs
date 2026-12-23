@@ -373,7 +373,7 @@ export class ClaudeAgentManager {
     // A mode change belongs to the next prompt. Never answer an outstanding
     // permission request or change the running process's authorization.
     if (session.turnState === "idle") await this.closeIdleQuery(session);
-    // Do not widen the live configuration when another client won the write.
+    // Publish the new mode only after the store has committed it.
     if (commitPermissions) await commitPermissions({ sandbox, approvalPolicy, permissionMode });
     if (session.turnState !== "idle") session.refreshPermissionsOnSend = true;
     session.sandbox = sandbox;

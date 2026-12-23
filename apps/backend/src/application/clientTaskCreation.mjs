@@ -1,3 +1,4 @@
+import { validPermissions } from "../contracts/sessionPermissions.mjs";
 import { createHash } from "node:crypto";
 import { requireSessionOwner } from "./clientSessionOwnershipCommands.mjs";
 import { deviceError, pairedDeviceActor } from "./clientDeviceAuthority.mjs";
@@ -89,7 +90,8 @@ export async function createClientWorkerSession(api, identity, sourceID, input, 
   if (identity?.kind === "local_user" || typeof identity?.deviceId !== "string" || !/^[A-Za-z0-9_:-]{1,128}$/.test(identity.deviceId))
     throw deviceError("INVALID_CREDENTIAL", 401);
   if (!input || typeof input !== "object" || Array.isArray(input)
-      || Object.keys(input).some(key => !fields.includes(key))
+      || Object.keys(input).some(key => !fields.includes(key) && key !== "permissions")
+      || (input.permissions !== undefined && (!direct || !validPermissions(input.permissions, { presetOnly: identity.sshWorkspace !== true })))
       || !/^[A-Za-z0-9_-]{8,128}$/.test(input.requestId ?? "")) throw deviceError("INVALID_TASK_CREATION", 400);
   for (const key of [...taskFields, ...providerFields]) {
     if (key === "parentLogicalSessionId" && input[key] === null) continue;
@@ -104,7 +106,8 @@ export async function createClientWorkerSession(api, identity, sourceID, input, 
   // Keep the positional receipt format for requests that already omitted the
   // retired fields. Retired keys are rejected above, never persisted again.
   const fingerprint = createHash("sha256").update(JSON.stringify([direct ? null : sourceID, "create_task",
-    ...(input.parentLogicalSessionId ? fields : legacyFields).flatMap(key => key === "title" ? [input[key] ?? null, null, null, null, null] : [input[key] ?? null])])).digest("hex");
+    ...(input.parentLogicalSessionId ? fields : legacyFields).flatMap(key => key === "title" ? [input[key] ?? null, null, null, null, null] : [input[key] ?? null]),
+    ...(input.permissions ? [input.permissions.sandbox, input.permissions.approvalPolicy] : [])])).digest("hex");
   const existing = await api.messageStore.readClientCommandReceipt(identity.deviceId, input.requestId);
   if (existing) {
     if (existing.payload_hash !== fingerprint) throw deviceError("IDEMPOTENCY_CONFLICT", 409);
@@ -123,6 +126,7 @@ export async function createClientWorkerSession(api, identity, sourceID, input, 
   }
   if (!(await api.store.getAgent(taskInput.mainAgentId))) throw deviceError("AGENT_NOT_FOUND", 404);
   const provider = Object.fromEntries(providerFields.filter(key => input[key] !== undefined).map(key => [key, input[key]]));
+  if (input.permissions) provider.permissions = input.permissions;
   await api.store.assertParentForCreate?.({ ...taskInput });
   const actor = direct ? pairedDeviceActor(identity) : null;
   await api.taskCreation.validate(sessionId, { taskInput, ...provider, ...(direct ? { actor } : {}) });

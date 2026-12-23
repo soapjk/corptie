@@ -93,6 +93,7 @@ export function createProjectSessionStartupComposition({
         model,
         reasoningLevel,
         serviceTier: input.serviceTier,
+        ...input.permissions,
         creationScene: input.creationScene,
         forkSource,
         ...(forkSource && {

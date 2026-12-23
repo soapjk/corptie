@@ -292,12 +292,14 @@ final class PadTaskCreationState {
         }
     }
 
-    func submit(_ connection: PadConnection, destinationAvailable: () -> Bool = { true }) async {
+    func submit(_ connection: PadConnection, permissions: ComposerPermissionChoice? = nil,
+                destinationAvailable: () -> Bool = { true }) async {
         guard matches(connection), canSubmit else { return }
         submitting = true; notice = ""
         defer { submitting = false }
         var input = ClientWorkerSessionCreation(requestId: UUID().uuidString, projectId: projectID,
             title: draft.title.trimmingCharacters(in: .whitespacesAndNewlines), mainRoleId: draft.roleID, providerId: draft.providerID)
+        input.permissions = permissions
         input.model = draft.model.isEmpty ? nil : draft.model
         input.parentWorkerSessionId = draft.parentWorkerSessionId
         input.reasoningLevel = draft.reasoning.isEmpty ? nil : draft.reasoning

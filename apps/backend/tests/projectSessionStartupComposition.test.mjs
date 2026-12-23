@@ -142,7 +142,10 @@ test("ready validates the committed route and needs no exchange or refresh on fi
   const f = fixture({ descriptor: { metadata: { toolSchemaCapabilities: { restrictedGateway: true } } } });
   const args = { startupOperationId: "op:handoff", session: f.session, providerBindingId: "binding:1", workerSessionId: "session:1" };
   await f.port.createSession({ ...args, reservedSessionId: "session:1", assigneeAgentId: "agent:1", providerId: "test",
+    permissions: { sandbox: "read-only", approvalPolicy: "on-request" },
     workspace: { canonicalExecutionPath: "/workspace", canonicalWorktreePath: "/workspace" } });
+  assert.equal(f.calls[0][1].sandbox, "read-only");
+  assert.equal(f.calls[0][1].approvalPolicy, "on-request");
   assert.equal(f.calls[0][1].startupGatewayTicket, undefined);
   await assert.rejects(f.port.sessionReady({ ...args, providerBindingId: "other" }),
     { code: "STARTUP_GATEWAY_ROUTE_CHANGED" });

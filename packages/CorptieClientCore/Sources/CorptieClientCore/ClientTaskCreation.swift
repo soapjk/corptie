@@ -8,6 +8,7 @@ public struct ClientWorkerSessionCreation: Codable, Sendable {
     public let providerId: String
     public var model: String?
     public var reasoningLevel: String?
+    public var permissions: ComposerPermissionChoice?
     public var parentWorkerSessionId: String?
 
     public static func restoredParent(worker: String?, logical: String?, legacy: String?) throws -> String? {
@@ -65,6 +66,7 @@ public struct ClientWorkerSessionCreation: Codable, Sendable {
         try values.encode(providerId, forKey: .providerId)
         try values.encodeIfPresent(model, forKey: .model)
         try values.encodeIfPresent(reasoningLevel, forKey: .reasoningLevel)
+        try values.encodeIfPresent(permissions, forKey: .permissions)
         if let parentWorkerSessionId {
             try values.encode(ClientSessionOwnershipContract.requireLogicalID(parentWorkerSessionId), forKey: parentKey)
         }
@@ -86,6 +88,7 @@ public struct ClientWorkerSessionCreation: Codable, Sendable {
         case providerId
         case model
         case reasoningLevel
+        case permissions
         case parentWorkerSessionId
         case parentLogicalSessionId
         // An unresolved historical parent cannot authorize a new child.
@@ -165,6 +168,7 @@ extension ClientWorkerSessionCreation {
         providerId = try values.decode(String.self, forKey: .providerId)
         model = try values.decodeIfPresent(String.self, forKey: .model)
         reasoningLevel = try values.decodeIfPresent(String.self, forKey: .reasoningLevel)
+        permissions = try values.decodeIfPresent(ComposerPermissionChoice.self, forKey: .permissions)
         parentWorkerSessionId = try Self.restoredParent(
             worker: values.decodeIfPresent(String.self, forKey: .parentWorkerSessionId),
             logical: values.decodeIfPresent(String.self, forKey: .parentLogicalSessionId),

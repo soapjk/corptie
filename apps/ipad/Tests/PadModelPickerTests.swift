@@ -7,7 +7,7 @@ import CorptieClientCore
 @MainActor
 struct PadModelPickerTests {
     @Test(arguments: [false, true])
-    func pairedPermissionEditUsesTheSelectedRouteAndNeverReplaysAConflict(conflict: Bool) async throws {
+    func pairedPermissionEditDoesNotRequireActionMetadataAndNeverReplaysAfterRouteChange(conflict: Bool) async throws {
         let suite = "permission-picker-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -25,10 +25,10 @@ struct PadModelPickerTests {
         workspace.selection = id
         workspace.capabilities = try decoder.decode(ClientSessionCapabilities.self, from: Data("""
         {"schemaVersion":1,"sessionId":"session:one","logicalSessionId":"logical:one","routingVersion":7,
-         "readMessages":true,"send":{"available":true},"stop":{"available":true},"updatePermissions":{"available":true},
+         "readMessages":true,"send":{"available":true},"stop":{"available":true},
          "sandbox":"read-only","approvalPolicy":"on-request"}
         """.utf8))
-        let original = try #require(workspace.permissionTarget(for: id))
+        let original = try #require(workspace.capabilities)
         #expect(workspace.permissionTarget(for: "session:other") == nil)
         let change = ComposerPermissionChoice(sandbox: "workspace-write", approval: "on-request")
         let endpoint = try BackendEndpoint(URL(string: "https://paired.invalid")!)
@@ -45,18 +45,18 @@ struct PadModelPickerTests {
             let data = try #require(request.httpBody)
             let body = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
             #expect(body["expectedRoutingVersion"] as? Int == 7)
-            #expect(body["expectedPermissions"] as? [String: String] == ["sandbox": "read-only", "approvalPolicy": "on-request"])
+            #expect(body["expectedPermissions"] == nil)
             #expect(body["permissions"] as? [String: String] == ["sandbox": "workspace-write", "approvalPolicy": "on-request"])
-            let reply = conflict ? #"{"code":"SESSION_PERMISSIONS_CHANGED"}"# :
+            let reply = conflict ? #"{"code":"STALE_SESSION_ROUTE"}"# :
                 #"{"schemaVersion":1,"sessionId":"session:one","logicalSessionId":"logical:one","routingVersion":7,"sandbox":"workspace-write","approvalPolicy":"on-request"}"#
             return (Data(reply.utf8), try #require(HTTPURLResponse(url: url, statusCode: conflict ? 409 : 200, httpVersion: nil, headerFields: nil)))
         }, bytes: { _ in throw URLError(.unsupportedURL) })
         let connection = PadConnection(transportOverride: transport)
-        await workspace.changePermissions(change, from: original, sessionID: id, connection: connection)
+        await workspace.changePermissions(change, sessionID: id, connection: connection)
         #expect(await requests.count == 0)
         connection.connected = true
         let refresh = workspace.capabilityRefreshRevision
-        await workspace.changePermissions(change, from: original, sessionID: id, connection: connection)
+        await workspace.changePermissions(change, sessionID: id, connection: connection)
         #expect(await requests.count == 1)
         #expect(!workspace.savingPermissions)
         #expect(workspace.capabilities?.permissionChoice == (conflict ? original.permissionChoice : change))
@@ -69,6 +69,35 @@ struct PadModelPickerTests {
             workspace.applyRealtimeState(try inventory(4, "read-only"))
             #expect(workspace.capabilityRefreshRevision == refresh + 1)
         }
+    }
+
+    @Test func inventoryRouteAloneCanSubmitPermissionsBeforeCapabilitiesArrive() async throws {
+        let suite = "inventory-permissions-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let workspace = PadWorkspace(defaults: defaults)
+        workspace.applyRealtimeState(try JSONDecoder().decode(ClientStateSnapshot.self, from: Data("""
+        {"schemaVersion":2,"revision":1,"projects":[],"workerSessions":[],"sessions":[
+         {"id":"session:one","logicalSessionId":"logical:one","sessionKind":"assistantChat","routingVersion":7,
+          "title":"Test","updatedAt":"now","executionStatus":"running"}]}
+        """.utf8)))
+        workspace.selection = "session:one"
+        #expect(workspace.capabilities == nil)
+        let endpoint = try BackendEndpoint(URL(string: "https://paired.invalid")!)
+        let transport = BackendTransport(endpoint: endpoint, data: { request in
+            #expect(request.httpMethod == "POST")
+            #expect(request.url?.path == "/client/v1/sessions/logical:one/composer")
+            let data = try #require(request.httpBody)
+            let body = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(body["expectedRoutingVersion"] as? Int == 7)
+            #expect(body["permissions"] as? [String: String] == ["sandbox": "read-only", "approvalPolicy": "on-request"])
+            throw ClientServiceFailure(statusCode: 409, code: "STALE_SESSION_ROUTE")
+        }, bytes: { _ in throw URLError(.unsupportedURL) })
+        let connection = PadConnection(transportOverride: transport)
+        connection.connected = true
+        await workspace.changePermissions(.init(sandbox: "read-only", approval: "on-request"),
+                                          sessionID: "session:one", connection: connection)
+        #expect(!workspace.conversationNotice.isEmpty)
     }
 
     @Test func returningToTheOriginalChoiceRestoresImplicitValues() {

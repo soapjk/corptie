@@ -38,9 +38,9 @@ struct CreationComposerTests {
                     let available = calls.count > 1
                     body = #"""
                     {"schemaVersion":1,"sessionId":"session:target","logicalSessionId":"logical:target","providerId":"engine",
-                     "readMessages":true,"send":{"available":true},"stop":{"available":false},"switchReasoning":{"available":true},
+                     "readMessages":true,"send":{"available":true},"stop":{"available":false},"switchReasoning":{"available":\#(available),"reason":"SESSION_BUSY"},
                      "workspace":{"providers":[],"switchProvider":{"available":false}},"routingVersion":4,
-                     "updatePermissions":{"available":\#(available),"reason":"SESSION_BUSY"},"sandbox":"workspace-write"}
+                     "sandbox":"workspace-write"}
                     """#
                 } else {
                     #expect(url.path.hasSuffix("/composer"))
@@ -48,18 +48,10 @@ struct CreationComposerTests {
                     let fields = try #require(try JSONSerialization.jsonObject(with: payload) as? [String: Any])
                     #expect(fields["expectedRoutingVersion"] as? Int == 4)
                     #expect(fields["initialPermissions"] == nil)
-                    if let permission = fields["permissions"] as? [String: String] {
-                        calls.append("permissions")
-                        #expect(permission["sandbox"] == "read-only")
-                        let expected = try #require(fields["expectedPermissions"] as? [String: Any])
-                        #expect(expected["sandbox"] as? String == "workspace-write")
-                        #expect(expected["approvalPolicy"] is NSNull)
-                        body = #"{"schemaVersion":1,"sessionId":"session:target","logicalSessionId":"logical:target","routingVersion":4,"sandbox":"read-only","approvalPolicy":"on-request"}"#
-                    } else {
-                        calls.append("reasoning")
-                        #expect(fields["reasoningLevel"] as? String == "high")
-                        body = #"{"schemaVersion":1,"sessionId":"session:target","providerId":"engine","routingVersion":4,"models":[],"currentReasoningLevel":"high","switchModel":{"available":false},"switchReasoning":{"available":true}}"#
-                    }
+                    #expect(fields["permissions"] == nil)
+                    calls.append("reasoning")
+                    #expect(fields["reasoningLevel"] as? String == "high")
+                    body = #"{"schemaVersion":1,"sessionId":"session:target","providerId":"engine","routingVersion":4,"models":[],"currentReasoningLevel":"high","switchModel":{"available":false},"switchReasoning":{"available":true}}"#
                 }
                 return (Data(body.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
             }
@@ -76,40 +68,27 @@ struct CreationComposerTests {
         let config = ClientCreationConfiguration(provider: provider, permission: .choices.first,
             selection: .init(providerId: "engine", reasoningLevel: "high"))
         await #expect(throws: ClientServiceFailure.self) {
-            try await config.apply(api: api, requestID: "create", sessionID: "session:target", owner: "logical:target")
+            try await config.apply(api: api, sessionID: "session:target", owner: "logical:target")
         }
-        try await config.apply(api: api, requestID: "create", sessionID: "session:target", owner: "logical:target")
-        #expect(await target.calls == ["read", "read", "permissions", "reasoning"])
+        try await config.apply(api: api, sessionID: "session:target", owner: "logical:target")
+        #expect(await target.calls == ["read", "read", "reasoning"])
     }
 
-    @Test func pairedInitialPermissionUsesTheOriginalReceiptAndVerifiesTheResponse() async throws {
-        let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
-            data: { request in
-                let url = try #require(request.url)
-                let body: String
-                if url.path.hasSuffix("/capabilities") {
-                    body = #"{"schemaVersion":1,"sessionId":"session:new","logicalSessionId":"logical:new","providerId":"engine","readMessages":true,"send":{"available":true},"stop":{"available":false}}"#
-                } else {
-                    #expect(url.path == "/client/v1/sessions/logical:new/composer")
-                    let input = try JSONDecoder().decode([String: [String: String]].self, from: #require(request.httpBody))
-                    let initial = try #require(input["initialPermissions"])
-                    #expect(initial["providerId"] == "engine" && initial["sandbox"] == "read-only")
-                    #expect(initial["requestId"] == "original-id" || initial["requestId"] == "wrong-result")
-                    let actual = initial["requestId"] == "original-id" ? "read-only" : "workspace-write"
-                    body = #"{"schemaVersion":1,"sessionId":"session:new","logicalSessionId":"logical:new","routingVersion":1,"sandbox":"\#(actual)","approvalPolicy":"on-request"}"#
-                }
-                return (Data(body.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
-            }, bytes: { _ in throw ClientConnectionError.invalidResponse })
-        let api = ClientSessionAPI(transport: transport)
+    @Test func permissionsTravelWithCreationAndSurviveJournalRestorationWithoutAnotherRequest() async throws {
         let provider = ClientCatalogProvider(workspaceProvider: "engine", name: "Engine", available: true,
                                              models: true, permissions: true)
         let config = ClientCreationConfiguration(provider: provider, permission: .choices.first, selection: .init(providerId: "engine"))
-        try await config.apply(api: api, requestID: "original-id", sessionID: "session:new", owner: nil)
-        await #expect(throws: ClientConnectionError.self) {
-            try await config.apply(api: api, requestID: "wrong-result", sessionID: "session:new", owner: "logical:new")
+        let chat = ClientChatCreation(requestId: "new-chat", title: "Chat", roleId: "a", providerId: "engine", permissions: config.permission)
+        var task = ClientWorkerSessionCreation(requestId: "new-task", projectId: "work", title: "Task", mainRoleId: "a", providerId: "engine")
+        task.permissions = config.permission
+        let encoder = JSONEncoder()
+        let restored = try JSONDecoder().decode(ClientWorkerSessionCreation.self, from: encoder.encode(task))
+        for data in try [encoder.encode(chat), encoder.encode(restored.directUserRequest), encoder.encode(restored.pairedRequest)] {
+            let fields = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(fields["permissions"] as? [String: String] == ["sandbox": "read-only", "approvalPolicy": "on-request"])
         }
-        await #expect(throws: ClientConnectionError.self) {
-            try await config.apply(api: api, requestID: "original-id", sessionID: "session:other", owner: nil)
-        }
+        let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
+            data: { _ in throw ClientConnectionError.invalidResponse }, bytes: { _ in throw ClientConnectionError.invalidResponse })
+        try await config.apply(api: ClientSessionAPI(transport: transport), sessionID: "session:new", owner: nil)
     }
 }

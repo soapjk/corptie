@@ -139,10 +139,11 @@ const command = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('approval'), itemId: id, optionId: id })
 ])
 const create = z.strictObject({ projectId: id.nullable(), title: key.trim().min(1), providerId: id, agentId: id,
-  model: key.max(200).optional(), requestId: request })
+  model: key.max(200).optional(), sandbox: z.enum(['read-only','workspace-write','danger-full-access']).optional(),
+  requestId: request })
 type Context = { hub: Hub; reader: number; label?: Boot['label']; win: BrowserWindow; key: string | null }
 type Operation = Exclude<keyof Desktop, 'onEvent'>
-const threads = new Set<Operation>(['acknowledge','subscribe','unsubscribe','history','quick','composer','command','initialPermissions',
+const threads = new Set<Operation>(['acknowledge','subscribe','unsubscribe','history','quick','composer','command',
   'changeSession','inspect','files','usage','abilities','prepareVoice','media','receipt','float'])
 const targeted = new Set<Operation>(['projects','sessions','search','catalog','create'])
 const management = new Set<Operation>(['control','schedule','automation','automationAction','inventory','syncTree',
@@ -321,8 +322,6 @@ const modelChange = z.strictObject({
 register('composer', z.tuple([id, modelChange.nullable()]), (ctx, k, change) =>
   ctx.hub.channel(ctx.reader, k).composer(k, change))
 register('command', z.tuple([id, command]), (ctx, k, cmd) => ctx.hub.channel(ctx.reader, k).command(k, cmd))
-register('initialPermissions', z.tuple([id, z.enum(['read-only','workspace-write','danger-full-access'])]),
-  (ctx, k, sandbox) => ctx.hub.source.initialPermissions(k, sandbox))
 register('changeSession', z.tuple([id, z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('rename'), title: z.string().trim().min(1).max(512) }),
   z.strictObject({ action: z.literal('archive'), archived: z.boolean() })

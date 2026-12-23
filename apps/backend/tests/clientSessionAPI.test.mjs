@@ -673,7 +673,7 @@ test("a workspace Session advertises only its target's public controls and binds
       sandbox: "read-only", approvalPolicy: "on-request", cwd: "do-not-expose" } };
   const calls = [], reads = [];
   const actions = { send: allowed, switchModel: allowed, switchServiceTier: allowed,
-    switchReasoning: allowed, switchProvider: allowed, updatePermissions: allowed };
+    switchReasoning: allowed, switchProvider: allowed };
   const composer = {
     writable: true, providers: () => ["first", "second"].map(id => ({ id, name: id.toUpperCase(),
       capabilities: ["usage.account.read", "usage.session.read"], available: true, supportsModels: true,
@@ -700,7 +700,7 @@ test("a workspace Session advertises only its target's public controls and binds
   assert.equal(capabilities.workspace.workerSessionId, owner);
   assert.equal(capabilities.routingVersion, 7);
   assert.equal(capabilities.sandbox, "read-only");
-  assert.deepEqual(capabilities.updatePermissions, allowed);
+  assert.equal(Object.hasOwn(capabilities, "updatePermissions"), false);
   for (const field of ["routingVersion", "sandbox", "approvalPolicy", "updatePermissions"]) {
     assert.equal(Object.hasOwn(capabilities.workspace, field), false);
   }
@@ -717,19 +717,17 @@ test("a workspace Session advertises only its target's public controls and binds
   assert.equal(alt.models[0].id, "second");
   assert.equal(JSON.stringify(alt).includes("do-not-expose"), false);
   const permissions = { sandbox: "workspace-write", approvalPolicy: "on-request" };
-  const expectedPermissions = { sandbox: "read-only", approvalPolicy: "on-request" };
-  const condition = { expectedLogicalSessionId: owner, expectedRoutingVersion: 7, expectedPermissions };
+  const condition = { expectedLogicalSessionId: owner, expectedRoutingVersion: 7 };
   await assert.rejects(edit({ model: "test", expectedRoutingVersion: 6 }), { code: "STALE_SESSION_ROUTE" });
   await assert.rejects(edit({ switchProvider: { providerId: "second", confirmed: false } }), { code: "CONFIRMATION_REQUIRED" });
-  await assert.rejects(edit({ permissions, expectedPermissions }, () => ({ ...host, deviceId: "different" })), { code: "DEVICE_AUTH_CHANGED" });
-  await assert.rejects(edit({ permissions: { ...permissions, sandbox: "invalid" }, expectedPermissions }), { code: "INVALID_CONFIGURATION" });
+  await assert.rejects(edit({ permissions }, () => ({ ...host, deviceId: "different" })), { code: "DEVICE_AUTH_CHANGED" });
+  await assert.rejects(edit({ permissions: { ...permissions, sandbox: "invalid" } }), { code: "INVALID_CONFIGURATION" });
   await assert.rejects(api.configuration(identity, owner, { expectedRoutingVersion: 7, permissions }, () => identity),
     { code: "CAPABILITY_UNSUPPORTED" });
   actions.updatePermissions = { available: false, reason: "SESSION_BUSY" };
-  await assert.rejects(edit({ permissions, expectedPermissions }), { code: "SESSION_BUSY" });
   assert.deepEqual(calls, []);
-  actions.updatePermissions = allowed;
-  assert.equal((await edit({ permissions, expectedPermissions })).sandbox, "workspace-write");
+  assert.equal((await edit({ permissions })).sandbox, "workspace-write");
+  delete actions.updatePermissions;
   const switched = await edit({ switchProvider: { providerId: "second", confirmed: true } });
   assert.equal(switched.status, "waitingForTurn");
   assert.equal(Object.hasOwn(switched, "transition"), false);
@@ -739,9 +737,9 @@ test("a workspace Session advertises only its target's public controls and binds
   const desktop = { deviceId: "desktop-session-sync", serverId: "target", desktopOwner: true };
   assert.deepEqual(await api.capabilities(desktop, owner, { workspace: true }), capabilities);
   await assert.rejects(api.configuration(desktop, owner, { model: "base" }, () => desktop), { code: "STALE_SESSION_ROUTE" });
-  await assert.rejects(api.configuration(desktop, owner, { expectedRoutingVersion: 7, permissions, expectedPermissions }, () => host),
+  await assert.rejects(api.configuration(desktop, owner, { expectedRoutingVersion: 7, permissions }, () => host),
     { code: "DEVICE_AUTH_CHANGED" });
-  for (const change of [{ model: "base" }, { reasoningLevel: "high" }, { serviceTier: "priority" }, { permissions, expectedPermissions },
+  for (const change of [{ model: "base" }, { reasoningLevel: "high" }, { serviceTier: "priority" }, { permissions },
     { switchProvider: { providerId: "second", confirmed: true } }]) {
     const remoteResult = await edit(change);
     const localResult = await api.configuration(desktop, owner, { expectedRoutingVersion: 7, ...change }, () => desktop);
@@ -753,10 +751,10 @@ test("a workspace Session advertises only its target's public controls and binds
 test("paired devices can change only the active Session's permission preset, without workspace ownership", async () => {
   const phone = { ...identity, pairedDevice: true, serverId: "target" };
   const owner = "logical:one", sessionId = "session:one";
-  const expectedPermissions = { sandbox: "workspace-write", approvalPolicy: "ask-risky" };
+  const original = { sandbox: "workspace-write", approvalPolicy: "ask-risky" };
   const permissions = { sandbox: "danger-full-access", approvalPolicy: "never" };
-  const session = { sessionPurpose: "ordinary", status: "blocked", external: { provider: "engine", ...expectedPermissions } };
-  const actions = { updatePermissions: { available: true }, switchProvider: { available: true } };
+  const session = { sessionPurpose: "ordinary", status: "blocked", external: { provider: "engine", ...original } };
+  const actions = { switchProvider: { available: true } };
   const calls = [];
   const api = new ClientSessionAPI({ store: {}, imageUploads: {}, messageStore: { initializeReliableMessageSchema() {} },
     readSession: async () => ({ sessionId, session, logical: { logicalSessionId: owner, routingVersion: 7 } }),
@@ -766,11 +764,10 @@ test("paired devices can change only the active Session's permission preset, wit
   assert.equal(info.workspace, undefined);
   assert.equal(info.routingVersion, 7);
   assert.equal(info.approvalPolicy, "ask-risky");
-  assert.equal(info.updatePermissions.available, true);
-  assert.equal((await api.capabilities(identity, owner)).updatePermissions.available, false);
-  const input = { expectedRoutingVersion: 7, permissions, expectedPermissions };
+  assert.equal(Object.hasOwn(info, "updatePermissions"), false);
+  const input = { expectedRoutingVersion: 7, permissions };
   const post = (body = input, auth = () => phone) => api.configuration(phone, owner, body, auth);
-  for (const body of [{ permissions, expectedRoutingVersion: 7 }, { ...input, model: "other" },
+  for (const body of [{ ...input, expectedPermissions: original }, { ...input, model: "other" },
     { ...input, permissions: { ...permissions, approvalPolicy: "on-request" } },
     { ...input, expectedPermissions: { sandbox: "read-only" } }, { ...input, permissions: { ...permissions, provider: "other" } }]) {
     await assert.rejects(post(body), { code: "INVALID_CONFIGURATION" });
@@ -780,21 +777,13 @@ test("paired devices can change only the active Session's permission preset, wit
   await assert.rejects(post(input, () => identity), { code: "DEVICE_AUTH_CHANGED" });
   await assert.rejects(post({ ...input, expectedRoutingVersion: 6 }), { code: "STALE_SESSION_ROUTE" });
   await assert.rejects(api.configuration(phone, sessionId, input, () => phone), { code: "STALE_SESSION_ROUTE" });
-  session.providerSwitchInFlight = true;
-  await assert.rejects(post(), { code: "PROVIDER_SWITCH_IN_FLIGHT" });
-  session.providerSwitchInFlight = false;
   session.sessionPurpose = "coordinationShadow";
   await assert.rejects(post(), { code: "SESSION_KIND_UNSUPPORTED" });
   session.sessionPurpose = "ordinary";
-  for (const reason of ["CAPABILITY_UNSUPPORTED", "SESSION_BUSY"]) {
-    actions.updatePermissions = { available: false, reason };
-    assert.deepEqual((await api.capabilities(phone, owner)).updatePermissions, actions.updatePermissions);
-    await assert.rejects(post(), { code: reason });
-  }
   assert.deepEqual(calls, []);
-  actions.updatePermissions = { available: true };
+  api.actions = () => assert.fail("permission edits must not request an action snapshot");
   assert.equal((await post()).sandbox, permissions.sandbox);
-  assert.deepEqual(calls, [[sessionId, permissions, { expectedLogicalSessionId: owner, expectedRoutingVersion: 7, expectedPermissions }]]);
+  assert.deepEqual(calls, [[sessionId, permissions, { expectedLogicalSessionId: owner, expectedRoutingVersion: 7 }]]);
 });
 
 test("composer configuration resolves Session identity and uses neutral callbacks", async () => {
@@ -1313,46 +1302,12 @@ test("shared sync message projection preserves handlers alongside reliable messa
   assert.equal(publicClientMessage({ ...input, messageHandlers: [] }).messageHandlers, undefined);
 });
 
-test("initial permissions require this device's direct creation receipt and an empty, unchanged session", async () => {
-  const calls = [];
-  const sessionId = "session:new", owner = "logical:new";
-  const session = { id: sessionId, external: { provider: "engine" } };
-  const logical = { logicalSessionId: owner, routingVersion: 3 };
-  const row = { kind: "chat_create", status: "completed", session_id: "", result_json: JSON.stringify({ sessionId }) };
-  let empty = true, allowed = true;
-  const api = new ClientSessionAPI({ store: {}, imageUploads: {}, messageStore: {
-    initializeReliableMessageSchema() {},
-    readClientCommandReceipt: async (device, request) => device === identity.deviceId && request === "create_123" ? row : null
-  }, readSession: async (_id, options) => ({ sessionId, session, logical, beforeFirstMessage: options?.checkInitialPermissions && empty }),
-  actions: () => ({ updatePermissions: { available: allowed, reason: allowed ? null : "SESSION_BUSY" } }),
-  composer: { writable: true, updatePermissions: async (...args) => { calls.push(args); return { external: args[1] }; } } });
-  const permissions = { sandbox: "read-only", approvalPolicy: "on-request" };
-  const edit = (extra = {}, auth = () => identity) => api.configuration(identity, owner,
-    { initialPermissions: { requestId: "create_123", providerId: "engine", ...permissions, ...extra } }, auth);
-  await assert.rejects(edit({ requestId: "wrong_123" }), { code: "CAPABILITY_UNSUPPORTED" });
-  await assert.rejects(edit({ providerId: "other" }), { code: "STALE_SESSION_ROUTE" });
-  await assert.rejects(edit({ sandbox: "unknown" }), { code: "INVALID_CONFIGURATION" });
-  await assert.rejects(edit({ approvalPolicy: "never" }), { code: "INVALID_CONFIGURATION" });
-  await assert.rejects(edit({}, () => ({ deviceId: "other" })), { code: "DEVICE_AUTH_CHANGED" });
-  empty = false;
-  await assert.rejects(edit(), { code: "STALE_SESSION_ROUTE" });
-  empty = true;
-  allowed = false;
-  await assert.rejects(edit(), { code: "SESSION_BUSY" });
-  allowed = true;
-  row.result_json = JSON.stringify({ sessionId: "session:other" });
-  await assert.rejects(edit(), { code: "STALE_SESSION_ROUTE" });
-  row.result_json = JSON.stringify({ sessionId, logicalSessionId: owner });
-  row.kind = "create_worker_session";
-  row.session_id = "session:source";
-  await assert.rejects(edit(), { code: "CAPABILITY_UNSUPPORTED" });
-  row.session_id = "";
-  assert.deepEqual(calls, []);
-  assert.equal((await edit()).sandbox, "read-only");
-  row.kind = "chat_create";
-  assert.equal((await edit()).approvalPolicy, "on-request");
-  const condition = { expectedLogicalSessionId: owner, expectedRoutingVersion: 3, expectedPermissions: { sandbox: null, approvalPolicy: null } };
-  assert.deepEqual(calls, [[sessionId, permissions, condition], [sessionId, permissions, condition]]);
-  api.composer.updatePermissions = async () => ({ external: {} });
-  await assert.rejects(edit(), { code: "INVALID_PERMISSION_RESULT" });
+test("retired two-step creation permissions are rejected", async () => {
+  const api = new ClientSessionAPI({ store: {}, imageUploads: {}, messageStore: { initializeReliableMessageSchema() {} },
+    readSession: async () => ({ sessionId: "session:new", session: { external: { provider: "engine" } },
+      logical: { logicalSessionId: "logical:new", routingVersion: 3 } }),
+    composer: { writable: true, updatePermissions: () => assert.fail("unexpected write") } });
+  await assert.rejects(api.configuration(identity, "logical:new", {
+    initialPermissions: { requestId: "create_123", providerId: "engine", sandbox: "read-only", approvalPolicy: "on-request" }
+  }, () => identity), { code: "INVALID_CONFIGURATION" });
 });

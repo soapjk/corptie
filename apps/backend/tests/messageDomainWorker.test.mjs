@@ -225,54 +225,30 @@ test("approval compares the actual request across the Store worker and dispatche
   assert.deepEqual(calls, [["session", "yes", true]]);
 });
 
-test("a paired creation receipt only configures its empty session before the first queued message", async t => {
-  const f = await fixture();
-  t.after(f.close);
-  const { store } = f;
-  const device = { deviceId: "phone" }, requestId = "chat-request-1";
-  const permissions = { sandbox: "workspace-write", approvalPolicy: "on-request" };
-  const calls = [];
-  const api = new ClientSessionAPI({ store, messageStore: store, imageUploads: {},
-    readSession: (id, options) => store.getSessionReferenceData(id, options),
-    actions: () => ({ updatePermissions: { available: true } }),
-    composer: { writable: true, updatePermissions: async (...args) => { calls.push(args); return { external: args[1] }; } } });
-  await store.claimClientCommandReceipt({ principal: device.deviceId, requestId, sessionId: "", kind: "chat_create", fingerprint: "example" });
-  await store.settleClientCommandReceipt(device.deviceId, requestId, "completed", null, { sessionId: "session" });
-  const edit = () => api.configuration(device, "logical", {
-    initialPermissions: { requestId, providerId: "provider:test", ...permissions }
-  }, () => device);
-  assert.equal((await edit()).sandbox, "workspace-write");
-  await store.admitUserMessage(f.input("first"));
-  await assert.rejects(edit(), { code: "STALE_SESSION_ROUTE" });
-  assert.deepEqual(calls, [["session", permissions, { expectedLogicalSessionId: "logical", expectedRoutingVersion: f.reference.routingVersion,
-    expectedPermissions: { sandbox: null, approvalPolicy: null } }]]);
-});
-
-test("permission edits compare the observed settings atomically and publish the winning pair in inventory", async t => {
+test("permission edits apply in commit order and publish the last pair in inventory", async t => {
   const f = await fixture();
   t.after(f.close);
   const { store, reference } = f;
-  const initial = { sandbox: null, approvalPolicy: null };
+  await store.admitUserMessage(f.input("first"));
   const { updateCodexProviderPermissions } = createCodexSessionCommands({ store });
-  const change = (value, expected, route = reference) => updateCodexProviderPermissions(route, value, {
-    commitPermissions: permissions => store.persistSessionPermissions({ reference: route, permissions, expected })
+  const change = (value, route = reference) => updateCodexProviderPermissions(route, value, {
+    commitPermissions: permissions => store.persistSessionPermissions({ reference: route, permissions })
   });
   const read = { sandbox: "read-only", approvalPolicy: "on-request" };
   const full = { sandbox: "danger-full-access", approvalPolicy: "never" };
   const inventory = new ClientReadAPI(store);
   const before = await inventory.realtimeSnapshot();
-  const results = await Promise.allSettled([change(read, initial), change(full, initial)]);
-  assert.equal(results.filter(r => r.status === "fulfilled").length, 1);
-  assert.equal(results.find(r => r.status === "rejected").reason.code, "SESSION_PERMISSIONS_CHANGED");
-  const winner = results[0].status === "fulfilled" ? read : full;
+  const [first, last] = await Promise.all([change(read), change(full)]);
+  assert.equal(first.external.sandbox, read.sandbox);
+  assert.equal(last.external.sandbox, full.sandbox);
   const snapshot = await inventory.realtimeSnapshot();
   assert.ok(snapshot.revision > before.revision);
   const session = snapshot.sessions.find(item => item.id === reference.sessionId);
   assert.equal(session.title, "Messages");
-  assert.deepEqual({ sandbox: session.sandbox, approvalPolicy: session.approvalPolicy }, winner);
-  await assert.rejects(change(full, winner, { ...reference, routingVersion: reference.routingVersion + 1 }),
+  assert.deepEqual({ sandbox: session.sandbox, approvalPolicy: session.approvalPolicy }, full);
+  await assert.rejects(change(full, { ...reference, routingVersion: reference.routingVersion + 1 }),
     { code: "SESSION_BINDING_CHANGED" });
-  const updated = await change({ sandbox: "workspace-write", approvalPolicy: "ask-risky" }, winner);
+  const updated = await change({ sandbox: "workspace-write", approvalPolicy: "ask-risky" });
   assert.equal(updated.external.approvalPolicy, "ask-risky");
   assert.equal(updated.external.provider, "provider:test");
 });

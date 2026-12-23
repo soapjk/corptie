@@ -272,7 +272,10 @@ public struct ClientChatCreation: Encodable, Sendable {
     public let roleId: String
     public let providerId: String
     public var model: String?
-    public init(requestId: String, title: String, roleId: String, providerId: String, model: String? = nil) {
+    public let permissions: ComposerPermissionChoice?
+    public init(requestId: String, title: String, roleId: String, providerId: String, model: String? = nil,
+                permissions: ComposerPermissionChoice? = nil) {
+        self.permissions = permissions
         self.model = model
         self.requestId = requestId; self.title = title; self.roleId = roleId; self.providerId = providerId
     }
@@ -281,7 +284,7 @@ public struct ClientChatCreation: Encodable, Sendable {
         case requestId
         case title
         case roleId = "agentId"
-        case providerId, model
+        case providerId, model, permissions
     }
 }
 public struct ClientProjectCreation: Encodable, Sendable {

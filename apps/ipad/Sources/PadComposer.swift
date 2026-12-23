@@ -191,30 +191,21 @@ private struct PadComposerPermissions: View {
     let sessionID: String
     let compact: Bool
 
-    private func restriction(_ info: ClientSessionCapabilities?) -> String? {
-        guard connection.canWriteWorkspace else { return PadL10n("恢复连接后可更改权限") }
-        guard let info else {
-            guard let current = workspace.capabilities else { return PadL10n("正在读取会话权限") }
-            guard current.updatePermissions != nil else { return PadL10n("主机未提供权限配置，请更新主机") }
-            return current.notReadyReason?.message ?? PadL10n("当前会话暂时无法更改权限")
-        }
-        guard let action = info.updatePermissions else { return PadL10n("主机未提供权限配置，请更新主机") }
-        if !action.available {
-            return ComposerPermissionMenu.restriction(action.reason, detail: info.notReadyReason?.message, localize: PadL10n)
-        }
-        return workspace.configuringComposer || workspace.pending != nil || workspace.outboxSaving
-            ? PadL10n("当前会话暂时无法更改权限") : nil
+    private var selection: ComposerPermissionChoice? {
+        if let choice = workspace.capabilities?.permissionChoice { return choice }
+        guard let row = workspace.detailSession(sessionID), let sandbox = row.sandbox,
+              let approval = row.approvalPolicy else { return nil }
+        return .init(sandbox: sandbox, approval: approval)
     }
 
     var body: some View {
-        let info = workspace.permissionTarget(for: sessionID)
-        let reason = restriction(info)
+        let reason = !connection.canWriteWorkspace ? PadL10n("恢复连接后可更改权限")
+            : workspace.permissionTarget(for: sessionID) == nil ? PadL10n("正在读取会话权限") : nil
         let state = SessionExecutionState(executionStatus: workspace.syncExecutionStatus ?? workspace.detailSession(sessionID)?.executionStatus)
-        ComposerPermissionMenu(selection: info?.permissionChoice, disabled: workspace.savingPermissions, compact: compact,
+        ComposerPermissionMenu(selection: selection, disabled: workspace.savingPermissions, compact: compact,
             unavailableReason: reason,
             note: state == .running || state == .blocked ? PadL10n("下轮生效，当前审批仍需单独确认") : nil) { choice in
-            guard let info, reason == nil else { return }
-            Task { await workspace.changePermissions(choice, from: info, sessionID: sessionID, connection: connection) }
+            Task { await workspace.changePermissions(choice, sessionID: sessionID, connection: connection) }
         }
         .accessibilityIdentifier("conversation-composer-permissions")
     }

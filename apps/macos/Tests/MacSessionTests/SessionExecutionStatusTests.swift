@@ -57,7 +57,6 @@ struct SessionExecutionStatusTests {
             "approve":{"available":false},
             "switchModel":{"available":true},
             "switchReasoning":{"available":true},
-            "updatePermissions":{"available":true},
             "switchWorkspace":{"available":true},
             "switchProvider":{"available":true}
           }

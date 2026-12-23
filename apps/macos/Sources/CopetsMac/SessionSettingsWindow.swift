@@ -123,42 +123,33 @@ private struct SessionSettingsView: View {
                     .truncationMode(.middle)
             }
 
-            if supportsPermissionChanges {
-                Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 12) {
-                    GridRow {
-                        Text(L10n("Permission"))
-                            .fontWeight(.semibold)
-                        CorptiePicker("", selection: $sandbox) {
-                            Text(L10n("Workspace Write")).tag("workspace-write")
-                            Text(L10n("Full Access")).tag("danger-full-access")
-                            Text(L10n("Read Only")).tag("read-only")
-                        }
-                        .labelsHidden()
+            Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 12) {
+                GridRow {
+                    Text(L10n("Permission"))
+                        .fontWeight(.semibold)
+                    CorptiePicker("", selection: $sandbox) {
+                        Text(L10n("Workspace Write")).tag("workspace-write")
+                        Text(L10n("Full Access")).tag("danger-full-access")
+                        Text(L10n("Read Only")).tag("read-only")
                     }
-                    GridRow {
-                        Text(L10n("Approvals"))
-                            .fontWeight(.semibold)
-                        CorptiePicker("", selection: $approvalPolicy) {
-                            Text(L10n("Ask")).tag("on-request")
-                            Text(L10n("Ask for Risky Actions")).tag("ask-risky")
-                            Text(L10n("Never Ask")).tag("never")
-                            Text(L10n("On Failure")).tag("on-failure")
-                        }
-                        .labelsHidden()
-                    }
+                    .labelsHidden()
                 }
-
-                Label(L10n("Changes apply from the next instruction. The current run is not interrupted."), systemImage: "info.circle")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-            } else {
-                Label(
-                    L10n("This session's permissions are fixed by its launch command and cannot be changed while it exists."),
-                    systemImage: "lock.fill"
-                )
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.secondary)
+                GridRow {
+                    Text(L10n("Approvals"))
+                        .fontWeight(.semibold)
+                    CorptiePicker("", selection: $approvalPolicy) {
+                        Text(L10n("Ask")).tag("on-request")
+                        Text(L10n("Ask for Risky Actions")).tag("ask-risky")
+                        Text(L10n("Never Ask")).tag("never")
+                        Text(L10n("On Failure")).tag("on-failure")
+                    }
+                    .labelsHidden()
+                }
             }
+
+            Label(L10n("Changes apply from the next instruction. The current run is not interrupted."), systemImage: "info.circle")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
 
             Divider()
 
@@ -249,7 +240,7 @@ private struct SessionSettingsView: View {
                 }
                 .buttonStyle(.corptiePrimary)
                 .keyboardShortcut(.defaultAction)
-                .disabled(!supportsPermissionChanges || isSaving)
+                .disabled(isSaving)
             }
         }
         .padding(20)
@@ -264,10 +255,6 @@ private struct SessionSettingsView: View {
 
     private var selectedSoundOption: SessionCompletionSoundOption {
         SessionCompletionSoundManager.option(for: completionSoundId)
-    }
-
-    private var supportsPermissionChanges: Bool {
-        session.actions?.updatePermissions?.available == true
     }
 
     private var supportsWorkspaceHistory: Bool {
@@ -320,7 +307,7 @@ private struct SessionSettingsView: View {
             await MainActor.run {
                 isSaving = false
                 if !succeeded {
-                    errorMessage = L10n("Could not update this session's permissions.")
+                    errorMessage = backendClient.lastError ?? L10n("Could not update this session's permissions.")
                 }
             }
         }

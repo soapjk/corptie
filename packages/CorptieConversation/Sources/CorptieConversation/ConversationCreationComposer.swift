@@ -57,15 +57,6 @@ public struct ComposerPermissionMenu: View {
         }
     }
 
-    public static func restriction(_ reason: String?, detail: String?, localize: (String) -> String) -> String {
-        switch reason {
-        case "CAPABILITY_UNSUPPORTED": localize("当前模型服务不支持更改权限")
-        case "SESSION_BUSY": localize("主机要求本轮结束后再更改权限")
-        case "PROVIDER_SWITCH_IN_FLIGHT": localize("正在切换执行引擎，请稍后再试。")
-        default: detail ?? localize("当前会话暂时无法更改权限")
-        }
-    }
-
     // Mac Session settings can combine a sandbox and approval policy outside
     // the three presets. Do not mark one of the presets as selected in that case.
     private var customSelection: Text? {

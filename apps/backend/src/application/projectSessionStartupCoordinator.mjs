@@ -218,6 +218,7 @@ export class ProjectSessionStartupCoordinator {
             runtimeWarmup ??= timing.measure("startup.provider.warmup", () => warm({
               cwd, model: operation.requested_model, reasoningLevel: operation.requested_reasoning_level,
               ...(operation.requested_service_tier && { serviceTier: operation.requested_service_tier }),
+              ...JSON.parse(operation.requested_permissions_json ?? "null"),
               signal: controller.signal
             })).catch(() => null);
           });
@@ -608,6 +609,7 @@ export class ProjectSessionStartupCoordinator {
       ...(operation.requested_model ? { model: operation.requested_model } : {}),
       ...(operation.requested_reasoning_level ? { reasoningLevel: operation.requested_reasoning_level } : {}),
       ...(operation.requested_service_tier ? { serviceTier: operation.requested_service_tier } : {}),
+      ...(operation.requested_permissions_json && { permissions: JSON.parse(operation.requested_permissions_json) }),
       idempotencyKey: operation.idempotency_key,
       sourceSessionId: operation.source_session_id,
       dispatchInitialTurn: operation.dispatch_initial_turn !== 0,

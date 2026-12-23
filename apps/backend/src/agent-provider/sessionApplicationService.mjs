@@ -1216,7 +1216,7 @@ export class SessionApplicationService {
       AGENT_PROVIDER_CAPABILITIES.PERMISSIONS_UPDATE,
       reference,
       permissions,
-      { ...context, commitPermissions: value => this.persistPermissions(reference, value, context.expectedPermissions) }
+      { ...context, commitPermissions: value => this.persistPermissions(reference, value) }
     );
   }
 

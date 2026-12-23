@@ -1,3 +1,4 @@
+import { validPermissions } from "../contracts/sessionPermissions.mjs";
 import { messageVoiceReferences } from "./voiceClip.mjs";
 import { expectedImagePin } from "./attachmentPin.mjs";
 import { DEFAULT_SESSION_HISTORY_WINDOW } from "./sessionHistoryWindow.mjs";
@@ -34,22 +35,6 @@ function sameSessionOwner(identity, fresh) {
 // acquire workspace ownership or the other owner-only operations.
 function canEditPermissions(identity) {
   return isSessionOwner(identity) || identity?.pairedDevice === true;
-}
-
-function permissionAction(identity, composer, { logicalSessionId, routingVersion, session }, actions) {
-  if (!canEditPermissions(identity) || !composer?.writable || !composer.updatePermissions || !actions.updatePermissions) {
-    return { available: false, reason: "CAPABILITY_UNSUPPORTED" };
-  }
-  if (!isSessionOwner(identity) && ["coordinationShadow", "temporaryProcessing"].includes(session.sessionPurpose)) {
-    return { available: false, reason: "SESSION_KIND_UNSUPPORTED" };
-  }
-  if (!logicalSessionId || !Number.isSafeInteger(routingVersion) || session.awaitingStartupBinding) {
-    return { available: false, reason: "SESSION_NOT_READY" };
-  }
-  if (session.providerSwitchInFlight || session.external?.providerSwitchInFlight) {
-    return { available: false, reason: "PROVIDER_SWITCH_IN_FLIGHT" };
-  }
-  return actions.updatePermissions;
 }
 
 function commandResultKey(kind) {
@@ -663,7 +648,6 @@ export class ClientSessionAPI {
     return { schemaVersion: 1, sessionId,
       ...(includeWorkspace && { workspace: this.workspaceConfiguration(resolved, actions) }),
       routingVersion: resolved.routingVersion ?? null,
-      updatePermissions: permissionAction(identity, this.composer, resolved, actions),
       sandbox: resolved.session.external?.sandbox ?? null,
       approvalPolicy: resolved.session.external?.approvalPolicy ?? null,
       providerId: resolved.session.external?.provider ?? null,
@@ -802,28 +786,23 @@ export class ClientSessionAPI {
     if (input !== null) {
       if (isSessionOwner(identity) && !this.composer.writable) throw deviceError("CAPABILITY_UNSUPPORTED", 403);
       if (!input || Array.isArray(input) || typeof input !== "object") throw deviceError("INVALID_CONFIGURATION", 400);
-      if (Object.hasOwn(input, "initialPermissions")) {
-        if (Object.keys(input).length !== 1) throw deviceError("INVALID_CONFIGURATION", 400);
-        return this.setInitialPermissions(identity, resolved, input.initialPermissions, authenticate);
-      }
       if (Object.hasOwn(input, "permissions")) {
-        if (!canEditPermissions(identity) || !authenticate || !this.composer.writable) throw deviceError("CAPABILITY_UNSUPPORTED", 403);
-        const { permissions, expectedPermissions, expectedRoutingVersion } = input;
-        if (Object.keys(input).length !== 3 || !expectedPermissions || Object.keys(expectedPermissions).length !== 2
-            || !["sandbox", "approvalPolicy"].every(key => expectedPermissions[key] === null || typeof expectedPermissions[key] === "string")
-            || !permissions || Object.keys(permissions).length !== 2 || !validPermissions(permissions)
-            || (!isSessionOwner(identity) && !isPermissionPreset(permissions))) throw deviceError("INVALID_CONFIGURATION", 400);
+        if (!canEditPermissions(identity) || !authenticate || !this.composer.writable || !this.composer.updatePermissions)
+          throw deviceError("CAPABILITY_UNSUPPORTED", 403);
+        if (!isSessionOwner(identity) && ["coordinationShadow", "temporaryProcessing"].includes(session.sessionPurpose))
+          throw deviceError("SESSION_KIND_UNSUPPORTED", 409);
+        const { permissions, expectedRoutingVersion } = input;
+        if (Object.keys(input).length !== 2 || !validPermissions(permissions, { presetOnly: !isSessionOwner(identity) }))
+          throw deviceError("INVALID_CONFIGURATION", 400);
         if (id !== resolved.logicalSessionId || !Number.isSafeInteger(expectedRoutingVersion)
             || expectedRoutingVersion !== resolved.routingVersion) throw deviceError("STALE_SESSION_ROUTE", 409);
-        const action = permissionAction(identity, this.composer, resolved, await this.actions(session));
-        if (action.available !== true) throw deviceError(action.reason ?? "CAPABILITY_UNSUPPORTED", 409);
         const fresh = authenticate();
         if (!canEditPermissions(fresh) || fresh.deviceId !== identity.deviceId || fresh.serverId !== identity.serverId
             || fresh.pairedDevice !== identity.pairedDevice || fresh.sshWorkspace !== identity.sshWorkspace) {
           throw deviceError("DEVICE_AUTH_CHANGED", 403);
         }
         return this.applyPermissions({ schemaVersion: 1, logicalSessionId: id, sessionId, routingVersion: expectedRoutingVersion },
-          permissions, expectedPermissions);
+          permissions);
       }
       const keys = Object.keys(input).filter(key => key !== "expectedRoutingVersion");
       if (keys.length !== 1) throw deviceError("INVALID_CONFIGURATION", 400);
@@ -875,41 +854,6 @@ export class ClientSessionAPI {
       switchServiceTier: actions.switchServiceTier ?? { available: false, reason: "CAPABILITY_UNSUPPORTED" } };
   }
 
-  // A creation receipt is valid only before the first message, even if the
-  // device can independently edit an existing Session.
-  async setInitialPermissions(identity, resolved, value, authenticate) {
-    if (!this.composer.writable || !this.composer.updatePermissions || !authenticate || !this.readSession
-        || isSessionOwner(identity) || identity?.kind === "local_user") throw deviceError("CAPABILITY_UNSUPPORTED", 403);
-    const { sessionId, logicalSessionId, routingVersion, session } = resolved;
-    if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 4
-        || typeof value.requestId !== "string" || !/^[A-Za-z0-9_-]{8,128}$/.test(value.requestId)
-        || typeof value.providerId !== "string" || !value.providerId || !validPermissions(value)
-        || !isPermissionPreset(value)) {
-      throw deviceError("INVALID_CONFIGURATION", 400);
-    }
-    const row = await this.messageStore.readClientCommandReceipt(clientCommandPrincipalKey(identity), value.requestId);
-    if (!row || row.status !== "completed" || row.session_id || !["chat_create", "create_worker_session"].includes(row.kind)) {
-      throw deviceError("CAPABILITY_UNSUPPORTED", 403);
-    }
-    const result = JSON.parse(row.result_json ?? "null");
-    if (result?.sessionId !== sessionId || !logicalSessionId || !Number.isSafeInteger(routingVersion)
-        || (row.kind === "create_worker_session" && result.logicalSessionId !== logicalSessionId)
-        || session.external?.provider !== value.providerId) throw deviceError("STALE_SESSION_ROUTE", 409);
-    const action = (await this.actions(session)).updatePermissions;
-    if (!action?.available) throw deviceError(action?.reason ?? "CAPABILITY_UNSUPPORTED", 409);
-    const current = await this.readSession(logicalSessionId, { checkInitialPermissions: true });
-    if (!current?.beforeFirstMessage || current.sessionId !== sessionId || current.session?.archived
-        || current.logical?.routingVersion !== routingVersion || current.logical?.logicalSessionId !== logicalSessionId) {
-      throw deviceError("STALE_SESSION_ROUTE", 409);
-    }
-    const fresh = authenticate();
-    if (isSessionOwner(fresh) || clientCommandPrincipalKey(fresh) !== clientCommandPrincipalKey(identity)
-        || fresh.serverId !== identity.serverId) throw deviceError("DEVICE_AUTH_CHANGED", 403);
-    return this.applyPermissions({ schemaVersion: 1, logicalSessionId, sessionId, routingVersion }, value, {
-      sandbox: current.session.external?.sandbox ?? null, approvalPolicy: current.session.external?.approvalPolicy ?? null
-    });
-  }
-
   async switchWorkspaceProvider(identity, resolved, value, authenticate) {
     const { sessionId, session, logicalSessionId, routingVersion } = resolved;
     const action = (await this.actions(session)).switchProvider;
@@ -931,13 +875,10 @@ export class ClientSessionAPI {
     return { ...target, providerId: value.providerId, status: result.status };
   }
 
-  async applyPermissions(target, { sandbox, approvalPolicy }, expectedPermissions) {
-    const updated = await this.composer.updatePermissions(target.sessionId, { sandbox, approvalPolicy }, {
-      expectedLogicalSessionId: target.logicalSessionId, expectedRoutingVersion: target.routingVersion, expectedPermissions
+  async applyPermissions(target, { sandbox, approvalPolicy }) {
+    await this.composer.updatePermissions(target.sessionId, { sandbox, approvalPolicy }, {
+      expectedLogicalSessionId: target.logicalSessionId, expectedRoutingVersion: target.routingVersion
     });
-    if (updated?.external?.sandbox !== sandbox || updated?.external?.approvalPolicy !== approvalPolicy) {
-      throw deviceError("INVALID_PERMISSION_RESULT", 502);
-    }
     return { ...target, sandbox, approvalPolicy };
   }
 
@@ -1130,13 +1071,4 @@ export class ClientSessionAPI {
     if (!changed) return;
     if (this.onReceiptChanged) void this.receipt({ deviceId }, requestId).then(receipt => this.onReceiptChanged?.(deviceId, receipt)).catch(() => {});
   }
-}
-
-function isPermissionPreset({ sandbox, approvalPolicy }) {
-  return approvalPolicy === (sandbox === "danger-full-access" ? "never" : "on-request");
-}
-
-function validPermissions({ sandbox, approvalPolicy }) {
-  return ["workspace-write", "read-only", "danger-full-access"].includes(sandbox)
-    && ["on-request", "ask-risky", "on-failure", "never"].includes(approvalPolicy);
 }

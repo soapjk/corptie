@@ -35,12 +35,17 @@ test("Chat creation exposes resources and is Provider-neutral, receipt-backed an
     assert.deepEqual(options.permissionDefaults, { sandbox: "read-only", approvalPolicy: "on-request" });
     assert.ok(options.agents.some(agent => agent.id === "agent:test" && agent.name === "Test"));
     for (const providerId of ["provider:a", "provider:b"]) {
-      const body = { ...input, providerId, requestId: `chat-create-${providerId.slice(-1)}` };
+      const permissions = { sandbox: "read-only", approvalPolicy: "on-request" };
+      const body = { ...input, providerId, permissions, requestId: `chat-create-${providerId.slice(-1)}` };
       const receipt = await f.api.createChat(identity, body);
       assert.equal(receipt.kind, "chat_create");
       assert.equal(receipt.status, "completed");
       assert.deepEqual(receipt.entityResult, { sessionId: `session:${f.calls.length}`, title: input.title });
       assert.equal(f.calls.at(-1).providerId, providerId);
+      assert.equal(f.calls.at(-1).sandbox, permissions.sandbox);
+      assert.equal(f.calls.at(-1).approvalPolicy, permissions.approvalPolicy);
+      await assert.rejects(f.api.createChat(identity, { ...body, permissions: { ...permissions, sandbox: "workspace-write" } }),
+        { code: "IDEMPOTENCY_CONFLICT" });
       assert.equal(f.calls.at(-1).deferToolHostFinalization, true);
       // Replaying an accepted intent must not depend on current Provider availability.
       const originalOptions = f.chatCreation.options;
@@ -57,7 +62,7 @@ test("Chat creation exposes resources and is Provider-neutral, receipt-backed an
 test("Chat creation validates input, rejects revoked credentials and unsupported resources without dispatch", async () => {
   const f = await fixture();
   try {
-    for (const patch of [{ title: " " }, { title: "x".repeat(513) }, { cwd: "/private" }, { requestId: "short" }]) {
+    for (const patch of [{ title: " " }, { title: "x".repeat(513) }, { cwd: "/private" }, { permissions: { sandbox: "danger-full-access", approvalPolicy: "on-request" } }, { requestId: "short" }]) {
       await assert.rejects(() => f.api.createChat(identity, { ...input, ...patch }), { code: "INVALID_CHAT_CREATION" });
     }
     for (const title of ["1Chat", "收益%", "Chat,One", "Chat。", "Chat\n", " Chat"]) {

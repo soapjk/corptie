@@ -524,7 +524,10 @@ private struct MainWindowBackgroundTaskOverlay: View {
                         .frame(width: MainWindowLayoutMetrics.taskSurfaceWidth)
                 } else {
                     Button { presented.toggle() } label: {
-                        Image(systemName: "clock.arrow.circlepath").frame(width: 24, height: 24)
+                        let failed = backgroundTasks.records.contains { $0.state == .failed }
+                        Image(systemName: failed ? "exclamationmark.triangle.fill" : "clock.arrow.circlepath")
+                            .foregroundStyle(failed ? Color.red : Color.primary)
+                            .frame(width: 24, height: 24)
                     }
                     .buttonStyle(.corptieInline)
                     .help(L10n("后台任务"))
