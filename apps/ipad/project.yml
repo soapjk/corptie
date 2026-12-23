@@ -46,7 +46,11 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-    sources: [Sources]
+    sources:
+      - path: Sources
+      - path: ../macos/Sources/CopetsMac/Resources/BuiltinRoleAvatars
+        type: folder
+        buildPhase: resources
     dependencies:
       - package: ChatLayout
         product: ChatLayout

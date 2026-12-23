@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import CorptieClientCore
 import CorptieConversation
 
@@ -8,14 +9,30 @@ struct PadRoleAvatar: View {
     let reference: String?
     let size: CGFloat
 
+    private static var images: [String: UIImage] = [:]
+
+    private var avatarID: String? {
+        BuiltinRoleAvatarCatalog.id(from: reference)
+            ?? BuiltinRoleAvatarCatalog.id(from: BuiltinRoleAvatarCatalog.defaultReference(roleID: roleID))
+    }
+
+    var image: UIImage? {
+        guard let id = avatarID, id != BuiltinRoleAvatarCatalog.corptieIconID else { return nil }
+        if let cached = Self.images[id] { return cached }
+        guard let url = Bundle.main.url(forResource: id, withExtension: "png", subdirectory: "BuiltinRoleAvatars"),
+              let image = UIImage(contentsOfFile: url.path) else { return nil }
+        Self.images[id] = image
+        return image
+    }
+
     var body: some View {
-        let fallback = BuiltinRoleAvatarCatalog.defaultReference(roleID: roleID)
-        let avatar = BuiltinRoleAvatarCatalog.id(from: reference) ?? BuiltinRoleAvatarCatalog.id(from: fallback)
         Group {
-            if let avatar, avatar != BuiltinRoleAvatarCatalog.corptieIconID {
-                Image("BuiltinRoleAvatars/\(avatar).png").resizable().scaledToFill()
+            if let image {
+                Image(uiImage: image).renderingMode(.original).resizable().scaledToFill()
+            } else if avatarID == BuiltinRoleAvatarCatalog.corptieIconID {
+                CorptieBrandLogo()
             } else {
-                Image(systemName: "circle.hexagongrid.fill").resizable().scaledToFit().foregroundStyle(.indigo)
+                Image(systemName: "person.crop.circle.fill").resizable().scaledToFit().foregroundStyle(.secondary)
             }
         }
         .frame(width: size, height: size)
