@@ -21,7 +21,7 @@ extension ConsoleFlatSessionList where MenuContent == EmptyView {
     @MainActor static func partitionedRows(_ rows: [SessionRowModel], sort: ProjectOutlineSort)
         -> (chats: [SessionRowModel], projects: [SessionRowModel]) {
         let roots = orderedRows(rows, sort: sort)
-        let chats = ProjectOutlineSort.updated.ordered(roots.filter { $0.session.resolvedSessionKind == .assistantChat },
+        let chats = ProjectOutlineSort.updated.ordered(roots.filter { $0.session.isPersonalChat },
             id: { $0.id }, title: { $0.listTitle }, updatedAt: { $0.session.updatedAt },
             activityAt: { $0.session.lastMessageAt })
         return (chats,

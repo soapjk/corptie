@@ -145,7 +145,7 @@ final class CollaborationConfirmationController: ObservableObject {
             initiatorRoleId: item.collaborationSenderAgentId,
             initiatorName: item.collaborationSenderName,
             recipientRoleId: item.collaborationRecipientAgentId,
-            recipientName: item.collaborationRecipientName ?? "Role",
+            recipientName: item.collaborationRecipientName ?? "BOT",
             sourceProjectId: item.collaborationSourceProjectId,
             sourceProjectName: item.collaborationSourceProjectName,
             targetProjectId: item.collaborationTargetProjectId,

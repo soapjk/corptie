@@ -29,7 +29,7 @@ enum SessionCreationTitlePolicy {
         let suggestedAgentTitle = suggestedAgentTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !suggestedAgentTitle.isEmpty { return EntityTitlePolicy.generatedDefault(suggestedAgentTitle) }
         let agentName = agentName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return EntityTitlePolicy.generatedDefault("\(agentName.isEmpty ? "Role" : agentName)_Session")
+        return EntityTitlePolicy.generatedDefault("\(agentName.isEmpty ? "BOT" : agentName)_Session")
     }
 }
 
@@ -250,9 +250,9 @@ struct NewSessionCreationSheet: View {
     private var assistantSection: some View {
         if fixedAgent == nil {
             choiceSection(
-                title: L10n("选择角色"),
-                emptyTitle: L10n("暂无可用角色"),
-                emptyDescription: L10n("请先在角色管理页创建角色。"),
+                title: L10n("选择 BOT"),
+                emptyTitle: L10n("暂无可用 BOT"),
+                emptyDescription: L10n("请先在 BOT 管理页创建 BOT。"),
                 rows: workerRoles
             ) { agent in
                 agentChoiceRow(agent)
@@ -268,9 +268,9 @@ struct NewSessionCreationSheet: View {
     private var workerSection: some View {
         if fixedAgent == nil {
             choiceSection(
-                title: L10n("选择角色"),
-                emptyTitle: L10n("暂无可用角色"),
-                emptyDescription: L10n("请先在角色管理页创建角色。"),
+                title: L10n("选择 BOT"),
+                emptyTitle: L10n("暂无可用 BOT"),
+                emptyDescription: L10n("请先在 BOT 管理页创建 BOT。"),
                 rows: client.roles
             ) { agent in
                 agentChoiceRow(agent)
@@ -373,9 +373,9 @@ struct NewSessionCreationSheet: View {
         }
         if fixedAgent == nil {
             choiceSection(
-                title: L10n("选择项目角色"),
-                emptyTitle: L10n("项目暂无可用角色"),
-                emptyDescription: L10n("请先在项目详情中分配角色。"),
+                title: L10n("选择项目 BOT"),
+                emptyTitle: L10n("项目暂无可用 BOT"),
+                emptyDescription: L10n("请先在项目详情中分配 BOT。"),
                 rows: projectAgents
             ) { agent in agentChoiceRow(agent) }
         }

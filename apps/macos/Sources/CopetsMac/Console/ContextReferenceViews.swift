@@ -16,7 +16,7 @@ enum ContextReferenceAddMode: String, Identifiable {
         case .webURL: "添加网页链接"
         case .project: "引用项目"
         case .task: "引用 CorptieTask"
-        case .agent: "引用角色"
+        case .agent: "引用 BOT"
         case .session: "引用其他会话"
         }
     }

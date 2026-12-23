@@ -68,8 +68,8 @@
 "Project" = "Project";
 "Project…" = "Project…";
 "Provider 切换尚未确认，请在切换完成后选择模型。" = "Wait for the provider switch to finish before selecting a model.";
-"Role" = "Role";
-"Role…" = "Role…";
+"BOT" = "BOT";
+"BOT…" = "BOT…";
 "Send an instruction" = "Type some text";
 "Server ID（来自目标主机）" = "Server ID from the target host";
 "Tab 栏" = "Tab bar";
@@ -116,7 +116,7 @@
 "主机与配对设备" = "Hosts and paired devices";
 "主机已停用" = "Host disabled";
 "二进制文档，请完整加载后导出到文件查看。" = "This is a binary document. Load it fully and export it to Files to view it.";
-"交给角色解决冲突" = "Ask a role to resolve conflicts";
+"交给 BOT 解决冲突" = "Ask a BOT to resolve conflicts";
 "人工确认不代表自动化测试已通过。" = "Manual approval does not mean automated tests passed.";
 "人工验收后仍需单独合并。" = "Manual acceptance does not merge the branch.";
 "人工验收当前版本" = "Approve the current version";
@@ -140,7 +140,7 @@
 "任务通知" = "Task notifications";
 "优先级" = "Priority";
 "会话" = "Session";
-"会话、自动化、Worktree 与角色数据均由已配对的 Mac 通过长连接主动推送。" = "Your paired Mac sends sessions, automations, Worktrees and roles over a persistent connection.";
+"会话、自动化、Worktree 与 BOT 数据均由已配对的 Mac 通过长连接主动推送。" = "Your paired Mac sends sessions, automations, Worktrees and BOTs over a persistent connection.";
 "会话信息" = "Session Information";
 "会话创建未完成" = "Session creation incomplete";
 "会话名称" = "Session name";
@@ -219,8 +219,8 @@
 "删除工作区与分支" = "Delete workspace and branch";
 "删除此会话及其子会话；已合入父分支的代码不受影响。" = "Deletes this session and its child sessions. Code already merged into the parent branch is unaffected.";
 "删除聊天？" = "Delete chat?";
-"删除角色" = "Delete Role";
-"删除角色「%@」？" = "Delete role “%@”?";
+"删除 BOT" = "Delete BOT";
+"删除 BOT「%@」？" = "Delete BOT “%@”?";
 "删除选项" = "Deletion options";
 "删除项目" = "Delete Project";
 "到期" = "Expires";
@@ -251,7 +251,7 @@
 "原图已加载" = "Original loaded";
 "原操作可能已经执行。这只解除本地操作锁，不撤销、不重发，也不将未知结果标记为成功。请先在实际数据中核对结果。" = "The operation may have run. Check the actual result first. Unlocking locally will not undo, resend or mark the operation as successful.";
 "原生管理" = "Native management";
-"参与角色（至少选择一个）" = "Participating roles (choose at least one)";
+"参与 BOT（至少选择一个）" = "Participating BOTs (choose at least one)";
 "双击发送快捷消息" = "Double-tap to send a quick message";
 "发布新版本" = "Publish new version";
 "发送测试通知" = "Send test notification";
@@ -506,7 +506,7 @@
 "搜索" = "Search";
 "搜索技能" = "Search skills";
 "搜索模型" = "Search models";
-"搜索角色名称、描述或专长" = "Search role names, descriptions or expertise";
+"搜索 BOT 名称、描述或专长" = "Search BOT names, descriptions or expertise";
 "搜索记忆" = "Search memories";
 "搜索项目" = "Search projects";
 "搜索项目和会话" = "Search projects and sessions";
@@ -533,7 +533,7 @@
 "新建会话" = "New Session";
 "新建子会话" = "New child session";
 "新建聊天" = "New chat";
-"新建角色" = "New Role";
+"新建 BOT" = "New BOT";
 "新建项目" = "New Project";
 "无代码改动" = "No code changes";
 "无法准备当前验收版本，请刷新后重试。" = "Could not prepare this version for approval. Refresh to retry.";
@@ -554,11 +554,11 @@
 "暂无内容" = "No content yet";
 "暂无匹配的技能" = "No matching skills";
 "暂无可用仓库" = "No repositories available";
-"暂无可用的角色或 Provider，请先在 Mac 上配置。" = "No roles or providers available. Configure them on the Mac first.";
+"暂无可用的 BOT 或 Provider，请先在 Mac 上配置。" = "No BOTs or providers available. Configure them on the Mac first.";
 "暂无引用" = "No references";
 "暂无提取任务" = "No extraction tasks";
 "暂无自动化任务" = "No automations";
-"暂无角色" = "No roles";
+"暂无 BOT" = "No BOTs";
 "暂无进行中的会话" = "No active sessions";
 "暂无项目" = "No projects";
 "暂无预览" = "No preview";
@@ -677,7 +677,7 @@
 "永久循环" = "Repeat indefinitely";
 "没有匹配的会话" = "No matching sessions";
 "没有匹配的模型" = "No matching models";
-"没有匹配的角色" = "No matching roles";
+"没有匹配的 BOT" = "No matching BOTs";
 "没有匹配的项目" = "No matching projects";
 "没有可显示的子会话" = "No child sessions to display";
 "没有可用的推理选项 · 刷新模型" = "No reasoning options · Refresh models";
@@ -778,7 +778,7 @@
 "编辑" = "Edit";
 "编辑会话" = "Edit Session";
 "编辑并发布新版本" = "Edit and publish new version";
-"编辑角色" = "Edit role";
+"编辑 BOT" = "Edit BOT";
 "编辑记忆" = "Edit memory";
 "编辑项目" = "Edit Project";
 "网关" = "Gateway";
@@ -792,12 +792,11 @@
 "自动跟随" = "Auto-follow";
 "自动跟随已暂停，请处理冲突或检查绑定" = "Automatic follow paused. Resolve conflicts or check the binding.";
 "视图" = "View";
-"角色" = "Role";
-"角色信息" = "Role info";
-"角色技能" = "Role skills";
-"角色操作" = "Role actions";
-"角色记忆" = "Role memories";
-"角色详情" = "Role details";
+"BOT 信息" = "BOT info";
+"BOT 技能" = "BOT skills";
+"BOT 操作" = "BOT actions";
+"BOT 记忆" = "BOT memories";
+"BOT 详情" = "BOT details";
 "解除关联" = "Unlink";
 "触发方式" = "Trigger";
 "触发时间" = "Triggered at";
@@ -820,7 +819,7 @@
 "设置过期时间" = "Set expiration";
 "详情连接中断，保留上次数据" = "Disconnected from details. Showing last known data.";
 "语言与系统设置" = "Language and system settings";
-"请先在目标设备配置角色。" = "Configure roles on the target device first.";
+"请先在目标设备配置 BOT。" = "Configure BOTs on the target device first.";
 "请先处理工作区状态" = "Resolve the workspace state first";
 "请先处理当前或主 Worktree 的未提交修改" = "Resolve uncommitted changes in the current or main Worktree first.";
 "请在 Mac 上登录同一账号并开启远程连接。" = "Sign in to the same account on your Mac and enable remote access.";
@@ -855,7 +854,7 @@
 "连接 Corptie" = "Connect to Corptie";
 "连接" = "Connect";
 "连接中断，保留上次内容" = "Disconnected. Showing previous content.";
-"连接中断，保留上次的角色列表" = "Disconnected. Showing the previous role list.";
+"连接中断，保留上次的 BOT 列表" = "Disconnected. Showing the previous BOT list.";
 "连接中断，已保留草稿。" = "Disconnected. Draft saved.";
 "连接中断，重新连接后可操作" = "Disconnected. Reconnect to use this action.";
 "连接你的主机，随时与 Agent 协作。" = "Connect to your host to work with your agent from anywhere.";
@@ -871,7 +870,7 @@
 "选择同一账号下的 Mac" = "Choose a Mac on this account";
 "选择来源和目标分支，审查后确认本地合并。" = "Choose the source and target branches, then review and confirm the local merge.";
 "选择此目录" = "Choose This Folder";
-"选择角色" = "Choose role";
+"选择 BOT" = "Choose BOT";
 "选择起始目录" = "Choose starting directory";
 "选择项目目录" = "Choose a project directory";
 "选择项目讨论" = "Select project discussion";
@@ -994,3 +993,7 @@
 "配对已过期，请重新扫码。" = "Pairing expired. Scan again.";
 "这台主机已配对。" = "This host is already paired.";
 "知道了" = "Got it";
+"未绑定 BOT" = "Unassigned BOT";
+"此 BOT 已不可用，请重新选择。" = "This BOT is no longer available. Choose another BOT.";
+"此项目没有可用 BOT。" = "No BOTs are available for this project.";
+"没有可用的 BOT 或执行引擎。" = "No BOT or provider is available.";

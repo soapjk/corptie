@@ -38,7 +38,7 @@ public struct ConversationReferenceRow<Controls: View>: View {
                 if let localPath {
                     Text(localPath).font(.system(size: 9)).foregroundStyle(.secondary)
                         .lineLimit(2).truncationMode(.middle)
-                    Text("仅提供 Mac 文件路径，由角色按需读取", bundle: .module)
+                    Text("仅提供 Mac 文件路径，由 BOT 按需读取", bundle: .module)
                         .font(.system(size: 9)).foregroundStyle(.secondary)
                 }
                 if let checkError {

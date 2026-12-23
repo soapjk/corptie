@@ -363,7 +363,7 @@ struct SessionDetailPanel: View {
                 else { AppTabRouter.shared.navigationError = "Task 暂不可用，请先刷新资源列表" }
             case .agent:
                 if let id = reference.targetId, let value = backendClient.appState.agent(id) { detailNativeSheet = .agent(value) }
-                else { AppTabRouter.shared.navigationError = "角色暂不可用，请先刷新资源列表" }
+                else { AppTabRouter.shared.navigationError = "BOT 暂不可用，请先刷新资源列表" }
             case .session:
                 if let target = reference.targetId, let resolved = residentDetailSessionID(target) {
                     AppTabRouter.shared.openSession(resolved, source: .userSelection)
@@ -627,7 +627,7 @@ struct SessionDetailPanel: View {
                     Divider()
                     Button(L10n("Project…"), systemImage: "scope") { contextReferenceAddMode = .project }
                     Button(L10n("CorptieTask…"), systemImage: "checklist") { contextReferenceAddMode = .task }
-                    Button(L10n("Role…"), systemImage: "person.2") { contextReferenceAddMode = .agent }
+                    Button(L10n("BOT…"), systemImage: "person.2") { contextReferenceAddMode = .agent }
                     Button(L10n("其他会话…"), systemImage: "bubble.left.and.bubble.right") { contextReferenceAddMode = .session }
             } label: { ConversationDetailHeaderIcon(systemName: "plus") }
             .corptieIconMenuStyle()
@@ -736,7 +736,7 @@ struct SessionDetailPanel: View {
     }
 
     private var runtimeFields: [(String, String)] {
-        var fields = [("Role", agentDisplayName)]
+        var fields = [("BOT", agentDisplayName)]
         if let cwd = session.external?.cwd, !cwd.isEmpty {
             fields.append(("工作空间", compactPath(cwd)))
         }

@@ -31,12 +31,12 @@ struct RoleCreateView: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text(L10n("创建 角色"))
+                    Text(L10n("创建 BOT"))
                         .font(.title3.bold())
 
                     FormAssistPanel(
                         formType: .agent,
-                        promptHint: L10n("例如：创建一名负责 SwiftUI 客户端、重视测试和兼容性的 角色。"),
+                        promptHint: L10n("例如：创建一名负责 SwiftUI 客户端、重视测试和兼容性的 BOT。"),
                         currentValues: {
                             [
                                 "name": name,
@@ -69,7 +69,7 @@ struct RoleCreateView: View {
 
                     field(L10n("名称 *")) {
                         VStack(alignment: .leading, spacing: 4) {
-                            TextField(L10n("角色 名称"), text: $name).accessibilityIdentifier("role-create-name")
+                            TextField(L10n("BOT 名称"), text: $name).accessibilityIdentifier("role-create-name")
                             EntityNameValidationMessage(value: name)
                         }
                     }
@@ -111,7 +111,7 @@ struct RoleCreateView: View {
                                 }
 
                                 field(L10n("工作目录（可选）")) {
-                                    TextField(L10n("留空则为此 角色 自动生成独立目录"), text: $workDir)
+                                    TextField(L10n("留空则为此 BOT 自动生成独立目录"), text: $workDir)
                                 }
                             }
                             .padding(.top, 4)
@@ -156,11 +156,11 @@ struct RoleCreateView: View {
 
     private var presetSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(L10n("从已有 角色 继承（可选）"))
+            Text(L10n("从已有 BOT 继承（可选）"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if client.roles.isEmpty {
-                Text(L10n("暂无已有 角色，可直接填写下方信息。"))
+                Text(L10n("暂无已有 BOT，可直接填写下方信息。"))
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             } else {
@@ -238,7 +238,7 @@ struct RoleCreateView: View {
             let taskId = "agent.create:\(idempotencyKey)"
             let started = BackgroundTaskCenter.shared.start(
                 id: taskId,
-                title: L10nFormat("创建 角色：%@", validatedName)
+                title: L10nFormat("创建 BOT：%@", validatedName)
             ) {
                 guard await client.createRole(
                     name: validatedName,
@@ -249,9 +249,9 @@ struct RoleCreateView: View {
                     avatarPath: requestAvatarPath,
                     idempotencyKey: idempotencyKey
                 ) != nil else {
-                    return .failure(client.errorMessage ?? L10n("角色 创建失败，可重试。"))
+                    return .failure(client.errorMessage ?? L10n("BOT 创建失败，可重试。"))
                 }
-                return .success(L10nFormat("角色“%@”已创建。", validatedName))
+                return .success(L10nFormat("BOT“%@”已创建。", validatedName))
             }
             if started { dismiss() }
             return

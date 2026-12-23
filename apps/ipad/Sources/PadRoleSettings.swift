@@ -55,7 +55,7 @@ struct PadRoleSettings: View {
                     if let item = matching.first(where: { $0.id == selectedID }) ?? matching.first {
                         details(item.id)
                     } else {
-                        ContentUnavailableView("选择角色", systemImage: "person.2")
+                        ContentUnavailableView("选择 BOT", systemImage: "person.2")
                     }
                 }
             }
@@ -67,7 +67,7 @@ struct PadRoleSettings: View {
             }
         }
         .navigationDestination(item: $phoneDetail) { id in
-            details(id).navigationTitle("角色详情").navigationBarTitleDisplayMode(.inline)
+            details(id).navigationTitle("BOT 详情").navigationBarTitleDisplayMode(.inline)
         }
         .navigationDestination(isPresented: $creating) {
             PadRoleEditor(connection: connection, store: store, role: nil, didSave: saved)
@@ -82,11 +82,11 @@ struct PadRoleSettings: View {
     private func createButton(short: Bool) -> some View {
         Button { creating = true } label: {
             if short { Image(systemName: "plus").frame(width: 44, height: 44) }
-            else { Label("新建角色", systemImage: "plus").font(.subheadline) }
+            else { Label("新建 BOT", systemImage: "plus").font(.subheadline) }
         }
         .buttonStyle(.corptieInline)
         .disabled(!connection.connected)
-        .accessibilityLabel("新建角色")
+        .accessibilityLabel("新建 BOT")
         .accessibilityIdentifier("settings.roles.create")
     }
 
@@ -96,7 +96,7 @@ struct PadRoleSettings: View {
         return VStack(spacing: 0) {
             if split {
                 HStack {
-                    Text("角色").font(.headline)
+                    Text("BOT").font(.headline)
                     Text("\(roles.count)\(store.cursors[.roles] == nil ? "" : "+")")
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
@@ -106,14 +106,14 @@ struct PadRoleSettings: View {
             }
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("搜索角色名称、描述或专长", text: $query)
+                TextField("搜索 BOT 名称、描述或专长", text: $query)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
             }
             .font(.subheadline).padding(10)
             .background(PadNavigationColors.sidebar, in: RoundedRectangle(cornerRadius: 10))
             .padding(.horizontal, 14).padding(.vertical, 8)
             if !connection.connected {
-                Text("连接中断，保留上次的角色列表").font(.footnote).foregroundStyle(.secondary)
+                Text("连接中断，保留上次的 BOT 列表").font(.footnote).foregroundStyle(.secondary)
             }
             ScrollView {
                 LazyVStack(spacing: 0) {
@@ -143,7 +143,7 @@ struct PadRoleSettings: View {
                         Divider().padding(.leading, 68)
                     }
                     if filtered.isEmpty && store.items[.roles] != nil && store.errors[.roles] == nil {
-                        ContentUnavailableView(query.isEmpty ? PadL10n("暂无角色") : PadL10n("没有匹配的角色"), systemImage: "person.2")
+                        ContentUnavailableView(query.isEmpty ? PadL10n("暂无 BOT") : PadL10n("没有匹配的 BOT"), systemImage: "person.2")
                     }
                     PadCatalogFooter(kind: .roles, connection: connection, store: store)
                 }
@@ -206,17 +206,17 @@ private struct PadRoleDetail: View {
                           load: { try await $0.role(id) }) { role in
             VStack(spacing: 0) {
                 HStack(spacing: 16) {
-                    if showsHeading { Text("角色详情").font(.headline) }
+                    if showsHeading { Text("BOT 详情").font(.headline) }
                     Spacer()
                     NavigationLink {
                         PadRoleEditor(connection: connection, store: store, role: role, didSave: didSave)
                     } label: { Text("编辑") }
                     .buttonStyle(.corptieInline)
                     Menu {
-                        Button("删除角色", systemImage: "trash", role: .destructive) { deleting = true }
+                        Button("删除 BOT", systemImage: "trash", role: .destructive) { deleting = true }
                     } label: { Image(systemName: "ellipsis").frame(width: 36, height: 44) }
                         .buttonStyle(.corptieInline)
-                        .accessibilityLabel("角色操作")
+                        .accessibilityLabel("BOT 操作")
                 }
                 .disabled(!connection.connected || saving)
                 Divider()
@@ -241,7 +241,7 @@ private struct PadRoleDetail: View {
                             NavigationLink {
                                 PadRoleEditor(connection: connection, store: store, role: role,
                                               skillsOnly: true, didSave: didSave)
-                            } label: { link("角色技能", "square.stack.3d.up", role.skillIds.count) }
+                            } label: { link("BOT 技能", "square.stack.3d.up", role.skillIds.count) }
                             Divider()
                             NavigationLink {
                                 PadMCPSettings(connection: connection, active: active, role: role) { didSave(id) }
@@ -249,8 +249,8 @@ private struct PadRoleDetail: View {
                             Divider()
                             NavigationLink {
                                 PadMemorySettings(connection: connection, active: active, roleID: id)
-                                    .navigationTitle("角色记忆")
-                            } label: { link("角色记忆", "brain.head.profile", nil) }
+                                    .navigationTitle("BOT 记忆")
+                            } label: { link("BOT 记忆", "brain.head.profile", nil) }
                             Divider()
                         }
                         .buttonStyle(.corptieContainer)
@@ -259,8 +259,8 @@ private struct PadRoleDetail: View {
                 }
             }
             .padding(.horizontal, 18)
-            .confirmationDialog("删除角色「\(role.name)」？", isPresented: $deleting, titleVisibility: .visible) {
-                Button("删除角色", role: .destructive) { remove(role) }
+            .confirmationDialog("删除 BOT「\(role.name)」？", isPresented: $deleting, titleVisibility: .visible) {
+                Button("删除 BOT", role: .destructive) { remove(role) }
                 Button("取消", role: .cancel) {}
             }
         } fallback: {
@@ -350,7 +350,7 @@ private struct PadRoleEditor: View {
             if let failure { Text(failure).foregroundStyle(.red) }
             if !connection.connected { Text("连接中断，已保留草稿。").foregroundStyle(.secondary) }
             if !skillsOnly {
-                Section("角色信息") {
+                Section("BOT 信息") {
                     TextField("名称", text: $draft.name)
                         .accessibilityIdentifier("role-editor-name")
                     if !draft.name.isEmpty && !EntityTitlePolicy.isValid(draft.name) {
@@ -382,12 +382,12 @@ private struct PadRoleEditor: View {
                         .accessibilityLabel("系统提示词")
                 }
             }
-            Section("角色技能") {
+            Section("BOT 技能") {
                 PadSkillCatalog(store: store, connection: connection, selection: $draft.skillIds)
             }
         }
         .disabled(saving)
-        .navigationTitle(skillsOnly ? PadL10n("角色技能") : role == nil ? PadL10n("新建角色") : PadL10n("编辑角色"))
+        .navigationTitle(skillsOnly ? PadL10n("BOT 技能") : role == nil ? PadL10n("新建 BOT") : PadL10n("编辑 BOT"))
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(saving)
         .toolbar {

@@ -79,7 +79,7 @@ struct RepositoryIntegrationConflictCorptieTaskConfirmationView: View {
                         .fontWeight(.semibold)
                 }
                 GridRow {
-                    Text(L10n("Role"))
+                    Text(L10n("BOT"))
                         .foregroundStyle(CorptiePalette.secondaryText)
                     CorptiePicker("", selection: $selectedRoleId) {
                         ForEach(status.eligibleAgents) { agent in
@@ -99,14 +99,14 @@ struct RepositoryIntegrationConflictCorptieTaskConfirmationView: View {
 
             if let selectedAgent {
                 Text(L10nFormat(
-                    "After confirmation, Corptie will bind this CorptieTask to Role %@ and start its Project Session in a dedicated Integration Worktree.",
+                    "After confirmation, Corptie will bind this CorptieTask to BOT %@ and start its Project Session in a dedicated Integration Worktree.",
                     selectedAgent.name
                 ))
                 .font(.system(size: 10.5))
                 .foregroundStyle(CorptiePalette.secondaryText)
             } else if status.eligibleAgents.isEmpty {
                 Label(
-                    L10n("This Project has no available IC Role."),
+                    L10n("This Project has no available IC BOT."),
                     systemImage: "exclamationmark.triangle.fill"
                 )
                 .font(.system(size: 11, weight: .semibold))
@@ -223,7 +223,7 @@ struct WorktreeCommitReviewView: View {
             CommitMessageEditor(
                 message: $commitMessage,
                 isGenerating: backendClient.isGeneratingWorktreeCommitMessage,
-                helpText: L10n("Enter your own message or generate one with Role, then edit it before continuing."),
+                helpText: L10n("Enter your own message or generate one with BOT, then edit it before continuing."),
                 generate: { await backendClient.generateWorktreeCommitMessage() }
             )
 

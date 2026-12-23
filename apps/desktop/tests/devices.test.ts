@@ -11,7 +11,7 @@ import { Hub } from '../src/main/hub'
 import { readHealth } from '../src/main/management'
 import { Remote } from '../src/main/remote'
 import { projectRow, projectTarget, searchRow, sessionRow, combine } from '../src/renderer/features/console/inventory'
-import { outline } from '../src/renderer/features/console/outline'
+import { chatGroups, outline } from '../src/renderer/features/console/outline'
 import { deviceColor } from '../src/renderer/ui/deviceColors'
 
 test('two Windows devices retain distinct colors when filtering and reordering', () => {
@@ -179,6 +179,29 @@ test('discovery shares in-flight work, isolates same IDs and rotates subscriptio
   assert.equal((await directory.list(true)).selection, null)
   directory.close()
   restored.close()
+})
+
+test('BOT chat groups scope duplicate IDs to the device and never promote a project or a missing BOT', () => {
+  const host = (name: string): Device => ({ name, id: randomUUID(), scope: randomUUID(), kind: 'direct',
+    chat: true, tasks: true, demo: false, online: true })
+  const a = host('A'), b = host('B')
+  const chat = { id: 'one', roleId: 'same', sessionKind: 'assistantChat', title: 'Chat' }
+  const rows = [sessionRow(a, chat), sessionRow(b, chat), sessionRow(a, { ...chat, id: 'two' }),
+    sessionRow(a, { id: 'old', title: 'Old chat', sessionKind: 'assistantChat' }),
+    sessionRow(a, { ...chat, id: 'task', projectId: 'p', sessionKind: 'worker' }),
+    sessionRow(a, { ...chat, id: 'discussion', projectId: 'p', sessionKind: 'projectChat' })]
+  const model = outline([], rows, 'standard', [])
+  const bots = [a, b].map(d => ({ id: scoped(d.scope, 'same'), name: 'Developer' }))
+  bots.push({ id: scoped(a.scope, 'empty'), name: 'Developer' })
+  const groups = chatGroups(model.chats, bots, false)
+  assert.deepEqual(groups.map(g => g.rows.map(r => rawID(r.id))), [['one', 'two'], ['one'], ['old'], []])
+  assert.deepEqual(groups.slice(0, 3).map(g => g.deviceName), ['A', 'B', 'A'])
+  assert.equal(groups[0].bot?.id, scoped(a.scope, 'same'))
+  assert.equal(groups[1].bot?.id, scoped(b.scope, 'same'))
+  assert.equal(groups[2].bot, undefined)
+  assert.equal(chatGroups(model.chats, [], false)[0].bot, undefined)
+  assert.equal(chatGroups(model.chats, bots, true).length, 3)
+  assert.equal(model.listed.length, 2)
 })
 
 test('filtered project, session, archive and search projections never collide across scopes', () => {

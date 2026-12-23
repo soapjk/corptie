@@ -20,11 +20,11 @@ extension PadConnection {
             switch failure.code {
             case "ROLE_CHANGED", "MEMORY_VERSION_CONFLICT", "MEMORY_REVIEW_CONFLICT", "PROXY_CHANGED":
                 return "内容已更新，请刷新后重新操作。"
-            case "AGENT_HAS_RUNNING_SESSIONS": return "此角色仍有会话在运行，请先停止会话。"
-            case "AGENT_ASSIGNED_TO_PROJECT": return "此角色仍在项目中，请先解除关联。"
+            case "AGENT_HAS_RUNNING_SESSIONS": return "此 BOT 仍有会话在运行，请先停止会话。"
+            case "AGENT_ASSIGNED_TO_PROJECT": return "此 BOT 仍在项目中，请先解除关联。"
             case "PROXY_INVALID": return "请使用不带账号、密码或路径的代理地址。凭据请在 Mac 上配置。"
             case "MCP_CREDENTIALS_MANAGED_ON_HOST": return "此关联包含独立凭据，请在 Mac 上解除。"
-            case "ROLE_NOT_FOUND", "AGENT_NOT_FOUND": return "角色已不存在，请刷新角色列表。"
+            case "ROLE_NOT_FOUND", "AGENT_NOT_FOUND": return "BOT 已不存在，请刷新 BOT 列表。"
             case "INVALID_INPUT", "INVALID_SETTINGS_INPUT": return "请检查名称、内容和长度后再保存。"
             default: break
             }
@@ -110,7 +110,7 @@ struct PadMCPSettings: View {
                     }
                 } footer: {
                     Text(role == nil ? "此处更改主机的启用状态。安装和凭据管理请使用 Mac。"
-                         : "此处仅保存角色关联。会话的工具权限仍由会话单独控制。")
+                         : "此处仅保存 BOT 关联。会话的工具权限仍由会话单独控制。")
                 }
             }
             .disabled(updating)
@@ -416,7 +416,7 @@ struct PadMemorySettings: View {
 
     private func scopeLabel(_ value: String) -> String {
         switch value {
-        case "agent", "role": "角色"
+        case "agent", "role": "BOT"
         case "project", "work": "项目"
         case "task": "任务"
         case "session": "会话"

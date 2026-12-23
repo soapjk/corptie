@@ -36,6 +36,7 @@ final class PadOutlineDevice: Identifiable {
     @ObservationIgnored lazy var details = ConversationDetailPresentationRepository()
     let directoryOnly: ClientSharedHost?
     let gatewayScope: String
+    var collapsedBots = Set<BotChatKey>()
     var expandedParents = Set<String>()
     var fullyExpanded = Set<String>()
     var entityRoute: PadEntityRoute?
@@ -299,6 +300,9 @@ private struct PadDeviceProjection: View {
                 revealSelectedChild()
             }
             .onChange(of: workspace.selection) { _, _ in
+                if let id = workspace.selection, let chat = workspace.sessionsByID[id], chat.isPersonalChat {
+                    source.collapsedBots.remove(.init(roleID: chat.roleId))
+                }
                 revealedSelection = nil
                 if active { revealSelectedChild() }
             }
@@ -444,9 +448,9 @@ struct PadProjectOutline: View {
             activity: { $0.source.workspace.latestSessionActivityByProject[$0.value.id] })
     }
 
-    private func sessions(chats: Bool) -> [PadOutlineItem<ClientSession>] {
+    private func workerRows() -> [PadOutlineItem<ClientSession>] {
         let all = devices.flatMap { source in
-            (chats ? source.rows.visibleChats : source.rows.workerSessions).map { PadOutlineItem(source, $0) }
+            source.rows.workerSessions.map { PadOutlineItem(source, $0) }
         }
         guard devices.count > 1, sort != .standard else { return all }
         // A child follows its parent even when timestamps interleave across devices.
@@ -454,7 +458,7 @@ struct PadProjectOutline: View {
         let visible = Set(all.map { $0.source.key($0.value.logicalSessionId ?? $0.value.id) })
         var roots: [PadOutlineItem<ClientSession>] = []
         for item in all {
-            if !chats, !showingArchived, let parent = item.value.parentLogicalSessionId,
+            if !showingArchived, let parent = item.value.parentLogicalSessionId,
                visible.contains(item.source.key(parent)) {
                 children[item.source.key(parent), default: []].append(item)
             } else { roots.append(item) }
@@ -511,11 +515,11 @@ struct PadProjectOutline: View {
         if devices.isEmpty {
             PadPhoneDeviceEmptyState(connection: connection).padding()
         } else {
-            if !showingArchived, focusedProject == nil, !isPhone || devices.contains(where: { !$0.workspace.independentSessions.isEmpty }) {
+            if !showingArchived, focusedProject == nil, !isPhone || devices.contains(where: { !$0.rows.visibleChats.isEmpty || (!hasSearch && !$0.controls.roleNames.isEmpty) }) {
                 chatGroup
             }
             if isFlat {
-                let rows = sessions(chats: false)
+                let rows = workerRows()
                 LazyVStack(alignment: .leading, spacing: usesCards ? 12 : 0) {
                     ForEach(rows.enumerated(), id: \.element.id) { index, row in
                         items(row.source, .worker(row.value, !usesCards && index + 1 < rows.count))
@@ -798,7 +802,6 @@ struct PadProjectOutline: View {
     // MARK: Chat group (independent Sessions)
 
     private var chatGroup: some View {
-        let chats = sessions(chats: true)
         return LazyVStack(alignment: .leading, spacing: 0) {
             Button(action: toggleChat) {
                 HStack(spacing: 0) {
@@ -835,15 +838,47 @@ struct PadProjectOutline: View {
                 .accessibilityIdentifier("outline-create-chat")
             }
             if isChatExpanded || hasSearch {
-                if chats.isEmpty {
+                if devices.allSatisfy({ $0.rows.visibleChats.isEmpty && (hasSearch || $0.controls.roleNames.isEmpty) }) {
                     Text("暂无匹配聊天").font(.caption).foregroundStyle(.secondary)
                 } else {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(chats.enumerated(), id: \.element.id) { index, row in
-                            items(row.source, .chat(row.value, index + 1 < chats.count))
-                        }
-                    }.phoneSessionCard(isPhone, radius: 18)
+                    ForEach(devices) { source in
+                        let groups = BotChatGroup<ClientSession>.ordered(source.rows.visibleChats,
+                            availableRoleIDs: hasSearch ? [] : source.controls.visibleItems(.roles).map(\.id),
+                            key: { .init(roleID: $0.roleId) }, row: { $0 })
+                        ForEach(groups) { group in botGroup(group, source: source) }
+                    }
                 }
+            }
+        }
+    }
+
+    private func botGroup(_ group: BotChatGroup<ClientSession>, source: PadOutlineDevice) -> some View {
+        let key = group.id
+        let expanded = hasSearch || !source.collapsedBots.contains(key)
+        let name = key.roleID.flatMap { source.controls.roleNames[$0] }
+        let title = name ?? key.roleID ?? PadL10n("未绑定 BOT")
+        let create: (() -> Void)? = key.roleID.flatMap { id in
+            guard name != nil, source.ready, !source.connection.projectCommands().isBusy else { return nil }
+            return {
+                source.collapsedBots.remove(key)
+                entity(source, .createChat(roleID: id))
+            }
+        }
+        return LazyVStack(alignment: .leading, spacing: 0) {
+            BotChatHeader(title: devices.count > 1 ? "\(title) · \(source.device.name)" : title,
+                expanded: expanded, hasChats: !group.rows.isEmpty, toggle: {
+                    guard !hasSearch else { return }
+                    activeSwipeID = nil
+                    if expanded { source.collapsedBots.insert(key) } else { source.collapsedBots.remove(key) }
+                }, create: create)
+                .font(.subheadline.weight(.medium))
+                .accessibilityIdentifier("outline-" + source.key(key.outlineID))
+            if expanded && !group.rows.isEmpty {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(group.rows.enumerated(), id: \.element.id) { index, session in
+                        items(source, .chat(session, index + 1 < group.rows.count))
+                    }
+                }.phoneSessionCard(isPhone, radius: 18)
             }
         }
     }

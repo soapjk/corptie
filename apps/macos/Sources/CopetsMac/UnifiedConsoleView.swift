@@ -135,7 +135,7 @@ struct UnifiedConsoleView: View {
     }
     @State var outlineExpansionPreferences = ConsoleOutlineExpansionPreferences()
     @State var outlineFullyExpandedProjectIDs = Set<String>()
-    @State var showsAllChatSessions = false
+    @State var fullChatGroups: Set<String> = []
     @State var cardAttentionCount = 0
     @State var cardSelectionExplicitlyCleared = false
     @State private var didResolveInitialSession = false
@@ -505,30 +505,32 @@ struct UnifiedConsoleView: View {
                     }
                 }
             }
-            ConsoleCardWorkspace(isActive: navigationMode == .taskCards && !(isShowingWorkerArchive && deviceProjects.coverage.remote),
-                projects: navigationMode == .taskCards ? (deviceProjects.includesLocal ? entityClient.projects : []) + visibleDeviceProjects : [],
-                tasks: navigationMode == .taskCards ? (deviceProjects.includesLocal ? entityClient.tasks : [])
-                    + deviceProjects.tasks.values.filter { deviceProjects.includes($0.id) } : [],
+            cardWorkspace
+        }
+    }
+
+    private var cardWorkspace: some View {
+        let active = navigationMode == .taskCards
+        let local = active && deviceProjects.includesLocal
+        var projects: [Project] = local ? entityClient.projects : []
+        var tasks: [CorptieWorkerSession] = local ? entityClient.tasks : []
+        if active {
+            projects.append(contentsOf: visibleDeviceProjects)
+            tasks.append(contentsOf: deviceProjects.tasks.values.filter { deviceProjects.includes($0.id) })
+        }
+        let createBot: ((String) -> Void)? = canCreateBotChat ? { id in beginBotChat(id) } : nil
+        return ConsoleCardWorkspace(isActive: active && !(isShowingWorkerArchive && deviceProjects.coverage.remote),
+                projects: projects, tasks: tasks,
                 sessionIndex: sessionIndexStore, entityRevision: entityGroupingRevision, deviceRevision: deviceProjects.revision,
-                sessionRevision: navigationMode == .taskCards ? sessionIndexStore.contentRevision : 0,
+                sessionRevision: active ? sessionIndexStore.contentRevision : 0,
                 selectedWorkerSessionID: selectedWorkerSessionId,
                 selectedSessionID: selectionController.presentationSessionID, query: searchText,
                 sortMode: outlineSort, showsArchive: isShowingWorkerArchive,
                 attentionCount: $cardAttentionCount,
                 openChat: openSessionFromUserSelection, createChat: { beginCreation(.resolve(session: backendClient.selectedSession, projectID: nil, chatSpace: true)) },
-                openTask: { task, session in
-                    openTask(task, session: session)
-                    if session == nil, let id = task.logicalSessionId {
-                        Task { @MainActor in
-                            var hydrated = await AppStateSyncController.shared.hydrateSession(id)
-                            if hydrated == nil { hydrated = await backendClient.loadArchivedSession(id: id) }
-                            guard selectedWorkerSessionId == task.id, let hydrated else { return }
-                            // A delayed history load may open the explicitly
-                            // selected Task, but must not steal a newer focus.
-                            openSessionFromUserSelection(hydrated)
-                        }
-                    }
-                }, clearSelection: {
+                availableRoleIDs: active ? availableChatRoleIDs : [],
+                collapsedChatGroups: $collapsedGroupKeys, createBotChat: createBot,
+                openTask: openCardTask, clearSelection: {
                     cardSelectionExplicitlyCleared = true
                     pendingSelectionTask?.cancel()
                     pendingSelectionTask = nil
@@ -538,13 +540,19 @@ struct UnifiedConsoleView: View {
                     if let session = projectChatSession(for: project.id) { openProjectChat(for: project, session: session) }
                 }, createTask: { presentTaskCreation(for: $0.id) },
                 taskMenu: { task in taskContextMenuContent(for: task, session: workerSession(for: task)) })
-        }
-
     }
 
-
-
-
+    private func openCardTask(_ task: CorptieWorkerSession, session: TaskSession?) {
+        openTask(task, session: session)
+        guard session == nil, let id = task.logicalSessionId else { return }
+        Task { @MainActor in
+            var hydrated = await AppStateSyncController.shared.hydrateSession(id)
+            if hydrated == nil { hydrated = await backendClient.loadArchivedSession(id: id) }
+            // A delayed history load must not steal a newer focus.
+            guard selectedWorkerSessionId == task.id, let hydrated else { return }
+            openSessionFromUserSelection(hydrated)
+        }
+    }
 
     func restoreConsoleSpaceIfNeeded() {
         guard !showNewSessionCreation, sidebarState.isSelected, router.pendingSessionId == nil else { return }
@@ -671,6 +679,14 @@ struct UnifiedConsoleView: View {
 
     func synchronizeConsoleSelection(with session: TaskSession) {
         commitNavigationSelection(session)
+        if session.isPersonalChat {
+            let key = session.botChatKey
+            collapsedGroupKeys.remove(key.outlineID)
+            if let group = outlineProjectionStore.sidebar?.chatGroups.first(where: { $0.id == key }),
+               let index = group.rows.firstIndex(of: session.id), index >= ConsoleChatPreviewPolicy.limit {
+                fullChatGroups.insert(key.outlineID)
+            }
+        }
         isShowingWorkerArchive = selectedCategory == .worker && isArchivedWorkerSession(session)
     }
 
@@ -935,14 +951,29 @@ struct UnifiedConsoleView: View {
         showNewSessionCreation = true
     }
 
+    var canCreateBotChat: Bool {
+        backendClient.isOnline && !isShowingWorkerArchive && deviceProjects.allowsCreation(in: nil)
+    }
+
+    func beginBotChat(_ roleID: String) {
+        guard canCreateBotChat, backendClient.appState.agent(roleID)?.status == "available" else { return }
+        setChatGroup(BotChatKey(roleID: roleID).outlineID, expanded: true)
+        beginCreation(.botChat(roleID: roleID))
+        clearSelectionForCreation()
+    }
+
+    private func clearSelectionForCreation() {
+        pendingSelectionTask?.cancel()
+        pendingSelectionTask = nil
+        pagePresentation.cancel()
+        selectedWorkerSessionId = nil
+        backendClient.closeDetail()
+    }
+
     var outlineCreationMenu: some View {
         Button {
             beginCreation(.resolve(session: backendClient.selectedSession, projectID: selectedProjectId, chatSpace: selectedCategory == .assistant))
-            pendingSelectionTask?.cancel()
-            pendingSelectionTask = nil
-            pagePresentation.cancel()
-            selectedWorkerSessionId = nil
-            backendClient.closeDetail()
+            clearSelectionForCreation()
         } label: {
             Image(systemName: "plus")
                 .font(.system(size: 16, weight: .medium))

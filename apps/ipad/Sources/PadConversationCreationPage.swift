@@ -39,6 +39,7 @@ struct PadConversationCreationPage: View {
     private var workspace: PadWorkspace { remoteWorkspace ?? primaryWorkspace }
     private var commands: PadEntityCommandState { remote?.projectCommands() ?? primaryCommands }
     @Binding var projectID: String?
+    var preset: PadChatPreset? = nil
     let close: () -> Void
     let open: (PadConnection, String) -> Void
 
@@ -289,6 +290,9 @@ struct PadConversationCreationPage: View {
             Text("父会话已变化或无法再创建子会话，请返回项目重新选择。").font(.footnote)
         }
 
+        if !loading, !submitted, chatRole.isEmpty, chat?.roles.isEmpty == false {
+            Text(PadL10n("此 BOT 已不可用，请重新选择。")).font(.footnote).foregroundStyle(.secondary)
+        }
         if !attachmentIssue.isEmpty, !submitted {
             Text(attachmentIssue).font(.footnote).foregroundStyle(.secondary)
         }
@@ -421,15 +425,19 @@ struct PadConversationCreationPage: View {
                 let tier = saved?.providerId == id && selected?.supportsServiceTier == true ? saved?.serviceTier : nil
                 selection = .init(providerId: id, model: state.draft.model.isEmpty ? nil : state.draft.model,
                     reasoningLevel: state.draft.reasoning.isEmpty ? nil : state.draft.reasoning, serviceTier: tier)
-                if options.roles.isEmpty { issue = "此项目没有可用角色。" }
+                if options.roles.isEmpty { issue = PadL10n("此项目没有可用 BOT。") }
             } else {
                 let api = ClientSessionAPI(transport: try await device.transport())
                 let options = try await api.chatCreationOptions()
-                guard !Task.isCancelled, target == scope else { return }
+                guard !Task.isCancelled, device === connection, revision == loadRevision, target == scope else { return }
                 chat = options
-                chatRole = options.roles.first?.id ?? ""
-                guard let id = options.preferredProvider, !chatRole.isEmpty else {
-                    issue = "没有可用的角色或执行引擎。"
+                if let preset {
+                    chatRole = preset.matches(device) ? options.initialRoleID(requested: preset.roleID) ?? "" : ""
+                } else {
+                    chatRole = options.initialRoleID(requested: nil) ?? ""
+                }
+                guard let id = options.preferredProvider, !options.roles.isEmpty else {
+                    issue = PadL10n("没有可用的 BOT 或执行引擎。")
                     return
                 }
                 selection = .init(providerId: id)

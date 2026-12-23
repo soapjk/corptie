@@ -335,6 +335,7 @@ final class SessionIndexStore: ObservableObject {
             if old?.lastMessageAt != new?.lastMessageAt || old?.projectId != new?.projectId
                 || old?.workerSessionId != new?.workerSessionId || old?.archived != new?.archived { activityChanged = true }
             if old?.title != new?.title || old?.updatedAt != new?.updatedAt
+                || old?.roleId != new?.roleId
                 || old?.resolvedSessionKind != new?.resolvedSessionKind
                 || old?.isVisibleInSessionList != new?.isVisibleInSessionList
                 || old?.needsSidebarAttention != new?.needsSidebarAttention

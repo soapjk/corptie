@@ -144,18 +144,18 @@ export class AssistantService {
           { role: "user", content },
           {
             role: "assistant",
-            content: "创建项目必须先选择至少一个 Contributor Agent。请使用“新建项目”表单完成创建。"
+            content: "创建项目必须先选择至少一个 Contributor BOT。请使用“新建项目”表单完成创建。"
           }
         ];
       }
       case "workerSession.create": {
         if (!(await this.projectService.listProjects()).length) return [{ role: "user", content },
-          { role: "assistant", content: "请先新建项目并选择角色，然后新建任务会话。" }];
+          { role: "assistant", content: "请先新建项目并选择 Contributor BOT，然后新建任务会话。" }];
         return [{ role: "user", content }, { role: "assistant", content: "请使用“新建任务会话”表单创建。" }];
       }
       case "agent.create": {
         const agent = await this.store.createAgent({
-          name: args.name || "未命名 Agent"
+          name: args.name || "未命名 BOT"
         });
         this.onEntityChanged?.("AgentChanged", { action: "created", entity: agent });
         return [
@@ -163,7 +163,7 @@ export class AssistantService {
           {
             role: "assistant",
             kind: "receipt",
-            content: `已创建 Agent「${agent.name}」`,
+            content: `已创建 BOT「${agent.name}」`,
             data: { type: "agent", agent }
           }
         ];
@@ -176,7 +176,7 @@ export class AssistantService {
           {
             role: "assistant",
             kind: "receipt",
-            content: agents.length ? `当前有 ${agents.length} 个 Agent：${names}` : "暂无 Agent",
+            content: agents.length ? `当前有 ${agents.length} 个 BOT，${names}` : "暂无 BOT",
             data: { type: "agents", agents }
           }
         ];
@@ -187,7 +187,7 @@ export class AssistantService {
         if (!agent) {
           return [
             { role: "user", content },
-            { role: "assistant", content: `未找到名为「${name}」的 Agent`, data: null }
+            { role: "assistant", content: `未找到名为「${name}」的 BOT`, data: null }
           ];
         }
         await this.store.deleteAgent(agent.agentId);
@@ -197,7 +197,7 @@ export class AssistantService {
           {
             role: "assistant",
             kind: "receipt",
-            content: `已删除 Agent「${agent.name}」`,
+            content: `已删除 BOT「${agent.name}」`,
             data: { type: "agent", agent }
           }
         ];

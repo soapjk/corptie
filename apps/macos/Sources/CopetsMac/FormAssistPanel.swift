@@ -152,7 +152,7 @@ struct FormAssistPanel: View {
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "person.crop.circle.badge.checkmark")
-                            Text(selectedAgentName ?? L10n("使用默认角色"))
+                            Text(selectedAgentName ?? L10n("使用默认 BOT"))
                             Image(systemName: "chevron.up.chevron.down")
                                 .font(.caption2)
                         }
@@ -168,7 +168,7 @@ struct FormAssistPanel: View {
                         }
                         .buttonStyle(.corptieShaped)
                         .foregroundStyle(.secondary)
-                        .help(L10n("清除，使用默认角色"))
+                        .help(L10n("清除，使用默认 BOT"))
                     }
 
                     Spacer()

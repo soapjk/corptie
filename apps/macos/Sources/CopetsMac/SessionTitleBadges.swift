@@ -47,7 +47,7 @@ struct SessionTitleIdentity: Equatable {
     }
 
     var providerHelp: String { [providerName, model].compactMap { $0 }.joined(separator: " · ") }
-    @MainActor var roleHelp: String { roleName ?? roleID ?? L10n("Role") }
+    @MainActor var roleHelp: String { roleName ?? roleID ?? L10n("BOT") }
 }
 
 struct SessionTitleBadges: View {

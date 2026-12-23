@@ -5,13 +5,24 @@ import CorptieClientCore
 
 extension UnifiedConsoleView {
     var assistantSessionList: some View {
-        List {
-            if assistantSessionRows.isEmpty {
+        let groups = BotChatGroup<SessionRowModel>.ordered(assistantSessionRows,
+            availableRoleIDs: availableChatRoleIDs, key: { $0.session.botChatKey }, row: { $0 })
+        let searching = !sidebarRequest.search.isEmpty
+        return List {
+            if groups.isEmpty {
                 Text(L10n("No Chats"))
                     .foregroundStyle(.secondary)
             } else {
-                ForEach(assistantSessionRows) { row in
-                    sessionRow(row)
+                ForEach(groups) { group in
+                    let id = group.id.outlineID
+                    let expanded = searching || !collapsedGroupKeys.contains(id)
+                    ConsoleChatSection.header(key: group.id, firstID: group.rows.first?.id,
+                        expanded: expanded, canCreate: canCreateBotChat, toggle: {
+                            if !searching { setChatGroup(id, expanded: !expanded) }
+                        }, create: beginBotChat)
+                    if expanded {
+                        ForEach(group.rows) { row in sessionRow(row) }
+                    }
                 }
             }
         }

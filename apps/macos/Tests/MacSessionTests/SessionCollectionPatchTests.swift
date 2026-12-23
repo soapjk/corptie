@@ -54,7 +54,7 @@ struct SessionCollectionPatchTests {
         #expect(snapshot.projects[task.projectId]?.earlier.isEmpty == true)
         #expect(snapshot.nextExpiry == nil)
         #expect(snapshot.projects[task.projectId]?.children[parent.id] == ["child", "shadow"])
-        #expect(snapshot.assistantIDs == ["newer", "chat"])
+        #expect(snapshot.chatGroups.map(\.rows) == [["newer", "chat"]])
         #expect(snapshot.flatIDs == ["session:second", "project-chat:project:1", "session:root"])
         let version = store.sidebarVersion
         await store.prepareSidebar(request, index: index, tasks: [task])
@@ -66,7 +66,7 @@ struct SessionCollectionPatchTests {
         await store.prepareSidebar(search, index: index, tasks: [task])
         #expect(store.sidebar?.projects[task.projectId]?.roots == ["child"])
         #expect(store.sidebar?.projects[task.projectId]?.earlier.isEmpty == true)
-        #expect(store.sidebar?.assistantIDs.isEmpty == true)
+        #expect(store.sidebar?.chatGroups.isEmpty == true)
         let archive = ConsoleSidebarRequest(sessionRevision: index.sidebarRevision, entityRevision: 1,
             deviceRevision: 0, sort: .updated, archive: true, flat: false, discussionTitle: "")
         await store.prepareSidebar(archive, index: index, tasks: [task])
@@ -130,6 +130,29 @@ struct SessionCollectionPatchTests {
         #expect(later?.projects["p"]?.earlier == ["s0", "s3"])
     }
 
+    @Test func botGroupsIncludeOlderChatsBeforePreviewAndRefreshOnRoleOnlyChange() async throws {
+        let index = SessionIndexStore()
+        var rows = (0..<7).map { makeSession(id: "chat-\($0)", roleId: "a", sessionKind: .assistantChat,
+                                            lastMessageAt: "2026-12-1\($0)") }
+        rows.append(makeSession(id: "older", roleId: "b", sessionKind: .assistantChat, lastMessageAt: "2026-11-01"))
+        rows.append(makeSession(id: "discussion", roleId: "b", sessionKind: .projectChat, projectId: "p"))
+        rows.append(makeSession(id: "task", roleId: "b", sessionKind: .worker, workerSessionId: "t", projectId: "p"))
+        index.replaceAll(with: rows)
+        let revision = index.sidebarRevision
+        let planner = ConsoleSidebarPlanner()
+        let request = ConsoleSidebarRequest(sessionRevision: revision, entityRevision: 1, deviceRevision: 0,
+            sort: .updated, archive: false, flat: true, discussionTitle: "Discussion")
+        let snapshot = await planner.prepare(request, orderedIDs: index.orderedIDs, lookup: index.taskSessionLookup,
+            tasks: [], availableRoleIDs: ["b", "a", "empty"])
+        let groups = try #require(snapshot?.chatGroups)
+        #expect(groups.map(\.id.roleID) == ["a", "b", "empty"])
+        #expect(groups.map { $0.rows.count } == [7, 1, 0])
+        #expect(groups[1].rows == ["older"])
+        rows[7] = makeSession(id: "older", roleId: "a", sessionKind: .assistantChat, lastMessageAt: "2026-11-01")
+        index.replaceAll(with: rows)
+        #expect(index.sidebarRevision > revision)
+    }
+
     @Test func sidebarRefreshesOnRenameAndReparentButSkipsStreamingText() async {
         let index = SessionIndexStore()
         var row = makeSession(id: "one", sessionKind: .worker, workerSessionId: "t", projectId: "p", status: .running,
@@ -174,7 +197,7 @@ struct SessionCollectionPatchTests {
             orderedIDs: rows.map(\.id), lookup: TaskSessionLookup(sessions: rows), previous: .init(), deferred: [:])
         let canvas = try #require(result)
         #expect(!canvas.usedMainThread)
-        #expect(canvas.chats.map(\.id) == [chat.id])
+        #expect(canvas.chats.flatMap(\.rows).map(\.id) == [chat.id])
         #expect(canvas.runningDiscussions == [project.id])
         #expect(canvas.discussionIDs[project.id] == talk.id)
         #expect(canvas.hierarchy[project.id]?.rowsByRoot[parent.id]?.map(\.id) == [parent.id, child.id])
@@ -764,7 +787,7 @@ struct SessionCollectionPatchTests {
             category: .assistant
         )
 
-        #expect(groups.map(\.key) == ["assistant:assistant"])
+        #expect(groups.map(\.key) == [BotChatKey(roleID: "assistant").outlineID])
         #expect(groups[0].rows.map(\.id) == ["assistant-chat"])
         #expect(!groups.flatMap(\.rows).contains(where: { $0.id == legacy.id }))
         #expect(!groups.flatMap(\.rows).contains(where: { $0.id == worker.id }))

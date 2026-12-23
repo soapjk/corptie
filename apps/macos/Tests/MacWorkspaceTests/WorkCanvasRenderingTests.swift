@@ -9,6 +9,7 @@ struct ProjectCanvasRenderingTests {
         _ = NSApplication.shared
         let workspace = ConsoleCardWorkspace(isActive: false, projects: [], tasks: [], sessionIndex: SessionIndexStore(),
             selectedWorkerSessionID: nil, query: "", attentionCount: .constant(0), openChat: { _ in }, createChat: {},
+            collapsedChatGroups: .constant([]), createBotChat: nil,
             openTask: { _, _ in }, clearSelection: {}, discuss: { _ in }, createTask: { _ in },
             taskMenu: { _ in EmptyView() }).environmentObject(BackendClient.shared)
         let host = NSHostingView(rootView: workspace)

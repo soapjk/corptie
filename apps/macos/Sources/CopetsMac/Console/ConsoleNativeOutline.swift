@@ -147,7 +147,8 @@ struct ConsoleOutlinePresentationStamp: Equatable {
     var expandedWorkerSessionIDs: Set<String> = []
     var showingArchive = false
     var sidebarActive = true
-    var showsAllChats = false
+    var collapsedChatGroups: Set<String> = []
+    var fullChatGroups: Set<String> = []
     var flatLayout = false
     var childPresentationRevision: UInt64 = 0
     var sidebarVersion: UInt64 = 0
@@ -225,9 +226,8 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
             let formerPositions = filtering ? visiblePositions(in: outline) : [:]
             let historyChanges = (parent.presentation?.fullyExpandedProjectIDs ?? [])
                 .symmetricDifference(lastPresentation?.fullyExpandedProjectIDs ?? [])
-            let animatesChatRows = animated
-                && roots.first(where: { $0.id == "assistant" })?.group?.chatPreviewExpanded
-                    != parent.groups.first(where: { $0.id == "assistant" })?.chatPreviewExpanded
+            let chatChanges = (parent.presentation?.fullChatGroups ?? [])
+                .symmetricDifference(lastPresentation?.fullChatGroups ?? [])
             lastPresentation = parent.presentation; lastShape = shape; lastDarkAppearance = parent.darkAppearance
             let oldRoots = Dictionary(uniqueKeysWithValues: roots.map { ($0.id, $0) })
             let oldStructure = historyChanges.isEmpty ? [:] : oldRoots.compactMapValues { $0.group?.structureRevision }
@@ -262,13 +262,13 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
                     let revealingHistory = historyChanges.contains(node.id)
                         && abs(after.count - before.count) <= 20
                         && node.group?.structureRevision == oldStructure[node.id]
-                    guard node.id == "assistant" || revealingHistory else {
+                    guard node.group?.chatPreviewExpanded != nil || revealingHistory else {
                         outline.reloadItem(node, reloadChildren: true)
                         continue
                     }
                     let oldIDs = Set(before), newIDs = Set(after)
                     if before.filter({ newIDs.contains($0) }) == after.filter({ oldIDs.contains($0) }) {
-                        let animate = animated && (revealingHistory || animatesChatRows)
+                        let animate = animated && (revealingHistory || chatChanges.contains(node.id))
                             && oldIDs.symmetricDifference(newIDs).count <= 20
                         NSAnimationContext.runAnimationGroup { context in
                             context.duration = animate ? SidebarMotion.reveal : 0

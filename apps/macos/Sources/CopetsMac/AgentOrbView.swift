@@ -78,7 +78,7 @@ struct AgentOrbView: View {
 struct AgentOrbDemoView: View {
     var body: some View {
         VStack(spacing: 24) {
-            Text("角色浮球演示")
+            Text("BOT 浮球演示")
                 .font(.title3.bold())
 
             HStack(spacing: 32) {

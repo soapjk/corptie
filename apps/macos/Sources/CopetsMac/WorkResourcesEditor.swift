@@ -79,7 +79,7 @@ struct ProjectResourcesEditor: View {
         let path = selectedWorkspace?.rootPath
         let role = client.roles.first { contributorRoleIds.contains($0.roleId) }
         let count = contributorRoleIds.count
-        let title = role?.name ?? contributorRoleIds.min() ?? L10n("分配角色")
+        let title = role?.name ?? contributorRoleIds.min() ?? L10n("分配 BOT")
         return HStack(spacing: 8) {
             Menu {
                 Button(L10n("本机文件夹"), action: chooseWorkspace)
@@ -105,7 +105,7 @@ struct ProjectResourcesEditor: View {
                 }.frame(height: 25)
             }
             .buttonStyle(.corptieAttribute)
-            .help(L10n("分配角色"))
+            .help(L10n("分配 BOT"))
         }
         .lineLimit(1)
         .truncationMode(.middle)
@@ -215,7 +215,7 @@ struct ProjectResourcesEditor: View {
     private var agentSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(L10n("Contributor Role"))
+                Text(L10n("Contributor BOT"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -223,10 +223,10 @@ struct ProjectResourcesEditor: View {
                     Image(systemName: "plus.circle")
                 }
                 .buttonStyle(.corptieInline)
-                .help(L10n("分配角色"))
+                .help(L10n("分配 BOT"))
             }
             if selectedRoles.isEmpty && unresolvedAgentIds.isEmpty {
-                Text(L10n("尚未分配角色"))
+                Text(L10n("尚未分配 BOT"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .padding(.vertical, 2)

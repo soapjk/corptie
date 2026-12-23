@@ -1149,7 +1149,7 @@ private struct PadGeneralSettingsView: View {
             } header: {
                 Text("通用")
             } footer: {
-                Text("会话、自动化、Worktree 与角色数据均由已配对的 Mac 通过长连接主动推送。")
+                Text("会话、自动化、Worktree 与 BOT 数据均由已配对的 Mac 通过长连接主动推送。")
             }
             if UIDevice.current.userInterfaceIdiom != .phone {
                 Section {

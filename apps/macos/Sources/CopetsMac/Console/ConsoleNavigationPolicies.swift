@@ -488,8 +488,9 @@ struct ProjectOutlineFolderIcon: Shape {
 
 /// Chat always exposes a recent preview; explicit expansion only reveals more.
 enum ConsoleChatPreviewPolicy {
+    static let limit = 5
     static func visibleCount(total: Int, showsAll: Bool) -> Int {
-        showsAll ? max(0, total) : min(5, max(0, total))
+        showsAll ? max(0, total) : min(limit, max(0, total))
     }
 }
 

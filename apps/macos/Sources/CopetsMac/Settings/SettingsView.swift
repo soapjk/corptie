@@ -42,7 +42,7 @@ enum SettingsTab: Hashable, CaseIterable {
         case .devices: "设备管理"
         case .proxy: "Proxy"
         case .gateway: "Gateway"
-        case .roles: "Roles"
+        case .roles: "BOTs"
         case .memory: "Memory"
         case .archivedSessions: "Archived Sessions"
         }
@@ -1038,7 +1038,7 @@ struct SettingsView: View {
     private func dataRootMigrationBlockerLabel(_ kind: String) -> String {
         switch kind {
         case "active_session_turns": L10n("Active Session turns")
-        case "agent_work_queue": L10n("Role work queue")
+        case "agent_work_queue": L10n("BOT work queue")
         case "scheduled_tasks": L10n("Scheduled tasks")
         case "worktree_integrations": L10n("Worktree integrations")
         case "artifact_writes": L10n("Artifact writes")

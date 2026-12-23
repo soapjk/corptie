@@ -98,7 +98,7 @@ enum MemoryScopeLayer: String, CaseIterable {
         case .workerSession: L10n("CorptieTask Memory")
         case .project: L10n("Project Memory")
         case .global: L10n("Global Memory")
-        case .agent: L10n("Role Long-term Memory")
+        case .agent: L10n("BOT Long-term Memory")
         }
     }
     var icon: String {
@@ -123,7 +123,7 @@ enum MemoryOriginLayer: Int, CaseIterable {
     var title: String {
         switch self {
         case .userKept: L10n("Kept by me")
-        case .agentCandidate: L10n("Suggested by Role")
+        case .agentCandidate: L10n("Suggested by BOT")
         case .agentDurable: L10n("Active extracted Memory")
         case .systemManaged: L10n("System checkpoints and consolidation")
         case .inactive: L10n("Disabled, replaced or expired")
@@ -367,11 +367,11 @@ struct MemoryManagementView: View {
     private var scopeSubtitle: String {
         switch scope {
         case .global:
-            L10n("Task → Project → Global memories apply across their scopes. Role memories remain a separate legacy layer.")
+            L10n("Task → Project → Global memories apply across their scopes. BOT memories remain a separate legacy layer.")
         case .owner(type: "agent", id: _):
-            L10n("Only this Role's structured long-term layer is managed here. Project, CorptieTask, and runtime file memories remain separate.")
+            L10n("Only this BOT's structured long-term layer is managed here. Project, CorptieTask, and runtime file memories remain separate.")
         case .owner(type: "project", id: _):
-            L10n("Shared Project context. CorptieTask-local and Role long-term memories are managed separately.")
+            L10n("Shared Project context. CorptieTask-local and BOT long-term memories are managed separately.")
         case .owner(type: "workerSession", id: _):
             L10n("The most specific task-local layer and the first layer considered during recall.")
         case .owner:
@@ -480,7 +480,7 @@ struct MemoryManagementView: View {
                         metadata("updated", memory.updatedAt ?? memory.createdAt)
                         if let promoted = memory.promotedSkillId { metadata("promoted", promoted) }
                         if let replacement = memory.replacesMemoryId { metadata("impact", "replaced by \(replacement)") }
-                        else { metadata("impact", memory.ownerType == "agent" ? "all Role sessions" : "this \(memory.ownerType)") }
+                        else { metadata("impact", memory.ownerType == "agent" ? "all BOT sessions" : "this \(memory.ownerType)") }
                     }
                 }.padding(.top, 6)
             }.font(.callout)

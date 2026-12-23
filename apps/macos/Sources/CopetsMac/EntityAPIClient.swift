@@ -1314,7 +1314,7 @@ final class EntityAPIClient: ObservableObject {
             let (data, response) = try await URLSession.shared.data(for: request)
             if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
                 let envelope = try? decoder.decode(EntityErrorEnvelope.self, from: data)
-                errorMessage = envelope?.error ?? "保存角色失败（HTTP \(http.statusCode)）"
+                errorMessage = envelope?.error ?? "保存 BOT 失败（HTTP \(http.statusCode)）"
                 return nil
             }
             let agent = try decoder.decode(RoleCreateEnvelope.self, from: data).agent
@@ -1346,7 +1346,7 @@ final class EntityAPIClient: ObservableObject {
             let (data, response) = try await URLSession.shared.data(for: request)
             if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
                 let envelope = try? decoder.decode(EntityErrorEnvelope.self, from: data)
-                errorMessage = envelope?.error ?? "保存角色失败（HTTP \(http.statusCode)）"
+                errorMessage = envelope?.error ?? "保存 BOT 失败（HTTP \(http.statusCode)）"
                 return nil
             }
             let agent = try decoder.decode(RoleCreateEnvelope.self, from: data).agent
@@ -1395,7 +1395,7 @@ final class EntityAPIClient: ObservableObject {
             let (data, response) = try await URLSession.shared.data(for: request)
             if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
                 let envelope = try? decoder.decode(EntityErrorEnvelope.self, from: data)
-                errorMessage = envelope?.error ?? "保存角色头像失败（HTTP \(http.statusCode)）"
+                errorMessage = envelope?.error ?? "保存 BOT 头像失败（HTTP \(http.statusCode)）"
                 return nil
             }
             let agent = try decoder.decode(RoleCreateEnvelope.self, from: data).agent

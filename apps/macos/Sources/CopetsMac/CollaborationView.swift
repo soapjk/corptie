@@ -93,7 +93,7 @@ private enum CollaborationSection: String, Identifiable {
         switch self {
         case .activeChannels: L10n("Active channels")
         case .channelHistory: L10n("Channel history")
-        case .roles: L10n("Roles")
+        case .roles: L10n("BOTs")
         case .services: L10n("Services")
         }
     }

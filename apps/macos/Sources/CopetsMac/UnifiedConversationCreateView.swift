@@ -8,6 +8,11 @@ struct UnifiedCreationContext {
     var roleID: String?
     var providerID: String?
     var modelID: String?
+    var explicitChatRole = false
+
+    static func botChat(roleID: String) -> Self {
+        .init(roleID: roleID, explicitChatRole: true)
+    }
 
     static func resolve(session: TaskSession?, projectID: String?, chatSpace: Bool = false) -> Self {
         let targetProject = chatSpace ? nil : (projectID ?? session?.projectId)
@@ -128,7 +133,9 @@ final class UnifiedCreationDraft: ObservableObject {
 
     func reconcile(roles: [Role], catalog: ProviderCatalogStore) {
         guard !submissionStarted else { return }
-        if !roles.isEmpty, !roles.contains(where: { $0.roleId == roleID }) { roleID = roles.first?.roleId }
+        if !roles.isEmpty, !roles.contains(where: { $0.roleId == roleID }) {
+            roleID = context.explicitChatRole && !taskMode ? nil : roles.first?.roleId
+        }
         let providers = catalog.creationProviders
         guard let provider = providers.first(where: { $0.id == providerID })
             ?? providers.first(where: { $0.id == catalog.defaultSessionProviderId }) ?? providers.first else { return }
@@ -208,7 +215,13 @@ final class UnifiedCreationDraft: ObservableObject {
         }
     }
     func prepare(_ context: UnifiedCreationContext, parentWorkerSessionID: String? = nil) {
-        guard prompt.isEmpty, !editor.draft.hasAttachments, !submissionStarted, !editingProject else { return }
+        guard !submissionStarted, !editingProject else { return }
+        guard prompt.isEmpty, !editor.draft.hasAttachments else {
+            if context.explicitChatRole && (taskMode || roleID != context.roleID) {
+                error = L10n("已保留当前草稿。请先发送或清空草稿，再切换 BOT。")
+            }
+            return
+        }
         selectProject(context.projectID)
         self.context = context; self.parentWorkerSessionID = parentWorkerSessionID
         projectID = context.projectID; roleID = context.roleID
@@ -313,9 +326,9 @@ struct UnifiedConversationCreateView: View {
             return draftState.projectCatalog == nil ? L10n("正在读取远端配置…") : ProjectAccessIssue.denied.message
         }
         if taskMode && project == nil { return L10n("请选择项目。") }
-        if roles.isEmpty && taskMode { return L10n("此项目没有可用角色。") }
+        if roles.isEmpty && taskMode { return L10n("此项目没有可用 BOT。") }
         if providers.isEmpty { return L10n("此设备没有可用的执行引擎。") }
-        if !roles.contains(where: { $0.roleId == roleID }) { return L10n("请选择可用 Agent。") }
+        if !roles.contains(where: { $0.roleId == roleID }) { return L10n("请选择可用的 BOT。") }
         if !providers.contains(where: { $0.id == providerID }) { return L10n("请选择可用执行引擎。") }
         return nil
     }

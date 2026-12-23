@@ -118,8 +118,14 @@ func makeSessionGroups(
     let agentsByID = Dictionary(uniqueKeysWithValues: roles.map { ($0.roleId, $0) })
     let tasksByID = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0) })
     let projectsByID = Dictionary(uniqueKeysWithValues: projects.map { ($0.id, $0) })
-    var assistantOrder: [String] = []
-    var assistantRows: [String: [SessionRowModel]] = [:]
+    if category == .assistant {
+        let chats = candidates.filter { $0.session.isPersonalChat }
+        return BotChatGroup<SessionRowModel>.ordered(chats, key: { $0.session.botChatKey }, row: { $0.row }).map { group in
+            let role = group.id.workspace == nil ? group.id.roleID.flatMap { agentsByID[$0] } : nil
+            return SessionGroup(key: group.id.outlineID, title: role?.name ?? group.id.roleID ?? L10n("未绑定 BOT"),
+                                rows: group.rows)
+        }
+    }
     var projectOrder: [String] = []
     var projectTitles: [String: String] = [:]
     var visibleWorkerRows: [SessionRowModel] = []
@@ -143,10 +149,6 @@ func makeSessionGroups(
         let row = candidate.row
         let session = candidate.session
         switch session.resolvedSessionKind {
-        case .assistantChat:
-            let key = session.roleId ?? "__assistant_unbound__"
-            if assistantRows[key] == nil { assistantOrder.append(key) }
-            assistantRows[key, default: []].append(row)
         case .projectChat:
             let projectKey = registerProject(session.projectId)
             projectRows[projectKey, default: []].append(row)
@@ -158,18 +160,12 @@ func makeSessionGroups(
             let projectKey = registerProject(task?.projectId ?? session.projectId)
             workerProjectKeysByRowID[row.id] = projectKey
             workerRows[projectKey, default: []].append(row)
-        case .legacy:
+        case .assistantChat, .legacy:
             continue
         }
     }
 
-    var groups = assistantOrder.map { key in
-        SessionGroup(
-            key: "assistant:\(key)",
-            title: agentsByID[key]?.name ?? L10n("Chat"),
-            rows: assistantRows[key] ?? []
-        )
-    }
+    var groups: [SessionGroup] = []
     if category == .worker,
        workerScope == .active,
        workerGroupingMode == .none,

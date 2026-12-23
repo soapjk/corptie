@@ -38,7 +38,7 @@ export const Inspector = memo(function Inspector({ id }: { id: string }) {
       {value.summary && <section><h3>会话摘要</h3><span>{value.summary}</span></section>}
       {(value.projectDescription || value.role || value.branch || value.directory) && <section>
         {value.projectDescription && <p>{value.projectDescription}</p>}
-        {value.role && <span>角色 · {value.role}</span>}
+        {value.role && <span>BOT · {value.role}</span>}
         {value.branch && <span><GitBranch size={13}/> {value.branch}</span>}
         {value.directory && <div className="detail-path"><span className="clip" title={value.directory} dir="auto">{value.directory}</span>
           <IconButton label="复制工作目录" onClick={() => void window.desktop.copy(value.directory!).then(() => note('已复制'), () => note('复制失败'))}>

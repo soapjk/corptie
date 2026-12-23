@@ -10,7 +10,7 @@ public enum ConversationReferenceAddKind: String, CaseIterable, Identifiable {
         case .webURL: "网页链接…"
         case .project: "Project…"
         case .task: "Task…"
-        case .agent: "Role…"
+        case .agent: "BOT…"
         case .session: "其他会话…"
         }
     }

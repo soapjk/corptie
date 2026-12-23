@@ -171,7 +171,7 @@ struct RoleManagementView: View {
             Text(skillDeletionError ?? "")
         }
         .background {
-            Button(L10n("Search roles")) { roleSearchFocusRequest &+= 1 }
+            Button(L10n("Search BOTs")) { roleSearchFocusRequest &+= 1 }
                 .keyboardShortcut("f", modifiers: .command)
                 .disabled(!sidebarState.isSelected || hasModal)
                 .hidden().frame(width: 0, height: 0).accessibilityHidden(true)
@@ -186,7 +186,7 @@ struct RoleManagementView: View {
             rolesHeader(width: width, inlineSkills: inlineSkills, canInlineSkills: canInlineSkills)
             Text(
                 L10n(
-                    "Roles define reusable instructions and skills. Sessions run through execution engines."
+                    "BOTs define reusable instructions and skills. Sessions run through execution engines."
                 )
             )
             .font(WorkbenchTypography.font(for: .help)).foregroundStyle(.secondary)
@@ -195,12 +195,12 @@ struct RoleManagementView: View {
             HStack(spacing: 12) {
                 RegistrySearchField(
                     text: $roleQuery,
-                    placeholder: L10n("Search role names, descriptions or specialties"),
+                    placeholder: L10n("Search BOT names, descriptions or specialties"),
                     identifier: "roles-search", focusRequest: roleSearchFocusRequest
                 )
                 .frame(height: 32)
                 if registry.isRefreshing {
-                    ProgressView().controlSize(.small).accessibilityLabel(L10n("Loading roles"))
+                    ProgressView().controlSize(.small).accessibilityLabel(L10n("Loading BOTs"))
                 }
                 Text("\(matches.count) / \(registry.roles.count)")
                     .font(WorkbenchTypography.font(for: .metadata)).monospacedDigit()
@@ -208,27 +208,27 @@ struct RoleManagementView: View {
                         .secondary
                     )
                     .fixedSize().accessibilityLabel(
-                        L10nFormat("%d of %d roles", matches.count, registry.roles.count))
+                        L10nFormat("%d of %d BOTs", matches.count, registry.roles.count))
             }
             .padding(.horizontal, 16).padding(.vertical, 12)
             Divider()
             registryError
             switch registry.phase(itemCount: registry.roles.count) {
             case .loading:
-                loadingView("Loading roles")
+                loadingView("Loading BOTs")
             case .failed:
                 failedView
             case .empty:
                 ContentUnavailableView {
-                    Label(L10n("No roles yet"), systemImage: "person.2")
+                    Label(L10n("No BOTs yet"), systemImage: "person.2")
                 } description: {
-                    Text(L10n("Create a reusable role for conversations and tasks."))
+                    Text(L10n("Create a reusable BOT for conversations and tasks."))
                 } actions: {
                     createRoleButton
                 }
             case .content:
                 if matches.isEmpty {
-                    noMatchesView(title: "No matching roles", clear: { roleQuery = "" })
+                    noMatchesView(title: "No matching BOTs", clear: { roleQuery = "" })
                 } else {
                     ScrollView([.horizontal, .vertical]) {
                         RoleCardCanvasLayout() {
@@ -281,7 +281,7 @@ struct RoleManagementView: View {
 
     private var rolesTitle: some View {
         HStack(spacing: 8) {
-            Text(L10n("Roles")).font(WorkbenchTypography.font(for: .pageTitle))
+            Text(L10n("BOTs")).font(WorkbenchTypography.font(for: .pageTitle))
             Text("\(registry.roles.count)")
                 .font(WorkbenchTypography.font(for: .metadata)).monospacedDigit().foregroundStyle(
                     .secondary
@@ -295,7 +295,7 @@ struct RoleManagementView: View {
         Button {
             isCreatingRole = true
         } label: {
-            Label(L10n("New role"), systemImage: "plus")
+            Label(L10n("New BOT"), systemImage: "plus")
         }
         .buttonStyle(.corptiePrimary).disabled(!registry.isReachable)
         .accessibilityIdentifier("roles-create")
@@ -321,7 +321,7 @@ struct RoleManagementView: View {
             isShowingMcpSheet = true
         } label: {
             Label(L10n("Manage MCP"), systemImage: "point.3.connected.trianglepath.dotted")
-        }.buttonStyle(.corptieAction).help(L10n("Manage independent MCP Servers and role assignments"))
+        }.buttonStyle(.corptieAction).help(L10n("Manage independent MCP Servers and BOT assignments"))
             .accessibilityIdentifier("roles-mcp")
     }
 
@@ -443,9 +443,9 @@ struct RoleManagementView: View {
 
     private var missingRoleView: some View {
         ContentUnavailableView {
-            Label(L10n("Role no longer exists"), systemImage: "person.crop.circle.badge.xmark")
+            Label(L10n("BOT no longer exists"), systemImage: "person.crop.circle.badge.xmark")
         } description: {
-            Text(L10n("The registry was updated. Return to choose another role."))
+            Text(L10n("The registry was updated. Return to choose another BOT."))
         } actions: {
             Button(L10n("Close")) {
                 expandedRoleID = nil
@@ -492,9 +492,9 @@ struct RoleManagementView: View {
         let agentNames = impact.affectedAgents.map(\.name).joined(separator: "、")
         let affected =
             impact.affectedAgentCount == 0
-            ? L10n("No Role currently uses this Skill.")
+            ? L10n("No BOT currently uses this Skill.")
             : L10nFormat(
-                "This permanently removes the Skill from %d Role(s): %@.",
+                "This permanently removes the Skill from %d BOT(s): %@.",
                 impact.affectedAgentCount,
                 agentNames)
         if impact.canDelete {

@@ -20,13 +20,13 @@ struct RolePickerView: View {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
-                TextField(L10n("搜索 角色 名称"), text: $searchText)
+                TextField(L10n("搜索 BOT 名称"), text: $searchText)
                     .corptieTextField()
                 if allowedAgentIds == nil {
                     Button {
                         showCreate = true
                     } label: {
-                        Label(L10n("新建 角色"), systemImage: "plus")
+                        Label(L10n("新建 BOT"), systemImage: "plus")
                     }
                     .buttonStyle(.corptieAction)
                 }
@@ -38,7 +38,7 @@ struct RolePickerView: View {
             if filteredAgents.isEmpty {
                 VStack {
                     Spacer()
-                    Text(L10n(searchText.isEmpty ? "No Roles" : "No Matching Roles"))
+                    Text(L10n(searchText.isEmpty ? "No BOTs" : "No Matching BOTs"))
                         .foregroundStyle(.secondary)
                     Spacer()
                 }
@@ -60,7 +60,7 @@ struct RolePickerView: View {
             Divider()
 
             HStack {
-                Text(L10nFormat("%lld Roles Selected", Int64(selectedIds.count)))
+                Text(L10nFormat("%lld BOTs Selected", Int64(selectedIds.count)))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()

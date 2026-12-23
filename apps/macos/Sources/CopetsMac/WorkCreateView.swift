@@ -144,9 +144,9 @@ struct ProjectCreateView: View {
                     }
                 }
                 if options.roles.isEmpty {
-                    Text(L10n("此设备没有可用角色")).foregroundStyle(.red)
+                    Text(L10n("此设备没有可用 BOT")).foregroundStyle(.red)
                 } else {
-                    let first = options.roles.first { remoteRoles.contains($0.id) }?.name ?? L10n("项目角色")
+                    let first = options.roles.first { remoteRoles.contains($0.id) }?.name ?? L10n("项目 BOT")
                     Button { pickingRemoteRoles = true } label: {
                         Label(projectRoleSummary(first: first, count: remoteRoles.count),
                               systemImage: "person").lineLimit(1).frame(height: 25)
@@ -211,7 +211,7 @@ struct ProjectCreateView: View {
             SSHWorkspaceInspectionView(workspaceId: workspaceId, location: location).id(workspaceId)
         }
         if contributorRoleIds.isEmpty && (remoteHost == nil || options?.roles.isEmpty == false) {
-            Text(L10n("请至少选择一个 Contributor 角色；创建项目时会由其中一个角色建立项目讨论。"))
+            Text(L10n("请至少选择一个 Contributor BOT；创建项目时会由其中一个 BOT 建立项目讨论。"))
                 .foregroundStyle(.secondary)
         }
     }

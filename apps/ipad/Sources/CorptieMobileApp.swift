@@ -252,6 +252,7 @@ struct WorkspaceView: View {
     @State private var creationTarget: PadOutlineDevice?
     @State private var creationParent: ClientWorkerSession?
     @State private var creationProjectID: String?
+    @State private var chatPreset: PadChatPreset?
     @State private var compactPath: [CompactWorkspacePage] = []
     @State private var projectAvatars = PadProjectAvatarStore()
     @Environment(PadControlStore.self) private var controls
@@ -291,7 +292,7 @@ struct WorkspaceView: View {
                     PadConversationCreationPage(primary: connection, primaryWorkspace: workspace,
                         primaryCommands: connection.projectCommands(), primaryAvatars: projectAvatars,
                         workbench: workbench, target: $creationTarget, parent: creationParent,
-                        projectID: $creationProjectID, close: { creationTarget = nil },
+                        projectID: $creationProjectID, preset: chatPreset, close: { creationTarget = nil },
                         open: { device, id in
                             guard let source = workbench.source(for: device) else { return }
                             creationTarget = nil
@@ -487,8 +488,8 @@ struct WorkspaceView: View {
             isActive: scenePhase == .active && navigationGesturesEnabled && creationTarget == nil && (wide || compactPath.isEmpty),
             expandedProjectIDs: $expandedProjectIDs, isChatExpanded: $isChatExpanded,
             showsPersistentSelection: wide, openSession: { select($0, $1, compact: !wide) },
-            openCreation: showCreation, entity: { source, route in
-                if case .createChat = route { showCreation(source, nil, nil) }
+            openCreation: { showCreation($0, $1, $2) }, entity: { source, route in
+                if case .createChat(let id) = route { showCreation(source, nil, nil, roleID: id) }
                 else { source.entityRoute = route }
             }, review: { source, task, reason in
                 guard scenePhase == .active, source.entityRoute == nil, creationTarget == nil,
@@ -503,8 +504,9 @@ struct WorkspaceView: View {
         }
     }
 
-    private func showCreation(_ source: PadOutlineDevice, _ project: ClientProject?, _ parent: ClientWorkerSession?) {
+    private func showCreation(_ source: PadOutlineDevice, _ project: ClientProject?, _ parent: ClientWorkerSession?, roleID: String? = nil) {
         guard source.ready, workbench.contains(source) else { return }
+        chatPreset = roleID.map { PadChatPreset(roleID: $0, connection: source.connection) }
         creationProjectID = project?.id
         creationParent = parent
         creationTarget = source
@@ -605,8 +607,8 @@ private struct PadDeviceActions: View {
         }
         .sheet(item: $source.entityRoute) { route in
             switch route {
-            case .createChat:
-                PadCreateChatSheet(connection: connection, commands: commands)
+            case .createChat(let id):
+                PadCreateChatSheet(connection: connection, commands: commands, initialRoleID: id)
             case .createProject:
                 PadCreateProjectSheet(connection: connection, commands: commands)
             case .editProject(let project):

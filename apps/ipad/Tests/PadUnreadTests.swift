@@ -32,6 +32,27 @@ struct PadUnreadTests {
         #expect(workspace.independentSessions.map(\.id) == ["chat", "legacy"])
     }
 
+    @Test func personalBotsKeepSeparateHistoriesAndExcludeProjectAndArchivedSessions() throws {
+        let (workspace, defaults, name) = Self.workspace()
+        defer { defaults.removePersistentDomain(forName: name) }
+        workspace.sessions = try Self.sessions("""
+        [{"id":"a1","title":"First","roleId":"a","sessionKind":"assistantChat","executionStatus":"idle","updatedAt":"now"},
+         {"id":"a2","title":"Second","roleId":"a","sessionKind":"assistantChat","executionStatus":"idle","updatedAt":"now"},
+         {"id":"old","title":"Old","sessionKind":"assistantChat","executionStatus":"idle","updatedAt":"now"},
+         {"id":"project","title":"Discussion","roleId":"a","projectId":"p","sessionKind":"projectChat","executionStatus":"idle","updatedAt":"now"},
+         {"id":"task","title":"Task","roleId":"a","workerSessionId":"t","sessionKind":"worker","executionStatus":"idle","updatedAt":"now"},
+         {"id":"archive","title":"Archive","roleId":"a","archived":true,"sessionKind":"assistantChat","executionStatus":"idle","updatedAt":"now"}]
+        """)
+        workspace.rebuildGroups()
+        let groups = BotChatGroup<ClientSession>.ordered(workspace.independentSessions,
+            availableRoleIDs: ["a", "b"], key: { .init(roleID: $0.roleId) }, row: { $0 })
+        #expect(groups.count == 3)
+        #expect(groups.first { $0.id.roleID == "a" }?.rows.map(\.id).sorted() == ["a1", "a2"])
+        #expect(groups.first { $0.id.roleID == nil }?.rows.map(\.id) == ["old"])
+        #expect(groups.last?.id.roleID == "b")
+        #expect(groups.last?.rows.isEmpty == true)
+    }
+
     @Test func openingSessionSubmitsReceiptOnceAndClearsDotLocally() async throws {
         let (workspace, defaults, name) = Self.workspace()
         defer { defaults.removePersistentDomain(forName: name) }

@@ -1,13 +1,17 @@
 import SwiftUI
+import CorptieClientCore
 import CorptieConversation
 
 /// All regular Chat sessions, independent of the Task attention filter.
 struct ConsoleChatCanvasCard: View {
-    let sessions: [TaskSession]
+    let sessions: [BotChatGroup<TaskSession>]
     var selectedSessionID: String? = nil
     var isActive = true
     let openChat: (TaskSession) -> Void
     let createChat: () -> Void
+    let searching: Bool
+    @Binding var collapsed: Set<String>
+    let createBotChat: ((String) -> Void)?
     @State private var isHovering = false
     @FocusState private var createFocused: Bool
 
@@ -16,7 +20,7 @@ struct ConsoleChatCanvasCard: View {
             HStack(spacing: 6) {
                 Image(systemName: "bubble.left.and.bubble.right.fill")
                     .font(.system(size: 10)).foregroundStyle(Color.accentColor)
-                Text("Chat").font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
+                Text(L10n("Chat")).font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
                 Button(action: createChat) {
                     Image(systemName: "plus").font(.system(size: 10, weight: .semibold))
                         .frame(width: 20, height: 18)
@@ -29,9 +33,20 @@ struct ConsoleChatCanvasCard: View {
             if sessions.isEmpty {
                 Text(L10n("暂无匹配的 Chat")).font(.caption).foregroundStyle(.secondary)
             }
-            ForEach(sessions) { session in
-                ConsoleChatCanvasRow(session: session, isSelected: selectedSessionID == session.id,
-                    isActive: isActive, openChat: openChat)
+            ForEach(sessions) { group in
+                let id = group.id.outlineID
+                let expanded = searching || !collapsed.contains(id)
+                ConsoleChatSection.header(key: group.id, firstID: group.rows.first?.id,
+                    expanded: expanded, canCreate: createBotChat != nil, toggle: {
+                        guard !searching else { return }
+                        if expanded { collapsed.insert(id) } else { collapsed.remove(id) }
+                    }, create: { createBotChat?($0) })
+                if expanded {
+                    ForEach(group.rows) { session in
+                        ConsoleChatCanvasRow(session: session, isSelected: selectedSessionID == session.id,
+                            isActive: isActive, openChat: openChat)
+                    }
+                }
             }
         }
         .frame(width: 264)

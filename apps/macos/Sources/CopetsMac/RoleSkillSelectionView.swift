@@ -43,7 +43,7 @@ struct RoleInstalledSkillsView: View {
             }
 
             Text(isEnabled
-                 ? L10n("这些 Skill 已加入该 角色 的查询范围，并会在需要时按需加载。")
+                 ? L10n("这些 Skill 已加入该 BOT 的查询范围，并会在需要时按需加载。")
                  : L10n("当前 Provider 不支持会话内 Skill 查询和懒加载。"))
                 .font(.caption2)
                 .foregroundStyle(isEnabled ? Color.secondary : Color.orange)
@@ -52,7 +52,7 @@ struct RoleInstalledSkillsView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "shippingbox")
                         .foregroundStyle(.secondary)
-                    Text(L10n("尚未给此 角色 安装 Skill。"))
+                    Text(L10n("尚未给此 BOT 安装 Skill。"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -104,8 +104,8 @@ struct RoleInstalledSkillsView: View {
             }
             .buttonStyle(.corptieInline)
             .disabled(!isEnabled)
-            .help(L10nFormat("从 角色 移除 %@", skill.manifestName ?? skill.name))
-            .accessibilityLabel(L10nFormat("从 角色 移除 %@", skill.manifestName ?? skill.name))
+            .help(L10nFormat("从 BOT 移除 %@", skill.manifestName ?? skill.name))
+            .accessibilityLabel(L10nFormat("从 BOT 移除 %@", skill.manifestName ?? skill.name))
         }
         .padding(.vertical, 8)
     }
@@ -139,7 +139,7 @@ struct RoleSkillPickerView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(L10n("选择 Skill"))
                 .font(.headline)
-            Text(L10n("选择系统中已有的 Skill；确认后会更新 角色 Profile 中的已安装列表。"))
+            Text(L10n("选择系统中已有的 Skill；确认后会更新 BOT Profile 中的已安装列表。"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
             TextField(L10n("搜索 Skill"), text: $query)
@@ -149,7 +149,7 @@ struct RoleSkillPickerView: View {
                 ContentUnavailableView(
                     L10n("No Skills"),
                     systemImage: "shippingbox",
-                    description: Text(L10n("请先在 角色 页面登记 Skill。"))
+                    description: Text(L10n("请先在 BOT 页面登记 Skill。"))
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if filteredSkills.isEmpty {
@@ -242,7 +242,7 @@ struct RoleSkillSelectionView: View {
             }
 
             Text(isEnabled
-                 ? L10n("选中的 Skill 会加入该 角色 的查询范围，并在需要时按需加载。")
+                 ? L10n("选中的 Skill 会加入该 BOT 的查询范围，并在需要时按需加载。")
                  : L10n("当前 Provider 不支持会话内 Skill 查询和懒加载。"))
                 .font(.caption2)
                 .foregroundStyle(isEnabled ? Color.secondary : Color.orange)

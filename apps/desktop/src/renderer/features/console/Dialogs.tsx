@@ -43,8 +43,9 @@ function SearchPage({ query, pick, device }: { query: string; pick: (row: Hit) =
   </>
 }
 
-export function Create({ project, device, close, submit, retry }: {
+export function Create({ project, device, close, submit, retry, initialRoleId }: {
   device: Device
+  initialRoleId?: string
   project?: Project; close: () => void; submit: (input: Omit<Draft,'requestId'>, message: string, permission?: Sandbox) => void
   retry?: { draft: Draft; message: string }
 }) {
@@ -52,7 +53,7 @@ export function Create({ project, device, close, submit, retry }: {
   const withDraft = !device.readOnly && device.messages !== false
   const [message, write] = useState(withDraft ? retry?.message ?? '' : '')
   const [title, setTitle] = useState(retry?.draft.title ?? '')
-  const [agent, setAgent] = useState(retry?.draft.agentId ?? '')
+  const [agent, setAgent] = useState(initialRoleId ?? retry?.draft.agentId ?? '')
   const [provider, setProvider] = useState(retry?.draft.providerId ?? '')
   const [model, setModel] = useState(retry?.draft.model ?? '')
   const [version, reload] = useState(0)
@@ -62,7 +63,7 @@ export function Create({ project, device, close, submit, retry }: {
     JSON.stringify([device.scope, projectId, provider, version]))
   const available = options?.providers.filter(p => p.available !== false) ?? []
   const active = provider || available.find(p => p.id === options?.defaultProviderId)?.id || available[0]?.id
-  const role = agent || options?.agents[0]?.id
+  const role = agent ? options?.agents.find(a => a.id === agent)?.id : options?.agents[0]?.id
   const canCreate = !!title.trim() && available.some(p => p.id === active) && options?.agents.some(a => a.id === role)
   function create() {
     if (!options || !canCreate || !role || !active) return
@@ -81,7 +82,8 @@ export function Create({ project, device, close, submit, retry }: {
           onChange={e => write(e.target.value)} placeholder={project ? '输入一些文字…' : '这次想聊什么？'}/>}
         {!options ? <Status error={loadError} retry={() => { setProvider(''); reload(x => x + 1) }}/> : <>
           <div className="creation-options">
-            <label title="角色"><UserRound size={14}/><select aria-label="角色" value={role ?? ''} onChange={e => setAgent(e.target.value)}>
+            <label title="BOT"><UserRound size={14}/><select aria-label="BOT" value={role ?? ''} onChange={e => setAgent(e.target.value)}>
+              {!role && <option value="" disabled>请选择 BOT</option>}
               {options.agents.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
             </select><ChevronDown size={12}/></label>
             <label title="Provider"><Boxes size={14}/><select aria-label="Provider" value={active ?? ''} onChange={e => { setProvider(e.target.value); setModel('') }}>
@@ -101,7 +103,7 @@ export function Create({ project, device, close, submit, retry }: {
             </div>
             {permission === 'danger-full-access' && <p role="alert" className="warning">允许访问工作区外的文件，并关闭操作审批。</p>}
           </div>
-          {(!role || !active) && <p className="warning">目标设备暂时没有可用的角色或 Provider。</p>}
+          {(!role || !active) && <p className="warning">请选择目标设备上可用的 BOT 和 Provider。</p>}
         </>}
         {!device.demo && <p className="caption">创建到 · {device.name}</p>}
         <footer>{withDraft && <span id="draft-hint" className="caption">消息将保留为草稿，创建后再发送。</span>}

@@ -11,7 +11,7 @@ const field = z.string().nullish().transform(s => s ?? undefined)
 const name = z.string().nullish().transform(s => s || '未命名')
 const project = z.object({ id, name, maintenanceBranch: field, maintenanceBranchIsMain: z.boolean().optional(), hasAvatar: z.boolean().optional(), updatedAt: field })
 const session = z.object({ id, title: name, projectId: field, workerSessionId: field, sessionKind: field, logicalSessionId: field,
-  parentLogicalSessionId: field, parentWorkerSessionId: field,
+  parentLogicalSessionId: field, parentWorkerSessionId: field, roleId: field,
   lastAgentMessageSequence: z.int().nullish(), lastReadMessageSequence: z.int().nullish(),
   activeScheduledTaskCount: z.int().nullish(), verificationPause: z.object({}).nullish(),
   executionStatus: field, updatedAt: field, lastMessageAt: field, sessionPurpose: field, shadowOwnerSessionId: field, summary: field, branch: field })
@@ -171,7 +171,7 @@ export class Remote implements Source {
     if (projectId && (result.requestId !== requestId || entity.projectId !== projectId ||
       !workerSessionId || !/^(logical|session):.+/.test(workerSessionId) ||
       (entity.logicalSessionId && entity.logicalSessionId !== workerSessionId))) throw new Error('CREATION_UNCERTAIN')
-    this.advertised.set(key, { id: key, title, projectId, workerSessionId,
+    this.advertised.set(key, { id: key, title, projectId, workerSessionId, roleId: agentId,
       logicalSessionId: entity.logicalSessionId ?? workerSessionId, sessionKind: projectId ? 'worker' : 'assistantChat', archived: false })
     this.creations.set(key, { requestId, providerId })
     if (this.creations.size > 32) this.creations.delete(this.creations.keys().next().value!)

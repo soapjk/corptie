@@ -28,9 +28,11 @@ Corptie lets coding agents build on what your project has learned. Split work in
 The desktop app requires an **Apple Silicon Mac running macOS 14 or later** and at least one authenticated Codex, Claude Code, or OpenClacky runtime.
 
 1. Install Corptie from [GitHub Releases](https://github.com/soapjk/corptie/releases) and check that your chosen AI runtime is available.
-2. Create a Project, link your local project folder, and choose a role and skills.
+2. Create a Project, link your local project folder, and select a BOT. Enable skills and MCP tools for each session as needed.
 3. Discuss the work, create a Task with a clear goal and acceptance criteria, and start a session.
 4. Review results and code changes, then merge. Continue following up on mobile as needed.
+
+For personal chats, expand a BOT to revisit its conversations or select **+** beside its name to start a separate chat. Project discussions and task sessions stay in their project, even when they use the same BOT.
 
 Project execution and artifacts stay on your Mac by default. Model requests and enabled external tools use the network according to their configuration.
 

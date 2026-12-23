@@ -1,8 +1,29 @@
 import type { Project, Session } from '../../../bridge/api'
+import { rawID, scoped, scopeOf } from '../../../bridge/devices'
 
 export type Order = 'standard' | 'updated' | 'name'
 export type Mode = 'groups' | 'list' | 'cards'
 export const previewCount = 5
+export type ChatBot = { id: string; name: string; deviceName?: string }
+export function chatGroups(chats: Session[], bots: ChatBot[], archived: boolean) {
+  const available = new Map(bots.map(bot => [bot.id, bot]))
+  const groups = new Map<string, { id: string; name: string; deviceName?: string; bot?: ChatBot; rows: Session[] }>()
+  for (const chat of chats) {
+    const id = chat.roleId || scoped(scopeOf(chat.id), '')
+    let group = groups.get(id)
+    if (!group) {
+      const bot = available.get(id)
+      group = { id, name: bot?.name ?? (chat.roleId ? rawID(chat.roleId) : '未绑定 BOT'),
+        deviceName: chat.device?.name, bot, rows: [] }
+      groups.set(id, group)
+    }
+    group.rows.push(chat)
+  }
+  if (!archived) for (const bot of bots) {
+    if (!groups.has(bot.id)) groups.set(bot.id, { ...bot, bot, rows: [] })
+  }
+  return Array.from(groups.values())
+}
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
 function sorted<T extends { updatedAt?: string }>(rows: T[], order: Order, title: (row: T) => string) {
   if (order === 'standard') return rows
@@ -19,7 +40,10 @@ export function outline(projectList: Project[], sessions: Session[], order: Orde
   const tasks: Session[] = []
   for (const project of projectList) projects.set(project.id, { project, discussions: [], tasks: [] })
   for (const row of sessions) {
-    if (!row.projectId || row.sessionKind === 'assistantChat') { chats.push(row); continue }
+    if (!row.projectId) {
+      if (!row.workerSessionId && (!row.sessionKind || row.sessionKind === 'assistantChat')) chats.push(row)
+      continue
+    }
     // Session and project inventories are paged independently. Don't drop a
     // session or infer a creation permission when its project hasn't arrived.
     if (!projects.has(row.projectId)) {

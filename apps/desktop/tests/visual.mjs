@@ -247,7 +247,7 @@ try {
       await shot(label,'.modal')
       await close(p)
     }
-    for (const name of ['角色','技能']) {
+    for (const name of ['BOT','技能']) {
       await click(p,name)
       await shot(name,'.manage:visible .settings-body h1')
     }

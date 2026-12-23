@@ -74,7 +74,7 @@ extension UnifiedConsoleView {
         guard let roleId = task.mainRoleId,
               let providerId = backendClient.settings?.newSessionDefaults?.taskCreation?[task.creationScene].providerId
                 ?? modelCatalog.registryDefaultProviderId ?? modelCatalog.defaultSessionProviderId else {
-            taskRestartError = L10n("无法准备聊天：请检查 Task 的角色和默认 Provider 配置。")
+            taskRestartError = L10n("无法准备聊天：请检查 Task 的 BOT 和默认 Provider 配置。")
             return
         }
         pendingTaskChatIds.insert(task.id)

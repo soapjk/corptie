@@ -205,6 +205,14 @@ struct ConsoleSidebarRequest: Equatable, Sendable {
 }
 
 extension TaskSession {
+    var isPersonalChat: Bool {
+        resolvedSessionKind == .assistantChat && projectId == nil && workerSessionId == nil && isVisibleInSessionList
+    }
+
+    var botChatKey: BotChatKey {
+        BotChatKey(roleID: roleId, workspace: ClientWorkspaceScope.parse(id)?.scope)
+    }
+
     var needsSidebarAttention: Bool {
         attention != nil || isSessionUnread(self)
             || [.running, .blocked, .failed].contains(executionTaskStatus)
@@ -223,7 +231,7 @@ struct ConsoleSidebarSnapshot: Sendable {
     }
 
     let request: ConsoleSidebarRequest
-    let assistantIDs: [String]
+    let chatGroups: [BotChatGroup<String>]
     let projects: [String: Group]
     let workspaceRoots: [String: String]
     let flatIDs: [String]
@@ -237,7 +245,7 @@ actor ConsoleSidebarPlanner {
 
     func prepare(_ request: ConsoleSidebarRequest, orderedIDs: [String], lookup: TaskSessionLookup,
                  tasks: [CorptieWorkerSession], repositories: [GitRepository] = [], workspaces: [WorkspaceResource] = [],
-                 now: Date = .now)
+                 availableRoleIDs: [String] = [], now: Date = .now)
         -> ConsoleSidebarSnapshot? {
         guard !Task.isCancelled else { return nil }
         var roots: [String: String] = [:]
@@ -263,7 +271,7 @@ actor ConsoleSidebarPlanner {
                 flat.append(("project-chat:" + projectID, request.discussionTitle, row.lastMessageAt, row.updatedAt))
             }
             guard matchesSessionSearch(row, trimmedQuery: request.search) else { continue }
-            if row.resolvedSessionKind == .assistantChat {
+            if row.isPersonalChat {
                 chats.append(row)
             } else if row.resolvedSessionKind == .worker, row.isVisibleInSessionList {
                 var project = row.projectId
@@ -324,7 +332,10 @@ actor ConsoleSidebarPlanner {
         guard !Task.isCancelled else { return nil }
         let flatIDs = request.sort.ordered(flat, id: { $0.id }, title: { $0.title }, updatedAt: { $0.updated },
             activityAt: { $0.activity.flatMap { $0.isEmpty ? nil : $0 } }, prioritizesActivity: true).map(\.id)
-        return ConsoleSidebarSnapshot(request: request, assistantIDs: ordered(chats, .updated).map(\.id),
+        let chatGroups = BotChatGroup<String>.ordered(ordered(chats, .updated),
+            availableRoleIDs: request.archive || !request.search.isEmpty ? [] : availableRoleIDs,
+            key: \.botChatKey, row: \.id)
+        return ConsoleSidebarSnapshot(request: request, chatGroups: chatGroups,
             projects: groups, workspaceRoots: roots, flatIDs: flatIDs, nextExpiry: nextExpiry,
             usedMainThread: Thread.isMainThread)
     }
@@ -341,13 +352,15 @@ final class ConsoleOutlineProjectionStore: ObservableObject {
 
     func prepareSidebar(_ request: ConsoleSidebarRequest, index: SessionIndexStore, tasks: [CorptieWorkerSession],
                         repositories: [GitRepository] = [], workspaces: [WorkspaceResource] = [],
+                        availableRoleIDs: [String] = [],
                         isCurrent: () -> Bool = { true }) async {
         sidebarRequestID &+= 1
         let id = sidebarRequestID
         guard !Task.isCancelled else { return }
         if let sidebar, sidebar.request == request, (sidebar.nextExpiry ?? .distantFuture) > .now { return }
         let next = await sidebarPlanner.prepare(request, orderedIDs: index.orderedIDs, lookup: index.taskSessionLookup,
-                                                 tasks: tasks, repositories: repositories, workspaces: workspaces)
+                                                 tasks: tasks, repositories: repositories, workspaces: workspaces,
+                                                 availableRoleIDs: availableRoleIDs)
         guard let next, id == sidebarRequestID, !Task.isCancelled, isCurrent() else { return }
         sidebarVersion &+= 1
         sidebar = next

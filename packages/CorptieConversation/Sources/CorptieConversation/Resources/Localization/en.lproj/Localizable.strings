@@ -453,7 +453,7 @@
 "可能消耗更多额度或产生更高费用。" = "Fast mode may use more quota or incur higher charges.";
 "推理强度" = "Reasoning";
 "默认" = "Default";
-"角色" = "Role";
+"BOT" = "BOT";
 "输入一些文字" = "Send an instruction";
 "选择项目" = "Choose project";
 "最近记录的额度" = "Last recorded quota";
@@ -487,8 +487,7 @@
 "Reload" = "Reload";
 "Remove image" = "Remove image";
 "Resource changed. Reload before submitting." = "Resource changed. Reload before submitting.";
-"Role" = "Role";
-"Role…" = "Role…";
+"BOT…" = "BOT…";
 "Super Agent Mode" = "Super Agent Mode";
 "Super Mode" = "Super Mode";
 "Task" = "Task";
@@ -507,7 +506,7 @@
 "云端保管范围" = "What the cloud stores";
 "云端资料" = "Cloud data";
 "仅展示最近 100 条引用" = "Showing the 100 most recent references";
-"仅提供 Mac 文件路径，由角色按需读取" = "Share only the Mac path so the role can read the file when needed.";
+"仅提供 Mac 文件路径，由 BOT 按需读取" = "Share only the Mac path so the BOT can read the file when needed.";
 "仅显示前 3 台设备。可在“管理设备”中查看全部设备或撤销授权。" = "Showing the first three devices. Open Manage Devices to see all devices or revoke access.";
 "仅有 Provider 边界观测；内部耗时未细分" = "Only provider boundaries are visible. Internal durations are unavailable.";
 "仅此" = "Only";
@@ -1055,3 +1054,6 @@
 "分享此版本…" = "Share this version…";
 "正在准备文件…" = "Preparing file…";
 "文件导出未完成，请重试" = "Couldn’t export the file. Try again.";
+"Expanded" = "Expanded";
+"Collapsed" = "Collapsed";
+"New chat with %@" = "New chat with %@";

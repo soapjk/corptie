@@ -182,7 +182,7 @@ export class TaskCoordinationDatabaseService {
       || original.afterDeliveryOf !== request.afterDeliveryOf || original.closeoutMode!==request.closeoutMode || original.reviewCriteria!==request.reviewCriteria || original.conflictJobId !== request.conflictJobId;
     return { ...this.receipt(row), reused: true, definitionChanged,
       reuseMessage: definitionChanged
-        ? "已有同名同角色的创建请求，本次未重复创建；新定义与原请求不同，未覆盖或投递新增要求，请核对原请求后补充指令。"
+        ? "已有使用同一 BOT 的同名创建请求，本次未重复创建。新定义与原请求不同，未覆盖或投递新增要求，请核对原请求后补充指令。"
         : "已有创建请求，复用原回执，未重复创建。" };
   }
   retireDuplicateCreation(row, canonical, request) {

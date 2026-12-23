@@ -638,7 +638,7 @@ extension ProjectOutlineSort {
         let workers = Self.filteredWorkerSessions(items, showingArchived: archived, focusedProjectID: nil,
                                                   query: term, projectName: { _ in nil })
         let chats = items.filter {
-            $0.archived == archived && $0.projectId == nil && ($0.sessionPurpose ?? .ordinary) == .ordinary
+            $0.archived == archived && $0.isPersonalChat
                 && (term.isEmpty || $0.title.localizedCaseInsensitiveContains(term))
         }
         return ordered(chats + workers, id: { $0.id }, title: { $0.title },
@@ -1946,7 +1946,7 @@ final class PadWorkspace {
                 latestSessionActivityByProject[task.projectId] = max(latestSessionActivityByProject[task.projectId] ?? "", timestamp)
             }
         }
-        let updatedIndependent = sortIndependentSessions(sessions.filter { $0.projectId == nil && ($0.sessionPurpose ?? .ordinary) == .ordinary })
+        let updatedIndependent = sortIndependentSessions(sessions.filter { $0.isPersonalChat && !$0.archived })
         if independentSessions != updatedIndependent {
             independentSessions = updatedIndependent
         }
@@ -2546,7 +2546,7 @@ final class PadWorkspace {
             return true
         }, by: \.projectId)
         discussionsByProject = Dictionary(grouping: sessions.filter { $0.sessionKind == "projectChat" && $0.projectId != nil }, by: { $0.projectId! })
-        let independent = sortIndependentSessions(sessions.filter { $0.projectId == nil && ($0.sessionPurpose ?? .ordinary) == .ordinary })
+        let independent = sortIndependentSessions(sessions.filter { $0.isPersonalChat && !$0.archived })
         if independentSessions != independent { independentSessions = independent }
         var execution: [String: String] = [:]
         var activity: [String: TaskSessionActivity] = [:]
