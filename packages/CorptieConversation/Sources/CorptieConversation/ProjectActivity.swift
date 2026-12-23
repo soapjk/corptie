@@ -1,12 +1,13 @@
 import SwiftUI
 #if os(macOS)
 import AppKit
+import CoreText
 import QuartzCore
 #endif
 
 /// macOS draws the running title through a Core Animation layer, so the native
 /// font weight must be passed explicitly (SwiftUI `Font` has no public NSFont
-/// conversion). SwiftUI still owns the layout, wrapping and truncation.
+/// conversion). The same font is used to measure and paint a single line.
 public enum ConsoleProjectTitleWeight: Sendable {
     case regular, medium, semibold
 
@@ -80,6 +81,8 @@ private struct ConsoleFlowingGradientProjectTitle: View {
     #if os(iOS)
     @Environment(\.scenePhase) private var scenePhase
     @State private var isVisible = false
+    #else
+    @Environment(\.lineLimit) private var lineLimit
     #endif
 
     @ViewBuilder
@@ -101,19 +104,20 @@ private struct ConsoleFlowingGradientProjectTitle: View {
             .onAppear { isVisible = true }
             .onDisappear { isVisible = false }
         #else
-        // macOS must not own a SwiftUI repeating animation: once started it
-        // never stops, and every frame re-evaluates the whole window's
-        // attribute graph and layout tree. The flow therefore lives entirely
-        // in a Core Animation layer; SwiftUI still owns the text's frame.
         if animates {
-            Text(title)
-                .foregroundStyle(Color.clear)
-                .overlay {
-                    ProjectTitleFlowLayer(title: title, fontSize: fontSize, weight: weight)
-                        .allowsHitTesting(false)
+            let flow = ProjectTitleFlowLayer(title: title, fontSize: fontSize, weight: weight)
+                .allowsHitTesting(false)
+            Group {
+                if lineLimit == 1 {
+                    // The single-line mask measures and draws the same Core Text line.
+                    flow
+                } else {
+                    // Task cards keep SwiftUI's wrapping and line-height negotiation.
+                    Text(title).foregroundStyle(Color.clear).overlay { flow }
                 }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(title)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(title)
         } else {
             // Reduce Motion / inactive pages keep the calm, colour-only state.
             Text(title)
@@ -134,10 +138,7 @@ private struct ConsoleFlowingGradientProjectTitle: View {
 }
 
 #if os(macOS)
-/// A paint-only Core Animation flow for a running Project title. SwiftUI keeps
-/// the Text (font, wrapping, truncation, layout); this overlay fills exactly
-/// that frame and paints a moving rainbow through a text-shaped mask.
-/// No SwiftUI animation, no Timer, no per-frame attribute-graph work.
+/// Only the gradient moves. Core Animation needs no per-frame SwiftUI updates.
 struct ProjectTitleFlowLayer: NSViewRepresentable {
     let title: String
     let fontSize: CGFloat
@@ -158,7 +159,10 @@ struct ProjectTitleFlowLayer: NSViewRepresentable {
         nsView: ProjectTitleFlowLayerView,
         context: Context
     ) -> CGSize? {
-        // Never grow the row: the overlay is exactly the base Text's frame.
+        if let size = nsView.singleLineSize {
+            return CGSize(width: min(size.width, max(0, proposal.width ?? size.width)), height: size.height)
+        }
+        // A multiline overlay fills the wrapping Text's frame.
         guard let width = proposal.width, let height = proposal.height else { return nil }
         return CGSize(width: max(0, width), height: max(0, height))
     }
@@ -224,18 +228,66 @@ class ProjectActivityFlowView: NSView {
     }
 }
 
+/// Let Core Text truncate to the final badge-constrained width. A CATextLayer
+/// performing its own truncation inside a SwiftUI Text frame can draw no glyphs.
+private final class ProjectTitleLineMask: CALayer {
+    private var line: CTLine?
+    private var token: CTLine?
+    private var truncation = CTLineTruncationType.middle
+    private var baselineOffset: CGFloat = 0
+    private(set) var size: CGSize = .zero
+
+    func configure(title: String, font: NSFont, mode: Text.TruncationMode) {
+        let attributes: [NSAttributedString.Key: Any] = [.font: font]
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: title, attributes: attributes))
+        self.line = line
+        token = CTLineCreateWithAttributedString(NSAttributedString(string: "…", attributes: attributes))
+        truncation = switch mode {
+        case .head: .start
+        case .middle: .middle
+        default: .end
+        }
+        var ascent: CGFloat = 0, descent: CGFloat = 0, leading: CGFloat = 0
+        let width = CTLineGetTypographicBounds(line, &ascent, &descent, &leading)
+        size = CGSize(width: ceil(width), height: ceil(ascent + descent + leading))
+        baselineOffset = (ascent - descent) / 2
+        needsDisplayOnBoundsChange = true
+        setNeedsDisplay()
+    }
+
+    override func draw(in context: CGContext) {
+        guard let line, let token else { return }
+        let visible = CTLineCreateTruncatedLine(line, bounds.width, truncation, token) ?? token
+        if contentsAreFlipped() {
+            context.translateBy(x: 0, y: bounds.height)
+            context.scaleBy(x: 1, y: -1)
+        }
+        let baseline = ((bounds.midY - baselineOffset) * contentsScale).rounded() / contentsScale
+        context.textPosition = CGPoint(x: 0, y: baseline)
+        CTLineDraw(visible, context)
+    }
+}
+
 final class ProjectTitleFlowLayerView: ProjectActivityFlowView {
     private enum Key {
         static let flow = "corptie.project-title.flow"
     }
 
+    private struct Label: Equatable {
+        let title: String
+        let fontSize: CGFloat
+        let weight: ConsoleProjectTitleWeight
+        let singleLine: Bool
+        let truncation: Text.TruncationMode
+    }
+
     private let masked = CALayer()
     private let gradient = CAGradientLayer()
-    private let textMask = CATextLayer()
-    private var title = ""
-    private var font = NSFont.systemFont(ofSize: 13, weight: .regular)
+    private var label: Label?
     private var renderedWidth: CGFloat = 0
     private var renderedBounds: CGRect?
+
+    var singleLineSize: CGSize? { (masked.mask as? ProjectTitleLineMask)?.size }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -259,12 +311,9 @@ final class ProjectTitleFlowLayerView: ProjectActivityFlowView {
         layer = CALayer()
         layer?.masksToBounds = true
         masked.masksToBounds = true
-        masked.mask = textMask
         masked.addSublayer(gradient)
         layer?.addSublayer(masked)
 
-        textMask.alignmentMode = .left
-        textMask.contentsGravity = .center
         gradient.startPoint = CGPoint(x: 0, y: 0.5)
         gradient.endPoint = CGPoint(x: 1, y: 0.5)
         applyPalette()
@@ -282,32 +331,35 @@ final class ProjectTitleFlowLayerView: ProjectActivityFlowView {
 
     func configure(title: String, fontSize: CGFloat, weight: ConsoleProjectTitleWeight,
                    lineLimit: Int? = nil, truncationMode: Text.TruncationMode = .tail) {
-        // The mask is the only visible text. Wrapping a long name inside a
-        // one-line frame can leave it blank. Task cards still allow two lines.
-        let wraps = lineLimit != 1
-        let truncation: CATextLayerTruncationMode = switch truncationMode {
-        case .head: .start
-        case .middle: .middle
-        default: .end
+        let next = Label(title: title, fontSize: fontSize, weight: weight,
+                         singleLine: lineLimit == 1, truncation: truncationMode)
+        guard label != next else { return }
+        label = next
+        let font = NSFont.systemFont(ofSize: fontSize, weight: weight.native)
+        let textMask: CALayer
+        if next.singleLine {
+            let mask = ProjectTitleLineMask()
+            mask.configure(title: title, font: font, mode: truncationMode)
+            textMask = mask
+        } else {
+            let mask = CATextLayer()
+            mask.isWrapped = true
+            mask.alignmentMode = .left
+            mask.contentsGravity = .center
+            mask.truncationMode = switch truncationMode {
+            case .head: .start
+            case .middle: .middle
+            default: .end
+            }
+            mask.font = font
+            mask.fontSize = fontSize
+            mask.string = title
+            textMask = mask
         }
-        if textMask.isWrapped != wraps { textMask.isWrapped = wraps }
-        if textMask.truncationMode != truncation { textMask.truncationMode = truncation }
-        let nextFont = NSFont.systemFont(ofSize: fontSize, weight: weight.native)
-        if title != self.title || nextFont != font {
-            self.title = title
-            self.font = nextFont
-            updateTextMask()
-        }
+        textMask.contentsScale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        textMask.frame = bounds
+        masked.mask = textMask
         layoutLayers()
-    }
-
-    private func updateTextMask() {
-        // Use the layer's font for both the title and its truncation token.
-        textMask.font = font
-        textMask.fontSize = font.pointSize
-        textMask.string = title
-        textMask.contentsScale = window?.backingScaleFactor
-            ?? NSScreen.main?.backingScaleFactor ?? 2
     }
 
     override func layout() {
@@ -322,7 +374,7 @@ final class ProjectTitleFlowLayerView: ProjectActivityFlowView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         masked.frame = bounds
-        textMask.frame = bounds
+        masked.mask?.frame = bounds
         gradient.frame = CGRect(x: -width, y: 0, width: width * 2, height: bounds.height)
         CATransaction.commit()
         guard abs(renderedWidth - width) > 0.5 else { return }
@@ -341,14 +393,19 @@ final class ProjectTitleFlowLayerView: ProjectActivityFlowView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        updateTextMask()
+        updateMaskScale()
     }
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        if let scale = window?.backingScaleFactor, textMask.contentsScale != scale {
-            textMask.contentsScale = scale
-        }
+        updateMaskScale()
+    }
+
+    private func updateMaskScale() {
+        guard let scale = window?.backingScaleFactor, let mask = masked.mask,
+              mask.contentsScale != scale else { return }
+        mask.contentsScale = scale
+        mask.setNeedsDisplay()
     }
 
     override func viewDidChangeEffectiveAppearance() {
