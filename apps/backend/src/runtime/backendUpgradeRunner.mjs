@@ -215,9 +215,10 @@ async function inspect(checkIdle = false) {
   if (live && !live.deviceGatewayReady) return { ...base, state: "gateway_unavailable" };
   const identity = live && await admin(checkIdle ? "inspect" : "identity", current.buildId);
   if (identity && identity.pid !== owner.pid) fail("service_mismatch");
-  if (identity?.blockers?.length) return { ...base, state: "busy", blockers: identity.blockers };
-  return { ...base, state: "inspected", manager, pid: owner?.pid ?? null,
+  const inspected = { ...base, manager, pid: owner?.pid ?? null,
     serverId: identity?.serverId ?? null, ownershipId: owner?.ownershipId ?? null };
+  if (identity?.blockers?.length) return { ...inspected, state: "busy", blockers: identity.blockers };
+  return { ...inspected, state: "inspected" };
 }
 
 async function ensureCapacity(directory, bytes) {

@@ -2419,7 +2419,19 @@
 "有可用更新" = "Update available";
 "已是当前版本" = "Up to date";
 "远端版本较新，已阻止降级" = "Remote version is newer. Downgrade blocked.";
-"远端有任务执行中，空闲后再检查" = "Remote backend is busy. Check again when idle.";
+"远端服务暂时繁忙，请稍后重试" = "Remote service is busy. Try again later.";
+"正在等待远端空闲，随后自动升级" = "Waiting for the remote host to become idle before upgrading automatically";
+"正在检查远端是否空闲" = "Checking whether the remote host is idle";
+"取消等待" = "Cancel wait";
+"远端忙时将等待空闲后自动升级。" = "If the remote host is busy, the upgrade will start automatically when it becomes idle. ";
+"执行中或阻塞的会话" = "Running or blocked sessions";
+"会话队列" = "Queued or running operations";
+"工作树合并" = "Worktree merges";
+"文件写入" = "File writes";
+"记忆处理" = "Memory processing";
+"选项处理" = "Choice processing";
+"数据库写入" = "Database activity";
+"模型执行" = "Model executions";
 "正在传输安装包" = "Transferring package";
 "正在校验安装包" = "Verifying package";
 "正在准备切换" = "Preparing to switch versions";
@@ -2477,7 +2489,6 @@
 "迁移前将备份数据库。" = "The database will be backed up before migration.";
 "请保持连接，版本切换开始后无法取消。" = "Keep the connection open. Activation cannot be cancelled once it starts.";
 "取消请求未确认，正在等待远端结果" = "Cancellation not confirmed. Waiting for the remote result.";
-"正在请求安装包" = "Requesting package";
 "Backend upgrades" = "Backend upgrades";
 "验证预算耗尽" = "Verification budget exhausted";
 

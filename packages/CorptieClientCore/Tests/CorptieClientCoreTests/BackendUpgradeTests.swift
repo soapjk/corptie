@@ -60,6 +60,23 @@ struct BackendUpgradeTests {
         #expect(result.serverId == host)
     }
 
+    @Test func idleWaitIsCancellableProgressAndKeepsTheConfirmedOperation() async throws {
+        let text = """
+        {"operationId":"\(id)","state":"waiting_for_idle","blockers":[{"kind":"active_session_turns","count":2}]}
+
+        {"operationId":"\(id)","state":"cancelled"}
+        """ + "\n"
+        let version = try #require(try offer().target)
+        let result = try await BackendUpgradePacket.receive(stream(text), operation: id, target: version) { packet in
+            #expect(packet.state == .waitingForIdle)
+            #expect(packet.state.canCancel)
+            #expect(packet.blockers?.first?.kind == "active_session_turns")
+            #expect(packet.blockers?.first?.count == 2)
+        }
+        #expect(result.state == .cancelled)
+        #expect(!result.state.canCancel)
+    }
+
     @Test func fragmentedProgressAndHeartbeatRequireMatchingCompletion() async throws {
         let text = """
         {"operationId":"\(id)","state":"transferring","progress":50}

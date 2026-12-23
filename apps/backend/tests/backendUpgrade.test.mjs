@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { setTimeout as delay } from "node:timers/promises";
+import timers, { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { backendReleaseSource, compareBackendRelease } from "../src/application/backendBuildInfo.mjs";
 import { BackendRuntimeMaintenance } from "../src/application/backendRuntimeMaintenance.mjs";
@@ -142,7 +142,7 @@ test("maintenance drains earlier requests, blocks new work and expires without a
 });
 
 function fixture({ remote = {}, bytes = archive, signed = envelope(), lost = false, activation,
-  updateSource = source, download } = {}) {
+  updateSource = source, download, workload } = {}) {
   const calls = [], requests = [];
   const info = { state: "inspected", arch: "x64", current: installed, manager: "standalone",
     release: "previous", pid: 123, ownershipId: "owner", serverId, ...remote };
@@ -155,7 +155,8 @@ function fixture({ remote = {}, bytes = archive, signed = envelope(), lost = fal
     assert.ok(!JSON.stringify(input).includes("sig=temporary"));
     calls.push(input.action);
     const ok = value => ({ state: "completed", exitCode: 0, stdout: JSON.stringify(value) + "\n" });
-    if (input.action === "inspect") return ok(info);
+    if (input.action === "inspect") return ok(input.checkIdle && workload ? { ...info, ...workload() } : info);
+    if (input.action === "discard") return ok({ state: "cancelled" });
     if (input.action === "stage") {
       const chunks = [];
       for await (const chunk of inputStream) chunks.push(chunk);
@@ -204,7 +205,7 @@ test("local production upgrades use the bundled pair without network access or a
   assert.equal(offer.state, "available");
   assert.ok(!JSON.stringify(offer).includes(dir));
   assert.equal((await service.run(host, serverId, offer.inspectionId, randomUUID(), () => {})).state, "completed");
-  assert.deepEqual(calls, ["inspect", "inspect", "stage", "activate"]);
+  assert.deepEqual(calls, ["inspect", "inspect", "stage", "inspect", "activate"]);
   const retry = await check();
   await writeFile(local, Buffer.alloc(archive.length));
   assert.equal((await service.run(host, serverId, retry.inspectionId, randomUUID(), () => {})).state, "invalid_archive");
@@ -242,7 +243,7 @@ test("pinned GitHub assets follow one short-lived redirect per file without expo
   assert.equal((await service.run(host, serverId, offer.inspectionId, randomUUID(), () => {})).state, "completed");
   assert.deepEqual(urls, [githubSource.baseURL + "/" + name + ".json", assetHost + "manifest?sig=temporary",
     githubSource.baseURL + "/" + name, assetHost + "archive?sig=temporary"]);
-  assert.deepEqual(calls, ["inspect", "inspect", "stage", "activate"]);
+  assert.deepEqual(calls, ["inspect", "inspect", "stage", "inspect", "activate"]);
 });
 
 test("untrusted redirects cannot supply a manifest or an archive", async () => {
@@ -283,10 +284,82 @@ test("one confirmation binds a device and streams a single activation even on re
   assert.deepEqual(b, a);
   assert.ok(phases.includes("backing_up"));
   assert.ok(phases.indexOf("verifying") < phases.indexOf("activating"));
-  assert.deepEqual(calls, ["inspect", "inspect", "stage", "activate"]);
+  assert.deepEqual(calls, ["inspect", "inspect", "stage", "inspect", "activate"]);
   assert.deepEqual(await submit(), a);
   assert.equal(requests.length, 2);
   assert.equal(service.cancel(host, id).state, "cancel_unavailable");
+});
+
+const occupied = { state: "busy", blockers: [{ kind: "active_session_turns", count: 2 }] };
+
+test("a confirmed upgrade waits both before and after transfer without downloading or staging twice", async t => {
+  const checks = [occupied, {}, occupied, {}];
+  const { service, calls, requests } = fixture({ workload: () => checks.shift() });
+  const offer = await service.inspect(host, serverId);
+  assert.equal(offer.state, "available");
+  assert.deepEqual(calls, ["inspect"]);
+  const events = [];
+  const pause = t.mock.method(timers, "setTimeout", async () => {});
+  const result = await service.run(host, serverId, offer.inspectionId, randomUUID(), event => {
+    if (event.state === "waiting_for_idle") {
+      assert.deepEqual(event.blockers, occupied.blockers);
+      assert.equal(requests.length, events.length ? 2 : 1);
+    }
+    events.push(event.state);
+  });
+  assert.equal(result.state, "completed");
+  assert.equal(pause.mock.callCount(), 2);
+  assert.equal(events[0], "waiting_for_idle");
+  assert.ok(events.lastIndexOf("waiting_for_idle") > events.indexOf("verifying"));
+  assert.deepEqual(calls, ["inspect", "inspect", "inspect", "stage", "inspect", "inspect", "activate"]);
+  assert.equal(requests.length, 2);
+});
+
+test("cancelling the idle wait only discards this operation's package if already staged", async () => {
+  for (const staged of [false, true]) {
+    let checks = 0;
+    const { service, calls } = fixture({ workload: () => staged && checks++ === 0 ? {} : occupied });
+    const offer = await service.inspect(host, serverId);
+    const id = randomUUID();
+    const result = await service.run(host, serverId, offer.inspectionId, id, event => {
+      if (event.state === "waiting_for_idle") assert.equal(service.cancel(host, id).state, "cancelling");
+    });
+    assert.equal(result.state, "cancelled");
+    assert.deepEqual(calls, staged ? ["inspect", "inspect", "stage", "inspect", "discard"] : ["inspect", "inspect"]);
+  }
+});
+
+test("a lost desktop stream cannot leave an unattended idle wait", async () => {
+  const { service, calls } = fixture({ workload: () => occupied });
+  const { inspectionId } = await service.inspect(host, null);
+  const response = new EventEmitter();
+  response.writeHead = () => {};
+  response.write = line => {
+    if (line.includes("waiting_for_idle")) {
+      response.destroyed = true;
+      response.emit("close");
+    }
+  };
+  const operationId = randomUUID();
+  const relay = { authority: { state: {} }, ssh: () => ({ upgrades: service }) };
+  await handleBackendUpgrade("/internal/client-devices/backend-upgrade", { ...host, inspectionId, operationId },
+    response, relay, serverId, () => assert.fail("unexpected rejection"));
+  assert.equal((await service.run(host, null, inspectionId, operationId, () => {})).state, "cancelled");
+  assert.deepEqual(calls, ["inspect", "inspect"]);
+});
+
+test("a changed owner or maintenance state stops the wait before transfer", async t => {
+  t.mock.method(timers, "setTimeout", async () => {});
+  for (const [next, state] of [[{ ownershipId: "replacement" }, "inspection_changed"],
+    [{ serverId: randomUUID() }, "inspection_changed"], [{ state: "busy" }, "busy"],
+    [{ state: "recovery_required" }, "recovery_required"]]) {
+    const checks = [occupied, next];
+    const { service, calls } = fixture({ workload: () => checks.shift() });
+    const offer = await service.inspect(host, serverId);
+    const result = await service.run(host, serverId, offer.inspectionId, randomUUID(), () => {});
+    assert.equal(result.state, state);
+    assert.deepEqual(calls, ["inspect", "inspect", "inspect"]);
+  }
 });
 
 test("legacy online instances require manual maintenance and an explicit signed predecessor", async () => {

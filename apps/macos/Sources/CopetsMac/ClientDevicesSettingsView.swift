@@ -561,6 +561,7 @@ private struct SavedSSHDeviceRow: View {
     let manage: () -> Void
     @ObservedObject private var directory = AppStateStore.shared.deviceProjects
     @State private var details = false
+    @State private var upgrade = BackendUpgradeController()
     @State private var testing: Task<Void, Never>?
     @State private var lastTest: String?
 
@@ -581,6 +582,13 @@ private struct SavedSSHDeviceRow: View {
                     if !connected && !connecting && directory.intent(host) == .automatic {
                         Button(L10n("停止自动连接")) { directory.disconnect(host) }
                     }
+                }
+                if !upgrade.installing && !upgrade.confirming {
+                    Button(L10n("升级后端")) {
+                        details = true
+                        upgrade.requestUpgrade(host)
+                    }
+                        .buttonStyle(.corptieAction)
                 }
                 if connected || connecting {
                     Button(connected ? L10n("断开连接") : L10n("取消连接")) { directory.disconnect(host) }
@@ -607,10 +615,15 @@ private struct SavedSSHDeviceRow: View {
                         .buttonStyle(.corptieAction).disabled(testing != nil)
                         .accessibilityLabel(L10nFormat("测试与 %@ 的连接", host.label))
                 }
-                BackendUpgradeControls(host: host)
+            }
+            if details || upgrade.installing || upgrade.confirming {
+                BackendUpgradeControls(host: host, upgrade: upgrade)
             }
         }
-        .onDisappear { testing?.cancel(); testing = nil }
+        .onAppear {
+            if let active = BackendUpgradeController.active(for: host) { upgrade = active }
+        }
+        .onDisappear { testing?.cancel(); testing = nil; upgrade.confirming = false }
     }
 
     private func test() {
