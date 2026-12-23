@@ -61,6 +61,7 @@ public actor SessionSyncClient {
         var subscribed = false
         let instanceID = UUID()
         var recovering = false
+        var restoring = false
         var frozen = false
         init(_ key: SessionSubscriptionKey) { projection = .init(id: key.id) }
         // Live observations have no durable cursor and never enter a checkpoint.
@@ -221,13 +222,11 @@ public actor SessionSyncClient {
         let pair = AsyncStream<SessionViewUpdate>.makeStream(bufferingPolicy: .bufferingNewest(1))
         if !stopped {
             if slots[key] == nil, key.scope == "session", let cache {
+                slot.restoring = true
                 let instanceID = slot.instanceID
-                Self.cacheQueue.async {
-                    do {
-                        if let cached = try cache.load(key.id) {
-                            Task { await self.installCached(cached, key: key, instanceID: instanceID) }
-                        }
-                    } catch { Self.logger.error("checkpoint load failed") }
+                Task {
+                    let cached = await Self.loadCheckpoint(cache, id: key.id)
+                    installCached(cached, key: key, instanceID: instanceID)
                 }
             }
             slots[key] = slot
@@ -245,11 +244,52 @@ public actor SessionSyncClient {
         return SessionHandle(updates: pair.stream, client: self, key: key, observerID: id)
     }
 
-    private func installCached(_ cached: SessionSyncProjection, key: SessionSubscriptionKey, instanceID: UUID) {
-        guard !stopped, let slot = slots[key], slot.instanceID == instanceID,
-              slot.projection.view.revision == nil, !slot.frozen else { return }
-        slot.projection = cached
-        slot.publish()
+    private static func loadCheckpoint(_ cache: SessionSyncCache, id: String) async -> SessionSyncProjection? {
+        await withCheckedContinuation { completion in
+            cacheQueue.async {
+                do { completion.resume(returning: try cache.load(id)) }
+                catch {
+                    logger.error("checkpoint load failed")
+                    completion.resume(returning: nil)
+                }
+            }
+        }
+    }
+
+    public static func cachedPage(_ cache: SessionSyncCache, id: String) async -> SessionViewUpdate? {
+        await loadCheckpoint(cache, id: id)?.view
+    }
+
+    public static func discard(_ cache: SessionSyncCache, ids: Set<String>? = nil) async {
+        await withCheckedContinuation { (completion: CheckedContinuation<Void, Never>) in
+            cacheQueue.async {
+                if let ids {
+                    for id in ids {
+                        do { try cache.remove(id) } catch { Self.logger.error("checkpoint removal failed") }
+                    }
+                } else {
+                    do { try cache.removeScope() } catch { Self.logger.error("checkpoint removal failed") }
+                }
+                completion.resume(returning: ())
+            }
+        }
+    }
+
+    private func installCached(_ cached: SessionSyncProjection?, key: SessionSubscriptionKey, instanceID: UUID) {
+        guard !stopped, let slot = slots[key], slot.instanceID == instanceID, !slot.frozen else { return }
+        slot.restoring = false
+        if let cached, slot.projection.view.revision == nil {
+            slot.projection = cached
+            slot.publish()
+        }
+        subscribe(key, slot)
+    }
+
+    func removeSessions(_ ids: Set<String>) {
+        for id in ids {
+            let key = SessionSubscriptionKey(scope: "session", id: id)
+            if let slot = slots[key] { finish(key, slot, .removed) }
+        }
     }
 
     func catchUp(_ key: SessionSubscriptionKey, _ observer: UUID, to revision: String? = nil) {
@@ -579,7 +619,7 @@ public actor SessionSyncClient {
     }
 
     private func subscribe(_ key: SessionSubscriptionKey, _ slot: Subscription, snapshot: Bool = false) {
-        guard ready, !slot.subscribed, !slot.frozen, !slot.observers.isEmpty else { return }
+        guard ready, !slot.restoring, !slot.subscribed, !slot.frozen, !slot.observers.isEmpty else { return }
         slot.liveOperations.removeAll()
         slot.id = UUID().uuidString
         slot.subscribed = true
@@ -884,11 +924,17 @@ public final class SessionSyncBinding {
         return await creation.value
     }
 
-    public func retire() {
+    public func removeSessions(_ ids: Set<String>) async {
+        if let creation { await creation.value.removeSessions(ids) }
+    }
+
+    @discardableResult
+    public func retire() -> Task<Void, Never>? {
         stopGate = SessionStopGate()
         generation += 1
-        if let creation { Task { await creation.value.shutdown() } }
+        let shutdown = creation.map { pending in Task { await pending.value.shutdown() } }
         creation = nil
         scope = nil
+        return shutdown
     }
 }

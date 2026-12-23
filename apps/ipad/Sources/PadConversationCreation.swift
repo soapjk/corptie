@@ -87,7 +87,7 @@ final class PadConversationCreation: Identifiable {
     }
 
     var canStart: Bool {
-        matchesDevice && gateway.includesDevice(connection.serverID) && connection.connected
+        matchesDevice && gateway.includesDevice(connection.serverID) && connection.canWriteWorkspace
             && (remoteWorkspace == nil) == (connection === gateway)
             && !commands.isBusy && (task?.canSubmit ?? !chatRole.isEmpty)
             && (!prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty)

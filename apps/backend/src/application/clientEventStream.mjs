@@ -29,7 +29,11 @@ export function parseRealtimeResumeQuery(query) {
   const quickMessages = query.get("quickMessageNotifications");
   if (quickMessages != null && !["true", "false"].includes(quickMessages)) throw deviceError("INVALID_QUERY", 400);
   if (operations != null && !["true", "false"].includes(operations)) throw deviceError("INVALID_QUERY", 400);
-  return { ...(query.get("inventoryMode") === "paged" ? {pagedInventory: true} : {}), timelineRevisions, backgroundTimelineLimit, timelineCoalescing: coalescing === "true",
+  const mode = query.get("inventoryMode");
+  if (mode !== null && (mode !== "complete" || query.getAll("inventoryMode").length !== 1)) {
+    throw deviceError("INVALID_QUERY", 400);
+  }
+  return { ...(mode ? {completeInventory: true} : {}), timelineRevisions, backgroundTimelineLimit, timelineCoalescing: coalescing === "true",
     ...(automations != null ? { automationNotifications: automations === "true", automationCursor } : {}),
     ...(operations != null ? { operationNotifications: operations === "true" } : {}),
     ...(quickMessages != null ? { quickMessageNotifications: quickMessages === "true" } : {}) };
@@ -128,7 +132,7 @@ export class ClientEventStream {
   }
 
   attachV2(response, authenticate, { route = null, sessionId = null, stateRevision = 0, timelineRevision = 0,
-    pagedInventory = false, timelineRevisions = {}, backgroundTimelineLimit = null, timelineCoalescing = false, operationNotifications = false,
+    completeInventory = false, timelineRevisions = {}, backgroundTimelineLimit = null, timelineCoalescing = false, operationNotifications = false,
     quickMessageNotifications = false, automationNotifications = false, automationCursor = null, workspaceOnly = false } = {}) {
     const identity = authenticate();
     response.writeHead(200, { "content-type": "text/event-stream; charset=utf-8",
@@ -145,7 +149,7 @@ export class ClientEventStream {
     const client = {
       version: 2,
       route,
-      pagedInventory,
+      completeInventory,
       workspaceOnly,
       operationNotifications: !workspaceOnly && operationNotifications,
       quickMessageNotifications: !workspaceOnly && quickMessageNotifications,
@@ -172,11 +176,11 @@ export class ClientEventStream {
       tail: Promise.resolve(),
       close,
       authenticate,
-      write: (event, payload) => {
+      write: (event, payload, encoded = null) => {
         if (client.closed || response.destroyed) return true;
         try {
           authenticate();
-          const frame = `id: ${++this.sequence}\nevent: ${event}\ndata: ${clientSafeJSONStringify(payload)}\n\n`;
+          const frame = `id: ${++this.sequence}\nevent: ${event}\ndata: ${encoded ?? clientSafeJSONStringify(payload)}\n\n`;
           if (Buffer.byteLength(frame) > 8 * 1024 * 1024 || response.writableLength > 2 * 1024 * 1024) {
             close();
             return true;
@@ -344,12 +348,27 @@ export class ClientEventStream {
 
   async #pushState(client, forceSnapshot) {
     const identity = client.authenticate();
-    if (client.pagedInventory) {
+    if (client.completeInventory) {
       const after = forceSnapshot && !client.stateRevision ? null : client.stateRevision;
       const delta = await this.inventoryChanges(after);
       if (client.closed) return null;
       if (forceSnapshot || delta.revision !== after) {
-        await client.waitForWritable(client.write("inventory-delta", delta));
+        const rows = ({ projects, workerSessions, sessions }) => ({ projects, tasks: workerSessions, sessions });
+        const json = clientSafeJSONStringify({ ...delta, upserts: rows(delta.upserts), deletes: rows(delta.deletes) });
+        const partSize = 1024 * 1024;
+        if (Buffer.byteLength(json) <= partSize) {
+          await client.waitForWritable(client.write("inventory-delta", null, json));
+        } else {
+          // Split only oversized documents. Reassembly is scoped to this stream,
+          // so a dropped connection never advances the client revision.
+          const bytes = Buffer.from(json);
+          for (let offset = 0; offset < bytes.length; offset += partSize) {
+            if (client.closed) return null;
+            await client.waitForWritable(client.write("inventory-part", {
+              offset, total: bytes.length, bytes: bytes.subarray(offset, offset + partSize).toString("base64")
+            }));
+          }
+        }
         client.stateRevision = delta.revision;
       }
       return null;
@@ -366,7 +385,8 @@ export class ClientEventStream {
         client.inventorySessionIds.set(session.logicalSessionId, session.id);
       }
     }
-    const wrote = client.write("state-snapshot", snapshot);
+    const { workerSessions, ...state } = snapshot;
+    const wrote = client.write("state-snapshot", { ...state, tasks: workerSessions });
     await client.waitForWritable(wrote);
     if (client.onDemandTimelines && client.lastStateSnapshot) {
       // A first message can precede the inventory frame that makes its ID visible.
@@ -394,7 +414,7 @@ export class ClientEventStream {
       } while (batch.hasMore && !client.closed);
       client.automationRecovery = false;
     }
-    if (client.pagedInventory) {
+    if (client.completeInventory) {
       for (const kind of kinds) {
         if (client.closed) return;
         const page = await this.controlPage(kind);

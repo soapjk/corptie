@@ -1020,13 +1020,13 @@ final class PadWorkspace {
     var cleanupScope: TaskSessionCleanupScope?
 
     func cleanupClient(_ connection: PadConnection) async throws -> TaskSessionCleanupClient {
-        guard connection.connected, connection.showsCurrentDevice, connection.recoveryBlockedMessage == nil
+        guard connection.canWriteWorkspace, connection.showsCurrentDevice
         else { throw ClientConnectionError.invalidCredential }
         return TaskSessionCleanupClient(transport: try await connection.transport(), paired: true)
     }
 
     func protectedCleanupTasks(_ items: [TaskSessionCleanupItem], connection: PadConnection) throws -> Set<String> {
-        guard connection.connected, connection.showsCurrentDevice, connection.recoveryBlockedMessage == nil
+        guard connection.canWriteWorkspace, connection.showsCurrentDevice
         else { throw ClientConnectionError.invalidCredential }
         var protected = Set<String>()
         for item in items {
@@ -1178,9 +1178,13 @@ final class PadWorkspace {
     /// Sequences already submitted as read receipts; hides the dot until the host echoes the cursor.
     @ObservationIgnored private var submittedReadSequences: [String: Int] = [:]
     @ObservationIgnored private var readReceiptScope = ""
-    var projectCursor: String?
-    var taskCursor: String?
-    var sessionCursor: String?
+    @ObservationIgnored private(set) var needsInventoryReset = false
+    var inventoryComplete = false
+    @ObservationIgnored private var restoredScope: String?
+    @ObservationIgnored private var sessionOffsets: [String: Int] = [:]
+    @ObservationIgnored private var unreadCountByProject: [String: Int] = [:]
+    @ObservationIgnored private var processingCountByProject: [String: Int] = [:]
+    private(set) var outlineRevision = 0
     var syncTurn: ConversationExecutionTurn?
     var syncExecutionStatus: String?
     var syncActivity: String?
@@ -1390,6 +1394,7 @@ final class PadWorkspace {
     }
 
     func cancelQueuedMessage(_ connection: PadConnection, sessionID: String, messageID: String) async {
+        guard connection.canWriteWorkspace else { return }
         guard selection == sessionID, capabilities?.cancelQueuedMessage == true,
               let message = messages.first(where: { $0.id == messageID }),
               let operationID = message.receiptWaitOperationId ?? message.cancellableQueuedMessageOperationID else { return }
@@ -1428,6 +1433,7 @@ final class PadWorkspace {
     }
 
     func deleteUnreceivedMessage(_ connection: PadConnection, sessionID: String, messageID: String) async {
+        guard connection.canWriteWorkspace else { return }
         guard connection.deviceID != nil, !connection.serverID.isEmpty else { return }
         if let message = messages.first(where: { $0.id == messageID }), sessionID == selection {
             guard canDeleteUnreceivedMessage(message), capabilities?.deleteUnreceivedMessage == true else {
@@ -1847,7 +1853,7 @@ final class PadWorkspace {
     func prepareTimelineScope(_ connection: PadConnection) {
         prepareDeletedMessageScope(connection)
         guard let deviceID = connection.deviceID, !connection.serverID.isEmpty else { return }
-        let scope = connection.serverID + "|" + deviceID
+        let scope = connection.inventoryScope ?? (connection.serverID + "|" + deviceID)
         guard residentTimelineScope != scope else { return }
         if residentTimelineScope != nil {
             controlPages.removeAll()
@@ -1855,6 +1861,7 @@ final class PadWorkspace {
             controlResourceRevision = nil
             hasReceivedRealtimeState = false
             realtimeStateRevision = 0
+            inventoryComplete = false
             timelineRepository = ClientTimelineRepository(capacity: 48)
             disclosuresBySession.removeAll()
             automationDisclosures.removeAll()
@@ -1933,6 +1940,12 @@ final class PadWorkspace {
 
         if let session, let projectID = session.projectId {
             latestSessionActivityByProject[projectID] = max(latestSessionActivityByProject[projectID] ?? "", timestamp)
+            if let worker = session.workerSessionId, let task = shortcutTaskByID[worker],
+               activitySession(for: task)?.id == session.id {
+                latestSessionActivityByTask[worker] = max(latestSessionActivityByTask[worker] ?? "", timestamp)
+                return
+            }
+            if session.sessionKind == "projectChat" { return }
         }
         for task in tasks {
             let matches = task.logicalSessionId == sessionID
@@ -1946,7 +1959,8 @@ final class PadWorkspace {
                 latestSessionActivityByProject[task.projectId] = max(latestSessionActivityByProject[task.projectId] ?? "", timestamp)
             }
         }
-        let updatedIndependent = sortIndependentSessions(sessions.filter { $0.isPersonalChat && !$0.archived })
+        guard session?.isPersonalChat == true else { return }
+        let updatedIndependent = sortIndependentSessions(independentSessions)
         if independentSessions != updatedIndependent {
             independentSessions = updatedIndependent
         }
@@ -1979,7 +1993,7 @@ final class PadWorkspace {
     }
 
     private func presentationScope(_ connection: PadConnection) -> String {
-        "\(authorityScope(connection))|\(connection.address)|\(connection.connected)|\(connection.deliveryTransportGeneration)"
+        "\(authorityScope(connection))|\(connection.address)|\(connection.canWriteWorkspace)|\(connection.deliveryTransportGeneration)"
     }
 
     func synchronizeTimelineAuthorityScope(_ connection: PadConnection) {
@@ -2049,7 +2063,24 @@ final class PadWorkspace {
     }
 
     func observeSessionPage(_ connection: PadConnection, id: String, client injected: SessionSyncClient? = nil) async {
-        guard connection.connected, selection == id else { return }
+        guard selection == id else { return }
+        if !connection.canWriteWorkspace {
+            guard messages.isEmpty, let cacheScope = connection.inventoryScope, sessionsByID[id] != nil else {
+                isLoadingDetail = false
+                return
+            }
+            let cached = await connection.offlinePage(id: id)
+            guard !Task.isCancelled, selection == id, cacheScope == connection.inventoryScope,
+                  !connection.canWriteWorkspace else { return }
+            if let cached, let page = try? await Task.detached(priority: .userInitiated, operation: {
+                try SessionSyncPagePresentation(cached)
+            }).value {
+                guard !Task.isCancelled, selection == id, cacheScope == connection.inventoryScope else { return }
+                applySyncPage(page, update: cached, connection: connection)
+            }
+            isLoadingDetail = false
+            return
+        }
         let scope = connection.automationNotificationScope
         let client: SessionSyncClient
         if let injected { client = injected } else { client = await connection.sessionSyncClient() }
@@ -2144,7 +2175,7 @@ final class PadWorkspace {
         before = update.before
         lastTimelineRevision = Int(revision)
         isLoadingDetail = false
-        markTimelineAuthoritative(connection, sessionIDs: [id])
+        if update.status == .live { markTimelineAuthoritative(connection, sessionIDs: [id]) }
         if windowChanged || contentChanged { saveResidentState(for: id) }
     }
 
@@ -2344,7 +2375,7 @@ final class PadWorkspace {
     /// If ready is followed by a malformed/dropped state frame, recover inventory
     /// exactly once through HTTP. This is a bootstrap safety net, never polling.
     func scheduleInitialStateRecovery(_ connection: PadConnection) {
-        guard !hasReceivedRealtimeState, initialStateRecoveryWorker == nil else { return }
+        guard !inventoryComplete, !hasReceivedRealtimeState, initialStateRecoveryWorker == nil else { return }
         initialStateRecoveryWorker = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.initialStateRecoveryWorker = nil }
@@ -2357,17 +2388,66 @@ final class PadWorkspace {
         }
     }
 
+    func restoreInventory(_ connection: PadConnection) async {
+        guard let scope = connection.inventoryScope, restoredScope != scope else { return }
+        if restoredScope != nil { clearInventory() }
+        let generation = inventoryGeneration
+        do {
+            let cached = try await ClientInventoryStore.shared.load(scope: scope)
+            guard generation == inventoryGeneration, connection.inventoryScope == scope,
+                  !hasReceivedRealtimeState else { return }
+            restoredScope = scope
+            guard let cached else { return }
+            try applyInventory(cached)
+            hasReceivedRealtimeState = false
+        } catch {
+            ClientFailureDiagnostics.log(error, operation: "inventory.restore")
+        }
+    }
+
+    func clearInventory() {
+        restoredScope = nil
+        needsInventoryReset = false
+        inventoryGeneration += 1
+        selection = nil
+        timelineRepository = ClientTimelineRepository(capacity: 48)
+        projects = []; sessions = []; tasks = []
+        recordedFormalMessageActivityBySession = [:]
+        submittedReadSequences = [:]
+        inventoryComplete = false
+        hasReceivedRealtimeState = false
+        realtimeStateRevision = 0
+        rebuildGroups()
+    }
+
+    func receiveInventory(_ delta: ClientInventoryDelta, connection: PadConnection) async throws {
+        let previous = realtimeStateRevision
+        let removed = delta.reset ? Set(sessionsByID.keys).subtracting(delta.upserts.sessions.map(\.id))
+                                  : Set(delta.deletes.sessions)
+        try applyInventory(delta)
+        for id in removed { timelineRepository.remove(id) }
+        guard let scope = connection.inventoryScope, delta.reset || previous != delta.revision else { return }
+        restoredScope = scope
+        if !removed.isEmpty { await connection.discardMessages(removed, scope: scope) }
+        guard connection.inventoryScope == scope, delta.reset || !needsInventoryReset else { return }
+        do {
+            try await ClientInventoryStore.shared.apply(delta, scope: scope)
+            if restoredScope == scope { needsInventoryReset = false }
+        } catch {
+            ClientFailureDiagnostics.log(error, operation: "inventory.commit")
+            // SQLite rolled back both rows and cursor. Rebase on the next stream.
+            if restoredScope == scope { needsInventoryReset = true }
+        }
+    }
+
     func applyInventory(_ delta: ClientInventoryDelta) throws {
         try delta.validate(after: realtimeStateRevision)
         inventoryGeneration += 1
-        if let cursors = delta.cursors {
-            projectCursor = cursors.projects
-            taskCursor = cursors.tasks
-            sessionCursor = cursors.sessions
-        }
+        inventoryComplete = true
         hasReceivedRealtimeState = true
         initialStateRecoveryWorker?.cancel()
         realtimeStateRevision = delta.revision
+        if applySessionUpdates(delta) { return }
         let nextProjects = delta.applying(\.projects, removing: \.projects, to: projects)
         let nextTasks = delta.applying(\.tasks, removing: \.tasks, to: tasks)
         let nextSessions = delta.applying(\.sessions, removing: \.sessions, to: sessions)
@@ -2375,7 +2455,8 @@ final class PadWorkspace {
         if let nextProjects { projects = nextProjects }
         if let nextTasks { tasks = nextTasks }
         if let nextSessions { sessions = nextSessions }
-        if let selection, delta.deletes.sessions.contains(selection) {
+        if let selection, delta.deletes.sessions.contains(selection)
+            || (delta.reset && !sessions.contains(where: { $0.id == selection || $0.logicalSessionId == selection })) {
             clearSelectionState()
             self.selection = nil
         }
@@ -2400,11 +2481,11 @@ final class PadWorkspace {
         let projectsChanged = projects != snapshot.projects
         let tasksChanged = tasks != snapshot.tasks
         let sessionsChanged = sessions != snapshot.sessions
-        let needsGroups = projectsChanged || tasksChanged || sessionsChanged || sessionCursor != nil
+        let needsGroups = projectsChanged || tasksChanged || sessionsChanged || !inventoryComplete
         if projectsChanged { projects = snapshot.projects }
         if tasksChanged { tasks = snapshot.tasks }
         if sessionsChanged { sessions = snapshot.sessions }
-        projectCursor = nil; taskCursor = nil; sessionCursor = nil
+        inventoryComplete = true
         if needsGroups { rebuildGroups() }
     }
 
@@ -2470,34 +2551,14 @@ final class PadWorkspace {
         projects[index].applyMaintenanceBranch(branch)
     }
 
-    func inventory(_ connection: PadConnection, more: Bool = false) async {
-        guard !inventoryLoading, connection.connected else { return }
+    func inventory(_ connection: PadConnection) async {
+        // Live writes are reflected by the revision stream. HTTP is only for
+        // bootstrap or recovery, never a second read after every receipt.
+        guard !inventoryLoading, connection.connected, !(realtimeConnected && hasReceivedRealtimeState) else { return }
         inventoryLoading = true
         defer { inventoryLoading = false }
-        let scope = presentationScope(connection)
         await connection.perform(independent: true) {
-            inventoryGeneration += 1
-            let generation = inventoryGeneration
-            let api = ClientInventory(transport: try await connection.transport())
-            if !more || projectCursor != nil {
-                let page = try await api.projects(cursor: more ? projectCursor : nil)
-                guard generation == inventoryGeneration, !Task.isCancelled, presentationScope(connection) == scope else { return }
-                projects = Self.merge(more ? projects : [], page.items)
-                projectCursor = page.nextCursor
-            }
-            if !more || taskCursor != nil {
-                let page = try await api.workerSessions(cursor: more ? taskCursor : nil)
-                guard generation == inventoryGeneration, !Task.isCancelled, presentationScope(connection) == scope else { return }
-                tasks = Self.merge(more ? tasks : [], page.items)
-                taskCursor = page.nextCursor
-            }
-            if !more || sessionCursor != nil {
-                let page = try await api.sessions(cursor: more ? sessionCursor : nil)
-                guard generation == inventoryGeneration, !Task.isCancelled, presentationScope(connection) == scope else { return }
-                sessions = Self.merge(more ? sessions : [], page.items)
-                sessionCursor = page.nextCursor
-            }
-            rebuildGroups()
+            try await refreshInventory(connection)
         }
     }
 
@@ -2520,7 +2581,56 @@ final class PadWorkspace {
         return session
     }
 
+    // Most pushes update an existing worker or discussion. A membership,
+    // binding or sort change still goes through the full projection.
+    private func applySessionUpdates(_ delta: ClientInventoryDelta) -> Bool {
+        guard !delta.reset, delta.deletes.sessions.isEmpty, delta.deletes.tasks.isEmpty,
+              delta.deletes.projects.isEmpty, delta.upserts.projects.isEmpty,
+              delta.upserts.tasks.allSatisfy({ shortcutTaskByID[$0.id] == $0 }),
+              modeReceipts.isEmpty else { return false }
+        for row in delta.upserts.sessions {
+            guard let old = sessionsByID[row.id], let index = sessionOffsets[row.id],
+                  sessions.indices.contains(index), sessions[index].id == row.id,
+                  old.projectId != nil, old.projectId == row.projectId, old.title == row.title,
+                  old.workerSessionId == row.workerSessionId, old.logicalSessionId == row.logicalSessionId,
+                  old.parentLogicalSessionId == row.parentLogicalSessionId, old.lifecycleState == row.lifecycleState,
+                  old.sessionKind == row.sessionKind, old.sessionPurpose == row.sessionPurpose,
+                  old.archived == row.archived, old.lastMessageAt == row.lastMessageAt,
+                  old.updatedAt == row.updatedAt || row.lastMessageAt != nil || row.sessionKind == "projectChat",
+                  old.processingSource == row.processingSource,
+                  old.sessionPurpose == .ordinary || old.sessionPurpose == nil else { return false }
+        }
+        for row in delta.upserts.sessions {
+            guard let index = sessionOffsets[row.id], let project = row.projectId, sessions[index] != row else { continue }
+            sessions[index] = row
+            sessionsByID[row.id] = row
+            if row.sessionKind == "projectChat",
+               let i = discussionsByProject[project]?.firstIndex(where: { $0.id == row.id }) {
+                discussionsByProject[project]?[i] = row
+            }
+            updateUnread(row)
+            if let worker = row.workerSessionId, let task = shortcutTaskByID[worker],
+               activitySession(for: task)?.id == row.id {
+                let previous = activityByWorkerSessionID[worker]
+                let activity = TaskSessionActivity.resolve(hasBinding: true,
+                    sessionExecutionStatus: row.executionStatus, taskExecutionStatus: task.executionStatus)
+                executionByWorkerSessionID[worker] = row.executionStatus
+                if previous != activity {
+                    activityByWorkerSessionID[worker] = activity
+                    if previous == .processing { processingCountByProject[project, default: 0] -= 1 }
+                    if activity == .processing { processingCountByProject[project, default: 0] += 1 }
+                    if processingCountByProject[project, default: 0] > 0 { processingProjectIDs.insert(project) }
+                    else { processingProjectIDs.remove(project) }
+                }
+            }
+        }
+        return true
+    }
+
     func rebuildGroups() {
+        outlineRevision &+= 1
+        sessionOffsets = Dictionary(sessions.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { _, last in last })
+        processingCountByProject.removeAll(keepingCapacity: true)
         // Also filter tasks whose bound currentSessionId is known unavailable (session was archived by effectiveSessionArchivedSQL).
         sessionsByID = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         if !modeReceipts.isEmpty {
@@ -2540,7 +2650,7 @@ final class PadWorkspace {
         tasksByProject = Dictionary(grouping: tasks.filter { task in
             guard (task.sessionPurpose ?? .ordinary) == .ordinary, !task.archived else { return false }
             if let rowID = task.currentSessionId, !rowID.isEmpty,
-               sessionCursor == nil && activitySession(for: task) == nil {
+               activitySession(for: task) == nil {
                 return false
             }
             return true
@@ -2589,6 +2699,7 @@ final class PadWorkspace {
             activity[task.id] = resolved
             if resolved == .processing {
                 processing.insert(task.projectId)
+                processingCountByProject[task.projectId, default: 0] += 1
             }
         }
         if latestSessionActivityByProject != latestByProject { latestSessionActivityByProject = latestByProject }
@@ -2600,13 +2711,27 @@ final class PadWorkspace {
         rebuildUnread()
     }
 
+    private func updateUnread(_ row: ClientSession) {
+        let unread = isUnread(row)
+        guard unreadSessionIDs.contains(row.id) != unread else { return }
+        guard let project = row.projectId else { rebuildUnread(); return }
+        if unread { unreadSessionIDs.insert(row.id) } else { unreadSessionIDs.remove(row.id) }
+        unreadCountByProject[project, default: 0] += unread ? 1 : -1
+        if unreadCountByProject[project, default: 0] > 0 { unreadProjectIDs.insert(project) }
+        else { unreadProjectIDs.remove(project) }
+    }
+
     private func rebuildUnread() {
+        unreadCountByProject.removeAll(keepingCapacity: true)
         var unreadSessions: Set<String> = []
         var unreadProjects: Set<String> = []
         var independent = false
         for session in sessions where session.sessionPurpose != .coordinationShadow && isUnread(session) {
             unreadSessions.insert(session.id)
-            if let projectID = session.projectId { unreadProjects.insert(projectID) } else { independent = true }
+            if let projectID = session.projectId {
+                unreadProjects.insert(projectID)
+                unreadCountByProject[projectID, default: 0] += 1
+            } else { independent = true }
         }
         if unreadSessionIDs != unreadSessions { unreadSessionIDs = unreadSessions }
         if unreadProjectIDs != unreadProjects { unreadProjectIDs = unreadProjects }
@@ -2634,13 +2759,13 @@ final class PadWorkspace {
             readReceiptScope = scope
             submittedReadSequences = [:]
         }
-        guard isActive, let id, let session = sessionsByID[id],
+        guard connection.canWriteWorkspace, isActive, let id, let session = sessionsByID[id],
               let sequence = SessionReadAttention.sequenceForOpenedSession(
                   lastAgentMessageSequence: session.lastAgentMessageSequence,
                   lastReadMessageSequence: session.lastReadMessageSequence,
                   alreadySubmittedSequence: submittedReadSequences[id]) else { return }
         submittedReadSequences[id] = sequence
-        rebuildUnread()
+        updateUnread(session)
         Task { [weak self] in
             do {
                 let api = ClientSessionAPI(transport: try await connection.transport())
@@ -2648,13 +2773,13 @@ final class PadWorkspace {
             } catch {
                 guard let self, self.submittedReadSequences[id] == sequence, self.readReceiptScope == scope else { return }
                 self.submittedReadSequences[id] = nil
-                self.rebuildUnread()
+                if let row = self.sessionsByID[id] { self.updateUnread(row) }
             }
         }
     }
 
     func sessionIsKnownUnavailable(_ id: String) -> Bool {
-        sessionCursor == nil && sessionsByID[id] == nil
+        inventoryComplete && sessionsByID[id] == nil
     }
 
     static func merge<T: Identifiable>(_ old: [T], _ new: [T]) -> [T] where T.ID == String {
@@ -2718,7 +2843,7 @@ final class PadWorkspace {
     }
 
     func load(_ connection: PadConnection, older: Bool = false) async {
-        guard let id = selection else { return }
+        guard let id = selection, connection.canWriteWorkspace else { return }
         synchronizeTimelineAuthorityScope(connection)
         let expectedAuthorityScope = authorityScope(connection)
         let operation: PadConversationReadOperation = older ? .history : .messages
@@ -2839,7 +2964,7 @@ final class PadWorkspace {
     /// View-owned, cancellable presentation reads. No inventory traversal or
     /// send readiness work is scheduled here; each endpoint can finish independently.
     func loadPresentation(_ connection: PadConnection) async {
-        guard let id = selection, connection.connected else { return }
+        guard let id = selection, connection.canWriteWorkspace else { return }
         let scope = presentationScope(connection)
         let generation = timelineGeneration
         do {
@@ -2874,7 +2999,7 @@ final class PadWorkspace {
     }
 
     func sendControlEnabled(_ connection: PadConnection, sessionID: String) -> Bool {
-        selection == sessionID && connection.connected && connection.networkAvailable
+        selection == sessionID && connection.canWriteWorkspace
             && connection.recoveryBlockedMessage == nil && !connection.busy
             && pending == nil && !outboxSaving && capabilities?.send.available == true
             && importingImagesForSession != sessionID
@@ -3037,7 +3162,7 @@ final class PadWorkspace {
 
     func command(_ connection: PadConnection, schedule: ClientMessageSchedule? = nil,
                  confirmation: CommandConfirmation? = nil, suggestedReply: String? = nil, expectedSessionID: String? = nil) async {
-        guard expectedSessionID == nil || selection == expectedSessionID else { return }
+        guard connection.canWriteWorkspace, expectedSessionID == nil || selection == expectedSessionID else { return }
         if let confirmation, !confirmationMatches(confirmation, connection: connection) {
             commandConfirmation = nil
             status = "命令、草稿或连接已变化，请重新发送并确认。"
@@ -3155,10 +3280,6 @@ final class PadWorkspace {
             if pending?.requestID == command.requestID { settle(receipt) }
             if schedule != nil, receipt.status == "accepted" { status = "定时消息已创建，可在自动化页面查看。" }
         }
-        if pending == nil {
-            inventoryDirty = true
-            scheduleRefresh(connection)
-        }
     }
 
     func sendSuggestedReply(_ connection: PadConnection, sessionID: String, text: String) async {
@@ -3223,11 +3344,7 @@ final class PadWorkspace {
             let receipt = try await api.receipt(requestId: key.requestID)
             guard !Task.isCancelled, reconciliationKey(connection) == key else { return false }
             settle(receipt)
-            if pending == nil {
-                inventoryDirty = true
-                scheduleRefresh(connection)
-                return false
-            }
+            if pending == nil { return false }
         } catch is CancellationError {
             return false
         } catch {
@@ -3277,7 +3394,6 @@ final class PadWorkspace {
                 if selection == draftSessionID { scrollRequest += 1 }
             }
             status = ""
-            inventoryDirty = true
             forgetPending()
         } else if receipt.status == "accepted" || receipt.status == "stop_requested" {
             if receipt.kind == "send" {

@@ -27,11 +27,11 @@ extension PadWorkspace {
 
     func selectedCapabilityKey(_ connection: PadConnection) -> String {
         // Actions such as stopping the current turn change while running.
-        "\(selection ?? "")|\(timelineGeneration)|\(connection.serverID)|\(connection.address)|\(connection.deviceID ?? "")|\(connection.connected)|\(connection.recoveryRevision)|\(capabilityRefreshRevision)|\(selectedSessionIsRunning)"
+        "\(selection ?? "")|\(timelineGeneration)|\(connection.serverID)|\(connection.address)|\(connection.deviceID ?? "")|\(connection.canWriteWorkspace)|\(connection.recoveryRevision)|\(capabilityRefreshRevision)|\(selectedSessionIsRunning)"
     }
 
     func refreshSelectedCapabilities(_ connection: PadConnection) async {
-        guard let selected = selection, connection.connected else { return }
+        guard let selected = selection, connection.canWriteWorkspace else { return }
         let key = selectedCapabilityKey(connection)
         guard verifiedCapabilityKey != key, capabilityRequestKey != key else { return }
         let token = UUID()
@@ -84,7 +84,7 @@ extension PadWorkspace {
     func stopControlEnabled(_ connection: PadConnection) -> Bool {
         // A capability snapshot can predate the active turn. The host authorizes
         // the interrupt for this exact turn when it receives the command.
-        connection.connected && syncActiveTurnID != nil && selectedSessionIsRunning
+        connection.canWriteWorkspace && syncActiveTurnID != nil && selectedSessionIsRunning
             && syncStoppingTurnID == nil && !stopSubmissionInFlight
     }
 
@@ -128,6 +128,8 @@ extension PadWorkspace {
         prepareTimelineScope(connection)
         guard !Task.isCancelled else { return }
         synchronizeTimelineAuthorityScope(connection)
+        await restoreInventory(connection)
+        guard !Task.isCancelled else { return }
         let generation = UUID()
         let connectionRevision = connection.recoveryRevision
         refreshWorker?.cancel(); refreshWorker = nil
@@ -167,7 +169,7 @@ extension PadWorkspace {
                 #endif
                 for try await update in api.subscribeRealtime(
                     sessionId: nil,
-                    stateRevision: realtimeStateRevision,
+                    stateRevision: needsInventoryReset ? 0 : realtimeStateRevision,
                     backgroundTimelineLimit: 0,
                     timelineCoalescing: true,
                     automationCursor: automationCursor
@@ -217,7 +219,10 @@ extension PadWorkspace {
                         // refresh, independent of cached timeline readiness.
                         capabilityRefreshRevision &+= 1
                     case .inventory(let delta):
-                        try applyInventory(delta)
+                        try await receiveInventory(delta, connection: connection)
+                        guard !Task.isCancelled, realtimeGeneration == generation,
+                              connection.recoveryRevision == connectionRevision else { return }
+                        connection.streamInterrupted = false
                         if let selected = selection, let row = sessionsByID[selected],
                            let target = row.syncRevision, let handle = syncHandle {
                             await handle.catchUp(to: target)
@@ -229,6 +234,7 @@ extension PadWorkspace {
                         let previousStatus = selected.flatMap { sessionsByID[$0]?.executionStatus }
                         let previousRevision = realtimeStateRevision
                         applyRealtimeState(snapshot)
+                        connection.streamInterrupted = false
                         if snapshot.revision > previousRevision, let selected, selected == selection,
                            let current = sessionsByID[selected]?.executionStatus,
                            current != previousStatus,
@@ -276,6 +282,7 @@ extension PadWorkspace {
                 realtimeConnected = false
                 realtimePausedAt = Date()
                 if connection.stopRecoveryIfUnauthorized(error) {
+                    clearInventory()
                     realtimeReconnectFailed = true
                     return
                 }
@@ -290,6 +297,9 @@ extension PadWorkspace {
                     return
                 }
             }
+            guard !Task.isCancelled, realtimeGeneration == generation,
+                  connection.recoveryRevision == connectionRevision else { return }
+            connection.streamInterrupted = true
             failures = min(failures + 1, 5)
             consecutiveTransportFailures = suspectedStalledChannel ? min(consecutiveTransportFailures + 1, 2) : 0
             let rebuilt = await connection.invalidateFailedRealtimeTransport(force: consecutiveTransportFailures >= 2)
@@ -320,6 +330,7 @@ extension PadWorkspace {
                     guard realtimeGeneration == generation, connection.recoveryRevision == connectionRevision else { return }
                     failures = 0
                     consecutiveTransportFailures = 0
+                    connection.streamInterrupted = false
                     liveStatus = "兼容模式实时连接正常"
                     realtimeConnected = true
                     realtimeReconnectFailed = false
@@ -333,6 +344,7 @@ extension PadWorkspace {
                 guard !Task.isCancelled, realtimeGeneration == generation,
                       connection.recoveryRevision == connectionRevision else { return }
                 if connection.stopRecoveryIfUnauthorized(error) {
+                    clearInventory()
                     realtimeReconnectFailed = true
                     return
                 }
@@ -340,6 +352,9 @@ extension PadWorkspace {
                 suspectedStalledChannel = Self.realtimeFailureSuggestsStalledChannel(error)
                 if suspectedStalledChannel, await connection.tryAlternateRoute() { return }
             }
+            guard !Task.isCancelled, realtimeGeneration == generation,
+                  connection.recoveryRevision == connectionRevision else { return }
+            connection.streamInterrupted = true
             failures = min(failures + 1, 5)
             consecutiveTransportFailures = suspectedStalledChannel ? min(consecutiveTransportFailures + 1, 2) : 0
             _ = await connection.invalidateFailedRealtimeTransport(force: consecutiveTransportFailures >= 2)
@@ -366,8 +381,7 @@ extension PadWorkspace {
             defer { if realtimeGeneration == generation { refreshWorker = nil } }
             while !Task.isCancelled && connection.connected && inventoryDirty {
                 do {
-                    let pages = max(1, (projects.count + 49) / 50) + max(1, (tasks.count + 49) / 50) + max(1, (sessions.count + 49) / 50)
-                    try await Task.sleep(for: .milliseconds(max(500, (pages + 2) * 150)))
+                    try await Task.sleep(for: .milliseconds(500))
                     if connection.busy { continue }
                     inventoryDirty = false
                     try await refreshInventory(connection)
@@ -382,42 +396,22 @@ extension PadWorkspace {
         }
     }
 
-    private func refreshInventory(_ connection: PadConnection) async throws {
-        let transport = try await connection.transport()
+    /// HTTP reads never advance the stream checkpoint. Publish only after all
+    /// pages arrive, and never replace a newer push or another host's state.
+    func refreshInventory(_ connection: PadConnection) async throws {
+        let scope = connection.automationNotificationScope
         inventoryGeneration += 1
         let generation = inventoryGeneration
-        let api = ClientInventory(transport: transport)
-        // Re-read the loaded prefix, preserving pagination coverage and applying deletions.
-        var newProjects: [ClientProject] = [], newTasks: [ClientWorkerSession] = [], newSessions: [ClientSession] = []
-        var nextProjectCursor: String?, tc: String?, sc: String?
-        var requests = 0
-        let projectBudget = max(1, (projects.count + 49) / 50) + 2
-        let taskBudget = max(1, (tasks.count + 49) / 50) + 2
-        let sessionBudget = max(1, (sessions.count + 49) / 50) + 2
-        repeat {
-            requests += 1; guard requests <= projectBudget else { throw ClientConnectionError.invalidResponse }
-            let page = try await api.projects(cursor: nextProjectCursor); newProjects = Self.merge(newProjects, page.items); nextProjectCursor = page.nextCursor
-        }
-        while nextProjectCursor != nil && newProjects.count < max(50, projects.count)
-        requests = 0
-        repeat {
-            requests += 1; guard requests <= taskBudget else { throw ClientConnectionError.invalidResponse }
-            let page = try await api.workerSessions(cursor: tc); newTasks = Self.merge(newTasks, page.items); tc = page.nextCursor
-        }
-        while tc != nil && newTasks.count < max(50, tasks.count)
-        requests = 0
-        repeat {
-            requests += 1; guard requests <= sessionBudget else { throw ClientConnectionError.invalidResponse }
-            let page = try await api.sessions(cursor: sc); newSessions = Self.merge(newSessions, page.items); sc = page.nextCursor
-        }
-        while sc != nil && newSessions.count < max(50, sessions.count)
+        let api = ClientInventory(transport: try await connection.transport())
+        let rows = try await api.completeInventory()
         try Task.checkCancellation()
-        guard generation == inventoryGeneration else { inventoryDirty = true; return }
-        let changed = projects != newProjects || tasks != newTasks || sessions != newSessions
-        if projects != newProjects { projects = newProjects }
-        if tasks != newTasks { tasks = newTasks }
-        if sessions != newSessions { sessions = newSessions }
-        projectCursor = nextProjectCursor; taskCursor = tc; sessionCursor = sc
-        if changed { rebuildGroups() }
+        guard generation == inventoryGeneration, scope == connection.automationNotificationScope,
+              connection.connected else { return }
+        inventoryComplete = true
+        guard projects != rows.projects || tasks != rows.tasks || sessions != rows.sessions else { return }
+        projects = rows.projects
+        tasks = rows.tasks
+        sessions = rows.sessions
+        rebuildGroups()
     }
 }

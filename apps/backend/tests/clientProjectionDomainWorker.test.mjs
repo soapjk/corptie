@@ -230,7 +230,7 @@ test("active thread lookup uses the bound provider and skips archived sessions",
   assert.equal(await f.store.hasProviderActiveThread("other"), false);
 });
 
-test("mobile inventory resumes at the page cursor and removes an archived session", async t => {
+test("mobile inventory resumes at the committed revision and removes an archived session", async t => {
   const fixture = await clientProjectionFixture(t);
   const session = fixture.addSession("session:inventory", {sessionKind: "assistantChat", workerSessionId: null});
   const page = await fixture.store.readClientInventoryChanges(null);
@@ -265,4 +265,25 @@ test('repeated read acknowledgement creates no durable worker receipt', async t 
   assert.equal((await f.store.markSessionMessagesRead(id, sequence, true)).changed, true);
   assert.equal((await f.store.markSessionMessagesRead(id, sequence, true)).changed, false);
   assert.equal(count(), before + 1);
+});
+
+test("mobile inventory includes old discussions, large deltas and deletions without scrolling", async t => {
+  const f = await clientProjectionFixture(t);
+  const discussion = f.addSession("session:discussion", { sessionKind: "projectChat" });
+  const before = await f.store.readClientInventoryChanges(null);
+  for (let i = 0; i < 106; i++) f.addSession("session:personal" + i, { sessionKind: "assistantChat" });
+  const full = await f.store.readClientInventoryChanges(null);
+  assert.equal(full.reset, true);
+  assert.equal("cursors" in full, false);
+  assert.equal(full.upserts.sessions.length, 107);
+  assert.ok(full.upserts.sessions.some(row => row.sessionKind === "projectChat" && row.id === discussion.id));
+  const delta = await f.store.readClientInventoryChanges(before.revision);
+  assert.equal(delta.reset, false);
+  assert.equal(delta.upserts.sessions.length, 106);
+  f.seed.archiveSession("session:personal1", true);
+  const archive = await f.store.readClientInventoryChanges(full.revision);
+  assert.deepEqual(archive.deletes.sessions, ["session:personal1"]);
+  const reset = await f.store.readClientInventoryChanges(archive.revision + 100);
+  assert.equal(reset.upserts.sessions.length, 106);
+  assert.ok(reset.upserts.sessions.some(row => row.id === discussion.id));
 });

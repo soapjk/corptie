@@ -70,7 +70,7 @@ public struct ClientEvents: Sendable {
                                  URLQueryItem(name: "operationNotifications", value: "true"),
                                  URLQueryItem(name: "stateRevision", value: String(stateRevision)),
                                  URLQueryItem(name: "timelineRevision", value: String(timelineRevision))]
-                    if backgroundTimelineLimit == 0 && sessionId == nil { query.append(URLQueryItem(name: "inventoryMode", value: "paged")) }
+                    if backgroundTimelineLimit == 0 && sessionId == nil { query.append(URLQueryItem(name: "inventoryMode", value: "complete")) }
                     if let sessionId { query.append(URLQueryItem(name: "sessionId", value: sessionId)) }
                     query.append(URLQueryItem(name: "automationNotifications", value: "true"))
                     if let automationCursor { query.append(URLQueryItem(name: "automationCursor", value: automationCursor)) }
@@ -99,6 +99,7 @@ public struct ClientEvents: Sendable {
                         throw ClientConnectionError.invalidResponse
                     }
                     var parser = ServerSentEventParser()
+                    var inventory = InventoryAssembly()
                     var size = 0
                     for try await byte in bytes {
                         try Task.checkCancellation()
@@ -111,7 +112,9 @@ public struct ClientEvents: Sendable {
                             let update: ClientRealtimeUpdate
                             switch event.name {
                             case "stream-ready": update = .ready(try JSONDecoder().decode(ClientRealtimeReady.self, from: data))
-                            case "inventory-delta": update = .inventory(try JSONDecoder().decode(ClientInventoryDelta.self, from: data))
+                            case "inventory-delta", "inventory-part":
+                                guard let delta = try inventory.consume(data, partial: event.name == "inventory-part") else { continue }
+                                update = .inventory(delta)
                             case "state-snapshot": update = .state(try JSONDecoder().decode(ClientStateSnapshot.self, from: data))
                             case "user-decision-notice": update = .userDecisionNotice(try JSONDecoder().decode(ClientUserDecisionNotice.self, from: data))
                             case "operation-notice": update = .operationNotice(try JSONDecoder().decode(ClientVerificationNotice.self, from: data))
@@ -159,6 +162,31 @@ public struct ClientStateSnapshot: Decodable, Sendable {
     public let sessions: [ClientSession]
 }
 
+// A subscription owns its own assembly. Nothing is published until the last
+// ordered fragment arrives and the complete document decodes.
+struct InventoryAssembly {
+    private struct Part: Decodable { let offset, total: Int; let bytes: Data }
+    private var pending = Data()
+    private var total = 0
+
+    mutating func consume(_ data: Data, partial: Bool) throws -> ClientInventoryDelta? {
+        let decoder = JSONDecoder()
+        if !partial {
+            guard pending.isEmpty else { throw ClientConnectionError.invalidResponse }
+            return try decoder.decode(ClientInventoryDelta.self, from: data)
+        }
+        let part = try decoder.decode(Part.self, from: data)
+        guard part.offset == pending.count, !part.bytes.isEmpty, part.total > part.offset,
+              part.bytes.count <= part.total - part.offset, pending.isEmpty || total == part.total
+        else { throw ClientConnectionError.invalidResponse }
+        total = part.total
+        pending.append(part.bytes)
+        guard pending.count == total else { return nil }
+        defer { pending = Data() }
+        return try decoder.decode(ClientInventoryDelta.self, from: pending)
+    }
+}
+
 public struct ClientInventoryDelta: Decodable, Sendable {
     public struct Rows: Decodable, Sendable {
         public let projects: [ClientProject]
@@ -168,18 +196,33 @@ public struct ClientInventoryDelta: Decodable, Sendable {
     public struct Removed: Decodable, Sendable {
         public let projects, tasks, sessions: [String]
     }
-    public struct Cursors: Decodable, Sendable {
-        public let projects, tasks, sessions: String?
-    }
     public let baseRevision: Int?
     public let revision: Int
     public let reset: Bool
     public let upserts: Rows
     public let deletes: Removed
-    public let cursors: Cursors?
+    init(snapshot: ClientStateSnapshot) {
+        revision = snapshot.revision
+        baseRevision = nil
+        reset = true
+        upserts = Rows(projects: snapshot.projects, tasks: snapshot.tasks, sessions: snapshot.sessions)
+        deletes = Removed(projects: [], tasks: [], sessions: [])
+    }
+
+    private enum CodingKeys: String, CodingKey { case baseRevision, revision, reset, upserts, deletes, cursors }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        guard !values.contains(.cursors) else { throw ClientConnectionError.invalidResponse }
+        baseRevision = try values.decodeIfPresent(Int.self, forKey: .baseRevision)
+        revision = try values.decode(Int.self, forKey: .revision)
+        reset = try values.decode(Bool.self, forKey: .reset)
+        upserts = try values.decode(Rows.self, forKey: .upserts)
+        deletes = try values.decode(Removed.self, forKey: .deletes)
+    }
 
     public func validate(after revision: Int) throws {
-        guard reset || baseRevision == revision else { throw ClientConnectionError.invalidResponse }
+        guard self.revision >= 0, reset || (baseRevision == revision && self.revision >= revision) else { throw ClientConnectionError.invalidResponse }
     }
 
     /// Nil leaves an unaffected collection and its observation untouched.

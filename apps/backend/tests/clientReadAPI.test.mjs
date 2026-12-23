@@ -110,7 +110,8 @@ test('real Worker device inventory projects task deletion flags and authoritativ
  for(const status of ['deleting','delete_failed',null]){
   f.seed.db.run("UPDATE logical_sessions SET deletion_status=? WHERE session_kind='worker' AND logical_session_id=?",[status,f.task.id]);
   const projected=(await api.list('workerSessions',new URLSearchParams())).items.find(row=>row.id===f.task.id);
-  assert.equal(projected.deletionStatus,status);assert.equal(projected.hasPendingScheduledWake,true);
+  assert.equal(projected.deletionStatus,status);// Only live, non-deleting logical sessions are eligible for a wake.
+  assert.equal(projected.hasPendingScheduledWake,status === null);
  }
 });
 
@@ -156,7 +157,10 @@ test("desktop and device shortcuts follow the owning session without loading its
 test("archived device rows are paged as Sessions with their individual titles", async t => {
   const f = await clientProjectionFixture(t);
   const api = new ClientReadAPI(f.store);
-  for (const id of ["session:old", "session:older"]) f.addSession(id, {archived:true});
+  for (const id of ["session:old", "session:older"]) {
+    f.addSession(id, {sessionKind:"assistantChat"});
+    f.seed.archiveSession(id, true);
+  }
   f.addSession("session:active");
   const first = await api.list("sessions", new URLSearchParams("archived=true&limit=1"));
   assert.equal(first.items.length, 1);

@@ -41,7 +41,7 @@ struct CorptieMobileApp: App {
     }
     var body: some Scene {
         WindowGroup {
-            Group {
+            ZStack {
                 if runsStandardTimelineFixture {
                     #if DEBUG
                     PadStandardTimelineFixture()
@@ -62,10 +62,9 @@ struct CorptieMobileApp: App {
                     #else
                     Color.clear
                     #endif
-                } else if connection.connected {
-                    PadAppShell(connection: connection)
-                } else if !otherPairedHostIDs.isEmpty {
-                    PadOfflineProjects(primary: connection, hostIDs: otherPairedHostIDs)
+                } else if connection.connected || connection.inventoryScope != nil || !otherPairedHostIDs.isEmpty {
+                    PadHostWorkspace(connection: connection, hostIDs: otherPairedHostIDs)
+                        .id(connection.inventoryScope)
                 } else if connection.restoringConnection {
                     VStack(spacing: 20) {
                         CorptieStartupTie()
@@ -184,8 +183,23 @@ private final class AccountFixtureProtocol: URLProtocol, @unchecked Sendable {
 }
 #endif
 
-private struct PadOfflineProjects: View {
+/// Retain the same local state during a reconnect, never across identities.
+private struct PadHostWorkspace: View {
+    let connection: PadConnection
+    let hostIDs: [String]
     @State private var workspace = PadWorkspace()
+
+    var body: some View {
+        if connection.connected {
+            PadAppShell(connection: connection, workspace: workspace)
+        } else {
+            PadOfflineProjects(workspace: workspace, primary: connection, hostIDs: hostIDs)
+        }
+    }
+}
+
+private struct PadOfflineProjects: View {
+    let workspace: PadWorkspace
     @State private var showDevices = false
     let primary: PadConnection
     let hostIDs: [String]
@@ -206,11 +220,15 @@ private struct PadOfflineProjects: View {
         WorkspaceView(connection: primary, workspace: workspace, compactOpenSessionRequest: 0,
                       onOpenWorktrees: {}, openAutomation: { _, _ in }, offlineHostIDs: hostIDs)
             .environment(controls)
+            .task(id: primary.inventoryScope) { await workspace.restoreInventory(primary) }
             .safeAreaInset(edge: .top, spacing: 0) {
                 HStack {
                     if primary.restoringConnection {
                         ProgressView("正在恢复上次连接…")
                     } else {
+                        if primary.inventoryScope != nil {
+                            Label("离线只读", systemImage: "wifi.slash").font(.footnote).foregroundStyle(.secondary)
+                        }
                         Button("连接设备") { pairing = true }.buttonStyle(.corptieActionRow)
                     }
                     Spacer()
@@ -265,7 +283,12 @@ struct WorkspaceView: View {
     private var visibleDevices: [PadWorkspaceDevice] {
         guard let offlineHostIDs else { return connection.visibleWorkspaceDevices }
         let addresses = PadPairedHosts.shared.addresses
-        return offlineHostIDs.compactMap { id in
+        var devices: [PadWorkspaceDevice] = []
+        if connection.inventoryScope != nil, connection.showsCurrentDevice {
+            devices.append(PadWorkspaceDevice(id: PadWorkspaceDevice.key(connection.serverID),
+                name: connection.address, route: .current))
+        }
+        return devices + offlineHostIDs.compactMap { id in
             guard let address = addresses[id], connection.includesDevice(id) else { return nil }
             return PadWorkspaceDevice(id: PadWorkspaceDevice.key(id), name: address,
                                       route: .paired(serverID: id, fallback: nil))
@@ -316,7 +339,7 @@ struct WorkspaceView: View {
                 }
             }
             .onChange(of: readAcknowledgementKey(wide: wide), initial: true) { _, opened in
-                guard let opened, let current, current.id == opened.source else { return }
+                guard let opened, let current, current.ready, current.id == opened.source else { return }
                 current.workspace.acknowledgeOpenedSession(current.connection, isActive: opened.isActive)
             }
             .onChange(of: compactOpenSessionRequest) {
@@ -525,11 +548,11 @@ struct WorkspaceView: View {
             messageImages: source.images, onBack: compact ? {
                 if compactPath.last == page { compactPath.removeLast() }
             } : nil, onOpenDetail: compact ? {
-                if compactPath.last == page { compactPath.append(.detail(source.id, id)) }
+                if source.ready, compactPath.last == page { compactPath.append(.detail(source.id, id)) }
             } : nil, onOpenWorktrees: {
                 if source.isPrimary { onOpenWorktrees() }
                 else if source.connection.supportsHostManagement { source.controlTab = .worktrees }
-            }, openScheduledTask: source.connection.supportsAutomationList ? { automation(source, $0.id, $0) } : nil,
+            }, openScheduledTask: source.ready && source.connection.supportsAutomationList ? { automation(source, $0.id, $0) } : nil,
             navigationGesturesEnabled: navigationGesturesEnabled && (!compact || compactPath.last == page))
             .environment(source.controls)
             .environment(source.connection.projectCommands())
@@ -542,6 +565,7 @@ struct WorkspaceView: View {
             detailPresentation: source.details)
             .environment(source.controls)
             .environment(source.connection.projectCommands())
+            .disabled(!source.ready)
             .id(CompactWorkspacePage.detail(source.id, id))
     }
 
@@ -553,7 +577,7 @@ struct WorkspaceView: View {
     }
 
     private func readAcknowledgementKey(wide: Bool) -> ReadAcknowledgementKey? {
-        guard navigationGesturesEnabled, creationTarget == nil, let source = current,
+        guard navigationGesturesEnabled, creationTarget == nil, let source = current, source.ready,
               let id = source.workspace.selection,
               wide || compactPath.first == .conversation(source.id, id) else { return nil }
         return ReadAcknowledgementKey(source: source.id, sessionID: id,
@@ -773,9 +797,11 @@ struct ConversationView: View {
                     ToolbarItem(placement: .principal) {
                         phoneConversationTitle(title: info.title, session: info.session,
                                                scheduled: info.scheduled, showInfo: onOpenDetail)
+                            .disabled(!connection.canWriteWorkspace)
                     }
                     ToolbarItem(placement: .topBarTrailing) {
                         phoneConversationActions(title: info.title, showInfo: onOpenDetail)
+                            .disabled(!connection.canWriteWorkspace)
                     }
                     .sharedBackgroundVisibility(.hidden)
                 }
@@ -791,7 +817,7 @@ struct ConversationView: View {
                 if hasShadowHistory && !showsShadowHistoryInline {
                     shadowHistory(compact: true)
                 }
-                if workspace.capabilities?.readiness == "not_ready",
+                if connection.canWriteWorkspace, workspace.capabilities?.readiness == "not_ready",
                    workspace.capabilities?.preparation == true {
                     SessionPreparationNotice(sessionID: sessionID, api: {
                         ClientSessionPreparationAPI(transport: try await connection.transport(), route: .paired)
@@ -810,16 +836,22 @@ struct ConversationView: View {
         } jump: {
             jumpToLatestControl
         } actions: {
-            PadConversationShortcuts(connection: connection, workspace: workspace, sessionID: sessionID,
-                openScheduledTask: openScheduledTask,
-                quickMessageDragScope: quickMessageDragScope,
-                quickMessageSingleTap: { quickMessageHintRevision &+= 1 }, sendQuickMessage: sendQuickMessage)
-                .padding(.horizontal, 12)
+            if connection.canWriteWorkspace {
+                PadConversationShortcuts(connection: connection, workspace: workspace, sessionID: sessionID,
+                    openScheduledTask: openScheduledTask,
+                    quickMessageDragScope: quickMessageDragScope,
+                    quickMessageSingleTap: { quickMessageHintRevision &+= 1 }, sendQuickMessage: sendQuickMessage)
+                    .padding(.horizontal, 12)
+            }
         } editor: {
-            composer
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("conversation-composer")
-                .environment(\.padKeyboardViewport, keyboardViewport)
+            if connection.canWriteWorkspace {
+                composer
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("conversation-composer")
+                    .environment(\.padKeyboardViewport, keyboardViewport)
+            } else if !connection.connected || !connection.networkAvailable || workspace.realtimeReconnectFailed {
+                Label("离线只读", systemImage: "wifi.slash").font(.footnote).foregroundStyle(.secondary).padding(8)
+            }
         }
         .coordinateSpace(name: "conversation-viewport")
     }
@@ -899,7 +931,8 @@ struct ConversationView: View {
         }
         .overlay {
             if workspace.displayEntries.isEmpty && !showsShadowHistoryInline {
-                ConversationWelcomeContent(title: workspace.selectedTimelineReady ? "暂无消息" : "正在同步消息…",
+                ConversationWelcomeContent(title: !connection.canWriteWorkspace && !workspace.isLoadingDetail && !workspace.selectedTimelineReady
+                    ? "此会话未缓存，连接后可查看" : (workspace.selectedTimelineReady ? "暂无消息" : "正在同步消息…"),
                     symbol: workspace.selectedTimelineReady ? "text.bubble" : "arrow.triangle.2.circlepath")
                     .allowsHitTesting(false)
             }
@@ -913,7 +946,7 @@ struct ConversationView: View {
         }
         .background(WorkbenchCanvasSurface.color)
         .task(id: [connection.automationNotificationScope, connection.address, sessionID,
-                   String(connection.recoveryRevision), String(connection.connected), String(scenePhase == .active)]) {
+                   String(connection.recoveryRevision), String(connection.canWriteWorkspace), String(scenePhase == .active)]) {
             guard scenePhase == .active else { return }
             await workspace.observeSessionPage(connection, id: sessionID)
         }
@@ -997,7 +1030,7 @@ struct ConversationView: View {
                                ? start : nil,
                            canAdvance: PadProcessClockPolicy.canAdvance(
                                isActiveProcess: entryID == workspace.activeProcessEntryID,
-                               clientIsOnline: connection.connected,
+                               clientIsOnline: connection.canWriteWorkspace,
                                sessionExecutionStatus: workspace.syncExecutionStatus,
                                sceneIsActive: scenePhase == .active),
                            phaseState: phaseStates[entryID], changePhases: { state in
@@ -1055,7 +1088,7 @@ struct ConversationView: View {
                 expanded: expandedProcessEntryIDs.contains(entry.id) || (messages.first.map {
                     $0.type == "automationEvent" && workspace.automationDisclosures.contains(ConversationAutomationRow.detailKey($0.id))
                 } ?? false),
-                canRespond: workspace.capabilities?.collaborationConfirmation?.available == true, canFork: canFork,
+                canRespond: connection.canWriteWorkspace && workspace.capabilities?.collaborationConfirmation?.available == true, canFork: canFork,
                 executionTurn: ConversationExecutionTurn.resolve(entry, current: currentTurn), failureDetail: entry.processFailureDetail, replyState: entry.processReplyState,
                 replyStartedAt: workspace.processReplyBounds[entry.id]?.startedAt,
                 replyEndedAt: workspace.processReplyBounds[entry.id]?.endedAt)
@@ -1135,7 +1168,7 @@ struct ConversationView: View {
                             } else if message.presentationKind == .collaborationMessage
                                 || message.presentationKind == .collaborationConfirmation {
                                 PadCollaborationCard(message: message, connection: connection, sessionID: sessionID,
-                                    canRespond: workspace.capabilities?.collaborationConfirmation?.available == true,
+                                    canRespond: connection.canWriteWorkspace && workspace.capabilities?.collaborationConfirmation?.available == true,
                                     onSubmitted: {
                                         let revision = workspace.lastTimelineRevision
                                         await workspace.waitForRealtimeTimelineOrFallback(connection, after: revision)
@@ -1151,19 +1184,19 @@ struct ConversationView: View {
                                     onSubmitted: {
                                         let revision = workspace.lastTimelineRevision
                                         await workspace.waitForRealtimeTimelineOrFallback(connection, after: revision)
-                                    })
+                                    }).disabled(!connection.canWriteWorkspace)
                             } else if message.type == "choice" || message.type == "approval" {
                                 PadApprovalCard(message: message, connection: connection, sessionID: sessionID,
                                     onSubmitted: {
                                         let revision = workspace.lastTimelineRevision
                                         await workspace.waitForRealtimeTimelineOrFallback(connection, after: revision)
-                                    })
+                                    }).disabled(!connection.canWriteWorkspace)
                             } else if (message.type == "executionPlan" || message.type == "plan" || message.type == "executionChecklist"),
                                       let plan = message.executionPlan {
                                 PadExecutionPlanTimelineCard(plan: plan, laneWidth: width,
-                                    canEdit: workspace.canEditChecklist(plan, in: sessionID),
+                                    canEdit: connection.canWriteWorkspace && workspace.canEditChecklist(plan, in: sessionID),
                                     openAssignment: workspace.openChecklistAssignment, submit: { command in
-                                    guard workspace.canEditChecklist(plan, in: sessionID) else { throw ClientConnectionError.invalidResponse }
+                                    guard connection.canWriteWorkspace, workspace.canEditChecklist(plan, in: sessionID) else { throw ClientConnectionError.invalidResponse }
                                     _ = try await ClientExecutionChecklistAPI(transport: try await connection.transport(), route: .pairedDevice).update(logicalSessionID: plan.logicalSessionId, command: command)
                                 })
                             } else {
@@ -1171,22 +1204,22 @@ struct ConversationView: View {
                                     timelineEntryID: usesStandardTimeline ? id : nil,
                                     replyQuestion: message.replyAssociation.flatMap { workspace.replyQuestions[$0.replyToMessageId] },
                                     locateReply: locateReplyAction(message.replyAssociation), groupedMessages: entry.mediaItems, deliveryState: workspace.outgoingStates[message.id],
-                                    resend: workspace.outgoingStates[message.id] == "发送失败" ? {
+                                    resend: connection.canWriteWorkspace && workspace.outgoingStates[message.id] == "发送失败" ? {
                                         Task { await workspace.retryFailedMessage(connection, sessionID: sessionID, messageID: message.id) }
                                     } : nil,
-                                    canFork: workspace.capabilities?.fork?.available == true,
+                                    canFork: connection.canWriteWorkspace && workspace.capabilities?.fork?.available == true,
                                     laneWidth: width, connection: connection, sessionID: sessionID,
                                     resourceSessionID: workspace.detailSession(sessionID)?.logicalSessionId ?? sessionID,
                                     images: messageImages,
                                     openAttachment: { attachmentPreview = PadAttachmentPreview(sessionID: workspace.detailSession(sessionID)?.logicalSessionId ?? sessionID, image: $0) },
-                                    canSendSuggestedReply: !connection.busy && workspace.pending == nil
+                                    canSendSuggestedReply: connection.canWriteWorkspace && !connection.busy && workspace.pending == nil
                                         && workspace.capabilities?.send.available == true,
                                     sendSuggestedReply: { text in
                                         Task { await workspace.sendSuggestedReply(connection, sessionID: sessionID, text: text) }
-                                    }, delete: workspace.canDeleteUnreceivedMessage(message) ? {
+                                    }, delete: connection.canWriteWorkspace && workspace.canDeleteUnreceivedMessage(message) ? {
                                         Task { await workspace.deleteUnreceivedMessage(connection,
                                             sessionID: sessionID, messageID: message.id) }
-                                    } : nil, cancelQueued: workspace.capabilities?.cancelQueuedMessage == true
+                                    } : nil, cancelQueued: connection.canWriteWorkspace && workspace.capabilities?.cancelQueuedMessage == true
                                         && (message.cancellableQueuedMessageOperationID != nil || message.receiptWaitOperationId != nil) ? {
                                         Task { await workspace.cancelQueuedMessage(connection,
                                             sessionID: sessionID, messageID: message.id) }
@@ -1336,7 +1369,7 @@ struct ConversationView: View {
                 ScheduledWakeIcon(isActive: scenePhase == .active)
                     .accessibilityIdentifier("conversation-task-scheduled-wake")
             }
-            if let onOpenDetail {
+            if connection.canWriteWorkspace, let onOpenDetail {
                 Button(action: onOpenDetail) {
                     Image(systemName: "sidebar.right")
                         .font(.system(size: 16, weight: .medium))

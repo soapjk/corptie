@@ -98,6 +98,11 @@ export class ClientInventoryDatabase {
   }
 
   projectRows(kind, rows) {
+    if (rows.length > 100) {
+      const result = [];
+      for (let i = 0; i < rows.length; i += 100) result.push(...this.projectRows(kind, rows.slice(i, i + 100)));
+      return result;
+    }
     // One wake / read-cursor query per page instead of one per row.
     const context = { readVerificationPause:this.readVerificationPause,pendingWakeWorkerSessionIds: new Set(), messageCursors: new Map(), messageTimes: new Map() };
     if (kind === "workerSessions") context.hierarchySummaries = this.store.hierarchySummaries?.(rows.map(row => row.id));
@@ -127,26 +132,22 @@ export class ClientInventoryDatabase {
     const empty = () => ({projects: [], workerSessions: [], sessions: []});
     const result = {revision, baseRevision: after, reset: false, upserts: empty(), deletes: empty()};
     if (after !== null && after === revision) return result;
-    const initialPage = () => {
-      result.reset = true;
-      result.cursors = {};
-      for (const kind of Object.keys(result.upserts)) {
-        const page = this.list(kind, new URLSearchParams({limit: "50"}));
-        result.upserts[kind] = page.items;
-        result.cursors[kind] = page.nextCursor;
-      }
-      return result;
+    // One database worker read owns the entire baseline and its revision.
+    // HTTP page cursors must never become durable stream checkpoints.
+    const reset = () => {
+      const { projects, workerSessions, sessions } = this.realtimeSnapshot();
+      return { ...result, reset: true, upserts: { projects, workerSessions, sessions } };
     };
-    if (after === null || after > revision || after < this.store.oldestStateChangeRevision() - 1) return initialPage();
+    if (after === null || after > revision || after < this.store.oldestStateChangeRevision() - 1) return reset();
     const changes = this.store.stateChangesAfter(after);
     const kinds = {project: "projects", workerSession: "workerSessions", session: "sessions"};
     const ids = {projects: new Set(), workerSessions: new Set(), sessions: new Set()};
     for (const row of changes) {
-      if (row.entityType === "protocol") return initialPage();
+      if (row.entityType === "protocol") return reset();
       const kind = kinds[row.entityType];
       if (kind) ids[kind].add(row.entityId);
     }
-    if (Object.values(ids).some(group => group.size > 100)) return initialPage();
+
     for (const id of ids.sessions) {
       const page = this.store.listSessionPage({sessionId: id, limit: 1});
       if (page.items.length) result.upserts.sessions.push(page.items[0]);
@@ -154,17 +155,15 @@ export class ClientInventoryDatabase {
     }
     result.upserts.sessions = this.projectRows("sessions", result.upserts.sessions);
     if (ids.sessions.size) {
-      const placeholders = [...ids.sessions].map(() => "?").join(",");
-      for (const row of this.store.selectAll(`SELECT l.logical_session_id AS id FROM logical_sessions l WHERE ${activeWorkerSessionSQL} AND l.legacy_session_id IN (${placeholders})`, [...ids.sessions])) ids.workerSessions.add(row.id);
+      for (const row of this.store.selectAll(`SELECT l.logical_session_id AS id FROM logical_sessions l WHERE ${activeWorkerSessionSQL} AND l.legacy_session_id IN (SELECT value FROM json_each(?))`, [JSON.stringify([...ids.sessions])])) ids.workerSessions.add(row.id);
     }
     for (const kind of ["workerSessions", "projects"]) {
       if (!ids[kind].size) continue;
-      const placeholders = [...ids[kind]].map(() => "?").join(",");
       const query = kind === "projects"
         ? clientProjectSelect
         : `SELECT l.*,l.logical_session_id AS id FROM logical_sessions l WHERE ${activeWorkerSessionSQL}
             AND l.creation_state='ready' AND COALESCE(l.deletion_status,'') <> 'deleted'`;
-      const rows = this.store.selectAll(`${query} AND ${kind === "projects" ? "p.id" : "l.logical_session_id"} IN (${placeholders})`, [...ids[kind]]);
+      const rows = this.store.selectAll(`${query} AND ${kind === "projects" ? "p.id" : "l.logical_session_id"} IN (SELECT value FROM json_each(?))`, [JSON.stringify([...ids[kind]])]);
       result.upserts[kind] = this.projectRows(kind, rows);
       const visible = new Set(rows.map(row => row.id));
       result.deletes[kind] = [...ids[kind]].filter(id => !visible.has(id));

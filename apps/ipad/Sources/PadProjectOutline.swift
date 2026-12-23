@@ -49,7 +49,7 @@ final class PadOutlineDevice: Identifiable {
     var archiveLoaded = false
     var isPrimary: Bool { device.route == .current }
     var ready: Bool {
-        directoryOnly == nil && connection.connected && connection.networkAvailable && connection.recoveryBlockedMessage == nil &&
+        directoryOnly == nil && connection.canWriteWorkspace &&
             failure == nil && !workspace.realtimeReconnectFailed
     }
     func key(_ id: String) -> String { PadProjectOrder.key(device.id, id) }
@@ -196,6 +196,9 @@ struct PadDeviceRuntime: View {
                     } else { source.failure = connection.lanConnectionNotice }
                 }
             }
+            .task(id: connection.inventoryScope) {
+                if !connection.connected, source.directoryOnly == nil { await workspace.restoreInventory(connection) }
+            }
             .task(id: connection.connected) {
                 guard connection.connected else { return }
                 await connection.monitorNetwork()
@@ -264,7 +267,7 @@ private struct PadDeviceProjection: View {
     private struct Input: Equatable {
         let projects: [ClientProject]
         let tasks: [ClientWorkerSession]
-        let sessions: [ClientSession]
+        let outlineRevision: Int
         let archived: [ClientSession]
         let parents: Set<String>
         let cleanup: UInt64
@@ -281,7 +284,7 @@ private struct PadDeviceProjection: View {
             guard item.connection.automationNotificationScope == connection.automationNotificationScope, item.matchesDevice, item.phase != .ready else { return nil }
             return item.receipt?.sessionID
         })
-        return Input(projects: workspace.projects, tasks: workspace.tasks, sessions: workspace.sessions,
+        return Input(projects: workspace.projects, tasks: workspace.tasks, outlineRevision: workspace.outlineRevision,
             archived: source.archived, parents: source.expandedParents, cleanup: workspace.cleanup.revision,
             creating: pending, sort: sort, query: search, archive: archive,
             byTask: sort == .updated ? workspace.latestSessionActivityByTask : [:])
@@ -393,7 +396,7 @@ struct PadProjectOutline: View {
         if let selected = workbench.selected { return selected }
         return devices.first(where: \.ready)
     }
-    private var canReorder: Bool { sort == .standard && !showingArchived && !isSearching && focusedProject == nil }
+    private var canReorder: Bool { connection.canWriteWorkspace && sort == .standard && !showingArchived && !isSearching && focusedProject == nil }
     private var creationRows: [PadConversationCreation] {
         guard !showingArchived, !workspace.creations.isEmpty else { return [] }
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -529,20 +532,11 @@ struct PadProjectOutline: View {
             } else { groups }
             if devices.allSatisfy({ $0.rows.workerSessions.isEmpty && $0.rows.visibleChats.isEmpty &&
                 (isFlat || $0.rows.orderedProjects.isEmpty) && !$0.loading && $0.failure == nil &&
-                $0.workspace.sessionCursor == nil && (!showingArchived || $0.archiveLoaded || $0.directoryOnly != nil) }),
+                (!showingArchived || $0.archiveLoaded || $0.directoryOnly != nil) }),
                creationRows.isEmpty {
                 ContentUnavailableView(showingArchived ? PadL10n("没有归档会话") :
                     (hasSearch ? PadL10n("没有匹配的会话") : PadL10n("暂无任务会话")),
                     systemImage: hasSearch ? "magnifyingglass" : "bubble.left")
-            }
-            ForEach(devices) { source in
-                let inventory = source.workspace
-                if source.ready, inventory.projectCursor != nil || inventory.taskCursor != nil || inventory.sessionCursor != nil {
-                    Color.clear.frame(height: 16)
-                        .task(id: [inventory.projectCursor, inventory.taskCursor, inventory.sessionCursor]) {
-                            await inventory.inventory(source.connection, more: true)
-                        }
-                }
             }
         }
     }
@@ -1064,7 +1058,7 @@ private struct PadOutlineRow: View {
     }
 
     private func modifyChat(_ chat: ClientSession, title: String?) {
-        guard !modifyingChat else { return }
+        guard source.ready, !modifyingChat else { return }
         modifyingChat = true
         let name = title == nil ? "删除聊天" : "重命名聊天"
         Task { @MainActor in
@@ -1205,7 +1199,7 @@ private struct PadOutlineRow: View {
 
     private func phoneProjectIcon(_ project: ClientProject, size: CGFloat) -> some View {
         PadProjectAvatar(project: project, size: size, image: projectAvatars.image(for: project), style: .projectCircle)
-            .onChange(of: project.updatedAt, initial: true) { if source.directoryOnly == nil { projectAvatars.ensure(project, connection: connection) } }
+            .onChange(of: project.updatedAt, initial: true) { if source.ready { projectAvatars.ensure(project, connection: connection) } }
     }
 
     @ViewBuilder private func phoneTimestamp(_ date: Date?) -> some View {
@@ -1301,8 +1295,9 @@ private struct PadOutlineRow: View {
 
     // MARK: Project group
 
-    @ViewBuilder private func workerRow(_ session: ClientSession, grouped: Bool, showsSeparator: Bool,
+    @ViewBuilder private func workerRow(_ item: ClientSession, grouped: Bool, showsSeparator: Bool,
                                         nextDepth: Int? = nil) -> some View {
+        let session = showingArchived ? item : workspace.sessionsByID[item.id] ?? item
         let layout = sessionListRow(session, grouped: grouped, showsSeparator: showsSeparator, nextDepth: nextDepth)
         // Open integration conversations directly, without ordinary task management actions.
         if (session.sessionPurpose ?? .ordinary) == .ordinary, let task = session.workerSessionId.flatMap({ taskMetadata[$0] }) {
@@ -1337,7 +1332,7 @@ private struct PadOutlineRow: View {
         .padding(.bottom, !isPhone && isExpanded && workersByProject[project.id] != nil
             ? PadOutlineMetrics.groupSpacing : 0)
         // Lazy project avatar fetch; the store dedups by (project, updatedAt) so re-appearance is free.
-        .onChange(of: project.updatedAt, initial: true) { if source.directoryOnly == nil { projectAvatars.ensure(project, connection: connection) } }
+        .onChange(of: project.updatedAt, initial: true) { if source.ready { projectAvatars.ensure(project, connection: connection) } }
     }
 
     private func projectHeader(_ project: ClientProject, isExpanded: Bool) -> some View {

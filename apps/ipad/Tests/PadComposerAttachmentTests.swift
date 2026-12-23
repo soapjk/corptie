@@ -182,6 +182,7 @@ struct PadComposerAttachmentTests {
         let workspace = PadWorkspace()
         try workspace.installCommandSession()
         let connection = PadConnection()
+        connection.connected = true
         workspace.drafts["session:a"] = "keep"
         workspace.draftImages["session:a"] = [.init(fileName: "image.png", data: png)]
         workspace.importingImagesForSession = "session:a"

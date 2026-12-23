@@ -15,7 +15,7 @@ extension PadWorkspace {
     private static let deliveryLog = Logger(subsystem: "com.corptie.mobile", category: "MessageDelivery")
 
     func deliveryKey(_ connection: PadConnection) -> String {
-        "\(connection.serverID)|\(connection.deviceID ?? "")|\(connection.connected)|\(connection.networkAvailable)|\(connection.recoveryBlockedMessage ?? "")|\(connection.recoveryRevision)|\(deliveryRevision)"
+        "\(connection.serverID)|\(connection.deviceID ?? "")|\(connection.canWriteWorkspace)|\(connection.recoveryRevision)|\(deliveryRevision)"
     }
 
     func scheduleMessageDelivery(_ connection: PadConnection) {
@@ -35,7 +35,7 @@ extension PadWorkspace {
                                 text: String, images: [ClientDraftImage], mentions: [ClientDraftMention],
                                 clearsDraft: Bool, voiceDraft: ComposerVoiceDraft? = nil, resumeQueueGeneration: Int? = nil,
                                 backgroundCreation: Bool = false) async -> Bool {
-        guard backgroundCreation || !outboxSaving, let deviceID = connection.deviceID, !connection.serverID.isEmpty else {
+        guard connection.canWriteWorkspace, backgroundCreation || !outboxSaving, let deviceID = connection.deviceID, !connection.serverID.isEmpty else {
             if !backgroundCreation { status = "尚未建立可信连接，消息仍保留在草稿中。" }
             return false
         }
@@ -119,6 +119,7 @@ extension PadWorkspace {
     }
 
     func retryFailedMessage(_ connection: PadConnection, sessionID: String, messageID: String) async {
+        guard connection.canWriteWorkspace else { return }
         guard let deviceID = connection.deviceID else { return }
         do {
             let message: ReliableOutgoingMessage
@@ -256,7 +257,7 @@ extension PadWorkspace {
                 continue
             }
             blockedSessions.insert(message.sessionID)
-            guard connection.connected, connection.networkAvailable, connection.recoveryBlockedMessage == nil else {
+            guard connection.canWriteWorkspace else {
                 projectReliableMessage(message, title: "已保存，等待发送")
                 continue
             }
@@ -327,8 +328,6 @@ extension PadWorkspace {
                 blockedSessions.remove(message.sessionID)
                 do { try await messageOutbox.remove(message.id) }
                 catch { Self.deliveryLog.error("Accepted message cleanup deferred: request=\(message.id, privacy: .public)") }
-                inventoryDirty = true
-                if messageDeliveryLifetime.isActive { scheduleRefresh(connection) }
                 // The message is already accepted. A queue error must never retry it.
                 if let pause = message.resumeQueueGeneration, connection.serverID == serverID,
                    connection.deviceID == deviceID, !stoppingSessions.contains(message.displaySessionID) {

@@ -110,7 +110,7 @@ struct PadConversationCreationPage: View {
     private var canSubmit: Bool {
         guard !loading, loadedScope == scope, provider != nil, primary.includesDevice(connection.serverID),
               target?.ready != false, parentIsAvailable, taskState?.draft.parentWorkerSessionId == parent?.logicalSessionId,
-              !importer.importing, !submitted, connection.connected, commands.matches(connection),
+              !importer.importing, !submitted, connection.canWriteWorkspace, commands.matches(connection),
               !commands.isBusy, prompt.utf16.count <= 16000,
               !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty else { return false }
         if taskState != nil {
@@ -322,7 +322,7 @@ struct PadConversationCreationPage: View {
         let sources = workbench?.devices.filter(\.ready) ?? []
         let choices = sources.map { source in
             DeviceProjectGroup(id: source.device.id, name: source.device.name, route: source.connection,
-                items: source.workspace.projects, cursor: source.workspace.projectCursor) { _, cursor in
+                items: source.workspace.projects, cursor: nil) { _, cursor in
                 let api = ClientInventory(transport: try await source.connection.transport())
                 return (source.connection, try await api.projects(cursor: cursor))
             } choose: { device, item in select(device, item.id, item.projectTitle, item.inventoryProject) }

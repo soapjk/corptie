@@ -91,13 +91,13 @@ final class PadEntityCommandState {
              backgroundCreation: Bool = false,
              canSubmit: () -> Bool = { true }, validate: ((ClientCommandReceipt) -> Bool)? = nil,
              send: (ClientSessionAPI, String) async throws -> ClientCommandReceipt) async -> ClientCommandReceipt? {
-        guard matches(connection), !isBusy else { return nil }
+        guard connection.canWriteWorkspace, matches(connection), !isBusy else { return nil }
         submitting = true; notice = ""
         defer { submitting = false }
         let requestID = UUID().uuidString
         do {
             let api = ClientSessionAPI(transport: try await connection.transport())
-            guard matches(connection), !Task.isCancelled, pending == nil, canSubmit() else { return nil }
+            guard connection.canWriteWorkspace, matches(connection), !Task.isCancelled, pending == nil, canSubmit() else { return nil }
             validateCompletion = validate
             pending = Pending(requestID: requestID, kind: kind, target: target, label: label,
                               backgroundCreation: backgroundCreation ? true : nil)
