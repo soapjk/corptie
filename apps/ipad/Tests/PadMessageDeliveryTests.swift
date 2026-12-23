@@ -18,6 +18,65 @@ struct PadMessageDeliveryTests {
         connection.serverID = "server"
         return connection
     }
+
+    @Test(arguments: [false, true])
+    func imageOnlySendClearsAnUntypedDraftOnlyAfterOutboxSave(saveFails: Bool) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        if saveFails { try Data().write(to: directory) }
+        let name = "image-only-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let outbox = ReliableMessageOutbox(directory: directory, key: SymmetricKey(size: .bits256))
+        let workspace = PadWorkspace(defaults: defaults, messageOutbox: outbox)
+        workspace.messageDeliveryLifetime.setActive(false)
+        let connection = try deletionConnection()
+        connection.connected = true
+        try workspace.installCommandSession()
+        workspace.capabilities = try JSONDecoder().decode(ClientSessionCapabilities.self, from: Data("""
+        {"schemaVersion":1,"sessionId":"session:a","readMessages":true,"send":{"available":true},
+         "stop":{"available":false},"sendImages":true,
+         "reliableMessages":{"version":1,"maximumAgeSeconds":604800,"messageIdentityVersion":2}}
+        """.utf8))
+        let image = ClientDraftImage(fileName: "photo.png", data: Data([1, 2, 3]))
+        workspace.draftImages["session:a"] = [image]
+        #expect(workspace.drafts["session:a"] == nil)
+
+        await workspace.command(connection, expectedSessionID: "session:a")
+
+        if saveFails {
+            #expect(workspace.unsavedOutgoingMessages.count == 1)
+            #expect(workspace.draftImages["session:a"]?.first?.id == image.id)
+            return
+        }
+        #expect(workspace.draftImages["session:a"]?.isEmpty == true)
+        #expect(workspace.drafts["session:a"] == "")
+        // A second tap on the now-empty composer must not enqueue the same photo again.
+        await workspace.command(connection, expectedSessionID: "session:a")
+        let records = try await outbox.all()
+        #expect(records.count == 1)
+        #expect(records.first?.text == "")
+        #expect(records.first?.images.map(\.data) == [image.data])
+    }
+
+    @Test func savingAnImageOnlySubmissionPreservesAReselectedPhoto() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outbox = ReliableMessageOutbox(directory: directory, key: SymmetricKey(size: .bits256))
+        let workspace = PadWorkspace(messageOutbox: outbox)
+        workspace.messageDeliveryLifetime.setActive(false)
+        let connection = try deletionConnection()
+        let submitted = ClientDraftImage(fileName: "photo.png", data: Data([1]))
+        let replacement = ClientDraftImage(fileName: submitted.fileName, data: submitted.data)
+        workspace.draftImages["session"] = [replacement]
+
+        await workspace.enqueueReliableMessage(connection, sessionID: "logical:session",
+            displaySessionID: "session", text: "", images: [submitted], mentions: [], clearsDraft: true)
+
+        #expect(try await outbox.all().count == 1)
+        #expect(workspace.draftImages["session"]?.first?.id == replacement.id)
+    }
+
     @Test func recordingsStayInTheirDraftUntilOneCombinedMessageIsSaved() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
