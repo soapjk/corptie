@@ -1461,7 +1461,7 @@ export class ArtifactService {
         403
       );
     }
-    if (task.deletion_status === "deleting") {
+    if (task.deletion_status) {
       throw artifactError("TASK_DELETION_IN_PROGRESS", "Cannot reference an Artifact while the Task is being deleted.", 409);
     }
     const owner = this.store.records.artifact.referenceTarget(workerSessionId);
@@ -1818,51 +1818,37 @@ export class ArtifactService {
     if (!["delete", "project", "retain"].includes(disposition)) {
       throw artifactError("TASK_ARTIFACT_DISPOSITION_INVALID", `Unsupported Artifact disposition: ${disposition}`, 400);
     }
+    const operation = contextInput.operationId && this.store.getWorkerSessionDeletionOperation(contextInput.operationId);
+    if (contextInput.operationId && (operation?.workerSessionId !== workerSessionId || operation.state !== "running"))
+      throw artifactError("TASK_DELETE_FORBIDDEN", "会话清理范围不匹配。", 403);
+    const selected = operation && new Set(operation.input.target.artifactIds);
     const artifacts = this.store.listWorkerSessionDeletionBlockingAssociations(workerSessionId).artifacts
-      .map(item => this.store.getArtifact(item.artifactId))
-      .filter(artifact => task.legacy_session_id && artifact?.boundSessionId === task.legacy_session_id
-        && artifact.scope === "session" && artifact.visibility === "session_private" && artifact.projectId === context.projectId
-        && (context.kind !== "parent_task_deletion" || context.artifactIds.includes(artifact.artifactId)));
+      .filter(item => (!selected || selected.has(item.artifactId)) && (disposition !== "delete" || !item.preserved));
+    if (disposition === "delete" && artifacts.some(item => item.writing))
+      throw artifactError("ARTIFACT_WRITE_IN_PROGRESS", "文件仍在写入。",409);
     return { workerSessionId, disposition, artifacts };
   }
 
   commitWorkerSessionDisposalDatabase(contextInput, workerSessionId, disposition) {
-    const plan = this.workerSessionDisposalPlanDatabase(contextInput, workerSessionId, disposition), context = this.context(contextInput);
     if (disposition === "project") throw new TypeError("Ownership relocation requires its file phases.");
-    if (disposition === "delete") for (const artifact of plan.artifacts) {
-      const updated = this.store.updateArtifact(artifact.artifactId, { status: "revoked", boundSessionId: null, updatedAt: this.clock() });
-      this.#indexArtifact(updated); this.#audit(context, artifact.artifactId, "artifact.revoked", { reason: "task_deleted", workerSessionId });
-    }
-    return { disposition, artifactIds: plan.artifacts.map(value => value.artifactId) };
+    const {artifacts} = this.workerSessionDisposalPlanDatabase(contextInput, workerSessionId, disposition);
+    const artifactIds = artifacts.map(item => item.artifactId);
+    if (disposition === "delete") for (const id of artifactIds) this.store.records.childArtifactCleanup.purge(workerSessionId,id);
+    return {disposition,artifactIds};
   }
 
-  async disposeBoundArtifactsForWorkerSessionDeletion(contextInput, workerSessionIdValue, disposition) {
-    const { workerSessionId, artifacts } = this.workerSessionDisposalPlanDatabase(contextInput, workerSessionIdValue, disposition);
-    const context = this.context(contextInput);
-    if (disposition === "retain") {
-      return { disposition, artifactIds: artifacts.map((artifact) => artifact.artifactId) };
+  async disposeBoundArtifactsForWorkerSessionDeletion(contextInput, workerSessionId, disposition) {
+    if (disposition !== "project") {
+      const result = this.store.runInTransaction(() => this.commitWorkerSessionDisposalDatabase(contextInput, workerSessionId, disposition));
+      if (disposition === "delete") await this.childCleanup.drain(workerSessionId);
+      return result;
     }
-    const updated = [];
-    for (const artifact of artifacts) {
-      const patch = disposition === "delete"
-        ? { status: "revoked", boundSessionId: null, updatedAt: this.clock() }
-        : {
-            visibility: "project_private", scope: "project",
-            boundSessionId: null, updatedAt: this.clock()
-          };
-      if (disposition === "project") await this.transferOwnership(contextInput, artifact.artifactId, {
-        scope: "project", expectedResourceVersion: artifact.resourceVersion,
-        idempotencyKey: `task-deletion:${workerSessionId}:${artifact.artifactId}:${artifact.resourceVersion}`
-      });
-      const next = disposition === "project" ? this.store.getArtifact(artifact.artifactId)
-        : this.store.updateArtifact(artifact.artifactId, patch);
-      this.#indexArtifact(next);
-      this.#audit(context, artifact.artifactId,
-        disposition === "delete" ? "artifact.revoked" : "artifact.moved_to_project",
-        { reason: "task_deleted", workerSessionId });
-      updated.push(artifact.artifactId);
-    }
-    return { disposition, artifactIds: updated };
+    const {artifacts} = this.workerSessionDisposalPlanDatabase(contextInput,workerSessionId,disposition);
+    for (const artifact of artifacts) await this.transferOwnership(contextInput, artifact.artifactId, {
+      scope:"project", expectedResourceVersion:artifact.resourceVersion,
+      idempotencyKey:`task-deletion:${workerSessionId}:${artifact.artifactId}:${artifact.resourceVersion}`
+    });
+    return {disposition,artifactIds:artifacts.map(item => item.artifactId)};
   }
 
   acknowledgePendingReference(contextInput, referenceId) {

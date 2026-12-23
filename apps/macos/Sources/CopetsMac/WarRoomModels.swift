@@ -382,7 +382,9 @@ struct CorptieWorkerSessionDeletionPlan: Codable, Equatable {
     let status: String
     let retryable: Bool
     let associatedSessionCount: Int
-    var associatedWorkerSessionIds: [String]? = nil
+    var selection: ClientDeletionSelection? = nil
+    var sharedWorktree: Bool? = nil
+    var preservedArtifactCount: Int? = nil
     var childWorkerSessionIds: [String]? = nil
     let artifacts: [CorptieWorkerSessionDeletionArtifact]?
     let worktree: CorptieWorkerSessionDeletionWorktree?

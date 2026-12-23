@@ -9,7 +9,7 @@ const fields = (value, names) => value && typeof value === "object" && !Array.is
 
 export function safePlanReason(plan) {
   if (plan.blockers.length || plan.risks.length) return plan.blockers[0]?.code ?? plan.risks[0]?.code ?? "INSPECTION_FAILED";
-  if (plan.associatedSessionCount !== 1 || plan.childWorkerSessionIds?.length || plan.associatedWorkerSessionIds?.length) return "RELATED_SESSIONS";
+  if (plan.sharedWorktree || plan.associatedSessionCount !== 1 || plan.childWorkerSessionIds?.length) return "RELATED_SESSIONS";
   if (plan.artifacts.length) return "ARTIFACT_ATTACHED";
   if (plan.recoveryAvailable || plan.status !== "safe") return "RESOURCE_BUSY";
   const tree = plan.inspection?.worktree;

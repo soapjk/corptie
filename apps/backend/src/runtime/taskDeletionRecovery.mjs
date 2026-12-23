@@ -7,6 +7,7 @@ import { assertGitBindingCurrent, assertTaskWorktree, maintenancePath } from './
 
 const fail = (code, message) => { throw Object.assign(new Error(message), { code, statusCode: 409, stage: 'worktree_recovery' }); };
 const identityKeys = ['rootDeviceId', 'rootInode', 'targetDeviceId', 'targetInode'];
+export const directoryKey = value => value && identityKeys.map(key => value[key]).join("/");
 export async function deletionDirectoryIdentity(path) {
   if (!path || resolve(path) !== path || dirname(path) === path) fail('TASK_DELETE_SCOPE_INVALID', '删除路径不是明确的专属目录。');
   let target;

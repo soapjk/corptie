@@ -173,8 +173,7 @@ struct CorptieTaskDeletionConfirmationView: View {
         HStack {
             Text(L10n("删除范围")).font(.system(size: 15, weight: .semibold))
             Spacer()
-            if plan.worktree != nil || !artifacts.isEmpty || !(plan.childWorkerSessionIds ?? []).isEmpty
-                || !(plan.associatedWorkerSessionIds ?? []).isEmpty {
+            if plan.worktree != nil || !artifacts.isEmpty || !(plan.childWorkerSessionIds ?? []).isEmpty {
                 DeletionDetailsButton(title: L10n("查看明细")) { scopeDetails }
                     .foregroundStyle(.secondary)
             }
@@ -182,6 +181,12 @@ struct CorptieTaskDeletionConfirmationView: View {
         .frame(minHeight: 24)
         .padding(.bottom, 5)
 
+        if let count = plan.preservedArtifactCount, count > 0 {
+            Text(L10nFormat("保留 %d 个原件、共享或已固定的 Artifact。", count)).foregroundStyle(.secondary)
+        }
+        if plan.sharedWorktree == true {
+            Text(L10n("其他会话仍在使用此工作区，将保留工作区和分支。")).foregroundStyle(.secondary)
+        }
         if let tree = plan.worktree {
             HStack(spacing: 9) {
                 rowLabel("arrow.triangle.branch", L10n("Worktree 和分支")).fixedSize()
@@ -196,9 +201,6 @@ struct CorptieTaskDeletionConfirmationView: View {
                 DeletionChoices(name: L10n("Worktree 和分支"), selection: $deleteWorktree, choices: [
                     (false, L10n("保留"), "worktree.keep"), (true, L10n("删除"), "worktree.delete")
                 ])
-                .onChange(of: deleteWorktree) { _, deleting in
-                    if !deleting { options.deleteAssociatedWorkerSessions = false }
-                }
             }
             .frame(minHeight: 48)
         }
@@ -260,11 +262,6 @@ struct CorptieTaskDeletionConfirmationView: View {
             Text(L10nFormat("%d 个子任务", children.count)).fontWeight(.semibold)
             ForEach(children, id: \.self) { id in Text(id).font(.callout.monospaced()) }
         }
-        if deleteWorktree, let related = plan.associatedWorkerSessionIds, !related.isEmpty {
-            Divider()
-            Text(L10n("共用 Worktree 的关联任务")).fontWeight(.semibold)
-            ForEach(related, id: \.self) { id in Text(id).font(.callout.monospaced()) }
-        }
     }
 
     @ViewBuilder private func resolutionOptions(_ review: TaskDeletionReview) -> some View {
@@ -274,11 +271,6 @@ struct CorptieTaskDeletionConfirmationView: View {
         }
         if review.controls.cancelStartup {
             Toggle(L10n("中断启动后删除"), isOn: $options.cancelStartup).padding(.vertical, 6)
-        }
-        if review.controls.deleteAssociatedWorkerSessions {
-            let count = plan.associatedWorkerSessionIds?.count ?? 0
-            let label = count > 0 ? L10nFormat("一并删除共用 Worktree 的 %d 个关联任务", count) : L10n("一并删除共用 Worktree 的关联任务")
-            Toggle(label, isOn: $options.deleteAssociatedWorkerSessions).padding(.vertical, 6)
         }
         if review.controls.cancelIntegration {
             Toggle(L10n("取消占用的集成作业后删除"), isOn: $options.cancelIntegration).padding(.vertical, 6)

@@ -33,6 +33,7 @@ const owner = { id:"logical_session_id", current_session_id:"legacy_session_id",
   parent_task_id:"parent_logical_session_id", main_agent_id:"role_id",
   resource_version:"ownership_revision", source_task_id:"source_worker_session_id" };
 const oldValue = {
+  "logical_sessions.priority":"'medium'",
   "logical_sessions.resource_id":"NULL",
   "logical_sessions.historical_task_id":"(SELECT id FROM tasks WHERE id=r.logical_session_id)",
   "logical_sessions.historical_parent_task_id":"NULL",
@@ -76,7 +77,8 @@ export function prepareLegacySchemaFixture(db) {
       raw.exec("ALTER TABLE project_session_startup_operations DROP COLUMN requested_service_tier");
     if (startup.includes("expected_task_version"))
       raw.exec("ALTER TABLE project_session_startup_operations ADD COLUMN expected_task_version INTEGER NOT NULL");
-    const fields = columns("tasks").map(key => "r." + (owner[key] ?? key));
+    // v51 removed priority. Reconstruct its original default only in the pre-v45 fixture.
+    const fields = columns("tasks").map(key => key === "priority" ? "'medium'" : "r." + (owner[key] ?? key));
     raw.exec(`INSERT INTO tasks SELECT ${fields.join(",")} FROM rewind_logical_sessions r
       WHERE session_kind='worker' AND project_id IS NOT NULL
       AND NOT EXISTS(SELECT 1 FROM rewind_coordination_shadow_sessions WHERE shadow_session_id=r.logical_session_id)

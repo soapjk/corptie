@@ -1520,7 +1520,7 @@ toolHostService = new ToolHostService({
     providerBindingId: input.scope.providerBindingId }, input.actorId, {
     childWorkerSessionId: input.arguments.child_worker_session_id, idempotencyKey: input.arguments.idempotency_key,
     artifactDisposition: input.arguments.artifact_disposition, stopRunning: input.arguments.stop_running,
-    cancelStartup: input.arguments.cancel_startup, deleteAssociatedWorkerSessions: input.arguments.delete_associated_worker_sessions,
+    cancelStartup: input.arguments.cancel_startup,
     cancelIntegration: input.arguments.cancel_integration, inspectOnly: input.arguments.inspect_only
   })
 });

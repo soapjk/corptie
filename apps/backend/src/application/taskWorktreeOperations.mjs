@@ -141,50 +141,31 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, repositoryA
     return Object.assign(new Error("工作区与所选任务会话的绑定已变化。"), {code:"TASK_DELETE_SCOPE_INVALID",statusCode:409});
   }
 
-  async function ownedRoutes(workerSessionId, worktree, target) {
+  async function ownedRoutes(workerSessionId, worktree) {
     const ids = [];
     for (const item of worktree.sessions ?? []) {
       const route = item.logicalSessionId && await store.getLogicalSession(item.logicalSessionId);
       if (!route || !item.sessionId || route.logicalSessionId!==item.logicalSessionId || route.legacySessionId!==item.sessionId
-        || route.activeWorkspaceId!==worktree.worktreeId || target && !target.sessionIds?.includes(item.sessionId)
+        || route.activeWorkspaceId!==worktree.worktreeId
         || (await store.getSession(item.sessionId))?.workerSessionId!==workerSessionId) throw scopeError();
       ids.push(item.logicalSessionId);
     }
     return ids;
   }
 
-  async function removeWorkerSessionDeletionWorktree({ workerSessionId, inspection, force, operationId, target }) {
-    if (!workerSessionId || target && target.workerSessionId!==workerSessionId || !inspection?.worktree && !target?.worktreeId) throw scopeError();
-    const worktree = inspection?.worktree ?? { worktreeId: target.worktreeId, sessions: [] };
-    const repositoryId = inspection?.repositoryId ?? target?.repositoryId;
-    if (!repositoryId || target && (target.worktreeId!==worktree.worktreeId || target.repositoryId!==repositoryId
-        || inspection?.worktree && ((worktree.canonicalPath || worktree.path || null)!==(target.path ?? null)
-          || (worktree.branchName ?? null)!==(target.branchName ?? null)))) throw scopeError();
-    const binding = worktree.projectGitBinding ?? target?.projectGitBinding;
-    const workingDirectory = binding ? await maintenancePath(store, binding)
+  async function removeWorkerSessionDeletionWorktree({ workerSessionId, force, operationId, target }) {
+    if (!operationId || !workerSessionId || target?.workerSessionId !== workerSessionId
+        || !target.worktreeId || !target.repositoryId) throw scopeError();
+    const {repositoryId, worktreeId, projectGitBinding} = target;
+    const workingDirectory = projectGitBinding ? await maintenancePath(store, projectGitBinding)
       : (await repositoryApplicationService.requireRepository(repositoryId)).mainPath;
-    const logicalSessionIds = await ownedRoutes(workerSessionId,worktree,target);
-    if (!force && !inspection?.pendingCleanup && !target?.directoryIdentity && worktree.path)
-      await gitWorkspaces.checkCleanupFiles(worktree.path);
-    const cleanup = await gitWorkspaces.removeWorktreeForRepository({
-      repositoryId,
-      workingDirectory,
-      ...(binding ? { projectGitBinding: binding } : {}),
-      sourceWorktreeId: worktree.worktreeId,
-      ignoreLogicalSessionIds: logicalSessionIds,
-      deleteBranch: true,
-      safeOnly: force !== true,
-      forceDeleteUnmerged: force,
-      acknowledgeIrrecoverable: force,
-      ...(operationId ? { taskDeletionOperationId: operationId } : {})
+    // The erasure transaction retires the routes. Archiving them here would
+    // rewrite the Session and Provider state just before it is erased.
+    return gitWorkspaces.removeWorktreeForRepository({
+      repositoryId, workingDirectory, projectGitBinding, sourceWorktreeId: worktreeId,
+      deleteBranch: true, safeOnly: !force, forceDeleteUnmerged: force,
+      acknowledgeIrrecoverable: force, taskDeletionOperationId: operationId
     });
-    for (const logicalSessionId of logicalSessionIds) {
-      const route = await store.getLogicalSession(logicalSessionId);
-      if (route?.activeWorkspaceId === worktree.worktreeId) {
-        await store.retireLogicalSessionWorkspace(logicalSessionId, worktree.worktreeId);
-      }
-    }
-    return cleanup;
   }
 
   async function reclaimWorkerSessionWorktree(workerSessionId) {

@@ -488,6 +488,8 @@ struct SessionAPITests {
         let transport = try BackendTransport(endpoint: BackendEndpoint(URL(string: "https://unit-test.invalid")!),
             bearerToken: "test-only", configuration: config)
         var deletion = ClientWorkerSessionDeletion(requestId: "delete_12345")
+        deletion.selection = try JSONDecoder().decode(ClientDeletionSelection.self, from:
+            Data(#"{"workerSessionId":"logical:one","projectId":"project:one","sessionIds":["session:a"],"childIds":[],"artifactIds":[],"jobIds":[],"processKeys":[]}"#.utf8))
         deletion.mode = "force"
         deletion.acknowledgeDataLoss = true
         let receipt = try await ClientSessionAPI(transport: transport).workerSessionCommand(
@@ -531,6 +533,8 @@ struct SessionAPITests {
         #expect(renamed.entityResult?.title == "Renamed")
         #expect(renamed.taskResult == nil && renamed.commandResult == nil)
         var deletion = ClientWorkerSessionDeletion(requestId: "delete_12345")
+        deletion.selection = try JSONDecoder().decode(ClientDeletionSelection.self, from:
+            Data(#"{"workerSessionId":"logical:one","projectId":"project:one","sessionIds":["session:a"],"childIds":[],"artifactIds":[],"jobIds":[],"processKeys":[]}"#.utf8))
         deletion.mode = "force"; deletion.acknowledgeDataLoss = true
         let deleted = try await api.workerSessionCommand(logicalSessionID: "logical:one", command: .delete, body: deletion)
         #expect(deleted.entityResult?.operationId == "op:1")
@@ -819,8 +823,11 @@ private final class SessionProtocol: URLProtocol, @unchecked Sendable {
                 #expect(body?["mode"] as? String == "force")
                 #expect(body?["acknowledgeDataLoss"] as? Bool == true)
                 #expect(Set(body?.keys.map { $0 } ?? []) == Set(["requestId", "mode", "deleteWorktree", "artifactDisposition", "acknowledgeDataLoss",
-                    "stopRunning", "cancelStartup", "deleteAssociatedWorkerSessions", "cancelIntegration"]))
-                for flag in ["stopRunning", "cancelStartup", "deleteAssociatedWorkerSessions", "cancelIntegration"] {
+                    "stopRunning", "cancelStartup", "selection", "cancelIntegration"]))
+                let selection = body?["selection"] as? [String: Any]
+                #expect(selection?["workerSessionId"] as? String == "logical:one")
+                #expect(selection?["sessionIds"] as? [String] == ["session:a"])
+                for flag in ["stopRunning", "cancelStartup", "cancelIntegration"] {
                     #expect(body?[flag] as? Bool == false)
                 }
                 #expect(body?["deleteWorktree"] as? Bool == true)

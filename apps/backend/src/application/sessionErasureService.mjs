@@ -83,9 +83,7 @@ export function createSessionErasure({store, registry, resources, observations, 
     }
   }
   async function finish(job,context) {
-    while (job?.historyPage != null) job = await nextPage(job);
-    if (!job) return {ok:true,deleted:true};
-    for (const thread of job.threads) {
+    for (const thread of job.threads ?? []) {
       const reference = { ...thread,sessionId:job.sessionId,logicalSessionId:job.logicalSessionId,
         metadata:{session:{external:{cwd:thread.cwd,agentSessionId:thread.agentSessionId}}} };
       try {
@@ -106,6 +104,8 @@ export function createSessionErasure({store, registry, resources, observations, 
       const name = createHash("sha256").update(job.sessionId).digest("hex") + ".json";
       await unlink(join(directory(), name)).catch(error => { if (error.code !== "ENOENT") throw error; });
     }
+    while (job?.historyPage != null) job = await nextPage(job);
+    if (!job) return {ok:true,deleted:true};
     while ((await checkpoint(() => store.advanceSessionErasure(job.sessionId,"complete")))?.pendingReceipts) {
       await delay(1);
     }
@@ -161,8 +161,7 @@ export function createSessionErasure({store, registry, resources, observations, 
       const ref = JSON.parse(await readFile(join(path,name),"utf8"));
       if (createHash("sha256").update(ref.sessionId).digest("hex")+".json" !== name) throw new Error("Invalid erasure receipt");
       if (!await store.readSessionErasure(ref.sessionId)) await store.replaySessionErasure(ref);
-      let job = await store.readSessionErasure(ref.sessionId);
-      while (job?.historyPage != null) job = await nextPage(job);
+      // The normal erasure runner disposes Provider and file resources before paging history.
     }
   }
   return {erase,drain,replay};

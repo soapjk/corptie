@@ -1,5 +1,19 @@
 export function createChildArtifactCleanupRecords(store) {
   return {
+    purge(child, id) {
+      this.enqueueFiles(child, id);
+      this.clearDocumentPins(id);
+      this.deleteArtifactRecords(id);
+      this.clearSearchIndex(id);
+      this.clearSearchRows(id);
+      this.clearSupersededVersions(id);
+      // Delete queue and membership before cascading inbound pin deletion.
+      this.finishSweep(id);
+      this.finishLifecycle(id);
+      this.deleteArtifact(id);
+      this.clearDirectory(id);
+    },
+
     deleteArtifactRecords(id) {
       for (const table of ["artifact_session_publish_operations", "artifact_worker_publish_operations", "artifact_read_receipts", "artifact_usage_events", "artifact_worker_create_operations",
         "artifact_references", "artifact_patch_operations", "artifact_audit_events", "artifact_index_jobs", "artifact_content_operations"]) {

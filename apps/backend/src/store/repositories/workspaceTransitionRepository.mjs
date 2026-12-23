@@ -1,3 +1,4 @@
+import { assertWorktreeAssignable } from "./sessionOwnershipRepository.mjs";
 import { otherProjectWorktrees } from "../projectGitDomain.mjs";
 import { randomUUID } from "node:crypto";
 import { requiredText } from "../validation.mjs";
@@ -275,7 +276,8 @@ export class WorkspaceTransitionRepository {
         "SELECT * FROM logical_sessions WHERE logical_session_id = ?",
         [transition.logicalSessionId]
       );
-      if (!logical
+      if (!isProviderSwitch) assertWorktreeAssignable(this, transition.targetWorktreeId);
+      if (!logical || logical.deletion_status
         || logical.active_thread_id !== transition.sourceThreadId
         || Number(logical.routing_version) !== transition.sourceRoutingVersion) {
         throw new Error("The logical session route changed before the workspace transition committed.");

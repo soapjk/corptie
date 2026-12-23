@@ -26,17 +26,13 @@ class ManagedSandboxDatabase {
   const result=this.#update(id,{status:'binding',sessionId,logicalSessionId:logical.logicalSessionId});this.settle(effect,{sessionId});return result;
  }
  deletionResources(workerSessionId, operationId) {
-   // Erasure detaches the live session before sandbox cleanup. Only the running
-   // deletion that owns this worker may use its retained logical identity.
    const owner = operationId && workerSessionId && this.store.selectOne(`SELECT t.project_id
      FROM session_deletion_operations d JOIN logical_sessions t ON t.logical_session_id=d.worker_session_id
-     WHERE d.operation_id=? AND d.worker_session_id=? AND d.state='running' AND d.stage='session_cleanup'
+     WHERE d.operation_id=? AND d.worker_session_id=? AND d.state='running' AND d.stage='artifact_cleanup'
        AND t.deletion_status='deleting' AND ${primaryWorker}
        AND json_extract(d.input_json,'$.target.workerSessionId')=t.logical_session_id
        AND json_extract(d.input_json,'$.target.projectId')=t.project_id
-       AND json_extract(d.input_json,'$.quickCleanup') IS NOT 1
-       AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id=t.legacy_session_id AND s.deleted_at IS NULL)
-       AND NOT EXISTS (SELECT 1 FROM session_erasure_jobs j WHERE j.worker_session_id=t.logical_session_id)`,
+       AND json_extract(d.input_json,'$.quickCleanup') IS NOT 1`,
      [operationId, workerSessionId]);
    if (!owner) throw coded('TASK_DELETE_FORBIDDEN', '执行空间清理需要当前会话正在执行的删除作业。', 403);
    const rows = this.store.selectAll(`SELECT execution_space_id, project_id, root_path FROM execution_spaces

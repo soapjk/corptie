@@ -405,7 +405,7 @@ async function interruptedDeletion(t, { held = true, checkpoint = false } = {}) 
   const actor = { type: "user", id: "user:local-macos" };
   const target = { version: 1, workerSessionId: f.input.workerSessionId, projectId:'project:one',parentWorkerSessionId: null, repositoryId: "repository:one",
     worktreeId: "worktree:one", path: f.allocation.canonicalWorktreePath, branchName: "task/one",
-    headOid: oid, statusSummary: "", bindingRevision: 1, sessionIds: ["session:worker-one"], artifactIds: [] };
+    headOid: oid, childIds: [], jobIds: [], processKeys: [], bindingRevision: 1, sessionIds: ["session:worker-one"], artifactIds: [] };
   const input = { actor, target, mode: "force", deleteWorktree: true, acknowledgeDataLoss: true, artifactDisposition: "delete" };
   const { operationId } = await f.store.beginAuthorizedWorkerSessionDeletion(target.workerSessionId, input, "delete:interrupted");
   const claim = await f.store.claimWorkerSessionDeletionPass(operationId);
@@ -451,7 +451,7 @@ for (const change of ["head", "dirty", "checkpoint", "inspection", "session"]) t
   if (change === "inspection") service.inspectWorktree = async () => { throw new Error("Unavailable"); };
   await service.recoverInterruptedDeletions();
   const result = await service.inFlight.get(operationId);
-  assert.equal(result.stage, "outcome_unknown");
+  assert.equal(result.stage, "receipt_missing");
   assert.equal(result.retryable, false);
   assert.equal((await store.getWorkerSession(target.workerSessionId)).deletion_status, "deleting");
   assert.deepEqual(calls, []);

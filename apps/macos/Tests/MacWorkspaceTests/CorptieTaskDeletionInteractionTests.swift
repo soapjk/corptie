@@ -131,13 +131,16 @@ struct CorptieTaskDeletionInteractionTests {
             (data, HTTPURLResponse(url: request.url!, statusCode: 409, httpVersion: nil, headerFields: nil)!)
         }, bytes: { _ in throw ClientConnectionError.invalidResponse })
         let api = try ClientDesktopWorkerSessionAPI(transport: transport)
+        var options = ClientWorkerSessionDeletionOptions()
+        options.selection = try JSONDecoder().decode(ClientDeletionSelection.self, from:
+            Data(#"{"workerSessionId":"session:a","projectId":"p","sessionIds":["session:a"],"childIds":[],"artifactIds":[],"jobIds":[],"processKeys":[]}"#.utf8))
         for inspect in [true, false] {
             do {
                 if inspect {
                     _ = try await api.inspectDeletion("session:a")
                 } else {
                     _ = try await api.delete("session:a", expectedWorkerSessionID: "session:a", projectID: "p",
-                                             force: true, deleteWorktree: true, artifactDisposition: "delete", options: .init())
+                                             force: true, deleteWorktree: true, artifactDisposition: "delete", options: options)
                 }
                 Issue.record("A rejected deletion must surface the service failure")
             } catch let failure as ClientServiceFailure {
@@ -211,19 +214,16 @@ struct CorptieTaskDeletionInteractionTests {
         #expect(delivered.codeWarning == L10nFormat("%d 个文件未提交", 1))
     }
 
-    @Test func keepingWorkspaceNeverStopsItsProcessesOrDeletesSharingTasks() {
-        let plan = deletionPlan(blockers: [risk("TASK_BACKGROUND_WORK_RUNNING"), risk("SHARED_WITH_ACTIVE_TASK")])
-        let blocked = TaskDeletionReview(plan: plan, deleteWorktree: true, selection: .init())
-        #expect(blocked.blockers.map(\.code) == ["SHARED_WITH_ACTIVE_TASK"])
-        var selection = ClientWorkerSessionDeletionOptions()
-        selection.deleteAssociatedWorkerSessions = true
-        let deleting = TaskDeletionReview(plan: plan, deleteWorktree: true, selection: selection)
-        #expect(deleting.blockers.isEmpty)
-        #expect(deleting.options.deleteAssociatedWorkerSessions && deleting.options.stopRunning)
-        let keeping = TaskDeletionReview(plan: plan, deleteWorktree: false, selection: selection)
-        #expect(keeping.blockers.isEmpty)
-        #expect(!keeping.controls.stopBackground && !keeping.controls.deleteAssociatedWorkerSessions)
-        #expect(!keeping.options.deleteAssociatedWorkerSessions && !keeping.options.stopRunning)
+    @Test func keepingWorkspaceNeverStopsItsProcessesOrDeletesSharingSessions() {
+        var plan = deletionPlan()
+        plan.sharedWorktree = true
+        let shared = TaskDeletionReview(plan: plan, deleteWorktree: false, selection: .init())
+        #expect(!shared.options.stopRunning && shared.blockers.isEmpty)
+        let exclusive = deletionPlan(blockers: [risk("TASK_BACKGROUND_WORK_RUNNING")])
+        let deleting = TaskDeletionReview(plan: exclusive, deleteWorktree: true, selection: .init())
+        #expect(deleting.options.stopRunning && deleting.blockers.isEmpty)
+        let keeping = TaskDeletionReview(plan: exclusive, deleteWorktree: false, selection: .init())
+        #expect(!keeping.controls.stopBackground && !keeping.options.stopRunning && keeping.blockers.isEmpty)
     }
 
     @Test func stoppingBackgroundWorkDoesNotOverrideOtherDeletionConditions() {

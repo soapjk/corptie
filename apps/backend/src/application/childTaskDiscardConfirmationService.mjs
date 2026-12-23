@@ -17,7 +17,7 @@ export class ChildTaskDiscardConfirmationService {
       plan: { worktree: inspection.plan.worktree }
     });
     for (const event of prepared.events ?? []) this.emitEvent(...event);
-    if (prepared.delivery) return this.deletion.requestDeliveredChild(workerSessionId, prepared.delivery, actor);
+    if (prepared.delivery) return this.deletion.requestDeliveredChild(workerSessionId, prepared.delivery, actor, inspection.plan);
     return prepared.receipt;
   }
   async respond(reference, input, source) {

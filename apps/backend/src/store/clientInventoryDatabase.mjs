@@ -185,7 +185,7 @@ export class ClientInventoryDatabase {
       const query = kind === "projects"
         ? clientProjectSelect
         : `SELECT l.*,l.logical_session_id AS id FROM logical_sessions l WHERE ${activeWorkerSessionSQL}
-            AND l.creation_state='ready' AND COALESCE(l.deletion_status,'') <> 'deleted'`;
+            AND l.creation_state='ready' AND COALESCE(l.deletion_status,'') NOT IN ('deleted','deleting')`;
       const rows = this.store.selectAll(`${query} AND ${kind === "projects" ? "p.id" : "l.logical_session_id"} IN (SELECT value FROM json_each(?))`, [JSON.stringify([...ids[kind]])]);
       result.upserts[kind] = this.projectRows(kind, rows);
       const visible = new Set(rows.map(row => row.id));

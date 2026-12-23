@@ -67,7 +67,6 @@ export function readApprovedChildDeliveryRow(store, operationId) {
   return row && { ...row, nativeReclamation:Boolean(store.selectOne('SELECT 1 FROM child_reclamation_receipts WHERE operation_id=? AND native_user_id IS NOT NULL AND completed_at IS NULL',[operationId])), approval: row.approval_operation_id ? store.getWorkerSessionCompletionOperation(row.approval_operation_id) : null };
 }
 export function readFailedWorkerSessionDeletion(store,p0) { return store.selectOne("SELECT operation_id FROM session_deletion_operations WHERE worker_session_id=? AND state='failed' ORDER BY rowid DESC LIMIT 1",[p0]); }
-export function readPriorFailedWorkerSessionDeletion(store,p0) { return store.selectOne("SELECT operation_id FROM session_deletion_operations WHERE worker_session_id=? AND state='failed' ORDER BY rowid DESC LIMIT 1",[p0]); }
 export function readWorkerSessionActiveStartup(store,p0) { return store.selectOne(`SELECT startup_operation_id FROM project_session_startup_operations WHERE worker_session_id=?
        AND state IN ('allocated','worktree_prepared','session_bound','provider_bound','compensating') LIMIT 1`,[p0]); }
 export function readWorkerSessionActiveExecutionSpace(store,p0) { return store.selectOne("SELECT execution_space_id FROM execution_spaces WHERE worker_session_id=? AND status IN ('pending','preparing','binding') LIMIT 1",[p0]); }
@@ -76,7 +75,11 @@ export function readDeletionChildWorkerSessions(store, parentId) {
     WHERE ${primaryWorker} AND t.parent_logical_session_id=? AND t.deletion_status IS NOT 'deleted'
     AND NOT (${unstartedChildFailure}) ORDER BY id`, [parentId]);
 }
-export function readDeletionWorktreeWorkerSessions(store,p0) { return store.selectAll("SELECT worker_session_id AS id FROM session_delivery_worktrees WHERE worktree_id=?",[p0]); }
+export function readSharedDeletionWorktree(store, treeId, workerId, sessionIds) {
+  return Boolean(readOtherWorkerSessionWorktreeOwner(store, treeId, workerId) || store.selectOne(`SELECT 1 FROM logical_sessions
+    WHERE active_workspace_id=? AND logical_session_id<>? AND deleted_at IS NULL AND (legacy_session_id IS NULL
+      OR legacy_session_id NOT IN (SELECT value FROM json_each(?))) LIMIT 1`,[treeId,workerId,JSON.stringify(sessionIds)]));
+}
 export function readWorktreeOwnedByStartup(store,p0,p1) { return store.selectOne(`SELECT worktree_id FROM git_worktrees
        WHERE repository_id=? AND created_by_startup_operation_id=? AND dedicated=1
        ORDER BY rowid DESC LIMIT 1`,[p0,p1]); }

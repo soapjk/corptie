@@ -60,10 +60,10 @@ export function createTaskDeletionBackgroundWork({ store, managedProcesses = asy
   return {
     inspect,
     releaseManaged: (workerSessionId, path) => managedProcesses(workerSessionId, path, true),
-    async stop(workerSessionId, path) {
+    async stop(workerSessionId, path, selected) {
       const state = await inspect(workerSessionId, path, { details: false });
       if (!state.processes.length) return;
-      if (!state.canStop) throw error('TASK_BACKGROUND_IDENTITY_UNPROVEN', '后台进程归属尚未确认，请等待退出后继续清理。');
+      if (!state.canStop || selected && state.owners.some(o => !selected.includes([o.pid,o.kernelStartTime].join('@')))) throw error('TASK_BACKGROUND_IDENTITY_UNPROVEN', '后台进程归属尚未确认，请等待退出后继续清理。');
       for (const owner of state.owners) {
         if (owner.ownership === "user-worktree") {
           const present = (await probe(path, owner.pid)).some(p => p.pid === owner.pid);

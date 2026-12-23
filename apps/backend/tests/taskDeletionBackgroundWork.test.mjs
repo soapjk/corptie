@@ -52,7 +52,9 @@ function orphanFixture({ orphan = true, moved = false, result = 'matchedExited' 
 test('legacy orphan in dedicated worktree is stoppable without signalling its foreign process group', async () => {
   const f = orphanFixture();
   assert.equal((await f.service.inspect('task', '/work')).canStop, true);
-  await f.service.stop('task', '/work');
+  await assert.rejects(f.service.stop('task','/work',['200@previous']),{code:'TASK_BACKGROUND_IDENTITY_UNPROVEN'});
+  assert.deepEqual(f.signals, []);
+  await f.service.stop('task', '/work', ['200@start']);
   assert.equal(f.signals.length, 1);
   assert.equal(f.signals[0].pgid, null);
   assert.equal(f.signals[0].kernelStartTime, 'start');

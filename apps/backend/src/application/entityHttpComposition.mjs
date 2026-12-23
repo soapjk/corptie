@@ -43,7 +43,7 @@ export function createEntityHttpRoutes({
     inspectWorkerSessionWorktree,
     reclaimWorkerSessionWorktree,
     sessionCleanup: taskDeletionService?.quick,
-    inspectWorkerSessionDeletion: (workerSessionId, actor) => taskDeletionService.inspect(workerSessionId, actor),
+    inspectWorkerSessionDeletion: (workerSessionId, actor) => taskDeletionService.review(workerSessionId, actor),
     deleteWorkerSessionSafely: (workerSessionId, input, actor) => taskDeletionService.request(workerSessionId, input, actor),
     deleteFailedStartupSession: (...args) => taskDeletionService.deleteFailedStartupSession(...args),
     getWorkerSessionDeletionOperation: (operationId) => taskDeletionService.getOperation(operationId),

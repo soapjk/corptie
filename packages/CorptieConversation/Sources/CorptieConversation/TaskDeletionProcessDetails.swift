@@ -6,7 +6,6 @@ public struct TaskDeletionOptionVisibility {
     public private(set) var stopRunning = false
     public private(set) var stopBackground = false
     public private(set) var cancelStartup = false
-    public private(set) var deleteAssociatedWorkerSessions = false
     public private(set) var cancelIntegration = false
     public let childCount: Int
 
@@ -19,7 +18,6 @@ public struct TaskDeletionOptionVisibility {
                 stopRunning = true
                 stopBackground = true
             case "START_IN_PROGRESS": cancelStartup = true
-            case "SHARED_WITH_ACTIVE_TASK": deleteAssociatedWorkerSessions = true
             case "ACTIVE_WORKTREE_INTEGRATION_JOB": cancelIntegration = true
             default: break
             }
@@ -27,7 +25,7 @@ public struct TaskDeletionOptionVisibility {
     }
 
     public var hasContent: Bool {
-        stopRunning || cancelStartup || deleteAssociatedWorkerSessions || cancelIntegration || childCount > 0
+        stopRunning || cancelStartup || cancelIntegration || childCount > 0
     }
 }
 

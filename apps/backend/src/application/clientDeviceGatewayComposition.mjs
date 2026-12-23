@@ -288,7 +288,7 @@ export function startClientDeviceGateway({
         },
         restartWorkerSession: (workerSessionId, context) => restartWorkerSessionForEntityRoutes(workerSessionId, context),
         sessionCleanup: taskDeletionService?.quick,
-        inspectWorkerSessionDeletion: (workerSessionId, actor) => taskDeletionService.inspect(workerSessionId, actor),
+        inspectWorkerSessionDeletion: (workerSessionId, actor) => taskDeletionService.review(workerSessionId, actor),
         deleteWorkerSession: (workerSessionId, input, actor) => taskDeletionService.request(workerSessionId, input, actor),
         updateProject: (projectId, patch) => projectService.updateProject(projectId, patch),
         deleteProject: async projectId => {

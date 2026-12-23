@@ -1,3 +1,4 @@
+import { hasSurvivingConsumer } from "./artifactRetention.mjs";
 import { readDeletionChildWorkerSessions } from "../projectWorkspaceDataQueries.mjs";
 import { primaryWorker } from "../projectWorkspaceDataOwnership.mjs";
 import { sessionArchiveBlocked } from "../sessionArchiveGuard.mjs";
@@ -79,7 +80,7 @@ export class TaskDeletionRepository {
         }
         if (!current || !reservation || current.sessionId !== reservation.sessionId || current.sessionId !== input.reservation?.sessionId
             || current.projectId !== reservation.projectId || current.startupOperationId !== reservation.startupOperationId
-            || (!childStartupId && input.deleteWorktree !== false) || input.deleteAssociatedWorkerSessions || input.artifactDisposition !== "retain") {
+            || (!childStartupId && input.deleteWorktree !== false) || input.artifactDisposition !== "retain") {
           throw Object.assign(new Error("启动状态已变化，请重新检查会话。"), { code: "TASK_DELETE_SCOPE_INVALID", statusCode: 409 });
         }
       }
@@ -119,13 +120,18 @@ export class TaskDeletionRepository {
         error.statusCode = 409;
         throw error;
       }
+      // Shadows share the freeze. Keep the high-frequency message path a single indexed lookup.
+      if (input.target?.sessionIds?.length > 1) this.db.run(`UPDATE logical_sessions SET deletion_status='deleting'
+        WHERE deleted_at IS NULL AND logical_session_id IN (
+          SELECT shadow_session_id FROM coordination_shadow_sessions WHERE main_session_id=?
+          UNION SELECT shadow_session_id FROM coordination_requests WHERE main_session_id=?)`,[id,id]);
       // A worker reserved without a projection has no Provider thread to delete.
       if (reservation) this.db.run(`UPDATE sessions SET deleted_at=?,updated_at=? WHERE id=? AND project_id=?
         AND session_kind='worker' AND deleted_at IS NULL AND json_extract(raw_json,'$.awaitingStartupBinding')=1`,
         [timestamp,timestamp,reservation.sessionId,task.project_id]);
       if (existing) {
         this.db.run(
-          `UPDATE session_deletion_operations SET state='queued', stage='freezing',
+          `UPDATE session_deletion_operations SET state='queued', stage=CASE WHEN stage IN ('session_cleanup','finalizing') THEN stage ELSE 'freezing' END,
            error_code=NULL, error_message=NULL, retryable=0, attempt=attempt+1,
            completed_at=NULL, updated_at=? WHERE operation_id=?`,
           [timestamp, existing.operation_id]
@@ -194,8 +200,7 @@ export class TaskDeletionRepository {
   markWorkerSessionWorktreeRemoved(id) {
     const timestamp = createdAtFromOrNow();
     this.db.run(
-      `UPDATE logical_sessions AS t SET deletion_status='deleting', deletion_error=NULL,
-       deletion_worktree_removed_at=COALESCE(deletion_worktree_removed_at, ?), updated_at=?
+      `UPDATE logical_sessions AS t SET deletion_worktree_removed_at=COALESCE(deletion_worktree_removed_at, ?), updated_at=?
         WHERE logical_session_id=? AND ${primaryWorker} AND deletion_status='deleting'`,
       [timestamp, timestamp, id]
     );
@@ -227,11 +232,20 @@ export class TaskDeletionRepository {
       ...(inspectConflict && { conflict: this.#conflictDeletion(id) }),
       // Artifacts use the public runtime ID, which may differ from the worker ID.
       artifacts: this.selectAll(
-        `SELECT artifact_id, title, visibility, status
-         FROM artifacts WHERE bound_session_id=(SELECT t.legacy_session_id FROM logical_sessions t
-           WHERE t.logical_session_id=? AND ${primaryWorker}) ORDER BY created_at, artifact_id`,
-        [id]
+        `SELECT a.artifact_id, a.title, a.visibility, a.status, a.resource_version,
+           COALESCE(l.source_class='worker', EXISTS (SELECT 1 FROM artifact_worker_create_operations c
+             WHERE c.artifact_id=a.artifact_id AND c.worker_session_id=?)) AS generated,
+           EXISTS (SELECT 1 FROM artifact_content_operations p WHERE p.artifact_id=a.artifact_id
+             AND p.status IN ('prepared','file_committed')) AS writing
+         FROM artifacts a LEFT JOIN child_artifact_lifecycle l USING(artifact_id)
+         JOIN logical_sessions t ON a.bound_session_id=t.legacy_session_id AND a.project_id=t.project_id
+         WHERE t.logical_session_id=? AND ${primaryWorker} AND a.scope='session' AND a.visibility='session_private'
+         ORDER BY a.created_at, a.artifact_id`,
+        [id, id]
       ).map((row) => ({
+        preserved: !row.generated || hasSurvivingConsumer(this,row.artifact_id,id),
+        resourceVersion: row.resource_version,
+        writing: Boolean(row.writing),
         artifactId: row.artifact_id,
         title: row.title,
         visibility: row.visibility,
@@ -297,7 +311,8 @@ export class TaskDeletionRepository {
         WHERE logical_session_id=? AND project_id=? AND ${primaryWorker}`,[item.parent_logical_session_id,item.project_id]);
       // Keep the same identity for immutable receipts and interrupted-deletion recovery.
       const now=createdAtFromOrNow();
-      this.db.run(`UPDATE logical_sessions AS t SET deletion_status='deleted', deletion_error=NULL,
+      this.db.run(`UPDATE logical_sessions AS t SET deletion_status='deleted', deletion_error=NULL, title='', creation_intent_json=NULL,
+          acceptance_assessment_json='{}', cancel_reason=NULL,
           legacy_session_id=NULL, role_id=NULL, active_thread_id=NULL, active_workspace_id=NULL, user_summary_json=NULL,
           ownership_revision=ownership_revision+1, deleted_at=COALESCE(deleted_at,?), updated_at=?
           WHERE logical_session_id=? AND ${primaryWorker}`,[now,now,id]);

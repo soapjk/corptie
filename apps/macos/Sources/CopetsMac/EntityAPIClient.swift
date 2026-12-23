@@ -449,7 +449,7 @@ final class EntityAPIClient: ObservableObject {
                     parentWorkerSessionId: value.parentWorkerSessionId.map(scope.scopedID),
                     workerSessionId: task.id, status: value.status, retryable: false,
                     associatedSessionCount: value.associatedSessionCount,
-                    associatedWorkerSessionIds: value.associatedWorkerSessionIds?.map(scope.scopedID),
+                    selection: value.selection, sharedWorktree: value.sharedWorktree, preservedArtifactCount: value.preservedArtifactCount,
                     childWorkerSessionIds: value.childWorkerSessionIds?.map(scope.scopedID),
                     artifacts: value.artifacts.map { .init(artifactId: $0.id, title: $0.title, visibility: nil, status: nil) },
                     worktree: value.worktree.map { .init(worktreeId: nil, path: nil, branchName: $0.branchName, isMain: nil,
@@ -495,7 +495,7 @@ final class EntityAPIClient: ObservableObject {
                 body.acknowledgeDataLoss = force
                 body.stopRunning = options.stopRunning
                 body.cancelStartup = options.cancelStartup
-                body.deleteAssociatedWorkerSessions = options.deleteAssociatedWorkerSessions
+                body.selection = options.selection
                 body.cancelIntegration = options.cancelIntegration
                 let receipt = try await ClientSessionAPI(transport: route.transport).workerSessionCommand(
                     logicalSessionID: route.owner, command: .delete, body: body)
@@ -508,7 +508,7 @@ final class EntityAPIClient: ObservableObject {
                     let snapshot = try await api.deletionNotification(operationId: operation)
                     guard snapshot.id == operation else { throw ClientConnectionError.invalidResponse }
                     if snapshot.status == "completed" { break }
-                    guard ["queued", "running"].contains(snapshot.status), snapshot.phase != "outcome_unknown"
+                    guard ["queued", "running"].contains(snapshot.status), snapshot.phase != "receipt_missing"
                     else { throw BackendError.message(L10n("删除会话未完成")) }
                     try await Task.sleep(for: .milliseconds(350))
                 }
@@ -529,7 +529,7 @@ final class EntityAPIClient: ObservableObject {
             }
             notificationID = accepted.operation.operationId
             var operation = accepted.operation
-            while ["queued", "running"].contains(operation.state) && operation.stage != "outcome_unknown" {
+            while ["queued", "running"].contains(operation.state) && operation.stage != "receipt_missing" {
                 try await Task.sleep(for: .milliseconds(350))
                 let statusData = try await api.deletionProgress(notificationID)
                 operation = try decoder.decode(CorptieWorkerSessionDeletionOperationEnvelope.self, from: statusData).operation

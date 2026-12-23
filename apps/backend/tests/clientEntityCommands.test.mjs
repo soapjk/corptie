@@ -35,6 +35,9 @@ test("local directory diagnosis is path-free and repair is an exact-Project idem
   } finally { await f.close(); }
 });
 
+const deletionSelection = workerSessionId => ({workerSessionId, projectId:"work:test", sessionIds:[workerSessionId],
+  childIds:[],jobIds:[],processKeys:[],artifactIds:["artifact:a"]});
+
 async function fixture() {
   const dir = await mkdtemp(join(tmpdir(), "corptie-device-entity-"));
   const store = new CorptieStore({ dbPath: join(dir, "db.sqlite"), configPath: join(dir, "config.json") });
@@ -53,6 +56,7 @@ async function fixture() {
     inspectWorkerSessionDeletion: async (id, actor) => {
       calls.push(["inspectWorkerSessionDeletion", id, actor]);
       return { workerSessionId: id, status: "risky", retryable: true, associatedSessionCount: 1,
+        selection:deletionSelection(id),sharedWorktree:false,preservedArtifactCount:0,
         artifacts: [{ artifactId: "artifact:a", title: "Plan", visibility: "PRIVATE" }],
         inspection: { secret: "PRIVATE" },
         worktree: { worktreeId: "wt", path: "/Volumes/PRIVATE/worktree", branchName: "task/abc", isMain: false, dirty: true, mergedIntoMain: false, aheadOfMain: 2 },
@@ -148,7 +152,8 @@ test("deletion plan is inspected as the paired-device actor and never exposes ho
     const api = f.make();
     const plan = await api.workerSessionDeletionPlan(workerSessions, f.task.id);
     assert.deepEqual(f.calls, [["inspectWorkerSessionDeletion", f.task.id, { type: "user", id: "user:paired-device:device:test" }]]);
-    assert.deepEqual(plan, { schemaVersion: 1, workerSessionId: f.task.id, parentWorkerSessionId: null, status: "risky", recoveryAvailable: false, associatedSessionCount: 1, associatedWorkerSessionIds: [], childWorkerSessionIds: [],
+    assert.deepEqual(plan, { schemaVersion: 1, workerSessionId: f.task.id, parentWorkerSessionId: null, status: "risky", recoveryAvailable: false, associatedSessionCount: 1,
+      selection:deletionSelection(f.task.id),sharedWorktree:false,preservedArtifactCount:0,childWorkerSessionIds: [],
       artifacts: [{ id: "artifact:a", title: "Plan" }],
       worktree: { branchName: "task/abc", dirty: true, mergedIntoMain: false, aheadOfMain: 2 },
       risks: [{ code: "DIRTY_WORKTREE", message: "uncommitted changes", files: ["a.swift", "/Volumes/PRIVATE/b.swift"], commitCount: 2 }], blockers: [] });
@@ -165,16 +170,16 @@ test("paired deletion preserves explicit consent and rejects changes on replay",
   const f = await fixture();
   try {
     const api = f.make();
-    const remove = input => api.workerSessionCommand(workerSessions, f.task.id, "delete", input);
+    const remove = input => api.workerSessionCommand(workerSessions, f.task.id, "delete", {selection:deletionSelection(f.task.id),...input});
     for (const value of [false, true]) {
       const requestId = "req_delete_" + value;
-      const result = await remove({ requestId, deleteAssociatedWorkerSessions: value });
+      const result = await remove({ requestId, stopRunning: value });
       assert.equal(result.entityResult.operationId, "op:1");
-      assert.deepEqual(await remove({ requestId, deleteAssociatedWorkerSessions: value }), result);
-      await assert.rejects(remove({ requestId, deleteAssociatedWorkerSessions: !value }), { code: "IDEMPOTENCY_CONFLICT" });
+      assert.deepEqual(await remove({ requestId, stopRunning: value }), result);
+      await assert.rejects(remove({ requestId, stopRunning: !value }), { code: "IDEMPOTENCY_CONFLICT" });
       assert.equal(f.calls.length, 1);
       const [, , input] = f.calls.pop();
-      assert.equal(input.deleteAssociatedWorkerSessions, value);
+      assert.equal(input.stopRunning, value);
     }
   } finally { await f.close(); }
 });
@@ -192,7 +197,7 @@ test("task commands validate closed DTOs before any receipt is journaled", async
       ["archive", { requestId: "req_00000001", archived: "yes" }], ["archive", { requestId: "req_00000001" }],
       ["restart", { requestId: "req_00000001", force: true }],
       ["delete", { requestId: "req_00000001", mode: "hard" }], ["delete", { requestId: "req_00000001", artifactDisposition: "purge" }],
-      ["delete", { requestId: "req_00000001", deleteAssociatedWorkerSessions: 1 }],
+      ["delete", { requestId: "req_00000001", selection:deletionSelection(f.task.id),deleteAssociatedWorkerSessions: true }],
       ["delete", { requestId: "req_00000001", deleteAssociatedTasks: false }],
       ["delete", { requestId: "req_00000001", deleteAssociatedTasks: true, deleteAssociatedWorkerSessions: false }],
       ["delete", { requestId: "req_00000001", deleteWorktree: "no" }], ["delete", { requestId: "req_00000001", worktreePath: "/x" }]
@@ -247,11 +252,11 @@ test("commands dispatch through shared services once, replay receipts and classi
     assert.match(context.idempotencyKey, /^task-restart:device:[a-f0-9]{64}$/);
     assert.equal(JSON.stringify(restart).includes("PRIVATE"), false);
 
-    const remove = await api.workerSessionCommand(workerSessions, f.task.id, "delete", { requestId: "req_delete_1", mode: "force", acknowledgeDataLoss: true, artifactDisposition: "retain" });
+    const remove = await api.workerSessionCommand(workerSessions, f.task.id, "delete", { requestId: "req_delete_1", selection:deletionSelection(f.task.id), mode: "force", acknowledgeDataLoss: true, artifactDisposition: "retain" });
     assert.deepEqual(remove.entityResult, { workerSessionId: f.task.id, operationId: "op:1", state: "queued" });
     const [, , input, actor] = f.calls.pop();
     assert.deepEqual(actor, { type: "user", id: "user:paired-device:device:test" });
-    assert.deepEqual({ ...input, idempotencyKey: undefined }, { mode: "force", deleteWorktree: true, artifactDisposition: "retain", acknowledgeDataLoss: true, idempotencyKey: undefined });
+    assert.deepEqual({ ...input, idempotencyKey: undefined }, { selection:deletionSelection(f.task.id), mode: "force", deleteWorktree: true, artifactDisposition: "retain", acknowledgeDataLoss: true, idempotencyKey: undefined });
     assert.match(input.idempotencyKey, new RegExp(`^task-delete:${f.task.id}:device:[a-f0-9]{64}$`));
 
     // Validation errors thrown by the shared services (no HTTP status) are still definite rejections.

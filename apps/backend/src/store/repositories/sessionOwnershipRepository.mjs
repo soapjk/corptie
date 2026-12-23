@@ -3,6 +3,14 @@ import { createHash } from 'node:crypto';
 import { ordinarySessionSQL, workerSessionSQL } from '../storedSessionProjection.mjs';
 import { storeDomainError } from '../validation.mjs';
 
+// Route changes and deletion acceptance use the same writer.
+export function assertWorktreeAssignable(store, worktreeId) {
+  if (worktreeId && store.selectOne(`SELECT 1 FROM session_deletion_operations
+    WHERE state IN ('queued','running') AND json_extract(input_json,'$.deleteWorktree')=1
+      AND json_extract(input_json,'$.target.worktreeId')=? LIMIT 1`,[worktreeId]))
+    throw storeDomainError("WORKTREE_IN_USE","工作区正在删除，无法绑定。",409);
+}
+
 // Reservations and deletion receipts are addressed by the logical ID, even
 // when no live Provider projection exists.
 export function readWorkerSession(selectOne, id, { includeDeleted = false, includeDeliveryRevision = false } = {}) {

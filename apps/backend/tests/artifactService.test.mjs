@@ -707,7 +707,7 @@ test("a missing projection leaves historical latest-approved pins and revocation
   } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
 });
 
-test("Task deletion can revoke, promote, or retain bound Artifacts explicitly", async () => {
+test("Task deletion removes exclusive files, promotes or retains bound Artifacts explicitly", async () => {
   const f = await fixture();
   try {
     const revoked = await f.service.create(workerContext(f), {
@@ -718,10 +718,23 @@ test("Task deletion can revoke, promote, or retain bound Artifacts explicitly", 
       await assert.rejects(f.service.disposeBoundArtifactsForWorkerSessionDeletion(context, "session:one", "delete"),
         { code: "TASK_DELETE_FORBIDDEN" });
     }
-    assert.equal(f.store.getArtifact(revoked.artifactId).status, "active");
-    await f.service.disposeBoundArtifactsForWorkerSessionDeletion(localUserContext, "session:one", "delete");
-    assert.equal(f.store.getArtifact(revoked.artifactId).status, "revoked");
-    assert.equal(f.store.getArtifact(revoked.artifactId).boundSessionId, null);
+    const path = join(f.service.contentRoot,revoked.versions[0].storageKey);
+    assert.equal(await readFile(path,"utf8"),"delete");
+    const kept = await f.service.create(workerContext(f), {title:"Kept",visibility:"session_private",content:"pinned",idempotencyKey:"delete-keep"});
+    const shared = await f.service.create(workerContext(f), {title:"Shared",visibility:"session_private",content:"shared",idempotencyKey:"delete-shared"});
+    const original = await f.service.create(localUserContext, {title:"Original",scope:"session",boundSessionId:"session:one",
+      visibility:"session_private",content:"original"});
+    f.store.records.artifactRetention.savePins("keep","user","","work:one",[{artifactId:kept.artifactId,version:1}]);
+    f.store.records.artifactRetention.savePins("message","session:peer-owner","msg","work:one",[{artifactId:shared.artifactId,version:1}]);
+    const result = await f.service.disposeBoundArtifactsForWorkerSessionDeletion(localUserContext, "session:one", "delete");
+    assert.deepEqual(result.artifactIds,[revoked.artifactId]);
+    assert.ok(!f.store.getArtifact(revoked.artifactId));
+    await assert.rejects(readFile(path), {code:"ENOENT"});
+    for (const artifact of [kept,shared,original]) {
+      assert.equal(f.store.getArtifact(artifact.artifactId).visibility,"session_private");
+      assert.ok((await readFile(join(f.service.contentRoot,artifact.versions[0].storageKey))).length);
+    }
+    assert.deepEqual(f.store.selectAll("PRAGMA foreign_key_check"), []);
 
     const promoted = await f.service.create(workerContext(f), {
       title: "Promote with Task", content: "promote", visibility: "session_private",
@@ -1997,18 +2010,18 @@ for (const disposition of ["delete","project","retain"]) test(`parent deletion d
     const context={kind:"parent_task_deletion",actorId:"session:peer-owner",operationId:operation.operationId};
     await assert.rejects(f.service.disposeBoundArtifactsForWorkerSessionDeletion(context,"session:peer-owner",disposition),{code:"TASK_DELETE_FORBIDDEN"});
     const result=await f.service.disposeBoundArtifactsForWorkerSessionDeletion(context,"session:delete-child",disposition);
-    assert.deepEqual(result.artifactIds,[artifact.artifactId]);
+    assert.deepEqual(result.artifactIds,disposition==="delete" ? [] : [artifact.artifactId]);
     assert.equal(f.store.getArtifact(foreign.artifactId).status,"active");
     const next=f.store.getArtifact(artifact.artifactId);
-    assert.equal(next.status,disposition==="delete" ? "revoked" : "active");
+    assert.equal(next.status,"active");
     if(disposition==="project") {
       assert.equal(next.scope,"project");
       const pin=pinnedReadOptions(artifact);
       assert.equal((await f.service.get(peerContext(f),artifact.artifactId,pin)).content,"payload");
     }
-    if(disposition==="retain") assert.equal(next.boundSessionId,"session:delete-child");
+    if(disposition!=="project") assert.equal(next.boundSessionId,"session:delete-child");
     const audit=f.store.listArtifactAudit("work:one",artifact.artifactId);
-    if(disposition!=="retain") assert.ok(audit.some(row=>row.actorId==="session:peer-owner"));
+    if(disposition==="project") assert.ok(audit.some(row=>row.actorId==="session:peer-owner"));
   }finally{await f.store.close();await rm(f.directory,{recursive:true,force:true});}
 });
 

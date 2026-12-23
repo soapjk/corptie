@@ -10,7 +10,8 @@ import { inspectCollision, applyCollision, gitWithLiteralPaths } from "./untrack
 import {isWorkspaceOutcomeUnknown,usesCurrentGitBranch} from "../application/projectWorkspaceOutcome.mjs";
 import {asyncFilter} from "../utils/asyncCollections.mjs";
 import { worktreeProcesses } from "../utils/worktreeProcesses.mjs";
-import { deletionDirectoryIdentity, inspectTaskDeletionRecovery, resumeTaskDeletionCleanup } from "./taskDeletionRecovery.mjs";
+import { isTaskDeletionUser } from "../domain/taskDeletionUser.mjs";
+import { deletionDirectoryIdentity, directoryKey, inspectTaskDeletionRecovery, resumeTaskDeletionCleanup } from "./taskDeletionRecovery.mjs";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { access, lstat, stat, readdir, mkdtemp, rmdir, readFile, readlink, realpath, unlink, writeFile } from "node:fs/promises";
@@ -2846,6 +2847,9 @@ export class GitWorkspaceManager {
       throw deletionSafetyError("TASK_DELETE_SCOPE_INVALID", "删除作业不拥有这个 Worktree。");
     }
     const strictCleanup = operation?.input?.quickCleanup === true;
+    const discard = operation && isTaskDeletionUser(operation.input.actor) && !strictCleanup
+      && operation.input.mode === "force" && operation.input.acknowledgeDataLoss === true
+      && input.forceDeleteUnmerged && input.acknowledgeIrrecoverable;
     const task = target && await this.store.getWorkerSession(target.workerSessionId);
     const projectId = task?.project_id ?? input.projectId;
     const binding = await sourceGitBinding(this.store, input.repositoryId, [input.sourceWorktreeId], projectId,
@@ -2853,15 +2857,9 @@ export class GitWorkspaceManager {
     await assertTaskWorktree(this.store, input.repositoryId, { worktreeId: input.sourceWorktreeId, branchName: target?.branchName }, projectId);
     if (target) {
       const delivery = (await this.store.getWorkerSessionDeliveryBinding?.(target.workerSessionId));
-      if (task?.deletion_status !== "deleting" || (delivery && delivery.worktree_id !== input.sourceWorktreeId)) {
+      if (task?.deletion_status !== "deleting" || operation.input.deleteWorktree === false ||
+          delivery && (delivery.worktree_id !== input.sourceWorktreeId || delivery.repository_id !== target.repositoryId)) {
         throw deletionSafetyError("TASK_DELETE_SCOPE_INVALID", "删除作业与当前 Task 的 Worktree 不符。");
-      }
-      for (const route of (await this.store.listLogicalSessionsByWorkspaceId(target.worktreeId))) {
-        const session = (await this.store.getSession(route.legacySessionId));
-        if ((route.workerSessionId ?? session?.workerSessionId) !== target.workerSessionId)
-          throw deletionSafetyError("WORKTREE_IN_USE", "工作区仍绑定其他任务。");
-        const reason = await readSessionCleanupReason(this.store, session);
-        if (reason) throw deletionSafetyError("SESSION_BUSY", `会话 ${route.legacySessionId || route.logicalSessionId} 阻止清理（${reason}）。`);
       }
     }
     const activeJob = (await this.store.listWorktreeIntegrationJobsForWorktree?.(input.repositoryId,input.sourceWorktreeId))
@@ -2873,7 +2871,7 @@ export class GitWorkspaceManager {
       if ((await (this.taskDeletionProcessProbe ?? worktreeProcesses)(target.path)).length) {
         throw deletionSafetyError("TASK_BACKGROUND_WORK_RUNNING", "后台进程仍使用工作区，请等待退出后继续清理。");
       }
-      const recovery = await this.inspectWorkerSessionDeletionRecovery(operation);
+      const recovery = (operation.result?.cleanup || operation.input.resumeCleanup) && await this.inspectWorkerSessionDeletionRecovery(operation);
       if (strictCleanup && recovery) throw deletionSafetyError("CLEANUP_SCOPE_CHANGED", "工作区已变化，需要检查清理进度。");
       if (recovery) return gitWriteBinding.run(binding, () => resumeTaskDeletionCleanup(this, operation, recovery));
     }
@@ -2884,7 +2882,10 @@ export class GitWorkspaceManager {
     }
     const ignoredLogicalSessionIds = new Set(input.ignoreLogicalSessionIds ?? []);
     for (const route of await this.store.listLogicalSessionsByWorkspaceId(sourceWorktreeId)) {
-      if (ignoredLogicalSessionIds.has(route.logicalSessionId)) {
+      if (target) {
+        if (target.sessionIds?.includes(route.legacySessionId)
+            && (route.workerSessionId ?? (await this.store.getSession(route.legacySessionId))?.workerSessionId) === target.workerSessionId) continue;
+      } else if (ignoredLogicalSessionIds.has(route.logicalSessionId)) {
         if (!input.requireArchivedSessions) continue;
         const session = route.legacySessionId ? await this.store.getSession(route.legacySessionId) : null;
         if (route.archived && session?.archived && !(await readSessionCleanupReason(this.store, session))) continue;
@@ -2908,14 +2909,17 @@ export class GitWorkspaceManager {
     if (!currentSource || currentSource.isMain || currentSource.worktreeId === main.worktreeId) {
       throw new Error("The selected worktree is no longer available.");
     }
-    const status = await this.gitOutput(currentSource.path, ["status", "--porcelain=v1"]);
-    const dirty = Boolean(status.trim());
-    const operationState = await this.integrationOperationState(currentSource.path);
-    const conflicts = (await this.gitOutput(currentSource.path, ["diff", "--name-only", "--diff-filter=U"]))
+    const startupCleanup = operation?.input.actor?.type === "startup_cleanup";
+    if (target && !strictCleanup && !conflictCleanup && !startupCleanup && (currentSource.path !== target.path || currentSource.branchName !== target.branchName
+        || target.headOid && currentSource.headOid !== target.headOid))
+      throw deletionSafetyError("TASK_DELETE_SCOPE_INVALID","工作区或分支已更换，已保留现场。");
+    const dirty = !discard && Boolean((await this.gitOutput(currentSource.path, ["status", "--porcelain=v1"])).trim());
+    const operationState = !discard && await this.integrationOperationState(currentSource.path);
+    const conflicts = discard ? [] : (await this.gitOutput(currentSource.path, ["diff", "--name-only", "--diff-filter=U"]))
       .split(/\r?\n/).map((value) => value.trim()).filter(Boolean);
     let merged;
-    const startupCleanup = operation?.input.actor?.type === "startup_cleanup";
-    if (conflictCleanup) {
+    if (discard) merged = null;
+    else if (conflictCleanup) {
       const owner = cleanupJob.details.conflictAutomation;
       const goal = snapshot.worktrees.find(tree => tree.worktreeId === destination.worktreeId && tree.availability === "available");
       if (owner?.workerSessionId !== target.workerSessionId || owner.workspaceId !== sourceWorktreeId ||
@@ -2935,13 +2939,13 @@ export class GitWorkspaceManager {
       if (currentSource.headOid !== target.headOid || currentSource.branchName !== target.branchName || dirty || operationState || conflicts.length || currentSource.isLocked)
         throw deletionSafetyError("STARTUP_WORKTREE_CHANGED", "创建失败的工作树已变化，已保留现场。");
       merged = true;
-    } else if (target && (await this.store.getWorkerSession(target.workerSessionId))?.parent_logical_session_id) {
+    } else if (task?.parent_logical_session_id) {
       merged = (await this.workerSessionDeletionDeliveryComparison(target.workerSessionId, currentSource)).delivered;
     } else {
       merged = await this.revisionContains(main.path, currentSource.headOid, main.headOid);
     }
     let discardedCommitCount = 0;
-    if (!merged) {
+    if (merged === false) {
       const counts = await this.gitOutput(main.path, [
         "rev-list", "--left-right", "--count", `${main.headOid}...${currentSource.headOid}`
       ]);
@@ -2951,8 +2955,8 @@ export class GitWorkspaceManager {
     if (childDelivery && (dirty || !merged)) {
       throw deletionSafetyError("CHILD_DELIVERY_NEW_CHANGES", "子工作树有新的改动需要合入父树，目录已保留。");
     }
-    const requiresForceConfirmation = !merged || dirty;
-    if (strictCleanup || input.safeOnly === true || (binding && !target && !(input.forceDeleteUnmerged && input.acknowledgeIrrecoverable))) {
+    const requiresForceConfirmation = Boolean(discard || !merged || dirty);
+    if ((target && !discard) || input.safeOnly === true || (binding && !target && !(input.forceDeleteUnmerged && input.acknowledgeIrrecoverable))) {
       let error = null;
       if (currentSource.isLocked) error = deletionSafetyError("WORKTREE_LOCKED", currentSource.lockReason || "This Worktree is locked by another operation.");
       else if (currentSource.isPrunable) error = deletionSafetyError("WORKTREE_PRUNABLE", currentSource.pruneReason || "This Worktree has invalid or prunable Git metadata.");
@@ -2966,14 +2970,16 @@ export class GitWorkspaceManager {
     await assertTaskWorktree(this.store, input.repositoryId, currentSource, projectId);
     await assertGitBindingCurrent(this.store, binding);
     const directoryIdentity = operation ? await deletionDirectoryIdentity(currentSource.path) : null;
+    if (target?.directory && directoryKey(directoryIdentity) !== target.directory)
+      throw deletionSafetyError("TASK_DELETE_SCOPE_INVALID","原工作区目录已更换。");
     if (strictCleanup) {
       if (currentSource.path !== target.path || currentSource.headOid !== target.headOid
           || currentSource.branchName !== target.branchName || !directoryIdentity || !target.directoryIdentity
           || Object.keys(directoryIdentity).some(key => directoryIdentity[key] !== target.directoryIdentity[key])) {
         throw deletionSafetyError("CLEANUP_SCOPE_CHANGED","工作区或分支已改变。");
       }
-      await this.checkCleanupFiles(currentSource.path);
     }
+    if (target && !discard) await this.checkCleanupFiles(currentSource.path);
     if (operation) (await this.store.updateWorkerSessionDeletionOperation(operation.operationId, {
       stage: "worktree_cleanup", result: { ...operation.result, cleanup: { removalStarted: true,
         directoryIdentity, sourceHead: currentSource.headOid, sourceWorktreeId,
@@ -2982,7 +2988,7 @@ export class GitWorkspaceManager {
     }));
     try {
       await gitWriteBinding.run(binding, () => this.runGit(main.path, ["worktree", "remove",
-        ...(strictCleanup || cleanupJob || childDelivery || startupCleanup || startupAllocation || binding && !requiresForceConfirmation ? [] : ["--force","--force"]), currentSource.path]));
+        ...(target && !discard || startupAllocation || binding && !requiresForceConfirmation ? [] : ["--force","--force"]), currentSource.path]));
     } catch (error) {
       if (childDelivery && !isWorkspaceOutcomeUnknown(error) && /contains modified or untracked files/i.test(error.stderr ?? error.message)) {
         throw deletionSafetyError("CHILD_DELIVERY_NEW_CHANGES", "Git 在删除前发现新增改动，已保留子工作树。");
@@ -2999,10 +3005,10 @@ export class GitWorkspaceManager {
       // Parent-delivered commits need not be on main. The service has already
       // verified the exact child ref, so -D here removes only that local ref.
       await assertTaskWorktree(this.store, input.repositoryId, currentSource, projectId);
-      if (strictCleanup || binding || cleanupJob || childDelivery || startupCleanup || startupAllocation) {
+      if (target || binding || startupAllocation) {
         await gitWriteBinding.run(binding, () => this.runGit(main.path,["update-ref","-d","refs/heads/"+currentSource.branchName,currentSource.headOid]));
       } else {
-        await this.runGit(main.path, ["branch", target ? "-D" : merged ? "-d" : "-D", currentSource.branchName]);
+        await this.runGit(main.path, ["branch", merged ? "-d" : "-D", currentSource.branchName]);
       }
       branchDeleted = true;
     }

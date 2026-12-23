@@ -18,7 +18,7 @@ export function prepareChildDiscard(store, workerSessionId, input, actor, {plan,
     if (!requestKey) fail("INVALID_INPUT", "直接删除请求需要稳定的请求标识。");
     const options = { mode: "force", deleteWorktree: input.deleteWorktree !== false,
       artifactDisposition: input.artifactDisposition === "work" ? "project" : input.artifactDisposition ?? "retain", stopRunning: input.stopRunning === true,
-      cancelStartup: input.cancelStartup === true, deleteAssociatedWorkerSessions: input.deleteAssociatedWorkerSessions === true,
+      cancelStartup: input.cancelStartup === true,
       cancelIntegration: input.cancelIntegration === true };
     if (!["delete", "project", "retain"].includes(options.artifactDisposition)) fail("TASK_ARTIFACT_DISPOSITION_INVALID", "无效的成果处理方式。");
     const recipient = parent.legacy_session_id && store.getSession(parent.legacy_session_id);
@@ -40,7 +40,6 @@ export function prepareChildDiscard(store, workerSessionId, input, actor, {plan,
     const body = `会话请求直接删除子任务「${child.title}」，不会先合入父工作区。未合入代码、聊天记录和子工作区可能被丢弃。\n`
       + (target?.path ? `工作区：${target.path}\n` : "")
       + `成果处理：${{ retain: "保留", project: "转移到项目", delete: "删除" }[options.artifactDisposition]}。`
-      + (options.deleteAssociatedWorkerSessions ? "将同时清理其后代及共用工作区的关联任务。" : "")
       + "\n未确认前不会停止任务或删除资源。";
     const item = { id, turnId: "", type: "choice", title: "直接删除子任务需要确认", text: body,
       options: [{ id: "reject", label: "保留子任务", role: "reject" }, { id: "approve", label: "确认丢弃并删除", role: "approve" }],

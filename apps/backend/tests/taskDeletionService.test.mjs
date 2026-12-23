@@ -13,9 +13,9 @@ test("deletion freezes only the target Session even without a repository route",
 test("empty children are deletable and child presence is no longer a blanket rejection", async () => {
   const leaf = fixture({ task: { parent_logical_session_id: "session:worker-parent" } });
   assert.equal((await leaf.service.inspect("session:worker-one")).status, "safe");
-  assert.equal((await leaf.service.delete("session:worker-one")).ok, true);
+  assert.equal((await remove(leaf.service,"session:worker-one")).ok, true);
   const parent = fixture({ hasChildren: true });
-  assert.equal((await parent.service.delete("session:worker-one", { deleteWorktree: false })).ok, true);
+  assert.equal((await remove(parent.service,"session:worker-one", { deleteWorktree: false })).ok, true);
 });
 
 test("selected desktop session must still be part of the inspected task and project", async () => {
@@ -31,7 +31,7 @@ test("selected desktop session must still be part of the inspected task and proj
 
 test("force cannot bypass busy Sessions, including metadata-only deletion", async () => {
   const f = fixture({ sessions: [{ id: "session:busy", status: "running" }] });
-  for (const deleteWorktree of [true, false]) await assert.rejects(f.service.delete("session:worker-one", {
+  for (const deleteWorktree of [true, false]) await assert.rejects(remove(f.service,"session:worker-one", {
     mode: "force", deleteWorktree, acknowledgeDataLoss: true
   }), { code: "SESSION_BUSY" });
   assert.deepEqual(f.calls, []);
@@ -45,43 +45,65 @@ test("an undelivered branch requires explicit consent before removal", async () 
     } } });
     const plan = await f.service.inspect("session:worker-one");
     assert.deepEqual(plan.risks.map(r => r.code), delivered ? [] : ["NOT_DELIVERED_TO_PARENT"]);
-    if (delivered) assert.equal((await f.service.delete("session:worker-one")).ok, true);
-    else await assert.rejects(f.service.delete("session:worker-one"), { code: "TASK_DELETE_USER_CONFIRMATION_REQUIRED" });
+    if (delivered) assert.equal((await remove(f.service,"session:worker-one")).ok, true);
+    else await assert.rejects(remove(f.service,"session:worker-one"), { code: "TASK_DELETE_USER_CONFIRMATION_REQUIRED" });
   }
 });
 
-test("force deletion cannot replay a cleanup reviewed before the maintenance branch changed", async () => {
-  const binding = { projectId: "project", repositoryId: "repo", worktreeId: "wt:release",
-    branchName: "release", revision: 2, status: "ready" };
-  const f = fixture({ task: { project_id: "project" }, inspection: { status: "available", repositoryId: "repo",
-    worktree: { worktreeId: "wt:task", mergedIntoMain: true, projectGitBinding: binding } } });
-  f.service.store.getProjectGitBinding = () => binding;
-  await assert.rejects(f.service.delete("session:worker-one", { mode: "force", acknowledgeDataLoss: true,
-    target: { workerSessionId:"session:worker-one",worktreeId: "wt:task", projectGitBinding: { ...binding, revision: 1 } } }),
-  { code: "PROJECT_GIT_BINDING_CHANGED" });
-  assert.deepEqual(f.calls, []);
+test("the user preview never offers a shared Worktree for deletion", async () => {
+  const f = fixture({task:{project_id:"project"},inspection:{status:"available", worktree:{
+    worktreeId:"tree:shared", path:"/shared", mergedIntoMain:true
+  }}});
+  f.service.store.readSharedDeletionWorktree = () => true;
+  f.service.backgroundProject = {inspect:assert.fail, stop:assert.fail, releaseManaged:assert.fail, cancelWakeups() {}};
+  const actor = {type:"user",id:"user:local-macos"};
+  const plan = await f.service.review("session:worker-one",actor);
+  assert.equal(plan.sharedWorktree,true);
+  assert.equal(plan.selection.worktreeId,undefined);
+  assert.equal(plan.worktree,null);
+  assert.deepEqual(plan.blockers,[]);
+  await remove(f.service,"session:worker-one",{stopRunning:true,mode:"force",acknowledgeDataLoss:true},actor);
+  assert.deepEqual(f.calls.map(([name])=>name),["mark","finalize"]);
 });
 
 test("a Worktree cleanup rejection preserves Sessions and Artifacts", async () => {
   const f = fixture({ sessions: [{ id: "session:one" }], associations: { artifacts: [{ artifactId: "a" }] },
     inspection: { status: "available", worktree: { worktreeId: "w", mergedIntoMain: true } },
     removeError: Object.assign(new Error("changed"), { code: "TASK_DELETE_SCOPE_INVALID" }) });
-  await assert.rejects(f.service.delete("session:worker-one"), { code: "TASK_DELETE_SCOPE_INVALID" });
+  await assert.rejects(remove(f.service,"session:worker-one"), { code: "TASK_DELETE_SCOPE_INVALID" });
   assert.equal(f.calls.some(([name]) => ["deleteSession", "artifacts", "finalize"].includes(name)), false);
 });
+
+async function remove(service, id, options, actor) {
+  const {operation} = await service.request(id, options, actor);
+  const result = await service.inFlight.get(operation.operationId) ?? await service.getOperation(operation.operationId);
+  if (result.state !== "succeeded") throw Object.assign(new Error(result.errorMessage),{code:result.errorCode});
+  return result.result;
+}
 
 function fixture(options = {}) {
   let item = { id: "session:worker-one", deletion_worktree_removed_at: null, ...options.task };
   const calls = [];
+  let operation;
   const store = {
+    beginAuthorizedWorkerSessionDeletion(id,input) {
+      calls.push(["mark",id,"deleting"]);
+      return operation = {workerSessionId:id,input,state:"queued",operationId:"op:one",stage:"freezing",attempt:1};
+    },
+    getWorkerSessionDeletionOperation:()=>operation,
+    claimWorkerSessionDeletionPass:()=>({}),
+    updateWorkerSessionDeletionOperation:(_id,patch)=>operation={...operation,...patch},
+    settleWorkerSessionDeletionPass:(_claim,patch)=>{
+      if (patch.state==="failed") store.markWorkerSessionDeletion(item.id,"delete_failed",patch.errorMessage);
+      return operation={...operation,...patch};
+    },
     getWorkerSession: () => item,
     listSessionsByWorkerSession: () => (options.sessions ?? []).map(session=>({workerSessionId:item.id, projectId:item.project_id,...session})),
     readFailedWorkerSessionDeletion: () => null,
-    readPriorFailedWorkerSessionDeletion: () => null,
     readWorkerSessionActiveStartup: () => options.activeStart ? {operation_id:'start:one'} : null,
     readWorkerSessionActiveExecutionSpace: () => null,
     readDeletionChildWorkerSessions: () => [],
-    readDeletionWorktreeWorkerSessions: () => [],
+    readSharedDeletionWorktree: () => false,
     selectOne: (sql) => sql.includes("FROM logical_sessions t WHERE t.parent_logical_session_id") ? (options.hasChildren ? { found: 1 } : null)
       : sql.includes("project_session_startup_operations") && options.activeStart ? { operation_id: "start:one" } : null,
     listWorkerSessionDeletionBlockingAssociations: () => options.associations ?? { artifacts: [] },
@@ -134,7 +156,7 @@ test("deletion preflight reports tracked, untracked, and unmerged risks separate
   assert.deepEqual(plan.risks.map((risk) => risk.code), [
     "UNCOMMITTED_CHANGES", "UNTRACKED_FILES", "NOT_MERGED_INTO_MAIN"
   ]);
-  await assert.rejects(service.delete("session:worker-one", { mode: "safe" }), { code: "TASK_DELETE_USER_CONFIRMATION_REQUIRED" });
+  await assert.rejects(remove(service,"session:worker-one", { mode: "safe" }), { code: "TASK_DELETE_USER_CONFIRMATION_REQUIRED" });
 });
 
 test("authenticated force deletion with data loss acknowledged cleans before metadata", async () => {
@@ -148,7 +170,7 @@ test("authenticated force deletion with data loss acknowledged cleans before met
       }
     }
   });
-  const result = await service.delete("session:worker-one", {
+  const result = await remove(service,"session:worker-one", {
     mode: "force", acknowledgeDataLoss: true
   }, { type: "user", id: "user:local-macos" });
   assert.equal(result.ok, true);
@@ -167,8 +189,8 @@ test("metadata failure leaves an explicit retryable state after Worktree removal
     finalizeError: Object.assign(new Error("database busy"), { code: "SQLITE_BUSY" })
   });
   await assert.rejects(
-    service.delete("session:worker-one", { mode: "safe" }),
-    (error) => error.code === "SQLITE_BUSY" && /请重新检查后继续清理/.test(error.message)
+    remove(service,"session:worker-one", { mode: "safe" }),
+    (error) => error.code === "SQLITE_BUSY" && error.message === "database busy"
   );
   assert.ok(getItem().deletion_worktree_removed_at);
   assert.equal(calls.at(-1)[0], "mark");
@@ -190,7 +212,7 @@ test("main and shared Worktrees can never be force deleted", async () => {
       }
     });
     await assert.rejects(
-      service.delete("session:worker-one", { mode: "force", acknowledgeDataLoss: true }),
+      remove(service,"session:worker-one", { mode: "force", acknowledgeDataLoss: true }),
       (error) => error.code === blocker
     );
     assert.equal(calls.some(([name]) => name === "remove"), false);
@@ -207,7 +229,7 @@ test("manual conflict deletion cannot stop or cancel a live integration, even wh
     assert.equal(plan.status, "blocked");
     assert.deepEqual(plan.blockers.map(b => [b.code, b.action]), [["CONFLICT_PROCESSING_ACTIVE", undefined]]);
     for (const deleteWorktree of [false, true]) {
-      await assert.rejects(f.service.delete("session:worker-one", { mode: "force", acknowledgeDataLoss: true,
+      await assert.rejects(remove(f.service,"session:worker-one", { mode: "force", acknowledgeDataLoss: true,
         deleteWorktree, stopRunning: true, cancelIntegration: true }, actor), { code: "CONFLICT_PROCESSING_ACTIVE" });
     }
     assert.deepEqual(f.calls, []);
@@ -223,10 +245,10 @@ test("a failed cleanup explains retention without overriding the current manual 
   const plan = await f.service.inspect("session:worker-one", actor);
   assert.deepEqual(plan.conflictCleanup, cleanup);
   assert.equal(plan.status, "risky");
-  await assert.rejects(f.service.delete("session:worker-one", { mode: "safe" }, actor),
+  await assert.rejects(remove(f.service,"session:worker-one", { mode: "safe" }, actor),
     { code: "TASK_DELETE_USER_CONFIRMATION_REQUIRED" });
   assert.deepEqual(f.calls, []);
-  assert.equal((await f.service.delete("session:worker-one", { mode: "safe", deleteWorktree: false }, actor)).ok, true);
+  assert.equal((await remove(f.service,"session:worker-one", { mode: "safe", deleteWorktree: false }, actor)).ok, true);
   assert.deepEqual(f.calls.map(([name]) => name), ["mark", "finalize"]);
 });
 
@@ -242,7 +264,7 @@ test("an unfinished Worktree integration owns its conflict Task and Worktree", a
   assert.equal(plan.status, "blocked");
   assert.equal(plan.blockers[0].code, "ACTIVE_WORKTREE_INTEGRATION_JOB");
   await assert.rejects(
-    service.delete("session:worker-one", { mode: "force", deleteWorktree: false }),
+    remove(service,"session:worker-one", { mode: "force", deleteWorktree: false }),
     (error) => error.code === "ACTIVE_WORKTREE_INTEGRATION_JOB"
   );
   assert.deepEqual(calls, []);
@@ -250,7 +272,7 @@ test("an unfinished Worktree integration owns its conflict Task and Worktree", a
 
 test("Task without a Worktree deletes metadata without unnecessary Git cleanup", async () => {
   const { service, calls } = fixture();
-  const result = await service.delete("session:worker-one", { mode: "safe" });
+  const result = await remove(service,"session:worker-one", { mode: "safe" });
   assert.equal(result.ok, true);
   assert.deepEqual(calls.map(([name]) => name), ["mark", "finalize"]);
 });
@@ -269,7 +291,7 @@ test("deletion validates and cleans Worktree before deleting Session history and
 
   const plan = await service.inspect("session:worker-one");
   assert.equal(plan.associatedSessionCount, 2);
-  const result = await service.delete("session:worker-one", { mode: "safe" });
+  const result = await remove(service,"session:worker-one", { mode: "safe" });
 
   assert.deepEqual(calls.map(([name]) => name), [
     "mark", "remove", "removed", "deleteSession", "deleteSession", "finalize"
@@ -284,8 +306,8 @@ test("Session deletion failure stops before Worktree cleanup and remains retryab
   };
 
   await assert.rejects(
-    service.delete("session:worker-one", { mode: "safe" }),
-    (error) => error.code === "PROVIDER_UNAVAILABLE" && /请重新检查后继续清理/.test(error.message)
+    remove(service,"session:worker-one", { mode: "safe" }),
+    (error) => error.code === "PROVIDER_UNAVAILABLE" && error.message === "provider unavailable"
   );
   assert.equal(getItem().deletion_worktree_removed_at, null);
   assert.deepEqual(calls.map(([name]) => name), ["mark", "mark"]);
@@ -312,7 +334,7 @@ test("missing and unauthorized Tasks return explicit errors before inspection or
 
   const unauthorized = fixture({ authorize: async () => false });
   await assert.rejects(
-    unauthorized.service.delete("session:worker-one", { mode: "safe" }, { type: "agent", id: "agent:other" }),
+    remove(unauthorized.service,"session:worker-one", { mode: "safe" }, { type: "agent", id: "agent:other" }),
     (error) => error.code === "TASK_DELETE_FORBIDDEN" && error.statusCode === 403
   );
   assert.deepEqual(unauthorized.calls, []);
@@ -334,7 +356,7 @@ test("bound Artifacts are exposed in the plan and use the selected deletion disp
   const plan = await service.inspect("session:worker-one");
   assert.equal(plan.status, "safe");
   assert.deepEqual(plan.artifacts.map((artifact) => artifact.artifactId), ["artifact:one"]);
-  await service.delete("session:worker-one", { mode: "safe", artifactDisposition: "project" });
+  await remove(service,"session:worker-one", { mode: "safe", artifactDisposition: "project" });
   assert.deepEqual(calls.map(([name]) => name), ["mark", "remove", "removed", "artifacts", "finalize"]);
   assert.deepEqual(calls.find(([name]) => name === "artifacts"), ["artifacts", "project"]);
 });
@@ -349,7 +371,7 @@ test("retaining a Worktree bypasses Worktree-only risks and cleanup", async () =
       }
     }
   });
-  const result = await service.delete("session:worker-one", {
+  const result = await remove(service,"session:worker-one", {
     mode: "safe", deleteWorktree: false, artifactDisposition: "retain"
   });
   assert.equal(result.ok, true);
@@ -361,7 +383,7 @@ test("retaining a Worktree bypasses Worktree-only risks and cleanup", async () =
 test("an unconfirmed parent cannot discard Artifacts or child code through the raw service", async () => {
   const f = fixture({ task: { parent_logical_session_id: "session:worker-parent" }, associations: { artifacts: [{artifactId:"a"}] },
     inspection: { status:"available",worktree:{worktreeId:"w",path:"/new",branchName:"task/new",headOid:"new",mergedIntoMain:false,statusSummary:"?? unsaved"} } });
-  await assert.rejects(f.service.delete("session:worker-one", {artifactDisposition:"delete"}, {type:"parent_session",id:"logical:parent"}), {code:"TASK_DELETE_USER_CONFIRMATION_REQUIRED"});
+  await assert.rejects(remove(f.service,"session:worker-one", {artifactDisposition:"delete"}, {type:"parent_session",id:"logical:parent"}), {code:"TASK_DELETE_USER_CONFIRMATION_REQUIRED"});
   assert.equal(f.calls.length, 0);
 });
 
@@ -369,28 +391,28 @@ test("explicit stop permission must settle a busy Session before Worktree remova
   const sessions=[{id:"s",status:"running"}];
   const f=fixture({sessions});
   let stops=0;
-  f.service.stopSession=async id=>{assert.equal(id,"s");stops++;sessions[0].status="idle";};
-  await f.service.delete("session:worker-one",{stopRunning:true});
+  f.service.stopSession=async id=>{assert.equal(id,"s");stops++;sessions[0].status="idle";return {stopped:true};};
+  await remove(f.service,"session:worker-one",{stopRunning:true});
   assert.equal(stops,1);
   const stuck=fixture({sessions:[{id:"s",status:"running"}]});
   stuck.service.stopSession=async()=>{};
-  await assert.rejects(stuck.service.delete("session:worker-one",{stopRunning:true}),{code:"SESSION_BUSY"});
+  await assert.rejects(remove(stuck.service,"session:worker-one",{stopRunning:true}),{code:"SESSION_BUSY"});
   assert.equal(stuck.calls.some(([name])=>name==="remove"),false);
 });
 
 for(const blocker of ["WORKTREE_LOCKED","GIT_OPERATION_IN_PROGRESS","UNRESOLVED_CONFLICTS"]) test(`explicit deletion discards ${blocker} without requiring resolution`,async()=>{
   const f=fixture({inspection:{status:"available",blocker,worktree:{worktreeId:"w",branchName:"task/test",mergedIntoMain:false}}});
-  assert.equal((await f.service.delete("session:worker-one",{mode:"force",acknowledgeDataLoss:true},{type:"user",id:"user:local-macos"})).ok,true);
+  assert.equal((await remove(f.service,"session:worker-one",{mode:"force",acknowledgeDataLoss:true},{type:"user",id:"user:local-macos"})).ok,true);
   assert.equal(f.calls.find(([name])=>name==="remove")[1].force,true);
 });
 
 test("integration blockers expose the exact occupying job and cancellation action",async()=>{
   const f=fixture({integrationJob:{id:"job:one",status:"running",phase:"merging"}});
-  f.service.cancelIntegration=async()=>{};
+  f.service.cancelIntegration=async()=>({id:"job:one",status:"running"});
   const plan=await f.service.inspect("session:worker-one");
   assert.deepEqual({id:plan.blockers[0].jobId,phase:plan.blockers[0].phase,action:plan.blockers[0].action,canResolve:plan.blockers[0].canResolve},
     {id:"job:one",phase:"merging",action:"cancelIntegration",canResolve:true});
-  await assert.rejects(f.service.delete("session:worker-one",{cancelIntegration:true}),{code:"ACTIVE_WORKTREE_INTEGRATION_JOB"});
+  await assert.rejects(remove(f.service,"session:worker-one",{cancelIntegration:true}),{code:"ACTIVE_WORKTREE_INTEGRATION_JOB"});
   assert.equal(f.calls.some(([name])=>name==="remove"),false);
 });
 
@@ -404,12 +426,12 @@ test("detached background work blocks even when the Session turn is complete", a
   const f = fixture({ inspection: { status: "available", worktree: { path: "/project", worktreeId: "tree", mergedIntoMain: true } } });
   let stopped = false;
   f.service.backgroundProject = {
-    inspect: async () => ({ processes: stopped ? [] : [{ pid: 123 }], canStop: true }),
+    inspect: async () => ({ processes: stopped ? [] : [{ pid: 123 }], owners:[{pid:123,kernelStartTime:"start"}],canStop:true }),
     stop: async () => { stopped = true; }, cancelWakeups: () => {}
   };
   assert.equal((await f.service.inspect("session:worker-one")).blockers[0].code, "TASK_BACKGROUND_WORK_RUNNING");
-  await assert.rejects(f.service.delete("session:worker-one"), { code: "TASK_BACKGROUND_WORK_RUNNING" });
-  assert.equal((await f.service.delete("session:worker-one", { stopRunning: true })).ok, true);
+  await assert.rejects(remove(f.service,"session:worker-one"), { code: "TASK_BACKGROUND_WORK_RUNNING" });
+  assert.equal((await remove(f.service,"session:worker-one", { stopRunning: true })).ok, true);
 });
 
 test("conflict cleanup uses the live destination even when recovery recorded no resolution head", async () => {
@@ -425,7 +447,7 @@ test("conflict cleanup uses the live destination even when recovery recorded no 
     assert.equal(snapshot.conflictJob, job);
     return { status: "available", worktree };
   };
-  assert.equal((await f.service.delete("session:worker-one", { deleteWorktree: true }, { type: "conflict_cleanup", id: "job" })).ok, true);
+  assert.equal((await remove(f.service,"session:worker-one", { deleteWorktree: true }, { type: "conflict_cleanup", id: "job" })).ok, true);
   assert.deepEqual(f.calls.filter(([name]) => name === "deleteSession"), [["deleteSession", "resolver"]]);
   assert.equal(f.calls.filter(([name]) => name === "remove").length, 1);
 });
@@ -439,7 +461,7 @@ test("recorded conflict steps cannot override a changed, dirty, locked or unmerg
       conflictAutomation: { workspaceId: "tree", workspaceBranch: "integration/one" },
       plan: { targetWorktreeId: "goal", items: [{ resolutionHead: "merged", mergeMainHead: "parent", mergeStatus: "completed" }] }
     } });
-    await assert.rejects(f.service.delete("session:worker-one", { deleteWorktree: true }, { type: "conflict_cleanup", id: "job" }),
+    await assert.rejects(remove(f.service,"session:worker-one", { deleteWorktree: true }, { type: "conflict_cleanup", id: "job" }),
       { code: "CONFLICT_CLEANUP_WORKTREE_CHANGED" });
     assert.deepEqual(f.calls, []);
   }
@@ -488,7 +510,7 @@ test("only confirmed deletion releases managed processes before removing the Wor
   };
   await f.service.inspect("session:worker-one");
   assert.deepEqual(f.calls, []);
-  await f.service.delete("session:worker-one");
+  await remove(f.service,"session:worker-one");
   assert.deepEqual(f.calls.find(([name]) => name === "release"), ["release", "session:worker-one", "/repo-one"]);
   assert.ok(f.calls.findIndex(([name]) => name === "release") < f.calls.findIndex(([name]) => name === "remove"));
 });
@@ -500,7 +522,7 @@ test("unattended cleanup preserves dirty files without explicit user consent",as
       [{type:"child_delivery"},{mode:"force",acknowledgeDataLoss:true}]]) {
     const f=fixture({inspection:{status:"available",worktree:{worktreeId:"w",branchName:"feature",
       mergedIntoMain:true,dirty:true,statusSummary:"?? local.txt"}}});
-    await assert.rejects(f.service.delete("session:worker-one",options,actor),{code:"TASK_DELETE_USER_CONFIRMATION_REQUIRED"});
+    await assert.rejects(remove(f.service,"session:worker-one",options,actor),{code:"TASK_DELETE_USER_CONFIRMATION_REQUIRED"});
     assert.deepEqual(f.calls,[]);
   }
 });
@@ -518,59 +540,36 @@ test("stopping a child checks parent and projection ownership before any effect"
   await assert.rejects(f.service.stopChildExecution(id), {code:"TASK_DELETE_SCOPE_INVALID"});
 });
 
-test("a shared checkout requires explicit consent before admitting associated worker sessions", async () => {
-  const { service, calls } = fixture({ inspection: { status: "available",
-    worktree: { worktreeId: "shared", path: "/shared", mergedIntoMain: true } } });
-  const actor = { type: "user", id: "user:local-macos" };
-  const id = "session:worker-one";
-  service.store.readDeletionWorktreeWorkerSessions = () => [{ id: "session:other" }];
-  service.store.beginAuthorizedWorkerSessionDeletion = (workerSessionId, input) => {
-    calls.push([workerSessionId, input.deleteAssociatedWorkerSessions]);
-    return { workerSessionId, input, state: "succeeded" };
-  };
-  const plan = await service.inspect(id, actor);
-  assert.deepEqual(plan.associatedWorkerSessionIds, ["session:other"]);
-  assert.equal(plan.blockers.find(b => b.code === "SHARED_WITH_ACTIVE_TASK").action, "deleteAssociatedWorkerSessions");
-  for (const input of [{}, { deleteAssociatedWorkerSessions: false }]) {
-    await assert.rejects(service.request(id, input, actor), { code: "SHARED_WITH_ACTIVE_TASK" });
-  }
-  assert.deepEqual(calls, []);
-  await service.request(id, { deleteAssociatedWorkerSessions: true }, actor);
-  assert.deepEqual(calls, [[id, true]]);
-});
-
 test("keeping a shared checkout leaves its background processes running", async () => {
   const f = fixture({inspection:{status:"available",blocker:"SHARED_WITH_ACTIVE_TASK",
     worktree:{worktreeId:"tree",path:"/shared",mergedIntoMain:true}}});
   f.service.backgroundProject = {inspect:async () => ({processes:[{pid:1}],canStop:true}),
     cancelWakeups:async () => {}, releaseManaged:assert.fail, stop:assert.fail};
-  await f.service.delete("session:worker-one", {deleteWorktree:false,stopRunning:true});
+  await remove(f.service,"session:worker-one", {deleteWorktree:false,stopRunning:true});
   assert.deepEqual(f.calls.map(([name])=>name), ["mark","finalize"]);
 });
 
-test("an earlier force decision cannot discard changes made while stopping the session", async () => {
+test("confirmed discard does not re-evaluate file changes after releasing the same workspace", async () => {
   const worktree = {worktreeId:"tree", path:"/worker", branchName:"work", headOid:"first", mergedIntoMain:true};
   const f = fixture({inspection:{status:"available",worktree}});
   f.service.backgroundProject = {
     inspect: async () => ({processes:[]}), cancelWakeups: async () => {},
     releaseManaged: async () => { worktree.dirty = true; worktree.statusSummary = "?? new-draft"; }
   };
-  await assert.rejects(f.service.delete("session:worker-one", {mode:"force",acknowledgeDataLoss:true},
-    {type:"user", id:"user:local-macos"}), {code:"TASK_DELETE_SCOPE_INVALID"});
-  assert.equal(f.calls.some(([name])=>name==="remove"),false);
-});
-
-test("a replacement projection cannot be stopped by a previously approved operation",async()=>{
-  const f=fixture({sessions:[{id:"new",status:"running"}]});
-  f.service.stopSession=assert.fail;
-  const target={workerSessionId:"session:worker-one",parentWorkerSessionId:null,bindingRevision:null,sessionIds:["old"],artifactIds:[]};
-  await assert.rejects(f.service.delete("session:worker-one",{stopRunning:true,target}),{code:"TASK_DELETE_SCOPE_INVALID"});
-  assert.deepEqual(f.calls,[]);
+  let inspections = 0;
+  f.service.inspectWorktree = async () => {
+    inspections++;
+    return {status:"available",worktree};
+  };
+  await remove(f.service,"session:worker-one", {mode:"force",acknowledgeDataLoss:true},
+    {type:"user", id:"user:local-macos"});
+  assert.equal(inspections,1);
+  assert.equal(f.calls.find(([name])=>name==="remove")[1].force,true);
 });
 
 test("artifact disposition precedes detaching the runtime projection",async()=>{
   const f=fixture({sessions:[{id:"public"}],associations:{artifacts:[{artifactId:"a"}]}});
-  await f.service.delete("session:worker-one",{artifactDisposition:"project"});
+  await remove(f.service,"session:worker-one",{artifactDisposition:"project"});
   assert.deepEqual(f.calls.map(([name])=>name),["mark","artifacts","deleteSession","finalize"]);
 });
 

@@ -173,7 +173,7 @@ export class TaskRepository {
     const rows = this.selectAll(
       `SELECT w.*, w.logical_session_id AS id, ${completionRankSQL} AS completion_rank
        FROM logical_sessions AS w
-       WHERE ${workerSessionSQL('w')} AND w.deleted_at IS NULL AND w.deletion_status IS NOT 'deleted' AND w.creation_state='ready'
+       WHERE ${workerSessionSQL('w')} AND w.deleted_at IS NULL AND COALESCE(w.deletion_status,'') NOT IN ('deleted','deleting') AND w.creation_state='ready'
          ${projectId ? "AND w.project_id = ?" : ""}
          ${queryTerms.length ? `AND (${queryTerms.map(() => "w.title LIKE ? ESCAPE '\\'").join(" OR ")})` : ""}
          ${includeCompleted ? "" : "AND w.lifecycle_state <> 'done'"}
@@ -250,7 +250,7 @@ export class TaskRepository {
         || expected.logicalSessionId !== workerSession.id || expected.routingVersion !== workerSession.routing_version)))
       reject("SESSION_BINDING_CHANGED", "会话绑定已变更。");
     if (Boolean(workerSession.archived) === archived) return workerSession;
-    if (workerSession.deletion_status === "deleting") reject("TASK_DELETING", "WorkerSession deletion is in progress.");
+    if (workerSession.deletion_status) reject("TASK_DELETING", "WorkerSession deletion is in progress.");
     if (archived) {
       if (this.selectOne(`SELECT 1 FROM logical_sessions t WHERE t.parent_logical_session_id=? AND ${workerSessionSQL("t")} AND NOT (${unstartedChildFailure}) AND
         (t.deletion_status IS NOT 'deleted' OR EXISTS (SELECT 1 FROM child_reclamation_receipts r

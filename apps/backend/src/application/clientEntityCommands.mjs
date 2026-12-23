@@ -1,3 +1,4 @@
+import { validDeletionSelection } from "../domain/taskDeletionUser.mjs";
 import { projectDirectoryRoots, resolveProjectDirectory } from "./clientProjectDirectories.mjs";
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { createHash } from "node:crypto";
@@ -148,8 +149,8 @@ export async function clientWorkerSessionDeletionPlan(api, identity, workerSessi
     ...(plan?.conflictCleanup?.state === "blocked" && {
       conflictCleanup: { state: "blocked", reason: conflictCleanupReason(plan.conflictCleanup.code) }
     }),
-    associatedWorkerSessionIds: plan?.associatedWorkerSessionIds ?? [], childWorkerSessionIds: plan?.childWorkerSessionIds ?? [],
-    artifacts: (plan?.artifacts ?? []).map(row => ({ id: String(row.artifactId), title: typeof row.title === "string" ? row.title : "" })).slice(0, 50),
+    selection: plan.selection, sharedWorktree: plan.sharedWorktree, preservedArtifactCount: plan.preservedArtifactCount, childWorkerSessionIds: plan?.childWorkerSessionIds ?? [],
+    artifacts: (plan?.artifacts ?? []).map(row => ({ id: String(row.artifactId), title: typeof row.title === "string" ? row.title : "" })),
     worktree: plan?.worktree ? { branchName: typeof plan.worktree.branchName === "string" ? plan.worktree.branchName : null,
       dirty: plan.worktree.dirty === true, mergedIntoMain: plan.worktree.mergedIntoMain === true,
       aheadOfMain: Number(plan.worktree.aheadOfMain) || 0 } : null,
@@ -233,7 +234,7 @@ export async function clientWorkerSessionCommand(api, identity, workerSessionId,
     entityId: task.id, requestId: input.requestId, fields, uncertainCode: `TASK_${command.toUpperCase()}_OUTCOME_UNCERTAIN`,
     run: async fingerprint => {
       const current = await requireWorkerSession(api, task.id);
-      if (current.deletion_status === "deleting") throw Object.assign(new Error("TASK_DELETING"), { code: "TASK_DELETING", status: 409 });
+      if (command !== "delete" && current.deletion_status) throw Object.assign(new Error("TASK_DELETING"), { code: "TASK_DELETING", status: 409 });
       switch (command) {
         case "update": {
           const updated = await commands.updateWorkerSession(current.id, fields, current);
@@ -321,12 +322,13 @@ async function validateWorkerSessionCommand(api, task, command, input) {
       knownFields(input, ["requestId"], code);
       return {};
     case "delete": {
-      knownFields(input, ["requestId", "mode", "deleteWorktree", "artifactDisposition", "acknowledgeDataLoss", "stopRunning", "cancelStartup", "deleteAssociatedWorkerSessions", "cancelIntegration", "idempotencyKey"], code);
-      const fields = { mode: input.mode ?? "safe", deleteWorktree: input.deleteWorktree ?? true,
+      knownFields(input, ["requestId", "mode", "deleteWorktree", "artifactDisposition", "acknowledgeDataLoss", "stopRunning", "cancelStartup", "selection", "cancelIntegration", "idempotencyKey"], code);
+      if (!validDeletionSelection(input.selection) || input.selection.workerSessionId !== task.id || input.selection.projectId !== task.project_id) throw deviceError(code,400);
+      const fields = { selection: input.selection, mode: input.mode ?? "safe", deleteWorktree: input.deleteWorktree ?? true,
         artifactDisposition: input.artifactDisposition ?? "delete" };
       if (!["safe", "force"].includes(fields.mode) || typeof fields.deleteWorktree !== "boolean"
           || !["delete", "project", "retain"].includes(fields.artifactDisposition)) throw deviceError(code, 400);
-      for (const key of ["stopRunning", "cancelStartup", "deleteAssociatedWorkerSessions", "cancelIntegration"]) {
+      for (const key of ["stopRunning", "cancelStartup", "cancelIntegration"]) {
         if (key in input) {
           if (typeof input[key] !== "boolean") throw deviceError(code, 400);
           fields[key] = input[key];
