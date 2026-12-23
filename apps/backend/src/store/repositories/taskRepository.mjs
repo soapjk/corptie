@@ -67,14 +67,13 @@ export class TaskRepository {
       }
       this.db.run(
         `INSERT INTO logical_sessions (logical_session_id, legacy_session_id, session_kind, project_id, title,
-           priority, lifecycle_state, role_id, auto_title_enabled, created_at, updated_at, parent_logical_session_id,
+           lifecycle_state, role_id, auto_title_enabled, created_at, updated_at, parent_logical_session_id,
            creation_state, processing_source, processing_job_id)
-         VALUES (?, NULL, 'worker', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, NULL, 'worker', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           id,
           normalized.projectId,
           normalized.title,
-          normalized.priority ?? "medium",
           normalized.lifecycleState ?? "todo",
           normalized.mainAgentId ?? null,
           normalized.autoTitleEnabled === false ? 0 : 1,
@@ -306,7 +305,6 @@ export class TaskRepository {
     const normalized = validateWorkerSessionInput(publicPatch, "update");
     const prospective = {
       title: current.title,
-      priority: current.priority,
       lifecycleState: current.lifecycle_state,
       mainAgentId: current.role_id,
       ...normalized
@@ -336,13 +334,12 @@ export class TaskRepository {
         throw storeDomainError("SESSION_REVISION_CONFLICT_OR_ROLE_BUSY", "The role is bound to an active Session.", 409);
       }
       this.db.run(
-        `UPDATE logical_sessions SET title=?, priority=?, lifecycle_state=?, role_id=?, auto_title_enabled=?, coordination_enabled=?,
+        `UPDATE logical_sessions SET title=?, lifecycle_state=?, role_id=?, auto_title_enabled=?, coordination_enabled=?,
           execution_status=?, acceptance_assessment_json=?, ownership_revision=ownership_revision+1,
           updated_at=? WHERE logical_session_id=? AND ${workerSessionSQL("logical_sessions")}
           AND ownership_revision=? AND deleted_at IS NULL AND deletion_status IS NOT 'deleted'`,
         [
           has("title") ? normalized.title : current.title,
-          has("priority") ? normalized.priority : current.priority,
           has("lifecycleState") ? normalized.lifecycleState : current.lifecycle_state,
           has("mainAgentId") ? normalized.mainAgentId : current.role_id,
           has("autoTitleEnabled") ? (normalized.autoTitleEnabled ? 1 : 0) : current.auto_title_enabled,

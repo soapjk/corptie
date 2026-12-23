@@ -359,6 +359,8 @@ final class ConversationNavigationTests: XCTestCase {
         let title = app.staticTexts["conversation-creation-title"]
         XCTAssertTrue(title.waitForExistence(timeout: 3))
         XCTAssertTrue(title.label.contains("示例项目"))
+        XCTAssertFalse(app.buttons["名称与优先级"].exists)
+        XCTAssertFalse(app.textFields["task-create-title"].exists)
         XCTAssertTrue(app.descendants(matching: .any)["conversation-composer-input"].exists)
         XCTAssertTrue(app.buttons["发送"].exists)
         app.buttons["返回"].tap()

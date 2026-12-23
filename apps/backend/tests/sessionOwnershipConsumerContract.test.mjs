@@ -10,7 +10,7 @@ import { presentSessionManagement, clientSessionOwnershipCommand } from '../src/
 test('worker identity follows the logical Session and never exposes Provider metadata', () => {
   const owner = {id:'logical:route',workerSessionId:'logical:route',sessionKind:'worker',logicalSessionId:'logical:route',ownershipRevision:4,
     parentWorkerSessionId:'logical:parent',parentLogicalSessionId:'logical:parent',projectId:'p',title:'Original',
-    updatedAt:'2026-12-10T00:00:00Z',executionStatus:'idle',priority:'medium',lifecycleState:'todo',
+    updatedAt:'2026-12-10T00:00:00Z',executionStatus:'idle',lifecycleState:'todo',
     permissionSnapshotJson:'secret',providerSessionId:'native-secret'};
   for (const dto of [sessionOwnershipDTO(owner),presentSessionManagement(owner).workerSession]) {
     assert.equal(dto.id,'logical:route');assert.equal(dto.logicalSessionId,'logical:route');
@@ -18,6 +18,7 @@ test('worker identity follows the logical Session and never exposes Provider met
     assert.equal(dto.workerSessionId, dto.id);
     assert.equal(dto.parentLogicalSessionId, owner.parentLogicalSessionId);
     assert.equal(dto.ownershipRevision, 4);
+    assert.equal('priority' in dto, false);
     assert.equal('resourceKind' in dto, false);
     assert.equal(dto.executionStatus,'idle');assert.equal('permissionSnapshotJson' in dto,false);
     assert.equal('providerSessionId' in dto,false);
@@ -66,14 +67,16 @@ test("metadata targets the exact runtime projection and rejects siblings, foreig
   assert.equal(updated.ownershipRevision,owner.ownership_revision+1);
   assert.equal(store.getSession(owner.legacy_session_id).title,"Renamed");
   for (const target of [sibling,foreign]) {
-    const changes={title:"Wrong",priority:"high",titleSessionId:target.legacy_session_id};
+    const changes={title:"Wrong",titleSessionId:target.legacy_session_id};
     assert.throws(()=>store.patchOwnedSessionMetadata(owner.id,changes,1),{code:"TASK_SESSION_REQUIRED"});
     assert.throws(()=>store.updateWorkerSession(owner.id,changes),{code:"TASK_SESSION_REQUIRED"});
     assert.equal(store.getWorkerSession(target.id).title,target.title);
   }
   assert.throws(()=>store.patchOwnedSessionMetadata(owner.id,{title:"Stale"},2),{statusCode:409});
   assert.equal(store.getSessionOwnership(owner.id).ownershipRevision,updated.ownershipRevision);
-  assert.equal(store.getSessionOwnership(owner.id).priority,"medium");
+  assert.throws(()=>store.patchOwnedSessionMetadata(owner.id,{title:"Wrong",priority:"low"},1),{statusCode:400});
+  assert.equal("priority" in store.getSessionOwnership(owner.id),false);
+  assert.equal(store.getSessionOwnership(owner.id).title,"Renamed");
   assert.equal(store.sessionOwnershipRepository.resolveHistoricalSessionOwner("session",owner.legacy_session_id).logicalSessionId,owner.id);
   assert.equal(store.sessionOwnershipRepository.resolveHistoricalSessionOwner("session",owner.id).status,"missing");
 });

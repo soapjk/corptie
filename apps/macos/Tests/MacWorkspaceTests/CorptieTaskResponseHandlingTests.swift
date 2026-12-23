@@ -17,12 +17,12 @@ final class CorptieTaskResponseHandlingTests: XCTestCase {
 
     func testMetadataReceiptOnlyChangesRequestedFieldsOnTheSameWorker() throws {
         let original = try decoder().decode(CorptieWorkerSession.self, from: Data("""
-            {"id":"session:one","projectId":"project:one","title":"Keep","priority":"high","lifecycleState":"todo",
+            {"id":"session:one","projectId":"project:one","title":"Keep","lifecycleState":"todo",
              "currentSessionId":"session:runtime","resourceVersion":11,"revision":7,"createdAt":"then","updatedAt":"then"}
             """.utf8))
         let receipt = try decoder().decode(WorkerManagementReceipt.self, from: Data("""
             {"workerSessionId":"session:one","logicalSessionId":"session:one","projectId":"project:one","title":"Stale",
-             "priority":"low","mainAgentId":"agent:new","autoTitleEnabled":true,"coordinationEnabled":false,"updatedAt":"now"}
+             "mainAgentId":"agent:new","autoTitleEnabled":true,"coordinationEnabled":false,"updatedAt":"now"}
             """.utf8))
         var changes = ClientWorkerSessionUpdate()
         changes.mainRoleId = "agent:new"
@@ -46,7 +46,6 @@ final class CorptieTaskResponseHandlingTests: XCTestCase {
                 "description": "",
                 "acceptanceCriteria": "",
                 "verificationCriteria": "",
-                "priority": "medium",
                 "lifecycleState": "todo",
                 "resourceVersion": 1,
                 "revision": 1,
@@ -78,7 +77,6 @@ final class CorptieTaskResponseHandlingTests: XCTestCase {
                 "description": "",
                 "acceptanceCriteria": "",
                 "verificationCriteria": "",
-                "priority": "medium",
                 "lifecycleState": "todo",
                 "resourceVersion": 1,
                 "revision": 1,
@@ -108,7 +106,6 @@ final class CorptieTaskResponseHandlingTests: XCTestCase {
                 "description": "",
                 "acceptanceCriteria": "Tests pass",
                 "verificationCriteria": "",
-                "priority": "medium",
                 "lifecycleState": "in_progress",
                 "resourceVersion": 1,
                 "revision": 1,
@@ -161,7 +158,6 @@ final class CorptieTaskResponseHandlingTests: XCTestCase {
                 "description": "",
                 "acceptanceCriteria": "",
                 "verificationCriteria": "",
-                "priority": "medium",
                 "lifecycleState": "todo",
                 "resourceVersion": 1,
                 "revision": 1,

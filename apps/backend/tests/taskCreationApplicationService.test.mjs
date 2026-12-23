@@ -27,7 +27,6 @@ function fixture() {
         description: input.description ?? "",
         acceptance_criteria: input.acceptanceCriteria ?? "",
         verification_criteria: input.verificationCriteria ?? "",
-        priority: input.priority ?? "medium",
         role_id: input.mainAgentId,
         ownership_revision: 1,
         legacy_session_id: null

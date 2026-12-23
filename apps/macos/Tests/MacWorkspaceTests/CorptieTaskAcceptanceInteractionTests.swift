@@ -89,7 +89,6 @@ private func makeAcceptanceCorptieTask(
         projectId: "project:one",
         title: "Acceptance",
 
-        priority: "medium",
         lifecycleState: "in_progress",
         mainRoleId: nil,
         currentSessionId: nil,

@@ -14,7 +14,6 @@ public struct ClientWorkerSessionManagement: Decodable, Sendable {
         public var logicalSessionId: String? = nil
         public let projectId: String
         public let title: String
-        public let priority: String
         public let lifecycleState: String
         public let archived: Bool
         public let mainRoleId: String?
@@ -24,7 +23,6 @@ public struct ClientWorkerSessionManagement: Decodable, Sendable {
         case id, logicalSessionId
         case projectId
         case title
-        case priority
         case lifecycleState
         case archived
         case mainRoleId = "mainAgentId"
@@ -43,14 +41,12 @@ public struct ClientWorkerSessionManagement: Decodable, Sendable {
     public var logicalSessionId: String? = nil
     public let task: WorkerSessionDetail
     public let roles: [ClientWorkerSessionCreationOptions.Resource]
-    public let priorities: [String]
     public let actions: Actions
     // Legacy transport names remain stable; business code uses Role.
     enum CodingKeys: String, CodingKey {
         case schemaVersion, logicalSessionId
         case task = "workerSession"
         case roles = "agents"
-        case priorities
         case actions
     }
 }
@@ -146,7 +142,6 @@ public struct ClientWorkerSessionUpdate: Codable, Sendable, Equatable {
     public var title: String?
     public var autoTitleEnabled: Bool?
     public var coordinationEnabled: Bool?
-    public var priority: String?
     public var mainRoleId: String?
     public init(requestId: String? = nil) { self.requestId = requestId }
     // Legacy transport names remain stable; business code uses Role.
@@ -155,7 +150,6 @@ public struct ClientWorkerSessionUpdate: Codable, Sendable, Equatable {
         case title
         case autoTitleEnabled, titleSessionId
         case coordinationEnabled
-        case priority
         case mainRoleId = "mainAgentId"
     }
 }
@@ -481,7 +475,6 @@ extension ClientWorkerSessionManagement.WorkerSessionDetail {
         logicalSessionId = try values.decodeIfPresent(String.self, forKey: .logicalSessionId)
         projectId = try values.decode(String.self, forKey: .projectId)
         title = try values.decode(String.self, forKey: .title)
-        priority = try values.decode(String.self, forKey: .priority)
         lifecycleState = try values.decode(String.self, forKey: .lifecycleState)
         archived = try values.decode(Bool.self, forKey: .archived)
         mainRoleId = try values.decodeIfPresent(String.self, forKey: .mainRoleId)

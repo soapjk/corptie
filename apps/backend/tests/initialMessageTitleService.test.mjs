@@ -108,10 +108,11 @@ test('the real writer commits derived Task, Session and route titles together', 
   assert.equal(await f.store.readInitialMessageTitleSnapshot(envelope), null);
 });
 
-test('a priority change allows the pending title to be applied', { timeout: 40000 }, async t => {
+test('a rejected priority change leaves the pending title intact', { timeout: 40000 }, async t => {
   const f = await workerFixture(t);
   const before = await f.store.readInitialMessageTitleSnapshot(envelope);
-  await f.store.projectTaskUpdateWorkerSession('session:title', { priority: 'low' });
+  await assert.rejects(f.store.projectTaskUpdateWorkerSession('session:title', { priority: 'low' }),
+    { code: 'UNKNOWN_PATCH_FIELD' });
   assert.equal((await f.store.commitInitialMessageTitle(before.expected, '生成标题')).applied, true);
   assert.equal((await f.store.getWorkerSession('session:title')).title, '生成标题');
   assert.equal((await f.store.getLogicalSession('session:title')).sessionName, '生成标题');

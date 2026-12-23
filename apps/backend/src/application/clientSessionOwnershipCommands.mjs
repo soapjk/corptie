@@ -18,9 +18,9 @@ export function presentSessionManagement(session) {
   const action = (available, reason = null) => ({ available, reason });
   return { schemaVersion:1,logicalSessionId:session.logicalSessionId,routingVersion:session.routingVersion,
     workerSession:{ ...sessionOwnershipDTO(session),projectId:session.projectId,
-      title:session.title,priority:session.priority,lifecycleState:session.lifecycleState,
+      title:session.title,lifecycleState:session.lifecycleState,
       archived:Boolean(session.archived),mainAgentId:session.mainAgentId,deletionStatus:null },
-    agents:JSON.parse(session.managementRolesJson ?? '[]'),priorities:['low','medium','high','urgent'],actions:{ rename:action(true),edit:action(true),
+    agents:JSON.parse(session.managementRolesJson ?? '[]'),actions:{ rename:action(true),edit:action(true),
       restart:action(false,'SESSION_RESTART_BINDING_REQUIRED'),archive:action(!session.archived),
       unarchive:action(Boolean(session.archived)),delete:action(Boolean(session.workerSessionId),session.workerSessionId ? null : 'SESSION_DELETION_FLOW_REQUIRED') } };
 }
@@ -36,9 +36,9 @@ export async function clientSessionOwnershipCommand(api, identity, id, command, 
     return clientWorkerSessionCommand(api,identity,owner.workerSessionId,'delete',input,revalidate);
   }
   const { requestId, ...rawFields } = input;
-  const order = command === 'update' ? ['title','titleSessionId','autoTitleEnabled','coordinationEnabled','priority','mainAgentId'] : ['archived'];
+  const order = command === 'update' ? ['title','titleSessionId','autoTitleEnabled','coordinationEnabled','mainAgentId'] : ['archived'];
   const fields = Object.fromEntries(order.filter(key => Object.hasOwn(rawFields,key)).map(key => [key,rawFields[key]]));
-  const allowed = command === 'update' ? ['title','titleSessionId','priority','mainAgentId','autoTitleEnabled','coordinationEnabled']
+  const allowed = command === 'update' ? ['title','titleSessionId','mainAgentId','autoTitleEnabled','coordinationEnabled']
     : command === 'archive' ? ['archived'] : ['expectedRoutingVersion'];
   if (!Object.keys(fields).length || Object.keys(rawFields).some(key => !allowed.includes(key))) throw deviceError('INVALID_SESSION_COMMAND',400);
   if (typeof id !== 'string' || !/^(logical|session):.+/.test(id)) throw deviceError('LOGICAL_SESSION_ID_REQUIRED',400);

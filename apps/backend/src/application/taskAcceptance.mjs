@@ -185,8 +185,6 @@ export function presentTaskAcceptance(task, options = {}) {
     parentLogicalSessionId: task.parent_logical_session_id ?? null,
     ...(options.hierarchy ? { hierarchy: options.hierarchy } : {}),
     title: task.title,
-
-    priority: task.priority,
     lifecycleState: task.lifecycle_state,
     autoTitleEnabled: task.auto_title_enabled !== 0,
     coordinationEnabled: task.coordination_enabled === 1,

@@ -2092,7 +2092,7 @@ for(const provider of ['codex-app-server','claude-sdk','openclacky']) test(`cros
  const repeated=(await f.coordinator.acceptDispatch(f.source,{items:[same]}));
  assert.equal(repeated.dispatches[0].dispatchId,id);assert.equal(repeated.dispatches[0].reused,true);
  const changed=(await f.coordinator.acceptDispatch(f.source,{items:[{...same,idempotencyKey:'third-turn',
-  creation:{...same.creation,priority:'urgent'}}]}));
+  text:'Different instruction'}]}));
  assert.equal(changed.dispatches[0].dispatchId,id);assert.equal(changed.dispatches[0].definitionChanged,true);
  assert.match(changed.dispatches[0].reuseMessage,/未覆盖/);
  assert.equal(f.store.selectOne('SELECT COUNT(*) AS n FROM session_coordination_dispatches WHERE parent_worker_session_id=?',[f.parent.id]).n,1);

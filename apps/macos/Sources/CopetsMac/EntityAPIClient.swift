@@ -346,11 +346,10 @@ final class EntityAPIClient: ObservableObject {
 
     // Update the retained resource through its logical Session management route.
     @discardableResult
-    func updateWorkerSession(workerSessionId: String, title: String? = nil, priority: String? = nil,
+    func updateWorkerSession(workerSessionId: String, title: String? = nil,
                         mainRoleId: String? = nil, autoTitleEnabled: Bool? = nil, coordinationEnabled: Bool? = nil) async -> CorptieWorkerSession? {
         var body = ClientWorkerSessionUpdate()
         body.title = title
-        body.priority = priority
         body.mainRoleId = mainRoleId
         body.autoTitleEnabled = autoTitleEnabled
         body.coordinationEnabled = coordinationEnabled
@@ -530,7 +529,6 @@ final class EntityAPIClient: ObservableObject {
     // 创建 CorptieWorkerSession 及其伴生 Project Session：统一 POST /worker-sessions，一次返回两者。
     @discardableResult
     func createWorkerSession(id: String? = nil, projectId: String, title: String, mainRoleId: String,
-                        priority: String? = nil,
                         providerId: String,
                         model: String? = nil,
                         reasoningLevel: String? = nil,
@@ -548,7 +546,6 @@ final class EntityAPIClient: ObservableObject {
         let workerSessionId = id.flatMap { $0.isEmpty ? nil : $0 } ?? "session:\(UUID().uuidString.lowercased())"
         var input = ClientWorkerSessionCreation(requestId: workerSessionId, projectId: projectId, title: title,
                                                 mainRoleId: mainRoleId, providerId: providerId)
-        input.priority = priority
         input.model = model
         input.reasoningLevel = reasoningLevel
         if let parentWorkerSessionId {

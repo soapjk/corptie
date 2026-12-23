@@ -35,7 +35,7 @@ test("creation options are Project-scoped, read-only and explicitly projected", 
     assert.deepEqual(choices.agents, [{ id: "agent:test", name: "Test" }]);
     assert.equal(choices.project.id, "work:test");
     assert.equal(choices.defaultProviderId, "provider:test");
-    assert.deepEqual(choices.priorities, ["low", "medium", "high", "urgent"]);
+    assert.equal("priorities" in choices, false);
     assert.deepEqual(requests, [["session:test", null]]);
     const selected = await api.workerSessionCreationOptions(identity, "session:test", new URLSearchParams("providerId=provider:test"));
     assert.deepEqual(selected.models[0].reasoningLevels, ["high"]);
@@ -120,8 +120,8 @@ test("worker validation passes the normalized create fields unchanged to preflig
   const f = await fixture();
   t.after(f.close);
   const api = f.make();
-  const request = { ...input, mainAgentId: " agent:test ", priority: " high " };
-  const expected = { projectId: input.projectId, title: input.title, priority: "high", mainAgentId: input.mainAgentId };
+  const request = { ...input, mainAgentId: " agent:test " };
+  const expected = { projectId: input.projectId, title: input.title, mainAgentId: input.mainAgentId };
   let preflight;
   f.taskCreation.validate = async (_, { taskInput }) => { preflight = taskInput; };
   f.taskCreation.create = async (_, { taskInput }) => {
@@ -129,8 +129,8 @@ test("worker validation passes the normalized create fields unchanged to preflig
     assert.deepEqual(taskInput, preflight);
     return { session: { ...createdWorker("session:new", taskInput), id: "session:projection" } };
   };
-  await assert.rejects(api.createWorkerSession(identity, "session:test", { ...request, priority: "invalid" }),
-    { code: "INVALID_PRIORITY" });
+  await assert.rejects(api.createWorkerSession(identity, "session:test", { ...request, priority: "high" }),
+    { code: "INVALID_TASK_CREATION" });
   assert.equal(preflight, undefined);
   const receipt = await api.createWorkerSession(identity, "session:test", request);
   assert.equal(receipt.status, "completed");

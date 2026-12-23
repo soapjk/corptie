@@ -10,4 +10,6 @@ export const migrations = Object.freeze([
     sha256: "bb7c7f8388324535c310837c10ff4269ce5b21ee1edf58af0b5bcbcd56fe8801", load: () => require("./versions/0048-session-cleanup.mjs") }),
   Object.freeze({ version: 49, id: "session-identity", file: "./versions/0049-session-identity.mjs",
     sha256: "39d9c4feb1d6180d55f06002525f78f50ce3f8afad86963cb99fa18b0c12cd60", load: () => require("./versions/0049-session-identity.mjs") }),
+  Object.freeze({ version: 50, id: "remove-session-priority", file: "./versions/0050-remove-session-priority.mjs",
+    sha256: "147d9cea0334bbe06fe020ad8eb9476566cf5f17e747fe21660b7633d23720eb", load: () => require("./versions/0050-remove-session-priority.mjs") }),
 ]);

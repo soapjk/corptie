@@ -793,7 +793,6 @@
 "完成" = "完成";
 "创建项目" = "创建项目";
 "项目名称" = "项目名称";
-"优先级" = "优先级";
 "未设置" = "未设置";
 "低" = "低";
 "中" = "中";
@@ -3237,7 +3236,6 @@
 "Open chat in floating window" = "在悬浮窗中打开聊天";
 "Opened the existing conflict-resolution CorptieTask" = "已打开现有的冲突处理任务";
 "Previous" = "上一项";
-"Priority" = "优先级";
 "Project Memories" = "项目记忆";
 "Project Session startup receipt is missing or mismatched" = "项目会话启动回执缺失或不匹配";
 "Project deletion failed" = "删除项目失败";

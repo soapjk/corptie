@@ -2,29 +2,25 @@ import XCTest
 @testable import CorptieMac
 
 final class AssistFormDraftTests: XCTestCase {
-    func testOverwritePolicyIgnoresDefaultsButProtectsUserContent() {
+    func testOverwritePolicyIgnoresEmptyFieldsButProtectsUserContent() {
         XCTAssertFalse(
             FormAssistOverwritePolicy.hasMeaningfulExistingContent(
-                formType: .agent,
                 values: ["name": "", "description": "", "systemPrompt": "", "capabilities": ""]
             )
         )
         XCTAssertFalse(
             FormAssistOverwritePolicy.hasMeaningfulExistingContent(
-                formType: .workerSession,
-                values: ["title": "", "description": "", "priority": "medium"]
+                values: ["title": ""]
             )
         )
         XCTAssertTrue(
             FormAssistOverwritePolicy.hasMeaningfulExistingContent(
-                formType: .project,
                 values: ["name": "现有目标", "description": ""]
             )
         )
         XCTAssertTrue(
             FormAssistOverwritePolicy.hasMeaningfulExistingContent(
-                formType: .workerSession,
-                values: ["title": "", "description": "", "priority": "high"]
+                values: ["title": "已生成标题"]
             )
         )
     }
@@ -78,8 +74,7 @@ final class AssistFormDraftTests: XCTestCase {
         {
           "formType": "workerSession",
           "fields": {
-            "title": "统一帮我写",
-            "priority": "high"
+            "title": "统一帮我写"
           },
           "providerId": "test-provider"
         }
@@ -93,7 +88,7 @@ final class AssistFormDraftTests: XCTestCase {
 
     func testRejectsRetiredFormTypes() {
         for json in [#"{"formType":"work","fields":{"name":"a","description":"b","profile":"office","tags":"c"}}"#,
-                     #"{"formType":"task","fields":{"title":"a","priority":"high"}}"#] {
+                     #"{"formType":"task","fields":{"title":"a"}}"#] {
             XCTAssertThrowsError(try JSONDecoder().decode(AssistFormDraft.self, from: Data(json.utf8)))
         }
     }

@@ -489,8 +489,8 @@ private final class EntityProtocol: URLProtocol, @unchecked Sendable {
             if path == "/client/v1/sessions/logical:a/management" {
                 respond(200, ["schemaVersion": 1, "logicalSessionId": "logical:a",
                     "workerSession": ["id": "logical:a", "logicalSessionId": "logical:a", "projectId": "project:a",
-                        "title": "Target", "priority": "medium", "lifecycleState": "done", "archived": false] as [String: Any],
-                    "agents": [], "priorities": ["medium"], "actions": Dictionary(uniqueKeysWithValues:
+                        "title": "Target", "lifecycleState": "done", "archived": false] as [String: Any],
+                    "agents": [], "actions": Dictionary(uniqueKeysWithValues:
                         ["rename", "edit", "restart", "archive", "unarchive", "delete"].map { ($0, ["available": true]) })])
             } else {
                 respond(200, ["schemaVersion": 1, "requestId": Self.lock.withLock { Self.requestID }, "sessionId": "",

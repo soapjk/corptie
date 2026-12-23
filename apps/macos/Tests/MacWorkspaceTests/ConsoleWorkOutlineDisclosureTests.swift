@@ -425,7 +425,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
     private func motionTasks(count: Int, session: TaskSession) -> [CorptieWorkerSession] {
         (0..<count).map { index in
             CorptieWorkerSession(id: "task:\(index)", projectId: "project:motion", title: "Task \(index) with a long title",
-                  priority: "medium", lifecycleState: "in_progress",
+                  lifecycleState: "in_progress",
                 mainRoleId: "role:motion", currentSessionId: session.id, executionStatus: "idle",
                 acceptanceAssessment: nil, completionSuggestion: nil, createdAt: "", updatedAt: "")
         }
@@ -584,7 +584,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         other.projectId = "project:other"
         // Different IDs across the two Projects are required by the inventory contract.
         other = CorptieWorkerSession(id: "task:other", projectId: other.projectId, title: "Other",
-             priority: "medium", lifecycleState: "todo", mainRoleId: nil,
+             lifecycleState: "todo", mainRoleId: nil,
             currentSessionId: nil, executionStatus: nil, createdAt: "", updatedAt: "")
         tasks.append(other)
         func key(_ revision: UInt64, sort: ProjectOutlineSort = .standard) -> ConsoleOutlineProjectionKey {
@@ -593,11 +593,11 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         await store.prepare(key: key(1), tasks: tasks, projects: [], sessions: [])
         XCTAssertFalse(store.lastComputationUsedMainThread)
         let structureRevision = store.prepared.projectRowsByProjectID["project:motion"]?.structureRevision
-        tasks[0].priority = "urgent"
+        tasks[0].coordinationEnabled = true
         await store.prepare(key: key(2), tasks: tasks, projects: [], sessions: [])
         XCTAssertTrue(store.rebuiltProjectIDs.isEmpty)
         XCTAssertEqual(store.prepared.projectRowsByProjectID["project:motion"]?.structureRevision, structureRevision)
-        XCTAssertEqual(store.prepared.projectRowsByProjectID["project:motion"]?.allRows.first?.priority, tasks[0].priority)
+        XCTAssertEqual(store.prepared.projectRowsByProjectID["project:motion"]?.allRows.first?.coordinationEnabled, tasks[0].coordinationEnabled)
         await store.prepare(key: key(3, sort: .name), tasks: tasks, projects: [], sessions: [])
         tasks[0].title = "ZZZ"
         await store.prepare(key: key(4, sort: .name), tasks: tasks, projects: [], sessions: [])

@@ -90,7 +90,7 @@ export function routeUnavailable(dispatch, scope, row, child, request, reason) {
   if (request.reassignment || child.parent_logical_session_id !== scope.parent.id || request.conflictJobId) return "unavailable";
   const origin = creationFor(store,row.parent_worker_session_id,child.id);
   const definition = origin && readDispatchRequest(origin);
-  const creation = definition?.creation ?? {title:child.title,priority:child.priority,roleId:child.role_id};
+  const creation = definition?.creation ?? {title:child.title,roleId:child.role_id};
   const runtime = JSON.parse(origin?.runtime_json ?? row.runtime_json);
   const providerId = runtime.providerId;
   if (!creation.title || !creation.roleId || !providerId) return "unavailable";

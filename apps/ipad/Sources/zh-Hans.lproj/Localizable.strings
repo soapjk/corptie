@@ -64,7 +64,6 @@
 "Operation partially completed" = "操作部分完成";
 "Operation result unconfirmed" = "操作结果待确认";
 "Pairing ID" = "配对 ID";
-"Priority" = "优先级";
 "Project" = "项目";
 "Project…" = "项目…";
 "Provider 切换尚未确认，请在切换完成后选择模型。" = "Provider 切换尚未确认，请在切换完成后选择模型。";
@@ -138,7 +137,6 @@
 "任务会话" = "任务会话";
 "任务列表" = "任务列表";
 "任务通知" = "任务通知";
-"优先级" = "优先级";
 "会话" = "会话";
 "会话、自动化、Worktree 与 BOT 数据均由已配对的 Mac 通过长连接主动推送。" = "会话、自动化、Worktree 与 BOT 数据均由已配对的 Mac 通过长连接主动推送。";
 "会话信息" = "会话信息";

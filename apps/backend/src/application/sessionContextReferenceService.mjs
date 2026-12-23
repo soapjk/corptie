@@ -351,7 +351,7 @@ export class SessionContextReferenceService {
     return {
       title: `TaskSession: ${value.title}`,
       text: lines([
-        ["Status", value.lifecycle_state], ["Priority", value.priority], ["Project id", value.project_id]
+        ["Status", value.lifecycle_state], ["Project id", value.project_id]
       ])
     };
   }

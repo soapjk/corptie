@@ -109,13 +109,13 @@ struct SessionAPITests {
                 response = #"""
                 {"schemaVersion":1,"sourceSessionId":"session:public","sourceItemId":"item:1","sourceBindingId":"binding:1",
                  "kind":"worker","suggestedTitle":"Branch","providerName":"Test","sourceSessionTitle":"Parent",
-                 "sourceTurnNumber":1,"sourceExcerpt":"Answer","priority":"high","hasWorktree":true}
+                 "sourceTurnNumber":1,"sourceExcerpt":"Answer","hasWorktree":true}
                 """#
             } else {
                 #expect(request.httpMethod == "POST")
                 let fields = try JSONDecoder().decode([String: String].self, from: #require(request.httpBody))
                 #expect(fields == ["requestId":"request-123","itemId":"item:1","sourceBindingId":"binding:1",
-                                   "title":"Branch","priority":"high"])
+                                   "title":"Branch"])
                 response = #"{"sessionID":"session:fork"}"#
             }
             return (Data(response.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
@@ -126,7 +126,7 @@ struct SessionAPITests {
         }
         let preview = try await api.preview(selection)
         let receipt = try await api.create(selection, requestID: "request-123", sourceBindingID: preview.sourceBindingId,
-            title: preview.suggestedTitle, priority: preview.priority, returning: ClientSessionForkAPI.Created.self)
+            title: preview.suggestedTitle, returning: ClientSessionForkAPI.Created.self)
         #expect(receipt.sessionID == "session:fork")
     }
 
@@ -135,7 +135,7 @@ struct SessionAPITests {
         let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://localhost")!), data: { request in
             let url = try #require(request.url)
             let reply = request.httpMethod == "GET"
-                ? #"{"schemaVersion":1,"sourceSessionId":"session:other","sourceItemId":"item:1","sourceBindingId":"binding","kind":"worker","suggestedTitle":"Branch","providerName":"Test","sourceSessionTitle":"Parent","sourceTurnNumber":1,"sourceExcerpt":"Answer","priority":"medium","hasWorktree":true}"#
+                ? #"{"schemaVersion":1,"sourceSessionId":"session:other","sourceItemId":"item:1","sourceBindingId":"binding","kind":"worker","suggestedTitle":"Branch","providerName":"Test","sourceSessionTitle":"Parent","sourceTurnNumber":1,"sourceExcerpt":"Answer","hasWorktree":true}"#
                 : #"{"sessionID":"session:source"}"#
             return (Data(reply.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         }, bytes: { _ in throw CancellationError() })
@@ -143,7 +143,7 @@ struct SessionAPITests {
         await #expect(throws: ClientConnectionError.self) { try await api.preview(selection) }
         await #expect(throws: ClientConnectionError.self) {
             try await api.create(selection, requestID: "request-123", sourceBindingID: "binding",
-                                 title: "Branch", priority: "medium", returning: ClientSessionForkAPI.Created.self)
+                                 title: "Branch", returning: ClientSessionForkAPI.Created.self)
         }
     }
 
@@ -804,13 +804,14 @@ private final class SessionProtocol: URLProtocol, @unchecked Sendable {
             case ("/client/v1/sessions/logical:conflict/management", _, "GET"),
                  ("/client/v1/sessions/logical:one/management", _, "GET"):
                 let workerID = path.contains("logical:conflict") ? "logical:conflict" : "logical:one"
-                json = #"{"schemaVersion":1,"logicalSessionId":"\#(workerID)","workerSession":{"id":"\#(workerID)","logicalSessionId":"logical:one","projectId":"project:one","title":"Task","description":"","acceptanceCriteria":"","verificationCriteria":"","priority":"medium","lifecycleState":"todo","archived":false,"mainAgentId":"agent:test","deletionStatus":null},"agents":[{"id":"agent:test","name":"Test"}],"priorities":["low","medium","high","urgent"],"actions":{"rename":{"available":true,"reason":null},"edit":{"available":true,"reason":null},"restart":{"available":false,"reason":"PROVIDER_INITIALIZING"},"archive":{"available":true,"reason":null},"unarchive":{"available":false,"reason":"TASK_NOT_ARCHIVED"},"delete":{"available":true,"reason":null}}}"#
+                json = #"{"schemaVersion":1,"logicalSessionId":"\#(workerID)","workerSession":{"id":"\#(workerID)","logicalSessionId":"logical:one","projectId":"project:one","title":"Task","description":"","acceptanceCriteria":"","verificationCriteria":"","lifecycleState":"todo","archived":false,"mainAgentId":"agent:test","deletionStatus":null},"agents":[{"id":"agent:test","name":"Test"}],"actions":{"rename":{"available":true,"reason":null},"edit":{"available":true,"reason":null},"restart":{"available":false,"reason":"PROVIDER_INITIALIZING"},"archive":{"available":true,"reason":null},"unarchive":{"available":false,"reason":"TASK_NOT_ARCHIVED"},"delete":{"available":true,"reason":null}}}"#
             case ("/client/v1/sessions/logical:one/deletion", _, "GET"):
                 json = #"{"schemaVersion":1,"workerSessionId":"logical:one","status":"risky","associatedSessionCount":1,"artifacts":[{"id":"artifact:a","title":"Plan"}],"worktree":{"branchName":"task/abc","dirty":true,"mergedIntoMain":false,"aheadOfMain":2},"risks":[{"code":"DIRTY_WORKTREE","message":"uncommitted","files":["a.swift"],"commitCount":2}],"blockers":[]}"#
             case ("/client/v1/projects/project:one/management", _, "GET"):
                 json = #"{"schemaVersion":1,"project":{"id":"project:one","name":"Project","description":"","status":"active"},"actions":{"edit":{"available":true,"reason":null},"delete":{"available":false,"reason":"PROJECT_TASK_DELETING"}}}"#
             case ("/client/v1/sessions/logical:one/update", _, "POST"):
                 #expect(body?["title"] as? String == "Renamed")
+                #expect(body?["priority"] == nil)
                 #expect(body?["autoTitleEnabled"] as? Bool == false)
                 #expect(body?["description"] == nil, "unset optionals stay off the wire")
                 json = #"{"schemaVersion":1,"requestId":"update_12345","sessionId":"","kind":"task_update","status":"completed","errorCode":null,"updatedAt":"now","entityResult":{"workerSessionId":"logical:one","title":"Renamed"}}"#
@@ -835,7 +836,7 @@ private final class SessionProtocol: URLProtocol, @unchecked Sendable {
             #expect(path == "/client/v1/sessions/session:test/worker-sessions")
             if request.httpMethod == "GET" {
                 #expect(URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first?.value == "provider:test")
-                json = #"{"schemaVersion":1,"sourceSessionId":"session:test","project":{"id":"project:test","name":"Project"},"agents":[],"providers":[{"id":"provider:test","name":"Test","available":true,"supportsModels":true}],"providerId":"provider:test","models":[{"id":"m","name":"Model","reasoningLevels":["high"]}],"priorities":["medium"]}"#
+                json = #"{"schemaVersion":1,"sourceSessionId":"session:test","project":{"id":"project:test","name":"Project"},"agents":[],"providers":[{"id":"provider:test","name":"Test","available":true,"supportsModels":true}],"providerId":"provider:test","models":[{"id":"m","name":"Model","reasoningLevels":["high"]}]}"#
             } else {
                 #expect(request.httpMethod == "POST")
                 json = #"{"schemaVersion":1,"requestId":"create_123","sessionId":"session:test","kind":"create_task","status":"completed","updatedAt":"now","taskResult":{"workerSessionId":"logical:new","sessionId":"session:new","projectId":"project:test"}}"#

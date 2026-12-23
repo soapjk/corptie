@@ -68,7 +68,7 @@ private actor RemoteRequests {
             let selected = url.query == "providerId=engine"
             return try json("""
             {"schemaVersion":1,"sourceSessionId":"","project":{"id":"p","name":"Remote"},
-             "agents":[{"id":"remote-agent","name":"Remote role"}],"priorities":["medium"],
+             "agents":[{"id":"remote-agent","name":"Remote role"}],
              "providers":[{"id":"disabled","name":"Disabled","available":false,"supportsModels":false},
                           {"id":"engine","name":"Engine","available":true,"supportsModels":true,
                            "supportsReasoning":false,"supportsServiceTier":true,"supportsAccountUsage":true,"supportsPermissions":\(editable)}],

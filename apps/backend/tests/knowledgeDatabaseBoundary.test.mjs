@@ -307,7 +307,7 @@ test("turn recall completes if task metadata changes while memories are ranked",
   try {
     const recall = new AsyncMemoryRecallService({ store: f.store, hubService: {
       async rankMemory() {
-        await f.withWriter(writer => writer.updateWorkerSession("session:knowledge", { priority: "low" }));
+        await f.withWriter(writer => writer.updateWorkerSession("session:knowledge", { autoTitleEnabled: false }));
         return [];
       }
     } });

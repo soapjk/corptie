@@ -186,8 +186,9 @@ test('worker creation keeps the original runtime key and rejects a conflicting l
       assert.equal(body.mainAgentId, draft.agentId)
       assert.equal(body.requestId, draft.requestId)
       assert.ok(!('taskId' in body))
+      assert.ok(!('priority' in body))
       return { requestId: body.requestId, status: 'completed',
-        taskResult: { workerSessionId, sessionId, logicalSessionId: owner, projectId: draft.projectId } }
+        workerSessionResult: { workerSessionId, sessionId, logicalSessionId: owner, projectId: draft.projectId } }
     }
   } as unknown as Connection
   const source = await Remote.create(connection)

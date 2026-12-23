@@ -5,7 +5,7 @@ import Testing
 struct CorptieTaskDeletionInteractionTests {
     @Test func deletionUsesTheSelectedRowAndNeverFallsBackToAnotherOwner() throws {
         let decoder = JSONDecoder()
-        var task = try decoder.decode(CorptieWorkerSession.self, from: Data(#"{"id":"task:a","projectId":"p","title":"A","priority":"high","lifecycleState":"active","resourceVersion":1,"revision":1,"createdAt":"","updatedAt":""}"#.utf8))
+        var task = try decoder.decode(CorptieWorkerSession.self, from: Data(#"{"id":"task:a","projectId":"p","title":"A","lifecycleState":"active","resourceVersion":1,"revision":1,"createdAt":"","updatedAt":""}"#.utf8))
         var row = try decoder.decode(TaskSession.self, from: Data(#"{"id":"session:legacy","logicalSessionId":"logical:row","workerSessionId":"task:a","projectId":"p","title":"A","agent":"a","status":"complete","progress":1,"summary":"","updatedAt":"","accent":"mint"}"#.utf8))
         let inspected = task.deletionTarget(for: row)
         #expect(task.logicalSessionId == nil)

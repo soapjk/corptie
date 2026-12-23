@@ -70,7 +70,7 @@ export function createHostToolCatalog({
     }),
     {
       id: "collaboration",
-      domainRevision: "5",
+      domainRevision: "6",
       tools: sessionCollaborationV2Enabled
         ? collaborationDynamicTools
         : collaborationDynamicTools.filter((tool) => !tool.name.startsWith("corptie_sessions_")
@@ -115,7 +115,7 @@ export function createHostToolCatalog({
     },
     {
       id: "platform",
-      domainRevision: "2",
+      domainRevision: "3",
       tools: platformDynamicTools,
       // Do not recommend administration as a fallback to ordinary Sessions.
       // Execution independently revalidates the same capability.

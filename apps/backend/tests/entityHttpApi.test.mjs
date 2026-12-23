@@ -813,7 +813,7 @@ test("POST /assist/form-draft generates every field without creating an entity",
       body: {
         formType: "workerSession",
         prompt: "实现统一的一键填充",
-        currentValues: { title: "",  priority: "medium" }
+        currentValues: { title: "" }
       },
       backgroundAgentService: {
         async run(input) {
@@ -824,11 +824,7 @@ test("POST /assist/form-draft generates every field without creating an entity",
               phases: { agentContextMs: 2.5, providerInvokeMs: 7.5 },
               totalMs: 10
             },
-            text: JSON.stringify({
-              title: "统一帮我写",
-
-              priority: "high"
-            })
+            text: JSON.stringify({ title: "统一帮我写" })
           };
         }
       },
@@ -838,7 +834,7 @@ test("POST /assist/form-draft generates every field without creating an entity",
 
     assert.equal(result.statusCode, 200);
     assert.equal(result.body.formType, "workerSession");
-    assert.equal(result.body.fields.title, "统一帮我写");
+    assert.deepEqual(result.body.fields, { title: "统一帮我写" });
     assert.equal(result.body.providerId, "fake-provider");
     assert.equal(calls[0].purpose, "assist-form-draft");
     assert.equal(calls[0].permissionProfile, "read-only");
@@ -1099,7 +1095,7 @@ test("POST /assist/form-draft rejects generated Project, Task, and Agent names w
       {
         formType: "workerSession",
         fields: {
-          title: "Fix%UI",   priority: "medium"
+          title: "Fix%UI"
         }
       }
     ];
@@ -1324,6 +1320,11 @@ test("POST 创建接口按客户端 ID 幂等，冲突重放返回 409 而非数
     assert.equal(firstWorkerSession.statusCode, 201);
     assert.equal(retriedWorkerSession.statusCode, 200);
     assert.equal(retriedWorkerSession.body.idempotentReplay, true);
+    assert.equal("priority" in firstWorkerSession.body, false);
+    const retired = await callApi({ method: "POST", pathname: "/worker-sessions",
+      body: { ...taskBody, priority: "medium" }, ...services });
+    assert.equal(retired.statusCode, 400);
+    assert.equal(retired.body.code, "UNKNOWN_FIELD");
     assert.equal(services.store.listWorkerSessions().length, 1);
   } finally {
     await services.store.close();

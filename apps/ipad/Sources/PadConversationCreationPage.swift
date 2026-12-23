@@ -29,7 +29,6 @@ struct PadConversationCreationPage: View {
     let parent: ClientWorkerSession?
     private var remote: PadConnection? { target?.isPrimary == false ? target?.connection : nil }
     private var remoteWorkspace: PadWorkspace? { remote == nil ? nil : target?.workspace }
-    @State private var editingDetails = false
     @State private var choosingProject = false
     @State private var choosingChatHost = false
     @State private var selectedTitle: ClientProjectTitle?
@@ -161,9 +160,6 @@ struct PadConversationCreationPage: View {
                         .id(loadRevision)
                         .disabled(submitted)
                 } notice: {
-                    if let taskState, taskState.options != nil, taskState.pending == nil {
-                        taskDetails(taskState)
-                    }
                     notices
                 }
                 .frame(maxWidth: 704).padding(.horizontal, 16)
@@ -260,29 +256,6 @@ struct PadConversationCreationPage: View {
                     .id([scope, current.id, model ?? ""])
                 }
             }
-    }
-
-    @ViewBuilder private func taskDetails(_ state: PadTaskCreationState) -> some View {
-        @Bindable var state = state
-        Button {
-            editingDetails.toggle()
-        } label: {
-            Label("名称与优先级", systemImage: editingDetails ? "chevron.up" : "chevron.down")
-                .font(.footnote).frame(minHeight: 44)
-        }
-        .buttonStyle(.corptieInline)
-        if editingDetails {
-            TextField("会话名称", text: $state.draft.title)
-                .textFieldStyle(.plain).padding(8)
-                .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-                .accessibilityIdentifier("task-create-title")
-            if !EntityTitlePolicy.isValid(state.draft.title) {
-                Text(EntityTitlePolicy.guidance).font(.caption).foregroundStyle(.secondary)
-            }
-            Picker("优先级", selection: $state.draft.priority) {
-                ForEach(state.options?.priorities ?? [], id: \.self) { Text($0).tag($0) }
-            }.corptiePickerStyle()
-        }
     }
 
     @ViewBuilder private var notices: some View {
@@ -420,8 +393,9 @@ struct PadConversationCreationPage: View {
                 if state.result != nil { state.startAnother() }
                 guard state.pending == nil else { return }
                 state.selectParent(parent)
-                state.draft.title = "新任务_" + UUID().uuidString.prefix(6)
-                if state.restoreDetailsIfAvailable() { editingDetails = true }
+                if !state.restoreDetailsIfAvailable() {
+                    state.draft.title = "新任务_" + UUID().uuidString.prefix(6)
+                }
                 await state.loadOptions(device)
                 guard !Task.isCancelled, state === taskState, state.matches(device) else { return }
                 let id = state.draft.providerID

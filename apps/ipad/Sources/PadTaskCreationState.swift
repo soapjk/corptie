@@ -54,7 +54,6 @@ struct PadTaskDraft: Codable {
     var providerID = ""
     var model = ""
     var reasoning = ""
-    var priority = "medium"
 
     init() {}
 
@@ -71,7 +70,6 @@ struct PadTaskDraft: Codable {
         providerID = try values.decode(String.self, forKey: .providerID)
         model = try values.decode(String.self, forKey: .model)
         reasoning = try values.decode(String.self, forKey: .reasoning)
-        priority = try values.decode(String.self, forKey: .priority)
     }
 }
 
@@ -138,7 +136,8 @@ final class PadTaskCreationState {
     }
 
     func restoreDetailsIfAvailable() -> Bool {
-        guard pending == nil, let saved = preservedTaskDraft, !saved.title.isEmpty,
+        guard pending == nil, let saved = preservedTaskDraft,
+              saved.title.utf16.count <= 512, EntityTitlePolicy.isValid(saved.title),
               saved.parentWorkerSessionId == draft.parentWorkerSessionId else { return false }
         draft = saved
         return true
@@ -152,8 +151,7 @@ final class PadTaskCreationState {
         guard !submitting, pending == nil, result == nil, !recoveryBlocked,
               let options, options.project.id == projectID,
               options.roles.contains(where: { $0.id == draft.roleID }),
-              options.providers.contains(where: { $0.id == draft.providerID && $0.available }),
-              options.priorities.contains(draft.priority) else { return false }
+              options.providers.contains(where: { $0.id == draft.providerID && $0.available }) else { return false }
         if let parent = draft.parentWorkerSessionId {
             guard options.taskHierarchyCapabilities?.supportsChildCreation == true,
                   (try? ClientSessionOwnershipContract.requireLogicalID(parent)) != nil else { return false }
@@ -235,7 +233,6 @@ final class PadTaskCreationState {
                 if !catalog.roles.contains(where: { $0.id == draft.roleID }) {
                     draft.roleID = catalog.roles.first?.id ?? ""
                 }
-                if !catalog.priorities.contains(draft.priority) { draft.priority = catalog.priorities.first ?? "" }
                 if !catalog.providers.contains(where: { $0.id == provider && $0.available }) {
                     let available = catalog.providers.filter(\.available)
                     let preferred = draft.parentWorkerSessionId == nil ? catalog.defaultProviderId
@@ -274,7 +271,6 @@ final class PadTaskCreationState {
         defer { submitting = false }
         var input = ClientWorkerSessionCreation(requestId: UUID().uuidString, projectId: projectID,
             title: draft.title.trimmingCharacters(in: .whitespacesAndNewlines), mainRoleId: draft.roleID, providerId: draft.providerID)
-        input.priority = draft.priority
         input.model = draft.model.isEmpty ? nil : draft.model
         input.parentWorkerSessionId = draft.parentWorkerSessionId
         input.reasoningLevel = draft.reasoning.isEmpty ? nil : draft.reasoning
@@ -294,7 +290,7 @@ final class PadTaskCreationState {
             guard matches(connection), result == nil else { return }
             // Only codes guaranteed to precede dispatch permit another submission.
             let rejectedCodes: Set<String> = ["INVALID_CREDENTIAL", "INVALID_TASK_CREATION",
-                "INVALID_ENTITY_NAME", "INVALID_FIELD_TYPE", "INVALID_PRIORITY", "TASK_OUTSIDE_PROJECT", "TASK_OUTSIDE_WORK", "AGENT_OUTSIDE_PROJECT", "AGENT_OUTSIDE_WORK",
+                "INVALID_ENTITY_NAME", "INVALID_FIELD_TYPE", "TASK_OUTSIDE_PROJECT", "TASK_OUTSIDE_WORK", "AGENT_OUTSIDE_PROJECT", "AGENT_OUTSIDE_WORK",
                 "AGENT_NOT_FOUND", "SOURCE_SESSION_CHANGED", "SOURCE_SESSION_NOT_FOUND", "SESSION_NOT_AVAILABLE",
                 "PROVIDER_CAPABILITY_UNAVAILABLE", "CAPABILITY_UNAVAILABLE", "CAPABILITY_UNSUPPORTED", "ROUTE_NOT_AVAILABLE", "COMMAND_JOURNAL_FULL"]
             if let error = error as? ClientServiceFailure, rejectedCodes.contains(error.code) {

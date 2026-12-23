@@ -31,7 +31,6 @@ struct PadCreateChatSheet: View {
     var initialRoleID: String? = nil
     var onSubmitted: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
-    @State private var title = ""
     @State private var roleID = ""
     @State private var providerID = ""
     @State private var options: ClientChatCreationOptions?
@@ -40,8 +39,7 @@ struct PadCreateChatSheet: View {
 
     private var canCreate: Bool {
         guard let options else { return false }
-        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return connection.connected && !commands.isBusy && !loading && EntityTitlePolicy.isValid(title) && name.utf16.count <= 512
+        return connection.connected && !commands.isBusy && !loading
             && options.roles.contains(where: { $0.id == roleID })
             && options.providers.contains(where: { $0.id == providerID && $0.available })
     }
@@ -49,11 +47,6 @@ struct PadCreateChatSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Chat") {
-                    TextField("标题", text: $title)
-                        .accessibilityIdentifier("create-chat-title")
-                    Text(EntityTitlePolicy.guidance).font(.caption).foregroundStyle(.secondary)
-                }
                 if let options {
                     Section("执行配置") {
                         Picker("BOT", selection: $roleID) {
@@ -131,7 +124,7 @@ struct PadCreateChatSheet: View {
 
     private func create() async {
         guard canCreate else { return }
-        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = "新对话"
         let agent = roleID, provider = providerID
         if initialRoleID != nil { dismiss(); onSubmitted?() }
         let receipt = await commands.run(connection, target: .chats, kind: "chat_create", label: "新建 Chat") { api, requestID in
@@ -627,7 +620,6 @@ struct PadEditTaskSheet: View {
     private let roleChoices: [RoleChoice]
     let onFinished: () -> Void
     @State private var title: String
-    @State private var priority: String
     @State private var mainRoleID: String
     @State private var management: ClientWorkerSessionManagement?
     @State private var submitting = false
@@ -648,13 +640,12 @@ struct PadEditTaskSheet: View {
             return RoleChoice(id: id, name: value["name"].text ?? id)
         }
         _title = State(initialValue: detailDefinition?["title"].text ?? task.title)
-        _priority = State(initialValue: detailDefinition?["priority"].text ?? "medium")
         _mainRoleID = State(initialValue: detailDefinition?["mainAgentId"].text ?? "")
     }
     private var detailHasChanges: Bool {
         guard let definition = detailDefinition else { return true }
         return title.trimmingCharacters(in: .whitespacesAndNewlines) != (definition["title"].text ?? task.title)
-            || priority != (definition["priority"].text ?? "medium") || mainRoleID != (definition["mainAgentId"].text ?? "")
+            || mainRoleID != (definition["mainAgentId"].text ?? "")
     }
 
     var body: some View {
@@ -665,10 +656,6 @@ struct PadEditTaskSheet: View {
                 }
                 if let definition = detailDefinition {
                     Section("执行设置") {
-                        Picker("优先级", selection: $priority) {
-                            ForEach(["low", "medium", "high", "urgent"], id: \.self) { Text($0).tag($0) }
-                        }
-                        .corptiePickerStyle()
                         Picker("BOT", selection: $mainRoleID) {
                             Text("保留当前设置").tag(definition["mainAgentId"].text ?? "")
                             ForEach(roleChoices) { agent in Text(agent.name).tag(agent.id) }
@@ -711,7 +698,6 @@ struct PadEditTaskSheet: View {
                                 var req = ClientWorkerSessionUpdate(requestId: requestID)
                                 if title != (detailDefinition?["title"].text ?? task.title) { req.title = trimmed }
                                 if let definition = detailDefinition {
-                                    if priority != (definition["priority"].text ?? "medium") { req.priority = priority }
                                     if mainRoleID != (definition["mainAgentId"].text ?? "") { req.mainRoleId = mainRoleID }
                                 }
                                 return try await api.workerSessionCommand(logicalSessionID: task.logicalSessionId, command: .update, body: req)

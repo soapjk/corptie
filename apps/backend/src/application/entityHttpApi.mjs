@@ -24,7 +24,7 @@ import {
 } from "../runtime/agentAvatar.mjs";
 import { presentTaskAcceptance } from "./taskAcceptance.mjs";
 import { presentMemory } from "./memoryOperationService.mjs";
-import { validateEntityName, validateProjectInput } from "../domain/projectTaskValidation.mjs";
+import { validateEntityName, validateProjectInput, validateWorkerSessionInput } from "../domain/projectTaskValidation.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import os from "node:os";
 import { createAndStartWorkerSession } from "./taskCreationApplicationService.mjs";
@@ -984,7 +984,6 @@ export function handleEntityHttpRequest({
         const timing = beginWorkerSessionTiming("workerSession.create");
         let phaseStartedAt = performance.now();
         const input = await readJson(request);
-        validateEntityName(input.title, "title", "Task");
         timing.workerSessionId = typeof input.id === "string" && input.id.trim() ? input.id.trim() : null;
         timing.phases.requestParseMs = roundedMilliseconds(performance.now() - phaseStartedAt);
         phaseStartedAt = performance.now();
@@ -1003,7 +1002,7 @@ export function handleEntityHttpRequest({
           defaultProviderId: defaultSessionProviderId,
           projectService,
           startProjectSession,
-          taskInput: desktopCreate ? await resolveCreationParent(projectService.store, taskInput) : taskInput,
+          taskInput: validateWorkerSessionInput(desktopCreate ? await resolveCreationParent(projectService.store, taskInput) : taskInput),
           creationOrigin: desktopCreate ? { originType: "direct_user", operationId: idempotencyKey } : {
             originType: "session",
             creatorSessionId: sourceSessionId,
@@ -1677,8 +1676,7 @@ const FORM_DRAFT_SCHEMAS = Object.freeze({
     tags: "Comma-separated tags"
   }),
   workerSession: Object.freeze({
-    title: "Short TaskSession title: Chinese, English letters, digits, hyphens and underscores only; no leading digit or spaces",
-    priority: 'Exactly one of "low", "medium", "high"'
+    title: "Short TaskSession title: Chinese, English letters, digits, hyphens and underscores only; no leading digit or spaces"
   })
 });
 
@@ -1793,12 +1791,6 @@ function validateGeneratedFormEnums(fields, schema) {
   if (Object.hasOwn(schema, "profile")
     && !["general", "software", "office", "data", "design"].includes(fields.profile)) {
     throw apiError("INVALID_GENERATED_DRAFT", "Generated Project profile is invalid.", 502);
-  }
-  if (Object.hasOwn(schema, "priority")) {
-    const allowed = ["low", "medium", "high"];
-    if (!allowed.includes(fields.priority)) {
-      throw apiError("INVALID_GENERATED_DRAFT", "Generated priority is invalid.", 502);
-    }
   }
 }
 

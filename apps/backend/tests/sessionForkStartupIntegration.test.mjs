@@ -74,7 +74,6 @@ async function fixture(t, { rejectProvider = false, childSource = false, duringF
   if (childSource) {
     seed.db.run("UPDATE logical_sessions SET parent_logical_session_id='session:parent' WHERE logical_session_id='session:source'");
   }
-  seed.db.run("UPDATE logical_sessions SET priority='low' WHERE logical_session_id='session:source'");
   seed.db.run("UPDATE sessions SET provider=?,status='completed',cwd=? WHERE id=?", [providerId, cwd, sourceId]);
   seed.migrate();
   const git = (...args) => execFile("git", ["-C", main, ...args]);
@@ -204,7 +203,7 @@ async function fixture(t, { rejectProvider = false, childSource = false, duringF
     emitEvent, sendUnifiedSessionMessage: prompt
   });
   const input = { requestId: "request-worker-123", title: "Branch", itemId: "answer",
-    sourceBindingId: route.activeBinding.bindingId, priority: "high" };
+    sourceBindingId: route.activeBinding.bindingId };
   return { root, seed, store, service, startup, coordinator, input, project, worker, role, route, cwd, sourceId, calls };
 }
 
@@ -236,7 +235,7 @@ test("authenticated worker fork uses one reservation, real startup authorization
   assert.equal(preview.sourceSessionId, f.sourceId);
   assert.equal(preview.sourceBindingId, f.input.sourceBindingId);
   assert.equal(preview.projectName, "One");
-  assert.equal(preview.priority, "low");
+  assert.equal("priority" in preview, false);
   for (const patch of [{ actorId: DESKTOP_TASK_CREATOR }, { taskId: "task:retired" },
     { sourceSessionId: f.worker.id }, { parentWorkerSessionId: f.worker.id }, { workerSessionId: f.worker.id }]) {
     assert.equal((await create({ ...f.input, ...patch })).status, 400);
@@ -273,7 +272,7 @@ test("authenticated worker fork uses one reservation, real startup authorization
   assert.equal(target.parent_logical_session_id, null);
   assert.equal(target.role_id, f.role.agentId);
   assert.equal(target.title, "Branch");
-  assert.equal(target.priority, "high");
+  assert.equal("priority" in target, false);
   assert.equal(target.creation_state, "ready");
   const binding = await f.startup.getSessionBinding(target.id);
   assert.ok(f.coordinator.verifyReceipt(binding.receipt));

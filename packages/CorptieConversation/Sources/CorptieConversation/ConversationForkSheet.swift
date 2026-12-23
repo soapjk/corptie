@@ -22,11 +22,11 @@ public final class SessionForkBackgroundOperation {
 public struct ConversationForkSheet: View {
     let selection: SessionForkSelection
     let load: (SessionForkSelection) async throws -> SessionForkPreview
-    let submit: @MainActor (SessionForkSelection, String, String, String, String) async -> Void
+    let submit: @MainActor (SessionForkSelection, String, String, String) async -> Void
     let localize: (String) -> String
     public init(selection: SessionForkSelection, localize: @escaping (String) -> String,
                 load: @escaping (SessionForkSelection) async throws -> SessionForkPreview,
-                submit: @escaping @MainActor (SessionForkSelection, String, String, String, String) async -> Void) {
+                submit: @escaping @MainActor (SessionForkSelection, String, String, String) async -> Void) {
         self.selection = selection
         self.localize = localize
         self.load = load
@@ -35,7 +35,6 @@ public struct ConversationForkSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var preview: SessionForkPreview?
     @State private var title = ""
-    @State private var priority = "medium"
     @State private var requestID = UUID().uuidString
     @State private var errorText: String?
     @FocusState private var titleFocused: Bool
@@ -57,14 +56,6 @@ public struct ConversationForkSheet: View {
                             if let agent = preview.agentName { LabeledContent("BOT", value: agent) }
                             LabeledContent(localize("Model"), value: [preview.providerName, preview.model, preview.reasoningLevel]
                                 .compactMap { $0 }.joined(separator: " · "))
-                            if preview.kind == "worker" {
-                                CorptiePicker(localize("Priority"), selection: $priority) {
-                                    Text(localize("Low")).tag("low")
-                                    Text(localize("Medium")).tag("medium")
-                                    Text(localize("High")).tag("high")
-                                }
-                                .frame(maxWidth: 220, alignment: .leading)
-                            }
                         }
                         .corptieTextField()
                         Label(preview.hasWorktree
@@ -101,7 +92,6 @@ public struct ConversationForkSheet: View {
                 let value = try await load(selection)
                 preview = value
                 title = value.suggestedTitle
-                priority = value.priority
                 titleFocused = true
             } catch { errorText = error.localizedDescription }
         }
@@ -113,10 +103,9 @@ public struct ConversationForkSheet: View {
         let requestID = requestID
         let sourceBindingID = preview.sourceBindingId
         let title = title
-        let priority = priority
         let submit = submit
         SessionForkBackgroundOperation.shared.run(requestID: requestID) {
-            await submit(selection, requestID, sourceBindingID, title, priority)
+            await submit(selection, requestID, sourceBindingID, title)
         }
         dismiss()
     }

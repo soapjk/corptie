@@ -132,7 +132,6 @@ try {
   await group('sessions', {}, async (p,shot) => {
     await click(p,'新建会话')
     await shot('new','.modal select')
-    await p.getByPlaceholder('会话名称').fill('新建会话回归')
     await p.getByLabel('首条消息草稿').fill('梳理一下工作台布局')
     await click(p,'完全访问')
     await shot('permission','.initial-permission [role=alert]')

@@ -16,11 +16,10 @@ struct SessionForkSheet: View {
 
     var body: some View {
         ConversationForkSheet(selection: selection, localize: { L10n($0) }, load: backendClient.previewSessionFork) {
-            selection, requestID, sourceBindingID, title, priority in
+            selection, requestID, sourceBindingID, title in
             do {
                 let result = try await backendClient.createSessionFork(selection, requestID: requestID,
-                    sourceBindingID: sourceBindingID, title: title,
-                    priority: priority)
+                    sourceBindingID: sourceBindingID, title: title)
                 backendClient.acceptCreatedSession(result.session, selectImmediately: false)
                 OperationNotificationManager.shared.complete(.init(category: .environment, outcome: .succeeded,
                     name: "Session fork", summary: title, sessionID: result.session.id))

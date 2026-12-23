@@ -3,8 +3,6 @@ import { ChevronDown, Copy, FileText, GitBranch, RefreshCw } from 'lucide-react'
 import type { Files } from '../../../bridge/api'
 import { IconButton, Status, useLoad } from '../../ui/common'
 
-const priority = new Map(Object.entries({ urgent: '紧急', high: '高', medium: '中', low: '低' }))
-
 function FileList({ id, first }: { id: string; first: Files }) {
   const [files, set] = useState(first)
   const [loading, busy] = useState(false)
@@ -45,7 +43,7 @@ export const Inspector = memo(function Inspector({ id }: { id: string }) {
             <Copy size={13}/></IconButton>{copied && <small role="status">{copied}</small>}</div>}
       </section>}
       {task && <section><h3>会话信息</h3><span>{task.title}</span>
-        <span>{[task.revision != null && '版本 ' + task.revision, task.priority && '优先级 ' + (priority.get(task.priority) ?? task.priority)].filter(Boolean).join(' · ')}</span>
+        {task.revision != null && <span>版本 {task.revision}</span>}
         {task.coordinationEnabled != null && <span>协作模式 · {task.coordinationEnabled ? '已开启' : '未开启'}</span>}
       </section>}
       {!!value.focus?.length && <section><h3>进行中的工作</h3>{value.focus.map((t,i) => <span key={i}>{t}</span>)}</section>}

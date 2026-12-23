@@ -97,14 +97,14 @@ test("a Provider without parallel fork support still waits for the source turn",
   await assert.rejects(service.create("source", input, desktop), { code: "FORK_SOURCE_BUSY" });
   assert.equal(creates(), 0);
 });
-test("fork preview identifies the exact source turn and validates Task priority", async t => {
+test("fork preview identifies the exact source turn and rejects the retired priority field", async t => {
   const { service, input } = await fixture(t);
   const preview = await service.preview("source", "a1", desktop);
   assert.equal(preview.sourceSessionTitle, "source");
   assert.equal(preview.sourceTurnNumber, 1);
   assert.equal(preview.sourceExcerpt, "first");
-  assert.equal(preview.priority, "medium");
-  await assert.rejects(service.create("source", { ...input, priority: "immediate" }, desktop), { code: "INVALID_FORK_INPUT" });
+  assert.equal("priority" in preview, false);
+  await assert.rejects(service.create("source", { ...input, priority: "medium" }, desktop), { code: "INVALID_FORK_INPUT" });
 });
 test("Project Chat cannot fork", async t => {
   const { store, service, input, creates } = await fixture(t, { projectChat: true });

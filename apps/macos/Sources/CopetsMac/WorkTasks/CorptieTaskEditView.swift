@@ -10,7 +10,6 @@ struct CorptieTaskEditView: View {
 
     @State private var title: String
     @State private var mainRoleID: String
-    @State private var priority: String
     @State private var saveError: String?
 
     init(task: CorptieWorkerSession, onSaved: @escaping () -> Void) {
@@ -18,7 +17,6 @@ struct CorptieTaskEditView: View {
         self.onSaved = onSaved
         _title = State(initialValue: task.title)
         _mainRoleID = State(initialValue: task.mainRoleId ?? "")
-        _priority = State(initialValue: task.priority)
     }
 
     var body: some View {
@@ -43,19 +41,6 @@ struct CorptieTaskEditView: View {
                         if id != task.mainRoleId { Text(AppStateStore.shared.agent(id)?.name ?? id).tag(id) }
                     }
                 }.labelsHidden()
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                Text(L10n("优先级"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                CorptiePicker("", selection: $priority) {
-                    Text(L10n("低")).tag("low")
-                    Text(L10n("中")).tag("medium")
-                    Text(L10n("高")).tag("high")
-                    Text(L10n("紧急")).tag("urgent")
-                }
-                .labelsHidden()
-                .frame(maxWidth: 160, alignment: .leading)
             }
 
             HStack {
@@ -83,13 +68,14 @@ struct CorptieTaskEditView: View {
 
     private func save() {
         guard title == task.title || EntityNamePolicy.isValid(title) else { return }
+        let changedRole = mainRoleID == task.mainRoleId || mainRoleID.isEmpty ? nil : mainRoleID
+        guard title != task.title || changedRole != nil else { dismiss(); return }
         saveError = nil
         Task {
             guard await client.updateWorkerSession(
                 workerSessionId: task.id,
                 title: title == task.title ? nil : title,
-                priority: priority,
-                mainRoleId: mainRoleID == task.mainRoleId || mainRoleID.isEmpty ? nil : mainRoleID
+                mainRoleId: changedRole
             ) != nil else {
                 saveError = client.errorMessage ?? L10n("会话保存失败。")
                 return

@@ -71,7 +71,6 @@ public struct ClientWorkerSession: Codable, Sendable, Identifiable, Equatable {
     public let hierarchy: TaskHierarchySummary?
     public let resourceVersion: Int?
     public let id: String
-    public let priority: String?
     public let mainAgentId: String?
     public let revision: Int?
     public let createdAt: String?
@@ -96,7 +95,7 @@ public struct ClientWorkerSession: Codable, Sendable, Identifiable, Equatable {
     public let processingSource: String?
 
     enum CodingKeys: String, CodingKey {
-        case priority, mainAgentId, revision, createdAt
+        case mainAgentId, revision, createdAt
         case processingSource, sessionPurpose
         case parentLogicalSessionId, parentWorkerSessionId, hierarchy, resourceVersion, coordinationEnabled, coordinationDispatches
         case logicalSessionId
@@ -104,7 +103,6 @@ public struct ClientWorkerSession: Codable, Sendable, Identifiable, Equatable {
     }
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        priority = try container.decodeIfPresent(String.self, forKey: .priority)
         mainAgentId = try container.decodeIfPresent(String.self, forKey: .mainAgentId)
         revision = try container.decodeIfPresent(Int.self, forKey: .revision)
         createdAt = try container.decodeIfPresent(String.self, forKey: .createdAt)

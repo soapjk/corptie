@@ -339,6 +339,18 @@ struct PadTaskCreationTests {
         #expect(CreationProtocol.posts == 1)
     }
 
+    @Test func invalidSavedNameCannotBlockCreationAfterTheNameFieldIsRemoved() async throws {
+        let (saved, connection, defaults, name) = try await fixture()
+        defer { defaults.removePersistentDomain(forName: name) }
+        saved.draft.title = "Unfinished title"
+        saved.flush()
+        let state = PadTaskCreationState(projectID: "project:a", connection: connection, defaults: defaults, forConversation: true)
+        #expect(!state.restoreDetailsIfAvailable())
+        state.draft.title = "新任务_ABC123"
+        await state.loadOptions(connection)
+        #expect(state.canSubmit)
+    }
+
     @Test func composerCreatesChildFromProjectAndPreservesAnIndependentDraft() async throws {
         let (saved, connection, defaults, name) = try await fixture()
         defer { defaults.removePersistentDomain(forName: name) }
@@ -447,7 +459,7 @@ struct PadTaskCreationTests {
         {"draft":{"title":"Saved","roleID":"role","providerID":"engine","model":"","reasoning":"","priority":"medium",
                   "parentTaskId":"task:p","parentLogicalSessionId":"logical:p"},
          "pending":{"sourceSessionID":"session:a","input":{"requestId":"original_request","projectId":"project:a",
-             "title":"Saved","mainAgentId":"role","providerId":"engine","parentTaskId":"task:p","parentLogicalSessionId":"logical:p"}},
+             "title":"Saved","mainAgentId":"role","providerId":"engine","priority":"high","parentTaskId":"task:p","parentLogicalSessionId":"logical:p"}},
          "result":{"taskId":"task:old","logicalSessionId":"logical:created","sessionId":"session:runtime","projectId":"project:a"}}
         """#
         defaults.set(Data(old.utf8), forKey: key)
@@ -465,6 +477,7 @@ struct PadTaskCreationTests {
         #expect(encoded.contains("parentWorkerSessionId"))
         #expect(!encoded.contains("parentTaskId") && !encoded.contains("parentLogicalSessionId"))
         #expect(!encoded.contains("task:old"))
+        #expect(!encoded.contains("priority"))
     }
 
     @Test func unresolvedLegacyParentStaysLocalAcrossReconnectAndPushedReceipts() async throws {
@@ -473,7 +486,7 @@ struct PadTaskCreationTests {
         state.flush()
         let key = try #require(defaults.dictionaryRepresentation().keys.first { $0.hasPrefix("taskCreation:") })
         let original = Data(#"""
-        {"draft":{"title":"Draft","roleID":"role","providerID":"engine","model":"","reasoning":"","priority":"medium",
+        {"draft":{"title":"Draft","roleID":"role","providerID":"engine","model":"","reasoning":"",
                   "parentTaskId":"task:old"},
          "pending":{"sourceSessionID":"","input":{"requestId":"request_saved","projectId":"project:a",
              "title":"Saved","mainAgentId":"role","providerId":"engine","parentTaskId":"task:old"}}}
@@ -502,7 +515,7 @@ struct PadTaskCreationTests {
         state.flush()
         let key = try #require(defaults.dictionaryRepresentation().keys.first { $0.hasPrefix("taskCreation:") })
         let original = Data(#"""
-        {"draft":{"title":"Draft","roleID":"role","providerID":"engine","model":"","reasoning":"","priority":"medium"},
+        {"draft":{"title":"Draft","roleID":"role","providerID":"engine","model":"","reasoning":""},
          "pending":{"sourceSessionID":"","input":{"requestId":"request_saved","projectId":"project:a",
              "title":"Saved","mainAgentId":"role","providerId":"engine"}},
          "result":{"taskId":"task:old","sessionId":"session:runtime","projectId":"project:a"}}
@@ -525,7 +538,7 @@ struct PadTaskCreationTests {
         for fields in [#""parentWorkerSessionId":"session:first","parentLogicalSessionId":"session:second""#,
                        #""parentTaskId":"session:spoofed""#] {
             let original = Data(#"""
-            {"draft":{"title":"Draft","roleID":"role","providerID":"engine","model":"","reasoning":"","priority":"medium"},
+            {"draft":{"title":"Draft","roleID":"role","providerID":"engine","model":"","reasoning":""},
              "pending":{"sourceSessionID":"session:a","input":{"requestId":"request_saved","projectId":"project:a",
              "title":"Saved","mainAgentId":"role","providerId":"engine",\#(fields)}}}
             """#.utf8)
@@ -667,11 +680,9 @@ struct PadTaskCreationTests {
         state.draft.model = "not-in-catalog"
         #expect(!state.canSubmit)
         state.draft.model = ""
-        state.draft.priority = "high"
         state.flush()
         let restored = PadTaskCreationState(projectID: "project:a", connection: connection, defaults: defaults)
         #expect(restored.draft.title == "修复任务")
-        #expect(restored.draft.priority == "high")
         #expect(CreationProtocol.posts == 0)
     }
 
@@ -736,12 +747,12 @@ private final class CreationProtocol: URLProtocol, @unchecked Sendable {
                     "taskHierarchyCapabilities": ["version": 1, "createChild": true, "worktreeOperations": true, "integrationAcceptance": true],
                     "taskDefaults": ["providerId": "provider:a", "model": "ordinary", "reasoningLevel": "low"],
                     "childTaskDefaults": ["providerId": "provider:a", "model": "child", "reasoningLevel": "high"],
-                    "defaultProviderId": "provider:a", "providerId": provider as Any? ?? NSNull(), "models": models, "priorities": ["medium"]])
+                    "defaultProviderId": "provider:a", "providerId": provider as Any? ?? NSNull(), "models": models])
                 return
             }
             respond(200, ["schemaVersion": 1, "sourceSessionId": direct ? "" : "session:a", "project": ["id": "project:a", "name": "Project"],
                 "agents": [["id": "agent:a", "name": "Agent"]], "providers": [["id": "provider:a", "name": "Provider", "available": true, "supportsModels": true]],
-                "defaultProviderId": "provider:a", "providerId": provider as Any? ?? NSNull(), "models": [], "priorities": ["medium"]])
+                "defaultProviderId": "provider:a", "providerId": provider as Any? ?? NSNull(), "models": []])
             return
         }
         if request.httpMethod == "POST" {
@@ -752,6 +763,7 @@ private final class CreationProtocol: URLProtocol, @unchecked Sendable {
                 while stream.hasBytesAvailable { let count = stream.read(&buffer, maxLength: buffer.count); if count <= 0 { break }; data.append(contentsOf: buffer.prefix(count)) }
             }
             let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            #expect(body?["priority"] == nil)
             Self.lock.withLock { Self.postCount += 1; Self.requestID = body?["requestId"] as? String ?? "" }
         } else { Self.lock.withLock { Self.readCount += 1 } }
         let mode = Self.mode

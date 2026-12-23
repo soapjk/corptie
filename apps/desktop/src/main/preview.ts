@@ -116,7 +116,7 @@ export class Preview implements Source {
     return { items: [...projectMatches, ...matches], nextCursor: null }
   }
   async catalog() {
-    return { agents: roles, providers, models: demoModels.map(({ id, name }) => ({ id, name })), priorities: ['normal','high'] }
+    return { agents: roles, providers, models: demoModels.map(({ id, name }) => ({ id, name })) }
   }
   async create(draft: Draft) {
     const key = 'session:' + randomUUID()
@@ -139,7 +139,7 @@ export class Preview implements Source {
     const row = this.all.find(s => s.id === id)
     if (!row) throw new Error('TARGET_CHANGED')
     return { branch: row.branch, role: roles[0].name, abilities: await this.abilities(id), missing: [],
-      task: row.workerSessionId ? { title: row.title, revision: 2, priority: 'medium', coordinationEnabled: false } : undefined,
+      task: row.workerSessionId ? { title: row.title, revision: 2, coordinationEnabled: false } : undefined,
       files: await this.files(id, 0), schedules: this.management.list().filter(a => a.sessionId === id && a.status === 'active').map(a => ({ name: a.name })) }
   }
   async files(id: string, _offset: number) {

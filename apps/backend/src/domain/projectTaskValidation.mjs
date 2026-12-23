@@ -10,7 +10,7 @@ const PROJECT_UPDATE_FIELDS = PROJECT_CREATE_FIELDS.filter(
 );
 
 const WORKER_SESSION_CREATE_FIELDS = [
-  "id", "projectId", "title", "priority", "lifecycleState", "mainAgentId", "autoTitleEnabled", "parentWorkerSessionId"
+  "id", "projectId", "title", "lifecycleState", "mainAgentId", "autoTitleEnabled", "parentWorkerSessionId"
 ];
 
 const WORKER_SESSION_UPDATE_FIELDS = [...WORKER_SESSION_CREATE_FIELDS.filter(
@@ -127,11 +127,7 @@ export function validateWorkerSessionInput(input, operation = "create") {
     }
   }
   if (has(input, "title")) normalized.title = validateEntityName(input.title, "title", "Worker Session");
-  if (has(input, "priority")) normalized.priority = string(input.priority, "priority", { nonEmpty: true, trim: true });
   if (has(input, "lifecycleState")) normalized.lifecycleState = string(input.lifecycleState, "lifecycleState", { nonEmpty: true, trim: true });
-  if (has(input, "priority") && !TASK_PRIORITIES.includes(normalized.priority)) {
-    throw new EntityValidationError("INVALID_PRIORITY", "priority", TASK_PRIORITIES.join(" | "), input.priority);
-  }
   if (has(input, "lifecycleState") && !TASK_LIFECYCLE_STATES.includes(normalized.lifecycleState)) {
     throw new EntityValidationError("INVALID_LIFECYCLE_STATE", "lifecycleState", TASK_LIFECYCLE_STATES.join(" | "), input.lifecycleState);
   }
@@ -242,4 +238,4 @@ function scalarPreview(value) {
 function has(input, field) {
   return Object.prototype.hasOwnProperty.call(input, field);
 }
-import { TASK_PRIORITIES, TASK_LIFECYCLE_STATES } from "./taskToolSchema.mjs";
+import { TASK_LIFECYCLE_STATES } from "./taskToolSchema.mjs";

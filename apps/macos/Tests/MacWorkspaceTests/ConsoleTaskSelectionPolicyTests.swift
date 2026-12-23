@@ -83,7 +83,6 @@ struct ConsoleTaskSelectionPolicyTests {
             projectId: projectID,
             title: "Task",
 
-            priority: "medium",
             lifecycleState: "todo",
             mainRoleId: nil,
             currentSessionId: currentSessionID,
