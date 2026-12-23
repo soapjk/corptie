@@ -14,6 +14,11 @@ public enum ProjectOutlineMetrics {
     public static let headerTitleFont = Font.system(size: 11, weight: .semibold)
     public static let headerPadding: CGFloat = 3
     public static let headerIconSize: CGFloat = 22
+    #if os(macOS)
+    public static let botHeaderHeight: CGFloat = 35
+    #else
+    public static let botHeaderHeight: CGFloat = 44
+    #endif
     public static let disclosureChevronFont = Font.system(size: 9, weight: .semibold)
     public static let disclosureChevronSize = CGSize(width: 18, height: 24)
     public static let selectionCornerRadius: CGFloat = 5

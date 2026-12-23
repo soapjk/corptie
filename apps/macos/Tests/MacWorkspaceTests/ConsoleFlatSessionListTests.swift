@@ -1,4 +1,6 @@
 import AppKit
+import Combine
+import CorptieClientCore
 import SwiftUI
 import XCTest
 @testable import CorptieMac
@@ -77,9 +79,9 @@ final class ConsoleFlatSessionListTests: XCTestCase {
         XCTAssertEqual(outline.rect(ofRow: 1).height, chatRowHeight + outline.intercellSpacing.height)
         XCTAssertEqual(outline.rect(ofRow: 8).height, ConsoleSessionItemLayout.listedTask.height + outline.intercellSpacing.height)
         let chatHeader = try XCTUnwrap(outline.view(atColumn: 0, row: 0, makeIfNecessary: true))
-        let projectHeader = try XCTUnwrap(outline.view(atColumn: 0, row: 7, makeIfNecessary: true))
-        XCTAssertEqual(chatHeader.frame.minX, projectHeader.frame.minX, accuracy: 0.5)
         let chatRow = try XCTUnwrap(outline.view(atColumn: 0, row: 1, makeIfNecessary: true))
+        XCTAssertEqual(chatHeader.frame.minX, chatRow.frame.minX, accuracy: 0.5,
+                       "The BOT avatar column and the session guide share the same native gutter")
         let groupedProjects = ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry>(id: "projects-heading",
             header: AnyView(Text("项目")), isSection: true, showsDisclosureIndicator: false)
         let groupedChats = bot("bot:a")
@@ -97,7 +99,7 @@ final class ConsoleFlatSessionListTests: XCTestCase {
             groupedRow.frame.minX - groupedHeader.frame.minX, accuracy: 0.5)
         XCTAssertEqual(groupedOutline.rect(ofRow: 1).height, chatRowHeight + groupedOutline.intercellSpacing.height)
         XCTAssertEqual(groupedOutline.rect(ofRow: 6).height, ConsoleChatSection.rowHeight + groupedOutline.intercellSpacing.height)
-        XCTAssertEqual(outline.rect(ofRow: 0).height, 24 + outline.intercellSpacing.height)
+        XCTAssertEqual(outline.rect(ofRow: 0).height, 35 + outline.intercellSpacing.height)
         for width: CGFloat in [220, 420, 300] {
             groupedWindow.setContentSize(NSSize(width: width, height: 500))
             groupedHost.layoutSubtreeIfNeeded()
@@ -108,6 +110,25 @@ final class ConsoleFlatSessionListTests: XCTestCase {
             XCTAssertLessThanOrEqual(clip.documentVisibleRect.maxX - cell.maxX, 20,
                 "The session column must follow the viewport at width \(width)")
         }
+    }
+
+    func testBotChatOnlyObservesItsExecutionWhileProjectRowsKeepTheirIdentity() throws {
+        let state = AppStateStore()
+        let catalog = ProviderCatalogStore(baseURL: URL(fileURLWithPath: "/"), publishError: { _ in })
+        var chat = try session("chat")
+        chat.executionTurn = try JSONDecoder().decode(ConversationExecutionTurn.self,
+            from: Data(#"{"turnId":"turn","bindingId":"bound","status":"running"}"#.utf8))
+        let key = ConsoleRowPresentation.Key(chat)
+        XCTAssertNil(key.identity)
+        XCTAssertNotNil(ConsoleRowPresentation.Key(try session("project-chat", projectID: "p")).identity)
+        var values: [String?] = []
+        let observation = ConsoleRowPresentation.updates(key, state: state, catalog: catalog)
+            .sink { values.append($0?.status) }
+        defer { observation.cancel() }
+        state.applyLiveTerminal(.init(sessionId: "other", bindingId: "bound", turnId: "turn", status: "completed"))
+        XCTAssertEqual(values.count, 1)
+        state.applyLiveTerminal(.init(sessionId: chat.id, bindingId: "bound", turnId: "turn", status: "completed"))
+        XCTAssertEqual(values, [nil, "completed"])
     }
 
     func testProjectDiscussionHeaderReflectsSessionWakeWithoutTask() throws {

@@ -68,11 +68,16 @@ extension UnifiedConsoleView {
             deviceSelection: deviceProjects.selection.ids)) { entry in
             if entry.sessionRowHeight != nil {
                 let selected = isSessionCardSelected(entry)
-                outlineEntryContent(entry)
+                let card = outlineEntryContent(entry)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                     .modifier(ConsoleSessionCardSurface(isSelected: selected))
                     .id(entry.id)
                     .padding(.trailing, 3)
+                if case .session(let row) = entry, row.session.isPersonalChat {
+                    card.botChatChild()
+                } else {
+                    card
+                }
             } else {
                 outlineEntryContent(entry)
             }
@@ -141,6 +146,7 @@ extension UnifiedConsoleView {
             ConsoleChatPreviewButton(showsAll: fullChatGroups.contains(groupID)) {
                 if !fullChatGroups.insert(groupID).inserted { fullChatGroups.remove(groupID) }
             }
+            .botChatChild()
         }
     }
 
@@ -177,7 +183,7 @@ extension UnifiedConsoleView {
             orderedRows = rows
         }
         let flat = ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry>(
-            id: "flat-projects", header: AnyView(ConsolePrimarySectionHeading(title: L10n("Projects"))),
+            id: "flat-projects", header: projectsHeading,
             rows: orderedRows, isExpanded: true,
             usesSectionStyle: true, allowsCollapse: false,
             showsDisclosureIndicator: false, showsRowDisclosureIndicator: true,
@@ -196,6 +202,12 @@ extension UnifiedConsoleView {
         return Array(chatGroups) + [flat] + deviceGroups
     }
 
+    private var projectsHeading: AnyView {
+        AnyView(ConsolePrimarySectionHeading(title: L10n("Projects"))
+            .frame(maxHeight: .infinity)
+            .overlay(alignment: .top) { Divider() })
+    }
+
     var nativeOutlineGroups: [ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry>] {
         let unreadSummary = sessionIndexStore.projectUnreadSummary
         let processingProjectIDs = sessionIndexStore.processingProjectIDs
@@ -203,8 +215,7 @@ extension UnifiedConsoleView {
         let index = visibleSessionIndexStore
         let queryIsActive = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         var groups = outlineChatGroups(prepared?.chatGroups ?? [], index: index, searching: queryIsActive)
-        groups.append(.init(id: "projects-heading",
-            header: AnyView(ConsolePrimarySectionHeading(title: L10n("Projects"))),
+        groups.append(.init(id: "projects-heading", header: projectsHeading,
             isSection: true, showsDisclosureIndicator: false))
         let roots = prepared?.workspaceRoots ?? [:]
         let hidden = taskSessionCleanup.hiddenWorkerSessionIDs
@@ -362,7 +373,7 @@ extension UnifiedConsoleView {
         } else {
             HStack(spacing: 5) {
                 ProjectDeviceBadge(name: host.label)
-                Text(key == host.id ? L10n("项目") : L10n("聊天")).font(.caption).foregroundStyle(.secondary)
+                Text(key == host.id ? L10n("项目") : L10n("BOT")).font(.caption).foregroundStyle(.secondary)
                 if deviceProjects.pages[key] == nil {
                     Button(L10n("加载项目")) { Task { await deviceProjects.load(key) } }.buttonStyle(.corptieLink)
                 } else {
@@ -391,7 +402,7 @@ extension UnifiedConsoleView {
     }
 
     func outlineChatHeader(hasUnread: Bool, isProcessing: Bool) -> some View {
-        ConsolePrimarySectionHeading(title: L10n("Chat"),
+        ConsolePrimarySectionHeading(title: L10n("BOT"),
             isProcessing: isProcessing, hasUnread: hasUnread, isActive: sidebarState.isSelected)
     }
 
@@ -418,7 +429,7 @@ extension UnifiedConsoleView {
             .init(id: "assistant", header: AnyView(header),
                   rows: visible.isEmpty ? [.empty("assistant-empty", L10n("No Chats"))] : [],
                   isExpanded: visible.isEmpty, isSection: !visible.isEmpty, usesSectionStyle: true,
-                  allowsCollapse: false, showsDisclosureIndicator: false, headerHeight: ConsoleChatSection.headerHeight)
+                  allowsCollapse: false, showsDisclosureIndicator: false)
         ]
         for group in visible {
             let id = group.id.outlineID
@@ -432,7 +443,7 @@ extension UnifiedConsoleView {
                 if !searching { setChatGroup(id, expanded: value) }
             }
             let title = ConsoleChatSection.header(key: group.id, firstID: group.rows.first,
-                expanded: expanded, canCreate: canCreateBotChat, toggle: { change(!expanded) }, create: beginBotChat)
+                expanded: expanded, canCreate: canCreateBotChat, toggle: searching ? nil : { change(!expanded) }, create: beginBotChat)
             result.append(ConsoleChatSection.group(id: id, header: AnyView(title), rows: rows, showsAll: all,
                 expanded: expanded, expansionChanged: change, searching: searching, totalCount: group.rows.count))
         }

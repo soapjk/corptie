@@ -21,7 +21,7 @@ struct ConsoleProjectRail: View {
             } label: {
                 consoleRailIcon(
                     systemImage: "bubble.left.and.bubble.right",
-                    label: L10n("Chat"),
+                    label: L10n("BOT"),
                     isSelected: selectedProjectId == nil,
                     hasUnread: unreadSummary.hasUnreadAssistantSessions
                 )

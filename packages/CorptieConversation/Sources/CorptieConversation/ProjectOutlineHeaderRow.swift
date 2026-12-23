@@ -1,53 +1,98 @@
 import SwiftUI
 
-/// Keep disclosure and creation as separate keyboard and touch targets.
-public struct BotChatHeader: View {
+/// A BOT without history has one action. With history, creation stays independent
+/// of disclosure, including when search results are pinned open.
+public struct BotChatHeader<Avatar: View>: View {
     private let title: String
     private let expanded: Bool
     private let hasChats: Bool
-    private let toggle: () -> Void
+    private let toggle: (() -> Void)?
     private let create: (() -> Void)?
+    private let avatar: Avatar
 
-    public init(title: String, expanded: Bool, hasChats: Bool, toggle: @escaping () -> Void,
-                create: (() -> Void)?) {
+    #if os(macOS)
+    @State private var hovering = false
+    @FocusState private var hasFocus: Bool
+    private let actionSize: CGFloat = 24
+    private var showAction: Bool { hovering || hasFocus }
+    #else
+    private let actionSize: CGFloat = 44
+    private var showAction: Bool { true }
+    #endif
+
+    public init(title: String, expanded: Bool, hasChats: Bool, toggle: (() -> Void)?,
+                create: (() -> Void)?, @ViewBuilder avatar: () -> Avatar) {
         self.title = title
         self.expanded = expanded
         self.hasChats = hasChats
         self.toggle = toggle
         self.create = create
+        self.avatar = avatar()
+    }
+
+    private var primaryAction: (() -> Void)? { hasChats ? toggle : create }
+    private var createLabel: Text { Text("New chat with \(title)", bundle: .module) }
+
+    private var plus: some View {
+        Image(systemName: "plus")
+            .frame(width: actionSize, height: actionSize)
+            .contentShape(Rectangle())
+    }
+
+    private var label: some View {
+        HStack(spacing: 0) {
+            avatar
+                .frame(width: ProjectOutlineMetrics.headerIconSize, height: ProjectOutlineMetrics.headerIconSize)
+                .accessibilityHidden(true)
+                .allowsHitTesting(false)
+            Text(verbatim: title)
+                .lineLimit(1).truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 10)
+                .padding(.trailing, hasChats && create != nil ? actionSize + 4 : 0)
+            if hasChats, toggle != nil {
+                ProjectOutlineDisclosureChevron(isExpanded: expanded)
+            } else if !hasChats, create != nil {
+                plus.opacity(showAction ? 1 : 0)
+            }
+        }
+        .frame(minHeight: ProjectOutlineMetrics.botHeaderHeight)
+        .contentShape(Rectangle())
     }
 
     public var body: some View {
-        #if os(macOS)
-        let size: CGFloat = 24
-        #else
-        let size: CGFloat = 44
-        #endif
-        HStack(spacing: 4) {
-            Button(action: toggle) {
-                HStack(spacing: 4) {
-                    ProjectOutlineDisclosureChevron(isExpanded: expanded).opacity(hasChats ? 1 : 0)
-                    Text(verbatim: title).lineLimit(1).truncationMode(.tail)
-                }
-                .frame(maxWidth: .infinity, minHeight: size, alignment: .leading)
-                .contentShape(Rectangle())
+        ZStack(alignment: .trailing) {
+            if let action = primaryAction {
+                Button(action: action) { label }
+                    .buttonStyle(.corptieRow)
+                    .accessibilityLabel(hasChats ? Text(verbatim: title) : createLabel)
+                    .accessibilityValue(hasChats ? (expanded ? Text("Expanded", bundle: .module) : Text("Collapsed", bundle: .module)) : Text(""))
+                    .help(hasChats ? Text(verbatim: title) : createLabel)
+            } else {
+                label.foregroundStyle(hasChats ? Color.primary : Color.secondary)
+                    .help(title)
             }
-            .buttonStyle(ProjectOutlineRowButtonStyle())
-            .projectOutlineRowFeedback(selected: false)
-            .disabled(!hasChats)
-            .accessibilityLabel(Text(verbatim: title))
-            .accessibilityValue(hasChats ? (expanded ? Text("Expanded", bundle: .module) : Text("Collapsed", bundle: .module)) : Text(""))
-            if let create {
-                Button(action: create) {
-                    Image(systemName: "plus")
-                        .frame(width: size, height: size).contentShape(Rectangle())
-                }
-                .buttonStyle(ProjectOutlineRowButtonStyle())
-                .projectOutlineRowFeedback(selected: false)
-                .accessibilityLabel(Text("New chat with \(title)", bundle: .module))
-                .help(Text("New chat with \(title)", bundle: .module))
+            if hasChats, let create {
+                // Hide only the glyph. The button stays in keyboard and VoiceOver order.
+                Button(action: create) { plus.opacity(showAction ? 1 : 0).contentShape(Rectangle()) }
+                    .buttonStyle(.corptieInline)
+                    #if os(macOS)
+                    .background {
+                        if showAction { RoundedRectangle(cornerRadius: 6).fill(.background) }
+                    }
+                    #endif
+                    .accessibilityLabel(createLabel)
+                    .help(createLabel)
+                    .padding(.trailing, toggle == nil ? 0 : ProjectOutlineMetrics.disclosureChevronSize.width + 2)
             }
         }
+        #if os(macOS)
+        .focused($hasFocus)
+        .onHover { hovering = $0 }
+        .onDisappear { hovering = false }
+        .background(Color.primary.opacity(hovering && (create != nil || primaryAction != nil) ? 0.05 : 0),
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        #endif
     }
 }
 

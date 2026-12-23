@@ -5,7 +5,6 @@ import CorptieConversation
 /// One source-list section for both navigation modes, including empty and reveal rows.
 @MainActor enum ConsoleChatSection {
     static let rowHeight: CGFloat = 26
-    static let headerHeight: CGFloat = 24
 
     static func group(id: String, header: AnyView, rows: [SessionRowModel], showsAll: Bool,
                       expanded: Bool, expansionChanged: @escaping (Bool) -> Void,
@@ -15,29 +14,46 @@ import CorptieConversation
         var entries = rows.prefix(count).map { ConsoleNativeOutlineEntry.session($0) }
         if !searching, total > ConsoleChatPreviewPolicy.limit { entries.append(.moreChats(id)) }
         return .init(id: id, header: header, rows: entries, isExpanded: expanded && total > 0,
-            isSection: total == 0, usesSectionStyle: true, allowsCollapse: !searching, showsDisclosureIndicator: false,
+            isSection: total == 0, usesSectionStyle: false, allowsCollapse: !searching, showsDisclosureIndicator: false,
             expansionChanged: expansionChanged,
             structureRevision: entries.count, chatPreviewExpanded: showsAll,
-            rowHeight: { $0.cardRowHeight ?? Self.rowHeight }, headerHeight: Self.headerHeight)
+            rowHeight: { $0.cardRowHeight ?? Self.rowHeight }, headerHeight: ProjectOutlineMetrics.botHeaderHeight)
     }
 
-    static func header(key: BotChatKey, firstID: String?, expanded: Bool, canCreate: Bool,
-                       toggle: @escaping () -> Void, create: @escaping (String) -> Void) -> some View {
-        let state = AppStateStore.shared
+    static func header(state: AppStateStore = .shared, key: BotChatKey, firstID: String?, expanded: Bool, canCreate: Bool,
+                       toggle: (() -> Void)?, create: @escaping (String) -> Void) -> some View {
         let local = key.workspace == nil ? key.roleID.flatMap { state.agent($0) } : nil
         let device = firstID.flatMap { state.deviceProjects.titleDevice(for: $0)?.name }
         let name = local?.name ?? key.roleID ?? L10n("未绑定 BOT")
         let title = device.map { name + " · " + $0 } ?? name
         let action: (() -> Void)?
         if canCreate, let local, local.status == "available" {
-            action = { create(local.roleId) }
+            let id = local.roleId
+            action = { create(id) }
         } else {
             action = nil
         }
         return BotChatHeader(title: title, expanded: expanded, hasChats: firstID != nil,
-            toggle: toggle, create: action)
-            .font(.system(size: 12, weight: .medium))
-            .help(title)
+                             toggle: toggle, create: action) {
+            if let id = key.roleID {
+                RoleAvatarPicture(roleID: id, path: local?.avatarPath, animates: false)
+                    .clipShape(Circle())
+            } else {
+                ChatGroupIcon()
+            }
+        }
+        .font(.system(size: 13, weight: expanded && firstID != nil ? .semibold : .medium))
+        .padding(.trailing, 6)
+    }
+}
+
+extension View {
+    /// Reserve the avatar column outside the session's selection surface.
+    func botChatChild() -> some View {
+        HStack(spacing: 0) {
+            Divider().frame(width: ProjectOutlineMetrics.headerIconSize)
+            self
+        }
     }
 }
 
@@ -50,7 +66,7 @@ struct ConsoleChatPreviewButton: View {
                 Text(L10n(showsAll ? "收起" : "展示更多"))
                 ConsoleDisclosureChevron(isExpanded: showsAll, pointsDown: true)
             }
-            .padding(.leading, 34)
+            .padding(.leading, ConsoleSessionItemLayout.compactLeadingInset + ConsoleSessionItemLayout.titleLeadingInset)
         }
             .font(.system(size: 12, weight: .regular))
             .foregroundStyle(.secondary)

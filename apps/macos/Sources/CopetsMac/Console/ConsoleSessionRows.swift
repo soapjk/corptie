@@ -222,16 +222,16 @@ enum ConsoleSessionItemLayout {
 /// SessionRowModel continues to own title, unread state and session metadata.
 struct ConsoleRowPresentation: Equatable {
     struct Key: Equatable {
-        let identity: SessionTitleIdentity.Request
+        let identity: SessionTitleIdentity.Request?
         let terminal: String?
 
         @MainActor init(_ session: TaskSession) {
-            identity = .init(session: session)
+            identity = session.isPersonalChat ? nil : .init(session: session)
             terminal = AppStateStore.runningTerminalKey(session)
         }
     }
     let key: Key
-    let identity: SessionTitleIdentity
+    let identity: SessionTitleIdentity?
     let status: String?
 
     @MainActor static func updates(_ key: Key?, state: AppStateStore, catalog: ProviderCatalogStore)
@@ -240,10 +240,15 @@ struct ConsoleRowPresentation: Equatable {
         let terminal = key.terminal.map { id in
             state.$liveTerminals.map { $0[id]?.status }.removeDuplicates().eraseToAnyPublisher()
         } ?? Just<String?>(nil).eraseToAnyPublisher()
+        // The BOT header already owns the avatar. Its sessions need only live status.
+        guard let request = key.identity else {
+            return terminal.map { status -> Self? in Self(key: key, identity: nil, status: status) }
+                .eraseToAnyPublisher()
+        }
         let identity = state.$commitToken.map(\.roles).removeDuplicates()
             .combineLatest(catalog.$agentProviders)
             .map { _, providers in
-                SessionTitleIdentity.resolve(key.identity, roles: state.state.roles, providers: providers)
+                SessionTitleIdentity.resolve(request, roles: state.state.roles, providers: providers)
             }.removeDuplicates()
         return identity.combineLatest(terminal)
             .map { identity, status -> Self? in Self(key: key, identity: identity, status: status) }
@@ -302,8 +307,7 @@ struct ConsoleSessionListItem: View {
     }
 
     private var roleAvatar: SessionRoleAvatar? {
-        guard let identity,
-              let roleID = identity.roleID ?? (layout == .chat ? session?.id : nil) else { return nil }
+        guard layout != .chat, let identity, let roleID = identity.roleID else { return nil }
         return SessionRoleAvatar(identity: identity, roleID: roleID, size: 17)
     }
 

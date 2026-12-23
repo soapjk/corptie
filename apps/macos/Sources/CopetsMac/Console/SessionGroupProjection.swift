@@ -42,7 +42,7 @@ enum SessionCategory: String, CaseIterable, Identifiable {
         switch self {
         case .worker: L10n("Worker")
         case .project: L10n("Project")
-        case .assistant: L10n("Chat")
+        case .assistant: L10n("BOT")
         }
     }
 
