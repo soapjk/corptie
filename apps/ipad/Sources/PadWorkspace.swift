@@ -2167,7 +2167,6 @@ final class PadWorkspace {
     var realtimeGeneration: UUID?
     var inventoryDirty = false
     var refreshWorker: Task<Void, Never>?
-    @ObservationIgnored var initialStateRecoveryWorker: Task<Void, Never>?
     var pending: PendingCommand?
     var pushedReceipt: ClientCommandReceipt?
     var pushedReceiptRevision = 0
@@ -2203,20 +2202,18 @@ final class PadWorkspace {
         pending = defaults.data(forKey: "pendingCommand").flatMap { try? JSONDecoder().decode(PendingCommand.self, from: $0) }
     }
 
-    /// A v2 stream is not authoritative until its first state snapshot arrives.
-    /// If ready is followed by a malformed/dropped state frame, recover inventory
-    /// exactly once through HTTP. This is a bootstrap safety net, never polling.
-    func scheduleInitialStateRecovery(_ connection: PadConnection) {
-        guard !hasReceivedRealtimeState, initialStateRecoveryWorker == nil else { return }
-        initialStateRecoveryWorker = Task { @MainActor [weak self] in
+    /// Load an initial page once if this stream stays open without an inventory.
+    /// HTTP data can populate the list but cannot confirm a live subscription.
+    func scheduleInitialStateRecovery(_ connection: PadConnection) -> Task<Void, Never>? {
+        guard !hasReceivedRealtimeState else { return nil }
+        return Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.initialStateRecoveryWorker = nil }
             do { try await Task.sleep(for: self.initialStateRecoveryDelay) } catch { return }
             guard !Task.isCancelled, connection.connected, !self.hasReceivedRealtimeState else { return }
             self.liveStatus = "实时连接已建立，正在恢复清单"
             await self.inventory(connection)
             guard !Task.isCancelled, connection.connected, !self.hasReceivedRealtimeState else { return }
-            self.liveStatus = connection.notice.isEmpty ? "实时连接正常" : "清单同步失败，正在自动重试"
+            self.liveStatus = connection.notice.isEmpty ? "实时连接已建立，正在同步数据" : "清单同步失败，正在自动重试"
         }
     }
 
@@ -2225,14 +2222,13 @@ final class PadWorkspace {
         inventoryGeneration += 1
         if let cursors = delta.cursors {
             projectCursor = cursors.projects
-            taskCursor = cursors.tasks
+            taskCursor = cursors.workerSessions
             sessionCursor = cursors.sessions
         }
         hasReceivedRealtimeState = true
-        initialStateRecoveryWorker?.cancel()
         realtimeStateRevision = delta.revision
         let nextProjects = delta.applying(\.projects, removing: \.projects, to: projects)
-        let nextTasks = delta.applying(\.tasks, removing: \.tasks, to: tasks)
+        let nextTasks = delta.applying(\.workerSessions, removing: \.workerSessions, to: tasks)
         let nextSessions = delta.applying(\.sessions, removing: \.sessions, to: sessions)
         guard nextProjects != nil || nextTasks != nil || nextSessions != nil else { return }
         if let nextProjects { projects = nextProjects }
@@ -2245,11 +2241,10 @@ final class PadWorkspace {
         rebuildGroups()
     }
 
-    func applyRealtimeState(_ snapshot: ClientStateSnapshot) {
-        guard snapshot.schemaVersion == 2, snapshot.revision >= realtimeStateRevision else { return }
+    @discardableResult
+    func applyRealtimeState(_ snapshot: ClientStateSnapshot) -> Bool {
+        guard snapshot.schemaVersion == 2, snapshot.revision >= realtimeStateRevision else { return false }
         hasReceivedRealtimeState = true
-        initialStateRecoveryWorker?.cancel()
-        initialStateRecoveryWorker = nil
         realtimeStateRevision = snapshot.revision
         let residentSessionIDs = Set(snapshot.sessions.map(\.id))
         if let selection, !residentSessionIDs.contains(selection) {
@@ -2261,14 +2256,15 @@ final class PadWorkspace {
             pinnedSessionIDs: Set([selection].compactMap { $0 })
         )
         let projectsChanged = projects != snapshot.projects
-        let tasksChanged = tasks != snapshot.tasks
+        let tasksChanged = tasks != snapshot.workerSessions
         let sessionsChanged = sessions != snapshot.sessions
         let needsGroups = projectsChanged || tasksChanged || sessionsChanged || sessionCursor != nil
         if projectsChanged { projects = snapshot.projects }
-        if tasksChanged { tasks = snapshot.tasks }
+        if tasksChanged { tasks = snapshot.workerSessions }
         if sessionsChanged { sessions = snapshot.sessions }
         projectCursor = nil; taskCursor = nil; sessionCursor = nil
         if needsGroups { rebuildGroups() }
+        return true
     }
 
     func applyRealtimeTimeline(_ snapshot: ClientTimelineSnapshot, connection: PadConnection? = nil) {

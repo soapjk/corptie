@@ -330,7 +330,7 @@ struct SessionAPITests {
     }
 
     @Test func stateSnapshotKeepsProjectChatAndItsIndependentID() throws {
-        let data = Data(#"{"schemaVersion":1,"revision":2,"projects":[{"id":"work:old","name":"X","status":"active","updatedAt":"now"}],"tasks":[],"sessions":[{"id":"s","title":"Chat","projectId":"work:old","sessionKind":"projectChat","executionStatus":"idle","updatedAt":"now"}]}"#.utf8)
+        let data = Data(#"{"schemaVersion":1,"revision":2,"projects":[{"id":"work:old","name":"X","status":"active","updatedAt":"now"}],"workerSessions":[],"sessions":[{"id":"s","title":"Chat","projectId":"work:old","sessionKind":"projectChat","executionStatus":"idle","updatedAt":"now"}]}"#.utf8)
         let snapshot = try JSONDecoder().decode(ClientStateSnapshot.self, from: data)
         #expect(snapshot.projects.first?.id == "work:old")
         #expect(snapshot.sessions.first?.projectId == "work:old")

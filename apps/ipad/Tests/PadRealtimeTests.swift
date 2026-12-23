@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 import CorptieClientCore
 import CorptieClientSecurity
@@ -53,10 +54,10 @@ struct PadRealtimeTests {
         return (connection, workspace)
     }
 
-    private func pushFixture() throws -> (PadConnection, PadWorkspace) {
+    private func pushFixture(host: String = "push-fixture.invalid") throws -> (PadConnection, PadWorkspace) {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [PushRealtimeProtocol.self]
-        let transport = try BackendTransport(endpoint: BackendEndpoint(URL(string: "https://push-fixture.invalid")!), bearerToken: "fixture", configuration: config)
+        let transport = try BackendTransport(endpoint: BackendEndpoint(URL(string: "https://\(host)")!), bearerToken: "fixture", configuration: config)
         let connection = PadConnection(transportOverride: transport)
         connection.connected = true
         let workspace = PadWorkspace()
@@ -117,6 +118,8 @@ struct PadRealtimeTests {
 
         #expect(workspace.sessions.first?.id == "session:recovered")
         #expect(!workspace.hasReceivedRealtimeState)
+        #expect(!workspace.realtimeConnected)
+        #expect(workspace.capabilityRefreshRevision == 0)
         #expect(ReadyOnlyRealtimeProtocol.requests.filter { $0.hasSuffix("/projects") }.count == 1)
         #expect(ReadyOnlyRealtimeProtocol.requests.filter { $0.hasSuffix("/worker-sessions") }.count == 1)
         #expect(ReadyOnlyRealtimeProtocol.requests.filter { $0.hasSuffix("/sessions") }.count == 1)
@@ -125,6 +128,40 @@ struct PadRealtimeTests {
         await live.value
         #expect(!workspace.realtimeConnected)
         #expect(workspace.realtimePausedAt != nil)
+    }
+
+    @Test func failedInventoryAfterHandshakeBacksOffUntilAnEmptyDeltaConfirmsRecovery() async throws {
+        let (connection, workspace) = try pushFixture(host: "retry.invalid")
+        connection.recoveryRevision = 1
+        let cached = try JSONDecoder().decode(ClientStateSnapshot.self, from: Data(
+            #"{"schemaVersion":2,"revision":7,"projects":[],"workerSessions":[],"sessions":[]}"#.utf8))
+        workspace.applyRealtimeState(cached)
+        PushRealtimeProtocol.cancelledRetries.withLock { $0 = 0 }
+        let live = Task { await workspace.runRealtime(connection) }
+        defer { live.cancel(); PushRealtimeProtocol.stream = nil }
+
+        for _ in 0..<100 where workspace.realtimePausedAt == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(workspace.realtimePausedAt != nil)
+        #expect(!workspace.realtimeConnected)
+        #expect(connection.connectionStatusNotice(reconnectFailed: workspace.realtimeReconnectFailed) == nil)
+        for _ in 0..<200 where !workspace.realtimeReconnectFailed {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(workspace.realtimeReconnectFailed)
+        #expect(workspace.capabilityRefreshRevision == 0)
+        #expect(!workspace.realtimeConnected)
+        for _ in 0..<250 where !workspace.realtimeConnected {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(PushRealtimeProtocol.cancelledRetries.withLock { $0 } == 2)
+        #expect(PushRealtimeProtocol.requests.count == 3)
+        #expect(workspace.realtimeConnected)
+        #expect(!workspace.realtimeReconnectFailed)
+        #expect(workspace.realtimePausedAt == nil)
+        #expect(workspace.capabilityRefreshRevision == 1)
+        live.cancel(); await live.value
     }
 
     @Test func cachedPageRemainsReadableWhileSessionSyncConnects() async throws {
@@ -197,6 +234,7 @@ struct PadRealtimeTests {
 }
 
 private final class PushRealtimeProtocol: URLProtocol, @unchecked Sendable {
+    static let cancelledRetries = OSAllocatedUnfairLock(initialState: 0)
     nonisolated(unsafe) static var requests: [String] = []
     nonisolated(unsafe) static var rejectStreams = false
     nonisolated(unsafe) static var stream: PushRealtimeProtocol?
@@ -220,7 +258,16 @@ private final class PushRealtimeProtocol: URLProtocol, @unchecked Sendable {
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "text/event-stream"])!, cacheStoragePolicy: .notAllowed)
         Self.stream = self
         send("stream-ready", #"{"schemaVersion":2,"pushPayloads":true,"eventRecovery":"snapshot"}"#)
-        send("state-snapshot", #"{"schemaVersion":2,"revision":7,"projects":[],"tasks":[],"sessions":[{"id":"session:test","title":"Test","executionStatus":"running","updatedAt":"now"}]}"#)
+        if request.url?.host == "retry.invalid" {
+            send("heartbeat", #"{"schemaVersion":2}"#)
+            if Self.requests.count <= 2 {
+                send("inventory-delta", #"{"revision":8,"reset":false}"#)
+            } else {
+                send("inventory-delta", #"{"baseRevision":7,"revision":7,"reset":false,"upserts":{"projects":[],"workerSessions":[],"sessions":[]},"deletes":{"projects":[],"workerSessions":[],"sessions":[]}}"#)
+            }
+            return
+        }
+        send("state-snapshot", #"{"schemaVersion":2,"revision":7,"projects":[],"workerSessions":[],"sessions":[{"id":"session:test","title":"Test","executionStatus":"running","updatedAt":"now"}]}"#)
         send("control-snapshot", #"{"schemaVersion":2,"automations":[],"repositories":[],"agents":[],"skills":[]}"#)
         send("timeline-snapshot", #"{"schemaVersion":2,"kind":"snapshot","sessionId":"session:test","revision":3,"messages":{"schemaVersion":1,"sessionId":"session:test","items":[{"id":"item:1","type":"agentMessage","text":"pushed response"}],"hasEarlier":true,"nextBefore":"item:1","revision":3},"capabilities":{"schemaVersion":1,"sessionId":"session:test","readMessages":true,"send":{"available":true},"stop":{"available":true}},"usage":null,"composer":null}"#)
     }
@@ -234,7 +281,9 @@ private final class PushRealtimeProtocol: URLProtocol, @unchecked Sendable {
         send("timeline-delta", #"{"schemaVersion":2,"kind":"delta","sessionId":"session:background","snapshotRequired":false,"baseRevision":9,"revision":10,"currentRevision":10,"hasMore":false,"changes":[{"revision":10,"itemId":"item:background","operation":"upsert","item":{"id":"item:background","type":"agentMessage","text":"completed background response"}}]}"#)
     }
     func finishFromServer() { client?.urlProtocolDidFinishLoading(self) }
-    override func stopLoading() {}
+    override func stopLoading() {
+        if request.url?.host == "retry.invalid" { Self.cancelledRetries.withLock { $0 += 1 } }
+    }
 }
 
 private final class ReadyOnlyRealtimeProtocol: URLProtocol, @unchecked Sendable {

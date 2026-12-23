@@ -155,21 +155,21 @@ public struct ClientStateSnapshot: Decodable, Sendable {
     public let schemaVersion: Int
     public let revision: Int
     public let projects: [ClientProject]
-    public let tasks: [ClientWorkerSession]
+    public let workerSessions: [ClientWorkerSession]
     public let sessions: [ClientSession]
 }
 
 public struct ClientInventoryDelta: Decodable, Sendable {
     public struct Rows: Decodable, Sendable {
         public let projects: [ClientProject]
-        public let tasks: [ClientWorkerSession]
+        public let workerSessions: [ClientWorkerSession]
         public let sessions: [ClientSession]
     }
     public struct Removed: Decodable, Sendable {
-        public let projects, tasks, sessions: [String]
+        public let projects, workerSessions, sessions: [String]
     }
     public struct Cursors: Decodable, Sendable {
-        public let projects, tasks, sessions: String?
+        public let projects, workerSessions, sessions: String?
     }
     public let baseRevision: Int?
     public let revision: Int
@@ -273,19 +273,4 @@ public enum ClientRealtimeUpdate: Sendable {
     case receipt(ClientCommandReceipt)
     case quickMessagesChanged(ClientQuickMessageInvalidation)
     case heartbeat
-}
-
-extension ClientStateSnapshot {
-    private enum CodingKeys: String, CodingKey {
-        case schemaVersion, revision, projects, tasks, sessions
-    }
-
-    public init(from decoder: Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
-        revision = try values.decode(Int.self, forKey: .revision)
-        projects = try values.decode([ClientProject].self, forKey: .projects)
-        tasks = try values.decode([ClientWorkerSession].self, forKey: .tasks)
-        sessions = try values.decode([ClientSession].self, forKey: .sessions)
-    }
 }

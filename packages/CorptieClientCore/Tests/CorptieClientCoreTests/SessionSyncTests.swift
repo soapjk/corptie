@@ -5,6 +5,52 @@ import Testing
 
 @Suite(.timeLimit(.minutes(1)))
 struct SessionSyncTests {
+    #if os(macOS)
+    @Test func inventoryDecodesBackendProjection() throws {
+        // Use the production projector in a database worker, with only the row source stubbed.
+        let module = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../apps/backend/src/store/clientInventoryDatabase.mjs").standardizedFileURL
+        let process = Process(), output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["node", "-e", """
+        const { Worker } = require('node:worker_threads');
+        new Worker(`
+          const { parentPort, workerData } = require('node:worker_threads');
+          import(workerData).then(({ClientInventoryDatabase}) => {
+            const row = { id:'logical:a', logical_session_id:'logical:a', title:'A', project_id:'work:a',
+              lifecycle_state:'active', execution_status:'idle', updated_at:'now' };
+            const empty = () => ({items:[], hasMore:false});
+            const db = new ClientInventoryDatabase({
+              stateRevision: () => 3, oldestStateChangeRevision: () => 1,
+              listClientProjectPage: empty, listSessionPage: empty, sessionScheduleIndicators: () => new Map(),
+              listWorkerSessionPage: ({cursor}) => cursor ? empty() : {items:[row],hasMore:true,
+                nextCursor:{id:row.id,updatedAt:row.updated_at,completionRank:0}},
+              stateChangesAfter: () => [{entityType:'workerSession',entityId:row.id}], selectAll: () => []
+            });
+            parentPort.postMessage({snapshot:db.realtimeSnapshot(), initial:db.changes(null),
+              removal:db.changes(2), unchanged:db.changes(3)});
+          });
+        `, {eval:true, workerData:process.argv[1]}).on('message', value => console.log(JSON.stringify(value)));
+        """, module.absoluteString]
+        process.standardOutput = output
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        try #require(process.terminationStatus == 0)
+        struct Payload: Decodable {
+            let snapshot: ClientStateSnapshot
+            let initial, removal, unchanged: ClientInventoryDelta
+        }
+        let payload = try JSONDecoder().decode(Payload.self, from: data)
+        #expect(payload.snapshot.workerSessions.map(\.id) == ["logical:a"])
+        #expect(payload.initial.upserts.workerSessions == payload.snapshot.workerSessions)
+        #expect(payload.initial.cursors?.workerSessions != nil)
+        #expect(payload.removal.deletes.workerSessions == ["logical:a"])
+        try payload.unchanged.validate(after: 3)
+        #expect(payload.unchanged.upserts.workerSessions.isEmpty)
+    }
+    #endif
+
     @Test func textChangesRequireThePresentedBaseAndALiveSubscription() throws {
         let row = try JSONDecoder().decode(ClientMessage.self, from: Data(#"{"id":"m","type":"agentMessage","text":"hello"}"#.utf8))
         var update = SessionViewUpdate(sessionID: "s")
@@ -20,7 +66,7 @@ struct SessionSyncTests {
     }
 
     @Test func inventoryChangesPreserveOrderAndLeaveUnaffectedCollectionsAlone() throws {
-        let bytes = Data(#"{"baseRevision":3,"revision":4,"reset":false,"upserts":{"projects":[],"tasks":[],"sessions":[{"id":"b","title":"new","executionStatus":"running","updatedAt":"now"}]},"deletes":{"projects":[],"tasks":[],"sessions":["a"]}}"#.utf8)
+        let bytes = Data(#"{"baseRevision":3,"revision":4,"reset":false,"upserts":{"projects":[],"workerSessions":[],"sessions":[{"id":"b","title":"new","executionStatus":"running","updatedAt":"now"}]},"deletes":{"projects":[],"workerSessions":[],"sessions":["a"]}}"#.utf8)
         let delta = try JSONDecoder().decode(ClientInventoryDelta.self, from: bytes)
         let old = try JSONDecoder().decode([ClientSession].self, from: Data(#"[{"id":"a","title":"remove","executionStatus":"running","updatedAt":"now"},{"id":"b","title":"old","executionStatus":"running","updatedAt":"now"}]"#.utf8))
         try delta.validate(after: 3)
