@@ -17,8 +17,7 @@ const identity = { kind: "local_user", principalId: "authenticated-desktop-owner
 const expectedOperationTokens = [
   "artifact.content", "detail.collection.page", "detail.refresh", "editor.open",
   "memory.delete", "memory.update", "reference.add", "reference.remove", "resource.open",
-  "schedule.cancel", "workerSession.coordination.update", "workerSession.request.control", "workerSession.shadow.recover",
-  "verification.control"
+  "schedule.cancel", "verification.control", "workerSession.coordination.update", "workerSession.request.control", "workerSession.shadow.recover"
 ];
 async function fixture({ legacyJournal = false } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "corptie-detail-actions-"));

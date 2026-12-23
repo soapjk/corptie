@@ -13,26 +13,25 @@ struct SessionAbilityPanel: View {
     @State private var refreshVersion = 0
     var body: some View {
         ConversationSessionAbilities(scope: sessionID, refreshKey: String(refreshVersion), read: {
-            try await request(method: "GET")["preferences"]
+            try await DesktopSessionSync.abilities(sessionID)
         }, update: { fields, requestID in
-            var input = fields; input["requestId"] = .string(requestID)
-            _ = try await request(method: "PATCH", fields: input)
+            let route = try await DesktopSessionSync.route(sessionID)
+            let receipt = try await ClientInspectorAPI(transport: route.transport).command(
+                sessionID: route.owner, requestID: requestID, action: "abilities.update", fields: fields)
+            guard receipt.status == "completed" else {
+                throw ClientServiceFailure(statusCode: 409, code: receipt.errorCode ?? "SESSION_ABILITY_OUTCOME_UNCONFIRMED")
+            }
         }).id(sessionID)
         .onReceive(NotificationCenter.default.publisher(for: .sessionAbilitiesChanged)) { notification in
             guard let id = notification.object as? String, id == sessionID || id == logicalSessionID else { return }
             refreshVersion += 1
         }
     }
-    private func request(method: String, fields: [String: ClientInspectorValue]? = nil) async throws -> ClientInspectorValue {
-        let endpoint = try BackendEndpoint(CorptieAppEnvironment.backendBaseURL)
-        var request = try endpoint.request(path: ["sessions", sessionID, "abilities"])
-        request.httpMethod = method
-        if let fields {
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONEncoder().encode(fields)
-        }
-        let transport = try BackendTransport(endpoint: endpoint)
-        let (data, _) = try await transport.data(for: request)
-        return try JSONDecoder().decode(ClientInspectorValue.self, from: data)
+}
+
+extension DesktopSessionSync {
+    static func abilities(_ sessionID: String) async throws -> ClientInspectorValue {
+        let route = try await route(sessionID)
+        return try await ClientInspectorAPI(transport: route.transport).read(sessionID: route.owner, resource: "abilities")
     }
 }

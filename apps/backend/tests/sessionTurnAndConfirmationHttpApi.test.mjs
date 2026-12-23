@@ -40,15 +40,12 @@ test("restart accepts only idempotency identity and retains queued status", asyn
   assert.match(f.calls[1][2].idempotencyKey, /^restart:[0-9a-f-]+$/);
 });
 
-test("review and undo use the shared Session service and preserve error details", async () => {
+test("unscoped review and undo are no longer routed", () => {
   const f = fixture();
   for (const action of ["review", "undo"]) {
-    assert.equal((await f.dispatch(`/sessions/public/turns/turn%2Fid/changes/${action}`).result).status, 200);
-    assert.deepEqual(f.calls.at(-1), ["changes", "public", "turn/id", action, { source: "http" }]);
+    assert.equal(f.dispatch("/sessions/public/turns/turn/changes/" + action).handled, false);
   }
-  f.dependencies.sessionApplicationService.manageTurnChanges = async () => { throw Object.assign(new Error("generic"), { stderr: "detailed", code: "CHANGE_FAILED" }); };
-  assert.deepEqual(await f.dispatch("/sessions/public/turns/turn/changes/undo").result,
-    { status: 400, body: { error: "detailed", code: "CHANGE_FAILED" } });
+  assert.deepEqual(f.calls, []);
 });
 
 test("confirmation issuance and confirm/reject retain authorization service inputs", async () => {

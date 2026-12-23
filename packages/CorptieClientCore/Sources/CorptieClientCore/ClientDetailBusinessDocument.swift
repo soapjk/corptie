@@ -214,7 +214,7 @@ public struct ClientDetailBusinessCard: Decodable, Equatable, Identifiable, Send
                 (action.target?.id.count ?? 1000) <= 512,
                 action.kind == "navigation" && ["resource.open", "editor.open"].contains(action.operation)
                 || action.kind == "read" && ["detail.collection.page", "artifact.content"].contains(action.operation)
-                || action.kind == "command" && ["memory.update", "memory.delete", "reference.add", "reference.remove", "schedule.cancel", "task.coordination.update", "task.request.control", "task.shadow.recover", "verification.control"].contains(action.operation)
+                || action.kind == "command" && ["memory.update", "memory.delete", "reference.add", "reference.remove", "schedule.cancel", "workerSession.coordination.update", "workerSession.request.control", "workerSession.shadow.recover", "verification.control"].contains(action.operation)
             else { throw ClientDetailFailure.invalidGraph }
         }
         for action in actions where action.operation == "verification.control" {
@@ -239,12 +239,12 @@ public struct ClientDetailBusinessCard: Decodable, Equatable, Identifiable, Send
                 else { throw ClientDetailFailure.invalidGraph }
             }
             guard dispatches.count <= 5, Set(dispatches.map(\.id)).count == dispatches.count,
-                actions.filter({ ["task.coordination.update", "task.request.control", "task.shadow.recover"].contains($0.operation) }).allSatisfy({
-                    $0.target?.resourceType == "task" && $0.target?.id == task.workerSessionId
+                actions.filter({ ["workerSession.coordination.update", "workerSession.request.control", "workerSession.shadow.recover"].contains($0.operation) }).allSatisfy({
+                    $0.target?.resourceType == "workerSession" && $0.target?.id == task.workerSessionId
                 }) else { throw ClientDetailFailure.invalidGraph }
             guard !task.workerSessionId.isEmpty, [task.title, task.status, task.resourceRevision].allSatisfy({ validText($0) }),
                 actions.filter({ $0.kind == "navigation" }).allSatisfy({ action in
-                    (action.operation == "editor.open" && action.target?.resourceType == "task" && action.target?.id == task.workerSessionId)
+                    (action.operation == "editor.open" && action.target?.resourceType == "workerSession" && action.target?.id == task.workerSessionId)
                     || (action.operation == "resource.open" && action.target?.resourceType == "session"
                         && task.parentWorkerSessionId != nil && task.parentSessionId?.isEmpty == false
                         && action.target?.id == task.parentSessionId)

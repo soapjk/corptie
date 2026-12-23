@@ -170,12 +170,12 @@ export class ClientInspectorAPI {
     if (!fields || !/^[A-Za-z0-9_-]{8,128}$/.test(input?.requestId ?? "")
         || !input.fields || typeof input.fields !== "object" || Array.isArray(input.fields)
         || Object.keys(input.fields).some(key => !fields.includes(key))) throw deviceError("INVALID_INSPECTOR_COMMAND", 400);
-    return this.readScope(sessionId, identity).then(scope => executeClientCommand(api, identity, revalidate, {
+    return Promise.all([this.readScope(sessionId, identity), api.schemaReady]).then(([scope]) => executeClientCommand(api, identity, revalidate, {
       kind: `inspector:${input.action}`, entityId: scope.sessionId, requestId: input.requestId,
       fields: input.fields, uncertainCode: "INSPECTOR_OUTCOME_UNCERTAIN",
       run: async fingerprint => {
         let current = await this.readScope(sessionId, identity);
-        if (/^(reference|memory)\./.test(input.action) && (current.logicalSessionId !== scope.logicalSessionId
+        if (/^(reference|memory|abilities)\./.test(input.action) && (current.logicalSessionId !== scope.logicalSessionId
             || current.sessionId !== scope.sessionId || current.projectId !== scope.projectId
             || current.workerSessionId !== scope.workerSessionId)) throw deviceError("DETAIL_SCOPE_CHANGED", 409);
         if (input.action.startsWith("artifact.")) {
@@ -203,7 +203,7 @@ export class ClientInspectorAPI {
       case "abilities.update": {
         if (!this.abilities) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
         const receipt = await this.abilities.update(scope.logicalSessionId ?? sessionId, { ...fields, requestId: fingerprint });
-        this.onAbilitiesChanged?.(scope, receipt);
+        if (!receipt.idempotentReplay) this.onAbilitiesChanged?.(scope, receipt);
         return receipt;
       }
       case "worktree.autoFollow": return this.setWorktreeAutoFollow(sessionId, fields);

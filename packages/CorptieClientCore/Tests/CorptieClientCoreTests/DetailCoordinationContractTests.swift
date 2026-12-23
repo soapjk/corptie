@@ -8,8 +8,8 @@ struct DetailCoordinationContractTests {
             "title": "Child", "status": "in_progress", "description": "", "acceptanceCriteria": "", "verificationCriteria": "",
             "resourceRevision": "1", "coordinationEnabled": false,
             "summary": ["state": "pending", "focus": "", "progress": "", "intervention": "none", "reason": "", "nextAction": "", "current": false]]
-        let action: [String: Any] = ["id": "task-coordination-setting", "kind": "command", "operation": "task.coordination.update",
-            "label": ["fallback": "协调模式"], "available": true, "target": ["resourceType": "task", "id": target], "expectedResourceRevision": "1"]
+        let action: [String: Any] = ["id": "task-coordination-setting", "kind": "command", "operation": "workerSession.coordination.update",
+            "label": ["fallback": "协调模式"], "available": true, "target": ["resourceType": "workerSession", "id": target], "expectedResourceRevision": "1"]
         return try JSONSerialization.data(withJSONObject: ["protocolVersion": 1, "catalog": "native-business-v1",
             "documentId": "detail:logical:current", "sessionId": "logical:current", "generation": "test", "revision": "1",
             "cards": [["id": "task-information", "kind": "taskInfo", "version": 1, "revision": "1", "loadState": "ready", "data": task, "actions": [action]]],
@@ -151,9 +151,9 @@ extension DetailCoordinationContractTests {
                 "shadow": ["sessionId": NSNull(), "status": state, "lastReportAt": NSNull(),
                     "pendingDecisions": 0, "reports": [], "recoveryReason": "SHADOW_SESSION_DELETED", "canRecover": state == "failed"]]
             cards[0]["data"] = task
-            cards[0]["actions"] = [["id": "recover", "kind": "command", "operation": "task.shadow.recover",
+            cards[0]["actions"] = [["id": "recover", "kind": "command", "operation": "workerSession.shadow.recover",
                 "label": ["fallback": "恢复汇总"], "available": true,
-                "target": ["resourceType": "task", "id": "task:current"], "expectedResourceRevision": "1"]]
+                "target": ["resourceType": "workerSession", "id": "task:current"], "expectedResourceRevision": "1"]]
             root["cards"] = cards
             let doc = try ClientDetailBusinessDocument.decode(JSONSerialization.data(withJSONObject: root))
             guard case .task(let value) = doc.cards[0].payload else { Issue.record("Missing task"); return }
@@ -161,7 +161,7 @@ extension DetailCoordinationContractTests {
             #expect(value.coordinationExecution?.shadow?.canRecover == (state == "failed"))
             #expect(value.coordinationExecution?.shadow?.statusLabel != "影子会话空闲" || state == "idle")
             var actions = try #require(cards[0]["actions"] as? [[String: Any]])
-            actions[0]["target"] = ["resourceType": "task", "id": "task:other"]
+            actions[0]["target"] = ["resourceType": "workerSession", "id": "task:other"]
             cards[0]["actions"] = actions; root["cards"] = cards
             #expect(throws: ClientDetailFailure.invalidGraph) {
                 try ClientDetailBusinessDocument.decode(JSONSerialization.data(withJSONObject: root))

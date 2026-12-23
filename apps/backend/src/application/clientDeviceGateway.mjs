@@ -1,4 +1,4 @@
-import { workspacePath } from "./hostWorkspaceRelay.mjs";
+import { sessionOwnerRoute, workspacePath } from "./hostWorkspaceRelay.mjs";
 import { localDeviceIcon } from "./deviceIcon.mjs";
 import { currentBuild } from "./backendBuildInfo.mjs";
 import { handleBackendUpgrade } from "./backendUpgradeService.mjs";
@@ -160,7 +160,7 @@ export class ClientDeviceGateway {
       if (peer !== undefined) return this.authority.authenticateCloudRelayPeer(peer);
       if (isDesktopRequest(request)) {
         const hostRoute = request.url === "/client/v1/hosts" || request.url?.startsWith("/client/v1/hosts/");
-        return { deviceId: hostRoute ? this.authority.state.serverId : "desktop-session-sync", name: "Corptie Desktop", serverId: this.authority.state.serverId };
+        return { deviceId: hostRoute ? this.authority.state.serverId : "desktop-session-sync", name: "Corptie Desktop", serverId: this.authority.state.serverId, desktopOwner: true };
       }
       // Compatibility for old Mac relays. Never accept a peer header from TLS
       // or a paired-device credential; only the local admin is a relay authority.
@@ -179,13 +179,20 @@ export class ClientDeviceGateway {
     const match = /^\/client\/v1\/hosts\/([a-f0-9-]{36})\/api\/session-sync$/.exec(request.url);
     if (!match) {
       if (request.headers["x-corptie-host-key"]) {
-        try { this.trackDelegated(request, socket); } catch { return socket.destroy(); }
+        try { this.trackDelegated(request, socket); }
+        catch (error) {
+          logError("session-sync.delegated", error.code ?? "HOST_ACCESS_DENIED", { stage: "upgrade" });
+          return socket.destroy();
+        }
       }
       return this.sessionSync.upgrade(request, socket, head);
     }
     if (request.headers.origin || hasSessionRequestHeaders(request) || request.headers["x-corptie-host-key"]) return socket.destroy();
     this.hostRelay.proxy(request, socket, match[1], sessionSyncPath, () => this.authenticateRequest(request), head)
-      .catch(() => socket.destroy());
+      .catch(error => {
+        logError("session-sync.relay", error.code ?? "HOST_CONNECTION_LOST", { stage: "upgrade" });
+        socket.destroy();
+      });
   }
 
   trackDelegated(request, emitter) {
@@ -597,6 +604,15 @@ export class ClientDeviceGateway {
         this.authenticateRequest(request);
         return reply(response, 200, result);
       }
+      const operation = sessionOwnerRoute(request.method, path);
+      if (operation && this.sessionAPI) {
+        const [, session, resource, action] = operation;
+        if (request.method === "POST" && !this.resourceWritesAllowed) throw deviceError("CAPABILITY_UNAVAILABLE", 403);
+        const input = action === "review" || action === "undo" ? await body(request) : null;
+        const result = await this.sessionAPI.ownerOperation(identity, decode(session, "INVALID_SESSION_ID"),
+          decode(resource, "INVALID_RESOURCE_ID"), action, input, () => this.authenticateRequest(request));
+        return reply(response, 200, result);
+      }
       const deleteMessage = /^\/client\/v1\/sessions\/([^/]+)\/messages\/([^/]+)$/.exec(path);
       if (deleteMessage && request.method === "DELETE" && this.sessionAPI) {
         return reply(response, 200, await this.sessionAPI.deleteMessage(identity,
@@ -661,6 +677,7 @@ export class ClientDeviceGateway {
           authenticate(); return reply(response, 200, result);
         }
         if (request.method === "POST" && inspector[2] === "commands") {
+          if (!this.resourceWritesAllowed) throw deviceError("CAPABILITY_UNAVAILABLE", 403);
           const input = await body(request, 12 * 1024 * 1024);
           const result = await this.sessionAPI.inspector.command(this.sessionAPI, authenticate(), id, input, authenticate);
           this.inspectorEvents.invalidate();
@@ -974,7 +991,7 @@ export class ClientDeviceGateway {
             () => this.authenticateRequest(request)));
         }
         if (conversation[2] === "composer" && ["GET", "POST"].includes(request.method)) {
-          if (identity.sshWorkspace && request.method === "POST" && !this.resourceWritesAllowed) {
+          if (request.method === "POST" && !this.resourceWritesAllowed) {
             throw deviceError("CAPABILITY_UNAVAILABLE", 403);
           }
           const input = request.method === "POST" ? await body(request, 4096) : null;

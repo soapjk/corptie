@@ -267,7 +267,7 @@ struct MacSharedMessageTextCard: View {
     }
 
     static func supports(_ row: AppKitChatTimelineRow) -> Bool {
-        row.automationDisclosure != nil || row.failedSubmissionID != nil || row.withdrawnMessageID == nil && (row.voice != nil || row.messageHandlers?.isEmpty == false || row.phaseButtonTitle != nil || row.processStep != nil || row.isCoordinationCard || row.coordinationProgress != nil || row.scheduledTrigger != nil || row.userInput != nil || row.executionPlan != nil || supportsProcess(row) || (row.nativeStyle != .process && (!row.showsHeader || row.scheduledMessageSource != nil) && !row.isCollaboration
+        row.automationDisclosure != nil || row.failedSubmissionID != nil || row.withdrawnMessageID == nil && (row.voice != nil || row.messageHandlers?.isEmpty == false || row.phaseButtonTitle != nil || row.processStep != nil || row.isCoordinationCard || row.coordinationProgress != nil || row.scheduledTrigger != nil || row.hasInputCard || row.executionPlan != nil || supportsProcess(row) || (row.nativeStyle != .process && (!row.showsHeader || row.scheduledMessageSource != nil) && !row.isCollaboration
             && row.collaborationRoute == nil && row.processCount == nil && row.expandableTurnId == nil
             && (row.actions.allSatisfy { switch $0.kind { case .locateMessage, .sendMessage: return true; default: return false } } || (row.nativeStyle == .agent
                 && (row.nativeText.contains("```corptie-chart") || row.nativeText.contains("|"))))
@@ -343,6 +343,21 @@ struct MacSharedMessageTextCard: View {
                         text: layout.attributedText,
                         triggerText: layout.triggerText,
                         triggerCanExpand: layout.triggerCanExpand, baseDirectory: baseDirectory, toggle: toggle)
+                }
+                else if let approval = row.approval {
+                    ConversationInlineApproval(title: row.title, text: row.nativeText, status: approval.status,
+                                               options: approval.options) { optionID in
+                        guard let sessionID = row.sessionID else {
+                            throw BackendError.message("会话不可用，无法提交选择。")
+                        }
+                        try await BackendClient.shared.sessionChoiceController.respondToApproval(
+                            sessionID: sessionID, itemID: approval.itemID, optionID: optionID)
+                    }
+                    .id(row.id)
+                    .accessibilityActions { Button(L10n("Copy Message"), action: copy) }
+                    .padding(14)
+                    .frame(width: layout.cardWidth, alignment: .topLeading)
+                    .conversationInputCardSurface()
                 }
                 else if let input = row.userInput {
                     MacUserInputCard(request: input, status: row.userInputStatus, sessionID: row.sessionID,
@@ -464,8 +479,8 @@ private struct MacOrdinaryMessageCardRegion: View {
         } prose: { _ in
             if let voice, let sessionID {
                 ConversationVoiceAttachments(sessionID: sessionID, clips: voice.attachments) { index, clip in
-                    let api = ClientSessionAPI(transport: try await DesktopSessionSync.authenticatedTransport())
-                    return try await api.voice(sessionId: sessionID, itemId: voice.itemID, index: index, attachment: clip)
+                    let route = try await DesktopSessionSync.route(sessionID)
+                    return try await ClientSessionAPI(transport: route.transport).voice(sessionId: route.owner, itemId: voice.itemID, index: index, attachment: clip)
                 }
                 .id([sessionID, voice.itemID])
             }
@@ -657,13 +672,14 @@ private struct MacExecutionPlanCard: View {
     var body: some View {
         Group {
             if plan.isExecutionChecklist {
-                let session = sessionID.flatMap { BackendClient.shared.sessionIndexStore.row(id: $0)?.session }
+                let session = sessionID.flatMap { BackendClient.shared.appState.session($0) }
                 let owner = session?.logicalSessionId ?? session?.external?.logicalSessionId ?? sessionID
-                DesktopExecutionChecklistContent(plan: plan, workerSessionID: plan.workerSessionId, columns: TaskExecutionChecklist.columns(for: cardWidth - 28),
+                let checklistOwner = owner.flatMap { ClientWorkspaceScope.parse($0)?.resource } ?? owner
+                DesktopExecutionChecklistContent(plan: plan, workerSessionID: session?.workerSessionId, columns: TaskExecutionChecklist.columns(for: cardWidth - 28),
                     canEdit: session?.isCoordinationShadow == false && session?.archived != true
-                        && plan.closed != true && plan.logicalSessionId == owner,
+                        && plan.closed != true && plan.logicalSessionId == checklistOwner,
                     isExpanded: expanded, onToggleExpansion: toggle,
-                    observesAssignments: plan.closed != true && plan.logicalSessionId == owner)
+                    observesAssignments: plan.closed != true && plan.logicalSessionId == checklistOwner, target: owner)
             } else {
                 IntrinsicCappedContent(maximumHeight: 300, content: ExecutionPlanChecklist(plan: plan))
             }
@@ -1056,7 +1072,7 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
         guard row.nativeStyle != .process, row.processStep == nil,
               row.phaseButtonTitle == nil, row.scheduledTrigger == nil,
               row.coordinationProgress == nil, !row.isCoordinationCard, row.executionPlan == nil,
-              row.userInput == nil, row.withdrawnMessageID == nil, !row.nativeText.isEmpty else { return nil }
+              !row.hasInputCard, row.withdrawnMessageID == nil, !row.nativeText.isEmpty else { return nil }
         return .init(sessionID: row.sessionID ?? "", messageID: row.id, text: row.nativeText,
                      style: row.nativeStyle == .user ? .user : .agent,
                      typography: row.readingTypography(skin.typography(for: row.nativeStyle == .user ? .user : .assistant)))
@@ -1208,7 +1224,7 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
 
     private static func hasStableBody(_ row: AppKitChatTimelineRow, layout: NativeTimelineLayoutCache.Layout) -> Bool {
         isTextOnly(row) && !row.isStreamingReply && row.replyIdentity == nil && row.messageStatus == nil
-            && row.failedSubmissionID == nil && row.scheduledTrigger == nil && row.userInput == nil
+            && row.failedSubmissionID == nil && row.scheduledTrigger == nil && !row.hasInputCard
             && row.executionPlan == nil && !row.isCoordinationCard && row.coordinationProgress == nil
             && row.rawStatusText.isEmpty && layout.richBlocks.isEmpty
             && layout.processBlocks.isEmpty && !layout.scrollsUserContent && layout.attributedText.length > 0
@@ -1510,7 +1526,7 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
         let identity = MenuIdentity(isProcess: row.nativeStyle == .process,
             withdrawal: row.withdrawableMessageID, deletion: row.deletableMessageID, queuedTask: row.queuedMessageTaskID,
             fork: row.forkItemID, forkReason: row.forkUnavailableReason,
-            timestamp: row.contextTimestamp, hasCopy: hasCopy, hasInput: row.userInput != nil,
+            timestamp: row.contextTimestamp, hasCopy: hasCopy, hasInput: row.hasInputCard,
             language: AppLanguageController.shared.languageCode)
         guard menuIdentity != identity else { return }
         menuIdentity = identity
@@ -1560,7 +1576,7 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
             menu.addItem(reasonItem)
         }
         self.menu = menu
-        var actions: [NSAccessibilityCustomAction] = row.userInput == nil ? [
+        var actions: [NSAccessibilityCustomAction] = !row.hasInputCard ? [
             NSAccessibilityCustomAction(name: L10n("Select Text"), target: self,
                                         selector: #selector(beginTextSelection))
         ] : []

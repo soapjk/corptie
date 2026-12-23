@@ -233,6 +233,10 @@ export class ClaudeAgentManager {
       throw new Error("Input text or an image is required");
     }
 
+    if (session.refreshPermissionsOnSend && session.turnState === "idle") {
+      await this.closeIdleQuery(session);
+      session.refreshPermissionsOnSend = false;
+    }
     if (options.publishedToolOptions && !hasRuntimeOptionValues(session.runtimeOptions)) {
       session.runtimeOptions = normalizeClaudeRuntimeOptions(options.publishedToolOptions);
     }
@@ -366,17 +370,10 @@ export class ClaudeAgentManager {
     }
 
     const permissionMode = claudePermissionMode(sandbox, approvalPolicy);
-    if (session.turnState === "idle") {
-      // An idle ACP connection can be recreated, ensuring all launch-time
-      // permission flags match before the next instruction.
-      await this.closeIdleQuery(session);
-    } else {
-      if (!session.query) {
-        throw new Error("Claude session is not connected");
-      }
-      await session.query.setMode(permissionMode);
-      this.applyPermissionModeToPendingChoices(session, permissionMode);
-    }
+    // A mode change belongs to the next prompt. Never answer an outstanding
+    // permission request or change the running process's authorization.
+    if (session.turnState === "idle") await this.closeIdleQuery(session);
+    else session.refreshPermissionsOnSend = true;
     session.sandbox = sandbox;
     session.approvalPolicy = approvalPolicy;
     session.permissionMode = permissionMode;
@@ -519,30 +516,6 @@ export class ClaudeAgentManager {
       session.turnState = "idle";
     }
     this.sessions.clear();
-  }
-
-  applyPermissionModeToPendingChoices(session, permissionMode) {
-    if (!(session.pendingChoices?.size > 0) || !["bypassPermissions", "dontAsk"].includes(permissionMode)) {
-      return;
-    }
-    const allow = permissionMode === "bypassPermissions";
-    const decisions = new Set(session.pendingChoices.values());
-    if (session.pendingDecision) decisions.add(session.pendingDecision);
-    for (const pendingDecision of decisions) {
-      const option = pendingDecision.choice.options.find(entry => allow
-        ? ["approve", "approve_always"].includes(entry.role) : entry.role === "deny");
-      pendingDecision.resolve(option ? { optionId: option.id } : null);
-    }
-    session.pendingChoices.clear();
-    session.pendingChoice = null;
-    session.pendingDecision = null;
-    session.items = session.items.map((item) => item.type === "choice" && item.status === "pending"
-      ? { ...item, status: allow ? "allowed" : "denied" }
-      : item);
-    if (session.pendingInteractions?.size > 0) return;
-    session.turnState = "running";
-    session.phase = "working";
-    session.status = "running";
   }
 
   terminate(id) {

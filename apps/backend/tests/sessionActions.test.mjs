@@ -104,7 +104,7 @@ test("completed-turn branching stays available during a running source only when
     assert.equal(withSessionActions(session, { capabilities: [fork] }).actions.fork.reason, "SESSION_BUSY");
   }
   assert.equal(withSessionActions({ sessionKind: "worker", status: "blocked", awaitingStartupBinding: true },
-    { capabilities: [fork, whileBusy] }).actions.fork.reason, "SESSION_BUSY");
+    { capabilities: [fork, whileBusy] }).actions.fork.reason, "SESSION_NOT_READY");
   assert.equal(withSessionActions({ sessionKind: "worker", status: "running", archived: true },
     { capabilities: [fork, whileBusy] }).actions.fork.reason, "SESSION_BUSY");
 });

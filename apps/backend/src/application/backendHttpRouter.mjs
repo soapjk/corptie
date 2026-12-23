@@ -4,7 +4,6 @@ import { DESKTOP_TASK_CREATOR } from "../contracts/projectSessionStartCommand.mj
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { handleExecutionChecklistHttp } from "./executionChecklistHttpApi.mjs";
 import { handleVerificationBudgetHttp } from "./verificationBudgetHttpApi.mjs";
-import { handleSessionAbilityHttp } from "./sessionAbilityHttpApi.mjs";
 import { handleSessionMailboxHttp } from "./sessionMailboxHttpApi.mjs";
 import { handleDesktopDetail, handleDesktopDetailSync } from "./detailDocumentService.mjs";
 import { handleDetailActionHttp } from "./detailActionHttpAdapter.mjs";
@@ -18,7 +17,7 @@ export async function routeBackendHttpRequest(request, response, ports) {
     handlePlatformConfirmationHttpRequest, platformConfirmationService, errorStatus, handleSessionToolHttpRequest, collaborationCore,
     toolHostService, handleCollaborationRoutes, handleArtifactHttpRequest, artifactService,
     handleBenchmarkHttpRequest, benchmarkControlPlane, handleCodeTaskObservabilityHttpRequest, turnObservability, handleSshWorkspaceHttpRequest,
-    getSshWorkspaceServices, handleMcpRegistryHttpRequest, mcpRegistryService, mcpSessionAvailabilityService, sessionAbilityPreferences, computerUsePreset, emitEvent,
+    getSshWorkspaceServices, handleMcpRegistryHttpRequest, mcpRegistryService, mcpSessionAvailabilityService, computerUsePreset, emitEvent,
     handleEntityRoutes, handleDshHttpRequest, sessionApplicationService, listGatewaySessions, readStoredSessionConversation,
     readStoredSessionTimeline, now, createSessionThroughApplication, publishDshPromptStart, sendUnifiedSessionMessage,
     publishDshPromptFailure, handleBackendHealthHttpRequest, projectCodeIndexStore, projectCodeRunIsolationPort, projectCodeApplicationService,
@@ -26,8 +25,8 @@ export async function routeBackendHttpRequest(request, response, ports) {
     codexRuntime, handleFeishuHttpRequest, feishuGateway, handleSessionTimelineHttpRequest,
     getStoredSessionSnapshot, getTimelineReadPool, readSessionUsage, quotaMonitor, readSessionHistory, readSessionTimelineWindow,
     publishStateChangesIfNeeded, handleSessionInteractionHttpRequest, userMessageCommandSource, chatResourceService, requireSessionReference, readSessionMessageReceipt,
-    interruptUnifiedSession, cancelQueuedUserMessage, deleteUserMessage, withdrawUserMessage, respondUnifiedSessionApproval, respondUnifiedSessionUserInput, handleSessionConfigurationHttpRequest, normalizeCodexSandbox,
-    normalizeCodexApprovalPolicy, handleChoiceParserTestHttpRequest, parseChoiceStageWithConfiguredParser, handleProviderSetupHttpRequest, firstRunSetup,
+    interruptUnifiedSession, cancelQueuedUserMessage, deleteUserMessage,
+    handleChoiceParserTestHttpRequest, parseChoiceStageWithConfiguredParser, handleProviderSetupHttpRequest, firstRunSetup,
     handleRepositoryWorkspaceHttpRequest, repositoryApplicationService, repositoryWorktreeIntegrationService, worktreeIntegrationJobService, handleSessionCollectionHttpRequest,
     sessions, listGatewaySessionPage, requestedProviderId, sessionForkService, sessionTitleErrorPayload,
     handleSessionOrganizationHttpRequest, normalizeSessionId, archiveStoredSession, sessionRuntimeReleaseService, upsertManagedCodexSession,
@@ -38,7 +37,7 @@ export async function routeBackendHttpRequest(request, response, ports) {
     projectToolsetRunIsolationOptions, handleSessionMutationHttpRequest, sessionDeletionPlan, reserveSessionTitle, deleteSessionWithOptionalMerge,
     mergeSessionWorktreeBeforeDeletion, gitWorkspaces, handleSessionExecutionHttpRequest, sessionBindingReadinessProbe, handleSessionWorkspaceHttpRequest,
     ensureLogicalRouteForProviderSession, reconcileMovedWorkspaceRoutes, sessionWorkspaceRecoveryStatus, switchSessionWorkspace,
-    recoverableAgentWorkDir, ensureAgentWorkDir, switchSessionProvider, decorateSessionForClient, handleSessionTurnHttpRequest,
+    recoverableAgentWorkDir, ensureAgentWorkDir, handleSessionTurnHttpRequest,
     handleStateSyncHttpRequest, eventLog, sseClients, stateSyncService, stateSyncClients, attachLiveState,
     sessionStateDiagnostics, writeStateSyncFrame
   } = ports;
@@ -160,13 +159,6 @@ export async function routeBackendHttpRequest(request, response, ports) {
     return;
   }
 
-  if (/^\/sessions\/[^/]+\/abilities$/.test(url.pathname)) {
-    void handleSessionAbilityHttp({ request, response, url, service: sessionAbilityPreferences, readJson, sendJson,
-      writesAllowed: !developmentPreview,
-      onChanged: (sessionId, receipt) => emitEvent("SessionAbilitiesChanged", { sessionId, receipt }, { sessionId }) });
-    return;
-  }
-
   if (url.pathname === "/mcp-servers" || url.pathname.startsWith("/mcp-servers/")
     || url.pathname === "/mcp-availability"
     || /^\/agents\/[^/]+\/mcp-servers(?:\/[^/]+)?$/.test(url.pathname)
@@ -246,16 +238,8 @@ export async function routeBackendHttpRequest(request, response, ports) {
 
   if (handleSessionInteractionHttpRequest({
     request, response, url, readSessionMessageReceipt, sendUnifiedSessionMessage, userMessageCommandSource,
-    chatResourceService, requireSessionReference, interruptUnifiedSession, cancelQueuedUserMessage, deleteUserMessage, withdrawUserMessage,
-    respondUnifiedSessionApproval, respondUnifiedSessionUserInput,
+    chatResourceService, requireSessionReference, interruptUnifiedSession, cancelQueuedUserMessage, deleteUserMessage,
     readJson, sendJson, unifiedErrorStatus
-  })) return;
-
-  if (handleSessionConfigurationHttpRequest({
-    request, response, url, sessionApplicationService, requireSessionReference,
-    normalizeSandbox: normalizeCodexSandbox,
-    normalizeApprovalPolicy: normalizeCodexApprovalPolicy,
-    emitEvent, readJson, sendJson, unifiedErrorStatus
   })) return;
 
   if (handleChoiceParserTestHttpRequest({
@@ -334,7 +318,7 @@ export async function routeBackendHttpRequest(request, response, ports) {
     request, response, url, store, sessionApplicationService, requireSessionReference,
     ensureLogicalRouteForProviderSession, reconcileMovedWorkspaceRoutes,
     sessionWorkspaceRecoveryStatus, switchSessionWorkspace, recoverableAgentWorkDir, ensureAgentWorkDir,
-    gitWorkspaces, switchSessionProvider, decorateSessionForClient,
+    gitWorkspaces,
     readJson, sendJson, emitEvent, errorStatus, unifiedErrorStatus
   })) return;
 

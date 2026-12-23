@@ -22,7 +22,7 @@ export function startClientDeviceGateway({
   readSessionTimelineWindow, getTimelineReadPool, requireAsyncSessionReference, sessionContextReferenceService,
   artifactService, scheduledSessionTaskService, turnObservability, agentProviderRegistry,
   switchSessionProvider, projectService, projectInitializationService, inspectWorkerSessionWorktree, reclaimWorkerSessionWorktree, readSessionWorktree, setWorktreeAutoFollow,
-  sendUnifiedSessionMessage, admitReliableMessage, captureActiveMessageBinding, interruptUnifiedSession, holdLiveInterrupt, cancelQueuedUserMessage, setMessageQueuePaused, deleteUserMessage, respondUnifiedSessionApproval,
+  sendUnifiedSessionMessage, admitReliableMessage, captureActiveMessageBinding, interruptUnifiedSession, holdLiveInterrupt, cancelQueuedUserMessage, setMessageQueuePaused, deleteUserMessage, withdrawUserMessage, respondUnifiedSessionApproval,
   respondUnifiedSessionUserInput, resolveSessionChannelRequest,
   publishStateChangesIfNeeded, projectDiscussionService,
   sessionApplicationService, projectSessionStartApplicationService, chatResourceService, launchAgentSession,
@@ -51,7 +51,8 @@ export function startClientDeviceGateway({
         supportsPermissions: !developmentPreview && supports(caps.PERMISSIONS_UPDATE),
         // Only public composer capabilities. No runtime configuration, paths or account details.
         capabilities: [caps.SESSION_CREATE, caps.MODEL_LIST, caps.MODEL_SWITCH, caps.REASONING_SWITCH,
-          caps.SERVICE_TIER_SWITCH, caps.ACCOUNT_USAGE_READ, caps.SESSION_USAGE_READ].filter(supports)
+          caps.SERVICE_TIER_SWITCH, caps.ACCOUNT_USAGE_READ, caps.SESSION_USAGE_READ,
+          ...(!developmentPreview ? [caps.PERMISSIONS_UPDATE] : [])].filter(supports)
       };
     });
   };
@@ -84,7 +85,8 @@ export function startClientDeviceGateway({
       searchPage: query => getTimelineReadPool().readUnifiedSearch({ query: query.toString() }), readWindow: readSessionTimelineWindow,
       cancelQueuedMessage: developmentPreview ? null : cancelQueuedUserMessage,
       setMessageQueuePaused: developmentPreview ? null : setMessageQueuePaused,
-      deleteUserMessage,
+      deleteUserMessage, withdrawUserMessage,
+      manageTurnChanges: (id, turn, action, context) => sessionApplicationService.manageTurnChanges(id, turn, action, context),
 //       userMessageNavigation: input => getTimelineReadPool().readUserMessageNavigation(input),
       quickMessages: sessionId => getTimelineReadPool().readQuickMessages({ sessionId }),
       inspector: new ClientInspectorAPI({ store, databaseStore: messageStore, recoverCoordinationShadow: (...args) => projectService.recoverCoordinationShadow?.(...args), controlCoordinationRequest: (...args) => projectService.controlCoordinationRequest?.(...args), resolveSession: requireAsyncSessionReference,

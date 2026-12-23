@@ -217,7 +217,7 @@ struct SessionRestartInteractionTests {
         let backendSource = try contents(of: "Backend/SessionLifecycleController.swift")
         let restartStart = try #require(backendSource.range(of: "func restart(session: TaskSession)"))
         let restartEnd = try #require(backendSource.range(
-            of: "func switchProvider(session:",
+            of: "private func beginRestartActivity(",
             range: restartStart.upperBound..<backendSource.endIndex
         ))
         let restart = backendSource[restartStart.lowerBound..<restartEnd.lowerBound]
@@ -239,18 +239,11 @@ struct SessionRestartInteractionTests {
 
     @Test
     func providerSwitchReconcilesAndRetriesAStaleRouteExactlyOnce() throws {
-        let source = try contents(of: "Backend/SessionLifecycleController.swift")
-        let start = try #require(source.range(of: "func switchProvider(session: TaskSession"))
-        let end = try #require(source.range(
-            of: "private func beginRestartActivity",
-            range: start.upperBound..<source.endIndex
-        ))
-        let providerSwitch = source[start.lowerBound..<end.lowerBound]
-
-        #expect(providerSwitch.contains(".switchLocalProvider("))
-        #expect(providerSwitch.contains("current.id == session.id"))
-        #expect(providerSwitch.contains("acceptRoute(current)"))
-
+        let source = try contents(of: "Backend/SessionConfigurationController.swift")
+        #expect(source.contains("for attempt in 0...1"))
+        #expect(source.contains(#"failure.code == "STALE_SESSION_ROUTE" && attempt == 0"#))
+        #expect(source.contains(".switchWorkspaceProvider("))
+        #expect(source.contains("loadWorkspaceConfiguration(session: current, route: route)"))
     }
 
     private func contents(of fileName: String) throws -> String {

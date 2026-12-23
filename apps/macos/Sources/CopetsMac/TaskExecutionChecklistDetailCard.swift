@@ -8,8 +8,9 @@ extension Notification.Name {
 }
 
 @MainActor
-func desktopExecutionChecklistAPI() throws -> ClientExecutionChecklistAPI {
-    ClientExecutionChecklistAPI(transport: try BackendTransport(endpoint: BackendEndpoint(CorptieAppEnvironment.backendBaseURL)))
+private func desktopExecutionChecklist(_ id: String) async throws -> (api: ClientExecutionChecklistAPI, owner: String) {
+    let route = try await DesktopSessionSync.route(id)
+    return (ClientExecutionChecklistAPI(transport: route.transport, route: .pairedDevice), route.owner)
 }
 
 /// Prepared when message data changes, never while scrolling or expanding.
@@ -216,7 +217,8 @@ struct TaskExecutionChecklistDetailCard: View {
     var body: some View {
         ConversationDetailChecklist(plan: plan, failed: error != nil, retry: refresh) { plan in
             DesktopExecutionChecklistContent(plan: plan, workerSessionID: workerSessionID, columns: TaskExecutionChecklist.columns(for: width),
-                canEdit: !readOnly && writesAllowed && plan.logicalSessionId == logicalSessionID, compact: true, observesAssignments: false)
+                canEdit: !readOnly && writesAllowed && plan.logicalSessionId == (ClientWorkspaceScope.parse(logicalSessionID)?.resource ?? logicalSessionID),
+                compact: true, observesAssignments: false, target: logicalSessionID)
         }
         .task(id: active ? logicalSessionID : nil) {
             requestGeneration = UUID()
@@ -247,7 +249,8 @@ struct TaskExecutionChecklistDetailCard: View {
     private func load() async {
         let generation = requestGeneration
         do {
-            let response = try await desktopExecutionChecklistAPI().read(logicalSessionID: logicalSessionID)
+            let route = try await desktopExecutionChecklist(logicalSessionID)
+            let response = try await route.api.read(logicalSessionID: route.owner)
             guard !Task.isCancelled, generation == requestGeneration else { return }
             if response.checklist == nil || (response.checklist?.revision ?? 0) >= (plan?.revision ?? 0) { plan = response.checklist }
             writesAllowed = response.writesAllowed == true
@@ -272,6 +275,7 @@ struct DesktopExecutionChecklistContent: View {
     var compact = false
     var deliveryControl: AnyView? = nil
     var observesAssignments = true
+    var target: String? = nil
     @State private var assignmentRefresh: Task<Void, Never>?
     @State private var savedPlan: ConversationExecutionPlan?
     var body: some View {
@@ -288,16 +292,20 @@ struct DesktopExecutionChecklistContent: View {
                                isExpanded: isExpanded, onToggleExpansion: onToggleExpansion,
                                compactSummary: compact ? NativePlanChecklistHeightCache.shared.summary(of: currentPlan, columns: columns) : nil, openAssignment: { assignment in
                                    guard let childSessionID = assignment.destinationSessionID else { return }
-                                   AppTabRouter.shared.openSession(childSessionID, source: .userSelection)
+                                   let scope = target.flatMap { ClientWorkspaceScope.parse($0)?.scope }
+                                   AppTabRouter.shared.openSession(scope?.scopedID(childSessionID) ?? childSessionID, source: .userSelection)
                                }) { command in
             guard canEdit, currentPlan.closed != true, command.planId == currentPlan.planId else {
                 throw ClientConnectionError.invalidResponse
             }
             do {
-                let response = try await desktopExecutionChecklistAPI().update(logicalSessionID: currentPlan.logicalSessionId, command: command)
+                guard let owner = currentPlan.logicalSessionId else { throw ClientConnectionError.invalidResponse }
+                let route = try await desktopExecutionChecklist(target ?? owner)
+                guard route.owner == owner else { throw ClientConnectionError.outsideEndpoint }
+                let response = try await route.api.update(logicalSessionID: owner, command: command)
                 accept(response.checklist)
                 if command.action == "close", let next = response.checklist {
-                    NotificationCenter.default.post(name: .executionChecklistChanged, object: next.logicalSessionId,
+                    NotificationCenter.default.post(name: .executionChecklistChanged, object: target ?? next.logicalSessionId,
                         userInfo: ["checklist": next])
                 }
             } catch let failure as ClientServiceFailure where failure.statusCode == 409 {
@@ -314,7 +322,7 @@ struct DesktopExecutionChecklistContent: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .executionChecklistAssignmentChanged).whilePresented(observesAssignments)) { event in
             guard observesAssignments, let target = event.object as? String,
-                  target == plan.logicalSessionId || target == workerSessionID,
+                  target == (self.target ?? plan.logicalSessionId) || target == workerSessionID,
                   currentPlan.steps.contains(where: { $0.assignment != nil }) else { return }
             assignmentRefresh?.cancel()
             assignmentRefresh = Task { await loadAssignments() }
@@ -323,7 +331,8 @@ struct DesktopExecutionChecklistContent: View {
     }
     private func loadAssignments() async {
         guard let owner = currentPlan.logicalSessionId, !owner.isEmpty else { return }
-        if let response = try? await desktopExecutionChecklistAPI().read(logicalSessionID: owner, planID: currentPlan.planId),
+        if let route = try? await desktopExecutionChecklist(target ?? owner), route.owner == owner,
+           let response = try? await route.api.read(logicalSessionID: owner, planID: currentPlan.planId),
            !Task.isCancelled {
             accept(response.checklist)
         }

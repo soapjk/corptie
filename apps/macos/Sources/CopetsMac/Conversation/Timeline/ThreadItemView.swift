@@ -36,6 +36,19 @@ struct ThreadItemView: View {
             collaborationConfirmationView
         } else if isCollaborationItem {
             collaborationItemView
+        } else if item.type == "choice", item.status == "pending" {
+            let sessionID = backendClient.selectedSession?.id
+            ConversationInlineApproval(title: item.title, text: item.presentationText ?? item.text,
+                status: item.status, options: approvalOptions.map {
+                    .init(id: $0.id, label: $0.label, role: $0.role, selected: $0.selected)
+                }) { optionID in
+                    guard let sessionID else { throw ClientConnectionError.invalidResponse }
+                    try await backendClient.sessionChoiceController.respondToApproval(
+                        sessionID: sessionID, itemID: item.id, optionID: optionID)
+                }
+                .id(item.id)
+                .padding(14)
+                .conversationInputCardSurface()
         } else if isHandledPermissionItem {
             handledPermissionView
         } else {
@@ -539,16 +552,10 @@ struct ThreadItemView: View {
             }
 
             if shouldShowOptions {
-                optionButtonStack {
+                VStack(alignment: .leading, spacing: 7) {
                     ForEach(approvalOptions) { option in
                         Button {
-                            // A decision request is one message type; the backend
-                            // routes the answer by the session's Provider.
-                            if item.type == "choice" {
-                                backendClient.respondToPtyChoice(option: option, choiceId: item.id)
-                            } else {
-                                backendClient.sendMessage(option.label)
-                            }
+                            backendClient.sendMessage(option.label)
                         } label: {
                             Label(option.label, systemImage: iconName(for: option))
                                 .font(.system(size: 11, weight: .bold))
@@ -961,33 +968,11 @@ struct ThreadItemView: View {
         )
     }
 
-    private var approvalOptions: [CodexApprovalOption] {
-        if let options = item.options, !options.isEmpty {
-            return options
-        }
-        return [
-            CodexApprovalOption(id: "approve", label: "Approve", role: "approve", index: 0, selected: true),
-            CodexApprovalOption(id: "deny", label: "Deny", role: "deny", index: 1, selected: false)
-        ]
-    }
+    private var approvalOptions: [CodexApprovalOption] { item.options ?? [] }
 
     private var shouldShowOptions: Bool {
-        nativeTimelineAllowsChoiceActions(type: item.type, status: item.status)
-            && (item.type == "choice" || item.options?.isEmpty == false)
-    }
-
-    @ViewBuilder
-    private func optionButtonStack<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        if item.type == "agentMessage" {
-            VStack(alignment: .leading, spacing: 7) {
-                content()
-            }
-        } else {
-            HStack(spacing: 8) {
-                content()
-                Spacer()
-            }
-        }
+        item.type == "agentMessage" && nativeTimelineAllowsChoiceActions(type: item.type, status: item.status)
+            && !approvalOptions.isEmpty
     }
 
     private func iconName(for option: CodexApprovalOption) -> String {

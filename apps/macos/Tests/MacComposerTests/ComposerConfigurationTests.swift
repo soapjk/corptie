@@ -347,6 +347,39 @@ final class ComposerConfigurationTests: XCTestCase {
         XCTAssertEqual(requests, ["priority", "high", "low", "high"])
     }
 
+    func testApprovalPressUsesExactOptionAndHandlesRetryAndExpiry() async throws {
+        _ = NSApplication.shared
+        let options = ["once", "always", "deny"].map {
+            ClientApprovalOption(id: $0, label: $0 == "deny" ? "No" : "Yes", role: nil, selected: false)
+        }
+        var requests: [String] = []
+        let host = NSHostingView(rootView: ConversationInlineApproval(
+            title: "Permission", text: "Read file", status: "pending", options: options
+        ) { option in
+            requests.append(option)
+            if requests.count == 1 { throw URLError(.notConnectedToInternet) }
+            throw ClientServiceFailure(statusCode: 409, code: "APPROVAL_NOT_PENDING")
+        }.frame(width: 300).environment(\.accessibilityEnabled, true))
+        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 300, height: 400),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(60))
+        let first = try XCTUnwrap(find("approval-option-always", in: host))
+        XCTAssertTrue(first.accessibilityPerformPress?() == true)
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertEqual(requests, ["always"])
+        let retry = try XCTUnwrap(find("approval-option-once", in: host))
+        XCTAssertTrue(retry.accessibilityPerformPress?() == true)
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertEqual(requests, ["always", "once"])
+        XCTAssertNil(find("approval-option-deny", in: host))
+        XCTAssertNil(find("approval-option-once", in: host))
+    }
+
     private func find(_ id: String, in node: NSObject) -> AnyObject? {
         if node.responds(to: #selector(NSAccessibilityProtocol.accessibilityIdentifier)),
            node.value(forKey: "accessibilityIdentifier") as? String == id { return node }
@@ -400,14 +433,15 @@ final class ComposerConfigurationTests: XCTestCase {
             let url = try XCTUnwrap(request.url)
             XCTAssertTrue(url.path.hasSuffix("/sessions/logical:slider/composer"))
             XCTAssertEqual(request.httpMethod, "POST")
-            let fields = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(request.httpBody))
-            let level = try XCTUnwrap(fields["reasoningLevel"])
+            let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
+            XCTAssertEqual(fields["expectedRoutingVersion"] as? Int, 2)
+            let level = try XCTUnwrap(fields["reasoningLevel"] as? String)
             XCTAssertNil(response, "Do not send overlapping writes")
             writes.append(level)
             let accepted = await withCheckedContinuation { response = $0 }
             guard accepted else { throw ClientConnectionError.invalidResponse }
             let body = """
-            {"schemaVersion":1,"sessionId":"session:slider","providerId":"engine","currentModel":"m",
+            {"schemaVersion":1,"sessionId":"session:slider","providerId":"engine","currentModel":"m","routingVersion":2,
              "currentReasoningLevel":"\(level)","models":[],"switchModel":{"available":true},"switchReasoning":{"available":true}}
             """
             return (Data(body.utf8), try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
@@ -430,6 +464,9 @@ final class ComposerConfigurationTests: XCTestCase {
             project: "p", title: "Slider", role: nil, updated: "now", status: "running")
         let capabilities = """
         {"schemaVersion":1,"sessionId":"session:slider","providerId":"engine","currentModel":"m","currentReasoningLevel":"medium",
+         "workspace":{"routingVersion":2,"providers":[{"id":"engine","name":"Engine","available":true,
+          "capabilities":["configuration.reasoning.switch","configuration.model.list","configuration.serviceTier.switch"]}],
+          "switchProvider":{"available":false},"updatePermissions":{"available":false}},
          "readMessages":true,"send":{"available":true},"stop":{"available":true},"switchReasoning":{"available":true},
          "switchServiceTier":{"available":true},"currentServiceTier":"default"}
         """

@@ -69,7 +69,7 @@ struct ComposerEditorSurface: View {
                 await mentionSearch.search(request, sessionID: sessionId,
                     sessions: directory.sessions.values.filter { $0.id.hasPrefix(scope.key + ":") },
                     projects: directory.projects.values.filter { $0.workspaceId == scope.key },
-                    draft: editorController.draft.text)
+                    draft: editorController.draft.text, abilities: abilities)
             } else {
                 await mentionSearch.search(request, sessionID: sessionId,
                     sessions: (renderInputs?.mentionSessions ?? backendClient.appState.sessions)
@@ -100,19 +100,15 @@ struct ComposerEditorSurface: View {
     }
 
     private func loadMentionAbilities() async {
-        guard !ClientWorkspaceScope.isScoped(sessionId) else { return }
         do {
-            let endpoint = try BackendEndpoint(CorptieAppEnvironment.backendBaseURL)
-            let request = try endpoint.request(path: ["sessions", sessionId, "abilities"])
-            let transport = try BackendTransport(endpoint: endpoint)
-            let (data, _) = try await transport.data(for: request)
-            let value = try JSONDecoder().decode(ClientInspectorValue.self, from: data)
+            let value = try await DesktopSessionSync.abilities(sessionId)
+            let scope = ClientWorkspaceScope.parse(sessionId)?.scope
             try Task.checkCancellation()
-            let next: [ComposerMentionCatalog.Ability] = value["preferences"]["abilities"].items.compactMap { item in
+            let next: [ComposerMentionCatalog.Ability] = value["abilities"].items.compactMap { item in
                 guard item["available"].flag, let id = item["id"].text,
                       let kind = ComposerMentionSuggestion.Kind(rawValue: item["kind"].text ?? ""),
                       kind == .skill || kind == .mcp else { return nil }
-                return .init(id: id, name: item["name"].text ?? id, kind: kind)
+                return .init(id: scope?.scopedID(id) ?? id, name: item["name"].text ?? id, kind: kind)
             }
             if next != abilities { abilities = next; abilityRevision &+= 1 }
         } catch is CancellationError {} catch {

@@ -64,9 +64,6 @@ export function sessionActionAvailability(action, session, providerOrDescriptor,
     return unavailable("CAPABILITY_UNSUPPORTED", false);
   }
 
-  if (action === "updatePermissions" && ["running", "blocked"].includes(session.status)) {
-    return unavailable("SESSION_BUSY", true);
-  }
   const legacy = session.capabilities ?? {};
   if (action === "fork") {
     if (!["worker", "assistantChat"].includes(session.sessionKind) || ["coordinationShadow", "temporaryProcessing"].includes(session.sessionPurpose)

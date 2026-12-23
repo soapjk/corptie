@@ -537,7 +537,7 @@ extension BackendTransport {
             result.httpMethod = request.httpMethod
             result.httpBody = request.httpBody
             result.setValue(principal.uuidString.lowercased(), forHTTPHeaderField: "X-Corptie-Host-Principal")
-            for header in ["Accept", "Content-Type", "Range", "If-Range", "If-None-Match", "Last-Event-ID", "X-Corptie-Request-Id"] {
+            for header in ["Accept", "Content-Type", "Range", "If-Range", "If-None-Match", "Last-Event-ID", "X-Corptie-Request-Id", "X-Corptie-Detail-Capabilities"] {
                 result.setValue(request.value(forHTTPHeaderField: header), forHTTPHeaderField: header)
             }
             return result

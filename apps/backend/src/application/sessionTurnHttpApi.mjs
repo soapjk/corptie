@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-export function handleSessionTurnHttpRequest({ request, response, url, sessionApplicationService, readJson, sendJson, errorStatus, unifiedErrorStatus }) {
+export function handleSessionTurnHttpRequest({ request, response, url, sessionApplicationService, readJson, sendJson, errorStatus }) {
   const sessionRestartMatch = url.pathname.match(/^\/sessions\/([^/]+)\/restart$/);
   if (request.method === "POST" && sessionRestartMatch) {
     const sessionId = decodeURIComponent(sessionRestartMatch[1]);
@@ -23,19 +23,6 @@ export function handleSessionTurnHttpRequest({ request, response, url, sessionAp
           error: error.message,
           code: error.code
         });
-      });
-    return true;
-  }
-
-  const sessionTurnChangesMatch = url.pathname.match(/^\/sessions\/([^/]+)\/turns\/([^/]+)\/changes\/(review|undo)$/);
-  if (request.method === "POST" && sessionTurnChangesMatch) {
-    const sessionId = decodeURIComponent(sessionTurnChangesMatch[1]);
-    const turnId = decodeURIComponent(sessionTurnChangesMatch[2]);
-    const action = sessionTurnChangesMatch[3];
-    sessionApplicationService.manageTurnChanges(sessionId, turnId, action, { source: "http" })
-      .then((payload) => sendJson(response, 200, payload))
-      .catch((error) => {
-        sendJson(response, unifiedErrorStatus(error), { error: error.stderr || error.message, code: error.code ?? null });
       });
     return true;
   }

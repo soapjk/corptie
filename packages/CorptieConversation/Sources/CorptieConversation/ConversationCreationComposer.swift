@@ -34,14 +34,16 @@ public struct ComposerPermissionMenu: View {
     private let disabled: Bool
     private let compact: Bool
     private let unavailableReason: String?
+    private let note: String?
     private let select: (ComposerPermissionChoice) -> Void
 
     public init(selection: ComposerPermissionChoice?, disabled: Bool, compact: Bool = false,
-                unavailableReason: String? = nil, select: @escaping (ComposerPermissionChoice) -> Void) {
+                unavailableReason: String? = nil, note: String? = nil, select: @escaping (ComposerPermissionChoice) -> Void) {
         self.selection = selection
         self.disabled = disabled
         self.compact = compact
         self.unavailableReason = unavailableReason
+        self.note = note
         self.select = select
     }
 
@@ -64,9 +66,9 @@ public struct ComposerPermissionMenu: View {
 
     public var body: some View {
         let label = title(selection)
-        let description = unavailableReason.map { Text(verbatim: $0) } ?? label
+        let description = (unavailableReason ?? note).map { Text(verbatim: $0) } ?? label
         Menu {
-            if let unavailableReason { Text(verbatim: unavailableReason) }
+            if let message = unavailableReason ?? note { Text(verbatim: message) }
             ForEach(ComposerPermissionChoice.choices, id: \.sandbox) { choice in
                 Button { select(choice) } label: {
                     HStack {

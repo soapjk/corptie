@@ -18,10 +18,7 @@ function fixture() {
     },
     interruptUnifiedSession: record("interrupt", { id: "stored" }),
     cancelQueuedUserMessage: record("cancel", { operationId: "work:one", status: "cancelled" }),
-    withdrawUserMessage: record("withdraw", { schemaVersion: 1, messageId: "message:one", status: "withdrawn" }),
     deleteUserMessage: record("delete", { schemaVersion: 1, messageId: "message:one", status: "deleted" }),
-    respondUnifiedSessionApproval: record("approval", { id: "stored" }),
-    respondUnifiedSessionUserInput: record("input", { id: "stored" }),
     readJson: async (request) => { if (request.body instanceof Error) throw request.body; return request.body; },
     sendJson: (response, status, body) => response.resolve({ status, body }),
     unifiedErrorStatus: (error) => error.statusCode ?? 400
@@ -123,17 +120,14 @@ test("image import forwards the stable identifier and digest and preserves conte
   assert.equal(conflict.body.code, "CHAT_IMAGE_IMPORT_CONFLICT");
 });
 
-test("interrupt tolerates malformed bodies while approvals preserve supplied source", async () => {
+test("interrupt tolerates malformed bodies and obsolete approval endpoints fall through", async () => {
   const f = fixture();
   assert.equal((await f.dispatch("/sessions/public/interrupt", "POST", new SyntaxError("invalid")).result).status, 200);
   assert.deepEqual(f.calls[0], ["interrupt", "public", { type: "desktop" }]);
-  const input = { source: { type: "test" }, approved: true };
-  await f.dispatch("/sessions/public/actions/approve", "POST", input).result;
-  assert.deepEqual(f.calls[1], ["approval", "public", input, input.source]);
-  await f.dispatch("/sessions/public/actions/user-input", "POST", input).result;
-  assert.deepEqual(f.calls[2], ["input", "public", input, { type: "desktop" }]);
-  assert.equal((await f.dispatch("/sessions/public/actions/approve", "POST", new SyntaxError("invalid")).result).status, 400);
-  assert.equal(f.calls.length, 3);
+  for (const action of ["approve", "user-input"]) {
+    assert.equal(f.dispatch("/sessions/public/actions/" + action, "POST").handled, false);
+  }
+  assert.equal(f.calls.length, 1);
 });
 
 test("unmatched interaction paths and methods fall through", () => {
@@ -144,14 +138,8 @@ test("unmatched interaction paths and methods fall through", () => {
   assert.deepEqual(f.calls, []);
 });
 
-test("withdrawal routes exact identities and preserves the claim-race refusal", async () => {
-  const f = fixture();
-  assert.equal((await f.dispatch("/sessions/public%2Fid/messages/message%3Aone/withdraw").result).status, 200);
-  assert.deepEqual(f.calls, [["withdraw", "public/id", "message:one"]]);
-  f.dependencies.withdrawUserMessage = () => { throw Object.assign(new Error("already dispatched"), { code: "MESSAGE_MAY_HAVE_BEEN_RECEIVED", status: 409 }); };
-  const denied = await f.dispatch("/sessions/public%2Fid/messages/message%3Aone/withdraw").result;
-  assert.equal(denied.status, 409);
-  assert.equal(denied.body.code, "MESSAGE_MAY_HAVE_BEEN_RECEIVED");
+test("unscoped withdrawal URLs are no longer writable", () => {
+  assert.equal(fixture().dispatch("/sessions/public/messages/message%3Aone/withdraw").handled, false);
 });
 
 test('message receipt awaits its Worker port and never resolves Session authority on the HTTP thread',async()=>{

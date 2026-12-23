@@ -26,7 +26,7 @@ import CorptieClientCore
                        toggle: @escaping () -> Void, create: @escaping (String) -> Void) -> some View {
         let state = AppStateStore.shared
         let local = key.workspace == nil ? key.roleID.flatMap { state.agent($0) } : nil
-        let device = firstID.flatMap { state.deviceProjects.deviceName(for: $0) }
+        let device = firstID.flatMap { state.deviceProjects.titleDevice(for: $0)?.name }
         let name = local?.name ?? key.roleID ?? L10n("未绑定 BOT")
         let title = device.map { name + " · " + $0 } ?? name
         let action: (() -> Void)?

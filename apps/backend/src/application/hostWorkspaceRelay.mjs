@@ -2,6 +2,7 @@ import http from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
 import { once } from "node:events";
 import { join } from "node:path";
+import { logError } from "../utils/errorDiagnostics.mjs";
 import { deviceError } from "./clientDeviceAuthority.mjs";
 
 // Only the OS account that owns the Corptie service can enter this private
@@ -58,7 +59,16 @@ response = conn.getresponse()
 print(json.dumps({"status":response.status,"body":json.loads(response.read(4096))}))
 `;
 
+// Dispatch and forwarding use exactly the same method/path pairs.
+export function sessionOwnerRoute(method, path) {
+  if (method === "GET") return /^\/client\/v1\/sessions\/([^/]+)\/messages\/([^/]+)\/(withdrawn)$/.exec(path);
+  if (method !== "POST") return null;
+  return /^\/client\/v1\/sessions\/([^/]+)\/messages\/([^/]+)\/(withdraw)$/.exec(path)
+    ?? /^\/client\/v1\/sessions\/([^/]+)\/turns\/([^/]+)\/changes\/(review|undo)$/.exec(path);
+}
+
 const reads = [
+  /^\/client\/v1\/sessions\/[^/]+\/(detail\/receipts\/[A-Za-z0-9_-]{8,128}|execution-checklist|coordination-progress\/[^/]+|verification-budgets)$/,
   /^\/client\/v1\/(projects|worker-sessions|sessions|me|events|capabilities|search|settings\/project-directories|provider-settings\/task-creation)$/,
   /^\/client\/v2\/events$/,
   /^\/client\/v1\/(projects|chats)\/create$/,
@@ -70,6 +80,7 @@ const reads = [
   /^\/client\/v1\/commands\/[a-zA-Z0-9_-]{8,128}$/
 ];
 const writes = [
+  /^\/client\/v1\/sessions\/[^/]+\/(detail\/(read|actions|sync)|inspector\/commands|execution-checklist|fork)$/,
   /^\/client\/v1\/projects\/git\/(options|refresh|switch-preview|switch|port-preview|port)$/,
   /^\/client\/v1\/(projects\/(create|browse-directory)|chats\/create)$/,
   /^\/client\/v1\/projects\/[^/]+\/(discussion|worker-sessions|update)$/,
@@ -86,6 +97,7 @@ export function workspacePath(method, raw) {
     try { const value = decodeURIComponent(s); return value === "." || value === ".." || /[\/\\%\x00-\x1f]/.test(value); }
     catch { return true; }
   })) return false;
+  if (sessionOwnerRoute(method, path)) return raw === path;
   if (method === "DELETE" && /^\/client\/v1\/sessions\/[^/]+\/messages\/[^/]+$/.test(path)) return true;
   if (["GET", "PUT", "DELETE"].includes(method) && /^\/client\/v1\/sessions\/[^/]+\/image-uploads\/[a-zA-Z0-9_-]{8,128}$/.test(path)) return true;
   if (raw === "/client/v1/provider-settings/engines") return method === "GET" || method === "PUT";
@@ -99,7 +111,7 @@ const pick = (headers, names) => Object.fromEntries(names.filter(n => headers[n]
 
 export async function proxyWorkspace({ req, res, route, path, open, authorize, head, track, onDeviceIcon }) {
   const upgrade = head !== undefined;
-  const headers = pick(req.headers, ["accept","content-type","range","if-range","if-none-match","last-event-id","x-corptie-request-id"]);
+  const headers = pick(req.headers, ["accept","content-type","range","if-range","if-none-match","last-event-id","x-corptie-request-id","x-corptie-detail-capabilities"]);
   if (upgrade) {
     if (req.headers["sec-websocket-protocol"] !== "corptie.session.v1" || req.headers.upgrade?.toLowerCase() !== "websocket") {
       throw deviceError("HOST_PROTOCOL_INVALID", 400);
@@ -126,9 +138,10 @@ export async function proxyWorkspace({ req, res, route, path, open, authorize, h
   const revoke = () => { res.destroy(); close(); };
   // EOF before response headers can report ECONNRESET and then ABORT_ERR
   // when HTTP destroys the SSH duplex. Handle both, but reply only once.
-  upstream.on("error", () => {
+  upstream.on("error", error => {
     clearTimeout(deadline);
     if (res.destroyed || res.writableEnded) return;
+    if (upgrade) logError("session-sync.upstream", error.code ?? "HOST_CONNECTION_LOST", { stage: "upgrade" });
     if (upgrade || res.headersSent) res.destroy();
     else { res.writeHead(502, { "content-type": "application/json" }); res.end('{"code":"HOST_CONNECTION_LOST"}'); }
   });
@@ -136,7 +149,11 @@ export async function proxyWorkspace({ req, res, route, path, open, authorize, h
   track(revoke, res);
   upstream.once("response", response => {
     clearTimeout(deadline);
-    if (upgrade) { response.destroy(); return revoke(); }
+    if (upgrade) {
+      logError("session-sync.upstream", "HOST_UPGRADE_REJECTED", { status: response.statusCode, stage: "upgrade" });
+      response.destroy();
+      return revoke();
+    }
     try { authorize(); } catch { response.destroy(); return revoke(); }
     onDeviceIcon?.(response.headers["x-corptie-device-icon"]);
     res.writeHead(response.statusCode, pick(response.headers, ["content-type","content-length","etag","content-range","accept-ranges","cache-control","x-corptie-image-variant","x-corptie-revision"]));

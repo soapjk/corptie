@@ -423,7 +423,11 @@ struct ConversationNativeRowBuilder {
                 && ["complete", "completed", "interrupted", "cancelled", "canceled", "failed"].contains(item.turnStatus)
             row.isCommentary = ConversationPresentationKind.isCommentary(
                 type: item.type, presentationRole: item.presentationRole)
-            if item.type == "userInput", item.userInput?.schemaVersion == 1 {
+            if item.type == "choice", row.collaborationRoute == nil, !row.isCollaboration {
+                row.approval = .init(itemID: item.id, status: item.status, options: (item.options ?? []).map {
+                    .init(id: $0.id, label: $0.label, role: $0.role, selected: $0.selected)
+                })
+            } else if item.type == "userInput", item.userInput?.schemaVersion == 1 {
                 row.userInput = item.userInput
                 row.userInputItemID = item.id
                 row.userInputStatus = item.status
@@ -492,11 +496,6 @@ struct ConversationNativeRowBuilder {
             default: break
             }
         }
-        if item.type == "choice",
-           item.status == "selected",
-           let selected = item.options?.first(where: { $0.selected == true }) {
-            sections.append("Selected: \(selected.label)")
-        }
         if let fileChanges = item.fileChanges, !fileChanges.isEmpty {
             let paths = fileChanges.map { change in
                 let marker = switch change.kind {
@@ -533,30 +532,13 @@ struct ConversationNativeRowBuilder {
             ]
         }
 
-        if nativeTimelineAllowsChoiceActions(type: item.type, status: item.status) {
-            let options = (item.options?.isEmpty == false ? item.options : nil)
-                ?? (item.type == "choice"
-                    ? [
-                        CodexApprovalOption(id: "approve", label: "Approve", role: "approve", index: 0, selected: false),
-                        CodexApprovalOption(id: "deny", label: "Deny", role: "deny", index: 1, selected: false)
-                    ]
-                    : [])
-            if !options.isEmpty {
-                return options.map { option in
-                    // One action path for every decision request. The backend
-                    // picks the Provider channel; the client never branches on
-                    // which Provider asked.
-                    let kind: AppKitChatTimelineRow.Action.Kind = switch item.type {
-                    case "choice": .ptyChoice(option, choiceID: item.id)
-                    default: .sendMessage(option.label)
-                    }
-                    return .init(
-                        id: "\(item.id):\(option.id)",
-                        label: option.label,
-                        isDestructive: option.role?.localizedCaseInsensitiveContains("deny") == true,
-                        kind: kind
-                    )
-                }
+        if item.type == "choice" { return [] }
+        if nativeTimelineAllowsChoiceActions(type: item.type, status: item.status),
+           let options = item.options, !options.isEmpty {
+            return options.map { option in
+                .init(id: "\(item.id):\(option.id)", label: option.label,
+                      isDestructive: option.role?.localizedCaseInsensitiveContains("deny") == true,
+                      kind: .sendMessage(option.label))
             }
         }
 
@@ -683,6 +665,7 @@ struct ConversationNativeRowBuilder {
         signatureParts.append(item.coordinationProgress.map { "coordination:\($0.revision)" } ?? "")
         signatureParts.append(item.toolExecution.map { "tool:\($0.hashValue)" } ?? "")
         signatureParts.append(item.changeSet.map { "changes:\($0.hashValue)" } ?? "")
+        if item.type == "choice" { signatureParts.append(String(item.options.hashValue)) }
         signatureParts.append(item.userInput.map { "input:\($0.hashValue)" } ?? "")
         signatureParts.append(item.presentationRole ?? "")
         signatureParts.append(collaborationSignature)

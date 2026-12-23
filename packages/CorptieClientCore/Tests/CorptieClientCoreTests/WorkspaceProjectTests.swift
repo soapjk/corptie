@@ -17,7 +17,7 @@ struct WorkspaceProjectTests {
         #expect(usage.matching(provider: "other", model: "m") == nil)
     }
 
-    @Test func workspaceComposerRejectsAnotherSessionBindingOrProviderAndNeverUsesLoopback() async throws {
+    @Test func workspaceComposerRejectsAnotherSessionBindingOrProviderAndNeverFallsBackToLoopback() async throws {
         let host = ClientSharedHost(hostId: UUID(), name: "Host", scope: "workspace", principalId: UUID())
         let base = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
             data: { request in
@@ -31,10 +31,6 @@ struct WorkspaceProjectTests {
             await #expect(throws: ClientConnectionError.self) {
                 try await api.workspaceComposer(owner: "logical:one", sessionID: session, provider: provider, version: version)
             }
-        }
-        await #expect(throws: ClientConnectionError.self) {
-            try await ClientSessionAPI(transport: base).workspaceComposer(owner: "logical:one", sessionID: "session:one",
-                provider: "first", version: 4)
         }
     }
 

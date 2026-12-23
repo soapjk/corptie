@@ -299,6 +299,13 @@ test("device receives the complete structured plan without private Provider meta
   } finally { await f.close(); }
 });
 
+test("approval projection preserves all declared labels without forwarding private fields", () => {
+  const options = Array.from({ length: 13 }, (_, i) => ({ id: String(i), role: "deny",
+    label: "No, " + "a long command ".repeat(24) + i, privateValue: "sensitive" }));
+  const result = publicClientMessage({ type: "choice", id: "id", status: "pending", options });
+  assert.deepEqual(result.options, options.map(({ id, role, label }) => ({ id, role, label, selected: false })));
+});
+
 test("device approval uses a current item and one declared option, without exposing private fields", async () => {
   const f = await fixture();
   try {
@@ -388,7 +395,7 @@ test("uncertain approval outcome remains non-replayable after service recreation
     const callback = async () => { calls++; throw new Error("transport outcome unknown"); };
     const api = new ClientSessionAPI({ store: f.store, ...callbacks, respondToApproval: callback });
     await assert.rejects(api.approval(identity, "session:test", { itemId: item.id, optionId: "yes" }));
-    assert.equal(f.store.getSessionItem("session:test", item.id).status, "unknown");
+    assert.equal(f.store.getSessionItem("session:test", item.id).status, "awaiting_confirmation");
     const restarted = new ClientSessionAPI({ store: f.store, ...callbacks, respondToApproval: callback });
     await assert.rejects(restarted.approval(identity, "session:test", { itemId: item.id, optionId: "yes" }),
       { code: "APPROVAL_OUTCOME_UNCERTAIN" });
@@ -457,7 +464,7 @@ test("uncertain user-input transport result is never silently replayed", async (
     const input = { itemId: item.id, answers: { answer: ["secret-value"] } };
     const api = new ClientSessionAPI({ store: f.store, ...callbacks, respondToUserInput: callback });
     await assert.rejects(api.userInput(identity, "session:test", input));
-    assert.equal(f.store.getSessionItem("session:test", item.id).status, "unknown");
+    assert.equal(f.store.getSessionItem("session:test", item.id).status, "awaiting_confirmation");
     const restarted = new ClientSessionAPI({ store: f.store, ...callbacks, respondToUserInput: callback });
     await assert.rejects(restarted.userInput(identity, "session:test", input),
       { code: "USER_INPUT_OUTCOME_UNCERTAIN" });
@@ -722,6 +729,18 @@ test("a workspace Session advertises only its target's public controls and binds
   assert.equal((await edit({ serviceTier: "priority" })).routingVersion, 7);
   assert.deepEqual(calls, [[sessionId, permissions, 7], [sessionId, "second", undefined, 7],
     [sessionId, "serviceTier", "priority", { expectedLogicalSessionId: owner, expectedRoutingVersion: 7 }]]);
+  const desktop = { deviceId: "desktop-session-sync", serverId: "target", desktopOwner: true };
+  assert.deepEqual(await api.capabilities(desktop, owner, { workspace: true }), capabilities);
+  await assert.rejects(api.configuration(desktop, owner, { model: "base" }, () => desktop), { code: "STALE_SESSION_ROUTE" });
+  await assert.rejects(api.configuration(desktop, owner, { expectedRoutingVersion: 7, permissions }, () => host),
+    { code: "DEVICE_AUTH_CHANGED" });
+  for (const change of [{ model: "base" }, { reasoningLevel: "high" }, { serviceTier: "priority" }, { permissions },
+    { switchProvider: { providerId: "second", confirmed: true } }]) {
+    const remoteResult = await edit(change);
+    const localResult = await api.configuration(desktop, owner, { expectedRoutingVersion: 7, ...change }, () => desktop);
+    assert.deepEqual(localResult, remoteResult);
+    assert.deepEqual(calls.at(-1), calls.at(-2));
+  }
 });
 
 test("composer configuration resolves Session identity and uses neutral callbacks", async () => {

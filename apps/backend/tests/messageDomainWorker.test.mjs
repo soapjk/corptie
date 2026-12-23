@@ -195,6 +195,34 @@ async function holdDispatch(f, input, task) {
     providerTurnId: "turn:A", message: "Waiting for receipt"});
 }
 
+test("approval compares the actual request across the Store worker and dispatches exactly once", async t => {
+  const f = await fixture();
+  t.after(f.close);
+  const { store } = f;
+  const host = { deviceId: "desktop", sshWorkspace: true, serverId: "target" };
+  const item = { id: "choice:cat", type: "choice", text: "Read the handoff?", status: "pending",
+    bindingId: "binding", turnId: "turn:approval",
+    options: [{ id: "yes", label: "Yes", role: "approve" }, { id: "no", label: "No", role: "deny" }] };
+  await store.upsertTimelineItemProjection("session", item);
+  const expected = await store.getSessionItem("session", item.id);
+  for (const changed of [{ text: "Different request" }, { bindingId: "different" }, { options: item.options.slice(1) }]) {
+    await store.upsertTimelineItemProjection("session", { ...item, ...changed });
+    assert.equal(await store.transitionClientInteraction("session", expected, { ...expected, status: "dispatching" }), false);
+  }
+  await store.upsertTimelineItemProjection("session", item);
+  const calls = [];
+  const api = new ClientSessionAPI({ store, messageStore: store, imageUploads: {},
+    readSession: (id, options) => store.getSessionReferenceData(id, options),
+    respondToApproval: async (id, input) => {
+      assert.equal((await store.getSessionItem(id, input.itemId)).status, "dispatching");
+      calls.push([id, input.optionId, input.approved]);
+    } });
+  const input = { itemId: item.id, optionId: "yes" };
+  for (let i = 0; i < 2; i++) assert.equal((await api.approval(host, "logical", input, () => host)).status, "submitted");
+  assert.equal((await store.getSessionItem("session", item.id)).status, "submitted");
+  assert.deepEqual(calls, [["session", "yes", true]]);
+});
+
 test("a paired creation receipt only configures its empty session before the first queued message", async t => {
   const f = await fixture();
   t.after(f.close);

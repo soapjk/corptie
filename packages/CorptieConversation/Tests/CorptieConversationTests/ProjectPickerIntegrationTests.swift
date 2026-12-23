@@ -53,10 +53,15 @@ private actor PickerHost {
                 response["status"] = "completed"
                 response["discussionResult"] = ["projectId": body["requestId"] == "mismatch" ? "other" : "p", "sessionId": "source"]
             }
-        case "/client/v1/sessions/source/composer", "/sessions/source/reasoning":
+        case "/client/v1/sessions/source/composer", "/client/v1/sessions/logical:source/composer":
             XCTAssertEqual(request.httpMethod, "POST")
-            let body = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(request.httpBody))
-            let level = try XCTUnwrap(body["reasoningLevel"])
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
+            let level = try XCTUnwrap(body["reasoningLevel"] as? String)
+            if url.path.contains("logical:source") {
+                XCTAssertEqual(body["expectedRoutingVersion"] as? Int, 1)
+                response["providerId"] = "provider"
+                response["routingVersion"] = 1
+            }
             if level == "unsupported" { throw URLError(.badServerResponse) }
             response["sessionId"] = "source"
             response["currentModel"] = "model"
@@ -122,7 +127,8 @@ final class ProjectPickerIntegrationTests: XCTestCase {
             let mobile = try await api.composer(sessionId: "source", update: ["reasoningLevel": level])
             XCTAssertEqual(mobile.currentReasoningLevel, level)
             XCTAssertTrue(mobile.models[0].reasoningLevels.contains(level))
-            let desktop: ClientComposerConfiguration = try await ClientHostSessionSetting.reasoning(level).apply(to: "source", using: route)
+            let desktop = try await api.workspaceComposer(owner: "logical:source", sessionID: "source",
+                provider: "provider", version: 1, setting: .reasoning(level))
             XCTAssertEqual(desktop.currentReasoningLevel, level)
         }
         do {

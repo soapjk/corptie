@@ -304,13 +304,9 @@ final class BackendClient: ObservableObject {
         reportError: { [weak self] in self?.lastError = $0 }
     )
     lazy var sessionChoiceController = SessionChoiceController(
-        baseURL: baseURL, commands: sessionCommandController,
+        commands: sessionCommandController,
         selectedSession: { [weak self] in self?.selectedSession },
-        activeSessions: { [weak self] in self?.sessions ?? [] },
         cachedDetail: { [weak self] in self?.cachedDetail(for: $0) },
-        fetchDetail: { [weak self] session in
-            if let self { _ = await self.fetchDetail(for: session, reportsErrors: false) }
-        },
         sendText: { [weak self] text, session, reloadDetail in
             self?.sendText(text, images: [], to: session, reloadDetail: reloadDetail,
                            isChoiceSelection: true, onSuccess: {})
@@ -318,13 +314,11 @@ final class BackendClient: ObservableObject {
         markChoiceHandled: { [weak self] choiceID, optionID in
             self?.markChoiceHandled(choiceId: choiceID, selectedOptionId: optionID)
         },
-        reportError: { [weak self] in self?.lastError = $0 },
-        errorMessage: { Self.errorMessage(from: $0) }
+        reportError: { [weak self] in self?.lastError = $0 }
     )
     private lazy var sessionLifecycleController = SessionLifecycleController(
         baseURL: baseURL, commands: sessionCommandController,
         restartActivity: sessionRestartActivityController,
-        acceptRoute: { [weak self] in self?.acceptCommittedSessionRoute($0) },
         errorMessage: { Self.errorMessage(from: $0) },
         currentError: { [weak self] in self?.lastError },
         reportError: { [weak self] in self?.lastError = $0 }
@@ -341,14 +335,6 @@ final class BackendClient: ObservableObject {
         currentError: { [weak self] in self?.lastError },
         reportError: { [weak self] in self?.lastError = $0 },
         errorMessage: { Self.errorMessage(from: $0) }
-    )
-    private lazy var sessionConfigurationController = SessionConfigurationController(
-        transport: CorptieAppEnvironment.backendTransport, commands: sessionCommandController,
-        appState: appState, modelCatalog: modelCatalog,
-        currentSession: { [weak self] in self?.selectedSession },
-        currentModel: { [weak self] in self?.selectedCurrentModel },
-        currentError: { [weak self] in self?.lastError },
-        reportError: { [weak self] in self?.lastError = $0 }
     )
     lazy var timelineHistoryController = SessionTimelineHistoryController(
         baseURL: baseURL, selection: sessionSelectionController,
@@ -919,7 +905,9 @@ final class BackendClient: ObservableObject {
     }
 
     func withdrawnMessage(sessionID: String, messageID: String) async throws -> WithdrawnUserMessage {
-        try await timelineReadAPI.withdrawnMessage(sessionID: sessionID, messageID: messageID)
+        let route = try await sessionAPI(sessionID)
+        let message = try await route.api.withdrawnMessage(sessionID: route.owner, messageID: messageID)
+        return .init(text: message.text, images: message.images)
     }
 
     func fetchStoredDetail(
@@ -944,45 +932,6 @@ final class BackendClient: ObservableObject {
 
     func restart(session: TaskSession) {
         sessionLifecycleController.restart(session: session)
-    }
-
-    @discardableResult
-    func switchComposerProvider(session: TaskSession, to providerId: String, selectingModel: Bool = false) async -> ComposerProviderSwitchResult {
-        guard ClientWorkspaceScope.isScoped(session.id) else {
-            return await sessionLifecycleController.switchComposerProvider(session: session, to: providerId)
-        }
-        do {
-            let route = try DesktopSessionSync.workspace(session.id, directory: appState.deviceProjects)
-            guard let current = appState.session(session.id), let resolved = current.workspaceSessionID,
-                  let version = current.external?.routingVersion, session.external?.routingVersion == version,
-                  current.workspaceSessionID == session.workspaceSessionID, current.external?.providerSwitchInFlight != true,
-                  current.canSwitchProviderNow, providerId != current.external?.provider,
-                  current.workspaceConfiguration?.providers.contains(where: { $0.id == providerId && $0.available }) == true
-            else { throw ClientConnectionError.invalidResponse }
-            let status = try await ClientSessionAPI(transport: route.transport).switchWorkspaceProvider(
-                owner: route.owner, sessionID: resolved, version: version, to: providerId)
-            guard try appState.deviceProjects.route(for: session.id) === route.transport else { throw ClientConnectionError.invalidCredential }
-            if status == .waitingForTurn {
-                if var waiting = appState.session(session.id), waiting.external?.routingVersion == version {
-                    waiting.external?.providerSwitchInFlight = true
-                    appState.deviceProjects.accept(waiting)
-                }
-                return .queued
-            }
-            let updated = try await loadWorkspaceConfiguration(session: current, route: route)
-            guard updated.external?.provider == providerId, (updated.external?.routingVersion ?? 0) > version else {
-                throw ClientConnectionError.invalidResponse
-            }
-            if !selectingModel { refreshWorkspaceUsageIfSelected(session.id) }
-            return .committed
-        } catch {
-            lastError = ProjectAccessIssue(error)?.message ?? error.localizedDescription
-            return .failed
-        }
-    }
-
-    func switchProvider(session: TaskSession, to providerId: String) async -> Bool {
-        await switchComposerProvider(session: session, to: providerId) != .failed
     }
 
     private func completeRestartActivity(for sessionId: String) {
@@ -1025,66 +974,22 @@ final class BackendClient: ObservableObject {
         interrupt(session: selectedSession, surface: .sessionDetailToolbar)
     }
 
-    func switchSelectedCodexModel(to model: CodexModel) {
-        sessionConfigurationController.switchSelectedCodexModel(to: model)
-    }
-
-    func switchSelectedCodexReasoning(to reasoningLevel: String) {
-        sessionConfigurationController.switchSelectedCodexReasoning(to: reasoningLevel)
-    }
-
     func configureDetailModel(session: TaskSession, id: String) async throws {
-        if ClientWorkspaceScope.isScoped(session.id) {
-            _ = try await configureComposer(session: session, setting: .model(id))
-            return
+        guard selectedSession?.id == session.id, session.canSwitchModelNow, !isSwitchingModel else {
+            throw ClientDetailConfigurationFailure.unavailable
         }
-        try await sessionConfigurationController.configureModel(session: session, id: id)
-    }
-    func configureDetailReasoning(session: TaskSession, level: String) async throws {
-        if ClientWorkspaceScope.isScoped(session.id) {
-            _ = try await configureComposer(session: session, setting: .reasoning(level))
-            return
-        }
-        try await sessionConfigurationController.configureReasoning(session: session, level: level)
+        isSwitchingModel = true
+        defer { isSwitchingModel = false }
+        _ = try await configureComposer(session: session, setting: .model(id))
     }
 
-    func configureComposer(session: TaskSession, setting: ClientHostSessionSetting) async throws -> TaskSession {
-        guard ClientWorkspaceScope.isScoped(session.id) else {
-            return try await sessionConfigurationController.configureComposer(session: session, setting: setting)
+    func configureDetailReasoning(session: TaskSession, level: String) async throws {
+        guard selectedSession?.id == session.id, session.canSwitchReasoningNow, !isSwitchingReasoning else {
+            throw ClientDetailConfigurationFailure.unavailable
         }
-        let route = try DesktopSessionSync.workspace(session.id, directory: appState.deviceProjects)
-        guard let external = session.external, let resolved = session.workspaceSessionID else { throw ClientConnectionError.invalidResponse }
-        let api = ClientSessionAPI(transport: route.transport)
-        func currentSession() throws -> TaskSession {
-            guard let current = appState.session(session.id), current.workspaceSessionID == resolved,
-                  current.external?.provider == external.provider, current.external?.routingVersion == external.routingVersion,
-                  try appState.deviceProjects.route(for: session.id) === route.transport else {
-                throw ClientConnectionError.invalidResponse
-            }
-            return current
-        }
-        let before = try currentSession()
-        if case let .permissions(sandbox, policy) = setting {
-            guard before.actions?.updatePermissions?.available == true, let version = external.routingVersion else {
-                throw ClientServiceFailure(statusCode: 409, code: before.actions?.updatePermissions?.reason ?? "CAPABILITY_UNSUPPORTED")
-            }
-            try await api.setWorkspacePermissions(owner: route.owner, sessionID: resolved, version: version,
-                sandbox: sandbox, approvalPolicy: policy)
-            var current = try currentSession()
-            current.external?.sandbox = sandbox
-            current.external?.approvalPolicy = policy
-            appState.deviceProjects.accept(current)
-            return current
-        }
-        let result = try await api.workspaceComposer(owner: route.owner, sessionID: resolved, provider: external.provider,
-            version: external.routingVersion, setting: setting)
-        var current = try currentSession()
-        current.external?.currentModel = result.currentModel
-        current.external?.currentReasoningLevel = result.currentReasoningLevel
-        current.external?.currentServiceTier = result.currentServiceTier
-        appState.deviceProjects.accept(current)
-        if external.currentModel != result.currentModel { refreshWorkspaceUsageIfSelected(session.id) }
-        return current
+        isSwitchingReasoning = true
+        defer { isSwitchingReasoning = false }
+        _ = try await configureComposer(session: session, setting: .reasoning(level))
     }
 
     func refreshWorkspaceUsageIfSelected(_ id: String) {
@@ -1109,18 +1014,14 @@ final class BackendClient: ObservableObject {
         appState.deviceProjects.accept(current)
     }
 
-    func updateSessionPermissions(
-        session: TaskSession, sandbox: String, approvalPolicy: String
-    ) async -> Bool {
-        if ClientWorkspaceScope.isScoped(session.id) {
-            do {
-                _ = try await configureComposer(session: session, setting: .permissions(sandbox: sandbox, approvalPolicy: approvalPolicy))
-                return true
-            } catch { lastError = error.localizedDescription; return false }
+    func updateSessionPermissions(session: TaskSession, sandbox: String, approvalPolicy: String) async -> Bool {
+        do {
+            _ = try await configureComposer(session: session, setting: .permissions(sandbox: sandbox, approvalPolicy: approvalPolicy))
+            return true
+        } catch {
+            lastError = error.localizedDescription
+            return false
         }
-        return await sessionConfigurationController.updateSessionPermissions(
-            session: session, sandbox: sandbox, approvalPolicy: approvalPolicy
-        )
     }
 
     func reconnectSelectedSession() {

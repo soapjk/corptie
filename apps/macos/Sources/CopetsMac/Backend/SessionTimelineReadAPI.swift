@@ -58,16 +58,6 @@ struct SessionTimelineReadAPI {
         }
     }
 
-    func withdrawnMessage(sessionID: String, messageID: String) async throws -> WithdrawnUserMessage {
-        let api = try await ClientSessionAPI(transport: DesktopSessionSync.authenticatedTransport())
-        let data = try await api.localWithdrawnMessageWindow(sessionID: sessionID, messageID: messageID)
-        let window = try JSONDecoder().decode(SessionTimelineWindowResponse.self, from: data)
-        guard let original = window.items.first(where: { $0.id == messageID })?.withdrawnMessage else {
-            throw BackendError.message("无法读取已撤回消息的原文。")
-        }
-        return original
-    }
-
     func fetchStoredDetail(
         for session: TaskSession
     ) async -> Result<(detail: SessionTimelineSnapshot, timelineRevision: Int), Error> {

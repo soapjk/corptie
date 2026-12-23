@@ -63,12 +63,12 @@ import CorptieClientCore
                     needsRecovery = ["unknown", "pending", "dispatching"].contains(receipt.status)
                     if receipt.status == "completed" {
                         error = nil
-                        if action.operation == "task.coordination.update", case .bool(let enabled) = fields["coordinationEnabled"] {
+                        if action.operation == "workerSession.coordination.update", case .bool(let enabled) = fields["coordinationEnabled"] {
                             store.confirmCoordination(enabled, cardID: cardID, from: card.revision, requestID: receipt.requestId)
                         } else { try await refresh(store, selected: selected, api: api, token: current) }
                     }
                     else if needsRecovery { error = "等待确认操作结果，请核对回执" }
-                    else { error = receipt.errorCode ?? (action.operation == "task.coordination.update" ? "模式切换失败" : "操作被拒绝") }
+                    else { error = receipt.errorCode ?? (action.operation == "workerSession.coordination.update" ? "模式切换失败" : "操作被拒绝") }
                 case .cancelled: break
                 case .read, .navigation: break
                 }

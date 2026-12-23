@@ -257,8 +257,7 @@ struct SessionAPITests {
         #expect(session.bindingId == "binding:current")
     }
 
-    @Test func localControlsKeepRestartKeyAndReconcileOnlyOneProviderRetry() async throws {
-        struct Route: Decodable, Sendable { let version: Int }
+    @Test func restartKeepsItsKeyAndProviderTransportDoesNotReplayAStaleWrite() async throws {
         actor Recorder {
             var versions: [Int] = []
             func receive(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
@@ -271,8 +270,10 @@ struct SessionAPITests {
                     #expect((input["idempotencyKey"] as? String)?.hasPrefix("session-restart:") == true)
                     return (Data(), HTTPURLResponse(url: url, statusCode: 202, httpVersion: nil, headerFields: nil)!)
                 }
-                #expect(url.path == "/sessions/s/actions/switch-provider")
-                #expect(input["providerId"] as? String == "next")
+                #expect(url.path == "/client/v1/sessions/logical:one/composer")
+                let change = try #require(input["switchProvider"] as? [String: Any])
+                #expect(change["providerId"] as? String == "next")
+                #expect(change["confirmed"] as? Bool == true)
                 versions.append(try #require(input["expectedRoutingVersion"] as? Int))
                 return (Data(#"{"code":"STALE_SESSION_ROUTE","session":{"version":2}}"#.utf8),
                         HTTPURLResponse(url: url, statusCode: 409, httpVersion: nil, headerFields: nil)!)
@@ -283,36 +284,33 @@ struct SessionAPITests {
             data: { try await recorder.receive($0) }, bytes: { _ in throw CancellationError() }))
         let restart = try await api.localControl(.restart, sessionID: "s")
         #expect(restart.1.statusCode == 202)
-        let result = try await api.switchLocalProvider(id: "next", sessionID: "s", expectedRoutingVersion: 1) {
-            (route: Route) in (true, route.version)
+        await #expect(throws: ClientServiceFailure.self) {
+            try await api.switchWorkspaceProvider(owner: "logical:one", sessionID: "s", version: 1, to: "next")
         }
-        #expect(result.1.statusCode == 409)
-        #expect(await recorder.versions == [1, 2])
+        #expect(await recorder.versions == [1])
     }
 
     @Test(arguments: [true, false]) func localSessionOperationsPreserveRouteScope(loopback: Bool) async throws {
         let endpoint = try BackendEndpoint(URL(string: loopback ? "http://127.0.0.1" : "https://example.invalid")!)
         let api = ClientSessionAPI(transport: BackendTransport(endpoint: endpoint, data: { request in
-            #expect(loopback)
             let url = try #require(request.url)
             if request.httpMethod == "POST" {
+                #expect(loopback)
                 #expect(url.path == "/sessions/s/actions/warm-message")
             } else {
-                #expect(request.httpMethod == "GET" && url.path == "/sessions/s/timeline/window")
-                let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
-                #expect(query?.first(where: { $0.name == "anchor" })?.value == "m+1")
+                #expect(request.httpMethod == "GET" && url.path == "/client/v1/sessions/s/messages/m+1/withdrawn")
             }
-            return (Data("window".utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            let reply = #"{"schemaVersion":1,"messageId":"m+1","text":"window","images":[]}"#
+            return (Data(reply.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         }, bytes: { _ in throw ClientConnectionError.invalidResponse }))
         if loopback {
             try await api.warmLocalSession("s")
-            #expect(try await api.localWithdrawnMessageWindow(sessionID: "s", messageID: "m+1") == Data("window".utf8))
         } else {
             await #expect(throws: ClientConnectionError.outsideEndpoint) { try await api.warmLocalSession("s") }
-            await #expect(throws: ClientConnectionError.outsideEndpoint) {
-                try await api.localWithdrawnMessageWindow(sessionID: "s", messageID: "m+1")
-            }
         }
+        let content = try await api.withdrawnMessage(sessionID: "s", messageID: "m+1")
+        #expect(content.text == "window")
+        #expect(content.images.isEmpty)
     }
 
     @Test func projectBindingsPreserveLegacyIDsAndEncodeOnlyCanonicalFields() throws {

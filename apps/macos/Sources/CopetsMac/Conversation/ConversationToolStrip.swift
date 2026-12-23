@@ -33,8 +33,9 @@ struct ConversationToolStrip<QuickMessages: View>: View {
     }
 
     var body: some View {
-        let owner = sessions.row(id: sessionID)?.session
+        let owner = BackendClient.shared.appState.session(sessionID) ?? sessions.row(id: sessionID)?.session
         let ownerID = owner?.logicalSessionId ?? owner?.external?.logicalSessionId ?? sessionID
+        let checklistOwner = ClientWorkspaceScope.parse(ownerID)?.resource ?? ownerID
         let shadows = sessions.shadowsByOwner[ownerID] ?? []
         // The list (including its shadows) is only available once the parent is indexed.
         let count = parent.map { ($0.hierarchy?.childCount ?? 0) + shadows.count } ?? 0
@@ -44,7 +45,7 @@ struct ConversationToolStrip<QuickMessages: View>: View {
             noticeCount: notices.count, showsQuickMessages: true,
             scheduledTaskCount: scheduledTaskCount,
             messageQueue: ConversationMessageQueue(state: messageQueue) {
-                ClientSessionAPI(transport: try await DesktopSessionSync.authenticatedTransport())
+                ClientSessionAPI(transport: try await DesktopSessionSync.route(sessionID).transport)
             }, childProgress: childProgress, errors: errorList, quickMessages: quickMessages) { tool, close in
             switch tool {
             case .quick, .queue, .errors: EmptyView()
@@ -52,7 +53,7 @@ struct ConversationToolStrip<QuickMessages: View>: View {
                 if let plan, plan.closed != true, plan.isExecutionChecklist {
                     DesktopExecutionChecklistContent(plan: plan, workerSessionID: workerSessionID, columns: columns,
                         maximumScrollHeight: 260, canEdit: owner?.isCoordinationShadow == false && owner?.archived != true
-                            && plan.logicalSessionId == ownerID, isExpanded: true, deliveryControl: delivery)
+                            && plan.logicalSessionId == checklistOwner, isExpanded: true, deliveryControl: delivery, target: ownerID)
                 } else { delivery }
             case .children:
                 if let parent { ConversationChildList(parent: parent, shadows: shadows, close: close) }

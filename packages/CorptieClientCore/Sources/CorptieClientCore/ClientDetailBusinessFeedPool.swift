@@ -8,7 +8,7 @@ enum ClientDetailBusinessFeedEvent: Sendable {
 
 enum ClientDetailBusinessFailurePolicy {
     static func requiresManualRetry(_ code: String) -> Bool {
-        ["DETAIL_CURSOR_INVALID", "DETAIL_SOURCE_CURSOR_INVALID", "DETAIL_BUSINESS_INVALID"].contains(code)
+        ["DETAIL_CURSOR_INVALID", "DETAIL_SOURCE_CURSOR_INVALID", "DETAIL_BUSINESS_INVALID", "DETAIL_SCHEMA_MISMATCH"].contains(code)
     }
 }
 
@@ -68,6 +68,9 @@ actor ClientDetailBusinessFeedPool {
                     if [401, 403, 404].contains(error.statusCode) || ClientDetailBusinessFailurePolicy.requiresManualRetry(error.code) {
                         finish(entry); return
                     }
+                } else if case DecodingError.keyNotFound = error {
+                    publish(.failure(status: 409, code: "DETAIL_SCHEMA_MISMATCH"), entry)
+                    finish(entry); return
                 } else if error is DecodingError || error is ClientDetailFailure || error is ClientDetailV2Canonical.Failure {
                     publish(.failure(status: 500, code: "DETAIL_BUSINESS_INVALID"), entry)
                     finish(entry); return

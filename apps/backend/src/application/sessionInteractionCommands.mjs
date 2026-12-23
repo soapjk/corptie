@@ -230,7 +230,7 @@ export function createSessionInteractionCommands({
       if (error?.outcome !== "unknown" && error?.committed !== true) {
         try { await store.settleSessionUserInput({ sessionId: reference.sessionId, bindingId: reference.bindingId,
           itemId: item.id, claimId,
-          status: error?.code === "INVALID_USER_INPUT_ANSWER" ? "pending" : error?.code === "USER_INPUT_NOT_PENDING" ? "expired" : "unknown" }); }
+          status: error?.code === "INVALID_USER_INPUT_ANSWER" ? "pending" : error?.code === "USER_INPUT_NOT_PENDING" ? "expired" : "awaiting_confirmation" }); }
         catch { /* Preserve the Provider failure; the durable claim prevents replay. */ }
       }
       throw error;

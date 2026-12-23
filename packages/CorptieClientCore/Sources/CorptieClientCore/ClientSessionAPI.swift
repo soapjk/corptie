@@ -276,6 +276,13 @@ public struct ClientApprovalOption: Codable, Sendable, Equatable, Identifiable {
     public let label: String
     public let role: String?
     public let selected: Bool?
+
+    public init(id: String, label: String, role: String?, selected: Bool?) {
+        self.id = id
+        self.label = label
+        self.role = role
+        self.selected = selected
+    }
 }
 
 public struct ClientApprovalResponse: Decodable, Sendable {
@@ -422,6 +429,7 @@ public struct ClientSessionCapabilities: Decodable, Sendable {
     public struct Action: Decodable, Equatable, Sendable {
         public let available: Bool
         public let reason: String?
+        public let retryable: Bool?
     }
     /// Optional on older hosts. Only the authenticated target can advertise its controls.
     public struct Workspace: Decodable, Equatable, Sendable {
@@ -436,6 +444,8 @@ public struct ClientSessionCapabilities: Decodable, Sendable {
         public let roleName: String?
         public let routingVersion: Int?
         public let switchProvider: Action
+        public let providerSwitchInFlight: Bool?
+        public let prepareExecution: Action?
         public let approve: Action?
         public let updatePermissions: Action
         public let sandbox: String?
@@ -682,7 +692,6 @@ public struct ClientSessionAPI: Sendable {
     public init(transport: BackendTransport) { self.transport = transport }
     public enum LocalControl: Sendable {
         case disconnect, reconnect, resume, restart
-        case switchProvider(id: String, expectedRoutingVersion: Int?)
     }
 
     public func localControl(_ action: LocalControl, sessionID: String) async throws -> (Data, HTTPURLResponse) {
@@ -696,11 +705,6 @@ public struct ClientSessionAPI: Sendable {
         case .restart:
             path = ["restart"]
             body["idempotencyKey"] = "session-restart:" + UUID().uuidString.lowercased()
-        case let .switchProvider(id, expectedRoutingVersion):
-            path = ["actions", "switch-provider"]
-            body["providerId"] = id
-            body["transitionId"] = "provider-transition:" + UUID().uuidString.lowercased()
-            body["expectedRoutingVersion"] = expectedRoutingVersion
         }
         var request = try transport.endpoint.request(path: ["sessions", sessionID] + path)
         request.httpMethod = "POST"
@@ -708,30 +712,7 @@ public struct ClientSessionAPI: Sendable {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
-        // A stale route response carries the authoritative session needed for a retry.
         return try await transport.httpResponse(for: request)
-    }
-
-    private struct RouteConflict<Session: Decodable>: Decodable {
-        let code: String?
-        let session: Session?
-    }
-
-    public func switchLocalProvider<Session: Decodable & Sendable>(
-        id: String, sessionID: String, expectedRoutingVersion: Int?,
-        reconcile: @Sendable (Session) async -> (retry: Bool, version: Int?)
-    ) async throws -> (Data, HTTPURLResponse) {
-        var version = expectedRoutingVersion
-        for attempt in 1...2 {
-            let result = try await localControl(.switchProvider(id: id, expectedRoutingVersion: version), sessionID: sessionID)
-            guard !(200..<300).contains(result.1.statusCode),
-                  let failure = try? JSONDecoder().decode(RouteConflict<Session>.self, from: result.0),
-                  failure.code == "STALE_SESSION_ROUTE", let current = failure.session else { return result }
-            let route = await reconcile(current)
-            guard attempt == 1, route.retry else { return result }
-            version = route.version
-        }
-        throw ClientConnectionError.invalidResponse
     }
 
     public func warmLocalSession(_ sessionID: String) async throws {
@@ -741,15 +722,31 @@ public struct ClientSessionAPI: Sendable {
         _ = try await transport.data(for: request)
     }
 
-    public func localWithdrawnMessageWindow(sessionID: String, messageID: String) async throws -> Data {
-        guard transport.endpoint.isLoopback else { throw ClientConnectionError.outsideEndpoint }
-        let request = try transport.endpoint.request(path: ["sessions", sessionID, "timeline", "window"], query: [
-            .init(name: "anchorKind", value: "item"), .init(name: "anchor", value: messageID),
-            .init(name: "before", value: "1"), .init(name: "after", value: "1")
-        ])
-        let (data, response) = try await transport.data(for: request)
-        guard response.statusCode == 200 else { throw ClientConnectionError.invalidResponse }
-        return data
+    public func withdrawMessage(sessionID: String, messageID: String) async throws {
+        struct Receipt: Decodable { let messageId: String; let status: String }
+        var request = try transport.endpoint.request(path: ["client", "v1", "sessions", sessionID, "messages", messageID, "withdraw"])
+        request.httpMethod = "POST"
+        let result: Receipt = try await read(request)
+        guard result.messageId == messageID, result.status == "withdrawn" else { throw ClientConnectionError.invalidResponse }
+    }
+
+    public func withdrawnMessage(sessionID: String, messageID: String) async throws -> (text: String, images: [ClientImportedImage]) {
+        struct Content: Decodable { let messageId: String; let text: String; let images: [ClientImportedImage] }
+        let request = try transport.endpoint.request(path: ["client", "v1", "sessions", sessionID, "messages", messageID, "withdrawn"])
+        let result: Content = try await read(request)
+        guard result.messageId == messageID else { throw ClientConnectionError.invalidResponse }
+        return (result.text, result.images)
+    }
+
+    public enum TurnChangesAction: String, Sendable { case review, undo }
+
+    public func performTurnChanges(_ action: TurnChangesAction, sessionID: String, turnID: String, version: Int) async throws -> String {
+        struct Receipt: Decodable { let turnId: String; let action: String; let tool: String? }
+        let request = try postRequest(path: ["client", "v1", "sessions", sessionID, "turns", turnID, "changes", action.rawValue],
+                                      body: ["expectedRoutingVersion": version])
+        let result: Receipt = try await read(request)
+        guard result.turnId == turnID, result.action == action.rawValue else { throw ClientConnectionError.invalidResponse }
+        return result.tool ?? action.rawValue
     }
 
     public func messages(sessionId: String, before: String? = nil) async throws -> ClientMessagePage {
@@ -772,7 +769,7 @@ public struct ClientSessionAPI: Sendable {
     public func capabilities(sessionId: String, includeWorkspace: Bool = false) async throws -> ClientSessionCapabilities {
         var request = try transport.endpoint.request(path: ["client", "v1", "sessions", sessionId, "capabilities"])
         if includeWorkspace {
-            guard transport.workspaceScope != nil else { throw ClientConnectionError.outsideEndpoint }
+            guard transport.workspaceScope != nil || transport.endpoint.isLoopback else { throw ClientConnectionError.outsideEndpoint }
             request.setValue("application/json; profile=corptie-workspace-session", forHTTPHeaderField: "Accept")
         }
         return try await read(request)
@@ -882,8 +879,12 @@ public struct ClientSessionAPI: Sendable {
     /// Reconcile only that exact pair. A failed mutation is never automatically retried.
     public func workspaceComposer(owner: String, sessionID: String, provider: String, version: Int?, browsing: Bool = false,
                                   setting: ClientHostSessionSetting? = nil) async throws -> ClientComposerConfiguration {
-        guard transport.workspaceScope != nil else { throw ClientConnectionError.outsideEndpoint }
+        guard transport.workspaceScope != nil || transport.endpoint.isLoopback else { throw ClientConnectionError.outsideEndpoint }
         let id = try ClientSessionOwnershipContract.requireLogicalID(owner)
+        guard let version else {
+            throw ClientServiceFailure(statusCode: 409, code: "SESSION_OWNERSHIP_UPGRADE_REQUIRED",
+                                       message: "主机未提供会话路由版本，请更新主机后重试。")
+        }
         var fields = [String: ClientInspectorValue]()
         switch setting {
         case .model(let model): fields["model"] = .string(model)
@@ -894,17 +895,17 @@ public struct ClientSessionAPI: Sendable {
         }
         let result: ClientComposerConfiguration
         if browsing {
-            guard fields.isEmpty, version != nil else { throw ClientConnectionError.invalidResponse }
+            guard fields.isEmpty else { throw ClientConnectionError.invalidResponse }
             result = try await read(transport.endpoint.request(path: ["client", "v1", "sessions", id, "composer"],
                 query: [.init(name: "providerId", value: provider)]))
         } else if fields.isEmpty {
             result = try await fetchComposer(sessionId: id)
         } else {
-            if let version { fields["expectedRoutingVersion"] = .number(Double(version)) }
+            fields["expectedRoutingVersion"] = .number(Double(version))
             result = try await read(postRequest(path: ["client", "v1", "sessions", id, "composer"], body: fields))
         }
         guard result.sessionId == sessionID, result.routingVersion == version,
-              result.providerId == provider || (version == nil && result.providerId == nil) else {
+              result.providerId == provider else {
             throw ClientConnectionError.invalidResponse
         }
         if !browsing { await transport.modelCatalogs.remember(result) }
@@ -924,7 +925,7 @@ public struct ClientSessionAPI: Sendable {
 
     private func workspaceUpdate(owner: String, sessionID: String, version: Int, key: String,
                                  value: [String: ClientInspectorValue]) async throws -> WorkspaceUpdate {
-        guard transport.workspaceScope != nil else { throw ClientConnectionError.outsideEndpoint }
+        guard transport.workspaceScope != nil || transport.endpoint.isLoopback else { throw ClientConnectionError.outsideEndpoint }
         let id = try ClientSessionOwnershipContract.requireLogicalID(owner)
         let fields: [String: ClientInspectorValue] = [key: .object(value), "expectedRoutingVersion": .number(Double(version))]
         let result: WorkspaceUpdate = try await read(postRequest(path: ["client", "v1", "sessions", id, "composer"], body: fields))
@@ -1228,7 +1229,11 @@ public struct ClientSessionAPI: Sendable {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(Body(itemId: itemId, optionId: optionId))
-        return try await read(request)
+        let receipt: ClientApprovalResponse = try await read(request)
+        guard receipt.schemaVersion == 1, receipt.itemId == itemId, receipt.status == "submitted" else {
+            throw ClientConnectionError.invalidResponse
+        }
+        return receipt
     }
     public func respondToUserInput(sessionId: String, itemId: String,
                                    answers: [String: [String]], action: String? = nil) async throws -> ClientUserInputResponse {
@@ -1237,7 +1242,12 @@ public struct ClientSessionAPI: Sendable {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(Body(itemId: itemId, answers: answers, action: action))
-        return try await read(request)
+        let receipt: ClientUserInputResponse = try await read(request)
+        guard receipt.schemaVersion == 1, receipt.itemId == itemId,
+              receipt.status == (action == "cancel" ? "cancelled" : "submitted") else {
+            throw ClientConnectionError.invalidResponse
+        }
+        return receipt
     }
     public func respondToCollaborationConfirmation(sessionId: String, itemId: String,
                                                    approve: Bool) async throws -> ClientCollaborationConfirmationResponse {

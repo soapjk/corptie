@@ -20,13 +20,13 @@ async function fixture(t) {
   const parent = store.createWorkerSession({ id: "session:parent", title: "Parent", projectId: project.id, mainAgentId: agent.agentId });
   const child = store.createWorkerSession({ title: "Child", projectId: project.id, mainAgentId: agent.agentId, parentWorkerSessionId: parent.id }, {},
     { expectedParentResourceVersion: store.getWorkerSession(parent.id).ownership_revision });
-  store.upsertSession({ id: "session:main", title: "Parent", provider: "codex-app-server", agentId: agent.agentId,
-    projectId: project.id, workerSessionId: parent.id, sessionKind: "worker", status: "idle" });
-  store.bindSessionToWorkerSession("session:main", parent.id, project.id);
-  store.createLogicalSessionRoute({logicalSessionId:"session:parent",legacySessionId:"session:main",
-    providerThreadId:"thread:parent",providerSessionId:"session:main",providerId:"codex-app-server",boundCwd:directory,sessionName:"Parent"});
+  store.upsertSession({ id: "session:parent", title: "Parent", provider: "codex-app-server", agentId: agent.agentId,
+    projectId: project.id, logicalSessionId: parent.id, workerSessionId: parent.id, sessionKind: "worker", status: "idle" });
+  store.bindSessionToWorkerSession("session:parent", parent.id, project.id);
+  store.createLogicalSessionRoute({logicalSessionId:"session:parent",legacySessionId:"session:parent",
+    providerThreadId:"thread:parent",providerSessionId:"session:parent",providerId:"codex-app-server",boundCwd:directory,sessionName:"Parent"});
   const calls = [], events = [];
-  let inspection = { status: "available", worktree: { worktreeId: "worktree:child", path: "/fixture/child", branchName: "task/child",
+  let inspection = { status: "available", repositoryId: "fixture", worktree: { worktreeId: "worktree:child", path: "/fixture/child", branchName: "task/child",
     dirty: false, statusSummary: "", mergedIntoMain: false, deliveryComparison: { delivered: false, commitCount: 1 } } };
   store.db.run(`INSERT INTO session_delivery_worktrees(worker_session_id,repository_id,worktree_id,startup_operation_id,created_at,updated_at)
     VALUES (?, 'fixture', 'worktree:child', 'fixture', 'now', 'now')`, [child.id]);
@@ -41,7 +41,7 @@ async function fixture(t) {
   const service = new ChildTaskDiscardConfirmationService({ store: port, deletion, emitEvent: (...args) => events.push(args) });
   const actor = { type: "parent_session", id: "session:parent" };
   const request = (patch = {}) => deletion.request(child.id, { idempotencyKey: "discard-one", stopRunning: true, ...patch }, actor);
-  const reference = { sessionId: "session:main", logicalSessionId: "session:parent" };
+  const reference = { sessionId: "session:parent", logicalSessionId: "session:parent" };
   const respond = (id, optionId = "approve", source = { type: "desktop" }) => service.respond(reference,
     { itemId: id, optionId, approved: optionId === "approve" }, source);
   return { store, deletion, service, actor, child, calls, events, request, reference, respond,
@@ -71,6 +71,14 @@ test("an outstanding discard decision cannot authorize a child moved to another 
   assert.deepEqual(f.calls, []);
 });
 
+test("a different worktree cannot receive the pending discard permission", async t => {
+  const f = await fixture(t), receipt = await f.request();
+  f.store.db.run("UPDATE session_delivery_worktrees SET worktree_id=? WHERE worker_session_id=?", ["worktree:other", f.child.id]);
+  await assert.rejects(f.respond(receipt.confirmationId), { code: "APPROVAL_NOT_PENDING" });
+  assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM session_deletion_operations").n, 0);
+  assert.deepEqual(f.calls, []);
+});
+
 test("reject keeps the child; an Agent cannot approve by supplying a boolean", async t => {
   const f = await fixture(t), receipt = await f.request();
   await assert.rejects(f.respond(receipt.confirmationId, "approve", { type: "agent" }), { code: "TASK_DELETE_USER_CONFIRMATION_REQUIRED" });
@@ -88,30 +96,46 @@ test("explicit user click admits one existing deletion operation and replay does
   const rows = f.store.selectAll("SELECT operation_id,input_json FROM session_deletion_operations");
   assert.equal(rows.length, 1);
   assert.equal(JSON.parse(rows[0].input_json).actor.id, "user:local-macos");
+  assert.equal(JSON.parse(rows[0].input_json).acknowledgeDataLoss, true);
   await f.deletion.inFlight.get(rows[0].operation_id);
   assert.equal((await f.deletion.getOperation(rows[0].operation_id)).state, "succeeded");
   await f.respond(receipt.confirmationId);
   assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM session_deletion_operations").n, 1);
 });
 
-test("pending confirmation survives service reconstruction and paired approval uses the authenticated user", async t => {
+for (const [identity, expectedActor] of [
+  [{ deviceId: "device" }, "user:paired-device:device"],
+  [{ deviceId: "desktop-session-sync", desktopOwner: true }, "user:local-macos"]
+]) test("pending confirmation survives service reconstruction and uses " + expectedActor, async t => {
   const f = await fixture(t), receipt = await f.request();
   const restored = new ChildTaskDiscardConfirmationService({ store: projectWorkspaceTestStore(f.store), deletion: f.deletion });
   assert.equal((await restored.pendingNotices())[0].id, receipt.confirmationId);
   const api = new ClientSessionAPI({ store: f.store, resolveSession: () => f.reference.sessionId,
     respondToApproval: (_session, input, source) => restored.respond(f.reference, input, source) });
-  await api.approval({ deviceId: "device" }, "session:main", { itemId: receipt.confirmationId, optionId: "approve" });
+  await api.approval(identity, "session:parent", { itemId: receipt.confirmationId, optionId: "approve" });
   const rows = f.store.selectAll("SELECT operation_id,input_json FROM session_deletion_operations");
   assert.equal(rows.length, 1);
-  assert.equal(JSON.parse(rows[0].input_json).actor.id, "user:paired-device:device");
+  assert.equal(JSON.parse(rows[0].input_json).actor.id, expectedActor);
+  assert.equal(JSON.parse(rows[0].input_json).acknowledgeDataLoss, true);
   await f.deletion.inFlight.get(rows[0].operation_id);
   assert.equal((await f.deletion.getOperation(rows[0].operation_id)).state, "succeeded");
 });
 
 
-test("restart of a legacy parent-owned deletion stages confirmation instead of continuing cleanup", async t => {
+test("restart cannot apply a deletion without its exact target", async t => {
   const f = await fixture(t);
-  const old = f.store.beginWorkerSessionDeletionOperation(f.child.id, { mode: "force", artifactDisposition: "retain", actor: f.actor }, "legacy-before-confirmation");
+  const old = f.store.beginWorkerSessionDeletionOperation(f.child.id, { mode: "force", artifactDisposition: "retain", actor: f.actor }, "no-target");
+  await assert.rejects(projectWorkspaceTestStore(f.store).claimWorkerSessionDeletionPass(old.operationId, null),
+    { code: "TASK_DELETE_SCOPE_INVALID" });
+  assert.deepEqual(f.calls, []);
+});
+
+test("restart of a parent-owned deletion with a bound target stages confirmation instead of continuing cleanup", async t => {
+  const f = await fixture(t);
+  const old = f.store.beginWorkerSessionDeletionOperation(f.child.id, { mode: "force", artifactDisposition: "retain", actor: f.actor,
+    target: { version: 1, workerSessionId: f.child.id, projectId: f.child.project_id, parentWorkerSessionId: "session:parent",
+      worktreeId: "worktree:child", repositoryId: "fixture", path: "/fixture/child", sessionIds: [], artifactIds: [] }
+  }, "before-confirmation");
   await f.deletion.recoverInterruptedDeletions();
   await f.deletion.inFlight.get(old.operationId);
   await t.waitFor(async () => assert.ok((await f.service.pendingNotices()).length));
@@ -131,7 +155,7 @@ test("confirmation composition is safe before asynchronous Store initialization"
 });
 
 
-const delivered = patch => ({ status: "available", worktree: { worktreeId: "worktree:child", path: "/fixture/child", branchName: "task/child",
+const delivered = patch => ({ status: "available", repositoryId: "fixture", worktree: { worktreeId: "worktree:child", path: "/fixture/child", branchName: "task/child",
   dirty: false, statusSummary: "", mergedIntoMain: false, aheadOfMain: 4, deliveryComparison: { delivered: true, commitCount: 0 }, ...patch } });
 
 test("clean work already delivered to parent is deleted directly even before promotion to main", async t => {
@@ -172,7 +196,7 @@ test("a pending confirmation expires when the child work has since been delivere
   const result = await f.request();
   await f.deletion.inFlight.get(result.operation.operationId);
   assert.equal((await f.deletion.getOperation(result.operation.operationId)).state, "succeeded");
-  assert.equal(f.store.getSessionItem("session:main", pending.confirmationId).status, "expired");
+  assert.equal(f.store.getSessionItem("session:parent", pending.confirmationId).status, "expired");
   assert.equal((await f.service.pendingNotices()).length, 0);
 });
 
