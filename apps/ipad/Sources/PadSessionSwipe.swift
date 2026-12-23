@@ -37,15 +37,18 @@ enum PadSessionSwipeAction: String {
 }
 
 struct PadSessionSwipeOptions: Equatable {
-    enum Kind { case chat, task, archivedTask }
+    enum Kind { case chat, task, archivedTask, conflict }
     let kind: Kind
     let unread: Bool
 
     // Outermost first. A destructive action is always an explicit tap.
     func actions(leading: Bool) -> [PadSessionSwipeAction] {
-        if leading { return unread ? [.read, .rename] : [.rename] }
+        if leading {
+            if kind == .conflict { return [] }
+            return unread ? [.read, .rename] : [.rename]
+        }
         switch kind {
-        case .chat: return [.delete]
+        case .chat, .conflict: return [.delete]
         case .task: return [.archive, .delete]
         case .archivedTask: return [.restore, .delete]
         }
@@ -69,6 +72,11 @@ struct PadSessionSwipeMotion {
         let position = start > 0 ? max(0, start + translation)
             : start < 0 ? min(0, start + translation) : translation
         let actions = options.actions(leading: position > 0)
+        guard !actions.isEmpty else {
+            offset = 0
+            armed = false
+            return
+        }
         let canCommit = actions.first?.allowsFullSwipe == true
         let limit = Self.width(actions.count) + (canCommit ? Self.slot : 0)
         let distance = abs(position)
@@ -147,10 +155,13 @@ struct PadSessionSwipeButtons: View {
 
 #if os(iOS)
 /// A distinct type lets the workbench's page pan defer to row actions.
-final class PadSessionRowPan: UIPanGestureRecognizer {}
+final class PadSessionRowPan: UIPanGestureRecognizer {
+    var allowsRightSwipe = true
+}
 
 private struct SessionPan: UIGestureRecognizerRepresentable {
     let enabled: Bool
+    let allowsRightSwipe: Bool
     let handle: (PadSessionRowPan) -> Void
 
     func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
@@ -159,12 +170,14 @@ private struct SessionPan: UIGestureRecognizerRepresentable {
         let pan = PadSessionRowPan()
         pan.maximumNumberOfTouches = 1
         pan.isEnabled = enabled
+        pan.allowsRightSwipe = allowsRightSwipe
         pan.delegate = context.coordinator
         return pan
     }
 
     func updateUIGestureRecognizer(_ pan: PadSessionRowPan, context: Context) {
         if pan.isEnabled != enabled { pan.isEnabled = enabled }
+        pan.allowsRightSwipe = allowsRightSwipe
     }
 
     func handleUIGestureRecognizerAction(_ pan: PadSessionRowPan, context: Context) {
@@ -175,7 +188,7 @@ private struct SessionPan: UIGestureRecognizerRepresentable {
         func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
             guard let pan = recognizer as? PadSessionRowPan else { return false }
             let velocity = pan.velocity(in: nil)
-            return PadConversationSwipePolicy.isHorizontal(x: velocity.x, y: velocity.y)
+            return (pan.allowsRightSwipe || velocity.x < 0) && PadConversationSwipePolicy.isHorizontal(x: velocity.x, y: velocity.y)
         }
 
         func gestureRecognizer(_ recognizer: UIGestureRecognizer,
@@ -238,7 +251,8 @@ struct PadSessionSwipe: ViewModifier {
             }
             .clipped()
             .contentShape(Rectangle())
-            .gesture(SessionPan(enabled: enabled, handle: handlePan))
+            .gesture(SessionPan(enabled: enabled, allowsRightSwipe: options.kind != .conflict || motion.offset < 0,
+                                handle: handlePan))
             .sensoryFeedback(.selection, trigger: motion.armed) { _, armed in armed }
             .onChange(of: activeID) { _, id in
                 if id != sessionID, motion.origin != nil || motion.offset != 0 { settle(at: 0) }

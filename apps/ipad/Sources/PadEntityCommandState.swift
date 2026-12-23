@@ -110,7 +110,9 @@ final class PadEntityCommandState {
             return receipt
         } catch {
             guard matches(connection) else { return nil }
-            if let failure = error as? ClientServiceFailure, Self.preDispatchCodes.contains(failure.code) {
+            // Automatic cleanup can remove the Session before the deletion command is registered.
+            if let failure = error as? ClientServiceFailure, Self.preDispatchCodes.contains(failure.code)
+                || (kind == "task_delete" && failure.code == "SESSION_NOT_FOUND") {
                 pending = nil; flush(); notice = Self.explain(failure, label: label)
             } else if let failure = error as? ClientConnectionError,
                       failure == .httpStatus(401) || failure == .httpStatus(403) || failure == .httpStatus(404) {
@@ -224,6 +226,9 @@ final class PadEntityCommandState {
         case "TASK_ARCHIVE_PENDING_WAKE": return "请先取消等待执行的计划任务，再归档。"
         case "TASK_SESSION_NOT_FOUND", "SESSION_NOT_AVAILABLE": return "该会话暂时无法重启。"
         case "TASK_DELETE_FORBIDDEN": return "Mac 端拒绝了此设备的删除请求。"
+        case "TASK_DELETE_IN_PROGRESS": return "该会话已有删除作业，请等待处理完成。"
+        case "CONFLICT_PROCESSING_ACTIVE": return "合并作业或会话仍在处理中，请等待结束后重新检查。"
+        case "SESSION_NOT_FOUND", "TASK_NOT_FOUND": return "会话已不存在，可能已被回收或删除。请刷新列表。"
         case "IDEMPOTENCY_CONFLICT": return "请求与已有记录冲突，未执行；请刷新后重试。"
         case "INVALID_TASK_COMMAND", "INVALID_PROJECT_COMMAND", "INVALID_WORK_COMMAND": return "输入不符合要求，未执行。"
         default: return PadConnection.explain(failure)

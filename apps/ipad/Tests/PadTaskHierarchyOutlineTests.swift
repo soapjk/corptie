@@ -125,6 +125,35 @@ import CorptieConversation
         #expect(workspace.tasks.contains { $0.id == helper.id })
     }
 
+    @Test func onlyTheCurrentFinishedConflictWorkerCanOpenDeletionReview() throws {
+        let decoder = JSONDecoder()
+        func eligible(_ changes: [String: String] = [:], row: [String: String] = [:],
+                      source: String = "worktree_management") throws -> Bool {
+            let common = ["logicalSessionId": "logical:job", "projectId": "project", "title": "合并冲突处理",
+                          "sessionPurpose": "temporaryProcessing", "processingSource": source,
+                          "executionStatus": "completed", "updatedAt": "now"]
+            let worker = common.merging(["id": "logical:job", "lifecycleState": "in_progress",
+                                         "currentSessionId": "session:conflict"]) { _, new in new }
+            let session = common.merging(["id": "session:conflict", "sessionKind": "worker",
+                                          "workerSessionId": "logical:job"]) { _, new in new }
+            let task = try decoder.decode(ClientWorkerSession.self, from: JSONEncoder().encode(worker.merging(changes) { _, new in new }))
+            let current = try decoder.decode(ClientSession.self, from: JSONEncoder().encode(session.merging(row) { _, new in new }))
+            return task.canRequestConflictDeletion(for: current)
+        }
+        #expect(try eligible())
+        #expect(try eligible(["deletionStatus": "delete_failed"], row: ["executionStatus": "idle"], source: "child_reclamation"))
+        for state in ["running", "blocked", "queued", "starting"] {
+            #expect(try !eligible(["executionStatus": state]))
+            #expect(try !eligible(row: ["executionStatus": state]))
+        }
+        #expect(try !eligible(["deletionStatus": "deleting"]))
+        #expect(try !eligible(["currentSessionId": "session:replacement"]))
+        #expect(try !eligible(row: ["projectId": "another"]))
+        #expect(try !eligible(row: ["processingSource": "child_reclamation"]))
+        #expect(try !eligible(row: ["sessionPurpose": "ordinary"]))
+        #expect(try !eligible(source: "other_helper"))
+    }
+
     @Test func integrationWorkerIsVisibleOnArrivalAndKeepsItsLogicalSession() throws {
         let workspace = PadWorkspace()
         let decoder = JSONDecoder()

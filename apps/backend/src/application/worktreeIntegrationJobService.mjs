@@ -3212,7 +3212,7 @@ export class WorktreeIntegrationJobService {
   async #cleanupConflictSession(job, attempt=0) {
     const owner = job.details.conflictAutomation;
     if (owner?.cleanup?.state === "completed" || job.status !== "completed" || !owner?.workerSessionId ||
-        !owner.sessionId || !this.reclaimConflictWorkerSession) return job;
+        !owner.sessionId) return job;
     const pending = this.conflictCleanupRuns.get(job.id);
     if (pending) {
       pending.changed=true;
@@ -3254,6 +3254,9 @@ export class WorktreeIntegrationJobService {
   async #recordConflictCleanup(job) {
     // This is a terminal side effect. A cleanup failure must never pause or replay the merge.
     try {
+      if (typeof this.reclaimConflictWorkerSession !== "function") {
+        throw new WorktreeIntegrationJobError("CONFLICT_CLEANUP_UNAVAILABLE", "主机未接入冲突处理会话的自动回收服务。");
+      }
       const receipt = await this.reclaimConflictWorkerSession(job);
       if (!receipt?.preserved && !receipt?.operationId)
         throw new WorktreeIntegrationJobError("CONFLICT_CLEANUP_RECEIPT_MISSING","未收到原删除作业的回执，已保留现场。");

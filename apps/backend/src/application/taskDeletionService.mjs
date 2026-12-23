@@ -430,12 +430,12 @@ export class TaskDeletionService {
     if (await this.authorize({ actor, task: item, operation: "delete" }) !== true) {
       throw coded("TASK_DELETE_FORBIDDEN", "You do not have permission to delete this Task.", 403);
     }
+    const inspectConflict = actor?.type === "user" && Boolean(item.processing_source);
     const [associations, sessions, owningIntegrationJob] = await Promise.all([
-      this.store.listWorkerSessionDeletionBlockingAssociations(workerSessionId),
+      this.store.listWorkerSessionDeletionBlockingAssociations(workerSessionId, { inspectConflict }),
       this.store.listSessionsByWorkerSession(workerSessionId),
       this.store.getActiveWorktreeIntegrationJobForConflictWorkerSession?.(workerSessionId)
     ]);
-    const artifacts = Array.isArray(associations?.artifacts) ? associations.artifacts : [];
     if (item.id !== workerSessionId) throw scopeChanged();
     assertOwnedSessions(item, sessions);
     if (actor?.selectedSessionId && (actor.selectedLogicalSessionId !== workerSessionId || actor.selectedProjectId !== item.project_id
@@ -446,7 +446,13 @@ export class TaskDeletionService {
     }
     const associatedSessionCount = sessions.length;
     const blockers = [];
-    if (actor?.type !== "child_delivery" && (await asyncSome(sessions, session => readSessionCleanupReason(this.store, session)))) {
+    const busy = actor?.type !== "child_delivery" && await asyncSome(sessions, session => readSessionCleanupReason(this.store, session));
+    if (inspectConflict && (busy || owningIntegrationJob || associations?.conflict?.active !== false)) {
+      // Stopping a turn or discarding a worktree cannot end the owning merge.
+      blockers.push({ code: "CONFLICT_PROCESSING_ACTIVE", message: "合并作业或会话仍在处理中，请等待结束后重新检查。" });
+      return deletionPlan(item, { status: "none", worktree: null }, [], blockers, associatedSessionCount, associations);
+    }
+    if (busy) {
       blockers.push({ code: "SESSION_BUSY", message: "会话正在执行，可选择停止后删除。", action: "stopRunning" });
     }
     if (owningIntegrationJob) {
@@ -470,11 +476,11 @@ export class TaskDeletionService {
         } catch (error) { blockers.push({ code: error.code, message: error.message }); }
         return deletionPlan(item, { status: "available", repositoryId: target.repositoryId, pendingCleanup: pending, recoveryTarget: target,
           worktree: { worktreeId: target.worktreeId, path: target.path, branchName: target.branchName,
-            headOid: target.headOid, dirty: false, mergedIntoMain: true, sessions: [] } }, [], blockers, associatedSessionCount, artifacts);
+            headOid: target.headOid, dirty: false, mergedIntoMain: true, sessions: [] } }, [], blockers, associatedSessionCount, associations);
       }
     }
     if (item.deletion_worktree_removed_at) {
-      return deletionPlan(item, { status: "removed", worktree: null }, [], blockers, associatedSessionCount, artifacts);
+      return deletionPlan(item, { status: "removed", worktree: null }, [], blockers, associatedSessionCount, associations);
     }
     const cleanupOperation = currentOperation ?? previous;
     const startupCleanup = actor?.type === "startup_cleanup";
@@ -512,7 +518,7 @@ export class TaskDeletionService {
       message: `集成作业 ${inspection.integrationJob.id}（${inspection.integrationJob.status}/${inspection.integrationJob.phase}）占用此 Worktree。`,
       action: "cancelIntegration", canResolve: typeof this.cancelIntegration === "function"
     });
-    const plan = deletionPlan(item, inspection, risks, blockers, associatedSessionCount, artifacts);
+    const plan = deletionPlan(item, inspection, risks, blockers, associatedSessionCount, associations);
     if (actor?.type === "conflict_cleanup") {
       const owner = conflictJob?.details.conflictAutomation;
       const tree = inspection.worktree;
@@ -796,9 +802,12 @@ function parentDiscardRisk(plan) {
   return plan.worktree?.dirty === true || plan.risks.some(risk => FORCEABLE_RISKS.has(risk.code));
 }
 
-function deletionPlan(item, inspection, risks, blockers, associatedSessionCount, artifacts = []) {
+function deletionPlan(item, inspection, risks, blockers, associatedSessionCount, associations) {
+  const artifacts = Array.isArray(associations?.artifacts) ? associations.artifacts : [];
+  const cleanup = associations?.conflict?.cleanup;
   return {
     workerSessionId: item.id,
+    ...(cleanup?.state === "blocked" && { conflictCleanup: cleanup }),
     projectId: item.project_id,
     parentWorkerSessionId: item.parent_logical_session_id ?? null,
     status: blockers.length > 0 ? "blocked" : (risks.length > 0 ? "risky" : "safe"),

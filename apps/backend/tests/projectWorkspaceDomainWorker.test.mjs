@@ -241,6 +241,56 @@ test('session projection uses the explicit parent route and excludes unrelated h
  } finally { await f.close(); }
 });
 
+test("manual conflict deletion rechecks the owning job in the writer and returns only its own cleanup receipt", async t => {
+ const id = "worktree_integration:manual", workerSessionId = "session:manual-conflict";
+ const f = await fixture(null, workerSessionId, seed => {
+   seed.db.run("UPDATE sessions SET status='idle' WHERE id=?", [workerSessionId]);
+   seed.db.run("UPDATE logical_sessions SET processing_source='worktree_management', processing_job_id=?, execution_status='idle' WHERE logical_session_id=?", [id, workerSessionId]);
+ });
+ t.after(() => f.close());
+ const service = new TaskDeletionService({ store: f.store,
+   authorize: ({ actor, task }) => f.store.readWorkerSessionDeletionAuthorization(actor, task.id),
+   inspectWorktree: async () => ({ status: "none", worktree: null }),
+   deleteSession: assert.fail, removeWorktree: assert.fail, handleArtifacts: assert.fail });
+ const input = { actor: { type: "user", id: "user:paired-device:mobile" }, target: { workerSessionId },
+   mode: "force", deleteWorktree: false, stopRunning: true, cancelIntegration: true };
+ const details = { plan: { items: [] }, conflictAutomation: { workerSessionId, sessionId: workerSessionId } };
+ const paused = await f.store.createWorktreeIntegrationJob({ id, repositoryId: "repository:one", status: "paused",
+   phase: "conflict", planFingerprint: "pin", details });
+ const blocked = await service.inspect(workerSessionId, input.actor);
+ assert.equal(blocked.blockers[0].code, "CONFLICT_PROCESSING_ACTIVE");
+ await assert.rejects(f.store.beginAuthorizedWorkerSessionDeletion(workerSessionId, input, "delete:running-conflict"),
+   { code: "CONFLICT_PROCESSING_ACTIVE" });
+ assert.notEqual((await f.store.getWorkerSession(workerSessionId)).deletion_status, "deleting");
+ const cleanup = { state: "blocked", code: "CONFLICT_CLEANUP_WORKTREE_CHANGED" };
+ const completed = await f.store.transitionWorktreeIntegrationJob(paused, { status: "completed", phase: "completed",
+   details: { ...details, conflictAutomation: { ...details.conflictAutomation, sessionId: "session:other", cleanup } } });
+ assert.equal((await service.inspect(workerSessionId, input.actor)).conflictCleanup, undefined);
+ await f.store.transitionWorktreeIntegrationJob(completed, { details });
+ await f.store.recordConflictSessionCleanup(id, cleanup);
+ const ready = await service.inspect(workerSessionId, input.actor);
+ assert.equal(ready.status, "safe");
+ assert.deepEqual(ready.conflictCleanup, cleanup);
+ assert.equal((await f.store.beginAuthorizedWorkerSessionDeletion(workerSessionId, input, "delete:completed-conflict")).state, "queued");
+});
+
+test("a dedicated repository integration session stays protected until its run is integrated", async t => {
+ const id = "integration:conflict", workerSessionId = "session:conflict-run";
+ const f = await fixture(null, workerSessionId, seed => {
+   seed.db.run("UPDATE sessions SET status='idle' WHERE id=?", [workerSessionId]);
+   seed.db.run("UPDATE logical_sessions SET processing_source='worktree_management', processing_job_id=?, execution_status='idle' WHERE logical_session_id=?", [id, workerSessionId]);
+   seed.createRepositoryIntegrationRun({ id, repositoryId: "repository:one", projectId: "project:one",
+     mainHeadBefore: oid, status: "conflict_resolution_preparing", items: [] });
+ });
+ t.after(() => f.close());
+ const active = async () => (await f.store.listWorkerSessionDeletionBlockingAssociations(workerSessionId, { inspectConflict: true })).conflict.active;
+ assert.equal(await active(), true);
+ await f.store.updateRepositoryIntegrationRun(id, { status: "conflict_resolution_running", conflictWorkerSessionId: workerSessionId });
+ assert.equal(await active(), true);
+ await f.store.updateRepositoryIntegrationRun(id, { status: "integrated", completedAt: new Date().toISOString() });
+ assert.equal(await active(), false);
+});
+
 test('cleanup rejects other tasks and records failure independently of the completed merge',async()=>{
  const id='worktree_integration:cleanup', workerSessionId='session:worker-opaque-cleanup-helper';
  const f=await fixture(null,workerSessionId,seed=>{

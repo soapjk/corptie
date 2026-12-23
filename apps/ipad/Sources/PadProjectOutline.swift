@@ -1016,11 +1016,30 @@ private struct PadOutlineRow: View {
         deletingChat = true
     }
 
+    private func deleteSessionButton(_ task: ClientWorkerSession, _ session: ClientSession) -> some View {
+        Button("删除会话", systemImage: "trash", role: .destructive) {
+            requestTaskSessionDeletion(task, session)
+        }
+        .buttonStyle(.corptieInline)
+        .disabled(task.deletionStatus == "deleting" || !canCreateHere || workspace.cleanup.isPending(task.id)
+                  || session.logicalSessionId == nil || session.logicalSessionId != task.logicalSessionId)
+    }
+
     private func requestTaskSessionDeletion(_ task: ClientWorkerSession, _ session: ClientSession) {
         guard canCreateHere, task.deletionStatus != "deleting", !workspace.cleanup.isPending(task.id) else { return }
         guard session.workerSessionId == task.id, session.projectId == nil || session.projectId == task.projectId,
               let logicalID = session.logicalSessionId, task.logicalSessionId == logicalID else {
             entityCommands.notice = "会话绑定已变化，请刷新后再删除。"
+            return
+        }
+        if session.sessionPurpose == .temporaryProcessing {
+            // Quick cleanup excludes integration workers. Always review the host's deletion plan.
+            guard let current = workspace.shortcutTaskByID[task.id], current.projectId == task.projectId,
+                  let row = workspace.sessionsByID[session.id], current.canRequestConflictDeletion(for: row) else {
+                entityCommands.notice = "冲突处理状态或会话绑定已变化，请刷新后再删除。"
+                return
+            }
+            onEntityRoute(.deleteTask(current))
             return
         }
         guard connection.supportsHostManagement, !task.archived, task.deletionStatus == nil, task.currentSessionId == session.id,
@@ -1041,7 +1060,10 @@ private struct PadOutlineRow: View {
     }
 
     private func sessionSwipe(_ session: ClientSession, task: ClientWorkerSession? = nil) -> PadSessionSwipe {
-        let kind: PadSessionSwipeOptions.Kind = task.map { $0.archived ? .archivedTask : .task } ?? .chat
+        let kind: PadSessionSwipeOptions.Kind = task.map {
+            if $0.sessionPurpose == .temporaryProcessing { return .conflict }
+            return $0.archived ? .archivedTask : .task
+        } ?? .chat
         let options = PadSessionSwipeOptions(kind: kind, unread: workspace.unreadSessionIDs.contains(session.id))
         let allowed = isPhone && isActive && source.ready && connection.showsCurrentDevice
             && connection.recoveryBlockedMessage == nil
@@ -1304,9 +1326,13 @@ private struct PadOutlineRow: View {
     @ViewBuilder private func workerRow(_ session: ClientSession, grouped: Bool, showsSeparator: Bool,
                                         nextDepth: Int? = nil) -> some View {
         let layout = sessionListRow(session, grouped: grouped, showsSeparator: showsSeparator, nextDepth: nextDepth)
-        // Open integration conversations directly, without ordinary task management actions.
-        if (session.sessionPurpose ?? .ordinary) == .ordinary, let task = session.workerSessionId.flatMap({ taskMetadata[$0] }) {
+        let task = session.workerSessionId.flatMap { taskMetadata[$0] }
+        if (session.sessionPurpose ?? .ordinary) == .ordinary, let task, (task.sessionPurpose ?? .ordinary) == .ordinary {
             hierarchyTaskRow(task, session: session, layout: layout)
+        } else if let task, task.canRequestConflictDeletion(for: session) {
+            sessionRow(session, layout: layout)
+                .contextMenu { deleteSessionButton(task, session) }
+                .modifier(sessionSwipe(session, task: task))
         } else {
             sessionRow(session, layout: layout)
         }
@@ -1716,11 +1742,7 @@ private struct PadOutlineRow: View {
 
             Divider()
 
-            Button("删除会话", systemImage: "trash", role: .destructive) {
-                requestTaskSessionDeletion(task, session)
-            }
-            .disabled(isDeleting || !canCreateHere || workspace.cleanup.isPending(task.id)
-                      || session.logicalSessionId == nil || session.logicalSessionId != task.logicalSessionId)
+            deleteSessionButton(task, session)
         }
 
         if layout.phoneGroup {

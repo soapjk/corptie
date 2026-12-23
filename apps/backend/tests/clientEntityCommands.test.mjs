@@ -300,6 +300,20 @@ test("revalidation catches a changed device identity before dispatch and concurr
   } finally { await f.close(); }
 });
 
+test("conflict cleanup receipts expose a safe reason without the host diagnostic", async () => {
+  const f = await fixture();
+  try {
+    const api = f.make({ entityCommands: { inspectWorkerSessionDeletion: async () => ({
+      status: "safe", conflictCleanup: { state: "blocked", code: "CONFLICT_CLEANUP_WAITING_INPUT",
+        reason: "private /Volumes/PRIVATE", operationId: "host-only" }
+    }) } });
+    const plan = await api.workerSessionDeletionPlan(workerSessions, f.task.id);
+    assert.equal(plan.status, "safe");
+    assert.deepEqual(plan.conflictCleanup, { state: "blocked", reason: "冲突处理会话还有待答问题。" });
+    assert.doesNotMatch(JSON.stringify(plan), /PRIVATE|host-only/);
+  } finally { await f.close(); }
+});
+
 test("deletion confirmation discloses only reviewed process fields to the paired client", async () => {
   const f = await fixture();
   try {

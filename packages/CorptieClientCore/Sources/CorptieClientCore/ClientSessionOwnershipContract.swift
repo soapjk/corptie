@@ -77,7 +77,7 @@ extension ClientSessionOwnershipContract {
               responseFields: ["schemaVersion", "requestId", "sessionId", "kind", "status", "errorCode", "updatedAt", "entityResult"],
               consumers: ["ClientSessionAPI.workerSessionCommand", "PadProjectOutline", "PadEntityMenus"]),
         .init(method: "GET", route: "sessions/:logicalSessionId/deletion", requestFields: [],
-              responseFields: ["schemaVersion", "logicalSessionId", "workerSessionId", "status", "risks", "blockers", "artifacts", "worktree"],
+              responseFields: ["schemaVersion", "logicalSessionId", "workerSessionId", "status", "risks", "blockers", "artifacts", "worktree", "conflictCleanup"],
               consumers: ["ClientSessionAPI.workerSessionDeletionPlan", "EntityAPIClient"]),
         .init(method: "GET", route: "projects/:projectId/session-hierarchy",
               requestFields: ["parentLogicalSessionId", "cursor", "limit", "q", "includeCompleted", "includeArchived"],

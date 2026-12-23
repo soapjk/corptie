@@ -110,6 +110,21 @@ export async function clientWorkerSessionManagement(api, identity, workerSession
     priorities: [...TASK_PRIORITIES], actions: await workerSessionActions(api, task) };
 }
 
+// A cleanup receipt can contain host paths and Git output. Expose only the reason for retaining the Session.
+function conflictCleanupReason(code) {
+  switch (code) {
+    case "CONFLICT_CLEANUP_WORKTREE_CHANGED": return "无法确认原冲突工作区可安全移除，请检查分支和未提交修改。";
+    case "CONFLICT_CLEANUP_BUSY":
+    case "SESSION_BUSY": return "自动回收时会话仍有待处理的操作。";
+    case "CONFLICT_CLEANUP_WAITING_INPUT": return "冲突处理会话还有待答问题。";
+    case "CONFLICT_CLEANUP_UNAVAILABLE": return "主机未接入自动回收服务。";
+    case "CONFLICT_CLEANUP_RECEIPT_MISSING": return "主机未收到删除作业的完成回执。";
+    case "TASK_BACKGROUND_WORK_RUNNING": return "后台进程仍在使用工作区。";
+    case "TASK_BACKGROUND_IDENTITY_UNPROVEN": return "主机无法核实占用工作区的后台进程。";
+    default: return "自动回收未完成，请在主机的合并记录中查看详情。";
+  }
+}
+
 /** Deletion confirmation: process paths are explicitly disclosed for an informed stop decision. */
 export async function clientWorkerSessionDeletionPlan(api, identity, workerSessionId) {
   const commands = requireSupport(api);
@@ -131,6 +146,9 @@ export async function clientWorkerSessionDeletionPlan(api, identity, workerSessi
     status: ["blocked", "risky", "safe"].includes(plan?.status) ? plan.status : "blocked",
     associatedSessionCount: Number(plan?.associatedSessionCount) || 0,
     recoveryAvailable: plan?.recoveryAvailable === true,
+    ...(plan?.conflictCleanup?.state === "blocked" && {
+      conflictCleanup: { state: "blocked", reason: conflictCleanupReason(plan.conflictCleanup.code) }
+    }),
     associatedWorkerSessionIds: plan?.associatedWorkerSessionIds ?? [], childWorkerSessionIds: plan?.childWorkerSessionIds ?? [],
     artifacts: (plan?.artifacts ?? []).map(row => ({ id: String(row.artifactId), title: typeof row.title === "string" ? row.title : "" })).slice(0, 50),
     worktree: plan?.worktree ? { branchName: typeof plan.worktree.branchName === "string" ? plan.worktree.branchName : null,
