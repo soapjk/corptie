@@ -129,12 +129,24 @@ struct PadCloudAccountRecoveryTests {
         #expect(probe.attempts.isEmpty)
 
         connection.applyNetworkPath(.init(available: true, interfaces: "wifi"))
+        // Let a transient loss and an extra interface report arrive while the
+        // Cloud handshake is in flight. Only one authenticated target is needed.
+        probe.onConnect = { [weak connection] in
+            guard let connection else { return }
+            probe.onConnect = nil
+            connection.applyNetworkPath(.init(available: false, interfaces: ""))
+            connection.applyNetworkPath(.init(available: true, interfaces: "cellular"))
+            connection.applyNetworkPath(.init(available: true, interfaces: "cellular,other"))
+        }
         connection.applyNetworkPath(.init(available: true, interfaces: "cellular"))
         for _ in 0..<150 where !connection.usesCloudRoute {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(connection.connectedCloudMacID == target)
         #expect(probe.attempts == [target] && probe.grants == 1)
+        #expect(!connection.canWriteWorkspace)
+        #expect(connection.recoveryBlockedMessage == nil)
+        #expect(connection.connectionStatusNotice(reconnectFailed: false) == nil)
         let scope = connection.automationNotificationScope
         connection.applyNetworkPath(.init(available: true, interfaces: "wifi"))
         for _ in 0..<150 where connection.usesCloudRoute {

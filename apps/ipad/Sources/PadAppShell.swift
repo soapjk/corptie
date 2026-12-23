@@ -144,6 +144,7 @@ struct PadAppShell: View {
             await workspace.restoreInventory(connection)
             guard !Task.isCancelled else { return }
             guard connection.networkAvailable, connection.recoveryBlockedMessage == nil else {
+                if connection.recoveryBlockedMessage != nil { workspace.clearInventory() }
                 workspace.prepareForegroundRealtime()
                 return
             }
@@ -197,7 +198,6 @@ struct PadAppShell: View {
             if scenePhase == .active {
                 if wasBackgrounded {
                     wasBackgrounded = false
-                    workspace.prepareForegroundRealtime()
                     connection.recoverOnForeground()
                 }
                 controls.activate(navigation.secondaryTab ?? tab, connection: connection)

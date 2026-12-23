@@ -3,6 +3,25 @@ import CorptieClientCore
 import CorptieClientSecurity
 import OSLog
 
+// A server can repeatedly send a valid inventory and then close the stream.
+// Clear the warning on a valid inventory, but don't give a flapping stream
+// an unlimited sequence of immediate retries.
+struct PadRealtimeRetry {
+    private var lastFailure: ContinuousClock.Instant?
+    private var backoffStep = 0
+
+    mutating func delay(failures: Int, now: ContinuousClock.Instant = .now,
+                        jitter: Double = .random(in: 0.85...1.15)) -> Duration {
+        if failures == 1, let lastFailure, lastFailure.duration(to: now) >= .seconds(10) {
+            backoffStep = 0
+        }
+        lastFailure = now
+        defer { backoffStep = min(backoffStep + 1, 5) }
+        if backoffStep == 0 && failures == 1 { return .zero }
+        return PadConnection.recoveryDelay(failures: backoffStep, jitter: jitter)
+    }
+}
+
 extension PadWorkspace {
     var selectedSessionIsRunning: Bool {
         if let syncExecutionStatus { return syncExecutionStatus == "running" }
@@ -115,7 +134,7 @@ extension PadWorkspace {
         }
     }
 
-    /// Start a fresh foreground recovery without presenting an old background failure.
+    /// Invalidate the displayed stream on an explicit retry or network loss.
     func prepareForegroundRealtime() {
         realtimeGeneration = UUID()
         realtimeConnected = false
@@ -135,11 +154,13 @@ extension PadWorkspace {
         let deletions = connection.deviceCommands().deletions
         refreshWorker?.cancel(); refreshWorker = nil
         realtimeGeneration = generation
+        connection.lastRealtimePulseAt = nil
         realtimeConnected = false
         realtimeReconnectFailed = false
         realtimePausedAt = nil
         defer {
             if realtimeGeneration == generation {
+                connection.lastRealtimePulseAt = nil
                 refreshWorker?.cancel()
                 refreshWorker = nil
                 liveStatus = "实时更新已暂停"
@@ -148,6 +169,7 @@ extension PadWorkspace {
             }
         }
         var failures = 0
+        var retry = PadRealtimeRetry()
         var receivedV2Ready = false
         var consecutiveTransportFailures = 0
         while !Task.isCancelled && connection.connected && connection.networkAvailable
@@ -172,6 +194,7 @@ extension PadWorkspace {
                 var bootstrap: Task<Void, Never>?
                 defer { bootstrap?.cancel() }
                 func confirmInventory() {
+                    connection.lastRealtimePulseAt = .now
                     guard !realtimeConnected else { return }
                     bootstrap?.cancel()
                     bootstrap = nil
@@ -181,7 +204,6 @@ extension PadWorkspace {
                     realtimeConnected = true
                     realtimeReconnectFailed = false
                     realtimePausedAt = nil
-                    lastRealtimePulseAt = Date()
                     liveStatus = "实时连接正常"
                     Self.realtimeLog.info("Realtime inventory synchronized: generation=\(generation, privacy: .public)")
                     quickMessageCache.connectionRecovered()
@@ -279,7 +301,7 @@ extension PadWorkspace {
                         quickMessageCache.invalidate(host: connection.serverID,
                             workerSessionID: change.workerSessionId, sessionID: change.sessionId)
                     case .heartbeat:
-                        lastRealtimePulseAt = Date()
+                        if realtimeConnected { connection.lastRealtimePulseAt = .now }
                     }
                 }
                 guard !Task.isCancelled, realtimeGeneration == generation,
@@ -288,7 +310,8 @@ extension PadWorkspace {
             } catch {
                 guard !Task.isCancelled, realtimeGeneration == generation,
                       connection.recoveryRevision == connectionRevision else { return }
-                Self.realtimeLog.error("Realtime failed: generation=\(generation, privacy: .public) reason=\(ConnectionDiagnostic.failure(error), privacy: .public) pulseAgeSeconds=\(self.lastRealtimePulseAt.map { Date().timeIntervalSince($0) } ?? -1) networkAvailable=\(connection.networkAvailable)")
+                let pulseAge = connection.lastRealtimePulseAt?.duration(to: .now).components.seconds ?? -1
+                Self.realtimeLog.error("Realtime failed: generation=\(generation, privacy: .public) reason=\(ConnectionDiagnostic.failure(error), privacy: .public) pulseAgeSeconds=\(pulseAge) networkAvailable=\(connection.networkAvailable)")
                 ClientFailureDiagnostics.log(error, operation: "PadRealtime.stream")
                 suspectedStalledChannel = Self.realtimeFailureSuggestsStalledChannel(error)
                 realtimeConnected = false
@@ -298,7 +321,10 @@ extension PadWorkspace {
                     realtimeReconnectFailed = true
                     return
                 }
-                if suspectedStalledChannel, await connection.tryAlternateRoute() { return }
+                if suspectedStalledChannel {
+                    connection.streamInterrupted = true
+                    if await connection.tryAlternateRoute() { return }
+                }
                 if !receivedV2Ready && Self.needsLegacyRealtime(error) {
                     // The initial stream is preferred, but a transport-level
                     // failure must never leave a newly opened client empty.
@@ -323,13 +349,17 @@ extension PadWorkspace {
             liveStatus = "连接中断，正在自动重连"
             realtimeConnected = false
             realtimePausedAt = Date()
-            do { try await Task.sleep(for: PadConnection.recoveryDelay(failures: failures, jitter: .random(in: 0.85...1.15))) } catch { return }
+            let delay = retry.delay(failures: failures)
+            if delay > .zero {
+                do { try await Task.sleep(for: delay) } catch { return }
+            }
         }
     }
 
     private func runLegacyRealtime(_ connection: PadConnection, generation: UUID, initialFailures: Int) async {
         let connectionRevision = connection.recoveryRevision
         var failures = initialFailures
+        var retry = PadRealtimeRetry()
         var consecutiveTransportFailures = 0
         while !Task.isCancelled && connection.connected && connection.networkAvailable
             && connection.recoveryBlockedMessage == nil && realtimeGeneration == generation
@@ -348,7 +378,7 @@ extension PadWorkspace {
                     liveStatus = "兼容模式实时连接正常"
                     realtimeConnected = true
                     realtimeReconnectFailed = false
-                    lastRealtimePulseAt = Date()
+                    connection.lastRealtimePulseAt = .now
                     realtimePausedAt = nil
                     if update.control == true { controlRevision += 1 }
                     inventoryDirty = inventoryDirty || update.inventory
@@ -364,7 +394,10 @@ extension PadWorkspace {
                 }
                 ClientFailureDiagnostics.log(error, operation: "PadRealtime.legacyStream")
                 suspectedStalledChannel = Self.realtimeFailureSuggestsStalledChannel(error)
-                if suspectedStalledChannel, await connection.tryAlternateRoute() { return }
+                if suspectedStalledChannel {
+                    connection.streamInterrupted = true
+                    if await connection.tryAlternateRoute() { return }
+                }
             }
             guard !Task.isCancelled, realtimeGeneration == generation,
                   connection.recoveryRevision == connectionRevision else { return }
@@ -372,11 +405,16 @@ extension PadWorkspace {
             failures = min(failures + 1, 5)
             consecutiveTransportFailures = suspectedStalledChannel ? min(consecutiveTransportFailures + 1, 2) : 0
             _ = await connection.invalidateFailedRealtimeTransport(force: consecutiveTransportFailures >= 2)
+            guard !Task.isCancelled, realtimeGeneration == generation,
+                  connection.recoveryRevision == connectionRevision else { return }
             if failures >= 2 { realtimeReconnectFailed = true }
             liveStatus = "兼容模式连接中断，正在自动重连"
             realtimeConnected = false
             realtimePausedAt = Date()
-            do { try await Task.sleep(for: PadConnection.recoveryDelay(failures: failures, jitter: .random(in: 0.85...1.15))) } catch { return }
+            let delay = retry.delay(failures: failures)
+            if delay > .zero {
+                do { try await Task.sleep(for: delay) } catch { return }
+            }
         }
     }
 

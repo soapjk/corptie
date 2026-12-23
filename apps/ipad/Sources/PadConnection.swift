@@ -201,10 +201,11 @@ final class PadConnection {
     var networkAvailable = true
     var recoveryRevision = 0
     var recoveryBlockedMessage: String?
+    @ObservationIgnored var lastRealtimePulseAt: ContinuousClock.Instant?
     @ObservationIgnored private var lastNetworkPath: NetworkPath?
-    @ObservationIgnored private var networkRecoveryTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var networkRecoveryTask: Task<Void, Never>?
     @ObservationIgnored private var cloudRecoveryTask: Task<BackendTransport, Error>?
-    @ObservationIgnored private var switchingRoute: (generation: UUID, task: Task<Bool, Never>)?
+    @ObservationIgnored private var switchingRoute: (generation: UUID, target: UUID, task: Task<Bool, Never>)?
     private var startupRetry: Task<Void, Never>?
     private let defaults: UserDefaults
     private let pairedHosts: PadPairedHosts
@@ -232,7 +233,9 @@ final class PadConnection {
         }
         return routePreferences.intent(for: "lan." + PadWorkspaceDevice.key(serverID)) == .disconnected
     }
-    @ObservationIgnored private var connectionGeneration = UUID()
+    @ObservationIgnored private var connectionGeneration = UUID() {
+        didSet { lastRealtimePulseAt = nil }
+    }
     @ObservationIgnored private let relayFactory: RelayFactory?
     private var cloudTargetMacID: UUID?
     private static let recoveryLog = Logger(subsystem: "com.corptie.mobile", category: "ConnectionRecovery")
@@ -393,7 +396,7 @@ final class PadConnection {
     var connected = false {
         didSet {
             if connected {
-                streamInterrupted = false
+                if !oldValue { streamInterrupted = false }
                 disconnectedHost = nil
                 restoredInventory = nil
                 pairingOrigin = nil
@@ -703,41 +706,78 @@ final class PadConnection {
         Self.recoveryLog.info("Network path changed: available=\(path.available) interfaces=\(path.interfaces, privacy: .public)")
         lastNetworkPath = path
         networkAvailable = path.available
-        networkRecoveryTask?.cancel()
-        switchingRoute?.task.cancel(); switchingRoute = nil
-        guard connected else { return }
-        let localPath = path.isLocalCandidate
-        if previous == nil && path.available && usesCloudRoute != localPath { return }
+        guard connected, recoveryBlockedMessage == nil else { return }
+        if previous == nil && path.available && usesCloudRoute != path.isLocalCandidate { return }
+        // Additional interfaces can change without changing the route we are testing.
+        if previous?.available == path.available, previous?.isLocalCandidate == path.isLocalCandidate,
+           networkRecoveryTask != nil { return }
+        networkRecoveryTask?.cancel(); networkRecoveryTask = nil
         if !path.available {
             guard previous?.available != false else { return }
-            requestRealtimeRecovery()
-        } else { schedulePathRecovery(path) }
+            // Pause the subscription and writes. A brief gap need not destroy a live relay.
+            streamInterrupted = true
+            lastRealtimePulseAt = nil
+            recoveryRevision += 1
+            return
+        }
+        // A transient offline report doesn't tell us which route will come back.
+        if (previous?.available == false || previous?.isLocalCandidate != path.isLocalCandidate),
+           usesCloudRoute != path.isLocalCandidate {
+            switchingRoute?.task.cancel(); switchingRoute = nil
+        }
+        schedulePathRecovery(path, debounce: previous?.available != false)
+    }
+
+    // Two missed 10 s heartbeats warrant checking the subscription on resume.
+    private var hasRecentRealtimePulse: Bool {
+        guard !streamInterrupted, let lastRealtimePulseAt else { return false }
+        return lastRealtimePulseAt.duration(to: .now) < .seconds(20)
     }
 
     func recoverOnForeground() {
-        guard connected, networkAvailable else { return }
-        guard let path = lastNetworkPath, usesCloudRoute == path.isLocalCandidate else {
-            requestRealtimeRecovery()
-            return
-        }
-        schedulePathRecovery(path, foreground: true)
+        guard connected, networkAvailable, recoveryBlockedMessage == nil, cloudRecoveryTask == nil,
+              networkRecoveryTask == nil, !hasRecentRealtimePulse else { return }
+        schedulePathRecovery(nil, debounce: false)
     }
 
-    private func schedulePathRecovery(_ path: NetworkPath, foreground: Bool = false) {
-        networkRecoveryTask?.cancel()
-        let generation = connectionGeneration
+    private func schedulePathRecovery(_ path: NetworkPath?, debounce: Bool) {
+        let generation = connectionGeneration, started = ContinuousClock.now
         networkRecoveryTask = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
-            guard let self, self.connected, generation == self.connectionGeneration else { return }
-            let wasCloud = self.usesCloudRoute
-            if wasCloud == path.isLocalCandidate, await self.tryAlternateRoute() { return }
-            guard !Task.isCancelled, self.connected, generation == self.connectionGeneration else { return }
-            if wasCloud && path.isLocalCandidate, let client = self.cloudClient, await client.isUsable() {
-                // A backgrounded subscription may need restarting even on a live relay.
-                if foreground, !Task.isCancelled, generation == self.connectionGeneration { self.recoveryRevision += 1 }
-                return
+            if debounce {
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
             }
-            self.requestRealtimeRecovery()
+            guard let self else { return }
+            defer { if !Task.isCancelled { self.networkRecoveryTask = nil } }
+            @MainActor func current() -> Bool {
+                !Task.isCancelled && self.connected && self.networkAvailable && self.recoveryBlockedMessage == nil
+                    && generation == self.connectionGeneration
+            }
+            guard current() else { return }
+            if let path, self.usesCloudRoute == path.isLocalCandidate, await self.tryAlternateRoute() { return }
+            guard current() else { return }
+            if let pulse = self.lastRealtimePulseAt, pulse >= started, self.hasRecentRealtimePulse { return }
+
+            if let target = self.cloudTargetMacID, let client = self.cloudClient, let transport = self.cachedTransport {
+                do {
+                    // Use this exact relay. transport() could silently open a replacement.
+                    try await self.verifyRelay(transport, target: target, timeout: 2)
+                    guard current(), self.cloudClient === client else { return }
+                    if self.hasRecentRealtimePulse { return }
+                } catch {
+                    guard current(), self.cloudClient === client else { return }
+                    if self.stopRecoveryIfUnauthorized(error) {
+                        self.invalidateRealtimeTransport()
+                        self.recoveryRevision += 1
+                        return
+                    }
+                    if let pulse = self.lastRealtimePulseAt, pulse >= started, self.hasRecentRealtimePulse { return }
+                    self.streamInterrupted = true
+                    self.requestRealtimeRecovery()
+                    return
+                }
+            }
+            // Reopen only the subscription. transport() joins any existing channel recovery.
+            self.recoveryRevision += 1
         }
     }
 
@@ -763,17 +803,21 @@ final class PadConnection {
     /// One candidate per target. The existing transport stays live until the
     /// identity probe succeeds. Subscriptions restart only after committing.
     func tryAlternateRoute() async -> Bool {
-        guard !additionalHost, connected, !busy, !manuallyDisconnected, networkAvailable,
+        guard !Task.isCancelled, !additionalHost, connected, !busy, !manuallyDisconnected, networkAvailable,
               recoveryBlockedMessage == nil, alternateRouteIssue == nil, let saved = credentials,
               let target = storedTarget(for: saved) else { return false }
         let generation = connectionGeneration, auth = cloudAuthGeneration
         // A committed route can still be closing the previous relay. Only share
         // a probe that started from the same connection.
-        if let switchingRoute, switchingRoute.generation == generation { return await switchingRoute.task.value }
+        if let switchingRoute, switchingRoute.generation == generation {
+            if switchingRoute.target == target.id { return await switchingRoute.task.value }
+            switchingRoute.task.cancel()
+        }
         let toLAN = usesCloudRoute
         if toLAN, let path = lastNetworkPath, path.interfaces == "cellular" { return false }
         let task = Task { @MainActor in
             do {
+                try Task.checkCancellation()
                 if toLAN {
                     try await self.resumeLocalRoute(saved, target: target.id, generation: generation, auth: auth)
                 } else {
@@ -789,7 +833,7 @@ final class PadConnection {
                 return false
             }
         }
-        switchingRoute = (generation, task)
+        switchingRoute = (generation, target.id, task)
         let result = await task.value
         if switchingRoute?.task == task { switchingRoute = nil }
         return result
@@ -818,7 +862,8 @@ final class PadConnection {
         try Task.checkCancellation()
         guard connectionGeneration == generation, cloudAuthGeneration == auth,
               identity.cloudMacID == nil || identity.cloudMacID == target,
-              connected, storedTarget(for: saved)?.id == target else { throw CancellationError() }
+              connected, networkAvailable, recoveryBlockedMessage == nil,
+              storedTarget(for: saved)?.id == target else { throw CancellationError() }
         let previous = cloudClient
         connectionGeneration = UUID()
         cloudRecoveryTask?.cancel(); cloudRecoveryTask = nil
@@ -850,6 +895,7 @@ final class PadConnection {
     func invalidateRealtimeTransport() {
         Self.recoveryLog.info("Transport invalidated: generation=\(self.connectionGeneration, privacy: .public) hadCloudClient=\(self.cloudClient != nil) recovering=\(self.cloudRecoveryTask != nil)")
         connectionGeneration = UUID()
+        networkRecoveryTask?.cancel(); networkRecoveryTask = nil
         switchingRoute?.task.cancel(); switchingRoute = nil
         cloudRecoveryTask?.cancel(); cloudRecoveryTask = nil
         let previous = cloudClient
@@ -916,7 +962,7 @@ final class PadConnection {
         return alternateRouteIssue ?? PadL10n("设备连接失败，正在自动重试。")
     }
 
-    static func recoveryDelay(failures: Int, jitter: Double = 1) -> Duration {
+    nonisolated static func recoveryDelay(failures: Int, jitter: Double = 1) -> Duration {
         .seconds(min(15, Double(1 << min(max(0, failures - 1), 4)) * jitter))
     }
 
@@ -1399,7 +1445,6 @@ final class PadConnection {
         connected = false
         sharedHosts = []
         pageBinding.retire()
-        networkRecoveryTask?.cancel(); networkRecoveryTask = nil
         invalidateRealtimeTransport()
         cloudTargetMacID = nil
         connectedCloudMacID = nil
@@ -1505,7 +1550,7 @@ final class PadConnection {
             }
             try Task.checkCancellation()
             guard authGeneration == cloudAuthGeneration, expectedConnectionGeneration == connectionGeneration,
-                  !removedCloudDeviceIDs.contains(mac.id) else { throw CancellationError() }
+                  networkAvailable, !removedCloudDeviceIDs.contains(mac.id) else { throw CancellationError() }
             let previous = cloudClient
             connectionGeneration = UUID()
             cloudRecoveryTask?.cancel(); cloudRecoveryTask = nil
@@ -2185,7 +2230,13 @@ final class PadConnection {
                 return cachedTransport
             }
             guard generation == connectionGeneration else { throw CancellationError() }
-            if cloudRecoveryTask == nil && cloudClient != nil { invalidateRealtimeTransport() }
+            if cloudRecoveryTask == nil && cloudClient != nil {
+                // A concurrent read can discover the dead channel while path
+                // recovery still owns the wake-up of a paused subscription.
+                let resumeSubscription = networkRecoveryTask != nil && streamInterrupted
+                invalidateRealtimeTransport()
+                if resumeSubscription { recoveryRevision += 1 }
+            }
             return try await recoverCloudTransport(to: target)
         }
         guard let endpoint, var credentials else { throw ClientConnectionError.invalidCredential }
@@ -2201,6 +2252,20 @@ final class PadConnection {
             cachedToken = credentials.accessToken
         }
         return cachedTransport!
+    }
+
+    private func verifyRelay(_ transport: BackendTransport, target: UUID, timeout: TimeInterval) async throws {
+        let api = ClientDeviceConnectionAPI(transport: transport)
+        guard let credentials else {
+            try await api.probeIdentity(timeout: timeout)
+            return
+        }
+        let identity = try await api.routeIdentity(timeout: timeout)
+        guard identity.deviceId == credentials.deviceId, identity.serverId == credentials.serverId,
+              identity.hostCertificate == nil || identity.hostCertificate == credentials.certificate,
+              identity.cloudMacID == nil || identity.cloudMacID == target else {
+            throw ClientServiceFailure(statusCode: 403, code: "DEVICE_IDENTITY_CONFLICT")
+        }
     }
 
     private func recoverCloudTransport(to target: UUID) async throws -> BackendTransport {
@@ -2223,17 +2288,7 @@ final class PadConnection {
                 }
                 do {
                     let transport = relay.transport()
-                    let api = ClientDeviceConnectionAPI(transport: transport)
-                    if let credentials {
-                        let identity = try await api.routeIdentity(timeout: 10)
-                        guard identity.deviceId == credentials.deviceId, identity.serverId == credentials.serverId,
-                              identity.hostCertificate == nil || identity.hostCertificate == credentials.certificate,
-                              identity.cloudMacID == nil || identity.cloudMacID == target else {
-                            throw ClientServiceFailure(statusCode: 403, code: "DEVICE_IDENTITY_CONFLICT")
-                        }
-                    } else {
-                        try await api.probeIdentity(timeout: 10)
-                    }
+                    try await verifyRelay(transport, target: target, timeout: 10)
                     try Task.checkCancellation()
                     guard connectionGeneration == generation, connected, cloudTargetMacID == target else { throw CancellationError() }
                     cloudClient = relay
@@ -2291,7 +2346,6 @@ final class PadConnection {
         connected = false
         sharedHosts = []
         pageBinding.retire()
-        networkRecoveryTask?.cancel(); networkRecoveryTask = nil
         invalidateRealtimeTransport()
         cloudTargetMacID = nil
         recoveryBlockedMessage = nil

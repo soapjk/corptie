@@ -2357,7 +2357,6 @@ final class PadWorkspace {
     var liveStatus = "正在连接实时更新"
     var realtimeConnected = false
     var realtimeReconnectFailed = false
-    var lastRealtimePulseAt: Date?
     var realtimePausedAt: Date?
     private(set) var hasReceivedRealtimeState = false
     var messageRevision = 0

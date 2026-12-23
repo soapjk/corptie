@@ -237,7 +237,6 @@ struct PadDeviceRuntime: View {
             .onChange(of: scenePhase) {
                 workspace.messageDeliverySceneChanged(active: scenePhase == .active, connection: connection)
                 if scenePhase == .active {
-                    workspace.prepareForegroundRealtime()
                     connection.recoverOnForeground()
                 }
                 else { source.controls.pause(); workspace.cleanup.cancelUnsent() }
@@ -2345,9 +2344,8 @@ struct PadHostProjectWorkspace: View {
         .onChange(of: scenePhase) {
             workspace.messageDeliverySceneChanged(active: scenePhase == .active, connection: connection)
             if scenePhase == .active {
-                    workspace.prepareForegroundRealtime()
-                    connection.recoverOnForeground()
-                }
+                connection.recoverOnForeground()
+            }
             else { controls.pause() }
         }
         .task { await connection.monitorNetwork() }
