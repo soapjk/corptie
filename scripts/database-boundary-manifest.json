@@ -18,6 +18,8 @@
     "apps/backend/src/dsh-adapter/web-dist"
   ],
   "mainEntrypoints": [
+    "apps/backend/src/windows-host.mjs",
+    "apps/backend/src/windows-workspace.mjs",
     "apps/backend/src/server.mjs"
   ],
   "databaseModules": [

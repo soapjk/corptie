@@ -4,6 +4,16 @@
 :is(.manage aside,.panel-picker) .segmented button {padding-inline:5px}
 .manage>.boundary {grid-column:2;grid-row:1}
 .manage main {grid-column:3;grid-row:1;overflow:auto;container-type:inline-size;min-width:0}
+.preference-form {display:grid;min-width:0;gap:12px;border:1px solid var(--line);border-radius:12px;padding:16px;margin:14px 0;background:var(--column)}
+.preference-form label:not(.navigation-labels) {display:grid;gap:6px;min-width:0}
+.preference-form input:not([type=checkbox]),.preference-form textarea,.memory-row textarea {width:100%;min-width:0;padding:8px;border:1px solid var(--line);border-radius:6px;color:inherit;background:transparent;font:inherit}
+.preference-form textarea,.memory-row textarea {resize:vertical}
+.preference-form :is(input,textarea):focus-visible,.memory-row textarea:focus-visible,.ability-option:focus-within {background:var(--selection);outline:none}
+.preference-form>button {justify-self:end}
+.memory-row p {white-space:pre-wrap;overflow-wrap:anywhere}
+.ability-option {display:flex;align-items:center;gap:6px;min-height:28px;padding:3px;border-radius:5px;cursor:pointer}
+.ability-option>span {flex:1;min-width:0;overflow-wrap:anywhere}
+.ability-option input {flex:none}
 .settings-body {max-width:800px;padding:0 30px 42px;margin:0 auto}
 .settings-body h1 {min-height:42px;font-size:16px;padding:10px 0;margin:0 0 8px;overflow-wrap:anywhere;-webkit-app-region:drag}
 .settings-body .caption,.settings-body>.warning {margin:12px 5px}

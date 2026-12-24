@@ -540,7 +540,7 @@ try {
     assert.equal(await composer.inputValue(), '切换模型后，保留这条草稿')
     await p.locator('.tools .model').filter({hasText:'轻量演示'}).waitFor()
     const next = app.waitForEvent('window', {timeout:6000})
-    await click(p, '打开会话悬浮窗')
+    await click(p, '开启悬浮窗')
     const floating = await next
     watch(floating)
     await floating.locator('.tools .model').filter({hasText:'轻量演示'}).waitFor()
@@ -555,7 +555,7 @@ try {
   await scenario('windows', async p => {
     await openThread(p, '桌面工作台布局')
     const next = app.waitForEvent('window', {timeout: 6000})
-    await click(p, '打开会话悬浮窗')
+    await click(p, '开启悬浮窗')
     const floating = await next
     watch(floating)
     await wait(floating, '.floating .composer')
@@ -777,7 +777,7 @@ try {
     await action('取消置顶')
     await show(title)
     const next = app.waitForEvent('window',{timeout:6000})
-    await action('打开会话悬浮窗')
+    await action('开启悬浮窗')
     const win = await next
     watch(win)
     await wait(win,'.floating .composer')
@@ -788,6 +788,7 @@ try {
     await assert.rejects(win.evaluate(() => window.desktop.inspect('corptie-3')),/DENIED/)
     assert.ok(await win.locator('.tools').evaluate(node => node.scrollWidth <= node.clientWidth + 1))
     await show(title)
+    await p.getByRole('menuitem', {name: '关闭悬浮窗', exact: true}).waitFor()
     await action('重命名')
     const dialog = p.getByRole('dialog')
     await dialog.getByRole('textbox').fill('输入框已更新')

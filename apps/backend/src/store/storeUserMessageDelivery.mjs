@@ -1,4 +1,5 @@
-import { isUserConversation } from "../application/conversationMessage.mjs";
+import { createSessionAbilityDomain } from "./sessionAbilityDomain.mjs";
+import { isUserConversation, hasAbilityMention, assertAbilityMentionSource } from "../application/conversationMessage.mjs";
 import { fileDisplayText } from "../application/conversationFile.mjs";
 import { attachmentPin, managedImagePin } from "../application/attachmentPin.mjs";
 import { directUserMessageEvidenceForEvent } from "../application/directUserMessageEvidence.mjs";
@@ -85,6 +86,13 @@ export function createUserMessageDelivery(store, {
       return {inserted:false,delivery:previous,...(includeMessage && { message: store.getSessionItem(sessionId, messageId) }),task,outbox:null};
     }
     if (guard.denied) throw attachmentDenied();
+    // Only a fresh authenticated admission may change grants. Commit the
+    // activation with the delivery so a duplicate or rollback cannot enable it.
+    let abilityReceipt;
+    if (hasAbilityMention(content)) {
+      assertAbilityMentionSource({ kind: "user", source });
+      abilityReceipt = createSessionAbilityDomain(store).activateSessionAbilityMentions(sessionId, content.mentions);
+    }
     if (source.clientReceipt) {
       const receipt = source.clientReceipt;
       store.db.run(`INSERT INTO client_message_receipts
@@ -110,7 +118,7 @@ export function createUserMessageDelivery(store, {
       priority,
       text,
       source: { ...source, messageId, deliveryId,
-        ...((content?.images?.length || content?.audio || content?.files?.length) && !source.messageContent ? {messageContent:content} : {}),
+        ...((content?.images?.length || content?.audio || content?.files?.length || content?.mentions?.length) && !source.messageContent ? {messageContent:content} : {}),
         ...(dispatchStartedAt && { runtimeDispatchAttempted: true }) },
       localVisibility: "normal",
       createdAt
@@ -178,6 +186,7 @@ export function createUserMessageDelivery(store, {
     return {
       inserted,
       delivery: existing,
+      ...(abilityReceipt && { abilityReceipt }),
       ...(includeMessage && { message: store.getSessionItem(sessionId, messageId) }),
       task: work,
       ...(dispatchStartedAt && { directUserIntentContext }),

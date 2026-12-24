@@ -1,5 +1,6 @@
 import { X509Certificate } from 'node:crypto'
 import { request, type RequestOptions } from 'node:https'
+import { request as loopbackRequest } from 'node:http'
 import { isIP } from 'node:net'
 import { z } from 'zod'
 import WebSocket from 'ws'
@@ -62,22 +63,30 @@ export class Connection {
   private readonly controller = new AbortController()
   constructor(readonly origin: string, private readonly tls: ReturnType<typeof decodeInvite>['tls'],
     private readonly relay?: { gateway: Connection; grant: Grant }) {}
-  get serverID() { return this.auth?.serverId }
+  private desktop?: { serverId: string; token: string }
+  static local(port: number, serverId: string, secret: string) {
+    const connection = new Connection('http://127.0.0.1:' + z.int().min(1).max(65535).parse(port), {})
+    connection.desktop = { serverId: identifier.parse(serverId), token: token.parse(secret) }
+    return connection
+  }
+  get local(): boolean { return !!this.desktop || !!this.relay?.gateway.desktop }
+  get serverID() { return this.desktop?.serverId ?? this.auth?.serverId }
   async discover() {
     const id = this.serverID
     if (!id || this.relay) throw new Error('AUTH_REQUIRED')
     return grants(await this.call('hosts'), id)
   }
   workspace(grant: Grant) {
-    if (this.relay || !this.auth) throw new Error('DENIED')
+    if (this.relay || !(this.auth || this.desktop)) throw new Error('DENIED')
     return new Connection(this.origin, this.tls, { gateway: this, grant })
   }
   private get prefix() { return this.relay ? '/client/v1/hosts/' + this.relay.grant.hostId + '/api' : '' }
   private get principalHeader(): Record<string, string> {
     const principal = this.relay?.grant.principalId
-    return principal ? { 'X-Corptie-Host-Principal': principal } : {}
+    return { ...(this.local && { 'X-Corptie-Local-Client': 'desktop' }),
+      ...(principal && { 'X-Corptie-Host-Principal': principal }) }
   }
-  close() { this.controller.abort(); this.auth = undefined }
+  close() { this.controller.abort(); this.auth = this.desktop = undefined }
   private json(path: string, body?: unknown, access?: string) {
     return this.read(path, body, access, bytes => JSON.parse(bytes.toString('utf8')) as unknown)
   }
@@ -98,6 +107,9 @@ export class Connection {
     }, audio ? 'audio' : 'image')
   }
   async uploadChunk(path: string, body: unknown) {
+    return this.put(path, body)
+  }
+  async put(path: string, body: unknown) {
     return this.read(path, body, await this.access(), bytes => JSON.parse(bytes.toString('utf8')) as unknown, false, 'PUT')
   }
   private read<T>(path: string, body: unknown, access: string | undefined,
@@ -106,7 +118,7 @@ export class Connection {
       throw new Error('CAPABILITY_UNSUPPORTED')
     const payload = body === undefined ? undefined : Buffer.from(JSON.stringify(body))
     return new Promise((resolve, reject) => {
-      const req = request(this.origin + this.prefix + '/client/v1/' + path, {
+      const req = (this.local ? loopbackRequest : request)(this.origin + this.prefix + '/client/v1/' + path, {
         ...this.tls, agent: false,
         signal: AbortSignal.any([this.controller.signal, AbortSignal.timeout(20000)]),
         method: method ?? (payload ? 'POST' : 'GET'),
@@ -154,6 +166,7 @@ export class Connection {
   private async access(): Promise<string> {
     if (this.controller.signal.aborted) throw new Error('TARGET_CHANGED')
     if (this.relay) return this.relay.gateway.access()
+    if (this.desktop) return this.desktop.token
     const old = this.auth
     if (!old || this.controller.signal.aborted) throw new Error('AUTH_REQUIRED')
     if (old.accessExpiresAt <= Date.now() + 45000) {
@@ -177,7 +190,7 @@ export class Connection {
     if (this.relay && !this.relay.grant.principalId) throw new Error('CAPABILITY_UNSUPPORTED')
     const authorization = 'Bearer ' + await this.access()
     return new Promise<void>((resolve, reject) => {
-      const req = request(this.origin + this.prefix + '/client/v1/events', {
+      const req = (this.local ? loopbackRequest : request)(this.origin + this.prefix + '/client/v1/events', {
         ...this.tls, agent: false, signal: AbortSignal.any([signal, this.controller.signal]),
         headers: { ...this.principalHeader, Authorization: authorization, Accept: 'text/event-stream' }
       }, res => {
@@ -214,7 +227,7 @@ export class Connection {
     if (this.relay && !this.relay.grant.principalId) throw new Error('CAPABILITY_UNSUPPORTED')
     const authorization = 'Bearer ' + await this.access()
     if (this.controller.signal.aborted) throw new Error('TARGET_CHANGED')
-    return new WebSocket(this.origin.replace('https:', 'wss:') + (this.relay ? this.prefix + '/session-sync' : '/api/session-sync'), 'corptie.session.v1', {
+    return new WebSocket(this.origin.replace(/^http/, 'ws') + (this.relay ? this.prefix + '/session-sync' : '/api/session-sync'), 'corptie.session.v1', {
       ...this.tls, headers: { authorization, ...this.principalHeader }, handshakeTimeout: 10000, maxPayload: 10 * 1024 * 1024,
       perMessageDeflate: false, followRedirects: false
     })

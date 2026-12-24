@@ -1,26 +1,17 @@
+import { safeFiles, markExecutable } from "./system/files.mjs";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
-import { close, fstat, read as readDescriptor, fchmod } from "node:fs";
+import { close, fstat, read as readDescriptor } from "node:fs";
 import { promisify } from "node:util";
-import { createRequire } from "node:module";
 import { isAbsolute, join, resolve } from "node:path";
 import { gitScalarOutput } from "../utils/gitScalarOutput.mjs";
 
-const require = createRequire(import.meta.url);
 const scopes = new Set(["projectShared", "worktreeLocal"]);
 const probes = [".gitignore", "toolset.json", "scripts/probe", "runtime/probe", "artifacts/probe", "tasks/probe", "sessions/probe"]
   .map(path => `.corptie/${path}`);
 const failure = (code, message) => Object.assign(new Error(message), { code, statusCode: 409, status: 409 });
 const digest = value => createHash("sha256").update(value).digest("hex");
-
-function native() {
-  const bridge = require("../../native/corptie_native.node");
-  if (typeof bridge.localStateDirectory !== "function" || typeof bridge.rollbackLocalStateDirectory !== "function") {
-    throw failure("LOCAL_STATE_NATIVE_UNAVAILABLE", "Rebuild the native local-directory safety bridge.");
-  }
-  return bridge;
-}
 
 async function git(root, args, input = null) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
@@ -54,7 +45,7 @@ async function context(root, scope) {
 }
 
 function read(bound, create = false, expected = null, adoptIgnoredExisting = false) {
-  const result = native().localStateDirectory(bound.root, create, bound.rootDevice, bound.rootInode,
+  const result = safeFiles().localStateDirectory(bound.root, create, bound.rootDevice, bound.rootInode,
     expected?.directoryDevice, expected?.directoryInode, adoptIgnoredExisting);
   if (result.errorCode) {
     const error = failure(result.errorCode, `Cannot safely prepare .corptie (${result.errorCode}). Check for symbolic links, wrong types, permissions, existing content and ignore rules.`);
@@ -139,7 +130,7 @@ export async function verifyRepositoryLocalState(receipt) {
 }
 
 export function rollbackRepositoryLocalState(receipt) {
-  const result = native().rollbackLocalStateDirectory(receipt.root, receipt.nativeReceipt);
+  const result = safeFiles().rollbackLocalStateDirectory(receipt.root, receipt.nativeReceipt);
   if (result.errorCode) throw failure(result.errorCode, "Local directory cleanup could not be proved safe; retained data requires inspection.");
   return { retained: result.retained };
 }
@@ -149,7 +140,7 @@ export function writeProjectLocalFile(receipt, path, content) {
       || path.split("/").some(part => !part || [".", "..", ".git", ".gitignore"].includes(part.toLowerCase()))) {
     throw failure("LOCAL_STATE_PATH_INVALID", "Use a safe local-state-relative path, excluding Git control files.");
   }
-  const bridge = native();
+  const bridge = safeFiles();
   if (typeof bridge.writeLocalStateFile !== "function") throw failure("LOCAL_STATE_NATIVE_UNAVAILABLE", "Bound local file publication is unavailable.");
   try { return bridge.writeLocalStateFile(receipt.root, path, content, receipt.nativeReceipt); }
   catch (error) {
@@ -163,7 +154,7 @@ export async function readProjectLocalFile(receipt, path, { executable = false, 
   if (!path || path.includes("\\") || path.includes("\0") || path.split("/").some(part => !part || [".", "..", ".git"].includes(part.toLowerCase()))) {
     throw failure("LOCAL_STATE_PATH_INVALID", "Unsafe local file path.");
   }
-  const fd = native().openLocalStateFile(receipt.root, path, receipt.nativeReceipt);
+  const fd = safeFiles().openLocalStateFile(receipt.root, path, receipt.nativeReceipt);
   try {
     const info = await promisify(fstat)(fd, { bigint: true });
     if (info.size > BigInt(maximumBytes)) throw failure("LOCAL_STATE_FILE_TOO_LARGE", "Local definition exceeds its size limit.");
@@ -179,7 +170,7 @@ export async function readProjectLocalFile(receipt, path, { executable = false, 
       throw failure("LOCAL_STATE_FILE_CHANGED", "Definition changed while reading.");
     }
     if (expectedContent && !content.equals(expectedContent)) throw failure("TOOLSET_SNAPSHOT_INVALID", "Existing snapshot content differs; it was not changed.");
-    if (executable) await promisify(fchmod)(fd, 0o500);
+    if (executable) await markExecutable(fd);
     return { content, executable: Boolean(info.mode & 0o111n) };
   } finally { await promisify(close)(fd); }
 }

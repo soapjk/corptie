@@ -1,3 +1,4 @@
+import { processObservationFromPs } from "../src/runtime/system/processes.mjs";
 import { createRuntimeAgentWorkQueue } from "../src/runtime/runtimeAgentWorkQueue.mjs";
 import { testWorkerAt } from "./helpers/testWorkerAt.mjs";
 import { SessionMailboxService } from "../src/application/sessionMailboxService.mjs";
@@ -12,7 +13,6 @@ import test from "node:test";
 import {
   executeConditionScript,
   ScheduledSessionTaskService,
-  processObservationFromPs
 } from "../src/application/scheduledSessionTaskService.mjs";
 import { createScheduledSessionRouteResolver } from "../src/application/scheduledSessionRoute.mjs";
 import { CollaborationCore } from "../src/collaboration/collaborationCore.mjs";

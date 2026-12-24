@@ -194,6 +194,7 @@ test("Windows probes use a fixed pinned subsystem, recheck server identity at co
   const fingerprint = (await f.service.inspectAlias(hostAlias)).keys[0].fingerprint;
   const input = { hostAlias, label: "Windows", verifyConnection: "yes", fingerprint };
   const run = f.service.run;
+  let readOnly = true;
   let serverId = "cf6c8154-bd10-4deb-821b-4b401b72201f";
   let mode = "valid";
   f.service.run = (bin, args, opts) => {
@@ -204,7 +205,7 @@ test("Windows probes use a fixed pinned subsystem, recheck server identity at co
     }
     if (mode === "bad") return { stdout: "unsupported version" };
     if (mode === "denied") throw Object.assign(new Error(), { code: 255, stderr: "permission denied" });
-    return { stdout: JSON.stringify({ protocol: "corptie-host-v1", serverId, platform: "win32", ok: true,
+    return { stdout: JSON.stringify({ protocol: "corptie-host-v1", serverId, platform: "win32", ok: true, readOnly,
       service: "corptie-backend", version: "1", storeReady: true, deviceGatewayReady: true, maintenance: false }) };
   };
   assert.deepEqual(await f.service.testConnection(input), { connected: true, serviceDetected: true });
@@ -220,6 +221,15 @@ test("Windows probes use a fixed pinned subsystem, recheck server identity at co
   const saved = await f.service.register(input);
   assert.equal(saved.windowsServerId, undefined);
   assert.equal((await f.service.resolve(saved.connectionId)).windowsServerId, serverId);
+  const directoryId = serverId;
+  readOnly = false;
+  await assert.rejects(f.service.register(input), { code: "SSH_HOST_IDENTITY_CHANGED" });
+  serverId = "cf6c8154-bd10-4deb-821b-4b401b72201f";
+  await f.service.testConnection(input);
+  const execution = await f.service.register(input);
+  assert.notEqual(execution.hostIdentity, saved.hostIdentity);
+  assert.equal((await f.service.resolve(execution.connectionId)).windowsServerId, serverId);
+  assert.equal((await f.service.resolve(saved.connectionId)).windowsServerId, directoryId);
 });
 
 test("fresh command resolution distinguishes an offline key lookup from a changed pin without launching SSH", async t => {

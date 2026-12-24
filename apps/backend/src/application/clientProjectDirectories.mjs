@@ -7,6 +7,7 @@ import { inspectGitWorkspace } from "../utils/gitWorktreeInventory.mjs";
 const settingsKey = "client-project-directory-roots";
 
 export async function projectDirectoryRoots(store, identity) {
+  if (store?.hostDirectories && identity?.desktopOwner) return [homedir()];
   if (store?.hostDirectories) return store.hostDirectories.roots;
   if (identity?.sshWorkspace) return [parse(homedir()).root];
   const settings = await store?.getRuntimeState?.(settingsKey);
@@ -29,6 +30,7 @@ async function existingDirectory(path) {
 }
 
 export async function saveProjectDirectoryRoots(store, roots, revalidate) {
+  if (store?.hostDirectories) throw deviceError("DIRECTORY_ACCESS_DENIED", 403);
   if (!Array.isArray(roots) || !roots.length || roots.length > 64) throw deviceError("INVALID_DIRECTORY", 400);
   const canonical = [...new Set(await Promise.all(roots.map(existingDirectory)))];
   revalidate();
@@ -42,9 +44,9 @@ function contains(root, canonical) {
 }
 
 export async function resolveProjectDirectory(path, store, identity) {
-  if (store?.hostDirectories) return store.hostDirectories.resolve(path).catch(directoryError);
+  if (store?.hostDirectories && !identity?.desktopOwner) return store.hostDirectories.resolve(path).catch(directoryError);
   // Start at the SSH account's home and allow navigation up to the filesystem root.
-  if (identity?.sshWorkspace) {
+  if (identity?.sshWorkspace || (store?.hostDirectories && identity?.desktopOwner)) {
     const canonical = await existingDirectory(path ?? homedir());
     const parent = dirname(canonical);
     return { path: canonical, parent: parent === canonical ? null : parent };
@@ -100,7 +102,9 @@ export async function browseProjectDirectory(path, store, identity, { checkProje
     const after = await resolveProjectDirectory(current.path, store, identity);
     if (after.identity !== current.identity || after.path !== current.path) throw deviceError("DIRECTORY_ACCESS_DENIED", 403);
     const format = store.hostDirectories.display;
-    return { schemaVersion: 1, path: format(current.path), parent: format(current.parent), directories: directories.sort() };
+    if (restriction?.mainPath) restriction.mainPath = format(restriction.mainPath);
+    return { schemaVersion: 1, path: format(current.path), parent: format(current.parent), directories: directories.sort(),
+      ...(restriction && { gitRestriction: restriction }) };
   }
   return { schemaVersion: 1, ...current, directories: directories.sort(),
     ...(restriction && { gitRestriction: restriction }) };

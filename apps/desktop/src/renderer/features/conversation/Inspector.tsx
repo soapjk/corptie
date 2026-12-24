@@ -1,7 +1,7 @@
 import { memo, useState } from 'react'
 import { ChevronDown, Copy, FileText, GitBranch, RefreshCw } from 'lucide-react'
-import type { Files } from '../../../bridge/api'
-import { IconButton, Status, useLoad } from '../../ui/common'
+import type { Ability, Files } from '../../../bridge/api'
+import { explain, Field, IconButton, Status, useLoad } from '../../ui/common'
 
 function FileList({ id, first }: { id: string; first: Files }) {
   const [files, set] = useState(first)
@@ -21,6 +21,33 @@ function FileList({ id, first }: { id: string; first: Files }) {
     {files.items.map((f, i) => <span className="detail-file" key={i}><FileText size={13}/>{f.title}
       {f.version && <small>v{f.version}</small>}</span>)}
     {files.next && <button disabled={loading} onClick={more}><ChevronDown size={14}/>{error ? '加载失败，重试' : '加载更多'}</button>}
+  </section>
+}
+
+function AbilityPanel({ id, initial, revision }: { id: string; initial: Ability[]; revision?: number }) {
+  const [state, set] = useState({ abilities: initial, resourceVersion: revision })
+  const [busy, working] = useState(false)
+  const [error, fail] = useState('')
+  const [query, search] = useState('')
+  const rows = state.abilities.filter(a => a.name.toLowerCase().includes(query.trim().toLowerCase()))
+  async function toggle({ id: target, kind, disabled }: Ability) {
+    if (busy || state.resourceVersion == null) return
+    working(true)
+    fail('')
+    try {
+      set(await window.desktop.changeAbility(id, { id: target, kind, disabled: !disabled, expectedResourceVersion: state.resourceVersion }))
+    } catch (e) { fail(explain(e)) } finally { working(false) }
+  }
+  return <section><h3>会话能力</h3>
+    {revision != null && <small>开启后从下一轮生效，关闭后立即限制调用。</small>}
+    {initial.length > 8 && <Field label="搜索技能或 MCP" value={query} onChange={search}/>}
+    {error && <p className="warning" role="alert">{error}</p>}
+    {rows.map(a => <label className="ability-option" key={a.kind + a.id}>
+      <span>{a.kind === 'skill' ? '技能' : 'MCP'} · {a.name}{!a.available && '（主机未启用）'}</span>
+      <input type="checkbox" role="switch" checked={a.available && !a.disabled}
+        disabled={revision == null || busy || !a.available} onChange={() => void toggle(a)}/>
+    </label>)}
+    {!rows.length && <span>{query ? '没有匹配的能力' : '主机没有可用技能或 MCP'}</span>}
   </section>
 }
 
@@ -50,11 +77,7 @@ export const Inspector = memo(function Inspector({ id }: { id: string }) {
       {value.files && <FileList key={version} id={id} first={value.files}/>}
       {!!value.schedules?.length && <section><h3>计划</h3>{value.schedules.map((s,i) => <span key={i}>
         {s.name}{s.next && Number.isFinite(Date.parse(s.next)) && <small> · {new Date(s.next).toLocaleString()}</small>}</span>)}</section>}
-      {value.abilities && <section><h3>会话能力</h3>
-        {value.abilities.filter(a => a.available && !a.disabled).map(a =>
-          <span key={a.kind + a.id}>{a.kind === 'skill' ? '技能' : 'MCP'} · {a.name}</span>)}
-        {!value.abilities.some(a => a.available && !a.disabled) && <span>未启用技能或 MCP</span>}
-      </section>}
+      {value.abilities && <AbilityPanel key={id + '/' + version} id={id} initial={value.abilities} revision={value.abilityVersion}/>}
       {!!value.missing.length && <p className="warning" role="status">{value.missing.join('、')}暂时无法读取。</p>}
     </>}
   </>

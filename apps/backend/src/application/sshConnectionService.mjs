@@ -122,7 +122,7 @@ export class SshConnectionService {
     }
     try {
       const health = parseWindowsHealth(result.stdout);
-      return { serviceDetected: true, windowsServerId: health.serverId };
+      return { serviceDetected: true, windowsServerId: health.serverId, execution: !health.readOnly };
     } catch {
       throw failure("SSH_HOST_PROTOCOL_INVALID", "Windows 主机响应无效，请检查版本，并用 SSH 登录账户运行 Windows 主机 Enable 配置目录。");
     }
@@ -134,7 +134,8 @@ export class SshConnectionService {
     hostAlias = inspected.hostAlias;
     const key = inspected.keys.find((candidate) => candidate.fingerprint === fingerprint);
     if (!key) throw failure("SSH_HOST_KEY_CHANGED", "The reviewed host key is no longer present in known_hosts.");
-    const hostIdentity = `ssh-host:${hash(JSON.stringify([inspected.target.hostname, inspected.target.port, inspected.target.user, key.fingerprint]))}`;
+    const host = [inspected.target.hostname, inspected.target.port, inspected.target.user, key.fingerprint];
+    const reviewKey = JSON.stringify(host);
     const id = randomUUID();
     const credentialRef = `ssh-credential:${id}`;
     const hostKeyAlias = `corptie-${id}`;
@@ -148,22 +149,28 @@ export class SshConnectionService {
     const pinned = `${hostKeyAlias} ${key.algorithm} ${key.publicKey}\n`;
     try {
       await writeFile(pinnedPath, pinned, { flag: "wx", mode: 0o600 });
-      let windowsServerId;
+      let windowsServerId, execution = false;
       if (testOnly || command || verifyConnection === "yes") {
         const result = await this.#probe({ configPath: command ? "/dev/null" : this.configPath,
           knownHostsPath: pinnedPath, hostKeyAlias, hostAlias,
           options: command ? parseConnectionCommand(command).options : [] }, testOnly);
         windowsServerId = result.windowsServerId;
+        execution = result.execution === true;
         if (testOnly) {
           if (this.reviewedHosts.size >= 100) this.reviewedHosts.delete(this.reviewedHosts.keys().next().value);
-          this.reviewedHosts.set(hostIdentity, { windowsServerId, expires: Date.now() + 300_000 });
+          this.reviewedHosts.set(reviewKey, { windowsServerId, execution, expires: Date.now() + 300_000 });
           return { connected: true, serviceDetected: result.serviceDetected };
         }
-        const review = this.reviewedHosts.get(hostIdentity);
-        if (review && review.expires > Date.now() && review.windowsServerId !== windowsServerId) {
+        const review = this.reviewedHosts.get(reviewKey);
+        if (review && review.expires > Date.now() && (review.windowsServerId !== windowsServerId || review.execution !== execution)) {
           throw failure("SSH_HOST_IDENTITY_CHANGED", "测试后主机标识已变化，请重新测试连接。");
         }
       }
+      // The repository deduplicates on hostIdentity. A saved directory grant
+      // keeps its existing identity while the interactive endpoint has its own
+      // pin, even with the same SSH user, host key and port.
+      const identity = execution ? JSON.stringify([...host, "workspace"]) : reviewKey;
+      const hostIdentity = "ssh-host:" + hash(identity);
       await writeFile(referencePath, JSON.stringify({ version: 1, hostAlias, hostKeyAlias, hostIdentity,
         command, windowsServerId, scanned: inspected.scanned, target: inspected.target, configPath: command ? "/dev/null" : this.configPath, knownHostsPath: this.knownHostsPath, pinnedHash: hash(pinned) }), { flag: "wx", mode: 0o600 });
       const connection = await this.repository.registerConnection({ connectionId: `ssh-connection:${id}`, label: label.trim(),

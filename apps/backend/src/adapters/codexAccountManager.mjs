@@ -1,3 +1,4 @@
+import { isAbsoluteWorkspacePath } from "../utils/workspacePaths.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile, rename, rm, realpath, lstat } from "node:fs/promises";
 import { basename, dirname, join, sep } from "node:path";
@@ -324,7 +325,7 @@ export class CodexAccountManager {
 
   async importCredential(input) {
     if (!input.source || !this.sourceKinds.includes(input.source.kind) || typeof input.source.path !== "string"
-      || !input.source.path.startsWith("/") || /[\0\r\n]/.test(input.source.path)) throw fail("CODEX_ACCOUNT_SOURCE_INVALID", "请选择支持的凭证来源和绝对路径。");
+      || !isAbsoluteWorkspacePath(input.source.path) || /[\0\r\n]/.test(input.source.path)) throw fail("CODEX_ACCOUNT_SOURCE_INVALID", "请选择支持的凭证来源和绝对路径。");
     let source;
     try { source = await this.readSource(input.source); } catch { throw fail("CODEX_ACCOUNT_SOURCE_UNAVAILABLE", "无法读取所选凭证，请检查路径、格式及系统钥匙串授权。"); }
     if (!source) throw fail("CODEX_ACCOUNT_SOURCE_UNAVAILABLE", "未找到已有凭证，请先登录官方工具或选择其他来源。");

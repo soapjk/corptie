@@ -28,7 +28,7 @@ export function startClientDeviceGateway({
   sessionApplicationService, projectSessionStartApplicationService, chatResourceService, launchAgentSession,
   decorateSessionForClient, readSessionUsage, getGatewayUsage, setWorkerSessionArchivedForEntityRoutes,
   restartWorkerSessionForEntityRoutes, taskDeletionService, clearProjectAvatarFile,
-  createAndStartWorkerSession, getClientDeviceGateway, onReady,
+  createAndStartWorkerSession, getClientDeviceGateway, onReady, onError,
   warmMessageSession = null, liveToolItems = null, sessionPreparations = null, detailActionService = null, detailWritesAllowed = false, sessionAbilityPreferences = null
 }) {
   const startDeviceAccess = process.env.CORPTIE_REMOTE_ACCESS === "1" ? startConfiguredDeviceGateway : createDeviceSetup;
@@ -296,6 +296,6 @@ export function startClientDeviceGateway({
       },
       readSession: (id, options) => options ? messageStore.getSessionReferenceData(id, options)
         : messageStore.getSessionReferenceData(id) }) })
-    .then(gateway => { onReady(gateway); })
-    .catch(() => console.error("[client-devices] remote gateway unavailable; check explicit TLS configuration"));
+    .then(gateway => onReady(gateway))
+    .catch(onError ?? (() => console.error("[client-devices] remote gateway unavailable; check explicit TLS configuration")));
 }

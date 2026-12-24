@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { createHash, createPrivateKey, generateKeyPairSync, sign } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { cp, copyFile, link, mkdir, mkdtemp, open, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { copyBackendPayload } from "../apps/backend/scripts/backend-payload.mjs";
+import { copyFile, link, mkdir, mkdtemp, open, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -72,10 +73,7 @@ async function buildLinuxArchive(output, build) {
     run("cargo", ["build", "--release", "--locked"], native);
     await copyFile(join(native, "target/release/libcorptie_native.so"), join(native, "corptie_native.node"));
     await verifyNativeDatabaseDependencies(native);
-    for (const path of ["src", "scripts", "resources", "package.json", "package-lock.json",
-      "node_modules", "native/corptie_native.node"]) {
-      await cp(join(source, path), join(dest, path), { recursive: true, dereference: true });
-    }
+    await copyBackendPayload(source, dest);
     await copyFile(process.execPath, join(stage, "node"));
     await stamp(dest, { build });
     run(join(stage, "node"), [join(root, "scripts/check-database-upgrades.mjs"), "--package", dest], dest);

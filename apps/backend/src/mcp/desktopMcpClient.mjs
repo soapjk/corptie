@@ -8,6 +8,9 @@ import { prepareComputerUseBridge, computerUseBridgeFingerprint } from "../appli
 import { prepareBuiltinComputerUse, computerUseEngineFingerprint } from "../application/computerUseEngine.mjs";
 import { isBuiltinComputerUseConfig } from "../application/computerUseGatewayPolicy.mjs";
 import { BROWSER_CONTEXT_META } from "../application/browserAccessHost.mjs";
+import { ownedProcessOptions } from "../runtime/system/processes.mjs";
+import { desktopRuntime } from "../runtime/system/desktop.mjs";
+import { nativeDesktopProtocol } from "./nativeDesktopProtocol.mjs";
 
 const exec = promisify(execFile);
 async function waitForExit(exited, ms) {
@@ -25,7 +28,7 @@ export class DesktopStdioTransport {
   async start() {
     if (this.process) throw new Error("Transport already started.");
     const p = this.process = spawn(this.config.command, this.config.args ?? [], {
-      cwd: this.config.cwd, env: this.config.env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+      cwd: this.config.cwd, env: this.config.env, ...ownedProcessOptions, stdio: ["pipe", "pipe", "pipe"] });
     this.exited = new Promise(resolve => p.once("close", () => { this.onclose?.(); resolve(); }));
     p.on("error", e => this.onerror?.(e));
     p.stdin.on("error", e => { if (e.code !== "EPIPE") this.onerror?.(e); });
@@ -52,6 +55,13 @@ export class DesktopStdioTransport {
   async #close() {
     const p = this.process;
     if (!p) return;
+    const { closeWorker } = desktopRuntime();
+    if (closeWorker) {
+      await closeWorker(p, this.exited, waitForExit, this.graceMs);
+      this.buffer.clear();
+      this.closed = true;
+      return;
+    }
     // Preserve ownership across retries, including descendants reparented after
     // the MCP root exits. A failed snapshot is never treated as an empty table.
     if (!this.owned) {
@@ -125,12 +135,16 @@ export async function connectDesktopMcp(config, onElicitation, { prepare = isBui
   let connection, opening, instructions = "", closing;
   const facade = {
     getInstructions: () => instructions,
-    async listTools() { return (await ensure()).client.listTools(); },
+    async listTools() {
+      const active = await ensure();
+      return (active.protocol ?? active.client).listTools();
+    },
     async callTool(request, schema, options) {
       const active = await ensure();
       // Origin correlation remains in Corptie's invocation/audit context. The
       // published adapter manages its own native transport metadata.
       const context = options?.executionContext;
+      if (active.protocol) return active.protocol.callTool(request, schema, options);
       return active.client.callTool({ name: request.name, arguments: request.arguments,
         ...(context ? { _meta: { [BROWSER_CONTEXT_META]: {
           logicalSessionId: context.logicalSessionId, providerBindingId: context.providerBindingId, turnId: context.turnId
@@ -141,6 +155,7 @@ export async function connectDesktopMcp(config, onElicitation, { prepare = isBui
       closing = (async () => {
         const current = connection ?? await opening;
         if (!current) return;
+        if (!current.cleanupPending) await current.protocol?.endTurn();
         current.cleanupPending = true;
         await current.client.close();
         // SDK onclose clears its transport before our process verification can
@@ -156,7 +171,9 @@ export async function connectDesktopMcp(config, onElicitation, { prepare = isBui
     if (closing) await closing;
     if (connection?.cleanupPending) await facade.close();
     if (connection) {
-      if (connection.fingerprint === await fingerprint(config)) return connection;
+      const current = connection.config.observeDesktopRevision
+        ? await connection.config.observeDesktopRevision().catch(() => null) : await fingerprint(config);
+      if (connection.fingerprint === current) return connection;
       await facade.close();
       throw Object.assign(new Error("Computer Use components changed; reload the tool catalog before continuing. No action was retried."),
         { code: "COMPUTER_USE_RUNTIME_CHANGED" });
@@ -170,7 +187,8 @@ export async function connectDesktopMcp(config, onElicitation, { prepare = isBui
         const transport = transportFactory(prepared);
         await client.connect(transport);
         instructions = String(client.getInstructions() ?? "").slice(0, 32_768);
-        return connection = { client, transport, config: prepared, fingerprint: await fingerprint(config) };
+        const protocol = prepared.nativeDesktop ? nativeDesktopProtocol(client) : null;
+        return connection = { client, protocol, transport, config: prepared, fingerprint: prepared.desktopRevision ?? await fingerprint(config) };
       } catch (e) { await client.close().catch(() => {}); await rm(prepared.stateRoot, { recursive: true, force: true }); throw e; }
     })();
     try { return await opening; } finally { opening = null; }

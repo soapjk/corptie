@@ -1,6 +1,31 @@
 #[macro_use]
 extern crate napi_derive;
 
+#[napi]
+pub fn levenshtein_distance(a: String, b: String) -> u32 {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let (n, m) = (a.len(), b.len());
+    if n == 0 { return m as u32; }
+    if m == 0 { return n as u32; }
+    let mut prev: Vec<u32> = (0..=m as u32).collect();
+    let mut curr: Vec<u32> = vec![0; m + 1];
+    for i in 1..=n {
+        curr[0] = i as u32;
+        for j in 1..=m {
+            let cost = if a[i - 1] == b[j - 1] { 0 } else { 1 };
+            curr[j] = (prev[j] + 1).min(curr[j - 1] + 1).min(prev[j - 1] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[m]
+}
+
+#[cfg(windows)]
+mod windows;
+
+#[cfg(not(windows))]
+mod posix {
 use napi::{Error, Result, Status};
 use std::ffi::{c_char, CStr, CString};
 
@@ -40,26 +65,6 @@ pub fn mcp_keychain_delete(service: String, account: String) -> Result<()> {
 #[cfg(target_os = "macos")]
 fn keychain_error(status: i32) -> Error {
     Error::new(Status::GenericFailure, format!("MCP_KEYCHAIN_UNAVAILABLE: Keychain operation failed ({status})."))
-}
-
-#[napi]
-pub fn levenshtein_distance(a: String, b: String) -> u32 {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
-    let (n, m) = (a.len(), b.len());
-    if n == 0 { return m as u32; }
-    if m == 0 { return n as u32; }
-    let mut prev: Vec<u32> = (0..=m as u32).collect();
-    let mut curr: Vec<u32> = vec![0; m + 1];
-    for i in 1..=n {
-        curr[0] = i as u32;
-        for j in 1..=m {
-            let cost = if a[i - 1] == b[j - 1] { 0 } else { 1 };
-            curr[j] = (prev[j] + 1).min(curr[j - 1] + 1).min(prev[j - 1] + cost);
-        }
-        std::mem::swap(&mut prev, &mut curr);
-    }
-    prev[m]
 }
 
 #[repr(C)]
@@ -390,4 +395,5 @@ fn convert_result(status: i32, result: NativeSafeTreeResult, mechanism: &str) ->
         bytes: i64::try_from(result.bytes).map_err(|_| Error::new(Status::GenericFailure, "RUN_TREE_OVERFLOW: byte count".to_string()))?,
         proof_mechanism: mechanism.to_string(),
     })
+}
 }

@@ -6,6 +6,14 @@ if (!process.contextIsolated || !process.sandboxed) throw new Error('DESKTOP_ISO
 
 const invoke = (op: keyof Desktop, ...args: unknown[]) => ipcRenderer.invoke('desktop:' + op, ...args)
 const api: Desktop = {
+  codex: (action, id) => invoke('codex', action, id),
+  sharing: (scope, action) => invoke('sharing', scope, action),
+  invitation: scope => invoke('invitation', scope),
+  preferences: (scope, input) => invoke('preferences', scope, input),
+  changeAbility: (key, input) => invoke('changeAbility', key, input),
+  localRoles: () => invoke('localRoles'),
+  localRole: name => invoke('localRole', name),
+  localProject: (name, role) => invoke('localProject', name, role),
   copy: text => invoke('copy', text),
   boot: () => invoke('boot'),
   accountPicture: revision => invoke('accountPicture', revision),
@@ -47,6 +55,7 @@ const api: Desktop = {
   media: (id, item, kind, index) => invoke('media', id, item, kind, index),
   receipt: (id, requestId) => invoke('receipt', id, requestId),
   quick: id => invoke('quick', id),
+  floatingState: (id, action) => invoke('floatingState', id, action),
   float: (id, title, project) => invoke('float', id, title, project),
   windowAction: action => invoke('windowAction', action),
   pair: () => invoke('pair'),

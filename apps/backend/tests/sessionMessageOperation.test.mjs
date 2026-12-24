@@ -84,6 +84,40 @@ for (const providerId of [CODEX_ACP_PROVIDER_ID, CLAUDE_ACP_PROVIDER_ID, OPENCLA
   });
 }
 
+test("queued user ability mentions reach the Provider once and respect revocation and provenance", async () => {
+  const message = { text: "status", mentions: [{ targetType: "mcp", targetId: "mcp:one", displayName: "Computer Use" }] };
+  for (const type of ["desktop", "remote-client"]) {
+    const source = { type, messageId: "message" };
+    const task = { sessionId: "session", operationId: "message", kind: "user", source };
+    let disabled = false;
+    const sent = [];
+    const { operation } = fixture({
+      store: { getLogicalSession: () => activeRoute(), getAgentTask: id => id === task.operationId ? task : null },
+      sessionAbilityPreferences: { inspect: async id => {
+        assert.equal(id, "logical");
+        return { abilities: [{ kind: "mcp", id: "mcp:one", available: true, disabled }] };
+      } },
+      sessionApplicationService: { sendMessage: async (id, input) => {
+        sent.push([id, input.mentions]);
+        return { delivery: "accepted", turnId: "turn" };
+      } },
+      providerTurnResponseWatchdog: { watch() {} }
+    });
+    const dispatch = agentTask => operation.sendUnifiedSessionMessage("session", message, source,
+      { fromAgentWorkQueue: true, agentTask });
+    assert.equal((await dispatch(task)).accepted, true);
+    disabled = true;
+    await assert.rejects(dispatch(task), { code: "CAPABILITY_NOT_AVAILABLE", dispatchState: "not_sent" });
+    disabled = false;
+    for (const forbidden of [undefined, { ...task, kind: "system" },
+      { ...task, source: { ...source, automationId: "scheduled" } },
+      { ...task, source: { ...source, mailboxMessageId: "external" } }]) {
+      await assert.rejects(dispatch(forbidden), { code: "CAPABILITY_ACTIVATION_FORBIDDEN", dispatchState: "not_sent" });
+    }
+    assert.deepEqual(sent, [["session", message.mentions]]);
+  }
+});
+
 test("file-only delivery re-resolves the Session reference and never submits a missing attachment", async () => {
   const file = { fileName: "report.md", sha256: "a".repeat(64), byteLength: 4 };
   const { operation, calls } = fixture();

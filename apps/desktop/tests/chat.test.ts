@@ -175,7 +175,7 @@ test('worker creation keeps the original runtime key and rejects a conflicting l
   const connection = {
     origin: 'https://192.168.0.1',
     async call(path: string, body?: Record<string, unknown>) {
-      if (path === 'capabilities') return { service: 'corptie', inventoryLists: true, taskManagement: true }
+      if (path === 'capabilities') return { service: 'corptie', inventoryLists: true, workerSessionManagement: true }
       if (path.startsWith('sessions?')) return { items: [
         { id: sessionId, workerSessionId, sessionKind: 'worker', projectId: draft.projectId, parentWorkerSessionId: 'logical:parent' },
         { id: 'session:shadow', logicalSessionId: 'logical:shadow', sessionKind: 'worker', sessionPurpose: 'coordinationShadow' },
@@ -211,7 +211,7 @@ test('session changes verify advertised ownership and receipt, inspector and quo
   const connection = {
     origin: 'https://192.168.0.1',
     async call(path: string, body?: Record<string,unknown>) {
-      if (path === 'capabilities') return { service: 'corptie', inventoryLists: true, taskManagement: true, chatCreation: true }
+      if (path === 'capabilities') return { service: 'corptie', inventoryLists: true, workerSessionManagement: true, chatCreation: true }
       if (path === 'chats/create') {
         assert.deepEqual(body?.permissions, { sandbox:'read-only', approvalPolicy:'on-request' })
         return { status: 'completed', entityResult: { sessionId:'new' } }

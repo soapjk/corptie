@@ -1,10 +1,11 @@
-import { spawn, execFile } from "node:child_process";
+import { spawn } from "node:child_process";
+import { ownedProcessOptions, stopOwnedTree } from "../runtime/system/processes.mjs";
 
 // ACP adapters can own another CLI. Killing only the adapter leaves that CLI
 // alive with its session writer lock. Own the process group, as T3 Code does.
 export function spawnAcpProcess(command, args, options) {
-  const group = process.platform !== "win32";
-  const child = spawn(command, args, { ...options, detached: group });
+  const group = ownedProcessOptions.detached;
+  const child = spawn(command, args, { ...options, ...ownedProcessOptions });
   let stopping = false;
   let timer;
   let rejectClosed;
@@ -16,7 +17,7 @@ export function spawnAcpProcess(command, args, options) {
   // takes down the whole backend (process.nextTick throw).
   const signal = value => {
     if (!child.pid) return;
-    try { process.kill(group ? -child.pid : child.pid, value); }
+    try { stopOwnedTree(child, value); }
     catch (error) {
       if (error.code === "ESRCH" || error.code === "EPERM") return;
       rejectClosed(Object.assign(error, { message: `ACP process group ${child.pid} ${value}: ${error.message}` }));
@@ -30,9 +31,7 @@ export function spawnAcpProcess(command, args, options) {
       signal("SIGTERM");
       timer = setTimeout(() => signal("SIGKILL"), 1000);
       timer.unref();
-    } else if (child.pid) {
-      execFile("taskkill", ["/PID", String(child.pid), "/T", "/F"], () => child.kill());
-    }
+    } else signal("SIGKILL");
     return closed;
   };
   const closed = new Promise((resolve, reject) => {

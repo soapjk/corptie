@@ -1,9 +1,9 @@
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { createHash, randomUUID } from "node:crypto";
-import { execFile } from "node:child_process";
+import { runCondition, conditionSandbox } from "../runtime/system/commands.mjs";
+import { inspectProcess } from "../runtime/system/processes.mjs";
 import { statSync } from "node:fs";
 import { performance } from "node:perf_hooks";
-import { promisify } from "node:util";
 import {
   beforeExpiration,
   isReadOnlySshConditionScript,
@@ -12,7 +12,6 @@ import {
   validateScheduledSessionTaskPatch
 } from "../domain/scheduledSessionTask.mjs";
 
-const execFileAsync = promisify(execFile);
 const TERMINAL_TASK_STATUSES = new Set(["cancelled", "completed", "expired"]);
 
 function deliveryIdentity(run) {
@@ -943,73 +942,14 @@ export class ScheduledSessionTaskService {
   }
 }
 
-export async function inspectProcess(spec) {
-  try {
-    process.kill(spec.pid, 0);
-  } catch (error) {
-    if (error.code === "ESRCH") {
-      return {
-        state: "exited",
-        reason: "process_disappeared",
-        exitStatus: { kind: "unknown", code: null, signal: null, diagnostic: "The OS no longer exposes the monitored process." }
-      };
-    }
-    return {
-      state: "indeterminate",
-      errorCode: error.code === "EPERM" ? "PROCESS_PERMISSION_DENIED" : "PROCESS_INSPECTION_FAILED",
-      errorMessage: error.message
-    };
-  }
-  try {
-    const { stdout } = await execFileAsync(
-      "ps",
-      ["-p", String(spec.pid), "-o", "lstart=", "-o", "stat=", "-o", "xstat="]
-    );
-    return processObservationFromPs(stdout, spec);
-  } catch (error) {
-    logError("scheduled-task.process-inspection", error, { stage: "process-inspection" });
-    return { state: "indeterminate", errorCode: "PROCESS_INSPECTION_FAILED", errorMessage: error.message };
-  }
-}
-
 export async function executeConditionScript(spec) {
   try {
-    const resourceWrappedScript = [
-      "ulimit -t 5",
-      "ulimit -f 128",
-      spec.script
-    ].join("\n");
-    const sandboxProfile = [
-      "(version 1)",
-      "(deny default)",
-      "(allow process*)",
-      "(allow file-read*)",
-      '(allow file-write-data (literal "/dev/null"))',
-      isReadOnlySshConditionScript(spec.script) ? "(allow network-outbound)" : null,
-      "(allow sysctl-read)",
-      "(allow mach-lookup)"
-    ].filter(Boolean).join(" ");
-    const command = process.platform === "darwin" ? "/usr/bin/sandbox-exec" : "/bin/zsh";
-    const args = process.platform === "darwin"
-      ? ["-p", sandboxProfile, "/bin/zsh", "-f", "-c", resourceWrappedScript]
-      : ["-f", "-c", resourceWrappedScript];
-    const { stdout, stderr } = await execFileAsync(
-      command,
-      args,
-      {
-        cwd: spec.workingDirectory ?? undefined,
-        timeout: spec.timeoutSeconds * 1_000,
-        maxBuffer: 65_536,
-        env: {
-          PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-          LANG: "en_US.UTF-8",
-          CORPTIE_SCHEDULED_TASK: "1",
-          CORPTIE_AUTOMATION_OBSERVER: "readonly-v1"
-        }
-      }
-    );
+    const { stdout, stderr } = await runCondition(spec, isReadOnlySshConditionScript(spec.script));
     return conditionObservation("matched", 0, stdout, stderr);
   } catch (error) {
+    if (error.code === "CONDITION_SANDBOX_UNAVAILABLE") {
+      return { state: "indeterminate", errorCode: error.code, errorMessage: error.message };
+    }
     if (error.killed || error.signal === "SIGTERM" && error.code == null) {
       return {
         state: "indeterminate",
@@ -1047,7 +987,7 @@ function conditionObservation(state, exitCode, stdout, stderr) {
       stdout: boundedStdout,
       stderr: boundedOutput(stderr),
       protocol: "structured-json-v1",
-      sandbox: process.platform === "darwin" ? "macos-readonly" : "resource-limited"
+      sandbox: conditionSandbox
     };
   }
   return {
@@ -1096,6 +1036,9 @@ function appendStage(stages, next) {
 }
 
 function validateConditionResources(spec) {
+  if (spec && !conditionSandbox) {
+    operationError("CONDITION_SANDBOX_UNAVAILABLE", "This host has no restricted POSIX condition runner.");
+  }
   if (!spec?.workingDirectory) return;
   let stats;
   try {
@@ -1106,56 +1049,6 @@ function validateConditionResources(spec) {
   if (!stats.isDirectory()) {
     operationError("CONDITION_WORKING_DIRECTORY_INVALID", "Condition workingDirectory must identify a directory.");
   }
-}
-
-export function processObservationFromPs(output, spec) {
-  const line = String(output ?? "").trim();
-  if (!line) {
-    return {
-      state: "exited",
-      reason: "process_disappeared",
-      exitStatus: { kind: "unknown", code: null, signal: null }
-    };
-  }
-  const fields = line.match(/^(.*\d{4})\s+(\S+)\s+(\d+)$/);
-  if (!fields) {
-    return {
-      state: "indeterminate",
-      errorCode: "PROCESS_INSPECTION_FAILED",
-      errorMessage: `Unexpected ps output for PID ${spec.pid}.`
-    };
-  }
-  const [, startText, status, rawWaitStatusText] = fields;
-  if (spec.expectedStartTime) {
-    const observedStart = new Date(startText);
-    if (Number.isFinite(observedStart.getTime())
-      && Math.abs(observedStart.getTime() - new Date(spec.expectedStartTime).getTime()) > 1_000) {
-      return {
-        state: "indeterminate",
-        errorCode: "PROCESS_IDENTITY_MISMATCH",
-        errorMessage: `PID ${spec.pid} now belongs to a different process.`
-      };
-    }
-  }
-  if (!status.startsWith("Z")) return { state: "running", status, startedAt: new Date(startText).toISOString() };
-
-  // macOS/BSD ps exposes the wait(2) status as xstat while a terminated
-  // process remains observable as a zombie. Decode it before the parent
-  // reaps the process; a later ESRCH is deliberately recorded as unknown.
-  const rawWaitStatus = Number(rawWaitStatusText);
-  const signal = rawWaitStatus & 0x7f;
-  const exitCode = (rawWaitStatus >> 8) & 0xff;
-  const normal = signal === 0;
-  return {
-    state: "exited",
-    reason: normal ? "process_normal_exit" : "process_abnormal_termination",
-    exitStatus: {
-      kind: normal ? "normal" : "abnormal",
-      code: normal ? exitCode : null,
-      signal: normal ? null : signal,
-      rawWaitStatus
-    }
-  };
 }
 
 function stableId(prefix, ...parts) {

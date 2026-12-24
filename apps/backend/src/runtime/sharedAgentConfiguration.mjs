@@ -1,5 +1,6 @@
+import { linkConfiguration, isManagedFileLink } from "./system/files.mjs";
 import { execFile } from "node:child_process";
-import { lstat, mkdir, readFile, readlink, symlink } from "node:fs/promises";
+import { lstat, mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 
@@ -46,8 +47,7 @@ export async function linkSharedAgentConfiguration(options) {
       continue;
     }
     if (await pathExists(target)) {
-      const existingTarget = await symlinkTarget(target);
-      if (existingTarget === source) {
+      if (await isManagedFileLink(source, target, source)) {
         result.alreadyLinked.push(relativePath);
       } else {
         result.conflicts.push(relativePath);
@@ -55,7 +55,7 @@ export async function linkSharedAgentConfiguration(options) {
       continue;
     }
     await mkdir(dirname(target), { recursive: true });
-    await symlink(source, target);
+    await linkConfiguration(source, target);
     result.linked.push(relativePath);
   }
   return result;
@@ -68,16 +68,6 @@ async function isTracked(run, mainPath, relativePath) {
     { encoding: "utf8", maxBuffer: 1024 * 1024 }
   ).catch(() => null);
   return Boolean(result);
-}
-
-async function symlinkTarget(path) {
-  try {
-    const metadata = await lstat(path);
-    return metadata.isSymbolicLink() ? await readlink(path) : null;
-  } catch (error) {
-    if (error?.code === "ENOENT") return null;
-    throw error;
-  }
 }
 
 async function pathExists(path) {

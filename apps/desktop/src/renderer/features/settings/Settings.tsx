@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
-import { Cpu, Laptop, Monitor, Moon, QrCode, Sun, Activity, Archive } from 'lucide-react'
+import { Cpu, Laptop, Monitor, Moon, QrCode, Sun, Activity, Archive, Users, Plug, Network, Waypoints, Brain } from 'lucide-react'
 import type { Host, Theme } from '../../../bridge/api'
 import { AccountIdentity, AccountPage, CloudDevices } from './Account'
 import { DeviceSelector, DeviceNotice, deviceDetail, useDevices } from '../console/Devices'
+import { CodexAccounts, LocalHost } from './LocalHost'
+import { Preferences, useWrite } from './Preferences'
 import { Panel } from '../management/Panel'
 import { cn, explain, Field, Status, useLoad } from '../../ui/common'
 
@@ -38,15 +40,20 @@ function Pair({ host }: { host: Host }) {
   </>
 }
 function Engines({ revision, retry, host }: { revision: number; retry: () => void; host: Host }) {
-  const { value, error } = useLoad(() => window.desktop.engines(), String(revision))
+  const { value, error } = useLoad(() => window.desktop.engines(), host.scope + revision)
+  const { save, notice, busy } = useWrite({ host, revision, retry })
   return <><h1>执行引擎</h1>
+    {host.local && <CodexAccounts changed={retry}/>}
     <p className="caption">当前直连来源 · {host.name}</p>
     {!value ? <Status error={error} retry={retry}/> : <div className="group">
       {value.length === 0 && <section>主机没有可用引擎</section>}
       {value.map(p => <section key={p.id}><Cpu size={18}/><div><strong>{p.name}{p.current && ' · 默认'}</strong>
         <span>{p.controlled ? '托管程序' : '主机配置'} · {p.effective ? '程序就绪' : '未检测到生效的程序'}</span>
-      </div><span>{p.enabled ? '已启用' : '未启用'}</span></section>)}
+      </div><label>{p.enabled ? '已启用' : '未启用'} <input type="checkbox" role="switch" aria-label={p.name}
+        checked={p.enabled} disabled={busy || host.demo || host.readOnly || !host.online}
+        onChange={e => void save({ op: 'engine', id: p.id, enabled: e.target.checked })}/></label></section>)}
     </div>}
+    {notice}
     <p className="caption">{host.demo ? '本地演示仅展示示例引擎。' : '程序和账号由主机管理。新建会话时可选择已启用的引擎。'}</p>
   </>
 }
@@ -66,12 +73,14 @@ function Diagnostics({ revision, retry, host }: { revision: number; retry: () =>
     </div><p className="caption">具体操作还需满足主机权限和资源状态。</p></> : <Status error={error}/>}
   </>
 }
-const pages = [['设备接入',Laptop],['外观',Sun],['执行引擎',Cpu],['连接检查',Activity]] as const
+const pages = [['设备接入',Laptop],['外观',Sun],['执行引擎',Cpu],['连接检查',Activity],
+  ['角色',Users,'roles'],['MCP 服务',Plug,'mcps'],['代理',Network,'proxy'],['网关',Waypoints,'gateway'],['记忆',Brain,'memory']] as const
 export function Settings({ host, theme, change, labels, changeLabels, accountRequest, archive }: {
   host: Host; theme: Theme; change: (t: Theme) => void; labels: boolean; changeLabels: (value: boolean) => void
   accountRequest: number; archive: () => void
 }) {
   const [page, choose] = useState(accountRequest ? -1 : 0)
+  const section = pages[page]?.[2]
   const [revision, bump] = useState(0)
   const [q, search] = useState('')
   const { directory } = useDevices()
@@ -95,7 +104,7 @@ export function Settings({ host, theme, change, labels, changeLabels, accountReq
       {page === -1 && <AccountPage manage={() => choose(0)}/>}
       <div hidden={page !== 0}>
         <h1>设备接入</h1>
-        <Pair host={host}/>
+        {host.local ? (page === 0 && <LocalHost/>) : <Pair host={host}/>}
         {!host.demo && <><div className="device-actions"><strong>工作台设备</strong><DeviceSelector/></div>
           <DeviceNotice/>
           <div className="group">{directory?.devices.map(d => <section key={d.id}><Monitor size={18}/>
@@ -108,8 +117,9 @@ export function Settings({ host, theme, change, labels, changeLabels, accountReq
       </div></section>
       <section><label className="navigation-labels">显示导航文字<input type="checkbox" role="switch" checked={labels}
         onChange={e => changeLabels(e.target.checked)}/></label></section></div></>}
-      {page === 2 && <Engines {...{ host, revision, retry }}/>}
+      {page === 2 && <Engines key={host.scope} {...{ host, revision, retry }}/>}
       {page === 3 && <Diagnostics {...{ host, revision, retry }}/>}
+      {section && <Preferences key={host.scope + section} title={pages[page][0]} {...{ host, section, revision, retry }}/>}
     </div>
   </Panel>
 }

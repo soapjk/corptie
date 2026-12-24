@@ -1,6 +1,4 @@
-import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
-import { mkdir, open, rename, unlink } from "node:fs/promises";
+import { preparePrivateDirectory, readPrivateFile, replacePrivateFile } from "../runtime/system/files.mjs";
 import { join, resolve } from "node:path";
 
 export function credentialStorageError(code = "MCP_CREDENTIAL_STORAGE_UNAVAILABLE") {
@@ -34,18 +32,9 @@ export function createMcpSecretStore({ dataRoot, environmentId = "production", e
   const limit = 8 * 1024 * 1024;
   let snapshot = { schemaVersion: 1, revision: 0, environmentId, legacySourceDataRoot: dataRoot ? resolve(dataRoot) : null, entries: {} };
   let loaded = false, initialization, unavailable, accepting = true, tail = Promise.resolve();
-  async function checked(handle, isDirectory = false) {
-    const info = await handle.stat();
-    if (!(isDirectory ? info.isDirectory() : info.isFile()) || info.uid !== process.getuid()
-        || !isDirectory && (info.nlink !== 1 || info.size > limit)) throw credentialStorageError();
-    await handle.chmod(isDirectory ? 0o700 : 0o600);
-  }
   async function read() {
-    let handle;
     try {
-      handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-      await checked(handle);
-      const bytes = await handle.readFile();
+      const bytes = await readPrivateFile(path, limit);
       if (bytes.length > limit) throw credentialStorageError("MCP_CREDENTIAL_STORAGE_FULL");
       const value = JSON.parse(bytes.toString("utf8"));
       if (value.schemaVersion !== 1 || value.environmentId !== environmentId || !Number.isSafeInteger(value.revision)
@@ -56,17 +45,16 @@ export function createMcpSecretStore({ dataRoot, environmentId = "production", e
       return value;
     } catch (error) {
       if (error.code === "ENOENT") return null;
+      if (error.code === "PRIVATE_FILE_UNSAFE") throw credentialStorageError();
       throw error.code?.startsWith("MCP_") ? error : credentialStorageError("MCP_CREDENTIAL_STORAGE_CORRUPT");
-    } finally { await handle?.close(); }
+    }
   }
   async function initialize() {
     if (initialization) return initialization;
     initialization = (async () => {
       if (ephemeral) { loaded = true; return; }
       if (!directory) throw credentialStorageError();
-      await mkdir(directory, { recursive: true, mode: 0o700 });
-      const dir = await open(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-      try { await checked(dir, true); } finally { await dir.close(); }
+      await preparePrivateDirectory(directory);
       const existing = await read();
       snapshot = existing ?? snapshot;
       if (!existing) await persist(snapshot);
@@ -78,19 +66,15 @@ export function createMcpSecretStore({ dataRoot, environmentId = "production", e
     if (ephemeral) return;
     const bytes = Buffer.from(JSON.stringify(next));
     if (bytes.length > limit) throw credentialStorageError("MCP_CREDENTIAL_STORAGE_FULL");
-    const temporary = join(directory, `.mcp-secrets-${randomUUID()}.tmp`);
-    let handle;
     try {
-      handle = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-      await handle.writeFile(bytes); await handle.sync(); await handle.close(); handle = null;
-      await rename(temporary, path);
-      const dir = await open(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-      try { await dir.sync(); } finally { await dir.close(); }
+      await replacePrivateFile(path, bytes);
     } catch {
       loaded = false; unavailable = credentialStorageError("MCP_CREDENTIAL_STORAGE_COMMIT_UNKNOWN");
       try { const current = await read(); if (current) { snapshot = current; loaded = true; unavailable = null; } } catch { /* keep closed */ }
       throw credentialStorageError("MCP_CREDENTIAL_STORAGE_COMMIT_UNKNOWN");
-    } finally { bytes.fill(0); await handle?.close(); await unlink(temporary).catch(() => {}); }
+    } finally {
+      bytes.fill(0);
+    }
   }
   function mutate(operation) {
     if (!accepting) return Promise.reject(credentialStorageError("MCP_CREDENTIAL_STORAGE_BUSY"));

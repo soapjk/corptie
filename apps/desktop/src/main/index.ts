@@ -8,7 +8,10 @@ import { id } from '../client/session'
 import type { Boot, Desktop, Event } from '../bridge/api'
 import { Connection, decodeInvite } from './connection'
 import { chooseInvitation } from './invitation'
+import { WindowsHost } from './windowsHost'
 import { Preview } from './preview'
+import { roleName } from '../bridge/roleName'
+import { abilityChange, preferenceAction } from './preferences'
 import { Remote } from './remote'
 import { fitBounds, WindowBounds } from './bounds'
 import { Hub } from './hub'
@@ -23,12 +26,14 @@ const home = 'corptie-ui://desktop/'
 const testing = !app.isPackaged && process.env.CORPTIE_DESKTOP_TEST === '1'
 const uiPartition = process.platform === 'win32' && !testing ? 'persist:corptie-ui' : 'corptie-preview'
 app.setName('Corptie Desktop')
+const local = process.platform === 'win32' && app.isPackaged ? new WindowsHost() : undefined
+const dataName = local ? 'Corptie Desktop' : 'Corptie Desktop Preview'
 const userData = testing ? mkdtempSync(join(app.getPath('temp'), 'corptie-ui-test-'))
-  : join(app.getPath('appData'), 'Corptie Desktop Preview')
+  : join(app.getPath('appData'), dataName)
 mkdirSync(userData, { recursive: true, mode: 0o700 })
 app.setPath('userData', userData)
 const preferences = !testing && process.platform === 'win32' && process.env.LOCALAPPDATA
-  ? join(process.env.LOCALAPPDATA, 'Corptie Desktop Preview') : userData
+  ? join(process.env.LOCALAPPDATA, dataName) : userData
 if (preferences !== userData) mkdirSync(preferences, { recursive: true, mode: 0o700 })
 const placement = new WindowBounds(join(userData, 'window-positions.json'))
 protocol.registerSchemesAsPrivileged([{ scheme: 'corptie-ui', privileges: { standard: true, secure: true, supportFetchAPI: true } }])
@@ -66,7 +71,7 @@ function makeDirectory(source: Source) {
     }
   })
 }
-let directory = makeDirectory(new Preview(testing))
+let directory: DeviceDirectory
 let account: ReturnType<typeof cloudAccount> | undefined
 function switchHost(source: Source) {
   microphones.clear()
@@ -79,6 +84,9 @@ function switchHost(source: Source) {
 function windowOverlay() {
   const dark = nativeTheme.shouldUseDarkColors
   return { height: 32, color: dark ? '#1c1c1e' : '#ffffff', symbolColor: dark ? '#f0f0f2' : '#202022' }
+}
+function floatingChanged(id: string, open: boolean) {
+  for (const [reader, state] of windows) if (!state.key) post(reader, { kind: 'floatingChanged', id, open })
 }
 function openWindow(key: string | null, label?: Boot['label']) {
   const existing = [...windows.values()].find(w => w.key === key)?.win
@@ -107,13 +115,17 @@ function openWindow(key: string | null, label?: Boot['label']) {
   const contents = win.webContents
   const reader = contents.id
   windows.set(reader, { win, key, label })
+  if (key) floatingChanged(key, true)
   contents.setWindowOpenHandler(() => ({ action: 'deny' }))
   contents.on('will-navigate', e => e.preventDefault())
   contents.on('will-attach-webview', e => e.preventDefault())
   contents.on('render-process-gone', () => directory.release(reader))
   contents.on('did-start-loading', () => directory.release(reader))
   win.on('close', () => placement.remember(key, win.getNormalBounds()))
-  win.once('closed', () => { windows.delete(reader); microphones.delete(reader); directory.release(reader) })
+  win.once('closed', () => {
+    windows.delete(reader); microphones.delete(reader); directory.release(reader)
+    if (key) floatingChanged(key, false)
+  })
   win.once('ready-to-show', () => { if (!testing) win.show() })
   void win.loadURL(home)
 }
@@ -144,9 +156,9 @@ const create = z.strictObject({ projectId: id.nullable(), title: key.trim().min(
 type Context = { hub: Hub; reader: number; label?: Boot['label']; win: BrowserWindow; key: string | null }
 type Operation = Exclude<keyof Desktop, 'onEvent'>
 const threads = new Set<Operation>(['acknowledge','subscribe','unsubscribe','history','quick','composer','command',
-  'changeSession','inspect','files','usage','abilities','prepareVoice','media','receipt','float'])
+  'changeSession','changeAbility','inspect','files','usage','abilities','prepareVoice','media','receipt','float','floatingState'])
 const targeted = new Set<Operation>(['projects','sessions','search','catalog','create'])
-const management = new Set<Operation>(['control','schedule','automation','automationAction','inventory','syncTree',
+const management = new Set<Operation>(['preferences','control','schedule','automation','automationAction','inventory','syncTree',
   'resources','resource','readVersion','exportVersion','editResource','addResource'])
 function register<K extends Operation>(op: K, schema: z.ZodType<Parameters<Desktop[K]>>,
   run: (ctx: Context, ...args: Parameters<Desktop[K]>) => ReturnType<Desktop[K]> | Awaited<ReturnType<Desktop[K]>>) {
@@ -202,6 +214,26 @@ function register<K extends Operation>(op: K, schema: z.ZodType<Parameters<Deskt
     }
   })
 }
+function desktop() {
+  if (!local || !directory.primary.source.host.local) throw Error('DENIED')
+  return local
+}
+const shareScope = z.enum(['workspace','directory'])
+register('codex', z.tuple([z.enum(['account','login','select','cancelLogin']), id.optional()]),
+  (_, action, key) => {
+    if (action === 'select' ? !key : (action !== 'login' && key)) throw Error('INVALID_INPUT')
+    return desktop().codex(action, key)
+  })
+register('sharing', z.tuple([shareScope, z.enum(['status','enable','disable'])]),
+  ({ win }, scope, action) => desktop().sharing(win, scope, action))
+register('invitation', z.tuple([shareScope]), (_, scope) => desktop().invitation(scope))
+register('localRoles', z.tuple([]), () => desktop().roles())
+register('localRole', z.tuple([key.regex(roleName)]), (_, name) => desktop().addRole(name))
+register('localProject', z.tuple([key.trim().min(1).max(100), id]), async ({ win, hub }, name, role) => {
+  const project = await desktop().project(win, name, role)
+  if (project) broadcast({ kind: 'inventoryChanged', scope: hub.source.host.scope })
+  return project
+})
 register('copy', z.tuple([z.string().min(1).max(1000000)]), (_, text) => clipboard.writeText(text))
 register('boot', z.tuple([]), ({ key, label, hub }) => ({ host: key ? directory.resolve(scopeOf(key), true).source.host : hub.source.host,
   floating: key, label, platform: process.platform }))
@@ -291,6 +323,15 @@ register('readVersion', z.tuple([pin, revision, request]), ({ hub }, p, offset, 
 register('editResource', z.tuple([id, change]), (_, scope, input) => manager(scope).editResource(scope, input))
 register('addResource', z.tuple([id, z.strictObject({ projectId: id, title, summary, content, requestId: request })]),
   (_, scope, draft) => manager(scope).addResource(scope, draft))
+register('preferences', z.tuple([z.uuid(), preferenceAction]), ({ hub }, scope, action) => {
+  if (!(hub.source instanceof Remote)) throw Error('CAPABILITY_UNSUPPORTED')
+  return hub.source.preferences(scope, action)
+})
+register('changeAbility', z.tuple([id, abilityChange]), ({ hub, reader }, key, input) => {
+  hub.channel(reader, key)
+  if (!(hub.source instanceof Remote)) throw Error('CAPABILITY_UNSUPPORTED')
+  return hub.source.changeAbility(key, input)
+})
 register('engines', z.tuple([]), ({ hub }) => hub.source.management.engines())
 register('health', z.tuple([]), ({ hub }) => hub.source.management.health())
 register('cancelPair', z.tuple([]), () => {
@@ -362,6 +403,12 @@ register('receipt', z.tuple([id, request]), (ctx, k, req) => {
   ctx.hub.channel(ctx.reader, k)
   return ctx.hub.source.receipt(k, req)
 })
+register('floatingState', z.tuple([id, z.enum(['read','close'])]), ({ hub }, k, action) => {
+  const key = scoped(hub.source.host.scope, k)
+  const match = [...windows.values()].find(target => target.key === key)?.win
+  if (match && !match.isDestroyed() && action === 'close') match.close()
+  return !!match && !match.isDestroyed()
+})
 register('float', z.tuple([id, z.string().max(1024), z.strictObject({
   id: z.string().max(512), name: key, maintenanceBranch: z.string().max(1024).optional(), maintenanceBranchIsMain: z.boolean().optional()
 })]), (ctx, k, title, project) => {
@@ -411,12 +458,34 @@ register('connect', z.tuple([]), async () => {
   switchHost(remote)
 })
 register('disconnect', z.tuple([]), () => {
+  if (local) throw Error('DENIED')
   pending?.connection.close()
   pending = undefined
   switchHost(new Preview())
 })
 
-app.whenReady().then(() => {
+if (local && !app.requestSingleInstanceLock()) app.quit()
+else app.whenReady().then(async () => {
+  if (local) {
+    app.on('second-instance', () => { if (directory) openWindow(null) })
+    try {
+      const connection = await local.start(() => {
+        dialog.showErrorBox('Corptie 本机后端已退出', '请重新启动应用。未确认的消息不会自动重发。')
+        app.quit()
+      })
+      directory = makeDirectory(await Remote.create(connection))
+    } catch (error) {
+      local.close()
+      const reason = error instanceof Error ? error.message : ''
+      dialog.showErrorBox('无法启动 Corptie', reason === 'DESKTOP_PERMISSION'
+        ? '请在登录桌面用普通权限打开，并检查本机数据目录权限。'
+        : reason === 'BUILD_MISMATCH' ? '客户端与后端版本不一致，请重新安装完整安装包。'
+        : '请检查是否有其他后端占用端口或数据目录。错误代码 ' +
+          (/^[A-Z_]{3,64}$/.test(reason) ? reason : 'START_FAILED'))
+      app.quit()
+      return
+    }
+  } else directory = makeDirectory(new Preview(testing))
   if (!app.isPackaged && !testing) app.dock?.setIcon(windowIcon)
   if (process.platform === 'win32') nativeTheme.on('updated', () => {
     for (const { win } of windows.values()) if (!win.isDestroyed()) win.setTitleBarOverlay(windowOverlay())
@@ -464,5 +533,5 @@ app.whenReady().then(() => {
   openWindow(null)
   app.on('activate', () => openWindow(null))
 })
-app.on('before-quit', () => { directory.close(); pending?.connection.close() })
+app.on('before-quit', () => { directory?.close(); pending?.connection.close(); local?.close() })
 app.on('window-all-closed', () => app.quit())

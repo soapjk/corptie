@@ -11,7 +11,7 @@ export function parseWindowsHealth(stdout, expectedServerId) {
       || typeof value.version !== "string" || !value.version || value.version.length > 80
       || typeof value.serverId !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value.serverId)
       || typeof value.storeReady !== "boolean" || typeof value.deviceGatewayReady !== "boolean"
-      || typeof value.maintenance !== "boolean" || (expectedServerId && value.serverId !== expectedServerId)) {
+      || typeof value.readOnly !== "boolean" || typeof value.maintenance !== "boolean" || (expectedServerId && value.serverId !== expectedServerId)) {
     throw new Error("Invalid or changed Windows host.");
   }
   return value;

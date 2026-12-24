@@ -1,3 +1,4 @@
+import { isAbsoluteWorkspacePath } from "../utils/workspacePaths.mjs";
 import { canonicalJson, startupReceiptWorkerId, verifyStartupReceipt } from "../contracts/projectSessionStartupReceipt.mjs";
 import { parseJson } from "./storedJson.mjs";
 import { authorizeForkStartup } from "./sessionForkDomain.mjs";
@@ -953,7 +954,7 @@ function sha256Text(value, field) {
 
 function canonicalPath(value) {
   const path = requiredText(value, "canonicalWorktreePath");
-  if (!path.startsWith("/")) throw coded("START_WORKTREE_INVENTORY_MISMATCH", "Worktree path must be absolute.", 409, false);
+  if (!isAbsoluteWorkspacePath(path)) throw coded("START_WORKTREE_INVENTORY_MISMATCH", "Worktree path must be absolute.", 409, false);
   return resolve(path);
 }
 

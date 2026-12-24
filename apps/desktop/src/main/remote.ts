@@ -6,6 +6,7 @@ import { id, page } from '../client/session'
 import type { Category, Draft, Host, Update, Usage, Session, SessionChange, Details, Files } from '../bridge/api'
 import { Connection, type Grant } from './connection'
 import { sessionPath, type Source } from './host'
+import { abilityList, changeAbility, preferences, type PreferenceAction, type AbilityChange } from './preferences'
 import { Stream } from './stream'
 
 const field = z.string().nullish().transform(s => s ?? undefined)
@@ -32,8 +33,6 @@ const usage = z.object({ schemaVersion: z.literal(1), sessionId: z.string(),
   context: z.object({ usedTokens: number, contextWindow: number, usedPercent: number }).nullish(),
   account: z.object({ available: z.boolean(), rateLimits: z.object({ primary: windowLimit, secondary: windowLimit }).nullish() }).nullish()
 })
-const abilityList = z.object({ abilities: z.array(z.object({ id: z.string(), name: z.string(),
-  kind: z.enum(['skill','mcp']), disabled: z.boolean(), available: z.boolean() })) })
 const filePage = z.object({
   items: z.array(z.object({ title: name, version: z.int().positive().nullish(), currentVersion: z.int().positive().nullish() })).max(20),
   hasMore: z.boolean(), nextOffset: z.int().positive().nullish()
@@ -67,8 +66,16 @@ export class Remote implements Source {
   }
   static async create(connection: Connection) {
     const caps = await readHealth(connection)
-    return new Remote(connection, { scope: randomUUID(), name: new URL(connection.origin).host, demo: false,
+    return new Remote(connection, { scope: randomUUID(), name: connection.local ? '本机' : new URL(connection.origin).host, demo: false,
+      ...(connection.local && { local: true }),
       online: true, ...caps })
+  }
+  preferences(scope: string, action: PreferenceAction) {
+    return preferences(this.connection, this.host, scope, !!this.grant, action)
+  }
+  changeAbility(key: string, input: AbilityChange) {
+    if (this.host.readOnly || !this.host.online) throw Error('CAPABILITY_UNSUPPORTED')
+    return changeAbility(this.connection, key, input)
   }
   get serverID() { return this.connection.serverID }
   discover() { return this.connection.discover() }
@@ -214,9 +221,16 @@ export class Remote implements Source {
   async inspect(key: string): Promise<Details> {
     const path = sessionPath(key) + 'inspector'
     if (this.grant) {
-      const result = await this.connection.call(path + '/read', { resource: 'header', parameters: {} })
+      const [result, skills] = await Promise.all([
+        this.connection.call(path + '/read', { resource: 'header', parameters: {} }),
+        this.abilitySettings(key).catch(e => {
+          if (e instanceof Error && ['AUTH_REQUIRED','HOST_ACCESS_DENIED','DEVICE_REVOKED'].includes(e.message)) throw e
+          return undefined
+        })
+      ])
       const header = z.object({ branchName: field, cwd: field }).parse(result)
-      return { branch: header.branchName, directory: header.cwd, missing: ['远端设备仅提供部分详情'] }
+      return { branch: header.branchName, directory: header.cwd, abilities: skills?.abilities,
+        abilityVersion: skills?.resourceVersion, missing: skills ? ['项目详情'] : ['项目详情','会话能力'] }
     }
     const [data, header] = await Promise.all([
       this.connection.call(path).then(raw => overview.parse(raw)),
@@ -237,6 +251,7 @@ export class Remote implements Source {
     return { summary: data.summary, projectDescription: data.projectDescription, directory: header?.cwd ?? environment?.cwd,
       role: task?.agents?.find(a => a.id === roleId)?.name, branch: header?.branchName,
       focus: sections.focusTasks?.map(row => row.title), files: sections.artifacts, abilities: sections.abilities?.abilities,
+      abilityVersion: sections.abilities?.resourceVersion,
       task: task ? { title: task.title, revision: task.revision,
         lifecycleState: task.lifecycleState, coordinationEnabled: task.coordinationEnabled } : undefined,
       schedules: sections.schedules?.map(s => ({ name: s.name || s.title || '定时任务', next: s.nextRunAt ?? s.runAt })),
@@ -255,9 +270,12 @@ export class Remote implements Source {
     return { context: raw.context ?? undefined, windows: [limits?.primary, limits?.secondary].flatMap(slot =>
       slot?.usedPercent == null ? [] : [{ usedPercent: slot.usedPercent, minutes: slot.windowDurationMins }]) }
   }
-  async abilities(key: string) {
+  private async abilitySettings(key: string) {
     return abilityList.parse(await this.connection.call(sessionPath(key) + 'inspector/read',
-      { resource: 'abilities', parameters: {} })).abilities
+      { resource: 'abilities', parameters: {} }))
+  }
+  async abilities(key: string) {
+    return (await this.abilitySettings(key)).abilities
   }
   async receipt(key: string, requestId: string) {
     const r = receipt.parse(await this.connection.call('commands/' + encodeURIComponent(requestId)))

@@ -1,5 +1,7 @@
+import { Duplex, PassThrough } from "node:stream";
+import { text } from "node:stream/consumers";
+import { forwardWorkspace, readLine, workspaceAlive, workspaceEndpoint } from "./windowsWorkspaceChannel.mjs";
 import http from "node:http";
-import { Duplex } from "node:stream";
 import { Worker } from "../utils/backendLogging.mjs";
 import { maxHostHeaderBytes, windowsControlActions, windowsHostSubsystem } from "./windowsHostProtocol.mjs";
 
@@ -22,23 +24,12 @@ export function runHostCommand(directory, request, local = false) {
 }
 
 async function readHeader(stream) {
-  const chunks = [];
-  let length = 0;
-  for await (const chunk of stream.iterator({ destroyOnReturn: false })) {
-    const index = chunk.indexOf(10);
-    const count = index === -1 ? chunk.length : index;
-    length += count;
-    if (length >= maxHostHeaderBytes) throw new Error("Invalid header");
-    chunks.push(chunk.subarray(0, count));
-    if (index === -1) continue;
-    if (index + 1 < chunk.length) stream.unshift(chunk.subarray(index + 1));
-    const value = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    if (value?.protocol !== windowsHostSubsystem || typeof value.serverId !== "string"
-        || !(value.action === "workspace" || windowsControlActions.has(value.action))) throw new Error("Invalid action");
-    return { protocol: value.protocol, serverId: value.serverId, action: value.action, input: value.input };
-  }
-  if (length) throw new Error("Incomplete header");
-  return { action: "health" };
+  const line = await readLine(stream);
+  if (!line) return { action: "health" };
+  const value = JSON.parse(line.toString("utf8"));
+  if (value?.protocol !== windowsHostSubsystem || typeof value.serverId !== "string"
+      || !(value.action === "workspace" || value.action === "health" || windowsControlActions.has(value.action))) throw new Error("Invalid action");
+  return { protocol: value.protocol, serverId: value.serverId, action: value.action, input: value.input };
 }
 
 async function readRequest(req) {
@@ -87,9 +78,32 @@ function serveWorkspace(directory, header, readable, writable) {
   });
 }
 
-export async function serveWindowsHost(directory, readable, writable) {
+export async function serveWindowsHost(directory, readable, writable, connected) {
   const header = await readHeader(readable);
+  const endpoint = await workspaceEndpoint(directory);
+  // A pinned directory-only host must remain directory-only even while the
+  // execution endpoint is running. Only an unpinned discovery selects it.
+  if (header.serverId ? header.serverId === endpoint?.serverId : workspaceAlive(endpoint)) {
+    return forwardWorkspace(endpoint, header, readable, writable, connected);
+  }
   if (header.action === "workspace") return serveWorkspace(directory, header, readable, writable);
   const packet = await runHostCommand(directory, header);
   writable.end(JSON.stringify(header.action === "health" ? packet.body : packet) + "\n");
+}
+
+// Local management is explicitly scoped. An absent workspace endpoint must
+// never make a revoke/disable mutate the directory-only authorization store.
+export async function manageWindowsHost(directory, scope, request, environment = "production") {
+  if (scope === "directory") return runHostCommand(directory, request, true);
+  if (scope !== "workspace") throw new Error("Choose Directory or Workspace.");
+  const endpoint = await workspaceEndpoint(directory);
+  if (!workspaceAlive(endpoint)) {
+    const { offlineWorkspaceControl } = await import("./windowsWorkspaceControl.mjs");
+    return { status: 200, body: await offlineWorkspaceControl(directory, request, environment) };
+  }
+  if (environment !== endpoint.environment) throw new Error("Workspace environment mismatch.");
+  const output = new PassThrough();
+  const data = text(output);
+  await forwardWorkspace(endpoint, { ...request, local: true }, null, output);
+  return JSON.parse(await data);
 }

@@ -1,14 +1,19 @@
 # Run Install once as administrator. Run Enable as the SSH login account.
-# Only OpenSSH listens on the network. The host runs on demand under that user.
+# StartWorkspace runs the installed backend as the interactive SSH login account.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet("Install", "Enable", "Disable", "Health", "Grants", "Invite", "Revoke")]
+    [ValidateSet("Install", "PrepareDesktop", "PrepareRemote", "Register", "RemoveDesktop", "StartWorkspace", "Enable", "Disable", "Health", "Grants", "Invite", "Revoke")]
     [string]$Action,
     [string[]]$Roots,
     [string]$GatewayId,
     [string]$DeviceId,
-    [string]$NodePath,
+    [ValidateSet("Directory", "Workspace")]
+    [string]$Scope,
+    [switch]$AllowExecution,
+    [switch]$LoginCodex,
+    [switch]$Desktop,
+    [string]$BuildPath,
     [switch]$RestartSshd
 )
 
@@ -57,46 +62,75 @@ function New-ProtectedHostDirectory([string]$Path, [bool]$Machine) {
 function Install-CorptieHost {
     if (-not $admin) { throw "Install requires an elevated PowerShell." }
     if ($base -notmatch '^[A-Za-z]:\\[A-Za-z0-9_\\-]+$') { throw "OpenSSH requires a protected path without spaces." }
+    if (-not $Desktop) { [void](Confirm-Subsystem) }
+    $source = Split-Path -Parent $PSScriptRoot
+    $runtime = Join-Path $source "node.exe"
+    if (-not [IO.File]::Exists($runtime) -or $source -eq $base) { throw "Install from a prepared Windows x64 package." }
+    if ((Get-AuthenticodeSignature -LiteralPath $runtime).Status -ne "Valid") { throw "Use a signed Windows Node.js runtime." }
+    & $runtime (Join-Path $source "scripts\check-windows-host.mjs")
+    if ($LASTEXITCODE -ne 0) { throw "Incomplete Windows backend package." }
+    New-ProtectedHostDirectory $base $true
+    # Keep all account data in the login profile. Never merge two installed
+    # source or dependency trees. Preserve the previous payload for inspection.
+    $stage = Join-Path $base ([Guid]::NewGuid().ToString("N"))
+    $backupDir = Join-Path $base ("previous-" + [Guid]::NewGuid().ToString("N"))
+    [void][IO.Directory]::CreateDirectory($stage)
+    $files = $hostFiles
+    if ($Desktop) {
+        if (-not (Test-Path -LiteralPath "$source\src\windows-desktop.mjs") -or
+            -not (Test-Path -LiteralPath "$source\tools\python\python.exe") -or
+            -not (Test-Path -LiteralPath "$source\tools\git\cmd\git.exe")) { throw "Incomplete desktop runtime." }
+        $files += @("desktop-build","tools")
+    } elseif (Test-Path -LiteralPath "$base\desktop-build") {
+        throw "Update a desktop installation with the full installer."
+    }
+    foreach ($file in $files) {
+        Copy-Item -LiteralPath (Join-Path $source $file) -Destination $stage -Recurse -Force
+    }
+    $saved = @()
+    $moved = @()
+    try {
+        foreach ($file in $files) {
+            $target = Join-Path $base $file
+            if (Test-Path -LiteralPath $target) {
+                [void][IO.Directory]::CreateDirectory($backupDir)
+                Move-Item -LiteralPath $target -Destination $backupDir
+                $saved += $file
+            }
+            Move-Item -LiteralPath (Join-Path $stage $file) -Destination $base
+            $moved += $file
+        }
+    } catch {
+        foreach ($file in $moved) { Move-Item -LiteralPath (Join-Path $base $file) -Destination $stage }
+        foreach ($file in $saved) { Move-Item -LiteralPath (Join-Path $backupDir $file) -Destination $base }
+        throw
+    }
+    [IO.Directory]::Delete($stage)
+    if ($saved.Count) { Write-Output "Previous installation retained at $backupDir" }
+    if (-not $Desktop) { Register-Subsystem }
+}
+
+$hostFiles = @("package.json", "package-lock.json", "native", "src", "scripts", "resources", "node_modules", "node.exe")
+function Confirm-Subsystem {
     if (-not (Test-Path -LiteralPath $sshd) -or -not (Test-Path -LiteralPath $config)) {
         throw "Install Windows OpenSSH Server and initialize sshd_config first."
     }
-    $runtime = if ($NodePath) { $NodePath } else { (Get-Command node.exe -CommandType Application).Source }
-    if ((Get-AuthenticodeSignature -LiteralPath $runtime).Status -ne "Valid") { throw "Use an official signed Windows Node.js runtime." }
-    & $runtime -e "require('node:sqlite').DatabaseSync || process.exit(1)"
-    if ($LASTEXITCODE -ne 0) { throw "Node.js with node:sqlite is required (use Node 24 x64)." }
-    $source = Split-Path -Parent $PSScriptRoot
     $line = "Subsystem corptie-host-v1 " + $node.Replace("\","/") + " " + $entry.Replace("\","/") + " subsystem"
     $original = [IO.File]::ReadAllText($config)
     $registered = @([regex]::Matches($original, '(?im)^\s*Subsystem[ \t]+corptie-host-v1\b[^\r\n]*'))
     if ($registered.Count -gt 1 -or ($registered.Count -eq 1 -and $registered[0].Value.Trim() -cne $line)) {
         throw "Conflicting corptie-host-v1 entry in $config"
     }
+    return @{ original=$original; line=$line; count=$registered.Count }
+}
+
+function Register-Subsystem {
+    if (-not $admin) { throw "OpenSSH registration requires administrator approval." }
     New-ProtectedHostDirectory $base $true
-    # This subset is dependency-free apart from the bundled Node runtime.
-    $files = @(
-        "package.json", "src/windows-host.mjs",
-        "src/application/backendBuildInfo.mjs", "src/application/clientDeviceAuthority.mjs",
-        "src/application/clientProjectDirectories.mjs", "src/application/deviceIcon.mjs",
-        "src/application/hostReadRelay.mjs",
-        "src/application/hostWorkspaceRelay.mjs", "src/runtime/windowsHostDirectories.mjs",
-        "src/runtime/windowsHostProcess.mjs", "src/runtime/windowsHostProtocol.mjs",
-        "src/runtime/windowsHostWorker.mjs", "src/store/clientInventoryDatabase.mjs",
-        "src/store/repositories/projectRepository.mjs", "src/utils/timestamps.mjs",
-        "src/domain/projectTaskValidation.mjs", "src/domain/entityTitlePolicy.mjs", "src/domain/taskToolSchema.mjs",
-        "src/store/workerSessionScope.mjs", "src/store/storedSessionProjection.mjs", "src/store/storedJson.mjs",
-        "src/store/nativeDatabase.mjs", "src/store/queryCache.mjs", "src/store/queryCachePolicy.mjs",
-        "src/store/queryObservability.mjs", "src/store/schemaVersion.mjs", "src/store/windowsHostAuthority.mjs",
-        "src/store/migrations/manifest.mjs", "src/store/migrations/versionRules.mjs",
-        "src/utils/backendLogging.mjs", "src/utils/providerRawMetadata.mjs", "src/utils/errorDiagnostics.mjs",
-        "src/utils/gitWorktreeInventory.mjs", "src/utils/sqliteLockError.mjs", "scripts/windows-host.ps1"
-    )
-    foreach ($file in $files) {
-        $target = Join-Path $base $file
-        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
-        [IO.File]::Copy((Join-Path $source $file), $target, $true)
-    }
-    [IO.File]::Copy($runtime, $node, $true)
-    if ($registered.Count -eq 0) {
+    $verified = Confirm-Subsystem
+    $original = $verified.original
+    $line = $verified.line
+    if ($verified.count -eq 0) {
         $candidate = $config + ".corptie-" + [Guid]::NewGuid().ToString("N")
         $backup = $candidate + ".bak"
         try {
@@ -110,17 +144,55 @@ function Install-CorptieHost {
         } finally {
             if ([IO.File]::Exists($candidate)) { [IO.File]::Delete($candidate) }
         }
+        if ($RestartSshd) { Restart-Service -Name sshd }
+        else { Write-Output "Restart sshd when safe to activate the subsystem." }
     }
-    if ($RestartSshd) { Restart-Service -Name sshd }
-    else { Write-Output "Restart sshd when safe to activate the subsystem." }
-    Write-Output "As the SSH login user, run: & '$base\scripts\windows-host.ps1' -Action Enable -Roots 'D:\Code'"
 }
 
+if ($Action -eq "Register") {
+    Register-Subsystem
+    return
+}
+if ($Action -eq "PrepareRemote") {
+    if ($admin -or $Roots.Count -ne 1 -or $Roots[0] -notmatch '^[a-z]:[\\/]') { throw "Choose a local directory." }
+    $drive = [IO.DriveInfo]::new($Roots[0].Substring(0,1))
+    if ($drive.DriveType -ne "Fixed" -or $drive.DriveFormat -ne "NTFS") { throw "Use local NTFS." }
+    if ((Get-Service -Name sshd).Status -ne "Running") { throw "Start Windows OpenSSH Server first." }
+    # The elevated command has no user-supplied paths or arguments.
+    if ((Confirm-Subsystem).count -eq 0) {
+        $parameters = @("-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File","$base\scripts\windows-host.ps1","-Action","Register","-RestartSshd")
+        $operation = Start-Process -FilePath "$PSHOME\powershell.exe" -ArgumentList $parameters -Verb RunAs -PassThru -Wait
+        if ($operation.ExitCode -ne 0) { throw "OpenSSH registration failed." }
+    }
+    return
+}
+if ($Action -eq "PrepareDesktop") {
+    if ($admin -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0 -or $env:SSH_CONNECTION) {
+        throw "Open Corptie from the signed-in Windows desktop without elevation."
+    }
+    New-ProtectedHostDirectory (Join-Path ([Environment]::GetFolderPath("UserProfile")) "AppData\Local\Corptie\SSHHost") $false
+    return
+}
+if ($Action -eq "RemoveDesktop") {
+    if (-not $admin) { throw "Administrator required." }
+    New-ProtectedHostDirectory $base $true
+    $build = [Guid]::Parse([IO.File]::ReadAllText($BuildPath))
+    if ($build -ne [Guid]::Parse([IO.File]::ReadAllText("$base\desktop-build"))) { throw "Different installation." }
+    if (Get-Process -Name "Corptie Desktop" -ErrorAction SilentlyContinue) { throw "Close Corptie first." }
+    foreach ($file in ($hostFiles + @("tools","desktop-build"))) {
+        Remove-Item -LiteralPath (Join-Path $base $file) -Recurse -Force
+    }
+    return
+}
 if ($Action -eq "Install") {
     Install-CorptieHost
     return
 }
-if ($Action -eq "Enable") {
+if (($LoginCodex -or $AllowExecution) -and $Action -ne "StartWorkspace") {
+    throw "Execution flags are valid only with StartWorkspace."
+}
+if ($Action -in @("Enable", "StartWorkspace")) {
+    if ($Scope) { throw "Enable selects Directory. StartWorkspace selects Workspace. Omit -Scope." }
     if (-not $Roots) { throw "Supply at least one local NTFS project root with -Roots." }
     foreach ($root in $Roots) {
         if ($root -notmatch '^[a-z]:[\\/]') { throw "Use a full local drive path." }
@@ -130,11 +202,24 @@ if ($Action -eq "Enable") {
     $profilePath = [Environment]::GetFolderPath("UserProfile")
     $state = Join-Path $profilePath "AppData\Local\Corptie\SSHHost"
     New-ProtectedHostDirectory $state $false
-    & $node $entry enable @Roots
+    if ($Action -eq "StartWorkspace") {
+        if ($admin -or -not $AllowExecution -or
+            [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0 -or $env:SSH_CONNECTION) {
+            throw "Use a non-elevated desktop PowerShell with -AllowExecution and -Roots."
+        }
+        $workspace = Join-Path $base "src\windows-workspace.mjs"
+        $arguments = @("--allow-execution") + $Roots
+        if ($LoginCodex) { $arguments += "--login-codex" }
+        & $node $workspace @arguments
+    } else {
+        & $node $entry enable @Roots
+    }
+} elseif (-not $Scope) {
+    throw "Select -Scope Directory for on-demand browsing or -Scope Workspace for execution."
 } elseif ($Action -eq "Revoke") {
     if (-not $GatewayId -or -not $DeviceId) { throw "Supply -GatewayId and -DeviceId from Grants." }
-    & $node $entry revoke $GatewayId $DeviceId
+    & $node $entry revoke ($Scope.ToLowerInvariant()) $GatewayId $DeviceId
 } else {
-    & $node $entry ($Action.ToLowerInvariant())
+    & $node $entry ($Action.ToLowerInvariant()) ($Scope.ToLowerInvariant())
 }
 if ($LASTEXITCODE -ne 0) { throw "Corptie host command failed." }

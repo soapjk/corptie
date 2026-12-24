@@ -84,6 +84,31 @@ make mobile DEVICE="device-name-or-UDID"
 
 See [Makefile](Makefile) and [scripts](scripts) for more commands. The mobile project is in [apps/ipad](apps/ipad).
 
+## Windows x64 desktop installer
+
+Run Corptie-Setup-VERSION-x64.exe and open Corptie from Start as an ordinary desktop user. Corptie starts and stops its local backend. Sign in to Codex from Settings → Execution engines. Finish authorization in your browser. In the conversations sidebar, create a local project, choose or add a role, bind a folder and create a TaskSession.
+
+For Mac access, install and start Windows OpenSSH Server. Open Settings → Device access. Initial subsystem registration may request elevation and restart SSH. First enable on-demand browsing and add the read-only SSH connection on your Mac. Enable workspace sharing and add the execution connection separately. Closing the app stops execution and leaves authorized read-only browsing available. Turning off either option revokes its grants.
+
+Choose folders on fixed NTFS drives. Folder restrictions apply to browsing and project selection. Tasks run with the Windows user's file permissions. Grant execution only to trusted devices. The production and development data directories are backend and backend-dev under %USERPROFILE%\AppData\Local\Corptie\SSHHost. Quit Corptie before upgrading. Uninstalling retains account data and previous program backups.
+
+### Building the installer
+
+Use signed Node.js 24, Rust MSVC and Visual Studio C++ build tools on Windows x64. Set CORPTIE_MAKENSIS to the absolute compiler path and CORPTIE_WINDOWS_TOOLS to the folder containing MinGit at git\cmd\git.exe and embedded Python with psutil at python\python.exe. Include their licenses. Optionally set CORPTIE_ELECTRON_ZIPS to the directory of the locked Electron archive. Run in a non-elevated developer PowerShell at the repository root.
+
+~~~powershell
+npm.cmd ci --prefix apps/backend --include=optional
+npm.cmd --prefix apps/backend run build:native
+npm.cmd ci --prefix apps/desktop --include=optional
+npm.cmd --prefix apps/desktop run package:win
+~~~
+
+The resulting installer contains the desktop client, shared backend, native modules, Codex and runtime dependencies. Use that executable for delivery and acceptance. The backend-only directory is a build intermediate.
+
+Manage engines, roles, MCP servers, proxies, gateway bots and global memory in Settings. Role assignments and session permissions are independent. Use the session inspector to toggle skills and MCP servers. Remote workspace access does not grant authority over device settings.
+
+For Computer Use, install the official Codex app from the Microsoft Store under your current desktop account. Open Corptie in that desktop session and approve access when prompted. The status query only reports application name matches. It cannot establish that Fusion 360 modeling works. Restricted POSIX condition scripts are unavailable on Windows.
+
 ## License
 
 [Apache-2.0](LICENSE)

@@ -1,5 +1,6 @@
 import { lstat, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { parseGitWorktreePorcelain } from '../utils/gitWorktreeInventory.mjs';
 import { isTaskDeletionUser } from '../domain/taskDeletionUser.mjs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { loadNativeSafeDeletion } from '../runIsolation/nativeSafeDeletion.mjs';
@@ -33,8 +34,9 @@ export async function inspectTaskDeletionRecovery(manager, operation) {
     fail('TASK_DELETE_SCOPE_INVALID', '原目录已被替换，禁止清理新目录。');
   }
   const inventory = await manager.gitOutput(mainPath, ['worktree', 'list', '--porcelain', '-z']);
-  const records = inventory.split('\0\0').filter(Boolean).map(record => record.split('\0'));
-  const registered = records.find(fields => fields.includes(`worktree ${target.path}`));
+  const records = parseGitWorktreePorcelain(inventory);
+  const targetPath = resolve(target.path);
+  const registered = records.find(record => record.path && resolve(record.path) === targetPath);
   const hasGit = await lstat(`${target.path}/.git`).then(() => true, error => { if (error.code === 'ENOENT') return false; throw error; });
   if (identity && hasGit && registered && !checkpoint.worktreeRemoved) {
     if (checkpoint.removalStarted && (await manager.gitOutput(target.path, ['rev-parse', '--verify', 'HEAD'])).trim() !== (checkpoint.sourceHead ?? target.headOid)) {
@@ -46,7 +48,7 @@ export async function inspectTaskDeletionRecovery(manager, operation) {
   const branch = checkpoint.sourceBranch ?? target.branchName;
   const head = checkpoint.sourceHead ?? target.headOid;
   if (!branch || !head) fail('TASK_DELETE_IDENTITY_UNPROVEN', '缺少原分支身份，需核对后再恢复删除。');
-  if (records.some(fields => !fields.includes(`worktree ${target.path}`) && fields.includes(`branch refs/heads/${branch}`))) fail('WORKTREE_IN_USE', '原分支已被其他工作区使用。');
+  if (records.some(record => record !== registered && record.branchName === branch)) fail('WORKTREE_IN_USE', '原分支已被其他工作区使用。');
   await assertTaskWorktree(manager.store, target.repositoryId, { ...target, branchName: branch });
   const currentHead = await manager.gitOptionalOutput(mainPath, ['rev-parse', '--verify', `refs/heads/${branch}`]);
   if (currentHead?.trim() && currentHead.trim() !== head) fail('TASK_DELETE_SCOPE_INVALID', '原分支已发生变化，不能继续删除。');

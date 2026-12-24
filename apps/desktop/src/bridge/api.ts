@@ -1,8 +1,9 @@
 import type { Account, AccountAction } from './account'
 import type { Directory, Selection as DeviceSelection } from './devices'
+import type { AbilityChange, PreferenceAction, PreferenceReply } from '../main/preferences'
 import type { Management } from './management'
 export type Theme = 'system' | 'light' | 'dark'
-export type Host = { demo: boolean; name: string; scope: string; deviceIcon?: string; online: boolean; chat: boolean; tasks: boolean; search?: boolean; readOnly?: boolean; controls?: boolean; messages?: boolean; automationDetails?: boolean; automationCreation?: boolean; resources?: boolean; worktrees?: boolean }
+export type Host = { local?: boolean; demo: boolean; name: string; scope: string; deviceIcon?: string; online: boolean; chat: boolean; tasks: boolean; search?: boolean; readOnly?: boolean; controls?: boolean; messages?: boolean; automationDetails?: boolean; automationCreation?: boolean; resources?: boolean; worktrees?: boolean }
 export type Boot = { host: Host; floating: string | null; platform: string; label?: { title: string; project: Project } }
 export type TitleDevice = { id: string; name: string; icon?: string }
 export type Project = { id: string; name: string; device?: TitleDevice; canCreate?: boolean; maintenanceBranch?: string; maintenanceBranchIsMain?: boolean; icon?: string; updatedAt?: string }
@@ -18,7 +19,7 @@ export type Files = { items: { title: string; version?: number }[]; next?: numbe
 export type Details = {
   summary?: string; directory?: string; branch?: string; role?: string; projectDescription?: string
   task?: { title: string; revision?: number; lifecycleState?: string; coordinationEnabled?: boolean }
-  abilities?: Ability[]; files?: Files; schedules?: { name: string; next?: string }[]
+  abilities?: Ability[]; abilityVersion?: number; files?: Files; schedules?: { name: string; next?: string }[]
   focus?: string[]; missing: string[]
 }
 export type Control = { id: string; name: string; description?: string; status?: string; nextRunAt?: string; sessionId?: string; worktreeCount?: number; availability?: string; logicalSessionId?: string; scheduleType?: string; expiresAt?: string; lastRunStatus?: string; updatedAt?: string; sourceType?: string; installationMode?: string }
@@ -88,12 +89,27 @@ export type WindowAction = 'close' | 'minimize' | 'maximize' | 'pin'
 export type Event =
   | { kind: 'feed'; value: Update; scope: string }
   | { kind: 'directoryChanged' }
+  | { kind: 'floatingChanged'; id: string; open: boolean }
   | { kind: 'inventoryChanged'; scope: string }
   | { kind: 'availability'; online: boolean }
   | { kind: 'renamed'; id: string; title: string }
   | { kind: 'host'; host: Host }
   | { kind: 'theme'; theme: Theme }
+export type LoginState = { enabled: boolean; pending: boolean; accounts: {
+  id: string; name: string; ready: boolean; current: boolean; canLogin: boolean
+}[] }
+export type ShareScope = 'workspace' | 'directory'
+export type Sharing = { enabled: boolean; roots: string[]; unavailable?: boolean }
+
 export interface Desktop extends Management {
+  codex(action: 'account' | 'login' | 'select' | 'cancelLogin', accountId?: string): Promise<LoginState>
+  sharing(scope: ShareScope, action: 'status' | 'enable' | 'disable'): Promise<Sharing | null>
+  invitation(scope: ShareScope): Promise<{ code: string; expires: number }>
+  preferences(scope: string, input: PreferenceAction): Promise<PreferenceReply>
+  changeAbility(key: string, input: AbilityChange): Promise<{ resourceVersion: number; abilities: Ability[] }>
+  localRoles(): Promise<{ id: string; name: string }[]>
+  localRole(name: string): Promise<string>
+  localProject(name: string, role: string): Promise<{ id: string; name: string } | null>
   exportVersion(scope: string, id: string, version: number, revision: number): Promise<boolean>
   copy(text: string): Promise<void>
   boot(): Promise<Boot>
@@ -123,6 +139,7 @@ export interface Desktop extends Management {
   media(id: string, itemId: string, kind: MediaKind, index: number): Promise<Media>
   receipt(id: string, requestId: string): Promise<string>
   quick(id: string): Promise<string[]>
+  floatingState(id: string, action: 'read' | 'close'): Promise<boolean>
   float(id: string, title: string, project: Pick<Project, 'id' | 'name' | 'maintenanceBranch' | 'maintenanceBranchIsMain'>): Promise<void>
   windowAction(action: WindowAction): Promise<boolean>
   pair(): Promise<string | null>

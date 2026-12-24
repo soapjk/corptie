@@ -3,7 +3,8 @@ import test from "node:test";
 import { mkdtemp, rm, readFile, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { computerUseEnginePreset, findOfficialComputerUseApp, prepareBuiltinComputerUse,
+import { desktopRuntime, findOfficialComputerUseApp } from "../src/runtime/system/desktop.mjs";
+import { computerUseEnginePreset, prepareBuiltinComputerUse,
   builtinComputerUseConfig } from "../src/application/computerUseEngine.mjs";
 import { isBuiltinComputerUseConfig, isComputerUseMcpConfig } from "../src/application/computerUseGatewayPolicy.mjs";
 import { prepareComputerUseBridge } from "../src/application/computerUseBridge.mjs";
@@ -43,6 +44,13 @@ test("ambiguous discovery and unsupported platforms do not launch a fallback", a
   const linux = await computerUseEnginePreset({ platform: "linux", findOfficial: forbidden,
     officialPreset: forbidden, independentPreset: forbidden });
   assert.equal(linux.runtime.status, "unsupported_platform");
+  const windows = await computerUseEnginePreset({ platform: "win32", findOfficial: forbidden,
+    desktop: { ...desktopRuntime("win32"), preset: async () => ({ config: null,
+      runtime: { errorCode: "COMPUTER_USE_APP_MISSING", message: "Windows" } }) },
+    officialPreset: forbidden, independentPreset: forbidden, discover: forbidden });
+  assert.equal(windows.config, null);
+  assert.equal(windows.runtime.errorCode, "COMPUTER_USE_APP_MISSING");
+  assert.match(windows.runtime.message, /Windows/);
 });
 
 test("discovery prefers the compatible Codex bundle when classic ChatGPT also exists", async () => {

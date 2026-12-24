@@ -15,7 +15,8 @@
     "benchmark:session-recovery": "node scripts/benchmark-session-recovery.mjs",
     "benchmark:tool-host-first-call": "node scripts/benchmark-tool-host-first-call.mjs",
     "compact:event-storage": "node scripts/compact-event-storage.mjs",
-    "build:native": "cd native && cargo build --release --locked && cp target/release/libcorptie_native.dylib corptie_native.node && codesign --force --sign - corptie_native.node && node ../../../scripts/check-native-database-dependencies.mjs . && node -e \"require('./corptie_native.node')\"",
+    "package:windows": "node scripts/package-windows.mjs",
+    "build:native": "node scripts/build-native.mjs",
     "postinstall": "node scripts/fix-node-pty-permissions.mjs && node scripts/apply-codex-acp-patch.mjs"
   },
   "engines": {

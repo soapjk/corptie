@@ -54,6 +54,11 @@ export function useLoad<T>(load: () => Promise<T>, key: string) {
 }
 export function explain(error: unknown) {
   const messages: Record<string, string> = {
+    CODEX_LOGIN_FAILED: 'Codex 登录未完成，请确认浏览器授权结果。', CODEX_LOGIN_PENDING: '已有登录在进行中。',
+    CODEX_ACCOUNT_BUSY: '请先结束此账号正在执行的任务。', INVALID_LOGIN_URL: '登录地址未通过验证。',
+    SSH_SETUP_FAILED: '请确认 Windows OpenSSH Server 已运行，选择本地 NTFS 目录，并允许首次注册。',
+    INVALID_DIRECTORY: '请选择有效的本机目录。', DIRECTORY_ACCESS_DENIED: '无法访问该目录，请检查权限和链接。',
+    SETUP_FAILED: '本机配置未能完成，请检查程序或目录权限。', PROJECT_INCOMPLETE: '项目创建结果尚未确认，请查看项目列表。',
     ACCOUNT_VERIFY: '无法打开 Cloud 验证页，请检查网络后重试。', ACCOUNT_BUSY: '正在处理账号操作，请稍后重试。',
     ACCOUNT_CANCELLED: '已取消账号验证。', ACCOUNT_CHANGED: '账号已变化，请刷新后核对。',
     ACCOUNT_REJECTED: 'Cloud 未接受修改，请检查输入后重试。', DEVICE_CHANGED: '设备已变化，请刷新后重试。',
@@ -65,6 +70,10 @@ export function explain(error: unknown) {
     PAIRING_INVALID: '配对信息无效或已使用，请重新生成。', INVALID_INVITATION: '请使用 Corptie 提供的有效配对二维码。',
     INVALID_SCHEDULE: '请选择未来的有效时间。', SCHEDULE_UNAVAILABLE: '该会话目前无法定时发送，请检查会话状态和执行引擎。',
     AUTOMATION_CHANGED: '自动化已变更，请刷新后核对。', RUN_FAILED: '运行失败，请查看运行记录。', AUTOMATION_NOT_FOUND: '自动化或关联会话已不可用。',
+    RESOURCE_VERSION_CONFLICT: '会话能力已变化，请重新读取后再选择。', INSPECTOR_OUTCOME_UNCERTAIN: '操作结果尚未确认，请先核对会话详情。',
+    ENGINE_NOT_APPLIED: '引擎配置未生效，请检查当前运行状态。', ENGINE_CHANGED: '引擎配置已变化，请重新读取。',
+    INVALID_SETTINGS_INPUT: '请检查设置内容。', PROXY_CHANGED: '代理设置已变化，请重新读取。', PROXY_INVALID: '请检查代理地址，不要填写凭据。',
+    MCP_CREDENTIALS_MANAGED_ON_HOST: '此绑定包含单独的凭据，需要在主机上管理。',
     RESOURCE_REVISION_CONFLICT: '交付物已有新版本，请核对后再编辑。', RESOURCE_NOT_FOUND: '交付物不存在或已被撤回。',
     RESOURCE_BINARY: '此版本不支持文本预览。', RESOURCE_READ_ONLY: '当前设备只能读取交付物。', RESOURCE_INPUT_INVALID: '请检查标题、正文和大小。',
     WORKTREE_HEAD_CHANGED: '工作树状态已变化，请重新核对。', REPOSITORY_UNAVAILABLE: '此仓库暂不可用。',
