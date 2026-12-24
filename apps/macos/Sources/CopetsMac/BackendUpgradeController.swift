@@ -12,6 +12,12 @@ private extension BackendUpgradePacket.State {
         case .busy: "远端服务暂时繁忙，请稍后重试"
         case .waitingForIdle: "正在等待远端空闲，随后自动升级"
         case .transferring: "正在传输安装包"
+        case .reconnecting: "连接暂时中断，恢复后将自动续传"
+        case .transferInterrupted: "连接中断"
+        case .transferStalled: "传输无进展，正在重新连接"
+        case .transferLocked: "正在等待远端释放传输锁"
+        case .checkingResult: "正在核对本次升级结果"
+        case .sshAuthenticationFailed: "SSH 认证失败，请检查已保存的凭据"
         case .verifying: "正在校验安装包"
         case .activating: "正在准备切换"
         case .draining: "正在等待远端服务停止接收新任务"
@@ -109,8 +115,15 @@ final class BackendUpgradeController {
         let operation: UUID?
     }
 
-    // Retain only active operations, never a device's token or its check result
-    // in UserDefaults. Returning to the device page rejoins the same operation.
+    // This receipt can only reattach the desktop. The backend owns the upgrade
+    // policy and transfer offsets. No credentials or install request are saved.
+    private struct Receipt: Codable {
+        let operation: UUID
+        let inspection: UUID
+        let target: BackendUpgradePacket.Version
+        let previous: String
+    }
+
     private static var running: [String: BackendUpgradeController] = [:]
     private var operation: UUID?
     private var activeInspection: UUID?
@@ -156,7 +169,7 @@ final class BackendUpgradeController {
             text += L10n("正在执行的轮次会继续运行，远端空闲后自动升级。") + L10n("升级时远端服务会短暂中断。")
         }
         if offer?.needsBackup == true { text += L10n("迁移前将备份数据库。") }
-        return text + L10n("请保持连接，版本切换开始后无法取消。")
+        return text + L10n("连接中断后会自动续传，版本切换开始后无法取消。")
     }
 
     private func arguments(_ host: SSHConnectionResource) -> [String: String] {
@@ -244,18 +257,37 @@ final class BackendUpgradeController {
     private func start(_ host: SSHConnectionResource, policy: BackendUpgradePacket.WorkloadPolicy) {
         guard canUpgrade, confirming, let inspection = offer?.inspectionId, let target = offer?.target,
               let root = BackendClient.shared.settings?.dataRoot, Self.active(for: host) == nil else { return }
-        let priorVersion = offer?.current?.label ?? ""
+        let receipt = Receipt(operation: UUID(), inspection: inspection, target: target, previous: offer?.current?.label ?? "")
+        observe(host, root: root, receipt: receipt, policy: policy)
+    }
+
+    func resume(_ host: SSHConnectionResource) {
+        guard Self.active(for: host) == nil, let root = BackendClient.shared.settings?.dataRoot,
+              let data = CorptieAppEnvironment.userDefaults.data(forKey: "backendUpgrade." + host.id + host.hostIdentity),
+              let receipt = try? JSONDecoder().decode(Receipt.self, from: data) else { return }
+        observe(host, root: root, receipt: receipt, policy: nil)
+    }
+
+    private func observe(_ host: SSHConnectionResource, root: String, receipt: Receipt,
+                         policy: BackendUpgradePacket.WorkloadPolicy?) {
+        let id = receipt.operation, target = receipt.target
+        let key = host.id + host.hostIdentity
+        let savedKey = "backendUpgrade." + key
         confirming = false
         offer = nil
         packet = nil
         pendingResult = nil
-        let key = host.id + host.hostIdentity
-        let id = UUID()
         operation = id
-        activeInspection = inspection
+        activeInspection = receipt.inspection
         requestRoot = root
         Self.running[key] = self
-        message = policy == .interruptAll ? L10n("正在核对强制升级目标") : L10n("正在检查远端是否空闲")
+        version = receipt.previous + " → " + target.label
+        if policy == nil {
+            message = L10n("正在重新连接本机升级服务")
+        } else {
+            message = policy == .interruptAll ? L10n("正在核对强制升级目标") : L10n("正在检查远端是否空闲")
+            CorptieAppEnvironment.userDefaults.set(try? JSONEncoder().encode(receipt), forKey: savedKey)
+        }
         Task {
             defer {
                 operation = nil
@@ -267,15 +299,10 @@ final class BackendUpgradeController {
             }
             let outcome: OperationNotificationOutcome
             do {
-                let token = try await LocalDeviceAdminClient.adminToken(dataRoot: root)
-                let transport = try BackendTransport(endpoint: CorptieAppEnvironment.backendEndpoint, bearerToken: token)
-                let result = try await BackendUpgradePacket.install(transport: transport,
-                    connectionID: host.id, expectedHostIdentity: host.hostIdentity,
-                    inspection: inspection, operation: id, target: target, workloadPolicy: policy) { update in
-                    await self.showProgress(update)
-                }
+                let result = try await follow(host, root: root, receipt: receipt, policy: policy)
+                CorptieAppEnvironment.userDefaults.removeObject(forKey: savedKey)
                 packet = result
-                version = priorVersion
+                version = receipt.previous
                 message = L10n(result.state.title)
                 if let reason = result.reason, reason != result.state { message += " · " + L10n(reason.title) }
                 switch result.state {
@@ -304,11 +331,40 @@ final class BackendUpgradeController {
         }
     }
 
-    private func showProgress(_ update: BackendUpgradePacket) {
+    private func follow(_ host: SSHConnectionResource, root: String, receipt: Receipt,
+                        policy: BackendUpgradePacket.WorkloadPolicy?) async throws -> BackendUpgradePacket {
+        var start = policy
+        var delay = 1
+        while true {
+            do {
+                let token = try await LocalDeviceAdminClient.adminToken(dataRoot: root)
+                let transport = try BackendTransport(endpoint: CorptieAppEnvironment.backendEndpoint, bearerToken: token)
+                if let policy = start {
+                    start = nil
+                    return try await BackendUpgradePacket.install(transport: transport, connectionID: host.id,
+                        expectedHostIdentity: host.hostIdentity, inspection: receipt.inspection, operation: receipt.operation,
+                        target: receipt.target, workloadPolicy: policy) { update in await self.showProgress(update) }
+                }
+                return try await BackendUpgradePacket.watch(transport: transport, connectionID: host.id,
+                    expectedHostIdentity: host.hostIdentity, operation: receipt.operation,
+                    target: receipt.target) { update in await self.showProgress(update) }
+            } catch let error as URLError where [.networkConnectionLost, .timedOut, .cannotConnectToHost,
+                                                 .notConnectedToInternet].contains(error.code) {
+                message = L10n("正在重新连接本机升级服务")
+                try await Task.sleep(for: .seconds(delay))
+                delay = min(10, delay * 2)
+            }
+        }
+    }
+
+    func showProgress(_ update: BackendUpgradePacket) {
         packet = update
         forcing = false
         if cancelling && update.state.canCancel { return }
         var summary = L10n(update.state.title)
+        if update.state == .reconnecting, let reason = update.reason, reason != .transferInterrupted {
+            summary = L10n(reason.title)
+        }
         if waiting, let blockers = update.blockers, !blockers.isEmpty {
             summary += " · " + blockers.map { L10n($0.title) + " ×\($0.count)" }.joined(separator: "、")
             let details = blockers.flatMap { $0.detailLines }
@@ -325,6 +381,19 @@ final class BackendUpgradeController {
             }
         }
         if let progress = update.progress { summary += " \(progress)%" }
+        if let sent = update.receivedBytes, let total = update.totalBytes {
+            func size(_ bytes: Int64) -> String {
+                ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+            }
+            summary += " · \(size(sent)) / \(size(total))"
+            if let reused = update.reusedBytes, reused > 0 { summary += " · " + L10nFormat("已复用 %@", size(reused)) }
+            if let rate = update.bytesPerSecond, rate > 0, sent < total {
+                let remaining = Duration.seconds(Int64(ceil(Double(total - sent) / Double(rate)))).formatted(
+                    .units(allowed: [.hours, .minutes, .seconds], width: .narrow, maximumUnitCount: 2)
+                        .locale(AppLanguageController.shared.locale))
+                summary += " · \(size(rate))/s · " + L10nFormat("约剩 %@", remaining)
+            }
+        }
         message = summary
     }
 

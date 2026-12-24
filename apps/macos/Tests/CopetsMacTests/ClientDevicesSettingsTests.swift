@@ -1,10 +1,30 @@
 import Foundation
 import SwiftUI
 import Testing
+import CorptieClientCore
 import CorptieConversation
 @testable import CorptieMac
 
 struct ClientDevicesSettingsTests {
+    @MainActor @Test func upgradeProgressSeparatesReusedBytesAndHidesStaleSpeedOnDisconnect() throws {
+        let upgrade = BackendUpgradeController()
+        func report(_ state: String, rate: Int64) throws {
+            let data = try JSONSerialization.data(withJSONObject: [
+                "state": state, "progress": 50, "receivedBytes": 1_000_000,
+                "totalBytes": 2_000_000, "reusedBytes": 8_000_000, "bytesPerSecond": rate
+            ] as [String: Any])
+            upgrade.showProgress(try JSONDecoder().decode(BackendUpgradePacket.self, from: data))
+        }
+        try report("transferring", rate: 500_000)
+        #expect(upgrade.message.contains("50%"))
+        #expect(upgrade.message.contains("/s"))
+        #expect(upgrade.message.contains(L10nFormat("已复用 %@", ByteCountFormatter.string(fromByteCount: 8_000_000, countStyle: .file))))
+        try report("reconnecting", rate: 0)
+        #expect(upgrade.message.contains("50%"))
+        #expect(!upgrade.message.contains("/s"))
+        #expect(upgrade.message.contains(L10n("连接暂时中断，恢复后将自动续传")))
+    }
+
     @Test func pairingButtonRespectsListenerState() throws {
         let cases: [(String?, ClientDeviceInventory.PairingAction)] = [
             ("disabled", .enable), ("ready", .invite), (nil, .invite),
@@ -65,6 +85,65 @@ struct ClientDevicesSettingsTests {
         #expect(linked.routes.contains { $0.remoteAccess == true })
         #expect(!groups[1].routes.contains { $0.remoteAccess == true })
         #expect(linked.routes.compactMap(\.activeRoute) == ["cloud"])
+    }
+
+    @MainActor @Test func pairedIconsUseAuthenticatedRoutesAndActiveDirectoryOnly() throws {
+        let phone = UUID(), tablet = UUID(), untyped = UUID(), revoked = UUID(), mac = UUID()
+        func entry(_ id: UUID, _ extra: [String: Any]) -> [String: Any] {
+            var value: [String: Any] = [
+                "id": id.uuidString, "kind": "mobile", "displayName": "Renamed", "publicKeyAlgorithm": "X25519",
+                "publicKey": "p", "authEpoch": 1, "createdAt": 0, "updatedAt": 0, "lastSeenAt": 0
+            ]
+            value.merge(extra) { _, new in new }
+            return value
+        }
+        let data = try JSONSerialization.data(withJSONObject: [
+            entry(phone, ["formFactor": "phone", "deviceIcon": "../bad.svg"]),
+            entry(tablet, ["formFactor": "tablet", "deviceIcon": "mac-mini"]),
+            entry(untyped, [:]), entry(revoked, ["revokedAt": 1, "deviceIcon": "ipad"]),
+            entry(mac, ["kind": "mac", "deviceIcon": "mac-mini"])
+        ])
+        let devices = try JSONDecoder().decode([CloudDevice].self, from: data)
+        let active = CloudRemoteAccessController.mobileDirectory(devices)
+        #expect(Set(active.keys) == Set([phone, tablet, untyped]))
+        let body = CloudRemoteAccessController.mobileSyncBody(active)
+        let entries = try #require(body["activeCloudDevices"])
+        #expect(entries.count == 3)
+        #expect(entries.contains(["id": phone.uuidString.lowercased(), "deviceIcon": "iphone"]))
+        #expect(entries.contains(["id": tablet.uuidString.lowercased(), "deviceIcon": "ipad"]))
+        #expect(entries.contains(["id": untyped.uuidString.lowercased()]))
+
+        let inventory = try JSONDecoder().decode(ClientDeviceInventory.self, from: Data("""
+        {"devices":[
+          {"id":"lan","name":"iPad","authSource":"local_pairing","revoked":false,"deviceKey":"paired"},
+          {"id":"relay","name":"iPad","authSource":"cloud_account","revoked":false,
+           "deviceKey":"paired","cloudDeviceId":"\(phone)"},
+          {"id":"other","name":"iPad","authSource":"local_pairing","revoked":false,"deviceIcon":"../bad.svg"},
+          {"id":"old","name":"iPad","authSource":"local_pairing","revoked":true,"deviceKey":"paired","deviceIcon":"ipad"}
+        ],"pending":[]}
+        """.utf8))
+        let groups = inventory.pairedDevices
+        try #require(groups.count == 2)
+        var linked = groups[0]
+        #expect(linked.icon(in: [:]) == .mobile)
+        #expect(linked.icon(in: active) == .iphone)
+        #expect(groups[1].icon(in: active) == nil)
+        linked.routes[1].deviceIcon = .ipad
+        #expect(linked.icon(in: active) == .ipad)
+        linked.routes[0].deviceIcon = .iphone
+        linked.routes.reverse()
+        #expect(linked.icon(in: [:]) == .iphone)
+    }
+
+    @MainActor @Test func pairedDeviceBadgesKeepTheirSizeWhenTheModelArrives() {
+        for scheme in [ColorScheme.light, .dark] {
+            for icon: DeviceIcon? in [nil, .mobile, .iphone, .ipad] {
+                let badge = DeviceBadge(id: "paired", icon: icon).environment(\.colorScheme, scheme)
+                let host = NSHostingController(rootView: badge)
+                let size = host.sizeThatFits(in: NSSize(width: 80, height: 80))
+                #expect(size == NSSize(width: 24, height: 24))
+            }
+        }
     }
 
     @Test func deviceInventoryDecodesPendingAndRevokedWithoutCredentials() throws {

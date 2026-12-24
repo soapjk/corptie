@@ -15,6 +15,38 @@ public enum DeviceIcon: String, CaseIterable, Codable, Sendable {
         self = value.flatMap(Self.init(rawValue:)) ?? .computer
     }
 
+    private var isMac: Bool {
+        switch self {
+        case .mac, .imac, .macbook, .macMini, .macStudio, .macPro, .macBookAir, .macBookPro, .macBookNeo: true
+        default: false
+        }
+    }
+
+    /// Prefer the confirmed device over a directory entry. A generic decoding
+    /// placeholder carries no hardware information about a paired client.
+    public static func preferred(_ primary: Self?, over alternative: Self?) -> Self? {
+        guard let primary, primary != .computer else { return alternative == .computer ? nil : alternative }
+        guard let alternative else { return primary }
+        if primary == .mobile && (alternative == .iphone || alternative == .ipad) { return alternative }
+        if primary == .mac && alternative.isMac { return alternative }
+        return primary
+    }
+
+    static func accountIcon(kind: CloudDevice.Kind, reported: Self?, formFactor: String?) -> Self {
+        switch kind {
+        case .mac:
+            if let reported, reported.isMac { return reported }
+            return .mac
+        case .mobile:
+            if let reported, reported == .iphone || reported == .ipad { return reported }
+            switch formFactor {
+            case "phone": return .iphone
+            case "tablet": return .ipad
+            default: return .mobile
+            }
+        }
+    }
+
     public static let local: Self = {
         #if os(macOS)
         var size = 0

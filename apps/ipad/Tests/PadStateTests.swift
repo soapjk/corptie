@@ -115,7 +115,7 @@ struct PadStateTests {
         let devices = try JSONDecoder().decode([CloudDevice].self, from: Data("""
         [
           {"id":"\(other)","kind":"mac","displayName":"Studio","publicKeyAlgorithm":"X25519","publicKey":"a","authEpoch":1,"createdAt":0,"updatedAt":0,"lastSeenAt":0},
-          {"id":"\(phone)","kind":"mobile","displayName":"iPhone","publicKeyAlgorithm":"X25519","publicKey":"b","authEpoch":1,"createdAt":0,"updatedAt":0,"lastSeenAt":0},
+          {"id":"\(phone)","kind":"mobile","formFactor":"phone","displayName":"iPhone","publicKeyAlgorithm":"X25519","publicKey":"b","authEpoch":1,"createdAt":0,"updatedAt":0,"lastSeenAt":0},
           {"id":"\(mac)","kind":"mac","displayName":"Studio","deviceIcon":"mac-studio","publicKeyAlgorithm":"X25519","publicKey":"c","authEpoch":1,"createdAt":0,"updatedAt":0,"lastSeenAt":0},
           {"id":"\(local)","kind":"mobile","displayName":"iPhone","publicKeyAlgorithm":"X25519","publicKey":"d","authEpoch":1,"createdAt":0,"updatedAt":0,"lastSeenAt":0},
           {"id":"\(UUID())","kind":"mac","displayName":"Retired","publicKeyAlgorithm":"X25519","publicKey":"e","authEpoch":1,"createdAt":0,"updatedAt":0,"lastSeenAt":0,"revokedAt":1}
@@ -131,6 +131,7 @@ struct PadStateTests {
         #expect(rows[1].isLocal && rows[1].subtitle == "本机")
         #expect(rows[2].subtitle == "Cloud · " + String(other.uuidString.prefix(8)))
         #expect(rows[3].subtitle == "Cloud · " + String(phone.uuidString.prefix(8)))
+        #expect(rows[3].icon == .iphone)
 
         let unlinked = PadManagedDevice.directory(hosts: hosts, registrations: devices, localID: local,
             connectedMacID: nil, pairedMacIDs: [:], iconForHost: { _ in .macStudio })
@@ -144,6 +145,27 @@ struct PadStateTests {
         #expect(linked[0].isLocal)
         #expect(linked[1].registration?.id == mac && linked[1].subtitle.hasPrefix("局域网 · Cloud"))
         #expect(linked[1].id == rows[0].id)
+        #expect(linked[1].icon == .macStudio)
+    }
+
+    @Test func pairedHostIconsSurviveRestartOnlyForRememberedIdentities() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let hosts = PadPairedHosts(defaults: defaults)
+        let host = UUID().uuidString, second = UUID().uuidString, temporary = UUID().uuidString
+        hosts.updateIcon(.macMini, for: host)
+        hosts.remember(id: host, address: "https://host.local")
+        hosts.updateIcon(.mac, for: host)
+        hosts.updateIcon(.computer, for: host)
+        hosts.updateIcon(nil, for: host)
+        hosts.updateIcon(.macStudio, for: temporary)
+        hosts.remember(id: second, address: "https://host.local")
+        hosts.updateIcon(.macBookPro, for: second.lowercased())
+        let restored = PadPairedHosts(defaults: defaults)
+        #expect(restored.icon(for: host.lowercased()) == .macMini)
+        #expect(restored.icon(for: second) == .macBookPro)
+        #expect(restored.icon(for: temporary) == nil)
     }
 
     @Test func projectDeviceBadgeMatchesHostIdentityAndKeepsTheFullName() {

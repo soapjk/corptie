@@ -58,6 +58,7 @@ interface DeviceRow {
   account_id: string;
   kind: "mac" | "mobile";
   form_factor: "phone" | "tablet" | null;
+  mac_icon: (typeof macIcons)[number] | null;
   display_name: string;
   public_key_algorithm: "X25519";
   public_key: string;
@@ -70,13 +71,15 @@ interface DeviceRow {
   authorization_session_id: string | null;
 }
 
-function mapDevice(row: DeviceRow, icon?: CloudDevice["deviceIcon"]): CloudDevice {
+function mapDevice(row: DeviceRow): CloudDevice {
+  const icon = row.kind === "mac" ? row.mac_icon :
+    row.form_factor === "phone" ? "iphone" : row.form_factor === "tablet" ? "ipad" : null;
   return {
     id: row.id,
     accountId: row.account_id,
     kind: row.kind,
     ...(row.kind === "mobile" && row.form_factor ? { formFactor: row.form_factor } : {}),
-    ...(icon && { deviceIcon: icon }),
+    ...(icon && !row.revoked_at && { deviceIcon: icon }),
     displayName: row.display_name,
     publicKeyAlgorithm: row.public_key_algorithm,
     publicKey: row.public_key,
@@ -101,8 +104,6 @@ export class DeviceNotFoundError extends Error {
 
 export class CloudDeviceService {
   private readonly renewals = new Map<string, PendingRenewal>();
-  // Only active, successfully registered IDs. No change to the authorization records.
-  private readonly icons = new Map<string, NonNullable<CloudDevice["deviceIcon"]>>();
 
   constructor(
     private readonly database: DatabaseSync,
@@ -139,15 +140,19 @@ export class CloudDeviceService {
       throw new DeviceSessionBoundError("Sign in again to register a different device");
     }
 
+    const formFactor = input.kind !== "mobile" ? null : input.deviceIcon === "iphone" ? "phone"
+      : input.deviceIcon === "ipad" ? "tablet" : input.formFactor ?? null;
+    const macIcon = input.kind === "mac" ? macIcons.find(icon => icon === input.deviceIcon) : null;
     this.ensureAccountState(accountId, timestamp);
     this.database.prepare(`
       INSERT INTO cloud_devices(
         id, account_id, kind, display_name, public_key_algorithm, public_key,
         auth_source, auth_epoch, created_at, updated_at, last_seen_at, revoked_at,
-        authorization_session_id, form_factor
-      ) VALUES (?, ?, ?, ?, ?, ?, 'cloud_account', 1, ?, ?, ?, NULL, ?, ?)
+        authorization_session_id, form_factor, mac_icon
+      ) VALUES (?, ?, ?, ?, ?, ?, 'cloud_account', 1, ?, ?, ?, NULL, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
-        form_factor = excluded.form_factor,
+        form_factor = COALESCE(excluded.form_factor, cloud_devices.form_factor),
+        mac_icon = COALESCE(NULLIF(excluded.mac_icon, 'mac'), cloud_devices.mac_icon, excluded.mac_icon),
         display_name = excluded.display_name,
         authorization_session_id = excluded.authorization_session_id,
         updated_at = excluded.updated_at,
@@ -165,21 +170,13 @@ export class CloudDeviceService {
       timestamp,
       timestamp,
       authorizationSessionId,
-      input.kind === "mobile" ? input.formFactor ?? null : null
+      formFactor,
+      macIcon ?? null
     );
 
     const device = this.getForAccount(accountId, storedId);
     if (!device || device.revokedAt) {
       throw new DeviceConflictError("A revoked device identifier cannot be registered again");
-    }
-    const allowed: readonly string[] = input.kind === "mac" ? macIcons : mobileIcons;
-    if (input.deviceIcon && allowed.includes(input.deviceIcon)) {
-      this.icons.set(storedId, input.deviceIcon);
-      if (this.icons.size > 4096) this.icons.delete(this.icons.keys().next().value!);
-      device.deviceIcon = input.deviceIcon;
-    } else {
-      this.icons.delete(storedId);
-      delete device.deviceIcon;
     }
     return device;
   }
@@ -268,14 +265,14 @@ export class CloudDeviceService {
       SELECT * FROM cloud_devices
       WHERE account_id = ?
       ORDER BY revoked_at IS NOT NULL, kind, updated_at DESC, id
-    `).all(accountId) as unknown as DeviceRow[]).map(row => mapDevice(row, this.icons.get(row.id)));
+    `).all(accountId) as unknown as DeviceRow[]).map(mapDevice);
   }
 
   getForAccount(accountId: string, deviceId: string): CloudDevice | null {
     const row = this.database.prepare(
       "SELECT * FROM cloud_devices WHERE account_id = ? AND id = ? COLLATE NOCASE"
     ).get(accountId, deviceId) as DeviceRow | undefined;
-    return row ? mapDevice(row, this.icons.get(row.id)) : null;
+    return row ? mapDevice(row) : null;
   }
 
   getAuthorizedForAccount(accountId: string, deviceId: string, authorizationSessionId: string): CloudDevice | null {
@@ -283,7 +280,7 @@ export class CloudDeviceService {
       SELECT * FROM cloud_devices
       WHERE account_id = ? AND id = ? COLLATE NOCASE AND authorization_session_id = ?
     `).get(accountId, deviceId, authorizationSessionId) as DeviceRow | undefined;
-    return row ? mapDevice(row, this.icons.get(row.id)) : null;
+    return row ? mapDevice(row) : null;
   }
 
   revokeAuthorizationDevice(accountId: string, authorizationSessionId: string): CloudDevice {
@@ -327,7 +324,6 @@ export class CloudDeviceService {
     }
     const revoked = this.getForAccount(accountId, deviceId);
     if (!revoked) throw new DeviceNotFoundError("Device does not exist for this account");
-    this.icons.delete(revoked.id);
     return revoked;
   }
 

@@ -48,9 +48,32 @@ test("cloud registration is local-admin-only and independent of LAN availability
     assert.equal(enabled.status, 200);
     assert.equal(enabled.value.state, "disabled");
     assert.equal(enabled.value.devices[0].remoteAccess, true);
+    const sync = input => call(headers, undefined, "cloud-sync", input);
+    const member = { id: cloudDeviceId };
+    for (const input of [
+      { activeCloudDeviceIds: [] }, { activeCloudDeviceIds: [cloudDeviceId], activeCloudDevices: [] },
+      { activeCloudDevices: ["bad"] }, { activeCloudDevices: [{ id: "not-an-id" }] },
+      { activeCloudDevices: [member, member] }
+    ]) {
+      assert.equal((await sync(input)).status, 400);
+    }
+    assert.equal((await call({}, undefined, "cloud-sync", { activeCloudDevices: [] })).status, 403);
+    assert.deepEqual((await sync({ activeCloudDevices: [member] })).value.revoked, []);
+    assert.equal(setup.authority.list().devices[0].deviceIcon, undefined);
+    const directory = [{ ...member, deviceIcon: "iphone" }, { id: hint.registrationId, deviceIcon: "ipad" }];
+    assert.deepEqual((await sync({ activeCloudDevices: directory })).value.revoked, []);
+    assert.deepEqual((await sync({ activeCloudDevices: [{ ...member, deviceIcon: "windows" }] })).value.revoked, []);
+    const { devices } = setup.authority.list();
+    assert.equal(devices.length, 1);
+    assert.equal(devices[0].deviceIcon, "iphone");
+    assert.equal(devices[0].remoteAccess, true);
+    assert.equal(setup.authority.authenticateCloudRelayPeer(cloudDeviceId).deviceId, first.value.deviceId);
     await setup.authority.revokeCloudDevice(cloudDeviceId);
+    await sync({ activeCloudDevices: directory });
+    assert.equal(setup.authority.list().devices[0].revoked, true);
     await call(headers);
     assert.equal(setup.authority.list().devices[0].remoteAccess, false);
+    assert.equal(setup.authority.list().devices[0].deviceIcon, undefined);
   } finally { await setup.close(); await rm(directory, { recursive: true, force: true }); }
 });
 

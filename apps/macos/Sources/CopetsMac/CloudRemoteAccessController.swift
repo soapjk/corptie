@@ -59,7 +59,28 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
     @Published private(set) var connected = false
     @Published private(set) var busy = false
     @Published private(set) var devices: [CloudDevice] = [] {
-        didSet { prepareAccountDirectory() }
+        didSet {
+            activeMobileDevices = Self.mobileDirectory(devices)
+            prepareAccountDirectory()
+        }
+    }
+    private(set) var activeMobileDevices: [UUID: CloudDevice] = [:]
+
+    static func mobileDirectory(_ devices: [CloudDevice]) -> [UUID: CloudDevice] {
+        var active: [UUID: CloudDevice] = [:]
+        for device in devices where device.kind == .mobile && device.revokedAt == nil { active[device.id] = device }
+        return active
+    }
+
+    static func mobileSyncBody(_ active: [UUID: CloudDevice]) -> [String: [[String: String]]] {
+        // Membership must include devices which have not reported a model yet.
+        let devices = active.values.map { device in
+            var entry = ["id": device.id.uuidString.lowercased()]
+            let icon = device.displayIcon
+            if icon != .mobile { entry["deviceIcon"] = icon.rawValue }
+            return entry
+        }
+        return ["activeCloudDevices": devices]
     }
     private(set) var accountDeviceDirectory = AccountDeviceDirectory.empty
     private func prepareAccountDirectory() {
@@ -647,12 +668,8 @@ final class CloudRemoteAccessController: NSObject, ObservableObject {
         guard let dataRoot = BackendClient.shared.settings?.dataRoot, !dataRoot.isEmpty else {
             throw ClientConnectionError.invalidResponse
         }
-        let activeMobileIDs = devices.filter {
-            $0.kind == .mobile && $0.revokedAt == nil
-        }
-            .map { $0.id.uuidString.lowercased() }
         _ = try await LocalDeviceAdminClient.request(
-            dataRoot: dataRoot, action: "cloud-sync", body: ["activeCloudDeviceIds": activeMobileIDs]
+            dataRoot: dataRoot, action: "cloud-sync", body: Self.mobileSyncBody(activeMobileDevices)
         )
         try Task.checkCancellation()
         guard generation == cloudAuthGeneration, directory == directoryGeneration,

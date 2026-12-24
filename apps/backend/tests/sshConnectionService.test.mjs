@@ -221,3 +221,36 @@ test("Windows probes use a fixed pinned subsystem, recheck server identity at co
   assert.equal(saved.windowsServerId, undefined);
   assert.equal((await f.service.resolve(saved.connectionId)).windowsServerId, serverId);
 });
+
+test("fresh command resolution distinguishes an offline key lookup from a changed pin without launching SSH", async t => {
+  const f = await fixture(t);
+  await writeFile(f.knownHostsPath, "");
+  const run = f.service.run;
+  let mode = "trusted";
+  f.service.run = (binary, args, options) => {
+    if (binary.endsWith("ssh-keyscan")) {
+      if (mode === "offline") throw Object.assign(new Error("offline"), { code: 1 });
+      const key = mode === "trusted" ? f.publicKey : "ssh-ed25519 " + Buffer.alloc(64, 1).toString("base64");
+      return { stdout: "fixture.example.invalid " + key + "\n" };
+    }
+    if (args.at(-1) === "true") return {};
+    return run(binary, args, options);
+  };
+  const command = "ssh fixture@fixture.example.invalid";
+  const inspection = await f.service.inspectCommand(command);
+  const saved = await f.service.register({ command, label: "direct", fingerprint: inspection.keys[0].fingerprint });
+  const transport = new SshWorkspaceTransport({
+    resolveConnection: (id, options) => f.service.resolve(id, options),
+    spawnProcess: () => assert.fail("no remote command may run during a failed key lookup")
+  });
+  const request = { connectionRef: saved.connectionId, expectedHostIdentity: saved.hostIdentity,
+    cwd: "/", argv: ["true"], fresh: true };
+  mode = "offline";
+  const result = await transport.execute(request);
+  assert.equal(result.state, "not_started");
+  assert.equal(result.reason, "host_unreachable");
+  mode = "changed";
+  await assert.rejects(transport.execute(request), { code: "SSH_CONNECTION_UNAVAILABLE" });
+  mode = "trusted";
+  assert.equal((await f.service.resolve(saved.connectionId, { fresh: true })).hostIdentity, saved.hostIdentity);
+});

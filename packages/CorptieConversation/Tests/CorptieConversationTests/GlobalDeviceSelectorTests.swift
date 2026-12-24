@@ -90,6 +90,8 @@ struct GlobalDeviceSelectorTests {
 
     #if os(macOS)
     @Test func sharedCatalogHasEveryDeviceFamily() throws {
+        #expect(DeviceBadge.asset(for: .iphone).name == "device-iphone")
+        #expect(DeviceBadge.asset(for: .ipad).name == "device-ipad")
         for icon in DeviceIcon.allCases {
             let (name, fileExtension) = DeviceBadge.asset(for: icon)
             if let url = Bundle.module.url(forResource: name, withExtension: fileExtension,

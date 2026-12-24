@@ -27,25 +27,26 @@ enum DeviceBadgeColors {
 }
 
 public struct DeviceBadge: View {
-    private let icon: DeviceIcon
+    private let icon: DeviceIcon?
     private let tint: Color
     private let side: CGFloat
 
-    public init(id: String, icon: DeviceIcon, side: CGFloat = 24) {
+    public init(id: String, icon: DeviceIcon?, side: CGFloat = 24) {
         self.icon = icon
-        self.tint = DeviceBadgeColors.color(for: id, icon: icon)
+        self.tint = icon.map { DeviceBadgeColors.color(for: id, icon: $0) } ?? .secondary
         self.side = side
     }
 
     public init(device: CloudDevice, current: Bool) {
-        self.init(id: device.id.uuidString.lowercased(),
-                  icon: current ? .local : device.deviceIcon ?? (device.kind == .mac ? .mac :
-                    device.formFactor == "tablet" ? .ipad : device.formFactor == "phone" ? .iphone : .mobile))
+        self.init(id: device.id.uuidString.lowercased(), icon: current ? .local : device.displayIcon)
     }
 
     public var body: some View {
-        Self.image(for: icon)
-            .resizable().scaledToFit()
+        Group {
+            if let icon { Self.image(for: icon).resizable() }
+            else { Image(systemName: "square.dashed").resizable().foregroundStyle(.gray) }
+        }
+            .scaledToFit()
             .frame(width: side * 0.70, height: side * 0.70)
             .frame(width: side, height: side)
             .background(tint.opacity(0.16), in: Circle())

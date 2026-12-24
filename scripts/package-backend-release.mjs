@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash, createPrivateKey, generateKeyPairSync, sign } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { cp, copyFile, link, mkdir, mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { cp, copyFile, link, mkdir, mkdtemp, open, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,7 +9,7 @@ import { httpsURL, keyMatches, publicKey } from "./macos-update.mjs";
 import { verifyNativeDatabaseDependencies } from "./check-native-database-dependencies.mjs";
 import { EXPECTED_SCHEMA_VERSION } from "../apps/backend/src/store/schemaVersion.mjs";
 import { isRelease } from "../apps/backend/src/application/backendBuildInfo.mjs";
-import { archiveName, verifyManifest } from "../apps/backend/src/runtime/backendUpgradeRunner.mjs";
+import { archiveName, componentKinds, componentName, verifyManifest } from "../apps/backend/src/runtime/backendUpgradeRunner.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -36,6 +36,28 @@ async function stamp(directory, { build, source }) {
   await writeFile(file, JSON.stringify(pkg, null, 2) + "\n");
 }
 
+// Keep release-specific files out of the two large, reusable archives.
+// GNU tar sorts recursively, but its top-level arguments need sorting too.
+export async function packageLinuxComponents(stage, output) {
+  const modules = "apps/backend/node_modules";
+  const providers = new Set(["@agentclientprotocol", "@openai", "@anthropic-ai", "codex-computer-use-mcp"]);
+  const groups = { core: ["apps"], runtime: ["node"], providers: [] };
+  for (const entry of (await readdir(join(stage, modules))).sort()) {
+    if (entry === ".package-lock.json") continue; // npm's install cache also includes unrelated Provider versions.
+    groups[providers.has(entry) ? "providers" : "runtime"].push(modules + "/" + entry);
+  }
+  await mkdir(output, { mode: 0o700 });
+  for (const kind of componentKinds) {
+    const exclusions = kind === "core" ? [modules] : [
+      modules + "/node-pty/prebuilds/win32-*", modules + "/node-pty/prebuilds/darwin-*",
+      modules + "/node-pty/build/Release/obj.target"
+    ];
+    execFileSync("tar", ["--hard-dereference", "--sort=name", "--mtime=@0", "--owner=0", "--group=0",
+      "--numeric-owner", ...exclusions.map(path => "--exclude=" + path),
+      "-czf", join(output, kind + ".tar.gz"), ...groups[kind]], { cwd: stage, stdio: "inherit" });
+  }
+}
+
 async function buildLinuxArchive(output, build) {
   if (process.platform !== "linux" || process.arch !== "x64" ||
       !process.report.getReport().header.glibcVersionRuntime) throw new Error("Expected Linux x64 glibc");
@@ -58,7 +80,7 @@ async function buildLinuxArchive(output, build) {
     await stamp(dest, { build });
     run(join(stage, "node"), [join(root, "scripts/check-database-upgrades.mjs"), "--package", dest], dest);
     run(join(stage, "node"), ["-e", "require('./native/corptie_native.node'); require('node-pty'); require('node:sqlite')"], dest);
-    run("tar", ["--hard-dereference", "-czf", output, "apps", "node"], stage);
+    await packageLinuxComponents(stage, output);
   } finally { await rm(stage, { recursive: true, force: true }); }
 }
 
@@ -93,11 +115,15 @@ export async function buildLinuxInDocker(sources, archive, build) {
   if (!/^sha256:[0-9a-f]{64}$/u.test(image)) throw new Error("Missing Linux builder image ID");
   const input = await open(sources, "r");
   try {
-    const output = await open(archive, "wx", 0o600);
+    const wrapper = archive + ".tar";
+    const output = await open(wrapper, "wx", 0o600);
     try {
       execFileSync("docker", ["run", "--rm", "--platform", "linux/amd64", ...containerProxy(), "-i", image,
         build.version, build.commit], { stdio: [input.fd, output.fd, "inherit"] });
     } finally { await output.close(); }
+    await mkdir(archive, { mode: 0o700 });
+    execFileSync("tar", ["-xf", wrapper, "-C", archive, ...componentKinds.map(kind => kind + ".tar.gz")]);
+    await rm(wrapper);
   } finally { await input.close(); }
 }
 
@@ -110,7 +136,7 @@ export async function signLinuxArchive(archive, output, metadata, keyPath) {
 }
 
 export async function bundleLinuxArchive(archive, directory, build) {
-  // The signed app binds this one archive to its public key. The private key
+  // The signed app binds these components to its public key. The private key
   // never leaves this process and is independent of both publishing keys.
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   const source = { bundled: true, publicKey: publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("base64") };
@@ -121,24 +147,35 @@ export async function bundleLinuxArchive(archive, directory, build) {
 
 async function publishArchive(archive, output, metadata, key) {
   const name = archiveName(metadata.build.buildId, "x64");
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(archive)) hash.update(chunk);
+  const components = [];
+  for (const kind of componentKinds) {
+    const file = join(archive, kind + ".tar.gz");
+    const hash = createHash("sha256");
+    for await (const chunk of createReadStream(file)) hash.update(chunk);
+    components.push({ kind, size: (await stat(file)).size, sha256: hash.digest("hex") });
+  }
   const supersedes = (process.env.CORPTIE_BACKEND_SUPERSEDES ?? "").split(",").filter(Boolean);
   const data = { ...metadata.build, platform: "linux", arch: "x64", libc: "glibc",
-    size: (await stat(archive)).size, sha256: hash.digest("hex"), supersedes };
+    components, supersedes };
   const bytes = Buffer.from(JSON.stringify(data));
   const envelope = { payload: bytes.toString("base64"), signature: sign(null, bytes, key).toString("base64") };
   verifyManifest(envelope, metadata.source.publicKey, metadata.build, "x64");
   await mkdir(output, { recursive: true });
   const temporary = await mkdtemp(join(output, ".release-"));
+  const published = [];
   try {
-    await copyFile(archive, join(temporary, name));
+    for (const kind of componentKinds) {
+      await copyFile(join(archive, kind + ".tar.gz"), join(temporary, componentName(name, kind)));
+    }
     await writeFile(join(temporary, name + ".json"), JSON.stringify(envelope));
-    // Publish the manifest last. A second build with the same identity
-    // must never overwrite a previously published artifact.
-    await link(join(temporary, name), join(output, name));
-    try { await link(join(temporary, name + ".json"), join(output, name + ".json")); }
-    catch (error) { await rm(join(output, name)); throw error; }
+    // Publish the manifest last. Never replace an existing release.
+    for (const file of [...componentKinds.map(kind => componentName(name, kind)), name + ".json"]) {
+      await link(join(temporary, file), join(output, file));
+      published.push(file);
+    }
+  } catch (error) {
+    for (const file of published) await rm(join(output, file));
+    throw error;
   } finally { await rm(temporary, { recursive: true, force: true }); }
 }
 
@@ -167,7 +204,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       const folder = await mkdtemp(join(tmpdir(), "corptie-linux-"));
       try {
         const sources = join(folder, "sources.tar");
-        const archive = join(folder, "backend.tar.gz");
+        const archive = join(folder, "components");
         execFileSync("git", ["archive", "-o", sources, commit, ...inputs], { cwd: root });
         await buildLinuxInDocker(sources, archive, metadata.build);
         if (action === "bundle") await bundleLinuxArchive(archive, resolve(directory), metadata.build);

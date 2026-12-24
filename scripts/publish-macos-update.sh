@@ -60,7 +60,7 @@ cd "$CORPTIE_PACKAGE_OUTPUT_DIR"
 assets=("Corptie-$version-$next_build.zip" "Corptie-Production-$version-"*.dmg "Corptie-Production-$version-"*.pkg appcast.xml)
 [[ ${#assets[@]} == 4 ]] || { echo "Ambiguous release installers" >&2; exit 1; }
 [[ "$backend" == "Corptie-Backend-$version-$commit-linux-x64-gnu.tar.gz" ]] || { echo "Wrong Linux release" >&2; exit 1; }
-assets+=("$backend" "$backend.json")
+assets+=("$backend" "${backend%.tar.gz}-runtime.tar.gz" "${backend%.tar.gz}-providers.tar.gz" "$backend.json")
 for asset in "${assets[@]}"; do
   [[ -f "$asset" && -s "$asset" && ! -L "$asset" ]] || { echo "Invalid release asset: $asset" >&2; exit 1; }
 done

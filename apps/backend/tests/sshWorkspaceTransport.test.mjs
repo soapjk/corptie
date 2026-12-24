@@ -161,3 +161,26 @@ test("invalid argument, timeout and stdin limits reject before any execution", a
   assert.throws(() => shellQuote("bad\0value"));
   assert.equal(starts(), 0);
 });
+
+test("receiver progress extends the transfer idle timeout, but ordinary stdout and stalls do not", async () => {
+  const { transport } = fixture();
+  async function* payload() { yield Buffer.from([1]); }
+  const script = "let i=0; const tick=setInterval(()=>{process.stdout.write('ack\\n');" +
+    "if(++i===6){clearInterval(tick);setTimeout(()=>process.stdout.write('done\\n'),20);}},110);";
+  const success = await transport.executeTransfer({ ...input, timeoutMs: 500, argv: [process.execPath, "-e", script],
+    inputStream: payload(), onOutput: ({ data }) => data.toString().includes("ack") ? 500 : undefined });
+  assert.equal(success.state, "completed");
+  assert.ok(success.stdout.includes("done"));
+  const stalled = await transport.executeTransfer({ ...input, timeoutMs: 270, argv: [process.execPath, "-e", script],
+    inputStream: payload(), onOutput: () => undefined });
+  assert.equal(stalled.state, "transfer_interrupted");
+  assert.equal(stalled.reason, "timeout");
+});
+
+test("a permanent SSH authentication refusal returns only the recognized diagnostic", async () => {
+  const { transport } = fixture();
+  const result = await transport.execute({ ...input, argv: [process.execPath, "-e",
+    "process.stderr.write('Permission denied (publickey) private/path');process.exit(255)"] });
+  assert.equal(result.diagnostic, "SSH_AUTHENTICATION_FAILED");
+  assert.ok(!JSON.stringify(result).includes("private/path"));
+});

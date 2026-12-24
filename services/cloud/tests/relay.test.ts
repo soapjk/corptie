@@ -35,11 +35,12 @@ test("Relay isolates late frames after revocation while rejecting nonparticipant
   const devices = new CloudDeviceService(database);
   const accountId = "account:relay";
   const mac = devices.register(accountId, "session:mac", createTestDeviceInput({
-    id: randomUUID().toUpperCase(), kind: "mac", displayName: "Mac"
+    id: randomUUID().toUpperCase(), kind: "mac", displayName: "Mac", deviceIcon: "mac-mini"
   }));
   const mobile = devices.register(accountId, "session:mobile", createTestDeviceInput({
     id: randomUUID().toUpperCase(),
     kind: "mobile",
+    formFactor: "phone",
     displayName: "Phone",
     publicKey: Buffer.alloc(32, 9).toString("base64")
   }));
@@ -85,6 +86,8 @@ test("Relay isolates late frames after revocation while rejecting nonparticipant
     assert.equal(macControl.type, "incoming");
     assert.equal((mobileControl.peer as { id: string }).id, mac.id);
     assert.equal((macControl.peer as { id: string }).id, mobile.id);
+    assert.equal((mobileControl.peer as { deviceIcon: string }).deviceIcon, "mac-mini");
+    assert.equal((macControl.peer as { deviceIcon: string }).deviceIcon, "iphone");
 
     const connectionId = mobileControl.connectionId as string;
     const opaqueCiphertext = Buffer.from("this-is-test-ciphertext-not-business-plaintext");

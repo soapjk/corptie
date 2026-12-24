@@ -509,7 +509,13 @@ function getSshWorkspaceServices() {
     const connections = new SshConnectionService({ repository, referenceDirectory: join(dataLocation.dataRoot, "ssh", "references") });
     const transport = new SshWorkspaceTransport({ resolveConnection: (id, options) => connections.resolve(id, options) });
     sshWorkspaceServices = { dataRoot: dataLocation.dataRoot, repository, connections, transport,
-      upgrades: new BackendUpgradeService(transport),
+      upgrades: new BackendUpgradeService(transport, {
+        directory: join(dataLocation.dataRoot, "ssh", "upgrades"),
+        binding: connectionId => {
+          const authority = clientDeviceGateway?.authority.state;
+          return authority?.hostShares?.find(h => h.deviceId === authority.serverId && h.connectionId === connectionId);
+        }
+      }),
       probes: new SshWorkspaceProbeService({ repository, transport }) };
   }
   return sshWorkspaceServices;
@@ -3285,17 +3291,20 @@ function startBackendRuntime() {
       if (gateway) {
         gateway.maintenance = maintenance;
         gateway.interruptUpgradeApprovals = maintenance.guard(() => agentProviderRegistry.interruptApprovalTurns());
-        gateway.inspectUpgradeBlockers = async (includeDetails = false) => {
-          const blockers = await persistentRuntimeLifecycle.inspectBackendUpgradeBlockers(includeDetails);
+        gateway.inspectUpgradeBlockers = async (includeDetails = false, workloadPolicy) => {
+          const forced = workloadPolicy === "interruptAll";
+          const blockers = forced ? [] : await persistentRuntimeLifecycle.inspectBackendUpgradeBlockers(includeDetails);
           if (!backendStoreReady || dataRootMigrationCoordinator.isMaintaining() || !domainStore.writerIdle) {
             blockers.push({ kind: "store_busy", count: 1 });
           }
+          if (forced) return blockers;
           const active = [...agentProviderRegistry.activeExecutions.values()].reduce((n, count) => n + count, 0);
           if (active) blockers.push({ kind: "provider_executions", count: active });
           return blockers;
         };
       }
       clientDeviceGateway = gateway;
+      if (gateway?.resourceWritesAllowed && process.platform === "darwin") getSshWorkspaceServices();
     }
   });
   firstScreenMaintenance.run(() => scheduleBackendStartupMaintenance({

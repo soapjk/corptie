@@ -2,13 +2,12 @@
 // bootstrap self-contained: no code in an incoming archive runs before it is
 // authenticated. Only the two fixed, per-user launcher layouts are supported.
 import { createHash, createPublicKey, verify, randomUUID } from "node:crypto";
-import { constants, createWriteStream } from "node:fs";
-import { access, lstat, mkdir, open, readFile, readlink, realpath, rename, rm, stat, statfs } from "node:fs/promises";
+import { constants, createReadStream } from "node:fs";
+import { access, lstat, mkdir, open, readFile, readdir, readlink, realpath, rename, rm, stat, statfs } from "node:fs/promises";
 import http from "node:http";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { execFile, spawn } from "node:child_process";
-import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 
@@ -49,6 +48,13 @@ export function archiveName(id, arch) {
   return "Corptie-Backend-" + id + "-linux-" + arch + "-gnu.tar.gz";
 }
 
+export const componentKinds = ["core", "runtime", "providers"];
+
+export function componentName(archive, kind) {
+  if (!componentKinds.includes(kind)) fail("release_conflict");
+  return kind === "core" ? archive : archive.slice(0, -7) + "-" + kind + ".tar.gz";
+}
+
 export function verifyManifest(envelope, key, target, arch) {
   const { payload, signature } = envelope ?? {};
   if (typeof payload !== "string" || payload.length > 16384 || typeof signature !== "string" ||
@@ -64,8 +70,11 @@ export function verifyManifest(envelope, key, target, arch) {
   try { value = JSON.parse(bytes); } catch { fail("invalid_signature"); }
   if (typeof value?.buildId !== "string" || !target) fail("release_conflict");
   if (!safeName.test(value.buildId) || value.platform !== "linux" || value.arch !== arch || value.libc !== "glibc" ||
-      !Number.isSafeInteger(value.size) || value.size < 1 || value.size > maxSize ||
-      !/^[a-f0-9]{64}$/u.test(value.sha256) || !Array.isArray(value.supersedes) ||
+      "size" in value || "sha256" in value || !Array.isArray(value.components) ||
+      value.components.length !== componentKinds.length || value.components.some((item, index) =>
+        item?.kind !== componentKinds[index] || !Number.isSafeInteger(item.size) || item.size < 1 ||
+        typeof item.sha256 !== "string" || !/^[a-f0-9]{64}$/u.test(item.sha256)) ||
+      value.components.reduce((sum, item) => sum + item.size, 0) > maxSize || !Array.isArray(value.supersedes) ||
       !value.supersedes.every(id => typeof id === "string" && safeName.test(id)) ||
       ["version", "channel", "buildId", "commit", "schemaVersion"].some(field => value[field] !== target[field])) {
     fail("release_conflict");
@@ -212,7 +221,7 @@ async function inspect(checkIdle = false) {
   if (pkg.name !== "@corptie/backend") fail("service_mismatch");
   const current = pkg.corptieRelease ?? { version: pkg.version, buildId: null };
   const base = { arch: process.arch, release, current,
-    lastOperation: previous?.operationId, lastState: previous?.state };
+    lastOperation: previous?.operationId, lastState: previous?.state, lastReason: previous?.reason };
   const owner = JSON.parse(await optional(ownerFile) ?? "null");
   if (!live && owner) return { ...base, state: "busy" };
   if (live && !current.buildId) {
@@ -263,41 +272,133 @@ async function unpack(archive, folder) {
     { timeout: 180000 });
 }
 
-async function stage(input, manifest) {
-  const temporary = join(work, "stage-" + input.operationId);
-  const archive = join(temporary, "release.tar.gz"), folder = join(temporary, "next");
-  await ensureCapacity(work, manifest.size);
-  await mkdir(temporary, { mode: 0o700 });
+// The descriptor stays open for the whole transfer. Linux releases the flock
+// even if SSH dies, so two attempts can never append at the same offset.
+async function withStageLock(action) {
+  const handle = await open(work, "r");
   try {
-    await mkdir(folder, { mode: 0o700 });
-    const hash = createHash("sha256");
-    let bytes = 0;
-    async function* incoming() {
-      for await (const chunk of process.stdin) {
-        bytes += chunk.length;
-        if (bytes > manifest.size) fail("invalid_archive");
-        hash.update(chunk);
-        yield chunk;
+    const child = spawn("/usr/bin/flock", ["-n", "-E", "75", "3"],
+      { stdio: ["ignore", "ignore", "ignore", handle.fd] });
+    const code = await new Promise((resolve, reject) => {
+      child.once("error", reject);
+      child.once("exit", resolve);
+    });
+    if (code === 75) fail("transfer_locked");
+    if (code !== 0) fail("unsafe_installation");
+    return await action();
+  } finally { await handle.close(); }
+}
+
+async function fileSize(path) {
+  try { return (await privatePath(path)).size; }
+  catch (error) { if (error.code !== "ENOENT") throw error; return 0; }
+}
+
+async function transferPlan(temporary, components) {
+  const files = [];
+  let reusedBytes = 0;
+  for (const part of components) {
+    const cached = join(work, part.kind + "-" + part.sha256 + ".tar.gz");
+    const reuse = part.kind !== "core" && await fileSize(cached) === part.size;
+    const path = reuse ? cached : join(temporary, part.kind + "-" + part.sha256 + ".part");
+    const offset = reuse ? part.size : await fileSize(path);
+    if (offset > part.size) fail("invalid_archive");
+    if (reuse) reusedBytes += part.size;
+    files.push({ ...part, path, offset, reuse, cached });
+  }
+  return { files, reusedBytes };
+}
+
+// stdin contains only the missing suffixes in manifest order. File lengths,
+// never sender-side counters, are the checkpoint after a broken connection.
+export async function receiveComponents(files, stream, report) {
+  let receivedBytes = files.reduce((sum, file) => sum + file.offset, 0);
+  const pending = files.filter(file => file.offset < file.size);
+  let index = 0, handle, remaining, last = 0;
+  try {
+    for await (const chunk of stream) {
+      let cursor = 0;
+      while (cursor < chunk.length) {
+        const file = pending[index];
+        if (!file) fail("invalid_archive");
+        if (!handle) {
+          handle = await open(file.path, constants.O_CREAT | constants.O_APPEND | constants.O_WRONLY |
+            constants.O_NOFOLLOW, 0o600);
+          if ((await handle.stat()).size !== file.offset) fail("transfer_interrupted");
+          remaining = file.size - file.offset;
+        }
+        const count = Math.min(remaining, chunk.length - cursor);
+        await handle.writeFile(chunk.subarray(cursor, cursor + count));
+        cursor += count;
+        remaining -= count;
+        receivedBytes += count;
+        if (!remaining) {
+          await handle.close();
+          handle = null;
+          index++;
+        }
+      }
+      if (Date.now() - last >= 500 || index === pending.length) {
+        report({ state: "transferring", receivedBytes });
+        last = Date.now();
       }
     }
-    await pipeline(incoming(), createWriteStream(archive, { mode: 0o600, flags: "wx" }));
-    if (bytes !== manifest.size || hash.digest("hex") !== manifest.sha256) fail("invalid_archive");
-    await unpack(archive, folder).catch(error => fail(error.upgradeCode ?? "invalid_archive"));
-    await rm(archive);
-    const backend = join(folder, "apps/backend");
-    const metadata = JSON.parse(await readFile(join(backend, "package.json"), "utf8")).corptieRelease;
-    if (["version", "buildId", "commit", "channel", "schemaVersion"].some(k => metadata?.[k] !== manifest[k])) {
-      fail("release_conflict");
+    if (index !== pending.length) fail("transfer_interrupted");
+  } finally { await handle?.close(); }
+}
+
+async function stage(input, manifest, report) {
+  const temporary = join(work, "stage-" + input.operationId);
+  const folder = join(temporary, "next"), ready = join(temporary, "ready");
+  await mkdir(temporary, { recursive: true, mode: 0o700 });
+  await privatePath(temporary, true);
+  if (await optional(ready) === input.manifest.payload) return { state: "staged" };
+  const { files, reusedBytes } = await transferPlan(temporary, manifest.components);
+  const offsets = files.map(file => file.offset);
+  await ensureCapacity(work, files.reduce((sum, file) => sum + file.size - file.offset, 0));
+  if (input.action === "plan") return { state: "planned", offsets, reusedBytes };
+  if (!Array.isArray(input.offsets) || offsets.some((size, i) => size !== input.offsets[i])) fail("transfer_interrupted");
+  const idle = setTimeout(() => process.stdin.destroy(new Error("transfer_interrupted")), 90000);
+  try {
+    await receiveComponents(files, process.stdin, packet => { idle.refresh(); report(packet); });
+  } catch (error) {
+    fail(error.upgradeCode ?? (error.code === "ENOSPC" ? "insufficient_space" :
+      error.message === "transfer_interrupted" ? "transfer_interrupted" : "installation_failed"));
+  } finally { clearTimeout(idle); }
+  report({ state: "verifying" });
+  await rm(folder, { force: true, recursive: true });
+  await mkdir(folder, { mode: 0o700 });
+  for (const file of files) {
+    const hash = createHash("sha256");
+    for await (const chunk of createReadStream(file.path, { flags: constants.O_RDONLY | constants.O_NOFOLLOW })) {
+      hash.update(chunk);
     }
-    await exec(join(folder, "node"), ["-e", "require('./native/corptie_native.node');require('node-pty');" +
-      "import('./src/application/backendBuildInfo.mjs').then(({currentBuild}) => {" +
-      "if (!process.versions.sqlite || currentBuild.buildId !== process.argv[1]) process.exitCode = 1;})",
-      manifest.buildId], { cwd: backend, timeout: 10000 }).catch(() => fail("invalid_archive"));
-    return { state: "staged" };
-  } catch (e) {
-    await rm(temporary, { force: true, recursive: true });
-    throw e;
+    if (hash.digest("hex") !== file.sha256) {
+      await rm(file.path);
+      fail(file.reuse ? "cache_miss" : "invalid_archive");
+    }
+    await unpack(file.path, folder).catch(error => fail(error.upgradeCode ?? "invalid_archive"));
   }
+  const backend = join(folder, "apps/backend");
+  const metadata = JSON.parse(await readFile(join(backend, "package.json"), "utf8")).corptieRelease;
+  if (["version", "buildId", "commit", "channel", "schemaVersion"].some(k => metadata?.[k] !== manifest[k])) {
+    fail("release_conflict");
+  }
+  await exec(join(folder, "node"), ["-e", "require('./native/corptie_native.node');require('node-pty');" +
+    "import('./src/application/backendBuildInfo.mjs').then(({currentBuild}) => {" +
+    "if (!process.versions.sqlite || currentBuild.buildId !== process.argv[1]) process.exitCode = 1;})",
+    manifest.buildId], { cwd: backend, timeout: 10000 }).catch(() => fail("invalid_archive"));
+  // Retain only one authenticated runtime and Provider set. Never link a
+  // running installation into another release's writable staging directory.
+  for (const file of files) {
+    if (!file.reuse && file.kind !== "core") await rename(file.path, file.cached);
+  }
+  for (const name of await readdir(work)) {
+    if (/^(runtime|providers)-[a-f0-9]{64}\.tar\.gz$/u.test(name) &&
+        !files.some(file => file.cached === join(work, name))) await rm(join(work, name));
+  }
+  await atomic(ready, input.manifest.payload, 0o600);
+  return { state: "staged" };
 }
 
 async function stop(info, operationId, workloadPolicy) {
@@ -400,7 +501,7 @@ async function activate(input) {
     await atomic(receipt, JSON.stringify({ ...control, state, finished, reason }), 0o600);
   };
   // The user may have started new work while the archive was in flight.
-  const info = await inspect(true);
+  const info = await inspect(workloadPolicy !== "interruptAll");
   if (info.state !== "inspected" && info.state !== "busy") fail(info.state);
   assertUpgradeReady(info, "inspected", workloadPolicy);
   assertUpgradeTarget(info, current, operationId, expectedServerId);
@@ -422,8 +523,8 @@ async function activate(input) {
       stopped = true;
     }
     if (await optional(ownerFile) || await health()) fail("busy");
-    const { schemaVersion, blockers } = await database("upgradeCheck", { sourcePath: db, checkIdle: true });
-    if (blockers.length && (workloadPolicy !== "interruptAll" || !canInterruptWork(blockers))) fail("busy");
+    const { schemaVersion, blockers } = await database("upgradeCheck", { sourcePath: db, checkIdle: workloadPolicy !== "interruptAll" });
+    if (blockers.length) fail("busy");
     if (!Number.isSafeInteger(schemaVersion) || schemaVersion < 1 || schemaVersion > target.schemaVersion) fail("schema_conflict");
     // The stopped database is authoritative, even if the previous release
     // advertised a different version. Match the candidate migration worker.
@@ -547,25 +648,38 @@ export async function remoteBackendTask(input, report) {
   if (input.action === "inspect") return inspect();
   if (!uuid.test(input.operationId)) fail("invalid_request");
   if (["wait", "activate"].includes(input.action) && !validWorkloadPolicy(input.workloadPolicy)) fail("invalid_request");
-  if (input.action === "wait") return waitForUpgradeTarget(input, await inspect(true));
+  if (input.action === "wait") return waitForUpgradeTarget(input, await inspect(input.workloadPolicy !== "interruptAll"));
   const metadata = verifyManifest(input.manifest, input.key, input.target, process.arch);
   if (!input.current.current.buildId && !metadata.supersedes.includes(input.current.release)) fail("release_conflict");
   await mkdir(work, { mode: 0o700, recursive: true });
   if ((await privatePath(work, true)).mode & 0o077) fail("unsafe_installation");
-  if (input.action === "stage") {
-    const previous = JSON.parse(await optional(receipt) ?? "null");
-    if (previous && (!previous.finished || previous.operationId === input.operationId)) fail("busy");
-    if (previous?.state === "recovery_required") fail("recovery_required");
-    await access("/usr/bin/flock");
-    return stage(input, metadata);
+  if (["plan", "stage", "discard"].includes(input.action)) {
+    return withStageLock(async () => {
+      const previous = JSON.parse(await optional(receipt) ?? "null");
+      if (previous && (!previous.finished || previous.operationId === input.operationId)) fail("busy");
+      if (previous?.state === "recovery_required") fail("recovery_required");
+      if (input.action === "discard") {
+        await rm(join(work, "stage-" + input.operationId), { recursive: true, force: true });
+        return { state: "cancelled" };
+      }
+      if (input.action === "plan") {
+        // Clean only stale partial uploads. A verified stage may be waiting for idle.
+        for (const name of await readdir(work)) {
+          if (!name.startsWith("stage-") || !uuid.test(name.slice(6)) || name === "stage-" + input.operationId) continue;
+          const path = join(work, name);
+          const info = await lstat(path);
+          if (info.isDirectory() && Date.now() - info.mtimeMs > 7 * 86400000 && !await optional(join(path, "ready"))) {
+            await rm(path, { recursive: true, force: true });
+          }
+        }
+      }
+      return stage(input, metadata, report);
+    });
   }
-  if (input.action === "discard") {
-    // Called only before submitting activation. Never remove a release or a backup.
-    if (JSON.parse(await optional(receipt) ?? "null")?.operationId === input.operationId) fail("busy");
-    await rm(join(work, "stage-" + input.operationId), { recursive: true, force: true });
-    return { state: "cancelled" };
+  if (input.action === "activate") {
+    if (await optional(join(work, "stage-" + input.operationId, "ready")) !== input.manifest.payload) fail("invalid_archive");
+    return supervise(input, report);
   }
-  if (input.action === "activate") return supervise(input, report);
   fail("invalid_request");
 }
 

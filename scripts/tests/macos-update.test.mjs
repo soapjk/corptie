@@ -348,8 +348,8 @@ test('publisher accepts exactly one regular, nonempty installer per format for t
   for (const file of ['Corptie-1.2.3-42.zip', 'appcast.xml', 'Corptie-Production-1.2.3-1.pkg', 'Corptie-Production-1.2.2-1.dmg']) {
     writeFileSync(join(cwd, file), 'fixture');
   }
-  writeFileSync(join(cwd, backend), 'archive');
-  writeFileSync(join(cwd, backend + '.json'), 'manifest');
+  const group = [backend, ...['runtime', 'providers'].map(kind => backend.replace('.tar.gz', '-' + kind + '.tar.gz')), backend + '.json'];
+  for (const file of group) writeFileSync(join(cwd, file), 'fixture');
   const dmg = join(cwd, 'Corptie-Production-1.2.3-1.dmg');
   assert.notEqual(select().status, 0);
   symlinkSync('Corptie-Production-1.2.2-1.dmg', dmg);
@@ -360,10 +360,10 @@ test('publisher accepts exactly one regular, nonempty installer per format for t
   writeFileSync(dmg, 'fixture');
   const selected = select();
   assert.equal(selected.status, 0, selected.stderr);
-  assert.deepEqual(selected.stdout.trim().split('\n').slice(4), [backend, backend + '.json']);
+  assert.deepEqual(selected.stdout.trim().split('\n').slice(4), group);
   assert.notEqual(select(backend.replace('x64', 'arm64')).status, 0);
   assert.notEqual(select(backend.replace(commit, 'b'.repeat(40))).status, 0);
-  for (const file of [backend, backend + '.json']) {
+  for (const file of group) {
     rmSync(join(cwd, file));
     assert.notEqual(select().status, 0);
     writeFileSync(join(cwd, file), 'fixture');

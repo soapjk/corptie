@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -11,7 +11,7 @@ import test from "node:test";
 import { backendReleaseSource, compareBackendRelease } from "../src/application/backendBuildInfo.mjs";
 import { BackendRuntimeMaintenance } from "../src/application/backendRuntimeMaintenance.mjs";
 import { BackendUpgradeService, handleBackendUpgrade } from "../src/application/backendUpgradeService.mjs";
-import { archiveName, assertUpgradeReady, parseLauncher, replaceRelease, verifyManifest, waitForUpgradeTarget } from "../src/runtime/backendUpgradeRunner.mjs";
+import { archiveName, componentKinds, componentName, receiveComponents, assertUpgradeReady, parseLauncher, replaceRelease, verifyManifest, waitForUpgradeTarget } from "../src/runtime/backendUpgradeRunner.mjs";
 import { bundleLinuxArchive, colimaProxyArgs, releaseMetadata, signLinuxArchive } from "../../../scripts/package-backend-release.mjs";
 
 const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -25,8 +25,14 @@ const normal = "interruptPendingApprovals", force = "interruptAll";
 const host = { connectionId: "ssh-connection:" + randomUUID(), expectedHostIdentity: "ssh-host:" + "1".repeat(64) };
 const serverId = randomUUID();
 const archive = Buffer.from([0, 1, 2, 0xff, 4, 5]);
-const manifest = { ...build, platform: "linux", libc: "glibc", arch: "x64",
-  sha256: createHash("sha256").update(archive).digest("hex"), size: archive.length, supersedes: ["previous"] };
+const components = componentKinds.map(kind => ({
+  kind, sha256: createHash("sha256").update(archive).digest("hex"), size: archive.length
+}));
+const manifest = { ...build, platform: "linux", libc: "glibc", arch: "x64", components, supersedes: ["previous"] };
+async function makeComponents(directory) {
+  await mkdir(directory);
+  for (const kind of componentKinds) await writeFile(join(directory, kind + ".tar.gz"), archive);
+}
 function envelope(value = manifest) {
   const bytes = Buffer.from(JSON.stringify(value));
   return { payload: bytes.toString("base64"), signature: sign(null, bytes, privateKey).toString("base64") };
@@ -74,11 +80,11 @@ test("signature binds platform, target, digest and predecessor list", () => {
   assert.throws(() => archiveName(build.buildId, "ppc64"));
 });
 
-test("the host signs only for its configured key and publishes an immutable Linux x64 pair", async t => {
+test("the host signs only for its configured key and publishes immutable Linux x64 components", async t => {
   const dir = await mkdtemp(join(tmpdir(), "corptie-backend-sign-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const file = join(dir, "input"), seed = join(dir, "seed");
-  await writeFile(file, archive);
+  await makeComponents(file);
   await writeFile(seed, privateKey.export({ type: "pkcs8", format: "der" }).subarray(-32).toString("base64"), { mode: 0o600 });
   const other = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).subarray(-32);
   await assert.rejects(signLinuxArchive(file, dir, { build, source: { ...source, publicKey: other.toString("base64") } }, seed),
@@ -87,9 +93,9 @@ test("the host signs only for its configured key and publishes an immutable Linu
   await signLinuxArchive(file, dir, { build, source }, seed);
   const signed = JSON.parse(await readFile(name + ".json", "utf8"));
   const metadata = verifyManifest(signed, key, build, "x64");
-  assert.equal(metadata.sha256, manifest.sha256);
-  assert.equal(metadata.size, archive.length);
-  await writeFile(file, "replacement");
+  assert.deepEqual(metadata.components, components);
+  for (const kind of componentKinds) assert.deepEqual(await readFile(componentName(name, kind)), archive);
+  await writeFile(join(file, "core.tar.gz"), "replacement");
   await assert.rejects(signLinuxArchive(file, dir, { build, source }, seed), { code: "EEXIST" });
   assert.deepEqual(await readFile(name), archive);
   assert.deepEqual(JSON.parse(await readFile(name + ".json", "utf8")), signed);
@@ -143,7 +149,7 @@ test("maintenance drains earlier requests, blocks new work and expires without a
 });
 
 function fixture({ remote = {}, bytes = archive, signed = envelope(), lost = false, activation,
-  updateSource = source, download, workload, owner } = {}) {
+  updateSource = source, download, workload, owner, intercept, directory, binding } = {}) {
   const calls = [], requests = [], activationPolicies = [];
   const info = { state: "inspected", arch: "x64", current: installed, manager: "standalone",
     release: "previous", pid: 123, ownershipId: "owner", serverId, ...remote };
@@ -156,7 +162,11 @@ function fixture({ remote = {}, bytes = archive, signed = envelope(), lost = fal
     assert.ok(!JSON.stringify(input).includes("sig=temporary"));
     calls.push(input.action);
     const ok = value => ({ state: "completed", exitCode: 0, stdout: JSON.stringify(value) + "\n" });
+    const custom = await intercept?.({ input, ok, info, inputStream, onOutput });
+    if (custom) return custom;
     if (input.action === "inspect") return ok(info);
+    if (input.action === "plan") return ok({ state: "planned", offsets: [0, archive.length, archive.length],
+      reusedBytes: archive.length * 2 });
     if (input.action === "wait") {
       assert.equal(input.current.pid, info.pid);
       assert.equal(input.current.serverId, info.serverId);
@@ -166,7 +176,8 @@ function fixture({ remote = {}, bytes = archive, signed = envelope(), lost = fal
     if (input.action === "stage") {
       const chunks = [];
       for await (const chunk of inputStream) chunks.push(chunk);
-      assert.deepEqual(Buffer.concat(chunks), archive);
+      assert.deepEqual(Buffer.concat(chunks), archive.subarray(input.offsets[0]));
+      onOutput({ data: Buffer.from('{"state":"transferring","receivedBytes":18}\n{"state":"verifying"}\n') });
       return ok({ state: "staged" });
     }
     assert.equal(input.action, "activate");
@@ -185,7 +196,7 @@ function fixture({ remote = {}, bytes = archive, signed = envelope(), lost = fal
     return new Response(url.endsWith(".json") ? JSON.stringify(signed) : bytes);
   };
   const service = new BackendUpgradeService({ execute, executeTransfer: execute },
-    { build, source: updateSource, fetcher: download ?? fetcher });
+    { build, source: updateSource, fetcher: download ?? fetcher, directory, binding });
   return { service, calls, info, requests, activationPolicies };
 }
 
@@ -208,12 +219,12 @@ test("Colima skips gateway lookup for disabled or non-loopback proxies", () => {
   assert.deepEqual(colimaProxyArgs("HTTPSEnable : 1\nHTTPSPort : 7890\nHTTPSProxy : proxy.example", unexpected), []);
 });
 
-test("local production upgrades use the bundled pair without network access or a persistent signing seed", async t => {
+test("local production upgrades use bundled components without network access or a persistent signing seed", async t => {
   const dir = await mkdtemp(join(tmpdir(), "corptie-local-upgrade-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const file = join(dir, "input");
   const pkg = join(dir, "package.json");
-  await writeFile(file, archive);
+  await makeComponents(file);
   await writeFile(pkg, JSON.stringify({ name: "@corptie/backend" }));
   await bundleLinuxArchive(file, dir, build);
   const staged = JSON.parse(await readFile(pkg, "utf8"));
@@ -222,7 +233,7 @@ test("local production upgrades use the bundled pair without network access or a
   assert.deepEqual(Object.keys(updates).sort(), ["bundled", "publicKey"]);
   const updateSource = backendReleaseSource(updates, dir);
   const name = archiveName(build.buildId, "x64");
-  assert.deepEqual((await readdir(join(dir, "releases"))).sort(), [name, name + ".json"]);
+  assert.deepEqual((await readdir(join(dir, "releases"))).sort(), [...componentKinds.map(kind => componentName(name, kind)), name + ".json"].sort());
   const local = join(dir, "releases", name);
   const remote = { current: { ...installed, version: "0.5.3" } };
   const { service, calls, requests } = fixture({ updateSource, remote });
@@ -231,7 +242,7 @@ test("local production upgrades use the bundled pair without network access or a
   assert.equal(offer.state, "available");
   assert.ok(!JSON.stringify(offer).includes(dir));
   assert.equal((await service.run(host, serverId, offer.inspectionId, randomUUID(), normal, () => {})).state, "completed");
-  assert.deepEqual(calls, ["inspect", "wait", "stage", "wait", "activate"]);
+  assert.deepEqual(calls, ["inspect", "wait", "plan", "stage", "wait", "activate"]);
   const retry = await check();
   await writeFile(local, Buffer.alloc(archive.length));
   assert.equal((await service.run(host, serverId, retry.inspectionId, randomUUID(), normal, () => {})).state, "invalid_archive");
@@ -269,7 +280,7 @@ test("pinned GitHub assets follow one short-lived redirect per file without expo
   assert.equal((await service.run(host, serverId, offer.inspectionId, randomUUID(), normal, () => {})).state, "completed");
   assert.deepEqual(urls, [githubSource.baseURL + "/" + name + ".json", assetHost + "manifest?sig=temporary",
     githubSource.baseURL + "/" + name, assetHost + "archive?sig=temporary"]);
-  assert.deepEqual(calls, ["inspect", "wait", "stage", "wait", "activate"]);
+  assert.deepEqual(calls, ["inspect", "wait", "plan", "stage", "wait", "activate"]);
 });
 
 test("untrusted redirects cannot supply a manifest or an archive", async () => {
@@ -290,7 +301,7 @@ test("untrusted redirects cannot supply a manifest or an archive", async () => {
   const offer = await service.inspect(host, serverId);
   assert.equal(offer.state, "available");
   assert.equal((await service.run(host, serverId, offer.inspectionId, randomUUID(), normal, () => {})).state, "release_unavailable");
-  assert.deepEqual(calls, ["inspect", "wait"]);
+  assert.deepEqual(calls, ["inspect", "wait", "plan", "stage", "discard"]);
 });
 
 test("one confirmation binds a device and streams a single activation even on repeated submission", async () => {
@@ -310,7 +321,7 @@ test("one confirmation binds a device and streams a single activation even on re
   assert.deepEqual(b, a);
   assert.ok(phases.includes("backing_up"));
   assert.ok(phases.indexOf("verifying") < phases.indexOf("activating"));
-  assert.deepEqual(calls, ["inspect", "wait", "stage", "wait", "activate"]);
+  assert.deepEqual(calls, ["inspect", "wait", "plan", "stage", "wait", "activate"]);
   assert.deepEqual(await submit(), a);
   assert.equal(requests.length, 2);
   assert.equal(service.cancel(host, id).state, "cancel_unavailable");
@@ -355,7 +366,7 @@ test("forcing from the start checks the host twice and does not interrupt approv
   const result = await service.run(host, serverId, inspectionId, operation, force, p => events.push(p.state));
   assert.equal(result.state, "completed");
   assert.ok(!events.includes("waiting_for_idle"));
-  assert.deepEqual(calls, ["inspect", "wait", "stage", "wait", "activate"]);
+  assert.deepEqual(calls, ["inspect", "wait", "plan", "stage", "wait", "activate"]);
   assert.deepEqual(activationPolicies, [force]);
   assert.equal((await service.run(host, serverId, inspectionId, operation, normal, () => {})).state, "inspection_changed");
   assert.equal(service.force(host, serverId, inspectionId, operation).state, "force_unavailable");
@@ -387,7 +398,7 @@ test("a confirmed wait is upgraded in place before or after staging, with bounde
     });
     assert.equal(result.state, "completed");
     assert.equal(events.length, 1);
-    assert.deepEqual(calls, ["inspect", "wait", "stage", "wait", "activate"]);
+    assert.deepEqual(calls, ["inspect", "wait", "plan", "stage", "wait", "activate"]);
     assert.deepEqual(activationPolicies, [force]);
   }
 });
@@ -402,7 +413,7 @@ test("force refuses changed targets, maintenance conflicts and corrupt packages,
     const { inspectionId } = await service.inspect(host, serverId);
     const result = await service.run(host, serverId, inspectionId, randomUUID(), force, () => {});
     assert.equal(result.state, expected);
-    assert.deepEqual(calls, ["inspect", "wait", "stage", "wait", "discard"]);
+    assert.deepEqual(calls, ["inspect", "wait", "plan", "stage", "wait", "discard"]);
   }
   for (const cancel of [false, true]) {
     const { service, calls } = fixture({ workload: () => occupied, bytes: Buffer.alloc(archive.length) });
@@ -464,7 +475,7 @@ test("interrupting approvals never skips the idle barrier for another running tu
   assert.deepEqual(stops[0], ["interruptApprovals", "previous", serverId, operationId, 123]);
   assert.deepEqual(delays, [1000, 30000]);
   assert.deepEqual(waits, [2, 1]);
-  assert.deepEqual(calls, ["inspect", "wait", "wait", "wait", "stage", "wait", "activate"]);
+  assert.deepEqual(calls, ["inspect", "wait", "wait", "wait", "plan", "stage", "wait", "activate"]);
 });
 
 test("only the confirmed owner can be asked to interrupt permissions", async () => {
@@ -503,7 +514,7 @@ test("a confirmed upgrade waits both before and after transfer without downloadi
   assert.equal(pause.mock.callCount(), 2);
   assert.equal(events[0], "waiting_for_idle");
   assert.ok(events.lastIndexOf("waiting_for_idle") > events.indexOf("verifying"));
-  assert.deepEqual(calls, ["inspect", "wait", "wait", "stage", "wait", "wait", "activate"]);
+  assert.deepEqual(calls, ["inspect", "wait", "wait", "plan", "stage", "wait", "wait", "activate"]);
   assert.equal(requests.length, 2);
 });
 
@@ -517,11 +528,11 @@ test("cancelling the idle wait only discards this operation's package if already
       if (event.state === "waiting_for_idle") assert.equal(service.cancel(host, id).state, "cancelling");
     });
     assert.equal(result.state, "cancelled");
-    assert.deepEqual(calls, staged ? ["inspect", "wait", "stage", "wait", "discard"] : ["inspect", "wait"]);
+    assert.deepEqual(calls, staged ? ["inspect", "wait", "plan", "stage", "wait", "discard"] : ["inspect", "wait"]);
   }
 });
 
-test("a lost desktop stream cannot leave an unattended idle wait", async () => {
+test("a lost desktop stream detaches and a read-only watch rejoins the same waiting operation", async () => {
   const { service, calls } = fixture({ workload: () => occupied });
   const { inspectionId } = await service.inspect(host, null);
   const response = new EventEmitter();
@@ -542,7 +553,17 @@ test("a lost desktop stream cannot leave an unattended idle wait", async () => {
   assert.deepEqual(calls, ["inspect"]);
   await handleBackendUpgrade(path, { ...input, workloadPolicy: normal },
     response, relay, serverId, () => assert.fail("unexpected rejection"));
-  assert.equal((await service.run(host, null, inspectionId, operationId, normal, () => {})).state, "cancelled");
+  assert.equal((await service.watch(host, null, randomUUID(), () => {})).state, "inspection_changed");
+  const watch = new EventEmitter(), states = [];
+  watch.writeHead = () => {};
+  watch.end = () => {};
+  watch.write = line => {
+    states.push(JSON.parse(line).state);
+    if (states.at(-1) === "waiting_for_idle") service.cancel(host, operationId);
+  };
+  await handleBackendUpgrade(path + "-watch", { ...host, operationId },
+    watch, relay, serverId, () => assert.fail("unexpected rejection"));
+  assert.deepEqual(states, ["waiting_for_idle", "cancelled"]);
   assert.deepEqual(calls, ["inspect", "wait"]);
 });
 
@@ -597,7 +618,8 @@ test("corrupt stream or an explicit cancellation never activates a candidate", a
   }
 });
 
-test("a lost activation reply requires reconciliation, never a blind retry", async () => {
+test("a lost activation reply requires reconciliation, never a blind retry", async t => {
+  t.mock.method(timers, "setTimeout", async () => {});
   const { service, info, calls } = fixture({ lost: true });
   const { inspectionId } = await service.inspect(host, serverId);
   const operation = randomUUID();
@@ -632,7 +654,217 @@ test("admin accepts only saved host coordinates, never an arbitrary URL, key, co
     assert.equal(result.status, 400);
   }
   const wrong = { authority: { state: { hostShares: [{ deviceId: serverId, connectionId: host.connectionId,
-    hostIdentity: "changed" }] } }, ssh: () => ({}) };
-  assert.equal((await handleBackendUpgrade("/internal/client-devices/backend-check",
-    host, {}, wrong, serverId, reply)).status, 409);
+    hostIdentity: "changed" }] } }, ssh: () => assert.fail("accessed SSH before checking the pinned identity") };
+  const op = { ...host, operationId: randomUUID() };
+  const request = { ...op, inspectionId: randomUUID(), workloadPolicy: force };
+  for (const [action, body] of [["check", host], ["upgrade", request], ["upgrade-watch", op],
+    ["upgrade-cancel", op], ["upgrade-force", request]]) {
+    const result = await handleBackendUpgrade("/internal/client-devices/backend-" + action, body, {}, wrong, serverId, reply);
+    assert.equal(result.status, 409);
+    assert.equal(result.body.code, "SSH_HOST_IDENTITY_CHANGED");
+  }
+});
+
+test("every component is signed and legacy, duplicate, missing or oversized groups are rejected", () => {
+  const { components: parts, ...other } = manifest;
+  for (const value of [
+    { ...other, size: archive.length, sha256: parts[0].sha256 },
+    { ...manifest, components: parts.slice(1) },
+    { ...manifest, components: [parts[0], parts[0], parts[2]] },
+    { ...manifest, components: [{ ...parts[0], size: 2 ** 31 }, ...parts.slice(1)] }
+  ]) assert.throws(() => verifyManifest(envelope(value), key, build, "x64"), { upgradeCode: "release_conflict" });
+  const tampered = { ...manifest, components: parts.map(p => ({ ...p, size: p.size + 1 })) };
+  assert.throws(() => verifyManifest({ ...envelope(), payload: envelope(tampered).payload }, key, build, "x64"),
+    { upgradeCode: "invalid_signature" });
+});
+
+test("the receiver preserves an interrupted suffix and handles a packet spanning components", async t => {
+  const folder = await mkdtemp(join(tmpdir(), "corptie-receive-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const files = components.map(part => ({ ...part, path: join(folder, part.kind), offset: 0 }));
+  const acks = [];
+  await assert.rejects(receiveComponents(files, [archive.subarray(0, 4)], p => acks.push(p.receivedBytes)),
+    { upgradeCode: "transfer_interrupted" });
+  assert.deepEqual(acks, [4]);
+  assert.deepEqual(await readFile(files[0].path), archive.subarray(0, 4));
+  files[0].offset = 4;
+  await receiveComponents(files, [Buffer.concat([archive.subarray(4), archive, archive])], p => acks.push(p.receivedBytes));
+  assert.equal(acks.at(-1), 18);
+  for (const file of files) assert.deepEqual(await readFile(file.path), archive);
+  await assert.rejects(receiveComponents(files, [archive], () => {}), { upgradeCode: "transfer_interrupted" });
+});
+
+test("force promotion survives a stall, an offline host, a resumed HTTP range and new work", async t => {
+  const pauses = [], ranges = [], updates = [];
+  t.mock.method(timers, "setTimeout", async ms => pauses.push(ms));
+  let staged = 0, plans = 0, waits = 0;
+  const { service, calls, activationPolicies } = fixture({
+    workload: () => ({ state: "busy", blockers: [{ kind: "scheduled_tasks", count: ++waits }] }),
+    async intercept({ input, onOutput, inputStream, ok }) {
+      if (input.action === "wait" && staged === 1) assert.equal(input.workloadPolicy, force);
+      if (input.action === "plan" && ++plans > 1) {
+        if (plans === 2) return { state: "interrupted", reason: "connection_lost" };
+        return ok({ state: "planned", offsets: [3, 6, 6], reusedBytes: 12 });
+      }
+      if (input.action === "stage" && ++staged === 1) {
+        for await (const chunk of inputStream) assert.deepEqual(Buffer.from(chunk), archive);
+        assert.equal(onOutput({ data: Buffer.from('{"state":"transferring","receivedBytes":15}\n') }), 60000);
+        assert.equal(onOutput({ data: Buffer.from('{"state":"transferring","receivedBytes":15}\n') }), undefined);
+        return { state: "transfer_interrupted", reason: "timeout" };
+      }
+    },
+    async download(url, options) {
+      if (url.endsWith(".json")) return new Response(JSON.stringify(envelope()));
+      ranges.push(options.headers.range);
+      return options.headers.range
+        ? new Response(archive.subarray(3), { status: 206, headers: { "content-range": "bytes 3-5/6" } })
+        : new Response(archive);
+    }
+  });
+  const { inspectionId } = await service.inspect(host, serverId);
+  const operation = randomUUID();
+  const result = await service.run(host, serverId, inspectionId, operation, normal, event => {
+    updates.push(event);
+    if (event.state === "waiting_for_idle") {
+      assert.equal(service.force(host, serverId, inspectionId, operation).state, "force_accepted");
+    }
+  });
+  assert.equal(result.state, "completed");
+  assert.deepEqual(ranges, [undefined, "bytes=3-"]);
+  assert.deepEqual(updates.filter(p => p.state === "reconnecting").map(p => p.reason),
+    ["transfer_stalled", "transfer_interrupted"]);
+  assert.ok(updates.some(p => p.progress === 50 && p.receivedBytes === 3 && p.totalBytes === 6 && p.reusedBytes === 12));
+  assert.equal(updates.filter(p => p.state === "waiting_for_idle").length, 1);
+  assert.equal(calls.includes("discard"), false);
+  assert.deepEqual(activationPolicies, [force]);
+  assert.ok(pauses.includes(1000));
+});
+
+test("a partial bundled component resumes locally without downloading any cached component", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "corptie-bundled-resume-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await makeComponents(join(dir, "input"));
+  await writeFile(join(dir, "package.json"), JSON.stringify({ name: "@corptie/backend" }));
+  await bundleLinuxArchive(join(dir, "input"), dir, build);
+  const pkg = JSON.parse(await readFile(join(dir, "package.json"), "utf8"));
+  const { service, calls, requests } = fixture({ updateSource: backendReleaseSource(pkg.corptieBackendUpdates, dir),
+    remote: { current: { ...installed, version: "0.5.3" } },
+    intercept: ({ input, ok }) => input.action === "plan" && ok({ state: "planned", offsets: [2, 6, 6], reusedBytes: 12 })
+  });
+  const { inspectionId } = await service.inspect(host, serverId);
+  const result = await service.run(host, serverId, inspectionId, randomUUID(), normal, () => {});
+  assert.equal(result.state, "completed");
+  assert.equal(calls.filter(c => c === "stage").length, 1);
+  assert.deepEqual(requests, []);
+});
+
+test("malformed offsets, wrong ranges, changed hosts and permanent authentication errors stop immediately", async () => {
+  for (const [mode, expected] of [["offset", "invalid_archive"], ["range", "invalid_archive"],
+    ["host", "service_mismatch"], ["auth", "ssh_authentication_failed"]]) {
+    const { service, calls } = fixture({
+      intercept({ input, ok }) {
+        if (input.action !== "plan") return;
+        if (mode === "auth") return { state: "interrupted", reason: "connection_lost", diagnostic: "SSH_AUTHENTICATION_FAILED" };
+        if (mode === "host") throw Object.assign(new Error("changed"), { code: "SSH_HOST_IDENTITY_CHANGED" });
+        return ok({ state: "planned", offsets: [mode === "offset" ? 7 : 2, 6, 6], reusedBytes: 12 });
+      },
+      download: async url => url.endsWith(".json") ? new Response(JSON.stringify(envelope()))
+        : new Response(archive.subarray(2), { status: 206, headers: { "content-range": "bytes 0-3/6" } })
+    });
+    const { inspectionId } = await service.inspect(host, serverId);
+    const result = await service.run(host, serverId, inspectionId, randomUUID(), force, () => {});
+    assert.equal(result.state, expected);
+    assert.equal(calls.filter(c => c === "plan").length, 1);
+    assert.ok(!calls.includes("activate"));
+  }
+});
+
+test("cancelling during reconnection prevents every subsequent upload and activation", async () => {
+  const { service, calls } = fixture({
+    intercept: ({ input }) => input.action === "stage" && { state: "transfer_interrupted", reason: "connection_lost" }
+  });
+  const { inspectionId } = await service.inspect(host, serverId);
+  const operation = randomUUID();
+  const result = await service.run(host, serverId, inspectionId, operation, force, packet => {
+    if (packet.state === "reconnecting") assert.equal(service.cancel(host, operation).state, "cancelling");
+  });
+  assert.equal(result.state, "cancelled");
+  assert.deepEqual(calls, ["inspect", "wait", "plan", "stage", "discard"]);
+});
+
+test("a lost switch response follows the exact receipt and never submits a second activation", async t => {
+  t.mock.method(timers, "setTimeout", async () => {});
+  const operationId = randomUUID();
+  let switched = false, checks = 0;
+  const { service, calls } = fixture({ lost: true, intercept({ input, ok, info }) {
+    if (input.action === "activate") switched = true;
+    if (input.action === "inspect" && switched) {
+      if (++checks === 1) return { state: "interrupted", reason: "connection_lost" };
+      if (checks === 2) return ok({ state: "in_progress" });
+      return ok({ ...info, lastOperation: operationId, lastState: "completed", current: build });
+    }
+  } });
+  const { inspectionId } = await service.inspect(host, serverId);
+  const result = await service.run(host, serverId, inspectionId, operationId, force, () => {});
+  assert.equal(result.state, "completed");
+  assert.equal(checks, 3);
+  assert.equal(calls.filter(c => c === "activate").length, 1);
+});
+
+test("restart restores only the bound job and policy, and a recorded activation can only be observed", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "corptie-job-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, host.expectedHostIdentity.slice(9) + ".json");
+  const operation = randomUUID();
+  const binding = () => ({ hostId: serverId, hostIdentity: host.expectedHostIdentity });
+  const checkpoints = {};
+  const first = fixture({ directory, binding, workload: () => occupied, async intercept({ input }) {
+    if (["plan", "activate"].includes(input.action)) checkpoints[input.action] = await readFile(path, "utf8");
+  } });
+  const { inspectionId } = await first.service.inspect(host, serverId);
+  const original = await first.service.run(host, serverId, inspectionId, operation, normal, p => {
+    if (p.state === "waiting_for_idle") first.service.force(host, serverId, inspectionId, operation);
+  });
+  assert.equal(original.state, "completed");
+  assert.ok(!checkpoints.plan.includes("https://"));
+  assert.equal(JSON.parse(checkpoints.plan).workloadPolicy, force);
+  const finished = fixture({ directory, binding });
+  assert.deepEqual(await finished.service.watch(host, serverId, operation, () => {}), original);
+  assert.deepEqual(finished.calls, []);
+  await writeFile(path, checkpoints.plan);
+  const rejected = fixture({ directory, binding: () => ({ ...binding(), hostId: randomUUID() }) });
+  assert.equal((await rejected.service.watch(host, serverId, operation, () => {})).state, "service_mismatch");
+  assert.deepEqual(rejected.calls, []);
+  await writeFile(path, checkpoints.plan);
+  const restored = fixture({ directory, binding, workload: () => occupied });
+  assert.deepEqual(await restored.service.watch(host, serverId, operation, () => {}), original);
+  assert.deepEqual(restored.activationPolicies, [force]);
+  assert.equal(restored.requests.length, 1);
+  await writeFile(path, checkpoints.activate);
+  const switched = fixture({ directory, binding, remote: { current: build, lastOperation: operation, lastState: "completed" } });
+  assert.deepEqual(await switched.service.watch(host, serverId, operation, () => {}), original);
+  assert.deepEqual(switched.calls, ["inspect"]);
+});
+
+test("a failed pre-launch lookup resumes before upload or switch and retains force without repeating a staged transfer", async t => {
+  t.mock.method(timers, "setTimeout", async () => {});
+  for (const unavailable of ["plan", "activate"]) {
+    let blocked = false;
+    const { service, calls, activationPolicies } = fixture({
+      workload: () => occupied,
+      intercept({ input }) {
+        if (input.action === unavailable && !blocked) {
+          blocked = true;
+          return { state: "not_started", reason: "host_unreachable" };
+        }
+      }
+    });
+    const { inspectionId } = await service.inspect(host, serverId);
+    const events = [];
+    const result = await service.run(host, serverId, inspectionId, randomUUID(), force, p => events.push(p.state));
+    assert.equal(result.state, "completed");
+    assert.equal(calls.filter(action => action === "stage").length, 1);
+    assert.equal(events.filter(state => state === "reconnecting").length, 1);
+    assert.deepEqual(activationPolicies, [force]);
+  }
 });

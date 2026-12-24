@@ -18,15 +18,19 @@ async function fixture() {
   return { dir, authority, advance: ms => { now += ms; }, close: () => rm(dir, { recursive: true, force: true }) };
 }
 
+function deviceProofFor(serverId) {
+  const keys = generateKeyPairSync("ed25519");
+  return (purpose, challenge) => {
+    return { key: keys.publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("base64"),
+      signature: sign(null, Buffer.from(["corptie-device-v1", purpose, serverId, challenge].join("\n")), keys.privateKey).toString("base64") };
+  };
+}
+
 test("verified mobile identity groups Cloud with LAN while repeated pairing preserves its own principal", async t => {
   const f = await fixture();
   t.after(f.close);
   const a = f.authority;
-  const keys = generateKeyPairSync("ed25519");
-  function proof(purpose, challenge) {
-    return { key: keys.publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("base64"),
-      signature: sign(null, Buffer.from(["corptie-device-v1", purpose, a.state.serverId, challenge].join("\n")), keys.privateKey).toString("base64") };
-  }
+  const proof = deviceProofFor(a.state.serverId);
   async function pair() {
     const invite = a.invite();
     const claim = a.claim({ ...invite, name: "iPhone", deviceProof: proof("pair", invite.pairingId) });
@@ -41,11 +45,25 @@ test("verified mobile identity groups Cloud with LAN while repeated pairing pres
   assert.throws(() => a.setRemoteAccess({ deviceId: first.deviceId, enabled: true, code: "old" }), { code: "INVALID_REMOTE_ACCESS" });
   await a.setRemoteAccess({ deviceId: first.deviceId, enabled: true });
   assert.equal(a.list().devices.find(d => d.id === peer.deviceId).remoteAccess, false);
+  const directory = [{ id: "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA", deviceIcon: "ipad" }];
+  await a.syncCloudDevices(directory);
+  assert.equal(a.list().devices.find(d => d.id === first.deviceId).deviceIcon, undefined);
+  assert.throws(() => a.bindDeviceKey(peer.deviceId, proof("bind", first.deviceId), "iphone"), { code: "INVALID_DEVICE_PROOF" });
+  assert.equal(a.list().devices.find(d => d.id === peer.deviceId).deviceIcon, "ipad");
   await a.bindDeviceKey(peer.deviceId, proof("bind", peer.deviceId));
-  assert.ok(a.list().devices.every(d => d.remoteAccess));
+  assert.ok(a.list().devices.every(d => d.remoteAccess && d.deviceIcon === "ipad"));
+  const binding = proof("bind", first.deviceId);
+  await a.bindDeviceKey(first.deviceId, binding, "iphone");
+  assert.ok(a.list().devices.every(d => d.remoteAccess && d.deviceIcon === "iphone"));
+  const saved = a.state;
+  await a.bindDeviceKey(first.deviceId, binding, "iphone");
+  await a.bindDeviceKey(first.deviceId, binding, "../bad.svg");
+  await a.bindDeviceKey(peer.deviceId, proof("bind", peer.deviceId), "mac-mini");
+  await a.syncCloudDevices(directory);
+  assert.equal(a.state, saved);
   const reopened = new ClientDeviceAuthority(join(f.dir, "auth"));
   await reopened.initialize();
-  assert.ok(reopened.list().devices.every(d => d.remoteAccess));
+  assert.ok(reopened.list().devices.every(d => d.remoteAccess && d.deviceIcon === "iphone"));
   await a.setRemoteAccess({ deviceId: peer.deviceId, enabled: false });
   assert.ok(a.list().devices.every(d => !d.remoteAccess));
   assert.notEqual(peer.deviceId, first.deviceId);
@@ -56,6 +74,8 @@ test("verified mobile identity groups Cloud with LAN while repeated pairing pres
   assert.throws(() => a.claim({ ...invite, name: "iPhone", deviceProof: proof("pair", "another-invite") }), { code: "INVALID_DEVICE_PROOF" });
   await a.revoke(first.deviceId);
   assert.equal(a.sameActiveDevice(peer.deviceId, first.deviceId), false);
+  assert.equal(a.list().devices.find(d => d.id === first.deviceId).deviceIcon, undefined);
+  assert.equal(a.list().devices.find(d => d.id === peer.deviceId).deviceIcon, "iphone");
   await assert.rejects(a.setRemoteAccess({ deviceId: first.deviceId, enabled: true }), { code: "DEVICE_REVOKED" });
   assert.notEqual((await pair()).deviceId, first.deviceId);
   assert.equal(a.list().devices.filter(d => d.authSource === "local_pairing").length, 1);
@@ -186,7 +206,7 @@ test("legacy per-feature grants are removed and never exposed after restart", as
     await writeFile(file, JSON.stringify(state));
     const restored = new ClientDeviceAuthority(join(f.dir, "auth"));
     await restored.initialize();
-    assert.equal(restored.state.version, 2);
+    assert.equal(restored.state.version, 3);
     assert.equal(restored.list().devices[0].remoteAccess, false);
     assert.deepEqual(restored.state.hostShares.map(s => s.key), ["desktop"]);
     assert.deepEqual(restored.state.pendingHostReleases.map(s => s.key), ["legacy"]);
@@ -194,6 +214,31 @@ test("legacy per-feature grants are removed and never exposed after restart", as
     assert.equal(JSON.parse(await readFile(file, "utf8")).devices[0].permissions, undefined);
     assert.equal(restored.authenticate(creds.accessToken).deviceId, creds.deviceId);
   } finally { await f.close(); }
+});
+
+test("v2 migration retains grants and credentials, then a verified reconnect fills the missing model", async t => {
+  const f = await fixture();
+  t.after(f.close);
+  const invite = f.authority.invite();
+  const claim = f.authority.claim({ ...invite, name: "iPhone" });
+  f.authority.approve(invite.pairingId, true);
+  const credentials = await f.authority.exchange(claim);
+  await f.authority.setRemoteAccess({ deviceId: credentials.deviceId, enabled: true });
+  const file = join(f.dir, "auth", "devices.json");
+  const original = JSON.parse(await readFile(file, "utf8"));
+  await writeFile(file, JSON.stringify({ ...original, version: 2 }));
+  const restored = new ClientDeviceAuthority(join(f.dir, "auth"));
+  await restored.initialize();
+  assert.deepEqual(JSON.parse(await readFile(file, "utf8")), original);
+  assert.equal(restored.list().devices[0].deviceIcon, undefined);
+  const { deviceId } = restored.authenticate(credentials.accessToken);
+  const proof = deviceProofFor(original.serverId)("bind", deviceId);
+  await restored.bindDeviceKey(deviceId, proof, "ipad");
+  const reopened = new ClientDeviceAuthority(join(f.dir, "auth"));
+  await reopened.initialize();
+  assert.equal(reopened.authenticate(credentials.accessToken).deviceId, credentials.deviceId);
+  assert.equal(reopened.list().devices[0].remoteAccess, true);
+  assert.equal(reopened.list().devices[0].deviceIcon, "ipad");
 });
 
 test("denied and expired invitations and expired access tokens fail closed", async () => {
@@ -210,7 +255,9 @@ test("denied and expired invitations and expired access tokens fail closed", asy
     f.authority.approve(second.pairingId, true);
     const creds = await f.authority.exchange(request);
     assert.equal(f.authority.list().devices.find(d => d.id === creds.deviceId).deviceIcon, "ipad");
-    assert.equal(f.authority.state.devices.find(d => d.id === creds.deviceId).deviceIcon, undefined);
+    const reopened = new ClientDeviceAuthority(join(f.dir, "auth"));
+    await reopened.initialize();
+    assert.equal(reopened.list().devices.find(d => d.id === creds.deviceId).deviceIcon, "ipad");
     assert.equal(creds.deviceIcon, undefined);
     f.advance(900_001);
     assert.equal(f.authority.canDeliverScheduledMessage(creds.deviceId), true);
@@ -468,7 +515,7 @@ test("real TLS route boundary and authenticated local approval", async () => {
     assert.equal((await call("/internal/client-devices", { local: true })).status, 403);
     const token = f.authority.adminToken;
     const relayIdentity = await call("/client/v1/me", { local: true, token });
-    for (const action of ["backend-check", "backend-upgrade", "backend-upgrade-cancel", "backend-upgrade-force"]) {
+    for (const action of ["backend-check", "backend-upgrade", "backend-upgrade-watch", "backend-upgrade-cancel", "backend-upgrade-force"]) {
       const path = "/internal/client-devices/" + action;
       for (const headers of [{}, { "x-corptie-local-client": "desktop", "x-corptie-host-key": "other" },
         { "x-corptie-local-client": "desktop", "x-corptie-relay-cloud-device-id": "cloud" }]) {
@@ -488,6 +535,13 @@ test("real TLS route boundary and authenticated local approval", async () => {
     const quotaRoute = "/client/v1/provider-settings/quotas";
     assert.equal((await call(engineRoute)).status, 401);
     const paired = { token: creds.accessToken };
+    const binding = { ...paired, method: "POST", value: deviceProofFor(creds.serverId)("bind", creds.deviceId),
+      headers: { "X-Corptie-Device-Icon": "ipad" } };
+    assert.equal((await call("/client/v1/device-identity", { ...binding, token: "invalid" })).status, 401);
+    assert.equal(f.authority.list().devices[0].deviceIcon, undefined);
+    assert.equal((await call("/client/v1/device-identity", binding)).body.bound, true);
+    const inventory = await call("/internal/client-devices", { local: true, token });
+    assert.equal(inventory.body.devices.find(device => device.id === creds.deviceId).deviceIcon, "ipad");
     const settingsRolePath = "/client/v1/settings/roles/agent:demo";
     assert.equal((await call(settingsRolePath)).status, 401);
     assert.equal((await call(settingsRolePath, { local: true, token })).status, 403);
