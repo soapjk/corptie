@@ -9,12 +9,19 @@ export function createPersistentRuntimeLifecycle({
   claudeManager, closeTimelineReadPool, domainStore, activateStoredBackendLogging, pauseDomainEffects, resumeDomainEffects,
   chatResourceService,memoryExtractionScheduler,memoryTopicService
 }) {
-async function inspectDataRootMigrationBlockers() {
-  const blockers = await domainStore.readDataRootMigrationBlockers();
+function withRuntimeBlockers(blockers) {
   if (dshLivePublisher.activeTurnCount > 0) blockers.push({ kind: "live_provider_turns", count: dshLivePublisher.activeTurnCount });
   if (taskSessionProjection.pendingMemoryCount > 0) blockers.push({ kind: "background_memory_tasks", count: taskSessionProjection.pendingMemoryCount });
   if (codexChoiceProjection.pendingCount > 0) blockers.push({ kind: "background_choice_tasks", count: codexChoiceProjection.pendingCount });
   return blockers;
+}
+
+async function inspectDataRootMigrationBlockers() {
+  return withRuntimeBlockers(await domainStore.readDataRootMigrationBlockers());
+}
+
+async function inspectBackendUpgradeBlockers(includeDetails) {
+  return withRuntimeBlockers(await domainStore.readBackendUpgradeBlockers(includeDetails));
 }
 
 async function quiescePersistentRuntime() {
@@ -56,5 +63,5 @@ async function resumePersistentRuntime() {
   }));
 }
 
-  return { inspectDataRootMigrationBlockers, quiescePersistentRuntime, resumePersistentRuntime };
+  return { inspectDataRootMigrationBlockers, inspectBackendUpgradeBlockers, quiescePersistentRuntime, resumePersistentRuntime };
 }

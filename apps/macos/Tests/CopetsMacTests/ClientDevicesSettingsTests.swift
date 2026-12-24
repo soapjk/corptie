@@ -25,7 +25,8 @@ struct ClientDevicesSettingsTests {
         let buttons = DeviceAdditionButtons([
             .init(.ssh, title: "添加 SSH 主机", detail: "输入命令或选择 Host") { invocations += 1 },
             .init(.lan, title: "局域网配对", detail: "显示二维码供移动端扫描") { invocations += 1 },
-            .init(.cloud, title: "Cloud 共享", detail: "让同账号设备访问本机", isOn: .constant(true)) { invocations += 1 }
+            .init(.cloud, title: "Cloud 共享", detail: String(repeating: "正在恢复远程连接", count: 6),
+                  isOn: .constant(true)) { invocations += 1 }
         ])
         for scheme in [ColorScheme.light, .dark] {
             let host = NSHostingController(rootView: buttons.environment(\.colorScheme, scheme))
@@ -33,10 +34,14 @@ struct ClientDevicesSettingsTests {
                 host.sizeThatFits(in: NSSize(width: width, height: 1000))
             }
             let wide = size(760)
+            let settings = size(660)
+            let medium = size(500)
             let narrow = size(290)
-            #expect(wide.width <= 761 && wide.height > 0)
+            #expect(wide.width <= 761 && wide.height > 0 && wide.height < 100)
+            #expect(settings.width <= 661 && settings.height == wide.height)
+            #expect(medium.width <= 501 && medium.height > settings.height && medium.height < narrow.height)
             #expect(narrow.width <= 291 && narrow.height > 2 * wide.height)
-            #expect(size(760) == wide)
+            #expect(size(660) == settings)
         }
         #expect(invocations == 0)
     }

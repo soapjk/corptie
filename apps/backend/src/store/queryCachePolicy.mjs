@@ -34,7 +34,7 @@ const freshReads = new Set([
   "readSessionCleanupBatch", "listSessionErasures", "pollAutomationNotifications", "channelMailboxShouldWake",
   "coordinationShadowCaptureAutomationOwner", "prepareStartupSessionInventory", "taskCoordinationValidateMailbox",
   // A shutdown decision must never be based on a cached idle snapshot.
-  "readDataRootMigrationBlockers",
+  "readDataRootMigrationBlockers", "readBackendUpgradeBlockers",
   "getSessionOwnership", "readSessionToolInvocation", "readSessionToolBinding",
   // File reads bracket I/O with live grant checks. Never satisfy the second
   // authorization with the plan captured before revocation or a route change.

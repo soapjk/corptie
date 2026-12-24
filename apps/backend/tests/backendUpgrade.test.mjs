@@ -11,7 +11,7 @@ import test from "node:test";
 import { backendReleaseSource, compareBackendRelease } from "../src/application/backendBuildInfo.mjs";
 import { BackendRuntimeMaintenance } from "../src/application/backendRuntimeMaintenance.mjs";
 import { BackendUpgradeService, handleBackendUpgrade } from "../src/application/backendUpgradeService.mjs";
-import { archiveName, parseLauncher, replaceRelease, verifyManifest, waitForUpgradeTarget } from "../src/runtime/backendUpgradeRunner.mjs";
+import { archiveName, assertUpgradeReady, parseLauncher, replaceRelease, verifyManifest, waitForUpgradeTarget } from "../src/runtime/backendUpgradeRunner.mjs";
 import { bundleLinuxArchive, colimaProxyArgs, releaseMetadata, signLinuxArchive } from "../../../scripts/package-backend-release.mjs";
 
 const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -21,6 +21,7 @@ const { build, source } = releaseMetadata("0.5.4", "b".repeat(40), {
   CORPTIE_BACKEND_UPDATE_PUBLIC_KEY: key
 });
 const installed = { ...build, commit: "a".repeat(40), buildId: "previous", schemaVersion: build.schemaVersion - 1 };
+const normal = "interruptPendingApprovals", force = "interruptAll";
 const host = { connectionId: "ssh-connection:" + randomUUID(), expectedHostIdentity: "ssh-host:" + "1".repeat(64) };
 const serverId = randomUUID();
 const archive = Buffer.from([0, 1, 2, 0xff, 4, 5]);
@@ -143,7 +144,7 @@ test("maintenance drains earlier requests, blocks new work and expires without a
 
 function fixture({ remote = {}, bytes = archive, signed = envelope(), lost = false, activation,
   updateSource = source, download, workload, owner } = {}) {
-  const calls = [], requests = [];
+  const calls = [], requests = [], activationPolicies = [];
   const info = { state: "inspected", arch: "x64", current: installed, manager: "standalone",
     release: "previous", pid: 123, ownershipId: "owner", serverId, ...remote };
   const execute = async ({ connectionRef, expectedHostIdentity, fresh, argv, inputStream, onOutput }) => {
@@ -169,6 +170,7 @@ function fixture({ remote = {}, bytes = archive, signed = envelope(), lost = fal
       return ok({ state: "staged" });
     }
     assert.equal(input.action, "activate");
+    activationPolicies.push(input.workloadPolicy);
     assert.equal(input.expectedServerId, serverId);
     assert.equal(input.current.release, "previous");
     onOutput({ data: Buffer.from('{"state":"back') });
@@ -184,7 +186,7 @@ function fixture({ remote = {}, bytes = archive, signed = envelope(), lost = fal
   };
   const service = new BackendUpgradeService({ execute, executeTransfer: execute },
     { build, source: updateSource, fetcher: download ?? fetcher });
-  return { service, calls, info, requests };
+  return { service, calls, info, requests, activationPolicies };
 }
 
 test("Colima resolves the proxy from the VM root even when the checkout is not mounted", () => {
@@ -228,11 +230,11 @@ test("local production upgrades use the bundled pair without network access or a
   const offer = await check();
   assert.equal(offer.state, "available");
   assert.ok(!JSON.stringify(offer).includes(dir));
-  assert.equal((await service.run(host, serverId, offer.inspectionId, randomUUID(), () => {})).state, "completed");
+  assert.equal((await service.run(host, serverId, offer.inspectionId, randomUUID(), normal, () => {})).state, "completed");
   assert.deepEqual(calls, ["inspect", "wait", "stage", "wait", "activate"]);
   const retry = await check();
   await writeFile(local, Buffer.alloc(archive.length));
-  assert.equal((await service.run(host, serverId, retry.inspectionId, randomUUID(), () => {})).state, "invalid_archive");
+  assert.equal((await service.run(host, serverId, retry.inspectionId, randomUUID(), normal, () => {})).state, "invalid_archive");
   assert.equal(calls.filter(action => action === "activate").length, 1);
   await rm(local);
   assert.equal((await check()).state, "release_unavailable");
@@ -264,7 +266,7 @@ test("pinned GitHub assets follow one short-lived redirect per file without expo
   const offer = await service.inspect(host, serverId);
   assert.equal(offer.state, "available");
   assert.ok(!JSON.stringify(offer).includes("temporary"));
-  assert.equal((await service.run(host, serverId, offer.inspectionId, randomUUID(), () => {})).state, "completed");
+  assert.equal((await service.run(host, serverId, offer.inspectionId, randomUUID(), normal, () => {})).state, "completed");
   assert.deepEqual(urls, [githubSource.baseURL + "/" + name + ".json", assetHost + "manifest?sig=temporary",
     githubSource.baseURL + "/" + name, assetHost + "archive?sig=temporary"]);
   assert.deepEqual(calls, ["inspect", "wait", "stage", "wait", "activate"]);
@@ -287,7 +289,7 @@ test("untrusted redirects cannot supply a manifest or an archive", async () => {
   } });
   const offer = await service.inspect(host, serverId);
   assert.equal(offer.state, "available");
-  assert.equal((await service.run(host, serverId, offer.inspectionId, randomUUID(), () => {})).state, "release_unavailable");
+  assert.equal((await service.run(host, serverId, offer.inspectionId, randomUUID(), normal, () => {})).state, "release_unavailable");
   assert.deepEqual(calls, ["inspect", "wait"]);
 });
 
@@ -298,11 +300,11 @@ test("one confirmation binds a device and streams a single activation even on re
   assert.equal(requests.length, 1);
   assert.equal(JSON.stringify(offer).includes("releases.invalid"), false);
   const id = randomUUID(), phases = [];
-  const submit = () => service.run(host, serverId, offer.inspectionId, id, p => phases.push(p.state));
+  const submit = () => service.run(host, serverId, offer.inspectionId, id, normal, p => phases.push(p.state));
   assert.equal((await service.run({ ...host, connectionId: "changed" },
-    serverId, offer.inspectionId, id, () => {})).state, "inspection_changed");
+    serverId, offer.inspectionId, id, normal, () => {})).state, "inspection_changed");
   const first = submit();
-  assert.equal((await service.run(host, serverId, offer.inspectionId, randomUUID(), () => {})).state, "in_progress");
+  assert.equal((await service.run(host, serverId, offer.inspectionId, randomUUID(), normal, () => {})).state, "in_progress");
   const [a, b] = await Promise.all([first, submit()]);
   assert.equal(a.state, "completed");
   assert.deepEqual(b, a);
@@ -315,6 +317,131 @@ test("one confirmation binds a device and streams a single activation even on re
 });
 
 const occupied = { state: "busy", blockers: [{ kind: "active_session_turns", count: 2 }] };
+
+test("force drains requests and keeps the maintenance lease, but never overrides a store or supervisor conflict", async () => {
+  const gate = new BackendRuntimeMaintenance();
+  const options = { workloadPolicy: force };
+  const response = new EventEmitter();
+  assert.equal(gate.admit({ method: "POST" }, response), true);
+  const pending = gate.prepare("one", async () => occupied.blockers, options);
+  assert.equal(gate.admit({ method: "POST" }, new EventEmitter()), false);
+  response.emit("finish");
+  assert.equal((await pending).state, "prepared");
+  assert.equal((await gate.prepare("two", () => [], options)).state, "busy");
+  assert.equal(gate.active, true);
+  gate.release("one");
+  const queue = { state: "busy", blockers: [{ kind: "agent_work_queue", count: 1 }] };
+  // An installed owner that reports only counts must still support explicit
+  // interruption. A bare busy state never proves the owner drained requests.
+  for (const expected of ["inspected", "prepared"]) {
+    assert.doesNotThrow(() => assertUpgradeReady(queue, expected, force));
+    assert.throws(() => assertUpgradeReady(queue, expected, normal), { upgradeCode: "busy" });
+    assert.throws(() => assertUpgradeReady({ state: "busy" }, expected, force), { upgradeCode: "busy" });
+  }
+  for (const kind of ["store_busy", "inspection_timeout", "future_blocker"]) {
+    const blockers = [...queue.blockers, { kind, count: 1 }];
+    const response = await gate.prepare("blocked", () => blockers, options);
+    assert.throws(() => assertUpgradeReady(response, "prepared", force), { upgradeCode: "busy" });
+    assert.equal(gate.active, false);
+  }
+  gate.stopping();
+  assert.equal(gate.admit({ method: "POST" }, new EventEmitter()), false);
+});
+
+test("forcing from the start checks the host twice and does not interrupt approvals before verification", async () => {
+  const { service, calls, activationPolicies } = fixture({ workload: () => occupied, remote: { canInterruptApprovals: true } });
+  const { inspectionId } = await service.inspect(host, serverId);
+  const operation = randomUUID(), events = [];
+  const result = await service.run(host, serverId, inspectionId, operation, force, p => events.push(p.state));
+  assert.equal(result.state, "completed");
+  assert.ok(!events.includes("waiting_for_idle"));
+  assert.deepEqual(calls, ["inspect", "wait", "stage", "wait", "activate"]);
+  assert.deepEqual(activationPolicies, [force]);
+  assert.equal((await service.run(host, serverId, inspectionId, operation, normal, () => {})).state, "inspection_changed");
+  assert.equal(service.force(host, serverId, inspectionId, operation).state, "force_unavailable");
+});
+
+test("a confirmed wait is upgraded in place before or after staging, with bounded private details", async () => {
+  for (const staged of [false, true]) {
+    const detail = { project: "Corptie\n", session: "队列", reason: "receipt_pending", elapsedSeconds: 42,
+      text: "private message", path: "/secret" };
+    const queue = { state: "busy", blockers: [{ kind: "agent_work_queue", count: 9, details: Array(9).fill(detail) }] };
+    let checks = 0;
+    const { service, calls, activationPolicies } = fixture({ workload: () => staged && !checks++ ? {} : queue });
+    const { inspectionId } = await service.inspect(host, serverId);
+    const operationId = randomUUID(), events = [];
+    const result = await service.run(host, serverId, inspectionId, operationId, normal, event => {
+      if (event.state !== "waiting_for_idle") return;
+      events.push(event);
+      assert.equal(event.canForce, true);
+      assert.equal(event.blockers[0].details.length, 6);
+      assert.deepEqual(event.blockers[0].details[0], { project: "Corptie", session: "队列", reason: "receipt_pending", elapsedSeconds: 42 });
+      assert.ok(!JSON.stringify(event).includes("private message"));
+      for (const args of [[{ ...host, connectionId: "replacement" }, serverId, inspectionId, operationId],
+          [host, randomUUID(), inspectionId, operationId], [host, serverId, randomUUID(), operationId],
+          [host, serverId, inspectionId, randomUUID()]]) {
+        assert.equal(service.force(...args).state, "force_unavailable");
+      }
+      assert.equal(service.force(host, serverId, inspectionId, operationId).state, "force_accepted");
+      assert.equal(service.force(host, serverId, inspectionId, operationId).state, "force_unavailable");
+    });
+    assert.equal(result.state, "completed");
+    assert.equal(events.length, 1);
+    assert.deepEqual(calls, ["inspect", "wait", "stage", "wait", "activate"]);
+    assert.deepEqual(activationPolicies, [force]);
+  }
+});
+
+test("force refuses changed targets, maintenance conflicts and corrupt packages, and respects cancellation", async () => {
+  for (const [workload, expected] of [[{ state: "busy" }, "busy"],
+    [{ ...occupied, ownershipId: "replaced" }, "inspection_changed"],
+    [{ state: "busy", blockers: [{ kind: "store_busy", count: 1 }] }, "busy"],
+    [{ state: "recovery_required" }, "recovery_required"]]) {
+    const checks = [occupied, workload];
+    const { service, calls } = fixture({ workload: () => checks.shift() });
+    const { inspectionId } = await service.inspect(host, serverId);
+    const result = await service.run(host, serverId, inspectionId, randomUUID(), force, () => {});
+    assert.equal(result.state, expected);
+    assert.deepEqual(calls, ["inspect", "wait", "stage", "wait", "discard"]);
+  }
+  for (const cancel of [false, true]) {
+    const { service, calls } = fixture({ workload: () => occupied, bytes: Buffer.alloc(archive.length) });
+    const { inspectionId } = await service.inspect(host, serverId);
+    const operation = randomUUID();
+    const result = await service.run(host, serverId, inspectionId, operation, force, event => {
+      if (cancel && event.state === "transferring") service.cancel(host, operation);
+    });
+    assert.equal(result.state, cancel ? "cancelled" : "invalid_archive");
+    assert.ok(!calls.includes("activate"));
+  }
+});
+
+test("only an explicit interruptAll request can promote the exact active wait via the local admin endpoint", async () => {
+  const { service, calls, activationPolicies } = fixture({ workload: () => occupied });
+  const { inspectionId } = await service.inspect(host, serverId);
+  const operationId = randomUUID(), localId = randomUUID();
+  const binding = { deviceId: localId, connectionId: host.connectionId, hostIdentity: host.expectedHostIdentity, hostId: serverId };
+  const relay = { authority: { state: { hostShares: [binding] } }, ssh: () => ({ upgrades: service }) };
+  const request = body => handleBackendUpgrade("/internal/client-devices/backend-upgrade-force", body, {}, relay,
+    localId, (_, status, result) => ({ status, ...result }));
+  const input = { ...host, operationId, inspectionId, workloadPolicy: force };
+  assert.equal((await request(input)).state, "force_unavailable");
+  for (const bad of [{ ...input, workloadPolicy: normal }, { ...input, inspectionId: "" }, { ...input, force: true }]) {
+    assert.equal((await request(bad)).status, 400);
+  }
+  const waiting = Promise.withResolvers();
+  const running = service.run(host, serverId, inspectionId, operationId, normal, p => {
+    if (p.state === "waiting_for_idle") waiting.resolve();
+  });
+  await waiting.promise;
+  binding.hostId = randomUUID();
+  assert.equal((await request(input)).state, "force_unavailable");
+  binding.hostId = serverId;
+  assert.equal((await request(input)).state, "force_accepted");
+  assert.equal((await running).state, "completed");
+  assert.deepEqual(activationPolicies, [force]);
+  assert.equal(calls.filter(c => c === "stage").length, 1);
+});
 
 test("interrupting approvals never skips the idle barrier for another running turn", async t => {
   const operationId = randomUUID();
@@ -330,7 +457,7 @@ test("interrupting approvals never skips the idle barrier for another running tu
   assert.equal(offer.canInterruptApprovals, true);
   assert.equal(stops.length, 0);
   const waits = [];
-  const result = await service.run(host, serverId, offer.inspectionId, operationId, packet => {
+  const result = await service.run(host, serverId, offer.inspectionId, operationId, normal, packet => {
     if (packet.state === "waiting_for_idle") waits.push(packet.blockers[0].count);
   });
   assert.equal(result.state, "completed");
@@ -343,7 +470,7 @@ test("interrupting approvals never skips the idle barrier for another running tu
 test("only the confirmed owner can be asked to interrupt permissions", async () => {
   const current = { current: installed, release: "previous", pid: 123, ownershipId: "one",
     serverId, manager: "standalone", canInterruptApprovals: true };
-  const input = { current, operationId: randomUUID(), expectedServerId: serverId };
+  const input = { current, operationId: randomUUID(), expectedServerId: serverId, workloadPolicy: normal };
   const stop = () => assert.fail("should not interrupt");
   const busy = { ...current, ...occupied };
   for (const change of [{ pid: 124 }, { ownershipId: "two" }, { serverId: randomUUID() },
@@ -365,7 +492,7 @@ test("a confirmed upgrade waits both before and after transfer without downloadi
   assert.deepEqual(calls, ["inspect"]);
   const events = [];
   const pause = t.mock.method(timers, "setTimeout", async () => {});
-  const result = await service.run(host, serverId, offer.inspectionId, randomUUID(), event => {
+  const result = await service.run(host, serverId, offer.inspectionId, randomUUID(), normal, event => {
     if (event.state === "waiting_for_idle") {
       assert.deepEqual(event.blockers, occupied.blockers);
       assert.equal(requests.length, events.length ? 2 : 1);
@@ -386,7 +513,7 @@ test("cancelling the idle wait only discards this operation's package if already
     const { service, calls } = fixture({ workload: () => staged && checks++ === 0 ? {} : occupied });
     const offer = await service.inspect(host, serverId);
     const id = randomUUID();
-    const result = await service.run(host, serverId, offer.inspectionId, id, event => {
+    const result = await service.run(host, serverId, offer.inspectionId, id, normal, event => {
       if (event.state === "waiting_for_idle") assert.equal(service.cancel(host, id).state, "cancelling");
     });
     assert.equal(result.state, "cancelled");
@@ -409,13 +536,13 @@ test("a lost desktop stream cannot leave an unattended idle wait", async () => {
   const relay = { authority: { state: {} }, ssh: () => ({ upgrades: service }) };
   const path = "/internal/client-devices/backend-upgrade";
   const input = { ...host, inspectionId, operationId };
-  for (const rejected of [input, { ...input, approvalPolicy: "force" }]) {
+  for (const rejected of [input, { ...input, approvalPolicy: "interruptPending" }, { ...input, workloadPolicy: "force" }]) {
     await handleBackendUpgrade(path, rejected, response, relay, serverId, (_, status) => assert.equal(status, 400));
   }
   assert.deepEqual(calls, ["inspect"]);
-  await handleBackendUpgrade(path, { ...input, approvalPolicy: "interruptPending" },
+  await handleBackendUpgrade(path, { ...input, workloadPolicy: normal },
     response, relay, serverId, () => assert.fail("unexpected rejection"));
-  assert.equal((await service.run(host, null, inspectionId, operationId, () => {})).state, "cancelled");
+  assert.equal((await service.run(host, null, inspectionId, operationId, normal, () => {})).state, "cancelled");
   assert.deepEqual(calls, ["inspect", "wait"]);
 });
 
@@ -427,7 +554,7 @@ test("a changed owner or maintenance state stops the wait before transfer", asyn
     const checks = [occupied, next];
     const { service, calls } = fixture({ workload: () => checks.shift() });
     const offer = await service.inspect(host, serverId);
-    const result = await service.run(host, serverId, offer.inspectionId, randomUUID(), () => {});
+    const result = await service.run(host, serverId, offer.inspectionId, randomUUID(), normal, () => {});
     assert.equal(result.state, state);
     assert.deepEqual(calls, ["inspect", "wait", "wait"]);
   }
@@ -443,7 +570,7 @@ test("legacy online instances require manual maintenance and an explicit signed 
   assert.equal(offer.adoption, true);
   info.release = "different";
   assert.equal((await service.inspect(host, serverId)).state, "release_conflict");
-  assert.equal((await service.run(host, serverId, offer.inspectionId, randomUUID(), () => {})).state, "inspection_changed");
+  assert.equal((await service.run(host, serverId, offer.inspectionId, randomUUID(), normal, () => {})).state, "inspection_changed");
 });
 
 test("wrong host, newer schema and untrusted manifests cannot trigger a transfer", async () => {
@@ -462,7 +589,7 @@ test("corrupt stream or an explicit cancellation never activates a candidate", a
     const { service, calls } = fixture({ bytes: Buffer.alloc(archive.length) });
     const { inspectionId } = await service.inspect(host, serverId);
     const operation = randomUUID();
-    const result = await service.run(host, serverId, inspectionId, operation, event => {
+    const result = await service.run(host, serverId, inspectionId, operation, normal, event => {
       if (cancel && event.state === "transferring") service.cancel(host, operation);
     });
     assert.equal(result.state, cancel ? "cancelled" : "invalid_archive");
@@ -474,7 +601,7 @@ test("a lost activation reply requires reconciliation, never a blind retry", asy
   const { service, info, calls } = fixture({ lost: true });
   const { inspectionId } = await service.inspect(host, serverId);
   const operation = randomUUID();
-  const submit = () => service.run(host, serverId, inspectionId, operation, () => {});
+  const submit = () => service.run(host, serverId, inspectionId, operation, normal, () => {});
   assert.equal((await submit()).state, "reconciling");
   assert.equal((await submit()).state, "reconciling");
   Object.assign(info, { current: build, lastOperation: operation, lastState: "completed" });
@@ -490,11 +617,11 @@ test("failure and recovery outcomes are kept distinct, including a backup failur
     { state: "recovery_required", reason: "startup_timeout" }]) {
     const { service } = fixture({ activation });
     const { inspectionId } = await service.inspect(host, serverId);
-    assert.deepEqual(await service.run(host, serverId, inspectionId, randomUUID(), () => {}), activation);
+    assert.deepEqual(await service.run(host, serverId, inspectionId, randomUUID(), normal, () => {}), activation);
   }
   const { service } = fixture({ activation: { state: "completed", serverId: randomUUID() } });
   const { inspectionId } = await service.inspect(host, serverId);
-  assert.equal((await service.run(host, serverId, inspectionId, randomUUID(), () => {})).state, "recovery_required");
+  assert.equal((await service.run(host, serverId, inspectionId, randomUUID(), normal, () => {})).state, "recovery_required");
 });
 
 test("admin accepts only saved host coordinates, never an arbitrary URL, key, command or path", async () => {

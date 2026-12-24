@@ -8,6 +8,9 @@ import { Worker } from "node:worker_threads";
 import test from "node:test";
 import { executeDataRootDatabaseOperation } from "../src/runtime/dataRootDatabaseOperations.mjs";
 import { dataRootDatabaseOperation, closeDataRootDatabaseWorkers } from "../src/runtime/dataRootDatabasePort.mjs";
+import { CorptieStore } from "../src/store/corptieStore.mjs";
+import { readBackendUpgradeBlockers, readDataRootMigrationBlockers } from "../src/store/dataRootMigrationBlockers.mjs";
+import { requiresFreshRead } from "../src/store/queryCachePolicy.mjs";
 
 async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), "corptie-root-worker-"));
@@ -37,6 +40,53 @@ test("offline upgrade reads the real schema, rejects active work and checks the 
     const backup = await dataRootDatabaseOperation("upgradeCheck", { sourcePath: f.targetPath, verifyBackup: true });
     assert.equal(backup.schemaVersion, 43);
   } finally { await closeDataRootDatabaseWorkers(); await rm(f.directory, { recursive: true, force: true }); }
+});
+
+test("live and stopped upgrade checks retain unsent user messages without suppressing dispatch or migration blockers", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "corptie-upgrade-queue-"));
+  const sourcePath = join(dir, "db.sqlite");
+  const store = new CorptieStore({ dbPath: sourcePath, configPath: join(dir, "config.json"),
+    dataRoot: dir, manageProcessEnvironment: false });
+  t.after(async () => {
+    await closeDataRootDatabaseWorkers();
+    await store.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  await store.initialize({ resolveDataPath: false });
+  assert.ok(requiresFreshRead("readBackendUpgradeBlockers"));
+  const sessionId = "session:delivery", projectId = "work:demo", agentId = "agent:test";
+  store.createAgent({ id: agentId, name: "Test" });
+  store.createProject({ id: projectId, name: "Demo", contributorAgentIds: [agentId] });
+  store.upsertSession({ id: sessionId, title: "Delivery", projectId, agentId, provider: "test", status: "complete" });
+  const binding = { bindingId: "b", providerId: "test", providerSessionId: "p", routingVersion: 1 };
+  const enqueue = (messageId, type) => store.createUserMessageDelivery({ deliveryId: "d:" + messageId, messageId,
+    sessionId, agentId, binding, text: "private user message", source: { type } });
+  const offline = async () => (await dataRootDatabaseOperation("upgradeCheck", { sourcePath, checkIdle: true })).blockers;
+  const held = enqueue("paused", "desktop");
+  store.updateAgentTask("paused", { source: { ...held.task.source, dispatchBlock: { kind: "paused", code: "MESSAGE_QUEUE_PAUSED" } } });
+  enqueue("next", "remote-client");
+  assert.deepEqual(readBackendUpgradeBlockers(store, true), []);
+  assert.deepEqual(await offline(), []);
+  assert.deepEqual(readDataRootMigrationBlockers(store), [{ kind: "agent_work_queue", count: 2 }]);
+  assert.equal(store.getAgentTask("paused").status, "queued");
+  assert.equal(store.getMessageDelivery("d:next").attemptCount, 0);
+  store.updateMessageDelivery("d:next", { attemptCount: 1, lastAttemptAt: new Date().toISOString() });
+  enqueue("automation", "scheduled_session_task");
+  enqueue("active", "desktop");
+  store.updateAgentTask("active", { status: "running", startedAt: new Date().toISOString() });
+  store.db.run("UPDATE agent_operations SET execution_evidence_json=? WHERE operation_id='active'",
+    [JSON.stringify({ restartRecovery: { state: "awaiting_provider_receipt" } })]);
+  store.upsertSessionTurn({ sessionId, ...binding, turnId: "turn", executionStatus: "blocked", startedAt: new Date().toISOString() });
+  const expected = [{ kind: "active_session_turns", count: 1 }, { kind: "agent_work_queue", count: 3 }];
+  assert.deepEqual(await offline(), expected);
+  assert.deepEqual(readBackendUpgradeBlockers(store), expected);
+  const details = readBackendUpgradeBlockers(store, true);
+  assert.equal(details[0].details[0].reason, "blocked");
+  const receipt = details[1].details.find(d => d.reason === "receipt_pending");
+  assert.equal(receipt.project, "Demo");
+  assert.equal(receipt.session, "Delivery");
+  assert.ok(receipt.elapsedSeconds >= 0);
+  assert.ok(!JSON.stringify(details).includes("private user message"));
 });
 
 test("data-root SQL rejects the main thread and validates named operations", async () => {

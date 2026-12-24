@@ -25,6 +25,24 @@ const safeName = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/u;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u;
 const maxSize = 2 * 1024 ** 3;
 const fail = code => { throw Object.assign(new Error(code), { upgradeCode: code }); };
+export const validWorkloadPolicy = policy => policy === "interruptPendingApprovals" || policy === "interruptAll";
+
+// Force is authorization to interrupt work, never to take over another
+// maintenance operation, an unready store, or an incomplete inspection.
+const interruptible = new Set(["active_session_turns", "agent_work_queue", "scheduled_tasks",
+  "worktree_integrations", "artifact_writes", "live_provider_turns", "provider_executions",
+  "background_memory_tasks", "background_choice_tasks"]);
+
+export function canInterruptWork(blockers) {
+  return Array.isArray(blockers) && blockers.length > 0 && blockers.every(item =>
+    interruptible.has(item?.kind) && Number.isSafeInteger(item.count) && item.count > 0);
+}
+
+export function assertUpgradeReady(result, expectedState, workloadPolicy) {
+  if (result.state === expectedState) return;
+  if (result.state === "busy" && workloadPolicy === "interruptAll" && canInterruptWork(result.blockers)) return;
+  fail(result.state === "busy" ? "busy" : "inspection_changed");
+}
 
 export function archiveName(id, arch) {
   if (!safeName.test(id) || !["x64", "arm64"].includes(arch)) fail("unsupported_platform");
@@ -109,7 +127,7 @@ async function local(path) {
 }
 
 // Only the service owner's Unix socket can prepare the maintenance lease.
-async function admin(action, buildId, serverId, operationId, expectedPid) {
+async function admin(action, buildId, serverId, operationId, expectedPid, workloadPolicy) {
   const { socketPath } = await local("/client/v1/host-grants/owner-endpoint");
   if (typeof socketPath !== "string" || !/^\/tmp\/corptie-enroll-[\w-]+\/owner\.sock$/u.test(socketPath)) {
     fail("gateway_unavailable");
@@ -136,7 +154,7 @@ async function admin(action, buildId, serverId, operationId, expectedPid) {
         });
       });
       request.on("error", reject);
-      request.end(JSON.stringify({ action, buildId, serverId, operationId, expectedPid }));
+      request.end(JSON.stringify({ action, buildId, serverId, operationId, expectedPid, workloadPolicy }));
     });
   } catch { fail("gateway_unavailable"); }
 }
@@ -282,12 +300,24 @@ async function stage(input, manifest) {
   }
 }
 
-async function stop(info, operationId) {
-  const ready = await admin("prepare", info.current.buildId, info.serverId, operationId);
-  if (ready.state !== "prepared") fail("busy");
-  const deadline = Date.now() + Math.min(ready.leaseMs, 25000);
+async function stop(info, operationId, workloadPolicy) {
+  // Always drain admitted requests. The owner returns a typed workload
+  // refusal only after draining; a competing lease or timeout cannot pass.
+  const ready = await admin("prepare", info.current.buildId, info.serverId, operationId, info.pid, workloadPolicy);
+  assertUpgradeReady(ready, "prepared", workloadPolicy);
+  const leased = ready.state === "prepared";
+  const deadline = Date.now() + (leased ? Math.min(ready.leaseMs, 25000) : 25000);
   let sent = false;
   try {
+    if (!leased) {
+      // A workload refusal releases the idle lease. Revalidate the installation
+      // under the supervisor lock immediately before the explicit interruption.
+      const live = await health();
+      if (!live?.storeReady || live.maintenance || live.schemaMigration?.active) fail("busy");
+      const identity = await admin("identity", info.current.buildId, info.serverId);
+      if (identity.pid !== info.pid || identity.serverId !== info.serverId ||
+          live.buildId !== info.current.buildId) fail("inspection_changed");
+    }
     const owner = JSON.parse(await readFile(ownerFile, "utf8"));
     if (owner.ownershipId !== info.ownershipId || owner.pid !== info.pid ||
         await readlink("/proc/" + info.pid + "/exe") !== join(releases, info.release, "node") ||
@@ -307,7 +337,7 @@ async function stop(info, operationId) {
     fail("stop_timeout");
   } catch (error) {
     if (sent || error.upgradeCode === "stop_timeout") fail("stop_timeout");
-    await admin("release", info.current.buildId, info.serverId, operationId).catch(() => {});
+    if (leased) await admin("release", info.current.buildId, info.serverId, operationId).catch(() => {});
     throw error;
   }
 }
@@ -361,18 +391,18 @@ async function waitReady(expected, serverId, restoring = false, onBackup) {
 // Called only from the already verified staging directory, under an OS lock.
 // Nothing in this process needs an open SSH stream to finish or restore.
 async function activate(input) {
-  const { operationId, current, target, expectedServerId } = input;
+  const { operationId, current, target, expectedServerId, workloadPolicy } = input;
   const temporary = join(work, "stage-" + operationId);
   const next = join(temporary, "next");
   const destination = join(releases, target.buildId);
-  const control = { operationId, pid: process.pid, previous: current.release, target: target.buildId };
+  const control = { operationId, pid: process.pid, previous: current.release, target: target.buildId, workloadPolicy };
   const record = async (state, finished = false, reason) => {
     await atomic(receipt, JSON.stringify({ ...control, state, finished, reason }), 0o600);
   };
   // The user may have started new work while the archive was in flight.
-  // Avoid interrupting it even briefly with a maintenance lease.
   const info = await inspect(true);
-  if (info.state !== "inspected") fail(info.state);
+  if (info.state !== "inspected" && info.state !== "busy") fail(info.state);
+  assertUpgradeReady(info, "inspected", workloadPolicy);
   assertUpgradeTarget(info, current, operationId, expectedServerId);
   const originalMode = (await privatePath(launcher)).mode & 0o777;
   const source = await readFile(launcher, "utf8");
@@ -388,12 +418,12 @@ async function activate(input) {
       await ensureCapacity(dataRoot, (await stat(db)).size * 3);
     }
     if (info.pid) {
-      await stop(info, operationId);
+      await stop(info, operationId, workloadPolicy);
       stopped = true;
     }
     if (await optional(ownerFile) || await health()) fail("busy");
     const { schemaVersion, blockers } = await database("upgradeCheck", { sourcePath: db, checkIdle: true });
-    if (blockers.length) fail("busy");
+    if (blockers.length && (workloadPolicy !== "interruptAll" || !canInterruptWork(blockers))) fail("busy");
     if (!Number.isSafeInteger(schemaVersion) || schemaVersion < 1 || schemaVersion > target.schemaVersion) fail("schema_conflict");
     // The stopped database is authoritative, even if the previous release
     // advertised a different version. Match the candidate migration worker.
@@ -503,7 +533,8 @@ export function assertUpgradeTarget(info, current, operationId, expectedServerId
 }
 
 export async function waitForUpgradeTarget(input, info, owner = admin) {
-  if (info.state !== "busy" || !input.current.canInterruptApprovals || !info.canInterruptApprovals ||
+  if (input.workloadPolicy !== "interruptPendingApprovals" || info.state !== "busy" ||
+      !input.current.canInterruptApprovals || !info.canInterruptApprovals ||
       !info.blockers?.some(b => b.kind === "active_session_turns")) return info;
   assertUpgradeTarget(info, input.current, input.operationId, input.expectedServerId);
   const result = await owner("interruptApprovals", info.current.buildId, info.serverId, input.operationId, info.pid);
@@ -515,6 +546,7 @@ export async function waitForUpgradeTarget(input, info, owner = admin) {
 export async function remoteBackendTask(input, report) {
   if (input.action === "inspect") return inspect();
   if (!uuid.test(input.operationId)) fail("invalid_request");
+  if (["wait", "activate"].includes(input.action) && !validWorkloadPolicy(input.workloadPolicy)) fail("invalid_request");
   if (input.action === "wait") return waitForUpgradeTarget(input, await inspect(true));
   const metadata = verifyManifest(input.manifest, input.key, input.target, process.arch);
   if (!input.current.current.buildId && !metadata.supersedes.includes(input.current.release)) fail("release_conflict");
@@ -539,7 +571,8 @@ export async function remoteBackendTask(input, report) {
 
 if (process.argv[2] === "--activate" && process.argv[1]?.endsWith("/backendUpgradeRunner.mjs")) {
   const input = JSON.parse(Buffer.from(process.argv[4], "base64url"));
-  if (uuid.test(input.operationId) && process.argv[3] === input.operationId && safeName.test(input.target.buildId) &&
+  if (uuid.test(input.operationId) && process.argv[3] === input.operationId && validWorkloadPolicy(input.workloadPolicy) &&
+      safeName.test(input.target.buildId) &&
       process.argv[1] === join(work, "stage-" + input.operationId, "next/apps/backend/src/runtime/backendUpgradeRunner.mjs")) {
     try {
       await activate(input);

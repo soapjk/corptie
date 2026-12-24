@@ -1,3 +1,5 @@
+import { canInterruptWork } from "../runtime/backendUpgradeRunner.mjs";
+
 // A short lease between the final idle check and a service-manager stop.
 // No lease survives a process restart. A disconnected supervisor cannot keep
 // an otherwise healthy backend read-only indefinitely.
@@ -9,7 +11,7 @@ export class BackendRuntimeMaintenance {
   #stopping = false;
   #ready = false;
 
-  get active() { return this.#owner !== null; }
+  get active() { return this.#owner !== null || this.#stopping; }
 
   assertCanExecute() {
     if (this.active) {
@@ -51,9 +53,9 @@ export class BackendRuntimeMaintenance {
     return true;
   }
 
-  async prepare(owner, inspect, { timeoutMs = 5000, leaseMs = 30000 } = {}) {
+  async prepare(owner, inspect, { timeoutMs = 5000, leaseMs = 30000, workloadPolicy } = {}) {
     if (typeof owner !== "string" || !owner) throw new TypeError("An operation ID is required");
-    if (this.active || this.#stopping) return { state: "busy" };
+    if (this.active) return { state: "busy" };
     this.#owner = owner;
     let acquired = false;
     let timeout;
@@ -69,7 +71,10 @@ export class BackendRuntimeMaintenance {
       const blockers = await Promise.race([inspect(), new Promise(resolve => {
         timeout = setTimeout(() => resolve([{ kind: "inspection_timeout", count: 1 }]), timeoutMs);
       })]);
-      if (blockers.length || this.#stopping || this.#active) return { state: "busy", blockers };
+      if (this.#stopping || this.#active) return { state: "busy" };
+      if (blockers.length && !(workloadPolicy === "interruptAll" && canInterruptWork(blockers))) {
+        return { state: "busy", blockers };
+      }
       this.#timer = setTimeout(() => this.release(owner), leaseMs);
       this.#timer.unref?.();
       this.#ready = true;

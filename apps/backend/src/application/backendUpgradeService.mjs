@@ -4,7 +4,8 @@ import { lstat, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import timers from "node:timers/promises";
 import { compareBackendRelease, currentBuild, isRelease, releaseSource } from "./backendBuildInfo.mjs";
-import { archiveName, assertUpgradeTarget, verifyManifest } from "../runtime/backendUpgradeRunner.mjs";
+import { archiveName, assertUpgradeReady, assertUpgradeTarget, canInterruptWork, validWorkloadPolicy,
+  verifyManifest } from "../runtime/backendUpgradeRunner.mjs";
 
 const id = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 const phases = new Set(["draining", "backing_up", "switching", "migrating", "starting"]);
@@ -16,6 +17,27 @@ const failures = new Set(["requires_adoption", "unsupported_platform", "unsafe_i
 const failure = code => failures.has(code) ? code : "failed";
 const fail = code => { throw Object.assign(new Error(code), { upgradeCode: code }); };
 const match = (a, b) => a.connectionId === b.connectionId && a.expectedHostIdentity === b.expectedHostIdentity;
+const detailReasons = new Set(["running", "blocked", "queued", "receipt_pending", "dispatching", "collaboration",
+  "claimed", "retry_wait", "cancellation_requested", "replanning", "prepared", "file_committed"]);
+function blockerSummary(input) {
+  // The remote owner supplies labels, not arbitrary progress text. Keep the
+  // entire packet within the desktop stream limit even for long Unicode names.
+  const label = (value, limit) => typeof value === "string"
+    ? [...value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").trim()].slice(0, limit).join("") : "";
+  let remaining = 6;
+  return input.slice(0, 12)
+    .filter(b => typeof b?.kind === "string" && /^[a-z_]{1,48}$/.test(b.kind) && Number.isSafeInteger(b.count) && b.count > 0)
+    .map(({ kind, count, details }) => {
+      const result = { kind, count };
+      if (remaining && Array.isArray(details)) {
+        result.details = details.slice(0, Math.min(remaining, count)).filter(d => detailReasons.has(d?.reason))
+          .map(d => ({ project: label(d.project, 48), session: label(d.session, 64), reason: d.reason,
+            ...(Number.isSafeInteger(d.elapsedSeconds) && d.elapsedSeconds >= 0 && { elapsedSeconds: d.elapsedSeconds }) }));
+        remaining -= result.details.length;
+      }
+      return result;
+    });
+}
 const version = value => isRelease(value) ? { version: value.version, buildId: value.buildId,
   commit: value.commit, schemaVersion: value.schemaVersion }
   : /^\d{1,9}\.\d{1,9}\.\d{1,9}$/u.test(value?.version) ? { version: value.version } : null;
@@ -202,20 +224,34 @@ export class BackendUpgradeService {
     return { state: "cancelling" };
   }
 
-  async run(host, expectedServerId, inspectionId, operationId, report) {
+  force(host, expectedServerId, inspectionId, operationId) {
+    const job = this.#jobs.get(host.expectedHostIdentity);
+    if (!job?.wake || job.operationId !== operationId || job.inspectionId !== inspectionId ||
+        !match(job.host, host) || job.expectedServerId !== expectedServerId || !job.cancellable ||
+        job.abort.signal.aborted || job.wake.signal.aborted) return { state: "force_unavailable" };
+    job.workloadPolicy = "interruptAll";
+    job.wake.abort();
+    return { state: "force_accepted" };
+  }
+
+  async run(host, expectedServerId, inspectionId, operationId, workloadPolicy, report) {
     const key = host.expectedHostIdentity;
     const active = this.#jobs.get(key);
+    if (!validWorkloadPolicy(workloadPolicy)) return { state: "inspection_changed" };
     if (active?.operationId === operationId && match(active.host, host)) {
-      if (active.inspectionId !== inspectionId) return { state: "inspection_changed" };
+      if (active.inspectionId !== inspectionId || active.requestedPolicy !== workloadPolicy ||
+          active.expectedServerId !== expectedServerId) return { state: "inspection_changed" };
       return active.result;
     }
     if (active && !active.finished) return { state: "in_progress" };
     const plan = this.#inspections.get(key);
     if (!id.test(operationId) || !plan || plan.inspectionId !== inspectionId || !match(plan.host, host)
         || plan.info.lastOperation === operationId
-        || plan.expectedServerId !== expectedServerId || plan.expires <= Date.now()) return { state: "inspection_changed" };
+        || plan.expectedServerId !== expectedServerId || plan.expires <= Date.now()
+        || (!plan.info.pid && workloadPolicy === "interruptAll")) return { state: "inspection_changed" };
     this.#inspections.delete(key);
-    const job = { host, inspectionId, operationId, cancellable: true, abort: new AbortController() };
+    const job = { host, inspectionId, operationId, expectedServerId, requestedPolicy: workloadPolicy,
+      workloadPolicy, cancellable: true, abort: new AbortController() };
     this.#jobs.set(key, job);
     job.result = this.#install(job, plan, report).finally(() => {
       job.finished = true;
@@ -230,19 +266,36 @@ export class BackendUpgradeService {
   async #waitForIdle({ host, info, expectedServerId }, job, report) {
     const { signal } = job.abort;
     const { operationId } = job;
-    for (;;) {
-      signal.throwIfAborted();
-      const checked = await this.#remote(host, { action: "wait", current: info, expectedServerId, operationId }, { signal });
-      signal.throwIfAborted();
-      const busy = checked.state === "busy" && Array.isArray(checked.blockers) && checked.blockers.length > 0;
-      if (!busy && checked.state !== "inspected") fail(checked.state);
-      assertUpgradeTarget(checked, info, operationId, expectedServerId);
-      if (!busy) return;
-      const blockers = checked.blockers.slice(0, 12)
-        .filter(b => typeof b?.kind === "string" && /^[a-z_]{1,48}$/.test(b.kind) && Number.isSafeInteger(b.count) && b.count > 0)
-        .map(({ kind, count }) => ({ kind, count }));
-      report({ state: "waiting_for_idle", blockers });
-      await timers.setTimeout(checked.interrupted > 0 ? 1000 : 30000, undefined, { signal });
+    // Keep the last offered action valid while the next inspection is in
+    // flight. The response still has to pass the same target and safety checks.
+    try {
+      for (;;) {
+        signal.throwIfAborted();
+        const checked = await this.#remote(host, { action: "wait", current: info, expectedServerId, operationId,
+          workloadPolicy: job.workloadPolicy }, { signal });
+        signal.throwIfAborted();
+        const busy = checked.state === "busy" && Array.isArray(checked.blockers) && checked.blockers.length > 0;
+        if (!busy && checked.state !== "inspected") fail(checked.state);
+        assertUpgradeTarget(checked, info, operationId, expectedServerId);
+        if (!busy || job.workloadPolicy === "interruptAll") {
+          assertUpgradeReady(checked, "inspected", job.workloadPolicy);
+          return;
+        }
+        const blockers = blockerSummary(checked.blockers);
+        if (!blockers.length) fail("busy");
+        const canForce = canInterruptWork(checked.blockers);
+        job.wake = canForce ? (job.wake ?? new AbortController()) : null;
+        try {
+          report({ state: "waiting_for_idle", blockers, canForce });
+          const waiting = job.wake ? AbortSignal.any([signal, job.wake.signal]) : signal;
+          await timers.setTimeout(checked.interrupted > 0 ? 1000 : 30000, undefined, { signal: waiting });
+        } catch (error) {
+          if (!job.wake?.signal.aborted || signal.aborted) throw error;
+        }
+        if (job.workloadPolicy === "interruptAll") return;
+      }
+    } finally {
+      job.wake = null;
     }
   }
 
@@ -283,7 +336,7 @@ export class BackendUpgradeService {
       // interrupt the supervisor or cause automatic resubmission.
       job.cancellable = false;
       report({ state: "activating" });
-      const result = await this.#remote(host, { ...input, action: "activate" }, { report });
+      const result = await this.#remote(host, { ...input, action: "activate", workloadPolicy: job.workloadPolicy }, { report });
       if (result.state === "completed") {
         if (!id.test(result.serverId) || (expectedServerId && expectedServerId !== result.serverId) ||
             (info.serverId && result.serverId !== info.serverId)) return { state: "recovery_required" };
@@ -306,13 +359,16 @@ export async function handleBackendUpgrade(path, input, response, relay, localSe
   const check = path === "/internal/client-devices/backend-check";
   const start = path === "/internal/client-devices/backend-upgrade";
   const cancel = path === "/internal/client-devices/backend-upgrade-cancel";
-  const { connectionId, expectedHostIdentity, inspectionId, operationId } = input ?? {};
-  const fields = ["connectionId", "expectedHostIdentity", ...(check ? [] : ["operationId"]), ...(start ? ["inspectionId", "approvalPolicy"] : [])];
-  if (!(check || start || cancel) || !input || Object.keys(input).length !== fields.length ||
+  const force = path === "/internal/client-devices/backend-upgrade-force";
+  const { connectionId, expectedHostIdentity, inspectionId, operationId, workloadPolicy } = input ?? {};
+  const fields = ["connectionId", "expectedHostIdentity", ...(check ? [] : ["operationId"]),
+    ...(start || force ? ["inspectionId", "workloadPolicy"] : [])];
+  if (!(check || start || cancel || force) || !input || Object.keys(input).length !== fields.length ||
       !fields.every(k => typeof input[k] === "string") ||
       !connectionId.startsWith("ssh-connection:") || !id.test(connectionId.slice("ssh-connection:".length)) ||
       !/^ssh-host:[a-f0-9]{64}$/u.test(expectedHostIdentity) ||
-      (!check && !id.test(operationId)) || (start && (!id.test(inspectionId) || input.approvalPolicy !== "interruptPending"))) {
+      (!check && !id.test(operationId)) || ((start || force) && (!id.test(inspectionId) || !validWorkloadPolicy(workloadPolicy)))
+      || (force && workloadPolicy !== "interruptAll")) {
     return reply(response, 400, { code: "INVALID_BACKEND_UPGRADE" });
   }
   const host = { connectionId, expectedHostIdentity };
@@ -324,6 +380,7 @@ export async function handleBackendUpgrade(path, input, response, relay, localSe
   if (binding && binding.hostIdentity !== expectedHostIdentity) return reply(response, 409, { code: "SSH_HOST_IDENTITY_CHANGED" });
   const serverId = binding?.hostId ?? null;
   if (check) return reply(response, 200, await service.inspect(host, serverId));
+  if (force) return reply(response, 200, service.force(host, serverId, inspectionId, operationId));
   response.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store",
     "x-content-type-options": "nosniff" });
   const write = text => { if (!response.destroyed && !response.writableEnded) response.write(text + "\n"); };
@@ -338,7 +395,7 @@ export async function handleBackendUpgrade(path, input, response, relay, localSe
     clearInterval(keepAlive);
     if (waiting) service.cancel(host, operationId);
   });
-  try { notify(await service.run(host, serverId, inspectionId, operationId, notify)); }
+  try { notify(await service.run(host, serverId, inspectionId, operationId, workloadPolicy, notify)); }
   catch { notify({ state: "reconciling" }); }
   finally {
     clearInterval(keepAlive);

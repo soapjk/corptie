@@ -45,7 +45,7 @@ const reads = [
   "assertLogicalProjectSessionBinding", "readProjectCodeContext", "requireProjectCodeStartupReceipt", "readProjectStartupReceiptByReference",
   "getLatestProjectCodeSnapshot", "getProjectCodeReceipt", "getProjectCodeReceiptById", "readWorkerSessionCollaborationEdges",
   "getSessionEvent", "workerSessionSummaryPendingPage", "workerSessionSummaryBasis", "workerSessionSummaryGet", "summaryRunningJobs", "summaryMissingJobs", "summaryOutdatedPage", "summaryBlockedJobs", "summaryContextMessages",
-  "lastSessionEventSequence", "readDshTimelineRevisions", "readDataRootMigrationBlockers",
+  "lastSessionEventSequence", "readDshTimelineRevisions", "readDataRootMigrationBlockers", "readBackendUpgradeBlockers",
   "readDetailFocusWorkerSessions", "readDetailRecentRecalls", "readDetailMemoryHits", "readDetailMemoryPage",
   "readDetailDocumentScope", "readClientInspectorMemory", "readDetailInvalidations", "readClientInspectorScope", "readClientInspectorArtifact", "readClientInspectorMemoryAudit",
   "readClientInspectorOverview", "readClientInspectorRecalls", "readClientInspectorMemoryPage",

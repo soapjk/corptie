@@ -36,7 +36,8 @@ struct BackendUpgradeTests {
         #expect(!BackendUpgradePacket.State.recoveryRequired.canCancel)
     }
 
-    @Test func installSendsTheInspectedHostAndVerifiesTheStream() async throws {
+    @Test(arguments: [BackendUpgradePacket.WorkloadPolicy.interruptPendingApprovals, .interruptAll])
+    func installSendsTheInspectedHostAndVerifiesTheStream(policy: BackendUpgradePacket.WorkloadPolicy) async throws {
         let inspection = UUID()
         let operation = id
         let version = try #require(try offer().target)
@@ -51,20 +52,48 @@ struct BackendUpgradeTests {
                 #expect(request.timeoutInterval == 90)
                 let body = try JSONDecoder().decode([String: String].self, from: #require(request.httpBody))
                 #expect(body == ["connectionId": "machine", "expectedHostIdentity": "identity",
-                                 "approvalPolicy": "interruptPending",
+                                 "workloadPolicy": policy.rawValue,
                                  "inspectionId": inspection.uuidString.lowercased(),
                                  "operationId": operation.uuidString.lowercased()])
                 return (reply, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
             })
         let result = try await BackendUpgradePacket.install(transport: transport, connectionID: "machine",
-            expectedHostIdentity: "identity", inspection: inspection, operation: operation, target: version) { _ in }
+            expectedHostIdentity: "identity", inspection: inspection, operation: operation, target: version,
+            workloadPolicy: policy) { _ in }
         #expect(result.state == .completed)
         #expect(result.serverId == host)
     }
 
+    @Test func forcingAnActiveWaitUsesOnlyTheLocalInspectedOperation() async throws {
+        let operation = id, inspection = UUID()
+        let local = try BackendEndpoint(URL(string: "http://127.0.0.1:47321")!)
+        let transport = BackendTransport(endpoint: local, data: { request in
+            #expect(request.url?.path == "/internal/client-devices/backend-upgrade-force")
+            #expect(request.value(forHTTPHeaderField: "X-Corptie-Local-Client") == "desktop")
+            #expect(request.httpMethod == "POST")
+            let body = try JSONDecoder().decode([String: String].self, from: #require(request.httpBody))
+            #expect(body == ["connectionId": "machine", "expectedHostIdentity": "identity",
+                             "workloadPolicy": "interruptAll", "inspectionId": inspection.uuidString.lowercased(),
+                             "operationId": operation.uuidString.lowercased()])
+            return (Data(#"{"state":"force_accepted"}"#.utf8),
+                    HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }, bytes: { _ in throw ClientConnectionError.invalidResponse })
+        let state = try await BackendUpgradePacket.forceWaiting(transport: transport, connectionID: "machine",
+            expectedHostIdentity: "identity", inspection: inspection, operation: operation)
+        #expect(state == .forceAccepted)
+        let remote = BackendTransport(endpoint: local, data: { _ in throw ClientConnectionError.invalidResponse },
+            bytes: { _ in throw ClientConnectionError.invalidResponse },
+            workspaceScope: ClientWorkspaceScope(hostID: host, principalID: UUID()))
+        do {
+            _ = try await BackendUpgradePacket.forceWaiting(transport: remote, connectionID: "machine",
+                expectedHostIdentity: "identity", inspection: inspection, operation: operation)
+            Issue.record("A relayed workspace must not upgrade the host")
+        } catch ClientConnectionError.outsideEndpoint {}
+    }
+
     @Test func idleWaitIsCancellableProgressAndKeepsTheConfirmedOperation() async throws {
         let text = """
-        {"operationId":"\(id)","state":"waiting_for_idle","blockers":[{"kind":"active_session_turns","count":2}]}
+        {"operationId":"\(id)","state":"waiting_for_idle","canForce":true,"blockers":[{"kind":"active_session_turns","count":2,"details":[{"project":"Demo","session":"Build","reason":"blocked","elapsedSeconds":75}]}]}
 
         {"operationId":"\(id)","state":"cancelled"}
         """ + "\n"
@@ -72,8 +101,11 @@ struct BackendUpgradeTests {
         let result = try await BackendUpgradePacket.receive(stream(text), operation: id, target: version) { packet in
             #expect(packet.state == .waitingForIdle)
             #expect(packet.state.canCancel)
+            #expect(packet.canForce == true)
             #expect(packet.blockers?.first?.kind == "active_session_turns")
             #expect(packet.blockers?.first?.count == 2)
+            #expect(packet.blockers?.first?.details?.first?.session == "Build")
+            #expect(packet.blockers?.first?.details?.first?.elapsedSeconds == 75)
         }
         #expect(result.state == .cancelled)
         #expect(!result.state.canCancel)

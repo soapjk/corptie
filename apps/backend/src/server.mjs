@@ -3285,8 +3285,8 @@ function startBackendRuntime() {
       if (gateway) {
         gateway.maintenance = maintenance;
         gateway.interruptUpgradeApprovals = maintenance.guard(() => agentProviderRegistry.interruptApprovalTurns());
-        gateway.inspectUpgradeBlockers = async () => {
-          const blockers = await inspectDataRootMigrationBlockers();
+        gateway.inspectUpgradeBlockers = async (includeDetails = false) => {
+          const blockers = await persistentRuntimeLifecycle.inspectBackendUpgradeBlockers(includeDetails);
           if (!backendStoreReady || dataRootMigrationCoordinator.isMaintaining() || !domainStore.writerIdle) {
             blockers.push({ kind: "store_busy", count: 1 });
           }

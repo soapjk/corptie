@@ -3,6 +3,10 @@ import Foundation
 /// A host check is a short-lived offer for one immutable release. Only the
 /// desktop management client can redeem the offer over its local admin route.
 public struct BackendUpgradePacket: Decodable, Sendable {
+    public enum WorkloadPolicy: String, Sendable {
+        case interruptPendingApprovals, interruptAll
+    }
+
     public enum State: String, Decodable, Sendable {
         case available, current, newer, busy, transferring, verifying, activating
         case draining, switching, starting, migrating, completed, cancelling, cancelled, failed, reconciling
@@ -34,6 +38,8 @@ public struct BackendUpgradePacket: Decodable, Sendable {
         case recoveryRequired = "recovery_required"
         case sshUnavailable = "ssh_unavailable"
         case cancelUnavailable = "cancel_unavailable"
+        case forceAccepted = "force_accepted"
+        case forceUnavailable = "force_unavailable"
         case rolledBack = "rolled_back"
 
         public var canCancel: Bool { self == .waitingForIdle || self == .transferring || self == .verifying }
@@ -59,8 +65,16 @@ public struct BackendUpgradePacket: Decodable, Sendable {
     }
 
     public struct Blocker: Decodable, Sendable {
+        public struct Detail: Decodable, Sendable {
+            public let project: String
+            public let session: String
+            public let reason: String
+            public let elapsedSeconds: Int?
+        }
+
         public let kind: String
         public let count: Int
+        public let details: [Detail]?
     }
 
     public let state: State
@@ -76,6 +90,7 @@ public struct BackendUpgradePacket: Decodable, Sendable {
     public let progress: Int?
     public let adoption: Bool?
     public let canInterruptApprovals: Bool?
+    public let canForce: Bool?
 
     public var canUpgrade: Bool {
         state == .available && inspectionId != nil && current != nil && target?.buildId != nil && canInterruptApprovals != nil
@@ -86,13 +101,12 @@ public struct BackendUpgradePacket: Decodable, Sendable {
         return old < new
     }
 
-    public static func install(transport: BackendTransport, connectionID: String, expectedHostIdentity: String,
-                               inspection: UUID, operation: UUID, target: Version,
-                               progress: @Sendable (Self) async -> Void) async throws -> Self {
+    private static func upgradeRequest(transport: BackendTransport, action: String, connectionID: String,
+        expectedHostIdentity: String, inspection: UUID, operation: UUID, workloadPolicy: WorkloadPolicy) throws -> URLRequest {
         guard transport.endpoint.isLoopback, transport.workspaceScope == nil else {
             throw ClientConnectionError.outsideEndpoint
         }
-        var request = try transport.endpoint.request(path: ["internal", "client-devices", "backend-upgrade"])
+        var request = try transport.endpoint.request(path: ["internal", "client-devices", action])
         request.httpMethod = "POST"
         request.timeoutInterval = 90
         request.setValue("desktop", forHTTPHeaderField: "X-Corptie-Local-Client")
@@ -100,8 +114,28 @@ public struct BackendUpgradePacket: Decodable, Sendable {
         request.httpBody = try JSONEncoder().encode([
             "connectionId": connectionID, "expectedHostIdentity": expectedHostIdentity,
             "inspectionId": inspection.uuidString.lowercased(), "operationId": operation.uuidString.lowercased(),
-            "approvalPolicy": "interruptPending"
+            "workloadPolicy": workloadPolicy.rawValue
         ])
+        return request
+    }
+
+    public static func forceWaiting(transport: BackendTransport, connectionID: String, expectedHostIdentity: String,
+                                    inspection: UUID, operation: UUID) async throws -> State {
+        let request = try upgradeRequest(transport: transport, action: "backend-upgrade-force", connectionID: connectionID,
+            expectedHostIdentity: expectedHostIdentity, inspection: inspection, operation: operation, workloadPolicy: .interruptAll)
+        let (data, _) = try await transport.data(for: request)
+        let receipt = try JSONDecoder().decode(Self.self, from: data)
+        guard receipt.state == .forceAccepted || receipt.state == .forceUnavailable else {
+            throw ClientConnectionError.invalidResponse
+        }
+        return receipt.state
+    }
+
+    public static func install(transport: BackendTransport, connectionID: String, expectedHostIdentity: String,
+                               inspection: UUID, operation: UUID, target: Version, workloadPolicy: WorkloadPolicy,
+                               progress: @Sendable (Self) async -> Void) async throws -> Self {
+        let request = try upgradeRequest(transport: transport, action: "backend-upgrade", connectionID: connectionID,
+            expectedHostIdentity: expectedHostIdentity, inspection: inspection, operation: operation, workloadPolicy: workloadPolicy)
         let (stream, _) = try await transport.bytes(for: request)
         return try await receive(stream, operation: operation, target: target, progress: progress)
     }
