@@ -44,13 +44,91 @@ struct PadUnreadTests {
          {"id":"archive","title":"Archive","roleId":"a","archived":true,"sessionKind":"assistantChat","executionStatus":"idle","updatedAt":"now"}]
         """)
         workspace.rebuildGroups()
-        let groups = BotChatGroup<ClientSession>.ordered(workspace.independentSessions,
-            availableRoleIDs: ["a", "b"], key: { .init(roleID: $0.roleId) }, row: { $0 })
+        func projection(_ query: String, archived: Bool = false) -> PadDeviceRows {
+            PadDeviceRows(workspace: workspace, sort: .standard, searchText: query, showingArchived: archived,
+                archivedSessions: [], focusedProject: nil, expandedParentIDs: [], creatingSessionIDs: [], roleIDs: ["a", "b"])
+        }
+        let rows = projection("")
+        let groups = rows.chatGroups
         #expect(groups.count == 3)
-        #expect(groups.first { $0.id.roleID == "a" }?.rows.map(\.id).sorted() == ["a1", "a2"])
-        #expect(groups.first { $0.id.roleID == nil }?.rows.map(\.id) == ["old"])
+        #expect(groups.first { $0.id.roleID == "a" }?.rows.map { rows.visibleChats[$0].id }.sorted() == ["a1", "a2"])
+        #expect(groups.first { $0.id.roleID == nil }?.rows.map { rows.visibleChats[$0].id } == ["old"])
         #expect(groups.last?.id.roleID == "b")
         #expect(groups.last?.rows.isEmpty == true)
+        let search = projection("Second")
+        #expect(search.chatGroups.map(\.id.roleID) == ["a"])
+        #expect(search.visibleChats.map(\.id) == ["a2"])
+        #expect(search.chatGroups.first?.rows == [0])
+        #expect(projection("nothing").chatGroups.isEmpty)
+        #expect(projection("", archived: true).chatGroups.isEmpty)
+    }
+
+    @Test func botExpansionRestoresOnlyManualChoicesAndKeepsScopesSeparate() throws {
+        let (workspace, defaults, name) = Self.workspace()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let first = BotChatKey(roleID: "writer"), unbound = BotChatKey(roleID: nil)
+        let second = BotChatKey(roleID: "unbound")
+        let groups = BotChatGroup<Int>.ordered([first, unbound], availableRoleIDs: ["unbound"],
+            key: { $0 }, row: { _ in 0 })
+        let state = workspace.botExpansion
+        state.bind(to: "host1|me")
+        #expect(!state.canCollapse(groups))
+        #expect(state.isExpanded(first, searching: true))
+        #expect(!state.isExpanded(first))
+        state.toggle(first)
+        state.toggle(unbound)
+        #expect(state.canCollapse(groups))
+        #expect(!state.isExpanded(second))
+        let restored = PadBotExpansion(defaults: defaults)
+        restored.bind(to: "host1|me")
+        #expect(restored.isExpanded(first) && restored.isExpanded(unbound))
+        restored.toggle(unbound)
+        restored.bind(to: "host1|someoneElse")
+        #expect(!restored.isExpanded(first))
+        restored.bind(to: "host2|me")
+        #expect(!restored.isExpanded(first))
+        restored.toggle(first)
+        restored.bind(to: "host1|me")
+        #expect(restored.isExpanded(first) && !restored.isExpanded(unbound))
+        restored.collapseAll()
+        #expect(!restored.canCollapse(groups))
+        let after = PadBotExpansion(defaults: defaults)
+        after.bind(to: "host1|me")
+        #expect(!after.isExpanded(first))
+        after.bind(to: "host2|me")
+        #expect(after.isExpanded(first))
+        after.bind(to: nil)
+        #expect(!after.isExpanded(first))
+    }
+
+    @Test func longBotListKeepsStableRowsAndUnreadStateAcrossBulkCollapse() throws {
+        let (workspace, defaults, name) = Self.workspace()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let items = (0..<2000).map { index in
+            """
+            {"id":"s\(index)","roleId":"r\(index % 100)","title":"Note\(index)","sessionKind":"assistantChat",
+             "executionStatus":"completed","lastAgentMessageSequence":4,"lastReadMessageSequence":1,"updatedAt":"now"}
+            """
+        }
+        workspace.sessions = try Self.sessions("[" + items.joined(separator: ",") + "]")
+        workspace.rebuildGroups()
+        let rows = PadDeviceRows(workspace: workspace, sort: .standard, searchText: "", showingArchived: false,
+            archivedSessions: [], focusedProject: nil, expandedParentIDs: [], creatingSessionIDs: [])
+        let expansion = workspace.botExpansion
+        expansion.bind(to: "long")
+        #expect(rows.chatGroups.count == 100)
+        #expect(rows.chatGroups.allSatisfy { $0.rows.count == 20 })
+        let unread = workspace.unreadSessionIDs
+        #expect(!unread.isEmpty)
+        workspace.selection = "s1"
+        for group in rows.chatGroups { expansion.toggle(group.id) }
+        expansion.collapseAll()
+        #expect(!expansion.canCollapse(rows.chatGroups))
+        #expect(workspace.selection == "s1")
+        #expect(workspace.unreadSessionIDs == unread)
+        #expect(rows.chatGroups.allSatisfy { group in
+            group.rows.allSatisfy { rows.visibleChats[$0].roleId == group.id.roleID }
+        })
     }
 
     @Test func openingSessionSubmitsReceiptOnceAndClearsDotLocally() async throws {

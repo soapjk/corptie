@@ -1044,3 +1044,35 @@
 "离线只读" = "Offline · Read only";
 
 "此会话未缓存，连接后可查看" = "This conversation is not cached. Connect to view it.";
+
+"全部收起" = "Collapse all";
+"轻点 BOT 右侧的人像加号，添加第一位助手。" = "Tap the person with a plus next to BOT to add your first assistant.";
+"已创建「%@」" = "Created “%@”";
+"选择创建位置" = "Choose where to create the BOT";
+"无 BOT 管理权限" = "BOT management unavailable";
+"设备暂不可用" = "Device unavailable";
+"创建位置" = "Create on";
+"尚未收到创建结果，请先核对，避免重复创建。" = "Creation is unconfirmed. Check the original request before creating another BOT.";
+"未选择" = "None";
+"已选 %lld 项" = "Selected %lld";
+"可稍后添加技能。工具权限由每个会话单独设置。" = "You can add skills later. Each session controls its own tool permissions.";
+"放弃新建 BOT？" = "Discard this BOT draft?";
+"放弃草稿" = "Discard draft";
+"继续编辑" = "Keep editing";
+"已填写的内容将丢失。" = "Your changes will be lost.";
+"创建结果尚未确认。关闭页面不会撤销已提交的请求。" = "Creation is unconfirmed. Closing this sheet won’t cancel the request.";
+"BOT 已创建，请在原设备上查看。" = "The BOT was created. Check the original device.";
+"基本信息" = "Basic information";
+"输入 BOT 名称" = "Enter a BOT name";
+"必填" = "Required";
+"职责描述" = "Description";
+"选填" = "Optional";
+"头像" = "Avatar";
+"描述它的工作方式和回复格式" = "Describe how the BOT should work and format replies";
+"名称仅支持中文、大小写英文字母、数字、横杠（-）和下划线（_），不能以数字开头，也不能包含空格或其他符号。" = "Use Chinese characters, English letters, digits, hyphens or underscores. Don’t start with a digit or include spaces.";
+"当前设备无权执行此操作，请检查配对状态。" = "This device lacks permission. Check its pairing.";
+"请检查名称、内容和长度后再保存。" = "Check the name, content and length before saving again.";
+"保存结果尚未确认，请先刷新核对，避免重复提交。" = "Save not confirmed. Refresh to check the result before resubmitting.";
+"此主机暂不支持这项设置，请更新 Mac 后端。" = "Update the Mac backend to use this setting.";
+"主机状态已变化，请刷新后再操作。" = "The host state changed. Refresh and try again.";
+"创建目标已变化，请重新选择设备。" = "The destination changed. Choose a device again.";

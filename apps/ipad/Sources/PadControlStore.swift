@@ -258,6 +258,84 @@ final class PadTabPreferences {
     }
 }
 
+extension PadConnection {
+    func settingsAPI() async throws -> ClientManagementSettingsAPI {
+        let target = [serverID, address, deviceID ?? ""]
+        let client = try await transport()
+        try Task.checkCancellation()
+        guard connected, [serverID, address, deviceID ?? ""] == target else {
+            throw ClientConnectionError.invalidResponse
+        }
+        return ClientManagementSettingsAPI(transport: client)
+    }
+}
+
+/// A sheet belongs to the selected host and principal, even if the outline changes underneath it.
+@MainActor @Observable
+final class PadRoleCreationTarget: Identifiable {
+    let id = UUID()
+    let connection: PadConnection
+    let store: PadControlStore
+    let name: String
+    private let scope: String
+    private let deviceID: String?
+    private let available: () -> Bool
+    private(set) var saving = false
+    private(set) var unresolved: ClientRoleDraft?
+    private(set) var completed = false
+
+    init?(connection: PadConnection, store: PadControlStore, name: String, available: @escaping () -> Bool = { true }) {
+        guard connection.canWriteWorkspace, connection.supportsHostManagement,
+              let scope = connection.inventoryScope, available() else { return nil }
+        self.scope = scope
+        deviceID = connection.deviceID
+        self.connection = connection
+        self.store = store
+        self.name = name
+        self.available = available
+    }
+
+    var matchesConnection: Bool { connection.inventoryScope == scope && connection.deviceID == deviceID }
+    var writable: Bool {
+        matchesConnection && connection.supportsHostManagement && connection.canWriteWorkspace && available()
+    }
+    var showsConnectionIssue: Bool {
+        // The workspace owns realtime retries. Keep a transient stream interruption silent.
+        guard connection.networkAvailable, connection.recoveryBlockedMessage == nil, available() else { return true }
+        if !connection.connected { return !connection.restoringConnection && !connection.lanConnecting }
+        return !matchesConnection || !connection.supportsHostManagement
+    }
+
+    func create(_ draft: ClientRoleDraft) async throws -> String {
+        let input = unresolved ?? draft
+        guard !saving, !completed, writable, EntityTitlePolicy.isValid(input.name) else {
+            throw ClientConnectionError.invalidResponse
+        }
+        saving = true
+        defer { saving = false }
+        let api = try await connection.settingsAPI()
+        guard writable else { throw ClientConnectionError.invalidResponse }
+        let id: String
+        do {
+            id = try await api.saveRole(input, id: nil)
+        } catch {
+            // An unconfirmed write can only be retried with the original body and request ID.
+            let status: Int?
+            if let failure = error as? ClientServiceFailure { status = failure.statusCode }
+            else if case ClientConnectionError.httpStatus(let code) = error { status = code }
+            else { status = nil }
+            if let status, (400..<500).contains(status), status != 408 { throw error }
+            unresolved = input
+            throw error
+        }
+        completed = true
+        unresolved = nil
+        guard matchesConnection else { throw ClientConnectionError.invalidResponse }
+        store.acceptCreatedRole(id, draft: input)
+        return id
+    }
+}
+
 @MainActor @Observable
 final class PadControlStore {
     let worktrees: PadWorktreeStore
@@ -265,17 +343,31 @@ final class PadControlStore {
     var items: [ClientControlKind: [ClientControlItem]] = [:]
     private(set) var roleAvatars: [String: String] = [:]
     private(set) var roleNames: [String: String] = [:]
+    private(set) var roleIDs: [String] = []
 
     private func replaceItems(_ values: [ClientControlItem], for kind: ClientControlKind) {
         guard items[kind] != values else { return }
         items[kind] = values
         if kind == .roles {
+            let ids = values.map(\.id)
+            if ids != roleIDs { roleIDs = ids }
             let avatars = values.reduce(into: [String: String]()) { $0[$1.id] = $1.avatarReference }
             if avatars != roleAvatars { roleAvatars = avatars }
             let names = values.reduce(into: [String: String]()) { $0[$1.id] = $1.name }
             if names != roleNames { roleNames = names }
         }
     }
+    // A completed create invalidates any role page that was requested before the receipt.
+    private var roleRevision = 0
+
+    func acceptCreatedRole(_ id: String, draft: ClientRoleDraft) {
+        roleRevision &+= 1
+        guard roleNames[id] == nil else { return }
+        var roles = items[.roles] ?? []
+        roles.append(.createdRole(id: id, draft: draft))
+        replaceItems(roles, for: .roles)
+    }
+
     var cursors: [ClientControlKind: String] = [:]
     var errors: [ClientControlKind: String] = [:]
     var selections: [ClientControlKind: String] = [:]
@@ -406,6 +498,7 @@ final class PadControlStore {
     func refresh(_ kind: ClientControlKind, connection: PadConnection, more: Bool = false) async {
         guard !loading.contains(kind), !more || cursors[kind] != nil else { return }
         let token = generation, version = revision
+        let requestedRoleRevision = roleRevision
         lastRefresh[kind] = .now
         loading.insert(kind)
         defer { if generation == token { loading.remove(kind) } }
@@ -423,7 +516,7 @@ final class PadControlStore {
                 next = page.nextCursor
                 try Task.checkCancellation()
             } while next != nil && result.count < target
-            guard generation == token else { return }
+            guard generation == token, kind != .roles || requestedRoleRevision == roleRevision else { return }
             if kind == .automations, next == nil { automationPreview = nil }
             replaceItems(result, for: kind)
             cursors[kind] = next; errors[kind] = nil

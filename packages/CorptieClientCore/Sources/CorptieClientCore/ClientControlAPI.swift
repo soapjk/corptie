@@ -23,6 +23,14 @@ public struct ClientControlItem: Decodable, Sendable, Identifiable, Equatable {
     public let availability: String?
     public let worktreeCount: Int?
     public let updatedAt: String?
+
+    /// The confirmed ID may arrive before the next inventory push. Keep only the public summary.
+    public static func createdRole(id: String, draft: ClientRoleDraft) -> Self {
+        Self(id: id, name: draft.name, description: draft.description, avatarReference: draft.avatarReference,
+             status: nil, sourceType: nil, installationMode: nil, logicalSessionId: nil, sessionId: nil,
+             scheduleType: nil, nextRunAt: nil, expiresAt: nil, lastRunStatus: nil, availability: nil,
+             worktreeCount: nil, updatedAt: nil)
+    }
 }
 
 public struct ClientRepositoryDetail: Decodable, Sendable, Equatable {

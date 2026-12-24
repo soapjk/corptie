@@ -733,14 +733,16 @@ struct PadDeviceRows {
     var workerSessions: [ClientSession] = []
     var workersByProject: [String: PadProjectWorkerGroup] = [:]
     var taskMetadata: [String: ClientWorkerSession] = [:]
-    var visibleChats: [ClientSession] = []
+    private(set) var visibleChats: [ClientSession] = []
+    // Rows and indices are a single snapshot. Disclosing a BOT never regroups the conversation inventory.
+    private(set) var chatGroups: [BotChatGroup<Int>] = []
     var orderedProjects: [ClientProject] = []
 
     init() {}
 
     @MainActor init(workspace: PadWorkspace, sort: PadOutlineSort, searchText: String, showingArchived: Bool,
                     archivedSessions: [ClientSession], focusedProject: ClientProject?,
-                    expandedParentIDs: Set<String>, creatingSessionIDs: Set<String>) {
+                    expandedParentIDs: Set<String>, creatingSessionIDs: Set<String>, roleIDs: [String] = []) {
         self.init()
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasSearch = !query.isEmpty
@@ -801,6 +803,11 @@ struct PadDeviceRows {
             !creating.contains($0.id) && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query))
         }
         visibleChats = sort == .name ? workspace.orderedSessions(chats, sort: sort) : chats
+        if !showingArchived, focusedProject == nil {
+            let visible = visibleChats
+            chatGroups = BotChatGroup<Int>.ordered(Array(visible.indices), availableRoleIDs: hasSearch ? [] : roleIDs,
+                key: { .init(roleID: visible[$0].roleId) }, row: { $0 })
+        }
     }
 }
 
@@ -854,6 +861,43 @@ struct PadProjectOrder: Equatable {
 }
 
 typealias PadProjectExpansionStore = ProjectOutlineExpansionStore
+
+/// Only deliberate disclosures are persisted. The inventory scope identifies both host and principal.
+@MainActor @Observable
+final class PadBotExpansion {
+    private let defaults: UserDefaults
+    private var storageKey: String?
+    private var expanded: Set<String> = []
+
+    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    func bind(to scope: String?) {
+        let key = scope.map { "corptie.mobile.expandedBots." + $0 }
+        guard key != storageKey else { return }
+        storageKey = key
+        expanded = Set(key.flatMap { defaults.stringArray(forKey: $0) } ?? [])
+    }
+
+    func isExpanded(_ key: BotChatKey, searching: Bool = false) -> Bool {
+        searching || expanded.contains(key.outlineID)
+    }
+
+    func canCollapse(_ groups: [BotChatGroup<Int>]) -> Bool {
+        !expanded.isEmpty && groups.contains { !$0.rows.isEmpty && isExpanded($0.id) }
+    }
+
+    func toggle(_ key: BotChatKey) {
+        let id = key.outlineID
+        if expanded.remove(id) == nil { expanded.insert(id) }
+        if let storageKey { defaults.set(Array(expanded), forKey: storageKey) }
+    }
+
+    func collapseAll() {
+        guard !expanded.isEmpty else { return }
+        expanded.removeAll()
+        if let storageKey { defaults.removeObject(forKey: storageKey) }
+    }
+}
 
 extension ProjectOutlineExpansionStore {
     func loadMobile(serverID: String, defaults: UserDefaults = .standard) -> Set<String> {
@@ -2417,6 +2461,7 @@ final class PadWorkspace {
     var deliveryRevision = 0
     private let defaults: UserDefaults
     @ObservationIgnored private let initialStateRecoveryDelay: Duration
+    let botExpansion: PadBotExpansion
 
     init(
         defaults: UserDefaults = .standard,
@@ -2426,6 +2471,7 @@ final class PadWorkspace {
     ) {
         self.defaults = defaults
         self.initialStateRecoveryDelay = initialStateRecoveryDelay
+        botExpansion = PadBotExpansion(defaults: defaults)
         self.messageOutbox = messageOutbox
         self.quickMessageCache = quickMessageCache
         pending = defaults.data(forKey: "pendingCommand").flatMap { try? JSONDecoder().decode(PendingCommand.self, from: $0) }

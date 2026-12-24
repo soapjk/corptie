@@ -1097,7 +1097,7 @@ private struct PadSettingsView: View {
         case .notifications:
             PadNotificationSettingsView()
         case .roles:
-            PadRoleSettings(connection: connection, store: controls, active: visibleSettings == .roles,
+            PadRoleSettings(connection: connection, store: controls, workspace: workspace, active: visibleSettings == .roles,
                             compact: compact, onChatSubmitted: { navigation.selection = .workspace })
                 .id([connection.serverID, connection.address, connection.deviceID ?? ""])
         case .proxy, .gateway:

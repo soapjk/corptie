@@ -250,13 +250,16 @@ final class ConversationNavigationTests: XCTestCase {
 
     @MainActor
     private func launchOutline(deviceRows: Bool = false, chatRows: Bool = false,
-                               lostDeletion: Bool = false, notices: Bool = false) -> XCUIApplication {
+                               lostDeletion: Bool = false, notices: Bool = false,
+                               emptyBots: Bool = false, serverID: String? = nil) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["CORPTIE_STANDARD_TIMELINE_FIXTURE"] = "1"
         app.launchEnvironment["CORPTIE_OUTLINE_FIXTURE"] = "1"
         if deviceRows { app.launchEnvironment["CORPTIE_OUTLINE_DEVICE_ROWS"] = "1" }
         if chatRows { app.launchEnvironment["CORPTIE_OUTLINE_CHAT_ROWS"] = "1" }
+        if emptyBots { app.launchEnvironment["CORPTIE_OUTLINE_EMPTY_BOTS"] = "1" }
+        if let serverID { app.launchEnvironment["CORPTIE_OUTLINE_SERVER_ID"] = serverID }
         if lostDeletion { app.launchEnvironment["CORPTIE_OUTLINE_LOST_DELETE"] = "1" }
         if notices { app.launchEnvironment["CORPTIE_OUTLINE_NOTICES"] = "1" }
         app.launchArguments += ["-AppleLanguages", "(zh-Hans)"]
@@ -515,6 +518,116 @@ final class ConversationNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testBotActionsCollapseAndRememberOnlyExplicitGroups() {
+        let app = launchOutline(chatRows: true, serverID: UUID().uuidString)
+        let header = app.buttons["outline-chat-header"]
+        let collapse = app.buttons["outline-collapse-bots"]
+        let create = app.buttons["outline-create-bot"]
+        let bot = app.buttons.matching(NSPredicate(format: "identifier ENDSWITH %@", "bot:local:role:role")).firstMatch
+        let session = app.buttons["outline-session-existing"]
+        XCTAssertTrue(header.waitForExistence(timeout: 4))
+        XCTAssertEqual(collapse.label, "全部收起")
+        XCTAssertEqual(create.label, "新建 BOT")
+        XCTAssertLessThanOrEqual(header.frame.maxX, collapse.frame.minX + 1)
+        XCTAssertLessThanOrEqual(collapse.frame.maxX, create.frame.minX + 1)
+        for button in [collapse, create] {
+            XCTAssertGreaterThanOrEqual(button.frame.width, 44)
+            XCTAssertGreaterThanOrEqual(button.frame.height, 44)
+        }
+        if header.value as? String != "已展开" { header.tap() }
+        XCTAssertTrue(bot.waitForExistence(timeout: 3))
+        XCTAssertEqual(bot.value as? String, "已折叠")
+        XCTAssertFalse(collapse.isEnabled)
+        bot.tap()
+        XCTAssertTrue(collapse.wait(for: \.isEnabled, toEqual: true, timeout: 3))
+        header.tap()
+        XCTAssertTrue(bot.waitForNonExistence(timeout: 3))
+        header.tap()
+        wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "已展开"), object: bot)], timeout: 3)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(bot.waitForExistence(timeout: 5))
+        XCTAssertEqual(bot.value as? String, "已展开")
+        collapse.tap()
+        wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "已折叠"), object: bot)], timeout: 3)
+        XCTAssertEqual(header.value as? String, "已展开")
+        XCTAssertFalse(collapse.isEnabled)
+        XCTAssertFalse(session.exists)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(bot.waitForExistence(timeout: 5))
+        XCTAssertEqual(bot.value as? String, "已折叠")
+    }
+
+    @MainActor
+    func testBotSearchRevealsMatchesWithoutPersistingExpansion() {
+        let app = launchOutline(chatRows: true)
+        let header = app.buttons["outline-chat-header"]
+        if header.value as? String != "已展开" { header.tap() }
+        app.buttons["project-outline-search"].tap()
+        let field = app.textFields["搜索项目和会话"]
+        XCTAssertTrue(field.waitForExistence(timeout: 3))
+        field.typeText("24")
+        let session = app.buttons["outline-session-chat-24"]
+        XCTAssertTrue(session.waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["outline-collapse-bots"].isEnabled)
+        app.buttons["关闭搜索"].tap()
+        XCTAssertTrue(session.waitForNonExistence(timeout: 3))
+        XCTAssertEqual(header.value as? String, "已展开")
+    }
+
+    @MainActor
+    func testBotCreationFromEmptyOutlineAndStartChat() {
+        let app = launchOutline(emptyBots: true)
+        let create = app.buttons["outline-create-bot"]
+        XCTAssertTrue(create.waitForExistence(timeout: 4))
+        create.tap()
+        let name = app.textFields["role-editor-name"]
+        let submit = app.buttons["role-create-submit"]
+        XCTAssertTrue(name.waitForExistence(timeout: 4))
+        XCTAssertFalse(submit.isEnabled)
+        name.tap()
+        name.typeText("MeetingBot")
+        XCTAssertTrue(submit.wait(for: \.isEnabled, toEqual: true, timeout: 3))
+        app.buttons["role-create-cancel"].tap()
+        app.buttons["继续编辑"].tap()
+        XCTAssertEqual(name.value as? String, "MeetingBot")
+        submit.tap()
+        let created = app.buttons.matching(NSPredicate(format: "identifier ENDSWITH %@", "bot:local:role:created")).firstMatch
+        XCTAssertTrue(created.waitForExistence(timeout: 5))
+        XCTAssertTrue(created.label.contains("MeetingBot"))
+        XCTAssertFalse(app.staticTexts["conversation-creation-title"].exists)
+        XCTAssertFalse(app.buttons["outline-collapse-bots"].isEnabled)
+        created.tap()
+        let role = app.buttons["BOT"]
+        XCTAssertTrue(role.waitForExistence(timeout: 4))
+        wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "MeetingBot"), object: role)], timeout: 4)
+    }
+
+    @MainActor
+    func testBotOptionalSkillsAndDiscardLeaveOutlineUntouched() {
+        let app = launchOutline(emptyBots: true)
+        let header = app.buttons["outline-chat-header"]
+        if header.value as? String == "已展开" { header.tap() }
+        app.buttons["outline-create-bot"].tap()
+        let skills = app.buttons["role-create-skills"]
+        XCTAssertTrue(skills.waitForExistence(timeout: 4))
+        if !skills.isHittable { app.swipeUp() }
+        skills.tap()
+        let toggle = app.switches["会议纪要"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 4))
+        toggle.tap()
+        app.navigationBars["BOT 技能"].buttons.firstMatch.tap()
+        let cancel = app.buttons["role-create-cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 3))
+        cancel.tap()
+        app.buttons["放弃草稿"].tap()
+        XCTAssertTrue(header.waitForExistence(timeout: 3))
+        XCTAssertEqual(header.value as? String, "已折叠")
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier ENDSWITH %@", "bot:local:role:created")).firstMatch.exists)
+    }
+
+    @MainActor
     func testOutlineExpandedBotOverridesProjectAndPreselectsItsRole() {
         let app = launchOutline()
         let project = app.buttons["project-header-project:fixture"]
@@ -607,6 +720,9 @@ final class ConversationNavigationTests: XCTestCase {
         let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "outline-creation-")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 2))
         XCTAssertTrue(row.label.contains("first message") && row.label.contains("创建中"))
+        let bot = app.buttons.matching(NSPredicate(format: "identifier ENDSWITH %@", "bot:local:role:role")).firstMatch
+        XCTAssertTrue(bot.waitForExistence(timeout: 2))
+        if bot.value as? String != "已展开" { bot.tap() }
         let existing = app.buttons["outline-session-existing"]
         XCTAssertTrue(existing.isHittable)
         existing.tap()

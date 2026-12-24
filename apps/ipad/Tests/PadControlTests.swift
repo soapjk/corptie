@@ -35,7 +35,7 @@ struct PadControlTests {
         #expect(PadTab.allCases.compactMap { chinese[$0.titleKey] } == [
             "工作台", "自动化任务", "Worktree", "资源管理", "设置"
         ])
-        for key in PadSettingsTab.allCases.map(\.titleKey) + ["归档", "取消", "删除"] {
+        for key in PadSettingsTab.allCases.map(\.titleKey) + ["归档", "取消", "删除", "全部收起", "新建 BOT", "创建位置", "已选 %lld 项"] {
             #expect(english[key]?.isEmpty == false)
             #expect(chinese[key] == key)
             if key == "BOT" { #expect(english[key] == "BOT") }
@@ -221,6 +221,84 @@ struct PadControlTests {
                     #expect(red == unread)
                 }
             }
+        }
+    }
+
+    @Test func botHeaderKeepsBothIconsVisibleAndDimsOnlyCollapse() throws {
+        _ = NSApplication.shared
+        for (phone, width) in [(false, 226), (true, 361)] {
+            for scheme in [ColorScheme.light, .dark] {
+                for size in [DynamicTypeSize.large, .accessibility3] {
+                    for (expanded, searching, anyOpen) in [(true, false, true), (true, false, false),
+                                                           (false, false, true), (true, true, true)] {
+                        let header = PadBotSectionHeader(isPhone: phone, expanded: expanded, searching: searching,
+                            hasUnread: { true }, canCollapse: { anyOpen }, toggle: {}, collapse: {}, create: {},
+                            canCreateChat: { true }, createChat: {})
+                            .environment(\.layoutDirection, .leftToRight)
+                            .environment(\.colorScheme, scheme)
+                            .dynamicTypeSize(size)
+                        let renderer = ImageRenderer(content: header)
+                        renderer.proposedSize = .init(width: CGFloat(width), height: nil)
+                        let image = try #require(renderer.cgImage)
+                        #expect(image.width == width && image.height >= 44)
+                        let bitmap = NSBitmapImageRep(cgImage: image)
+                        func peakAlpha(center: Int) -> CGFloat {
+                            var alpha: CGFloat = 0
+                            for y in (image.height / 2 - 15)..<(image.height / 2 + 15) {
+                                for x in (center - 15)..<(center + 15) {
+                                    alpha = max(alpha, bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0)
+                                }
+                            }
+                            return alpha
+                        }
+                        let collapse = peakAlpha(center: width - 66)
+                        let create = peakAlpha(center: width - 22)
+                        #expect(create > 0.7 && collapse > 0)
+                        #expect((collapse > 0.6) == (expanded && !searching && anyOpen))
+                    }
+                }
+            }
+        }
+    }
+
+    @Test func botHeaderSeparatesDisclosureCollapseAndCreationHitAreas() throws {
+        _ = NSApplication.shared
+        for (phone, width) in [(false, CGFloat(226)), (true, CGFloat(361))] {
+            var actions: [String] = []
+            func header(canCollapse: Bool) -> some View {
+                PadBotSectionHeader(isPhone: phone, expanded: true, searching: false, hasUnread: { false },
+                    canCollapse: { canCollapse }, toggle: { actions.append("toggle") },
+                    collapse: { actions.append("collapse") }, create: { actions.append("create") },
+                    canCreateChat: { true }, createChat: { actions.append("chat") })
+                    .frame(width: width)
+                    .environment(\.layoutDirection, .leftToRight)
+            }
+            let host = NSHostingView(rootView: header(canCollapse: true))
+            let window = NSWindow(contentRect: .init(x: -10_000, y: 0, width: width, height: 44),
+                styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            window.orderBack(nil)
+            defer { window.orderOut(nil); window.contentView = nil }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            func click(fromRight offset: CGFloat) throws {
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    let event = try #require(NSEvent.mouseEvent(with: type, location: .init(x: width - offset, y: 22),
+                        modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+                        pressure: type == .leftMouseUp ? 0 : 1))
+                    window.sendEvent(event)
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+                }
+            }
+            for offset in [92, 85, 47, 41, 3] { try click(fromRight: CGFloat(offset)) }
+            #expect(actions == ["toggle", "collapse", "collapse", "create", "create"])
+            actions.removeAll()
+            host.rootView = header(canCollapse: false)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            try click(fromRight: 66)
+            try click(fromRight: 22)
+            #expect(actions == ["create"])
         }
     }
 
@@ -601,6 +679,111 @@ struct PadControlTests {
         #expect(PadSettingsGroup.allCases.flatMap(\.tabs) == PadSettingsTab.allCases)
         #expect(PadSettingsTab.allCases.map(\.titleKey) == ["通用", "执行引擎", "外观", "通知", "设备管理",
             "代理", "网关", "BOT", "记忆", "已归档会话"])
+    }
+
+    private actor RoleRequests {
+        private(set) var bodies: [Data] = []
+        func respond(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
+            let url = try #require(request.url)
+            #expect(url.path == "/client/v1/settings/roles")
+            #expect(request.httpMethod == "POST")
+            bodies.append(try #require(request.httpBody))
+            if bodies.count == 1 { throw URLError(.networkConnectionLost) }
+            return (Data(#"{"schemaVersion":1,"value":{"id":"role:confirmed"}}"#.utf8),
+                HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+    }
+
+    private func botConnection(_ handler: @escaping BackendTransport.DataHandler) throws -> PadConnection {
+        let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
+            data: handler, bytes: { _ in throw ClientConnectionError.invalidResponse })
+        let connection = PadConnection(additionalHost: true, transportOverride: transport,
+            credentials: DeviceCredentials(serverId: "paired", deviceId: "phone", accessToken: "test",
+                refreshToken: "test", accessExpiresAt: .greatestFiniteMagnitude, refreshExpiresAt: .greatestFiniteMagnitude))
+        connection.serverID = "paired"
+        connection.connected = true
+        return connection
+    }
+
+    @Test func botCreationReusesOriginalRequestAfterLostResponseAndMergesPushOnce() async throws {
+        let requests = RoleRequests()
+        let connection = try botConnection { try await requests.respond($0) }
+        let store = PadControlStore()
+        let target = try #require(PadRoleCreationTarget(connection: connection, store: store, name: "Mac"))
+        var draft = ClientRoleDraft()
+        draft.name = "会议助手"
+        draft.description = "整理待办"
+        draft.systemPrompt = "按日期分组"
+        draft.avatarReference = "corptie-role-avatar://v1/cartoon-dog"
+        draft.skillIds = ["skill:1"]
+        do { _ = try await target.create(draft); Issue.record("Missing result must be reconciled") }
+        catch { #expect(target.unresolved?.requestId == draft.requestId) }
+        #expect(!target.saving && !target.completed && store.roleIDs.isEmpty)
+        var other = ClientRoleDraft()
+        other.name = "Other"
+        let id = try await target.create(other)
+        #expect(target.completed && target.unresolved == nil)
+        #expect(store.roleIDs == [id])
+        #expect(store.roleNames[id] == draft.name && store.roleAvatars[id] == draft.avatarReference)
+        do { _ = try await target.create(other); Issue.record("Duplicate submission") } catch {}
+        let bodies = await requests.bodies
+        try #require(bodies.count == 2)
+        let sent = try #require(try JSONSerialization.jsonObject(with: bodies[0]) as? NSDictionary)
+        let replay = try #require(try JSONSerialization.jsonObject(with: bodies[1]) as? NSDictionary)
+        #expect(sent == replay)
+        #expect(sent["requestId"] as? String == draft.requestId)
+        #expect(sent["systemPrompt"] as? String == draft.systemPrompt)
+        #expect(sent["skillIds"] as? [String] == draft.skillIds)
+        #expect(sent["providerId"] == nil && sent["mcpIds"] == nil)
+        let update = try JSONDecoder().decode(ClientControlUpdate.self, from:
+            Data(#"{"kind":"agents","items":[{"id":"role:confirmed","name":"已更新"}]}"#.utf8))
+        store.apply([.roles: update])
+        store.acceptCreatedRole(id, draft: draft)
+        #expect(store.roleIDs == [id])
+        #expect(store.roleNames[id] == "已更新")
+    }
+
+    @Test func botCreationRejectsInvalidNamesUnavailableHostsAndChangedIdentity() async throws {
+        let connection = try botConnection { _ in
+            Issue.record("Must not send a request")
+            throw ClientConnectionError.invalidResponse
+        }
+        let store = PadControlStore()
+        let relay = PadConnection(gateway: connection,
+            host: ClientSharedHost(hostId: UUID(), name: "Shared", scope: "workspace", principalId: UUID()))
+        #expect(PadRoleCreationTarget(connection: relay, store: store, name: "Shared") == nil)
+        #expect(PadRoleCreationTarget(connection: connection, store: store, name: "Mac", available: { false }) == nil)
+        let workspace = PadWorkspace()
+        let target = try #require(PadRoleCreationTarget(connection: connection, store: store, name: "Mac",
+            available: { !workspace.realtimeReconnectFailed }))
+        var draft = ClientRoleDraft()
+        draft.name = "1 name"
+        do { _ = try await target.create(draft); Issue.record("Invalid title") } catch {}
+        draft.name = "Valid"
+        connection.streamInterrupted = true
+        #expect(!target.writable && !target.showsConnectionIssue)
+        do { _ = try await target.create(draft); Issue.record("Offline write") } catch {}
+        workspace.realtimeReconnectFailed = true
+        #expect(!target.writable && target.showsConnectionIssue)
+        workspace.realtimeReconnectFailed = false
+        connection.streamInterrupted = false
+        #expect(target.writable && !target.showsConnectionIssue)
+        connection.serverID = "elsewhere"
+        #expect(!target.matchesConnection && target.showsConnectionIssue)
+        do { _ = try await target.create(draft); Issue.record("Wrong host") } catch {}
+        #expect(!target.saving && !target.completed && target.unresolved == nil)
+        #expect(store.roleIDs.isEmpty)
+    }
+
+    @Test func botCreationDenialKeepsFormEditable() async throws {
+        let connection = try botConnection { _ in throw ClientServiceFailure(statusCode: 403, code: "HOST_ACCESS_DENIED") }
+        let store = PadControlStore()
+        let target = try #require(PadRoleCreationTarget(connection: connection, store: store, name: "Mac"))
+        var draft = ClientRoleDraft()
+        draft.name = "Valid"
+        do { _ = try await target.create(draft); Issue.record("Unexpected success") }
+        catch { #expect((error as? ClientServiceFailure)?.statusCode == 403) }
+        #expect(!target.saving && !target.completed && target.unresolved == nil && store.roleIDs.isEmpty)
     }
 
     @Test func roleAvatarsReuseControlPushWithoutReadingPerRow() async throws {

@@ -687,10 +687,10 @@ final class PadConnection {
     #if DEBUG && os(iOS)
     /// Give the in-process UI fixture its own Detail scope, without pairing or opening a socket.
     convenience init(fixtureData: @escaping BackendTransport.DataHandler,
-                     fixtureBytes: @escaping BackendTransport.ByteHandler) {
+                     fixtureBytes: @escaping BackendTransport.ByteHandler, fixtureServerID: String = UUID().uuidString) {
         let endpoint = try! BackendEndpoint(URL(string: "http://127.0.0.1")!)
         let transport = BackendTransport(endpoint: endpoint, data: fixtureData, bytes: fixtureBytes)
-        let identity = DeviceCredentials(serverId: UUID().uuidString, deviceId: "composer-fixture",
+        let identity = DeviceCredentials(serverId: fixtureServerID, deviceId: "composer-fixture",
             accessToken: "", refreshToken: "", accessExpiresAt: 0, refreshExpiresAt: 0)
         self.init(additionalHost: true, transportOverride: transport, credentials: identity,
                   defaults: UserDefaults(suiteName: identity.serverId)!)
