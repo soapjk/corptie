@@ -249,12 +249,14 @@ final class ConversationNavigationTests: XCTestCase {
     }
 
     @MainActor
-    private func launchOutline(deviceRows: Bool = false, lostDeletion: Bool = false, notices: Bool = false) -> XCUIApplication {
+    private func launchOutline(deviceRows: Bool = false, chatRows: Bool = false,
+                               lostDeletion: Bool = false, notices: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["CORPTIE_STANDARD_TIMELINE_FIXTURE"] = "1"
         app.launchEnvironment["CORPTIE_OUTLINE_FIXTURE"] = "1"
         if deviceRows { app.launchEnvironment["CORPTIE_OUTLINE_DEVICE_ROWS"] = "1" }
+        if chatRows { app.launchEnvironment["CORPTIE_OUTLINE_CHAT_ROWS"] = "1" }
         if lostDeletion { app.launchEnvironment["CORPTIE_OUTLINE_LOST_DELETE"] = "1" }
         if notices { app.launchEnvironment["CORPTIE_OUTLINE_NOTICES"] = "1" }
         app.launchArguments += ["-AppleLanguages", "(zh-Hans)"]
@@ -427,6 +429,37 @@ final class ConversationNavigationTests: XCTestCase {
         let sheet = app.navigationBars["重命名会话"]
         XCTAssertTrue(sheet.waitForExistence(timeout: 3))
         sheet.buttons["取消"].tap()
+    }
+
+    @MainActor
+    func testBotHeaderStaysInPlaceWhenTappingTrailingSpaceToCollapse() {
+        let app = launchOutline(deviceRows: true, chatRows: true)
+        let header = app.buttons["outline-chat-header"]
+        let role = app.buttons.matching(NSPredicate(format: "identifier ENDSWITH %@", "bot:local:role:role")).firstMatch
+        let project = app.buttons["project-header-project:fixture"]
+        XCTAssertTrue(header.waitForExistence(timeout: 5))
+        if header.value as? String == "已展开" { header.tap() }
+        XCTAssertTrue(project.waitForExistence(timeout: 3))
+        XCTAssertEqual(header.value as? String, "已折叠")
+        let initial = header.frame
+        let projectY = project.frame.minY
+        // Tap the same screen position even if the header moves during expansion.
+        let origin = app.frame.origin
+        let trailingSpace = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+            dx: initial.maxX - origin.x - 24, dy: initial.midY - origin.y))
+        for _ in 0..<2 {
+            header.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.5)).tap()
+            XCTAssertTrue(role.waitForExistence(timeout: 3))
+            XCTAssertEqual(header.value as? String, "已展开")
+            XCTAssertEqual(header.frame.minY, initial.minY, accuracy: 1)
+
+            trailingSpace.tap()
+            XCTAssertTrue(role.waitForNonExistence(timeout: 3))
+            XCTAssertEqual(header.value as? String, "已折叠")
+            XCTAssertTrue(project.waitForExistence(timeout: 3))
+            XCTAssertEqual(header.frame.minY, initial.minY, accuracy: 1)
+            XCTAssertEqual(project.frame.minY, projectY, accuracy: 1)
+        }
     }
 
     @MainActor
