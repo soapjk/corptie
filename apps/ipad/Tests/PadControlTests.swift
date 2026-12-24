@@ -199,6 +199,31 @@ struct PadControlTests {
     }
 
     #if os(macOS)
+    @Test func notificationBellShowsUnreadDotWithoutResizingInEitherAppearance() throws {
+        _ = NSApplication.shared
+        for (phone, density) in [(true, PlatformProjectOutlineToolbarDensity.regular),
+                                 (false, .regular), (false, .compact)] {
+            let side = density.controlSize
+            for scheme in [ColorScheme.light, .dark] {
+                for unread in [false, true] {
+                    let bell = PadOutlineNotificationButton(isPhone: phone, hasUnread: { unread }, open: {})
+                        .buttonStyle(.corptieInline)
+                        .platformProjectOutlineToolbarDensity(density)
+                        .environment(\.layoutDirection, .leftToRight)
+                        .environment(\.colorScheme, scheme)
+                    let renderer = ImageRenderer(content: bell)
+                    renderer.proposedSize = ProposedViewSize(width: side, height: side)
+                    let image = try #require(renderer.cgImage)
+                    #expect(image.width == Int(side) && image.height == Int(side))
+                    let bitmap = NSBitmapImageRep(cgImage: image)
+                    let dot = try #require(bitmap.colorAt(x: image.width - 7, y: 7)?.usingColorSpace(.sRGB))
+                    let red = dot.alphaComponent > 0.9 && dot.redComponent > dot.greenComponent + 0.3
+                    #expect(red == unread)
+                }
+            }
+        }
+    }
+
     @Test func tabletSessionOwnsIndentationButDoesNotOpenOnDisclosureOrCancellation() throws {
         _ = NSApplication.shared
         let layout = PadSessionListRow(grouped: true, selected: false, showsSeparator: true, tablet: true, depth: 2)

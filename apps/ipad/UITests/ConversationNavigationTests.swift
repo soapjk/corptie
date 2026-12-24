@@ -266,17 +266,69 @@ final class ConversationNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testNotificationButtonStaysAvailableAboveLongAndFilteredOutlines() {
+        let app = launchOutline(deviceRows: true)
+        let bell = app.buttons["outline-notifications"]
+        XCTAssertTrue(bell.isHittable)
+        XCTAssertEqual(bell.label, "通知")
+        XCTAssertNotEqual(bell.value as? String, "有未读通知")
+        let frame = bell.frame
+        let phone = UIDevice.current.userInterfaceIdiom == .phone
+        let edge: CGFloat = phone ? 44 : 36
+        XCTAssertGreaterThanOrEqual(frame.width, edge)
+        XCTAssertGreaterThanOrEqual(frame.height, edge)
+        let others = (phone ? [] : ["sort", "view"]) + ["search", "more", "create"]
+        for id in others {
+            let control = app.buttons["project-outline-" + id]
+            XCTAssertTrue(control.isHittable, id)
+            XCTAssertLessThanOrEqual(frame.maxX, control.frame.minX, id)
+            XCTAssertEqual(frame.midY, control.frame.midY, accuracy: 1, id)
+        }
+
+        app.scrollViews["project-outline-scroll"].swipeUp()
+        XCTAssertEqual(bell.frame, frame)
+        app.buttons["project-outline-search"].tap()
+        let field = app.textFields["搜索项目和会话"]
+        XCTAssertTrue(field.waitForExistence(timeout: 3))
+        field.typeText("fixture")
+        bell.tap()
+        let inbox = app.navigationBars["通知"]
+        XCTAssertTrue(inbox.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.descendants(matching: .any)["暂无通知"].firstMatch.exists)
+        inbox.buttons["完成"].tap()
+        XCTAssertTrue(inbox.waitForNonExistence(timeout: 3))
+        XCTAssertEqual(field.value as? String, "fixture")
+        XCTAssertEqual(bell.frame, frame)
+    }
+
+    @MainActor
     func testRemoteFailureAndOperationResultsDoNotInterruptTheOutline() {
         let app = launchOutline(notices: true)
         let more = app.buttons["project-outline-more"]
-        XCTAssertTrue(more.waitForExistence(timeout: 3))
+        let notifications = app.buttons["outline-notifications"]
+        XCTAssertTrue(notifications.isHittable)
+        XCTAssertEqual(notifications.value as? String, "有未读通知")
+        let frame = notifications.frame
         XCTAssertFalse(app.descendants(matching: .any)["server-connection-status"].exists)
         XCTAssertFalse(app.staticTexts["fixture-repository"].exists)
-        more.tap()
-        let notifications = app.buttons["outline-notifications"]
-        XCTAssertTrue(notifications.waitForExistence(timeout: 3))
         notifications.tap()
         let result = app.buttons["operation-history-fixture-result"]
+        XCTAssertTrue(result.waitForExistence(timeout: 3))
+        app.navigationBars["通知"].buttons["完成"].tap()
+        XCTAssertTrue(result.waitForNonExistence(timeout: 3))
+        XCTAssertNotEqual(notifications.value as? String, "有未读通知")
+        XCTAssertEqual(notifications.frame, frame)
+
+        more.tap()
+        let issues = app.buttons["设备连接异常"]
+        XCTAssertTrue(issues.waitForExistence(timeout: 3))
+        XCTAssertFalse(app.menus.buttons["通知"].exists)
+        issues.tap()
+        let devices = app.navigationBars["设备连接异常"]
+        XCTAssertTrue(devices.waitForExistence(timeout: 3))
+        devices.buttons["完成"].tap()
+        XCTAssertTrue(devices.waitForNonExistence(timeout: 3))
+        notifications.tap()
         XCTAssertTrue(result.waitForExistence(timeout: 3))
         result.tap()
         XCTAssertTrue(app.navigationBars["操作结果"].waitForExistence(timeout: 3))

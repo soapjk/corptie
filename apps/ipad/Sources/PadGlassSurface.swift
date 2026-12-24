@@ -51,6 +51,34 @@ enum PadOutlineMetrics {
     }
 }
 
+/// Read the notification index here so a badge change only invalidates the bell.
+struct PadOutlineNotificationButton: View {
+    let isPhone: Bool
+    let hasUnread: () -> Bool
+    let open: () -> Void
+
+    var body: some View {
+        let unread = hasUnread()
+        Button(action: open) {
+            if isPhone {
+                Image(systemName: "bell").frame(width: 44, height: 44).contentShape(Rectangle())
+            } else {
+                PlatformProjectOutlineToolbarGlyph(symbol: "bell")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if unread {
+                UnreadSessionDot(label: PadL10n("有未读通知"))
+                    .padding(3).accessibilityHidden(true).allowsHitTesting(false)
+            }
+        }
+        .accessibilityLabel("通知")
+        .accessibilityValue(unread ? PadL10n("有未读通知") : "")
+        .accessibilityIdentifier("outline-notifications")
+    }
+}
+
 struct PadPhoneChildProgress: View {
     let hierarchy: TaskHierarchySummary?
     let count: Int
