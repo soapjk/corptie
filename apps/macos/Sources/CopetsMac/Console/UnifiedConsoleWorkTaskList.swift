@@ -99,11 +99,9 @@ extension UnifiedConsoleView {
     }
 
     @ViewBuilder
-    func pendingChildRow(_ child: PendingOutlineChild, parent: CorptieWorkerSession) -> some View {
-        let label = HStack {
-            Text(child.title).lineLimit(1)
-            Spacer(minLength: 4)
-            OutlineActivityLabel(activity: child.activity)
+    func pendingChildRow(_ child: PendingOutlineChild, parent: CorptieWorkerSession, showsStatus: Bool) -> some View {
+        let label = ConsoleChildLine(title: child.title) {
+            if showsStatus { OutlineActivityLabel(activity: child.activity) }
         }.contentShape(Rectangle())
         Group {
             if let target = child.activity.deliveryTarget {
@@ -121,7 +119,9 @@ extension UnifiedConsoleView {
                 } label: { label }
             }
         }
-        .buttonStyle(.corptieRow)
+        .buttonStyle(ProjectOutlineRowButtonStyle())
+        .accessibilityLabel(Text(verbatim: child.title))
+        .accessibilityValue(Text(L10n(child.activity.title)))
         .accessibilityHint(child.activity.reason)
         .help([child.title, L10n(child.activity.title), child.activity.reason].filter { !$0.isEmpty }.joined(separator: " · "))
     }

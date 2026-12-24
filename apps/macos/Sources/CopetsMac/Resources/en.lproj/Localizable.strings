@@ -763,6 +763,8 @@
 "等待确认" = "Awaiting Confirmation";
 "昨天" = "Yesterday";
 "子会话 %lld/%lld" = "Subsessions %lld/%lld";
+"%lld 项创建中" = "Creating %lld";
+"%lld 项受阻" = "%lld blocked";
 "状态暂不可用" = "Status unavailable";
 "等待处理" = "Awaiting Processing";
 "未绑定 BOT" = "Unassigned BOT";

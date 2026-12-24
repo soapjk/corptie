@@ -311,8 +311,10 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
                     }
                 }
                 if expanded {
-                    synchronizeChildren(node)
-                    for child in node.children where child.row.map(group.rowIsExpandable) == true { reconcile(child) }
+                    synchronizeChildren(node, updating: outline)
+                    for child in node.children where !child.children.isEmpty || child.row.map(group.rowIsExpandable) == true {
+                        reconcile(child)
+                    }
                 }
             }
             for node in roots { reconcile(node) }
@@ -364,33 +366,42 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
                     disclosure = nil
                 }
                 var ancestor = node
-                var depth = 0
-                var endsGroup = !(node.owner?.group?.rowIsExpanded(row) == true && !node.children.isEmpty)
-                while let parentRow = ancestor.parentRow {
-                    depth += 1
-                    endsGroup = endsGroup && parentRow.children.last === ancestor
+                var position = ConsoleCardPosition()
+                while let parentRow = ancestor.parentRow, position.depth < 4 {
+                    if parentRow.children.last !== ancestor {
+                        position.continuingBranches |= 1 << position.depth
+                    }
+                    position.depth += 1
                     ancestor = parentRow
                 }
                 return AnyView(parent.rowContent(row)
-                    .environment(\.consoleCardPosition, ConsoleCardPosition(depth: depth, endsGroup: endsGroup))
+                    .environment(\.consoleCardPosition, position)
                     .environment(\.consoleTrailingDisclosure, disclosure)
                     .id(node.id).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading))
             }
             return AnyView(EmptyView())
         }
 
-        private func synchronizeChildren(_ node: Node) {
+        private func synchronizeChildren(_ node: Node, updating outline: NSOutlineView? = nil) {
             guard let row = node.row, let owner = node.owner, let group = owner.group else { return }
             guard node.loadedRevision != group.dataRevision else { return }
             node.loadedRevision = group.dataRevision
+            // An expanded task can gain or lose placeholders without a change to
+            // the session index. Refresh only this branch, never for status alone.
+            let rows = group.childRows(row)
+            if node.children.elementsEqual(rows, by: { $0.id == $1.id }) {
+                for (child, row) in zip(node.children, rows) { child.row = row }
+                return
+            }
             let previous = Dictionary(uniqueKeysWithValues: node.children.map { ($0.id, $0) })
-            node.children = group.childRows(row).map { row in
+            node.children = rows.map { row in
                 let child = previous[row.id] ?? Node(id: row.id)
                 child.row = row
                 child.owner = owner
                 child.parentRow = node
                 return child
             }
+            outline?.reloadItem(node, reloadChildren: true)
         }
 
         func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
@@ -419,6 +430,9 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
             guard let node = item as? Node else { return 30 }
             if let group = node.group { return group.headerHeight }
             guard let row = node.row, let group = node.owner?.group else { return 30 }
+            // Only reduce rows actually nested in this projection. A search result
+            // without its parent still uses the normal top-level session layout.
+            if node.parentRow != nil { return ConsoleSessionItemLayout.childHeight }
             return group.rowHeight(row)
         }
 
@@ -588,6 +602,9 @@ struct ConsoleRowDisclosureButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 3) {
+                if !isExpanded, progress?.blocked == true {
+                    Image(systemName: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+                }
                 progress
                 ConsoleDisclosureChevron(isExpanded: isExpanded)
             }

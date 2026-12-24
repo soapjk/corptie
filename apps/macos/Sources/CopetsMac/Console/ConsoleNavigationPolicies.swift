@@ -35,22 +35,56 @@ private struct ConsoleHoverFeedback: ViewModifier {
 
 struct ConsoleCardPosition {
     var depth = 0
-    var endsGroup = true
+    // Bit zero is the current row. A set bit keeps its guide going past this cell.
+    var continuingBranches = 0
 
-    var contentInset: CGFloat {
-        ConsoleSessionItemLayout.compactLeadingInset + CGFloat(min(depth, 4)) * 12
+    var isChild: Bool { depth > 0 }
+    var guideWidth: CGFloat { isChild ? 17 + CGFloat(depth - 1) * 12 : 0 }
+}
+
+private struct ConsoleChildGuide: Shape {
+    let position: ConsoleCardPosition
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let x = rect.maxX - 10
+        for level in 0..<position.depth where position.continuingBranches & (1 << level) != 0 {
+            let column = x - CGFloat(level) * 12
+            path.move(to: CGPoint(x: column, y: rect.minY))
+            path.addLine(to: CGPoint(x: column, y: rect.maxY))
+        }
+        let turn = rect.midY - 4
+        path.move(to: CGPoint(x: x, y: position.continuingBranches & 1 == 0 ? rect.minY : turn))
+        path.addLine(to: CGPoint(x: x, y: turn))
+        path.addQuadCurve(to: CGPoint(x: x + 4, y: rect.midY), control: CGPoint(x: x, y: rect.midY))
+        path.addLine(to: CGPoint(x: rect.maxX - 4, y: rect.midY))
+        return path
     }
 }
 
 struct ConsoleSessionCardSurface: ViewModifier {
     let isSelected: Bool
+    @Environment(\.consoleCardPosition) private var position
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
-        content
+        let card = content
             .environment(\.consoleSessionCardHandlesFeedback, true)
             .projectOutlineRowFeedback(selected: isSelected, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isSelected)
+        if position.isChild {
+            // Keep all row feedback and hit testing outside the tree gutter.
+            HStack(spacing: 0) {
+                ConsoleChildGuide(position: position)
+                    .stroke(.primary.opacity(0.2), lineWidth: 0.85)
+                    .frame(width: position.guideWidth)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                card
+            }
+        } else {
+            card
+        }
     }
 }
 
