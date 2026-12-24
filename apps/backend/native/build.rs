@@ -2,6 +2,7 @@ use std::{env, path::PathBuf, process::Command};
 
 fn main() {
     napi_build::setup();
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") { return; }
     let output = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
     let mac = env::var("CARGO_CFG_TARGET_OS").unwrap() == "macos";
     let cc = if mac { "/usr/bin/cc".into() } else { env::var_os("CC").unwrap_or_else(|| "cc".into()) };

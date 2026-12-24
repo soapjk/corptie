@@ -3,7 +3,8 @@ import { mkdir, writeFile, unlink, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { deviceError, validHostGrant } from "./clientDeviceAuthority.mjs";
 import { deviceIcon, localDeviceIcon } from "./deviceIcon.mjs";
-import { ownerEndpoint, enrollmentProgram, proxyWorkspace } from "./hostWorkspaceRelay.mjs";
+import { ownerEndpoint } from "../runtime/system/host.mjs";
+import { enrollmentProgram, proxyWorkspace } from "./hostWorkspaceRelay.mjs";
 import { hostname } from "node:os";
 import { browseProjectDirectory } from "./clientProjectDirectories.mjs";
 
@@ -13,6 +14,19 @@ const isKey = value => typeof value === "string" && /^[A-Za-z0-9_-]{43}$/.test(v
 const isID = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
 const live = (state, id) => (id && id === state.serverId) || state.devices.some(d => d.id === id && !d.revoked);
 const inviteDir = directory => join(directory, "host-read-invites");
+
+export async function invalidateHostReadInvites(directory) {
+  const dir = inviteDir(directory);
+  const names = await readdir(dir).catch(error => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  for (const name of names) {
+    if (/^[0-9]{13}-[a-f0-9]{64}$/.test(name)) {
+      await unlink(join(dir, name)).catch(error => { if (error.code !== "ENOENT") throw error; });
+    }
+  }
+}
 
 export async function issueHostReadInvite(directory, now = Date.now()) {
   const dir = inviteDir(directory);

@@ -3,49 +3,15 @@ import { join } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { desktopRuntime, findOfficialComputerUseApp, officialDesktopFiles } from "../runtime/system/desktop.mjs";
+import { isAbsoluteWorkspacePath } from "../utils/workspacePaths.mjs";
 import { discoverComputerUseRuntime } from "./computerUseRuntime.mjs";
 import { computerUseBridgePreset, prepareComputerUseBridge } from "./computerUseBridge.mjs";
 import { independentComputerUsePreset } from "./independentComputerUseRuntime.mjs";
 import { BUILTIN_COMPUTER_USE_PROFILE } from "./computerUseProfiles.mjs";
 import { computerUseSurfaces } from "./computerUseBrowserCapabilities.mjs";
 
-const exec = promisify(execFile);
 const entry = fileURLToPath(new URL("../mcp/builtinComputerUseMcpServer.mjs", import.meta.url));
-
-// Presence is intentionally separate from readiness: a broken or uninitialized
-// installed official app must never silently select a different input engine.
-export async function findOfficialComputerUseApp({ home = homedir(), fs = { stat }, search = spotlightApps } = {}) {
-  const candidates = ["/Applications/ChatGPT.app", "/Applications/Codex.app",
-    join(home, "Applications/ChatGPT.app"), join(home, "Applications/Codex.app")];
-  const installed = [];
-  for (const path of candidates) {
-    try { if ((await fs.stat(path)).isDirectory()) installed.push(path); }
-    catch (error) { if (!["ENOENT", "ENOTDIR"].includes(error.code)) throw error; }
-  }
-  for (const path of installed) {
-    try { if ((await fs.stat(join(path, "Contents/Resources/cua_node"))).isDirectory()) return { installed: true, appPath: path }; }
-    catch (error) { if (!["ENOENT", "ENOTDIR"].includes(error.code)) throw error; }
-  }
-  for (const path of await search()) {
-    if (!path.startsWith("/") || !path.endsWith(".app")) continue;
-    try { if ((await fs.stat(path)).isDirectory()) return { installed: true, appPath: path }; }
-    catch (error) { if (!["ENOENT", "ENOTDIR"].includes(error.code)) throw error; }
-  }
-  return { installed: installed.length > 0, appPath: installed[0] ?? null };
-}
-
-let spotlightCache;
-async function spotlightApps() {
-  if (spotlightCache && Date.now() - spotlightCache.at < 5000) return spotlightCache.paths;
-  const { stdout } = await exec("/usr/bin/mdfind", [
-    "kMDItemCFBundleIdentifier == 'com.openai.codex' || kMDItemCFBundleIdentifier == 'com.openai.chat'"
-  ], { timeout: 3000, maxBuffer: 64 * 1024 });
-  const paths = stdout.split("\n").map(x => x.trim()).filter(Boolean).sort();
-  spotlightCache = { at: Date.now(), paths };
-  return paths;
-}
 
 export function builtinComputerUseConfig(dataDir) {
   return { name: "Computer Use", transport: "stdio", command: process.execPath,
@@ -53,11 +19,12 @@ export function builtinComputerUseConfig(dataDir) {
     env: {}, runtimeProfile: BUILTIN_COMPUTER_USE_PROFILE };
 }
 
-export async function computerUseEnginePreset({ dataDir, platform = process.platform,
+export async function computerUseEnginePreset({ dataDir, platform = process.platform, desktop = desktopRuntime(platform),
   findOfficial = findOfficialComputerUseApp, officialPreset = computerUseBridgePreset,
   independentPreset = independentComputerUsePreset, discover = discoverComputerUseRuntime } = {}) {
-  if (platform !== "darwin") return { runtime: { status: "unsupported_platform", engine: null,
-    errorCode: "COMPUTER_USE_PLATFORM_UNSUPPORTED", message: "桌面操作目前仅支持 macOS。" }, config: null };
+  if (!desktop.supported) return { runtime: { status: "unsupported_platform", engine: null,
+    errorCode: "COMPUTER_USE_PLATFORM_UNSUPPORTED", message: desktop.message }, config: null };
+  if (desktop.preset) return desktop.preset();
   let presence;
   try { presence = await findOfficial(); }
   catch {
@@ -77,13 +44,14 @@ export async function computerUseEnginePreset({ dataDir, platform = process.plat
 }
 
 export async function prepareBuiltinComputerUse(config, { preset = computerUseEnginePreset,
-  prepareOfficial = prepareComputerUseBridge } = {}) {
+  prepareOfficial = prepareComputerUseBridge, desktop = desktopRuntime() } = {}) {
   const dataDir = config.builtinDataDir ?? config.args?.[config.args.indexOf("--data-dir") + 1];
-  if (!dataDir?.startsWith("/")) throw Object.assign(new Error("Computer Use data directory is unavailable."),
+  if (!isAbsoluteWorkspacePath(dataDir)) throw Object.assign(new Error("Computer Use data directory is unavailable."),
     { code: "COMPUTER_USE_PATH_INVALID" });
-  const selected = await preset({ dataDir });
+  const selected = await preset({ dataDir, desktop });
   if (!selected.config) throw Object.assign(new Error(selected.runtime.message ?? "Computer Use is not ready."),
     { code: selected.runtime.errorCode ?? "COMPUTER_USE_DEPENDENCIES_UNAVAILABLE" });
+  if (desktop.prepare) return desktop.prepare(selected, config.cwd);
   if (selected.runtime.engine === "official") {
     return prepareOfficial({ ...selected.config, cwd: config.cwd }, {
       runtime: selected.runtime,
@@ -102,19 +70,20 @@ export async function prepareBuiltinComputerUse(config, { preset = computerUseEn
 export async function computerUseEngineFingerprint(config, { findOfficial = findOfficialComputerUseApp,
   independentPreset = independentComputerUsePreset } = {}) {
   const dataDir = config.builtinDataDir ?? config.args?.[config.args.indexOf("--data-dir") + 1];
+  const desktop = desktopRuntime();
+  if (!desktop.supported) return "unsupported_platform";
+  if (desktop.preset) {
+    const { runtime } = await desktop.preset();
+    return runtime.runtimeRevision ?? runtime.errorCode;
+  }
   const presence = await findOfficial();
   const selected = presence.installed ? null : await independentPreset({ dataDir });
-  const officialFiles = presence.installed ? [join(presence.appPath, "Contents/Info.plist"),
-    join(presence.appPath, "Contents/Resources/cua_node/bin/node_repl"),
-    join(presence.appPath, "Contents/Resources/cua_node/bin/node"),
-    join(presence.appPath, "Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"),
-    join(presence.appPath, "Contents/Resources/codex"),
-    join(homedir(), ".codex/computer-use/Codex Computer Use.app/Contents/Info.plist"),
+  const officialFiles = presence.installed ? [...officialDesktopFiles(presence.appPath),
     fileURLToPath(new URL("./computerUseBridge.mjs", import.meta.url))] : [];
   const adapterFiles = ["../mcp/officialComputerUseMcpServer.mjs", "./browserAccessHost.mjs", "./officialComputerUseAdapter.mjs",
     "./computerUseBrowserCapabilities.mjs"].map(path => fileURLToPath(new URL(path, import.meta.url)));
   const files = [entry, ...adapterFiles, ...officialFiles, ...(selected?.config?.args ?? []), ...Object.values(selected?.config?.env ?? {})]
-    .filter(v => typeof v === "string" && v.startsWith("/"));
+    .filter(v => typeof v === "string" && isAbsoluteWorkspacePath(v));
   const stamps = await Promise.all(files.map(async file => {
     try { const s = await stat(file); return [file, s.ino, s.size, s.mtimeMs]; }
     catch { return [file, "missing"]; }

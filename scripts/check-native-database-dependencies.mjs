@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 const execute = promisify(execFile);
-const reviewedInputs = "11e782eedfce27233cccf44213563842340dc362f8084217bf82b1f1edbdc807";
+const reviewedInputs = "0f2135b69ebbc34d37bcffd510ee836cae13a14213bb7cc176353ba9cd204d9f";
 const linkedLibraries = new Set([
   "/System/Library/Frameworks/Security.framework/Versions/A/Security",
   "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
@@ -44,6 +44,15 @@ export async function verifyNativeDatabaseDependencies(directory, { requireBinar
   });
   if (!info) return;
   if (!info.isFile()) throw new Error("Invalid native binary");
+  if (process.platform === "win32") {
+    const { stdout: imports } = await execute("dumpbin.exe", ["/nologo", "/imports", file], { maxBuffer: 16777216 });
+    const libraries = [...imports.matchAll(/^\s+([\w.-]+\.(?:dll|exe))\s*$/gim)].map(match => match[1]);
+    const allowed = /^(?:node\.exe|(?:kernel32|ntdll|userenv|advapi32|bcrypt(?:primitives)?|ws2_32|vcruntime140(?:_1)?|ucrtbase|api-ms-win-(?:core|crt)-[a-z0-9-]+)\.dll)$/i;
+    if (!libraries.length || libraries.some(name => !allowed.test(name)) || /sqlite3?_|\bnapi_run_script\b/iu.test(imports)) {
+      throw new Error("Native binary contains unreviewed Windows imports: " + libraries.join(", "));
+    }
+    return;
+  }
   if (process.platform === "linux") {
     const { stdout: dynamic } = await execute("readelf", ["-dW", file]);
     const needed = [...dynamic.matchAll(/\(NEEDED\).*?\[([^\]]+)\]/gu)].map(match => match[1]);

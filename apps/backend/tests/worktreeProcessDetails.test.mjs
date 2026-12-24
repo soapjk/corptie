@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { worktreeProcessDetails } from '../src/utils/worktreeProcessDetails.mjs';
+import { worktreeProcessDetails } from '../src/runtime/system/processDetails.mjs';
 
 test('system states distinguish a live reparented process from a zombie and expose executable paths', async () => {
   const execute = async (command, args) => {
@@ -22,7 +22,7 @@ test('system states distinguish a live reparented process from a zombie and expo
 test('missing process details remain explicit and do not fabricate a name or purpose', async () => {
   const [row] = await worktreeProcessDetails([{ pid: 10, path: '/project' }], { execute: async () => { throw new Error('denied'); } });
   assert.equal(row.detailError, 'PROCESS_DETAILS_UNAVAILABLE');
-  assert.equal(row.state, 'unknown');
+  assert.equal(row.state, 'unavailable');
   assert.equal(row.processName, undefined);
   assert.equal(row.purpose, undefined);
 });

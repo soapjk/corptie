@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { PortBroker } from "../src/runIsolation/portBroker.mjs";
-import { ProcessSupervisor, observeProcess } from "../src/runIsolation/processSupervisor.mjs";
+import { observeProcess } from "../src/runtime/system/processes.mjs";
+import { ProcessSupervisor } from "../src/runIsolation/processSupervisor.mjs";
 import { RunIsolationExecutionCoordinator } from "../src/runIsolation/runIsolationExecutionCoordinator.mjs";
 import { fixture, prepareInput, session, toolsetFixture } from "./runIsolationTestHelpers.mjs";
 
@@ -43,4 +44,16 @@ test("failed executable lookup distinguishes an exited PID from a live PID", asy
   };
   assert.equal(await observeProcess(child.pid, lookup), null);
   await assert.rejects(observeProcess(process.pid, lookup), {code:"RUN_PROCESS_IDENTITY_INDETERMINATE"});
+});
+
+test("Windows process inspection uses the same kernel start time for scheduler and supervisor", {
+  skip: process.platform !== "win32"
+}, async () => {
+  const { inspectProcess } = await import("../src/runtime/system/processes.mjs");
+  const observed = await observeProcess(process.pid);
+  const spec = { pid: process.pid, expectedStartTime: observed.kernelStartTime };
+  assert.equal((await inspectProcess(spec)).state, "running");
+  assert.equal((await inspectProcess({ ...spec, expectedStartTime: new Date(0).toISOString() })).errorCode,
+    "PROCESS_IDENTITY_MISMATCH");
+  assert.match(observed.executableRealpath, /node\.exe$/i);
 });

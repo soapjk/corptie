@@ -19,14 +19,14 @@ const repositoryPath = (key: string) => 'worktrees/repositories/' + segment(key)
 export async function readHealth(connection: Transport) {
   const caps = z.object({ service: z.literal('corptie'), inventoryLists: z.literal(true), messages: flag, readOnly: flag,
     deviceIcon: z.string().max(24).optional().catch(undefined),
-    search: z.object({ schemaVersion: z.literal(1) }).nullish().catch(null), taskManagement: flag, chatCreation: flag,
+    search: z.object({ schemaVersion: z.literal(1) }).nullish().catch(null), workerSessionManagement: flag, chatCreation: flag,
     automationDetails: flag, controlRead: flag, automationCreation: flag, controlWrite: flag,
     worktreeSync: flag, resourceLibrary: flag }).parse(await connection.call('capabilities'))
   return { readOnly: !!caps.readOnly, search: !!caps.search, messages: !!caps.messages && !caps.readOnly,
     ...(caps.deviceIcon && { deviceIcon: caps.deviceIcon }),
     automationCreation: !!caps.automationCreation && !caps.readOnly, controls: !!caps.controlRead, automationDetails: !!caps.automationDetails,
     worktrees: !!caps.controlWrite && !!caps.worktreeSync && !caps.readOnly, resources: !!caps.resourceLibrary,
-    chat: !!caps.chatCreation && !caps.readOnly, tasks: !!caps.taskManagement && !caps.readOnly }
+    chat: !!caps.chatCreation && !caps.readOnly, tasks: !!caps.workerSessionManagement && !caps.readOnly }
 }
 const run = z.object({ runId: id, status: z.string(), triggerKind: field, scheduledFor: field, startedAt: field, completedAt: field })
 const schedule = z.object({ id, name, logicalSessionId: id, resourceVersion: z.int().nonnegative(), sessionId: field,

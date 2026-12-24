@@ -1,7 +1,8 @@
+import { roleName, roleNameHint } from '../../../bridge/roleName'
 import { useEffect, useState } from 'react'
 import { MessageSquare, Folder, ChevronRight, ChevronDown, Cpu, UserRound, Boxes } from 'lucide-react'
 import type { Draft, Hit, Project, Sandbox } from '../../../bridge/api'
-import { Modal, Status, useLoad } from '../../ui/common'
+import { explain, Field, Modal, Status, useLoad } from '../../ui/common'
 
 import type { Device } from '../../../bridge/devices'
 import { rawID } from '../../../bridge/devices'
@@ -106,6 +107,54 @@ export function Create({ project, device, close, submit, retry, initialRoleId }:
           <button type="button" onClick={close}>取消</button>
           <button className="primary" disabled={!canCreate}>创建</button>
         </footer>
+      </fieldset>
+    </form>
+  </Modal>
+}
+
+export function NewProject({ close, created }: {
+  close: () => void; created: (project: { id: string; name: string }) => void
+}) {
+  const [revision, reload] = useState(0)
+  const { value: roles, error } = useLoad(() => window.desktop.localRoles(), String(revision))
+  const [name, rename] = useState('')
+  const [role, choose] = useState('')
+  const [newRole, type] = useState('')
+  const [busy, wait] = useState(false)
+  const [message, report] = useState('')
+  const selected = role || roles?.[0]?.id
+  async function run(add: boolean) {
+    wait(true)
+    report('')
+    try {
+      if (add) {
+        choose(await window.desktop.localRole(newRole))
+        type('')
+        reload(n => n + 1)
+      } else if (selected) {
+        const project = await window.desktop.localProject(name.trim(), selected)
+        if (project) created(project)
+      }
+    } catch (e) { report(explain(e)) }
+    finally { wait(false) }
+  }
+  return <Modal label="新建本机项目" close={() => { if (!busy) close() }}>
+    <form className="creation" onSubmit={e => { e.preventDefault(); if (name.trim() && selected && !busy) void run(false) }}>
+      <fieldset disabled={busy}>
+        <Field label="项目名称" autoFocus value={name} onChange={rename}/>
+        {!roles ? <Status error={error} retry={() => reload(n => n + 1)}/> : <>
+          {roles.length > 0 && <div className="creation-options"><label><UserRound size={14}/>
+            <select aria-label="项目角色" value={selected} onChange={e => choose(e.target.value)}>
+              {roles.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
+            </select><ChevronDown size={12}/></label></div>}
+          <Field label={roles.length ? '新角色名称（可选）' : '请先创建项目角色'} value={newRole} onChange={type}/>
+          {newRole && !roleName.test(newRole) && <small className="warning">{roleNameHint}</small>}
+          <button type="button" disabled={!roleName.test(newRole)} onClick={() => run(true)}>添加角色</button>
+        </>}
+        <p className="caption">选择电脑上的项目文件夹。角色只保存可复用的配置。</p>
+        {message && <p role="alert" className="warning">{message}</p>}
+        <footer><button type="button" onClick={close}>取消</button>
+          <button className="primary" disabled={!name.trim() || !selected || !roles}>选择文件夹并创建</button></footer>
       </fieldset>
     </form>
   </Modal>

@@ -1,3 +1,4 @@
+import { isWindowsLocalPath } from "../utils/workspacePaths.mjs";
 import { lstat, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, parse, relative, resolve, sep, win32 } from "node:path";
 import { deviceError } from "../application/clientDeviceAuthority.mjs";
@@ -5,16 +6,8 @@ import { deviceError } from "../application/clientDeviceAuthority.mjs";
 const invalid = () => deviceError("INVALID_DIRECTORY", 400);
 const denied = () => deviceError("DIRECTORY_ACCESS_DENIED", 403);
 
-// Windows also considers "\foo" absolute. Do not resolve drive-relative
-// paths, network/device namespaces or NTFS streams under the service account.
 export function windowsLocalPath(path) {
-  if (typeof path !== "string" || !/^[a-z]:[\\/]/i.test(path) || path.length > 4096) throw invalid();
-  const parts = path.slice(3).split(/[\\/]/);
-  if (!parts.at(-1)) parts.pop();
-  for (const part of parts) {
-    if (!part || /[<>:"|?*\x00-\x1f]|[ .]$/.test(part)
-      || /^(?:CON|NUL|PRN|AUX|CONIN\$|CONOUT\$|(?:LPT|COM)[1-9¹²³])(?:[ .]|$)/i.test(part)) throw invalid();
-  }
+  if (!isWindowsLocalPath(path)) throw invalid();
   return win32.normalize(path);
 }
 

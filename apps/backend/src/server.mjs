@@ -1,3 +1,5 @@
+import { workspaceHost } from "./runtime/system/host.mjs";
+import { desktopRuntime } from "./runtime/system/desktop.mjs";
 import { databaseActivity } from "./store/databaseWorkerActivity.mjs";
 import { acceptsBudgetEvent, acceptsChecklistEvent, acceptsChildDeliveryEvent, acceptsCoordinationEvent } from "./domain/coordinationEventInterests.mjs";
 import { isProviderToolItem, providerEnvelope } from "./application/providerEventEnvelope.mjs";
@@ -8,7 +10,6 @@ import { AsyncCollaborationCore, AsyncSessionChannelService, AsyncSessionChannel
 import { CoordinationEffectDispatcher } from "./application/coordinationEffectDispatcher.mjs";
 import { createAdaptivePollTimer } from "./application/adaptivePollTimer.mjs";
 import { ChildArtifactReadPool } from "./store/childArtifactReadPool.mjs";
-import { normalizeConversationMessage } from "./application/conversationMessage.mjs";
 import { McpInteractionBroker } from "./application/mcpInteractionBroker.mjs";
 import { computerUseBridgeFingerprint } from "./application/computerUseBridge.mjs";
 import { builtinComputerUseConfig, computerUseEnginePreset, computerUseEngineFingerprint } from "./application/computerUseEngine.mjs";
@@ -344,6 +345,7 @@ process.on("unhandledRejection", reason => {
   logError("backend.unhandledRejection", reason);
 });
 
+let workspaceListener;
 const environmentName = normalizeEnvironment(process.env.CORPTIE_ENV);
 // A copied data root remains non-executable even if a later launch omits flags.
 const developmentPreview = Boolean(process.env.CORPTIE_DATA_ROOT
@@ -485,6 +487,7 @@ const domainStore = new AsyncCorptieStore({ maintainQuickMessageIndex: true,
 });
 const detailMigration = { databaseStore:domainStore, ...detailMigrationConfiguration({ developmentPreview,
   webCardIDs: parseDetailWebCards(process.env.CORPTIE_DETAIL_WEB_CARDS) }) };
+if (workspaceHost) domainStore.hostDirectories = workspaceHost.directories;
 const {
   sessionToolMetadata, resolveToolHostBinding,
   prospectiveToolHostBinding, prepareDesiredWorkspaceToolMaterialization
@@ -2567,7 +2570,7 @@ function manageCodexTurnChanges(reference, turnId, action) {
 
 
 const sessionMessageOperation = createSessionMessageOperation({
-  maintenance,
+  maintenance, sessionAbilityPreferences,
   store: domainStore, requireSessionReference: id => requireAsyncSessionReference(id, {includeLogicalRoute: true}), agentProviderRegistry, sessionChannelService,
   resolveSessionChannelRequest, collaborationCore,
   sessionBindingReadinessProbe, sessionApplicationService, emitEvent, publishSessionItem, now,
@@ -2587,18 +2590,7 @@ const sessionMessageOperation = createSessionMessageOperation({
 });
 
 async function sendUnifiedSessionMessage(sessionId, input, source = { type: "desktop" }, options = {}) {
-  const message = normalizeConversationMessage(input);
-  if (message.mentions?.some(m => ["skill", "mcp"].includes(m.targetType))) {
-    if (options.agentTask || !["desktop", "remote-client"].includes(source.type)) {
-      throw Object.assign(new Error("Only user messages can activate installed abilities."), { code: "CAPABILITY_ACTIVATION_FORBIDDEN", statusCode: 403 });
-    }
-    const receipt = await sessionAbilityPreferences.activateMentions(sessionId, message.mentions);
-    if (receipt) {
-      const logicalSessionId = receipt.preferences.logicalSessionId;
-      emitEvent("SessionAbilitiesChanged", { sessionId: logicalSessionId, receipt }, { sessionId: logicalSessionId });
-    }
-  }
-  return sessionMessageOperation.sendUnifiedSessionMessage(sessionId, message, source, options);
+  return sessionMessageOperation.sendUnifiedSessionMessage(sessionId, input, source, options);
 }
 
 function assertSessionRecoveryMessageBoundary(reference) {
@@ -3117,7 +3109,7 @@ if (!developmentPreview) {
 }
 // Resource registration is independent of desktop dependencies and never starts
 // an input service. Read-only Development snapshots retain their existing data.
-if (!developmentPreview && process.platform === "darwin") {
+if (!developmentPreview && desktopRuntime().supported) {
   const builtin = builtinComputerUseConfig(dataLocation.dataDir);
   await mkdir(builtin.cwd, { recursive: true, mode: 0o700 });
   await domainStore.ensureBuiltinComputerUse(builtin);
@@ -3287,7 +3279,12 @@ function startBackendRuntime() {
     readSessionUsage, getGatewayUsage, setWorkerSessionArchivedForEntityRoutes, restartWorkerSessionForEntityRoutes,
     taskDeletionService, clearProjectAvatarFile, createAndStartWorkerSession,
     getClientDeviceGateway: () => clientDeviceGateway,
-    onReady: gateway => {
+    onError: workspaceHost ? error => {
+      console.error("[workspace-host] failed to start", error.code ?? error.message);
+      process.exitCode = 1;
+      void shutdown();
+    } : undefined,
+    onReady: async gateway => {
       if (gateway) {
         gateway.maintenance = maintenance;
         gateway.interruptUpgradeApprovals = maintenance.guard(() => agentProviderRegistry.interruptApprovalTurns());
@@ -3304,6 +3301,12 @@ function startBackendRuntime() {
         };
       }
       clientDeviceGateway = gateway;
+      if (workspaceHost) {
+        workspaceListener = await workspaceHost.start({ gateway, shutdown, port, firstRunSetup, health: () => ({
+          storeReady: backendStoreReady, deviceGatewayReady: Boolean(clientDeviceGateway),
+          maintenance: Boolean(domainStore.migrationInProgress || maintenance.active || dataRootMigrationCoordinator.isMaintaining())
+        }) });
+      }
       if (gateway?.resourceWritesAllowed && process.platform === "darwin") getSshWorkspaceServices();
     }
   });
@@ -3431,6 +3434,7 @@ const shutdownBackend = createBackendShutdown({
 });
 
 function shutdown() {
+  workspaceListener?.close();
   maintenance.stopping();
   worktreeAutoFollowService?.stop();
   return codexQuotaMonitor.stop().finally(() => skillMcpGateway.close()).finally(() => codexAccounts.close()).finally(() => shutdownBackend());

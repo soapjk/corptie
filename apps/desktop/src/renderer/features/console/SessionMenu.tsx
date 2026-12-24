@@ -2,16 +2,18 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Archive, ArchiveRestore, Copy, Pencil, Pin, PinOff, RefreshCw, SquareArrowOutUpRight } from 'lucide-react'
 import type { Session, SessionChange } from '../../../bridge/api'
+import { useFloatingState } from '../conversation/useFloatingState'
 import { Modal } from '../../ui/common'
 
 export type MenuPoint = { session: Session; origin: HTMLButtonElement; x: number; y: number }
-export type MenuAction = 'rename' | 'pin' | 'archive' | 'float' | 'refresh' | 'copy'
+export type MenuAction = 'rename' | 'pin' | 'archive' | 'float' | 'closeFloat' | 'refresh' | 'copy'
 export function SessionMenu({ point, pinned, archived, busy, manage, close, run }: {
   point: MenuPoint; pinned: boolean; archived: boolean; busy: boolean; manage: boolean
   close: () => void; run: (action: MenuAction) => void
 }) {
   const ref = useRef<HTMLDivElement>(null)
   const { session, x, y, origin } = point
+  const floating = useFloatingState(archived ? undefined : session.id)
   const standalone = !session.projectId && session.sessionKind === 'assistantChat'
   const owned = session.projectId && session.sessionKind !== 'projectChat' && manage
   useLayoutEffect(() => {
@@ -49,7 +51,8 @@ export function SessionMenu({ point, pinned, archived, busy, manage, close, run 
     {!archived && (owned || standalone) && <button role="menuitem" disabled={busy}
       onClick={() => run('rename')}><Pencil size={14}/>重命名</button>}
     {!archived && <>
-      <button role="menuitem" onClick={() => run('float')}><SquareArrowOutUpRight size={14}/>打开会话悬浮窗</button>
+      <button role="menuitem" disabled={floating == null} onClick={() => run(floating ? 'closeFloat' : 'float')}>
+        <SquareArrowOutUpRight size={14}/>{floating ? '关闭悬浮窗' : '开启悬浮窗'}</button>
       <button role="menuitem" onClick={() => run('refresh')}><RefreshCw size={14}/>刷新会话</button>
       <button role="menuitem" onClick={() => run('pin')}>{pinned ? <PinOff size={14}/> : <Pin size={14}/>}
         {pinned ? '取消置顶' : '在本窗口置顶'}</button>

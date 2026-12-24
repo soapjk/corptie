@@ -1,12 +1,12 @@
+import { ownedProcessOptions, stopOwnedTree } from "../runtime/system/processes.mjs";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 
 // The official login command prints a complete browser URL on stderr. The
 // process writes auth.json only to this disposable, account-owned Home.
 export function startCodexCliLogin({ command, env, trustedURL, onExit }) {
-  const processGroup = process.platform !== "win32";
   const child = spawn(command, ["-c", 'cli_auth_credentials_store="file"', "login"], {
-    env, cwd: env.CODEX_HOME, detached: processGroup, stdio: ["ignore", "ignore", "pipe"]
+    env, cwd: env.CODEX_HOME, ...ownedProcessOptions, stdio: ["ignore", "ignore", "pipe"]
   });
   const { promise: url, resolve: resolveUrl, reject: rejectUrl } = Promise.withResolvers();
   const lines = createInterface({ input: child.stderr });
@@ -27,7 +27,7 @@ export function startCodexCliLogin({ command, env, trustedURL, onExit }) {
   return { url, async close() {
     clearTimeout(timer);
     if (child.pid && child.exitCode == null && child.signalCode == null) {
-      try { process.kill(processGroup ? -child.pid : child.pid, "SIGKILL"); }
+      try { stopOwnedTree(child); }
       catch (error) { if (error.code !== "ESRCH") throw error; }
     }
     await exited;

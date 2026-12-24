@@ -42,6 +42,7 @@ import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { ProviderEventProjector } from "../src/application/providerEventProjector.mjs";
 import { recoverStartupExecutionOffMainThread } from "../src/store/startupExecutionRecoveryRunner.mjs";
 import { reconcileStartupQueue } from "../src/application/backendStartupMaintenance.mjs";
+import { AsyncSessionAbilityPreferences } from "../src/application/asyncSessionAbilityPreferences.mjs";
 import { AsyncCorptieStore } from "../src/store/asyncCorptieStore.mjs";
 import { createSessionMessageOperation } from "../src/application/sessionMessageOperation.mjs";
 
@@ -54,6 +55,13 @@ async function fixture(options = {}) {
   let store;
   try {
     await seed.initialize();
+    if (options.mentionSkill) seed.createRegistrySkill({ id: "skill:one", name: "One", source: directory });
+    if (options.mentionMcp) {
+      const now = new Date().toISOString();
+      seed.db.run(`INSERT INTO mcp_server_registry
+        (server_id,name,url,transport,enabled,tool_count,verified_at,created_at,updated_at,source_kind)
+        VALUES ('mcp:one','Computer Use','https://example.test/mcp','http',1,0,'',?,?,'direct')`, [now, now]);
+    }
     seed.createAgent({ id: "agent", name: "Agent", role: "independentContributor" });
     seed.upsertSession({ id: "session", title: "Messages", agentId: "agent", agent: "Agent", provider: "provider:test", status: "complete" });
     const route = seed.createLogicalSessionRoute({ logicalSessionId: "logical", legacySessionId: "session", bindingId: "binding",
@@ -103,6 +111,79 @@ async function fixture(options = {}) {
     await rm(directory, { recursive: true, force: true }); throw error;
   }
 }
+
+test("remote MCP ability mentions use durable admission and the runtime queue before a single Provider submission", async t => {
+  const f = await fixture({ bindRole: true, mentionMcp: true });
+  t.after(f.close);
+  const { store } = f;
+  const { session, logical } = await store.getSessionReferenceData("logical");
+  const reference = { ...f.reference, metadata: { session, logicalRoute: logical } };
+  const sent = [], changed = [];
+  const queue = createRuntimeAgentWorkQueue({ store, scheduleAgentWorkDrain() {},
+    providerDispatchDecision: () => ({ allowed: true, supportsNoTools: true }),
+    sendUnifiedSessionMessage: (...args) => operation.sendUnifiedSessionMessage(...args) });
+  const operation = createSessionMessageOperation({
+    store, requireSessionReference: () => reference,
+    sessionAbilityPreferences: new AsyncSessionAbilityPreferences({ store }),
+    sessionBindingReadinessProbe: { activeReference: () => reference, verify: () => ({ ready: true }) },
+    sessionApplicationService: { sendMessage(id, message) {
+      sent.push([id, message.mentions]);
+      return { turnId: "test-turn", delivery: "accepted" };
+    } },
+    agentProviderRegistry: { supports: () => true },
+    collaborationCore: { getAgentForSession: () => ({ agentId: session.agentId }) },
+    admitActiveUserMessage: () => assert.fail("a mention cannot bypass the durable admission"),
+    scheduleAgentWorkDrain() {}, registerRuntimeQueuedWork: queue.registerRuntimeQueuedWork,
+    publishProviderEventOutbox() {}, decorateSessionForClient: () => ({ readiness: "ready" }),
+    providerTurnResponseWatchdog: { watch() {} }, now: () => new Date().toISOString(),
+    emitEvent(name, data) { if (name === "SessionAbilitiesChanged") changed.push(data.sessionId); }
+  });
+  const input = reliableInput(f, "status");
+  input.content.mentions = [{ targetType: "mcp", targetId: "mcp:one", displayName: "Computer Use" }];
+  const receipt = await operation.admitReliableMessage(session.id, input.content, input.source);
+  assert.equal(receipt.accepted, true);
+  assert.deepEqual(changed, ["logical"]);
+  await queue.drainAgentWork(session.id);
+  assert.deepEqual(sent, [[session.id, input.content.mentions]]);
+  const delivery = await store.getMessageDelivery(input.deliveryId);
+  assert.equal(delivery.attemptCount, 1);
+  assert.equal(delivery.providerTurnId, "test-turn");
+  const replay = await operation.admitReliableMessage(session.id, input.content, input.source);
+  assert.equal(replay.task.operationId, receipt.task.operationId);
+  assert.deepEqual(changed, ["logical"]);
+  assert.equal(sent.length, 1);
+});
+
+test("ability mentions commit with a reliable message and never re-enable on replay", async t => {
+  const f = await fixture({ mentionSkill: true });
+  t.after(f.close);
+  const preferences = new AsyncSessionAbilityPreferences({ store: f.store });
+  const input = reliableInput(f, "activate");
+  const skill = { targetType: "skill", targetId: "skill:one", displayName: "One" };
+  input.content.mentions = [skill];
+  const admitted = await f.store.admitUserMessage(input);
+  assert.equal(admitted.abilityReceipt.preferences.resourceVersion, 1);
+  assert.deepEqual(admitted.task.source.messageContent.mentions, [skill]);
+  assert.equal(await preferences.isDisabled("logical", "skill", "skill:one"), false);
+  await preferences.update("logical", { kind: "skill", id: "skill:one", disabled: true,
+    requestId: "manual-off", expectedResourceVersion: 1 });
+  const duplicate = await f.store.admitUserMessage(input);
+  assert.equal(duplicate.inserted, false);
+  assert.equal(duplicate.abilityReceipt, undefined);
+  assert.equal(await preferences.isDisabled("logical", "skill", "skill:one"), true);
+
+  const denied = f.input("denied");
+  denied.source.automationId = "automation";
+  denied.content.mentions = [skill];
+  await assert.rejects(f.store.admitUserMessage(denied), { code: "CAPABILITY_ACTIVATION_FORBIDDEN" });
+  const invalid = f.input("invalid");
+  invalid.content.mentions = [skill, { targetType: "mcp", targetId: "mcp:missing", displayName: "Missing" }];
+  await assert.rejects(f.store.admitUserMessage(invalid), { code: "CAPABILITY_NOT_AVAILABLE" });
+  assert.equal(await f.store.getMessageDelivery(denied.deliveryId), null);
+  assert.equal(await f.store.getMessageDelivery(invalid.deliveryId), null);
+  assert.equal((await preferences.preferences("logical")).resourceVersion, 2);
+  assert.equal(await preferences.isDisabled("logical", "skill", "skill:one"), true);
+});
 
 test("reliable admission returns running status and queue position from the same write", async () => {
   const f = await fixture({ claimedMessage: "active" });

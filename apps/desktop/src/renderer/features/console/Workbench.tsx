@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Search, SquarePen, X } from 'lucide-react'
+import { Search, SquarePen, X, FolderPlus } from 'lucide-react'
 import type { Draft, Hit, Host, Project, Session, SessionChange } from '../../../bridge/api'
 import { cn, explain, Field, IconButton, Modal, Status } from '../../ui/common'
 import { Conversation } from '../conversation/Conversation'
 import { seedDraft } from '../conversation/Composer'
-import { Create, Find } from './Dialogs'
+import { Create, Find, NewProject } from './Dialogs'
 import { Boundary, useSidebar } from '../../app/Sidebar'
 import { DeviceNotice, DeviceSelector, useDevices } from './Devices'
 import { rawID, scoped, scopeOf } from '../../../bridge/devices'
@@ -52,6 +52,7 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
   const [openFloating, detach] = useState<string>()
   const [reload, reloadThread] = useState(0)
   const [creation, setCreation] = useState<Creation>()
+  const [newProject, showProject] = useState(false)
   const [chatPicker, pickDevice] = useState(false)
   const [anchor, setAnchor] = useState<{ session: string; id: string; nonce: number }>()
   const attemptedPage = useRef<string>('')
@@ -225,6 +226,8 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
         else next.add(id)
         return next
       })
+    } else if (action === 'closeFloat') {
+      void api.floatingState(id, 'close').catch(e => notify({ phase: 'error', text: explain(e) }))
     } else if (action === 'copy') {
       void api.copy(session.title).then(() => notify({ phase: 'success', text: '名称已复制' }),
         () => notify({ phase: 'error', text: '复制失败' }))
@@ -278,6 +281,7 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
         </IconButton>
         <OutlineOptions mode={mode} order={order} archive={archive} view={setMode} sort={sort} refresh={refresh}
           toggleArchive={() => { searching(false); inspect(undefined); setArchive(!archive) }}/>
+        {host.local && <IconButton label="新建本机项目" onClick={() => showProject(true)}><FolderPlus size={15}/></IconButton>}
         <IconButton className="create-session" label="新建会话" disabled={!start} onClick={start}><SquarePen size={15}/></IconButton>
       </header>
       {search && <Field autoFocus value={query} onChange={setQuery} label="搜索项目和会话记录"/>}
@@ -321,6 +325,10 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
           project={currentProject} {...onDevice} anchor={anchor?.session === current.id ? anchor : undefined}
           demo={device.demo} scope={device.scope}/> :
         <div className="empty"><h2>会话</h2>
+          {host.local && !projects.busy && !projects.items.length && <>
+            <p className="caption">在「设置 → 执行引擎」登录 Codex，然后新建项目和任务会话。</p>
+            <button onClick={() => showProject(true)}><FolderPlus size={15}/>新建本机项目</button>
+          </>}
           {sessions.busy || (!directory && discovering) ? <Status/> :
           sessions.more ? <button onClick={() => sessions.next()}>加载更多会话</button> :
           start ? <button className="primary" onClick={start}><SquarePen size={15}/>新建会话</button> :
@@ -329,6 +337,13 @@ export function Workbench({ host, navigation, account }: { host: Host; navigatio
     {point && menuDevice && !menuDevice.readOnly && <SessionMenu point={point} close={hideMenu} busy={creating} archived={archive}
       pinned={pins.has(point.session.id)} manage={menuDevice.tasks} run={menuAction}/>}
     {change && owner(change.session.id) && !owner(change.session.id)?.readOnly && <ChangeDialog {...change} close={() => prompt(undefined)} submit={applyChange}/>}
+    {newProject && host.local && <NewProject close={() => showProject(false)} created={p => {
+      showProject(false)
+      const item = { ...p, id: scoped(host.scope, p.id), canCreate: host.tasks }
+      if (owner(item.id)) projects.include(item)
+      setArchive(false)
+      searching(false)
+    }}/>}
     {chatPicker && <Modal label="选择聊天设备" close={() => pickDevice(false)}>
       {chatDevices.map(d => <button key={d.scope} onClick={() => { pickDevice(false); setCreation({ scope: d.scope }) }}>{d.name}</button>)}
     </Modal>}

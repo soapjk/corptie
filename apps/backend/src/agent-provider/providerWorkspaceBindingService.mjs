@@ -1,3 +1,4 @@
+import { isAbsoluteWorkspacePath } from "../utils/workspacePaths.mjs";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { AGENT_PROVIDER_CAPABILITIES } from "./contracts.mjs";
@@ -108,7 +109,7 @@ function required(value, field) {
 
 function absolute(value) {
   const path = required(value, "workingDirectory");
-  if (!path.startsWith("/")) throw new TypeError("workingDirectory must be absolute.");
+  if (!isAbsoluteWorkspacePath(path)) throw new TypeError("workingDirectory must be absolute.");
   return resolve(path);
 }
 

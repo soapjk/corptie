@@ -1,4 +1,5 @@
-import { chmod, lstat, mkdir, readFile, readlink, rename, stat, symlink, writeFile } from "node:fs/promises";
+import { isManagedFileLink, linkManagedFile } from "./system/files.mjs";
+import { chmod, lstat, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { ARTIFACT_RUNTIME_POLICY, ARTIFACT_RUNTIME_POLICY_HEADING } from "../application/artifactRuntimePolicy.mjs";
@@ -78,15 +79,14 @@ export async function ensureProviderMemoryLink(sharedMemoryPath, providerMemoryP
   await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
   const target = relative(dirname(destination), source);
   try {
-    const info = await lstat(destination);
-    if (info.isSymbolicLink() && await readlink(destination) === target) return false;
+    if (await isManagedFileLink(source, destination, target)) return false;
     const backup = `${destination}.pre-unified-memory`;
     if (!await pathExists(backup)) await rename(destination, backup);
     else await rename(destination, `${destination}.pre-unified-memory-${Date.now()}`);
   } catch (error) {
     if (error?.code !== "ENOENT") throw error;
   }
-  await symlink(target, destination);
+  await linkManagedFile(source, destination, target);
   return true;
 }
 

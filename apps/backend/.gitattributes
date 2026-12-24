@@ -1,0 +1,7 @@
+# Keep reviewed Cargo inputs and upstream patch hunks byte-identical across checkouts.
+native/Cargo.* text eol=lf
+native/build.rs text eol=lf
+native/.cargo/*.toml text eol=lf
+native/src/*.rs text eol=lf
+native/src/*.c text eol=lf
+scripts/*.patch text eol=lf

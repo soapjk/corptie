@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, realpath, rm, mkdir, writeFile, readFile, readdir, symlink, rename, chmod } from "node:fs/promises";
+import { safeTreeOperations } from "../src/runtime/system/files.mjs";
+import { link, mkdtemp, realpath, rm, mkdir, writeFile, readFile, readdir, symlink, rename, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFile } from "node:child_process";
@@ -200,4 +201,67 @@ test('partial repository ignore rules never authorize adopting unprotected legac
   await writeFile(join(root, '.corptie/keep'), 'visible data');
   await assert.rejects(ensure(root), { code: 'LOCAL_STATE_EXISTING_CONTENT' });
   assert.deepEqual(await readdir(join(root, '.corptie')), ['keep']);
+});
+
+test("Windows publication rejects junctions and NTFS alternate streams without writing outside the bound directory",
+    { skip: process.platform !== "win32" }, async t => {
+  const root = await fixture(t, false);
+  const outside = await fixture(t, false);
+  const receipt = await ensure(root);
+  const local = join(root, ".corptie");
+  await symlink(outside, join(local, "junction"), "junction");
+  for (const path of ["junction/probe", "state.json:other", "NUL", "dir./probe", "a/../probe"]) {
+    assert.throws(() => writeProjectLocalFile(receipt, path, Buffer.from("blocked")));
+  }
+  assert.deepEqual(await readdir(outside), []);
+  writeProjectLocalFile(receipt, "文件/test.json", Buffer.from("one"));
+  assert.throws(() => writeProjectLocalFile(receipt, "文件/test.json", Buffer.from("two")), /ARTIFACT_DESTINATION_EXISTS/);
+  assert.equal((await readProjectLocalFile(receipt, "文件/test.json")).content.toString(), "one");
+});
+
+test("the shared deletion interface refuses a replaced directory, links and root escapes", async t => {
+  const root = await fixture(t, false);
+  const api = safeTreeOperations();
+  const target = join(root, "selected");
+  const keep = join(root, "keep");
+  await mkdir(target);
+  await writeFile(keep, "keep");
+  const proof = api.inspect(root, "selected");
+  await rename(target, join(root, "old"));
+  await mkdir(target);
+  await writeFile(join(target, "new"), "new");
+  assert.throws(() => api.delete(root, "selected", proof));
+  assert.equal(await readFile(join(target, "new"), "utf8"), "new");
+  assert.throws(() => api.inspect(root, "../"));
+  await link(keep, join(target, "hardlink"));
+  assert.throws(() => api.inspect(root, "selected"), /RUN_HARDLINK_FORBIDDEN/);
+  await rm(join(target, "hardlink"));
+  await symlink(join(root, "old"), join(target, "redirect"), process.platform === "win32" ? "junction" : "dir");
+  assert.throws(() => api.inspect(root, "selected"));
+  assert.equal(await readFile(keep, "utf8"), "keep");
+});
+
+test("move to trash and recovery delete only the previously inspected tree", async t => {
+  const root = await fixture(t, false);
+  const api = safeTreeOperations();
+  const trash = join("trash", "safe");
+  await mkdir(join(root, "trash"));
+  for (const name of ["selected", "recover"]) {
+    const target = join(root, name);
+    await mkdir(join(target, "nested"), { recursive: true });
+    await writeFile(join(target, "nested", "data"), "abc");
+    const proof = api.inspect(root, name);
+    assert.ok(proof.files > 0 && proof.bytes >= 3);
+    let removed;
+    if (name === "selected") {
+      removed = api.remove(root, name, trash, proof);
+    } else {
+      await rename(target, join(root, trash));
+      removed = api.delete(root, trash, proof);
+    }
+    assert.equal(removed.targetInode, proof.targetInode);
+    assert.equal(removed.targetDeviceId, proof.targetDeviceId);
+    assert.deepEqual(await readdir(join(root, "trash")), []);
+    await assert.rejects(readdir(target), { code: "ENOENT" });
+  }
 });

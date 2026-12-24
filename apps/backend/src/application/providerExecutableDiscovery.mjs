@@ -1,3 +1,4 @@
+import { ownedProcessOptions, stopOwnedTree } from "../runtime/system/processes.mjs";
 import { execFile } from "node:child_process";
 import { environmentForCommand, executableFingerprint } from "../utils/externalCommand.mjs";
 
@@ -27,10 +28,10 @@ export function compareExecutableVersions(a, b) {
 function readVersion(path, { timeoutMs, signal }) {
   return new Promise(resolve => {
     // Local discovery only: no account operation or inference request.
-    const child = execFile(path, ["--version"], { env: environmentForCommand(path), timeout: timeoutMs, detached: true,
+    const child = execFile(path, ["--version"], { env: environmentForCommand(path), timeout: timeoutMs, ...ownedProcessOptions,
       signal, maxBuffer: 16 * 1024, encoding: "utf8" }, (error, stdout) => {
       // A shim may have launched a helper. Clean only our own process group.
-      if (error && child.pid) { try { process.kill(-child.pid, "SIGKILL"); } catch {} }
+      if (error) { try { stopOwnedTree(child); } catch {} }
       resolve(error ? { version: null, state: error.code === "ABORT_ERR" || error.killed ? "timeout" : "unavailable" }
         : { version: parseExecutableVersion(stdout)?.version ?? null, state: "discovered" });
     });

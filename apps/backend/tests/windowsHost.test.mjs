@@ -114,7 +114,9 @@ test("control envelopes are bounded, reject admin input, and refuse different se
     await assert.rejects(serveWindowsHost("not-used", Readable.from([Buffer.from(line)]), new PassThrough()));
   }
   const probe = { service: "corptie-backend", serverId: randomUUID(), ok: true, protocol: windowsHostSubsystem,
-    platform: "win32", version: "0.1", storeReady: true, deviceGatewayReady: true, maintenance: false };
+    platform: "win32", version: "0.1", readOnly: true, storeReady: true, deviceGatewayReady: true, maintenance: false };
+  assert.equal(parseWindowsHealth(JSON.stringify(probe), probe.serverId).readOnly, true);
+  assert.throws(() => parseWindowsHealth(JSON.stringify({ ...probe, readOnly: null })));
   assert.throws(() => parseWindowsHealth(JSON.stringify(probe), randomUUID()));
   assert.throws(() => parseWindowsHealth(JSON.stringify({ ...probe, protocol: "v0" })));
 });

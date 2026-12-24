@@ -221,6 +221,31 @@ macOS 开发版需要 Apple Silicon 和有效的 Apple Development 证书。默�
 更多开发脚本与高级配置说明，可查阅 [Makefile](Makefile) 与 [scripts](scripts) 目录。
 
 
+### Windows x64 桌面安装包
+
+安装 Corptie-Setup-版本号-x64.exe 后，从开始菜单打开 Corptie。用普通 Windows 账户启动，应用管理本机后端。首次使用请打开「设置 → 执行引擎 → 登录 Codex」，在浏览器完成官方授权。回到应用，在会话侧栏选择「新建本机项目」，选择或添加角色并选择项目文件夹，再从项目新建任务会话。应用退出后再次打开，继续使用同一份本机数据。
+
+需要从 Mac 接入时，在 Windows 安装并启动 OpenSSH Server，打开「设置 → 设备接入」。首次注册 SSH 子系统可能要求提权并重启 SSH 服务。先启用「停机只读浏览」，用 Mac 的 SSH 入口添加只读连接。再按需启用「远程任务与项目」并单独添加执行连接。两种授权相互独立。退出应用会停止本机后端，已授权的只读连接仍可按需浏览。关闭任一开关会撤销该项授权。只向可信设备开放执行权限。
+
+共享目录要求本地固定 NTFS 卷。目录范围限制浏览和项目绑定，执行任务拥有当前 Windows 账户的文件权限。生产数据保存在 %USERPROFILE%\AppData\Local\Corptie\SSHHost\backend，开发环境使用 backend-dev。升级前退出 Corptie。卸载保留账户数据和安装时备份的原程序。
+
+#### 构建整包
+
+在 Windows x64 上使用签名的 Node.js 24、Rust MSVC 和 Visual Studio C++ 构建工具。设置 CORPTIE_MAKENSIS 为 NSIS 编译器绝对路径，CORPTIE_WINDOWS_TOOLS 指向含有 git\cmd\git.exe 的 MinGit 和含有 python\python.exe、psutil 的嵌入式 Python 所在的目录，保留各自的许可证。CORPTIE_ELECTRON_ZIPS 可指向与锁文件版本相符的 Electron 压缩包目录。用普通用户的开发人员 PowerShell 从仓库根目录运行以下命令。
+
+~~~powershell
+npm.cmd ci --prefix apps/backend --include=optional
+npm.cmd --prefix apps/backend run build:native
+npm.cmd ci --prefix apps/desktop --include=optional
+npm.cmd --prefix apps/desktop run package:win
+~~~
+
+构建器将客户端、共用后端、Windows 原生模块、Codex 和运行依赖封装到同一个安装程序，在终端输出路径。只使用该安装程序交付和验收。独立后端目录仅用于构建和诊断。
+
+在「设置」中管理执行引擎、角色、MCP 服务、代理、网关和全局记忆。角色关联与会话授权分别管理。打开会话详情，在「会话能力」中启用或关闭技能和 MCP。远程任务授权不包含对目标设备全局设置的管理权限。
+
+使用 Windows Computer Use 时，请在当前桌面账户下安装官方 Codex 应用并启动 Corptie。内置服务从该账户的 Microsoft Store 安装包加载桌面组件。操作前按系统提示授权。应用列表查询只返回名称匹配状态，无法证明 Fusion 360 已完成建模。Windows 暂不支持受限 POSIX 条件脚本。
+
 ## 开源协议
 
 本项目采用 [Apache-2.0](LICENSE) 协议开源。

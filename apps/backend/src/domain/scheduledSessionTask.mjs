@@ -1,3 +1,4 @@
+import { isAbsoluteWorkspacePath } from "../utils/workspacePaths.mjs";
 const SCHEDULE_TYPES = new Set(["once", "at", "after", "interval", "condition", "process", "processExit"]);
 const MISFIRE_POLICIES = new Set(["skip", "fireOnce", "catchUp", "coalesce_once"]);
 const ACTION_TYPES = new Set(["queueSessionMessage", "activateSession", "localNotification"]);
@@ -167,7 +168,7 @@ function normalizeConditionSpec(value) {
   const workingDirectory = value.workingDirectory == null
     ? null
     : requiredText(value.workingDirectory, "condition.workingDirectory");
-  if (workingDirectory != null && !workingDirectory.startsWith("/")) {
+  if (workingDirectory != null && !isAbsoluteWorkspacePath(workingDirectory)) {
     invalid("condition.workingDirectory", "must be an absolute path");
   }
   return {

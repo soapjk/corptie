@@ -50,7 +50,7 @@ test('only a matching gateway and explicit workspace principal can produce a wri
 test('read-only and missing capabilities never enable unsupported writes or message streams', async () => {
   const flags = await readHealth({ async call() {
     return { service: 'corptie', inventoryLists: true, readOnly: true, messages: true, deviceIcon: 'ubuntu',
-      taskManagement: true, chatCreation: true, automationCreation: true, worktreeSync: true, controlWrite: true }
+      workerSessionManagement: true, chatCreation: true, automationCreation: true, worktreeSync: true, controlWrite: true }
   } })
   assert.equal(flags.chat || flags.tasks || flags.messages || flags.worktrees || flags.automationCreation, false)
   assert.equal(flags.deviceIcon, 'ubuntu')
@@ -78,7 +78,7 @@ class Gateway extends Connection {
       assert.deepEqual(body, { throughSequence: 2 })
       return { schemaVersion: 1, sessionId: 'same', lastReadMessageSequence: 2 }
     }
-    if (path === 'capabilities') return { service: 'corptie', inventoryLists: true, messages: true, search: { schemaVersion: 1 }, chatCreation: true, taskManagement: true, controlRead: true, automationDetails: true, resourceLibrary: true }
+    if (path === 'capabilities') return { service: 'corptie', inventoryLists: true, messages: true, search: { schemaVersion: 1 }, chatCreation: true, workerSessionManagement: true, controlRead: true, automationDetails: true, resourceLibrary: true }
     if (path.startsWith('search?')) return { items: [
       { id: 'active-hit', kind: 'message', sessionId: 'not-yet-paged', resourceId: 'msg', title: 'Shared' },
       { id: 'archived-hit', kind: 'session', sessionId: 'archived', resourceId: 'archived', archived: true }

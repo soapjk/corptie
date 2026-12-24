@@ -1,17 +1,16 @@
 import { createHash, randomUUID } from "node:crypto";
-import { execFile as execFileCallback } from "node:child_process";
+import { inspectVolume } from "../runtime/system/volumes.mjs";
+import { isAbsoluteWorkspacePath } from "../utils/workspacePaths.mjs";
 import { constants } from "node:fs";
 import { access, lstat, mkdir, open, readFile, realpath, stat, statfs } from "node:fs/promises";
 import os from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { promisify } from "node:util";
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { contractError, evidenceHash } from "./receiptContracts.mjs";
 
 const ROOT_MARKER = ".corptie-data-root.json";
-const execFile = promisify(execFileCallback);
 
 export class DataRootVerifier {
-  constructor({ homeDirectory = os.homedir(), productionRoot = null, volumeInspector = defaultVolumeInspector, clock = () => new Date() } = {}) {
+  constructor({ homeDirectory = os.homedir(), productionRoot = null, volumeInspector = inspectVolume, clock = () => new Date() } = {}) {
     this.homeDirectory = resolve(homeDirectory);
     this.productionRoot = productionRoot ? resolve(productionRoot) : null;
     this.volumeInspector = volumeInspector;
@@ -82,8 +81,9 @@ export async function createRunDirectories(paths, marker) {
 }
 
 export async function assertNoSymlinkSegments(path) {
-  const absolute = resolve(path); let current = sep;
-  for (const component of absolute.split(sep).filter(Boolean)) {
+  const absolute = resolve(path);
+  let current = parse(absolute).root;
+  for (const component of absolute.slice(current.length).split(sep).filter(Boolean)) {
     current = join(current, component);
     const info = await lstat(current);
     if (info.isSymbolicLink()) throw contractError("RUN_SYMLINK_FORBIDDEN", "A dataRoot path segment is a symbolic link.");
@@ -91,7 +91,7 @@ export async function assertNoSymlinkSegments(path) {
 }
 
 export function assertLiteralAbsolutePath(value) {
-  if (typeof value !== "string" || !isAbsolute(value) || value !== resolve(value) || /[\0*?{}[\]$]/u.test(value)) {
+  if (!isAbsoluteWorkspacePath(value) || value !== resolve(value) || /[\0*?{}[\]$]/u.test(value)) {
     throw contractError("RUN_PATH_OUT_OF_BOUNDS", "Path must be canonical, absolute and free of expansion syntax.");
   }
 }
@@ -99,22 +99,6 @@ export function assertLiteralAbsolutePath(value) {
 export function isSameOrDescendant(candidate, root) {
   const rel = relative(resolve(root), resolve(candidate));
   return rel === "" || (!rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel));
-}
-
-async function defaultVolumeInspector(path) {
-  const match = resolve(path).match(/^\/Volumes\/([^/]+)(?:\/|$)/u);
-  if (!match) return { external: false, volumeUUID: null, mountPoint: null, filesystemType: null };
-  try {
-    const volumeMountPoint = join("/Volumes", match[1]);
-    const { stdout } = await execFile("/usr/sbin/diskutil", ["info", "-plist", volumeMountPoint], { maxBuffer: 1024 * 1024 });
-    const value = (key) => stdout.match(new RegExp(`<key>${key}<\\/key>\\s*<string>([^<]+)<\\/string>`))?.[1] ?? null;
-    const internal = stdout.match(/<key>Internal<\/key>\s*<(true|false)\/>/)?.[1] === "true";
-    const reportedMountPoint = value("MountPoint");
-    if (reportedMountPoint !== volumeMountPoint) throw new Error("diskutil returned a different mount point");
-    return { external: !internal, volumeUUID: value("VolumeUUID") ?? value("DiskUUID"), mountPoint: reportedMountPoint, filesystemType: value("FilesystemType") ?? value("TypeBundle") };
-  } catch {
-    throw contractError("DATA_ROOT_UNAVAILABLE", "External volume identity could not be verified with diskutil.");
-  }
 }
 
 function slug(prefix, identity) { return `${prefix}-${sha256(identity).slice(0, 24)}`; }

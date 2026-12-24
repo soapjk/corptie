@@ -37,6 +37,11 @@ function childDirectories(root, suffix = "") {
 export function externalCommandCandidates(command) {
   const home = os.homedir();
   const pathDirectories = String(process.env.PATH || "").split(path.delimiter).filter(Boolean);
+  if (process.platform === "win32") {
+    const binary = command.toLowerCase().endsWith(".exe") ? command : command + ".exe";
+    return [...new Set([...pathDirectories, path.dirname(process.execPath)])]
+      .filter(directory => /^[A-Za-z]:[\\/]/.test(directory)).map(directory => path.join(directory, binary));
+  }
   const nvmDirectories = childDirectories(path.join(home, ".nvm", "versions", "node"), "bin");
   const fnmDirectories = childDirectories(path.join(home, ".fnm", "node-versions"), path.join("installation", "bin"));
   const directories = [
@@ -72,6 +77,15 @@ export function environmentForCommand(commandPath, baseEnvironment = process.env
     directories.push(path.dirname(commandPath));
   }
   directories.push(path.dirname(process.execPath));
+  if (process.platform === "win32") {
+    const environment = { ...baseEnvironment };
+    for (const key of Object.keys(environment)) {
+      if (key.toUpperCase() !== "PATH") continue;
+      directories.push(...environment[key].split(path.delimiter).filter(Boolean));
+      delete environment[key];
+    }
+    return { ...environment, PATH: [...new Set(directories)].join(path.delimiter) };
+  }
   const existing = String(baseEnvironment.PATH || "").split(path.delimiter).filter(Boolean);
   return {
     ...baseEnvironment,

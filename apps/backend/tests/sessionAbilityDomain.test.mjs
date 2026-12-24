@@ -92,13 +92,24 @@ test("receipt failure rolls back preference rows and a queued command revalidate
   } finally { clearTimeout(timer); }
 });
 
-test("lost committed ability response stays unknown and explicit receipt reconciliation is idempotent", { timeout: 30000 }, async t => {
-  const { service } = await fixture(t, {
-    writeTimeoutMs: 50,
-    createWorker: workerData => new Worker(new URL("./fixtures/sessionAbilityFaultWorker.mjs", import.meta.url), {
-      workerData: { ...workerData, abilityReceiptDelayMs: 250 }
-    })
-  });
+const delayedAbilityReceipt = {
+  writeTimeoutMs: 50,
+  createWorker: workerData => new Worker(new URL("./fixtures/sessionAbilityFaultWorker.mjs", import.meta.url), {
+    workerData: { ...workerData, abilityReceiptDelayMs: 250 }
+  })
+};
+
+test("lost committed ability response is recovered from the durable result without another activation", { timeout: 30000 }, async t => {
+  const { service } = await fixture(t, delayedAbilityReceipt);
+  const receipt = await service.update("logical:one", enable);
+  assert.equal(receipt.preferences.resourceVersion, 1);
+  assert.equal(receipt.idempotentReplay, false);
+  assert.equal((await service.inspect("logical:one")).resourceVersion, 1);
+});
+
+test("lost committed ability response without a stored result requires explicit receipt reconciliation", { timeout: 30000 }, async t => {
+  const { paths, service } = await fixture(t, delayedAbilityReceipt);
+  await fixtureAction(paths, "omitAbilityResult").done;
   await assert.rejects(service.update("logical:one", enable), { code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true });
   assert.equal((await service.inspect("logical:one")).resourceVersion, 1);
   const receipt = await service.update("logical:one", enable);

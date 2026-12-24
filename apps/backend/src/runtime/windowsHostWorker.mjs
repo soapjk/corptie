@@ -53,6 +53,10 @@ async function dispatch(authority, local, request) {
   if (local && request.action === "enable") return authority.configure(await captureHostRoots(request.roots));
   if (local && request.action === "disable") return authority.configure([]);
   const state = authority.state;
+  if (local && request.action === "status") {
+    return { enabled: state.enabled, roots: state.roots.map(root => root.path) };
+  }
+  if (!local && request.serverId && request.serverId !== state.serverId) throw denied();
   if (request.action === "health") {
     return { protocol: windowsHostSubsystem, service: "corptie-backend", platform: "win32",
       ok: true, version: currentBuild.version, serverId: state.serverId,
@@ -89,6 +93,7 @@ try {
   const body = await dispatch(authority, local, request);
   parentPort.postMessage({ status: 200, body });
 } catch (error) {
+  if (!local && request.serverId && error.code === "ENOENT") error = denied();
   const status = error.status ?? 500;
   const code = status < 500 ? error.code : "HOST_UNAVAILABLE";
   parentPort.postMessage({ status, body: { code }, ...(local && { detail: error.message }) });

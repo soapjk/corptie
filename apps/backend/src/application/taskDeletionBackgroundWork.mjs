@@ -1,15 +1,10 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { processGroups, workspaceProcessOwner } from "../runtime/system/processes.mjs";
 import { worktreeProcesses } from '../utils/worktreeProcesses.mjs';
 import { ProcessSupervisor } from '../runIsolation/processSupervisor.mjs';
-import { worktreeProcessDetails } from '../utils/worktreeProcessDetails.mjs';
-const exec = promisify(execFile);
+import { worktreeProcessDetails } from '../runtime/system/processDetails.mjs';
 const error = (code, message) => Object.assign(new Error(message), { code, statusCode: 409 });
 
-export function createTaskDeletionBackgroundWork({ store, managedProcesses = async () => [], probe = worktreeProcesses, supervisor = new ProcessSupervisor(), processOwner = workspaceProcessOwner, describe = worktreeProcessDetails, groups = async () => {
-  const { stdout } = await exec('/bin/ps', ['-axo', 'pid=,pgid='], { timeout: 5000, maxBuffer: 4 * 1024 * 1024 });
-  return new Map(stdout.trim().split('\n').map(line => line.trim().split(/\s+/).map(Number)));
-} }) {
+export function createTaskDeletionBackgroundWork({ store, managedProcesses = async () => [], probe = worktreeProcesses, supervisor = new ProcessSupervisor(), processOwner = workspaceProcessOwner, describe = worktreeProcessDetails, groups = processGroups }) {
   async function identity(pid, runToken) {
     try { return await supervisor.identity(pid, { runToken }); }
     catch { return null; } // Keep details visible, but never authorize a signal.
@@ -80,13 +75,4 @@ export function createTaskDeletionBackgroundWork({ store, managedProcesses = asy
     },
     cancelWakeups(workerSessionId) { return store.cancelWorkerSessionDeletionWakeups(workerSessionId); }
   };
-}
-
-async function workspaceProcessOwner(pid) {
-  if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid || pid === process.ppid) return false;
-  try {
-    const { stdout } = await exec('/bin/ps', ['-p', String(pid), '-o', 'ppid=', '-o', 'uid='], { timeout: 3000 });
-    const [parent, uid] = stdout.trim().split(/\s+/).map(Number);
-    return Number.isSafeInteger(parent) && uid === process.getuid?.();
-  } catch (cause) { if (cause.code === 1 || cause.code === 'ESRCH') return false; throw cause; }
 }

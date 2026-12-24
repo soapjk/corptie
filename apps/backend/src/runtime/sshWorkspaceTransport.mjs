@@ -110,8 +110,8 @@ export class SshWorkspaceTransport {
         if (inputStream || (!probe && !windowsControlActions.has(hostAction))) {
           throw new RemoteWorkspaceError("SSH_PLATFORM_UNSUPPORTED", "Windows 主机仅支持已授权的设备操作。");
         }
-        const request = probe ? "" : windowsHostHeader(connection.windowsServerId, hostAction, JSON.parse(stdin));
-        const result = await this.#run(windowsHostArguments(connection, probe), request, signal, timeoutMs, onOutput);
+        const request = windowsHostHeader(connection.windowsServerId, hostAction, probe ? undefined : JSON.parse(stdin));
+        const result = await this.#run(windowsHostArguments(connection), request, signal, timeoutMs, onOutput);
         if (probe && result.state === "completed" && result.exitCode === 0) {
           try { parseWindowsHealth(result.stdout, connection.windowsServerId); }
           catch { throw new RemoteWorkspaceError("SSH_HOST_IDENTITY_CHANGED", "Windows 主机标识或协议已变化，请重新核对连接。"); }

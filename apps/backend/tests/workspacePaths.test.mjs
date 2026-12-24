@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  isAbsoluteWorkspacePath,
   defaultWorkspacePath,
   sessionWorkspacePath
 } from "../src/utils/workspacePaths.mjs";
@@ -37,4 +38,14 @@ test("session workspace paths must be absolute", () => {
     () => sessionWorkspacePath("Contents/Resources/backend"),
     (error) => error.code === "INVALID_WORKSPACE_PATH"
   );
+});
+
+test("Windows workspaces use drive paths only, regardless of the invoking shell", () => {
+  for (const path of ["D:\\项目 A\\Fusion", "C:/repo", "Z:\\"]) {
+    assert.equal(isAbsoluteWorkspacePath(path, "win32"), true);
+    assert.equal(isAbsoluteWorkspacePath(path, "linux"), false);
+  }
+  for (const path of ["/foo", "\\foo", "C:tmp", "D:/x/..", "D:/CON", "D:/data:stream", "\\\\server\\share", "C:/repo."]) {
+    assert.equal(isAbsoluteWorkspacePath(path, "win32"), false, path);
+  }
 });

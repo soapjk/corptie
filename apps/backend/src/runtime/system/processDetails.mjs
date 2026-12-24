@@ -1,3 +1,4 @@
+import { observeProcess, windows } from "./processes.mjs";
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { basename, isAbsolute } from 'node:path';
@@ -12,13 +13,22 @@ export async function worktreeProcessDetails(processes, { execute = exec } = {})
       const candidate = processes[index];
       const detail = { pid: candidate.pid, workingDirectory: candidate.path };
       try {
+        if (windows && execute === exec) {
+          const current = await observeProcess(candidate.pid);
+          if (!current) throw new Error("Process exited");
+          detail.executablePath = current.executableRealpath;
+          detail.processName = basename(current.executableRealpath);
+          detail.state = "running";
+          result[index] = detail;
+          continue;
+        }
         const { stdout } = await execute('/bin/ps', ['-p', String(candidate.pid), '-o', 'ppid=', '-o', 'state=', '-o', 'etime=', '-o', 'comm='],
           { timeout: 2000, maxBuffer: 65536 });
         const match = stdout.trim().match(/^(\d+)\s+(\S+)\s+(\S+)\s+(.+)$/);
         if (!match) throw new Error('Process observation unavailable');
         detail.parentPid = Number(match[1]);
         detail.state = match[2].startsWith('Z') ? 'zombie' : match[2].startsWith('T') ? 'stopped'
-          : match[2].startsWith('R') ? 'running' : ['S', 'I', 'U'].includes(match[2][0]) ? 'waiting' : 'unknown';
+          : match[2].startsWith('R') ? 'running' : ['S', 'I', 'U'].includes(match[2][0]) ? 'waiting' : 'unavailable';
         detail.elapsed = match[3];
         detail.processName = basename(match[4]);
         detail.orphaned = detail.parentPid === 1 && detail.state !== 'zombie';
@@ -36,7 +46,7 @@ export async function worktreeProcessDetails(processes, { execute = exec } = {})
         }
       } catch {
         detail.detailError = 'PROCESS_DETAILS_UNAVAILABLE';
-        detail.state ??= 'unknown';
+        detail.state ??= 'unavailable';
       }
       result[index] = detail;
     }

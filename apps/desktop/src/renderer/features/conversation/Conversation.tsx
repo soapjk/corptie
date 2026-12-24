@@ -9,6 +9,7 @@ import { docked } from '../console/layout'
 import { Inspector } from './Inspector'
 import { Composer } from './Composer'
 import { MessageRow, type Insert } from './MessageRow'
+import { useFloatingState } from './useFloatingState'
 import { useFeed } from './useFeed'
 import type { View } from './timeline'
 
@@ -80,6 +81,7 @@ export const Conversation = memo(function Conversation({ item, project, projects
     window.addEventListener('focus', mark)
     return () => { cancelAnimationFrame(frame); window.removeEventListener('focus', mark) }
   }, [through, item.id, updateRow])
+  const isDetached = useFloatingState(floating ? undefined : item.id)
   const started = useRef(false)
   const detach = useCallback(async () => {
     try {
@@ -134,7 +136,8 @@ export const Conversation = memo(function Conversation({ item, project, projects
         <div className="thread-actions">
           {demo && !floating && <span className="demo">本地演示</span>}
           {floating ? <IconButton label="窗口置顶" aria-pressed={pinned} onClick={async () => pin(await window.desktop.windowAction('pin'))}><Pin size={15}/></IconButton> :
-            <IconButton disabled={!data} label="打开会话悬浮窗" onClick={detach}><SquareArrowOutUpRight size={16}/></IconButton>}
+            <IconButton disabled={!data || isDetached == null} label={isDetached ? '关闭悬浮窗' : '开启悬浮窗'}
+              onClick={() => isDetached ? void window.desktop.floatingState(item.id, 'close').catch(e => floatingDone?.(explain(e))) : void detach()}><SquareArrowOutUpRight size={16}/></IconButton>}
         </div>
       </header>
       {!data ? <Status error={error} retry={retry}/> : <>

@@ -19,6 +19,12 @@ try {
         (server_id,name,url,transport,enabled,tool_count,verified_at,created_at,updated_at,source_kind,runtime_profile)
         VALUES (?,?,'https://example.test/mcp','http',1,0,'',?,?,?,?)`, [id, id, now, now, kind, profile]);
     }
+  } else if (workerData.action === "omitAbilityResult") {
+    // Keep the commit evidence, but simulate a payload too large to persist.
+    store.db.run(`CREATE TRIGGER omit_first_ability_result AFTER INSERT ON store_write_receipts
+      WHEN NEW.method = 'updateSessionAbilities' AND NOT EXISTS (
+        SELECT 1 FROM store_write_receipts WHERE method = NEW.method AND request_id <> NEW.request_id
+      ) BEGIN UPDATE store_write_receipts SET result_json = NULL WHERE request_id = NEW.request_id; END;`);
   } else if (workerData.action === "rejectReceipt") {
     store.db.run(`CREATE TRIGGER reject_ability_receipt BEFORE INSERT ON session_ability_preference_receipts
       WHEN NEW.request_id = 'reject' BEGIN SELECT RAISE(ABORT, 'injected receipt failure'); END;`);

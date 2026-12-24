@@ -40,3 +40,8 @@ const paths = await packager({
   appBundleId: 'com.corptie.desktop.preview', asar: true, prune: false
 })
 console.log(paths.join('\n'))
+
+if (platform === 'win32') {
+  const { buildInstaller } = await import('./windows-installer.mjs')
+  await buildInstaller(paths[0], out, arch)
+}

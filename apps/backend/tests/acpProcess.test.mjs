@@ -3,7 +3,7 @@ import test from "node:test";
 import { once } from "node:events";
 import { spawnAcpProcess } from "../src/adapters/acpProcess.mjs";
 
-test("ACP shutdown releases a descendant even when it ignores SIGTERM", { skip: process.platform === "win32" }, async () => {
+test("ACP shutdown releases descendants across process groups and Windows task trees", { timeout: 10000 }, async () => {
   const script = `
     const { spawn } = require('node:child_process');
     const cli = spawn(process.execPath, ['-e', "process.on('SIGTERM',()=>{}); console.log('ready'); setInterval(()=>{},1000)"], {stdio:['ignore','pipe','ignore']});

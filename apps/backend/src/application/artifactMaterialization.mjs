@@ -1,12 +1,11 @@
+import { safeFiles } from "../runtime/system/files.mjs";
 import { execFile } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { lstat, realpath, stat } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { ensureRepositoryLocalState, verifyRepositoryLocalState, writeProjectLocalFile } from "../runtime/repositoryLocalStateDirectory.mjs";
 
-const require = createRequire(import.meta.url);
 function failure(code, message) { return Object.assign(new Error(message), { code, status: 409 }); }
 
 // Ordinary export confirmation is not permission to create repository files.
@@ -63,8 +62,7 @@ export async function publishArtifactRepositoryFile({ cwd, path, content }) {
   const result = await promisify(execFile)("git", ["-C", await realpath(cwd), "rev-parse", "--show-toplevel"],
     { env, encoding: "utf8", timeout: 10000, maxBuffer: 1024 * 1024 });
   const root = await realpath(result.stdout.trim());
-  const native = require("../../native/corptie_native.node");
-  native.writeNewFileOpenat(root, path, content);
+  safeFiles().writeNewFile(root, path, content);
   return { repositoryPath: root, path };
 }
 

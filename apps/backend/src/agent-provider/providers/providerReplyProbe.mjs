@@ -1,4 +1,5 @@
 import { runClaudeBackgroundPrompt } from "../../adapters/claudeBackgroundOperation.mjs";
+import { ownedProcessOptions, stopOwnedTree } from "../../runtime/system/processes.mjs";
 import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -62,7 +63,7 @@ function createProbe({ args, validate, environment = () => process.env, execute 
 export function runProbeProcess(path, args, { cwd, env, timeoutMs, signal }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new Error("检测已取消。"));
-    const child = spawn(path, args, { cwd, env, detached: true, stdio: ["ignore", "pipe", "ignore"] });
+    const child = spawn(path, args, { cwd, env, ...ownedProcessOptions, stdio: ["ignore", "pipe", "ignore"] });
     let output = "";
     let stopped = false;
     const stop = (code) => {
@@ -71,7 +72,7 @@ export function runProbeProcess(path, args, { cwd, env, timeoutMs, signal }) {
       clearTimeout(timer);
       signal?.removeEventListener("abort", abort);
       if (child.pid) {
-        try { process.kill(-child.pid, "SIGKILL"); } catch { child.kill("SIGKILL"); }
+        try { stopOwnedTree(child); } catch { child.kill("SIGKILL"); }
       }
       reject(Object.assign(new Error("Provider probe failed."), { code }));
     };

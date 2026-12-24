@@ -63,10 +63,10 @@ export class ClientDeviceAuthority {
     this.listeners = new Set();
   }
 
-  async initialize() {
-    await mkdir(this.directory, { recursive: true, mode: 0o700 });
+  async initialize({ existingGrantsOnly = false } = {}) {
+    if (!existingGrantsOnly) await mkdir(this.directory, { recursive: true, mode: 0o700 });
     if (!(await lstat(this.directory)).isDirectory()) throw deviceError("INVALID_AUTH_DIRECTORY", 500);
-    await chmod(this.directory, 0o700);
+    if (!existingGrantsOnly) await chmod(this.directory, 0o700);
     const file = join(this.directory, "devices.json");
     try {
       if (!(await lstat(file)).isFile()) throw deviceError("INVALID_AUTH_STORE", 500);
@@ -74,7 +74,9 @@ export class ClientDeviceAuthority {
       if (![1, 2, deviceStoreVersion].includes(this.state.version) || typeof this.state.serverId !== "string" || !Array.isArray(this.state.devices)) {
         throw deviceError("INVALID_AUTH_STORE", 500);
       }
+      if (existingGrantsOnly && this.state.version !== deviceStoreVersion) throw deviceError("HOST_UPGRADE_REQUIRED", 409);
       restoreWorkspaceGrants(this.state, this.now);
+      if (existingGrantsOnly) return;
       // Older timed routes can have a stale key after a rejected enrollment.
       // Keep their SSH identity pinned, but obtain fresh credentials on open.
       for (const share of this.state.hostShares ?? []) {
@@ -102,7 +104,7 @@ export class ClientDeviceAuthority {
       }
       await chmod(file, 0o600);
     } catch (error) {
-      if (error.code !== "ENOENT") throw error;
+      if (existingGrantsOnly || error.code !== "ENOENT") throw error;
       this.state = { version: deviceStoreVersion, serverId: randomUUID(), devices: [] };
       await this.save(this.state);
     }

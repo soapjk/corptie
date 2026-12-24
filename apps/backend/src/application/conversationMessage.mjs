@@ -15,6 +15,18 @@ export function isUserConversation(operation) {
   return isDirectUserOperation(operation) || isDirectUserMessageSource(source.type) || source.type === "dsh";
 }
 
+export function hasAbilityMention(message) {
+  return message?.mentions?.some(m => m.targetType === "skill" || m.targetType === "mcp") === true;
+}
+
+export function assertAbilityMentionSource(operation) {
+  if (!isInteractiveClientMessage(operation)) {
+    throw Object.assign(new Error("Only user messages can activate installed abilities."), {
+      code: "CAPABILITY_ACTIVATION_FORBIDDEN", statusCode: 403, dispatchState: "not_sent"
+    });
+  }
+}
+
 export function isInteractiveClientMessage(operation) {
   return isUserConversation(operation) && ["desktop", "remote-client"].includes(operation.source.type);
 }

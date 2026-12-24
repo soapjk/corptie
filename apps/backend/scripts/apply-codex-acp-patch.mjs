@@ -11,6 +11,14 @@ const cwd = dirname(manifest);
 function applyPatch(name, packageDirectory = cwd) {
   const input = readFileSync(fileURLToPath(new URL(name, import.meta.url)));
   const options = { cwd: packageDirectory, input, stdio: ["pipe", "pipe", "pipe"] };
+  if (process.platform === "win32") {
+    // Git for Windows includes patch.exe. Use it directly, without cmd.exe or a shell quoting layer.
+    const git = execFileSync("git.exe", ["--exec-path"], { encoding: "utf8" }).trim();
+    const patch = join(git, "../../../usr/bin/patch.exe");
+    try { execFileSync(patch, ["--binary", "--dry-run", "--batch", "-R", "-f", "-p1"], options); }
+    catch { execFileSync(patch, ["--binary", "--batch", "-f", "-p1"], options); }
+    return;
+  }
   try {
     execFileSync("patch", ["--dry-run", "--batch", "-R", "-f", "-p1"], options);
   } catch {

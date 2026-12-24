@@ -3,7 +3,7 @@ import { assertDispatchAuditScope } from "../store/dispatchMemoryAudit.mjs";
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { isMissingProviderSession } from "./automaticSessionRecovery.mjs";
 import { randomUUID } from "node:crypto";
-import { isUserConversation, normalizeConversationMessage, userMessageWaitDecision } from "./conversationMessage.mjs";
+import { assertAbilityMentionSource, hasAbilityMention, isUserConversation, normalizeConversationMessage, userMessageWaitDecision } from "./conversationMessage.mjs";
 import { fileDisplayText } from "./conversationFile.mjs";
 import { AGENT_PROVIDER_CAPABILITIES, validateConversationSendReceipt } from "../agent-provider/contracts.mjs";
 import { assertAgentWorkSessionReference, shouldReportAgentWorkQueued } from "../utils/agentWorkQueue.mjs";
@@ -19,7 +19,7 @@ import { isDirectUserOperation } from "./manualChildStop.mjs";
 // Provider-neutral message admission and dispatch. Delivery/Turn authority and
 // the queue remain existing services; this module defines their ordered use.
 export function createSessionMessageOperation({
-  maintenance,
+  maintenance, sessionAbilityPreferences,
   store, requireSessionReference, agentProviderRegistry, sessionChannelService,
   resolveSessionChannelRequest, collaborationCore,
   sessionBindingReadinessProbe, sessionApplicationService, emitEvent, now,
@@ -82,6 +82,13 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   if (!options.fromAgentWorkQueue && !options.agentTask) source = captureDeviceGrant(source);
   const message = normalizeConversationMessage(input);
   const value = message.text;
+  const mentioned = hasAbilityMention(message);
+  if (mentioned) {
+    assertAbilityMentionSource({ kind: "user", source });
+    if (options.fromAgentWorkQueue || options.agentTask) {
+      assertAbilityMentionSource(options.fromAgentWorkQueue && options.agentTask);
+    }
+  }
   let reference = activeAdmission?.reference ?? (!options.fromAgentWorkQueue ? sessionBindingReadinessProbe.activeReference?.(sessionId) : null)
     ?? await beforeMessageDispatch(() => requireSessionReference(sessionId, { includeLogicalRoute: true }));
   const directAdmission = !options.fromAgentWorkQueue && !options.agentTask && isUserConversation({ kind: "user", source });
@@ -198,6 +205,26 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   };
   assertDispatchCurrent();
 
+  // A queued user message is already admitted. Check its current grants
+  // without reactivating anything the user disabled while it was waiting.
+  if (mentioned && options.fromAgentWorkQueue) {
+    let abilities;
+    try {
+      ({ abilities } = await sessionAbilityPreferences.inspect(publicSessionId));
+    } catch (error) {
+      throw Object.assign(error, { dispatchState: "not_sent" });
+    }
+    for (const { targetType, targetId } of message.mentions) {
+      if (targetType !== "mcp" && targetType !== "skill") continue;
+      const ability = abilities.find(item => item.kind === targetType && item.id === targetId);
+      if (!ability?.available || ability.disabled) {
+        throw Object.assign(new Error("Mentioned ability is no longer available in this Session."), {
+          code: "CAPABILITY_NOT_AVAILABLE", dispatchState: "not_sent", statusCode: 403
+        });
+      }
+    }
+    assertDispatchCurrent();
+  }
 
   if (slashCommand && !(isClearCommand(value) && message.images.length === 0) && options.fromAgentWorkQueue !== true && !options.agentTask
       && ["desktop", "feishu", "remote-client"].includes(source.type)) {
@@ -558,12 +585,15 @@ async function resolvedConversationMessage(reference, input, latencyTrace) {
 async function enqueueUserAgentWork(session, input, source, latencyTrace = null, reference = null, knownRoute = null, onScheduled, freshIntent = false, waiting = false) {
   const normalized = normalizeConversationMessage(input);
   const pinned = normalized.images.some(image => image.referenceId);
+  const mentioned = hasAbilityMention(normalized);
+  if (mentioned) assertAbilityMentionSource({ kind: "user", source });
   // All durable admission paths converge here, including queued desktop work.
   const message = pinned
     ? await beforeMessageDispatch(() => chatResourceService.bindMessageImages(reference, normalized))
     : normalized;
   const activeRun = sessionHasActiveRun(session);
-  const active = !pinned && !normalized.audio && !normalized.files && (!sessionApplicationService.publishedContexts || sessionApplicationService.publishedContexts.current(reference))
+  // Explicit grants must commit before any live dispatch can use them.
+  const active = !mentioned && !pinned && !normalized.audio && !normalized.files && (!sessionApplicationService.publishedContexts || sessionApplicationService.publishedContexts.current(reference))
     && admitActiveUserMessage && (source.clientReceipt || ["desktop", "feishu"].includes(source.type)) && (!activeRun || freshIntent && reference?.ordinaryDispatch) && !parseParentChildStop(message)
     && reference && reference === sessionBindingReadinessProbe.activeReference?.(session.id);
   const agent = active && session.agentId ? { agentId: session.agentId }
@@ -638,7 +668,7 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
       const guard = sessionBindingReadinessProbe.dispatchGuard(reference);
       created = await admitActiveUserMessage(admission, reference, guard, mode, onScheduled, ordinary, onDispatch);
     } else {
-      if (pinned) assertDeviceGrantCurrent(source);
+      if (pinned || mentioned) assertDeviceGrantCurrent(source);
       const write = store.admitUserMessage(admission);
       onScheduled?.();
       created = await write;
@@ -649,6 +679,10 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
   }
   logSessionMessageLatency(latencyTrace, created.memoryAccepted ? "admission_accepted_in_memory" : "admission_committed");
   delete persistedSource.clientReceipt;
+  if (created.abilityReceipt) {
+    const logicalSessionId = created.abilityReceipt.preferences.logicalSessionId;
+    emitEvent("SessionAbilitiesChanged", { sessionId: logicalSessionId, receipt: created.abilityReceipt }, { sessionId: logicalSessionId });
+  }
   const task = created.task;
   if (created.memoryAccepted || active && created.inserted && task.status === "running") {
     return { accepted: true, inserted: true, memoryAccepted:created.memoryAccepted, projection:created.projection,

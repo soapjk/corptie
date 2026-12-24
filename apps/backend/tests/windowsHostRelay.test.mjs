@@ -5,8 +5,8 @@ import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { createServer } from "node:http";
 import { tmpdir, userInfo } from "node:os";
-import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { ClientDeviceAuthority } from "../src/application/clientDeviceAuthority.mjs";
@@ -14,6 +14,10 @@ import { ClientDeviceGateway } from "../src/application/clientDeviceGateway.mjs"
 import { SshConnectionService } from "../src/application/sshConnectionService.mjs";
 import { handleSshWorkspaceHttpRequest } from "../src/application/sshWorkspaceHttpApi.mjs";
 import { SshWorkspaceTransport } from "../src/runtime/sshWorkspaceTransport.mjs";
+import { WebSocket } from "ws";
+import { startWindowsWorkspaceHost } from "../src/runtime/windowsWorkspaceHost.mjs";
+import { captureHostRoots, hostDirectoryPolicy, hostDisplayPath } from "../src/runtime/windowsHostDirectories.mjs";
+import { clientProjectCreationOptions } from "../src/application/clientEntityCommands.mjs";
 import { runHostCommand } from "../src/runtime/windowsHostProcess.mjs";
 
 const run = promisify(execFile);
@@ -21,13 +25,10 @@ const loopback = "127.0.0.1";
 
 async function stageSubsystem(folder) {
   const backend = fileURLToPath(new URL("../", import.meta.url));
-  const installer = await readFile(join(backend, "scripts/windows-host.ps1"), "utf8");
-  const files = installer.match(/\$files = @\(([^)]+)\)/)[1];
-  for (const [, path] of files.matchAll(/"([^"]+)"/g)) {
-    const dest = join(folder, path);
-    await mkdir(dirname(dest), { recursive: true });
-    await copyFile(join(backend, path), dest);
-  }
+  // Preserve the installed directory layout without copying unrelated native
+  // binaries into this ephemeral, loopback-only SSH fixture.
+  await cp(join(backend, "src"), join(folder, "src"), { recursive: true });
+  await cp(join(backend, "package.json"), join(folder, "package.json"));
   const runner = join(folder, "test-subsystem.mjs");
   // The real entry point uses the Windows login profile. This fixture forces
   // an isolated directory, leaving the developer's home and sshd untouched.
@@ -103,7 +104,7 @@ async function sshLoopback(t, root, runner) {
   return { connections, repository, transport };
 }
 
-async function exercise(t, useSSH) {
+async function exercise(t, useSSH, execution = false) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "win-relay-")));
   const cleanup = [];
   t.after(async () => {
@@ -116,7 +117,44 @@ async function exercise(t, useSSH) {
   await mkdir(join(repo, "中文目录"), { recursive: true });
   const initialized = await runHostCommand(host, { action: "enable", roots: [repo] }, true);
   assert.equal(initialized.status, 200, initialized.detail);
-  const { serverId } = initialized.body;
+  let { serverId } = initialized.body;
+  let target, sends = 0;
+  if (execution) {
+    const oldId = serverId;
+    const authority = new ClientDeviceAuthority(join(root, "execution"));
+    await authority.initialize();
+    serverId = authority.state.serverId;
+    assert.notEqual(serverId, oldId);
+    const store = { hostDirectories: hostDirectoryPolicy(await captureHostRoots([repo])), listAgents: () => [] };
+    target = new ClientDeviceGateway(authority, {
+      readAPI: { list: async () => ({ schemaVersion: 1, items: [], hasMore: false, nextCursor: null }) },
+      sessionAPI: {
+        store,
+        createProject(identity, input, authenticate) {
+          assert.equal(authenticate().deviceId, identity.deviceId);
+          return { name: input.name, principal: identity.deviceId };
+        },
+        projectCreationOptions(identity) {
+          return clientProjectCreationOptions({ store, entityCommands: this }, identity);
+        },
+        createProjectWorkerSession(identity, projectId, input, authenticate) {
+          assert.equal(authenticate().deviceId, identity.deviceId);
+          assert.equal(identity.workspaceOwner, true);
+          return { projectId, title: input.title, principal: identity.deviceId };
+        },
+        reliableMessage(identity, id, input, authenticate) {
+          sends++;
+          assert.equal(authenticate().deviceId, identity.deviceId);
+          assert.equal(id, "session-win");
+          assert.equal(input.text, "model");
+          return { messageId: "received-on-windows" };
+        },
+        command(identity, id, operation) { return { id, operation, principal: identity.deviceId }; }
+      }
+    });
+    const active = await startWindowsWorkspaceHost({ directory: host, gateway: target });
+    cleanup.push(async () => { active.close(); await target.close(); });
+  }
   let saved, service;
   if (useSSH) {
     service = await sshLoopback({ after: action => cleanup.push(action) }, root, runner);
@@ -145,6 +183,7 @@ async function exercise(t, useSSH) {
     if (request.url.startsWith("/internal/")) return gateway.handleAdmin(request, response);
     return gateway.handle(request, response);
   });
+  server.on("upgrade", (request, socket, head) => gateway.upgrade(request, socket, head));
   const port = await listen(server);
   cleanup.unshift(async () => {
     server.closeAllConnections();
@@ -183,10 +222,50 @@ async function exercise(t, useSSH) {
   const options = await call(base + "/create", undefined, hosts[0].principalId);
   assert.equal(options.status, 200, JSON.stringify(options));
   assert.equal(options.body.directoryBrowsing, true);
-  assert.deepEqual(options.body.directoryRoots, [repo]);
+  assert.deepEqual(options.body.directoryRoots, [hostDisplayPath(repo)]);
   const browse = await call(base + "/browse-directory", { path: repo, checkProjectRoot: true });
   assert.deepEqual(browse.body.directories, ["中文目录"]);
   assert.equal((await call(base + "/browse-directory", { path: root })).status, 403);
+  if (execution) {
+    const principal = hosts[0].principalId;
+    const path = "/client/v1/hosts/" + serverId + "/api";
+    assert.deepEqual(await call(base + "/create", { name: "Model" }, principal),
+      { status: 202, body: { name: "Model", principal } });
+    const session = await call(base + "/work:test/worker-sessions", { title: "First" }, principal);
+    assert.deepEqual(session, { status: 202, body: { projectId: "work:test", title: "First", principal } });
+    assert.equal((await call(base + "/work:test/worker-sessions", { title: "stale" }, randomUUID())).status, 403);
+    const headers = { authorization: "Bearer " + auth.adminToken, "x-corptie-local-client": "desktop",
+      "x-corptie-host-principal": principal };
+    const ws = new WebSocket("ws://127.0.0.1:" + port + path + "/session-sync", "corptie.session.v1",
+      { headers, handshakeTimeout: 5000 });
+    cleanup.unshift(() => ws.terminate());
+    await once(ws, "open");
+    async function exchange(frame) {
+      const next = once(ws, "message");
+      ws.send(JSON.stringify(frame));
+      return JSON.parse((await next)[0].toString());
+    }
+    assert.equal((await exchange({ type: "hello", version: 1 })).type, "ready");
+    const receipt = await exchange({ type: "command", commandId: "windows-command", sessionId: "session-win",
+      operation: "send", params: { clientMessageId: "windows-message", text: "model" } });
+    assert.equal(receipt.messageId, "received-on-windows", JSON.stringify(receipt));
+    assert.equal(sends, 1);
+    assert.deepEqual(await call(path + "/client/v1/sessions/session-win/stop", {}, principal),
+      { status: 202, body: { id: "session-win", operation: "stop", principal } });
+    const events = await fetch("http://127.0.0.1:" + port + path + "/client/v1/events",
+      { headers, signal: AbortSignal.timeout(10000) });
+    assert.equal(events.status, 200);
+    const reader = events.body.getReader();
+    assert.match(Buffer.from((await reader.read()).value).toString(), /event: reset/);
+    const closed = once(ws, "close");
+    const ended = reader.read().then(value => value.done, () => true);
+    await target.hostRelay.revokeIncoming({ gatewayId: auth.state.serverId, deviceId: auth.state.serverId });
+    await closed;
+    assert.equal(await ended, true);
+    assert.equal((await call(base + "/create", undefined, principal)).status, 403);
+    assert.equal(sends, 1);
+    return;
+  }
   assert.equal((await call(base + "/create", { name: "no-write" })).status, 403);
   assert.equal((await call(base + "/create", undefined, randomUUID())).status, 403);
   await auth.change(state => { state.hostShares = []; });
@@ -201,7 +280,14 @@ async function exercise(t, useSSH) {
   assert.equal((await call("/ssh/connections/backend-health", connection)).body.ready, false);
 }
 
+test("Mac to resident Windows host uses the shared gateway for creation, send, stop, SSE and live revocation",
+  { timeout: 30000 }, t => exercise(t, false, true));
+
 test("Mac device gateway to isolated Windows subsystem over real child stdio", { timeout: 30000 }, t => exercise(t, false));
 test("Mac adds and browses a host using pinned OpenSSH on loopback", {
   skip: process.env.CORPTIE_RUN_SSH_LOOPBACK !== "1", timeout: 60000
 }, t => exercise(t, true));
+
+test("Mac creates and controls a task through pinned OpenSSH and the resident workspace gateway", {
+  skip: process.env.CORPTIE_RUN_SSH_LOOPBACK !== "1", timeout: 60000
+}, t => exercise(t, true, true));
