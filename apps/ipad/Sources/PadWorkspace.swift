@@ -719,6 +719,14 @@ struct PadProjectWorkerGroup {
 }
 
 struct PadDeviceRows {
+    // Publish the keys used to merge devices with their rows in one update.
+    // Only timeline messages ahead of inventory need a separate session key.
+    private(set) var projectActivity: [String: String] = [:]
+    private var newerSessionActivity: [String: String] = [:]
+    func sessionSortTime(_ row: ClientSession) -> String {
+        newerSessionActivity[row.id] ?? row.sortAt ?? ""
+    }
+
     var projectsByID: [String: ClientProject] = [:]
     var hierarchyProjection = PadTaskOutlineHierarchy()
     var workerSessions: [ClientSession] = []
@@ -739,6 +747,7 @@ struct PadDeviceRows {
         if let focusedProject { orderedProjects = orderedProjects.filter { $0.id == focusedProject.id } }
         let projectsByID = Dictionary(workspace.projects.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         self.projectsByID = projectsByID
+        if sort == .updated { projectActivity = workspace.latestSessionActivityByProject }
         let orderedTasks = sort.tasks(workspace.tasks, latestSessionActivity: workspace.latestSessionActivityByTask,
                                  showingArchived: showingArchived).filter {
             query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)
@@ -754,7 +763,11 @@ struct PadDeviceRows {
         if !creating.isEmpty { matching.removeAll { creating.contains($0.id) } }
         let hidden = workspace.cleanup.hiddenWorkerSessionIDs
         if !hidden.isEmpty { matching.removeAll { $0.workerSessionId.map(hidden.contains) == true } }
-        let sorted = workspace.orderedSessions(matching, sort: sort)
+        let sorted = sort.ordered(matching, id: { $0.id }, title: { $0.title }, sortAt: { session in
+            let time = workspace.sessionSortTime(session)
+            if time > (session.sortAt ?? "") { newerSessionActivity[session.id] = time }
+            return time
+        }, pinned: { $0.pinned })
         let visibleByLogicalID = Dictionary(sorted.map { ($0.logicalSessionId ?? $0.id, $0) },
                                             uniquingKeysWith: { first, _ in first })
         let children = Dictionary(grouping: sorted) { session -> String? in
@@ -826,11 +839,11 @@ struct PadProjectOrder: Equatable {
         }
     }
 
-    func ordered<T: Identifiable>(_ items: [T], by sort: PadOutlineSort, phone: Bool,
+    func ordered<T: Identifiable>(_ items: [T], by sort: PadOutlineSort,
                                   project: (T) -> ClientProject, activity: (T) -> String?) -> [T] where T.ID == String {
         if sort != .standard {
             return sort.ordered(items, id: { $0.id }, title: { project($0).name },
-                sortAt: { activity($0) ?? (phone ? "" : project($0).updatedAt) })
+                sortAt: { activity($0) ?? "" })
         }
         guard !ids.isEmpty else { return items }
         var remaining = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
@@ -1998,6 +2011,9 @@ final class PadWorkspace {
         let session = sessionsByID[sessionID] ?? sessionsByID[normalized]
             ?? sessions.first { normalizedSessionID($0.id) == normalized }
 
+        // A timeline can lead the inventory. Project discussions and personal
+        // chats have no task whose timestamp could invalidate the projection.
+        if timestamp > (session?.sortAt ?? "") { outlineRevision &+= 1 }
         if let session, let projectID = session.projectId {
             latestSessionActivityByProject[projectID] = max(latestSessionActivityByProject[projectID] ?? "", timestamp)
             if let worker = session.workerSessionId, let task = shortcutTaskByID[worker],
@@ -2625,8 +2641,8 @@ final class PadWorkspace {
         return session
     }
 
-    // Most pushes update an existing worker or discussion. A membership,
-    // binding or sort change still goes through the full projection.
+    // Preview, status and display time can change without moving a row.
+    // Membership, binding, BOT group and sort changes still reproject.
     private func applySessionUpdates(_ delta: ClientInventoryDelta) -> Bool {
         guard !delta.reset, delta.deletes.sessions.isEmpty, delta.deletes.workerSessions.isEmpty,
               delta.deletes.projects.isEmpty, delta.upserts.projects.isEmpty,
@@ -2635,19 +2651,27 @@ final class PadWorkspace {
         for row in delta.upserts.sessions {
             guard let old = sessionsByID[row.id], let index = sessionOffsets[row.id],
                   sessions.indices.contains(index), sessions[index].id == row.id,
-                  old.projectId != nil, old.projectId == row.projectId, old.title == row.title,
+                  old.projectId != nil || (old.isPersonalChat && old.roleId == row.roleId),
+                  old.projectId == row.projectId, old.title == row.title,
                   old.workerSessionId == row.workerSessionId, old.logicalSessionId == row.logicalSessionId,
                   old.parentLogicalSessionId == row.parentLogicalSessionId, old.lifecycleState == row.lifecycleState,
                   old.sessionKind == row.sessionKind, old.sessionPurpose == row.sessionPurpose,
-                  old.archived == row.archived, old.lastMessageAt == row.lastMessageAt,
+                  old.archived == row.archived,
                   old.sortAt == row.sortAt, old.pinned == row.pinned,
                   old.processingSource == row.processingSource,
                   old.sessionPurpose == .ordinary || old.sessionPurpose == nil else { return false }
         }
+        var chatsChanged = false
+        var chatUnreadChanged = false
         for row in delta.upserts.sessions {
-            guard let index = sessionOffsets[row.id], let project = row.projectId, sessions[index] != row else { continue }
+            guard let index = sessionOffsets[row.id], sessions[index] != row else { continue }
             sessions[index] = row
             sessionsByID[row.id] = row
+            guard let project = row.projectId else {
+                if !row.archived { chatsChanged = true }
+                if unreadSessionIDs.contains(row.id) != isUnread(row) { chatUnreadChanged = true }
+                continue
+            }
             if row.sessionKind == "projectChat",
                let i = discussionsByProject[project]?.firstIndex(where: { $0.id == row.id }) {
                 discussionsByProject[project]?[i] = row
@@ -2668,6 +2692,8 @@ final class PadWorkspace {
                 }
             }
         }
+        if chatsChanged { independentSessions = independentSessions.map { sessionsByID[$0.id] ?? $0 } }
+        if chatUnreadChanged { rebuildUnread() }
         return true
     }
 

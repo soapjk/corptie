@@ -28,7 +28,7 @@ import CorptieConversation
         let rows = [a,b,c,d]
         var order = PadProjectOrder()
         func sorted(_ mode: PadOutlineSort) -> [String] {
-            order.ordered(rows, by: mode, phone: true, project: { $0.value }, activity: { $0.time }).map(\.id)
+            order.ordered(rows, by: mode, project: { $0.value }, activity: { $0.time }).map(\.id)
         }
         order.move([c.id], before: b.id, visible: rows.map(\.id))
         #expect(sorted(.standard) == [a.id,c.id,b.id,d.id])

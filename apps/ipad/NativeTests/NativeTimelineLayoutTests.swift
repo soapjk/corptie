@@ -5,6 +5,80 @@ import CorptieClientCore
 import CorptieConversation
 @testable import CorptieMobile
 
+#if DEBUG
+@MainActor final class ProjectOutlineScrollTests: XCTestCase {
+    func testFormalMessagesReorderProjectsWithoutChangingTopOrMiddleOffset() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let connection = PadConnection(fixtureData: { _ in throw ClientConnectionError.invalidResponse },
+                                       fixtureBytes: { _ in throw ClientConnectionError.invalidResponse })
+        let workspace = PadWorkspace(defaults: defaults)
+        let workbench = PadWorkbench()
+        let decoder = JSONDecoder()
+        workspace.projects = try (0..<60).map { index in
+            try decoder.decode(ClientProject.self, from: Data("""
+            {"id":"p\(index)","name":"Project \(index)","status":"active","updatedAt":"now"}
+            """.utf8))
+        }
+        workspace.sessions = try decoder.decode([ClientSession].self, from: Data("""
+        [{"id":"s","sessionKind":"worker","projectId":"p59","workerSessionId":"logical:fixture",
+          "title":"Session","executionStatus":"idle","updatedAt":"now"},
+         {"id":"t","sessionKind":"worker","projectId":"p0","workerSessionId":"logical:another",
+          "title":"Another","executionStatus":"idle","updatedAt":"now","sortAt":"2026"}]
+        """.utf8))
+        workspace.rebuildGroups()
+        let source = PadOutlineDevice(device: .init(id: connection.serverID, name: "Fixture", route: .current),
+            gateway: connection, primary: workspace, controls: PadControlStore(), avatars: PadProjectAvatarStore())
+        workbench.devices = [source]
+        let outline = PadProjectOutline(connection: connection, workspace: workspace, workbench: workbench,
+            isActive: true, expandedProjectIDs: .constant([source.key("p59")]), isChatExpanded: .constant(false),
+            showsPersistentSelection: false, openSession: { _, _ in }, openCreation: { _, _, _ in },
+            entity: { _, _ in }, review: { _, _, _ in false }, openAccount: {})
+        let host = UIHostingController(rootView: outline.defaultAppStorage(defaults))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        func settle() async throws {
+            for _ in 0..<10 {
+                window.layoutIfNeeded()
+                try await Task.sleep(for: .milliseconds(25))
+            }
+        }
+        func findList(_ view: UIView) -> UIScrollView? {
+            if let scroll = view as? UIScrollView, scroll.contentSize.height > scroll.bounds.height + 400 { return scroll }
+            for child in view.subviews {
+                if let list = findList(child) { return list }
+            }
+            return nil
+        }
+        func firstProject() -> String? {
+            let rows = source.rows
+            return workbench.order.ordered(rows.orderedProjects, by: .updated, project: { $0 },
+                activity: { rows.projectActivity[$0.id] }).first?.id
+        }
+        try await settle()
+        let scroll = try XCTUnwrap(findList(host.view))
+        let top = -scroll.adjustedContentInset.top
+        XCTAssertEqual(firstProject(), "p0")
+        scroll.setContentOffset(CGPoint(x: 0, y: top + 340), animated: false)
+        try await settle()
+        let resting = scroll.contentOffset.y
+        XCTAssertGreaterThan(resting, top + 100)
+        workspace.recordFormalMessageActivity(sessionID: "s", timestamp: "2027")
+        try await settle()
+        XCTAssertEqual(firstProject(), "p59")
+        XCTAssertEqual(scroll.contentOffset.y, resting, accuracy: 1)
+        scroll.setContentOffset(CGPoint(x: 0, y: top), animated: false)
+        try await settle()
+        workspace.recordFormalMessageActivity(sessionID: "t", timestamp: "2028")
+        try await settle()
+        XCTAssertEqual(firstProject(), "p0")
+        XCTAssertEqual(scroll.contentOffset.y, top, accuracy: 1)
+    }
+}
+#endif
+
 @MainActor final class RunningRingLayoutTests: XCTestCase {
     func testLayoutAndUpdatesKeepOneRotationWithoutPositionAnimation() throws {
         let host = UIHostingController(rootView: TaskActivityIndicator(activity: .processing)
@@ -451,6 +525,25 @@ enum LongReplySample {
         }
         controller.update(input(tailHeight: 450))
         await settle()
+        assertBottom()
+    }
+    func testDisplacedLastCellRecoversWithoutAnotherSnapshot() async throws {
+        try await start()
+        controller.update(input(tailHeight: 1800))
+        await settle()
+        assertBottom()
+        let last = IndexPath(item: 179, section: 0)
+        let count = controller.snapshotCount
+        let cell = try XCTUnwrap(scroll.cellForItem(at: last))
+        // Model an interrupted self-sizing pass: the offset is at the bottom
+        // but the only cell covering the reading area was laid out above it.
+        cell.frame.origin.y = scroll.bounds.minY - cell.bounds.height - 50
+        XCTAssertFalse(cell.frame.intersects(scroll.bounds))
+        controller.update(input(tailHeight: 1800))
+        await settle()
+        let restored = try XCTUnwrap(scroll.cellForItem(at: last))
+        XCTAssertTrue(restored.frame.intersects(scroll.bounds.inset(by: scroll.adjustedContentInset)))
+        XCTAssertEqual(controller.snapshotCount, count)
         assertBottom()
     }
     func testHistoryBookmarkSurvivesPrependAndResize() async throws {
