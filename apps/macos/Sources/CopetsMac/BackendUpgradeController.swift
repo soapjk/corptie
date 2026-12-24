@@ -50,6 +50,8 @@ private extension BackendUpgradePacket.State {
         case .recoveryRequired: "远端升级需人工恢复，请检查服务和备份，勿重复升级"
         case .sshUnavailable: "无法通过已保存的 SSH 连接检查后端，请核对连接及 Node 环境"
         case .cancelUnavailable: "已进入版本切换，无法取消"
+        case .forceAccepted: "已确认强制升级，正在准备切换"
+        case .forceUnavailable: "等待状态已变化，未强制升级"
         case .rolledBack: "升级失败，原版本已恢复运行"
         }
     }
@@ -59,7 +61,7 @@ private extension BackendUpgradePacket.Blocker {
     var title: String {
         switch kind {
         case "active_session_turns": "执行中或阻塞的会话"
-        case "agent_work_queue": "会话队列"
+        case "agent_work_queue": "未完成的投递操作"
         case "scheduled_tasks": "定时任务"
         case "worktree_integrations": "工作树合并"
         case "artifact_writes": "文件写入"
@@ -70,14 +72,48 @@ private extension BackendUpgradePacket.Blocker {
         default: "后台任务"
         }
     }
+
+    @MainActor var detailLines: [String] {
+        (details ?? []).map { detail in
+            let reason: String = switch detail.reason {
+            case "running": "正在执行"
+            case "blocked": "轮次受阻"
+            case "queued": "排队中"
+            case "receipt_pending": "正在等待投递回执"
+            case "dispatching": "正在准备或投递消息"
+            case "collaboration": "协作消息待投递"
+            case "claimed": "已领取"
+            case "retry_wait": "等待调度"
+            case "cancellation_requested": "正在取消"
+            case "replanning": "重新规划中"
+            case "prepared": "正在准备写入"
+            case "file_committed": "正在完成写入"
+            default: title
+            }
+            var parts = [detail.project, detail.session, L10n(title), L10n(reason)].filter { !$0.isEmpty }
+            if let seconds = detail.elapsedSeconds {
+                let duration = Duration.seconds(seconds).formatted(.units(
+                    allowed: [.days, .hours, .minutes, .seconds], width: .narrow, maximumUnitCount: 2)
+                    .locale(AppLanguageController.shared.locale))
+                parts.append(L10nFormat("已持续 %@", duration))
+            }
+            return parts.joined(separator: " · ")
+        }
+    }
 }
 
 @MainActor @Observable
 final class BackendUpgradeController {
+    struct ForceTarget: Equatable {
+        let inspection: UUID
+        let operation: UUID?
+    }
+
     // Retain only active operations, never a device's token or its check result
     // in UserDefaults. Returning to the device page rejoins the same operation.
     private static var running: [String: BackendUpgradeController] = [:]
     private var operation: UUID?
+    private var activeInspection: UUID?
     private var pendingResult: UUID?
     private var requestRoot: String?
     private var packet: BackendUpgradePacket?
@@ -85,6 +121,7 @@ final class BackendUpgradeController {
     private var confirmAfterCheck = false
     private(set) var checking = false
     private(set) var cancelling = false
+    private(set) var forcing = false
     private(set) var message = ""
     private(set) var version = "" {
         didSet { if !version.isEmpty { checkedAt = Date() } }
@@ -98,8 +135,15 @@ final class BackendUpgradeController {
 
     var installing: Bool { operation != nil }
     var canUpgrade: Bool { !checking && !installing && offer?.canUpgrade == true }
-    var canCancel: Bool { installing && packet?.state.canCancel == true && !cancelling }
+    var canCancel: Bool { installing && packet?.state.canCancel == true && !cancelling && !forcing }
     var waiting: Bool { packet?.state == .waitingForIdle }
+    var forceTarget: ForceTarget? {
+        if confirming, canUpgrade, offer?.adoption == false, let inspection = offer?.inspectionId {
+            return ForceTarget(inspection: inspection, operation: nil)
+        }
+        guard waiting, canCancel, packet?.canForce == true, let operation, let activeInspection else { return nil }
+        return ForceTarget(inspection: activeInspection, operation: operation)
+    }
     var needsResult: Bool { pendingResult != nil || packet?.state == .inProgress }
     var warning: String {
         var text = ""
@@ -167,6 +211,37 @@ final class BackendUpgradeController {
     }
 
     func start(_ host: SSHConnectionResource) {
+        start(host, policy: .interruptPendingApprovals)
+    }
+
+    func force(_ host: SSHConnectionResource, target: ForceTarget) {
+        // A confirmation belongs to one offer or one live wait. Do not let a
+        // delayed alert interrupt work on a subsequent operation.
+        guard target == forceTarget else { return }
+        guard let id = target.operation else {
+            start(host, policy: .interruptAll)
+            return
+        }
+        guard let root = requestRoot, Self.active(for: host) === self else { return }
+        forcing = true
+        Task {
+            do {
+                let token = try await LocalDeviceAdminClient.adminToken(dataRoot: root)
+                let transport = try BackendTransport(endpoint: CorptieAppEnvironment.backendEndpoint, bearerToken: token)
+                let state = try await BackendUpgradePacket.forceWaiting(transport: transport, connectionID: host.id,
+                    expectedHostIdentity: host.hostIdentity, inspection: target.inspection, operation: id)
+                guard operation == id, waiting else { return }
+                if state == .forceUnavailable { forcing = false }
+                message = L10n(state.title)
+            } catch {
+                guard operation == id, waiting else { return }
+                forcing = false
+                message = L10n("未收到强制升级确认，正在等待远端结果")
+            }
+        }
+    }
+
+    private func start(_ host: SSHConnectionResource, policy: BackendUpgradePacket.WorkloadPolicy) {
         guard canUpgrade, confirming, let inspection = offer?.inspectionId, let target = offer?.target,
               let root = BackendClient.shared.settings?.dataRoot, Self.active(for: host) == nil else { return }
         let priorVersion = offer?.current?.label ?? ""
@@ -177,12 +252,15 @@ final class BackendUpgradeController {
         let key = host.id + host.hostIdentity
         let id = UUID()
         operation = id
+        activeInspection = inspection
         requestRoot = root
         Self.running[key] = self
-        message = L10n("正在检查远端是否空闲")
+        message = policy == .interruptAll ? L10n("正在核对强制升级目标") : L10n("正在检查远端是否空闲")
         Task {
             defer {
                 operation = nil
+                activeInspection = nil
+                forcing = false
                 requestRoot = nil
                 cancelling = false
                 Self.running[key] = nil
@@ -193,7 +271,7 @@ final class BackendUpgradeController {
                 let transport = try BackendTransport(endpoint: CorptieAppEnvironment.backendEndpoint, bearerToken: token)
                 let result = try await BackendUpgradePacket.install(transport: transport,
                     connectionID: host.id, expectedHostIdentity: host.hostIdentity,
-                    inspection: inspection, operation: id, target: target) { update in
+                    inspection: inspection, operation: id, target: target, workloadPolicy: policy) { update in
                     await self.showProgress(update)
                 }
                 packet = result
@@ -228,12 +306,26 @@ final class BackendUpgradeController {
 
     private func showProgress(_ update: BackendUpgradePacket) {
         packet = update
+        forcing = false
         if cancelling && update.state.canCancel { return }
-        message = L10n(update.state.title)
+        var summary = L10n(update.state.title)
         if waiting, let blockers = update.blockers, !blockers.isEmpty {
-            message += " · " + blockers.map { L10n($0.title) + " ×\($0.count)" }.joined(separator: "、")
+            summary += " · " + blockers.map { L10n($0.title) + " ×\($0.count)" }.joined(separator: "、")
+            let details = blockers.flatMap { $0.detailLines }
+            if !details.isEmpty {
+                summary += "\n" + details.joined(separator: "\n")
+                if details.count < blockers.reduce(0, { $0 + $1.count }) {
+                    summary += "\n" + L10n("仅显示部分阻塞详情")
+                }
+            } else if blockers.contains(where: { ["active_session_turns", "agent_work_queue"].contains($0.kind) }) {
+                summary += "\n" + L10n("远端仅报告了数量，未提供所属会话。")
+            }
+            if update.canForce == false {
+                summary += "\n" + L10n("当前阻塞项无法安全中断，请等待或取消升级。")
+            }
         }
-        if let progress = update.progress { message += " \(progress)%" }
+        if let progress = update.progress { summary += " \(progress)%" }
+        message = summary
     }
 
     func cancel(_ host: SSHConnectionResource) {
@@ -284,6 +376,14 @@ final class BackendUpgradeController {
 struct BackendUpgradeControls: View {
     let host: SSHConnectionResource
     let upgrade: BackendUpgradeController
+    @State private var forceTarget: BackendUpgradeController.ForceTarget?
+
+    @ViewBuilder private var forceButton: some View {
+        if let target = upgrade.forceTarget {
+            Button(L10n("强制升级…"), role: .destructive) { forceTarget = target }
+                .buttonStyle(.corptieDestructive)
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -297,8 +397,8 @@ struct BackendUpgradeControls: View {
                     }
                 }
                 Spacer(minLength: 0)
-                if upgrade.canCancel {
-                    Button(L10n(upgrade.waiting ? "取消等待" : "取消传输")) { upgrade.cancel(host) }.buttonStyle(.corptieAction)
+                if upgrade.canCancel && !upgrade.waiting {
+                    Button(L10n("取消传输")) { upgrade.cancel(host) }.buttonStyle(.corptieAction)
                 } else if !upgrade.installing && !upgrade.confirming {
                     Button(L10n(upgrade.needsResult ? "核对结果" : "检查更新")) { upgrade.check(host) }
                         .buttonStyle(.corptieAction)
@@ -311,13 +411,28 @@ struct BackendUpgradeControls: View {
                 HStack(spacing: 6) {
                     Button(L10n("暂不升级")) { upgrade.confirming = false }.buttonStyle(.corptieAction)
                     Button(L10n("确认升级")) { upgrade.start(host) }.buttonStyle(.corptiePrimary)
+                    forceButton
                 }
             } else if !upgrade.message.isEmpty {
                 Text(upgrade.message).font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if upgrade.waiting && upgrade.canCancel {
+                    HStack(spacing: 6) {
+                        Button(L10n("取消等待")) { upgrade.cancel(host) }.buttonStyle(.corptieAction)
+                        forceButton
+                    }
+                }
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(host.label + " · " + L10n("后端升级"))
+        .alert(L10nFormat("强制升级 %@ 的后端？", host.label), isPresented: Binding(
+            get: { forceTarget != nil }, set: { if !$0 { forceTarget = nil } }
+        ), presenting: forceTarget) { target in
+            Button(L10n("取消"), role: .cancel) {}
+            Button(L10n("强制升级"), role: .destructive) { upgrade.force(host, target: target) }
+        } message: { _ in
+            Text(upgrade.version + "\n" + L10n("安装包校验通过后将立即重启远端服务。这会中断该主机所有项目中正在执行的工作，未保存的进度可能丢失，待审批请求会失效。版本切换开始后无法取消。"))
+        }
     }
 }

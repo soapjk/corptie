@@ -15,7 +15,7 @@ import { createSessionToolBindingProjection } from "../application/sessionToolBi
 import { createSessionToolContextResolver } from "../application/sessionToolScope.mjs";
 import { ProjectCodeStartupReceiptRepository, readProjectCodeContext } from "../project-code/projectCodeStartupReceiptRepository.mjs";
 import { taskCollaborationEdges } from "../application/taskCollaborationEdges.mjs";
-import { readDataRootMigrationBlockers } from "./dataRootMigrationBlockers.mjs";
+import { readBackendUpgradeBlockers, readDataRootMigrationBlockers } from "./dataRootMigrationBlockers.mjs";
 import { createClientInspectorDatabase } from "./clientInspectorDatabase.mjs";
 import { persistedProviderWorkspaceProof } from "../agent-provider/providerWorkspaceBindingService.mjs";
 import { ensureFirstRunAssistantGreeting } from "../application/firstRunAssistantGreeting.mjs";
@@ -219,6 +219,7 @@ handlers = {
   requireProjectCodeStartupReceipt: id => startupReceipts.requireReady(id),
   readProjectStartupReceiptByReference: reference => startupReceipts.getByReference(reference),
   readDataRootMigrationBlockers: () => readDataRootMigrationBlockers(store),
+  readBackendUpgradeBlockers: includeDetails => readBackendUpgradeBlockers(store, includeDetails),
   readDshTimelineRevisions: ids => [...store.listSessionTimelineRevisions(ids)],
   readProviderWorkspaceProof: input => persistedProviderWorkspaceProof(store, input),
   readFeishuBotInventory() {

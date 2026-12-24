@@ -2,6 +2,7 @@ import { sessionOwnerRoute, workspacePath } from "./hostWorkspaceRelay.mjs";
 import { localDeviceIcon } from "./deviceIcon.mjs";
 import { currentBuild } from "./backendBuildInfo.mjs";
 import { handleBackendUpgrade } from "./backendUpgradeService.mjs";
+import { validWorkloadPolicy } from "../runtime/backendUpgradeRunner.mjs";
 import { HostReadRelay } from "./hostReadRelay.mjs";
 import { browseProjectDirectory, projectDirectoryRoots, saveProjectDirectoryRoots } from "./clientProjectDirectories.mjs";
 import { clientWorkerSessionDeletionPlan, projectCreationResult, wantsCreationResult } from './clientEntityCommands.mjs';
@@ -1263,13 +1264,13 @@ export class ClientDeviceGateway {
     throw deviceError("ROUTE_NOT_AVAILABLE", 404);
   }
 
-  async maintainBackend({ action, operationId, buildId, serverId, expectedPid }) {
+  async maintainBackend({ action, operationId, buildId, serverId, expectedPid, workloadPolicy }) {
     if (!this.maintenance || !this.inspectUpgradeBlockers || !currentBuild.buildId ||
         !this.resourceWritesAllowed || process.platform !== "linux") throw deviceError("MAINTENANCE_UNAVAILABLE", 409);
     const identity = this.authority.state.serverId;
     if (buildId !== currentBuild.buildId || (serverId && identity !== serverId)) throw deviceError("RELEASE_CHANGED", 409);
     if (action === "inspect" || action === "identity") {
-      const blockers = action === "inspect" ? await this.inspectUpgradeBlockers() : [];
+      const blockers = action === "inspect" ? await this.inspectUpgradeBlockers(true) : [];
       return { pid: process.pid, serverId: identity, blockers,
         canInterruptApprovals: typeof this.interruptUpgradeApprovals === "function" };
     }
@@ -1280,7 +1281,11 @@ export class ClientDeviceGateway {
       if (expectedPid !== process.pid) throw deviceError("RELEASE_CHANGED", 409);
       return { interrupted: await this.interruptUpgradeApprovals() };
     }
-    if (action === "prepare") return this.maintenance.prepare(operationId, this.inspectUpgradeBlockers);
+    if (action === "prepare") {
+      if (expectedPid !== process.pid) throw deviceError("RELEASE_CHANGED", 409);
+      if (!validWorkloadPolicy(workloadPolicy)) throw deviceError("INVALID_UPGRADE", 400);
+      return this.maintenance.prepare(operationId, this.inspectUpgradeBlockers, { workloadPolicy });
+    }
     if (action === "release") {
       this.maintenance.release(operationId);
       return { state: "released" };

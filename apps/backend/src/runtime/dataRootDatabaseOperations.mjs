@@ -2,7 +2,8 @@ import { backup, DatabaseSync } from "node:sqlite";
 import { isMainThread } from "node:worker_threads";
 import { stat } from "node:fs/promises";
 import { safeDescendant, migrationError } from "./dataRootMigrationPaths.mjs";
-import { readDataRootMigrationBlockers } from "../store/dataRootMigrationBlockers.mjs";
+import { readBackendUpgradeBlockers, readDataRootMigrationBlockers } from "../store/dataRootMigrationBlockers.mjs";
+import { SESSION_IDENTITY_VERSION } from "../store/migrations/versionRules.mjs";
 
 export async function executeDataRootDatabaseOperation(method, input, onBackupProgress) {
   if (isMainThread) throw migrationError("DATABASE_THREAD_BOUNDARY", "Data-root database work requires a Worker.");
@@ -13,8 +14,11 @@ export async function executeDataRootDatabaseOperation(method, input, onBackupPr
     if (method === "upgradeCheck") {
       if (input.verifyBackup) assertDatabaseIntegrity(source, "backup");
       const schemaVersion = source.prepare("PRAGMA user_version").get().user_version;
-      const blockers = input.checkIdle ? readDataRootMigrationBlockers({
-        selectOne: sql => source.prepare(sql).get()
+      // Crossing the identity migration needs full quiescence. In particular,
+      // do not interpret pre-migration rows as resumable Session messages.
+      const inspect = schemaVersion < SESSION_IDENTITY_VERSION ? readDataRootMigrationBlockers : readBackendUpgradeBlockers;
+      const blockers = input.checkIdle ? inspect({
+        selectOne: (sql, args) => source.prepare(sql).get(...args)
       }) : [];
       return { schemaVersion, blockers };
     }

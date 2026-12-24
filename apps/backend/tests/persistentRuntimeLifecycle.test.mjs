@@ -19,6 +19,20 @@ test("migration blockers include durable work and transient background activity"
   ]);
 });
 
+test("backend upgrades use a fresh upgrade query and retain runtime activity", async () => {
+  const lifecycle = createPersistentRuntimeLifecycle({
+    domainStore: { readBackendUpgradeBlockers: async details => {
+      assert.equal(details, true);
+      return [];
+    } },
+    dshLivePublisher: { activeTurnCount: 1 }, taskSessionProjection: { pendingMemoryCount: 1 },
+    codexChoiceProjection: { pendingCount: 0 }
+  });
+  assert.deepEqual(await lifecycle.inspectBackendUpgradeBlockers(true), [
+    { kind: "live_provider_turns", count: 1 }, { kind: "background_memory_tasks", count: 1 }
+  ]);
+});
+
 test("resume reads the current monitor and restarts services in the original order", async () => {
   const calls = [];
   let monitor = null;
