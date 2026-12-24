@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import CorptieClientCore
+import CorptieConversation
 @testable import CorptieMobileState
 
 // Keep the inventory row and logical route distinct. Commands address the
@@ -655,9 +656,14 @@ struct PadStateTests {
         ))
     }
 
-    @Test func iPadWorkspaceLeavesRoomForFiveButtonsAndConversation() {
-        let toolbarWidth = CGFloat(5 * 36 + 4 * 5 + 2 * 10)
-        #expect(PadWorkspaceLayoutPolicy.outlineWidth >= toolbarWidth)
+    @Test func iPadWorkspaceLeavesRoomForSixButtonsAndConversation() {
+        for persistent in [true, false] {
+            let density: PlatformProjectOutlineToolbarDensity = persistent ? .compact : .regular
+            let spacing = PadWorkspaceLayoutPolicy.outlineControlSpacing(persistent: persistent)
+            let toolbarWidth = 6 * density.controlSize + 5 * spacing + 2 * density.horizontalInset
+            #expect(spacing >= 0)
+            #expect(toolbarWidth <= (persistent ? PadWorkspaceLayoutPolicy.outlineWidth : 320))
+        }
         #expect(PadWorkspaceLayoutPolicy.outlineWidth == 238)
         #expect(PadWorkspaceLayoutPolicy.detailsWidth == 250)
         let width = CGFloat(1_194 - 56 - 2) - PadWorkspaceLayoutPolicy.outlineWidth - PadWorkspaceLayoutPolicy.detailsWidth

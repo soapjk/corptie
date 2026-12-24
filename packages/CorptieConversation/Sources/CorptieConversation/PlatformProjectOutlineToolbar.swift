@@ -43,6 +43,7 @@ private extension EnvironmentValues {
 /// One toolbar row whose controls align with the shared Project outline column.
 public struct PlatformProjectOutlineToolbar<Leading: View, Trailing: View>: View {
     private let density: PlatformProjectOutlineToolbarDensity
+    private let controlSpacing: CGFloat
     private let topInset: CGFloat?
     private let bottomInset: CGFloat?
     private let leading: Leading
@@ -50,12 +51,14 @@ public struct PlatformProjectOutlineToolbar<Leading: View, Trailing: View>: View
 
     public init(
         density: PlatformProjectOutlineToolbarDensity = .regular,
+        controlSpacing: CGFloat? = nil,
         topInset: CGFloat? = nil,
         bottomInset: CGFloat? = nil,
         @ViewBuilder leading: () -> Leading,
         @ViewBuilder trailing: () -> Trailing
     ) {
         self.density = density
+        self.controlSpacing = controlSpacing ?? density.controlSpacing
         self.topInset = topInset
         self.bottomInset = bottomInset
         self.leading = leading()
@@ -64,10 +67,10 @@ public struct PlatformProjectOutlineToolbar<Leading: View, Trailing: View>: View
 
     public var body: some View {
         HStack(spacing: 0) {
-            HStack(spacing: density.controlSpacing) {
+            HStack(spacing: controlSpacing) {
                 leading
             }
-            Spacer(minLength: density.controlSpacing)
+            Spacer(minLength: controlSpacing)
             trailing
         }
         .padding(.horizontal, density.horizontalInset)

@@ -450,13 +450,10 @@ struct PadRemoteDeviceNotice: View {
     }
 }
 
-/// Observe changes to the notification index here, independently of the project list.
 private struct PadMoreIndicator: ViewModifier {
-    let notices: PadOutlineNotices
     let deviceIssue: Bool
 
     func body(content: Content) -> some View {
-        let unread = notices.hasUnread
         content.overlay(alignment: .topTrailing) {
             if deviceIssue {
                 Image(systemName: "exclamationmark.circle.fill")
@@ -464,14 +461,7 @@ private struct PadMoreIndicator: ViewModifier {
                     .accessibilityHidden(true).allowsHitTesting(false)
             }
         }
-        .overlay(alignment: deviceIssue ? .topLeading : .topTrailing) {
-            if unread {
-                UnreadSessionDot(label: PadL10n("有未读通知"))
-                    .padding(3).accessibilityHidden(true).allowsHitTesting(false)
-            }
-        }
-        .accessibilityHint([deviceIssue ? PadL10n("设备连接异常") : nil, unread ? PadL10n("有未读通知") : nil]
-            .compactMap { $0 }.joined(separator: " · "))
+        .accessibilityHint(deviceIssue ? PadL10n("设备连接异常") : "")
     }
 }
 
@@ -860,11 +850,16 @@ struct PadProjectOutline: View {
             userInfo: event.navigationInfo(scope: connection.operationScope))
     }
 
-    @ViewBuilder private var noticeOptions: some View {
-        Button("通知", systemImage: "bell") { showingNotifications = true }
-            .accessibilityIdentifier("outline-notifications")
+    private var notificationButton: some View {
+        PadOutlineNotificationButton(isPhone: isPhone, hasUnread: { [notices] in notices.hasUnread }) {
+            showingNotifications = true
+        }
+    }
+
+    @ViewBuilder private var deviceIssueOption: some View {
         if hasDeviceIssue {
             Button("设备连接异常", systemImage: "exclamationmark.circle") { showingDeviceIssues = true }
+            Divider()
         }
     }
 
@@ -891,6 +886,9 @@ struct PadProjectOutline: View {
                     .font(PadPhoneTypography.navigationTitle).lineLimit(1).accessibilityAddTraits(.isHeader)
             }
             Spacer(minLength: 0)
+            notificationButton
+                .buttonStyle(.corptieCircle)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: Circle())
             HStack(spacing: 0) {
                 Button {
                     isSearching = true
@@ -900,14 +898,13 @@ struct PadProjectOutline: View {
                 }
                 .accessibilityLabel("搜索").accessibilityIdentifier("project-outline-search")
                 Menu {
-                    noticeOptions
-                    Divider()
+                    deviceIssueOption
                     viewOptions
                     Divider()
                     sortOptions
                 } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }
                 .corptieIconMenuStyle()
-                .modifier(PadMoreIndicator(notices: notices, deviceIssue: hasDeviceIssue))
+                .modifier(PadMoreIndicator(deviceIssue: hasDeviceIssue))
                 .accessibilityLabel("更多")
                 .accessibilityValue(viewTitle + " · " + PadL10n(sort.title))
                 .accessibilityIdentifier("project-outline-more")
@@ -1030,8 +1027,10 @@ struct PadProjectOutline: View {
 
     private var tabletToolbar: some View {
         PlatformProjectOutlineToolbar(
-            density: showsPersistentSelection ? .compact : .regular
+            density: showsPersistentSelection ? .compact : .regular,
+            controlSpacing: PadWorkspaceLayoutPolicy.outlineControlSpacing(persistent: showsPersistentSelection)
         ) {
+            notificationButton.platformProjectOutlineToolbarControl()
             Menu { sortOptions } label: { PlatformProjectOutlineToolbarGlyph(symbol: "arrow.up.arrow.down") }
             .platformProjectOutlineToolbarControl()
             .accessibilityLabel("排序方式")
@@ -1053,8 +1052,7 @@ struct PadProjectOutline: View {
             .platformProjectOutlineToolbarControl()
             .accessibilityLabel("搜索").accessibilityIdentifier("project-outline-search")
             Menu {
-                noticeOptions
-                Divider()
+                deviceIssueOption
                 Button(showingArchived ? PadL10n("返回活动会话") : PadL10n("查看归档会话"),
                        systemImage: "archivebox") { showingArchived.toggle() }
                     .accessibilityIdentifier("project-outline-archive")
@@ -1062,7 +1060,7 @@ struct PadProjectOutline: View {
                 PlatformProjectOutlineToolbarGlyph(symbol: showingArchived ? "archivebox.fill" : "ellipsis")
             }
             .platformProjectOutlineToolbarControl()
-            .modifier(PadMoreIndicator(notices: notices, deviceIssue: hasDeviceIssue))
+            .modifier(PadMoreIndicator(deviceIssue: hasDeviceIssue))
             .accessibilityLabel("更多")
             .accessibilityIdentifier("project-outline-more")
         } trailing: {

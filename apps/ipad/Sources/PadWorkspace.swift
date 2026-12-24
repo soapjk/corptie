@@ -571,6 +571,10 @@ enum PadWorkspaceLayoutPolicy {
     static let detailsWidth: CGFloat = 250
     static let minimumConversationWidth: CGFloat = 440
 
+    // Six controls fit the 238pt sidebar and 320pt split view without shrinking hit targets.
+    // The compact 30pt circles already have 6pt of clearance inside adjacent 36pt controls.
+    static func outlineControlSpacing(persistent: Bool) -> CGFloat { persistent ? 0 : 6 }
+
     static func showsPersistentOutlineSelection(isRegularWidth: Bool, width: CGFloat) -> Bool {
         isRegularWidth && width >= outlineWidth + detailsWidth + minimumConversationWidth + 2
     }
