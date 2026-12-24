@@ -1073,7 +1073,8 @@ struct PadProjectOutline: View {
     // MARK: Chat group (independent Sessions)
 
     private var chatGroup: some View {
-        return LazyVStack(alignment: .leading, spacing: 0) {
+        // Lay out the header and its optional card together. The rows inside the card stay lazy.
+        VStack(alignment: .leading, spacing: 0) {
             Button(action: toggleChat) {
                 HStack(spacing: 4) {
                     Text("BOT").font(.subheadline.weight(.semibold))
@@ -1175,7 +1176,10 @@ struct PadProjectOutline: View {
 
     private func toggleChat() {
         guard !hasSearch else { return }
-        withAnimation(reduceMotion ? nil : ConsoleProjectOutlineMetrics.disclosureAnimation) { isChatExpanded.toggle() }
+        var transaction = Transaction(animation: reduceMotion ? nil : ConsoleProjectOutlineMetrics.disclosureAnimation)
+        // The rows change below the tapped header, so keep the current scroll offset.
+        transaction.scrollContentOffsetAdjustmentBehavior = .disabled
+        withTransaction(transaction) { isChatExpanded.toggle() }
     }
 
 }

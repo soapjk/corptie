@@ -63,6 +63,16 @@ private struct OutlineFixture: View {
              "title":"原有聊天","executionStatus":"idle","updatedAt":"now","routingVersion":1,
              "replyPreview":"这是聊天回复。","providerId":"codex","roleId":"role"}
             """.utf8))]
+        if ProcessInfo.processInfo.environment["CORPTIE_OUTLINE_CHAT_ROWS"] == "1" {
+            // Make the BOT card taller than the viewport when expanded.
+            for index in 1...24 {
+                workspace.sessions.append(try! JSONDecoder().decode(ClientSession.self, from: Data("""
+                    {"id":"chat-\(index)","logicalSessionId":"logical:chat-\(index)","sessionKind":"assistantChat",
+                     "title":"聊天 \(index)","executionStatus":"idle","updatedAt":"now","routingVersion":1,
+                     "providerId":"codex","roleId":"role"}
+                    """.utf8)))
+            }
+        }
         workspace.projects = [try! JSONDecoder().decode(ClientProject.self, from: Data("""
             {"id":"project:fixture","name":"示例项目","status":"active","updatedAt":"now"}
             """.utf8))]
