@@ -120,7 +120,8 @@ struct PadManagedDevice: Identifiable {
                 guard active[id]?.kind == .mac else { return nil }
                 return active.removeValue(forKey: id)
             }
-            let icon = mac?.deviceIcon ?? iconForHost(host)
+            let hostIcon = iconForHost(host)
+            let icon = DeviceIcon.preferred(hostIcon, over: mac?.displayIcon) ?? hostIcon
             let route: String
             var label = host.name
             switch host.route {
@@ -140,7 +141,7 @@ struct PadManagedDevice: Identifiable {
         rows.insert(localRow, at: rows.first?.isCurrent == true ? 1 : 0)
         for item in registrations {
             guard let device = active.removeValue(forKey: item.id) else { continue }
-            let icon = device.deviceIcon ?? (device.kind == .mac ? .mac : .mobile)
+            let icon = device.displayIcon
             rows.append(Self(host: nil, registration: device, icon: icon,
                              name: displayName(device.displayName, icon: icon), isLocal: false, subtitle: "Cloud"))
         }

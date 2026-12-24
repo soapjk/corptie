@@ -6,7 +6,19 @@ import { deviceIcon } from "./deviceIcon.mjs";
 const token = () => randomBytes(32).toString("base64url");
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 const validToken = (value) => typeof value === "string" && /^[A-Za-z0-9_-]{43}$/.test(value);
+const validCloudId = value => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+const mobileIcon = value => value === "iphone" || value === "ipad" ? value : undefined;
+const deviceStoreVersion = 3;
+const unchanged = Symbol("unchanged");
 export const deviceError = (code, status = 401) => Object.assign(new Error(code), { code, status });
+
+// Only a verified key can join routes. A direct report updates the entire
+// group in the same transaction, so changing routes cannot resurrect stale art.
+function recordIcon(peers, report) {
+  const icon = report ?? peers.find(d => d.authSource !== "cloud_account" && d.deviceIcon)?.deviceIcon
+    ?? peers.find(d => d.deviceIcon)?.deviceIcon;
+  if (icon) for (const peer of peers) peer.deviceIcon = icon;
+}
 
 // Apply the previous deadline once when loading stored authorizations.
 // Never reactivate a key that had already expired before the upgrade.
@@ -47,7 +59,6 @@ export class ClientDeviceAuthority {
     this.now = now;
     this.rotationGraceMs = rotationGraceMs;
     this.pending = new Map();
-    this.deviceIcons = new Map();
     this.tail = Promise.resolve();
     this.listeners = new Set();
   }
@@ -60,7 +71,7 @@ export class ClientDeviceAuthority {
     try {
       if (!(await lstat(file)).isFile()) throw deviceError("INVALID_AUTH_STORE", 500);
       this.state = JSON.parse(await readFile(file, "utf8"));
-      if (![1, 2].includes(this.state.version) || typeof this.state.serverId !== "string" || !Array.isArray(this.state.devices)) {
+      if (![1, 2, deviceStoreVersion].includes(this.state.version) || typeof this.state.serverId !== "string" || !Array.isArray(this.state.devices)) {
         throw deviceError("INVALID_AUTH_STORE", 500);
       }
       restoreWorkspaceGrants(this.state, this.now);
@@ -74,7 +85,7 @@ export class ClientDeviceAuthority {
         // An old grant for one target never implies access to all workspaces.
         // change() queues removed keys for release on the original host.
         await this.change(state => {
-          state.version = 2;
+          state.version = deviceStoreVersion;
           for (const device of state.devices) {
             delete device.permissions;
             delete device.remoteAccess;
@@ -83,11 +94,16 @@ export class ClientDeviceAuthority {
           state.hostShares = (state.hostShares ?? []).filter(s =>
             s.deviceId === state.serverId && s.scope === "workspace");
         });
+      } else if (this.state.version === 2) {
+        // v2 kept icons only in memory. Preserve every identity and grant;
+        // authenticated connections or the account directory fill missing icons.
+        this.state.version = deviceStoreVersion;
+        await this.save(this.state);
       }
       await chmod(file, 0o600);
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
-      this.state = { version: 2, serverId: randomUUID(), devices: [] };
+      this.state = { version: deviceStoreVersion, serverId: randomUUID(), devices: [] };
       await this.save(this.state);
     }
     // Rotate local management credential on every backend start; pending invites also expire on restart.
@@ -116,7 +132,11 @@ export class ClientDeviceAuthority {
     return this.withStableDeviceGrants(async () => {
       const next = structuredClone(this.state);
       const result = action(next);
-      for (const device of next.devices) if (device.revoked) delete device.remoteAccess;
+      if (result === unchanged) return;
+      for (const device of next.devices) if (device.revoked) {
+        delete device.remoteAccess;
+        delete device.deviceIcon;
+      }
       if (next.hostShares) {
         next.hostShares = next.hostShares.filter(share => share.deviceId === next.serverId
           || next.devices.some(d => d.id === share.deviceId && d.remoteAccess && !d.revoked));
@@ -198,31 +218,42 @@ export class ClientDeviceAuthority {
           state.devices.push(device);
         }
         device.name = item.name;
-        if (item.deviceKey) this.linkDevice(state, device, item.deviceKey);
+        this.linkDevice(state, device, item.deviceKey, item.deviceIcon);
         device.refreshExpiresAt = this.now() + 30 * 86400_000;
         return this.issue(device, state.serverId);
       });
-      if (item.deviceIcon) this.deviceIcons.set(result.deviceId, item.deviceIcon);
       this.pending.delete(pairingId);
       return result;
     } catch (error) { item.status = "approved"; throw error; }
   }
 
-  bindDeviceKey(deviceId, proof) {
+  bindDeviceKey(deviceId, proof, reportedIcon) {
     const key = verifyDeviceKey(proof, "bind", this.state.serverId, deviceId);
-    if (this.state.devices.some(d => d.id === deviceId && !d.revoked && d.deviceKey === key)) return { bound: true };
+    const current = this.state.devices.find(d => d.id === deviceId && !d.revoked);
+    const icon = current?.authSource === "cloud_account" ? mobileIcon(reportedIcon) : deviceIcon(reportedIcon);
+    if (current?.deviceKey === key && (!icon || current.deviceIcon === icon)) return { bound: true };
     return this.change(state => {
       const device = state.devices.find(d => d.id === deviceId && !d.revoked);
       if (!device || (device.deviceKey && device.deviceKey !== key)) throw deviceError("DEVICE_IDENTITY_CONFLICT", 409);
-      this.linkDevice(state, device, key);
+      if (device.deviceKey === key) {
+        // A metadata-only refresh must never change access to other hosts.
+        recordIcon(state.devices.filter(d => !d.revoked && d.deviceKey === key), icon);
+      } else {
+        this.linkDevice(state, device, key, icon);
+      }
       return { bound: true };
     });
   }
 
-  linkDevice(state, device, key) {
+  linkDevice(state, device, key, report) {
+    if (!key) {
+      if (report) device.deviceIcon = report;
+      return;
+    }
     device.deviceKey = key;
     const peers = state.devices.filter(d => !d.revoked && d.deviceKey === key);
     if (peers.some(d => d.remoteAccess)) for (const peer of peers) peer.remoteAccess = true;
+    recordIcon(peers, report);
   }
 
   setRemoteAccess(input) {
@@ -248,13 +279,8 @@ export class ClientDeviceAuthority {
     return Boolean(current && previous && current.deviceKey === previous.deviceKey);
   }
 
-  rememberDeviceIcon(deviceId, value) {
-    const icon = deviceIcon(value);
-    if (icon) this.deviceIcons.set(deviceId, icon);
-  }
-
   issueCloudGrant({ cloudDeviceId, name, deviceIcon: icon }) {
-    if (typeof cloudDeviceId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(cloudDeviceId)) {
+    if (!validCloudId(cloudDeviceId)) {
       throw deviceError("INVALID_CLOUD_DEVICE", 400);
     }
     if (typeof name !== "string" || !name.trim() || name.length > 80 || /[\x00-\x1f\x7f]/.test(name)) {
@@ -275,20 +301,18 @@ export class ClientDeviceAuthority {
       device.lastOnlineValidatedAt = now;
       device.refreshExpiresAt = now + 24 * 60 * 60_000;
       device.revoked = false;
+      if (mobileIcon(icon)) device.deviceIcon = icon;
       if (device.deviceKey) this.linkDevice(state, device, device.deviceKey);
       delete device.previousRefreshHash;
       delete device.previousRefreshExpiresAt;
       return { ...this.issue(device, state.serverId), cloudValidatedAt: now };
-    }).then(result => {
-      this.rememberDeviceIcon(result.deviceId, icon);
-      return result;
     });
   }
 
   // Only the local authenticated Mac relay may register an E2E-verified peer.
   // Keep its identity shared with LAN grants without rotating their credentials.
   registerCloudRelayPeer({ cloudDeviceId, name, deviceIcon: icon }) {
-    if (typeof cloudDeviceId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(cloudDeviceId)
+    if (!validCloudId(cloudDeviceId)
         || typeof name !== "string" || !name.trim() || name.length > 80 || /[\x00-\x1f\x7f]/.test(name)) {
       throw deviceError("INVALID_CLOUD_DEVICE", 400);
     }
@@ -301,12 +325,10 @@ export class ClientDeviceAuthority {
         state.devices.push(device);
       }
       device.name = name.trim(); device.revoked = false;
+      if (mobileIcon(icon)) device.deviceIcon = icon;
       if (device.deviceKey) this.linkDevice(state, device, device.deviceKey);
       device.lastOnlineValidatedAt = this.now();
       return { deviceId: device.id };
-    }).then(result => {
-      this.rememberDeviceIcon(result.deviceId, icon);
-      return result;
     });
   }
 
@@ -318,12 +340,27 @@ export class ClientDeviceAuthority {
     return { deviceId: device.id, name: device.name, serverId: this.state.serverId };
   }
 
-  syncCloudDevices(activeCloudDeviceIds) {
-    const active = new Set(activeCloudDeviceIds);
+  syncCloudDevices(activeCloudDevices) {
+    // A missing ID revokes access. Validate the complete membership before
+    // applying any changes, independently of optional display metadata.
+    if (!Array.isArray(activeCloudDevices)) throw deviceError("INVALID_CLOUD_DEVICES", 400);
+    const active = new Map();
+    for (const entry of activeCloudDevices) {
+      if (!validCloudId(entry?.id)) throw deviceError("INVALID_CLOUD_DEVICES", 400);
+      const id = entry.id.toLowerCase();
+      if (active.has(id)) throw deviceError("INVALID_CLOUD_DEVICES", 400);
+      active.set(id, mobileIcon(entry.deviceIcon));
+    }
     return this.change(state => {
       const revoked = [];
+      const fills = [];
       for (const device of state.devices) {
-        if (device.authSource !== "cloud_account" || device.revoked || active.has(device.cloudDeviceId)) continue;
+        if (device.authSource !== "cloud_account" || device.revoked) continue;
+        if (active.has(device.cloudDeviceId)) {
+          const icon = active.get(device.cloudDeviceId);
+          if (icon && !device.deviceIcon) fills.push(device);
+          continue;
+        }
         device.messageGrantRevision = (device.messageGrantRevision ?? 0) + 1;
         device.revoked = true;
         delete device.accessHash;
@@ -332,8 +369,13 @@ export class ClientDeviceAuthority {
         delete device.previousRefreshExpiresAt;
         revoked.push(device.id);
       }
+      if (!revoked.length && !fills.length) return unchanged;
+      for (const device of fills) {
+        device.deviceIcon ??= active.get(device.cloudDeviceId);
+        if (device.deviceKey) recordIcon(state.devices.filter(d => !d.revoked && d.deviceKey === device.deviceKey));
+      }
       return revoked;
-    }).then(revoked => {
+    }).then((revoked = []) => {
       for (const id of revoked) for (const listener of this.listeners) listener(id);
       return { revoked };
     });
@@ -442,14 +484,13 @@ export class ClientDeviceAuthority {
       // Keep conversation history and message deduplication records untouched.
       state.devices.splice(index, 1);
     });
-    this.deviceIcons.delete(id);
   }
 
   list() {
-    return { devices: this.state.devices.map(({ id, name, createdAt, revoked, deviceKey, cloudDeviceId, remoteAccess = false, authSource = "local_pairing" }) =>
+    return { devices: this.state.devices.map(({ id, name, createdAt, revoked, deviceKey, cloudDeviceId, deviceIcon, remoteAccess = false, authSource = "local_pairing" }) =>
       ({ id, name, createdAt, revoked, authSource, remoteAccess, ...(deviceKey && { deviceKey }),
         ...(cloudDeviceId && { cloudDeviceId }),
-        ...(this.deviceIcons.has(id) && { deviceIcon: this.deviceIcons.get(id) }) })),
+        ...(deviceIcon && !revoked && { deviceIcon }) })),
       pending: [...this.pending].filter(([, p]) => p.expiresAt > this.now() && p.status === "pending")
         .map(([pairingId, p]) => ({ pairingId, name: p.name, expiresAt: p.expiresAt })) };
   }

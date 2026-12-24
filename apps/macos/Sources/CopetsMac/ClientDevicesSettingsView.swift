@@ -38,6 +38,22 @@ struct ClientDeviceInventory: Decodable {
         let id: String
         var routes: [Device]
         var name: String { routes.first(where: { $0.name != "Corptie Mobile" })?.name ?? routes[0].name }
+
+        func icon(in registrations: [UUID: CloudDevice]) -> DeviceIcon? {
+            var paired: DeviceIcon?
+            var linked: DeviceIcon?
+            var account: DeviceIcon?
+            for route in routes {
+                if route.authSource == "local_pairing" {
+                    paired = DeviceIcon.preferred(paired, over: route.deviceIcon)
+                } else if route.authSource == "cloud_account" {
+                    linked = DeviceIcon.preferred(linked, over: route.deviceIcon)
+                    let registration = route.cloudDeviceId.flatMap { registrations[$0] }
+                    account = DeviceIcon.preferred(account, over: registration?.displayIcon ?? .mobile)
+                }
+            }
+            return DeviceIcon.preferred(DeviceIcon.preferred(paired, over: linked), over: account)
+        }
     }
     var pairedDevices: [DeviceGroup] {
         var groups = [DeviceGroup]()
@@ -351,11 +367,11 @@ struct ClientDevicesSettingsView: View {
         let detail = sameName ? status + " · " + String(group.id.prefix(8)) : status
         return HStack(spacing: 12) {
             ConnectedDeviceRow(group.name, status: detail,
-                badge: DeviceBadge(id: group.id, icon: group.routes.lazy.compactMap(\.deviceIcon).first ?? .computer),
+                badge: DeviceBadge(id: group.id, icon: group.icon(in: cloud.activeMobileDevices)),
                 routes: group.routes.flatMap(\.connectionRoutes),
                 state: active ? .online : nil, direction: .incoming) {
                 ForEach(group.routes) { item in
-                    if let id = item.cloudDeviceId, let device = cloud.devices.first(where: { $0.id == id && $0.revokedAt == nil }) {
+                    if let id = item.cloudDeviceId, let device = cloud.activeMobileDevices[id] {
                         Button(L10n("移除账号设备…"), role: .destructive) { cloudRevocation = device }
                             .disabled(cloud.busy || cloud.restoring)
                     } else {
@@ -622,6 +638,7 @@ private struct SavedSSHDeviceRow: View {
         }
         .onAppear {
             if let active = BackendUpgradeController.active(for: host) { upgrade = active }
+            else { upgrade.resume(host) }
         }
         .onDisappear { testing?.cancel(); testing = nil; upgrade.confirming = false }
     }

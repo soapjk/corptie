@@ -20,7 +20,7 @@ enum PadPairingHost: Identifiable {
 
     var icon: DeviceIcon {
         switch self {
-        case .cloud(let device): device.deviceIcon ?? .mac
+        case .cloud(let device): device.displayIcon
         case .lan(_, _, let icon): icon
         }
     }

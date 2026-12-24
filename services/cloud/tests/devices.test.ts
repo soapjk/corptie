@@ -91,7 +91,7 @@ test("devices are account-isolated and cannot be claimed by another account", ()
   }
 });
 
-test("registered device icons are scoped to the authenticated device and transient", () => {
+test("authenticated device icons survive restarts and incomplete registrations without changing identity", () => {
   const database = openCloudDatabase(":memory:");
   try {
     const service = new CloudDeviceService(database);
@@ -101,12 +101,24 @@ test("registered device icons are scoped to the authenticated device and transie
     assert.equal(service.getAuthorizedForAccount("account:a", mac.id, "session:a")?.deviceIcon, "mac-mini");
     assert.throws(() => service.register("account:b", "session:b", { ...input, deviceIcon: "imac" }), DeviceConflictError);
     assert.equal(service.listForAccount("account:a")[0]?.deviceIcon, "mac-mini");
-    assert.equal(new CloudDeviceService(database).getForAccount("account:a", mac.id)?.deviceIcon, undefined);
-    assert.equal(service.register("account:a", "session:a", { ...input, deviceIcon: "iphone" }).deviceIcon, undefined);
-    const tablet = service.register("account:a", "session:c", createTestDeviceInput({
-      kind: "mobile", deviceIcon: "ipad", publicKey: Buffer.alloc(32, 8).toString("base64")
-    }));
+    assert.equal(new CloudDeviceService(database).getForAccount("account:a", mac.id)?.deviceIcon, "mac-mini");
+    assert.equal(service.register("account:a", "session:a", { ...input, deviceIcon: "iphone" }).deviceIcon, "mac-mini");
+    assert.equal(service.register("account:a", "session:a", { ...input, deviceIcon: "mac" }).deviceIcon, "mac-mini");
+    const mobile = createTestDeviceInput({ kind: "mobile", publicKey: Buffer.alloc(32, 8).toString("base64") });
+    const tablet = service.register("account:a", "session:c", { ...mobile, deviceIcon: "ipad" });
     assert.equal(tablet.deviceIcon, "ipad");
+    assert.equal(tablet.formFactor, "tablet");
+    assert.equal(service.register("account:a", "session:c", mobile).deviceIcon, "ipad");
+    const phone = service.register("account:a", "session:d", createTestDeviceInput({
+      kind: "mobile", formFactor: "phone", publicKey: Buffer.alloc(32, 9).toString("base64")
+    }));
+    const reopened = new CloudDeviceService(database);
+    assert.equal(reopened.getAuthorizedForAccount("account:a", tablet.id, "session:c")?.deviceIcon, "ipad");
+    assert.equal(reopened.getAuthorizedForAccount("account:a", phone.id, "session:d")?.deviceIcon, "iphone");
+    assert.equal(reopened.getAuthorizedForAccount("account:a", tablet.id, "session:d"), null);
+    assert.equal(reopened.getForAccount("account:b", phone.id), null);
+    assert.equal(reopened.revokeDevice("account:a", tablet.id).deviceIcon, undefined);
+    assert.equal(reopened.listForAccount("account:a").find(d => d.id === phone.id)?.deviceIcon, "iphone");
   } finally {
     database.close();
   }

@@ -68,7 +68,7 @@ export class BackendRuntimeMaintenance {
       }
       if (this.#active || this.#stopping) return { state: "busy" };
       clearTimeout(timeout);
-      const blockers = await Promise.race([inspect(), new Promise(resolve => {
+      const blockers = await Promise.race([inspect(false, workloadPolicy), new Promise(resolve => {
         timeout = setTimeout(() => resolve([{ kind: "inspection_timeout", count: 1 }]), timeoutMs);
       })]);
       if (this.#stopping || this.#active) return { state: "busy" };

@@ -216,7 +216,10 @@ export class SshConnectionService {
       return { configPath: reference.configPath, knownHostsPath, options,
         ...(reference.windowsServerId && { windowsServerId: reference.windowsServerId }),
         hostAlias: reference.hostAlias, hostKeyAlias: reference.hostKeyAlias, hostIdentity: reference.hostIdentity };
-    } catch {
+    } catch (error) {
+      // A saved command may need a live key lookup. An offline host has
+      // supplied no new key and has not invalidated the existing pin.
+      if (fresh && error.code === "SSH_HOST_UNREACHABLE") throw error;
       throw failure("SSH_REFERENCE_CHANGED", "SSH target or reference changed. Review and register the connection again.");
     }
   }

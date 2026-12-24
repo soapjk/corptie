@@ -95,7 +95,11 @@ export class SshWorkspaceTransport {
       let connection;
       try { connection = fresh ? await this.resolveConnection(connectionRef, { fresh: true })
         : await this.resolveConnection(connectionRef); }
-      catch (error) { logError("ssh.resolve-connection", error, { stage: "resolve-connection" }); throw new RemoteWorkspaceError("SSH_CONNECTION_UNAVAILABLE", "SSH connection reference could not be resolved."); }
+      catch (error) {
+        if (fresh && error.code === "SSH_HOST_UNREACHABLE") return notStarted("host_unreachable");
+        logError("ssh.resolve-connection", error, { stage: "resolve-connection" });
+        throw new RemoteWorkspaceError("SSH_CONNECTION_UNAVAILABLE", "SSH connection reference could not be resolved.");
+      }
       validateConnection(connection);
       if (connection.hostIdentity !== expectedHostIdentity) {
         throw new RemoteWorkspaceError("SSH_HOST_IDENTITY_CHANGED", "SSH connection identity changed; explicit rebinding is required.");
@@ -182,7 +186,7 @@ while True:
       const stdout = [];
       let bytes = 0;
       let stopReason = null;
-      let reportedTransportFailure = false;
+      let diagnostic;
       let killTimer;
       let settled = false;
       const finish = (result) => {
@@ -201,8 +205,14 @@ while True:
         killTimer.unref?.();
       };
       const abort = () => stop("cancelled");
-      const timer = setTimeout(() => stop("timeout"), timeoutMs);
-      timer.unref?.();
+      const streaming = typeof stdin !== "string";
+      let timer;
+      const setTimer = ms => {
+        clearTimeout(timer);
+        timer = setTimeout(() => stop("timeout"), ms);
+        timer.unref?.();
+      };
+      setTimer(timeoutMs);
       signal?.addEventListener("abort", abort, { once: true });
       child.stdout.on("data", (chunk) => {
         bytes += chunk.length;
@@ -210,14 +220,22 @@ while True:
         stdout.push(chunk);
         // Backpressure is not delegated to arbitrary async UI callbacks.
         // Consumers must enqueue synchronously and bound their own queues.
-        try { onOutput?.({ stream: "stdout", data: Buffer.from(chunk) }); }
+        try {
+          const nextIdleMs = onOutput?.({ stream: "stdout", data: Buffer.from(chunk) });
+          // Only a validated receiver acknowledgement can extend a transfer.
+          // The consumer has already parsed those lines, so drop them.
+          if (streaming && Number.isSafeInteger(nextIdleMs) && nextIdleMs > 0 && nextIdleMs <= 600_000 && !stopReason) {
+            for (const output of stdout) bytes -= output.length;
+            stdout.length = 0;
+            setTimer(nextIdleMs);
+          }
+        }
         catch (error) { logError("ssh.output-consumer", error, { stage: "output-consumer" }); stop("output_consumer_failed"); }
       });
       child.stderr.on("data", (chunk) => {
-        if (!reportedTransportFailure) {
-          const diagnostic = sshFailureCode(chunk);
+        if (!diagnostic) {
+          diagnostic = sshFailureCode(chunk);
           if (diagnostic) {
-            reportedTransportFailure = true;
             logError("ssh.transport", { name: "SshTransportError", code: diagnostic,
               message: "SSH transport reported a recognized failure." }, { stage: "transport" });
           }
@@ -225,13 +243,18 @@ while True:
         bytes += chunk.length;
         if (bytes > this.maxOutputBytes) stop("output_limit");
       });
-      child.stdin.on("error", (error) => { logError("ssh.stdin", error, { stage: "stdin" }); stop("input_closed"); });
+      child.stdin.on("error", (error) => {
+        if (streaming && error.code === "EPIPE") return; // Collect a remote refusal before closing.
+        logError("ssh.stdin", error, { stage: "stdin" });
+        stop("input_closed");
+      });
       child.on("error", (error) => { logError("ssh.spawn", error, { stage: "spawn" }); finish(notStarted("spawn_failed")); });
       child.on("close", (code, processSignal) => {
         const unknown = Boolean(stopReason || code === 255 || code === null || processSignal);
         finish({
           state: unknown ? "unknown" : "completed",
           reason: stopReason ?? (unknown ? "connection_lost" : null),
+          ...(diagnostic && { diagnostic }),
           exitCode: unknown ? null : code,
           stdout: Buffer.concat(stdout).toString("utf8"),
           // Closing ssh proves nothing about remote descendants. Consumers
@@ -241,8 +264,10 @@ while True:
         });
       });
       if (signal?.aborted) abort();
-      if (typeof stdin !== "string") {
-        void pipeline(stdin, child.stdin, { signal }).catch(() => stop("transfer_interrupted"));
+      if (streaming) {
+        void pipeline(stdin, child.stdin, { signal }).catch(error => {
+          if (error.code !== "EPIPE") stop("transfer_interrupted");
+        });
       } else if (stdin.length) child.stdin.end(stdin);
       else child.stdin.end();
     });

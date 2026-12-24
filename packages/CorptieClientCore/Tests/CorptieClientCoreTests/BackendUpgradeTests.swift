@@ -127,6 +127,58 @@ struct BackendUpgradeTests {
         #expect(result.serverId == host)
     }
 
+    @Test func watchKeepsOneOperationAndReportsOnlyAcknowledgedProgress() async throws {
+        let targetVersion = try #require(try offer().target)
+        let operation = id
+        let input = stream("""
+        {"operationId":"\(operation)","state":"reconnecting","reason":"transfer_stalled","progress":25,"receivedBytes":50,"totalBytes":200,"reusedBytes":400}
+        {"operationId":"\(operation)","state":"transferring","progress":50,"receivedBytes":100,"totalBytes":200,"reusedBytes":400,"bytesPerSecond":20}
+        {"operationId":"\(operation)","state":"checking_result"}
+        {"operationId":"\(operation)","state":"completed","serverId":"\(host)","current":\(target)}
+        """ + "\n")
+        let transport = try BackendTransport(endpoint: BackendEndpoint(URL(string: "http://127.0.0.1:47321")!),
+            data: { _ in throw ClientConnectionError.invalidResponse }, bytes: { request in
+                #expect(request.url?.path == "/internal/client-devices/backend-upgrade-watch")
+                #expect(request.value(forHTTPHeaderField: "X-Corptie-Local-Client") == "desktop")
+                let body = try JSONDecoder().decode([String: String].self, from: #require(request.httpBody))
+                #expect(body == ["connectionId": "host", "expectedHostIdentity": "pin",
+                                 "operationId": operation.uuidString.lowercased()])
+                return (input, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            })
+        let result = try await BackendUpgradePacket.watch(transport: transport, connectionID: "host",
+            expectedHostIdentity: "pin", operation: operation, target: targetVersion) { update in
+            switch update.state {
+            case .reconnecting:
+                #expect(update.state.canCancel)
+                #expect(update.reason == .transferStalled)
+                #expect(update.receivedBytes == 50)
+            case .transferring:
+                #expect(update.bytesPerSecond == 20)
+                #expect(update.totalBytes == 200)
+                #expect(update.reusedBytes == 400)
+            case .checkingResult:
+                #expect(!update.state.canCancel)
+            default: Issue.record("Unexpected progress")
+            }
+        }
+        #expect(result.state == .completed)
+    }
+
+    @Test func watchRejectsInvalidCountsAndClassifiesLostStream() async throws {
+        let version = try #require(try offer().target)
+        let invalid = "{\"operationId\":\"\(id)\",\"state\":\"transferring\",\"totalBytes\":3,\"receivedBytes\":4,\"reusedBytes\":0}\n"
+        do {
+            _ = try await BackendUpgradePacket.receive(stream(invalid), operation: id, target: version) { _ in }
+            Issue.record("Impossible upload progress accepted")
+        } catch ClientConnectionError.invalidResponse {}
+        do {
+            _ = try await BackendUpgradePacket.receive(stream("\n"), operation: id, target: version) { _ in }
+            Issue.record("A lost stream completed the operation")
+        } catch let error as URLError {
+            #expect(error.code == .networkConnectionLost)
+        }
+    }
+
     @Test func noSuccessAfterLostReplyWrongOperationOrWrongVersion() async throws {
         let candidate = try offer()
         let version = try #require(candidate.target)

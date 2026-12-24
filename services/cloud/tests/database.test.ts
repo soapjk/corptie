@@ -19,6 +19,8 @@ test("application schema migrates existing v1 device stores exactly once", () =>
         auth_source TEXT NOT NULL, auth_epoch INTEGER NOT NULL, created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL, last_seen_at TEXT NOT NULL, revoked_at TEXT
       );
+      INSERT INTO cloud_devices VALUES ('legacy', 'a', 'mobile', 'Phone', 'X25519', 'key',
+        'cloud_account', 5, 'created', 'updated', 'seen', NULL);
     `);
     legacy.close();
 
@@ -28,12 +30,16 @@ test("application schema migrates existing v1 device stores exactly once", () =>
     assert.deepEqual(
       (migrated.prepare(`SELECT version FROM cloud_schema_migrations ORDER BY version`).all() as unknown as Array<{ version: number }>)
         .map((row) => row.version),
-      [1, 2, 3]
+      [1, 2, 3, 4]
     );
     migrated.close();
 
     const reopened = openCloudDatabase(path);
-    assert.equal(reopened.prepare(`SELECT COUNT(*) AS count FROM cloud_schema_migrations`).get()!.count, 3);
+    assert.equal(reopened.prepare(`SELECT COUNT(*) AS count FROM cloud_schema_migrations`).get()!.count, 4);
+    const existing = reopened.prepare("SELECT auth_epoch, form_factor, mac_icon FROM cloud_devices WHERE id = 'legacy'").get()!;
+    assert.equal(existing.auth_epoch, 5);
+    assert.equal(existing.form_factor, null);
+    assert.equal(existing.mac_icon, null);
     assert.ok(reopened.prepare("PRAGMA table_info(cloud_devices)").all().some(row => row.name === "form_factor"));
     assert.ok(reopened.prepare("PRAGMA table_info(cloud_account_avatars)").all().some(row => row.name === "jpeg"));
     reopened.close();

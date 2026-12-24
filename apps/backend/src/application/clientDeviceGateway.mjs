@@ -333,8 +333,7 @@ export class ClientDeviceGateway {
       if (path === "/client/v1/device-identity" && request.method === "POST") {
         const { pairedDeviceId, ...proof } = await body(request);
         const deviceId = this.authenticateRequest(request).deviceId;
-        const result = await this.authority.bindDeviceKey(deviceId, proof);
-        this.authority.rememberDeviceIcon(deviceId, request.headers["x-corptie-device-icon"]);
+        const result = await this.authority.bindDeviceKey(deviceId, proof, request.headers["x-corptie-device-icon"]);
         // Only verified routes share device-level preferences.
         const sameDevice = pairedDeviceId === undefined ? {} : {
           sameDevice: this.authority.sameActiveDevice(deviceId, pairedDeviceId)

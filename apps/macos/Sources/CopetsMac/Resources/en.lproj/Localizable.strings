@@ -2540,7 +2540,16 @@
 "升级时远端服务会短暂中断。" = "The remote service will be briefly interrupted.";
 "将接管已停机的旧版服务并启动新版本。" = "The stopped legacy installation will be switched to the new version and started.";
 "迁移前将备份数据库。" = "The database will be backed up before migration.";
-"请保持连接，版本切换开始后无法取消。" = "Keep the connection open. Activation cannot be cancelled once it starts.";
+"连接暂时中断，恢复后将自动续传" = "Connection interrupted. Transfer will resume automatically when reconnected.";
+"传输无进展，正在重新连接" = "Transfer stalled. Reconnecting automatically.";
+"连接中断" = "Connection interrupted";
+"正在等待远端释放传输锁" = "Waiting for the previous transfer to close";
+"正在核对本次升级结果" = "Checking the result of this upgrade";
+"SSH 认证失败，请检查已保存的凭据" = "SSH authentication failed. Check the saved credentials.";
+"正在重新连接本机升级服务" = "Reconnecting to the local upgrade service";
+"已复用 %@" = "%@ reused";
+"约剩 %@" = "About %@ left";
+"连接中断后会自动续传，版本切换开始后无法取消。" = "Interrupted transfers resume automatically. Activation cannot be cancelled once it starts.";
 "取消请求未确认，正在等待远端结果" = "Cancellation not confirmed. Waiting for the remote result.";
 "Backend upgrades" = "Backend upgrades";
 "验证预算耗尽" = "Verification budget exhausted";

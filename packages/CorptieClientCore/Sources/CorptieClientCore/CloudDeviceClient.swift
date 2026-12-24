@@ -61,6 +61,9 @@ public struct CloudDevice: Codable, Equatable, Identifiable, Sendable {
     public let kind: Kind
     public let formFactor: String?
     public private(set) var deviceIcon: DeviceIcon? = nil
+    public var displayIcon: DeviceIcon {
+        DeviceIcon.accountIcon(kind: kind, reported: deviceIcon, formFactor: formFactor)
+    }
     public let displayName: String
     public let publicKeyAlgorithm: String
     public let publicKey: String

@@ -99,6 +99,11 @@ CREATE TABLE cloud_account_avatars (
 ALTER TABLE cloud_devices ADD COLUMN form_factor TEXT CHECK (form_factor IN ('phone', 'tablet'));
 `;
 
+// Mobile artwork is determined entirely by the existing form factor.
+const applicationMigrationV4 = `
+ALTER TABLE cloud_devices ADD COLUMN mac_icon TEXT CHECK (mac_icon IS NULL OR kind = 'mac');
+`;
+
 export function openCloudDatabase(databasePath: string): DatabaseSync {
   if (databasePath !== ":memory:") {
     const absolutePath = resolve(databasePath);
@@ -117,6 +122,7 @@ export function openCloudDatabase(databasePath: string): DatabaseSync {
   `).run(new Date().toISOString());
   applyMigration(database, 2, applicationMigrationV2);
   applyMigration(database, 3, applicationMigrationV3);
+  applyMigration(database, 4, applicationMigrationV4);
   return database;
 }
 

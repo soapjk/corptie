@@ -14,15 +14,27 @@ final class PadPairedHosts {
     static let shared = PadPairedHosts()
     private let defaults: UserDefaults
     private let key = "corptie.mobile.pairedLANHosts"
+    private let iconKey = "corptie.mobile.pairedHostIcons"
     private(set) var addresses: [String: String]
     private var deviceIcons: [String: DeviceIcon] = [:]
 
     func icon(for id: String) -> DeviceIcon? { deviceIcons[PadWorkspaceDevice.key(id)] }
 
     func updateIcon(_ icon: DeviceIcon?, for id: String) {
-        guard let icon, !id.isEmpty else { return }
+        guard let icon, icon != .computer, !id.isEmpty else { return }
         let key = PadWorkspaceDevice.key(id)
-        if deviceIcons[key] != icon { deviceIcons[key] = icon }
+        guard DeviceIcon.preferred(icon, over: deviceIcons[key]) == icon, deviceIcons[key] != icon else { return }
+        deviceIcons[key] = icon
+        saveIcons(including: key)
+    }
+
+    private func saveIcons(including hostKey: String) {
+        var saved: [String: String] = [:]
+        for id in addresses.keys {
+            let host = PadWorkspaceDevice.key(id)
+            saved[host] = deviceIcons[host]?.rawValue
+        }
+        if saved[hostKey] != nil { defaults.set(saved, forKey: iconKey) }
     }
 
     @ObservationIgnored private var sessions: [String: PadConnection] = [:]
@@ -49,12 +61,19 @@ final class PadPairedHosts {
             hosts[id] = address
         }
         addresses = hosts
+        if let saved = defaults.dictionary(forKey: iconKey) as? [String: String] {
+            for id in hosts.keys {
+                let host = PadWorkspaceDevice.key(id)
+                deviceIcons[host] = saved[host].flatMap(DeviceIcon.init(rawValue:))
+            }
+        }
     }
 
     func remember(id: String, address: String) {
         guard addresses[id] != address else { return }
         addresses[id] = address
         defaults.set(addresses, forKey: key)
+        if icon(for: id) != nil { saveIcons(including: PadWorkspaceDevice.key(id)) }
     }
 }
 
@@ -1567,7 +1586,7 @@ final class PadConnection {
             connected = true
             connectedCloudMacID = mac.id
             connectedCloudMacName = mac.displayName
-            pairedHosts.updateIcon(mac.deviceIcon, for: value.serverId)
+            pairedHosts.updateIcon(mac.displayIcon, for: value.serverId)
             rememberLink(mac.id, credentials: value)
             setConnectionIntent(.automatic)
             alternateRouteIssue = nil

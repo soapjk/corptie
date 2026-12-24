@@ -152,10 +152,10 @@ export class ClientDeviceSetup extends ClientDeviceGateway {
       }
       if (request.method === "POST" && request.url === "/internal/client-devices/cloud-sync") {
         const input = await readBody(request);
-        if (!Array.isArray(input.activeCloudDeviceIds) || input.activeCloudDeviceIds.some(id => typeof id !== "string")) {
+        if (!input || Object.keys(input).length !== 1 || !Array.isArray(input.activeCloudDevices)) {
           throw deviceError("INVALID_CLOUD_DEVICES", 400);
         }
-        return reply(response, 200, await this.authority.syncCloudDevices(input.activeCloudDeviceIds));
+        return reply(response, 200, await this.authority.syncCloudDevices(input.activeCloudDevices));
       }
       if (request.method === "POST" && request.url === "/internal/client-devices/cloud-revoke") {
         const input = await readBody(request);
