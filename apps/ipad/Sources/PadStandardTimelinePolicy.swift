@@ -213,6 +213,22 @@ struct PadStandardTimelinePolicy: Equatable {
     mutating func contentChanged() { if !followsLatest { unreadBelow = true } }
     mutating func jump() { restoring = false; interacting = false; followsLatest = true; unreadBelow = false }
     mutating func restored() { restoring = false; followsLatest = false }
+    /// The native offset, SwiftUI's visible boundary and the realized last
+    /// row can settle on different passes during a streaming replacement.
+    func tailIsSettled(_ geometry: PadNativeTimelineGeometry, frame: CGRect?, viewport: CGRect) -> Bool {
+        guard atBottom, geometry.isAtBottom, let frame else { return false }
+        return PadTimelineVisibilityRecovery.isVisible(frame, in: viewport)
+    }
+
+    /// A missing frame during a drag can leave us with just the system's
+    /// visible ID. Never infer a request for the latest row from a lost bookmark.
+    func recoveryTarget(ids: [String], bookmarkID: String?, visibleID: String?) -> String? {
+        guard !interacting, let last = ids.last, last != "__history__" else { return nil }
+        if followsLatest { return last }
+        if let bookmarkID, bookmarkID != "__history__", ids.contains(bookmarkID) { return bookmarkID }
+        guard !restoring, let visibleID, visibleID != "__history__", ids.contains(visibleID) else { return nil }
+        return visibleID
+    }
     func showsJump(hasMessages: Bool, keyboardVisible: Bool, keyboardChanging: Bool) -> Bool {
         hasMessages && !restoring && !atBottom && !keyboardVisible && !keyboardChanging
     }

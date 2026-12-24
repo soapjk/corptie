@@ -177,6 +177,49 @@ struct PadStandardTimelinePolicyTests {
     private func geometry(_ height: CGFloat, _ offset: CGFloat, viewport: CGFloat = 710) -> PadNativeTimelineGeometry {
         .init(contentHeight: height, viewportHeight: viewport, topInset: 0, bottomInset: 0, offset: offset)
     }
+    @Test func stationaryStreamWaitsForBothBottomReportsAndAVisibleReply() {
+        var policy = PadStandardTimelinePolicy()
+        let viewport = CGRect(x: 0, y: 0, width: 390, height: 710)
+        let reply = CGRect(x: 16, y: -1298, width: 358, height: 2000)
+        let bottom = geometry(3000, 2290)
+        policy.observeBottom(false, keyboardChanging: false)
+        policy.contentChanged()
+        #expect(policy.followsLatest)
+        #expect(!policy.tailIsSettled(bottom, frame: reply, viewport: viewport))
+        policy.observeBottom(true, keyboardChanging: false)
+        #expect(!policy.tailIsSettled(geometry(3000, 2200), frame: reply, viewport: viewport))
+        #expect(!policy.tailIsSettled(bottom, frame: nil, viewport: viewport))
+        #expect(!policy.tailIsSettled(bottom, frame: reply.offsetBy(dx: 0, dy: -710), viewport: viewport))
+        #expect(policy.tailIsSettled(bottom, frame: reply, viewport: viewport))
+        #expect(policy.followsLatest)
+    }
+
+    @Test func missingRowsRecoverByReadingIntentWithoutClearingUnread() {
+        let ids = ["__history__", "old", "reading", "latest"]
+        var policy = PadStandardTimelinePolicy()
+        func target(_ bookmark: String?, visible: String? = nil) -> String? {
+            policy.recoveryTarget(ids: ids, bookmarkID: bookmark, visibleID: visible)
+        }
+        #expect(policy.recoveryTarget(ids: [], bookmarkID: nil, visibleID: nil) == nil)
+        #expect(policy.recoveryTarget(ids: ["__history__"], bookmarkID: nil, visibleID: nil) == nil)
+        #expect(target("old") == "latest")
+        policy.beginInteraction(bottom: true)
+        #expect(target("reading") == nil)
+        policy.endInteraction(bottom: false)
+        policy.contentChanged()
+        policy.observeBottom(true, keyboardChanging: false)
+        #expect(target("reading", visible: "old") == "reading")
+        #expect(target("removed", visible: "old") == "old")
+        #expect(target(nil, visible: "__history__") == nil)
+        #expect(target("removed") == nil)
+        #expect(!policy.followsLatest && policy.unreadBelow)
+        policy.begin(saved: .init(followsLatest: false, entryID: "reading", minY: -200))
+        #expect(target("reading") == "reading")
+        #expect(target("unloaded", visible: "latest") == nil)
+        policy.jump()
+        #expect(target("reading") == "latest")
+    }
+
     @Test func passiveShrinkAndRecoveryKeepHistory() {
         var policy = PadStandardTimelinePolicy()
         let before = geometry(3246, 1936)

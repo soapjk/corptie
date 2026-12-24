@@ -15,8 +15,27 @@ import CorptieConversation
     private var character = 0
     private var positions: [CGFloat] = []
     private let imageStore = PadMessageImageStore()
+
+    /// Simulate a mounted target losing its geometry during a same-ID update.
+    /// Repeating a scroll request alone cannot revive this instance.
+    private struct InterruptedReply: View {
+        let interrupted: Bool
+        let onLoss: () -> Void
+        @State private var collapsed = false
+        var body: some View {
+            Text("Streaming reply")
+                .frame(height: collapsed ? 0 : 1400, alignment: .bottom)
+                .clipped()
+                .onChange(of: interrupted) {
+                    collapsed = true
+                    onLoss()
+                }
+        }
+    }
+    private var lostReply = false
     private func input(count: Int = 180, height: CGFloat? = nil, first: Int = 0, ready: Bool = true,
                        omitting: Int? = nil,
+                       interrupted: Bool? = nil,
                        latest: ConversationMessageRenderer.Snapshot? = nil,
                        keyboard: PadKeyboardViewport = .init(),
                        saved: PadTimelineReadingPosition? = nil) -> PadNativeTimeline<AnyView, AnyView> {
@@ -25,6 +44,9 @@ import CorptieConversation
             imageStore: imageStore, dynamicTypeSize: .large,
             row: { id, width in
                 let index = Int(id.split(separator: ":").last!)!
+                if let interrupted {
+                    return AnyView(InterruptedReply(interrupted: interrupted) { self.lostReply = true })
+                }
                 if index == count - 1, let latest, let fragment = latest.fragments.last {
                     return AnyView(PadMessageText(text: latest.content.request.text, fromUser: false,
                         boundary: fragment.boundary, animatedMessageID: id, prepared: fragment,
@@ -93,6 +115,19 @@ import CorptieConversation
             window.frame.size.height = height
             await settle(); try assertBottom()
         }
+    }
+
+    func testMissingReplyRecoversWhileOffsetAlreadyReportsBottom() async throws {
+        try await start(first: 179)
+        host.rootView = PadStandardTimeline(input: input(first: 179, interrupted: false), contentRevision: 2)
+        await settle()
+        try assertBottom()
+        host.rootView = PadStandardTimeline(input: input(first: 179, interrupted: true), contentRevision: 3)
+        await settle()
+        XCTAssertTrue(lostReply)
+        XCTAssertEqual(try XCTUnwrap(frames["row:179"]).height, 1400, accuracy: 1)
+        try assertBottom()
+        XCTAssertTrue(try XCTUnwrap(handle.currentPosition?()).followsLatest)
     }
     func testThumbReadingIntentAllowsHistoryWithoutSizeChangeFollowing() async throws {
         try await start()

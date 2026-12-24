@@ -242,8 +242,10 @@ struct PadProjectActivityTests {
         }
         """
         let deltaChat1 = try decoder.decode(ClientTimelineDelta.self, from: Data(deltaChat1JSON.utf8))
+        let beforeChat = workspace.outlineRevision
         _ = workspace.applyBackgroundTimeline(deltaChat1)
 
+        #expect(workspace.outlineRevision > beforeChat)
         #expect(workspace.effectiveRecordedFormalMessageActivity(for: "chat1") == "2026-10-02T10:00:00Z")
         #expect(workspace.independentSessions.map(\.id) == ["chat1", "chat2"])
 
@@ -275,8 +277,10 @@ struct PadProjectActivityTests {
         }
         """
         let commentaryS1 = try decoder.decode(ClientTimelineDelta.self, from: Data(commentaryS1JSON.utf8))
+        let beforeCommentary = workspace.outlineRevision
         _ = workspace.applyBackgroundTimeline(commentaryS1)
 
+        #expect(workspace.outlineRevision == beforeCommentary)
         #expect(workspace.effectiveRecordedFormalMessageActivity(for: "s1").isEmpty)
         #expect(workspace.latestSessionActivityByTask["t1"] == "2026-09-01")
         #expect(workspace.latestSessionActivityByProject["w1"] == "2026-09-01")
@@ -340,6 +344,59 @@ struct PadProjectActivityTests {
 }
 
 extension PadProjectActivityTests {
+    @Test func projectWorkerAndBotOrderFollowFormalMessagesOnTheSameRefresh() throws {
+        let workspace = PadWorkspace()
+        let decoder = JSONDecoder()
+        workspace.projects = try decoder.decode([ClientProject].self, from: Data("""
+        [{"id":"a","name":"Alpha","status":"active","updatedAt":"2099"},
+         {"id":"b","name":"Beta","status":"active","updatedAt":"2025"}]
+        """.utf8))
+        func inventory(_ changed: Bool) throws {
+            let time = changed ? "2028" : "2025"
+            let status = changed ? "running" : "idle"
+            let extra = changed ? "new" : "removed"
+            workspace.sessions = try decoder.decode([ClientSession].self, from: Data("""
+            [{"id":"first","title":"First","projectId":"b","sessionKind":"worker","executionStatus":"idle","sortAt":"2026","updatedAt":"2026"},
+             {"id":"second","title":"Second","projectId":"b","sessionKind":"worker","executionStatus":"\(status)","sortAt":"\(time)","updatedAt":"\(time)"},
+             {"id":"\(extra)","title":"Extra","projectId":"b","sessionKind":"worker","executionStatus":"idle","sortAt":"2024","updatedAt":"2024"},
+             {"id":"chat1","title":"Chat A","sessionKind":"assistantChat","executionStatus":"idle","sortAt":"2026","updatedAt":"2026"},
+             {"id":"chat2","title":"Chat B","sessionKind":"assistantChat","executionStatus":"\(status)","sortAt":"\(time)","updatedAt":"\(time)"},
+             {"id":"discussion","title":"Discussion","projectId":"a","sessionKind":"projectChat","executionStatus":"idle","updatedAt":"2099"}]
+            """.utf8))
+            workspace.rebuildGroups()
+        }
+        func rows() -> PadDeviceRows {
+            PadDeviceRows(workspace: workspace, sort: .updated, searchText: "", showingArchived: false,
+                          archivedSessions: [], focusedProject: nil, expandedParentIDs: [], creatingSessionIDs: [])
+        }
+        func projectIDs(_ rows: PadDeviceRows) -> [String] {
+            PadProjectOrder().ordered(rows.orderedProjects, by: .updated, project: { $0 },
+                                      activity: { rows.projectActivity[$0.id] }).map(\.id)
+        }
+        try inventory(false)
+        let start = rows()
+        #expect(projectIDs(start) == ["b", "a"])
+        #expect(start.workerSessions.map(\.id) == ["first", "second", "removed"])
+        #expect(start.visibleChats.map(\.id) == ["chat1", "chat2"])
+        try inventory(true)
+        let beforeDiscussion = workspace.outlineRevision
+        workspace.recordFormalMessageActivity(sessionID: "discussion", timestamp: "2029")
+        #expect(workspace.outlineRevision > beforeDiscussion)
+        let latest = rows()
+        #expect(projectIDs(latest) == ["a", "b"])
+        #expect(latest.workerSessions.map(\.id) == ["second", "first", "new"])
+        #expect(latest.workersByProject["b"]?.rows(showsAll: false, selection: nil, unreadIDs: []).items.map(\.id)
+            == ["second", "first", "new"])
+        #expect(latest.visibleChats.map(\.id) == ["chat2", "chat1"])
+        #expect(latest.visibleChats.first?.executionStatus == "running")
+        workspace.recordFormalMessageActivity(sessionID: "first", timestamp: "2030")
+        let direct = rows()
+        #expect(projectIDs(direct) == ["b", "a"])
+        #expect(direct.workerSessions.first?.id == "first")
+        #expect(direct.workerSessions.map(direct.sessionSortTime) == ["2030", "2028", "2024"])
+        #expect(latest.workerSessions.map(latest.sessionSortTime) == ["2028", "2026", "2024"])
+    }
+
     @Test func newestRunningWorkerEntersCollapsedPreviewOnInsertAndKeepsItsPlaceThroughProgress() throws {
         let workspace = PadWorkspace()
         func worker(_ id: String, _ status: String, _ time: String) -> [String: String] {
@@ -368,8 +425,10 @@ extension PadProjectActivityTests {
         #expect(preview(.standard) == ["new", "row0", "row1", "row2", "row3"])
         let version = workspace.outlineRevision
         old[0]["updatedAt"] = "2026-12-19T10:00:00Z"
+        old[0]["lastMessageAt"] = "2026-12-19T10:00:00Z"
         try apply(3, [old[0]])
         #expect(workspace.outlineRevision == version)
+        #expect(workspace.sessionsByID["row0"]?.lastMessageAt == "2026-12-19T10:00:00Z")
         #expect(preview()?.first == "new")
         old[0]["executionStatus"] = "running"
         old[0]["sortAt"] = "2026-12-19T10:01:00Z"
@@ -416,5 +475,25 @@ extension PadProjectActivityTests {
         #expect(workspace.unreadProjectIDs == ["p"])
         #expect(workspace.outlineRevision == version)
         #expect(workspace.discussionsByProject["p"]?.first?.executionStatus == "completed")
+        try workspace.applyInventory(JSONDecoder().decode(ClientInventoryDelta.self, from: Data("""
+        {"reset":false,"baseRevision":4,"revision":5,
+         "upserts":{"projects":[],"workerSessions":[],"sessions":[{"id":"personal","title":"Personal",
+         "sessionKind":"assistantChat","executionStatus":"completed","lastAgentMessageSequence":2,
+         "lastMessageAt":"2026-12-19T10:00:00Z","replyPreview":"Updated","updatedAt":"now"}]},
+         "deletes":{"projects":[],"workerSessions":[],"sessions":[]}}
+        """.utf8)))
+        #expect(workspace.outlineRevision == version)
+        #expect(workspace.hasUnreadIndependentSessions)
+        #expect(workspace.independentSessions.first?.replyPreview == "Updated")
+        #expect(workspace.sessionsByID["personal"]?.replyPreview == "Updated")
+        try workspace.applyInventory(JSONDecoder().decode(ClientInventoryDelta.self, from: Data("""
+        {"reset":false,"baseRevision":5,"revision":6,
+         "upserts":{"projects":[],"workerSessions":[],"sessions":[{"id":"personal","title":"Personal",
+         "sessionKind":"assistantChat","roleId":"new-bot","executionStatus":"idle","updatedAt":"now"}]},
+         "deletes":{"projects":[],"workerSessions":[],"sessions":[]}}
+        """.utf8)))
+        #expect(workspace.outlineRevision > version)
+        #expect(workspace.independentSessions.first?.roleId == "new-bot")
+        #expect(!workspace.hasUnreadIndependentSessions)
     }
 }

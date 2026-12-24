@@ -297,7 +297,6 @@ private struct PadDeviceProjection: View {
         let sort: PadOutlineSort
         let query: String
         let archive: Bool
-        let byTask: [String: String]
     }
 
     private var input: Input? {
@@ -308,8 +307,7 @@ private struct PadDeviceProjection: View {
         })
         return Input(projects: workspace.projects, tasks: workspace.tasks, outlineRevision: workspace.outlineRevision,
             archived: source.archived, parents: source.expandedParents, cleanup: workspace.cleanup.revision,
-            creating: pending, sort: sort, query: search, archive: archive,
-            byTask: sort == .updated ? workspace.latestSessionActivityByTask : [:])
+            creating: pending, sort: sort, query: search, archive: archive)
     }
 
     var body: some View {
@@ -698,8 +696,8 @@ struct PadProjectOutline: View {
 
     private var projects: [PadOutlineItem<ClientProject>] {
         let all = devices.flatMap { source in source.rows.orderedProjects.map { PadOutlineItem(source, $0) } }
-        return workbench.order.ordered(all, by: sort, phone: isPhone, project: { $0.value },
-            activity: { $0.source.workspace.latestSessionActivityByProject[$0.value.id] })
+        return workbench.order.ordered(all, by: sort, project: { $0.value },
+            activity: { $0.source.rows.projectActivity[$0.value.id] })
     }
 
     private func workerRows() -> [PadOutlineItem<ClientSession>] {
@@ -718,7 +716,7 @@ struct PadProjectOutline: View {
             } else { roots.append(item) }
         }
         let sorted = sort.ordered(roots, id: { $0.id }, title: { $0.value.title },
-            sortAt: { $0.source.workspace.sessionSortTime($0.value) }, pinned: { $0.value.pinned })
+            sortAt: { $0.source.rows.sessionSortTime($0.value) }, pinned: { $0.value.pinned })
         guard !children.isEmpty else { return sorted }
         var result: [PadOutlineItem<ClientSession>] = []
         func append(_ row: PadOutlineItem<ClientSession>) {
@@ -818,6 +816,11 @@ struct PadProjectOutline: View {
             .environment(\.layoutDirection, .leftToRight)
         }
         .accessibilityIdentifier("project-outline-scroll")
+        // Apply the new order immediately, without following a moved row or
+        // compensating for its height. The user's gesture still owns scrolling.
+        .transaction { transaction in
+            transaction.scrollContentOffsetAdjustmentBehavior = .disabled
+        }
         .onScrollPhaseChange { _, phase in
             if phase == .interacting { activeSwipeID = nil }
             if phase == .interacting || phase == .animating { activeDeviceBadge = nil }
@@ -1327,7 +1330,8 @@ private struct PadOutlineRow: View {
             case .project(let project): projectGroup(project)
             case .worker(let session, let separator):
                 workerRow(session, grouped: false, showsSeparator: separator)
-            case .chat(let session, let separator):
+            case .chat(let item, let separator):
+                let session = workspace.sessionsByID[item.id] ?? item
                 sessionRow(session, layout: sessionListRow(session, grouped: true, showsSeparator: separator))
                     .contextMenu {
                         Button { renameChat(session) } label: { Label("重命名", systemImage: "pencil") }

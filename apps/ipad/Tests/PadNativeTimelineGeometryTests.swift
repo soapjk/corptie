@@ -7,6 +7,73 @@ import Testing
                           top: CGFloat = 0, bottom: CGFloat = 0) -> PadNativeTimelineGeometry {
         .init(contentHeight: content, viewportHeight: height, topInset: top, bottomInset: bottom, offset: offset)
     }
+    @Test func bottomOffsetIsInsufficientWithoutARealMessageInTheReadingArea() {
+        let sample = geometry(offset: 15_400, height: 680, content: 16_000, top: 44, bottom: 80)
+        #expect(sample.isAtBottom)
+        let viewport = CGRect(x: 0, y: 44, width: 393, height: 556)
+        for frame in [CGRect.zero, .null, .infinite,
+                      CGRect(x: 10, y: -1100, width: 370, height: 1144),
+                      CGRect(x: 10, y: 600, width: 370, height: 120),
+                      CGRect(x: 10, y: 20, width: 370, height: 0)] {
+            #expect(!PadTimelineVisibilityRecovery.isVisible(frame, in: viewport))
+        }
+        // A single tall reply can cover the screen with both edges outside it.
+        let long = CGRect(x: 10, y: -8500, width: 370, height: 10_000)
+        #expect(PadTimelineVisibilityRecovery.isVisible(long, in: viewport))
+        #expect(PadTimelineVisibilityRecovery.isVisible(CGRect(x: 10, y: 590, width: 370, height: 90), in: viewport))
+    }
+
+    @Test func heldReadingExtentOnlyReleasesImmediatelyWhenAllContentIsAboveTheViewport() {
+        let sample = geometry(offset: 1800, height: 710, content: 2400, top: 50, bottom: 110)
+        #expect(sample.readingExtentHidesContent(naturalHeight: 0))
+        #expect(sample.readingExtentHidesContent(naturalHeight: 1850))
+        #expect(!sample.readingExtentHidesContent(naturalHeight: 2230))
+        #expect(!sample.readingExtentHidesContent(naturalHeight: .nan))
+        #expect(!geometry(offset: 1800, height: 0).readingExtentHidesContent(naturalHeight: 1800))
+    }
+
+    @MainActor @Test func continuousStreamCoalescesAndBoundsRecoveryUntilRowsReturn() async {
+        let recovery = PadTimelineVisibilityRecovery()
+        var repairs: [PadTimelineVisibilityRecovery.Attempt] = []
+        let first = recovery.schedule { repairs.append($0); return true }
+        for _ in 0..<1000 {
+            let other = recovery.schedule { _ in Issue.record("Duplicate recovery"); return true }
+            #expect(other == first)
+        }
+        await first.value
+        #expect(repairs == [.restore, .retry])
+        await recovery.schedule { repairs.append($0); return true }.value
+        #expect(repairs.count == 2)
+        recovery.reset()
+        await recovery.schedule { repairs.append($0); return false }.value
+        #expect(repairs == [.restore, .retry, .restore])
+    }
+
+    @MainActor @Test func transientLayoutAndInterruptedRecoveryDoNotReposition() async {
+        let recovery = PadTimelineVisibilityRecovery()
+        var visible = false
+        var repairs = 0
+        let transient = recovery.schedule { _ in
+            guard !visible else { return false }
+            repairs += 1
+            return true
+        }
+        visible = true
+        await transient.value
+        #expect(repairs == 0)
+        let obsolete = recovery.schedule { _ in repairs += 1; return true }
+        recovery.reset()
+        await obsolete.value
+        #expect(repairs == 0)
+        let interrupted = recovery.schedule { _ in
+            repairs += 1
+            recovery.reset()
+            return true
+        }
+        await interrupted.value
+        #expect(repairs == 1)
+    }
+
     @Test func bottomBounceNeverMeansHistory() {
         for offset in stride(from: 1400.0, through: 1600, by: 1) {
             let value = geometry(offset: offset)

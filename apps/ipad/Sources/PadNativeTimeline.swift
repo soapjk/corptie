@@ -117,10 +117,17 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
     private let messageRenderer = ConversationMessageRenderer(premeasureAgentText: false)
     private lazy var rendering = PadMessageRendering(worker: messageRenderer, motion: input.handle.motion) { [weak self] in
         guard let self, !self.detached, !self.suspended, self.placed,
-              !self.userScrolling, !self.following, self.pendingRestore == nil else { return }
+              !self.userScrolling, self.pendingRestore == nil else { return }
+        if self.following {
+            // Same-height replacements need not trigger a collection layout.
+            // Reuse the coalesced post-update visibility check.
+            self.publish()
+            return
+        }
         self.pendingRestore = self.position()
     }
     private let listPlanner = ConversationTimelinePlanner()
+    private let visibilityRecovery = PadTimelineVisibilityRecovery()
     private var preparation: Task<Void, Never>?
     private var prefetch: Task<Void, Never>?
     private var detached = false
@@ -379,6 +386,7 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
     }
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        visibilityRecovery.reset()
         if input.handle.owner == owner { input.handle.motion.end() }
         userScrolling = false
         resizeObservers.removeAll()
@@ -422,6 +430,9 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         if !following, previous.ids.last != next.ids.last {
             unreadBelow = true
         }
+        if previous.ids.last != next.ids.last || previous.keyboard != next.keyboard {
+            visibilityRecovery.reset()
+        }
         // Keyboard visibility affects only the control, never reading intent.
         if !placed, next.ready {
             following = next.savedPosition?.followsLatest ?? true
@@ -455,6 +466,7 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         input.handle.jump = { [weak self] in self?.jumpToLatest() }
         input.handle.scrollToEntry = { [weak self] id in
             guard let self else { return }
+            self.visibilityRecovery.reset()
             self.interruptPreview()
             let id = PadTimelineReadingPosition.resolve(id) { self.input.rowAliases[$0] } ?? id
             self.following = false
@@ -560,6 +572,7 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
 
 
     private func jumpToLatest() {
+        visibilityRecovery.reset()
         interruptPreview()
         intentRevision &+= 1
         // Cancel inertia AND an active finger/scrollbar drag before taking ownership.
@@ -926,6 +939,55 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
 
     private func save() { if let value = position() { input.onSave(value) } }
 
+    private var canCheckVisibility: Bool {
+        placed && input.ready && !detached && !suspended && !applying && !rowsScheduled &&
+            !userScrolling && !interactiveResize && !keyboardChanging && !input.keyboard.isChanging &&
+            !collection.isTracking && !collection.isDragging && !collection.isDecelerating &&
+            collection.window != nil && !chatLayout.visibleBounds.isEmpty &&
+            input.handle.owner == owner && input.ids.last.map { $0 != "__history__" } == true
+    }
+
+    private var hasVisibleMessage: Bool {
+        let viewport = chatLayout.visibleBounds
+        // Streaming usually touches just the last cell. A prefetched cell
+        // outside the window is not evidence of a visible message.
+        if following, !input.ids.isEmpty,
+           let tail = collection.cellForItem(at: IndexPath(item: input.ids.count - 1, section: 0)),
+           tail.window != nil, !tail.isHidden, tail.alpha > 0,
+           PadTimelineVisibilityRecovery.isVisible(tail.frame, in: viewport) { return true }
+        return collection.visibleCells.contains { cell in
+            guard !cell.isHidden, cell.alpha > 0, PadTimelineVisibilityRecovery.isVisible(cell.frame, in: viewport),
+                  let path = collection.indexPath(for: cell) else { return false }
+            return path.item > 0 || input.ids.first != "__history__"
+        }
+    }
+
+    private func checkVisibility() {
+        guard canCheckVisibility else { return }
+        if hasVisibleMessage {
+            visibilityRecovery.reset()
+            return
+        }
+        visibilityRecovery.schedule { [weak self] attempt in
+            guard let self, self.canCheckVisibility, !self.hasVisibleMessage else { return false }
+            // Re-query layout attributes without dropping measured heights or
+            // asking the data source to reload any rows.
+            if self.following, let id = self.input.ids.last, let path = self.dataSource.indexPath(for: id) {
+                self.reconciling = true
+                self.chatLayout.restoreContentOffset(with: .init(indexPath: path, edge: .bottom))
+                self.reconciling = false
+                self.reconcileLayout()
+            } else {
+                let context = ChatLayoutInvalidationContext()
+                context.invalidateLayoutMetrics = false
+                self.chatLayout.invalidateLayout(with: context)
+                self.collection.setNeedsLayout()
+            }
+            Self.log.info("event=missing-rows-repair retry=\(attempt == .retry) following=\(self.following)")
+            return true
+        }
+    }
+
     private func publish() {
         guard !publishing else { return }
         publishing = true
@@ -935,6 +997,7 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
             guard let self, !self.detached, self.input.handle.owner == self.owner else { return }
             self.publishing = false
             if self.suspended || (!self.userScrolling && self.rowsScheduled && self.input.resizeMode != .baseline) { return }
+            self.checkVisibility()
             if self.input.handle.hasNewMessagesBelow != self.unreadBelow {
                 self.input.handle.hasNewMessagesBelow = self.unreadBelow
             }
@@ -974,6 +1037,7 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         beginInteraction()
     }
     private func beginInteraction() {
+        visibilityRecovery.reset()
         interruptPreview()
         intentRevision &+= 1
         let first = input.ids.first { $0 != "__history__" }
@@ -1006,6 +1070,7 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
     }
 
     func detach() {
+        visibilityRecovery.reset()
         save()
         detached = true
         preparation?.cancel()
